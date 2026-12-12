@@ -1,6 +1,6 @@
 # Embed Block Specification
 
-Status: implemented (2026-12-11)
+Status: implemented (2026-12-12)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -11,13 +11,15 @@ configurable aspect ratio and height, offline fallback rendering, and read-only
 viewer behavior.
 
 Implemented by: `EmbedBlock.svelte` (setup/edit form, header controls using
-`SegmentedControl.svelte`, sandboxed iframe frame, same-origin block notice, and
-offline fallback), `models/page/embed.ts` (`EmbedAspectRatio`, `EmbedProvider`,
+`SegmentedControl.svelte`, shared `.icon-button` chrome, and `<Icon>`,
+sandboxed iframe frame, same-origin block notice, and offline fallback),
+`models/page/embed.ts` (`EmbedAspectRatio`, `EmbedProvider`,
 `EmbedBlockConfig`, `isSameOriginUrl`, `parseEmbedConfig`,
 `normalizeEmbedInput`, `embedHost`, `embedProviderLabel`),
-`app/page/richBlocks.ts` (`setEmbedBlockConfig`), and `styles/embed-block.css`
-(card layout, container queries, aspect-ratio frame, form controls, and offline
-state).
+`app/page/richBlocks.ts` (`setEmbedBlockConfig`), `styles/shell.css` (shared
+`.icon-button` chrome), `styles/editor.css` (`:where(.rich-text-content) a`
+prose link defaults), and `styles/embed-block.css` (card layout, container
+queries, aspect-ratio frame, form controls, and offline state).
 
 Related specs: [`PageSections.spec.md`](../page/PageSections.spec.md)
 (`FR-SECTION`), [`LinkBlock.spec.md`](../media/LinkBlock.spec.md) (`FR-LINK`),
@@ -161,6 +163,13 @@ zero network requests while offline.
   block, and rendering a stored same-origin embed while online shall never mount
   an `<iframe>`, instead showing a blocked notice alongside the header's
   external **Open original** link.
+- **FR-EMBED-014** The embed block's header action controls (**Edit embed**
+  using `<Icon name="pencil" />` and **Open original** using
+  `<Icon name="external-link" />`) shall reuse the shared borderless neutral
+  `.icon-button` chrome so both controls render in neutral `--muted` resting
+  color, transition to `--text` on `--hover` with no hover underline even when
+  mounted inside `.rich-text-content`, preserve `:focus-visible` outlines, and
+  provide forced-colors system color fallbacks.
 
 ## Out of scope
 
@@ -182,7 +191,8 @@ zero network requests while offline.
   `Origin.from` and opaque `"null"` rejection); normalizes YouTube (including
   `t=1m30s`, `t=90`, `start=45`), Vimeo, Loom, CodePen, Figma, and generic HTTPS
   URLs; and tolerantly parses stored configs per DR-0067.
-- `FR-EMBED-005`–`FR-EMBED-013` — `web/src/lib/components/blocks/EmbedBlock.test.ts`
+- `FR-EMBED-005`–`FR-EMBED-014` — `web/src/lib/components/blocks/EmbedBlock.test.ts`,
+  `web/src/lib/components/blocks/MapBlock.browser.test.ts`,
   and `web/src/lib/components/page/PageSections.slashInsert.browser.test.ts`
   verify setup form submission (including keeping untouched empty setup forms
   quiet on implicit `Enter` after `/embed` slash insertion while validating
@@ -191,8 +201,11 @@ zero network requests while offline.
   + `role="alert"` validation errors, same-origin submission rejection and
   online stored-embed blocking, sandboxed `<iframe>` attributes
   (`referrerpolicy="strict-origin-when-cross-origin"`) and descriptive `title`
-  online, deduplicated compact header and icon-only `noopener noreferrer`
-  **Open original** link, writer `SegmentedControl` aspect-ratio (`16:9`, `4:3`, `1:1`, `auto`) and
+  online, deduplicated compact header and uniform borderless neutral
+  `.icon-button` actions (**Edit embed** `pencil` and `noopener noreferrer`
+  **Open original** `external-link` rendering in neutral `--muted`/`--text`
+  color with no hover underline even inside `.rich-text-content`, `FR-EMBED-014`),
+  writer `SegmentedControl` aspect-ratio (`16:9`, `4:3`, `1:1`, `auto`) and
   custom height controls, inline edit and cancel flow with focus restore and
   IME-safe `Escape`, zero-`<iframe>` deduplicated offline fallback body, and
   read-only viewer rendering.

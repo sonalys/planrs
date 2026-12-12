@@ -26,6 +26,7 @@ const BLOCK_MOVE_OPEN_OVERLAY_SELECTOR = [
   '.view-source-picker',
   '.popup-form',
   '.canvas-root.expanded',
+  '.map-card.expanded',
   '.image-block-layout:not([hidden])',
   '.link-align-panel:not([hidden])',
   '.slash-picker',

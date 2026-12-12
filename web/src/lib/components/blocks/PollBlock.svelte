@@ -303,7 +303,7 @@
         <button
           bind:this={editBtnEl}
           type="button"
-          class="poll-icon-btn"
+          class="icon-button borderless poll-icon-btn"
           aria-expanded={isEditing}
           aria-label={isEditing ? 'Close poll settings' : 'Edit poll'}
           onclick={toggleEditor}
@@ -426,7 +426,7 @@
               {#if dirty}
                 <button
                   type="button"
-                  class="poll-icon-btn"
+                  class="icon-button borderless poll-icon-btn"
                   aria-label={`Save option ${index + 1}`}
                   onclick={() => commitOptionRename(option.id)}
                 >
@@ -435,7 +435,7 @@
               {/if}
               <button
                 type="button"
-                class="poll-icon-btn poll-icon-danger"
+                class="icon-button danger poll-icon-btn"
                 aria-label={`Remove option ${option.label || index + 1}`}
                 disabled={options.length <= 2}
                 onclick={() => onRemoveOption?.(option.id)}

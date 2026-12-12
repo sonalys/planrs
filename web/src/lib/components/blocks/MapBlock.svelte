@@ -1,6 +1,5 @@
 <script lang="ts">
   import type {
-    IControl,
     Map as MapLibreMap,
     MapMouseEvent,
     Marker as MapLibreMarker,
@@ -11,6 +10,7 @@
   import SearchPicker, {
     type SearchOption,
   } from '@/lib/components/common/SearchPicker.svelte'
+  import ZoomControl from '@/lib/components/common/ZoomControl.svelte'
   import FieldDropdown, {
     type FieldDropdownOption,
   } from '@/lib/components/forms/FieldDropdown.svelte'
@@ -98,11 +98,20 @@
 
   const LIGHT_STYLE_URL = 'https://tiles.openfreemap.org/styles/bright'
   const DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/fiord'
+  const DEFAULT_MAP_ZOOM = DEFAULT_MAP_CONFIG.zoom ?? 13
   const SVG_NS = 'http://www.w3.org/2000/svg'
   const WHEEL_LINE_HEIGHT_PX = 32
   const WHEEL_PAGE_HEIGHT_PX = 400
   const WHEEL_ZOOM_SENSITIVITY = 0.0025
   const MAX_WHEEL_ZOOM_DELTA = 1.5
+
+  function prefersReducedMotion(): boolean {
+    return (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    )
+  }
 
   function isDarkThemeActive(): boolean {
     if (typeof document !== 'undefined') {
@@ -122,10 +131,7 @@
     return false
   }
 
-  function createSvgIconElement(
-    name: 'map-marker' | 'locate',
-    size?: number,
-  ): SVGSVGElement {
+  function createSvgIconElement(name: 'map-marker', size?: number): SVGSVGElement {
     const def = ICONS[name]
     const svg = document.createElementNS(SVG_NS, 'svg')
     svg.setAttribute('viewBox', def.viewBox)
@@ -185,13 +191,12 @@
     const instance = mapInstance
     if (!instance) return
     const { lat, lng, zoom } = activeConfig
-    const prefersReducedMotion =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    activeStepToken += 1
+    pendingStepZoom = null
+    liveZoom = zoom
     syncingFromProps = true
     try {
-      if (!prefersReducedMotion && typeof instance.easeTo === 'function') {
+      if (!prefersReducedMotion() && typeof instance.easeTo === 'function') {
         instance.easeTo({
           center: [lng, lat],
           zoom,
@@ -212,35 +217,155 @@
     }
   }
 
-  function createRecenterControl(): IControl {
-    let group: HTMLDivElement | null = null
-    let button: HTMLButtonElement | null = null
-    const handleClick = (event: MouseEvent) => {
-      event.preventDefault()
-      event.stopPropagation()
-      recenterMap()
+  function keepFocusInsideCard(): void {
+    queueMicrotask(() => {
+      if (destroyed || !cardEl) return
+      const active = document.activeElement
+      if (!(active instanceof Node && cardEl.contains(active))) {
+        cardEl.focus({ preventScroll: true })
+      }
+    })
+  }
+
+  // FR-MAP-021, FR-MAP-020: step zoom cleanly via shared ZoomControl without
+  // re-centering a panned viewport or leaking focus if a boundary button disables.
+  function stepMapZoom(direction: 1 | -1): void {
+    selected = true
+    const instance = mapInstance
+    if (!instance) return
+    const currentZoom = instance.getZoom()
+    const baseZoom = pendingStepZoom ?? Math.round(currentZoom)
+    const nextZoom = clampMapZoom(baseZoom + direction)
+    if (
+      pendingStepZoom === null &&
+      nextZoom === Math.round(currentZoom) &&
+      Math.abs(nextZoom - currentZoom) < 1e-6
+    ) {
+      return
     }
-    return {
-      onAdd: () => {
-        group = document.createElement('div')
-        group.className = 'maplibregl-ctrl maplibregl-ctrl-group'
-        button = document.createElement('button')
-        button.type = 'button'
-        button.className = 'map-card-recenter-btn'
-        button.setAttribute('aria-label', 'Recenter map on pin')
-        button.setAttribute('title', 'Recenter map on pin')
-        button.append(createSvgIconElement('locate', 15))
-        button.addEventListener('click', handleClick)
-        group.append(button)
-        return group
-      },
-      onRemove: () => {
-        button?.removeEventListener('click', handleClick)
-        group?.remove()
-        button = null
-        group = null
-      },
+    const token = ++activeStepToken
+    pendingStepZoom = nextZoom
+    liveZoom = nextZoom
+    if (!prefersReducedMotion() && typeof instance.easeTo === 'function') {
+      startingZoomEase = true
+      try {
+        instance.easeTo(
+          { zoom: nextZoom, duration: 180, easeId: 'map-zoom-step' },
+          { mapZoomStepToken: token },
+        )
+      } finally {
+        startingZoomEase = false
+      }
+    } else {
+      instance.jumpTo({ zoom: nextZoom })
     }
+    if (nextZoom === MIN_MAP_ZOOM || nextZoom === MAX_MAP_ZOOM) {
+      keepFocusInsideCard()
+    }
+  }
+
+  // FR-MAP-021, FR-MAP-020: reset zoom to default level while preserving panned center.
+  function resetMapZoom(): void {
+    selected = true
+    const instance = mapInstance
+    if (!instance) return
+    const targetZoom = DEFAULT_MAP_ZOOM
+    if (
+      pendingStepZoom === null &&
+      Math.abs(instance.getZoom() - targetZoom) < 1e-6
+    ) {
+      return
+    }
+    const token = ++activeStepToken
+    pendingStepZoom = targetZoom
+    liveZoom = targetZoom
+    if (!prefersReducedMotion() && typeof instance.easeTo === 'function') {
+      startingZoomEase = true
+      try {
+        instance.easeTo(
+          { zoom: targetZoom, duration: 180, easeId: 'map-zoom-step' },
+          { mapZoomStepToken: token },
+        )
+      } finally {
+        startingZoomEase = false
+      }
+    } else {
+      instance.jumpTo({ zoom: targetZoom })
+    }
+  }
+
+  function handleZoomControlClick(event: MouseEvent): void {
+    event.stopPropagation()
+    selected = true
+    keepFocusInsideCard()
+  }
+
+  function handleRecenterClick(event: MouseEvent): void {
+    event.preventDefault()
+    event.stopPropagation()
+    selected = true
+    recenterMap()
+  }
+
+  // FR-MAP-022: canvas-matched full-screen expand/collapse with smooth resize
+  // preserving panned viewport center and zoom.
+  async function toggleExpanded(): Promise<void> {
+    if (animatingExpand || (!expanded && !canRenderInteractiveMap)) return
+    const rect = slotEl?.getBoundingClientRect() ?? cardEl?.getBoundingClientRect()
+    const moves =
+      rect !== undefined &&
+      cardEl !== null &&
+      typeof cardEl.animate === 'function' &&
+      !prefersReducedMotion()
+    const inPlace = {
+      top: `${rect?.top ?? 0}px`,
+      left: `${rect?.left ?? 0}px`,
+      width: `${rect?.width ?? 0}px`,
+      height: `${rect?.height ?? 0}px`,
+      borderRadius: '8px',
+    }
+    const filling = {
+      top: '0px',
+      left: '0px',
+      width: `${window.innerWidth}px`,
+      height: `${window.innerHeight}px`,
+      borderRadius: '0px',
+    }
+    const timing = { duration: 280, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' }
+
+    if (!expanded) {
+      slotMinHeight = rect && rect.height > 0 ? Math.round(rect.height) : null
+      selected = true
+      expanded = true
+      await tick()
+      if (destroyed) return
+      mapInstance?.resize?.()
+      if (moves && cardEl) {
+        const animation = cardEl.animate([inPlace, filling], timing)
+        void animation.finished
+          .catch(() => undefined)
+          .finally(() => {
+            if (!destroyed) mapInstance?.resize?.()
+          })
+      }
+    } else {
+      if (moves && cardEl) {
+        animatingExpand = true
+        try {
+          await cardEl.animate([filling, inPlace], timing).finished
+        } catch {
+          // An interrupted animation still returns cleanly to the page.
+        }
+        animatingExpand = false
+      }
+      if (destroyed) return
+      expanded = false
+      slotMinHeight = null
+      await tick()
+      if (destroyed) return
+      mapInstance?.resize?.()
+    }
+    expandButtonEl?.focus({ preventScroll: true })
   }
 
   function isCoordinatePropertyOption(option: ReferencePropertyOption): boolean {
@@ -342,12 +467,18 @@
   const fallbackBannerIcon = $derived<'cloud-off' | 'alert-circle'>(
     linkedStatus === 'offline' || !isOnline ? 'cloud-off' : 'alert-circle',
   )
+  let slotEl = $state<HTMLDivElement | null>(null)
   let cardEl = $state<HTMLElement | null>(null)
   let selected = $state(false)
+  let expanded = $state(false)
+  let slotMinHeight = $state<number | null>(null)
   let mapContainer = $state<HTMLDivElement | null>(null)
   let mapReady = $state(false)
   let webglUnavailable = $state(false)
   let darkTheme = $state(isDarkThemeActive())
+  let liveZoom = $state(DEFAULT_MAP_ZOOM)
+
+  const displayedZoom = $derived(clampMapZoom(liveZoom))
 
   const canRenderInteractiveMap = $derived(
     isOnline && !webglUnavailable && hasVisibleCoordinates,
@@ -368,6 +499,7 @@
   let refLoadSequence = 0
 
   let editButtonEl = $state<HTMLButtonElement | null>(null)
+  let expandButtonEl = $state<HTMLButtonElement | null>(null)
   let locationInputEl = $state<HTMLInputElement | null>(null)
   let editorFormEl = $state<HTMLFormElement | null>(null)
 
@@ -380,6 +512,11 @@
   let mapMarker: MapLibreMarker | null = null
   let appliedStyleUrl: string | null = null
   let syncingFromProps = false
+  let animatingExpand = false
+  let destroyed = false
+  let pendingStepZoom: number | null = null
+  let activeStepToken = 0
+  let startingZoomEase = false
   let lastSyncedCenter: { lat: number; lng: number } | null = null
   let lastSyncedZoom: number | null = null
   let pendingCommittedZooms: number[] = []
@@ -390,11 +527,12 @@
     return event.deltaY
   }
 
-  // FR-MAP-019: match CanvasBlock's wheel model — leave plain scroll to the
-  // page, and on Ctrl/Meta+scroll cancel browser page zoom and smoothly zoom
-  // the interactive map around the cursor (or viewport center on card chrome).
+  // FR-MAP-019, FR-MAP-022: match CanvasBlock's wheel model — inline cards
+  // leave plain scroll to the page and zoom on Ctrl/Meta+scroll; expanded
+  // full-screen maps also zoom on plain wheel over the viewport.
   function handleCardWheel(event: WheelEvent): void {
-    if (!(event.ctrlKey || event.metaKey)) return
+    const command = event.ctrlKey || event.metaKey
+    if (!expanded && !command) return
     const instance = mapInstance
     if (!instance || !canRenderInteractiveMap) return
     const target =
@@ -408,9 +546,14 @@
       target?.closest('.map-card-viewport') ||
         (mapContainer && target && mapContainer.contains(target)),
     )
-    if (!selected && !inViewport) return
+    if (command) {
+      if (!selected && !expanded && !inViewport) return
+    } else if (!inViewport) {
+      return
+    }
 
     event.preventDefault()
+    pendingStepZoom = null
 
     const normalizedDelta = normalizeWheelDeltaY(event)
     if (!Number.isFinite(normalizedDelta) || normalizedDelta === 0) return
@@ -443,6 +586,7 @@
       }
     }
 
+    liveZoom = nextZoom
     if (typeof instance.easeTo === 'function') {
       instance.easeTo({
         zoom: nextZoom,
@@ -481,6 +625,7 @@
   }
 
   function handleCardFocusOut(event: FocusEvent): void {
+    if (expanded) return
     const next = event.relatedTarget
     if (next instanceof Node && cardEl?.contains(next)) return
     if (next instanceof Node) {
@@ -490,7 +635,7 @@
     // Inner controls such as SearchPicker briefly replace focus before focusing
     // their input; confirm focus actually left the card on the next microtask.
     queueMicrotask(() => {
-      if (!cardEl) return
+      if (!cardEl || expanded) return
       const active = document.activeElement
       if (active instanceof Node && cardEl.contains(active)) return
       if (!editing) selected = false
@@ -591,19 +736,60 @@
     }
   })
 
-  // Escape cancels editing from any control inside the editor form (including
-  // SegmentedControl, closed SearchPicker, and FieldDropdown in Page property
-  // mode) without swallowing Escape already handled by an open popup.
+  // FR-MAP-022: automatically exit full screen if the interactive map goes
+  // offline, loses coordinates, or falls back due to unavailable WebGL.
   $effect(() => {
-    if (!editing) return
+    if (!canRenderInteractiveMap && expanded) {
+      expanded = false
+      slotMinHeight = null
+    }
+  })
+
+  // Keep zoom readout aligned with configured zoom while MapLibre is unmounted.
+  $effect(() => {
+    if (!mapReady) {
+      liveZoom = activeConfig.zoom
+    }
+  })
+
+  function hasOpenDismissibleOverlay(): boolean {
+    if (typeof document === 'undefined') return false
+    try {
+      return Boolean(
+        document.querySelector(
+          'dialog:modal, [popover]:not([popover="manual" i]):popover-open',
+        ),
+      )
+    } catch {
+      return Boolean(document.querySelector('dialog:modal'))
+    }
+  }
+
+  // Escape unwinds layered states in order: open popups (which preventDefault
+  // or light-dismiss via popover="auto"), inline location editor (FR-MAP-009),
+  // and then full-screen map (FR-MAP-022).
+  $effect(() => {
+    if (!editing && !expanded) return
     const handleEscape = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.key !== 'Escape') return
       if (event.isComposing || event.keyCode === 229) return
+      if (hasOpenDismissibleOverlay()) return
       const target = event.target instanceof Node ? event.target : null
-      if (!target || !editorFormEl?.contains(target)) return
-      event.preventDefault()
-      event.stopPropagation()
-      cancelEdit()
+      if (editing && target && editorFormEl?.contains(target)) {
+        event.preventDefault()
+        event.stopPropagation()
+        cancelEdit()
+        return
+      }
+      if (expanded) {
+        event.preventDefault()
+        event.stopPropagation()
+        if (editing) {
+          cancelEdit()
+          return
+        }
+        void toggleExpanded()
+      }
     }
     document.addEventListener('keydown', handleEscape)
     return () => {
@@ -614,7 +800,7 @@
   // FR-MAP-018: clear selected state when pointer interaction lands outside
   // the map card (even if focus did not leave via focusout).
   $effect(() => {
-    if (!selected || typeof document === 'undefined') return
+    if (!selected || expanded || typeof document === 'undefined') return
     const handleOutsidePointerDown = (event: PointerEvent): void => {
       const target = event.target
       if (target instanceof Node && cardEl?.contains(target)) return
@@ -626,9 +812,11 @@
     }
   })
 
-  // Clean up copy feedback timer on unmount.
+  // Track unmount and clean up copy feedback timer.
   $effect(() => {
+    destroyed = false
     return () => {
+      destroyed = true
       if (copyTimer) {
         clearTimeout(copyTimer)
         copyTimer = null
@@ -736,11 +924,6 @@
             new maplibregl.AttributionControl({ compact: true }),
             'bottom-right',
           )
-          instance.addControl(
-            new maplibregl.NavigationControl({ showCompass: false }),
-            'top-right',
-          )
-          instance.addControl(createRecenterControl(), 'top-right')
         } catch {
           if (!cancelled) {
             mapReady = false
@@ -774,7 +957,32 @@
           commitChange({ lat: nextLat, lng: nextLng })
         })
 
-        instance.on('zoomend', () => {
+        instance.on('zoom', () => {
+          if (pendingStepZoom === null) {
+            liveZoom = instance.getZoom()
+          }
+        })
+
+        instance.on('zoomend', (event) => {
+          const stepToken =
+            event &&
+            typeof event === 'object' &&
+            'mapZoomStepToken' in event &&
+            typeof event.mapZoomStepToken === 'number'
+              ? event.mapZoomStepToken
+              : undefined
+          if (stepToken !== undefined && stepToken !== activeStepToken) {
+            return
+          }
+          if (
+            startingZoomEase &&
+            pendingStepZoom !== null &&
+            Math.abs(instance.getZoom() - pendingStepZoom) > 1e-6
+          ) {
+            return
+          }
+          pendingStepZoom = null
+          liveZoom = instance.getZoom()
           if (!isWritable || syncingFromProps) return
           const nextZoom = clampMapZoom(Math.round(instance.getZoom()))
           if (nextZoom !== activeConfig.zoom && commitChange({ zoom: nextZoom })) {
@@ -793,6 +1001,8 @@
         appliedStyleUrl = initialStyle
         lastSyncedCenter = { lat: initial.lat, lng: initial.lng }
         lastSyncedZoom = initial.zoom
+        pendingStepZoom = null
+        liveZoom = initial.zoom
         pendingCommittedZooms = []
         mapReady = true
         webglUnavailable = false
@@ -810,6 +1020,7 @@
       appliedStyleUrl = null
       lastSyncedCenter = null
       lastSyncedZoom = null
+      pendingStepZoom = null
       pendingCommittedZooms = []
       if (mountedMap) {
         mountedMap.remove()
@@ -819,6 +1030,19 @@
         mapMarker = null
       }
     }
+  })
+
+  // FR-MAP-022: keep MapLibre canvas sized cleanly across expand/collapse,
+  // editor open/close, and window/column resizes without blank tile strips.
+  $effect(() => {
+    if (!mapReady || !mapContainer || typeof ResizeObserver === 'undefined') {
+      return
+    }
+    const observer = new ResizeObserver(() => {
+      mapInstance?.resize?.()
+    })
+    observer.observe(mapContainer)
+    return () => observer.disconnect()
   })
 
   // FR-MAP-012: switch OpenFreeMap vector style when theme changes.
@@ -890,6 +1114,8 @@
         zoomPropChanged && !echoedLocalZoom && Math.round(currentZoom) !== zoom
 
       if (needsCenter) {
+        pendingStepZoom = null
+        liveZoom = zoom
         syncingFromProps = true
         try {
           mapInstance.jumpTo({ center: [lng, lat], zoom })
@@ -897,6 +1123,8 @@
           syncingFromProps = false
         }
       } else if (needsZoom) {
+        pendingStepZoom = null
+        liveZoom = zoom
         syncingFromProps = true
         try {
           mapInstance.jumpTo({ zoom })
@@ -1143,6 +1371,7 @@
   function handleFieldKeydown(event: KeyboardEvent): void {
     if (event.key === 'Escape') {
       if (event.isComposing || event.keyCode === 229) return
+      if (hasOpenDismissibleOverlay()) return
       event.preventDefault()
       event.stopPropagation()
       cancelEdit()
@@ -1155,30 +1384,46 @@
     commitEditor()
   }
 
+  function openLinkedLocation(): void {
+    if (!linkedRef || !openDocumentReference) return
+    if (expanded) {
+      expanded = false
+      slotMinHeight = null
+    }
+    openDocumentReference(linkedRef.$ref, null, linkedRef.property)
+  }
+
   function handleActionEscape(event: KeyboardEvent): void {
     if (event.key !== 'Escape') return
     if (event.isComposing || event.keyCode === 229) return
+    if (hasOpenDismissibleOverlay()) return
     event.preventDefault()
     event.stopPropagation()
     cancelEdit()
   }
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-<article
-  bind:this={cardEl}
-  class="map-card"
-  class:map-card-offline={!isOnline}
-  tabindex="-1"
-  data-linked={linkedRef ? 'true' : undefined}
-  data-map-selected={selected ? '' : undefined}
-  aria-label={cardAriaLabel}
-  use:wheelAction
-  onpointerdowncapture={handleCardPointerDownCapture}
-  onpointerup={handleCardPointerUp}
-  onfocusin={handleCardFocusIn}
-  onfocusout={handleCardFocusOut}
+<div
+  bind:this={slotEl}
+  class="map-card-slot"
+  style:min-block-size={expanded && slotMinHeight ? `${slotMinHeight}px` : undefined}
 >
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+  <article
+    bind:this={cardEl}
+    class="map-card"
+    class:expanded
+    class:map-card-offline={!isOnline}
+    tabindex="-1"
+    data-linked={linkedRef ? 'true' : undefined}
+    data-map-selected={selected ? '' : undefined}
+    aria-label={cardAriaLabel}
+    use:wheelAction
+    onpointerdowncapture={handleCardPointerDownCapture}
+    onpointerup={handleCardPointerUp}
+    onfocusin={handleCardFocusIn}
+    onfocusout={handleCardFocusOut}
+  >
   <header class="map-card-header">
     <div class="map-card-meta">
       <span class="map-card-icon" aria-hidden="true">
@@ -1206,12 +1451,7 @@
               type="button"
               class="map-card-source-link"
               aria-label={`Open linked location: ${linkedSourceLabel}`}
-              onclick={() =>
-                openDocumentReference(
-                  linkedRef.$ref,
-                  null,
-                  linkedRef.property,
-                )}
+              onclick={openLinkedLocation}
             >
               <Icon name="link" size={12} />
               <span>{linkedSourceLabel}</span>
@@ -1231,7 +1471,7 @@
         <span class="map-card-copy-wrap">
           <button
             type="button"
-            class="map-card-icon-btn map-card-copy-btn"
+            class="icon-button borderless map-card-icon-btn map-card-copy-btn"
             aria-label="Copy coordinates"
             title={copyOutcome === 'copied' ? 'Copied' : 'Copy coordinates'}
             data-copied={copyOutcome === 'copied' ? '' : undefined}
@@ -1253,7 +1493,7 @@
         <button
           bind:this={editButtonEl}
           type="button"
-          class="map-card-icon-btn map-card-edit-btn"
+          class="icon-button borderless map-card-icon-btn map-card-edit-btn"
           aria-label="Edit location"
           title="Edit location"
           aria-expanded={editing}
@@ -1270,7 +1510,7 @@
           target="_blank"
           rel="noopener noreferrer"
           referrerpolicy="no-referrer"
-          class="map-card-icon-btn map-card-external-link"
+          class="icon-button borderless map-card-icon-btn map-card-external-link"
           aria-label="Open in OpenStreetMap"
           title="Open in OpenStreetMap"
         >
@@ -1451,9 +1691,46 @@
   {#if canRenderInteractiveMap}
     <div
       class="map-card-viewport"
-      style:block-size={`${activeConfig.height}px`}
+      style:block-size={expanded ? undefined : `${activeConfig.height}px`}
     >
       <div bind:this={mapContainer} class="map-card-canvas"></div>
+      <button
+        bind:this={expandButtonEl}
+        type="button"
+        class="map-card-expand"
+        aria-label={expanded ? 'Exit full screen' : 'Expand map to full screen'}
+        title={expanded ? 'Exit full screen (Esc)' : 'Full screen'}
+        aria-pressed={expanded}
+        onclick={() => void toggleExpanded()}
+      >
+        <Icon name={expanded ? 'collapse' : 'expand'} />
+      </button>
+      <div class="map-card-bottom-controls">
+        <div class="map-card-control-island">
+          <button
+            type="button"
+            class="map-card-recenter-btn"
+            aria-label="Recenter map on pin"
+            title="Recenter map on pin"
+            onclick={handleRecenterClick}
+          >
+            <Icon name="locate" size={15} />
+          </button>
+        </div>
+        <ZoomControl
+          class="map-card-zoom"
+          zoom={liveZoom}
+          displayValue={`z${displayedZoom}`}
+          canZoomOut={displayedZoom > MIN_MAP_ZOOM}
+          canZoomIn={displayedZoom < MAX_MAP_ZOOM}
+          zoomOutTitle="Zoom out"
+          resetTitle={`Reset zoom (z${DEFAULT_MAP_ZOOM})`}
+          zoomInTitle="Zoom in"
+          onzoomstep={stepMapZoom}
+          onresetzoom={resetMapZoom}
+          onclick={handleZoomControlClick}
+        />
+      </div>
     </div>
   {:else}
     <div class="map-card-offline-body">
@@ -1463,4 +1740,5 @@
       </p>
     </div>
   {/if}
-</article>
+  </article>
+</div>

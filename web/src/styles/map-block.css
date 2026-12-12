@@ -1,9 +1,22 @@
-/* FR-MAP-001–FR-MAP-020 (DR-0099): Map card opaque block.
+/* FR-MAP-001–FR-MAP-022 (DR-0099): Map card opaque block.
    Container-query responsive header/editor, canvas-matched active selection
-   frame, native MapLibre GL + OpenFreeMap vector styling (light/dark),
-   token-themed MapLibre controls, and stacking isolated below --z-menu (30). */
+   frame, canvas-matched floating ZoomControl/Recenter/Expand islands, native
+   MapLibre GL + OpenFreeMap vector styling (light/dark), token-themed compact
+   attribution, and stacking isolated below --z-menu (30) inline and using
+   --z-fullscreen when expanded. */
+
+.map-card-slot {
+  inline-size: 100%;
+}
 
 .map-card {
+  --canvas-ink: var(--text);
+  --canvas-muted: var(--muted);
+  --canvas-line: var(--border);
+  --canvas-island: var(--page);
+  --canvas-island-hover: var(--hover);
+  --canvas-accent: var(--accent);
+  --canvas-island-shadow: 0 1px 5px rgba(0, 0, 0, 0.12);
   position: relative;
   container-type: inline-size;
   display: flex;
@@ -19,6 +32,45 @@
   line-height: 1.4;
 }
 
+@media (prefers-color-scheme: dark) {
+  .map-card {
+    --canvas-island-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
+  }
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .map-card {
+  --canvas-island-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) .map-card {
+  --canvas-island-shadow: 0 1px 5px rgba(0, 0, 0, 0.12);
+}
+
+/* FR-MAP-022: full-screen expanded map card matching CanvasBlock. */
+.map-card.expanded {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-fullscreen);
+  block-size: 100%;
+  border: 0;
+  border-radius: 0;
+}
+
+.map-card.expanded .map-card-header {
+  border-radius: 0;
+}
+
+.map-card.expanded .map-card-editor {
+  max-block-size: 60dvh;
+  overflow-y: auto;
+}
+
+.map-card.expanded .map-card-viewport {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  border-radius: 0;
+}
+
 .map-card :is(input, textarea, [contenteditable="true"]) {
   caret-color: auto;
 }
@@ -30,15 +82,17 @@
   outline: none;
 }
 
-.map-card[data-map-selected],
-.page-block-content:not([data-in-selection]) > .map-card[data-map-selected] {
+.map-card:not(.expanded)[data-map-selected],
+.page-block-content:not([data-in-selection])
+  > .map-card-slot
+  > .map-card:not(.expanded)[data-map-selected] {
   border-color: var(--accent);
   box-shadow:
     inset 0 0 0 1px var(--accent),
     0 0 0 3px var(--accent-soft);
 }
 
-.map-card[data-map-selected]::after {
+.map-card:not(.expanded)[data-map-selected]::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -48,14 +102,16 @@
   pointer-events: none;
 }
 
-.page-block-content[data-in-selection] .map-card,
-.page-block-content[data-in-selection] .map-card[data-map-selected] {
+.page-block-content[data-in-selection] .map-card:not(.expanded),
+.page-block-content[data-in-selection]
+  .map-card:not(.expanded)[data-map-selected] {
   border-color: var(--border);
   outline: none;
   box-shadow: none;
 }
 
-.page-block-content[data-in-selection] .map-card[data-map-selected]::after {
+.page-block-content[data-in-selection]
+  .map-card:not(.expanded)[data-map-selected]::after {
   display: none;
 }
 
@@ -190,36 +246,11 @@
   align-items: center;
 }
 
-.map-card-icon-btn {
-  display: inline-grid;
-  flex: none;
-  place-items: center;
-  min-inline-size: 28px;
-  min-block-size: 28px;
-  padding: 0;
+/* Header action icons inherit shared `.icon-button.borderless` chrome from
+   `shell.css` (FR-MAP-002); keep a transparent 1px border so toggling
+   `aria-expanded="true"` never shifts layout. */
+.map-card-icon-btn.borderless {
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--muted);
-  text-decoration: none;
-  cursor: pointer;
-  transition:
-    background-color 120ms ease,
-    color 120ms ease,
-    border-color 120ms ease;
-}
-
-@media (hover: hover) {
-  .map-card-icon-btn:hover {
-    background: var(--hover);
-    color: var(--text);
-    filter: none;
-  }
-}
-
-.map-card-icon-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 
 .map-card-icon-btn[aria-expanded="true"] {
@@ -228,11 +259,13 @@
   color: var(--text);
 }
 
-.map-card-copy-btn[data-copied] {
+.icon-button.map-card-copy-btn[data-copied],
+.icon-button.map-card-copy-btn[data-copied]:hover {
   color: var(--good);
 }
 
-.map-card-copy-btn[data-failed] {
+.icon-button.map-card-copy-btn[data-failed],
+.icon-button.map-card-copy-btn[data-failed]:hover {
   color: var(--warn);
 }
 
@@ -416,43 +449,92 @@
   fill: var(--page);
 }
 
-.map-card .map-card-recenter-btn {
+/* FR-MAP-017, FR-MAP-021, FR-MAP-022: canvas-matched floating Expand (top-right)
+   and stacked Recenter + ZoomControl islands (bottom-left), isolated strictly
+   below --z-menu (30) when inline. */
+.map-card-expand {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-end: 10px;
+  z-index: 10;
   display: inline-grid;
   place-items: center;
+  min-inline-size: 32px;
+  min-block-size: 32px;
+  inline-size: 32px;
+  block-size: 32px;
+  margin: 0;
   padding: 0;
+  border: 1px solid var(--canvas-line);
+  border-radius: var(--radius-lg);
+  background: var(--canvas-island);
+  box-shadow: var(--canvas-island-shadow);
+  color: var(--canvas-ink);
+  cursor: pointer;
 }
 
-.map-card .map-card-recenter-btn > svg {
+.map-card-bottom-controls {
+  position: absolute;
+  inset-block-end: 10px;
+  inset-inline-start: 10px;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.map-card-control-island {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  padding: 3px;
+  border: 1px solid var(--canvas-line);
+  border-radius: var(--radius-lg);
+  background: var(--canvas-island);
+  box-shadow: var(--canvas-island-shadow);
+  pointer-events: auto;
+}
+
+.map-card-recenter-btn {
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: 28px;
+  min-block-size: 28px;
+  block-size: 28px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--canvas-ink);
+  cursor: pointer;
+}
+
+.map-card-recenter-btn > svg {
   display: block;
 }
 
-/* FR-MAP-012: Theme MapLibre controls and compact attribution with design
-   tokens in both light and dark modes (zero unthemed white pills). */
-.map-card .maplibregl-ctrl-group {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  box-shadow: 0 1px 4px rgb(0 0 0 / 0.14);
-  overflow: hidden;
-}
-
-.map-card .maplibregl-ctrl-group button {
-  background-color: var(--surface);
-  color: var(--text);
-}
-
-.map-card .maplibregl-ctrl-group button + button {
-  border-block-start: 1px solid var(--border);
-}
-
 @media (hover: hover) {
-  .map-card .maplibregl-ctrl-group button:not(:disabled):hover {
-    background-color: color-mix(in srgb, var(--text) 8%, var(--surface));
+  .map-card-expand:hover,
+  .map-card-recenter-btn:hover {
+    background: var(--canvas-island-hover);
+    color: var(--canvas-ink);
     filter: none;
   }
 }
 
-.map-card .maplibregl-ctrl-group button:focus-visible,
+.map-card-expand:focus-visible,
+.map-card-recenter-btn:focus-visible {
+  outline: 2px solid var(--canvas-accent);
+  outline-offset: 1px;
+}
+
+/* FR-MAP-012: Theme MapLibre compact attribution with design tokens in both
+   light and dark modes (zero unthemed white pills, zero filter inversion). */
 .map-card .maplibregl-ctrl-attrib-button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
@@ -476,7 +558,7 @@
 }
 
 /* Draw the compact attribution info icon via a token-colored mask on ::before
-   so dark mode never applies filter: invert() to the button's focus outline. */
+   so dark mode never needs CSS filter inversion. */
 .map-card .maplibregl-ctrl-attrib-button::before {
   content: "";
   display: block;
@@ -496,22 +578,6 @@
 
 .map-card .maplibregl-ctrl-attrib a {
   color: var(--accent);
-}
-
-/* Invert only MapLibre's inner zoom icon span (never the parent button or its
-   focus outline) in dark mode. */
-@media (prefers-color-scheme: dark) {
-  :root:not(:has(> head > meta[name="color-scheme"][content="light"]))
-    .map-card
-    .maplibregl-ctrl-icon {
-    filter: invert(0.92);
-  }
-}
-
-:root:has(> head > meta[name="color-scheme"][content="dark"])
-  .map-card
-  .maplibregl-ctrl-icon {
-  filter: invert(0.92);
 }
 
 /* Offline static coordinate & place card fallback (FR-MAP-011). */
@@ -575,8 +641,28 @@
   }
 }
 
+@media (max-width: 640px), (pointer: coarse) {
+  .map-card-expand {
+    min-inline-size: 36px;
+    min-block-size: 36px;
+    inline-size: 36px;
+    block-size: 36px;
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .map-card-expand {
+    min-inline-size: 38px;
+    min-block-size: 38px;
+    inline-size: 38px;
+    block-size: 38px;
+  }
+}
+
 @media (pointer: coarse) {
   .map-card-icon-btn {
+    inline-size: 44px;
+    block-size: 44px;
     min-inline-size: 44px;
     min-block-size: 44px;
   }
@@ -597,7 +683,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .map-card-icon-btn,
   .map-card-source-link,
   .map-card-copy-status {
     transition: none;
@@ -605,22 +690,44 @@
 }
 
 @media (forced-colors: active) {
-  .map-card[data-map-selected],
-  .page-block-content:not([data-in-selection]) > .map-card[data-map-selected] {
+  .map-card:not(.expanded)[data-map-selected],
+  .page-block-content:not([data-in-selection])
+    > .map-card-slot
+    > .map-card:not(.expanded)[data-map-selected] {
     border-color: Highlight;
     outline: 2px solid Highlight;
     outline-offset: -2px;
     box-shadow: none;
   }
 
-  .map-card[data-map-selected]::after {
+  .page-block-content[data-in-selection] .map-card:not(.expanded),
+  .page-block-content[data-in-selection]
+    .map-card:not(.expanded)[data-map-selected] {
+    border-color: CanvasText;
+    outline: none;
+    box-shadow: none;
+  }
+
+  .map-card:not(.expanded)[data-map-selected]::after {
     display: none;
   }
 
-  .map-card-icon-btn:focus-visible,
+  .map-card-expand,
+  .map-card-control-island {
+    border-color: ButtonBorder;
+    background: Canvas;
+    color: ButtonText;
+    box-shadow: none;
+  }
+
+  .map-card-icon-btn[aria-expanded="true"] {
+    border-color: Highlight;
+  }
+
   .map-card-source-link:focus-visible,
+  .map-card-expand:focus-visible,
+  .map-card-recenter-btn:focus-visible,
   .map-card .maplibregl-canvas:focus-visible,
-  .map-card .maplibregl-ctrl-group button:focus-visible,
   .map-card .maplibregl-ctrl-attrib-button:focus-visible {
     outline-color: Highlight;
   }

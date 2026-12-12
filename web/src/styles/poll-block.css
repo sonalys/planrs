@@ -255,38 +255,8 @@ button.poll-voter-avatar:focus-visible,
   color: var(--muted);
 }
 
-/* Icon action buttons. */
-.poll-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  min-inline-size: 28px;
-  min-block-size: 28px;
-  padding: 4px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-}
-
-@media (hover: hover) {
-  .poll-icon-btn:hover:not(:disabled) {
-    background: var(--hover);
-    color: var(--text);
-    filter: none;
-  }
-
-  .poll-icon-danger:hover:not(:disabled) {
-    color: var(--bad);
-  }
-}
-
-.poll-icon-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
+/* Icon action buttons inherit shared `.icon-button.borderless`/`.danger` chrome
+   from `shell.css`. */
 
 /* Footer summary and secondary actions. */
 .poll-footer {
@@ -592,7 +562,13 @@ button.poll-voter-avatar:focus-visible,
 
 /* Coarse pointer touch target bump (WCAG 2.5.5). */
 @media (pointer: coarse) {
-  .poll-icon-btn,
+  .poll-icon-btn {
+    inline-size: 44px;
+    block-size: 44px;
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+
   .poll-footer-btn {
     min-inline-size: 44px;
     min-block-size: 44px;
@@ -611,7 +587,6 @@ button.poll-voter-avatar:focus-visible,
   }
 
   .poll-option-label:has(> .poll-option-input:focus-visible),
-  .poll-icon-btn:focus-visible,
   .poll-footer-btn:focus-visible,
   button.poll-voter-avatar:focus-visible,
   .poll-voter-overflow:focus-visible,

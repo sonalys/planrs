@@ -384,7 +384,7 @@
             <button
               bind:this={editBtn}
               type="button"
-              class="embed-icon-btn"
+              class="icon-button borderless embed-icon-btn"
               aria-label={`Edit embed: ${displayTitle}`}
               title="Edit embed"
               onclick={startEdit}
@@ -394,7 +394,7 @@
           {/if}
 
           <a
-            class="embed-icon-btn embed-open-link"
+            class="icon-button borderless embed-icon-btn embed-open-link"
             href={value.url}
             target="_blank"
             rel="noopener noreferrer"

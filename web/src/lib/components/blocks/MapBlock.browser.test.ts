@@ -8,12 +8,17 @@ import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import MapBlock from './MapBlock.svelte'
 
 /*
- * Requirements: FR-MAP-018, FR-MAP-019, FR-MAP-020.
+ * Requirements: FR-MAP-002, FR-MAP-017, FR-MAP-018, FR-MAP-019, FR-MAP-020,
+ * FR-MAP-021, FR-MAP-022, FR-EMBED-014.
  * Real Chromium verification of canvas-matched selected blue border/halo in
  * light, dark, and forced-colors modes (suppressed under page selection),
- * focus containment without stray carets when clicking above Copy coordinates,
- * non-passive Ctrl/Meta+wheel zoom cancellation vs plain page scroll, and
- * viewport center preservation when zooming after panning away from the pin.
+ * neutral open-link icon color inside `.rich-text-content` for both MapBlock
+ * and EmbedBlock (matching edit button color, not blue `--accent`, zero hover
+ * underline), focus containment without stray carets when clicking above Copy
+ * coordinates or using shared ZoomControl, bottom-left ZoomControl + Recenter
+ * island parity with CanvasBlock, non-passive Ctrl/Meta+wheel zoom cancellation
+ * vs plain page scroll, viewport center preservation across zoom updates, and
+ * full-screen expand/collapse with map.resize() and layered Escape unwinding.
  */
 
 type EventHandler = (event?: unknown) => void
@@ -23,6 +28,7 @@ interface MockBrowserMap {
   zoom: number
   easeTo: ReturnType<typeof vi.fn>
   jumpTo: ReturnType<typeof vi.fn>
+  resize: ReturnType<typeof vi.fn>
   unproject: ReturnType<typeof vi.fn>
   getCenter: ReturnType<typeof vi.fn>
   getZoom: ReturnType<typeof vi.fn>
@@ -482,6 +488,282 @@ describe('MapBlock browser behavior (FR-MAP-018, FR-MAP-019, FR-MAP-020)', () =>
       expect(consoleErrors).toEqual([])
     } finally {
       console.error = origError
+    }
+  })
+
+  // FR-MAP-002, FR-EMBED-014: neutral open-link icon color inside `.rich-text-content` in light & dark themes (not blue `--accent`, no hover underline).
+  it('renders MapBlock and EmbedBlock open-link icons in neutral muted/text colors inside .rich-text-content without blue accent override or hover underline', async () => {
+    const textId = '0190a000-0000-7000-8000-00000000b101' as SectionId
+    const mapId = '0190a000-0000-7000-8000-00000000b102' as SectionId
+    const embedId = '0190a000-0000-7000-8000-00000000b103' as SectionId
+
+    const sections: PageSectionEntry[] = [
+      {
+        id: textId,
+        type: 'text',
+        value: '<p>Prose <a href="https://example.com/prose">link</a></p>',
+      },
+      { id: mapId, type: 'map', map: AMSTERDAM },
+      {
+        id: embedId,
+        type: 'embed',
+        embed: {
+          url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+          embedUrl: 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ',
+          provider: 'youtube',
+          title: 'Demo Video',
+        },
+      },
+    ]
+
+    const { container } = render(PageSectionsHarness, {
+      props: {
+        sections,
+        newSectionAfterKey: null,
+        pageCanWrite: true,
+        networkOnline: false,
+      },
+    })
+
+    const proseLink = await waitFor(() => {
+      const el = container.querySelector<HTMLAnchorElement>(
+        '.rich-text-content p a',
+      )
+      if (!el) throw new Error('prose link missing')
+      return el
+    })
+    const mapEditBtn = container.querySelector<HTMLButtonElement>(
+      '.map-card-edit-btn',
+    )
+    const mapOpenLink = container.querySelector<HTMLAnchorElement>(
+      '.map-card-external-link',
+    )
+    const embedEditBtn = container.querySelector<HTMLButtonElement>(
+      '.embed-card button.embed-icon-btn',
+    )
+    const embedOpenLink = container.querySelector<HTMLAnchorElement>(
+      '.embed-card a.embed-open-link',
+    )
+    if (!mapEditBtn || !mapOpenLink || !embedEditBtn || !embedOpenLink) {
+      throw new Error('card action controls missing')
+    }
+
+    // Confirm both blocks really live inside `.rich-text-content` where prose link rules apply.
+    expect(mapOpenLink.closest('.rich-text-content')).not.toBeNull()
+    expect(embedOpenLink.closest('.rich-text-content')).not.toBeNull()
+
+    for (const scheme of ['light', 'dark'] as const) {
+      setColorSchemeMeta(scheme)
+      const accentColor = getComputedStyle(proseLink).color
+      const mapEditColor = getComputedStyle(mapEditBtn).color
+      const mapOpenStyle = getComputedStyle(mapOpenLink)
+      const embedEditColor = getComputedStyle(embedEditBtn).color
+      const embedOpenStyle = getComputedStyle(embedOpenLink)
+
+      expect(mapOpenStyle.color, `map ${scheme}`).toBe(mapEditColor)
+      expect(mapOpenStyle.color, `map ${scheme} not accent`).not.toBe(accentColor)
+      expect(mapOpenStyle.textDecorationLine, `map ${scheme}`).toBe('none')
+
+      expect(embedOpenStyle.color, `embed ${scheme}`).toBe(embedEditColor)
+      expect(embedOpenStyle.color, `embed ${scheme} not accent`).not.toBe(
+        accentColor,
+      )
+      expect(embedOpenStyle.textDecorationLine, `embed ${scheme}`).toBe('none')
+
+      // Verify hover keeps text-decoration: none (never re-introduces prose link underline).
+      await userEvent.hover(mapOpenLink)
+      expect(
+        getComputedStyle(mapOpenLink).textDecorationLine,
+        `map hover ${scheme}`,
+      ).toBe('none')
+      await userEvent.hover(embedOpenLink)
+      expect(
+        getComputedStyle(embedOpenLink).textDecorationLine,
+        `embed hover ${scheme}`,
+      ).toBe('none')
+
+      // Verify `.map-card-copy-btn[data-copied]` preserves `--good` semantic color while hovered (FR-MAP-002).
+      const mapCopyBtn = container.querySelector<HTMLButtonElement>(
+        '.map-card-copy-btn',
+      )
+      if (!mapCopyBtn) throw new Error('map copy button missing')
+      mapCopyBtn.setAttribute('data-copied', 'true')
+      await userEvent.hover(mapCopyBtn)
+      const goodProbe = document.createElement('span')
+      goodProbe.style.color = 'var(--good)'
+      document.body.append(goodProbe)
+      const expectedGoodColor = getComputedStyle(goodProbe).color
+      goodProbe.remove()
+      await waitFor(() =>
+        expect(
+          getComputedStyle(mapCopyBtn).color,
+          `map copy hovered [data-copied] ${scheme}`,
+        ).toBe(expectedGoodColor),
+      )
+      mapCopyBtn.removeAttribute('data-copied')
+    }
+  })
+
+  // FR-MAP-017, FR-MAP-020, FR-MAP-021, FR-MAP-022: shared ZoomControl island parity with CanvasBlock, panned-center preservation on click, and full-screen expand/collapse.
+  it('matches CanvasBlock bottom-left ZoomControl island, preserves panned center on zoom clicks, and expands/collapses full screen cleanly', async () => {
+    const canvasId = '0190a000-0000-7000-8000-00000000c101' as SectionId
+    const mapId = '0190a000-0000-7000-8000-00000000c102' as SectionId
+    const sections: PageSectionEntry[] = [
+      { id: canvasId, type: 'canvas', height: 240 },
+      { id: mapId, type: 'map', map: { ...AMSTERDAM } },
+    ]
+
+    const { container } = render(PageSectionsHarness, {
+      props: {
+        sections,
+        newSectionAfterKey: null,
+        pageCanWrite: true,
+        realCanvas: true,
+        networkOnline: true,
+      },
+    })
+
+    await waitFor(
+      () => {
+        expect(container.querySelector('.canvas-zoom.is-island')).not.toBeNull()
+        expect(container.querySelector('.map-card-zoom.is-island')).not.toBeNull()
+        expect(mockMaps).toHaveLength(1)
+      },
+      { timeout: 5000 },
+    )
+
+    const mapInstance = mockMaps[0]
+    const canvasZoom = container.querySelector<HTMLElement>('.canvas-zoom')
+    const mapZoom = container.querySelector<HTMLElement>('.map-card-zoom')
+    const mapCard = container.querySelector<HTMLElement>('article.map-card')
+    const mapViewport = container.querySelector<HTMLElement>('.map-card-viewport')
+    const recenterBtn = container.querySelector<HTMLButtonElement>(
+      '.map-card-recenter-btn',
+    )
+    const expandBtn = container.querySelector<HTMLButtonElement>(
+      '.map-card-expand',
+    )
+    const flowEditor = container.querySelector<HTMLElement>('.ProseMirror')
+    if (
+      !mapInstance ||
+      !canvasZoom ||
+      !mapZoom ||
+      !mapCard ||
+      !mapViewport ||
+      !recenterBtn ||
+      !expandBtn
+    ) {
+      throw new Error('required map/canvas controls missing')
+    }
+
+    // Visual island chrome matches CanvasBlock's ZoomControl (radius, shadow, bottom-left placement).
+    for (const scheme of ['light', 'dark'] as const) {
+      setColorSchemeMeta(scheme)
+      const canvasStyle = getComputedStyle(canvasZoom)
+      const mapStyle = getComputedStyle(mapZoom)
+      expect(mapStyle.borderTopLeftRadius, scheme).toBe(
+        canvasStyle.borderTopLeftRadius,
+      )
+      expect(mapStyle.boxShadow, scheme).toBe(canvasStyle.boxShadow)
+      expect(mapStyle.paddingTop, scheme).toBe(canvasStyle.paddingTop)
+    }
+    setColorSchemeMeta('light')
+
+    // Recenter island sits directly above ZoomControl in the bottom-left corner, Expand in top-right.
+    const vpBox = mapViewport.getBoundingClientRect()
+    const zoomBox = mapZoom.getBoundingClientRect()
+    const recenterBox = recenterBtn.getBoundingClientRect()
+    const expandBox = expandBtn.getBoundingClientRect()
+    expect(recenterBox.bottom).toBeLessThanOrEqual(zoomBox.top)
+    expect(zoomBox.left - vpBox.left).toBeLessThan(24)
+    expect(vpBox.bottom - zoomBox.bottom).toBeLessThan(24)
+    expect(vpBox.right - expandBox.right).toBeLessThan(24)
+    expect(expandBox.top - vpBox.top).toBeLessThan(24)
+
+    // Pan away from pin, then click ZoomControl + / Reset: preserves panned center, stays selected, never focuses ProseMirror.
+    const pannedCenter = { lat: 51.9244, lng: 4.4777 }
+    mapInstance.center = { ...pannedCenter }
+
+    const zoomInBtn = mapZoom.querySelector<HTMLButtonElement>(
+      'button[aria-label="Zoom in"]',
+    )
+    const resetZoomBtn = mapZoom.querySelector<HTMLButtonElement>(
+      'button[aria-label="Reset zoom"]',
+    )
+    if (!zoomInBtn || !resetZoomBtn) throw new Error('zoom buttons missing')
+
+    expect(resetZoomBtn.textContent?.trim()).toBe('z13')
+    await userEvent.click(zoomInBtn)
+    expect(resetZoomBtn.textContent?.trim()).toBe('z14')
+    expect(mapInstance.center).toEqual(pannedCenter)
+    expect(mapCard.hasAttribute('data-map-selected')).toBe(true)
+    expect(mapCard.contains(document.activeElement)).toBe(true)
+    expect(document.activeElement).not.toBe(flowEditor)
+
+    await userEvent.click(resetZoomBtn)
+    expect(resetZoomBtn.textContent?.trim()).toBe('z13')
+    expect(mapInstance.center).toEqual(pannedCenter)
+
+    // FR-MAP-022: Expand to full screen fills the Chromium viewport, resizes MapLibre, suppresses inline blue halo, and unwinds Escape cleanly.
+    mapInstance.resize.mockClear()
+    await userEvent.click(expandBtn)
+    await waitFor(() => {
+      expect(mapCard.classList.contains('expanded')).toBe(true)
+      const rect = mapCard.getBoundingClientRect()
+      expect(Math.round(rect.top)).toBe(0)
+      expect(Math.round(rect.left)).toBe(0)
+      expect(Math.round(rect.width)).toBe(window.innerWidth)
+      expect(Math.round(rect.height)).toBe(window.innerHeight)
+    })
+    expect(getComputedStyle(mapCard).position).toBe('fixed')
+    expect(getComputedStyle(mapCard).boxShadow).toBe('none')
+    expect(mapInstance.resize).toHaveBeenCalled()
+    expect(mapInstance.center).toEqual(pannedCenter)
+
+    // A persistent manual popover (such as the app's NoticeStack) must NOT block
+    // Escape from collapsing full screen, while an open auto popover defers first.
+    const manualNotice = document.createElement('section')
+    manualNotice.setAttribute('popover', 'manual')
+    document.body.append(manualNotice)
+    manualNotice.showPopover?.()
+
+    const autoPopover = document.createElement('div')
+    autoPopover.setAttribute('popover', 'auto')
+    document.body.append(autoPopover)
+
+    try {
+      // Open inline location editor while expanded, then open an auto popover:
+      // first Escape dismisses the auto popover only; second closes the editor;
+      // third collapses full screen even while the manual notice popover stays open.
+      const editBtn = mapCard.querySelector<HTMLButtonElement>('.map-card-edit-btn')
+      if (!editBtn) throw new Error('edit button missing')
+      await userEvent.click(editBtn)
+      await waitFor(() =>
+        expect(mapCard.querySelector('input[name="location"]')).not.toBeNull(),
+      )
+      autoPopover.showPopover?.()
+      expect(autoPopover.matches(':popover-open')).toBe(true)
+
+      await userEvent.keyboard('{Escape}')
+      await waitFor(() => expect(autoPopover.matches(':popover-open')).toBe(false))
+      expect(mapCard.querySelector('input[name="location"]')).not.toBeNull()
+      expect(mapCard.classList.contains('expanded')).toBe(true)
+
+      await userEvent.keyboard('{Escape}')
+      await waitFor(() =>
+        expect(mapCard.querySelector('input[name="location"]')).toBeNull(),
+      )
+      expect(mapCard.classList.contains('expanded')).toBe(true)
+
+      mapInstance.resize.mockClear()
+      await userEvent.keyboard('{Escape}')
+      await waitFor(() => expect(mapCard.classList.contains('expanded')).toBe(false))
+      expect(getComputedStyle(mapCard).position).toBe('relative')
+      expect(mapInstance.resize).toHaveBeenCalled()
+      expect(mapInstance.center).toEqual(pannedCenter)
+    } finally {
+      autoPopover.remove()
+      manualNotice.remove()
     }
   })
 })
