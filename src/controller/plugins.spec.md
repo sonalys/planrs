@@ -470,6 +470,13 @@ without holding the document, is
   the primary action instead, while direct navigation to
   `#/settings/plugins/store` with no store sources continues to show the Store
   empty state with `Add store source`.
+- **FR-PLUGIN-107** When an administrator views the Plugins page with no plugin
+  store source available (including while initial plugin and store-source data
+  are still loading or after removing the last store source), the system shall
+  hide the header `Refresh` control and omit the store-checking status strip,
+  showing `Refresh` once at least one store source is available and preserving
+  keyboard focus inside the Plugins page if `Refresh` or a removed store source
+  held focus when it disappeared.
 
 ## Non-functional requirements
 
@@ -535,8 +542,8 @@ without holding the document, is
   `plugin_background_state` leases), and
   `web/src/lib/components/app/plugins/*.test.ts` (transparent background
   manifest/sandbox/status UI and wildcard grant disclosure).
-- `FR-PLUGIN-002`, `004`, `023`, `030`, `031`, `058`, `064`, `080`–`087`, `092`, `097`, `100`–`106` —
-  `web/src/lib/components/app/plugins/*.test.ts`,
+- `FR-PLUGIN-002`, `004`, `023`, `030`, `031`, `058`, `064`, `080`–`087`, `092`, `097`, `100`–`107` —
+  `web/src/lib/components/app/plugins/*.test.ts` (including `PluginsTab.browser.test.ts`),
   `web/src/lib/app/plugins/plugins.svelte.test.ts`,
   `web/src/lib/api/plugins.test.ts`, `web/src/lib/api/client.test.ts`, `crates/planrs-plugins/tests/integration/{runtime,background,compat,manifest}.rs`, and `src/services/plugins/tests.rs`; running-app check: add the example index
   by URL only, verify auto-loaded store with bundled Weather icon and generic

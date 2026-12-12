@@ -14,7 +14,7 @@
    *   views) and opens a dedicated extension detail page with logs collapsed by
    *   default (FR-PLUGIN-064, FR-PLUGIN-087).
    */
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import Chip from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import TabList, { type TabItem } from '@/lib/components/common/TabList.svelte'
@@ -26,7 +26,14 @@
   import PluginInstalledCard from './PluginInstalledCard.svelte'
   import PluginStoreCard from './PluginStoreCard.svelte'
   import { FieldErrors } from './fieldErrors.svelte'
-  import type { AvailableUpdate, Installation, StoreIndex, StorePlugin } from '@/lib/api/plugins'
+  import type {
+    AvailableUpdate,
+    Installation,
+    PluginIndex,
+    StoreIndex,
+    StorePlugin,
+  } from '@/lib/api/plugins'
+  import { dialogsState } from '@/lib/app/core/dialogs.svelte'
   import type { PluginsRoute, PluginsSubTab } from '@/lib/navigation/router'
   import {
     addIndex,
@@ -92,6 +99,13 @@
 
   let tabList = $state<ReturnType<typeof TabList<SubTab>> | null>(null)
   let installView = $state<ReturnType<typeof PluginInstallView> | null>(null)
+  let pluginsHeading = $state<HTMLHeadingElement | null>(null)
+  let indexUrlInput = $state<HTMLInputElement | null>(null)
+  let refreshBtn: HTMLButtonElement | null = null
+  const sourceRemoveButtons = new Map<string, HTMLButtonElement>()
+  let restoreFocusAfterRefreshHidden = false
+  let pendingSourceFocusIndex: number | null = null
+  let mounted = true
   let returnAfterInstall = $state<PluginsRoute | null>(null)
   /** The version chosen to install, by `<index id>/<plugin id>`. */
   let chosenVersion = $state<Record<string, string>>({})
@@ -225,10 +239,44 @@
     return () => onDetailBack(null)
   })
 
-  // FR-PLUGIN-106: a store source is available once at least one configured or loaded index exists.
+  // FR-PLUGIN-106, FR-PLUGIN-107: a store source is available once at least one configured or loaded index exists.
   const hasStoreSources = $derived(
     pluginsState.indexes.length > 0 || (pluginsState.store?.length ?? 0) > 0,
   )
+
+  const refreshBusy = $derived(pluginsState.storeLoading || pluginsState.loading)
+  const refreshDisabled = $derived(refreshBusy || !online)
+
+  // FR-PLUGIN-107: preserve focus inside the Plugins view if the focused Refresh button unmounts.
+  $effect.pre(() => {
+    if (!hasStoreSources && refreshBtn && document.activeElement === refreshBtn) {
+      restoreFocusAfterRefreshHidden = true
+    }
+  })
+
+  $effect(() => {
+    if (hasStoreSources || !restoreFocusAfterRefreshHidden) return
+    restoreFocusAfterRefreshHidden = false
+    if (tabList) {
+      tabList.focusTab(activeTab)
+    } else {
+      pluginsHeading?.focus()
+    }
+  })
+
+  // FR-PLUGIN-107: after confirming store source removal, restore focus once the modal dialog unmounts.
+  $effect(() => {
+    if (dialogsState.confirmDialog !== null || pendingSourceFocusIndex === null) return
+    const removedAt = pendingSourceFocusIndex
+    pendingSourceFocusIndex = null
+    void tick().then(() => {
+      if (!mounted || dialogsState.confirmDialog !== null || activeTab !== 'sources') return
+      const nextIndex =
+        pluginsState.indexes[removedAt] ?? pluginsState.indexes[removedAt - 1] ?? null
+      const target = nextIndex ? sourceRemoveButtons.get(nextIndex.id) : indexUrlInput
+      if (target?.isConnected) target.focus()
+    })
+  })
 
   // FR-PLUGIN-105, FR-PLUGIN-106: treat an empty `store` array as unloaded when configured indexes exist.
   const storeUnloaded = $derived(
@@ -510,9 +558,12 @@
   // and check updates whenever the Plugins page opens (and reload once back online
   // if the initial visit happened while offline).
   onMount(() => {
-    if (!online || pluginsState.off) return
-    if (!pluginsState.storeLoading && !pluginsState.store) {
+    mounted = true
+    if (online && !pluginsState.off && !pluginsState.storeLoading && !pluginsState.store) {
       void loadStore()
+    }
+    return () => {
+      mounted = false
     }
   })
 
@@ -531,6 +582,33 @@
       }
     }
   })
+
+  function registerRefreshButton(node: HTMLButtonElement): () => void {
+    refreshBtn = node
+    return () => {
+      if (refreshBtn === node) refreshBtn = null
+    }
+  }
+
+  function registerSourceRemoveButton(indexId: string) {
+    return (node: HTMLButtonElement) => {
+      sourceRemoveButtons.set(indexId, node)
+      return () => {
+        if (sourceRemoveButtons.get(indexId) === node) sourceRemoveButtons.delete(indexId)
+      }
+    }
+  }
+
+  function handleRefresh(): void {
+    if (refreshDisabled) return
+    void loadPluginsPage()
+  }
+
+  function handleRemoveIndex(index: PluginIndex, rowIndex: number): void {
+    removeIndex(index, () => {
+      pendingSourceFocusIndex = rowIndex
+    })
+  }
 
   function versionKey(index: StoreIndex, plugin: StorePlugin): string {
     return `${index.id}/${plugin.id}`
@@ -669,24 +747,27 @@
   <div class="plugins-shell">
     <header class="plugins-toolbar">
       <div class="plugins-toolbar-copy">
-        <h3>Plugins</h3>
+        <h3 bind:this={pluginsHeading} tabindex="-1">Plugins</h3>
         <p class="muted small">
           Install and manage signed WebAssembly plugins from store indexes.
         </p>
       </div>
-      <button
-        type="button"
-        class="secondary small refresh-btn"
-        disabled={pluginsState.storeLoading || pluginsState.loading || !online}
-        onclick={() => void loadPluginsPage()}
-      >
-        <Icon name="refresh" size={14} />
-        <span>
-          {pluginsState.storeLoading || pluginsState.loading
-            ? 'Checking indexes and updates'
-            : 'Refresh'}
-        </span>
-      </button>
+      {#if hasStoreSources}
+        <!-- FR-PLUGIN-107, `accessibility` guide: use aria-disabled so Refresh stays focusable while busy or offline. -->
+        <button
+          {@attach registerRefreshButton}
+          type="button"
+          class="secondary small refresh-btn"
+          aria-disabled={refreshDisabled ? 'true' : undefined}
+          aria-busy={refreshBusy ? 'true' : undefined}
+          onclick={handleRefresh}
+        >
+          <Icon name="refresh" size={14} />
+          <span>
+            {refreshBusy ? 'Checking indexes and updates' : 'Refresh'}
+          </span>
+        </button>
+      {/if}
     </header>
 
     {#if pluginsState.error && (online || pluginsState.loaded || pluginsState.installations.length > 0)}
@@ -844,7 +925,7 @@
             {/each}
           </ul>
         </section>
-      {:else if pluginsState.storeLoading}
+      {:else if pluginsState.storeLoading && hasStoreSources}
         <div class="update-status-strip" data-state="checking">
           <Icon name="refresh" size={14} />
           <span class="small">Checking store indexes for plugin updates</span>
@@ -1201,6 +1282,7 @@
                   <div class="plugin-field source-url-field">
                     <label for={`${uid}-index-url`}>Store index URL</label>
                     <input
+                      bind:this={indexUrlInput}
                       id={`${uid}-index-url`}
                       name="url"
                       type="url"
@@ -1263,7 +1345,7 @@
                 <p class="settings-empty">No store indexes added yet.</p>
               {:else}
                 <ul class="source-list">
-                  {#each pluginsState.indexes as index (index.id)}
+                  {#each pluginsState.indexes as index, rowIndex (index.id)}
                     {@const loadedIndex = pluginsState.store?.find((entry) => entry.id === index.id)}
                     <li class="source-row">
                       <div class="source-row-info">
@@ -1284,9 +1366,10 @@
                         {/if}
                       </div>
                       <button
+                        {@attach registerSourceRemoveButton(index.id)}
                         type="button"
                         class="secondary small danger-text"
-                        onclick={() => removeIndex(index)}
+                        onclick={() => handleRemoveIndex(index, rowIndex)}
                       >
                         Remove{' '}<span class="visually-hidden">the index {index.name || index.url}</span>
                       </button>
@@ -1319,6 +1402,16 @@
 
   .plugins-toolbar-copy h3 {
     margin: 0;
+  }
+
+  .plugins-toolbar-copy h3:focus {
+    outline: none;
+  }
+
+  .plugins-toolbar-copy h3:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 4px;
   }
 
   .plugins-toolbar-copy p {

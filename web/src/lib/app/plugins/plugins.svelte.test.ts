@@ -599,4 +599,38 @@ describe('bundled icons and capabilities', () => {
       pluginsState.storeLoading = false
     }
   })
+
+  // FR-PLUGIN-107: removeIndex invokes onRemoved only when deletion succeeds.
+  it('invokes onRemoved callback on removeIndex success and skips it on failure', async () => {
+    const idx = {
+      id: 'idx-cb',
+      url: 'https://plugins.example.com/index.json',
+      name: 'Examples',
+      last_error: null,
+    }
+    pluginsState.indexes = [idx]
+    pluginsState.store = [{ id: 'idx-cb', url: idx.url, name: 'Examples', error: null, plugins: [] }]
+    pluginsState.error = ''
+    const onRemoved = vi.fn()
+
+    try {
+      vi.mocked(pluginsApi.removeIndex).mockRejectedValueOnce(new Error('server error'))
+      removeIndex(idx, onRemoved)
+      await runConfirm()
+      expect(onRemoved).not.toHaveBeenCalled()
+      expect(pluginsState.indexes).toEqual([idx])
+
+      vi.mocked(pluginsApi.removeIndex).mockResolvedValueOnce(undefined)
+      vi.mocked(pluginsApi.store).mockResolvedValueOnce({ indexes: [], updates: [] })
+      removeIndex(idx, onRemoved)
+      await runConfirm()
+      expect(onRemoved).toHaveBeenCalledTimes(1)
+      expect(pluginsState.indexes).toEqual([])
+    } finally {
+      pluginsState.indexes = []
+      pluginsState.store = null
+      pluginsState.error = ''
+      pluginsState.storeLoading = false
+    }
+  })
 })

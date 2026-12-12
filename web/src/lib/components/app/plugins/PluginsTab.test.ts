@@ -29,7 +29,7 @@ vi.mock('@/lib/app/plugins/pluginCatalog.svelte', () => ({
 
 import { ApiError } from '@/lib/api/client'
 import { type Installation, type StoreResponse, pluginsApi } from '@/lib/api/plugins'
-import { runConfirm } from '@/lib/app/core/dialogs.svelte'
+import { closeConfirm, runConfirm } from '@/lib/app/core/dialogs.svelte'
 import { LOG_POLL_MS, pluginsState } from '@/lib/app/plugins/plugins.svelte'
 import PluginsTab from './PluginsTab.svelte'
 
@@ -53,6 +53,9 @@ import PluginsTab from './PluginsTab.svelte'
  *   or updates available with direct Review update and Manage actions).
  * - FR-PLUGIN-106: Installed empty state hides Browse store when no store
  *   source is available (and during loading), showing Add store source instead.
+ * - FR-PLUGIN-107: Header Refresh control and store-checking strip stay hidden
+ *   while loading or when no store source is available, appear once a source
+ *   exists, and preserve focus when Refresh or a removed source disappears.
  */
 
 const SAMPLE_SVG_ICON =
@@ -1225,5 +1228,365 @@ describe('the Plugins tab', () => {
       within(storePanel).queryByRole('heading', { name: 'No plugin store sources added' }),
     ).toBeNull()
     expect(within(storePanel).getByRole('button', { name: 'Try again' })).toBeEnabled()
+  })
+
+  // FR-PLUGIN-107: hide Refresh and the store-checking strip while loading or when no store source is available
+  // (whether or not plugins are already installed), across all tabs.
+  it('hides Refresh and the store-checking strip while loading and whenever no store source is available', async () => {
+    pluginsState.indexes = []
+    pluginsState.store = null
+    pluginsState.loaded = false
+    pluginsState.loading = true
+    pluginsState.storeLoading = true
+
+    const { rerender } = render(PluginsTab, {
+      pluginsRoute: { tab: 'installed' },
+    })
+
+    // Initial loading before store sources are known must not render Refresh or the checking strip.
+    expect(
+      screen.queryByRole('button', { name: /Refresh|Checking indexes and updates/i }),
+    ).toBeNull()
+    expect(screen.queryByText('Checking store indexes for plugin updates')).toBeNull()
+
+    // Loaded with 0 sources and existing installed plugins still omits Refresh on every tab.
+    pluginsState.loaded = true
+    pluginsState.loading = false
+    pluginsState.storeLoading = false
+    pluginsState.store = []
+    await waitFor(() => {
+      expect(screen.getByRole('list', { name: 'Installed plugins' })).toBeInTheDocument()
+    })
+    expect(screen.queryByRole('button', { name: /Refresh/i })).toBeNull()
+
+    await rerender({ pluginsRoute: { tab: 'store' } })
+    expect(screen.queryByRole('button', { name: /Refresh/i })).toBeNull()
+
+    await rerender({ pluginsRoute: { tab: 'sources' } })
+    expect(screen.queryByRole('button', { name: /Refresh/i })).toBeNull()
+
+    // Loaded with 0 sources and 0 installed plugins also omits Refresh.
+    pluginsState.installations = []
+    await rerender({ pluginsRoute: { tab: 'installed' } })
+    expect(screen.queryByRole('button', { name: /Refresh/i })).toBeNull()
+  })
+
+  // FR-PLUGIN-107: Refresh appears once a store source is added, stays focusable via aria-disabled
+  // while busy/offline, disappears when the last source is removed, and restores focus cleanly.
+  it('shows Refresh once a store source exists, hides it after removing the last source, and restores focus', async () => {
+    const user = userEvent.setup()
+    pluginsState.installations = []
+    pluginsState.indexes = []
+    pluginsState.store = []
+    pluginsState.loaded = true
+    pluginsState.loading = false
+
+    const pendingFirstStore: { resolve: (value: StoreResponse) => void } = {
+      resolve: () => {},
+    }
+    vi.mocked(pluginsApi.addIndex)
+      .mockResolvedValueOnce({
+        id: 'idx-1',
+        url: 'https://plugins.example.com/index.json',
+        name: 'Examples',
+        last_error: null,
+      })
+      .mockResolvedValueOnce({
+        id: 'idx-2',
+        url: 'https://extra.example.com/index.json',
+        name: 'Extra',
+        last_error: null,
+      })
+      .mockResolvedValueOnce({
+        id: 'idx-3',
+        url: 'https://third.example.com/index.json',
+        name: 'Third',
+        last_error: null,
+      })
+    vi.mocked(pluginsApi.store).mockImplementationOnce(
+      () =>
+        new Promise<StoreResponse>((resolve) => {
+          pendingFirstStore.resolve = resolve
+        }),
+    )
+
+    const { rerender } = render(PluginsTab, {})
+    expect(screen.queryByRole('button', { name: /Refresh/i })).toBeNull()
+
+    // Add first store source; Refresh appears immediately in busy aria-disabled state.
+    await user.click(screen.getByRole('tab', { name: /Sources/ }))
+    const urlInput = screen.getByLabelText('Store index URL')
+    await user.type(urlInput, 'https://plugins.example.com/index.json')
+    await user.click(screen.getByRole('button', { name: 'Add index' }))
+
+    const checkingBtn = await screen.findByRole('button', { name: 'Checking indexes and updates' })
+    expect(checkingBtn).toHaveAttribute('aria-disabled', 'true')
+    expect(checkingBtn).toHaveAttribute('aria-busy', 'true')
+    expect(screen.getByText('Checking store indexes for plugin updates')).toBeInTheDocument()
+
+    // Clicking or pressing Enter/Space while busy keeps focus on Refresh without extra fetches.
+    const storeCallsWhileBusy = vi.mocked(pluginsApi.store).mock.calls.length
+    checkingBtn.focus()
+    expect(checkingBtn).toHaveFocus()
+    await user.click(checkingBtn)
+    await user.keyboard('{Enter} ')
+    expect(checkingBtn).toHaveFocus()
+    expect(vi.mocked(pluginsApi.store).mock.calls.length).toBe(storeCallsWhileBusy)
+
+    pendingFirstStore.resolve({
+      indexes: [
+        {
+          id: 'idx-1',
+          url: 'https://plugins.example.com/index.json',
+          name: 'Examples',
+          error: null,
+          plugins: [],
+        },
+      ],
+      updates: [],
+    })
+    const refreshBtn = await screen.findByRole('button', { name: 'Refresh' })
+    expect(refreshBtn).not.toHaveAttribute('aria-disabled')
+
+    // Offline keeps Refresh visible & focusable with aria-disabled="true" while ignoring click/Enter/Space.
+    await rerender({ online: false })
+    expect(refreshBtn).toHaveAttribute('aria-disabled', 'true')
+    refreshBtn.focus()
+    expect(refreshBtn).toHaveFocus()
+    await user.click(refreshBtn)
+    await user.keyboard('{Enter} ')
+    expect(pluginsApi.installations).not.toHaveBeenCalled()
+    await rerender({ online: true })
+
+    // Clicking Refresh retains focus during an in-flight reload and reloads installations, indexes, and store.
+    const pendingRefreshStore: { resolve: (value: StoreResponse) => void } = {
+      resolve: () => {},
+    }
+    vi.mocked(pluginsApi.installations).mockResolvedValueOnce({ secret_key: false, installations: [] })
+    vi.mocked(pluginsApi.indexes).mockResolvedValueOnce([
+      {
+        id: 'idx-1',
+        url: 'https://plugins.example.com/index.json',
+        name: 'Examples',
+        last_error: null,
+      },
+    ])
+    vi.mocked(pluginsApi.store).mockImplementationOnce(
+      () =>
+        new Promise<StoreResponse>((resolve) => {
+          pendingRefreshStore.resolve = resolve
+        }),
+    )
+    refreshBtn.focus()
+    await user.click(refreshBtn)
+    await waitFor(() => expect(pluginsApi.installations).toHaveBeenCalledTimes(1))
+    expect(pluginsApi.indexes).toHaveBeenCalledTimes(1)
+    const inFlightRefreshBtn = screen.getByRole('button', { name: 'Checking indexes and updates' })
+    expect(inFlightRefreshBtn).toHaveFocus()
+    expect(inFlightRefreshBtn).toHaveAttribute('aria-disabled', 'true')
+    expect(inFlightRefreshBtn).toHaveAttribute('aria-busy', 'true')
+    await user.keyboard('{Enter} ')
+    expect(pluginsApi.installations).toHaveBeenCalledTimes(1)
+    pendingRefreshStore.resolve({
+      indexes: [
+        {
+          id: 'idx-1',
+          url: 'https://plugins.example.com/index.json',
+          name: 'Examples',
+          error: null,
+          plugins: [],
+        },
+      ],
+      updates: [],
+    })
+    await screen.findByRole('button', { name: 'Refresh' })
+    expect(refreshBtn).toHaveFocus()
+
+    // Add a second and third store source so we can test removing middle/last rows and the final source.
+    vi.mocked(pluginsApi.store).mockResolvedValueOnce({
+      indexes: [
+        {
+          id: 'idx-1',
+          url: 'https://plugins.example.com/index.json',
+          name: 'Examples',
+          error: null,
+          plugins: [],
+        },
+        {
+          id: 'idx-2',
+          url: 'https://extra.example.com/index.json',
+          name: 'Extra',
+          error: null,
+          plugins: [],
+        },
+      ],
+      updates: [],
+    })
+    await user.type(urlInput, 'https://extra.example.com/index.json')
+    await user.click(screen.getByRole('button', { name: 'Add index' }))
+    expect(await screen.findByRole('button', { name: /Remove the index Extra/ })).toBeInTheDocument()
+
+    vi.mocked(pluginsApi.store).mockResolvedValueOnce({
+      indexes: [
+        {
+          id: 'idx-1',
+          url: 'https://plugins.example.com/index.json',
+          name: 'Examples',
+          error: null,
+          plugins: [],
+        },
+        {
+          id: 'idx-2',
+          url: 'https://extra.example.com/index.json',
+          name: 'Extra',
+          error: null,
+          plugins: [],
+        },
+        {
+          id: 'idx-3',
+          url: 'https://third.example.com/index.json',
+          name: 'Third',
+          error: null,
+          plugins: [],
+        },
+      ],
+      updates: [],
+    })
+    await user.type(urlInput, 'https://third.example.com/index.json')
+    await user.click(screen.getByRole('button', { name: 'Add index' }))
+    expect(await screen.findByRole('button', { name: /Remove the index Third/ })).toBeInTheDocument()
+
+    // Cancelling removal keeps Refresh visible and all sources intact.
+    await user.click(screen.getByRole('button', { name: /Remove the index Examples/ }))
+    closeConfirm()
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument()
+
+    // Removing the trailing row (index 2 of 3) focuses the previous row's Remove button (Extra).
+    vi.mocked(pluginsApi.removeIndex).mockResolvedValueOnce(undefined)
+    vi.mocked(pluginsApi.store).mockResolvedValueOnce({
+      indexes: [
+        {
+          id: 'idx-1',
+          url: 'https://plugins.example.com/index.json',
+          name: 'Examples',
+          error: null,
+          plugins: [],
+        },
+        {
+          id: 'idx-2',
+          url: 'https://extra.example.com/index.json',
+          name: 'Extra',
+          error: null,
+          plugins: [],
+        },
+      ],
+      updates: [],
+    })
+    await user.click(screen.getByRole('button', { name: /Remove the index Third/ }))
+    await runConfirm()
+    const extraRemoveBtn = screen.getByRole('button', { name: /Remove the index Extra/ })
+    await waitFor(() => expect(extraRemoveBtn).toHaveFocus())
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument()
+
+    // Removing the first of two remaining sources focuses the next source's Remove button (Extra).
+    vi.mocked(pluginsApi.removeIndex).mockResolvedValueOnce(undefined)
+    vi.mocked(pluginsApi.store).mockResolvedValueOnce({
+      indexes: [
+        {
+          id: 'idx-2',
+          url: 'https://extra.example.com/index.json',
+          name: 'Extra',
+          error: null,
+          plugins: [],
+        },
+      ],
+      updates: [],
+    })
+    await user.click(screen.getByRole('button', { name: /Remove the index Examples/ }))
+    await runConfirm()
+    const remainingRemoveBtn = screen.getByRole('button', { name: /Remove the index Extra/ })
+    await waitFor(() => expect(remainingRemoveBtn).toHaveFocus())
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument()
+
+    // Removing the last store source hides Refresh immediately and focuses the Store index URL input.
+    vi.mocked(pluginsApi.removeIndex).mockResolvedValueOnce(undefined)
+    vi.mocked(pluginsApi.store).mockResolvedValueOnce({ indexes: [], updates: [] })
+    await user.click(remainingRemoveBtn)
+    await runConfirm()
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('button', { name: /Refresh|Checking indexes and updates/i }),
+      ).toBeNull()
+    })
+    expect(screen.queryByText('Checking store indexes for plugin updates')).toBeNull()
+    await waitFor(() => expect(urlInput).toHaveFocus())
+  })
+
+  // FR-PLUGIN-107: if Refresh itself holds focus when store sources vanish, focus moves cleanly inside Plugins.
+  it('moves focus to the active tab or Plugins heading when a focused Refresh button disappears', async () => {
+    const user = userEvent.setup()
+    pluginsState.loaded = true
+    pluginsState.indexes = [
+      { id: 'idx-1', url: 'https://plugins.example.com/index.json', name: 'Examples', last_error: null },
+    ]
+    pluginsState.store = [
+      {
+        id: 'idx-1',
+        url: 'https://plugins.example.com/index.json',
+        name: 'Examples',
+        error: null,
+        plugins: [],
+      },
+    ]
+
+    const { rerender } = render(PluginsTab, {
+      pluginsRoute: { tab: 'installed' },
+    })
+
+    // Focus and activate Refresh; server reports all store sources were removed elsewhere.
+    const refreshBtn = screen.getByRole('button', { name: 'Refresh' })
+    refreshBtn.focus()
+    expect(refreshBtn).toHaveFocus()
+
+    vi.mocked(pluginsApi.installations).mockResolvedValueOnce({
+      secret_key: false,
+      installations: pluginsState.installations,
+    })
+    vi.mocked(pluginsApi.indexes).mockResolvedValueOnce([])
+    vi.mocked(pluginsApi.store).mockResolvedValueOnce({ indexes: [], updates: [] })
+
+    await user.click(refreshBtn)
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /Refresh/i })).toBeNull()
+    })
+    expect(screen.getByRole('tab', { name: /^Installed/ })).toHaveFocus()
+
+    // On a nested plugin detail view (no TabList), focus falls back to the Plugins heading.
+    pluginsState.indexes = [
+      { id: 'idx-1', url: 'https://plugins.example.com/index.json', name: 'Examples', last_error: null },
+    ]
+    pluginsState.store = [
+      {
+        id: 'idx-1',
+        url: 'https://plugins.example.com/index.json',
+        name: 'Examples',
+        error: null,
+        plugins: [],
+      },
+    ]
+    await rerender({
+      pluginsRoute: { tab: 'installed', id: 'a' },
+    })
+    const detailRefreshBtn = screen.getByRole('button', { name: 'Refresh' })
+    detailRefreshBtn.focus()
+    expect(detailRefreshBtn).toHaveFocus()
+
+    pluginsState.indexes = []
+    pluginsState.store = []
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /Refresh/i })).toBeNull()
+    })
+    expect(screen.getByRole('heading', { name: 'Plugins', level: 3 })).toHaveFocus()
   })
 })
