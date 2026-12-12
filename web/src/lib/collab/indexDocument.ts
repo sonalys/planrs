@@ -37,8 +37,8 @@ export interface NewFolder {
   before?: string | null
 }
 
-/** What a folder's block may change in place. */
-export type FolderChange = Partial<Pick<FolderBlock, 'name' | 'icon'>>
+/** What a folder's block may change in place (DR-0101: emojis live in `name`). */
+export type FolderChange = Partial<Pick<FolderBlock, 'name'>>
 
 /**
  * The update, unless it adds and deletes nothing, as the core encodes a
@@ -106,14 +106,13 @@ export function seedIndex(document: WasmCrdtDocument): Uint8Array[] {
   const root: FolderBlock = {
     id: uuidv7(),
     type: 'folder',
-    name: 'Workspace',
-    icon: '🏠',
+    name: '🏠 Workspace',
     filter: { folder: WORKSPACE_FOLDER_KEY },
   }
   const updates = addFolders(document, [
     { block: root, parent: null },
-    ...SEEDED_FOLDERS.map(({ name, icon }) => ({
-      block: newFolderBlock(root.filter, name, icon),
+    ...SEEDED_FOLDERS.map((name) => ({
+      block: newFolderBlock(root.filter, name),
       parent: root.id,
     })),
   ])
@@ -133,7 +132,7 @@ export function seedIndex(document: WasmCrdtDocument): Uint8Array[] {
  */
 export function addWorkspaceFolders(
   document: WasmCrdtDocument,
-  folders: ReadonlyArray<{ name: string; icon: string }>,
+  folders: readonly string[],
 ): Uint8Array[] {
   const tree = readIndex(document)
   const workspace = workspaceFolderOf(tree.nodes)
@@ -141,9 +140,9 @@ export function addWorkspaceFolders(
   return addFolders(
     document,
     folders
-      .filter(({ name }) => workspaceChildKey(tree, name) === null)
-      .map(({ name, icon }) => ({
-        block: newFolderBlock(workspace.filter, name, icon),
+      .filter((name) => workspaceChildKey(tree, name) === null)
+      .map((name) => ({
+        block: newFolderBlock(workspace.filter, name),
         parent: workspace.id,
       })),
   )
@@ -174,9 +173,9 @@ export function addFolders(
 }
 
 /**
- * Renames a folder or changes its icon. Writes nothing when the document no
- * longer shows the folder, so a folder someone removed stays removed
- * (FR-INDEX-017).
+ * Renames a folder (including its inline emoji). Writes nothing when the
+ * document no longer shows the folder, so a folder someone removed stays
+ * removed (FR-INDEX-017).
  */
 export function updateFolder(
   document: WasmCrdtDocument,

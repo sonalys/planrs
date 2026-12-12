@@ -25,7 +25,6 @@ function folder(overrides: Partial<ResolvedFolder> = {}): ResolvedFolder {
     id: 'workspace',
     blockId: 'workspace',
     name: 'Workspace',
-    icon: '🏠',
     depth: 0,
     filter: { folder: 'workspace' },
     pages: [],
@@ -103,6 +102,7 @@ function props(
     openContextMenu: handler,
     openFolderContextMenu: handler,
     openFolderIconPicker: handler,
+    openPageIconPicker: handler,
     openPageContextMenu: handler,
     openSettings: handler,
     onSignOut: handler,
@@ -421,6 +421,175 @@ describe('Sidebar', () => {
       localStorage.clear()
       setThemePreference('system')
     }
+  })
+
+  // FR-SIDEBAR-089
+  it('renders sibling clickable emoji buttons for writable pages and admin folders with no nested buttons', async () => {
+    const writablePage = tryDocumentId('0190a000-0000-7000-8000-000000000041')
+    const plainPage = tryDocumentId('0190a000-0000-7000-8000-000000000042')
+    const readOnlyPage = tryDocumentId('0190a000-0000-7000-8000-000000000043')
+    if (!writablePage || !plainPage || !readOnlyPage) {
+      throw new Error('invalid test ids')
+    }
+    const openFolderIconPicker = vi.fn()
+    const openPageIconPicker = vi.fn()
+    const handleFolderClick = vi.fn()
+    const handlePageClick = vi.fn()
+    const titles: Record<string, string> = {
+      [writablePage]: '🚀 Launch checklist',
+      [plainPage]: 'Plain notes',
+      [readOnlyPage]: '🔒 Read-only notes',
+    }
+    const projectsFolder = folder({
+      id: 'projects',
+      name: '🚀 Projects',
+      pages: [
+        { id: writablePage } as DocumentSummary,
+        { id: plainPage } as DocumentSummary,
+        { id: readOnlyPage } as DocumentSummary,
+      ],
+    })
+    const plainFolder = folder({
+      id: 'plain',
+      name: 'Plain folder',
+    })
+    const rows = [
+      { kind: 'folder' as const, id: 'projects', depth: 0, folder: projectsFolder },
+      {
+        kind: 'page' as const,
+        id: writablePage,
+        depth: 1,
+        folderId: 'projects',
+        page: { id: writablePage, deleted_at: null } as DocumentSummary,
+      },
+      {
+        kind: 'page' as const,
+        id: plainPage,
+        depth: 1,
+        folderId: 'projects',
+        page: { id: plainPage, deleted_at: null } as DocumentSummary,
+      },
+      {
+        kind: 'page' as const,
+        id: readOnlyPage,
+        depth: 1,
+        folderId: 'projects',
+        page: { id: readOnlyPage, deleted_at: null } as DocumentSummary,
+      },
+      { kind: 'folder' as const, id: 'plain', depth: 0, folder: plainFolder },
+    ]
+
+    const { container, unmount } = render(
+      Sidebar,
+      props({
+        isAdmin: true,
+        sidebarRows: rows,
+        canWriteReference: (id) => id !== readOnlyPage,
+        pageTitle: (id) => titles[id] ?? 'Page',
+        openFolderIconPicker,
+        openPageIconPicker,
+        handleFolderClick,
+        handlePageClick,
+      }),
+    )
+
+    // No button or interactive role may be nested inside another button.
+    expect(container.querySelector('button button')).toBeNull()
+    expect(container.querySelector('[role="button"] button')).toBeNull()
+
+    // Admin folder with leading emoji exposes a clickable emoji trigger.
+    const folderEmoji = screen.getByRole('button', {
+      name: 'Change emoji for 🚀 Projects',
+    })
+    expect(folderEmoji).toHaveTextContent('🚀')
+    await userEvent.click(folderEmoji)
+    expect(openFolderIconPicker).toHaveBeenCalledOnce()
+    expect(handleFolderClick).not.toHaveBeenCalled()
+
+    // Plain folder renders no emoji button.
+    expect(
+      screen.queryByRole('button', { name: 'Change emoji for Plain folder' }),
+    ).toBeNull()
+
+    // Writable page with leading emoji exposes a clickable emoji trigger.
+    const pageEmoji = screen.getByRole('button', {
+      name: 'Change emoji for 🚀 Launch checklist',
+    })
+    expect(pageEmoji).toHaveTextContent('🚀')
+    await userEvent.click(pageEmoji)
+    expect(openPageIconPicker).toHaveBeenCalledOnce()
+    expect(handlePageClick).not.toHaveBeenCalled()
+
+    // Plain page renders no emoji button.
+    expect(
+      screen.queryByRole('button', { name: 'Change emoji for Plain notes' }),
+    ).toBeNull()
+    unmount()
+
+    // Non-admin member: no folder emoji button, no read-only page emoji button,
+    // still clickable on writable page with leading emoji.
+    const member = render(
+      Sidebar,
+      props({
+        isAdmin: false,
+        sidebarRows: rows,
+        canWriteReference: (id) => id === writablePage,
+        pageTitle: (id) => titles[id] ?? 'Page',
+        openFolderIconPicker,
+        openPageIconPicker,
+      }),
+    )
+    expect(
+      screen.queryByRole('button', { name: 'Change emoji for 🚀 Projects' }),
+    ).toBeNull()
+    expect(
+      screen.queryByRole('button', {
+        name: 'Change emoji for 🔒 Read-only notes',
+      }),
+    ).toBeNull()
+    expect(
+      screen.getByRole('button', {
+        name: 'Change emoji for 🚀 Launch checklist',
+      }),
+    ).toBeVisible()
+    member.unmount()
+
+    // Guest: no emoji triggers anywhere.
+    render(
+      Sidebar,
+      props({
+        session: null,
+        publicMode: true,
+        isAdmin: false,
+        sidebarRows: rows,
+        canWriteReference: () => false,
+        pageTitle: (id) => titles[id] ?? 'Page',
+        openFolderIconPicker,
+        openPageIconPicker,
+      }),
+    )
+    expect(
+      screen.queryByRole('button', { name: /^Change emoji for/ }),
+    ).toBeNull()
+  })
+
+  // FR-SIDEBAR-090
+  it('pre-fills new folder creation with editable "📁 " text and no separate icon element', () => {
+    const { container } = render(
+      Sidebar,
+      props({
+        isAdmin: true,
+        sidebarRows: [
+          { kind: 'new-folder', id: 'new', depth: 1, parentId: 'workspace' },
+        ],
+      }),
+    )
+    expect(container.querySelector('.page-list-icon')).toBeNull()
+    const input = screen.getByRole('textbox', {
+      name: 'New folder name',
+    }) as HTMLInputElement
+    expect(input.value).toBe('📁 ')
+    expect(input.selectionStart).toBe('📁 '.length)
   })
 })
 

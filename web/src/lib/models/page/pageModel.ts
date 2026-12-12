@@ -36,28 +36,60 @@ function firstGrapheme(value: string): string {
 const EMOJI_GRAPHEME =
   /^(?:\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}]{2}|[#*0-9]\uFE0F?\u20E3)/u
 
-function normalizeIcon(value: unknown): string {
-  if (typeof value !== 'string' || value.trim() === '') return '📄'
-  return firstGrapheme(value.trim()) || '📄'
+/**
+ * Leading emoji grapheme of a document or folder title, or `null` when the
+ * title does not start with an emoji (FR-ASSISTIVE-017, FR-ASSISTIVE-021,
+ * DR-0101). Rejects explicit text-presentation sequences (`\uFE0E`).
+ */
+export function leadingEmoji(value: string): string | null {
+  const lead = firstGrapheme(value)
+  if (!lead || lead.includes('\uFE0E') || !EMOJI_GRAPHEME.test(lead)) {
+    return null
+  }
+  return lead
 }
 
-export function splitPageName(name: string): { icon: string; title: string } {
-  const lead = firstGrapheme(name)
-  if (!lead || !EMOJI_GRAPHEME.test(lead)) {
-    return { icon: '📄', title: name.trim() }
+export interface TitleEmojiParts {
+  emoji: string | null
+  separator: string
+  text: string
+}
+
+/**
+ * Split a document or folder title into its optional leading emoji grapheme,
+ * the horizontal whitespace immediately after it, and the remaining text.
+ * Never fabricates a default emoji when none is present (FR-ASSISTIVE-021,
+ * DR-0101): `emoji + separator + text === value` when `emoji` is non-null.
+ */
+export function splitTitleEmoji(value: string): TitleEmojiParts {
+  const emoji = leadingEmoji(value)
+  if (!emoji) {
+    return { emoji: null, separator: '', text: value }
   }
+  const after = value.slice(emoji.length)
+  const sepMatch = after.match(/^[ \t]+/)
+  const separator = sepMatch ? sepMatch[0] : ''
   return {
-    icon: lead,
-    title: name.slice(lead.length).replace(/^\s+/, ''),
+    emoji,
+    separator,
+    text: after.slice(separator.length),
   }
 }
 
-export function pageNameWithIcon(name: string, icon: string): string {
-  const title = splitPageName(name).title.trim()
-  return `${normalizeIcon(icon)} ${title}`.trim()
+/**
+ * Replace, prepend, or remove a title's leading emoji (FR-ASSISTIVE-021,
+ * DR-0101). Passing an empty string removes any leading emoji without
+ * substituting a default.
+ */
+export function setTitleEmoji(title: string, emoji: string): string {
+  const { text } = splitTitleEmoji(title.trim())
+  const cleanText = text.trim()
+  const nextEmoji = leadingEmoji(emoji.trim())
+  if (!nextEmoji) return cleanText
+  return cleanText === '' ? nextEmoji : `${nextEmoji} ${cleanText}`
 }
 
-export function normalizeFolderIcon(value: unknown): string {
-  if (typeof value !== 'string' || value.trim() === '') return '📁'
-  return firstGrapheme(value.trim()) || '📁'
+/** Title text with any leading emoji and surrounding whitespace stripped. */
+export function stripLeadingEmoji(title: string): string {
+  return splitTitleEmoji(title.trim()).text.trim()
 }

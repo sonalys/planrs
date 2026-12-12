@@ -3,6 +3,7 @@
   import Icon from '@/lib/components/common/Icon.svelte'
   import type { ContextTarget } from '@/lib/models/workspace/contextTarget'
   import type { EmojiTarget } from '@/lib/app/core/emojiDrawer.svelte'
+  import { leadingEmoji } from '@/lib/models/page/pageModel'
   import { findFolderById, type ResolvedFolder } from '@/lib/models/workspace/folders'
   import type { DocumentId } from '@/lib/models/ids'
   import type { IndexTree } from '@/lib/models/workspace/indexTree'
@@ -29,6 +30,7 @@
     canWriteReference: (id: DocumentId | null | undefined) => boolean
     canSharePage: (id: DocumentId) => boolean
     offlinePolicyFor: (id: DocumentId) => OfflinePagePolicy
+    pageTitle: (id: DocumentId) => string
     onClose: () => void
     onStartPageRename: (id: DocumentId) => void
     onOpenIconPicker: (
@@ -75,6 +77,7 @@
     canWriteReference,
     canSharePage,
     offlinePolicyFor,
+    pageTitle,
     onClose,
     onStartPageRename,
     onOpenIconPicker,
@@ -183,6 +186,7 @@
       </button>
     {/if}
     {#if pageWritable}
+      {@const hasPageEmoji = leadingEmoji(pageTitle(target.pageId)) !== null}
       <button
         role="menuitem"
         onclick={() => {
@@ -194,7 +198,7 @@
         }}
       >
         <Icon name="palette" />
-        Change icon
+        {hasPageEmoji ? 'Change emoji' : 'Add emoji'}
       </button>
     {/if}
     {#if canCreatePageHere}
@@ -378,6 +382,7 @@
       </button>
     {/if}
     {#if isAdmin}
+      {@const hasFolderEmoji = leadingEmoji(folder?.name ?? '') !== null}
       <button
         role="menuitem"
         onclick={() => {
@@ -389,7 +394,7 @@
         }}
       >
         <Icon name="palette" />
-        Change icon
+        {hasFolderEmoji ? 'Change emoji' : 'Add emoji'}
       </button>
     {/if}
     {#if canNewPage}

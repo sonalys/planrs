@@ -82,4 +82,30 @@ describe('createEmojiDrawer', () => {
     opener.remove()
     other.remove()
   })
+
+  // FR-ASSISTIVE-021
+  it('restores focus to fallbackOpener when removing an emoji unmounts the original trigger', () => {
+    const drawer = createEmojiDrawer()
+    const emojiTrigger = document.createElement('button')
+    const titleInput = document.createElement('input')
+    const pickerButton = document.createElement('button')
+    document.body.append(emojiTrigger, titleInput, pickerButton)
+
+    drawer.openFor(
+      emojiTrigger,
+      { kind: 'page', pageId: 'page-1' as DocumentId, mode: 'leading' },
+      titleInput,
+    )
+    pickerButton.focus()
+    drawer.take()
+    expect(document.activeElement).toBe(emojiTrigger)
+
+    // Simulate removing the leading emoji, which unmounts emojiTrigger.
+    emojiTrigger.remove()
+    drawer.ensureFocusRestored()
+    expect(document.activeElement).toBe(titleInput)
+
+    titleInput.remove()
+    pickerButton.remove()
+  })
 })

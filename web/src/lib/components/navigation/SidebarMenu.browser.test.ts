@@ -43,7 +43,7 @@ describe('touch sidebar row menu', () => {
     const menu = await screen.findByRole('menu', { name: 'Item actions' })
     const options = screen.getAllByRole('menuitem')
     expect(options.map((option) => option.textContent?.trim())).toEqual([
-      'Change icon',
+      'Change emoji',
       'Rename page',
       'Move to trash',
     ])
@@ -73,7 +73,7 @@ describe('touch sidebar row menu', () => {
     const backdrop = screen.getByRole('button', {
       name: 'Close context menu',
     })
-    const option = screen.getByRole('menuitem', { name: 'Change icon' })
+    const option = screen.getByRole('menuitem', { name: 'Change emoji' })
 
     expect(topElementAt(option)?.closest('[role="menuitem"]')).toBe(option)
     expect(topElementAt(option)).not.toBe(backdrop)

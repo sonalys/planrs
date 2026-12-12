@@ -387,8 +387,7 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
     const folder: ResolvedFolder = {
       id: folderId,
       blockId: folderId,
-      name: 'Engineering',
-      icon: '🛠',
+      name: '🛠 Engineering',
       depth: 0,
       filter: { folder: WORKSPACE_FOLDER_KEY },
       pages: [],
@@ -445,9 +444,10 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
           label: item.label,
         })),
       ).toEqual([
-        { id: `folder:${folderId}`, label: 'Engineering' },
+        { id: `folder:${folderId}`, label: '🛠 Engineering' },
         { id: `page:${PUBLIC_PAGE}`, label: 'All features' },
       ])
+      expect(routingState.breadcrumbItems[0]?.icon).toBeUndefined()
 
       // Legacy `/w/.../p/.../s/...` and bare `/p/<page>/<block>` hashes are ignored.
       restoreFocus.mockClear()

@@ -78,8 +78,8 @@ async function duplicatePage(
   const sourceTitle =
     typeof sourceSnapshot.properties.title === 'string'
       ? sourceSnapshot.properties.title
-      : (documentsState.pageTitles[id] ?? '📄 Untitled')
-  const baseTitle = sourceTitle.trim() || '📄 Untitled'
+      : (documentsState.pageTitles[id] ?? 'Untitled')
+  const baseTitle = sourceTitle.trim() || 'Untitled'
   const copyTitle = `${baseTitle} copy`
   // FR-DOC-011, DR-0060 stage 4: copy the page as a single document clone
   // (checklists, tables, and canvas objects live inside the page CRDT).
@@ -108,7 +108,7 @@ async function duplicatePage(
   ]
   documentsState.pageTitles = {
     ...documentsState.pageTitles,
-    [plan.rootId]: copyTitle || '📄 Untitled',
+    [plan.rootId]: copyTitle || 'Untitled',
   }
   // FR-PROP-071, FR-TABLE-109: the copy's readers may read the thumbnails of
   // the links in the properties and table row cells copied from its source.
@@ -181,7 +181,7 @@ async function cloneFolderSubtree(
   name: string,
   added: NewFolder[],
 ): Promise<boolean> {
-  const block = newFolderBlock(parent.filter, name, source.icon)
+  const block = newFolderBlock(parent.filter, name)
   added.push({ block, parent: parent.blockId })
   let imagesShared = true
   for (const page of source.pages) {

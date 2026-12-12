@@ -3,10 +3,11 @@
 
   interface Props {
     drawer: EmojiDrawer
+    showRemove?: boolean
     onpick: (emoji: string) => void
   }
 
-  let { drawer, onpick }: Props = $props()
+  let { drawer, showRemove = true, onpick }: Props = $props()
 </script>
 
 {#if drawer.open}
@@ -15,6 +16,7 @@
     <EmojiPicker
       x={open.x}
       y={open.y}
+      {showRemove}
       onpick={onpick}
       onclose={() => drawer.close()}
     />

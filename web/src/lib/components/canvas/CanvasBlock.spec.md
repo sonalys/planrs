@@ -912,11 +912,10 @@ style panel for the selection, and zoom controls in a corner.
   confirmation disabled; the form, Data tab, and linked-object badge shall
   state that linked properties stay in sync with the page and update it when
   writable.
-- **FR-CANVAS-212** When a writer edits a canvas object's text that is linked
-  to a page's title (`FR-CANVAS-052`), the editor shall edit the title text
-  without exposing the page's leading icon emoji, and storing the edit shall
-  keep that page's icon intact; clicking a linked object's link badge shall
-  open the linked page.
+- **FR-CANVAS-212** *(amended by `FR-CANVAS-245`, DR-0101)* Clicking a linked
+  object's link badge shall open the linked page. (The earlier leading-emoji
+  stripping clause when editing a linked page title is superseded by
+  `FR-CANVAS-245`.)
 - **FR-CANVAS-213** When a writer adds an empty link object from the Insert
   menu (`FR-CANVAS-173`, `FR-CANVAS-180`), the system shall move keyboard
   focus into its address field once it is drawn; at narrow frame widths down
@@ -1037,6 +1036,10 @@ style panel for the selection, and zoom controls in a corner.
   remap canvas objects, arrows, and nested checklist or table blocks directly
   from the page document's blocks without creating or subscribing to canvas
   object documents.
+- **FR-CANVAS-245** (DR-0101, amends `FR-CANVAS-212`) When a writer edits a
+  canvas object's text that is linked to a page's `title` (`FR-CANVAS-052`),
+  the editor shall expose and store the full title string including any leading
+  emoji directly without stripping or re-prepending an emoji prefix.
 
 ## Non-functional requirements
 
@@ -1503,12 +1506,12 @@ style panel for the selection, and zoom controls in a corner.
   and y kept, offers the button disabled at 100%, and offers none for a
   shape.
 - `FR-CANVAS-208`, `FR-CANVAS-209`, `FR-CANVAS-210`, `FR-CANVAS-212`,
-  `FR-CANVAS-214`, `FR-CANVAS-215`, `FR-CANVAS-217` — `CanvasBlock.test.ts`
+  `FR-CANVAS-214`, `FR-CANVAS-215`, `FR-CANVAS-217`, `FR-CANVAS-245` — `CanvasBlock.test.ts`
   covers collapsing/reopening the Next object style panel, hiding inapplicable
   style controls for Text/Ellipse/Diamond, moving focus into the Properties
   editor and dismissing it with Escape from inside the panel, positioning it
   below the toolbar and clear of the selected shape, editing a linked page
-  title without exposing its leading emoji icon while preserving it on save,
+  title directly with its full string including any leading emoji (`FR-CANVAS-245`),
   clicking the linked badge (`href="#/p/..."`) with descriptive `aria-label`
   and `title`, cancelling pending Text-tool creation editing when switching
   tools, clearing stale manual dots on arrow re-attachment to another shape

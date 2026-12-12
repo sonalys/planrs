@@ -49,7 +49,6 @@ function folder(id: string, name: string): FolderBlock {
     id,
     type: 'folder',
     name,
-    icon: '📁',
     filter: { folder: `${WORKSPACE_FOLDER_KEY}/${id}` },
   }
 }
@@ -79,7 +78,6 @@ function seeded(): WasmCrdtDocument {
         id: WORKSPACE,
         type: 'folder',
         name: 'Workspace',
-        icon: '🏠',
         filter: { folder: WORKSPACE_FOLDER_KEY },
       },
       parent: null,
@@ -154,8 +152,8 @@ beforeAll(async () => {
 })
 
 describe('the index document', () => {
-  // FR-INDEX-011, FR-INDEX-018, FR-INDEX-020
-  it('starts with the Workspace folder holding Projects and Resources, and the title as a property', () => {
+  // FR-INDEX-011, FR-INDEX-018, FR-INDEX-020, FR-INDEX-022
+  it('starts with the Workspace folder holding Projects and Resources with inline emojis, and the title as a property', () => {
     const document = new WasmCrdtDocument()
     const state = document.encodeState()
     const updates = seedIndex(document)
@@ -168,14 +166,16 @@ describe('the index document', () => {
     ])
     const index = readIndex(document)
     expect(outline(index.nodes)).toEqual([
-      'Workspace',
-      'Workspace/Projects',
-      'Workspace/Resources',
+      '🏠 Workspace',
+      '🏠 Workspace/🚀 Projects',
+      '🏠 Workspace/🌐 Resources',
     ])
     const [root] = index.nodes
     expect(root?.filter).toEqual({ folder: WORKSPACE_FOLDER_KEY })
-    expect(root?.icon).toBe('🏠')
-    expect(root?.children?.map((node) => node.icon)).toEqual(['🚀', '🌐'])
+    expect(root).not.toHaveProperty('icon')
+    for (const child of root?.children ?? []) {
+      expect(child).not.toHaveProperty('icon')
+    }
     // Every id is generated, the root folder's block id too; only the root
     // folder's key is fixed.
     const ids = folderIds(index.nodes)
@@ -206,12 +206,12 @@ describe('the index document', () => {
     expect(seedIndex(document)).toEqual([])
     expect(stateVectorOf(document)).toEqual(before)
     expect(outline(readIndex(document).nodes)).toEqual([
-      'Workspace',
-      'Workspace/Resources',
+      '🏠 Workspace',
+      '🏠 Workspace/🌐 Resources',
     ])
   })
 
-  // FR-SEED-001
+  // FR-SEED-001, FR-INDEX-022
   it('adds inside the Workspace folder only the named folders it lacks, in one update', () => {
     const document = new WasmCrdtDocument()
     seedIndex(document)
@@ -219,25 +219,21 @@ describe('the index document', () => {
     const resources = workspaceChildKey(tree, 'Resources')
     removeFolders(document, [tree.nodes[0]?.children?.[0]?.id ?? ''])
     const updates = addWorkspaceFolders(document, [
-      { name: 'Projects', icon: '🚀' },
-      { name: 'Resources', icon: '🌐' },
+      '🚀 Projects',
+      '🌐 Resources',
     ])
     expect(updates).toHaveLength(1)
     const after = readIndex(document)
     expect(outline(after.nodes)).toEqual([
-      'Workspace',
-      'Workspace/Resources',
-      'Workspace/Projects',
+      '🏠 Workspace',
+      '🏠 Workspace/🌐 Resources',
+      '🏠 Workspace/🚀 Projects',
     ])
     expect(workspaceChildKey(after, 'Resources')).toBe(resources)
     expect(workspaceChildKey(after, 'Projects')).not.toBeNull()
+    expect(addWorkspaceFolders(document, ['🚀 Projects'])).toEqual([])
     expect(
-      addWorkspaceFolders(document, [{ name: 'Projects', icon: '🚀' }]),
-    ).toEqual([])
-    expect(
-      addWorkspaceFolders(new WasmCrdtDocument(), [
-        { name: 'Projects', icon: '🚀' },
-      ]),
+      addWorkspaceFolders(new WasmCrdtDocument(), ['🚀 Projects']),
     ).toEqual([])
   })
 
@@ -258,9 +254,9 @@ describe('the index document', () => {
     expect(write(() => updateFolder(document, N, { name: 'Renamed' }))).toEqual(
       ['map:blocks'],
     )
-    expect(write(() => updateFolder(document, N, { icon: '🧪' }))).toEqual([
-      'map:blocks',
-    ])
+    expect(
+      write(() => updateFolder(document, N, { name: '🧪 Renamed' })),
+    ).toEqual(['map:blocks'])
     // Last already: only where it lies changes.
     expect(write(() => moveFolders(document, [N], Y_ID, null))).toEqual([
       'map:parents',

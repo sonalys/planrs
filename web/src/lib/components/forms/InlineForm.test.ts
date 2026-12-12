@@ -79,4 +79,35 @@ describe('InlineForm', () => {
 
     expect(oncancel).toHaveBeenCalledOnce()
   })
+
+  // FR-SIDEBAR-090
+  it('places the caret at the end of a pre-filled emoji prefix so typing appends and Backspace deletes it', async () => {
+    const { input, onsubmit } = setup('📁 ')
+    await waitFor(() => expect(input).toHaveFocus())
+    expect((input as HTMLInputElement).selectionStart).toBe('📁 '.length)
+    expect((input as HTMLInputElement).selectionEnd).toBe('📁 '.length)
+
+    await userEvent.type(input, 'Roadmap{Enter}')
+    expect(onsubmit).toHaveBeenCalledWith('📁 Roadmap')
+  })
+
+  // FR-SIDEBAR-090
+  it('ignores Enter while an IME composition is active', async () => {
+    const { input, onsubmit } = setup('Alpha')
+    const composing = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    input.dispatchEvent(composing)
+    const safariConfirm = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      keyCode: 229,
+      bubbles: true,
+      cancelable: true,
+    })
+    input.dispatchEvent(safariConfirm)
+    expect(onsubmit).not.toHaveBeenCalled()
+  })
 })

@@ -18,7 +18,10 @@
     resetSidebarWidth,
   } from '@/lib/app/core/layout.svelte'
   import { displayUsername } from '@/lib/app/page/pageDocument.svelte'
-  import { openFolderIconPicker } from '@/lib/app/page/pageTitle.svelte'
+  import {
+    openFolderIconPicker,
+    openSidebarPageEmojiPicker,
+  } from '@/lib/app/page/pageTitle.svelte'
   import { openUserProfile, routingState } from '@/lib/app/core/routing.svelte'
   import { requestSignOut, sessionState } from '@/lib/app/core/session.svelte'
   import { themeState, toggleThemePreference } from '@/lib/app/core/theme.svelte'
@@ -138,6 +141,7 @@
   {openContextMenu}
   {openFolderContextMenu}
   {openFolderIconPicker}
+  openPageIconPicker={openSidebarPageEmojiPicker}
   {openPageContextMenu}
   {openSettings}
   onSignOut={() => void requestSignOut()}

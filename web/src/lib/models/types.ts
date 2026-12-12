@@ -471,7 +471,6 @@ export function isReferenceAnnotation(
 
 export interface PageTemplateOptions {
   title: string
-  icon: string
   intro: string
   introHeading?: string
   introHeadingLevel?: HeadingLevel

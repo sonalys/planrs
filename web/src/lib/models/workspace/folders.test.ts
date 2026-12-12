@@ -71,21 +71,18 @@ const blockIdOf = (key: string) => key.slice(key.lastIndexOf('/') + 1)
 const TREE: IndexNode[] = [
   {
     id: ROOT_FOLDER,
-    name: 'Workspace',
-    icon: '🏠',
+    name: '🏠 Workspace',
     filter: { folder: ROOT_FOLDER },
     children: [
       {
         id: blockIdOf(PUBLIC_FOLDER),
-        name: 'Public',
-        icon: '🌐',
+        name: '🌐 Public',
         filter: { folder: PUBLIC_FOLDER },
         children: [],
       },
       {
         id: blockIdOf(RESTRICTED_FOLDER),
-        name: 'Restricted',
-        icon: '🔒',
+        name: '🔒 Restricted',
         filter: { folder: RESTRICTED_FOLDER },
         children: [
           {
@@ -296,8 +293,7 @@ describe('resolved folder tree visibility', () => {
     const tree: IndexNode[] = [
       {
         id: 'shared-pages',
-        name: 'Shared pages',
-        icon: '🌐',
+        name: '🌐 Shared pages',
         filter: {},
         children: [],
       },
@@ -473,7 +469,6 @@ describe('collapsible sidebar folders', () => {
     id: '0.0',
     blockId: blockIdOf(PUBLIC_FOLDER),
     name: 'Public',
-    icon: '🌐',
     depth: 1,
     filter: { folder: PUBLIC_FOLDER },
     pages: [childPage],
@@ -483,7 +478,6 @@ describe('collapsible sidebar folders', () => {
     id: '0',
     blockId: ROOT_FOLDER,
     name: 'Workspace',
-    icon: '🏠',
     depth: 0,
     filter: { folder: ROOT_FOLDER },
     pages: [rootPage],

@@ -67,14 +67,29 @@ function cachedNodesUsable(value: unknown): value is IndexNode[] {
     Array.isArray(value) &&
     value.every((node: unknown) => {
       if (!node || typeof node !== 'object') return false
-      const { id, children } = node as Record<string, unknown>
+      const { id, name, filter, children } = node as Record<string, unknown>
       return (
         typeof id === 'string' &&
         id !== '' &&
+        typeof name === 'string' &&
+        name.trim() !== '' &&
+        Boolean(filter) &&
+        typeof filter === 'object' &&
+        !Array.isArray(filter) &&
         (children === undefined || cachedNodesUsable(children))
       )
     })
   )
+}
+
+/** Strip any stray legacy properties (e.g. `icon`) from cached localStorage nodes (DR-0101). */
+function normalizeCachedNodes(nodes: IndexNode[]): IndexNode[] {
+  return nodes.map((node) => ({
+    id: node.id,
+    name: node.name,
+    filter: node.filter,
+    ...(node.children ? { children: normalizeCachedNodes(node.children) } : {}),
+  }))
 }
 
 /**
@@ -88,7 +103,7 @@ function cachedIndexTree(): IndexTree | null {
   const pageOrder = Array.isArray(cached.pageOrder)
     ? cached.pageOrder.filter(isDocumentId)
     : []
-  return { nodes: cached.nodes, pageOrder }
+  return { nodes: normalizeCachedNodes(cached.nodes), pageOrder }
 }
 
 class WorkspaceIndexState {

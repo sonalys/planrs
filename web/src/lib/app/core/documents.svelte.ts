@@ -129,7 +129,7 @@ export function pageTitle(id: DocumentId): string {
   const title = documentSummary(id)?.properties.title
   return typeof title === 'string' && title.trim() !== ''
     ? title.trim()
-    : '📄 Untitled'
+    : 'Untitled'
 }
 
 /** The directory entry for a member, with their name and picture. */
@@ -322,7 +322,7 @@ function ensurePageMetadata(id: DocumentId): DocumentSocket {
           typeof properties.title === 'string' ? properties.title.trim() : ''
         documentsState.pageTitles = {
           ...documentsState.pageTitles,
-          [id]: title || '📄 Untitled',
+          [id]: title || 'Untitled',
         }
         pendingPageRenames.delete(id)
         if (id === routingState.selectedId) {

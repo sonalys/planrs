@@ -928,11 +928,15 @@ describe('link values and usability formatting in cells', () => {
   })
 
   // FR-TABLE-098
-  it('glues a leading emoji icon to the first word with a non-breaking space', () => {
+  it('glues a leading emoji grapheme to the first word with a non-breaking space', () => {
     expect(glueLeadingIcon('🔒 Read-only table entry')).toBe(
       '🔒\u00A0Read-only table entry',
     )
     expect(glueLeadingIcon('📄 UT-Table-Check')).toBe('📄\u00A0UT-Table-Check')
+    expect(glueLeadingIcon('🧑‍🚀 Launch plan')).toBe('🧑‍🚀\u00A0Launch plan')
+    expect(glueLeadingIcon('🇺🇸 US launch')).toBe('🇺🇸\u00A0US launch')
+    expect(glueLeadingIcon('👍🏽 Approved')).toBe('👍🏽\u00A0Approved')
+    expect(glueLeadingIcon('1️⃣ First step')).toBe('1️⃣\u00A0First step')
     expect(glueLeadingIcon('Plain page title')).toBe('Plain page title')
   })
 })

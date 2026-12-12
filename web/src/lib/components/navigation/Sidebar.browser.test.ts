@@ -3,6 +3,7 @@ import type { ComponentProps } from 'svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { page } from 'vitest/browser'
 import Sidebar from './Sidebar.svelte'
+import { installTouchDrag } from '@/lib/drag/touchDrag'
 import type { ResolvedFolder, SidebarRow } from '@/lib/models/workspace/folders'
 import { type DocumentId, documentId, userId } from '@/lib/models/ids'
 
@@ -24,8 +25,7 @@ function folder(overrides: Partial<ResolvedFolder> = {}): ResolvedFolder {
   return {
     id: 'workspace',
     blockId: 'workspace',
-    name: 'Workspace',
-    icon: '🏠',
+    name: '🏠 Workspace',
     depth: 0,
     filter: { folder: 'workspace' },
     pages: [],
@@ -119,6 +119,7 @@ function props(
     openContextMenu: handler,
     openFolderContextMenu: handler,
     openFolderIconPicker: handler,
+    openPageIconPicker: handler,
     openPageContextMenu: handler,
     openSettings: handler,
     onSignOut: handler,
@@ -316,6 +317,156 @@ describe('naming a new folder in the sidebar', () => {
     const field = screen.getByRole('textbox', { name: 'New folder name' })
     expect(list.scrollWidth).toBeGreaterThan(list.clientWidth)
     expect(textWidth(field)).toBeGreaterThanOrEqual(eightCharacters(field) - 0.5)
+  })
+
+  // FR-SIDEBAR-065, FR-SIDEBAR-089
+  it('gives sibling folder and page emoji buttons at least 24x24px pointer targets without nested buttons', () => {
+    const projects = folder({
+      id: 'projects',
+      blockId: 'projects',
+      name: '🚀 Projects',
+      pages: [
+        {
+          id: PAGE,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+          deleted_at: null,
+          properties: {},
+        },
+      ],
+    })
+    const { container } = show({
+      isAdmin: true,
+      pageTitle: () => '📄 Launch plan',
+      sidebarRows: [
+        { kind: 'folder', id: 'projects', depth: 0, folder: projects },
+        pageRow(PAGE, 1),
+      ],
+    })
+    expect(container.querySelector('button button')).toBeNull()
+    const folderToggle = screen.getByRole('button', {
+      name: 'Collapse 🚀 Projects',
+    })
+    const folderEmoji = screen.getByRole('button', {
+      name: 'Change emoji for 🚀 Projects',
+    })
+    const pageEmoji = screen.getByRole('button', {
+      name: 'Change emoji for 📄 Launch plan',
+    })
+    for (const control of [folderToggle, folderEmoji, pageEmoji]) {
+      const rect = control.getBoundingClientRect()
+      expect(rect.width).toBeGreaterThanOrEqual(24)
+      expect(rect.height).toBeGreaterThanOrEqual(24)
+    }
+  })
+
+  // FR-SIDEBAR-065, FR-SIDEBAR-089
+  it('keeps emoji-only sidebar rows at least 24px tall and preserves touch long-press dragging on row buttons only', () => {
+    vi.useFakeTimers()
+    const uninstall = installTouchDrag()
+    const beginFolderDrag = vi.fn()
+    const beginPageDrag = vi.fn()
+    try {
+      const emojiFolder = folder({
+        id: 'emoji-folder',
+        blockId: 'emoji-folder',
+        name: '🎯',
+        pages: [
+          {
+            id: PAGE,
+            created_at: '2026-01-01T00:00:00Z',
+            updated_at: '2026-01-01T00:00:00Z',
+            deleted_at: null,
+            properties: {},
+          },
+        ],
+      })
+      show({
+        isAdmin: true,
+        pageTitle: () => '🎉',
+        beginFolderDrag,
+        beginPageDrag,
+        sidebarRows: [
+          { kind: 'folder', id: 'emoji-folder', depth: 0, folder: emojiFolder },
+          pageRow(PAGE, 1),
+        ],
+      })
+
+      const folderMain = screen.getByRole('button', { name: 'Folder 🎯' })
+      const pageMain = screen.getByRole('button', { name: '🎉' })
+      const folderEmoji = screen.getByRole('button', {
+        name: 'Change emoji for 🎯',
+      })
+      const pageEmoji = screen.getByRole('button', {
+        name: 'Change emoji for 🎉',
+      })
+
+      // Emoji-only rows keep >= 24px tall clickable row buttons.
+      expect(folderMain.getBoundingClientRect().height).toBeGreaterThanOrEqual(
+        24,
+      )
+      expect(pageMain.getBoundingClientRect().height).toBeGreaterThanOrEqual(24)
+
+      // Draggable attribute lives on the row buttons, not on outer wrappers or emoji buttons.
+      expect(folderMain.getAttribute('draggable')).toBe('true')
+      expect(pageMain.getAttribute('draggable')).toBe('true')
+      expect(folderMain.closest('.folder-row')?.getAttribute('draggable')).toBeNull()
+      expect(pageMain.closest('.page-row')?.getAttribute('draggable')).toBeNull()
+
+      const longPressDrag = (el: HTMLElement) => {
+        const rect = el.getBoundingClientRect()
+        const cx = rect.left + rect.width / 2
+        const cy = rect.top + rect.height / 2
+        el.dispatchEvent(
+          new PointerEvent('pointerdown', {
+            bubbles: true,
+            cancelable: true,
+            pointerId: 1,
+            pointerType: 'touch',
+            button: 0,
+            clientX: cx,
+            clientY: cy,
+          }),
+        )
+        vi.advanceTimersByTime(500)
+        document.dispatchEvent(
+          new PointerEvent('pointermove', {
+            bubbles: true,
+            cancelable: true,
+            pointerId: 1,
+            pointerType: 'touch',
+            clientX: cx,
+            clientY: cy + 20,
+          }),
+        )
+        document.dispatchEvent(
+          new PointerEvent('pointerup', {
+            bubbles: true,
+            cancelable: true,
+            pointerId: 1,
+            pointerType: 'touch',
+            clientX: cx,
+            clientY: cy + 20,
+          }),
+        )
+      }
+
+      // Long-pressing emoji buttons does NOT start a drag.
+      longPressDrag(folderEmoji)
+      longPressDrag(pageEmoji)
+      expect(beginFolderDrag).not.toHaveBeenCalled()
+      expect(beginPageDrag).not.toHaveBeenCalled()
+
+      // Long-pressing writable folder & page main buttons starts touch drags.
+      longPressDrag(folderMain)
+      expect(beginFolderDrag).toHaveBeenCalledOnce()
+
+      longPressDrag(pageMain)
+      expect(beginPageDrag).toHaveBeenCalledOnce()
+    } finally {
+      uninstall()
+      vi.useRealTimers()
+    }
   })
 })
 

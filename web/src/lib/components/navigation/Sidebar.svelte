@@ -12,6 +12,7 @@
   } from './sidebarKeyboard'
   import type { ContextTarget } from '@/lib/models/workspace/contextTarget'
   import { formatTime } from '@/lib/utils/format'
+  import { splitTitleEmoji } from '@/lib/models/page/pageModel'
   import type { ResolvedFolder, SidebarRow } from '@/lib/models/workspace/folders'
   import type { DocumentId, UserId } from '@/lib/models/ids'
   import type { SettingsTab } from '@/lib/navigation/router'
@@ -129,7 +130,16 @@
     moveSidebarResize: (event: PointerEvent) => void
     openContextMenu: (event: MouseEvent, target: ContextTarget) => void
     openFolderContextMenu: (event: MouseEvent, folderId: string) => void
-    openFolderIconPicker: (event: Event, folderId: string) => void
+    openFolderIconPicker: (
+      event: Event,
+      folderId: string,
+      fallbackOpener?: HTMLElement | null,
+    ) => void
+    openPageIconPicker?: (
+      event: Event,
+      pageId: DocumentId,
+      fallbackOpener?: HTMLElement | null,
+    ) => void
     openPageContextMenu: (
       event: MouseEvent,
       pageId: DocumentId,
@@ -223,6 +233,7 @@
     openContextMenu,
     openFolderContextMenu,
     openFolderIconPicker,
+    openPageIconPicker,
     openPageContextMenu,
     openSettings,
     onSignOut,
@@ -409,10 +420,9 @@
               />
             {:else if row.kind === 'new-folder'}
               <InlineForm
-                initialValue=""
+                initialValue="📁 "
                 ariaLabel="New folder name"
                 placeholder="Folder name"
-                icon="📁"
                 confirmLabel="Create folder"
                 cancelLabel="Cancel"
                 style={rowIndent(row.depth)}
@@ -429,8 +439,17 @@
                 oncancel={cancelPageRename}
               />
             {:else}
+              {@const title = pageTitle(row.page.id)}
+              {@const parts = splitTitleEmoji(title)}
+              {@const writable =
+                Boolean(session) &&
+                !row.page.deleted_at &&
+                (isAdmin || canWriteReference(row.page.id))}
+              {@const canPickEmoji =
+                writable && parts.emoji !== null && Boolean(openPageIconPicker)}
               <div
                 class="page-row"
+                class:has-emoji-trigger={canPickEmoji}
                 class:selected={row.page.id === selectedId}
                 class:checked={selectedPageIds.includes(row.page.id)}
                 class:dragging={dragging?.kind === 'pages' &&
@@ -439,36 +458,65 @@
                   dropPosition === 'before'}
                 class:drop-after={dropTargetId === row.page.id &&
                   dropPosition === 'after'}
+                style={rowIndent(row.depth)}
+                role="group"
+                aria-label={title}
+                ondragover={(event) => dragOverPage(event, row.page.id)}
+                ondrop={(event) =>
+                  dropOnPage(event, row.page.id, row.folderId)}
+                oncontextmenu={(event) =>
+                  openPageContextMenu(event, row.page.id, row.folderId)}
               >
+                {#if canPickEmoji && parts.emoji && openPageIconPicker}
+                  <button
+                    type="button"
+                    class="sidebar-emoji-btn"
+                    title="Change page emoji"
+                    aria-label={`Change emoji for ${title}`}
+                    onclick={(event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      const rowButton = (
+                        event.currentTarget as HTMLElement
+                      ).parentElement?.querySelector<HTMLElement>(
+                        '.page-list-item',
+                      )
+                      openPageIconPicker(event, row.page.id, rowButton ?? null)
+                    }}
+                    ondblclick={(event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                    }}
+                  >
+                    {parts.emoji}
+                  </button>
+                {/if}
                 <button
                   type="button"
-                  class="page-list-item"
+                  class="page-list-item page-main"
+                  data-sidebar-page-id={row.page.id}
+                  aria-label={title}
                   aria-current={row.page.id === selectedId ? 'page' : undefined}
-                  style={rowIndent(row.depth)}
-                  draggable={isAdmin ||
-                    (!!session && canWriteReference(row.page.id))}
+                  draggable={writable}
                   ondragstart={(event) => beginPageDrag(event, row.page.id)}
-                  ondragover={(event) => dragOverPage(event, row.page.id)}
-                  ondrop={(event) =>
-                    dropOnPage(event, row.page.id, row.folderId)}
                   ondblclick={() => {
-                    if (isAdmin || canWriteReference(row.page.id)) {
+                    if (writable) {
                       startPageRename(row.page.id)
                     }
                   }}
-                  oncontextmenu={(event) =>
-                    openPageContextMenu(event, row.page.id, row.folderId)}
                   onclick={(event) =>
                     handlePageClick(event, row.page.id, row.folderId)}
                 >
-                  <span class="page-list-title">{pageTitle(row.page.id)}</span>
+                  <span class="page-list-title">
+                    {canPickEmoji ? parts.text : title}
+                  </span>
                   {#if selectedPageIds.includes(row.page.id)}
                     <span class="selection-check" aria-hidden="true">✓</span>
                   {/if}
                 </button>
                 {#if pageMenuVisible(row.page.id, row.folderId)}
                   <SidebarMenuButton
-                    label={`Page menu for ${pageTitle(row.page.id)}`}
+                    label={`Page menu for ${title}`}
                     title="Page menu"
                     onopen={(event) =>
                       openPageContextMenu(event, row.page.id, row.folderId)}

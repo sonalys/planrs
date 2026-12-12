@@ -93,6 +93,7 @@
     watchOpenPageRow,
   } from '@/lib/app/page/pageDocument.svelte'
   import { ensureMinimumPageSection } from '@/lib/app/page/pageSections.svelte'
+  import { openFolderIconPicker } from '@/lib/app/page/pageTitle.svelte'
   import { paintRemoteSectionFocus } from '@/lib/app/page/presence'
   import { trackPagePropertyReferences } from '@/lib/app/page/references.svelte'
   import {
@@ -390,11 +391,13 @@
           canCreatePage={workspaceTreeState.selectedFolder
             ? canCreateFolderKey(workspaceTreeState.selectedFolder.filter.folder)
             : false}
+          canEditFolder={authState.isAdmin}
           indexError={workspaceIndexState.indexError}
           treeError={workspaceIndexState.treeError}
           {pageTitle}
           onnewpage={() => void newPage()}
           onopenfolder={openFolder}
+          onopenfoldericonpicker={openFolderIconPicker}
           onopenpage={(id) => void openDocumentReference(id)}
           onkeydown={handleFolderDocumentKeydown}
         />

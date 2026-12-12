@@ -5,7 +5,11 @@ import {
   seedIndex,
   updateFolder,
 } from '@/lib/collab/indexDocument'
-import { type IndexTree, workspaceFolderOf } from '@/lib/models/workspace/indexTree'
+import {
+  type IndexTree,
+  workspaceFolderOf,
+} from '@/lib/models/workspace/indexTree'
+import { stripLeadingEmoji } from '@/lib/models/page/pageModel'
 import type { Snapshot } from '@/lib/models/types'
 
 /**
@@ -21,7 +25,7 @@ export async function indexStateWithFolder(
   seedIndex(document)
   // The Projects folder, by name: its id is generated.
   const projects = workspaceFolderOf(readIndex(document).nodes)?.children?.find(
-    (node) => node.name === 'Projects',
+    (node) => stripLeadingEmoji(node.name) === 'Projects',
   )?.id
   if (!projects) throw new Error('the seeded index has no Projects folder')
   updateFolder(document, projects, { name: before })

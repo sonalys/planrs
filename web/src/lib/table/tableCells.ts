@@ -6,6 +6,7 @@ import {
   tryUserId,
 } from '@/lib/models/ids'
 import { linkHref, parseLinkValue } from '@/lib/models/page/link'
+import { splitTitleEmoji } from '@/lib/models/page/pageModel'
 import {
   defaultTablePropertyValue,
   parsePropertyValue,
@@ -383,16 +384,15 @@ export function emptyTableCellValue(type: string): unknown {
   return defaultTablePropertyValue(normalized)
 }
 
-const LEADING_ICON_SPACE =
-  /^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)\s+/u
-
 /**
  * Replace the space after a leading emoji/pictographic icon with a
  * non-breaking space so narrow table cells never orphan the icon alone on the
- * first line.
+ * first line (DR-0101: uses shared grapheme-cluster `splitTitleEmoji`).
  */
 export function glueLeadingIcon(label: string): string {
-  return label.replace(LEADING_ICON_SPACE, '$1\u00A0')
+  const { emoji, separator, text } = splitTitleEmoji(label)
+  if (!emoji || separator === '') return label
+  return `${emoji}\u00A0${text}`
 }
 
 /**

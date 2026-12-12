@@ -19,7 +19,6 @@ import {
   type UserId,
   WORKSPACE_FOLDER_KEY,
 } from '@/lib/models/ids'
-import { pageNameWithIcon } from '@/lib/models/page/pageModel'
 import type { PropertyType } from '@/lib/models/page/properties'
 import type { SectionType } from '@/lib/models/types'
 import { seedGalleryAutomations } from './automations'
@@ -114,7 +113,6 @@ interface PageSpec {
   id: DocumentId
   folder: string
   title: string
-  icon: string
   blocks: BlockSpec[]
   properties?: Properties
   /** Optional hook run after the page's properties and blocks are written. */
@@ -346,12 +344,7 @@ class DemoPlanner {
           declarePage(document, spec.id)
         }
         document.defineShape('page', JSON.stringify(this.options.pageShape))
-        writePageProperty(
-          document,
-          spec.id,
-          'title',
-          pageNameWithIcon(spec.title, spec.icon),
-        )
+        writePageProperty(document, spec.id, 'title', spec.title)
         for (const [name, value] of Object.entries(spec.properties ?? {})) {
           writePageProperty(document, spec.id, name, value)
         }
@@ -402,8 +395,7 @@ export function planDemoWorkspace(
   planner.page({
     id: launch,
     folder: folders.projects,
-    title: 'Launch checklist',
-    icon: '🚀',
+    title: '🚀 Launch checklist',
     blocks: [
       text(
         '<p>This page owns the checklist that the <strong>Project hub</strong> renders as a live view. Toggle an item here and the hub follows; the view on the hub is read-only.</p>',
@@ -427,8 +419,7 @@ export function planDemoWorkspace(
   planner.page({
     id: tour,
     folder: folders.projects,
-    title: 'Feature tour',
-    icon: '🧭',
+    title: '🧭 Feature tour',
     blocks: [
       heading(2, 'A tour of the page model'),
       text(
@@ -474,8 +465,7 @@ export function planDemoWorkspace(
   planner.page({
     id: project,
     folder: folders.projects,
-    title: 'Project hub',
-    icon: '📚',
+    title: '📚 Project hub',
     blocks: [
       text(
         `<p>This page lives in a sub-folder and links back to the ${reference(tour, '🧭 Feature tour')}. Its checklist is a live view of the Launch checklist, not a local copy.</p>`,
@@ -496,8 +486,7 @@ export function planDemoWorkspace(
   planner.page({
     id: tracker,
     folder: folders.projects,
-    title: 'Release tracker',
-    icon: '📊',
+    title: '📊 Release tracker',
     blocks: [
       text(
         '<p>Each row lives right inside the page as a plain table block, with typed columns for page references, status text, and target dates. Click any cell to edit it in place, or open a reference cell to jump straight to that page.</p>',
@@ -528,8 +517,7 @@ export function planDemoWorkspace(
   planner.page({
     id: shared,
     folder: folders.resources,
-    title: 'Shared resources',
-    icon: '🌐',
+    title: '🌐 Shared resources',
     blocks: [
       text(
         '<p>This page lives in a folder shared with <strong>anyone who has the link</strong>.</p>',
@@ -578,8 +566,7 @@ export function planDemoWorkspace(
   planner.page({
     id: readOnlyChecklist,
     folder: folders.resources,
-    title: 'Read-only checklist',
-    icon: '🔒',
+    title: '🔒 Read-only checklist',
     blocks: [
       text(
         "<p>This page is the shared source for the gallery's checklist, table, and text views.</p>",
@@ -606,8 +593,7 @@ export function planDemoWorkspace(
   planner.page({
     id: readOnlyEntry,
     folder: folders.resources,
-    title: 'Read-only table entry',
-    icon: '🔒',
+    title: '🔒 Read-only table entry',
     blocks: [
       text(
         "<p>This page is a <strong>viewer-only</strong> target referenced from the feature table. Readers with access can open it, while edits stay restricted to the owner's session.</p>",
@@ -623,8 +609,7 @@ export function planDemoWorkspace(
   planner.page({
     id: privateNotes,
     folder: folders.projects,
-    title: 'Private notes',
-    icon: '🔐',
+    title: '🔐 Private notes',
     blocks: [
       text(
         '<p>This page is workspace-only. Guests never learn its title, so references to it render as <strong>Redacted</strong>.</p>',
@@ -709,8 +694,7 @@ export function planDemoWorkspace(
   planner.page({
     id: gallery,
     folder: folders.resources,
-    title: 'All features',
-    icon: '🧪',
+    title: '🧪 All features',
     blocks: [
       heading(2, 'Views, tags, tables, and checklists'),
       text(
@@ -779,8 +763,7 @@ export function planDemoWorkspace(
   planner.page({
     id: welcome,
     folder: WORKSPACE_FOLDER_KEY,
-    title: 'Welcome to planrs',
-    icon: '👋',
+    title: '👋 Welcome to planrs',
     blocks: [
       heading(2, 'Welcome to the planrs demo'),
       text(

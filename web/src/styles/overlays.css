@@ -38,21 +38,6 @@
 
 /* Emoji picker */
 
-.folder-icon {
-  border-radius: 4px;
-  cursor: pointer;
-}
-
-.folder-icon:hover {
-  background: var(--hover);
-}
-
-.folder-icon.static,
-.folder-icon.static:hover {
-  background: transparent;
-  cursor: default;
-}
-
 .emoji-picker-backdrop {
   position: fixed;
   inset: 0;

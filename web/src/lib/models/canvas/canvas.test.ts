@@ -36,10 +36,8 @@ import {
   fitTextBox,
   isCompatibleCanvasPropertyType,
   isPlainTextValue,
-  joinLinkedPageTitle,
   leastUsedInk,
   readCanvasStyle,
-  splitLinkedPageTitle,
   pathSegments,
   pointsStoredValue,
   linkedStoredValue,
@@ -1457,30 +1455,6 @@ describe('property link compatibility and linked page titles', () => {
     ]) {
       expect(isCompatibleCanvasPropertyType('text', anyType), anyType).toBe(true)
     }
-  })
-
-  // FR-CANVAS-212
-  it('splits and rejoins a leading page emoji icon when editing a linked title', () => {
-    expect(splitLinkedPageTitle('📄 Roadmap')).toEqual({
-      prefix: '📄 ',
-      title: 'Roadmap',
-    })
-    expect(splitLinkedPageTitle('🔒 Read-only checklist')).toEqual({
-      prefix: '🔒 ',
-      title: 'Read-only checklist',
-    })
-    expect(splitLinkedPageTitle('⚙️ Settings')).toEqual({
-      prefix: '⚙️ ',
-      title: 'Settings',
-    })
-    expect(splitLinkedPageTitle('Plain title')).toEqual({
-      prefix: '',
-      title: 'Plain title',
-    })
-    expect(joinLinkedPageTitle('📄 ', 'Roadmap v2')).toBe('📄 Roadmap v2')
-    expect(joinLinkedPageTitle('📄 ', '🚀 Launch')).toBe('🚀 Launch')
-    expect(joinLinkedPageTitle('📄 ', '   ')).toBe('📄 Untitled')
-    expect(joinLinkedPageTitle('', 'Updated')).toBe('Updated')
   })
 })
 

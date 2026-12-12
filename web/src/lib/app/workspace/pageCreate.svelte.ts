@@ -17,7 +17,6 @@ import {
   type ResolvedFolder,
 } from '@/lib/models/workspace/folders'
 import { newSectionId } from '@/lib/models/ids'
-import { pageNameWithIcon } from '@/lib/models/page/pageModel'
 import type {
   DocumentSummary,
   PageSectionEntry,
@@ -60,7 +59,7 @@ async function createTemplatePage(
     ...(options.properties ?? {}),
     content_type: PAGE_CONTENT_TYPE,
   })
-  const name = pageNameWithIcon(options.title, options.icon)
+  const name = options.title.trim() || 'Untitled'
   const pageSections: PageSectionEntry[] = []
   if (options.introHeading) {
     const level = options.introHeadingLevel ?? 2
@@ -105,7 +104,7 @@ async function createTemplatePage(
   })
   documentsState.pageTitles = {
     ...documentsState.pageTitles,
-    [page.id]: name || '📄 Untitled',
+    [page.id]: name,
   }
   return page
 }
@@ -129,8 +128,7 @@ export async function newPage(targetFolder?: ResolvedFolder): Promise<void> {
   noticesState.editorError = ''
   try {
     const page = await createTemplatePage({
-      title: 'Untitled',
-      icon: '📄',
+      title: '📄 Untitled',
       intro: '',
       properties: { ...folder.filter },
     })

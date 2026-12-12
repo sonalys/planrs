@@ -1,87 +1,98 @@
 import { describe, expect, it } from 'vitest'
 import {
-  normalizeFolderIcon,
-  pageNameWithIcon,
-  splitPageName,
+  leadingEmoji,
+  setTitleEmoji,
+  splitTitleEmoji,
+  stripLeadingEmoji,
 } from './pageModel'
 
 /*
- * Requirements: FR-ASSISTIVE-017 — page and folder icons use Unicode grapheme
- * segmentation so ZWJ sequences, flags, skin-tone modifiers, variation
- * selectors, and keycaps remain intact without corrupting titles.
+ * Requirements: FR-ASSISTIVE-017, FR-ASSISTIVE-021 — document and folder
+ * titles store any leading emoji inline using Unicode grapheme segmentation so
+ * ZWJ sequences, flags, skin-tone modifiers, variation selectors, and keycaps
+ * remain intact without fabricating default emojis when none are present.
  */
 
 describe('pageModel emoji segmentation', () => {
-  // FR-ASSISTIVE-017
-  it('splits complex emoji graphemes from page names without corruption', () => {
-    const cases: Array<[string, { icon: string; title: string }]> = [
-      ['🧑‍🚀 Launch plan', { icon: '🧑‍🚀', title: 'Launch plan' }],
-      ['👨‍👩‍👧‍👦 Team roster', { icon: '👨‍👩‍👧‍👦', title: 'Team roster' }],
-      ['🇺🇸 US launch', { icon: '🇺🇸', title: 'US launch' }],
-      ['🏴󠁧󠁢󠁥󠁮󠁧󠁿 London trip', { icon: '🏴󠁧󠁢󠁥󠁮󠁧󠁿', title: 'London trip' }],
-      ['👍🏽 Approved', { icon: '👍🏽', title: 'Approved' }],
-      ['👩🏽‍✈️ Flight deck', { icon: '👩🏽‍✈️', title: 'Flight deck' }],
-      ['☺️ Welcome', { icon: '☺️', title: 'Welcome' }],
-      ['❤️‍🔥 Hotfix', { icon: '❤️‍🔥', title: 'Hotfix' }],
-      ['1️⃣ First step', { icon: '1️⃣', title: 'First step' }],
-      ['#️⃣ Hashtag', { icon: '#️⃣', title: 'Hashtag' }],
-      ['*️⃣ Asterisk', { icon: '*️⃣', title: 'Asterisk' }],
-      ['🧑‍🚀 Hello ', { icon: '🧑‍🚀', title: 'Hello ' }],
+  // FR-ASSISTIVE-017, FR-ASSISTIVE-021
+  it('splits complex emoji graphemes from titles without corruption or fabrication', () => {
+    const cases: Array<
+      [string, { emoji: string | null; separator: string; text: string }]
+    > = [
+      ['🧑‍🚀 Launch plan', { emoji: '🧑‍🚀', separator: ' ', text: 'Launch plan' }],
+      [
+        '👨‍👩‍👧‍👦 Team roster',
+        { emoji: '👨‍👩‍👧‍👦', separator: ' ', text: 'Team roster' },
+      ],
+      ['🇺🇸 US launch', { emoji: '🇺🇸', separator: ' ', text: 'US launch' }],
+      [
+        '🏴󠁧󠁢󠁥󠁮󠁧󠁿 London trip',
+        { emoji: '🏴󠁧󠁢󠁥󠁮󠁧󠁿', separator: ' ', text: 'London trip' },
+      ],
+      ['👍🏽 Approved', { emoji: '👍🏽', separator: ' ', text: 'Approved' }],
+      [
+        '👩🏽‍✈️ Flight deck',
+        { emoji: '👩🏽‍✈️', separator: ' ', text: 'Flight deck' },
+      ],
+      ['☺️ Welcome', { emoji: '☺️', separator: ' ', text: 'Welcome' }],
+      ['❤️‍🔥 Hotfix', { emoji: '❤️‍🔥', separator: ' ', text: 'Hotfix' }],
+      ['1️⃣ First step', { emoji: '1️⃣', separator: ' ', text: 'First step' }],
+      ['#️⃣ Hashtag', { emoji: '#️⃣', separator: ' ', text: 'Hashtag' }],
+      ['*️⃣ Asterisk', { emoji: '*️⃣', separator: ' ', text: 'Asterisk' }],
+      ['🧑‍🚀 Hello ', { emoji: '🧑‍🚀', separator: ' ', text: 'Hello ' }],
+      ['🚀NoSpace', { emoji: '🚀', separator: '', text: 'NoSpace' }],
+      ['🚀', { emoji: '🚀', separator: '', text: '' }],
     ]
 
     for (const [input, expected] of cases) {
-      expect(splitPageName(input), input).toEqual(expected)
+      const parts = splitTitleEmoji(input)
+      expect(parts, input).toEqual(expected)
+      expect(`${parts.emoji ?? ''}${parts.separator}${parts.text}`).toBe(input)
+      expect(leadingEmoji(input)).toBe(expected.emoji)
     }
   })
 
-  // FR-ASSISTIVE-017
-  it('leaves plain titles, digits, and incomplete indicators untouched', () => {
-    expect(splitPageName('10 things to know')).toEqual({
-      icon: '📄',
-      title: '10 things to know',
-    })
-    expect(splitPageName('#1 priority')).toEqual({
-      icon: '📄',
-      title: '#1 priority',
-    })
-    expect(splitPageName('*star* note')).toEqual({
-      icon: '📄',
-      title: '*star* note',
-    })
-    expect(splitPageName('Plain title')).toEqual({
-      icon: '📄',
-      title: 'Plain title',
-    })
-    expect(splitPageName('  Trimmed  ')).toEqual({
-      icon: '📄',
-      title: 'Trimmed',
-    })
-    expect(splitPageName('🇺 single indicator')).toEqual({
-      icon: '📄',
-      title: '🇺 single indicator',
-    })
+  // FR-ASSISTIVE-017, FR-ASSISTIVE-021
+  it('returns null emoji for plain titles, digits, text-presentation selectors, and incomplete indicators', () => {
+    for (const input of [
+      '',
+      '10 things to know',
+      '#1 priority',
+      '*star* note',
+      'Plain title',
+      '  Trimmed  ',
+      '🇺 single indicator',
+      '✈\uFE0E Flight',
+      '©\uFE0E Copyright',
+    ]) {
+      expect(leadingEmoji(input), input).toBeNull()
+      expect(splitTitleEmoji(input), input).toEqual({
+        emoji: null,
+        separator: '',
+        text: input,
+      })
+    }
   })
 
-  // FR-ASSISTIVE-017
-  it('preserves full grapheme icons in pageNameWithIcon and resets to default when cleared', () => {
-    expect(pageNameWithIcon('📄 Launch', '🧑‍🚀')).toBe('🧑‍🚀 Launch')
-    expect(pageNameWithIcon('🧑‍🚀 Launch', '🇺🇸')).toBe('🇺🇸 Launch')
-    expect(pageNameWithIcon('🇺🇸 Launch', '👨‍👩‍👧‍👦')).toBe('👨‍👩‍👧‍👦 Launch')
-    expect(pageNameWithIcon('👍🏽 Launch', '1️⃣')).toBe('1️⃣ Launch')
-    expect(pageNameWithIcon('🧑‍🚀 Launch', '')).toBe('📄 Launch')
-    expect(pageNameWithIcon('🇺🇸 Launch', '   ')).toBe('📄 Launch')
+  // FR-ASSISTIVE-017, FR-ASSISTIVE-021
+  it('replaces, prepends, and removes leading emoji in setTitleEmoji without fabricating defaults', () => {
+    expect(setTitleEmoji('📄 Launch', '🧑‍🚀')).toBe('🧑‍🚀 Launch')
+    expect(setTitleEmoji('🧑‍🚀 Launch', '🇺🇸')).toBe('🇺🇸 Launch')
+    expect(setTitleEmoji('🇺🇸 Launch', '👨‍👩‍👧‍👦')).toBe('👨‍👩‍👧‍👦 Launch')
+    expect(setTitleEmoji('👍🏽 Launch', '1️⃣')).toBe('1️⃣ Launch')
+    expect(setTitleEmoji('Plain title', '🚀')).toBe('🚀 Plain title')
+    expect(setTitleEmoji('', '🚀')).toBe('🚀')
+    expect(setTitleEmoji('🧑‍🚀 Launch', '')).toBe('Launch')
+    expect(setTitleEmoji('🇺🇸 Launch', '   ')).toBe('Launch')
+    expect(setTitleEmoji('🚀', '')).toBe('')
+    expect(setTitleEmoji('Plain title', '')).toBe('Plain title')
   })
 
-  // FR-ASSISTIVE-017
-  it('normalizes folder icons by grapheme cluster and resets empty values to default', () => {
-    expect(normalizeFolderIcon('🧑‍🚀')).toBe('🧑‍🚀')
-    expect(normalizeFolderIcon('🇺🇸')).toBe('🇺🇸')
-    expect(normalizeFolderIcon('👨‍👩‍👧‍👦')).toBe('👨‍👩‍👧‍👦')
-    expect(normalizeFolderIcon('👍🏽')).toBe('👍🏽')
-    expect(normalizeFolderIcon('1️⃣')).toBe('1️⃣')
-    expect(normalizeFolderIcon('🧑‍🚀🇺🇸')).toBe('🧑‍🚀')
-    expect(normalizeFolderIcon('')).toBe('📁')
-    expect(normalizeFolderIcon('   ')).toBe('📁')
-    expect(normalizeFolderIcon(null)).toBe('📁')
+  // FR-ASSISTIVE-021
+  it('strips only a leading emoji grapheme and surrounding whitespace', () => {
+    expect(stripLeadingEmoji('🚀 Launch checklist')).toBe('Launch checklist')
+    expect(stripLeadingEmoji('👨‍👩‍👧‍👦  Team notes')).toBe('Team notes')
+    expect(stripLeadingEmoji('Plain title')).toBe('Plain title')
+    expect(stripLeadingEmoji('🚀')).toBe('')
   })
 })

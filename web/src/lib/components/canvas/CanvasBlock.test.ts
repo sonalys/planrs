@@ -3693,8 +3693,8 @@ describe('canvas usability regressions', () => {
     expect(document.activeElement).toBe(surface)
   })
 
-  // FR-CANVAS-211, FR-CANVAS-212
-  it('renders linked badges as page links with sync wording and preserves page emoji icons when editing linked titles', async () => {
+  // FR-CANVAS-211, FR-CANVAS-212, FR-CANVAS-245
+  it('renders linked badges as page links with sync wording and edits full linked titles including inline emojis', async () => {
     const { container, surface, onchange, properties } = setup({
       objects: [
         shape(first, {
@@ -3738,8 +3738,8 @@ describe('canvas usability regressions', () => {
       within(container).getByRole('button', { name: 'Close properties' }),
     )
 
-    // Double-clicking a shape linked to `title` strips the leading emoji icon
-    // in the editor and restores it on commit.
+    // FR-CANVAS-245: double-clicking a shape linked to `title` edits the full
+    // title string directly without stripping or re-prepending a leading emoji.
     await fireEvent(
       surface,
       new MouseEvent('dblclick', { bubbles: true, clientX: 150, clientY: 130 }),
@@ -3747,13 +3747,13 @@ describe('canvas usability regressions', () => {
     const editor = container.querySelector<HTMLTextAreaElement>(
       '.canvas-text-editor',
     )
-    expect(editor?.value).toBe('Roadmap')
+    expect(editor?.value).toBe('📄 Roadmap')
     if (editor) {
       await fireEvent.input(editor, { target: { value: 'Roadmap v2' } })
       await fireEvent.keyDown(editor, { key: 'Escape' })
     }
     expect(onchange).toHaveBeenCalledWith([
-      { id: first, values: { text: '📄 Roadmap v2' } },
+      { id: first, values: { text: 'Roadmap v2' } },
     ])
   })
 

@@ -5,7 +5,6 @@ import {
   type FolderKey,
 } from '@/lib/models/ids'
 import type { IndexNode, ResolvedFolder } from './indexTree'
-import { normalizeFolderIcon } from '@/lib/models/page/pageModel'
 import type { DocumentSummary } from '@/lib/models/types'
 
 export type { ResolvedFolder }
@@ -114,7 +113,6 @@ function resolveFolderNodes(
       id,
       blockId: node.id,
       name: node.name,
-      icon: normalizeFolderIcon(node.icon),
       depth,
       filter: node.filter,
       pages,

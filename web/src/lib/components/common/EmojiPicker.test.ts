@@ -43,8 +43,8 @@ describe('EmojiPicker', () => {
     })
   })
 
-  // FR-ASSISTIVE-017
-  it('offers a Remove icon action that emits an empty emoji string', async () => {
+  // FR-ASSISTIVE-017, FR-ASSISTIVE-021
+  it('offers a Remove emoji action that emits an empty emoji string', async () => {
     const onpick = vi.fn()
     render(EmojiPicker, {
       x: 16,
@@ -53,7 +53,7 @@ describe('EmojiPicker', () => {
       onclose: vi.fn(),
     })
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Remove icon' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove emoji' }))
     expect(onpick).toHaveBeenCalledExactlyOnceWith('')
   })
 
@@ -70,7 +70,7 @@ describe('EmojiPicker', () => {
       onclose,
     })
 
-    const dialog = screen.getByRole('dialog', { name: 'Choose an icon' })
+    const dialog = screen.getByRole('dialog', { name: 'Choose an emoji' })
     await fireEvent.keyDown(dialog, { key: 'Escape' })
 
     expect(onclose).toHaveBeenCalledOnce()
@@ -114,7 +114,7 @@ describe('EmojiPicker', () => {
       expect(dialog.closest('.emoji-picker-portal')?.parentElement).toBe(
         document.body,
       )
-      expect(screen.queryByRole('button', { name: 'Remove icon' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Remove emoji' })).toBeNull()
 
       const picker = document.querySelector('fake-emoji-picker')
       expect(picker?.classList.contains('light')).toBe(true)
