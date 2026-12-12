@@ -7,13 +7,15 @@ import type { UserDirectoryEntry } from '@/lib/models/types'
 import CommentsBlock from './CommentsBlock.svelte'
 
 /*
- * Requirements: FR-COMMENT-020, FR-COMMENT-021, FR-EDITOR-072.
+ * Requirements: FR-COMMENT-020, FR-COMMENT-021, FR-COMMENT-022, FR-EDITOR-072.
  * Comment @mentions render inline without a background pill; reaction icons and
- * emojis are crisp and prominent inside accessible target chips; the `#`
- * reference picker works smoothly via mouse and keyboard inside comment
- * composer/edit/reply forms without submitting enclosing forms prematurely;
- * and Escape inside rich-text Edit/Reply closes an open picker before
- * cancelling the form and restoring focus.
+ * emojis are crisp and prominent inside accessible target chips; liked/disliked
+ * thumbs-up/down icons render strokeless filled shapes matching the inactive
+ * outline geometry with clean cuff/hand separation; the `#` reference picker
+ * works smoothly via mouse and keyboard inside comment composer/edit/reply
+ * forms without submitting enclosing forms prematurely; and Escape inside
+ * rich-text Edit/Reply closes an open picker before cancelling the form and
+ * restoring focus.
  */
 
 const ALICE_ID = userId('0190a000-0000-7000-8000-0000000000a1')
@@ -116,6 +118,163 @@ describe('CommentsBlock browser UX and #references', () => {
     expect(
       parseFloat(getComputedStyle(staticEmoji).fontSize),
     ).toBeGreaterThanOrEqual(16)
+  })
+
+  // FR-COMMENT-022
+  it('renders strokeless filled thumb icons with cuff separation and zero size shift on toggle', async () => {
+    const comment = makeComment({ likes: [ALICE_ID], dislikes: [BOB_ID] })
+    const { container, rerender } = render(CommentsBlock, {
+      commentsConfig: {},
+      comments: [comment],
+      users: USERS,
+      canWrite: true,
+      currentUserId: ALICE_ID,
+      currentUser: { id: ALICE_ID, username: 'alice' },
+      onToggleLike: vi.fn(),
+      onToggleDislike: vi.fn(),
+    })
+
+    const likeBtn = container.querySelector<HTMLElement>('.comments-like-btn')
+    const dislikeBtn = container.querySelector<HTMLElement>(
+      '.comments-dislike-btn',
+    )
+    const likeSvg = likeBtn?.querySelector('svg')
+    const dislikeSvg = dislikeBtn?.querySelector('svg')
+    if (!likeBtn || !dislikeBtn || !likeSvg || !dislikeSvg) {
+      throw new Error('like/dislike buttons missing')
+    }
+
+    // Active like icon is filled without stroke lines; inactive dislike icon is stroked outline only.
+    const likePath = likeSvg.querySelector('path')
+    const likeCuff = likeSvg.querySelector('rect')
+    const dislikePaths = [...dislikeSvg.querySelectorAll('path')]
+    if (!likePath || !likeCuff || dislikePaths.length !== 2) {
+      throw new Error('expected filled cuff+hand and two outline paths')
+    }
+    const activeColor = getComputedStyle(likeBtn).color
+    const inactiveColor = getComputedStyle(dislikeBtn).color
+    expect(getComputedStyle(likePath).fill).toBe(activeColor)
+    expect(getComputedStyle(likePath).stroke).toBe('none')
+    expect(getComputedStyle(likeCuff).fill).toBe(activeColor)
+    expect(getComputedStyle(likeCuff).stroke).toBe('none')
+    for (const outlinePath of dislikePaths) {
+      expect(getComputedStyle(outlinePath).fill).toBe('none')
+      expect(getComputedStyle(outlinePath).stroke).toBe(inactiveColor)
+    }
+
+    // Cuff and hand stay cleanly separated at 16px without merging.
+    const likeCuffRect = likeCuff.getBoundingClientRect()
+    const likeHandRect = likePath.getBoundingClientRect()
+    expect(likeCuffRect.right).toBeLessThan(likeHandRect.left)
+
+    const beforeLikeBox = likeSvg.getBoundingClientRect()
+    const beforeDislikeBox = dislikeSvg.getBoundingClientRect()
+
+    // Toggle to disliked: icons swap outline <-> strokeless filled without shifting 16x16 framing.
+    await rerender({
+      commentsConfig: {},
+      comments: [{ ...comment, likes: [BOB_ID], dislikes: [ALICE_ID] }],
+      users: USERS,
+      canWrite: true,
+      currentUserId: ALICE_ID,
+      currentUser: { id: ALICE_ID, username: 'alice' },
+      onToggleLike: vi.fn(),
+      onToggleDislike: vi.fn(),
+    })
+
+    const toggledLikeBtn =
+      container.querySelector<HTMLElement>('.comments-like-btn')
+    const toggledDislikeBtn = container.querySelector<HTMLElement>(
+      '.comments-dislike-btn',
+    )
+    const toggledLikeSvg = toggledLikeBtn?.querySelector('svg')
+    const toggledDislikeSvg = toggledDislikeBtn?.querySelector('svg')
+    const toggledLikePaths = [...(toggledLikeSvg?.querySelectorAll('path') ?? [])]
+    const toggledDislikePath = toggledDislikeSvg?.querySelector('path')
+    const toggledDislikeCuff = toggledDislikeSvg?.querySelector('rect')
+    if (
+      !toggledLikeBtn ||
+      !toggledDislikeBtn ||
+      !toggledLikeSvg ||
+      !toggledDislikeSvg ||
+      toggledLikePaths.length !== 2 ||
+      !toggledDislikePath ||
+      !toggledDislikeCuff
+    ) {
+      throw new Error('toggled icons missing')
+    }
+    const toggledLikeBtnColor = getComputedStyle(toggledLikeBtn).color
+    for (const outlinePath of toggledLikePaths) {
+      expect(getComputedStyle(outlinePath).fill).toBe('none')
+      expect(getComputedStyle(outlinePath).stroke).toBe(toggledLikeBtnColor)
+    }
+    expect(getComputedStyle(toggledDislikePath).fill).toBe(
+      getComputedStyle(toggledDislikeBtn).color,
+    )
+    expect(getComputedStyle(toggledDislikePath).stroke).toBe('none')
+    expect(getComputedStyle(toggledDislikeCuff).fill).toBe(
+      getComputedStyle(toggledDislikeBtn).color,
+    )
+    expect(getComputedStyle(toggledDislikeCuff).stroke).toBe('none')
+    await waitFor(() => {
+      for (const outlinePath of toggledLikePaths) {
+        expect(getComputedStyle(outlinePath).stroke).toBe(inactiveColor)
+      }
+      expect(getComputedStyle(toggledDislikePath).fill).toBe(activeColor)
+      expect(getComputedStyle(toggledDislikeCuff).fill).toBe(activeColor)
+    })
+    expect(toggledDislikeCuff.getBoundingClientRect().right).toBeLessThan(
+      toggledDislikePath.getBoundingClientRect().left,
+    )
+    const afterLikeBox = toggledLikeSvg.getBoundingClientRect()
+    const afterDislikeBox = toggledDislikeSvg.getBoundingClientRect()
+    expect(Math.abs(afterLikeBox.width - beforeLikeBox.width)).toBeLessThan(0.5)
+    expect(Math.abs(afterLikeBox.height - beforeLikeBox.height)).toBeLessThan(
+      0.5,
+    )
+    expect(
+      Math.abs(afterDislikeBox.width - beforeDislikeBox.width),
+    ).toBeLessThan(0.5)
+    expect(
+      Math.abs(afterDislikeBox.height - beforeDislikeBox.height),
+    ).toBeLessThan(0.5)
+
+    // Read-only viewer pills render direct-child strokeless filled icons centered with the count.
+    await rerender({
+      commentsConfig: {},
+      comments: [comment],
+      users: USERS,
+      canWrite: false,
+      currentUserId: ALICE_ID,
+      currentUser: { id: ALICE_ID, username: 'alice' },
+    })
+
+    for (const selector of ['.comments-like-pill', '.comments-dislike-pill']) {
+      const pill = container.querySelector<HTMLElement>(selector)
+      const pillSvg = pill?.querySelector('svg')
+      const pillPath = pillSvg?.querySelector('path')
+      const pillCuff = pillSvg?.querySelector('rect')
+      const pillCount = pill?.querySelector<HTMLElement>(
+        '.comments-reaction-count',
+      )
+      if (!pill || !pillSvg || !pillPath || !pillCuff || !pillCount) {
+        throw new Error(`read-only pill missing: ${selector}`)
+      }
+      expect(pillSvg.parentElement).toBe(pill)
+      const pillColor = getComputedStyle(pill).color
+      expect(getComputedStyle(pillPath).fill).toBe(pillColor)
+      expect(getComputedStyle(pillPath).stroke).toBe('none')
+      expect(getComputedStyle(pillCuff).fill).toBe(pillColor)
+      expect(getComputedStyle(pillCuff).stroke).toBe('none')
+      expect(pillCuff.getBoundingClientRect().right).toBeLessThan(
+        pillPath.getBoundingClientRect().left,
+      )
+      const svgBox = pillSvg.getBoundingClientRect()
+      const countBox = pillCount.getBoundingClientRect()
+      const svgMidY = svgBox.top + svgBox.height / 2
+      const countMidY = countBox.top + countBox.height / 2
+      expect(Math.abs(svgMidY - countMidY)).toBeLessThan(1.5)
+    }
   })
 
   // FR-COMMENT-021, FR-EDITOR-072

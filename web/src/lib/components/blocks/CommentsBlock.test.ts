@@ -787,4 +787,82 @@ describe('CommentsBlock', () => {
         ?.textContent?.trim(),
     ).toBe('🔥')
   })
+
+  // FR-COMMENT-022: liked/disliked icons use strokeless filled variants matching outline geometry
+  it('renders strokeless filled thumbs-up/down icons for active votes and read-only pills, and outline icons when inactive', async () => {
+    const comment = makeComment({
+      author: ALICE_ID,
+      body: 'Icon state parity',
+      likes: [ALICE_ID],
+      dislikes: [BOB_ID],
+    })
+    const { container, rerender } = render(CommentsBlock, {
+      commentsConfig: {},
+      comments: [comment],
+      users: USERS,
+      canWrite: true,
+      currentUserId: ALICE_ID,
+      onToggleLike: vi.fn(),
+      onToggleDislike: vi.fn(),
+    })
+
+    // Alice liked, did not dislike: like is strokeless filled, dislike is outline.
+    const activeLikeSvg = container.querySelector('.comments-like-btn svg')
+    const inactiveDislikeSvg = container.querySelector(
+      '.comments-dislike-btn svg',
+    )
+    expect(activeLikeSvg?.getAttribute('fill')).toBe('currentColor')
+    expect(activeLikeSvg?.getAttribute('stroke')).toBe('none')
+    expect(activeLikeSvg?.getAttribute('viewBox')).toBe('0 0 16 16')
+    expect(activeLikeSvg?.querySelector('rect')).not.toBeNull()
+    expect(activeLikeSvg?.querySelector('path')).not.toBeNull()
+
+    expect(inactiveDislikeSvg?.getAttribute('fill')).toBe('none')
+    expect(inactiveDislikeSvg?.getAttribute('stroke')).toBe('currentColor')
+    expect(inactiveDislikeSvg?.getAttribute('viewBox')).toBe('0 0 16 16')
+
+    // Switch Alice's vote to dislike: like becomes outline, dislike becomes strokeless filled.
+    await rerender({
+      commentsConfig: {},
+      comments: [{ ...comment, likes: [BOB_ID], dislikes: [ALICE_ID] }],
+      users: USERS,
+      canWrite: true,
+      currentUserId: ALICE_ID,
+      onToggleLike: vi.fn(),
+      onToggleDislike: vi.fn(),
+    })
+
+    const inactiveLikeSvg = container.querySelector('.comments-like-btn svg')
+    const activeDislikeSvg = container.querySelector(
+      '.comments-dislike-btn svg',
+    )
+    expect(inactiveLikeSvg?.getAttribute('fill')).toBe('none')
+    expect(inactiveLikeSvg?.getAttribute('stroke')).toBe('currentColor')
+
+    expect(activeDislikeSvg?.getAttribute('fill')).toBe('currentColor')
+    expect(activeDislikeSvg?.getAttribute('stroke')).toBe('none')
+    expect(activeDislikeSvg?.querySelector('rect')).not.toBeNull()
+    expect(activeDislikeSvg?.querySelector('path')).not.toBeNull()
+
+    // Read-only viewer pills render strokeless filled icons for both likes and dislikes.
+    await rerender({
+      commentsConfig: {},
+      comments: [comment],
+      users: USERS,
+      canWrite: false,
+      currentUserId: ALICE_ID,
+    })
+
+    for (const selector of [
+      '.comments-like-pill svg',
+      '.comments-dislike-pill svg',
+    ]) {
+      const svg = container.querySelector(selector)
+      expect(svg?.getAttribute('fill')).toBe('currentColor')
+      expect(svg?.getAttribute('stroke')).toBe('none')
+      expect(svg?.getAttribute('viewBox')).toBe('0 0 16 16')
+      expect(svg?.querySelector('rect')).not.toBeNull()
+      expect(svg?.querySelector('path')).not.toBeNull()
+    }
+  })
 })

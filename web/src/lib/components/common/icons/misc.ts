@@ -309,6 +309,21 @@ export const miscIcons = {
       },
     ],
   },
+  // FR-COMMENT-022: strokeless filled twin matching `thumbs-up` silhouette and cuff/hand separation.
+  'thumbs-up-filled': {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    fill: 'currentColor',
+    stroke: 'none',
+    shapes: [
+      { type: 'rect', x: 2, y: 6.5, width: 2, height: 7.5, rx: 0.7 },
+      {
+        type: 'path',
+        d: 'M5 6.65 7.42 2.25a1.38 1.38 0 0 1 2.43.95V5.75h2.55a1.55 1.55 0 0 1 1.53 1.82l-.76 4.5A1.8 1.8 0 0 1 11.4 14H5.6a.6.6 0 0 1-.6-.6Z',
+      },
+    ],
+  },
   'thumbs-down': {
     viewBox: '0 0 16 16',
     width: 16,
@@ -321,6 +336,21 @@ export const miscIcons = {
       {
         type: 'path',
         d: 'M5 9 7.6 13.5a1.25 1.25 0 0 0 2.15-.85V10h2.6a1.4 1.4 0 0 0 1.38-1.64l-.75-4.4A1.6 1.6 0 0 0 11.4 2.5H5',
+      },
+    ],
+  },
+  // FR-COMMENT-022: strokeless filled twin matching `thumbs-down` silhouette and cuff/hand separation.
+  'thumbs-down-filled': {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    fill: 'currentColor',
+    stroke: 'none',
+    shapes: [
+      { type: 'rect', x: 2, y: 2, width: 2, height: 7.5, rx: 0.7 },
+      {
+        type: 'path',
+        d: 'M5 9.35 7.42 13.75a1.38 1.38 0 0 0 2.43-.95V10.25h2.55a1.55 1.55 0 0 0 1.53-1.82l-.76-4.5A1.8 1.8 0 0 0 11.4 2H5.6a.6.6 0 0 0-.6.6Z',
       },
     ],
   },
