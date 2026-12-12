@@ -152,4 +152,123 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
     expect(rect.width).toBeCloseTo(window.innerWidth, 0)
     expect(rect.height).toBeCloseTo(window.innerHeight, 0)
   })
+
+  // FR-NAV-005, FR-THEME-002: integrated floating-pane topbar hugs .main-backdrop's
+  // inner rim concentrically and covers the page scroller's full inner width
+  // (including over its scrollbar) without leaving a floating card gap.
+  it('tucks an integrated floating-pane topbar flush inside .main-backdrop over the scrollbar', async () => {
+    await page.viewport(1280, 800)
+    const shell = document.createElement('div')
+    shell.className = 'app-shell theme-browser-fixture'
+    shell.innerHTML = `
+      <aside class="sidebar"><p>Nav</p></aside>
+      <div class="main-backdrop" aria-hidden="true"></div>
+      <header class="topbar"><div class="topbar-left">Workspace</div></header>
+      <main class="main"><div class="page-shell"><article class="page" style="height: 3000px">Page</article></div></main>
+    `
+    document.body.append(shell)
+
+    const glass: ThemeManifest = {
+      schema: 'planrs:theme@1',
+      id: 'planrs-test.glass-integrated-topbar',
+      name: 'Glass Integrated Topbar',
+      version: '1.0.0',
+      schemes: 'dark',
+      variants: {
+        dark: {
+          tokens: {
+            '--shell-padding': '12px',
+            '--shell-gap': '12px',
+            '--shell-pane-radius': '20px',
+            '--topbar-margin': '0px',
+            '--topbar-radius': '0px',
+            '--topbar-shadow': 'none',
+            '--topbar-bg': 'rgba(18, 20, 28, 0.48)',
+            '--topbar-backdrop': 'blur(24px) saturate(170%)',
+            '--scrollbar-thumb': 'rgba(241, 245, 251, 0.48)',
+            '--scrollbar-track': 'transparent',
+          },
+        },
+      },
+    }
+    setThemePreview(glass, {}, 'dark')
+
+    const backdrop = shell.querySelector<HTMLElement>('.main-backdrop')
+    const topbar = shell.querySelector<HTMLElement>('.topbar')
+    const main = shell.querySelector<HTMLElement>('.main')
+    const content = shell.querySelector<HTMLElement>('.page-shell')
+    if (!backdrop || !topbar || !main || !content) {
+      throw new Error('floating shell elements missing')
+    }
+
+    const backdropRect = backdrop.getBoundingClientRect()
+    const barRect = topbar.getBoundingClientRect()
+    const contentRect = content.getBoundingClientRect()
+    const barStyle = getComputedStyle(topbar)
+    const mainStyle = getComputedStyle(main)
+
+    expect(barRect.top).toBeCloseTo(backdropRect.top + 1, 0)
+    expect(barRect.left).toBeCloseTo(backdropRect.left + 1, 0)
+    expect(barRect.right).toBeCloseTo(backdropRect.right - 1, 0)
+    expect(barStyle.borderTopLeftRadius).toBe('19px')
+    expect(barStyle.borderTopRightRadius).toBe('19px')
+    expect(barStyle.borderBottomLeftRadius).toBe('0px')
+    expect(barStyle.borderBottomRightRadius).toBe('0px')
+    expect(mainStyle.borderRightWidth).toBe('1px')
+    expect(mainStyle.borderRightColor).toBe('rgba(0, 0, 0, 0)')
+    expect(mainStyle.scrollbarWidth).toBe('thin')
+    expect(contentRect.top).toBeCloseTo(barRect.bottom, 0)
+
+    const overScrollbar = document.elementFromPoint(
+      barRect.right - 2,
+      barRect.top + 20,
+    )
+    expect(topbar.contains(overScrollbar)).toBe(true)
+    const belowBar = document.elementFromPoint(
+      barRect.right - 2,
+      barRect.bottom + 80,
+    )
+    expect(main.contains(belowBar)).toBe(true)
+
+    // Narrow mobile viewports flatten floating panes and topbar back to 0px corners.
+    await page.viewport(390, 800)
+    const mobileBarStyle = getComputedStyle(topbar)
+    const mobileBackdropStyle = getComputedStyle(backdrop)
+    expect(mobileBarStyle.borderTopLeftRadius).toBe('0px')
+    expect(mobileBarStyle.borderTopRightRadius).toBe('0px')
+    expect(mobileBackdropStyle.borderTopLeftRadius).toBe('0px')
+
+    // Detached custom topbar (--topbar-margin > 0) keeps symmetric corners on desktop.
+    await page.viewport(1280, 800)
+    setThemePreview(
+      {
+        ...glass,
+        variants: {
+          dark: {
+            tokens: {
+              ...glass.variants.dark?.tokens,
+              '--topbar-margin': '8px',
+              '--topbar-radius': '4px',
+            },
+          },
+        },
+      },
+      {},
+      'dark',
+    )
+    const detachedStyle = getComputedStyle(topbar)
+    expect(detachedStyle.borderTopLeftRadius).toBe('4px')
+    expect(detachedStyle.borderBottomLeftRadius).toBe('4px')
+
+    // Clearing restores built-in Default flush geometry and native UA scrollbar (FR-THEME-001).
+    clearThemePreview()
+    setThemePreference('light')
+    const defaultBarRect = topbar.getBoundingClientRect()
+    const defaultBarStyle = getComputedStyle(topbar)
+    const defaultMainStyle = getComputedStyle(main)
+    expect(defaultBarRect.top).toBe(0)
+    expect(defaultBarStyle.borderTopLeftRadius).toBe('0px')
+    expect(defaultMainStyle.borderRightWidth).toBe('0px')
+    expect(defaultMainStyle.scrollbarWidth).toBe('auto')
+  })
 })

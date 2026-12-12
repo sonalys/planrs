@@ -569,10 +569,12 @@
     max-height: 320px;
     overflow: auto;
     padding: 6px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--page);
-    box-shadow: var(--shadow);
+    border: 1px solid var(--popover-border);
+    border-radius: var(--radius-lg);
+    background: var(--popover-bg);
+    backdrop-filter: var(--popover-backdrop);
+    -webkit-backdrop-filter: var(--popover-backdrop);
+    box-shadow: var(--popover-shadow);
   }
 
   .breadcrumb-menu-heading {

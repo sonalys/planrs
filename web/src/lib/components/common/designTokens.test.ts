@@ -296,6 +296,53 @@ describe('design tokens and color contrast', () => {
     expect(tokensCss).toContain('@layer tokens {')
     expect(tokensCss).toContain('@media (prefers-reduced-transparency: reduce)')
     expect(tokensCss).toContain('@media (forced-colors: active)')
+    expect(tokensCss).toMatch(
+      /@media\s*\(prefers-contrast:\s*more\)\s*\{[^}]*--scrollbar-thumb:\s*var\(--text\);[^}]*--scrollbar-track:\s*var\(--page\);/,
+    )
+
+    // WCAG 1.4.11 Non-text Contrast (>= 3:1) for default themed scrollbar thumb tokens
+    const blendRgbaOverHex = (rgba: string, bgHex: string): string => {
+      const m = rgba.match(
+        /rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([0-9.]+)\s*\)/i,
+      )
+      if (!m) throw new Error(`unexpected rgba: ${rgba}`)
+      const [, r, g, b, a] = m
+      const alpha = Number(a)
+      const fullBg = expandHex(bgHex)
+      const ch = (fg: number, offset: number) => {
+        const bg = Number.parseInt(fullBg.slice(offset, offset + 2), 16)
+        return Math.round(fg * alpha + bg * (1 - alpha))
+          .toString(16)
+          .padStart(2, '0')
+      }
+      return `#${ch(Number(r), 1)}${ch(Number(g), 3)}${ch(Number(b), 5)}`
+    }
+    const lightThumbMatch = tokensCss.match(
+      /:root\s*\{[\s\S]*?--scrollbar-thumb:\s*(rgba\([^)]+\));/,
+    )
+    const darkThumbMatch = tokensCss
+      .slice(darkMedia)
+      .match(/--scrollbar-thumb:\s*(rgba\([^)]+\));/)
+    expect(lightThumbMatch?.[1]).toBeDefined()
+    expect(darkThumbMatch?.[1]).toBeDefined()
+    for (const surface of ['--page', '--sidebar']) {
+      const lightBg = lightTokens.get(surface) as string
+      const darkBg = darkTokens.get(surface) as string
+      expect(
+        contrast(
+          blendRgbaOverHex(lightThumbMatch?.[1] as string, lightBg),
+          lightBg,
+        ),
+        `light --scrollbar-thumb on ${surface}`,
+      ).toBeGreaterThanOrEqual(3)
+      expect(
+        contrast(
+          blendRgbaOverHex(darkThumbMatch?.[1] as string, darkBg),
+          darkBg,
+        ),
+        `dark --scrollbar-thumb on ${surface}`,
+      ).toBeGreaterThanOrEqual(3)
+    }
     const rootBlock = tokensCss.slice(
       tokensCss.indexOf(':root {'),
       tokensCss.indexOf('}'),

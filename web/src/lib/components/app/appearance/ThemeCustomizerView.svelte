@@ -266,8 +266,8 @@
         ? 'rgba(255, 255, 255, 0.56)'
         : 'rgba(28, 30, 38, 0.58)'
       tokens['--topbar-bg'] = isLight
-        ? 'rgba(255, 255, 255, 0.62)'
-        : 'rgba(28, 30, 38, 0.64)'
+        ? 'rgba(255, 255, 255, 0.48)'
+        : 'rgba(18, 20, 28, 0.48)'
       tokens['--card-bg'] = isLight
         ? 'rgba(255, 255, 255, 0.58)'
         : 'rgba(34, 38, 48, 0.58)'
@@ -299,12 +299,16 @@
         tokens['--shell-padding'] = '10px'
         tokens['--shell-gap'] = '10px'
         tokens['--shell-pane-radius'] = '16px'
-        tokens['--topbar-margin'] = '8px'
+        tokens['--topbar-margin'] = '0px'
+        tokens['--topbar-radius'] = '0px'
+        tokens['--topbar-shadow'] = 'none'
       } else {
         tokens['--shell-padding'] = '0px'
         tokens['--shell-gap'] = '0px'
         tokens['--shell-pane-radius'] = '0px'
         tokens['--topbar-margin'] = '0px'
+        tokens['--topbar-radius'] = '0px'
+        tokens['--topbar-shadow'] = 'none'
       }
     }
     draft = next

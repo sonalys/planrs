@@ -47,13 +47,13 @@
         "--sidebar-border": "rgba(255, 255, 255, 0.76)",
         "--sidebar-backdrop": "blur(26px) saturate(190%)",
         "--sidebar-shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 10px 30px rgba(24, 48, 84, 0.08), 0 1px 2px rgba(24, 48, 84, 0.05)",
-        "--topbar-bg": "rgba(255, 255, 255, 0.62)",
-        "--topbar-bg-opaque": "#f4f7fc",
-        "--topbar-border": "rgba(255, 255, 255, 0.8)",
-        "--topbar-backdrop": "blur(24px) saturate(190%)",
-        "--topbar-shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 8px 24px rgba(24, 48, 84, 0.07)",
-        "--topbar-radius": "16px",
-        "--topbar-margin": "10px",
+        "--topbar-bg": "rgba(255, 255, 255, 0.46)",
+        "--topbar-bg-opaque": "#f9fbfe",
+        "--topbar-border": "rgba(20, 32, 54, 0.07)",
+        "--topbar-backdrop": "blur(24px) saturate(180%)",
+        "--topbar-shadow": "none",
+        "--topbar-radius": "0px",
+        "--topbar-margin": "0px",
         "--main-bg": "rgba(255, 255, 255, 0.76)",
         "--main-bg-opaque": "#f9fbfe",
         "--main-border": "rgba(255, 255, 255, 0.82)",
@@ -99,7 +99,7 @@
         "--radius-dialog": "22px",
         "--sans": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"SF Pro Display\", \"Inter\", system-ui, sans-serif",
         "--font-display": "-apple-system, BlinkMacSystemFont, \"SF Pro Display\", \"Inter\", system-ui, sans-serif",
-        "--scrollbar-thumb": "rgba(20, 32, 54, 0.22)",
+        "--scrollbar-thumb": "rgba(20, 32, 54, 0.54)",
         "--scrollbar-track": "transparent",
         "--canvas-paper": "#f7faff",
         "--canvas-ink": "#141b26",
@@ -149,13 +149,13 @@
         "--sidebar-border": "rgba(255, 255, 255, 0.13)",
         "--sidebar-backdrop": "blur(26px) saturate(180%)",
         "--sidebar-shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 14px 36px rgba(0, 0, 0, 0.42)",
-        "--topbar-bg": "rgba(22, 27, 40, 0.62)",
-        "--topbar-bg-opaque": "#161c2a",
-        "--topbar-border": "rgba(255, 255, 255, 0.14)",
-        "--topbar-backdrop": "blur(24px) saturate(180%)",
-        "--topbar-shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.15), 0 10px 28px rgba(0, 0, 0, 0.36)",
-        "--topbar-radius": "16px",
-        "--topbar-margin": "10px",
+        "--topbar-bg": "rgba(18, 20, 28, 0.48)",
+        "--topbar-bg-opaque": "#131824",
+        "--topbar-border": "rgba(255, 255, 255, 0.07)",
+        "--topbar-backdrop": "blur(24px) saturate(170%)",
+        "--topbar-shadow": "none",
+        "--topbar-radius": "0px",
+        "--topbar-margin": "0px",
         "--main-bg": "rgba(18, 23, 35, 0.76)",
         "--main-bg-opaque": "#131824",
         "--main-border": "rgba(255, 255, 255, 0.12)",
@@ -201,7 +201,7 @@
         "--radius-dialog": "22px",
         "--sans": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"SF Pro Display\", \"Inter\", system-ui, sans-serif",
         "--font-display": "-apple-system, BlinkMacSystemFont, \"SF Pro Display\", \"Inter\", system-ui, sans-serif",
-        "--scrollbar-thumb": "rgba(255, 255, 255, 0.22)",
+        "--scrollbar-thumb": "rgba(241, 245, 251, 0.48)",
         "--scrollbar-track": "transparent",
         "--canvas-paper": "#121724",
         "--canvas-ink": "#f1f5fb",
@@ -394,10 +394,12 @@
           },
           "light_tokens": {
             "--sidebar-bg": "rgba(255, 255, 255, 0.72)",
+            "--topbar-bg": "rgba(255, 255, 255, 0.72)",
             "--main-bg": "rgba(255, 255, 255, 0.88)"
           },
           "dark_tokens": {
             "--sidebar-bg": "rgba(22, 27, 40, 0.74)",
+            "--topbar-bg": "rgba(18, 20, 28, 0.74)",
             "--main-bg": "rgba(18, 23, 35, 0.88)"
           }
         },
@@ -418,10 +420,12 @@
           },
           "light_tokens": {
             "--sidebar-bg": "rgba(255, 255, 255, 0.42)",
+            "--topbar-bg": "rgba(255, 255, 255, 0.36)",
             "--main-bg": "rgba(255, 255, 255, 0.66)"
           },
           "dark_tokens": {
             "--sidebar-bg": "rgba(22, 27, 40, 0.46)",
+            "--topbar-bg": "rgba(18, 20, 28, 0.38)",
             "--main-bg": "rgba(18, 23, 35, 0.68)"
           }
         }

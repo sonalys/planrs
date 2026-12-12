@@ -212,6 +212,42 @@ describe('theme model validation, contrast, and compiler', () => {
     expect(preview.dark?.accent).toBe('#38bdf8')
   })
 
+  // FR-THEME-001, FR-THEME-002
+  it('normalizes unitless zero length tokens to 0px and scopes themed scrollbar rules to themes declaring scrollbar tokens', () => {
+    const manifest: ThemeManifest = {
+      schema: 'planrs:theme@1',
+      id: 'planrs-test.zero-and-scroll',
+      name: 'Zero Length & Scroll',
+      version: '1.0.0',
+      schemes: 'dark',
+      variants: {
+        dark: {
+          tokens: {
+            '--shell-padding': '0',
+            '--topbar-margin': '0.0',
+            '--topbar-radius': '0',
+            '--scrollbar-thumb': 'rgba(241, 245, 251, 0.48)',
+            '--scrollbar-track': 'transparent',
+          },
+        },
+      },
+    }
+    const compiled = compileThemeCss(manifest, 'dark')
+    expect(compiled.css).toContain('--shell-padding: 0px;')
+    expect(compiled.css).toContain('--topbar-margin: 0px;')
+    expect(compiled.css).toContain('--topbar-radius: 0px;')
+    expect(compiled.css).toContain('.main {\n    scrollbar-width: thin;')
+    expect(compiled.css).toContain('@supports not (scrollbar-color: auto)')
+
+    const noScrollbar: ThemeManifest = {
+      ...manifest,
+      variants: { dark: { tokens: { '--accent': '#38bdf8' } } },
+    }
+    expect(compileThemeCss(noScrollbar, 'dark').css).not.toContain(
+      'scrollbar-width',
+    )
+  })
+
   // FR-THEME-003
   it('parses valid theme JSON and rejects invalid JSON payloads', () => {
     const starter = createStarterCustomTheme()
