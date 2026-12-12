@@ -218,6 +218,11 @@
      * the next value, or nothing to blur as before.
      */
     onEnter?: (html: string) => 'keep' | 'clear' | undefined
+    /**
+     * Escape in an editable editor when no picker or formatting popover is
+     * open (FR-COMMENT-021).
+     */
+    onEscape?: () => void
     onNavigateSection?: (
       direction: 'previous' | 'next',
       sectionId?: string,
@@ -353,6 +358,7 @@
     onreferenceschange,
     onEnterAtEnd,
     onEnter,
+    onEscape,
     onNavigateSection,
     sectionCommands = SECTION_COMMANDS,
     onSectionCommand,
@@ -1490,6 +1496,28 @@
             return true
           }
           if (pickers.handlePickerKeyDown(event)) return true
+          if (
+            event.key === 'Escape' &&
+            !event.isComposing &&
+            event.keyCode !== 229
+          ) {
+            if (linkOpen || colorOpen || alignOpen) {
+              event.preventDefault()
+              event.stopPropagation()
+              linkOpen = false
+              colorOpen = false
+              alignOpen = false
+              return true
+            }
+            if (onEscape) {
+              // FR-COMMENT-021: let host forms cancel on Escape without
+              // ProseMirror's baseKeymap (`selectParentNode`) swallowing it.
+              event.preventDefault()
+              event.stopPropagation()
+              onEscape()
+              return true
+            }
+          }
           if (flowSync.handleArrowNavigation(view, event)) return true
           if (
             !flowMode &&
@@ -1625,7 +1653,7 @@
         if (!isLocked()) activateToolbarSync()
         onfocus?.()
       },
-      onBlur: ({ editor: current }) => {
+      onBlur: ({ editor: current, event }) => {
         flowSync.flushPendingFlowOnBlur()
         // FR-EDITOR-021: a refresh that arrived while the writer was typing
         // must not replace what they typed; the blur below reports their text.
@@ -1653,11 +1681,15 @@
           }
           onblur?.(current.getHTML())
         }
-        // Tiptap reports a blur even when focus moves into the floating
-        // reference picker. Close only once focus has actually left the
-        // whole editor root; checklist labels and compact editors need this
-        // because their DOM blur path does not always emit focusout.
+        // FR-EDITOR-072: Tiptap reports a blur before `focus` reaches an input
+        // inside the floating picker (`relatedTarget` already names it while
+        // `document.activeElement` is still `document.body`). Keep pickers open
+        // while focus stays within the editor root.
         if (!isLocked()) {
+          const related = event?.relatedTarget
+          if (related instanceof Node && rootElement?.contains(related)) {
+            return
+          }
           queueMicrotask(() => {
             const active = document.activeElement
             if (active instanceof Node && rootElement?.contains(active)) return
@@ -2208,6 +2240,20 @@
     const next = event.relatedTarget
     if (next instanceof Element && rootElement?.contains(next)) return
     if (next instanceof Element && toolbarElement?.contains(next)) return
+    if (
+      next === null &&
+      event.target instanceof Element &&
+      !event.target.isConnected &&
+      pickerState.referenceOpen
+    ) {
+      queueMicrotask(() => {
+        const active = document.activeElement
+        if (active instanceof Element && rootElement?.contains(active)) return
+        if (active instanceof Element && toolbarElement?.contains(active)) return
+        pickers.closeAllPickers()
+      })
+      return
+    }
     bubbleMenu.hideForFocusOut()
     if (colorOpen) colorOpen = false
     if (alignOpen) alignOpen = false
@@ -2635,7 +2681,10 @@
       fallbackSection={pickerState.referenceFallbackSection}
       fallbackProperty={pickerState.referenceFallbackProperty}
       anchor={pickerState.referenceAnchor}
-      onquery={(value) => (pickerState.referenceQuery = value)}
+      onquery={(value) => {
+        pickerState.referenceQuery = value
+        pickerState.referenceIndex = 0
+      }}
       onactive={(index) => {
         if (pickerState.referenceStage === 'document') {
           pickerState.referenceIndex = index
@@ -2651,6 +2700,15 @@
           row.section,
           row.property,
         )}
+      onkeydown={(event) => {
+        const wasOpen = pickerState.referenceOpen
+        if (pickers.handlePickerKeyDown(event)) {
+          event.stopPropagation()
+          if (wasOpen && !pickerState.referenceOpen) {
+            editor?.commands.focus()
+          }
+        }
+      }}
     />
   {/if}
   {#if !locked && pickerState.mentionOpen}

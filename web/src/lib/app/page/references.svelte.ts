@@ -8,12 +8,14 @@ import { shownPageBlocks } from '@/lib/collab/pageBlocks'
 import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
 import { inertHtml, richTextToPlainText } from '@/lib/editor/richText'
 import { sectionContent } from '@/lib/editor/sectionContent'
+import { REF_DOC_ATTR, REF_NODE } from '@/lib/editor/storedNames'
 import { normalizePageBlock } from '@/lib/models/page/blockFields'
 import { parseMapConfig } from '@/lib/models/page/map'
 import {
   type DocumentId,
   isDocumentId,
   tryDocumentId,
+  tryUuid,
   type UserId,
 } from '@/lib/models/ids'
 import {
@@ -53,6 +55,7 @@ import {
   accessState,
   canReadReference,
   ensureReferenceMetadata,
+  referenceAccess,
   referenceOfflineUnavailable,
   referenceReadState,
 } from '@/lib/app/core/access.svelte'
@@ -78,9 +81,17 @@ class ReferencesState {
 
 export const referencesState = new ReferencesState()
 
+type StoredReferenceRaw =
+  | { kind: 'plain'; text: string }
+  | { kind: 'raw'; value: unknown }
+
 const referenceValueSockets = new Map<string, DocumentSocket>()
 
-const referenceRawValues = new Map<string, unknown>()
+const referenceDocCleanups = new Map<string, () => void>()
+
+const referenceRawValues = new Map<string, StoredReferenceRaw>()
+
+const referenceRefused = new Set<string>()
 
 const referenceDependencies = new Map<string, string[]>()
 
@@ -105,17 +116,131 @@ const displayOptions: ReferenceDisplayOptions = {
   resolveUserName: (id: UserId) => userUsername(id),
 }
 
-function jsonContentPlainText(node: JSONContent | undefined): string {
-  if (!node) return ''
-  if (typeof node.text === 'string') return node.text
-  if (typeof node.attrs?.label === 'string' && node.attrs.label.trim() !== '') {
-    return node.attrs.label
+type PlainTextMode = 'preview' | 'stored'
+
+interface PlainTextResult {
+  text: string
+  offlineUnavailable: boolean
+}
+
+function jsonContentPlainText(
+  node: JSONContent | undefined,
+  mode: PlainTextMode,
+): PlainTextResult {
+  if (!node) return { text: '', offlineUnavailable: false }
+  if (typeof node.text === 'string') {
+    return { text: node.text, offlineUnavailable: false }
   }
-  if (!Array.isArray(node.content)) return ''
-  return node.content
-    .map((child) => jsonContentPlainText(child))
-    .filter((text) => text !== '')
-    .join(node.type === 'doc' ? ' ' : '')
+  // FR-EDITOR-072, FR-ACCESS-013: never leak unreadable nested reference labels
+  // or write `[Not available offline]` into stored reference labels.
+  if (node.type === REF_NODE) {
+    const refId =
+      typeof node.attrs?.[REF_DOC_ATTR] === 'string'
+        ? node.attrs[REF_DOC_ATTR]
+        : ''
+    if (isDocumentId(refId) && !canReadReference(refId)) {
+      if (referenceOfflineUnavailable(refId)) {
+        return mode === 'stored'
+          ? { text: '', offlineUnavailable: true }
+          : { text: OFFLINE_REFERENCE, offlineUnavailable: true }
+      }
+      return { text: REDACTED_REFERENCE, offlineUnavailable: false }
+    }
+    const label =
+      typeof node.attrs?.label === 'string' ? node.attrs.label.trim() : ''
+    return {
+      text: label || (isDocumentId(refId) ? pageTitle(refId) : ''),
+      offlineUnavailable: false,
+    }
+  }
+  if (typeof node.attrs?.label === 'string' && node.attrs.label.trim() !== '') {
+    return { text: node.attrs.label, offlineUnavailable: false }
+  }
+  if (!Array.isArray(node.content)) {
+    return { text: '', offlineUnavailable: false }
+  }
+  const parts: string[] = []
+  let offlineUnavailable = false
+  for (const child of node.content) {
+    const piece = jsonContentPlainText(child, mode)
+    if (piece.offlineUnavailable) offlineUnavailable = true
+    if (piece.text !== '') parts.push(piece.text)
+  }
+  return {
+    text: parts.join(node.type === 'doc' ? ' ' : ''),
+    offlineUnavailable,
+  }
+}
+
+function htmlPlainTextWithRedaction(
+  html: string,
+  mode: PlainTextMode,
+): PlainTextResult {
+  if (!html.includes('data-doc-ref')) {
+    return { text: richTextToPlainText(html), offlineUnavailable: false }
+  }
+  const container = inertHtml(html)
+  let offlineUnavailable = false
+  for (const element of container.querySelectorAll('[data-doc-ref]')) {
+    const refId = element.getAttribute('data-doc-ref') ?? ''
+    if (!isDocumentId(refId) || canReadReference(refId)) continue
+    if (referenceOfflineUnavailable(refId)) {
+      offlineUnavailable = true
+      if (mode === 'preview') element.textContent = OFFLINE_REFERENCE
+    } else {
+      element.textContent = REDACTED_REFERENCE
+    }
+  }
+  return {
+    text: (container.textContent ?? '').replace(/\s+/g, ' ').trim(),
+    offlineUnavailable,
+  }
+}
+
+interface ModernSectionEntry {
+  key: string
+  label: string
+  value: string
+  offlineUnavailable: boolean
+}
+
+function modernPageSectionsFromDoc(
+  yDoc: Y.Doc,
+  fallbackBlocks: readonly PageSectionEntry[] = [],
+  mode: PlainTextMode = 'preview',
+): ModernSectionEntry[] {
+  try {
+    const shown = shownPageBlocks(yDoc).flatMap((entry) => {
+      const block = normalizePageBlock(entry)
+      return block ? [block] : []
+    })
+    const blocks = shown.length > 0 ? shown : fallbackBlocks
+    if (blocks.length === 0) return []
+    const body = yDoc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT))
+    const result: ModernSectionEntry[] = []
+    for (const block of blocks) {
+      if (block.type !== 'text' && block.type !== 'heading') continue
+      const content = sectionContent(body, block.id, blocks)
+      if (!content) continue
+      const extracted: PlainTextResult =
+        content.kind === 'heading'
+          ? { text: content.text, offlineUnavailable: false }
+          : typeof content.doc === 'string'
+            ? htmlPlainTextWithRedaction(content.doc, mode)
+            : jsonContentPlainText(content.doc, mode)
+      const text = extracted.text.replace(/\s+/g, ' ').trim()
+      if (text === '' && !extracted.offlineUnavailable) continue
+      result.push({
+        key: block.id,
+        label: content.kind === 'heading' ? 'Heading' : 'Text',
+        value: text,
+        offlineUnavailable: extracted.offlineUnavailable,
+      })
+    }
+    return result
+  } catch {
+    return []
+  }
 }
 
 /**
@@ -126,39 +251,14 @@ function jsonContentPlainText(node: JSONContent | undefined): string {
 function modernPageSections(
   state: Uint8Array,
   fallbackBlocks: readonly PageSectionEntry[] = [],
+  mode: PlainTextMode = 'preview',
 ): Array<{ key: string; label: string; value: string }> {
   const yDoc = new Y.Doc()
   try {
     Y.applyUpdate(yDoc, state)
-    const shown = shownPageBlocks(yDoc).flatMap((entry) => {
-      const block = normalizePageBlock(entry)
-      return block ? [block] : []
-    })
-    const blocks = shown.length > 0 ? shown : fallbackBlocks
-    if (blocks.length === 0) return []
-    const body = yDoc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT))
-    const result: Array<{ key: string; label: string; value: string }> = []
-    for (const block of blocks) {
-      if (block.type !== 'text' && block.type !== 'heading') continue
-      const content = sectionContent(body, block.id, blocks)
-      if (!content) continue
-      const text =
-        content.kind === 'heading'
-          ? content.text.replace(/\s+/g, ' ').trim()
-          : (typeof content.doc === 'string'
-              ? richTextToPlainText(content.doc)
-              : jsonContentPlainText(content.doc)
-            )
-              .replace(/\s+/g, ' ')
-              .trim()
-      if (text === '') continue
-      result.push({
-        key: block.id,
-        label: content.kind === 'heading' ? 'Heading' : 'Text',
-        value: text,
-      })
-    }
-    return result
+    return modernPageSectionsFromDoc(yDoc, fallbackBlocks, mode).map(
+      ({ key, label, value }) => ({ key, label, value }),
+    )
   } catch {
     return []
   } finally {
@@ -216,12 +316,86 @@ let mapBlockReferences = $derived.by((): PageReference[] => {
   return refs
 })
 
+function readLegacySectionFromState(
+  id: DocumentId,
+  state: Uint8Array,
+  section: string,
+): { found: boolean; raw?: unknown; unknownShaped?: boolean } {
+  try {
+    const copy = loadedCopy(state, id)
+    try {
+      const snapshot = parseSnapshot(copy)
+      if (
+        Object.hasOwn(snapshot.sections, section) &&
+        snapshot.sections[section] !== undefined
+      ) {
+        return { found: true, raw: snapshot.sections[section] }
+      }
+      if (snapshot.shape && !Object.hasOwn(snapshot.shape.sections, section)) {
+        return { found: false, unknownShaped: true }
+      }
+    } finally {
+      if (typeof copy.free === 'function') copy.free()
+    }
+  } catch {
+    // Ignore when snapshot cannot be decoded.
+  }
+  return { found: false }
+}
+
+function readSectionFromState(
+  id: DocumentId,
+  state: Uint8Array,
+  section: string,
+): {
+  found: boolean
+  plain?: string
+  raw?: unknown
+  unknownShaped?: boolean
+  offlineUnavailable?: boolean
+} {
+  const yDoc = new Y.Doc()
+  try {
+    Y.applyUpdate(yDoc, state)
+    const match = modernPageSectionsFromDoc(yDoc, [], 'stored').find(
+      (item) => item.key === section,
+    )
+    if (match) {
+      return match.offlineUnavailable
+        ? { found: true, offlineUnavailable: true }
+        : { found: true, plain: match.value }
+    }
+  } catch {
+    // Fall through to legacy snapshot lookup.
+  } finally {
+    yDoc.destroy()
+  }
+  return readLegacySectionFromState(id, state, section)
+}
+
 export async function resolveReferenceValue(
   id: DocumentId,
   section: string,
 ): Promise<string> {
   if (!canReadReference(id)) return hiddenReferenceLabel(id)
   if (section === 'title') return pageTitle(id)
+  // FR-EDITOR-072: resolve modern `text:body` heading/text blocks (and
+  // legacy sections) from page state first so UUID block references never
+  // issue invalid shaped `get_section` commands or hang waiting on errors.
+  try {
+    const state = await readPageState(id)
+    const resolved = readSectionFromState(id, state, section)
+    if (resolved.found) {
+      if (resolved.offlineUnavailable) return ''
+      return resolved.plain !== undefined
+        ? resolved.plain
+        : referenceDisplayValue(resolved.raw, displayOptions)
+    }
+    if (resolved.unknownShaped) return ''
+  } catch {
+    // Fall through to legacy section socket below when page state is unavailable.
+  }
+  if (tryUuid(section) !== null) return ''
   const referenceSocket = new DocumentSocket(
     id,
     { kind: 'sections', sections: [section] },
@@ -235,16 +409,9 @@ export async function resolveReferenceValue(
       return referenceDisplayValue(message.value, displayOptions)
     }
   } catch {
-    // Fall through to modern page-body lookup below.
+    // Ignore when legacy section request fails.
   } finally {
     referenceSocket.close()
-  }
-  try {
-    const state = await readPageState(id)
-    const match = modernPageSections(state).find((item) => item.key === section)
-    if (match) return match.value
-  } catch {
-    // Ignore when page state cannot be read.
   }
   return ''
 }
@@ -349,7 +516,12 @@ export async function loadReferenceTarget(id: DocumentId): Promise<{
   try {
     const state = await readPageState(id)
     const document = loadedCopy(state, id)
-    const snapshot = parseSnapshot(document)
+    let snapshot: ReturnType<typeof parseSnapshot>
+    try {
+      snapshot = parseSnapshot(document)
+    } finally {
+      if (typeof document.free === 'function') document.free()
+    }
     properties = { ...properties, ...snapshot.properties }
     const shapeSections = snapshot.shape?.sections ?? {}
     const sectionKeys = Object.keys(snapshot.sections).filter(
@@ -433,10 +605,30 @@ function buildLinkOptions() {
     }))
 }
 
+function closeReferenceValueSubscription(key: string): void {
+  const socket = referenceValueSockets.get(key)
+  if (socket) {
+    socket.close()
+    referenceValueSockets.delete(key)
+  }
+  const cleanup = referenceDocCleanups.get(key)
+  if (cleanup) {
+    cleanup()
+    referenceDocCleanups.delete(key)
+  }
+  referenceRawValues.delete(key)
+  referenceRefused.delete(key)
+  referenceDependencies.delete(key)
+}
+
 export function stopReferenceValueSubscriptions(): void {
-  for (const socket of referenceValueSockets.values()) socket.close()
-  referenceValueSockets.clear()
+  for (const key of [...referenceValueSockets.keys()]) {
+    closeReferenceValueSubscription(key)
+  }
+  for (const cleanup of referenceDocCleanups.values()) cleanup()
+  referenceDocCleanups.clear()
   referenceRawValues.clear()
+  referenceRefused.clear()
   referenceDependencies.clear()
   referencesState.referenceValues = {}
 }
@@ -446,23 +638,125 @@ function ensureReferenceSubscription(
   reference: PageReference,
 ): void {
   if (!canReadReference(reference.id)) {
-    const existing = referenceValueSockets.get(key)
-    if (existing) {
-      existing.close()
-      referenceValueSockets.delete(key)
-    }
-    referenceRawValues.delete(key)
+    closeReferenceValueSubscription(key)
     return
   }
   if (reference.property && reference.id === routingState.selectedId) {
+    closeReferenceValueSubscription(key)
+    return
+  }
+  if (referenceValueSockets.has(key) || referenceRefused.has(key)) return
+
+  const refuseSubscription = () => {
     const existing = referenceValueSockets.get(key)
     if (existing) {
       existing.close()
       referenceValueSockets.delete(key)
     }
+    const cleanup = referenceDocCleanups.get(key)
+    if (cleanup) {
+      cleanup()
+      referenceDocCleanups.delete(key)
+    }
+    referenceRawValues.delete(key)
+    referenceRefused.add(key)
+    refreshReferenceGraph()
+  }
+
+  // FR-EDITOR-072: modern `text:body` heading/text block section references
+  // carry a block UUID in `reference.section`; stream the target document so
+  // edits to that heading or text block update live without `UnknownSection`.
+  if (
+    reference.property === null &&
+    reference.section !== null &&
+    tryUuid(reference.section) !== null
+  ) {
+    const targetSection = reference.section
+    let yDoc: Y.Doc | null = new Y.Doc()
+    const syncBodySection = () => {
+      if (!yDoc) return
+      const match = modernPageSectionsFromDoc(yDoc, [], 'stored').find(
+        (item) => item.key === targetSection,
+      )
+      if (match) {
+        if (match.offlineUnavailable) {
+          // FR-ACCESS-013: do not overwrite the stored reference label when a
+          // nested target is unavailable offline.
+          referenceRawValues.delete(key)
+        } else {
+          referenceRawValues.set(key, { kind: 'plain', text: match.value })
+        }
+        refreshReferenceGraph()
+        return
+      }
+      // Modern pages with a populated `text:body` do not hold legacy shaped
+      // sections under block UUIDs; avoid redundant Yjs encoding and WASM
+      // snapshot decoding when the block is merely empty or deleted.
+      if (yDoc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT)).length > 0) {
+        referenceRawValues.delete(key)
+        refreshReferenceGraph()
+        return
+      }
+      const state = Y.encodeStateAsUpdate(yDoc)
+      const resolved = readLegacySectionFromState(
+        reference.id,
+        state,
+        targetSection,
+      )
+      if (!resolved.found) {
+        referenceRawValues.delete(key)
+      } else {
+        referenceRawValues.set(key, { kind: 'raw', value: resolved.raw })
+      }
+      refreshReferenceGraph()
+    }
+    const socket = new DocumentSocket(
+      reference.id,
+      { kind: 'stream' },
+      {
+        canWrite: () => false,
+        onInitial(bytes) {
+          if (!yDoc) return
+          try {
+            Y.applyUpdate(yDoc, bytes)
+            syncBodySection()
+          } catch {
+            // Ignore undecodable initial state.
+          }
+        },
+        onUpdate(bytes) {
+          if (!yDoc) return
+          try {
+            Y.applyUpdate(yDoc, bytes)
+            syncBodySection()
+          } catch {
+            // Ignore undecodable update frames.
+          }
+        },
+        onReset(bytes) {
+          yDoc?.destroy()
+          yDoc = new Y.Doc()
+          try {
+            Y.applyUpdate(yDoc, bytes)
+            syncBodySection()
+          } catch {
+            // Ignore undecodable reset frames.
+          }
+        },
+        onError(message) {
+          if (/forbidden|not found/i.test(message)) refuseSubscription()
+        },
+      },
+    )
+    referenceValueSockets.set(key, socket)
+    referenceDocCleanups.set(key, () => {
+      yDoc?.destroy()
+      yDoc = null
+    })
+    socket.connect()
     return
   }
-  if (referenceValueSockets.has(key)) return
+
   const targetSection = referenceSection(reference)
   const socket = new DocumentSocket(
     reference.id,
@@ -471,18 +765,28 @@ function ensureReferenceSubscription(
       canWrite: () => false,
       onSectionEvent(event) {
         if (event.section !== targetSection) return
-        let value = event.present ? event.value : undefined
+        const value = event.present ? event.value : undefined
         if (reference.property) {
-          value =
+          // FR-EDITOR-072: formatted property labels are plain text (never
+          // HTML), so keep literal `<...>` intact instead of re-parsing them.
+          const formatted =
             value && typeof value === 'object' && !Array.isArray(value)
               ? formatPropertyOptionValue(
                   value as Record<string, unknown>,
                   reference.property,
                 )
               : undefined
+          if (formatted === undefined) referenceRawValues.delete(key)
+          else referenceRawValues.set(key, { kind: 'plain', text: formatted })
+        } else if (value === undefined) {
+          referenceRawValues.delete(key)
+        } else {
+          referenceRawValues.set(key, { kind: 'raw', value })
         }
-        referenceRawValues.set(key, value)
         refreshReferenceGraph()
+      },
+      onError(message) {
+        if (/forbidden|not found/i.test(message)) refuseSubscription()
       },
     },
   )
@@ -499,7 +803,10 @@ function ensureReferenceSubscription(
  * returns.
  */
 function resolveReferenceLabel(key: string, path: Set<string>): string | null {
-  const raw = referenceRawValues.get(key)
+  const stored = referenceRawValues.get(key)
+  if (stored === undefined) return ''
+  if (stored.kind === 'plain') return stored.text
+  const raw = stored.value
   if (raw === undefined) return ''
   if (path.has(key)) return CIRCULAR_REFERENCE
   if (path.size > 8) return referenceDisplayValue(raw, displayOptions)
@@ -558,7 +865,9 @@ function refreshReferenceGraph(): void {
     reachable.add(key)
     referenceByKey.set(key, reference)
     ensureReferenceSubscription(key, reference)
-    const dependencies = nestedReferences(referenceRawValues.get(key))
+    const stored = referenceRawValues.get(key)
+    const dependencies =
+      stored?.kind === 'raw' ? nestedReferences(stored.value) : []
     referenceDependencies.set(
       key,
       dependencies.map((dependency) =>
@@ -582,12 +891,12 @@ function refreshReferenceGraph(): void {
     }
   }
 
-  for (const [key, socket] of referenceValueSockets) {
+  for (const key of [...referenceValueSockets.keys()]) {
     if (reachable.has(key)) continue
-    socket.close()
-    referenceValueSockets.delete(key)
-    referenceRawValues.delete(key)
-    referenceDependencies.delete(key)
+    closeReferenceValueSubscription(key)
+  }
+  for (const key of [...referenceRefused]) {
+    if (!reachable.has(key)) referenceRefused.delete(key)
   }
 
   const nextValues: Record<string, string> = {}
@@ -598,7 +907,22 @@ function refreshReferenceGraph(): void {
       continue
     }
     if (!canReadReference(reference.id)) {
+      // DR-0011, FR-EDITOR-072: hydrate unknown online reference targets on
+      // demand so newly created or newly shared pages resolve instead of
+      // remaining `[Redacted]` until a full reload.
+      if (
+        !referenceOfflineUnavailable(reference.id) &&
+        !accessState.deniedReferenceIds[reference.id] &&
+        connectionState.networkOnline &&
+        referenceAccess(reference.id) === 'unknown'
+      ) {
+        ensureReferenceMetadata(reference.id)
+      }
       nextValues[key] = hiddenReferenceLabel(reference.id)
+      continue
+    }
+    if (referenceRefused.has(key)) {
+      nextValues[key] = REDACTED_REFERENCE
       continue
     }
     if (reference.property && reference.id === routingState.selectedId) {
@@ -632,6 +956,8 @@ function refreshReferenceGraph(): void {
 }
 
 export function syncReferenceValueSubscriptions(): void {
+  // Retry previously refused targets when reconnecting or after access changes.
+  referenceRefused.clear()
   refreshReferenceGraph()
 }
 
@@ -645,7 +971,7 @@ export function updateRichTextReferences(
     ...referencesState.richTextReferences,
     [key]: references,
   }
-  syncReferenceValueSubscriptions()
+  refreshReferenceGraph()
 }
 
 export function removeRichTextReferences(key: string): void {
@@ -653,7 +979,7 @@ export function removeRichTextReferences(key: string): void {
   const next = { ...referencesState.richTextReferences }
   delete next[key]
   referencesState.richTextReferences = next
-  syncReferenceValueSubscriptions()
+  refreshReferenceGraph()
 }
 
 export function trackPagePropertyReferences() {

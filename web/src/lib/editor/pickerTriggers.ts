@@ -252,6 +252,7 @@ export function createPickerTriggersController(
   const { state } = host
   let referenceStart: number | null = null
   let referenceEnd: number | null = null
+  let referenceOriginalDocId: string | null = null
   let referenceLoadToken = 0
   let mentionStart: number | null = null
   let slashStart: number | null = null
@@ -267,12 +268,14 @@ export function createPickerTriggersController(
 
   function currentReferenceOptions(): ReferenceDocumentOption[] {
     const query = state.referenceQuery.trim().toLowerCase()
+    // FR-EDITOR-072: allow scrolling past 8 documents in Stage 1 so all pages
+    // remain reachable without knowing their exact prefix.
     return host
       .getReferenceOptions()
       .filter(
         (option) => query === '' || option.title.toLowerCase().includes(query),
       )
-      .slice(0, 8)
+      .slice(0, 100)
   }
 
   function referenceSectionOptions(): ReferencePickerRow[] {
@@ -295,6 +298,7 @@ export function createPickerTriggersController(
     state.referenceQuery = ''
     referenceStart = null
     referenceEnd = null
+    referenceOriginalDocId = null
     state.referenceIndex = 0
     state.referenceDoc = null
     state.referenceSectionIndex = 0
@@ -314,6 +318,7 @@ export function createPickerTriggersController(
     dismissedReferenceAt = null
     referenceStart = from - 1
     referenceEnd = null
+    referenceOriginalDocId = null
     state.referenceQuery = ''
     state.referenceIndex = 0
     state.referenceDoc = null
@@ -426,6 +431,7 @@ export function createPickerTriggersController(
     state.referenceFallbackProperty = null
     referenceStart = range.from
     referenceEnd = range.to
+    referenceOriginalDocId = docId
     const rect = referenceElement.getBoundingClientRect()
     state.referenceAnchor = {
       left: rect.left,
@@ -455,9 +461,11 @@ export function createPickerTriggersController(
         closeReferencePicker()
         return
       }
-      state.referenceQuery = text.slice(1)
-      const options = currentReferenceOptions()
-      if (state.referenceIndex >= options.length) state.referenceIndex = 0
+      if (state.referenceStage === 'document') {
+        state.referenceQuery = text.slice(1)
+        const options = currentReferenceOptions()
+        if (state.referenceIndex >= options.length) state.referenceIndex = 0
+      }
       return
     }
     const { selection } = current.state
@@ -483,7 +491,9 @@ export function createPickerTriggersController(
     if (previous !== '#') return
     const before =
       from >= 2 ? current.state.doc.textBetween(from - 2, from - 1) : ''
-    if (before !== '' && !/\s/.test(before)) return
+    // FR-EDITOR-072: trigger `#` at start-of-block, after whitespace, or after
+    // opening punctuation (`(`, `[`, `{`, `"`, `'`).
+    if (before !== '' && !/[\s([{"']/.test(before)) return
     openReferencePicker(current)
   }
 
@@ -776,7 +786,9 @@ export function createPickerTriggersController(
           '\0',
         )
         if (!text.startsWith('#')) closeReferencePicker()
-        else state.referenceQuery = text.slice(1)
+        else if (state.referenceStage === 'document') {
+          state.referenceQuery = text.slice(1)
+        }
       }
     }
   }
@@ -930,6 +942,7 @@ export function createPickerTriggersController(
     if (!editorBefore || referenceStart === null) return
     const start = referenceStart
     const originalEnd = referenceEnd
+    const originalDocId = referenceOriginalDocId
     const editing = originalEnd !== null
     const selectionEnd = editorBefore.state.selection.from
     let text = option.title || 'Untitled'
@@ -966,9 +979,12 @@ export function createPickerTriggersController(
     if (!referenceNodeType) return
     if (editing) {
       const node = editor.state.doc.nodeAt(start)
+      // FR-EDITOR-072: verify the existing atom still matches the reference
+      // that editing started on (not `option.id`), so switching via Back to a
+      // different target document updates the reference cleanly.
       if (
         node?.type !== referenceNodeType ||
-        node.attrs[REF_DOC_ATTR] !== option.id
+        (originalDocId !== null && node.attrs[REF_DOC_ATTR] !== originalDocId)
       ) {
         return
       }
@@ -1089,6 +1105,9 @@ export function createPickerTriggersController(
   }
 
   function handlePickerKeyDown(event: KeyboardEvent): boolean {
+    // FR-EDITOR-072: never hijack keys while an IME composition is confirming
+    // (including Safari's keyCode 229 post-compositionend Enter).
+    if (event.isComposing || event.keyCode === 229) return false
     if (state.slashOpen) {
       if (event.key === 'Escape') {
         event.preventDefault()
@@ -1187,6 +1206,7 @@ export function createPickerTriggersController(
             (state.referenceIndex + offset + options.length) % options.length
         } else {
           const sections = referenceSectionOptions()
+          if (sections.length === 0) return true
           state.referenceSectionIndex =
             (state.referenceSectionIndex + offset + sections.length) %
             sections.length
@@ -1198,7 +1218,7 @@ export function createPickerTriggersController(
         if (state.referenceStage === 'document') {
           const option = currentReferenceOptions()[state.referenceIndex]
           if (option) chooseReferenceDocument(option)
-        } else {
+        } else if (!state.referenceLoading) {
           insertSelectedReferenceSection()
         }
         return true

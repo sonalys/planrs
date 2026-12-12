@@ -379,6 +379,11 @@ export function createSectionWidgetNode<Context>(
         dom.className = 'page-section-widget-frame'
         dom.dataset.sectionWidgetFrame = sectionId
         dom.contentEditable = 'false'
+        // FR-EDITOR-073: absorb pointer focus on non-focusable widget chrome so
+        // clicks inside an opaque block do not focus the enclosing editable
+        // page flow editor or paint a stray caret inside the widget, while
+        // keeping the frame out of the Tab order.
+        dom.tabIndex = -1
         const dropzoneHost = mountSectionHost(context, sectionId, 'dropzone')
         const widgetHost = mountSectionHost(context, sectionId, 'widget')
         const draftHost = mountSectionHost(context, sectionId, 'draft')

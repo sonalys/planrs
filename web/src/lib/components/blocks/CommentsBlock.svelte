@@ -822,6 +822,7 @@
               void submitEditComment()
               return 'keep'
             }}
+            onEscape={() => void cancelEditingComment()}
           />
         </div>
       {:else}
@@ -923,7 +924,7 @@
           title={likeTooltip}
           onclick={() => void onToggleLike(comment.id)}
         >
-          <Icon name="thumbs-up" size={13} />
+          <Icon name="thumbs-up" size={16} />
           {#if comment.likes.length > 0}
             <span class="comments-reaction-count">{comment.likes.length}</span>
           {/if}
@@ -934,7 +935,7 @@
           title={likeTooltip}
         >
           <span class="visually-hidden">{likeTooltip}</span>
-          <span aria-hidden="true"><Icon name="thumbs-up" size={13} /></span>
+          <span aria-hidden="true"><Icon name="thumbs-up" size={16} /></span>
           <span class="comments-reaction-count" aria-hidden="true">
             {comment.likes.length}
           </span>
@@ -951,7 +952,7 @@
           title={dislikeTooltip}
           onclick={() => void onToggleDislike(comment.id)}
         >
-          <Icon name="thumbs-down" size={13} />
+          <Icon name="thumbs-down" size={16} />
           {#if comment.dislikes.length > 0}
             <span class="comments-reaction-count">{comment.dislikes.length}</span>
           {/if}
@@ -962,7 +963,7 @@
           title={dislikeTooltip}
         >
           <span class="visually-hidden">{dislikeTooltip}</span>
-          <span aria-hidden="true"><Icon name="thumbs-down" size={13} /></span>
+          <span aria-hidden="true"><Icon name="thumbs-down" size={16} /></span>
           <span class="comments-reaction-count" aria-hidden="true">
             {comment.dislikes.length}
           </span>
@@ -1014,7 +1015,7 @@
           onclick={(event) =>
             openFullEmojiPicker(comment.id, event.currentTarget)}
         >
-          <Icon name="smile" size={13} />
+          <Icon name="smile" size={16} />
         </button>
       {/if}
 
@@ -1027,7 +1028,7 @@
           aria-expanded={replyingToId === comment.id}
           onclick={() => void startReplying(comment.id)}
         >
-          <Icon name="reply" size={13} />
+          <Icon name="reply" size={14} />
           <span>Reply</span>
         </button>
       {/if}
@@ -1188,6 +1189,7 @@
                         void submitReply(undefined, { fromEnter: true })
                         return 'keep'
                       }}
+                      onEscape={() => void cancelReplying()}
                     />
                   </div>
                 {/key}
