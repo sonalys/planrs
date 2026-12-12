@@ -1,6 +1,6 @@
 # Plugins Specification
 
-Status: implemented (2026-12-10)
+Status: implemented (2026-12-12)
 
 Scope: WebAssembly plugins (DR-0072, DR-0084, DR-0093): the store indexes an
 administrator adds by URL, per-plugin developer ed25519 signing and key
@@ -461,6 +461,15 @@ without holding the document, is
   banners and shall not misreport an unloaded list as having no plugins
   installed; instead it shall show a plain-language offline or unreachable
   message with a retry affordance and skip unnecessary fetches while offline.
+- **FR-PLUGIN-106** When an administrator views the Plugins page with no
+  installed plugins and no plugin store source available (including while
+  initial plugin and store-source data are still loading), the system shall
+  omit the `Browse store` action from the Installed empty state and present
+  `Add store source` as the sole primary action once loaded; when at least one
+  store source is available, the empty state shall present `Browse store` as
+  the primary action instead, while direct navigation to
+  `#/settings/plugins/store` with no store sources continues to show the Store
+  empty state with `Add store source`.
 
 ## Non-functional requirements
 
@@ -526,7 +535,7 @@ without holding the document, is
   `plugin_background_state` leases), and
   `web/src/lib/components/app/plugins/*.test.ts` (transparent background
   manifest/sandbox/status UI and wildcard grant disclosure).
-- `FR-PLUGIN-002`, `004`, `023`, `030`, `031`, `058`, `064`, `080`–`087`, `092`, `097`, `100`–`105` —
+- `FR-PLUGIN-002`, `004`, `023`, `030`, `031`, `058`, `064`, `080`–`087`, `092`, `097`, `100`–`106` —
   `web/src/lib/components/app/plugins/*.test.ts`,
   `web/src/lib/app/plugins/plugins.svelte.test.ts`,
   `web/src/lib/api/plugins.test.ts`, `web/src/lib/api/client.test.ts`, `crates/planrs-plugins/tests/integration/{runtime,background,compat,manifest}.rs`, and `src/services/plugins/tests.rs`; running-app check: add the example index

@@ -8,6 +8,8 @@ vi.mock('@/lib/api/plugins', async (importOriginal) => {
       ...actual.pluginsApi,
       installations: vi.fn(),
       indexes: vi.fn(),
+      addIndex: vi.fn(),
+      removeIndex: vi.fn(),
       store: vi.fn(),
       logs: vi.fn(),
       install: vi.fn(),
@@ -24,6 +26,7 @@ import {
   type InstallRequest,
   type LogLine,
   PluginProblemsError,
+  type StoreResponse,
   pluginsApi,
 } from '@/lib/api/plugins'
 import { connectionState } from '@/lib/app/core/connection.svelte'
@@ -33,6 +36,7 @@ import {
   LOG_POLL_MS,
   MAX_PLUGIN_NAME_CHARS,
   PluginLogFeed,
+  addIndex,
   backgroundStatusLabel,
   capabilityLabel,
   installPlugin,
@@ -41,6 +45,7 @@ import {
   loadPlugins,
   loadStore,
   pluginsState,
+  removeIndex,
   removeInstallation,
   renameInstallation,
   requestedDestinations,
@@ -443,6 +448,155 @@ describe('bundled icons and capabilities', () => {
       connectionState.networkOnline = prevOnline
       pluginsState.error = ''
       pluginsState.storeError = ''
+    }
+  })
+
+  // FR-PLUGIN-005, FR-PLUGIN-106
+  it('prunes removed store source from indexes, store, and updates immediately on removeIndex', async () => {
+    vi.mocked(pluginsApi.removeIndex).mockResolvedValueOnce(undefined)
+    vi.mocked(pluginsApi.store).mockImplementationOnce(() => new Promise(() => {}))
+    pluginsState.indexes = [
+      { id: 'idx-1', url: 'https://plugins.example.com/index.json', name: 'Examples', last_error: null },
+    ]
+    pluginsState.store = [
+      {
+        id: 'idx-1',
+        url: 'https://plugins.example.com/index.json',
+        name: 'Examples',
+        error: null,
+        plugins: [],
+      },
+    ]
+    pluginsState.updates = [
+      {
+        installation_id: 'a',
+        name: 'Weather',
+        plugin_id: 'planrs-examples.weather',
+        current_version: '0.1.0',
+        latest_version: '0.2.0',
+        index_id: 'idx-1',
+        index_name: 'Examples',
+        major_bump: false,
+        host_changed: false,
+        host_unsupported: false,
+        key_mismatch: false,
+      },
+    ]
+
+    try {
+      removeIndex(pluginsState.indexes[0])
+      expect(dialogsState.confirmDialog).not.toBeNull()
+      await runConfirm()
+      expect(pluginsApi.removeIndex).toHaveBeenCalledWith('idx-1')
+      expect(pluginsState.indexes).toEqual([])
+      expect(pluginsState.store).toEqual([])
+      expect(pluginsState.updates).toEqual([])
+    } finally {
+      pluginsState.indexes = []
+      pluginsState.store = null
+      pluginsState.updates = []
+      pluginsState.storeLoading = false
+    }
+  })
+
+  // FR-PLUGIN-005, FR-PLUGIN-106: an earlier slow loadStore() resolving after removeIndex() or addIndex() must not overwrite newer state.
+  it('ignores stale out-of-order loadStore responses after removing or adding a store source', async () => {
+    const staleBeforeRemove: { resolve: (value: StoreResponse) => void } = { resolve: () => {} }
+    const freshAfterRemove: { resolve: (value: StoreResponse) => void } = { resolve: () => {} }
+    vi.mocked(pluginsApi.store)
+      .mockReset()
+      .mockImplementationOnce(
+        () =>
+          new Promise<StoreResponse>((resolve) => {
+            staleBeforeRemove.resolve = resolve
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<StoreResponse>((resolve) => {
+            freshAfterRemove.resolve = resolve
+          }),
+      )
+    vi.mocked(pluginsApi.removeIndex).mockResolvedValueOnce(undefined)
+
+    const removedIdx = {
+      id: 'idx-1',
+      url: 'https://plugins.example.com/index.json',
+      name: 'Examples',
+      last_error: null,
+    }
+    pluginsState.indexes = [removedIdx]
+    pluginsState.store = [
+      { id: 'idx-1', url: removedIdx.url, name: 'Examples', error: null, plugins: [] },
+    ]
+    pluginsState.updates = []
+
+    try {
+      const slowLoad = loadStore()
+      expect(pluginsState.storeLoading).toBe(true)
+
+      removeIndex(removedIdx)
+      await runConfirm()
+      expect(pluginsState.indexes).toEqual([])
+      expect(pluginsState.store).toEqual([])
+
+      // Even if the newer empty refresh resolves first and the older slow load finishes last,
+      // the removed source never reappears and storeLoading stays accurate.
+      freshAfterRemove.resolve({ indexes: [], updates: [] })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(pluginsState.storeLoading).toBe(false)
+
+      staleBeforeRemove.resolve({
+        indexes: [{ id: 'idx-1', url: removedIdx.url, name: 'Examples', error: null, plugins: [] }],
+        updates: [
+          {
+            installation_id: 'a',
+            name: 'Weather',
+            plugin_id: 'planrs-examples.weather',
+            current_version: '0.1.0',
+            latest_version: '0.2.0',
+            index_id: 'idx-1',
+            index_name: 'Examples',
+            major_bump: false,
+            host_changed: false,
+            host_unsupported: false,
+            key_mismatch: false,
+          },
+        ],
+      })
+      await slowLoad
+      expect(pluginsState.store).toEqual([])
+      expect(pluginsState.updates).toEqual([])
+      expect(pluginsState.storeLoading).toBe(false)
+
+      // Adding the first source from an empty store resets stale `[]` to `null` until the fresh load finishes.
+      const freshAfterAdd: { resolve: (value: StoreResponse) => void } = { resolve: () => {} }
+      vi.mocked(pluginsApi.addIndex).mockResolvedValueOnce(removedIdx)
+      vi.mocked(pluginsApi.store).mockImplementationOnce(
+        () =>
+          new Promise<StoreResponse>((resolve) => {
+            freshAfterAdd.resolve = resolve
+          }),
+      )
+      expect(await addIndex(removedIdx.url)).toBeNull()
+      expect(pluginsState.indexes).toEqual([removedIdx])
+      expect(pluginsState.store).toBeNull()
+      expect(pluginsState.storeLoading).toBe(true)
+
+      freshAfterAdd.resolve({
+        indexes: [{ id: 'idx-1', url: removedIdx.url, name: 'Examples', error: null, plugins: [] }],
+        updates: [],
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(pluginsState.store).toHaveLength(1)
+      expect(pluginsState.storeLoading).toBe(false)
+    } finally {
+      pluginsState.indexes = []
+      pluginsState.store = null
+      pluginsState.updates = []
+      pluginsState.storeLoading = false
     }
   })
 })

@@ -225,6 +225,17 @@
     return () => onDetailBack(null)
   })
 
+  // FR-PLUGIN-106: a store source is available once at least one configured or loaded index exists.
+  const hasStoreSources = $derived(
+    pluginsState.indexes.length > 0 || (pluginsState.store?.length ?? 0) > 0,
+  )
+
+  // FR-PLUGIN-105, FR-PLUGIN-106: treat an empty `store` array as unloaded when configured indexes exist.
+  const storeUnloaded = $derived(
+    pluginsState.store === null ||
+      (pluginsState.store.length === 0 && pluginsState.indexes.length > 0),
+  )
+
   const sourceErrorCount = $derived(
     pluginsState.indexes.filter((entry) => Boolean(entry.last_error)).length,
   )
@@ -515,7 +526,7 @@
       wasOffline = false
       if (!pluginsState.off && !pluginsState.loaded && !pluginsState.loading) {
         void loadPluginsPage()
-      } else if (!pluginsState.off && !pluginsState.store && !pluginsState.storeLoading) {
+      } else if (!pluginsState.off && storeUnloaded && !pluginsState.storeLoading) {
         void loadStore()
       }
     }
@@ -883,7 +894,7 @@
           onbeforematch={() => handleBeforeMatch('installed')}
         >
           <div class="plugin-panel-body">
-            {#if pluginsState.loading && pluginsState.installations.length === 0}
+            {#if (pluginsState.loading || (!pluginsState.loaded && online && !pluginsState.error && pluginsState.storeLoading)) && pluginsState.installations.length === 0}
               <p class="muted small">Loading installed plugins</p>
             {:else if !pluginsState.loaded && pluginsState.installations.length === 0 && (!online || pluginsState.error)}
               <div class="card settings-card empty-state-card">
@@ -914,19 +925,24 @@
                 </div>
                 <h4>No plugins installed yet</h4>
                 <p class="muted small">
-                  Browse the store to install a signed plugin, or add a store index URL in Sources.
+                  {#if hasStoreSources}
+                    Browse the store to install a signed plugin.
+                  {:else}
+                    Add a store index URL in Sources to browse and install signed plugins.
+                  {/if}
                 </p>
                 <div class="empty-state-actions">
-                  <button type="button" class="small" onclick={() => selectTab('store', true)}>
-                    Browse Store
-                  </button>
-                  {#if pluginsState.indexes.length === 0}
+                  {#if hasStoreSources}
+                    <button type="button" class="small" onclick={() => selectTab('store', true)}>
+                      Browse store
+                    </button>
+                  {:else}
                     <button
                       type="button"
-                      class="secondary small"
+                      class="small"
                       onclick={() => selectTab('sources', true)}
                     >
-                      Add a store source
+                      Add store source
                     </button>
                   {/if}
                 </div>
@@ -1015,13 +1031,13 @@
           onbeforematch={() => handleBeforeMatch('store')}
         >
           <div class="plugin-panel-body">
-            {#if pluginsState.storeError && (online || pluginsState.store !== null)}
+            {#if pluginsState.storeError && (online || !storeUnloaded)}
               <p class="error small" role="alert">{pluginsState.storeError}</p>
             {/if}
 
-            {#if pluginsState.storeLoading && !pluginsState.store}
+            {#if pluginsState.storeLoading && storeUnloaded}
               <p class="muted small" role="status">Loading plugin store indexes</p>
-            {:else if pluginsState.store === null && (!online || pluginsState.storeError)}
+            {:else if storeUnloaded && (!online || pluginsState.storeError)}
               <div class="card settings-card empty-state-card">
                 <div class="empty-state-icon">
                   <Icon name="plugin" size={28} />
