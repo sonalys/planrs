@@ -733,4 +733,58 @@ describe('CommentsBlock', () => {
     ).toBeNull()
     expect(screen.queryByRole('button', { name: /Delete comment/i })).toBeNull()
   })
+
+  // FR-COMMENT-020: prominent 16px reaction icons on both writable buttons and read-only pills
+  it('renders 16px reaction icons on writable buttons and read-only pills', async () => {
+    const comment = makeComment({
+      author: ALICE_ID,
+      body: 'Reaction sizing check',
+      likes: [ALICE_ID],
+      dislikes: [BOB_ID],
+      reactions: [{ emoji: '🔥', users: [ALICE_ID] }],
+    })
+    const { container, rerender } = render(CommentsBlock, {
+      commentsConfig: {},
+      comments: [comment],
+      users: USERS,
+      canWrite: true,
+      currentUserId: ALICE_ID,
+      onToggleLike: vi.fn(),
+      onToggleDislike: vi.fn(),
+      onToggleReaction: vi.fn(),
+    })
+
+    for (const selector of [
+      '.comments-like-btn svg',
+      '.comments-dislike-btn svg',
+      '.comments-reaction-add-btn svg',
+    ]) {
+      const svg = container.querySelector(selector)
+      expect(svg).toBeTruthy()
+      expect(svg?.getAttribute('width')).toBe('16')
+      expect(svg?.getAttribute('height')).toBe('16')
+    }
+
+    await rerender({
+      commentsConfig: {},
+      comments: [comment],
+      users: USERS,
+      canWrite: false,
+      currentUserId: ALICE_ID,
+    })
+
+    for (const selector of [
+      '.comments-like-pill svg',
+      '.comments-dislike-pill svg',
+    ]) {
+      const svg = container.querySelector(selector)
+      expect(svg).toBeTruthy()
+      expect(svg?.getAttribute('width')).toBe('16')
+      expect(svg?.getAttribute('height')).toBe('16')
+    }
+    expect(
+      container.querySelector('.comments-reaction-pill .comments-reaction-emoji')
+        ?.textContent?.trim(),
+    ).toBe('🔥')
+  })
 })

@@ -319,6 +319,20 @@
    so they keep normal whitespace in both states. */
 .page-section-widget-frame {
   white-space: normal;
+  /* FR-EDITOR-073: prevent browsers from painting a stray text caret on
+     non-editable chrome inside opaque widgets mounted in the flow editor. */
+  caret-color: transparent;
+}
+
+.page-section-widget-frame:focus {
+  outline: none;
+}
+
+/* FR-EDITOR-073: restore native text carets on genuine editable controls
+   nested inside opaque widgets (inputs, textareas, contenteditable editors,
+   and block start/end caret hosts). */
+.page-section-widget-frame :is(input, textarea, [contenteditable="true"]) {
+  caret-color: auto;
 }
 
 .page-section-widget-frame .rich-text-section {

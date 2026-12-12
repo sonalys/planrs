@@ -575,7 +575,9 @@ export async function openDocumentReference(
   if (id === routingState.selectedId) {
     layoutState.mobileSidebarOpen = false
     if (blockFocus) openPageFocus(blockFocus)
-    if (property !== null) await focusPropertyReference(property)
+    if (property !== null && property !== 'title') {
+      await focusPropertyReference(property)
+    }
     return
   }
   const folderId = coreLifecycle.getPageFolderMap()[id] ?? null
@@ -597,7 +599,9 @@ export async function openDocumentReference(
       coreLifecycle.restoreFocusKey(focus)
     }
     layoutState.mobileSidebarOpen = false
-    if (property !== null) await focusPropertyReference(property)
+    if (property !== null && property !== 'title') {
+      await focusPropertyReference(property)
+    }
   } finally {
     routeApplying = false
   }

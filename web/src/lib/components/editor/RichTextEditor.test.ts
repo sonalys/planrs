@@ -1113,4 +1113,240 @@ describe('RichTextEditor', () => {
       expect(redo?.disabled).toBe(false)
     })
   })
+
+  // FR-EDITOR-072
+  it('lists more than 8 documents in Stage 1, triggers # after "(", keeps search focused, and ignores Enter while Stage 2 loads', async () => {
+    const docs = Array.from({ length: 12 }, (_, idx) => ({
+      id: documentId(
+        `0190a000-0000-7000-8000-0000000001${String(idx).padStart(2, '0')}`,
+      ),
+      title: idx === 10 ? 'Shared resources' : `Page ${idx + 1}`,
+    }))
+    let resolveLoad!: (details: {
+      properties: Array<{ path: string; label: string; depth: number; value: string; type?: string }>
+      sections: Array<{ key: string; label: string; value?: string }>
+    }) => void
+    const loadReferenceTarget = vi.fn(
+      () =>
+        new Promise<{
+          properties: Array<{ path: string; label: string; depth: number; value: string; type?: string }>
+          sections: Array<{ key: string; label: string; value?: string }>
+        }>((resolve) => {
+          resolveLoad = resolve
+        }),
+    )
+
+    const { editor } = await setup({
+      value: '<p>See </p>',
+      referenceOptions: docs,
+      loadReferenceTarget,
+    })
+
+    // Trigger `#` immediately after opening punctuation `(`.
+    await userEvent.keyboard('(#')
+    const search = await screen.findByRole('textbox', {
+      name: 'Search documents',
+    })
+    const buttons = document.querySelectorAll('.reference-picker-list button')
+    expect(buttons.length).toBe(12)
+    expect(document.body.textContent).toContain('Shared resources')
+
+    // Focusing `.reference-picker-search` keeps the picker open; Enter opens Stage 2
+    // without closing the picker or letting Enter commit while loading.
+    await userEvent.click(search)
+    await userEvent.type(search, 'Shared')
+    await waitFor(() =>
+      expect(
+        document.querySelectorAll('.reference-picker-list button'),
+      ).toHaveLength(1),
+    )
+
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() =>
+      expect(
+        document.querySelector('.reference-picker-loading'),
+      ).not.toBeNull(),
+    )
+
+    // Enter while Stage 2 is still loading must not close or insert prematurely.
+    await userEvent.keyboard('{Enter}')
+    expect(document.querySelector('.reference-picker')).not.toBeNull()
+    expect(editor.querySelector('[data-doc-ref]')).toBeNull()
+
+    resolveLoad({
+      properties: [
+        {
+          path: 'title',
+          label: 'Title',
+          depth: 0,
+          value: 'Shared resources',
+          type: 'string',
+        },
+      ],
+      sections: [],
+    })
+
+    const titleRow = await screen.findByRole('button', {
+      name: /Shared resources/i,
+    })
+    await userEvent.click(titleRow)
+    await waitFor(() =>
+      expect(editor.querySelector(`[data-doc-ref="${docs[10]?.id}"]`)).not.toBeNull(),
+    )
+  })
+
+  // FR-EDITOR-072
+  it('replaces an existing reference when switching via Back to a different document', async () => {
+    const firstId = documentId('0190a000-0000-7000-8000-000000000201')
+    const secondId = documentId('0190a000-0000-7000-8000-000000000202')
+    const { editor } = await setup({
+      value: `<p>See <span data-doc-ref="${firstId}" data-doc-property="title" class="document-reference">First</span></p>`,
+      referenceOptions: [
+        { id: firstId, title: 'First' },
+        { id: secondId, title: 'Second' },
+      ],
+      loadReferenceTarget: async (id) => ({
+        properties: [
+          {
+            path: 'title',
+            label: 'Title',
+            depth: 0,
+            value: id === firstId ? 'First' : 'Second',
+            type: 'string',
+          },
+        ],
+        sections: [],
+      }),
+    })
+
+    const chip = editor.querySelector<HTMLElement>(
+      `[data-doc-ref="${firstId}"]`,
+    )
+    if (!chip) throw new Error('reference chip missing')
+    chip.dispatchEvent(
+      new CustomEvent('planrs-edit-reference', {
+        bubbles: true,
+        detail: { position: 5, clientX: 20, clientY: 20 },
+      }),
+    )
+
+    const backBtn = await screen.findByRole('button', { name: 'Back' })
+    await userEvent.click(backBtn)
+
+    const secondBtn = await screen.findByRole('button', { name: 'Second' })
+    await userEvent.click(secondBtn)
+
+    const secondTitle = await screen.findByRole('button', { name: /Second/i })
+    await userEvent.click(secondTitle)
+
+    await waitFor(() => {
+      expect(editor.querySelector(`[data-doc-ref="${secondId}"]`)).not.toBeNull()
+      expect(editor.querySelector(`[data-doc-ref="${firstId}"]`)).toBeNull()
+    })
+  })
+
+  // FR-EDITOR-072, FR-COMMENT-021
+  it('invokes onEscape only when no picker or popover handles Escape first', async () => {
+    const onEscape = vi.fn()
+    const docId = documentId('0190a000-0000-7000-8000-000000000203')
+    await setup({
+      value: '<p>Hello </p>',
+      referenceOptions: [{ id: docId, title: 'Roadmap' }],
+      onEscape,
+    })
+
+    await userEvent.keyboard('#')
+    await waitFor(() =>
+      expect(document.querySelector('.reference-picker')).not.toBeNull(),
+    )
+
+    // First Escape closes the # picker and does not invoke onEscape.
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() =>
+      expect(document.querySelector('.reference-picker')).toBeNull(),
+    )
+    expect(onEscape).not.toHaveBeenCalled()
+
+    // Second Escape (no picker open) invokes onEscape.
+    await userEvent.keyboard('{Escape}')
+    expect(onEscape).toHaveBeenCalledOnce()
+  })
+
+  // FR-EDITOR-072: native <button> Enter in ReferencePicker (Back & Tab-focused options)
+  // and IME-safe Enter (isComposing / keyCode 229) in .reference-picker-search.
+  it('lets Tab-focused buttons activate on Enter and ignores IME Enter in reference search', async () => {
+    const firstId = documentId('0190a000-0000-7000-8000-000000000211')
+    const secondId = documentId('0190a000-0000-7000-8000-000000000212')
+    const { editor } = await setup({
+      value: '<p>Check </p>',
+      referenceOptions: [
+        { id: firstId, title: 'Alpha' },
+        { id: secondId, title: 'Beta' },
+      ],
+      loadReferenceTarget: async (id) => ({
+        properties: [
+          {
+            path: 'title',
+            label: 'Title',
+            depth: 0,
+            value: id === firstId ? 'Alpha' : 'Beta',
+            type: 'string',
+          },
+        ],
+        sections: [],
+      }),
+    })
+
+    await userEvent.keyboard('#')
+    const search = await screen.findByRole('textbox', {
+      name: 'Search documents',
+    })
+    await userEvent.click(search)
+
+    // IME Enter (isComposing: true and Safari keyCode: 229) must not transition to Stage 2.
+    const composingEnter = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+      isComposing: true,
+    })
+    search.dispatchEvent(composingEnter)
+    expect(composingEnter.defaultPrevented).toBe(true)
+    expect(document.querySelector('.reference-picker-search')).not.toBeNull()
+
+    const safariImeEnter = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      keyCode: 229,
+      bubbles: true,
+      cancelable: true,
+    })
+    search.dispatchEvent(safariImeEnter)
+    expect(safariImeEnter.defaultPrevented).toBe(true)
+    expect(document.querySelector('.reference-picker-search')).not.toBeNull()
+
+    // Focusing the second document button (index 1, while activeIndex starts at 0)
+    // and pressing Enter activates Beta (not Alpha).
+    const betaBtn = screen.getByRole('button', { name: 'Beta' })
+    betaBtn.focus()
+    const betaEnter = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    })
+    betaBtn.dispatchEvent(betaEnter)
+    expect(betaEnter.defaultPrevented).toBe(false)
+    await userEvent.click(betaBtn)
+
+    const backBtn = await screen.findByRole('button', { name: 'Back' })
+    backBtn.focus()
+    const backEnter = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    })
+    backBtn.dispatchEvent(backEnter)
+    // Enter on the focused Back button must not be intercepted into inserting a ref.
+    expect(backEnter.defaultPrevented).toBe(false)
+    expect(editor.querySelector('[data-doc-ref]')).toBeNull()
+  })
 })

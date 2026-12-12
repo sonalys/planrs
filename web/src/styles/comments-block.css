@@ -133,7 +133,7 @@
 }
 
 .comments-item.is-resolved {
-  background: color-mix(in srgb, var(--good-bg) 18%, transparent);
+  background: color-mix(in oklab, var(--good-bg) 18%, transparent);
 }
 
 .comments-item.is-resolved .comments-body,
@@ -315,6 +315,24 @@
   color: var(--text);
   font-size: var(--text-base);
   line-height: 1.5;
+  overflow-wrap: break-word;
+}
+
+/* FR-COMMENT-020: inline @mentions inside comments match link text styling
+   without a background pill fill. */
+.comments-card .rich-text-content .user-mention {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--accent);
+  font-weight: 500;
+}
+
+@media (hover: hover) {
+  .comments-card .rich-text-content .user-mention:hover {
+    background: transparent;
+    text-decoration: underline;
+  }
 }
 
 .comments-body-rich .rich-text-editor,
@@ -383,15 +401,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  min-block-size: 24px;
-  padding: 2px 7px;
+  gap: 5px;
+  min-block-size: 28px;
+  padding: 3px 9px;
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
   background: var(--page);
   color: var(--muted);
   font: inherit;
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-weight: 500;
   line-height: 1.3;
   transition:
@@ -407,15 +425,18 @@
 }
 
 .comments-reaction-add-btn {
-  padding-inline: 6px;
+  min-inline-size: 28px;
+  padding-inline: 8px;
   border-style: dashed;
   background: transparent;
 }
 
 .comments-reply-trigger {
   margin-inline-start: auto;
+  padding-inline: 8px;
   border-color: transparent;
   background: transparent;
+  font-size: var(--text-xs);
 }
 
 @media (hover: hover) {
@@ -430,9 +451,16 @@
 }
 
 .comments-reaction-btn.is-active {
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  border-color: color-mix(in oklab, var(--accent) 45%, transparent);
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+.comments-reaction-btn svg,
+.comments-reaction-pill svg,
+.comments-reaction-add-btn svg,
+.comments-reply-trigger svg {
+  flex: none;
 }
 
 .comments-like-btn.is-active svg path,
@@ -442,8 +470,11 @@
   fill: currentColor;
 }
 
+/* FR-COMMENT-020: full-sized reaction emoji optically balanced with 16px icons. */
 .comments-reaction-emoji {
-  font-size: 0.85em;
+  display: inline-flex;
+  align-items: center;
+  font-size: 1.0625rem;
   line-height: 1;
 }
 
@@ -657,5 +688,10 @@
   .comments-resolved-badge,
   .comments-reaction-btn.is-active {
     border-color: CanvasText;
+  }
+
+  .comments-card .rich-text-content .user-mention {
+    color: LinkText;
+    text-decoration: underline;
   }
 }

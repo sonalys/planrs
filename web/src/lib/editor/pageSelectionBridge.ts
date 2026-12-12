@@ -1703,6 +1703,10 @@ export function createPageSelectionBridge(deps: PageSelectionBridgeDeps) {
         : selection.anchorNode?.parentElement
     const editor = anchor?.closest<HTMLElement>('.rich-text-content')
     if (!editor) return
+    // FR-EDITOR-073: a collapsed selection inside an opaque widget's
+    // non-editable chrome belongs to the widget, not the enclosing flow editor.
+    const frame = anchor?.closest('[data-section-widget-frame]')
+    if (frame && !frame.contains(editor)) return
     const range = selection.getRangeAt(0).cloneRange()
     const handle = [...deps.getFlowSelectionHandles().values()].find(
       (entry) => entry.dom === editor,

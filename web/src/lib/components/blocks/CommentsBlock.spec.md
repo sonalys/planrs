@@ -195,6 +195,25 @@ both online and offline under page-level ReBAC write enforcement (DR-0099).
   shared `EmojiPicker` (portaled to `document.body`, anchored to the button,
   and synced with the active app theme), while readers shall see static
   screen-reader-accessible reaction pills.
+- **FR-COMMENT-020** Inline `@` member mentions rendered inside a comments
+  block shall display in accent text without a background pill fill (matching
+  sibling link hover underline treatment and remaining distinguishable in
+  forced-colors mode), and comment reaction chips and static reaction pills
+  (thumbs-up, thumbs-down, emoji reactions, and the **Add reaction** button)
+  shall render prominent icons (`16px`) and full-sized reaction emojis
+  (`>= 1rem`) inside balanced pill targets (`>= 28px` desktop, `>= 44px` on
+  coarse pointers).
+- **FR-COMMENT-021** Pressing `Escape` inside a rich-text inline comment edit
+  or reply composer shall first dismiss any open `@` mention, `#` reference, or
+  editor popover while preserving the draft, and pressing `Escape` again when
+  no popover is open shall cancel editing or replying and restore focus to the
+  owning Edit or Reply button without ProseMirror swallowing the key; inline
+  `#` references in comments (including modern `text:body` heading/text blocks,
+  page titles, and typed properties, including titles or values containing
+  spaces, commas, quotes, emojis, and `<...>` characters) shall insert without
+  shaped-section errors, update live on target edits, hydrate unknown readable
+  targets on demand (`DR-0011`), redact deleted or unreadable targets, and
+  navigate cleanly on click without opening Page Properties for `title` links.
 
 ## Out of scope
 
@@ -242,6 +261,22 @@ both online and offline under page-level ReBAC write enforcement (DR-0099).
   action buttons, thread replies rendering and hiding with resolved parents,
   mutually exclusive thumbs-up/thumbs-down controls, 1-click portaled full
   `EmojiPicker` reaction pills, and viewer read-only rendering.
+- `FR-COMMENT-020`, `FR-COMMENT-021` —
+  `web/src/lib/components/blocks/CommentsBlock.browser.test.ts` and
+  `web/src/lib/components/blocks/CommentsBlock.test.ts` prove transparent
+  background styling on comment `@` mentions, prominent `16px` reaction icons
+  and `>= 1rem` reaction emojis, two-step `Escape` dismissal (picker first,
+  then edit/reply form cancel with focus restoration) in real rich-text
+  comments, `#` reference search-input focus/keyboard selection without
+  premature form submission, and live `#` reference rendering and click
+  navigation; `web/src/lib/components/editor/RichTextEditor.test.ts`,
+  `web/src/lib/app/page/references.svelte.test.ts`, and
+  `web/src/lib/app/core/routing.svelte.test.ts` prove switching an existing `#`
+  reference via **Back** to a different target document, IME-safe `Enter` and
+  native button `Enter` activation, modern `text:body` section resolution/live
+  streaming with nested-reference redaction and offline guards, plain-text
+  `<...>` preservation, `DR-0011` hydration/refusal retry, and `title`
+  navigation without expanding Page Properties.
 - DR-0083 boundary compliance, CRDT storage, and page integration —
   `web/src/lib/architecture.test.ts`, `crates/planrs-crdt/src/tests/blocks.rs`,
   `web/src/lib/collab/pageBlocks.test.ts`,

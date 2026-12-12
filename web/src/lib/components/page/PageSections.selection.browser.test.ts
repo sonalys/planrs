@@ -3955,4 +3955,130 @@ describe('opaque blocks selected tint vs focused outline', () => {
       main.remove()
     }
   })
+
+  // FR-EDITOR-073: clicking non-focusable chrome inside opaque widget frames
+  // does not focus the outer [data-flow-editor] or paint a stray caret, while
+  // keeping native carets on editable controls and preserving text selection.
+  it('absorbs clicks on non-focusable opaque widget chrome without focusing the flow editor or painting a stray caret', async () => {
+    const beforeId = '0190a000-0000-7000-8000-000000000f81'
+    const commentsId = '0190a000-0000-7000-8000-000000000f82'
+    const mapId = '0190a000-0000-7000-8000-000000000f83'
+
+    const { container } = render(PageSectionsHarness, {
+      sections: [
+        section(beforeId, { type: 'text', value: '<p>Lead text</p>' }),
+        section(commentsId, {
+          type: 'comments',
+          comments: { title: 'Comments' },
+        }),
+        section(mapId, {
+          type: 'map',
+          map: { lat: 52.3702, lng: 4.8952, zoom: 13, label: 'Amsterdam' },
+        }),
+      ],
+      newSectionAfterKey: null,
+      pageCanWrite: true,
+      networkOnline: false,
+      commentsFor: () => [
+        {
+          id: trySectionId('0190a000-0000-7000-8000-000000000f84') as SectionId,
+          author: userId('0190a000-0000-7000-8000-000000000f85'),
+          body: 'Review this thread',
+          createdAt: '2026-12-12T08:00:00.000Z',
+          likes: [userId('0190a000-0000-7000-8000-000000000f85')],
+          dislikes: [],
+          reactions: [],
+        },
+      ],
+    })
+
+    const flowEditor = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>('[data-flow-editor]')
+      if (!el) throw new Error('flow editor missing')
+      return el
+    })
+    const commentsFrame = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>(
+        `[data-section-widget-frame="${commentsId}"]`,
+      )
+      if (!el?.querySelector('.comments-card')) {
+        throw new Error('comments frame missing')
+      }
+      return el
+    })
+    const mapFrame = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>(
+        `[data-section-widget-frame="${mapId}"]`,
+      )
+      if (!el?.querySelector('.map-card')) {
+        throw new Error('map frame missing')
+      }
+      return el
+    })
+
+    // Widget frames stay out of Tab order and suppress carets on non-editable chrome.
+    expect(commentsFrame.tabIndex).toBe(-1)
+    expect(mapFrame.tabIndex).toBe(-1)
+    expect(getComputedStyle(commentsFrame).caretColor).toBe('rgba(0, 0, 0, 0)')
+    expect(getComputedStyle(mapFrame).caretColor).toBe('rgba(0, 0, 0, 0)')
+
+    // Clicking non-focusable chrome inside CommentsBlock (footer bar) and MapBlock
+    // (header padding) does not focus [data-flow-editor].
+    const commentsFooter = commentsFrame.querySelector<HTMLElement>(
+      '.comments-footer-bar',
+    )
+    const mapHeader = mapFrame.querySelector<HTMLElement>('.map-card-header')
+    if (!commentsFooter || !mapHeader) {
+      throw new Error('widget chrome missing')
+    }
+    commentsFooter.scrollIntoView({ block: 'center' })
+    await userEvent.click(commentsFooter)
+    expect(document.activeElement).not.toBe(flowEditor)
+
+    mapHeader.scrollIntoView({ block: 'center' })
+    await userEvent.click(mapHeader)
+    expect(document.activeElement).not.toBe(flowEditor)
+
+    // Native text selection inside opaque widget text remains usable.
+    const commentTextEl = commentsFrame.querySelector<HTMLElement>(
+      '.comments-body-rich p, .comments-body',
+    )
+    if (!commentTextEl) throw new Error('comment body missing')
+    commentTextEl.scrollIntoView({ block: 'center' })
+    const box = commentTextEl.getBoundingClientRect()
+    const midY = Math.max(2, Math.round(box.height / 2))
+    await userEvent.pointer([
+      {
+        target: commentTextEl,
+        coords: { x: 4, y: midY },
+        keys: '[MouseLeft>]',
+      },
+      {
+        target: commentTextEl,
+        coords: { x: 72, y: midY },
+      },
+      { keys: '[/MouseLeft]' },
+    ])
+    expect(window.getSelection()?.toString().trim().length ?? 0).toBeGreaterThan(
+      0,
+    )
+
+    // Editable controls nested inside opaque widgets (comment composer & block-end
+    // caret) restore visible native caret-color.
+    const composer = await waitFor(() => {
+      const el = commentsFrame.querySelector<HTMLElement>(
+        'form.comments-composer :is(.rich-text-content, textarea)',
+      )
+      if (!el) throw new Error('composer missing')
+      return el
+    })
+    const blockEndCaret = commentsFrame.querySelector<HTMLElement>(
+      '.block-end-caret',
+    )
+    expect(getComputedStyle(composer).caretColor).not.toBe('rgba(0, 0, 0, 0)')
+    if (!blockEndCaret) throw new Error('block-end caret missing')
+    expect(getComputedStyle(blockEndCaret).caretColor).not.toBe(
+      'rgba(0, 0, 0, 0)',
+    )
+  })
 })

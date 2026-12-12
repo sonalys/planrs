@@ -71,6 +71,29 @@
   // spawns beneath a resting cursor; only highlight on actual pointer motion.
   let lastPointer: { x: number; y: number } | null = null
   let pointerMoved = false
+  // FR-EDITOR-072: retain focus inside the picker when switching between
+  // Stage 1 (search input) and Stage 2 (section/property table) while focus
+  // was already inside the picker, so keyboard navigation keeps working after
+  // the search input unmounts.
+  let pickerHadFocus = false
+
+  // FR-EDITOR-072: when Stage 1 <-> Stage 2 unmounts a focused child control
+  // (the search input or Back button), browsers fire `focusout` with
+  // `relatedTarget === null`, which closes the picker in RichTextEditor's
+  // root focusout handler. Move focus to the persistent picker container
+  // synchronously before the stage transition runs.
+  function preservePickerFocus(): void {
+    if (!element) return
+    const active = document.activeElement
+    if (
+      active instanceof Node &&
+      element.contains(active) &&
+      active !== element
+    ) {
+      element.focus({ preventScroll: true })
+    }
+  }
+  let previousStage: 'document' | 'section' | null = null
 
   function resetPointerHover(): void {
     lastPointer = null
@@ -134,12 +157,15 @@
   })
 
   $effect(() => {
+    const nextStage = stage
+    const stageChanged = previousStage !== null && nextStage !== previousStage
+    previousStage = nextStage
     // The picker stays hidden until it is positioned, and a hidden element
     // cannot take focus.
-    if (!autofocus || !positioned) return
-    void stage
+    if (!positioned) return
+    if (!autofocus && !(stageChanged && pickerHadFocus)) return
     void tick().then(() => {
-      if (stage === 'document') searchElement?.focus()
+      if (nextStage === 'document') searchElement?.focus()
       else element?.focus()
     })
   })
@@ -177,8 +203,39 @@
   onmousedown={(event) => {
     if (!(event.target instanceof HTMLInputElement)) event.preventDefault()
   }}
+  onfocusin={() => {
+    pickerHadFocus = true
+  }}
+  onfocusout={(event) => {
+    const next = event.relatedTarget
+    if (next instanceof Node && element?.contains(next)) return
+    // When transitioning from Stage 1 to Stage 2, the search input unmounts
+    // before the stage effect runs, leaving `relatedTarget === null`.
+    if (next !== null) pickerHadFocus = false
+  }}
   onpointermove={trackPointerMove}
-  onkeydown={(event) => onkeydown?.(event)}
+  onkeydown={(event) => {
+    const imeComposing = event.isComposing || event.keyCode === 229
+    // FR-EDITOR-072: prevent Enter in the search input from submitting an
+    // enclosing <form> (such as a comment composer) even when zero items match
+    // or while confirming a CJK IME composition (Safari WebKit bug 165004).
+    if (event.key === 'Enter' && event.target instanceof HTMLInputElement) {
+      event.preventDefault()
+    }
+    if (imeComposing) return
+    // Let native <button type="button"> controls (Back, document options, rows)
+    // fire their own onclick handler on Enter instead of hijacking to activeIndex.
+    if (event.key === 'Enter' && event.target instanceof HTMLButtonElement) {
+      return
+    }
+    if (
+      (stage === 'document' && event.key === 'Enter' && documents.length > 0) ||
+      (stage === 'section' && event.key === 'Escape')
+    ) {
+      preservePickerFocus()
+    }
+    onkeydown?.(event)
+  }}
 >
   <div class="reference-picker-header">
     <div class="reference-picker-heading">
@@ -196,7 +253,10 @@
         type="button"
         class="reference-picker-back"
         title="Back to documents"
-        onclick={onback}
+        onclick={() => {
+          preservePickerFocus()
+          onback()
+        }}
       >
         <Icon name="arrow-left" />
         <span>Back</span>
@@ -205,11 +265,15 @@
   </div>
   {#if stage === 'document'}
     <input
+      type="text"
       class="reference-picker-search"
       bind:this={searchElement}
       value={query}
       placeholder="Search documents…"
       aria-label="Search documents"
+      autocorrect="off"
+      autocapitalize="none"
+      spellcheck="false"
       oninput={(event) => onquery?.(event.currentTarget.value)}
     />
     {#if documents.length === 0}
@@ -220,8 +284,12 @@
           <button
             type="button"
             class:active={index === activeIndex}
+            onfocus={() => onactive?.(index)}
             onpointermove={(event) => handleOptionPointerMove(event, index)}
-            onclick={() => onchooseDocument(option)}
+            onclick={() => {
+              preservePickerFocus()
+              onchooseDocument(option)
+            }}
           >
             <span class="reference-picker-name">{option.title}</span>
             {#if editing && currentDocId === option.id}
@@ -268,6 +336,7 @@
             class="reference-picker-row"
             class:active={index === activeIndex}
             class:current={isCurrent}
+            onfocus={() => onactive?.(index)}
             onpointermove={(event) => handleOptionPointerMove(event, index)}
             onclick={() => onselectRow(row)}
             title={row.property ?? row.section ?? undefined}

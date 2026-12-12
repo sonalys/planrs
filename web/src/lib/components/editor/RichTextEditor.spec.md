@@ -224,6 +224,31 @@ section and ends inside a later one.
   `[Redacted]` as real text in the DOM rather than hiding text with
   `font-size: 0` and CSS generated content, while preserving redaction styling
   and copy behavior.
+- **FR-EDITOR-072** The `#` reference picker and inline reference lifecycle
+  shall keep the picker open when focus moves into `.reference-picker-search`
+  (or `.mention-picker-search`) within the editor root, handle `ArrowDown`,
+  `ArrowUp`, `Enter`, and `Escape` from `.reference-picker-search` without
+  submitting an enclosing `<form>` (ignoring `Enter` while Stage 2 target
+  details are loading), allow scrolling past 8 documents in Stage 1, open `#`
+  triggers after opening punctuation (`(`, `[`, `{`, `"`, `'`) in addition to
+  start-of-line and whitespace, allow editing an existing `#` reference to
+  switch via **Back** to a different document, resolve and stream live updates
+  for modern `text:body` heading and text block section references without
+  issuing invalid shaped `get_section` commands, preserve literal `<...>`
+  characters in plain-text property reference labels, trigger on-demand
+  metadata hydration (`DR-0011`) for unknown readable targets and redact
+  server-refused targets, and navigate to `title` references without expanding
+  Page Properties.
+- **FR-EDITOR-073** When an opaque page block mounts inside a flow editor's
+  non-editable widget frame (`.page-section-widget-frame`), clicking
+  non-focusable chrome inside the widget frame (such as space near comment
+  reaction buttons or map card header controls) shall not focus the enclosing
+  page flow editor (`[data-flow-editor]`) or paint a stray text caret inside
+  the widget frame, while keeping the widget frame out of the Tab order,
+  preserving native text selection and copying inside the widget, preserving
+  focus and native text carets on nested editable controls (`<input>`,
+  `<textarea>`, `[contenteditable="true"]`, and block start/end carets), and
+  preserving focusable block surfaces and keyboard navigation.
 
 ### Page body collaboration
 
@@ -477,6 +502,25 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   formatting toolbar omits its **Undo** and **Redo** buttons (and separator)
   when neither undo nor redo is available, and shows them once an edit creates
   undo history.
+- `FR-EDITOR-072` — `RichTextEditor.test.ts`, `CommentsBlock.browser.test.ts`,
+  `references.svelte.test.ts`, and `routing.svelte.test.ts` verify search-input
+  focus retention and keyboard navigation (`ArrowDown`/`Enter`/`Escape` without
+  form submission, native `<button>` `Enter` activation on **Back** and focused
+  options, IME composition safety, and ignoring `Enter` while Stage 2 loads),
+  browsing beyond 8 documents in Stage 1, opening `#` after opening punctuation,
+  switching documents via **Back** when editing an existing reference, resolving
+  and live-streaming modern `text:body` section references without `get_section`
+  errors while redacting unreadable/offline nested references (`FR-ACCESS-013`),
+  preserving `<...>` in plain-text property labels, hydrating unknown targets on
+  demand (`DR-0011`), redacting server-refused targets and retrying on
+  resync, and navigating to `title` references without opening Page Properties.
+- `FR-EDITOR-073` — `PageSections.selection.browser.test.ts` clicks
+  non-focusable chrome inside opaque `.page-section-widget-frame` blocks
+  (comment footer bar and map card header), asserts focus does not land on
+  `[data-flow-editor]`, frames stay out of Tab order (`tabIndex === -1`),
+  computed `caretColor` is transparent on non-editable widget chrome while
+  remaining restored on nested editable composers and block-end carets, and
+  native text selection inside the widget continues to work.
 - `FR-EDITOR-016` — the live app opens a page, exposes one `[data-flow-editor]`,
   and its `text:body` fragment carries the typed content across reload.
 - `FR-EDITOR-017` — the live app types into a collaborative page, reloads, and

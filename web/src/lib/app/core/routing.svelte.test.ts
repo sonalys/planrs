@@ -523,4 +523,35 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
       dispose()
     }
   })
+
+  // FR-EDITOR-072: title references navigate without expanding Page Properties,
+  // while non-title property references still open Page Properties.
+  it('skips openPageProperties for title references and opens it for non-title properties', async () => {
+    authState.session = {
+      user_id: AUTHOR_ID,
+      username: 'admin',
+      groups: ['admin'],
+    }
+    routingState.initialRouteDone = true
+    routingState.selectedId = PUBLIC_PAGE
+    vi.spyOn(accessModule, 'canReadReference').mockReturnValue(true)
+
+    const openPageProperties = vi.fn()
+    const dispose = registerCoreLifecycle({
+      connectDocument: async (id) => {
+        routingState.selectedId = id
+      },
+      openPageProperties,
+    })
+    try {
+      await openDocumentReference(PRIVATE_PAGE, null, 'title')
+      expect(routingState.selectedId).toBe(PRIVATE_PAGE)
+      expect(openPageProperties).not.toHaveBeenCalled()
+
+      await openDocumentReference(PRIVATE_PAGE, null, 'status')
+      expect(openPageProperties).toHaveBeenCalledOnce()
+    } finally {
+      dispose()
+    }
+  })
 })
