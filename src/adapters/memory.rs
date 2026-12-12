@@ -16,6 +16,7 @@ mod documents;
 pub mod plugins;
 #[cfg(test)]
 mod tests;
+pub mod themes;
 
 use std::collections::HashMap;
 

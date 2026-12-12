@@ -1,0 +1,226 @@
+import { describe, expect, it } from 'vitest'
+import { createStarterCustomTheme } from './builtins'
+import { compileThemeCss, resolveEffectiveScheme } from './compiler'
+import { auditThemeContrast, contrastRatio, parseRgba } from './contrast'
+import {
+  extractThemePreview,
+  parseThemeManifestJson,
+  type ThemeManifest,
+  validateThemeColor,
+  validateThemeManifest,
+  validateThemeTokenValue,
+} from './schema'
+
+describe('theme model validation, contrast, and compiler', () => {
+  // FR-THEME-003, NFR-THEME-001
+  it('validates allowlisted tokens and rejects dangerous CSS constructs', () => {
+    expect(validateThemeTokenValue('--accent', '#0066cc')).toBeNull()
+    expect(
+      validateThemeTokenValue(
+        '--shell-bg',
+        'radial-gradient(circle at 20% 20%, #e0ecff, #f8fafc)',
+      ),
+    ).toBeNull()
+    expect(
+      validateThemeTokenValue('--sidebar-backdrop', 'blur(24px) saturate(180%)'),
+    ).toBeNull()
+
+    expect(validateThemeTokenValue('--unknown-token', '#fff')).not.toBeNull()
+    expect(
+      validateThemeTokenValue('--shell-bg', 'url(https://evil.test/bg.png)'),
+    ).not.toBeNull()
+    expect(
+      validateThemeTokenValue('--accent', '#000; } body { display: none'),
+    ).not.toBeNull()
+    expect(
+      validateThemeTokenValue('--accent', 'rgb(0, 0, 0) extra(1)'),
+    ).not.toBeNull()
+    expect(
+      validateThemeTokenValue('--accent', 'rgb(NaN, 0, 0)'),
+    ).not.toBeNull()
+    expect(
+      validateThemeTokenValue('--sidebar-backdrop', 'blur(90px)'),
+    ).not.toBeNull()
+    expect(validateThemeTokenValue('--shell-padding', '64px')).not.toBeNull()
+
+    // Bare data-URI wallpaper (canonical contract matching Rust) + hostile SVG rejection
+    const safeSvgUri = `data:image/svg+xml;base64,${btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" fill="#0066cc"/></svg>')}`
+    expect(validateThemeTokenValue('--shell-bg-image', safeSvgUri)).toBeNull()
+    expect(validateThemeTokenValue('--shell-bg-image', 'none')).toBeNull()
+    expect(
+      validateThemeTokenValue('--shell-bg-image', `url("${safeSvgUri}")`),
+    ).not.toBeNull()
+    expect(
+      validateThemeTokenValue('--shell-bg-image', `${safeSvgUri}\n`),
+    ).not.toBeNull()
+
+    for (const hostileSvg of [
+      '<svg><iframe src="https://evil.test"/></svg>',
+      '<svg xmlns:s="http://www.w3.org/2000/svg"><s:script>alert(1)</s:script></svg>',
+      '<svg onload = "alert(1)"/>',
+      '<svg><a href="&#104;ttps://evil.test">x</a></svg>',
+      '<svg><image href="https://evil.test/p.png"/></svg>',
+    ]) {
+      const uri = `data:image/svg+xml;base64,${btoa(hostileSvg)}`
+      expect(validateThemeTokenValue('--shell-bg-image', uri)).not.toBeNull()
+    }
+
+    // Swatch / standalone color validation rejects CSS injection
+    expect(validateThemeColor('#0066cc')).toBeNull()
+    expect(validateThemeColor('#000; } body { color: red')).not.toBeNull()
+    expect(validateThemeColor('var(--shell-padding)')).not.toBeNull()
+  })
+
+  // FR-THEME-003, NFR-THEME-001
+  it('validates manifest icon, strict semver, choice swatches, boolean options, and color targets', () => {
+    const starter = createStarterCustomTheme()
+    const badIcon: ThemeManifest = {
+      ...starter,
+      icon: 'https://evil.test/icon.png',
+    }
+    expect(validateThemeManifest(badIcon).some((p) => p.field === 'icon')).toBe(
+      true,
+    )
+
+    const badVersion: ThemeManifest = { ...starter, version: '01.0.0' }
+    expect(
+      validateThemeManifest(badVersion).some((p) => p.field === 'version'),
+    ).toBe(true)
+
+    const badOptions: ThemeManifest = {
+      ...starter,
+      options: [
+        {
+          key: 'preset',
+          label: 'Preset',
+          kind: 'choice',
+          default: 'a',
+          choices: [
+            {
+              value: 'a',
+              label: 'A',
+              swatch: '#000; } body { display: none',
+            },
+          ],
+        },
+        {
+          key: 'flag',
+          label: 'Flag',
+          kind: 'boolean',
+          default: 'not-a-bool',
+          true_tokens: { '--unknown': '#fff' },
+        },
+        {
+          key: 'tint',
+          label: 'Tint',
+          kind: 'color',
+          default: '#0066cc',
+          target_tokens: ['--shell-padding'],
+        },
+      ],
+    }
+    const problems = validateThemeManifest(badOptions)
+    expect(problems.some((p) => p.field.includes('swatch'))).toBe(true)
+    expect(problems.some((p) => p.field === 'options[1].default')).toBe(true)
+    expect(problems.some((p) => p.field.includes('true_tokens'))).toBe(true)
+    expect(problems.some((p) => p.field.includes('target_tokens'))).toBe(true)
+  })
+
+  // FR-THEME-004
+  it('audits WCAG 2.1 contrast with 14-pair parity (including translucent glass surfaces)', () => {
+    const white = parseRgba('#ffffff')!
+    const black = parseRgba('#000000')!
+    expect(contrastRatio(white, black)).toBeCloseTo(21, 1)
+    expect(parseRgba('#fzz')).toBeNull()
+
+    const starter = createStarterCustomTheme()
+    expect(validateThemeManifest(starter)).toEqual([])
+    const report = auditThemeContrast(starter)
+    expect(report.passed).toBe(true)
+
+    const broken: ThemeManifest = structuredClone(starter)
+    broken.variants.light!.tokens['--text'] = '#999999'
+    broken.variants.light!.tokens['--main-bg'] = 'rgba(255, 255, 255, 0.8)'
+    broken.variants.light!.tokens['--main-bg-opaque'] = '#ffffff'
+    const badReport = auditThemeContrast(broken)
+    expect(badReport.passed).toBe(false)
+    expect(
+      badReport.issues.some(
+        (i) =>
+          i.foreground_token === '--text' &&
+          i.background_token === '--main-bg' &&
+          i.level === 'fail',
+      ),
+    ).toBe(true)
+
+    // Unauditable oklch color emits a warning instead of silently passing
+    const oklchTheme: ThemeManifest = structuredClone(starter)
+    oklchTheme.variants.light!.tokens['--text'] = 'oklch(30% 0.05 240)'
+    const warnReport = auditThemeContrast(oklchTheme)
+    expect(
+      warnReport.issues.some(
+        (i) => i.foreground_token === '--text' && i.level === 'warning',
+      ),
+    ).toBe(true)
+  })
+
+  // FR-THEME-002, FR-THEME-005
+  it('compiles @layer tokens, theme with root/canvas scopes, wrapped wallpaper URI, and scheme locks', () => {
+    const safeSvgUri = `data:image/svg+xml;base64,${btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><rect width="4" height="4" fill="#0b1220"/></svg>')}`
+    const manifest: ThemeManifest = {
+      schema: 'planrs:theme@1',
+      id: 'planrs-test.glass',
+      name: 'Glass',
+      version: '1.0.0',
+      schemes: 'dark',
+      variants: {
+        dark: {
+          tokens: {
+            '--bg': '#0b1220',
+            '--shell-bg-image': safeSvgUri,
+            '--accent': '#38bdf8',
+            '--canvas-paper': '#0f172a',
+          },
+        },
+      },
+      options: [
+        {
+          key: 'accent',
+          label: 'Accent',
+          kind: 'color',
+          default: '#38bdf8',
+          target_tokens: ['--accent'],
+        },
+      ],
+    }
+
+    expect(resolveEffectiveScheme(manifest, 'light')).toBe('dark')
+    const compiled = compileThemeCss(manifest, 'light', { accent: '#facc15' })
+    expect(compiled.effectiveScheme).toBe('dark')
+    expect(compiled.css.startsWith('@layer tokens, theme;\n@layer theme {')).toBe(
+      true,
+    )
+    expect(compiled.css).toContain(`--shell-bg-image: url("${safeSvgUri}");`)
+    expect(compiled.css).toContain('--accent: #facc15;')
+    expect(compiled.css).toContain('--on-accent: #0f172a;')
+    expect(compiled.css).toContain('.canvas-root, .map-card')
+    expect(compiled.css).toContain('--canvas-paper: #0f172a;')
+    expect(compiled.themeColor).toBe('#0b1220')
+
+    const preview = extractThemePreview(manifest)
+    expect(preview.light).toBeNull()
+    expect(preview.dark?.accent).toBe('#38bdf8')
+  })
+
+  // FR-THEME-003
+  it('parses valid theme JSON and rejects invalid JSON payloads', () => {
+    const starter = createStarterCustomTheme()
+    const ok = parseThemeManifestJson(JSON.stringify(starter))
+    expect(ok.problems).toEqual([])
+    expect(ok.manifest?.id).toBe('custom.my-theme')
+
+    const bad = parseThemeManifestJson('{not json')
+    expect(bad.manifest).toBeNull()
+    expect(bad.problems.length).toBeGreaterThan(0)
+  })
+})

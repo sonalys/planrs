@@ -6,6 +6,7 @@
 .app-shell {
   --toc-width: 0px;
   position: relative;
+  isolation: isolate;
   display: grid;
   grid-template-columns:
     min(var(--sidebar-width, 260px), 50vw)
@@ -14,6 +15,18 @@
   grid-template-rows: minmax(0, 1fr);
   height: 100vh;
   overflow: hidden;
+  background: var(--shell-bg);
+}
+
+.app-shell::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image: var(--shell-bg-image);
+  background-size: cover;
+  background-position: center;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -29,27 +42,59 @@
 .app-shell > .sidebar {
   grid-column: 1;
   grid-row: 1;
+  margin: var(--shell-padding) 0 var(--shell-padding) var(--shell-padding);
 }
 
 .app-shell > .topbar {
   grid-column: 2;
   grid-row: 1;
   align-self: start;
+  margin: calc(var(--shell-padding) + var(--topbar-margin))
+    calc(var(--shell-padding) + var(--topbar-margin)) 0
+    calc(var(--shell-gap) + var(--topbar-margin));
+}
+
+.app-shell > .main-backdrop {
+  grid-column: 2;
+  grid-row: 1;
+  margin: var(--shell-padding) var(--shell-padding) var(--shell-padding)
+    var(--shell-gap);
+  background: var(--main-bg);
+  backdrop-filter: var(--main-backdrop);
+  -webkit-backdrop-filter: var(--main-backdrop);
+  border: 1px solid var(--main-border);
+  border-width: min(1px, var(--shell-padding));
+  border-radius: var(--main-radius);
+  box-shadow: var(--main-shadow);
+  pointer-events: none;
 }
 
 .app-shell > .main {
   grid-column: 2;
   grid-row: 1;
-  padding-top: 44px;
-  scroll-padding-top: 52px;
+  margin: var(--shell-padding) var(--shell-padding) var(--shell-padding)
+    var(--shell-gap);
+  padding-top: calc(44px + var(--topbar-margin));
+  scroll-padding-top: calc(52px + var(--topbar-margin));
   scroll-padding-bottom: 16px;
+}
+
+.app-shell:has(> .main-backdrop) > .main {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
 }
 
 .app-shell.auth-mode > .main {
   grid-column: 1;
+  margin: 0;
   padding-top: 0;
   scroll-padding-top: 0;
   scroll-padding-bottom: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
 }
 
 /* FR-NAV-006: while a block, checklist entry, or table row is dragged, the
@@ -66,12 +111,13 @@
 .app-shell.auth-mode .sidebar,
 .app-shell.auth-mode .sidebar-resizer,
 .app-shell.auth-mode .sidebar-backdrop,
+.app-shell.auth-mode .main-backdrop,
 .app-shell.auth-mode .topbar {
   display: none;
 }
 
 .app-shell.auth-mode .main {
-  background: var(--bg);
+  background: var(--shell-bg);
 }
 
 .app-shell.sidebar-resizing {
@@ -86,8 +132,14 @@
   gap: 10px;
   min-height: 0;
   padding: 12px 10px;
-  background: var(--sidebar);
-  border-right: 1px solid var(--border);
+  background: var(--sidebar-bg);
+  backdrop-filter: var(--sidebar-backdrop);
+  border: 1px solid var(--sidebar-border);
+  border-top-width: min(1px, var(--shell-padding));
+  border-left-width: min(1px, var(--shell-padding));
+  border-bottom-width: min(1px, var(--shell-padding));
+  border-radius: var(--sidebar-radius);
+  box-shadow: var(--sidebar-shadow);
 }
 
 .sidebar-resizer {
@@ -165,9 +217,9 @@
   place-items: center;
   width: 28px;
   height: 28px;
-  border-radius: 7px;
+  border-radius: var(--radius-lg);
   background: var(--text);
-  color: var(--sidebar);
+  color: var(--on-text);
   font-weight: 800;
   font-size: 1.0625rem;
   line-height: 1;
@@ -642,8 +694,9 @@
   margin: 0 2px;
   padding: 4px 7px;
   border: 1px solid var(--border);
-  border-radius: 5px;
-  background: var(--page);
+  border-radius: var(--radius-control);
+  background: var(--input-bg);
+  backdrop-filter: var(--input-backdrop);
   transition: border-color 120ms ease;
 }
 
@@ -946,10 +999,11 @@
   z-index: var(--z-menu);
   width: var(--connection-popover-width);
   padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--page);
-  box-shadow: var(--shadow);
+  border: 1px solid var(--popover-border);
+  border-radius: var(--radius-lg);
+  background: var(--popover-bg);
+  backdrop-filter: var(--popover-backdrop);
+  box-shadow: var(--popover-shadow);
 }
 
 .connection-popover:focus:not(:focus-visible) {
@@ -1159,7 +1213,11 @@
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  background: var(--page);
+  background: var(--main-bg);
+  border: 1px solid var(--main-border);
+  border-width: min(1px, var(--shell-padding));
+  border-radius: var(--main-radius);
+  box-shadow: var(--main-shadow);
 }
 
 .topbar {
@@ -1173,9 +1231,14 @@
   min-width: 0;
   height: 44px;
   padding: 0 18px;
-  background: color-mix(in srgb, var(--page) 86%, transparent);
-  border-bottom: 1px solid transparent;
-  backdrop-filter: blur(12px);
+  background: var(--topbar-bg);
+  border: 1px solid var(--topbar-border);
+  border-top-width: min(1px, var(--topbar-margin));
+  border-left-width: min(1px, var(--topbar-margin));
+  border-right-width: min(1px, var(--topbar-margin));
+  border-radius: var(--topbar-radius);
+  box-shadow: var(--topbar-shadow);
+  backdrop-filter: var(--topbar-backdrop);
 }
 
 .topbar-left {
@@ -1201,7 +1264,7 @@
   block-size: 28px;
   padding: 0;
   border: 1px solid var(--border);
-  border-radius: 5px;
+  border-radius: var(--radius-control);
   background: transparent;
   color: var(--muted);
   text-decoration: none;

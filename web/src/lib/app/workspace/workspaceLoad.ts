@@ -47,6 +47,7 @@ import {
 } from '@/lib/app/page/pageDocument.svelte'
 import { flushQueuedProperties } from '@/lib/app/page/pageProperties.svelte'
 import { refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
+import { loadThemes } from '@/lib/app/core/theme.svelte'
 import { currentRouteHash, routingState } from '@/lib/app/core/routing.svelte'
 import { confirmSignedInAccount, sessionState } from '@/lib/app/core/session.svelte'
 import { settingsState } from './settings.svelte'
@@ -70,6 +71,8 @@ export async function refreshWorkspace(): Promise<void> {
 export async function loadPublicWorkspace(): Promise<void> {
   // FR-SIDEBAR-083: guests never carry or request workspace trash.
   clearTrashState()
+  // FR-THEME-020: public visitors apply only the enabled workspace default theme.
+  void loadThemes({ signedIn: false })
   routingState.publicReturnHash = null
   workspaceIndexState.indexId = null
   workspaceIndexState.indexError = ''
@@ -106,6 +109,8 @@ export async function loadWorkspace(): Promise<void> {
   void refreshUserDirectory()
   // FR-AUTO-134: the plugins automations may call, stored for offline.
   void refreshPluginCatalog()
+  // FR-THEME-020, FR-THEME-021: enabled workspace themes and user preferences.
+  void loadThemes({ signedIn: true })
   try {
     const indexInfo = await ensureIndexDocument()
     workspaceIndexState.indexMissing = false

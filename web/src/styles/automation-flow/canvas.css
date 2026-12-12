@@ -1,5 +1,6 @@
 /* Visual Automation Flow Canvas (DR-0076 / DR-0077, FR-AUTO-229–FR-AUTO-237) */
 
+@layer tokens {
 :root {
   --flow-canvas-bg: var(--surface);
   --flow-grid-dot: rgba(55, 53, 47, 0.14);
@@ -108,19 +109,25 @@
   }
 }
 
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  --flow-card-shadow:
+    0 2px 10px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.25);
+  --flow-card-shadow-hover:
+    0 8px 24px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.3);
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  --flow-card-shadow:
+    0 2px 8px rgba(15, 15, 15, 0.06), 0 1px 2px rgba(15, 15, 15, 0.04);
+  --flow-card-shadow-hover:
+    0 6px 18px rgba(15, 15, 15, 0.1), 0 2px 4px rgba(15, 15, 15, 0.06);
+}
+
 @supports (color: light-dark(white, black)) {
   :root {
     --flow-grid-dot: light-dark(
       rgba(55, 53, 47, 0.14),
       rgba(255, 255, 255, 0.12)
-    );
-    --flow-card-shadow: light-dark(
-      0 2px 8px rgba(15, 15, 15, 0.06),
-      0 2px 10px rgba(0, 0, 0, 0.38)
-    );
-    --flow-card-shadow-hover: light-dark(
-      0 8px 20px rgba(15, 15, 15, 0.11),
-      0 8px 24px rgba(0, 0, 0, 0.52)
     );
 
     --flow-cat-trigger: light-dark(#4658b5, #8c9ef5);
@@ -250,14 +257,15 @@
     --flow-type-object-bg: #faedf4;
     --flow-type-default: #5c6470;
     --flow-type-default-bg: #f1f2f5;
-    --flow-edge-bool: #7c4200;
-    --flow-edge-bool-active: #4f2800;
+    --flow-edge-bool: #633300;
+    --flow-edge-bool-active: #3c1e00;
     --flow-edge-crest-tint: #000000;
     --flow-save-saved-bg: #15803d;
     --flow-save-saved-border: #15803d;
     --flow-save-error-bg: #b42318;
     --flow-save-error-border: #b42318;
   }
+}
 }
 
 /* Full-bleed AutomationsPage shell when the visual flow editor is open */

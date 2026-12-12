@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
   import TabList, { type TabItem } from '@/lib/components/common/TabList.svelte'
+  import AppearanceTab from '@/lib/components/app/appearance/AppearanceTab.svelte'
   import PluginsTab from '@/lib/components/app/plugins/PluginsTab.svelte'
   import SettingsGeneralTab from '@/lib/components/app/settings/SettingsGeneralTab.svelte'
   import SettingsInvitationsTab from '@/lib/components/app/settings/SettingsInvitationsTab.svelte'
@@ -9,7 +10,11 @@
     type OfflineStorageRow,
   } from '@/lib/components/app/settings/SettingsOfflineTab.svelte'
   import type { OfflinePagePolicy } from '@/lib/storage/jsonCache'
-  import type { PluginsRoute, SettingsTab } from '@/lib/navigation/router'
+  import type {
+    AppearanceRoute,
+    PluginsRoute,
+    SettingsTab,
+  } from '@/lib/navigation/router'
   import type {
     CreatedInvitation,
     GroupSummary,
@@ -31,9 +36,14 @@
     displayUsername: () => string
     settingsTab: SettingsTab
     pluginsRoute?: PluginsRoute
+    appearanceRoute?: AppearanceRoute
     onSelectTab: (tab: SettingsTab) => void
     onSelectPluginsRoute?: (
       route: PluginsRoute,
+      options?: { replace?: boolean },
+    ) => void
+    onSelectAppearanceRoute?: (
+      route: AppearanceRoute,
       options?: { replace?: boolean },
     ) => void
     onClose: () => void
@@ -96,8 +106,10 @@
     displayUsername,
     settingsTab,
     pluginsRoute,
+    appearanceRoute,
     onSelectTab,
     onSelectPluginsRoute,
+    onSelectAppearanceRoute,
     onClose,
     onSignOut,
     signingOut = false,
@@ -152,24 +164,29 @@
   let subviewBack = $state<{ label: string; action: () => void } | null>(null)
 
   $effect(() => {
-    if (settingsTab !== 'plugins') subviewBack = null
+    if (settingsTab !== 'plugins' && settingsTab !== 'appearance') {
+      subviewBack = null
+    }
   })
 
   const activeTabId = $derived(
     settingsTab === 'user'
       ? `${uid}-tab-user`
-      : settingsTab === 'offline'
-        ? `${uid}-tab-offline`
-        : isAdmin && settingsTab === 'plugins'
-          ? `${uid}-tab-plugins`
-          : isAdmin
-            ? `${uid}-tab-users`
-            : undefined,
+      : settingsTab === 'appearance'
+        ? `${uid}-tab-appearance`
+        : settingsTab === 'offline'
+          ? `${uid}-tab-offline`
+          : isAdmin && settingsTab === 'plugins'
+            ? `${uid}-tab-plugins`
+            : isAdmin
+              ? `${uid}-tab-users`
+              : undefined,
   )
 
   const tabItems = $derived.by<readonly TabItem<SettingsTab>[]>(() => {
     const items: TabItem<SettingsTab>[] = [
       { value: 'user', label: 'User', id: `${uid}-tab-user` },
+      { value: 'appearance', label: 'Appearance', id: `${uid}-tab-appearance` },
       { value: 'offline', label: 'Offline', id: `${uid}-tab-offline` },
     ]
     if (isAdmin) {
@@ -215,7 +232,7 @@
     <div>
       <h2>Settings</h2>
       <p class="muted small">
-        Manage your account, offline pages, and workspace access.
+        Manage your account, appearance, offline pages, and workspace access.
       </p>
     </div>
     <button
@@ -250,6 +267,14 @@
         {onOpenUserProfile}
         {onSelectTab}
         {onSignOut}
+      />
+    {:else if settingsTab === 'appearance'}
+      <AppearanceTab
+        {isAdmin}
+        online={networkOnline}
+        {appearanceRoute}
+        {onSelectAppearanceRoute}
+        onDetailBack={(back) => (subviewBack = back)}
       />
     {:else if settingsTab === 'offline'}
       <SettingsOfflineTab

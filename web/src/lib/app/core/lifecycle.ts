@@ -11,6 +11,7 @@ import type {
 import type { ResolvedFolder } from '@/lib/models/workspace/folders'
 import type { IndexTree } from '@/lib/models/workspace/indexTree'
 import type {
+  AppearanceRoute,
   AutomationsRoute,
   PluginsRoute,
   SettingsTab,
@@ -59,8 +60,13 @@ export interface CoreLifecycleHooks {
   isSettingsOpen: () => boolean
   getSettingsTab: () => SettingsTab
   getPluginsRoute: () => PluginsRoute | null
+  getAppearanceRoute: () => AppearanceRoute | null
   getSettingsBreadcrumbs: () => ReadonlyArray<{ id: string; label: string }>
-  openSettings: (tab: SettingsTab, plugins?: PluginsRoute | null) => void
+  openSettings: (
+    tab: SettingsTab,
+    plugins?: PluginsRoute | null,
+    appearance?: AppearanceRoute | null,
+  ) => void
   closeSettings: () => void
   getUserDirectory: () => UserDirectoryEntry[]
   mergeKnownActivityPeople: (
@@ -119,6 +125,7 @@ const DEFAULT_CORE_LIFECYCLE: CoreLifecycleHooks = {
   isSettingsOpen: () => false,
   getSettingsTab: () => 'user',
   getPluginsRoute: () => null,
+  getAppearanceRoute: () => null,
   getSettingsBreadcrumbs: () => [],
   openSettings: () => {},
   closeSettings: () => {},

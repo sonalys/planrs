@@ -12,22 +12,27 @@
   height: var(--map-height, 420px);
 }
 
+@layer tokens {
+  .map-card {
+    --canvas-ink: #1e1e1e;
+    --canvas-muted: #666e76;
+    --canvas-line: #e3e3e8;
+    --canvas-island: #ffffff;
+    --canvas-island-hover: var(--hover);
+    --canvas-accent: var(--accent);
+    --canvas-accent-soft: var(--accent-soft);
+    --canvas-accent-ink: color-mix(in oklab, var(--accent) 85%, var(--text));
+    --canvas-chip: #f1f3f5;
+    --canvas-island-shadow: var(--shadow-island);
+  }
+}
+
 .map-card {
-  --canvas-ink: #1e1e1e;
-  --canvas-muted: #666e76;
-  --canvas-line: #e3e3e8;
-  --canvas-island: #ffffff;
-  --canvas-island-hover: var(--hover);
-  --canvas-accent: var(--accent);
-  --canvas-accent-soft: var(--accent-soft);
-  --canvas-accent-ink: color-mix(in oklab, var(--accent) 85%, var(--text));
-  --canvas-chip: #f1f3f5;
-  --canvas-island-shadow: 0 1px 5px rgba(0, 0, 0, 0.12);
   position: relative;
   inline-size: 100%;
   height: 100%;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   background: var(--surface);
   color: var(--canvas-ink);
   overflow: clip;
@@ -39,6 +44,7 @@
   line-height: 1.3;
 }
 
+@layer tokens {
 @media (prefers-color-scheme: dark) {
   .map-card {
     --canvas-ink: #e3e3e8;
@@ -47,16 +53,16 @@
     --canvas-island: #232329;
     --canvas-accent-ink: var(--accent);
     --canvas-chip: #2e2e36;
-    --canvas-island-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
+    --canvas-island-shadow: var(--shadow-island);
   }
 }
 
 :root:has(> head > meta[name="color-scheme"][content="dark"]) .map-card {
-  --canvas-island-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
+  --canvas-island-shadow: var(--shadow-island);
 }
 
 :root:has(> head > meta[name="color-scheme"][content="light"]) .map-card {
-  --canvas-island-shadow: 0 1px 5px rgba(0, 0, 0, 0.12);
+  --canvas-island-shadow: var(--shadow-island);
 }
 
 @supports (color: light-dark(white, black)) {
@@ -91,6 +97,7 @@
     --canvas-accent-ink: color-mix(in oklab, var(--accent) 85%, var(--text));
     --canvas-chip: #f1f3f5;
   }
+}
 }
 
 /* FR-MAP-022: full-screen expanded map matching CanvasBlock. */

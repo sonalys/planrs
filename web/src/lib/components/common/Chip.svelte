@@ -64,8 +64,9 @@
     vertical-align: middle;
     gap: 0.125rem;
     border-radius: var(--radius-pill, 999px);
-    border: 1px solid var(--border);
-    background: var(--sidebar);
+    border: 1px solid var(--pill-border, var(--border));
+    background: var(--pill-bg, var(--sidebar));
+    backdrop-filter: var(--pill-backdrop, none);
     color: var(--muted);
     font-weight: 600;
     white-space: nowrap;

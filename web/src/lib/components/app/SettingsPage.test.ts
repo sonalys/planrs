@@ -17,6 +17,7 @@ import { connectionState } from '@/lib/app/core/connection.svelte'
 import { membersState } from '@/lib/app/workspace/members.svelte'
 import { pluginsState } from '@/lib/app/plugins/plugins.svelte'
 import { STORAGE_KEY, syncThemeFromStorage } from '@/lib/app/core/theme.svelte'
+import { resetThemesAdminState, themesAdminState } from '@/lib/app/themes/themes.svelte'
 import { userId } from '@/lib/models/ids'
 import type { UserSummary } from '@/lib/models/types'
 
@@ -666,6 +667,75 @@ describe('SettingsPage', () => {
     } finally {
       pluginsState.store = null
       pluginsState.loaded = false
+    }
+  })
+
+  // FR-NAV-019: Settings -> Appearance tab and top-right Back behavior on theme detail.
+  it('renders Appearance tab and uses the single top-right Back button to leave a theme detail screen', async () => {
+    const user = userEvent.setup()
+    themesAdminState.loaded = true
+    themesAdminState.loading = false
+    themesAdminState.installations = [
+      {
+        id: '0190a000-0000-7000-8000-000000009955',
+        name: 'Apple Glass',
+        theme_name: 'Apple Glass',
+        index_id: null,
+        theme_id: 'planrs-examples.apple-glass',
+        summary: 'Liquid Glass',
+        version: '1.0.0',
+        sha256: 'abc123456789',
+        public_key: null,
+        public_key_fingerprint: null,
+        icon: null,
+        schemes: 'both',
+        tags: ['glass'],
+        preview: {},
+        enabled: true,
+        is_workspace_default: false,
+        revision: 1,
+        manifest: {
+          schema: 'planrs:theme@1',
+          id: 'planrs-examples.apple-glass',
+          name: 'Apple Glass',
+          version: '1.0.0',
+          schemes: 'both',
+          variants: { light: { tokens: {} }, dark: { tokens: {} } },
+        },
+        contrast: { passed: true, issues: [] },
+        created_at: '2026-12-12T00:00:00Z',
+        updated_at: '2026-12-12T00:00:00Z',
+      },
+    ]
+
+    try {
+      const onSelectAppearanceRoute = vi.fn()
+      const { onClose } = setup({
+        isAdmin: true,
+        settingsTab: 'appearance',
+        appearanceRoute: {
+          tab: 'themes',
+          id: '0190a000-0000-7000-8000-000000009955',
+        },
+        onSelectAppearanceRoute,
+      })
+
+      expect(screen.getByRole('tab', { name: 'Appearance' })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      )
+      const backButtons = screen.getAllByRole('button', { name: /Back/ })
+      expect(backButtons).toHaveLength(1)
+      expect(backButtons[0]).toHaveAttribute('title', 'Back to Themes')
+
+      await user.click(backButtons[0])
+      expect(onClose).not.toHaveBeenCalled()
+      expect(onSelectAppearanceRoute).toHaveBeenCalledWith(
+        { tab: 'themes' },
+        undefined,
+      )
+    } finally {
+      resetThemesAdminState()
     }
   })
 })

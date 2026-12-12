@@ -31,3 +31,5 @@ mod harness;
 mod plugins;
 #[path = "postgres_repository/pool.rs"]
 mod pool;
+#[path = "postgres_repository/themes.rs"]
+mod themes;

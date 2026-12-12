@@ -17,12 +17,18 @@ textarea {
   font: inherit;
   font-size: var(--text-base);
   color: var(--text);
-  background: var(--page);
-  border: 1px solid var(--border-strong);
-  border-radius: 5px;
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-control);
   padding: 7px 9px;
   min-width: 0;
   transition: border-color 120ms ease;
+}
+
+input:not(.page-title-input):not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+select,
+textarea {
+  backdrop-filter: var(--input-backdrop);
 }
 
 input:not([type="checkbox"]):not([type="radio"]):hover:not(:disabled):not(:focus):not(:read-only),
@@ -48,8 +54,8 @@ input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
 button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .page-title-input:focus-visible,
@@ -62,11 +68,18 @@ button {
   font-size: var(--text-md);
   font-weight: 500;
   border: 1px solid transparent;
-  border-radius: 5px;
+  border-radius: var(--radius-control);
   padding: 7px 10px;
   color: var(--on-accent);
   background: var(--accent);
   cursor: pointer;
+}
+
+button.primary,
+button[type="submit"]:not(.secondary):not(.icon-button) {
+  border-color: var(--btn-primary-border);
+  background: var(--btn-primary-bg);
+  box-shadow: var(--btn-primary-shadow);
 }
 
 button:hover:not(:disabled) {
@@ -75,8 +88,10 @@ button:hover:not(:disabled) {
 
 button.secondary {
   color: var(--text);
-  background: transparent;
-  border-color: var(--border-strong);
+  background: var(--btn-secondary-bg);
+  backdrop-filter: var(--btn-secondary-backdrop);
+  border-color: var(--btn-secondary-border);
+  box-shadow: none;
 }
 
 button.secondary:hover:not(:disabled):not([aria-disabled="true"]) {

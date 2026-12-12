@@ -195,6 +195,7 @@ export function currentRouteHash(): string {
     return settingsRouteHash(
       coreLifecycle.getSettingsTab(),
       coreLifecycle.getPluginsRoute(),
+      coreLifecycle.getAppearanceRoute(),
     )
   }
   if (routingState.profileUserId)
@@ -271,7 +272,11 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
   coreLifecycle.onRouteApplyStart()
   if (route.settingsTab) {
     if (!authState.session) return false
-    coreLifecycle.openSettings(route.settingsTab, route.plugins ?? null)
+    coreLifecycle.openSettings(
+      route.settingsTab,
+      route.plugins ?? null,
+      route.appearance ?? null,
+    )
     return true
   }
   coreLifecycle.closeSettings()

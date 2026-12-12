@@ -12,6 +12,46 @@
           const meta = document.querySelector('meta[name="color-scheme"]')
           if (meta) meta.content = scheme
         }
+        const bootRaw = localStorage.getItem('planrs:theme-boot')
+        if (bootRaw && bootRaw.length <= 16384) {
+          const boot = JSON.parse(bootRaw)
+          if (boot && typeof boot === 'object') {
+            const locked =
+              boot.lockedScheme === 'light' || boot.lockedScheme === 'dark'
+                ? boot.lockedScheme
+                : null
+            if (locked) {
+              const meta = document.querySelector('meta[name="color-scheme"]')
+              if (meta) meta.content = locked
+            }
+            const resolved =
+              locked ??
+              (scheme === 'light' || scheme === 'dark'
+                ? scheme
+                : window.matchMedia &&
+                    window.matchMedia('(prefers-color-scheme: dark)').matches
+                  ? 'dark'
+                  : 'light')
+            const variant = boot[resolved] ?? boot.light ?? boot.dark
+            if (variant && typeof variant.css === 'string' && variant.css) {
+              const style = document.createElement('style')
+              style.id = 'planrs-theme-boot'
+              style.textContent = variant.css.startsWith('@layer tokens, theme;')
+                ? variant.css
+                : '@layer tokens, theme;\n' + variant.css
+              document.head.append(style)
+              if (typeof variant.themeColor === 'string') {
+                let tc = document.querySelector('meta[name="theme-color"]')
+                if (!tc) {
+                  tc = document.createElement('meta')
+                  tc.name = 'theme-color'
+                  document.head.append(tc)
+                }
+                tc.content = variant.themeColor
+              }
+            }
+          }
+        }
       } catch {}
     </script>
     <title>planrs playground</title>

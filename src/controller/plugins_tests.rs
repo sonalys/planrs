@@ -92,6 +92,7 @@ impl Workspace {
             blob_store: super::tests::test_blob_store(),
             link_previews: None,
             plugins,
+            themes: None,
             pool_demand: None,
         }));
         crate::services::seed::seed_roles(users.as_ref())
@@ -632,6 +633,7 @@ async fn inspect_update_and_upgrade_endpoints_enforce_breaking_change_acknowledg
         blob_store: super::tests::test_blob_store(),
         link_previews: None,
         plugins: Some(plugins),
+        themes: None,
         pool_demand: None,
     }));
     crate::services::seed::seed_roles(users.as_ref())
@@ -752,6 +754,7 @@ async fn background_restart_endpoint_and_catalog_visibility_enforce_admin_and_gr
         blob_store: super::tests::test_blob_store(),
         link_previews: None,
         plugins: Some(plugins),
+        themes: None,
         pool_demand: None,
     }));
     crate::services::seed::seed_roles(users.as_ref())

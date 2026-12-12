@@ -7,6 +7,7 @@ mod pool;
 mod rows;
 #[cfg(test)]
 mod tests;
+mod themes;
 mod users;
 
 use std::{

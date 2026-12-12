@@ -114,6 +114,11 @@ share dialog loads and saves) and
   would leave an empty folder name), and when closing or selecting unmounts the
   opener trigger, focus shall return to its fallback title control rather than
   dropping to `document.body`.
+- **FR-ASSISTIVE-022** (DR-0105) When the user prefers reduced transparency
+  (`prefers-reduced-transparency: reduce`), translucent themed surfaces shall
+  render with opaque fallback backgrounds and no `backdrop-filter` blur; under
+  `forced-colors: active`, themed gradients, shadows, and blur shall yield to
+  system colors and borders.
 
 ### Tables
 
@@ -186,6 +191,9 @@ are verified in the running app, not in jsdom.
   bottom border so 44px icon buttons sit flush (`y = 0`) inside the 44px top
   bar, and keeps balanced narrow-screen page margins (the Contents toggle lives
   in the top bar per `FR-SECTION-148` instead of a floating right-edge tab).
+- `FR-ASSISTIVE-022` — `designTokens.test.ts` and `tokens.css` / theme compiler
+  tests verify `prefers-reduced-transparency: reduce` opaque surface fallbacks
+  and `forced-colors: active` resets across built-in and themed surfaces.
 
 ## Out of scope
 

@@ -55,6 +55,7 @@ impl Workspace {
             blob_store: super::tests::test_blob_store(),
             link_previews: None,
             plugins: None,
+            themes: None,
             pool_demand: None,
         }));
         crate::services::seed::seed_groups(users.as_ref())

@@ -119,6 +119,7 @@
   } from '@/lib/app/core/session.svelte'
   import {
     closeSettings,
+    setAppearanceRoute,
     setPluginsRoute,
     setSettingsTab,
     settingsState,
@@ -201,6 +202,11 @@
   style={`--sidebar-width: ${layoutState.sidebarWidth}px`}
 >
   <AppSidebar />
+
+  <!-- Paint main pane surface and backdrop behind `.main` without giving
+       `.main` a `backdrop-filter`, so `position: fixed` descendants (canvas/map
+       fullscreen, lightboxes, viewport popovers) stay anchored to the viewport. -->
+  <div class="main-backdrop" aria-hidden="true"></div>
 
   <!-- FR-NAV-005: the top bar lies over the page's scroller, outside it, so
        the page scrolls under the bar and its scrollbar shows only below. -->
@@ -298,8 +304,10 @@
           {displayUsername}
           settingsTab={settingsState.settingsTab}
           pluginsRoute={settingsState.pluginsRoute}
+          appearanceRoute={settingsState.appearanceRoute}
           onSelectTab={setSettingsTab}
           onSelectPluginsRoute={setPluginsRoute}
+          onSelectAppearanceRoute={setAppearanceRoute}
           onClose={closeSettings}
           onSignOut={() => void requestSignOut()}
           signingOut={sessionState.signingOut}

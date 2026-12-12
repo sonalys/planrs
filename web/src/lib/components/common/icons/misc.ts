@@ -139,6 +139,25 @@ export const miscIcons = {
       { type: 'path', d: 'm2.5 2.5 11 11' },
     ],
   },
+  // Generic theme icon when a theme bundles no icon (DR-0105, FR-THEME-012).
+  palette: {
+    viewBox: '0 0 24 24',
+    width: 24,
+    height: 24,
+    strokeWidth: 1.75,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      {
+        type: 'path',
+        d: 'M12 2.75a9.25 9.25 0 0 0 0 18.5h1.25a2.25 2.25 0 0 0 1.6-3.85 1.8 1.8 0 0 1 1.28-3.05h1.87a3.25 3.25 0 0 0 3.25-3.25A8.35 8.35 0 0 0 12 2.75Z',
+      },
+      { type: 'circle', cx: 7.5, cy: 10, r: 1, fill: 'currentColor', stroke: 'none' },
+      { type: 'circle', cx: 10.5, cy: 7, r: 1, fill: 'currentColor', stroke: 'none' },
+      { type: 'circle', cx: 14.5, cy: 7.5, r: 1, fill: 'currentColor', stroke: 'none' },
+      { type: 'circle', cx: 17, cy: 10.5, r: 1, fill: 'currentColor', stroke: 'none' },
+    ],
+  },
   // Default generic plugin icon when a plugin bundles no icon (DR-0084, FR-PLUGIN-081).
   plugin: {
     viewBox: '0 0 24 24',

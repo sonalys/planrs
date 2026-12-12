@@ -128,6 +128,18 @@ in the app shell is `App.svelte` and `.app-shell`, `.topbar`, and `.main` in
   shapes (`#/w/<folder-key>/p/…`, `…/s/<focus>`, `…/f/<focus>`, compound
   `canvas:`/`cell:`/`toc:`/`checklist:` anchors, and bare
   `#/p/<page-id>/<block-id>`) by returning `null`.
+- **FR-NAV-019** (DR-0105) When a signed-in user navigates within Settings →
+  Appearance, the system shall encode the active sub-tab and admin store/detail
+  screen in the hash route (`#/settings/appearance`,
+  `#/settings/appearance/customize`, `#/settings/appearance/store`,
+  `#/settings/appearance/sources`,
+  `#/settings/appearance/store/install/<index-id>/<theme-id>/<version>`,
+  `#/settings/appearance/installed/<id>`, and
+  `#/settings/appearance/installed/<id>/update`), restore that route on reload
+  and Back/Forward, canonicalize unknown or non-admin sub-routes back to
+  `#/settings/appearance`, and reflect the active screen in the topbar
+  breadcrumbs, tab title (`FR-NAV-004`), and single top-right Settings Back
+  button.
 
 ## Focus and the URL
 
@@ -169,7 +181,13 @@ Canonical shapes:
 #/p/<page-id>/automations/new/map/<n1>[/…]    nested Map List inside a new automation (FR-NAV-010)
 #/p/<page-id>/automations/<id>                one automation
 #/p/<page-id>/automations/<id>/map/<n1>[/…]   nested Map List inside an automation (FR-NAV-010)
-#/settings/<tab>                                settings tab (user|users|offline|plugins)
+#/settings/<tab>                                settings tab (user|appearance|users|offline|plugins)
+#/settings/appearance/customize                                appearance customizer & Theme Studio (FR-NAV-019)
+#/settings/appearance/store                                    admin theme Store tab (FR-NAV-019)
+#/settings/appearance/store/install/<index-id>/<theme-id>/<ver> theme install screen (FR-NAV-019)
+#/settings/appearance/sources                                  admin theme Sources tab (FR-NAV-019)
+#/settings/appearance/installed/<id>                           installed theme detail view (FR-NAV-019)
+#/settings/appearance/installed/<id>/update                    installed theme update review screen (FR-NAV-019)
 #/settings/plugins/store                                       plugins Store tab (FR-NAV-012)
 #/settings/plugins/store/install/<index-id>/<plugin-id>/<ver>  plugin install screen (FR-NAV-013)
 #/settings/plugins/sources                                     plugins Sources tab (FR-NAV-012)
@@ -286,3 +304,8 @@ non-maximized canvas viewport on the target canvas object (`FR-CANVAS-241`).
   `#/p/<page-id>/b/<block-id>`, and opening or reloading a canvas-related block
   UUID scrolls to the canvas and centers the non-maximized canvas viewport on
   that object.
+- `FR-NAV-019` — `router.test.ts` round-trips `#/settings/appearance` and every
+  sub-route (`customize`, `store`, `sources`, `store/install/...`,
+  `installed/<id>`, `installed/<id>/update`) and rejects malformed subpaths;
+  `routing.svelte.test.ts` and `SettingsPage.test.ts` verify breadcrumbs, tab
+  title, non-admin canonicalization, and top-right Back behavior.

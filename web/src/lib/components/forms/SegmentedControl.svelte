@@ -71,8 +71,9 @@
     gap: 2px;
     padding: 3px;
     border-radius: var(--radius-lg, 8px);
-    border: 1px solid var(--border);
-    background: var(--sidebar);
+    border: 1px solid var(--pill-border, var(--border));
+    background: var(--pill-bg, var(--sidebar));
+    backdrop-filter: var(--pill-backdrop, none);
   }
 
   .segmented-control.full-width {
@@ -118,10 +119,11 @@
   }
 
   .segmented-btn[aria-pressed='true'] {
-    background: var(--page);
+    background: var(--pill-active-bg, var(--page));
     border-color: transparent;
     color: var(--text);
     font-weight: 600;
+    box-shadow: var(--pill-active-shadow, none);
   }
 
   .segmented-btn[aria-pressed='true']:hover:not(:disabled) {

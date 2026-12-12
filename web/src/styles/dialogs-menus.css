@@ -3,11 +3,12 @@
   gap: 10px;
   width: min(420px, calc(100% - 32px));
   padding: 20px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  border: 1px solid var(--dialog-border);
+  border-radius: var(--radius-dialog);
   color: var(--text);
-  background: var(--page);
-  box-shadow: var(--shadow);
+  background: var(--dialog-bg);
+  backdrop-filter: var(--dialog-backdrop);
+  box-shadow: var(--dialog-shadow);
 }
 
 .confirm-dialog[open] {
@@ -125,10 +126,11 @@
   max-height: calc(100vh - 16px);
   overflow-y: auto;
   padding: 4px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--page);
-  box-shadow: var(--shadow);
+  border: 1px solid var(--popover-border);
+  border-radius: var(--radius-lg);
+  background: var(--popover-bg);
+  backdrop-filter: var(--popover-backdrop);
+  box-shadow: var(--popover-shadow);
 }
 
 .context-menu-title {

@@ -20,6 +20,7 @@ mod roles {
 pub mod router;
 mod session;
 mod setup;
+mod themes;
 mod users;
 mod ws_codec;
 mod ws_messages;
@@ -40,5 +41,7 @@ mod oidc_tests;
 mod plugins_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod themes_tests;
 #[cfg(test)]
 mod ws_test_client;

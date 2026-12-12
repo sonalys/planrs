@@ -402,6 +402,7 @@ impl Harness {
             blob_store: super::tests::test_blob_store(),
             link_previews: None,
             plugins: None,
+            themes: None,
             pool_demand: None,
         }));
         Self {
@@ -651,6 +652,7 @@ fn clone_dependencies(harness: &Harness) -> Dependencies {
         blob_store: dependencies.blob_store.clone(),
         link_previews: dependencies.link_previews.clone(),
         plugins: dependencies.plugins.clone(),
+        themes: dependencies.themes.clone(),
         pool_demand: dependencies.pool_demand.clone(),
     }
 }

@@ -61,6 +61,7 @@ async fn login_sets_persisted_session_only_after_password_verification() {
         blob_store: test_blob_store(),
         link_previews: None,
         plugins: None,
+        themes: None,
         pool_demand: None,
     }));
     let response = login(

@@ -1094,7 +1094,7 @@
 .document-reference-edit:hover,
 .document-reference-tooltip:hover .document-reference-edit {
   background: var(--accent);
-  color: var(--bg);
+  color: var(--on-accent);
 }
 
 @media (hover: none), (pointer: coarse) {
@@ -1518,7 +1518,7 @@
 
 .mention-picker-list button.active .mention-picker-avatar {
   background: var(--accent);
-  color: var(--bg);
+  color: var(--on-accent);
 }
 
 .mention-picker-name {
@@ -1554,10 +1554,11 @@
   max-height: 300px;
   padding: 4px;
   overflow-y: auto;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--page);
-  box-shadow: var(--shadow);
+  border: 1px solid var(--popover-border);
+  border-radius: var(--radius-lg);
+  background: var(--popover-bg);
+  backdrop-filter: var(--popover-backdrop);
+  box-shadow: var(--popover-shadow);
 }
 
 .slash-picker button {
@@ -1598,7 +1599,7 @@
 .slash-picker button.active .slash-picker-icon,
 .slash-picker button:hover .slash-picker-icon {
   background: var(--accent);
-  color: var(--bg);
+  color: var(--on-accent);
 }
 
 .slash-picker-text {

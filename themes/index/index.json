@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "name": "planrs examples",
+  "description": "Example themes for planrs development and testing.",
+  "themes": [
+    {
+      "id": "planrs-examples.apple-glass",
+      "name": "Apple Glass",
+      "summary": "Translucent Liquid Glass shell with luminous floating panes, frosted surfaces, specular bevels, and customizable wallpapers and tints.",
+      "publisher": "planrs examples",
+      "homepage": "https://github.com/sonalys/planrs",
+      "license": "MIT",
+      "public_key": "otHHlJYfPnCYkrn5LRjZJmUskyRoWlqBWfhb1tO/Hvk=",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJnMSIgeDE9IjQiIHkxPSI0IiB4Mj0iNDQiIHkyPSI0NCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPjxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiNhOGQ4ZmYiLz48c3RvcCBvZmZzZXQ9IjUwJSIgc3RvcC1jb2xvcj0iI2M5YjhmZiIvPjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzliZThkYyIvPjwvbGluZWFyR3JhZGllbnQ+PGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjEyIiB5MT0iMTAiIHgyPSIzNiIgeTI9IjM4IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+PHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIwLjg4Ii8+PHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZmZmZmZmIiBzdG9wLW9wYWNpdHk9IjAuMzQiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB4PSIyIiB5PSIyIiB3aWR0aD0iNDQiIGhlaWdodD0iNDQiIHJ4PSIxMyIgZmlsbD0idXJsKCNnMSkiLz48cmVjdCB4PSI5IiB5PSIxMCIgd2lkdGg9IjMwIiBoZWlnaHQ9IjI4IiByeD0iOSIgZmlsbD0idXJsKCNnMikiIHN0cm9rZT0iI2ZmZmZmZiIgc3Ryb2tlLW9wYWNpdHk9IjAuODUiIHN0cm9rZS13aWR0aD0iMS41Ii8+PHJlY3QgeD0iMTMiIHk9IjE0IiB3aWR0aD0iNyIgaGVpZ2h0PSIyMCIgcng9IjMuNSIgZmlsbD0iIzAwNjRkNiIgZmlsbC1vcGFjaXR5PSIwLjIyIi8+PHJlY3QgeD0iMjMiIHk9IjE1IiB3aWR0aD0iMTIiIGhlaWdodD0iMy41IiByeD0iMS43NSIgZmlsbD0iIzE0MWIyNiIgZmlsbC1vcGFjaXR5PSIwLjU1Ii8+PHJlY3QgeD0iMjMiIHk9IjIxIiB3aWR0aD0iOSIgaGVpZ2h0PSIyLjgiIHJ4PSIxLjQiIGZpbGw9IiMxNDFiMjYiIGZpbGwtb3BhY2l0eT0iMC4yOCIvPjxyZWN0IHg9IjIzIiB5PSIyNyIgd2lkdGg9IjgiIGhlaWdodD0iNSIgcng9IjIuNSIgZmlsbD0iIzAwNjRkNiIvPjwvc3ZnPg==",
+      "schemes": "both",
+      "tags": [
+        "glass",
+        "translucent",
+        "apple",
+        "modern"
+      ],
+      "preview": {
+        "light": {
+          "shell": "radial-gradient(ellipse 80% 70% at 12% 10%, rgba(167, 212, 255, 0.72), transparent 58%), radial-gradient(ellipse 70% 65% at 88% 18%, rgba(214, 194, 255, 0.62), transparent 56%), radial-gradient(ellipse 75% 70% at 62% 90%, rgba(182, 238, 226, 0.56), transparent 60%), linear-gradient(150deg, #e7f0fb 0%, #eff2fa 50%, #e6eef7 100%)",
+          "sidebar": "#f1f5fb",
+          "page": "#f9fbfe",
+          "text": "#141b26",
+          "accent": "#0064d6",
+          "border": "rgba(20, 32, 54, 0.11)"
+        },
+        "dark": {
+          "shell": "radial-gradient(ellipse 80% 70% at 15% 12%, rgba(42, 118, 224, 0.34), transparent 58%), radial-gradient(ellipse 70% 65% at 86% 20%, rgba(130, 74, 214, 0.28), transparent 56%), radial-gradient(ellipse 75% 70% at 58% 92%, rgba(28, 146, 152, 0.24), transparent 60%), linear-gradient(155deg, #090e1a 0%, #0d1323 52%, #0a101d 100%)",
+          "sidebar": "#151b28",
+          "page": "#131824",
+          "text": "#f1f5fb",
+          "accent": "#52a5ff",
+          "border": "rgba(255, 255, 255, 0.12)"
+        }
+      },
+      "versions": [
+        {
+          "version": "1.0.0",
+          "url": "apple-glass-1.0.0.planrstheme.json",
+          "sha256": "2d61281be464a7368a4944286c218183879e307ecd092f7f6cfee5b8da8c610d",
+          "size": 22085,
+          "schema": "planrs:theme@1",
+          "signature": "ND/hGlegNierTL5tAzBRQcPmxAV2eI7P/o36DUzUffwsaDTwsKiPhxUlqAZlCCN16rYTkaraY4Q2QzTr7TiCAA=="
+        }
+      ]
+    }
+  ]
+}
