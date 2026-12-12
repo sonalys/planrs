@@ -10,7 +10,6 @@ import { inertHtml, richTextToPlainText } from '@/lib/editor/richText'
 import { sectionContent } from '@/lib/editor/sectionContent'
 import { REF_DOC_ATTR, REF_NODE } from '@/lib/editor/storedNames'
 import { normalizePageBlock } from '@/lib/models/page/blockFields'
-import { parseMapConfig } from '@/lib/models/page/map'
 import { parsePollConfig } from '@/lib/models/page/poll'
 import {
   type DocumentId,
@@ -294,27 +293,6 @@ let tableCellReferences = $derived.by(() => {
     }
   }
   return nestedPropertyReferences(cells)
-})
-
-/**
- * FR-MAP-014: collect `{ $ref, property }` location references stored on `map`
- * blocks so their resolved coordinates stream live into `referenceValues` while
- * respecting `FR-ACCESS` and `FR-ACCESS-012`.
- */
-let mapBlockReferences = $derived.by((): PageReference[] => {
-  const blocks = pageDocumentState.snapshot.blocks ?? []
-  const refs: PageReference[] = []
-  for (const block of blocks) {
-    if (block.type !== 'map') continue
-    const map = parseMapConfig(block.map)
-    if (!map?.ref) continue
-    refs.push({
-      id: map.ref.$ref,
-      section: null,
-      property: map.ref.property,
-    })
-  }
-  return refs
 })
 
 /**
@@ -867,7 +845,6 @@ function refreshReferenceGraph(): void {
     ...Object.values(referencesState.richTextReferences),
     pagePropertyReferences,
     tableCellReferences,
-    mapBlockReferences,
     pollBlockReferences,
   ]) {
     for (const reference of references) {
@@ -1009,7 +986,6 @@ export function trackPagePropertyReferences() {
   pagePropertiesState.pageProperties
   pagePropertyReferences
   tableCellReferences
-  mapBlockReferences
   pollBlockReferences
   routingState.selectedId
   documentsState.documentMetadata

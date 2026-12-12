@@ -24,7 +24,7 @@ export { stopScrollTracking }
 
 /** Focusable fields inside an opaque page block, in document order. */
 export const BLOCK_FIELD_SELECTOR =
-  ':is(.rich-text-content, .heading-input, [data-table-column], .table-cell, .canvas-surface, .image-block-focus)'
+  ':is(.rich-text-content, .heading-input, [data-table-column], .table-cell, .canvas-surface, .map-surface, .image-block-focus)'
 
 /** The focusable fields inside page section `sectionId`. */
 export function blockFields(sectionId: string): HTMLElement[] {
@@ -310,6 +310,7 @@ export function focusElementForKey(key: string): HTMLElement | null {
   if (wrapper.querySelector('.comments-card')) return wrapper
   return (
     wrapper.querySelector<HTMLElement>(':scope > .canvas-slot .canvas-surface') ??
+    wrapper.querySelector<HTMLElement>(':scope > .map-card-slot .map-surface') ??
     wrapper.querySelector<HTMLElement>('.rich-text-content, .heading-input') ??
     wrapper
   )

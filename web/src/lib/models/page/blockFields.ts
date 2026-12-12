@@ -4,7 +4,6 @@ import { parseEmbedConfig } from './embed'
 import { parseFileConfig } from './file'
 import type { ColumnId, DocumentId, SectionId, TableRowKey } from '@/lib/models/ids'
 import { parseLinkValue } from './link'
-import { parseMapConfig } from './map'
 import { parseMathConfig } from './math'
 import { parsePollConfig } from './poll'
 import { tableColumnType } from './properties'
@@ -205,7 +204,9 @@ const APP_BLOCK_READERS: Record<
   image: imageConfig,
   link: linkConfig,
   poll: parsePollConfig,
-  map: parseMapConfig,
+  // FR-MAP-003 (DR-0103): legacy single-pin `block.map` is never read; pins
+  // and links live as child `map_object` blocks and height lives in `map:fields`.
+  map: () => undefined,
   file: parseFileConfig,
   math: parseMathConfig,
   embed: parseEmbedConfig,
@@ -236,7 +237,7 @@ export function normalizePageBlock(raw: unknown): PageSectionEntry | null {
     if (value === undefined) delete block[key]
     else block[key] = value
   }
-  if (block.type === 'canvas' && CANVAS_HEIGHT_FIELD in raw) {
+  if ((block.type === 'canvas' || block.type === 'map') && CANVAS_HEIGHT_FIELD in raw) {
     const height = positive(raw[CANVAS_HEIGHT_FIELD])
     if (height === undefined) delete block[CANVAS_HEIGHT_FIELD]
     else block[CANVAS_HEIGHT_FIELD] = height

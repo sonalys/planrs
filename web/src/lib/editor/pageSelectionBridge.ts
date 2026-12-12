@@ -602,12 +602,12 @@ export function createPageSelectionBridge(deps: PageSelectionBridgeDeps) {
     }
   }
 
-  /** Whether an opaque block has no text of its own: an image or a canvas. */
+  /** Whether an opaque block has no text of its own: an image, canvas, or map. */
   function hasNoText(frame: HTMLElement): boolean {
     const id = frame.dataset.sectionWidgetFrame
     const type = deps.getPageSections().find((section) => section.id === id)
       ?.type
-    return type === 'image' || type === 'canvas'
+    return type === 'image' || type === 'canvas' || type === 'map'
   }
 
   function blockEdgeAt(

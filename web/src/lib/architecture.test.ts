@@ -48,7 +48,7 @@ const PURE_TO_COMPONENT_ALLOWLIST = new Map<string, ReadonlySet<string>>([
 ])
 
 const CORE_FORBIDDEN_DOMAIN_PATTERN =
-  /^@\/lib\/app\/(?:workspace|page|canvas|automations|plugins)\//
+  /^@\/lib\/app\/(?:workspace|page|canvas|map|automations|plugins)\//
 const EFFECT_CALL_PATTERN = /\$effect(?:\s*\.\s*(?:root|pre))?\s*\(/
 
 interface SourceFile {

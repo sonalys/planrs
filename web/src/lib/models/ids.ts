@@ -6,6 +6,7 @@ declare const columnIdBrand: unique symbol
 declare const folderKeyBrand: unique symbol
 declare const rowIdBrand: unique symbol
 declare const canvasObjectIdBrand: unique symbol
+declare const mapObjectIdBrand: unique symbol
 
 /** A canonical hyphenated UUID string. */
 export type Uuid = string & { readonly [uuidBrand]: true }
@@ -27,6 +28,9 @@ export type RowId = Uuid & { readonly [rowIdBrand]: true }
 
 /** Client-generated identifier of a canvas object block (DR-0060 stage 4). */
 export type CanvasObjectId = Uuid & { readonly [canvasObjectIdBrand]: true }
+
+/** Client-generated identifier of a map object block (DR-0103). */
+export type MapObjectId = Uuid & { readonly [mapObjectIdBrand]: true }
 
 /** A folder path of UUID segments such as `<root-uuid>/<folder-uuid>`. */
 export type FolderKey = string & { readonly [folderKeyBrand]: true }
@@ -97,6 +101,10 @@ export function canvasObjectId(value: string): CanvasObjectId {
   return required<CanvasObjectId>(value, 'canvas object id')
 }
 
+export function mapObjectId(value: string): MapObjectId {
+  return required<MapObjectId>(value, 'map object id')
+}
+
 export function folderKey(value: string): FolderKey {
   const trimmed = value.trim().replace(/^\/+|\/+$/g, '')
   if (!isUuidFolderPath(trimmed)) throw new Error('Invalid folder key')
@@ -121,6 +129,10 @@ export function tryTableRowKey(value: unknown): TableRowKey | null {
 
 export function tryCanvasObjectId(value: unknown): CanvasObjectId | null {
   return isUuid(value) ? (value as CanvasObjectId) : null
+}
+
+export function tryMapObjectId(value: unknown): MapObjectId | null {
+  return isUuid(value) ? (value as MapObjectId) : null
 }
 
 export function tryDocumentId(value: unknown): DocumentId | null {
@@ -181,6 +193,10 @@ export function newRowId(): RowId {
 
 export function newCanvasObjectId(): CanvasObjectId {
   return uuidv7() as CanvasObjectId
+}
+
+export function newMapObjectId(): MapObjectId {
+  return uuidv7() as MapObjectId
 }
 
 const GROUP_SUBJECT_PATTERN = /^group:[a-z0-9_-]+$/

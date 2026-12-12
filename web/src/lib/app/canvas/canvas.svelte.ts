@@ -373,7 +373,7 @@ export async function writeProperties(
 }
 
 /** `writeProperties`, telling whether the write was made. */
-async function storeProperties(
+export async function storeProperties(
   id: DocumentId,
   values: Record<string, unknown>,
 ): Promise<boolean> {

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   canvasObjectId,
   documentId,
+  mapObjectId,
   newCanvasObjectId,
   newColumnId,
   newRowId,
@@ -793,7 +794,43 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
     },
     {
       type: 'map',
-      map: { lat: 52.3702, lng: 4.8952, zoom: 13, label: 'Amsterdam' },
+      map: {
+        height: 440,
+        objects: [
+          {
+            id: mapObjectId('0190a000-0000-7000-8000-00000000a101'),
+            fields: {
+              kind: 'pin',
+              coordinates: { lat: 52.3702, lng: 4.8952 },
+              name: 'Amsterdam',
+              icon: 'star',
+              color: 'red',
+            },
+          },
+          {
+            id: mapObjectId('0190a000-0000-7000-8000-00000000a102'),
+            fields: {
+              kind: 'pin',
+              coordinates: { lat: 51.9244, lng: 4.4777 },
+              name: 'Rotterdam',
+              icon: 'pin',
+              color: 'blue',
+            },
+          },
+          {
+            id: mapObjectId('0190a000-0000-7000-8000-00000000a103'),
+            fields: {
+              kind: 'link',
+              start: '0190a000-0000-7000-8000-00000000a101',
+              end: '0190a000-0000-7000-8000-00000000a102',
+              name: 'Intercity',
+              color: 'blue',
+              stroke_style: 'solid',
+              arrow: 'end',
+            },
+          },
+        ],
+      },
     },
     {
       type: 'file',
@@ -843,6 +880,7 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
     const plain = pageClipboardText(richBlocks)
     expect(plain).toContain('Lunch spot?\nRamen\nTacos')
     expect(plain).toContain('Amsterdam (52.3702, 4.8952)')
+    expect(plain).toContain('Rotterdam (51.9244, 4.4777)')
     expect(plain).toContain('architecture.pdf')
     expect(plain).toContain('E = mc^2')
     expect(plain).toContain('https://youtu.be/dQw4w9WgXcQ')
@@ -867,6 +905,21 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
       { id: expect.any(String), type: 'poll_option', label: 'Ramen' },
       { id: expect.any(String), type: 'poll_option', label: 'Tacos' },
     ])
+    const mapId = sections[1]?.id as string
+    expect(sections[1]).toEqual({ id: mapId, type: 'map', height: 440 })
+    const mapInside = inside.filter((entry) => entry.parent === mapId)
+    expect(mapInside).toHaveLength(3)
+    const pastedPins = mapInside
+      .map((entry) => entry.block as CoreBlock)
+      .filter((block) => block.kind === 'pin')
+    const pastedLink = mapInside
+      .map((entry) => entry.block as CoreBlock)
+      .find((block) => block.kind === 'link')
+    expect(pastedPins).toHaveLength(2)
+    expect(pastedLink?.type).toBe('map_object')
+    expect(pastedLink?.start).toBe(pastedPins[0]?.id)
+    expect(pastedLink?.end).toBe(pastedPins[1]?.id)
+    expect(pastedPins[0]?.id).not.toBe('0190a000-0000-7000-8000-00000000a101')
     const commentsId = sections[5]?.id as string
     const commentsInside = inside.filter((entry) => entry.parent === commentsId)
     expect(commentsInside).toHaveLength(1)
@@ -880,8 +933,8 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
     })
   })
 
-  // FR-SECTION-057, FR-MAP-013, FR-COMMENT-016, FR-COMMENT-017, FR-COMMENT-018, FR-COMMENT-019
-  it('preserves map linked location refs and remaps threaded comment replies, likes, reactions, and mentions on paste', async () => {
+  // FR-SECTION-057, FR-MAP-030, FR-MAP-034, FR-COMMENT-016, FR-COMMENT-017, FR-COMMENT-018, FR-COMMENT-019
+  it('preserves map pin property links and remaps threaded comment replies, likes, reactions, and mentions on paste', async () => {
     const linkedDoc = documentId('0190a000-0000-7000-8000-00000000ab09')
     const bobId = userId('0190a000-0000-7000-8000-00000000ab03')
     const parentCommentId = newSectionId()
@@ -891,11 +944,24 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
       {
         type: 'map',
         map: {
-          lat: 48.8566,
-          lng: 2.3522,
-          zoom: 14,
-          label: 'Venue',
-          ref: { $ref: linkedDoc, property: 'location' },
+          objects: [
+            {
+              id: mapObjectId('0190a000-0000-7000-8000-00000000a201'),
+              fields: {
+                kind: 'pin',
+                coordinates: {
+                  type: 'reference',
+                  value: { $ref: linkedDoc, property: 'location' },
+                },
+                name: {
+                  type: 'reference',
+                  value: { $ref: linkedDoc, property: 'title' },
+                },
+                icon: 'pin',
+                color: 'blue',
+              },
+            },
+          ],
         },
       },
       {
@@ -935,14 +1001,21 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
       checklists: true,
     })
 
-    expect(sections[0]).toMatchObject({
-      type: 'map',
-      map: {
-        lat: 48.8566,
-        lng: 2.3522,
-        zoom: 14,
-        label: 'Venue',
-        ref: { $ref: linkedDoc, property: 'location' },
+    expect(sections[0]).toMatchObject({ type: 'map' })
+    const mapBlocks = inside
+      .filter((entry) => entry.parent === sections[0]?.id)
+      .map((entry) => entry.block as CoreBlock)
+    expect(mapBlocks).toHaveLength(1)
+    expect(mapBlocks[0]).toMatchObject({
+      type: 'map_object',
+      kind: 'pin',
+      coordinates: {
+        type: 'reference',
+        value: { $ref: linkedDoc, property: 'location' },
+      },
+      name: {
+        type: 'reference',
+        value: { $ref: linkedDoc, property: 'title' },
       },
     })
 
@@ -1102,7 +1175,7 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
               embedUrl: 'javascript:alert(1)',
             },
           },
-          { type: 'map', map: { lat: 999, lng: 0 } },
+          { type: 'map', map: { objects: 'not-an-array' } },
           { type: 'math', math: { latex: 42 } },
           { type: 'poll', poll: { poll: null, options: 'bad' } },
           {

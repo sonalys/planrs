@@ -50,6 +50,7 @@
   import { pageVariables } from '@/lib/app/automations/automationValues'
   import { installPageLifecycle, startApp } from '@/lib/app/boot'
   import { unbindDeletedCanvasLinks } from '@/lib/app/canvas/canvas.svelte'
+  import { unbindDeletedMapLinks } from '@/lib/app/map/map.svelte'
   import { focusChecklistDraft } from '@/lib/app/page/checklistEntries.svelte'
   import { watchClipboardPaste } from '@/lib/app/page/checklistPaste'
   import {
@@ -181,6 +182,7 @@
   $effect(syncTableData)
   $effect(stopTableDataOnPageChange)
   $effect(unbindDeletedCanvasLinks)
+  $effect(unbindDeletedMapLinks)
   $effect(syncPageViews)
   $effect(closeStaleTableColumnMenu)
   $effect(trackPagePropertyReferences)

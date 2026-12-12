@@ -971,7 +971,7 @@
 
 /* Zero-specificity container wrapper so prose link defaults do not override
    styled anchor controls inside embedded rich opaque blocks (FR-EMBED-014,
-   FR-MAP-002). */
+   FR-MAP-028). */
 :where(.rich-text-content) a {
   color: var(--accent);
   text-decoration: none;

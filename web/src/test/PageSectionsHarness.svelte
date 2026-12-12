@@ -1,10 +1,12 @@
 <script lang="ts">
   import type { ComponentProps } from 'svelte'
   import CanvasBlock from '@/lib/components/canvas/CanvasBlock.svelte'
+  import MapBlock from '@/lib/components/map/MapBlock.svelte'
   import PageSections from '@/lib/components/page/PageSections.svelte'
   import { createDraft } from '@/lib/utils/draft.svelte'
   import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
   import type { CanvasChange, CanvasObject } from '@/lib/models/canvas/canvas'
+  import type { MapChange, MapObject } from '@/lib/models/map/map'
   import type { ChecklistItemState } from '@/lib/models/page/checklist'
   import type { SectionCommand } from '@/lib/models/page/sectionCommands'
   import type { PageSectionEntry } from '@/lib/models/types'
@@ -90,6 +92,9 @@
     /** Optional objects rendered inside real canvases (`realCanvas: true`). */
     canvasObjects?: CanvasObject[]
     onCanvasChange?: (changes: CanvasChange[]) => void
+    /** Optional objects rendered inside map blocks. */
+    mapObjects?: MapObject[]
+    onMapChange?: (changes: MapChange[]) => void
     /** FR-LINK: what the app does for link blocks; nothing unless given. */
     linkPreviewPending?: ComponentProps<typeof PageSections>['linkPreviewPending']
     onRequestLinkBlockPreview?: ComponentProps<
@@ -168,6 +173,8 @@
     realCanvas = false,
     canvasObjects = [],
     onCanvasChange,
+    mapObjects = [],
+    onMapChange,
     linkPreviewPending,
     onRequestLinkBlockPreview,
     onShowLinkBlockAsLink,
@@ -411,6 +418,22 @@
     onblockend={() => focusBlockEnd(section.id, 1)}
   />
 {/snippet}
+{#snippet mapBlock(section: PageSectionEntry)}
+  <MapBlock
+    sectionId={section.id}
+    objects={mapObjects}
+    height={section.height ?? 320}
+    canWrite={pageCanWrite && !pageReorderMode}
+    networkOnline={networkOnline ?? true}
+    onchange={(changes) => onMapChange?.(changes)}
+    onexit={(direction, sideways) =>
+      focusAdjacentPageSection(sections, section.id, direction, {
+        blocksOnly: sideways,
+        columnX: null,
+      })}
+    onblockend={() => focusBlockEnd(section.id, 1)}
+  />
+{/snippet}
 {#snippet viewCanvasBlock(
   section: PageSectionEntry,
   _canvas: PageSectionEntry,
@@ -461,6 +484,7 @@
   {tableColumnEditor}
   {viewSourceEditor}
   canvasBlock={realCanvas ? canvasBlock : undefined}
+  {mapBlock}
   viewCanvasBlock={realCanvas ? viewCanvasBlock : undefined}
 />
 

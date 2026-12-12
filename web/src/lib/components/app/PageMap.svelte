@@ -1,0 +1,115 @@
+<script lang="ts">
+  import { accessState } from '@/lib/app/core/access.svelte'
+  import { connectionState } from '@/lib/app/core/connection.svelte'
+  import { pageTitle } from '@/lib/app/core/documents.svelte'
+  import {
+    openDocumentReference,
+    openUserProfile,
+  } from '@/lib/app/core/routing.svelte'
+  import {
+    applyMapChanges,
+    chooseMapLinkDocument,
+    chooseMapLinkProperty,
+    chooseMapStyle,
+    closeMapLinkEditor,
+    createMapLink,
+    createMapPin,
+    duplicateMapObjects,
+    mapLinkEditorLinked,
+    mapObjects,
+    mapState,
+    openMapLinkEditor,
+    removeMapObjects,
+    saveMapLink,
+    setMapHeight,
+    unlinkMapProperty,
+  } from '@/lib/app/map/map.svelte'
+  import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
+  import { focusAdjacentPageSection } from '@/lib/app/page/pageSections.svelte'
+  import MapBlock from '@/lib/components/map/MapBlock.svelte'
+  import MapLinkPanel from '@/lib/components/map/MapLinkPanel.svelte'
+  import { pageUndoTimeline } from '@/lib/editor/undoTimeline'
+  import { MAP_DEFAULT_HEIGHT } from '@/lib/models/map/map'
+  import { propertyLabel } from '@/lib/models/page/properties'
+  import type { PageSectionEntry } from '@/lib/models/types'
+  import { focusBlockEnd } from '@/lib/navigation/focusNavigation'
+
+  /** Binds a map block of the open page to the map module (DR-0028, DR-0103). */
+  let { section }: { section: PageSectionEntry } = $props()
+
+  let canUndo = $state(pageUndoTimeline.can('undo'))
+  let canRedo = $state(pageUndoTimeline.can('redo'))
+
+  $effect(() => {
+    const syncHistory = () => {
+      canUndo = pageUndoTimeline.can('undo')
+      canRedo = pageUndoTimeline.can('redo')
+    }
+    syncHistory()
+    return pageUndoTimeline.subscribe(syncHistory)
+  })
+
+  const editor = $derived(
+    mapState.linkEditor?.sectionId === section.id ? mapState.linkEditor : null,
+  )
+  const mapHeight = $derived(section.height ?? MAP_DEFAULT_HEIGHT)
+</script>
+
+{#snippet linkForm()}
+  {#if editor}
+    <MapLinkPanel
+      {editor}
+      pageOptions={mapState.linkDocOptions}
+      fieldOptions={mapState.linkFieldOptions}
+      linked={mapLinkEditorLinked()}
+      onclose={closeMapLinkEditor}
+      onChooseDoc={chooseMapLinkDocument}
+      onChooseProperty={chooseMapLinkProperty}
+      onUnlink={() => {
+        if (editor.objectId) {
+          void unlinkMapProperty(section.id, editor.objectId, editor.property)
+        }
+      }}
+      onLink={() => void saveMapLink()}
+    />
+  {/if}
+{/snippet}
+
+<MapBlock
+  sectionId={section.id}
+  objects={mapObjects(section)}
+  height={mapHeight}
+  canWrite={accessState.pageCanWrite}
+  networkOnline={connectionState.networkOnline}
+  people={pageDocumentState.awarenessUsers}
+  style={mapState.nextStyle}
+  onstyle={chooseMapStyle}
+  linkLabel={(link) =>
+    `${pageTitle(link.$ref)} · ${propertyLabel(link.property)}`}
+  oncreatepin={(init) => createMapPin(section.id, init)}
+  oncreatelink={(init) => createMapLink(section.id, init)}
+  onchange={(changes) => void applyMapChanges(changes)}
+  onremove={(ids) => void removeMapObjects(section.id, ids)}
+  onduplicate={(ids) => duplicateMapObjects(section.id, ids)}
+  onheight={(nextHeight) => void setMapHeight(section.id, nextHeight)}
+  onlink={(objectId, property, anchor) =>
+    openMapLinkEditor(section.id, objectId, property, anchor)}
+  onunlink={(objectId, property) =>
+    void unlinkMapProperty(section.id, objectId, property)}
+  {openDocumentReference}
+  onopenuser={openUserProfile}
+  onexit={(direction, sideways) =>
+    focusAdjacentPageSection(section.id, direction, {
+      blocksOnly: sideways,
+      columnX: null,
+    })}
+  onblockend={() => focusBlockEnd(section.id, 1)}
+  {linkForm}
+  selectRequest={mapState.selectRequest?.sectionId === section.id
+    ? mapState.selectRequest
+    : null}
+  {canUndo}
+  {canRedo}
+  onundo={() => void pageUndoTimeline.step('undo')}
+  onredo={() => void pageUndoTimeline.step('redo')}
+/>

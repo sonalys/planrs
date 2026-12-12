@@ -624,4 +624,93 @@ describe('planDeepClone with arbitrary values', () => {
         expect(named(block, name)).toBe(named(original, name))
     }
   })
+
+  // FR-MAP-034, FR-COLLAB-091, FR-COLLAB-092 (DR-0103): duplicating a whole page
+  // preserves its `map` block height, child `map_object` pins and links, and
+  // shared external property references in one document clone with zero separate
+  // object documents.
+  it('preserves map height, child map_object pins/links, and shared property references in one clone operation', async () => {
+    const root = new WasmCrdtDocument()
+    root.setPageBlocks(
+      JSON.stringify([{ id: 'map-1', type: 'map', height: 520 }]),
+    )
+    root.addBlocks(
+      JSON.stringify([
+        {
+          parent: 'map-1',
+          block: {
+            id: 'pin-1',
+            type: 'map_object',
+            kind: { type: 'string', value: 'pin' },
+            coordinates: {
+              type: 'reference',
+              value: { $ref: pointed, property: 'hq' },
+            },
+            name: { type: 'string', value: 'Amsterdam' },
+          },
+        },
+        {
+          parent: 'map-1',
+          block: {
+            id: 'pin-2',
+            type: 'map_object',
+            kind: { type: 'string', value: 'pin' },
+            coordinates: {
+              type: 'coordinates',
+              value: { lat: 51.9244, lng: 4.4777 },
+            },
+            name: { type: 'string', value: 'Rotterdam' },
+          },
+        },
+        {
+          parent: 'map-1',
+          block: {
+            id: 'link-1',
+            type: 'map_object',
+            kind: { type: 'string', value: 'link' },
+            start: 'pin-1',
+            end: 'pin-2',
+            name: { type: 'string', value: 'Intercity' },
+          },
+        },
+      ]),
+    )
+    const pageState = root.encodeState()
+    const states = new Map<DocumentId, Uint8Array>([
+      [page, pageState],
+      [pointed, new WasmCrdtDocument().encodeState()],
+    ])
+    let made = 0
+    const plan = await planDeepClone({
+      rootId: page,
+      rootProperties: {},
+      state: async (documentId) => states.get(documentId) ?? null,
+      newId: () => {
+        made += 1
+        return id(`0f${String(made).padStart(3, '0')}`)
+      },
+    })
+
+    if (!plan) throw new Error('expected deep clone plan')
+    // Single-document clone: external linked page stays shared, zero object documents created.
+    expect(plan.operations.map(({ sourceId }) => sourceId)).toEqual([page])
+    const cloned = applied(pageState, plan.operations[0]?.update)
+    expect(cloned.blocks).toEqual([{ id: 'map-1', type: 'map', height: 520 }])
+    const inside = cloned.inside?.['map-1'] ?? []
+    expect(inside).toHaveLength(3)
+    expect(inside[0]).toMatchObject({
+      id: 'pin-1',
+      type: 'map_object',
+      coordinates: {
+        type: 'reference',
+        value: { $ref: pointed, property: 'hq' },
+      },
+    })
+    expect(inside[2]).toMatchObject({
+      id: 'link-1',
+      type: 'map_object',
+      start: 'pin-1',
+      end: 'pin-2',
+    })
+  })
 })

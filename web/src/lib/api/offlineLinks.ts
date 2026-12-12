@@ -36,8 +36,8 @@ export function linkedDocumentIds(...values: unknown[]): DocumentId[] {
     if (seen.has(value)) return
     seen.add(value)
     const record = value as Record<string, unknown>
-    // Unread legacy container payloads (FR-CHECK-090, FR-TABLE-106, FR-CANVAS-234):
-    // never pull retired list, table-row, or canvas-object documents offline.
+    // Unread legacy container payloads (FR-CHECK-090, FR-TABLE-106, FR-CANVAS-234, FR-MAP-003):
+    // never pull retired list, table-row, canvas-object, or single-pin map documents offline.
     const unreadKey =
       record.type === 'checklist'
         ? 'checklist'
@@ -45,7 +45,9 @@ export function linkedDocumentIds(...values: unknown[]): DocumentId[] {
           ? 'table'
           : record.type === 'canvas'
             ? 'canvas'
-            : null
+            : record.type === 'map'
+              ? 'map'
+              : null
     for (const [key, item] of Object.entries(record)) {
       if (key === unreadKey) continue
       if (key === REFERENCE_KEY && typeof item === 'string') {

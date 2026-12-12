@@ -8,6 +8,7 @@
 
 import { canvasIcons } from '@/lib/components/common/icons/canvas'
 import { editorIcons } from '@/lib/components/common/icons/editor'
+import { mapIcons } from '@/lib/components/common/icons/map'
 import { miscIcons } from '@/lib/components/common/icons/misc'
 import { navigationIcons } from '@/lib/components/common/icons/navigation'
 import type {
@@ -29,6 +30,7 @@ const iconDefinitions = {
   ...navigationIcons,
   ...editorIcons,
   ...canvasIcons,
+  ...mapIcons,
   ...miscIcons,
 } satisfies Record<string, IconDefinition>
 

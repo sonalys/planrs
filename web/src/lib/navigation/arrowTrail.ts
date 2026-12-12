@@ -345,7 +345,7 @@ export function installArrowTrail(root: HTMLElement): () => void {
       !root.contains(target) ||
       (target instanceof Element &&
         target.closest(
-          '[role="dialog"], [role="menu"], [role="listbox"], [data-canvas-entered]',
+          '[role="dialog"], [role="menu"], [role="listbox"], [data-canvas-entered], [data-map-entered]',
         ) !== null)
     ) {
       // Any other key (typing, Home, Enter, Shift+arrow), a key outside the

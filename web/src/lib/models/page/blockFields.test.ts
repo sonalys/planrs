@@ -15,7 +15,6 @@ import {
 import { MAX_CHECKLIST_INDENT } from './checklistIndent'
 import { MAX_COMMENTS_TITLE_LENGTH } from './comments'
 import { EMBED_MAX_HEIGHT, EMBED_MIN_HEIGHT } from './embed'
-import { MAX_MAP_HEIGHT, MAX_MAP_ZOOM, MIN_MAP_HEIGHT, MIN_MAP_ZOOM } from './map'
 import { MAX_MATH_LATEX_LENGTH } from './math'
 import { PROPERTY_TYPE_OPTIONS } from './properties'
 import type { CoreBlock } from '@/lib/models/types'
@@ -156,31 +155,10 @@ function expectPageField(key: string, stored: unknown, shown: unknown): void {
       if ('deadline' in poll) expect(typeof poll.deadline).toBe('string')
       return
     }
-    case 'map': {
-      if (shown === undefined) return
-      expect(isRecord(shown)).toBe(true)
-      const map = shown as Record<string, unknown>
-      expect(typeof map.lat).toBe('number')
-      expect(Number.isFinite(map.lat)).toBe(true)
-      expect(map.lat as number).toBeGreaterThanOrEqual(-90)
-      expect(map.lat as number).toBeLessThanOrEqual(90)
-      expect(typeof map.lng).toBe('number')
-      expect(Number.isFinite(map.lng)).toBe(true)
-      expect(map.lng as number).toBeGreaterThanOrEqual(-180)
-      expect(map.lng as number).toBeLessThanOrEqual(180)
-      if ('zoom' in map) {
-        expect(Number.isInteger(map.zoom)).toBe(true)
-        expect(map.zoom as number).toBeGreaterThanOrEqual(MIN_MAP_ZOOM)
-        expect(map.zoom as number).toBeLessThanOrEqual(MAX_MAP_ZOOM)
-      }
-      if ('height' in map) {
-        expect(Number.isInteger(map.height)).toBe(true)
-        expect(map.height as number).toBeGreaterThanOrEqual(MIN_MAP_HEIGHT)
-        expect(map.height as number).toBeLessThanOrEqual(MAX_MAP_HEIGHT)
-      }
-      if ('label' in map) expect(isName(map.label)).toBe(true)
+    case 'map':
+      // FR-MAP-003 (DR-0103): legacy `block.map` payload is unread.
+      expect(shown).toBeUndefined()
       return
-    }
     case 'file': {
       if (!isRecord(stored) || !isName(stored.blob)) {
         expect(shown).toBeUndefined()

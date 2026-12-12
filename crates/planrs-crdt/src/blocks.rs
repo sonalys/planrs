@@ -122,9 +122,10 @@ pub(crate) fn field_kind(block_type: &str, name: &str) -> Option<FieldKind> {
         .map(|(_, kind)| *kind)
 }
 
-/// The optional field a `canvas` block keeps in [`FIELDS_ROOT`] (DR-0060 stage 4,
-/// FR-COLLAB-085). Unlike declared fields in [`block_fields`], an absent
-/// `height` is omitted rather than filled with a zero value.
+/// The optional field a `canvas` or `map` block keeps in [`FIELDS_ROOT`]
+/// (DR-0060 stage 4, `FR-COLLAB-085`; DR-0103, `FR-COLLAB-091`). Unlike
+/// declared fields in [`block_fields`], an absent `height` is omitted rather
+/// than filled with a zero value.
 const CANVAS_HEIGHT_FIELD: &str = "height";
 
 /// The 25 fields a canvas object carries in [`FIELDS_ROOT`] (DR-0060 stage 4,
@@ -162,20 +163,21 @@ pub(crate) const CANVAS_OBJECT_FIELDS: &[&str] = &[
 
 /// Whether `block_type` stores every non-identity field exclusively in
 /// [`FIELDS_ROOT`] (`row` per FR-COLLAB-081, `canvas_object` per FR-COLLAB-086,
-/// `poll_option` and `comment` per DR-0099).
+/// `poll_option` and `comment` per DR-0099, `map_object` per DR-0103 /
+/// FR-COLLAB-092).
 fn all_fields_in_map(block_type: &str) -> bool {
     matches!(
         block_type,
-        "row" | "canvas_object" | "poll_option" | "comment"
+        "row" | "canvas_object" | "map_object" | "poll_option" | "comment"
     )
 }
 
 /// Whether `name` on a block of `block_type` is an optional field routed to
 /// [`FIELDS_ROOT`] without fabricating a zero value when absent
-/// (`FR-COLLAB-085`, `FR-COLLAB-087`).
+/// (`FR-COLLAB-085`, `FR-COLLAB-087`, `FR-COLLAB-091`).
 fn is_optional_routed_field(block_type: &str, name: &str) -> bool {
     match block_type {
-        "canvas" => name == CANVAS_HEIGHT_FIELD,
+        "canvas" | "map" => name == CANVAS_HEIGHT_FIELD,
         "checklist" | "table" => CANVAS_OBJECT_FIELDS.contains(&name),
         _ => false,
     }
@@ -201,7 +203,7 @@ fn is_routed_field(block_type: &str, name: &str) -> bool {
 fn record_names(block_type: &str) -> &'static [&'static str] {
     match block_type {
         "entry" => &["page"],
-        "column" | "row" | "canvas_object" | "poll_option" | "comment" => &[],
+        "column" | "row" | "canvas_object" | "map_object" | "poll_option" | "comment" => &[],
         _ => &[
             "value",
             "level",
@@ -271,7 +273,7 @@ fn retyped_fields(old_type: &str, new_type: &str) -> Vec<FieldWrite> {
         .filter(|(name, _)| field_kind(new_type, name).is_none())
         .map(|(name, _)| ((*name).to_owned(), None))
         .collect();
-    if old_type == "canvas" {
+    if matches!(old_type, "canvas" | "map") && !matches!(new_type, "canvas" | "map") {
         removals.push((CANVAS_HEIGHT_FIELD.to_owned(), None));
     } else if matches!(old_type, "checklist" | "table")
         && !matches!(new_type, "canvas_object" | "checklist" | "table")
@@ -504,9 +506,9 @@ pub(crate) fn whole_block(
         // source of truth for table rows, canvas objects, poll options, and
         // comments; extra keys in the block record are ignored.
         object.retain(|name, _| matches!(name.as_str(), "id" | "type"));
-    } else if block_type == "canvas" {
-        // FR-COLLAB-085: a canvas block's `height` is read only from
-        // `map:fields`.
+    } else if matches!(block_type.as_str(), "canvas" | "map") {
+        // FR-COLLAB-085, FR-COLLAB-091: a canvas or map block's `height` is
+        // read only from `map:fields`.
         object.remove(CANVAS_HEIGHT_FIELD);
     } else if matches!(block_type.as_str(), "checklist" | "table") {
         // FR-COLLAB-087: canvas object fields on canvas-hosted checklists and
@@ -879,7 +881,7 @@ impl CrdtDocument {
                     fields.push(field_write(name, &value)?);
                 }
             }
-            if block_type == "canvas" {
+            if matches!(block_type.as_str(), "canvas" | "map") {
                 if let Some(value) = record.remove(CANVAS_HEIGHT_FIELD) {
                     fields.push(field_write(CANVAS_HEIGHT_FIELD, &value)?);
                 }

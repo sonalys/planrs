@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { CellContext, HeaderContext } from '@tanstack/svelte-table'
   import PageCanvas from './PageCanvas.svelte'
+  import PageMap from './PageMap.svelte'
   import PageTableAddColumn from './PageTableAddColumn.svelte'
   import PageTableCell from './PageTableCell.svelte'
   import PageTableColumnEditor from './PageTableColumnEditor.svelte'
@@ -52,6 +53,7 @@
   } from '@/lib/app/page/blockPolls.svelte'
   import { blockTableConfig } from '@/lib/app/page/blockTables.svelte'
   import { canvasClipboardConfig } from '@/lib/app/canvas/canvas.svelte'
+  import { mapClipboardConfig } from '@/lib/app/map/map.svelte'
   import {
     backspaceEmptyChecklistEntry,
     checklistEntriesState,
@@ -100,7 +102,6 @@
   import { setImageLayout } from '@/lib/app/page/imageBlocks'
   import {
     setEmbedBlockConfig,
-    setMapBlockConfig,
     setMathBlockConfig,
   } from '@/lib/app/page/richBlocks'
   import { membersState } from '@/lib/app/workspace/members.svelte'
@@ -235,6 +236,8 @@
 
 {#snippet canvasBlock(section: PageSectionEntry)}<PageCanvas {section} />{/snippet}
 
+{#snippet mapBlock(section: PageSectionEntry)}<PageMap {section} />{/snippet}
+
 {#snippet viewCanvasBlock(section: PageSectionEntry, canvas: PageSectionEntry)}
   <ViewCanvas {section} {canvas} />
 {/snippet}
@@ -265,6 +268,7 @@
   checklistItemsFor={blockChecklistItems}
   tableConfigFor={blockTableConfig}
   canvasConfigFor={canvasClipboardConfig}
+  mapConfigFor={mapClipboardConfig}
   checklistDraft={checklistEntriesState.checklistDraft}
   checklistDraftIndent={indentChecklistDraft}
   checklistSupported={checklistItemsState.checklistSupported}
@@ -284,7 +288,6 @@
   onAddPollOption={addPollOption}
   onRenamePollOption={renamePollOption}
   onRemovePollOption={removePollOption}
-  onSetMapConfig={setMapBlockConfig}
   onSetMathConfig={setMathBlockConfig}
   onSetEmbedConfig={setEmbedBlockConfig}
   commentsFor={blockComments}
@@ -371,6 +374,7 @@
   {dropPageSectionBody}
   dropzone={pageSectionDropzone}
   {canvasBlock}
+  {mapBlock}
   resolveView={resolveViewTarget}
   {viewCanvasBlock}
   tableColumnEditor={tableColumnEditorPanel}
