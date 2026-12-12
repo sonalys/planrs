@@ -49,9 +49,18 @@
   grid-column: 2;
   grid-row: 1;
   align-self: start;
-  margin: calc(var(--shell-padding) + var(--topbar-margin))
-    calc(var(--shell-padding) + var(--topbar-margin)) 0
-    calc(var(--shell-gap) + var(--topbar-margin));
+  margin: calc(
+      var(--shell-padding) + min(1px, var(--shell-padding)) +
+        var(--topbar-margin)
+    )
+    calc(
+      var(--shell-padding) + min(1px, var(--shell-padding)) +
+        var(--topbar-margin)
+    )
+    0
+    calc(
+      var(--shell-gap) + min(1px, var(--shell-padding)) + var(--topbar-margin)
+    );
 }
 
 .app-shell > .main-backdrop {
@@ -81,7 +90,7 @@
 
 .app-shell:has(> .main-backdrop) > .main {
   background: transparent;
-  border: 0;
+  border-color: transparent;
   box-shadow: none;
 }
 
@@ -1236,9 +1245,28 @@
   border-top-width: min(1px, var(--topbar-margin));
   border-left-width: min(1px, var(--topbar-margin));
   border-right-width: min(1px, var(--topbar-margin));
-  border-radius: var(--topbar-radius);
+  /* When integrated (--topbar-margin: 0px), top corners hug .main-backdrop's
+     concentric inner curve; when detached (> 0px), all four corners stay
+     symmetric at --topbar-radius. */
+  border-top-left-radius: max(
+    var(--topbar-radius),
+    calc(
+      var(--main-radius) - min(1px, var(--shell-padding)) -
+        var(--topbar-margin) * 1000
+    )
+  );
+  border-top-right-radius: max(
+    var(--topbar-radius),
+    calc(
+      var(--main-radius) - min(1px, var(--shell-padding)) -
+        var(--topbar-margin) * 1000
+    )
+  );
+  border-bottom-left-radius: var(--topbar-radius);
+  border-bottom-right-radius: var(--topbar-radius);
   box-shadow: var(--topbar-shadow);
   backdrop-filter: var(--topbar-backdrop);
+  -webkit-backdrop-filter: var(--topbar-backdrop);
 }
 
 .topbar-left {

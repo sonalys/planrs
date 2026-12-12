@@ -81,7 +81,7 @@
     --focus-ring-color: var(--accent);
     --focus-ring-width: 2px;
     --focus-ring-offset: 1px;
-    --scrollbar-thumb: rgba(55, 53, 47, 0.48);
+    --scrollbar-thumb: rgba(55, 53, 47, 0.55);
     --scrollbar-track: transparent;
     /* Decoupled shell, material, and surface tokens (DR-0105, FR-THEME-002).
        Every token defaults to the flat built-in appearance so Default Light
@@ -180,7 +180,7 @@
       --shadow: var(--shadow-md);
       --skeleton: rgba(255, 255, 255, 0.08);
       --skeleton-shine: rgba(255, 255, 255, 0.14);
-      --scrollbar-thumb: rgba(233, 233, 231, 0.45);
+      --scrollbar-thumb: rgba(233, 233, 231, 0.48);
       --color-scheme: dark;
     }
   }
@@ -245,8 +245,8 @@
         rgba(255, 255, 255, 0.14)
       );
       --scrollbar-thumb: light-dark(
-        rgba(55, 53, 47, 0.48),
-        rgba(233, 233, 231, 0.45)
+        rgba(55, 53, 47, 0.55),
+        rgba(233, 233, 231, 0.48)
       );
     }
   }
@@ -278,7 +278,7 @@
       --scrim: rgba(0, 0, 0, 0.56);
       --skeleton: rgba(255, 255, 255, 0.08);
       --skeleton-shine: rgba(255, 255, 255, 0.14);
-      --scrollbar-thumb: rgba(233, 233, 231, 0.45);
+      --scrollbar-thumb: rgba(233, 233, 231, 0.48);
     }
 
     :root:has(> head > meta[name="color-scheme"][content="light"]) {
@@ -306,8 +306,16 @@
       --scrim: rgba(15, 15, 15, 0.4);
       --skeleton: rgba(55, 53, 47, 0.1);
       --skeleton-shine: rgba(255, 255, 255, 0.7);
-      --scrollbar-thumb: rgba(55, 53, 47, 0.48);
+      --scrollbar-thumb: rgba(55, 53, 47, 0.55);
     }
+  }
+}
+
+/* Adapt themed scrollbars for high-contrast preferences (WCAG 1.4.11). */
+@media (prefers-contrast: more) {
+  :root {
+    --scrollbar-thumb: var(--text);
+    --scrollbar-track: var(--page);
   }
 }
 

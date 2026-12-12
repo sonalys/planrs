@@ -139,24 +139,56 @@ export function compileThemeCss(
     optionValues,
   )
 
-  const formatCssValue = (key: string, value: string): string =>
-    key === '--shell-bg-image' && value !== 'none' ? `url("${value}")` : value
+  const formatCssValue = (key: string, value: string): string => {
+    if (key === '--shell-bg-image' && value !== 'none') {
+      return `url("${value}")`
+    }
+    if (findTokenSpec(key)?.kind === 'length' && /^0(?:\.0+)?$/.test(value)) {
+      return '0px'
+    }
+    return value
+  }
 
   const blocks: string[] = []
   const rootEntries = Object.entries(rootTokens)
+  const hasThemedScrollbar =
+    '--scrollbar-thumb' in rootTokens || '--scrollbar-track' in rootTokens
   if (rootEntries.length > 0) {
     const declarations = rootEntries.map(
       ([k, v]) => `    ${k}: ${formatCssValue(k, v)};`,
     )
-    if (
-      '--scrollbar-thumb' in rootTokens ||
-      '--scrollbar-track' in rootTokens
-    ) {
+    if (hasThemedScrollbar) {
       declarations.push(
         '    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);',
       )
     }
     blocks.push(`  :root {\n${declarations.join('\n')}\n  }`)
+  }
+  if (hasThemedScrollbar) {
+    blocks.push(
+      [
+        '  .main {',
+        '    scrollbar-width: thin;',
+        '    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);',
+        '  }',
+        '  @supports not (scrollbar-color: auto) {',
+        '    .main {',
+        '      scrollbar-width: auto;',
+        '    }',
+        '    .main::-webkit-scrollbar {',
+        '      width: 8px;',
+        '      height: 8px;',
+        '    }',
+        '    .main::-webkit-scrollbar-thumb {',
+        '      border-radius: 999px;',
+        '      background: var(--scrollbar-thumb);',
+        '    }',
+        '    .main::-webkit-scrollbar-track {',
+        '      background: var(--scrollbar-track);',
+        '    }',
+        '  }',
+      ].join('\n'),
+    )
   }
   const canvasEntries = Object.entries(canvasTokens)
   if (canvasEntries.length > 0) {

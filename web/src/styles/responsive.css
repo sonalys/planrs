@@ -8,6 +8,8 @@
     --shell-padding: 0px;
     --shell-gap: 0px;
     --shell-pane-radius: 0px;
+    --main-radius: 0px;
+    --sidebar-radius: 0px;
     --topbar-margin: 0px;
     --topbar-radius: 0px;
     grid-template-columns: minmax(0, 1fr);
@@ -155,7 +157,7 @@
 @media (pointer: coarse) {
   .topbar {
     gap: 4px;
-    padding: 0 6px;
+    padding: 0 max(6px, calc(var(--main-radius) / 2));
     border-bottom: 0;
   }
 
