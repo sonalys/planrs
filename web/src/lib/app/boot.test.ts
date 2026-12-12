@@ -2,11 +2,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/lib/api/client'
 import { graphqlMe } from '@/lib/api/graphql'
 import { resetWorkspaceCaches } from '@/lib/api/offline'
+import {
+  subscribeConnectionStatus,
+  type SocketStatus,
+} from '@/lib/api/socket'
 import { initWasm } from '@/lib/api/wasm'
 import type { UserId } from '@/lib/models/ids'
 import type { WhoAmI } from '@/lib/models/types'
 import { rebuildAccessControl, refreshAccessRelations } from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
+import { connectionState } from '@/lib/app/core/connection.svelte'
+import {
+  confirmAccountAfterReconnect,
+  replayAllowed,
+} from '@/lib/app/core/session.svelte'
 import { startApp } from './boot'
 import { loadWorkspace, resetDeviceStateForSetup } from '@/lib/app/workspace/workspaceLoad'
 
@@ -18,6 +27,27 @@ vi.mock('@/lib/api/wasm', async (importOriginal) => ({
 vi.mock('@/lib/api/graphql', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/graphql')>()),
   graphqlMe: vi.fn(),
+}))
+
+const statusListeners = new Set<(status: SocketStatus, detail: string) => void>()
+
+vi.mock('@/lib/api/socket', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/socket')>()),
+  subscribeConnectionStatus: vi.fn(
+    (listener: (status: SocketStatus, detail: string) => void) => {
+      statusListeners.add(listener)
+      return () => {
+        statusListeners.delete(listener)
+      }
+    },
+  ),
+  replayDevicePendingUpdates: vi.fn(async () => {}),
+}))
+
+vi.mock('@/lib/app/core/session.svelte', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/app/core/session.svelte')>()),
+  confirmAccountAfterReconnect: vi.fn(async () => true),
+  replayAllowed: vi.fn(() => true),
 }))
 
 vi.mock('@/lib/api/offline', async (importOriginal) => ({
@@ -74,8 +104,13 @@ describe('startApp parallel boot waterfall', () => {
     authState.session = null
     authState.publicMode = false
     authState.ssoError = ''
+    connectionState.transportStatus = 'idle'
+    statusListeners.clear()
     vi.mocked(initWasm).mockReset()
     vi.mocked(graphqlMe).mockReset()
+    vi.mocked(confirmAccountAfterReconnect).mockReset().mockResolvedValue(true)
+    vi.mocked(replayAllowed).mockReset().mockReturnValue(true)
+    vi.mocked(subscribeConnectionStatus).mockClear()
     vi.mocked(rebuildAccessControl).mockReset()
     vi.mocked(refreshAccessRelations).mockReset().mockResolvedValue()
     vi.mocked(loadWorkspace).mockReset().mockResolvedValue()
@@ -143,5 +178,58 @@ describe('startApp parallel boot waterfall', () => {
     expect(resetWorkspaceCaches).toHaveBeenCalledOnce()
     expect(resetDeviceStateForSetup).toHaveBeenCalledOnce()
     expect(graphqlMe).not.toHaveBeenCalled()
+  })
+
+  // FR-SESSION-018, FR-OIDC-036
+  it('refreshes the session after a WebSocket reconnect so synced groups apply without reloading', async () => {
+    vi.mocked(initWasm).mockResolvedValue(undefined)
+    vi.spyOn(api, 'authMethods').mockResolvedValue({
+      password: true,
+      oidc: null,
+    })
+    vi.spyOn(api, 'setupStatus').mockResolvedValue({ required: false })
+    vi.mocked(graphqlMe).mockResolvedValue(ada)
+
+    stop = startApp()
+
+    await vi.waitFor(() => {
+      expect(authState.booting).toBe(false)
+      expect(authState.session?.user_id).toBe(ada.user_id)
+    })
+
+    const emit = (status: SocketStatus) => {
+      for (const listener of statusListeners) listener(status, '')
+    }
+
+    // Initial WebSocket open does not duplicate the boot `me` check.
+    emit('open')
+    expect(confirmAccountAfterReconnect).not.toHaveBeenCalled()
+
+    // Server revokes the socket (e.g. OIDC group sync) and the client reconnects.
+    emit('connecting')
+    emit('open')
+    expect(confirmAccountAfterReconnect).toHaveBeenCalledOnce()
+  })
+
+  // FR-SESSION-018, FR-SESSION-020
+  it('confirms an unconfirmed offline session on the first WebSocket open', async () => {
+    vi.mocked(initWasm).mockResolvedValue(undefined)
+    vi.spyOn(api, 'authMethods').mockResolvedValue({
+      password: true,
+      oidc: null,
+    })
+    vi.spyOn(api, 'setupStatus').mockResolvedValue({ required: false })
+    vi.mocked(graphqlMe).mockResolvedValue(ada)
+    vi.mocked(replayAllowed).mockReturnValue(false)
+
+    stop = startApp()
+
+    await vi.waitFor(() => {
+      expect(authState.booting).toBe(false)
+      expect(authState.session?.user_id).toBe(ada.user_id)
+    })
+
+    for (const listener of statusListeners) listener('open', '')
+    expect(confirmAccountAfterReconnect).toHaveBeenCalledOnce()
   })
 })

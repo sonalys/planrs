@@ -8,7 +8,9 @@ use super::router::AppState;
 use super::session::{issue_session_cookie, session_cookie_secure};
 use crate::{
     auth::ADMIN_GROUP,
-    ports::repository::{GroupSummary, RepositoryError, SubjectId, User, UserProfile, UserSummary},
+    ports::repository::{
+        GroupSummary, RepositoryError, SubjectId, User, UserProfile, UserSummary, normalize_groups,
+    },
     services::{
         oidc::{self, OidcConfig, OidcProvider, VerifiedIdentity},
         password,
@@ -400,15 +402,17 @@ async fn sign_in(
     } else {
         first_administrator(state, config, &identity, &profile).await?
     };
-    let known_groups = state
-        .dependencies
-        .user_repository
-        .list_groups()
-        .await
-        .map_err(server_error("Failed to list groups"))?;
-    let (mut user, created) = match first {
-        Some(user) => (user, true),
-        None => account(state, config, &identity, &profile, &known_groups).await?,
+    let (mut user, created, known_groups) = if let Some(user) = first {
+        (user, true, Vec::new())
+    } else {
+        let known_groups = state
+            .dependencies
+            .user_repository
+            .list_groups()
+            .await
+            .map_err(server_error("Failed to list groups"))?;
+        let (user, created) = account(state, config, &identity, &profile, &known_groups).await?;
+        (user, created, known_groups)
     };
     if !created {
         if config.group_sync {
@@ -639,7 +643,7 @@ async fn first_administrator(
         ))?;
     let username =
         oidc::username(&identity.claims, &config.username_claim).ok_or(Refusal::Provider)?;
-    let user = User::new(username, password::unusable_hash())
+    let mut user = User::new(username, password::unusable_hash())
         .with_groups([ADMIN_GROUP])
         .with_profile(profile.clone());
     match state
@@ -649,6 +653,37 @@ async fn first_administrator(
         .await
     {
         Ok(true) => {
+            // FR-OIDC-038: only the winning setup request syncs extra claim
+            // groups onto the initial administrator, always retaining `admin`
+            // and never injecting `default_group` for an empty claim.
+            if config.group_sync {
+                let claim_groups = oidc::groups(&identity.claims, &config.groups_claim);
+                let mut synced = config.resolve_claim_groups(&claim_groups);
+                synced.push(ADMIN_GROUP.to_string());
+                let synced = normalize_groups(synced);
+                if synced != user.groups {
+                    let known_groups = state
+                        .dependencies
+                        .user_repository
+                        .list_groups()
+                        .await
+                        .map_err(server_error("Failed to list groups"))?;
+                    ensure_groups(state, &synced, &known_groups).await?;
+                    let updated = UserSummary {
+                        id: user.id,
+                        username: user.username.clone(),
+                        groups: synced.clone(),
+                        profile: user.profile.clone(),
+                    };
+                    state
+                        .dependencies
+                        .user_repository
+                        .update_user(&updated)
+                        .await
+                        .map_err(server_error("Failed to sync initial administrator groups"))?;
+                    user.groups = synced;
+                }
+            }
             grant_workspace_access(state, &user, "setup").await;
             Ok(Some(user))
         }
@@ -667,6 +702,7 @@ async fn sync_groups(
     user: &mut User,
 ) -> Result<(), Refusal> {
     let groups = chosen_groups(config, identity);
+    user.groups = normalize_groups(&user.groups);
     if groups == user.groups {
         return Ok(());
     }
@@ -681,6 +717,10 @@ async fn sync_groups(
         .map_err(server_error("Failed to load a user"))?
     {
         user.username = current.username;
+        user.groups = normalize_groups(&current.groups);
+        if groups == user.groups {
+            return Ok(());
+        }
     }
     let updated = UserSummary {
         id: user.id,

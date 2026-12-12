@@ -14,11 +14,13 @@ import {
   type AccountControls,
   isOwnProfile,
   MEMBER_GROUP,
+  sameGroupSet,
   sortGroups,
   validUsername,
 } from '@/lib/models/workspace/users'
 import {
   accessState,
+  clearUnseenGroupSync,
   failedDocumentRequests,
   rebuildAccessControl,
   refreshAccessRelations,
@@ -26,7 +28,10 @@ import {
 import { connectionState } from './connection.svelte'
 import { coreLifecycle } from './lifecycle'
 import { showError } from './notices.svelte'
-import { applyOfflineAccessContext } from './offline.svelte'
+import {
+  applyOfflineAccessContext,
+  persistOfflineAccess,
+} from './offline.svelte'
 import { routingState } from './routing.svelte'
 import {
   confirmSignedInAccount,
@@ -285,6 +290,46 @@ export function updateLocalAuthIdentity(): void {
     ...profileOf(authState.session),
   }
   cacheJson('localAuth', authState.localAuth)
+}
+
+/**
+ * Applies a fresh `me` response for the already-signed-in member
+ * (FR-SESSION-018). Updates the cached session, offline access context, and
+ * WASM access control when groups, username, or profile changed so live OIDC
+ * or admin group updates take effect without a reload.
+ */
+export function applyRefreshedSession(fresh: WhoAmI): boolean {
+  const current = authState.session
+  if (!current || current.user_id !== fresh.user_id) return false
+  const nextGroups = normalizedGroups(fresh.groups)
+  const groupsChanged = !sameGroupSet(
+    normalizedGroups(current.groups),
+    nextGroups,
+  )
+  const identityChanged =
+    groupsChanged ||
+    current.username !== fresh.username ||
+    (current.first_name ?? null) !== (fresh.first_name ?? null) ||
+    (current.last_name ?? null) !== (fresh.last_name ?? null) ||
+    (current.avatar_url ?? null) !== (fresh.avatar_url ?? null)
+  if (!identityChanged) return false
+  authState.session = {
+    ...fresh,
+    groups: nextGroups,
+    ...profileOf(fresh),
+  }
+  cacheJson('session', authState.session)
+  updateLocalAuthIdentity()
+  coreLifecycle.refreshCollaborationIdentity()
+  if (groupsChanged) {
+    clearUnseenGroupSync()
+    persistOfflineAccess()
+    rebuildAccessControl()
+    if (connectionState.networkOnline) {
+      void coreLifecycle.resolvePageTree(true)
+    }
+  }
+  return true
 }
 
 async function loginOffline(): Promise<boolean> {

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WasmAccessControl } from '@/lib/api/wasm'
 import type { DocumentMetaJson } from '@/lib/api/documentAccess'
+import { cacheJson, readJson } from '@/lib/api/offline'
+import { enqueueMutation, removeMutation } from '@/lib/api/workspaceQueue'
 import { folderKey, newDocumentId, subjectId } from '@/lib/models/ids'
 import type { AccessRelation, DocumentSummary } from '@/lib/models/types'
 
@@ -85,8 +87,15 @@ vi.mock('@/lib/api/documentAccess', async (importOriginal) => ({
   ) => createDocumentAccessControlMock(groups, relations, metas),
 }))
 
+vi.mock('./session.svelte', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./session.svelte')>()),
+  confirmAccountAfterReconnect: vi.fn(async () => true),
+  deviceDataOnHold: vi.fn(() => false),
+}))
+
 const {
   accessState,
+  applyAccessRelations,
   cachedWriteAccess,
   canCreateFolderKey,
   canWriteReference,
@@ -94,10 +103,15 @@ const {
   ensureReferenceMetadata,
   rebuildAccessControl,
 } = await import('./access.svelte')
-const { authState } = await import('./auth.svelte')
+const { applyRefreshedSession, authState } = await import('./auth.svelte')
 const { connectionState, workspace } = await import('./connection.svelte')
 const { documentsState } = await import('./documents.svelte')
+const { registerCoreLifecycle } = await import('./lifecycle')
 const { offlineState } = await import('./offline.svelte')
+const { routingState } = await import('./routing.svelte')
+const { confirmAccountAfterReconnect, deviceDataOnHold } = await import(
+  './session.svelte'
+)
 
 function makeSummary(
   id: ReturnType<typeof newDocumentId>,
@@ -325,6 +339,341 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
     } finally {
       lookupSpy.mockRestore()
       authState.session = null
+    }
+  })
+
+  // FR-SESSION-018, FR-OIDC-036
+  it('refreshes the session once when an access snapshot includes a newly synced group', async () => {
+    authState.session = {
+      user_id: '0190a000-0000-7000-8000-00000000b001' as never,
+      username: 'alice',
+      groups: ['member'],
+    }
+    connectionState.networkOnline = true
+    const confirmMock = vi.mocked(confirmAccountAfterReconnect)
+    confirmMock.mockClear()
+
+    const syncedRelations: AccessRelation[] = [
+      {
+        subject_id: subjectId('group:admin'),
+        object_type: 'system',
+        object_id: 'workspace' as never,
+        relation: 'admin',
+      },
+      {
+        subject_id: subjectId('group:engineering'),
+        object_type: 'folder',
+        object_id: folderA,
+        relation: 'editor',
+      },
+    ]
+
+    try {
+      confirmMock.mockResolvedValueOnce(false)
+      applyAccessRelations(syncedRelations)
+      expect(confirmMock).toHaveBeenCalledTimes(1)
+      await Promise.resolve()
+
+      // A failed refresh clears the guard so the next snapshot retries.
+      confirmMock.mockResolvedValueOnce(true)
+      applyAccessRelations(syncedRelations)
+      expect(confirmMock).toHaveBeenCalledTimes(2)
+      await Promise.resolve()
+
+      // Applying the same unseen group set again after a completed check does
+      // not loop.
+      applyAccessRelations(syncedRelations)
+      expect(confirmMock).toHaveBeenCalledTimes(2)
+
+      // Once the refreshed session includes the synced groups, no further
+      // refresh is requested.
+      authState.session = {
+        ...authState.session,
+        groups: ['admin', 'engineering'],
+      }
+      applyAccessRelations(syncedRelations)
+      expect(confirmMock).toHaveBeenCalledTimes(2)
+    } finally {
+      authState.session = null
+    }
+  })
+
+  // FR-SESSION-018
+  it('ignores legacy omitted session groups for member and locally queued share mutations for other groups', () => {
+    authState.session = {
+      user_id: '0190a000-0000-7000-8000-00000000b002' as never,
+      username: 'bob',
+    }
+    connectionState.networkOnline = true
+    const confirmMock = vi.mocked(confirmAccountAfterReconnect)
+    confirmMock.mockClear()
+
+    const queued = enqueueMutation({
+      kind: 'set_relation',
+      subject_id: subjectId('group:design'),
+      object_type: 'folder',
+      object_id: folderA,
+      relation: 'viewer',
+    })
+    const flushSpy = vi
+      .spyOn(workspace, 'flushMutations')
+      .mockResolvedValue(undefined)
+
+    try {
+      applyAccessRelations([
+        {
+          subject_id: subjectId('group:member'),
+          object_type: 'folder',
+          object_id: folderA,
+          relation: 'viewer',
+        },
+      ])
+      expect(confirmMock).not.toHaveBeenCalled()
+    } finally {
+      flushSpy.mockRestore()
+      removeMutation(queued.id)
+      authState.session = null
+    }
+  })
+
+  // FR-SESSION-018, FR-OIDC-036
+  it('rebuilds access control, open-page write state, and page tree when refreshed session groups change', () => {
+    const resolvePageTree = vi.fn(async () => {})
+    const refreshCollaborationIdentity = vi.fn()
+    const unregister = registerCoreLifecycle({
+      isPageInitialLoaded: () => true,
+      resolvePageTree,
+      refreshCollaborationIdentity,
+    })
+
+    const previousImplementation =
+      createDocumentAccessControlMock.getMockImplementation()
+    createDocumentAccessControlMock.mockImplementation((groups, _relations, metas) => {
+      nextControlId += 1
+      const id = nextControlId
+      const known = new Set(metas.map((meta) => meta.id))
+      const isAdmin = Boolean(groups?.includes('admin'))
+      const canEdit = Boolean(
+        isAdmin || groups?.includes('engineering'),
+      )
+      const control: FakeControl = {
+        id,
+        freed: false,
+        free: vi.fn(() => {
+          control.freed = true
+        }),
+        canCreateFolder: vi.fn(() => canEdit),
+        canReadDocument: vi.fn(() => true),
+        canReadDocumentById: vi.fn(() => true),
+        canWriteDocument: vi.fn(() => canEdit),
+        canWriteDocumentById: vi.fn(() => canEdit),
+        hasDocument: vi.fn((docId: string) => known.has(docId)),
+        isAdmin: vi.fn(() => isAdmin),
+      }
+      createdControls.push(control)
+      return control as unknown as WasmAccessControl
+    })
+
+    authState.session = {
+      user_id: '0190a000-0000-7000-8000-00000000b003' as never,
+      username: 'ada',
+      groups: ['member'],
+      first_name: 'Ada',
+      last_name: null,
+      avatar_url: null,
+    }
+    authState.localAuth = {
+      user_id: authState.session.user_id,
+      username: 'ada',
+      groups: ['member'],
+      salt: 'salt',
+      verifier: 'verifier',
+    }
+    routingState.selectedId = docA
+    connectionState.networkOnline = true
+    accessState.accessRelations = [
+      {
+        subject_id: subjectId('group:member'),
+        object_type: 'folder',
+        object_id: folderA,
+        relation: 'viewer',
+      },
+      {
+        subject_id: subjectId('group:engineering'),
+        object_type: 'folder',
+        object_id: folderA,
+        relation: 'editor',
+      },
+    ]
+    accessState.pageSchemaBlocked = false
+    accessState.pageCanWrite = false
+    accessState.pageAccessCache = { [docA]: { read: true, write: false } }
+
+    try {
+      rebuildAccessControl()
+      expect(authState.isAdmin).toBe(false)
+      expect(accessState.pageCanWrite).toBe(false)
+
+      // Group promotion updates WASM control, isAdmin, open page write state,
+      // localAuth, and triggers a page-tree refresh.
+      expect(
+        applyRefreshedSession({
+          user_id: authState.session.user_id,
+          username: 'ada',
+          groups: ['admin', 'engineering'],
+          first_name: 'Ada',
+          last_name: null,
+          avatar_url: null,
+        }),
+      ).toBe(true)
+      expect(authState.isAdmin).toBe(true)
+      expect(accessState.pageCanWrite).toBe(true)
+      expect(accessState.pageAccessCache[docA]).toEqual({
+        read: true,
+        write: true,
+      })
+      expect(authState.localAuth?.groups).toEqual(['admin', 'engineering'])
+      expect(resolvePageTree).toHaveBeenCalledWith(true)
+      expect(refreshCollaborationIdentity).toHaveBeenCalledTimes(1)
+
+      // Profile/username-only updates keep the existing access control without
+      // rebuilding or refetching the page tree.
+      const buildsBeforeProfile = createDocumentAccessControlMock.mock.calls.length
+      resolvePageTree.mockClear()
+      expect(
+        applyRefreshedSession({
+          user_id: authState.session.user_id,
+          username: 'ada-lovelace',
+          groups: ['admin', 'engineering'],
+          first_name: 'Augusta',
+          last_name: 'King',
+          avatar_url: 'https://id.example.com/ada.png',
+        }),
+      ).toBe(true)
+      expect(authState.session?.username).toBe('ada-lovelace')
+      expect(authState.localAuth?.username).toBe('ada-lovelace')
+      expect(createDocumentAccessControlMock.mock.calls.length).toBe(
+        buildsBeforeProfile,
+      )
+      expect(resolvePageTree).not.toHaveBeenCalled()
+      expect(refreshCollaborationIdentity).toHaveBeenCalledTimes(2)
+
+      // Group demotion revokes admin and drops open-page write access in place.
+      expect(
+        applyRefreshedSession({
+          user_id: authState.session.user_id,
+          username: 'ada-lovelace',
+          groups: ['member'],
+          first_name: 'Augusta',
+          last_name: 'King',
+          avatar_url: 'https://id.example.com/ada.png',
+        }),
+      ).toBe(true)
+      expect(authState.isAdmin).toBe(false)
+      expect(accessState.pageCanWrite).toBe(false)
+      expect(accessState.pageAccessCache[docA]).toEqual({
+        read: true,
+        write: false,
+      })
+      expect(resolvePageTree).toHaveBeenCalledWith(true)
+
+      // Clearing the unseen-group guard allows a future re-added group to
+      // trigger `confirmAccountAfterReconnect()` again.
+      const confirmMock = vi.mocked(confirmAccountAfterReconnect)
+      confirmMock.mockClear()
+      applyAccessRelations([
+        {
+          subject_id: subjectId('group:engineering'),
+          object_type: 'folder',
+          object_id: folderA,
+          relation: 'editor',
+        },
+      ])
+      expect(confirmMock).toHaveBeenCalledTimes(1)
+    } finally {
+      if (previousImplementation) {
+        createDocumentAccessControlMock.mockImplementation(previousImplementation)
+      }
+      unregister()
+      routingState.selectedId = null
+      authState.session = null
+      authState.localAuth = null
+      accessState.pageCanWrite = true
+      accessState.pageAccessCache = {}
+      localStorage.clear()
+    }
+  })
+
+  // FR-SESSION-012, FR-SESSION-018
+  it('preserves cached pageAccess when signed out or while device data is on hold', () => {
+    const unregister = registerCoreLifecycle({
+      isPageInitialLoaded: () => true,
+    })
+    const previousImplementation =
+      createDocumentAccessControlMock.getMockImplementation()
+    createDocumentAccessControlMock.mockImplementation(
+      (_groups, _relations, metas) => {
+        nextControlId += 1
+        const id = nextControlId
+        const known = new Set(metas.map((meta) => meta.id))
+        const control: FakeControl = {
+          id,
+          freed: false,
+          free: vi.fn(() => {
+            control.freed = true
+          }),
+          canCreateFolder: vi.fn(() => false),
+          canReadDocument: vi.fn(() => false),
+          canReadDocumentById: vi.fn(() => false),
+          canWriteDocument: vi.fn(() => false),
+          canWriteDocumentById: vi.fn(() => false),
+          hasDocument: vi.fn((docId: string) => known.has(docId)),
+          isAdmin: vi.fn(() => false),
+        }
+        createdControls.push(control)
+        return control as unknown as WasmAccessControl
+      },
+    )
+
+    const preserved = { [docA]: { read: true, write: true } }
+    routingState.selectedId = docA
+    accessState.pageAccessCache = preserved
+    cacheJson('pageAccess', preserved)
+    accessState.pageCanWrite = true
+    accessState.accessRelations = []
+
+    try {
+      // Signed out (e.g. session ended via `showSignInScreen`): must not
+      // clobber the cached `pageAccess` entry.
+      authState.session = null
+      authState.publicMode = false
+      rebuildAccessControl()
+      expect(accessState.pageAccessCache).toEqual(preserved)
+      expect(readJson('pageAccess', {})).toEqual(preserved)
+
+      // Public mode while another owner's device data is on hold: updates
+      // reactive `pageCanWrite` for the public view without overwriting the
+      // owner's persisted `pageAccess` cache.
+      authState.publicMode = true
+      vi.mocked(deviceDataOnHold).mockReturnValue(true)
+      rebuildAccessControl()
+      expect(accessState.pageCanWrite).toBe(false)
+      expect(accessState.pageAccessCache).toEqual(preserved)
+      expect(readJson('pageAccess', {})).toEqual(preserved)
+    } finally {
+      if (previousImplementation) {
+        createDocumentAccessControlMock.mockImplementation(
+          previousImplementation,
+        )
+      }
+      vi.mocked(deviceDataOnHold).mockReturnValue(false)
+      unregister()
+      routingState.selectedId = null
+      authState.session = null
+      authState.publicMode = false
+      accessState.pageCanWrite = true
+      accessState.pageAccessCache = {}
+      localStorage.clear()
     }
   })
 })

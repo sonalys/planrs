@@ -24,7 +24,7 @@ macro_rules! user_columns {
     () => {
         "account.id, account.username, account.password_hash, \
          COALESCE(ARRAY(SELECT ug.group_name FROM user_groups ug \
-                        WHERE ug.user_id = account.id ORDER BY ug.group_name ASC), \
+                        WHERE ug.user_id = account.id ORDER BY ug.group_name COLLATE \"C\" ASC), \
                   ARRAY[]::TEXT[]) AS groups, \
          account.first_name, account.last_name, account.avatar_url"
     };
@@ -36,7 +36,7 @@ macro_rules! invitation_columns {
     () => {
         "inv.id, \
          COALESCE(ARRAY(SELECT ig.group_name FROM invitation_groups ig \
-                        WHERE ig.invitation_id = inv.id ORDER BY ig.group_name ASC), \
+                        WHERE ig.invitation_id = inv.id ORDER BY ig.group_name COLLATE \"C\" ASC), \
                   ARRAY[]::TEXT[]) AS groups, \
          inv.username, inv.username_pinned, inv.created_by, inv.created_at, inv.expires_at, \
          inv.used_at, inv.used_by, inv.revoked_at, inv.archived_at"
@@ -122,6 +122,11 @@ impl UserRepository for PostgresRepository {
             .begin()
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
+        if name == ADMIN_GROUP {
+            lock_administrators(&mut transaction)
+                .await
+                .map_err(RepositoryError::storage(CONTEXT))?;
+        }
         sqlx::query("INSERT INTO groups (name) VALUES ($1) ON CONFLICT DO NOTHING")
             .bind(name)
             .execute(&mut *transaction)
@@ -142,7 +147,8 @@ impl UserRepository for PostgresRepository {
     async fn list_groups(&self) -> RepositoryResult<Vec<GroupSummary>> {
         let groups = sqlx::query(
             "SELECT name FROM groups \
-             ORDER BY CASE name WHEN 'admin' THEN 0 WHEN 'member' THEN 1 ELSE 2 END, name ASC",
+             ORDER BY CASE name WHEN 'admin' THEN 0 WHEN 'member' THEN 1 ELSE 2 END, \
+                      name COLLATE \"C\" ASC",
         )
         .fetch_all(&self.pool)
         .await
@@ -207,7 +213,7 @@ impl UserRepository for PostgresRepository {
         let users = sqlx::query(
             "SELECT account.id, account.username, \
                     COALESCE(ARRAY(SELECT ug.group_name FROM user_groups ug \
-                                   WHERE ug.user_id = account.id ORDER BY ug.group_name ASC), \
+                                   WHERE ug.user_id = account.id ORDER BY ug.group_name COLLATE \"C\" ASC), \
                              ARRAY[]::TEXT[]) AS groups, \
                     account.first_name, account.last_name, account.avatar_url \
              FROM users account \
@@ -695,7 +701,7 @@ impl InvitationRepository for PostgresRepository {
                AND inv.expires_at > now() \
              RETURNING inv.id, \
                        COALESCE(ARRAY(SELECT ig.group_name FROM invitation_groups ig \
-                                      WHERE ig.invitation_id = inv.id ORDER BY ig.group_name ASC), \
+                                      WHERE ig.invitation_id = inv.id ORDER BY ig.group_name COLLATE \"C\" ASC), \
                                 ARRAY[]::TEXT[]) AS groups, \
                        inv.username, inv.username_pinned, inv.created_by, inv.created_at, \
                        inv.expires_at, inv.used_at, inv.used_by, inv.revoked_at, inv.archived_at",

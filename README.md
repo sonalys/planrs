@@ -158,12 +158,13 @@ On a fresh database, the first visitor is asked to create the workspace
 administrator account. The workspace starts empty; the administrator can fill
 it with demo pages from the empty-workspace screen, while other members are told
 the workspace is empty. No credentials are generated or written to the logs. Administrators add members by
-creating a single-use invitation link with a chosen role. Invitations expire
+creating a single-use invitation link with one or more workspace groups. Invitations expire
 after seven days and can be cancelled from the Members settings before use.
 
-Roles are managed in the Members settings. A role's level is one relation on
-the workspace (DR-0039): `admin` roles manage the workspace and can edit every
-page, and `member` roles get only what is shared with them or with the role.
+Groups are managed in the Members settings (DR-0094): built-in `admin` manages
+the workspace and can edit every page through `group:admin` on `system:workspace`,
+while built-in `member` and custom groups get only what is shared with them or
+with `group:<name>`.
 
 ### Single sign-on (OpenID Connect)
 
@@ -172,7 +173,7 @@ password form. Register a client at your provider with the redirect URL
 `https://<your-host>/api/auth/oidc/callback`. Pocket ID, Authentik, Keycloak,
 Authelia, and Dex work out of the box. The full behavior is in
 [`src/controller/oidc.spec.md`](src/controller/oidc.spec.md) and the reasoning
-in DR-0038.
+in DR-0038 and DR-0094.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -198,8 +199,9 @@ custom groups named by the provider are created automatically. Only the
 built-in `admin` group administers the workspace. The provider also
 supplies each person's first name, last name, and picture (`given_name`,
 `family_name`, `picture`), which the app shows wherever it shows that person.
-An invalid value in any of these variables stops startup with a message naming
-the variable.
+An invalid value in any of these variables — or setting the removed
+`PLANRS_OIDC_ROLE_MAP` or `PLANRS_OIDC_DEFAULT_ROLE` variables from before the
+role-to-group migration — stops startup with a message naming the variable.
 
 Example for Pocket ID:
 
@@ -239,7 +241,7 @@ logging but does not try to reach a collector.
 ## Architecture
 
 - **Server** — Axum serves the frontend, `POST /api/graphql`, the REST
-  `/api/setup`, `/api/login`, `/api/users`, `/api/roles`, and `/api/invitations`
+  `/api/setup`, `/api/login`, `/api/users`, `/api/groups`, and `/api/invitations`
   routes (including invitation archive), and the `/api/ws` WebSocket. GraphQL
   covers workspace reads, document mutations, access relations, member
   activity, `me`, and the user directory.
@@ -351,7 +353,7 @@ The test suites remain the executable record of current behavior:
   projection and filters, trash/purge, and update-log compaction.
 - [CRDT tests](crates/planrs-crdt/tests/conflicts.rs) and [unit tests](crates/planrs-crdt/src/lib.rs) —
   concurrent merge behavior, section types, references, and structural rules.
-- [Authorization tests](crates/planrs-auth/tests/rebac.rs) — roles, folder and
+- [Authorization tests](crates/planrs-auth/tests/rebac.rs) — groups, folder and
   parent inheritance, direct-grant precedence, ownership, and public links.
 - [Generic authz tests](crates/authz/tests/semantics.rs) — the subject /
   relation / resource contract, depth limits, and model round-trips.

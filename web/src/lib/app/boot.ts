@@ -105,8 +105,10 @@ import { handleHashChange, routingState } from '@/lib/app/core/routing.svelte'
 import {
   adoptSignOutFromAddress,
   clearEndedSession,
+  confirmAccountAfterReconnect,
   confirmSignedInAccount,
   handleSessionEnded,
+  replayAllowed,
   sessionState,
   watchSignOutInOtherTabs,
 } from '@/lib/app/core/session.svelte'
@@ -369,14 +371,24 @@ export function startApp() {
   // The sidebar dot represents the physical socket, not the currently open
   // page, so it stays accurate on folder screens and while pages reconnect.
   const stopUpdateWatcher = startAppUpdateWatcher()
+  let hadOpenTransport = false
   const unsubscribeConnection = subscribeConnectionStatus((status, detail) => {
     const opened = status === 'open' && connectionState.transportStatus !== 'open'
+    const reconnected = opened && hadOpenTransport
+    if (status === 'open') hadOpenTransport = true
     connectionState.transportStatus = status
     connectionState.transportDetail = detail
     if (connectionState.connectionMenuOpen) void refreshPendingSyncCount()
     // FR-SYNC-035: what waits on this device for documents no view holds
     // goes once the transport is (back) up.
     if (opened) {
+      if ((reconnected || !replayAllowed()) && authState.session) {
+        // FR-SESSION-018, FR-OIDC-036: the server ends live WebSockets when
+        // group memberships change, and an offline boot/login still needs its
+        // first server confirmation; refresh `me` so updated groups reach WASM
+        // `AccessControl` without reloading.
+        void confirmAccountAfterReconnect()
+      }
       void replayDevicePendingUpdates()
       // FR-AUTO-134: the catalog may have changed while the device was away.
       void refreshPluginCatalog()

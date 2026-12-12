@@ -15,7 +15,12 @@ import {
   setReplayEnabled,
 } from '@/lib/api/socket'
 import type { WhoAmI } from '@/lib/models/types'
-import { authState, type LocalAuth, showSignInScreen } from './auth.svelte'
+import {
+  applyRefreshedSession,
+  authState,
+  type LocalAuth,
+  showSignInScreen,
+} from './auth.svelte'
 import { connectionState, countUnsentChanges } from './connection.svelte'
 import { requestConfirm } from './dialogs.svelte'
 import {
@@ -321,6 +326,9 @@ async function checkAccountAfterReconnect(): Promise<boolean> {
   }
   const wasConfirmed = ownerConfirmed
   if ((await confirmSignedInAccount(fresh)) !== 'proceed') return false
+  // FR-SESSION-018: adopt group, username, or profile changes made while this
+  // tab stayed open (e.g. OIDC group sync in another session or admin edits).
+  applyRefreshedSession(fresh)
   // Sockets that subscribed before the check held their pending updates;
   // a fresh transport replays them.
   if (!wasConfirmed) reconnectAccess()

@@ -836,3 +836,89 @@ async fn groups_and_multi_group_memberships_round_trip_and_enforce_in_use_deleti
     })
     .await;
 }
+
+// FR-OIDC-030, FR-OIDC-034, FR-OIDC-035
+#[tokio::test]
+async fn oidc_multi_group_sync_round_trips_in_canonical_ascii_order() {
+    with_database(|database| async move {
+        let repository = &database.repository;
+        seed_groups(repository).await;
+        for group in ["engineering", "eng_lead", "eng-ops"] {
+            assert!(repository.create_group(group).await.unwrap());
+        }
+        let issuer = "https://id.example.com";
+        let ada = account("ada", &["engineering", "eng_lead", "eng-ops"]);
+        repository
+            .create_user_with_identity(&ada, issuer, "ada-1")
+            .await
+            .unwrap();
+        repository
+            .create_session("ada-session", ada.id, &ada.password_hash)
+            .await
+            .unwrap();
+
+        let expected = vec![
+            "eng-ops".to_string(),
+            "eng_lead".to_string(),
+            "engineering".to_string(),
+        ];
+        assert_eq!(
+            repository
+                .get_user_by_identity(issuer, "ada-1")
+                .await
+                .unwrap()
+                .unwrap()
+                .groups,
+            expected
+        );
+        assert_eq!(
+            repository
+                .get_session_user("ada-session")
+                .await
+                .unwrap()
+                .unwrap()
+                .groups,
+            expected
+        );
+        assert_eq!(repository.list_users().await.unwrap()[0].groups, expected);
+        let group_names: Vec<String> = repository
+            .list_groups()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|group| group.name)
+            .collect();
+        assert_eq!(
+            group_names,
+            vec![
+                "admin".to_string(),
+                "member".to_string(),
+                "eng-ops".to_string(),
+                "eng_lead".to_string(),
+                "engineering".to_string(),
+            ]
+        );
+
+        // Promoting via OIDC group sync adds `admin` alongside custom groups,
+        // and cannot demote the sole administrator afterwards.
+        let mut promoted = ada.summary();
+        promoted.groups = vec!["admin".to_string(), "eng-ops".to_string()];
+        repository.update_user(&promoted).await.unwrap();
+        assert_eq!(
+            repository
+                .get_user_by_identity(issuer, "ada-1")
+                .await
+                .unwrap()
+                .unwrap()
+                .groups,
+            vec!["admin".to_string(), "eng-ops".to_string()]
+        );
+        let mut demoted = promoted.clone();
+        demoted.groups = vec!["eng-ops".to_string()];
+        assert!(matches!(
+            repository.update_user(&demoted).await,
+            Err(RepositoryError::LastAdministrator)
+        ));
+    })
+    .await;
+}
