@@ -103,6 +103,7 @@ const mockState = vi.hoisted(() => {
     cssImportCount: 0,
     workerUrlImportCount: 0,
     throwOnMapConstruct: false,
+    startAttribEmpty: false,
     maps: [] as MockMapInstance[],
     markers: [] as MockMarkerInstance[],
     mapSpy: vi.fn(),
@@ -130,9 +131,30 @@ vi.mock('maplibre-gl', () => {
   class MockAttributionControl {
     readonly kind = 'attribution' as const
     readonly options: Record<string, unknown>
+    element: HTMLDetailsElement | null = null
     constructor(options: Record<string, unknown> = {}) {
       this.options = options
       mockState.attributionControlSpy(options)
+    }
+    onAdd(): HTMLDetailsElement {
+      const details = document.createElement('details')
+      details.className = mockState.startAttribEmpty
+        ? 'maplibregl-ctrl maplibregl-ctrl-attrib maplibregl-attrib-empty'
+        : 'maplibregl-ctrl maplibregl-ctrl-attrib maplibregl-compact maplibregl-compact-show'
+      if (!mockState.startAttribEmpty) {
+        details.setAttribute('open', '')
+      }
+      const summary = document.createElement('summary')
+      summary.className = 'maplibregl-ctrl-attrib-button'
+      summary.setAttribute('title', 'Toggle attribution')
+      summary.setAttribute('aria-label', 'Toggle attribution')
+      const inner = document.createElement('div')
+      inner.className = 'maplibregl-ctrl-attrib-inner'
+      inner.innerHTML =
+        '<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> <a href="https://www.openmaptiles.org/" target="_blank">© OpenMapTiles</a> Data from <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>'
+      details.append(summary, inner)
+      this.element = details
+      return details
     }
   }
 
@@ -203,10 +225,16 @@ vi.mock('maplibre-gl', () => {
       const self = this as unknown as MockMapInstance
 
       this.addControl = vi.fn((control: unknown, position?: string) => {
-        if (
-          control instanceof MockAttributionControl ||
-          control instanceof MockNavigationControl
-        ) {
+        if (control instanceof MockAttributionControl) {
+          const element = control.onAdd()
+          this.container.append(element)
+          this.controls.push({
+            kind: control.kind,
+            options: control.options,
+            ...(position ? { position } : {}),
+            element,
+          })
+        } else if (control instanceof MockNavigationControl) {
           this.controls.push({
             kind: control.kind,
             options: control.options,
@@ -402,6 +430,7 @@ function setColorSchemeMeta(content: 'light' | 'dark' | null): void {
 describe('MapBlock', () => {
   beforeEach(() => {
     mockState.throwOnMapConstruct = false
+    mockState.startAttribEmpty = false
     mockState.maps.length = 0
     mockState.markers.length = 0
     mockState.mapSpy.mockClear()
@@ -548,13 +577,13 @@ describe('MapBlock', () => {
     ])
     expect(mockState.navigationControlSpy).not.toHaveBeenCalled()
 
-    // FR-MAP-017, FR-MAP-021, FR-MAP-022: shared bottom-left ZoomControl +
-    // Recenter islands and top-right Expand island render declaratively using <Icon>.
+    // FR-MAP-017, FR-MAP-021, FR-MAP-022: shared bottom-left percentage
+    // ZoomControl + direct Recenter island and top-right Expand island render declaratively using <Icon>.
     const zoomGroup = screen.getByRole('group', { name: 'Zoom' })
     expect(zoomGroup.classList.contains('is-island')).toBe(true)
-    expect(screen.getByRole('button', { name: 'Reset zoom' }).textContent?.trim()).toBe(
-      `z${DEFAULT_MAP_CONFIG.zoom}`,
-    )
+    const resetZoomBtn = screen.getByRole('button', { name: 'Reset zoom' })
+    expect(resetZoomBtn.textContent?.trim()).toBe('100%')
+    expect(resetZoomBtn.getAttribute('title')).toBe('Reset zoom (100%)')
 
     const expandBtn = screen.getByRole('button', {
       name: 'Expand map to full screen',
@@ -562,10 +591,15 @@ describe('MapBlock', () => {
     expect(expandBtn.getAttribute('aria-pressed')).toBe('false')
     expect(expandBtn.querySelector('svg')).not.toBeNull()
 
-    // FR-MAP-017: Recenter control renders shared <Icon name="locate" /> and snaps back without mutating coordinates.
+    // FR-MAP-017: Recenter control is a direct single-button island (no padded wrapper)
+    // using shared <Icon name="locate" /> and snaps back without mutating coordinates.
     const recenterBtn = screen.getByRole('button', {
       name: 'Recenter map on pin',
     })
+    expect(recenterBtn.parentElement?.classList.contains('map-card-bottom-controls')).toBe(
+      true,
+    )
+    expect(container.querySelector('.map-card-control-island')).toBeNull()
     const recenterSvg = recenterBtn.querySelector('svg')
     expect(recenterSvg?.namespaceURI).toBe('http://www.w3.org/2000/svg')
     await fireEvent.click(recenterBtn)
@@ -999,9 +1033,16 @@ describe('MapBlock', () => {
     expect(css).toContain('--canvas-island-shadow:')
     expect(css).toContain('.map-card-bottom-controls')
     expect(css).toContain('.map-card-expand')
+    expect(css).toContain('.map-card-recenter-btn')
+    expect(css).not.toContain('.map-card-control-island')
+    expect(css).toContain(
+      'linear-gradient(var(--canvas-island-hover), var(--canvas-island-hover))',
+    )
     expect(css).toContain('.map-card.expanded')
     expect(css).toContain('z-index: var(--z-fullscreen)')
     expect(css).toContain('.maplibregl-ctrl-attrib')
+    expect(css).toContain('.maplibregl-ctrl-attrib-button:focus')
+    expect(css).toContain('.maplibregl-ctrl-attrib a:focus-visible')
     expect(css).not.toContain('.maplibregl-ctrl-group')
     expect(css).not.toContain('.maplibregl-ctrl-icon')
     expect(css).not.toContain('invert(')
@@ -1542,7 +1583,7 @@ describe('MapBlock', () => {
       }
       const refKey = referenceValueKey(venuePageId, null, 'location')
 
-      const { rerender } = render(MapBlock, {
+      const { container, rerender } = render(MapBlock, {
         map: linkedMap,
         canWrite: true,
         networkOnline: true,
@@ -1558,10 +1599,16 @@ describe('MapBlock', () => {
       const markerInstance = mockState.markers[0]
       if (!mapInstance || !markerInstance) throw new Error('MapLibre not mounted')
 
-      // Renders live resolved coordinates (Paris) instead of stored fallback (Amsterdam).
-      expect(screen.getByText('48.8566° N, 2.3522° E')).toBeTruthy()
+      // FR-MAP-024: Linked map hides raw coordinates text in header and shows only the reference,
+      // while still resolving live coordinates (Paris) for the map, copy, and OSM link.
+      expect(container.querySelector('.map-card-coords')).toBeNull()
+      expect(screen.queryByText('48.8566° N, 2.3522° E')).toBeNull()
+      expect(screen.queryByText('52.3702° N, 4.8952° E')).toBeNull()
       expect(mapInstance.options.center).toEqual([2.3522, 48.8566])
       expect(markerInstance.options.draggable).toBe(false)
+      expect(
+        screen.getByRole('link', { name: 'Open in OpenStreetMap' }).getAttribute('href'),
+      ).toContain('mlat=48.8566&mlon=2.3522')
 
       // Source link opens the referenced document property.
       const sourceBtn = screen.getByRole('button', {
@@ -1592,7 +1639,7 @@ describe('MapBlock', () => {
 
       onChange.mockClear()
 
-      // Live reference value update moves the map camera & pin in place.
+      // Live reference value update moves the map camera & pin in place while keeping coordinates hidden in header.
       await rerender({
         map: linkedMap,
         canWrite: true,
@@ -1603,13 +1650,50 @@ describe('MapBlock', () => {
         openDocumentReference,
         onChange,
       })
-      expect(screen.getByText('35.6762° N, 139.6503° E')).toBeTruthy()
+      expect(container.querySelector('.map-card-coords')).toBeNull()
+      expect(screen.queryByText('35.6762° N, 139.6503° E')).toBeNull()
+      expect(
+        screen.getByRole('link', { name: 'Open in OpenStreetMap' }).getAttribute('href'),
+      ).toContain('mlat=35.6762&mlon=139.6503')
       expect(mapInstance.jumpTo).toHaveBeenCalledWith({
         center: [139.6503, 35.6762],
         zoom: 13,
       })
 
+      // Going offline with a resolved linked map STILL hides coordinates and shows only the reference.
+      await rerender({
+        map: { ...linkedMap, label: undefined },
+        canWrite: true,
+        networkOnline: false,
+        linkOptions,
+        referenceValues: { [refKey]: '35.6762, 139.6503' },
+        loadReferenceTarget,
+        openDocumentReference,
+        onChange,
+      })
+      expect(container.querySelector('.map-card-coords')).toBeNull()
+      expect(screen.queryByText('35.6762° N, 139.6503° E')).toBeNull()
+      const primaryRefBtn = screen.getByRole('button', {
+        name: 'Open linked location: Conference Venue · location',
+      })
+      expect(primaryRefBtn.classList.contains('map-card-source-primary')).toBe(
+        true,
+      )
+      expect(
+        container.querySelector('article.map-card')?.getAttribute('aria-label'),
+      ).toBe('Map: Conference Venue · location')
+
       // Unlinking removes ref and keeps the current resolved coordinates.
+      await rerender({
+        map: linkedMap,
+        canWrite: true,
+        networkOnline: true,
+        linkOptions,
+        referenceValues: { [refKey]: '35.6762, 139.6503' },
+        loadReferenceTarget,
+        openDocumentReference,
+        onChange,
+      })
       await fireEvent.click(screen.getByRole('button', { name: 'Edit location' }))
       await fireEvent.click(screen.getByRole('button', { name: 'Unlink' }))
       expect(onChange).toHaveBeenCalledWith({
@@ -1703,11 +1787,11 @@ describe('MapBlock', () => {
         name: 'Zoom in',
       }) as HTMLButtonElement
 
-      expect(resetBtn.textContent?.trim()).toBe('z18')
+      expect(resetBtn.textContent?.trim()).toBe('300%')
       expect(zoomOutBtn.disabled).toBe(false)
       expect(zoomInBtn.disabled).toBe(false)
 
-      // Step in 18 -> 19: disables + at MAX_MAP_ZOOM, persists zoom: 19, preserves panned center, keeps selected & focus inside card.
+      // Step in 18 -> 19: disables + at MAX_MAP_ZOOM (400%), persists zoom: 19, preserves panned center, keeps selected & focus inside card.
       zoomInBtn.focus()
       await fireEvent.click(zoomInBtn)
       expect(mapInstance.easeTo).toHaveBeenCalledWith(
@@ -1719,7 +1803,7 @@ describe('MapBlock', () => {
         ...amsterdam,
         zoom: 19,
       })
-      expect(resetBtn.textContent?.trim()).toBe('z19')
+      expect(resetBtn.textContent?.trim()).toBe('400%')
       expect(zoomInBtn.disabled).toBe(true)
       expect(card.hasAttribute('data-map-selected')).toBe(true)
 
@@ -1734,7 +1818,7 @@ describe('MapBlock', () => {
       await Promise.resolve()
       expect(card.contains(document.activeElement)).toBe(true)
 
-      // Reset zoom returns to default z13 while still preserving panned center.
+      // Reset zoom returns to default 100% (z13) while still preserving panned center.
       await fireEvent.click(resetBtn)
       expect(mapInstance.easeTo).toHaveBeenLastCalledWith(
         {
@@ -1749,7 +1833,7 @@ describe('MapBlock', () => {
         ...amsterdam,
         zoom: DEFAULT_MAP_CONFIG.zoom,
       })
-      expect(resetBtn.textContent?.trim()).toBe('z13')
+      expect(resetBtn.textContent?.trim()).toBe('100%')
 
       await rerender({
         map: currentMap,
@@ -1760,24 +1844,29 @@ describe('MapBlock', () => {
       expect(mapInstance.jumpTo).not.toHaveBeenCalled()
       expect(mapInstance.center).toEqual(pannedCenter)
 
-      // Stepping down to MIN_MAP_ZOOM (1) disables Zoom out cleanly.
+      // Fractional wheel zoom smoothly interpolates percentage readout (13.4 -> 110%).
+      mapInstance.zoom = 13.4
+      mapInstance.__emit('zoom')
+      await vi.waitFor(() => expect(resetBtn.textContent?.trim()).toBe('110%'))
+
+      // Stepping down to MIN_MAP_ZOOM (1 / 10%) disables Zoom out cleanly.
       await rerender({
         map: { ...amsterdam, zoom: 2 },
         canWrite: true,
         networkOnline: true,
         onChange,
       })
-      expect(resetBtn.textContent?.trim()).toBe('z2')
+      expect(resetBtn.textContent?.trim()).toBe('15%')
       await fireEvent.click(zoomOutBtn)
       expect(onChange).toHaveBeenLastCalledWith({
         ...amsterdam,
         zoom: 1,
       })
-      expect(resetBtn.textContent?.trim()).toBe('z1')
+      expect(resetBtn.textContent?.trim()).toBe('10%')
       expect(zoomOutBtn.disabled).toBe(true)
     })
 
-    it('lets read-only viewers zoom locally with live readout updates without emitting onChange', async () => {
+    it('lets read-only viewers zoom locally with live percentage readout updates without emitting onChange', async () => {
       const onChange = vi.fn()
       render(MapBlock, {
         map: amsterdam,
@@ -1788,14 +1877,14 @@ describe('MapBlock', () => {
 
       await vi.waitFor(() => expect(mockState.maps).toHaveLength(1))
       const resetBtn = screen.getByRole('button', { name: 'Reset zoom' })
-      expect(resetBtn.textContent?.trim()).toBe('z13')
+      expect(resetBtn.textContent?.trim()).toBe('100%')
 
       await fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
-      expect(resetBtn.textContent?.trim()).toBe('z14')
+      expect(resetBtn.textContent?.trim()).toBe('125%')
       expect(onChange).not.toHaveBeenCalled()
 
       await fireEvent.click(resetBtn)
-      expect(resetBtn.textContent?.trim()).toBe('z13')
+      expect(resetBtn.textContent?.trim()).toBe('100%')
       expect(onChange).not.toHaveBeenCalled()
     })
 
@@ -1831,13 +1920,13 @@ describe('MapBlock', () => {
       const zoomInBtn = screen.getByRole('button', { name: 'Zoom in' })
       const resetBtn = screen.getByRole('button', { name: 'Reset zoom' })
 
-      // Rapidly click + three times (13 -> 14 -> 15 -> 16) before any ease settles.
+      // Rapidly click + three times (13 -> 14 -> 15 -> 16: 125% -> 150% -> 200%) before any ease settles.
       await fireEvent.click(zoomInBtn)
-      expect(resetBtn.textContent?.trim()).toBe('z14')
+      expect(resetBtn.textContent?.trim()).toBe('125%')
       await fireEvent.click(zoomInBtn)
-      expect(resetBtn.textContent?.trim()).toBe('z15')
+      expect(resetBtn.textContent?.trim()).toBe('150%')
       await fireEvent.click(zoomInBtn)
-      expect(resetBtn.textContent?.trim()).toBe('z16')
+      expect(resetBtn.textContent?.trim()).toBe('200%')
       expect(onChange).not.toHaveBeenCalled()
 
       // Every step passed the shared easeId so real MapLibre continues cleanly.
@@ -1845,12 +1934,194 @@ describe('MapBlock', () => {
         expect(call[0]?.easeId).toBe('map-zoom-step')
       }
 
-      // Final zoomend arrives at z16 -> commits once with zoom: 16.
+      // Final zoomend arrives at z16 (200%) -> commits once with zoom: 16.
       mapInstance.zoom = targetZoom
       mapInstance.__emit('zoomend', activeEaseData)
-      expect(resetBtn.textContent?.trim()).toBe('z16')
+      expect(resetBtn.textContent?.trim()).toBe('200%')
       expect(onChange).toHaveBeenCalledTimes(1)
       expect(onChange).toHaveBeenCalledWith({ ...amsterdam, zoom: 16 })
+    })
+  })
+
+  // FR-MAP-023: OSMF-compliant collapsible attribution (starts expanded, collapses after 5s / interaction / dismiss, expands on hover / focus / click, dismisses on Escape).
+  describe('collapsible OSM/OpenFreeMap attribution (FR-MAP-023)', () => {
+    it('starts expanded on load, auto-collapses after 5 seconds unless hovered/focused, and expands on hover, keyboard focus, and click', async () => {
+      vi.useFakeTimers()
+      try {
+        const { container, unmount } = render(MapBlock, {
+          map: amsterdam,
+          canWrite: true,
+          networkOnline: true,
+        })
+
+        await vi.waitFor(() => expect(mockState.maps).toHaveLength(1))
+        const attrib = container.querySelector<HTMLDetailsElement>(
+          '.maplibregl-ctrl-attrib',
+        )
+        const summary = attrib?.querySelector<HTMLElement>(
+          '.maplibregl-ctrl-attrib-button',
+        )
+        const osmLink = attrib?.querySelector<HTMLAnchorElement>(
+          'a[href*="openstreetmap.org"]',
+        )
+        if (!attrib || !summary || !osmLink) {
+          throw new Error('attribution DOM missing')
+        }
+
+        // Starts expanded per OSMF Attribution Guidelines (Section 4.2 Interactive maps).
+        expect(attrib.open).toBe(true)
+        expect(attrib.classList.contains('maplibregl-compact-show')).toBe(true)
+        expect(summary.getAttribute('aria-expanded')).toBe('true')
+
+        // Stays expanded during initial 5s display window.
+        await vi.advanceTimersByTimeAsync(4500)
+        expect(attrib.open).toBe(true)
+        expect(attrib.classList.contains('maplibregl-compact-show')).toBe(true)
+
+        // Collapses automatically once the 5s reading window elapses.
+        await vi.advanceTimersByTimeAsync(600)
+        expect(attrib.open).toBe(false)
+        expect(attrib.classList.contains('maplibregl-compact-show')).toBe(false)
+        expect(summary.getAttribute('aria-expanded')).toBe('false')
+
+        // Mouse hover expands and stays open until pointer leaves; touch pointerEnter is ignored.
+        await fireEvent.pointerEnter(attrib, { pointerType: 'touch' })
+        expect(attrib.open).toBe(false)
+
+        await fireEvent.pointerEnter(attrib, { pointerType: 'mouse' })
+        expect(attrib.open).toBe(true)
+        expect(attrib.classList.contains('maplibregl-compact-show')).toBe(true)
+        expect(summary.getAttribute('aria-expanded')).toBe('true')
+
+        await fireEvent.pointerLeave(attrib, { pointerType: 'mouse' })
+        expect(attrib.open).toBe(false)
+        expect(summary.getAttribute('aria-expanded')).toBe('false')
+
+        // Keyboard focus expands without moving focus, stays open on inner links, and dismisses on Escape.
+        summary.focus()
+        await fireEvent.focusIn(summary)
+        expect(attrib.open).toBe(true)
+        expect(document.activeElement).toBe(summary)
+
+        osmLink.focus()
+        await fireEvent.focusOut(summary, { relatedTarget: osmLink })
+        expect(attrib.open).toBe(true)
+
+        await fireEvent.keyDown(document, { key: 'Escape' })
+        expect(attrib.open).toBe(false)
+        expect(summary.getAttribute('aria-expanded')).toBe('false')
+        expect(document.activeElement).toBe(summary)
+
+        // Fresh pointer hover after keyboard Escape still expands attribution even while summary keeps focus.
+        await fireEvent.pointerEnter(attrib, { pointerType: 'mouse' })
+        expect(attrib.open).toBe(true)
+        await fireEvent.pointerLeave(attrib, { pointerType: 'mouse' })
+
+        // Leaving focus clears dismissal so next click pins it open and second click collapses it.
+        await fireEvent.focusOut(summary, { relatedTarget: document.body })
+        await fireEvent.click(summary, { detail: 1 })
+        expect(attrib.open).toBe(true)
+        expect(summary.getAttribute('aria-expanded')).toBe('true')
+
+        await fireEvent.click(summary, { detail: 1 })
+        expect(attrib.open).toBe(false)
+        expect(summary.getAttribute('aria-expanded')).toBe('false')
+
+        unmount()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('collapses automatically on map interaction and defers 5s timeout while hovered', async () => {
+      vi.useFakeTimers()
+      try {
+        const { container } = render(MapBlock, {
+          map: amsterdam,
+          canWrite: true,
+          networkOnline: true,
+        })
+
+        await vi.waitFor(() => expect(mockState.maps).toHaveLength(1))
+        const mapInstance = mockState.maps[0]
+        const attrib = container.querySelector<HTMLDetailsElement>(
+          '.maplibregl-ctrl-attrib',
+        )
+        if (!mapInstance || !attrib) throw new Error('map/attribution missing')
+
+        // Hovering during the 5s window keeps attribution visible until hover leaves.
+        await fireEvent.pointerEnter(attrib, { pointerType: 'mouse' })
+        await vi.advanceTimersByTimeAsync(5500)
+        expect(attrib.open).toBe(true)
+        await fireEvent.pointerLeave(attrib, { pointerType: 'mouse' })
+        expect(attrib.open).toBe(false)
+
+        // Pinning open then interacting with the map (drag or ZoomControl) collapses cleanly.
+        const summary = attrib.querySelector<HTMLElement>(
+          '.maplibregl-ctrl-attrib-button',
+        )
+        if (!summary) throw new Error('summary missing')
+        await fireEvent.click(summary, { detail: 1 })
+        expect(attrib.open).toBe(true)
+
+        mapInstance.__emit('dragstart')
+        expect(attrib.open).toBe(false)
+
+        await fireEvent.click(summary, { detail: 1 })
+        expect(attrib.open).toBe(true)
+        await fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+        expect(attrib.open).toBe(false)
+
+        // Touch single-tap sequence (pointerenter touch -> focusin -> click detail:1) opens on first tap and collapses on second tap.
+        await fireEvent.pointerEnter(attrib, { pointerType: 'touch' })
+        summary.focus()
+        await fireEvent.focusIn(summary)
+        await fireEvent.click(summary, { detail: 1 })
+        expect(attrib.open).toBe(true)
+        expect(summary.getAttribute('aria-expanded')).toBe('true')
+        await fireEvent.click(summary, { detail: 1 })
+        expect(attrib.open).toBe(false)
+        expect(summary.getAttribute('aria-expanded')).toBe('false')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('defers the 5-second OSMF initial collapse timer until attribution populates after maplibregl-attrib-empty clears', async () => {
+      vi.useFakeTimers()
+      mockState.startAttribEmpty = true
+      try {
+        const { container } = render(MapBlock, {
+          map: amsterdam,
+          canWrite: true,
+          networkOnline: true,
+        })
+
+        await vi.waitFor(() => expect(mockState.maps).toHaveLength(1))
+        const mapInstance = mockState.maps[0]
+        const attrib = container.querySelector<HTMLDetailsElement>(
+          '.maplibregl-ctrl-attrib',
+        )
+        if (!mapInstance || !attrib) throw new Error('map/attribution missing')
+
+        // While attribution is still empty (waiting for style JSON), timer has not started.
+        await vi.advanceTimersByTimeAsync(6000)
+        expect(attrib.open).toBe(true)
+
+        // Style metadata populates attribution -> 5-second reading window starts now.
+        attrib.classList.remove('maplibregl-attrib-empty')
+        mapInstance.__emit('sourcedata')
+        expect(attrib.open).toBe(true)
+
+        await vi.advanceTimersByTimeAsync(4500)
+        expect(attrib.open).toBe(true)
+
+        await vi.advanceTimersByTimeAsync(600)
+        expect(attrib.open).toBe(false)
+      } finally {
+        mockState.startAttribEmpty = false
+        vi.useRealTimers()
+      }
     })
   })
 

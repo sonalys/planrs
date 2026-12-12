@@ -29,6 +29,7 @@
     MIN_MAP_ZOOM,
     type MapBlockConfig,
     type MapLocationReference,
+    mapZoomToScale,
     normalizeMapLabel,
     osmExternalUrl,
     parseLocationInput,
@@ -104,6 +105,7 @@
   const WHEEL_PAGE_HEIGHT_PX = 400
   const WHEEL_ZOOM_SENSITIVITY = 0.0025
   const MAX_WHEEL_ZOOM_DELTA = 1.5
+  const ATTRIBUTION_INITIAL_DISPLAY_MS = 5000
 
   function prefersReducedMotion(): boolean {
     return (
@@ -190,6 +192,7 @@
   function recenterMap(): void {
     const instance = mapInstance
     if (!instance) return
+    collapseAttributionOnInteraction?.()
     const { lat, lng, zoom } = activeConfig
     activeStepToken += 1
     pendingStepZoom = null
@@ -233,6 +236,7 @@
     selected = true
     const instance = mapInstance
     if (!instance) return
+    collapseAttributionOnInteraction?.()
     const currentZoom = instance.getZoom()
     const baseZoom = pendingStepZoom ?? Math.round(currentZoom)
     const nextZoom = clampMapZoom(baseZoom + direction)
@@ -269,6 +273,7 @@
     selected = true
     const instance = mapInstance
     if (!instance) return
+    collapseAttributionOnInteraction?.()
     const targetZoom = DEFAULT_MAP_ZOOM
     if (
       pendingStepZoom === null &&
@@ -445,9 +450,11 @@
   const cardAriaLabel = $derived(
     activeConfig.label
       ? `Map: ${activeConfig.label}`
-      : hasVisibleCoordinates
-        ? `Map at ${formattedCoords}`
-        : 'Linked map',
+      : linkedRef
+        ? linkedStatus === 'redacted'
+          ? 'Linked map'
+          : `Map: ${linkedSourceLabel}`
+        : `Map at ${formattedCoords}`,
   )
 
   const fallbackBannerText = $derived.by((): string => {
@@ -478,7 +485,9 @@
   let darkTheme = $state(isDarkThemeActive())
   let liveZoom = $state(DEFAULT_MAP_ZOOM)
 
-  const displayedZoom = $derived(clampMapZoom(liveZoom))
+  const zoomScale = $derived(mapZoomToScale(liveZoom))
+  const canZoomOut = $derived(liveZoom > MIN_MAP_ZOOM + 1e-6)
+  const canZoomIn = $derived(liveZoom < MAX_MAP_ZOOM - 1e-6)
 
   const canRenderInteractiveMap = $derived(
     isOnline && !webglUnavailable && hasVisibleCoordinates,
@@ -520,6 +529,7 @@
   let lastSyncedCenter: { lat: number; lng: number } | null = null
   let lastSyncedZoom: number | null = null
   let pendingCommittedZooms: number[] = []
+  let collapseAttributionOnInteraction: (() => void) | null = null
 
   function normalizeWheelDeltaY(event: WheelEvent): number {
     if (event.deltaMode === 1) return event.deltaY * WHEEL_LINE_HEIGHT_PX
@@ -554,6 +564,7 @@
 
     event.preventDefault()
     pendingStepZoom = null
+    collapseAttributionOnInteraction?.()
 
     const normalizedDelta = normalizeWheelDeltaY(event)
     if (!Number.isFinite(normalizedDelta) || normalizedDelta === 0) return
@@ -853,6 +864,194 @@
     }
   })
 
+  // FR-MAP-023: OSMF Attribution Guidelines (Section 4.2 Interactive maps)
+  // require attribution to start expanded on load, and permit collapsing into a
+  // persistent (i) button after an initial reading window (~5s), upon user map
+  // interaction (pan/zoom/click), or on user dismiss. Once collapsed, expand on
+  // pointer hover, keyboard focus, or click/tap (WCAG 1.4.13, 2.1.1, 3.2.1).
+  function attachAttributionBehavior(
+    instance: MapLibreMap,
+    container: HTMLElement,
+  ): { collapseOnInteraction: () => void; cleanup: () => void } {
+    const attribEl = container.querySelector<HTMLDetailsElement>(
+      '.maplibregl-ctrl-attrib',
+    )
+    const summaryEl = attribEl?.querySelector<HTMLElement>(
+      '.maplibregl-ctrl-attrib-button',
+    )
+    if (!attribEl || !summaryEl) {
+      return { collapseOnInteraction: () => {}, cleanup: () => {} }
+    }
+
+    let initialHoldActive = true
+    let pinnedOpen = false
+    let hovered = false
+    let hoverActive = false
+    let focused = false
+    let focusActive = false
+    let restoringSummaryFocus = false
+    let initialTimerStarted = false
+    let collapseTimer: ReturnType<typeof setTimeout> | null = null
+
+    const clearCollapseTimer = (): void => {
+      if (collapseTimer !== null) {
+        clearTimeout(collapseTimer)
+        collapseTimer = null
+      }
+    }
+
+    const isExpanded = (): boolean =>
+      initialHoldActive || pinnedOpen || hoverActive || focusActive
+
+    const sync = (): void => {
+      const show = isExpanded()
+      attribEl.classList.add('maplibregl-compact')
+      attribEl.classList.toggle('maplibregl-compact-show', show)
+      attribEl.open = show
+      summaryEl.setAttribute('aria-expanded', String(show))
+    }
+
+    const startInitialTimerIfReady = (): void => {
+      if (initialTimerStarted || !initialHoldActive) return
+      if (attribEl.classList.contains('maplibregl-attrib-empty')) return
+      initialTimerStarted = true
+      collapseTimer = setTimeout(() => {
+        collapseTimer = null
+        initialHoldActive = false
+        sync()
+      }, ATTRIBUTION_INITIAL_DISPLAY_MS)
+    }
+
+    const collapseOnInteraction = (): void => {
+      if (syncingFromProps) return
+      clearCollapseTimer()
+      initialHoldActive = false
+      pinnedOpen = false
+      sync()
+    }
+
+    const handlePointerEnter = (event: PointerEvent): void => {
+      if (event.pointerType === 'touch') return
+      hovered = true
+      hoverActive = true
+      sync()
+    }
+
+    const handlePointerLeave = (event: PointerEvent): void => {
+      if (event.pointerType === 'touch') return
+      hovered = false
+      hoverActive = false
+      sync()
+    }
+
+    const handleFocusIn = (): void => {
+      focused = true
+      if (!restoringSummaryFocus) {
+        focusActive = true
+      }
+      sync()
+    }
+
+    const handleFocusOut = (event: FocusEvent): void => {
+      const next = event.relatedTarget
+      if (next instanceof Node && attribEl.contains(next)) return
+      focused = false
+      focusActive = false
+      sync()
+    }
+
+    const handleSummaryClick = (event: MouseEvent): void => {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      event.stopPropagation()
+      const currentlyShown = isExpanded()
+      clearCollapseTimer()
+      if (initialHoldActive || pinnedOpen) {
+        initialHoldActive = false
+        pinnedOpen = false
+        hoverActive = false
+        focusActive = false
+      } else if (!currentlyShown) {
+        pinnedOpen = true
+      } else if (event.detail > 0) {
+        // Pointer click or touch tap on a hover/focus-opened (i) pins it open.
+        pinnedOpen = true
+      } else {
+        // Keyboard activation on an already focus-expanded (i) collapses it.
+        pinnedOpen = false
+        hoverActive = false
+        focusActive = false
+      }
+      sync()
+    }
+
+    const handleEscape = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || event.key !== 'Escape') return
+      if (event.isComposing || event.keyCode === 229) return
+      if (hasOpenDismissibleOverlay()) return
+      if (!isExpanded() || (!hovered && !focused)) return
+      event.preventDefault()
+      event.stopPropagation()
+      clearCollapseTimer()
+      initialHoldActive = false
+      pinnedOpen = false
+      hoverActive = false
+      focusActive = false
+      const active = document.activeElement
+      const focusWasInsideInner =
+        active instanceof Node &&
+        attribEl.contains(active) &&
+        active !== summaryEl
+      sync()
+      if (focusWasInsideInner) {
+        restoringSummaryFocus = true
+        try {
+          summaryEl.focus({ preventScroll: true })
+        } finally {
+          restoringSummaryFocus = false
+        }
+      }
+    }
+
+    const handleSourceOrStyleData = (): void => {
+      startInitialTimerIfReady()
+      if (!attribEl.classList.contains('maplibregl-attrib-empty')) {
+        sync()
+      }
+    }
+
+    attribEl.addEventListener('pointerenter', handlePointerEnter)
+    attribEl.addEventListener('pointerleave', handlePointerLeave)
+    attribEl.addEventListener('focusin', handleFocusIn)
+    attribEl.addEventListener('focusout', handleFocusOut)
+    summaryEl.addEventListener('click', handleSummaryClick, true)
+    document.addEventListener('keydown', handleEscape, true)
+
+    instance.on('dragstart', collapseOnInteraction)
+    instance.on('drag', collapseOnInteraction)
+    instance.on('zoomstart', collapseOnInteraction)
+    instance.on('click', collapseOnInteraction)
+    instance.on('styledata', handleSourceOrStyleData)
+    instance.on('sourcedata', handleSourceOrStyleData)
+    instance.on('load', handleSourceOrStyleData)
+
+    sync()
+    startInitialTimerIfReady()
+
+    return {
+      collapseOnInteraction,
+      cleanup: () => {
+        clearCollapseTimer()
+        attribEl.removeEventListener('pointerenter', handlePointerEnter)
+        attribEl.removeEventListener('pointerleave', handlePointerLeave)
+        attribEl.removeEventListener('focusin', handleFocusIn)
+        attribEl.removeEventListener('focusout', handleFocusOut)
+        summaryEl.removeEventListener('click', handleSummaryClick, true)
+        document.removeEventListener('keydown', handleEscape, true)
+      },
+    }
+  }
+
   // FR-MAP-001, FR-MAP-004–FR-MAP-006, FR-MAP-011, FR-MAP-015: lazily load and
   // mount MapLibre GL only while online and coordinates are available; tear
   // down cleanly on unmount, going offline, or losing linked readability.
@@ -869,6 +1068,7 @@
 
     let cancelled = false
     let mountedMap: MapLibreMap | null = null
+    let cleanupAttribution: (() => void) | null = null
 
     void Promise.all([
       import('maplibre-gl'),
@@ -924,6 +1124,9 @@
             new maplibregl.AttributionControl({ compact: true }),
             'bottom-right',
           )
+          const attribution = attachAttributionBehavior(instance, container)
+          cleanupAttribution = attribution.cleanup
+          collapseAttributionOnInteraction = attribution.collapseOnInteraction
         } catch {
           if (!cancelled) {
             mapReady = false
@@ -1022,12 +1225,15 @@
       lastSyncedZoom = null
       pendingStepZoom = null
       pendingCommittedZooms = []
+      cleanupAttribution?.()
+      cleanupAttribution = null
       if (mountedMap) {
         mountedMap.remove()
       }
       if (mapInstance === mountedMap) {
         mapInstance = null
         mapMarker = null
+        collapseAttributionOnInteraction = null
       }
     }
   })
@@ -1432,10 +1638,10 @@
       <div class="map-card-identity">
         {#if activeConfig.label}
           <span class="map-card-label">{activeConfig.label}</span>
-          {#if hasVisibleCoordinates}
+          {#if !linkedRef}
             <span class="map-card-coords">{formattedCoords}</span>
           {/if}
-        {:else if hasVisibleCoordinates}
+        {:else if !linkedRef}
           <span class="map-card-coords map-card-coords-primary">
             {formattedCoords}
           </span>
@@ -1443,13 +1649,17 @@
 
         {#if linkedRef}
           {#if linkedStatus === 'redacted'}
-            <span class="map-card-source-badge map-card-source-redacted">
+            <span
+              class="map-card-source-badge map-card-source-redacted"
+              class:map-card-source-primary={!activeConfig.label}
+            >
               {REDACTED_REFERENCE}
             </span>
           {:else if openDocumentReference}
             <button
               type="button"
               class="map-card-source-link"
+              class:map-card-source-primary={!activeConfig.label}
               aria-label={`Open linked location: ${linkedSourceLabel}`}
               onclick={openLinkedLocation}
             >
@@ -1457,7 +1667,10 @@
               <span>{linkedSourceLabel}</span>
             </button>
           {:else}
-            <span class="map-card-source-badge">
+            <span
+              class="map-card-source-badge"
+              class:map-card-source-primary={!activeConfig.label}
+            >
               <Icon name="link" size={12} />
               <span>{linkedSourceLabel}</span>
             </span>
@@ -1706,25 +1919,22 @@
         <Icon name={expanded ? 'collapse' : 'expand'} />
       </button>
       <div class="map-card-bottom-controls">
-        <div class="map-card-control-island">
-          <button
-            type="button"
-            class="map-card-recenter-btn"
-            aria-label="Recenter map on pin"
-            title="Recenter map on pin"
-            onclick={handleRecenterClick}
-          >
-            <Icon name="locate" size={15} />
-          </button>
-        </div>
+        <button
+          type="button"
+          class="map-card-recenter-btn"
+          aria-label="Recenter map on pin"
+          title="Recenter map on pin"
+          onclick={handleRecenterClick}
+        >
+          <Icon name="locate" size={15} />
+        </button>
         <ZoomControl
           class="map-card-zoom"
-          zoom={liveZoom}
-          displayValue={`z${displayedZoom}`}
-          canZoomOut={displayedZoom > MIN_MAP_ZOOM}
-          canZoomIn={displayedZoom < MAX_MAP_ZOOM}
+          zoom={zoomScale}
+          {canZoomOut}
+          {canZoomIn}
           zoomOutTitle="Zoom out"
-          resetTitle={`Reset zoom (z${DEFAULT_MAP_ZOOM})`}
+          resetTitle="Reset zoom (100%)"
           zoomInTitle="Zoom in"
           onzoomstep={stepMapZoom}
           onresetzoom={resetMapZoom}

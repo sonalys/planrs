@@ -38,6 +38,35 @@ export const DEFAULT_MAP_CONFIG: MapBlockConfig = {
   height: 320,
 }
 
+/**
+ * Monotonic display scale factors matching `CanvasBlock`'s `10%`–`400%` zoom
+ * percentage UX (`FR-MAP-021`) for integer map zoom levels `1..19`, with
+ * `DEFAULT_MAP_CONFIG.zoom` (`13`) anchored at `1.0` (`100%`).
+ */
+export const MAP_ZOOM_SCALES: readonly number[] = [
+  0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.25, 1.5,
+  2, 2.5, 3, 4,
+]
+
+/**
+ * Map a continuous or integer MapLibre zoom level (`1..19`) onto a canvas-style
+ * scale factor (`0.1..4.0`, where `1` renders as `100%` in `ZoomControl`),
+ * linearly interpolating fractional wheel/pinch zoom between adjacent stops
+ * (`FR-MAP-021`).
+ */
+export function mapZoomToScale(zoom: number): number {
+  const safeZoom = Number.isFinite(zoom)
+    ? Math.min(MAX_MAP_ZOOM, Math.max(MIN_MAP_ZOOM, zoom))
+    : (DEFAULT_MAP_CONFIG.zoom ?? 13)
+  const offset = safeZoom - MIN_MAP_ZOOM
+  const lowerIndex = Math.floor(offset)
+  const upperIndex = Math.min(MAP_ZOOM_SCALES.length - 1, Math.ceil(offset))
+  const lower = MAP_ZOOM_SCALES[lowerIndex] ?? 1
+  const upper = MAP_ZOOM_SCALES[upperIndex] ?? lower
+  const fraction = offset - lowerIndex
+  return lower + (upper - lower) * fraction
+}
+
 const SIGNED_NUMBER = '[+-]?(?:\\d+\\.?\\d*|\\.\\d+)'
 const UNSIGNED_NUMBER = '(?:\\d+\\.?\\d*|\\.\\d+)'
 

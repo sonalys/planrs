@@ -4,11 +4,13 @@ import {
   DEFAULT_MAP_CONFIG,
   formatCoordinates,
   formatDecimalCoordinates,
+  MAP_ZOOM_SCALES,
   MAX_MAP_HEIGHT,
   MAX_MAP_LABEL_LENGTH,
   MAX_MAP_ZOOM,
   MIN_MAP_HEIGHT,
   MIN_MAP_ZOOM,
+  mapZoomToScale,
   osmExternalUrl,
   parseLocationInput,
   parseMapConfig,
@@ -421,6 +423,33 @@ describe('map model (DR-0099)', () => {
       expect(osmExternalUrl(52.3702, 4.8952, 99)).toBe(
         'https://www.openstreetmap.org/?mlat=52.3702&mlon=4.8952#map=19/52.3702/4.8952',
       )
+    })
+  })
+
+  describe('mapZoomToScale (FR-MAP-021)', () => {
+    // FR-MAP-021
+    it('maps integer zoom levels 1..19 monotonically onto 10%..400% anchored at 100% for default zoom', () => {
+      expect(MAP_ZOOM_SCALES).toHaveLength(MAX_MAP_ZOOM - MIN_MAP_ZOOM + 1)
+      expect(mapZoomToScale(MIN_MAP_ZOOM)).toBe(0.1)
+      expect(mapZoomToScale(DEFAULT_MAP_CONFIG.zoom ?? 13)).toBe(1)
+      expect(mapZoomToScale(14)).toBe(1.25)
+      expect(mapZoomToScale(12)).toBe(0.9)
+      expect(mapZoomToScale(MAX_MAP_ZOOM)).toBe(4)
+
+      for (let z = MIN_MAP_ZOOM; z < MAX_MAP_ZOOM; z += 1) {
+        expect(mapZoomToScale(z + 1)).toBeGreaterThan(mapZoomToScale(z))
+      }
+    })
+
+    // FR-MAP-021
+    it('interpolates fractional wheel zoom smoothly and clamps out-of-range or non-finite values', () => {
+      expect(mapZoomToScale(13.4)).toBeCloseTo(1.1, 6)
+      expect(mapZoomToScale(12.5)).toBeCloseTo(0.95, 6)
+      expect(mapZoomToScale(0)).toBe(0.1)
+      expect(mapZoomToScale(-10)).toBe(0.1)
+      expect(mapZoomToScale(25)).toBe(4)
+      expect(mapZoomToScale(Number.NaN)).toBe(1)
+      expect(mapZoomToScale(Number.POSITIVE_INFINITY)).toBe(1)
     })
   })
 })
