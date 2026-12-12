@@ -291,7 +291,7 @@ export function pageExpressionValues(forEach: string | null = null): ExpressionV
   })
 }
 
-/** How a block of the page is called: the heading above it, or its kind. */
+/** How a block of the page is called: its own title/question, the heading above it, or its kind. */
 function blockLabels(sections: readonly PageSectionEntry[]): Map<string, string> {
   const labels = new Map<string, string>()
   const counts: Record<string, number> = {}
@@ -301,8 +301,31 @@ function blockLabels(sections: readonly PageSectionEntry[]): Map<string, string>
       heading = short(richTextToPlainText(section.value).trim())
       continue
     }
-    if (section.type !== 'table' && section.type !== 'checklist') continue
+    if (
+      section.type !== 'table' &&
+      section.type !== 'checklist' &&
+      section.type !== 'comments' &&
+      section.type !== 'poll'
+    ) {
+      continue
+    }
     counts[section.type] = (counts[section.type] ?? 0) + 1
+    if (section.type === 'comments') {
+      const ownTitle = section.comments?.title?.trim() ?? ''
+      labels.set(
+        section.id,
+        short(ownTitle) || heading || `Comments ${counts[section.type]}`,
+      )
+      continue
+    }
+    if (section.type === 'poll') {
+      const question = section.poll?.question?.trim() ?? ''
+      labels.set(
+        section.id,
+        short(question) || heading || `Poll ${counts[section.type]}`,
+      )
+      continue
+    }
     const kind = section.type === 'table' ? 'Table' : 'Checklist'
     labels.set(section.id, heading || `${kind} ${counts[section.type]}`)
   }
@@ -431,6 +454,65 @@ const ENTRY_FIELDS: Readonly<Record<string, Slot>> = {
   label: { name: 'label', type: 'string' },
 }
 
+/** Synthesized fields of a comment inside an own-page `comments` block (`DR-0102`, `FR-AUTO-300`). */
+const COMMENT_FIELDS: Readonly<Record<string, Slot>> = {
+  id: { name: '_comment_id', type: 'string' },
+  author: { name: 'author', type: 'user' },
+  body: { name: 'body', type: 'string' },
+  created_at: { name: 'created_at', type: 'string' },
+  edited_at: { name: 'edited_at', type: 'string' },
+  resolved: { name: 'resolved', type: 'boolean' },
+  reply_to: { name: 'reply_to', type: 'string' },
+  likes: { name: 'likes', type: 'list', item_type: 'user' },
+  dislikes: { name: 'dislikes', type: 'list', item_type: 'user' },
+  like_count: { name: 'like_count', type: 'integer' },
+  dislike_count: { name: 'dislike_count', type: 'integer' },
+  reactions: { name: 'reactions', type: 'dict' },
+  reaction_count: { name: 'reaction_count', type: 'integer' },
+}
+
+const COMMENT_FIELD_LABELS: Readonly<Record<string, string>> = {
+  id: 'ID',
+  author: 'Author',
+  body: 'Body',
+  created_at: 'Created at',
+  edited_at: 'Edited at',
+  resolved: 'Resolved',
+  reply_to: 'Reply to',
+  likes: 'Likes',
+  dislikes: 'Dislikes',
+  like_count: 'Like count',
+  dislike_count: 'Dislike count',
+  reactions: 'Reactions',
+  reaction_count: 'Reaction count',
+}
+
+type PollFieldKey =
+  | 'question'
+  | 'multiple'
+  | 'deadline'
+  | 'closed'
+  | 'total_votes'
+  | 'voter_count'
+  | 'voters'
+  | 'options'
+
+const POLL_FIELD_SPECS: ReadonlyArray<{
+  key: PollFieldKey
+  label: string
+  type: ValueType
+  item_type?: ValueType
+}> = [
+  { key: 'closed', label: 'Closed', type: 'boolean' },
+  { key: 'question', label: 'Question', type: 'string' },
+  { key: 'deadline', label: 'Deadline', type: 'string' },
+  { key: 'total_votes', label: 'Total votes', type: 'integer' },
+  { key: 'voter_count', label: 'Voter count', type: 'integer' },
+  { key: 'voters', label: 'Voters', type: 'list', item_type: 'user' },
+  { key: 'options', label: 'Options', type: 'list', item_type: 'dict' },
+  { key: 'multiple', label: 'Multiple choice', type: 'boolean' },
+]
+
 /**
  * Where a list's fields are in an entry block of the page (DR-0066, as the
  * core's `entry_slot` finds them when it runs): `checked` and `label` are
@@ -526,6 +608,12 @@ export function listMembers(list: {
         }),
       ),
     )
+  }
+  if (section?.type === 'comments') {
+    const inside = pageDocumentState.snapshot.inside?.[list.block] ?? NO_BLOCKS
+    return inside
+      .filter((block) => block.type === 'comment' && block.deleted !== true)
+      .map((comment) => entryMember(list.fields, comment))
   }
   return null
 }
@@ -671,6 +759,123 @@ function blockVariables(): Placed[] {
             },
           })
         }
+      }
+    }
+    if (section.type === 'comments') {
+      const commentsPath = `Comments: ${blockLabel}`
+      const inside = pageDocumentState.snapshot.inside?.[section.id] ?? NO_BLOCKS
+      const activeCount = inside.filter(
+        (child) => child.type === 'comment' && child.deleted !== true,
+      ).length
+      handles.push({
+        path: [],
+        name: commentsPath,
+        preview:
+          activeCount === 1 ? '1 comment' : `${activeCount} comments`,
+        place: { block: section.id },
+        handle: {
+          kind: 'list',
+          block: section.id,
+          in_page: true,
+          fields: { ...COMMENT_FIELDS },
+          source: {
+            kind: 'comments',
+            label: blockLabel,
+            block: section.id,
+            fields: { ...COMMENT_FIELD_LABELS },
+          },
+        },
+      })
+    }
+    if (section.type === 'poll') {
+      const pollPath = [`Poll: ${blockLabel}`]
+      const inside = pageDocumentState.snapshot.inside?.[section.id] ?? NO_BLOCKS
+      const optionBlocks = inside.filter((child) => child.type === 'poll_option')
+      let totalVotes = 0
+      const uniqueVoters = new Set<string>()
+      for (const opt of optionBlocks) {
+        for (const [k, v] of Object.entries(opt)) {
+          if (v === true && k.startsWith('vote:') && k.length > 5) {
+            totalVotes += 1
+            uniqueVoters.add(k.slice(5))
+          }
+        }
+      }
+      const pollFields: Record<string, Slot> = {}
+      const pollFieldLabels: Record<string, string> = {}
+      for (const spec of POLL_FIELD_SPECS) {
+        pollFields[spec.key] = {
+          name: spec.key,
+          block: section.id,
+          type: spec.type,
+          ...(spec.item_type ? { item_type: spec.item_type } : {}),
+        }
+        pollFieldLabels[spec.key] = spec.label
+      }
+      const question = section.poll?.question?.trim() ?? ''
+      const closed = Boolean(section.poll?.closed)
+      const multiple = Boolean(section.poll?.multiple)
+      const staticDeadline = section.poll?.deadline?.trim() ?? ''
+      const pollPreview = closed
+        ? 'Closed'
+        : totalVotes === 1
+          ? '1 vote'
+          : `${totalVotes} votes`
+      handles.push({
+        path: [],
+        name: pollPath[0],
+        preview: pollPreview,
+        place: { block: section.id },
+        handle: {
+          kind: 'object',
+          fields: pollFields,
+          source: {
+            kind: 'poll',
+            label: blockLabel,
+            block: section.id,
+            fields: pollFieldLabels,
+          },
+        },
+      })
+      for (const spec of POLL_FIELD_SPECS) {
+        let fieldValue: string | undefined
+        switch (spec.key) {
+          case 'closed':
+            fieldValue = String(closed)
+            break
+          case 'question':
+            fieldValue = short(question)
+            break
+          case 'deadline':
+            fieldValue = staticDeadline || undefined
+            break
+          case 'total_votes':
+            fieldValue = String(totalVotes)
+            break
+          case 'voter_count':
+            fieldValue = String(uniqueVoters.size)
+            break
+          case 'multiple':
+            fieldValue = String(multiple)
+            break
+          default:
+            break
+        }
+        handles.push({
+          path: pollPath,
+          name: spec.label,
+          ...(fieldValue !== undefined ? { value: fieldValue } : {}),
+          place: { block: section.id, field: spec.key },
+          handle: {
+            kind: 'property',
+            ...pollFields[spec.key],
+            source: {
+              kind: 'poll_field',
+              label: `${blockLabel} › ${spec.label}`,
+              block: section.id,
+            },
+          },
+        })
       }
     }
   }

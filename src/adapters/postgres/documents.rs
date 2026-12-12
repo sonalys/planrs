@@ -22,8 +22,9 @@ use crate::{
     ports::repository::{
         AutomationSchedule, DocumentActivity, DocumentCommand, DocumentComment, DocumentId,
         DocumentMention, DocumentRepository, DocumentSummary, DocumentUpdate, DueAutomation,
-        LoadedDocument, NextRun, RepositoryError, RepositoryResult, ScheduledAutomation,
-        ScheduledRun, UpdateOutcome, UserDocumentActivity, UserId,
+        DuePollDeadline, LoadedDocument, NextRun, PollDeadlineCandidate, RepositoryError,
+        RepositoryResult, ScheduledAutomation, ScheduledRun, UpdateOutcome, UserDocumentActivity,
+        UserId,
     },
     services::planning::{
         clone_properties, commented_members, learnt_schedule, next_scheduled_run, reread_schedule,
@@ -206,6 +207,331 @@ const APPEND_UPDATE: &str = concat!(
      SELECT id, created_at FROM event"
 );
 
+/// Synchronizes `document_automation_poll_deadlines` for `document_id` inside
+/// an open transaction (`DR-0102`, `FR-AUTO-306`).
+pub(super) async fn sync_poll_deadlines(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    document_id: DocumentId,
+    automations: &[ScheduledAutomation],
+    now: DateTime<Utc>,
+) -> RepositoryResult<()> {
+    let mut source_ids: Vec<Uuid> = Vec::new();
+    for auto in automations {
+        for dl in &auto.poll_deadlines {
+            if !dl.closed
+                && dl.deadline_at.is_none()
+                && let Some(src) = dl.source_document_id
+            {
+                let uuid = src.as_uuid();
+                if !source_ids.contains(&uuid) {
+                    source_ids.push(uuid);
+                }
+            }
+        }
+    }
+    let mut source_props: HashMap<DocumentId, Value> = HashMap::new();
+    if !source_ids.is_empty() {
+        let rows = sqlx::query(
+            "SELECT id, properties FROM documents \
+             WHERE id = ANY($1) AND deleted_at IS NULL \
+             ORDER BY id \
+             FOR SHARE",
+        )
+        .bind(&source_ids)
+        .fetch_all(&mut **transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to read poll deadline source documents",
+        ))?;
+        for row in &rows {
+            let doc_id = DocumentId::from(column::<Uuid>(row, "id")?);
+            let props = column::<Json<Value>>(row, "properties")?.0;
+            source_props.insert(doc_id, props);
+        }
+    }
+    let mut auto_ids: Vec<String> = Vec::new();
+    let mut block_ids: Vec<String> = Vec::new();
+    let mut deadlines: Vec<Option<DateTime<Utc>>> = Vec::new();
+    let mut src_docs: Vec<Option<Uuid>> = Vec::new();
+    let mut src_props: Vec<Option<String>> = Vec::new();
+    for auto in automations {
+        for dl in &auto.poll_deadlines {
+            let resolved = if dl.closed {
+                None
+            } else if let Some(at) = dl.deadline_at {
+                Some(at)
+            } else if let (Some(src), Some(prop)) =
+                (dl.source_document_id, dl.source_property.as_deref())
+            {
+                source_props.get(&src).and_then(|props| {
+                    planrs_automation::resolve_poll_deadline_from_properties(
+                        props.as_object()?,
+                        prop,
+                    )
+                    .and_then(DateTime::from_timestamp_millis)
+                })
+            } else {
+                None
+            };
+            auto_ids.push(auto.id.clone());
+            block_ids.push(dl.block_id.clone());
+            deadlines.push(resolved);
+            src_docs.push(if dl.closed {
+                None
+            } else {
+                dl.source_document_id.map(|id| id.as_uuid())
+            });
+            src_props.push(if dl.closed {
+                None
+            } else {
+                dl.source_property.clone()
+            });
+        }
+    }
+    sqlx::query(
+        "DELETE FROM document_automation_poll_deadlines target \
+         WHERE target.document_id = $1 \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM unnest($2::text[], $3::text[]) AS keep(automation_id, block_id) \
+               WHERE keep.automation_id = target.automation_id \
+                 AND keep.block_id = target.block_id \
+           )",
+    )
+    .bind(document_id.as_uuid())
+    .bind(&auto_ids)
+    .bind(&block_ids)
+    .execute(&mut **transaction)
+    .await
+    .map_err(RepositoryError::storage(
+        "Failed to remove stale poll deadline projections",
+    ))?;
+    if auto_ids.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO document_automation_poll_deadlines \
+             (document_id, automation_id, block_id, deadline_at, source_document_id, \
+              source_property, fired_deadline_at) \
+         SELECT $1, entry.automation_id, entry.block_id, entry.deadline_at, \
+                entry.source_document_id, entry.source_property, \
+                CASE WHEN entry.deadline_at IS NOT NULL AND entry.deadline_at <= $7 \
+                     THEN entry.deadline_at ELSE NULL END \
+         FROM unnest($2::text[], $3::text[], $4::timestamptz[], $5::uuid[], $6::text[]) \
+              AS entry(automation_id, block_id, deadline_at, source_document_id, source_property) \
+         ON CONFLICT (document_id, automation_id, block_id) DO UPDATE SET \
+             deadline_at = EXCLUDED.deadline_at, \
+             source_document_id = EXCLUDED.source_document_id, \
+             source_property = EXCLUDED.source_property, \
+             fired_deadline_at = CASE \
+                 WHEN document_automation_poll_deadlines.deadline_at IS NOT DISTINCT FROM EXCLUDED.deadline_at \
+                     THEN document_automation_poll_deadlines.fired_deadline_at \
+                 WHEN EXCLUDED.deadline_at IS NOT NULL \
+                      AND EXCLUDED.deadline_at <= $7 \
+                      AND NOT (document_automation_poll_deadlines.deadline_at IS NOT NULL \
+                               AND document_automation_poll_deadlines.fired_deadline_at IS NULL) \
+                     THEN EXCLUDED.deadline_at \
+                 ELSE NULL \
+             END",
+    )
+    .bind(document_id.as_uuid())
+    .bind(&auto_ids)
+    .bind(&block_ids)
+    .bind(&deadlines)
+    .bind(&src_docs)
+    .bind(&src_props)
+    .bind(now)
+    .execute(&mut **transaction)
+    .await
+    .map_err(RepositoryError::storage(
+        "Failed to upsert poll deadline projections",
+    ))?;
+    Ok(())
+}
+
+/// Re-resolves `document_automation_poll_deadlines` rows referencing
+/// `source_document_id` when its properties change, or when it is created,
+/// restored, or soft-deleted (`DR-0102`, `FR-AUTO-306`).
+pub(super) async fn refresh_poll_deadlines_for_source(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    source_document_id: DocumentId,
+    source_props: Option<&Value>,
+    now: DateTime<Utc>,
+) -> RepositoryResult<()> {
+    let Some(props) = source_props else {
+        sqlx::query(
+            "WITH locked AS ( \
+                 SELECT document_id, automation_id, block_id \
+                 FROM document_automation_poll_deadlines \
+                 WHERE source_document_id = $1 \
+                 ORDER BY document_id, automation_id, block_id \
+                 FOR UPDATE \
+             ) \
+             UPDATE document_automation_poll_deadlines target \
+             SET deadline_at = NULL, fired_deadline_at = NULL \
+             FROM locked \
+             WHERE target.document_id = locked.document_id \
+               AND target.automation_id = locked.automation_id \
+               AND target.block_id = locked.block_id",
+        )
+        .bind(source_document_id.as_uuid())
+        .execute(&mut **transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to clear poll deadlines for trashed source document",
+        ))?;
+        return Ok(());
+    };
+    let rows = sqlx::query(
+        "SELECT document_id, automation_id, block_id, source_property \
+         FROM document_automation_poll_deadlines \
+         WHERE source_document_id = $1 \
+         ORDER BY document_id, automation_id, block_id \
+         FOR UPDATE",
+    )
+    .bind(source_document_id.as_uuid())
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(RepositoryError::storage(
+        "Failed to query poll deadlines referencing source document",
+    ))?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut doc_ids = Vec::with_capacity(rows.len());
+    let mut auto_ids = Vec::with_capacity(rows.len());
+    let mut block_ids = Vec::with_capacity(rows.len());
+    let mut deadlines: Vec<Option<DateTime<Utc>>> = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let prop: Option<String> = column(row, "source_property")?;
+        let resolved = prop.as_deref().and_then(|path| {
+            planrs_automation::resolve_poll_deadline_from_properties(props.as_object()?, path)
+                .and_then(DateTime::from_timestamp_millis)
+        });
+        doc_ids.push(column::<Uuid>(row, "document_id")?);
+        auto_ids.push(column::<String>(row, "automation_id")?);
+        block_ids.push(column::<String>(row, "block_id")?);
+        deadlines.push(resolved);
+    }
+    sqlx::query(
+        "UPDATE document_automation_poll_deadlines target \
+         SET deadline_at = updated.deadline_at, \
+             fired_deadline_at = CASE \
+                 WHEN target.deadline_at IS NOT DISTINCT FROM updated.deadline_at \
+                     THEN target.fired_deadline_at \
+                 WHEN updated.deadline_at IS NOT NULL \
+                      AND updated.deadline_at <= $5 \
+                      AND NOT (target.deadline_at IS NOT NULL \
+                               AND target.fired_deadline_at IS NULL) \
+                     THEN updated.deadline_at \
+                 ELSE NULL \
+             END \
+         FROM unnest($1::uuid[], $2::text[], $3::text[], $4::timestamptz[]) \
+              AS updated(document_id, automation_id, block_id, deadline_at) \
+         WHERE target.document_id = updated.document_id \
+           AND target.automation_id = updated.automation_id \
+           AND target.block_id = updated.block_id",
+    )
+    .bind(&doc_ids)
+    .bind(&auto_ids)
+    .bind(&block_ids)
+    .bind(&deadlines)
+    .bind(now)
+    .execute(&mut **transaction)
+    .await
+    .map_err(RepositoryError::storage(
+        "Failed to refresh poll deadlines for updated source document",
+    ))?;
+    Ok(())
+}
+
+/// Batch version of [`refresh_poll_deadlines_for_source`]: probes the partial
+/// `source_document_id` index once for all documents created in a batch
+/// (`DR-0102`, `FR-AUTO-306`).
+pub(super) async fn refresh_poll_deadlines_for_sources(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    summaries: &[DocumentSummary],
+) -> RepositoryResult<()> {
+    if summaries.is_empty() {
+        return Ok(());
+    }
+    let source_ids: Vec<Uuid> = summaries.iter().map(|s| s.id.as_uuid()).collect();
+    let rows = sqlx::query(
+        "SELECT document_id, automation_id, block_id, source_document_id, source_property \
+         FROM document_automation_poll_deadlines \
+         WHERE source_document_id = ANY($1) \
+         ORDER BY document_id, automation_id, block_id \
+         FOR UPDATE",
+    )
+    .bind(&source_ids)
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(RepositoryError::storage(
+        "Failed to query poll deadlines referencing batch documents",
+    ))?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let by_source: HashMap<Uuid, &DocumentSummary> =
+        summaries.iter().map(|s| (s.id.as_uuid(), s)).collect();
+    let mut doc_ids = Vec::with_capacity(rows.len());
+    let mut auto_ids = Vec::with_capacity(rows.len());
+    let mut block_ids = Vec::with_capacity(rows.len());
+    let mut deadlines: Vec<Option<DateTime<Utc>>> = Vec::with_capacity(rows.len());
+    let mut nows: Vec<DateTime<Utc>> = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let src_id: Uuid = column(row, "source_document_id")?;
+        let prop: Option<String> = column(row, "source_property")?;
+        let Some(summary) = by_source.get(&src_id) else {
+            continue;
+        };
+        let resolved = prop.as_deref().and_then(|path| {
+            planrs_automation::resolve_poll_deadline_from_properties(
+                summary.properties.as_object()?,
+                path,
+            )
+            .and_then(DateTime::from_timestamp_millis)
+        });
+        doc_ids.push(column::<Uuid>(row, "document_id")?);
+        auto_ids.push(column::<String>(row, "automation_id")?);
+        block_ids.push(column::<String>(row, "block_id")?);
+        deadlines.push(resolved);
+        nows.push(summary.updated_at);
+    }
+    if doc_ids.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE document_automation_poll_deadlines target \
+         SET deadline_at = updated.deadline_at, \
+             fired_deadline_at = CASE \
+                 WHEN target.deadline_at IS NOT DISTINCT FROM updated.deadline_at \
+                     THEN target.fired_deadline_at \
+                 WHEN updated.deadline_at IS NOT NULL \
+                      AND updated.deadline_at <= updated.now_at \
+                      AND NOT (target.deadline_at IS NOT NULL \
+                               AND target.fired_deadline_at IS NULL) \
+                     THEN updated.deadline_at \
+                 ELSE NULL \
+             END \
+         FROM unnest($1::uuid[], $2::text[], $3::text[], $4::timestamptz[], $5::timestamptz[]) \
+              AS updated(document_id, automation_id, block_id, deadline_at, now_at) \
+         WHERE target.document_id = updated.document_id \
+           AND target.automation_id = updated.automation_id \
+           AND target.block_id = updated.block_id",
+    )
+    .bind(&doc_ids)
+    .bind(&auto_ids)
+    .bind(&block_ids)
+    .bind(&deadlines)
+    .bind(&nows)
+    .execute(&mut **transaction)
+    .await
+    .map_err(RepositoryError::storage(
+        "Failed to refresh poll deadlines for batch source documents",
+    ))?;
+    Ok(())
+}
+
 /// The PostgreSQL side of the document cache.
 #[derive(Clone)]
 pub(super) struct PgDocumentStore {
@@ -349,42 +675,82 @@ impl DocumentStore for PgDocumentStore {
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn append(&self, append: Append<'_>) -> RepositoryResult<Appended> {
-        let row = sqlx::query(APPEND_UPDATE)
-            .bind(append.id.as_uuid())
-            .bind(append.actor_id.as_uuid())
-            .bind(append.update)
-            .bind(append.after_event_id)
-            .bind(append.properties.map(Json))
-            .bind(append.created_at)
-            // FR-COLLAB-024: who writes under the clients this change is
-            // the first to write under; null when it claims none.
-            .bind((!append.claims.is_empty()).then(|| {
-                Json(client_owners_json(
-                    append.claims.iter().map(|(client, owner)| (client, owner)),
-                ))
-            }))
-            // FR-COLLAB-031: who the document tags, when the change touched
-            // the register; null leaves the stored members.
-            .bind(append.mentions.map(member_uuids))
-            // FR-AUTO-021: what the document schedules, when the change
-            // touched its automations; null leaves the stored ones.
-            .bind(append.automations.map(|automations| {
-                let now = whole_milliseconds(Utc::now());
-                Json(Value::Array(
-                    automations
-                        .iter()
-                        .map(|automation| scheduled_automation_json(automation, now))
-                        .collect(),
-                ))
-            }))
-            // FR-COLLAB-089: who has an active comment on the document, when
-            // the change touched the register; null leaves the stored members.
-            .bind(append.commenters.map(member_uuids))
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(RepositoryError::storage(
-                "Failed to persist document update",
+        let now = whole_milliseconds(Utc::now());
+        let automations_json = append.automations.map(|automations| {
+            Json(Value::Array(
+                automations
+                    .iter()
+                    .map(|automation| scheduled_automation_json(automation, now))
+                    .collect(),
+            ))
+        });
+        let claims_json = (!append.claims.is_empty()).then(|| {
+            Json(client_owners_json(
+                append.claims.iter().map(|(client, owner)| (client, owner)),
+            ))
+        });
+        let needs_tx = append.automations.is_some() || append.properties.is_some();
+        let row = if needs_tx {
+            let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
+                "Failed to begin document update transaction",
             ))?;
+            let row = sqlx::query(APPEND_UPDATE)
+                .bind(append.id.as_uuid())
+                .bind(append.actor_id.as_uuid())
+                .bind(append.update)
+                .bind(append.after_event_id)
+                .bind(append.properties.map(Json))
+                .bind(append.created_at)
+                .bind(&claims_json)
+                .bind(append.mentions.map(member_uuids))
+                .bind(&automations_json)
+                .bind(append.commenters.map(member_uuids))
+                .fetch_optional(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to persist document update",
+                ))?;
+            if let Some(ref row) = row {
+                let stored_at: DateTime<Utc> = column(row, "created_at")?;
+                if let Some(automations) = append.automations {
+                    sync_poll_deadlines(&mut transaction, append.id, automations, stored_at)
+                        .await?;
+                }
+                if let Some(props) = append.properties {
+                    refresh_poll_deadlines_for_source(
+                        &mut transaction,
+                        append.id,
+                        Some(&Value::Object(props.clone())),
+                        stored_at,
+                    )
+                    .await?;
+                }
+                transaction
+                    .commit()
+                    .await
+                    .map_err(RepositoryError::storage(
+                        "Failed to commit document update transaction",
+                    ))?;
+            }
+            row
+        } else {
+            sqlx::query(APPEND_UPDATE)
+                .bind(append.id.as_uuid())
+                .bind(append.actor_id.as_uuid())
+                .bind(append.update)
+                .bind(append.after_event_id)
+                .bind(append.properties.map(Json))
+                .bind(append.created_at)
+                .bind(&claims_json)
+                .bind(append.mentions.map(member_uuids))
+                .bind(&automations_json)
+                .bind(append.commenters.map(member_uuids))
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to persist document update",
+                ))?
+        };
         if let Some(row) = row {
             return Ok(Appended::Stored {
                 event_id: column(&row, "id")?,
@@ -509,6 +875,9 @@ impl DocumentRepository for PostgresRepository {
         properties: &Value,
     ) -> RepositoryResult<DocumentSummary> {
         let snapshot = CrdtDocument::new().encode_state();
+        let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
+            "Failed to begin document creation",
+        ))?;
         let row = sqlx::query(
             "INSERT INTO documents (id, snapshot, state_current, properties) \
              VALUES ($1, $2, true, $3) \
@@ -517,11 +886,24 @@ impl DocumentRepository for PostgresRepository {
         .bind(id.as_uuid())
         .bind(snapshot)
         .bind(Json(properties))
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *transaction)
         .await
         .map_err(document_insert_error(id, "Failed to create document"))?;
-
-        document_summary_from_row(&row)
+        let summary = document_summary_from_row(&row)?;
+        refresh_poll_deadlines_for_source(
+            &mut transaction,
+            id,
+            Some(&summary.properties),
+            summary.updated_at,
+        )
+        .await?;
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to commit document creation",
+            ))?;
+        Ok(summary)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -693,6 +1075,30 @@ impl DocumentRepository for PostgresRepository {
                 "Failed to record what the cloned document schedules",
             ))?;
         }
+        // DR-0102 (`FR-AUTO-306`): copy projected poll deadlines, marking any
+        // already-past deadlines as fired so clones do not fire retroactively.
+        sqlx::query(
+            "INSERT INTO document_automation_poll_deadlines \
+                 (document_id, automation_id, block_id, deadline_at, source_document_id, \
+                  source_property, fired_deadline_at) \
+             SELECT $1, automation_id, block_id, deadline_at, source_document_id, source_property, \
+                    CASE WHEN deadline_at IS NOT NULL AND deadline_at <= $3 \
+                         THEN deadline_at ELSE NULL END \
+             FROM document_automation_poll_deadlines \
+             WHERE document_id = $2",
+        )
+        .bind(id.as_uuid())
+        .bind(source.as_uuid())
+        .bind(now)
+        .execute(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to record cloned poll deadline projections",
+        ))?;
+
+        let summary = document_summary_from_row(&row)?;
+        refresh_poll_deadlines_for_source(&mut transaction, id, Some(&summary.properties), now)
+            .await?;
 
         transaction
             .commit()
@@ -700,7 +1106,7 @@ impl DocumentRepository for PostgresRepository {
             .map_err(RepositoryError::storage(
                 "Failed to commit the document clone",
             ))?;
-        document_summary_from_row(&row).map(Some)
+        Ok(Some(summary))
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -1131,6 +1537,9 @@ impl DocumentRepository for PostgresRepository {
         id: DocumentId,
         properties: &Value,
     ) -> RepositoryResult<Option<DocumentSummary>> {
+        let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
+            "Failed to start document property update",
+        ))?;
         let row = sqlx::query(
             "UPDATE documents SET properties = properties || $2::jsonb, updated_at = now() \
              WHERE id = $1 AND deleted_at IS NULL \
@@ -1138,11 +1547,27 @@ impl DocumentRepository for PostgresRepository {
         )
         .bind(id.as_uuid())
         .bind(Json(properties))
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *transaction)
         .await
         .map_err(RepositoryError::storage(
             "Failed to update document properties",
         ))?;
+        let summary = row.map(|row| document_summary_from_row(&row)).transpose()?;
+        if let Some(ref summary) = summary {
+            refresh_poll_deadlines_for_source(
+                &mut transaction,
+                id,
+                Some(&summary.properties),
+                summary.updated_at,
+            )
+            .await?;
+            transaction
+                .commit()
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to commit document property update",
+                ))?;
+        }
         // DR-0068 6a-3b: a cached copy was declared from the content type
         // it was loaded with; one that changed makes the next use load the
         // document again and declare it from its row as it is now.
@@ -1150,7 +1575,7 @@ impl DocumentRepository for PostgresRepository {
             self.documents.discard([id]);
         }
 
-        row.map(|row| document_summary_from_row(&row)).transpose()
+        Ok(summary)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -1195,6 +1620,29 @@ impl DocumentRepository for PostgresRepository {
         .map_err(RepositoryError::storage(
             "Failed to move document subtree to trash",
         ))?;
+        if !affected.is_empty() {
+            sqlx::query(
+                "WITH locked AS ( \
+                     SELECT document_id, automation_id, block_id \
+                     FROM document_automation_poll_deadlines \
+                     WHERE source_document_id = ANY($1) \
+                     ORDER BY document_id, automation_id, block_id \
+                     FOR UPDATE \
+                 ) \
+                 UPDATE document_automation_poll_deadlines target \
+                 SET deadline_at = NULL, fired_deadline_at = NULL \
+                 FROM locked \
+                 WHERE target.document_id = locked.document_id \
+                   AND target.automation_id = locked.automation_id \
+                   AND target.block_id = locked.block_id",
+            )
+            .bind(&affected)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to clear poll deadlines referencing trashed documents",
+            ))?;
+        }
         transaction
             .commit()
             .await
@@ -1244,21 +1692,57 @@ impl DocumentRepository for PostgresRepository {
         .map_err(RepositoryError::storage(
             "Failed to restore document subtree",
         ))?;
+        let mut root = None;
+        let mut summaries = Vec::with_capacity(rows.len());
+        let mut affected = Vec::with_capacity(rows.len());
+        let mut affected_uuids = Vec::with_capacity(rows.len());
+        let restored_now = whole_milliseconds(Utc::now());
+        for row in &rows {
+            let summary = document_summary_from_row(row)?;
+            affected.push(summary.id);
+            affected_uuids.push(summary.id.as_uuid());
+            if summary.id == id {
+                root = Some(summary.clone());
+            }
+            summaries.push(summary);
+        }
+        // Refresh polls referencing any restored document in a single batched query,
+        // then suppress retroactive fires for past deadlines owned by restored documents
+        // (`DR-0102`, `FR-AUTO-066`, `FR-AUTO-306`).
+        refresh_poll_deadlines_for_sources(&mut transaction, &summaries).await?;
+        if !affected_uuids.is_empty() {
+            sqlx::query(
+                "WITH locked AS ( \
+                     SELECT document_id, automation_id, block_id \
+                     FROM document_automation_poll_deadlines \
+                     WHERE document_id = ANY($1) \
+                       AND deadline_at IS NOT NULL \
+                       AND deadline_at <= $2 \
+                       AND fired_deadline_at IS NULL \
+                     ORDER BY document_id, automation_id, block_id \
+                     FOR UPDATE \
+                 ) \
+                 UPDATE document_automation_poll_deadlines target \
+                 SET fired_deadline_at = target.deadline_at \
+                 FROM locked \
+                 WHERE target.document_id = locked.document_id \
+                   AND target.automation_id = locked.automation_id \
+                   AND target.block_id = locked.block_id",
+            )
+            .bind(&affected_uuids)
+            .bind(restored_now)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to suppress past poll deadlines for restored documents",
+            ))?;
+        }
         transaction
             .commit()
             .await
             .map_err(RepositoryError::storage(
                 "Failed to commit document restore",
             ))?;
-        let mut root = None;
-        let mut affected = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let summary = document_summary_from_row(row)?;
-            affected.push(summary.id);
-            if summary.id == id {
-                root = Some(summary);
-            }
-        }
         Ok(root.map(|summary| (summary, affected)))
     }
 
@@ -1729,6 +2213,80 @@ impl DocumentRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn claim_due_poll_deadlines(
+        &self,
+        now: DateTime<Utc>,
+        limit: i64,
+    ) -> RepositoryResult<Vec<DuePollDeadline>> {
+        let rows = sqlx::query(
+            "WITH due AS ( \
+                 SELECT dl.document_id, dl.automation_id, dl.block_id, dl.deadline_at, \
+                        dl.source_document_id, dl.source_property, \
+                        automation.author_id, automation.definition, \
+                        COALESCE(btrim(automation.definition->>'name'), '') AS name \
+                 FROM document_automation_poll_deadlines dl \
+                 JOIN document_automations automation \
+                   ON automation.document_id = dl.document_id \
+                  AND automation.automation_id = dl.automation_id \
+                 JOIN documents document \
+                   ON document.id = dl.document_id \
+                 WHERE dl.deadline_at IS NOT NULL \
+                   AND dl.deadline_at <= $1 \
+                   AND (dl.fired_deadline_at IS NULL \
+                        OR dl.fired_deadline_at IS DISTINCT FROM dl.deadline_at) \
+                   AND document.deleted_at IS NULL \
+                 ORDER BY dl.deadline_at, dl.document_id, dl.automation_id, dl.block_id \
+                 LIMIT $2 \
+                 FOR UPDATE OF dl SKIP LOCKED \
+             ), \
+             marked AS ( \
+                 UPDATE document_automation_poll_deadlines target \
+                 SET fired_deadline_at = due.deadline_at \
+                 FROM due \
+                 WHERE target.document_id = due.document_id \
+                   AND target.automation_id = due.automation_id \
+                   AND target.block_id = due.block_id \
+                 RETURNING target.document_id, target.automation_id, target.block_id \
+             ) \
+             SELECT due.document_id, due.automation_id, due.block_id, due.deadline_at, \
+                    due.source_document_id, due.source_property, due.author_id, \
+                    due.definition, due.name \
+             FROM due \
+             JOIN marked \
+               ON marked.document_id = due.document_id \
+              AND marked.automation_id = due.automation_id \
+              AND marked.block_id = due.block_id \
+             ORDER BY due.deadline_at, due.document_id, due.automation_id, due.block_id",
+        )
+        .bind(now)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to claim due poll deadlines",
+        ))?;
+        let mut claimed = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let definition = column::<Json<Value>>(row, "definition")?.0;
+            claimed.push(DuePollDeadline {
+                due: DueAutomation {
+                    document_id: DocumentId::from(column::<Uuid>(row, "document_id")?),
+                    automation_id: column(row, "automation_id")?,
+                    author_id: user_id_from_row(row, "author_id")?,
+                    name: column(row, "name")?,
+                    concurrency: planrs_automation::read_concurrency(&definition),
+                },
+                block_id: column(row, "block_id")?,
+                deadline_at: column(row, "deadline_at")?,
+                source_document_id: column::<Option<Uuid>>(row, "source_document_id")?
+                    .map(DocumentId::from),
+                source_property: column(row, "source_property")?,
+            });
+        }
+        Ok(claimed)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn reschedule_unreadable_automations(&self, now: DateTime<Utc>) -> RepositoryResult<u64> {
         let rows = sqlx::query(
             "SELECT document_id, automation_id, definition, anchor_at \
@@ -1808,6 +2366,40 @@ impl DocumentRepository for PostgresRepository {
                 actor_id,
                 automation_id,
                 event,
+                now.timestamp_millis(),
+                plugins,
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        let run = run.ok_or_else(|| {
+            RepositoryError::InvalidCommand(format!("automation '{automation_id}' did not run"))
+        })?;
+        Ok(Some(ScheduledRun { outcome, run }))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn run_poll_deadline_automation_with(
+        &self,
+        id: DocumentId,
+        automation_id: &str,
+        block_id: &str,
+        deadline_iso: &str,
+        expected_source: Option<(DocumentId, &str)>,
+        actor_id: UserId,
+        now: DateTime<Utc>,
+        plugins: planrs_automation::Answers<'_>,
+    ) -> RepositoryResult<Option<ScheduledRun>> {
+        let Some((outcome, run)) = self
+            .documents
+            .run_poll_deadline_automation(
+                id,
+                actor_id,
+                automation_id,
+                block_id,
+                deadline_iso,
+                expected_source,
                 now.timestamp_millis(),
                 plugins,
             )
@@ -1959,10 +2551,39 @@ impl DocumentRepository for PostgresRepository {
         .map_err(RepositoryError::storage(
             "Failed to list a document's automations",
         ))?;
+        let dl_rows = sqlx::query(
+            "SELECT automation_id, deadline_at, source_document_id \
+             FROM document_automation_poll_deadlines \
+             WHERE document_id = $1 \
+               AND deadline_at IS NOT NULL \
+               AND (fired_deadline_at IS NULL OR fired_deadline_at IS DISTINCT FROM deadline_at)",
+        )
+        .bind(id.as_uuid())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to list a document's poll deadline projections",
+        ))?;
+        let mut by_auto: HashMap<String, Vec<PollDeadlineCandidate>> = HashMap::new();
+        for dl in &dl_rows {
+            let auto_id: String = column(dl, "automation_id")?;
+            let deadline_at: DateTime<Utc> = column(dl, "deadline_at")?;
+            let source_document_id =
+                column::<Option<Uuid>>(dl, "source_document_id")?.map(DocumentId::from);
+            by_auto
+                .entry(auto_id)
+                .or_default()
+                .push(PollDeadlineCandidate {
+                    deadline_at,
+                    source_document_id,
+                });
+        }
         rows.iter()
             .map(|row| {
+                let automation: String = column(row, "automation_id")?;
+                let poll_deadlines = by_auto.remove(&automation).unwrap_or_default();
                 Ok(AutomationSchedule {
-                    automation: column(row, "automation_id")?,
+                    automation,
                     every_minutes: every_minutes_from_row(row)?,
                     next_run_at: column(row, "next_run_at")?,
                     schedule_error: column(row, "schedule_error")?,
@@ -1971,6 +2592,7 @@ impl DocumentRepository for PostgresRepository {
                     last_result: column::<Option<Json<Value>>>(row, "last_result")?
                         .map(|Json(value)| value),
                     plugin_triggers: column(row, "plugin_triggers")?,
+                    poll_deadlines,
                 })
             })
             .collect()

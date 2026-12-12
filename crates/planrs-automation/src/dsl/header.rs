@@ -45,6 +45,7 @@ use super::scope::{Parts, Rule};
 use super::times::parse_duration;
 use crate::analysis::is_identifier;
 use crate::dsl::{Diagnostic, Env, Severity, Type};
+use crate::model::{BlockEventKind, poll_deadline_payload_type};
 use crate::plugins::PluginCatalog;
 use crate::schedule::{AT_FORMAT, MAX_SCHEDULE_MINUTES, MIN_SCHEDULE_MINUTES, Schedule};
 
@@ -82,20 +83,83 @@ pub enum Event {
         /// parameter, in parameter order (`FR-AUTO-280`).
         args: Vec<String>,
     },
+    /// A domain event on an own-page `comments` or `poll` block (`DR-0102`).
+    BlockEvent {
+        value: String,
+        event: BlockEventKind,
+    },
+    /// A poll block's deadline arriving on the server (`DR-0102`, `FR-AUTO-306`).
+    PollDeadline { value: String },
 }
 
 impl Event {
     /// The value (its generated name) an event of a value is on; none for
-    /// a schedule or a plugin trigger.
+    /// a schedule, plugin trigger, or server poll deadline.
     #[must_use]
     pub fn value(&self) -> Option<&str> {
         match self {
-            Self::Changed { value, .. } | Self::Added { value } | Self::Removed { value } => {
-                Some(value)
-            }
-            Self::Schedule(_) | Self::Plugin { .. } => None,
+            Self::Changed { value, .. }
+            | Self::Added { value }
+            | Self::Removed { value }
+            | Self::BlockEvent { value, .. } => Some(value),
+            Self::Schedule(_) | Self::Plugin { .. } | Self::PollDeadline { .. } => None,
         }
     }
+
+    /// Typed `trigger` payload schema emitted by this event, when it carries
+    /// one (`DR-0093`, `DR-0102`).
+    fn payload_type(&self, plugins: Plugins<'_>) -> Option<Type> {
+        match self {
+            Self::Plugin {
+                installation_id,
+                trigger,
+                ..
+            } => Some(
+                plugins
+                    .catalog
+                    .trigger(installation_id, trigger)
+                    .map_or(Type::Dict, |found| found.payload.clone()),
+            ),
+            Self::BlockEvent { event, .. } => Some(event.payload_type()),
+            Self::PollDeadline { .. } => Some(poll_deadline_payload_type()),
+            Self::Changed { .. }
+            | Self::Added { .. }
+            | Self::Removed { .. }
+            | Self::Schedule(_) => None,
+        }
+    }
+}
+
+/// Whether `ty` is the resolved `Type` of an own-page `comments` block
+/// (`DR-0102`, `FR-AUTO-300`).
+#[must_use]
+pub(crate) fn is_comments_type(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::List { item: Some(item) }
+            if matches!(
+                item.as_ref(),
+                Type::Record { fields }
+                    if fields.contains_key("reply_to")
+                        && fields.contains_key("reactions")
+                        && fields.contains_key("likes")
+                        && fields.contains_key("dislikes")
+            )
+    )
+}
+
+/// Whether `ty` is the resolved `Type` of an own-page `poll` block
+/// (`DR-0102`, `FR-AUTO-303`).
+#[must_use]
+pub(crate) fn is_poll_type(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Record { fields }
+            if fields.contains_key("question")
+                && fields.contains_key("closed")
+                && fields.contains_key("options")
+                && fields.contains_key("total_votes")
+    )
 }
 
 /// When a schedule of a header is due, and the zone it is read in.
@@ -157,45 +221,48 @@ impl Header {
             .any(|event| matches!(event, Event::Plugin { .. }))
     }
 
-    /// Whether a server-only event (schedule or plugin trigger) is among its
-    /// events (`FR-AUTO-275`).
+    /// Whether a server poll-deadline trigger is among its events (`FR-AUTO-306`).
     #[must_use]
-    pub fn has_server_trigger(&self) -> bool {
-        self.has_schedule() || self.has_plugin_trigger()
+    pub fn has_poll_deadline(&self) -> bool {
+        self.events
+            .iter()
+            .any(|event| matches!(event, Event::PollDeadline { .. }))
     }
 
-    /// Common payload type across plugin triggers in this header (`FR-AUTO-276`).
-    fn plugin_payload(&self, plugins: Plugins<'_>) -> Type {
+    /// Whether a server-only event (schedule, plugin trigger, or poll deadline)
+    /// is among its events (`FR-AUTO-275`, `FR-AUTO-306`).
+    #[must_use]
+    pub fn has_server_trigger(&self) -> bool {
+        self.has_schedule() || self.has_plugin_trigger() || self.has_poll_deadline()
+    }
+
+    /// Common payload type across all events in this header when every event
+    /// emits a typed `trigger` payload (plugin triggers, comments/poll block
+    /// events, and poll deadlines; `FR-AUTO-276`, `FR-AUTO-308`).
+    fn common_payload(&self, plugins: Plugins<'_>) -> Option<Type> {
+        if self.events.is_empty() {
+            return None;
+        }
         let mut common: Option<BTreeMap<String, Type>> = None;
         for event in &self.events {
-            let Event::Plugin {
-                installation_id,
-                trigger,
-                ..
-            } = event
-            else {
-                return Type::Dict;
-            };
-            let Some(found) = plugins.catalog.trigger(installation_id, trigger) else {
-                return Type::Dict;
-            };
-            let Type::Record { fields } = &found.payload else {
-                return Type::Dict;
+            let payload = event.payload_type(plugins)?;
+            let Type::Record { fields } = payload else {
+                return Some(Type::Dict);
             };
             match &mut common {
-                None => common = Some(fields.clone()),
+                None => common = Some(fields),
                 Some(shared) => {
                     shared.retain(|key, ty| fields.get(key) == Some(ty));
                 }
             }
         }
-        common.map_or(Type::Dict, |fields| Type::Record { fields })
+        Some(common.map_or(Type::Dict, |fields| Type::Record { fields }))
     }
 
-    /// The rule its body is checked in (DR-0071 decision 4, DR-0093): its
-    /// scope, whether it holds a schedule or plugin trigger, whether one is
-    /// in a zone other than UTC, and its typed `trigger` payload when driven
-    /// by plugin triggers.
+    /// The rule its body is checked in (DR-0071 decision 4, DR-0093, DR-0102):
+    /// its scope, whether it holds a schedule/plugin/poll-deadline trigger,
+    /// whether one is in a zone other than UTC, and its typed `trigger`
+    /// payload when every event emits one.
     #[must_use]
     pub(crate) fn rule_with(&self, plugins: Plugins<'_>) -> Rule {
         let plugin_triggers: Vec<(String, String)> = self
@@ -210,7 +277,6 @@ impl Header {
                 _ => None,
             })
             .collect();
-        let all_plugin = !self.events.is_empty() && plugin_triggers.len() == self.events.len();
         Rule {
             scope: self.scope().map(str::to_owned),
             schedule: self.has_schedule(),
@@ -221,7 +287,7 @@ impl Header {
                 .any(|event| matches!(event, Event::Schedule(timing) if timing.zoned())),
             item: None,
             formula: false,
-            trigger_payload: all_plugin.then(|| self.plugin_payload(plugins)),
+            trigger_payload: self.common_payload(plugins),
             plugin_triggers,
         }
     }
@@ -745,6 +811,87 @@ fn event(
                 return resolved;
             }
             let kind = field.text.as_str();
+            // DR-0102 (`FR-AUTO-301`, `FR-AUTO-302`, `FR-AUTO-304`–`306`):
+            // domain events on own-page `comments` and `poll` block chips.
+            if let Kind::Name(chip) = &receiver.kind
+                && (kind == "deadline" || BlockEventKind::parse(kind).is_some())
+            {
+                let Some(address) = value_chip(&chip.text) else {
+                    return Err(whole());
+                };
+                if !matches!(address.at, crate::dsl::At::Block { .. }) {
+                    return Err((
+                        Some(field.from..field.to),
+                        if kind == "deadline" {
+                            "Only a poll block has a .deadline event".to_owned()
+                        } else {
+                            format!("This value does not support the .{kind} event")
+                        },
+                    ));
+                }
+                let chip_at = Some(chip.from..chip.to);
+                if !context.page.is_empty() && address.document != context.page {
+                    return Err((
+                        chip_at,
+                        "A rule starts only on values of its own page: this value is another \
+                         page's. Read it inside the rule instead: there it is read, never watched"
+                            .to_owned(),
+                    ));
+                }
+                let Some(ty) = context.env.get(&chip.text) else {
+                    return Err((
+                        chip_at,
+                        "This value is missing: it is no longer there; pick it again with #"
+                            .to_owned(),
+                    ));
+                };
+                if kind == "deadline" {
+                    if matches!(ty, Type::Any) || is_poll_type(ty) {
+                        return Ok((
+                            Event::PollDeadline {
+                                value: chip.text.clone(),
+                            },
+                            None,
+                        ));
+                    }
+                    return Err((
+                        Some(field.from..field.to),
+                        "Only a poll block has a .deadline event".to_owned(),
+                    ));
+                }
+                if let Some(block_event) = BlockEventKind::parse(kind) {
+                    if block_event.is_comments_event() {
+                        if matches!(ty, Type::Any) || is_comments_type(ty) {
+                            return Ok((
+                                Event::BlockEvent {
+                                    value: chip.text.clone(),
+                                    event: block_event,
+                                },
+                                None,
+                            ));
+                        }
+                        return Err((
+                            Some(field.from..field.to),
+                            format!("Only a comments block has the .{kind} event"),
+                        ));
+                    }
+                    if block_event.is_poll_event() {
+                        if matches!(ty, Type::Any) || is_poll_type(ty) {
+                            return Ok((
+                                Event::BlockEvent {
+                                    value: chip.text.clone(),
+                                    event: block_event,
+                                },
+                                None,
+                            ));
+                        }
+                        return Err((
+                            Some(field.from..field.to),
+                            format!("Only a poll block has the .{kind} event"),
+                        ));
+                    }
+                }
+            }
             if !matches!(kind, "changed" | "added" | "removed") {
                 return Err(whole());
             }

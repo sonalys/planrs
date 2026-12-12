@@ -20,14 +20,14 @@ use crate::dsl::{Env, Plugins, Type};
 use crate::engine::{self, Bindings, Item, change_name, dynamic_preview};
 use crate::model::{
     Automation, ConditionExpr, Handle, Location, MAX_ACTION_DEPTH, Members, Part, Rule, RuleAction,
-    RuleFunction, Slot, StoredFlowGraph, Target, TraceMeta, Trigger,
+    RuleFunction, Slot, StoredFlowGraph, Target, TraceMeta, Trigger, poll_deadline_payload_type,
 };
 use crate::plugins::{
     PluginCatalog, PluginTriggerSubscriptionKey, RecordedPluginCall, canonical_trigger_inputs,
 };
 use crate::run::{
-    Combined, Failure, Fired, Outcome, PlannedTarget, RuleRun, Values, combine_write, gained,
-    items_of, trigger_matches_change,
+    Combined, Failure, Fired, Outcome, PlannedTarget, RuleRun, Values, combine_write,
+    eval_block_event_payload, gained, items_of, poll_status_payload, trigger_matches_change,
 };
 use crate::trace::{StepRecord, TraceBranch, TraceCollector, TraceStepKind, TraceStepStatus};
 
@@ -1470,6 +1470,25 @@ fn exec_actions(
                         location,
                         fields: fields.clone(),
                     }
+                } else if append
+                    && let Some(list) = automation.context.get(&target_name)
+                    && let Some(block) = list.comments_block()
+                    && let Some(location) = list.members_location()
+                {
+                    PlannedTarget::CommentAppend {
+                        block: block.to_owned(),
+                        location,
+                    }
+                } else if !append
+                    && let Some(handle) = automation.context.get(&target_name)
+                    && handle.is_writable_poll_closed()
+                    && let Some(block) = handle.poll_block()
+                    && let Some(slot) = automation.slot_at(&target_name)
+                {
+                    PlannedTarget::PollClosed {
+                        block: block.to_owned(),
+                        location: slot.location(),
+                    }
                 } else if let Some(slot) = automation.slot_at(&target_name) {
                     PlannedTarget::Slot(slot)
                 } else {
@@ -1779,6 +1798,25 @@ fn exec_actions(
                                         block: block.to_owned(),
                                         location,
                                         fields: fields.clone(),
+                                    }
+                                } else if append
+                                    && let Some(list) = automation.context.get(&target_name)
+                                    && let Some(block) = list.comments_block()
+                                    && let Some(location) = list.members_location()
+                                {
+                                    PlannedTarget::CommentAppend {
+                                        block: block.to_owned(),
+                                        location,
+                                    }
+                                } else if !append
+                                    && let Some(handle) = automation.context.get(&target_name)
+                                    && handle.is_writable_poll_closed()
+                                    && let Some(block) = handle.poll_block()
+                                    && let Some(slot) = automation.slot_at(&target_name)
+                                {
+                                    PlannedTarget::PollClosed {
+                                        block: block.to_owned(),
+                                        location: slot.location(),
                                     }
                                 } else {
                                     let Some(slot) = automation.slot_at(&target_name) else {
@@ -2503,6 +2541,60 @@ fn record_rule_triggers(
             );
             Ok(env)
         }
+        Fired::PollDeadline { block_id, deadline } => {
+            let start = collector.begin_step();
+            let matching_meta = rule
+                .triggers
+                .iter()
+                .enumerate()
+                .find_map(|(pos, trig_idx)| {
+                    matches!(
+                        automation.when.get(*trig_idx),
+                        Some(Trigger::PollDeadline { block, .. }) if block == block_id
+                    )
+                    .then(|| rule.trigger_nodes.get(pos))
+                    .flatten()
+                })
+                .or_else(|| rule.trigger_nodes.first());
+            let env = match bind_rule_scope_env(inputs, index, scope, bindings, base) {
+                Ok(env) => env,
+                Err(failure) => {
+                    emit_err(
+                        collector,
+                        start,
+                        matching_meta,
+                        "Poll deadline".to_owned(),
+                        &failure,
+                    );
+                    return Err(failure);
+                }
+            };
+            let payload =
+                poll_status_payload("deadline", block_id, inputs.values.stored, Some(deadline));
+            let payload_ty = poll_deadline_payload_type();
+            if let Err(error) = bindings.bind_value(engine::TRIGGER, &payload, &payload_ty) {
+                let failure = Failure {
+                    problems: vec![Problem::in_rule(index, Part::Header, error)],
+                };
+                emit_err(
+                    collector,
+                    start,
+                    matching_meta,
+                    "Poll deadline".to_owned(),
+                    &failure,
+                );
+                return Err(failure);
+            }
+            emit(
+                collector,
+                start,
+                matching_meta,
+                "Poll deadline".to_owned(),
+                None,
+                Some(payload),
+            );
+            Ok(env)
+        }
         _ => {
             let mut first_start = Some(collector.begin_step());
             let env = match bind_rule_scope_env(inputs, index, scope, bindings, base) {
@@ -2522,21 +2614,57 @@ fn record_rule_triggers(
             // Identify which individual trigger(s) in `rule.triggers` actually fired
             // so multi-trigger flow rules highlight only the firing trigger node(s).
             let mut matched_positions = Vec::new();
+            let mut first_block_payload: Option<(Value, Type)> = None;
             for (pos, trig_idx) in rule.triggers.iter().enumerate() {
-                if let Some(trig) = automation.when.get(*trig_idx)
-                    && trigger_matches_change(
+                if let Some(trig) = automation.when.get(*trig_idx) {
+                    if let Trigger::BlockEvent { handle, event } = trig {
+                        if let Some(payload) = eval_block_event_payload(
+                            automation,
+                            inputs.values.stored,
+                            inputs.values.previous,
+                            inputs.lists.0,
+                            inputs.lists.1,
+                            handle,
+                            *event,
+                        ) {
+                            if first_block_payload.is_none() {
+                                first_block_payload = Some((payload, event.payload_type()));
+                            }
+                            matched_positions.push((pos, trig));
+                        }
+                    } else if trigger_matches_change(
                         automation,
                         inputs.values.stored,
                         inputs.values.previous,
                         inputs.lists.0,
                         inputs.lists.1,
                         trig,
-                    )
-                {
-                    matched_positions.push((pos, trig));
+                    ) {
+                        matched_positions.push((pos, trig));
+                    }
                 }
             }
-            let (default_in, default_out) = if let Some(val_name) = &scope.scope
+            // Bind per-rule typed `trigger` payload when a comments/poll block
+            // event fired this rule (`DR-0102`, `FR-AUTO-301`–`305`).
+            if let Some((ref payload, ref payload_ty)) = first_block_payload
+                && let Err(error) = bindings.bind_value(engine::TRIGGER, payload, payload_ty)
+            {
+                let failure = Failure {
+                    problems: vec![Problem::in_rule(index, Part::Header, error)],
+                };
+                let step_start = first_start.take().unwrap_or_else(|| collector.begin_step());
+                emit_err(
+                    collector,
+                    step_start,
+                    rule.trigger_nodes.first(),
+                    "Trigger".to_owned(),
+                    &failure,
+                );
+                return Err(failure);
+            }
+            let (default_in, default_out) = if let Some((ref payload, _)) = first_block_payload {
+                (None, Some(payload.clone()))
+            } else if let Some(val_name) = &scope.scope
                 && let Some(handle) = automation.context.get(val_name)
             {
                 let label = collector.label_for(val_name).to_owned();
@@ -2576,6 +2704,23 @@ fn record_rule_triggers(
                                     format!("When {label} changes"),
                                 )
                             }
+                        }
+                        Trigger::BlockEvent { handle, event } => {
+                            let label = collector.label_for(handle).to_owned();
+                            let payload = eval_block_event_payload(
+                                automation,
+                                inputs.values.stored,
+                                inputs.values.previous,
+                                inputs.lists.0,
+                                inputs.lists.1,
+                                handle,
+                                *event,
+                            );
+                            (
+                                None,
+                                payload.or_else(|| default_out.clone()),
+                                format!("When {label} {}", event.display_label()),
+                            )
                         }
                         _ => (
                             default_in.clone(),
@@ -2860,6 +3005,20 @@ pub(crate) fn run_rules(
                     }
                     evaluate_plugin_trigger_inputs(t, &env, &snapshot, catalog)
                         .is_some_and(|evaluated| evaluated == *inputs_json)
+                })
+            })
+            .map(|(index, _)| index)
+            .collect(),
+        Fired::PollDeadline { block_id, .. } => automation
+            .rules
+            .iter()
+            .enumerate()
+            .filter(|(_, rule)| {
+                rule.triggers.iter().any(|trigger| {
+                    matches!(
+                        automation.when.get(*trigger),
+                        Some(Trigger::PollDeadline { block, .. }) if block == block_id
+                    )
                 })
             })
             .map(|(index, _)| index)

@@ -154,6 +154,279 @@ export function recordShapeOf(
   return null
 }
 
+/** Domain-specific trigger event names on `comments` and `poll` blocks (`DR-0102`, `FR-AUTO-301`–`306`). */
+export type BlockTriggerEventName =
+  | 'comment_added'
+  | 'reply_added'
+  | 'reaction_added'
+  | 'reaction_removed'
+  | 'like_added'
+  | 'like_removed'
+  | 'dislike_added'
+  | 'dislike_removed'
+  | 'vote_added'
+  | 'vote_removed'
+  | 'closed'
+  | 'deadline'
+
+/** All valid `event` values on a `value_change` trigger. */
+export type ValueTriggerEventName =
+  | 'changed'
+  | 'added'
+  | 'removed'
+  | BlockTriggerEventName
+
+export const COMMENTS_TRIGGER_EVENTS: readonly BlockTriggerEventName[] = [
+  'comment_added',
+  'reply_added',
+  'reaction_added',
+  'reaction_removed',
+  'like_added',
+  'like_removed',
+  'dislike_added',
+  'dislike_removed',
+]
+
+export const POLL_TRIGGER_EVENTS: readonly BlockTriggerEventName[] = [
+  'vote_added',
+  'vote_removed',
+  'closed',
+  'deadline',
+]
+
+const BLOCK_TRIGGER_EVENT_SET = new Set<string>([
+  ...COMMENTS_TRIGGER_EVENTS,
+  ...POLL_TRIGGER_EVENTS,
+])
+
+export function isBlockTriggerEvent(
+  event: string,
+): event is BlockTriggerEventName {
+  return BLOCK_TRIGGER_EVENT_SET.has(event)
+}
+
+/** Record type of a comment inside an own-page `comments` block (`DR-0102`, `FR-AUTO-300`). */
+export const COMMENT_ENTRY_TYPE: Extract<DslType, { type: 'record' }> = {
+  type: 'record',
+  fields: {
+    id: { type: 'string' },
+    author: { type: 'user' },
+    body: { type: 'string' },
+    created_at: { type: 'string' },
+    edited_at: { type: 'string' },
+    resolved: { type: 'boolean' },
+    reply_to: { type: 'string' },
+    likes: { type: 'list', item: { type: 'user' } },
+    dislikes: { type: 'list', item: { type: 'user' } },
+    like_count: { type: 'integer' },
+    dislike_count: { type: 'integer' },
+    reactions: { type: 'dict' },
+    reaction_count: { type: 'integer' },
+  },
+}
+
+/** Record input accepted when appending a comment/reply (`{ body, reply_to? }`; string is also accepted, `FR-AUTO-304`). */
+export const COMMENT_APPEND_RECORD_TYPE: Extract<DslType, { type: 'record' }> = {
+  type: 'record',
+  fields: {
+    body: { type: 'string' },
+    reply_to: { type: 'string' },
+  },
+}
+
+/** Record type of an own-page `poll` block (`DR-0102`, `FR-AUTO-303`). */
+export const POLL_RECORD_TYPE: Extract<DslType, { type: 'record' }> = {
+  type: 'record',
+  fields: {
+    question: { type: 'string' },
+    multiple: { type: 'boolean' },
+    deadline: { type: 'string' },
+    closed: { type: 'boolean' },
+    total_votes: { type: 'integer' },
+    voter_count: { type: 'integer' },
+    voters: { type: 'list', item: { type: 'user' } },
+    options: { type: 'list', item: { type: 'dict' } },
+  },
+}
+
+/** Typed `trigger` payload schemas emitted by Comments and Poll block triggers (`DR-0102`, `FR-AUTO-308`). */
+export interface BlockEventPayloadSchema {
+  payload: Extract<DslType, { type: 'record' }>
+  fields: Readonly<Record<string, string>>
+  about: string
+}
+
+const COMMENT_EVENT_PAYLOAD_SCHEMA: BlockEventPayloadSchema = {
+  about: 'Details of the comment or reply that was posted.',
+  payload: {
+    type: 'record',
+    fields: {
+      kind: { type: 'string' },
+      block_id: { type: 'string' },
+      comment_id: { type: 'string' },
+      thread_id: { type: 'string' },
+      reply_to: { type: 'string' },
+      author: { type: 'user' },
+      body: { type: 'string' },
+      created_at: { type: 'string' },
+      resolved: { type: 'boolean' },
+    },
+  },
+  fields: {
+    kind: '"comment_added" or "reply_added"',
+    block_id: 'Comments block ID',
+    comment_id: 'Posted comment ID',
+    thread_id: 'Root thread ID (for reply_to)',
+    reply_to: 'Parent ID (empty if top-level)',
+    author: 'Comment author',
+    body: 'Plain-text comment body',
+    created_at: 'ISO-8601 timestamp',
+    resolved: 'Resolved status',
+  },
+}
+
+const REACTION_EVENT_PAYLOAD_SCHEMA: BlockEventPayloadSchema = {
+  about: 'Details of the like, dislike, or emoji reaction change on a comment.',
+  payload: {
+    type: 'record',
+    fields: {
+      kind: { type: 'string' },
+      action: { type: 'string' },
+      emoji: { type: 'string' },
+      user: { type: 'user' },
+      block_id: { type: 'string' },
+      comment_id: { type: 'string' },
+      thread_id: { type: 'string' },
+      reply_to: { type: 'string' },
+      comment_author: { type: 'user' },
+      comment_body: { type: 'string' },
+      like_count: { type: 'integer' },
+      dislike_count: { type: 'integer' },
+      reaction_count: { type: 'integer' },
+    },
+  },
+  fields: {
+    kind: '"like", "dislike", or "emoji"',
+    action: '"added" or "removed"',
+    emoji: 'Emoji (empty for like/dislike)',
+    user: 'Member who reacted',
+    block_id: 'Comments block ID',
+    comment_id: 'Target comment ID',
+    thread_id: 'Root thread ID',
+    reply_to: 'Parent ID if a reply',
+    comment_author: 'Comment author',
+    comment_body: 'Plain-text comment body',
+    like_count: 'Updated like count',
+    dislike_count: 'Updated dislike count',
+    reaction_count: 'Updated emoji reaction count',
+  },
+}
+
+const POLL_VOTE_PAYLOAD_SCHEMA: BlockEventPayloadSchema = {
+  about: 'Details of the poll vote that was added or removed.',
+  payload: {
+    type: 'record',
+    fields: {
+      kind: { type: 'string' },
+      action: { type: 'string' },
+      block_id: { type: 'string' },
+      question: { type: 'string' },
+      option_id: { type: 'string' },
+      option_label: { type: 'string' },
+      voter: { type: 'user' },
+      option_votes: { type: 'integer' },
+      total_votes: { type: 'integer' },
+      voter_count: { type: 'integer' },
+    },
+  },
+  fields: {
+    kind: '"vote_added" or "vote_removed"',
+    action: '"added" or "removed"',
+    block_id: 'Poll block ID',
+    question: 'Poll question',
+    option_id: 'Voted option ID',
+    option_label: 'Voted option text',
+    voter: 'Member who voted',
+    option_votes: 'Votes for this option',
+    total_votes: 'Total votes across options',
+    voter_count: 'Distinct voter count',
+  },
+}
+
+const POLL_STATUS_PAYLOAD_SCHEMA: BlockEventPayloadSchema = {
+  about: 'Final poll state and vote tallies when closed or when the deadline arrives.',
+  payload: {
+    type: 'record',
+    fields: {
+      kind: { type: 'string' },
+      block_id: { type: 'string' },
+      question: { type: 'string' },
+      closed: { type: 'boolean' },
+      deadline: { type: 'string' },
+      total_votes: { type: 'integer' },
+      voter_count: { type: 'integer' },
+      voters: { type: 'list', item: { type: 'user' } },
+      options: { type: 'list', item: { type: 'dict' } },
+    },
+  },
+  fields: {
+    kind: '"closed" or "deadline"',
+    block_id: 'Poll block ID',
+    question: 'Poll question',
+    closed: 'Whether poll is closed',
+    deadline: 'UTC deadline (if set)',
+    total_votes: 'Total votes cast',
+    voter_count: 'Distinct voter count',
+    voters: 'Distinct voters',
+    options: 'Options with vote counts',
+  },
+}
+
+export function blockEventPayloadSchema(
+  event: BlockTriggerEventName,
+): BlockEventPayloadSchema {
+  switch (event) {
+    case 'comment_added':
+    case 'reply_added':
+      return COMMENT_EVENT_PAYLOAD_SCHEMA
+    case 'reaction_added':
+    case 'reaction_removed':
+    case 'like_added':
+    case 'like_removed':
+    case 'dislike_added':
+    case 'dislike_removed':
+      return REACTION_EVENT_PAYLOAD_SCHEMA
+    case 'vote_added':
+    case 'vote_removed':
+      return POLL_VOTE_PAYLOAD_SCHEMA
+    case 'closed':
+    case 'deadline':
+      return POLL_STATUS_PAYLOAD_SCHEMA
+  }
+}
+
+function isCommentEntryType(t: DslType | null | undefined): boolean {
+  if (t?.type !== 'record') return false
+  return (
+    t.fields.author?.type === 'user' &&
+    t.fields.body?.type === 'string' &&
+    t.fields.resolved?.type === 'boolean' &&
+    t.fields.like_count?.type === 'integer'
+  )
+}
+
+function isPollRecordType(t: DslType | null | undefined): boolean {
+  if (t?.type !== 'record') return false
+  return (
+    t.fields.question?.type === 'string' &&
+    t.fields.closed?.type === 'boolean' &&
+    t.fields.multiple?.type === 'boolean' &&
+    t.fields.total_votes?.type === 'integer' &&
+    t.fields.options?.type === 'list' &&
+    !('kind' in t.fields)
+  )
+}
+
 function isChecklistEntryType(t: DslType | null | undefined): boolean {
   if (t?.type !== 'record') return false
   const keys = Object.keys(t.fields)
@@ -223,10 +496,13 @@ export function flowTypeLabel(t: DslType): string {
  */
 export function compactTypeLabel(t: DslType): string {
   if (isChecklistEntryType(t)) return 'entry'
+  if (isCommentEntryType(t)) return 'comment'
+  if (isPollRecordType(t)) return 'poll'
   if (isCoordinatesRecordShape(t)) return 'place'
   if (t.type === 'record') return 'object'
   if (t.type === 'list') {
     if (isChecklistEntryType(t.item)) return 'checklist'
+    if (isCommentEntryType(t.item)) return 'comments'
     return `[]${t.item ? compactTypeLabel(t.item) : 'any'}`
   }
   return flowTypeLabel(t)
@@ -266,12 +542,12 @@ export type SlotValue =
 // Triggers, conditions, logic gates, and transforms
 // ---------------------------------------------------------------------------
 
-/** One structured event on a Trigger block (compiles to a shape-2 header, FR-AUTO-152–156, FR-AUTO-226). */
+/** One structured event on a Trigger block (compiles to a shape-2 header, FR-AUTO-152–156, FR-AUTO-226, DR-0102). */
 export type TriggerEvent =
   | {
       kind: 'value_change'
       attrs: Readonly<Record<string, string>>
-      event: 'changed' | 'added' | 'removed'
+      event: ValueTriggerEventName
       /** Checklist entry field (`checked` | `label`) for `#Tasks.checked.changed`. */
       field?: string
       /** Table column UUID for `#Table.#Col.changed` (Stage 3 FR-AUTO-226). */
@@ -295,6 +571,20 @@ export type TriggerEvent =
       kind: 'expr'
       xml: string
     }
+
+/** True when `event` runs on the server (`schedule`, `plugin_trigger`, or `#Poll.deadline`; `FR-AUTO-306`). */
+export function isServerSideTriggerEvent(event: TriggerEvent): boolean {
+  return (
+    event.kind === 'schedule' ||
+    event.kind === 'plugin_trigger' ||
+    (event.kind === 'value_change' && event.event === 'deadline')
+  )
+}
+
+/** True when `event` runs on the writer's device rather than the server. */
+export function isDeviceSideTriggerEvent(event: TriggerEvent): boolean {
+  return event.kind === 'value_change' && event.event !== 'deadline'
+}
 
 /** Type-filtered comparison & predicate operators aligned with `catalog.rs`. */
 export type ConditionOperator =

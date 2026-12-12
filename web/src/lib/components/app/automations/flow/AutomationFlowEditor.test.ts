@@ -118,6 +118,7 @@ vi.mock('@/lib/app/automations/automationValues', async (importOriginal) => {
   }
 })
 
+import type { PluginCatalog } from '@/lib/api/plugins'
 import { analyzeAutomation, initWasm } from '@/lib/api/wasm'
 import { pageExpressionValues } from '@/lib/app/automations/automationValues'
 import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
@@ -129,6 +130,7 @@ import {
   FLOW_VIEW_FIELD,
 } from '@/lib/collab/awareness'
 import {
+  type AutomationHandle,
   type AutomationReport,
   type AutomationTrace,
   type AutomationTraceSummary,
@@ -4948,6 +4950,365 @@ describe('AutomationFlowEditor', () => {
       expect(skipPill?.textContent).not.toContain('0 µs')
     })
     } finally {
+      vi.mocked(pageExpressionValues).mockReturnValue(baseValues)
+    }
+  })
+
+  // FR-AUTO-301, FR-AUTO-302, FR-AUTO-303, FR-AUTO-306, FR-AUTO-308:
+  // Inspector renders Comments/Poll domain trigger selectors, payload schema preview,
+  // poll deadline server hint (`aria-describedby`), and append-only Comments write gate.
+  it('renders Comments and Poll domain trigger selectors, payload schema, and append-only Comments write gate', async () => {
+    const COMMENTS_ID = '66666666-6666-4666-8666-666666666666'
+    const POLL_ID = '77777777-7777-4777-8777-777777777777'
+    const baseValues = pageExpressionValues()
+    const commentsHandle = {
+      kind: 'list' as const,
+      block: COMMENTS_ID,
+      in_page: true,
+      fields: {
+        id: { name: '_comment_id', type: 'string' as const },
+        author: { name: 'author', type: 'user' as const },
+        body: { name: 'body', type: 'string' as const },
+        created_at: { name: 'created_at', type: 'string' as const },
+        edited_at: { name: 'edited_at', type: 'string' as const },
+        resolved: { name: 'resolved', type: 'boolean' as const },
+        reply_to: { name: 'reply_to', type: 'string' as const },
+        likes: { name: 'likes', type: 'list' as const, item_type: 'user' as const },
+        dislikes: { name: 'dislikes', type: 'list' as const, item_type: 'user' as const },
+        like_count: { name: 'like_count', type: 'integer' as const },
+        dislike_count: { name: 'dislike_count', type: 'integer' as const },
+        reactions: { name: 'reactions', type: 'dict' as const },
+        reaction_count: { name: 'reaction_count', type: 'integer' as const },
+      },
+      source: { kind: 'comments' as const, label: 'Discussion', block: COMMENTS_ID },
+    }
+    const pollHandle = {
+      kind: 'object' as const,
+      fields: {
+        question: { name: 'question', block: POLL_ID, type: 'string' as const },
+        multiple: { name: 'multiple', block: POLL_ID, type: 'boolean' as const },
+        deadline: { name: 'deadline', block: POLL_ID, type: 'string' as const },
+        closed: { name: 'closed', block: POLL_ID, type: 'boolean' as const },
+        total_votes: { name: 'total_votes', block: POLL_ID, type: 'integer' as const },
+        voter_count: { name: 'voter_count', block: POLL_ID, type: 'integer' as const },
+        voters: { name: 'voters', block: POLL_ID, type: 'list' as const, item_type: 'user' as const },
+        options: { name: 'options', block: POLL_ID, type: 'list' as const, item_type: 'dict' as const },
+      },
+      source: { kind: 'poll' as const, label: 'Lunch spot?', block: POLL_ID },
+    }
+    const pollClosedHandle = {
+      kind: 'property' as const,
+      name: 'closed',
+      block: POLL_ID,
+      type: 'boolean' as const,
+      source: { kind: 'poll_field' as const, label: 'Lunch spot? › Closed', block: POLL_ID },
+    }
+    const extendedValues: ExpressionValues = {
+      values: [
+        ...baseValues.values,
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: COMMENTS_ID },
+          name: 'Comments: Discussion',
+          path: [],
+          type: 'comments',
+          key: 'list:comments',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: POLL_ID },
+          name: 'Poll: Lunch spot?',
+          path: [],
+          type: 'poll',
+          key: 'obj:poll',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: POLL_ID, field: 'closed' },
+          name: 'Closed',
+          path: ['Poll: Lunch spot?'],
+          type: 'boolean',
+          key: 'prop:poll-closed',
+        },
+      ],
+      columns: baseValues.columns,
+      variables: [
+        ...baseValues.variables,
+        {
+          key: 'list:comments',
+          label: 'Discussion',
+          description: 'Comments',
+          path: [],
+          name: 'Comments: Discussion',
+          place: { block: COMMENTS_ID },
+          handle: commentsHandle,
+        },
+        {
+          key: 'obj:poll',
+          label: 'Lunch spot?',
+          description: 'Poll',
+          path: [],
+          name: 'Poll: Lunch spot?',
+          place: { block: POLL_ID },
+          handle: pollHandle,
+        },
+        {
+          key: 'prop:poll-closed',
+          label: 'Lunch spot? › Closed',
+          description: 'Poll field · boolean',
+          path: ['Poll: Lunch spot?'],
+          name: 'Closed',
+          place: { block: POLL_ID, field: 'closed' },
+          handle: pollClosedHandle,
+        },
+      ],
+    }
+    vi.mocked(pageExpressionValues).mockReturnValue(extendedValues)
+    try {
+      let g = createEmptyFlowGraph('auto-comments-poll', 'rules')
+      g = updateNode(g, 'n1', (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, block: POLL_ID },
+                  event: 'deadline',
+                },
+              ],
+            }
+          : n,
+      )
+      const commentsStep = addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, block: COMMENTS_ID } },
+        values: extendedValues,
+      })
+      if (!commentsStep) throw new Error('expected comments ref card')
+      g = commentsStep.graph
+      const draft = compileFlowToRules(g, extendedValues)
+
+      const { container } = render(AutomationFlowEditor, {
+        props: {
+          draft,
+          page: DOC,
+          pageTitle: 'Launch plan',
+          canEdit: true,
+          analyze: analyzeDraft,
+          context: contextFor,
+          onsave: vi.fn(() => true),
+          onchange: vi.fn(),
+          oncancel: vi.fn(),
+        },
+      })
+
+      // 1. Poll trigger card renders a poll ref chip cleanly separated from its event suffix,
+      // and its inspector shows all 4 poll domain events, server deadline hint via aria-describedby,
+      // and payload schema (`FR-AUTO-304`, `FR-AUTO-305`, `FR-AUTO-308`).
+      const trigCard = container.querySelector<HTMLElement>(
+        '[data-node-id="n1"]',
+      )
+      if (!trigCard) throw new Error('expected trigger card')
+      const pollChip = trigCard.querySelector<HTMLElement>(
+        '[data-ref-kind="poll"]',
+      )
+      expect(pollChip).toBeInTheDocument()
+      expect(pollChip?.textContent?.trim()).toBe('#Poll: Lunch spot?')
+      expect(trigCard.textContent ?? '').toContain('deadline reached')
+      await fireEvent.click(trigCard)
+      const trigInspector = screen.getByRole('complementary', {
+        name: /Inspector:/,
+      })
+      const whenSelect = within(trigInspector).getByRole('combobox', {
+        name: 'When',
+      }) as HTMLSelectElement
+      expect([...whenSelect.options].map((o) => o.value)).toEqual([
+        'vote_added',
+        'vote_removed',
+        'closed',
+        'deadline',
+      ])
+      expect(whenSelect.value).toBe('deadline')
+      expect(whenSelect.getAttribute('aria-describedby')).toBeTruthy()
+      expect(trigInspector.textContent ?? '').toMatch(/Runs once on the server/i)
+      expect(
+        within(trigInspector).getByLabelText('Event payload output schema'),
+      ).toBeInTheDocument()
+
+      // 2. Comments ref card renders a comments ref chip and inspector exposes `Add item` (append) and hides `Set`.
+      const commentsCard = container.querySelector<HTMLElement>(
+        `[data-node-id="${commentsStep.nodeId}"]`,
+      )
+      if (!commentsCard) throw new Error('expected comments ref card')
+      const commentsChip = commentsCard.querySelector<HTMLElement>(
+        '[data-ref-kind="comments"]',
+      )
+      expect(commentsChip).toBeInTheDocument()
+      expect(commentsChip?.textContent?.trim()).toBe('#Comments: Discussion')
+      await fireEvent.click(commentsCard)
+      const commentsInspector = screen.getByRole('complementary', {
+        name: /Inspector:/,
+      })
+      expect(commentsInspector).toHaveTextContent('Add item')
+      expect(commentsInspector).not.toHaveTextContent('Not connected (read-only)')
+
+      // 3. `+ Action` palette exposes BOTH append-only `#Comments` and settable `Poll › Closed` under Write Page Value.
+      await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
+      const actionDialog = screen.getByRole('dialog', { name: 'Add step' })
+      expect(actionDialog.textContent ?? '').toContain('Discussion')
+      expect(actionDialog.textContent ?? '').toContain('Poll: Lunch spot? › Closed')
+    } finally {
+      vi.mocked(pageExpressionValues).mockReturnValue(baseValues)
+    }
+  })
+
+  // FR-AUTO-308: `FlowRefText` keeps `"closed"` inside poll names unless at event-suffix boundary,
+  // and `TriggerNodeForm` keeps a stored device poll event visible when a plugin call narrows valid kinds.
+  it('preserves "closed" inside poll names in FlowRefText and keeps stale poll event switchable when plugin call is wired', async () => {
+    const baseValues = pageExpressionValues()
+    const POLL_ID = '0190a000-0000-7000-8000-00000000b398'
+    const pollHandle: AutomationHandle = {
+      kind: 'object',
+      fields: {
+        question: { name: 'question', block: POLL_ID, type: 'string' },
+        multiple: { name: 'multiple', block: POLL_ID, type: 'boolean' },
+        deadline: { name: 'deadline', block: POLL_ID, type: 'string' },
+        closed: { name: 'closed', block: POLL_ID, type: 'boolean' },
+        total_votes: { name: 'total_votes', block: POLL_ID, type: 'integer' },
+        voter_count: { name: 'voter_count', block: POLL_ID, type: 'integer' },
+        voters: { name: 'voters', block: POLL_ID, type: 'list', item_type: 'user' },
+        options: { name: 'options', block: POLL_ID, type: 'list', item_type: 'dict' },
+      },
+      source: { kind: 'poll', label: 'Poll: Keep office closed Friday?', block: POLL_ID },
+    }
+    const extendedValues: ExpressionValues = {
+      ...baseValues,
+      values: [
+        ...baseValues.values,
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: POLL_ID },
+          name: 'Poll: Keep office closed Friday?',
+          path: [],
+          type: 'poll',
+          key: 'prop:poll-closed-name',
+        },
+      ],
+      variables: [
+        ...baseValues.variables,
+        {
+          key: 'prop:poll-closed-name',
+          label: 'Poll: Keep office closed Friday?',
+          description: 'Poll block',
+          path: [],
+          name: 'Poll: Keep office closed Friday?',
+          place: { block: POLL_ID },
+          handle: pollHandle,
+        },
+      ],
+    }
+    const pluginCatalog: PluginCatalog = {
+      plugins: [
+        {
+          id: '0190f5c2-0000-7000-8000-000000000599',
+          name: 'Notifier',
+          functions: [
+            {
+              name: 'send',
+              wit_name: 'send',
+              kind: 'command',
+              about: 'Send alert',
+              params: [{ name: 'text', type: { type: 'string' } }],
+              returns: { type: 'nothing' },
+              fields: {},
+            },
+          ],
+          triggers: [],
+        },
+      ],
+    }
+    const prevCatalog = pluginCatalogState.catalog
+    pluginCatalogState.catalog = pluginCatalog
+    vi.mocked(pageExpressionValues).mockReturnValue(extendedValues)
+    try {
+      let g = createEmptyFlowGraph('auto-closed-name', 'rules')
+      g = updateNode(g, 'n1', (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, block: POLL_ID },
+                  event: 'deadline',
+                },
+              ],
+            }
+          : n,
+      )
+      const callStep = addNode(g, 'call', {
+        pluginInstallationId: '0190f5c2-0000-7000-8000-000000000599',
+        functionName: 'send',
+        values: extendedValues,
+        catalog: pluginCatalog,
+      })
+      if (!callStep) throw new Error('expected call node')
+      g = connectPorts(
+        callStep.graph,
+        'n1',
+        'out',
+        callStep.nodeId,
+        'gate',
+        extendedValues,
+        pluginCatalog,
+      )
+      // Switch the poll trigger back to a device event while the plugin call stays wired downstream.
+      g = updateNode(g, 'n1', (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, block: POLL_ID },
+                  event: 'vote_added',
+                },
+              ],
+            }
+          : n,
+      )
+      const draft = compileFlowToRules(g, extendedValues)
+
+      const { container } = render(AutomationFlowEditor, {
+        props: {
+          draft,
+          page: DOC,
+          pageTitle: 'Launch plan',
+          canEdit: true,
+          analyze: analyzeDraft,
+          context: contextFor,
+          onsave: vi.fn(() => true),
+          onchange: vi.fn(),
+          oncancel: vi.fn(),
+        },
+      })
+
+      const trigCard = container.querySelector<HTMLElement>('[data-node-id="n1"]')
+      if (!trigCard) throw new Error('expected trigger card')
+      const pollChip = trigCard.querySelector<HTMLElement>('[data-ref-kind="poll"]')
+      expect(pollChip?.textContent?.trim()).toBe('#Poll: Keep office closed Friday?')
+      expect(trigCard.textContent ?? '').toContain('vote added')
+
+      await fireEvent.click(trigCard)
+      const trigInspector = screen.getByRole('complementary', { name: /Inspector:/ })
+      const whenSelect = within(trigInspector).getByRole('combobox', {
+        name: 'When',
+      }) as HTMLSelectElement
+      // Stored `vote_added` stays visible alongside `deadline` so the author can switch cleanly.
+      expect(whenSelect.value).toBe('vote_added')
+      expect([...whenSelect.options].map((o) => o.value)).toEqual(['vote_added', 'deadline'])
+    } finally {
+      pluginCatalogState.catalog = prevCatalog
       vi.mocked(pageExpressionValues).mockReturnValue(baseValues)
     }
   })

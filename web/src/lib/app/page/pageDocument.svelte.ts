@@ -40,6 +40,7 @@ import {
   canWriteReference,
   requireLocalWrite,
 } from '@/lib/app/core/access.svelte'
+import { authState } from '@/lib/app/core/auth.svelte'
 import { connectionState } from '@/lib/app/core/connection.svelte'
 import {
   applySubscriptionActivity,
@@ -197,6 +198,9 @@ function resetPage(
     // The old copy is freed by the bindings once nothing holds it.
     // Declared from its row as the copy it replaces was (DR-0068 6a-3c).
     const nextDocument = loadedCopy(state, routingState.selectedId ?? '')
+    nextDocument.setActorId?.(
+      authState.session?.user_id ?? authState.currentUserSummary?.id ?? null,
+    )
     pageDocumentState.crdt = nextDocument
     // Editors bound to the old Y.Doc remount on the new one (keyed on it).
     createCollaboration(state, token, pageSocket)
@@ -484,6 +488,9 @@ export async function connectDocument(id: DocumentId): Promise<void> {
     }
     cacheJson('pageAccess', accessState.pageAccessCache)
     if (token !== connectToken) return
+    nextDocument.setActorId?.(
+      authState.session?.user_id ?? authState.currentUserSummary?.id ?? null,
+    )
     pageDocumentState.crdt = nextDocument
     accessState.pageCanWrite = writeAccess && !accessState.pageSchemaBlocked
     createCollaboration(initial, token, nextSocket)

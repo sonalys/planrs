@@ -11,7 +11,8 @@ use crate::analysis::{Problem, analyze_in};
 use crate::dsl::Plugins;
 use crate::engine::{self, Bindings, dynamic_preview};
 use crate::model::{
-    Action, Automation, Handle, Location, MAX_MEMBERS, Members, Part, Slot, Trigger, split_path,
+    Action, Automation, BlockEventKind, Handle, Location, MAX_COMMENT_BODY_CHARS, MAX_MEMBERS,
+    Members, Part, Slot, Trigger, split_path,
 };
 use crate::plugins::{PluginAnswers, PluginCall, PluginCatalog, Stop};
 use crate::trace::{
@@ -44,14 +45,22 @@ pub enum Fired {
         inputs_json: String,
         payload: Value,
     },
+    /// A domain event on an own-page `comments` or `poll` block (`DR-0102`).
+    BlockEvent {
+        handle: String,
+        event: BlockEventKind,
+        payload: Value,
+    },
+    /// A poll block's deadline arrived on the server (`FR-AUTO-306`, `DR-0102`).
+    PollDeadline { block_id: String, deadline: String },
 }
 
 impl Fired {
     /// What expressions read as `trigger`: its kind, the path that fired,
     /// and what was added and removed (empty for other kinds), or the plugin
-    /// trigger's typed payload object.
+    /// or block trigger's typed payload object.
     pub(crate) fn script_value(&self) -> Value {
-        if let Self::Plugin { payload, .. } = self {
+        if let Self::Plugin { payload, .. } | Self::BlockEvent { payload, .. } = self {
             return payload.clone();
         }
         let (kind, handle, added, removed): (&str, &str, &[Value], &[Value]) = match self {
@@ -60,7 +69,8 @@ impl Fired {
             Self::Removed { handle, items } => ("removed", handle, &[], items),
             Self::Schedule => ("schedule", "", &[], &[]),
             Self::Rules { .. } => ("rules", "", &[], &[]),
-            Self::Plugin { .. } => unreachable!(),
+            Self::PollDeadline { block_id, .. } => ("deadline", block_id, &[], &[]),
+            Self::Plugin { .. } | Self::BlockEvent { .. } => unreachable!(),
         };
         json!({ "kind": kind, "handle": handle, "added": added, "removed": removed })
     }
@@ -132,7 +142,7 @@ impl Values<'_> {
                 Some(before) if old => before.as_ref(),
                 _ => self.stored.get(&whole),
             };
-            if slot.is_entry_field() {
+            if slot.is_bare_block_field() {
                 held.cloned().unwrap_or(Value::Null)
             } else {
                 values::script_value(values::value_at(held, &location.path))
@@ -358,7 +368,353 @@ fn eval_trigger_fires(
                 }
             })
         }
-        Trigger::Schedule(_) | Trigger::Plugin { .. } => None,
+        Trigger::BlockEvent { handle, event } => eval_block_event_payload(
+            automation, stored, previous, members, before, handle, *event,
+        )
+        .map(|payload| Fired::BlockEvent {
+            handle: handle.clone(),
+            event: *event,
+            payload,
+        }),
+        Trigger::Schedule(_) | Trigger::Plugin { .. } | Trigger::PollDeadline { .. } => None,
+    }
+}
+
+fn value_as_string(value: Option<&Value>) -> String {
+    value.and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+fn value_as_i64(value: Option<&Value>) -> i64 {
+    value.and_then(Value::as_i64).unwrap_or(0)
+}
+
+fn value_as_bool(value: Option<&Value>) -> bool {
+    value.and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn string_list(value: Option<&Value>) -> Vec<Value> {
+    value.and_then(Value::as_array).map_or_default(Clone::clone)
+}
+
+fn member_block_id(member: &BTreeMap<String, Slot>) -> Option<&str> {
+    member
+        .get("id")
+        .and_then(|slot| slot.block.as_deref())
+        .or_else(|| member.values().find_map(|slot| slot.block.as_deref()))
+}
+
+/// Builds the typed `trigger` payload for `#Poll.closed` or `#Poll.deadline`
+/// (`FR-AUTO-305`, `FR-AUTO-306`).
+#[must_use]
+pub(crate) fn poll_status_payload(
+    kind: &str,
+    block_id: &str,
+    stored: &BTreeMap<Location, Value>,
+    deadline_override: Option<&str>,
+) -> Value {
+    let field = |name: &str| stored.get(&Location::field(block_id.to_owned(), name.to_owned()));
+    let question = value_as_string(field("question"));
+    let closed = value_as_bool(field("closed"));
+    let deadline =
+        deadline_override.map_or_else(|| value_as_string(field("deadline")), str::to_owned);
+    let total_votes = value_as_i64(field("total_votes"));
+    let voter_count = value_as_i64(field("voter_count"));
+    let voters = field("voters")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let options = field("options")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    json!({
+        "kind": kind,
+        "block_id": block_id,
+        "question": question,
+        "closed": closed,
+        "deadline": deadline,
+        "total_votes": total_votes,
+        "voter_count": voter_count,
+        "voters": voters,
+        "options": options,
+    })
+}
+
+/// Evaluates whether a comments or poll [`BlockEventKind`] fired on the given
+/// before/after snapshot and returns its typed `trigger` payload (`DR-0102`,
+/// `FR-AUTO-301`, `FR-AUTO-302`, `FR-AUTO-304`, `FR-AUTO-305`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "handles all comments and poll block event diffs cleanly in one pure function"
+)]
+#[must_use]
+pub(crate) fn eval_block_event_payload(
+    automation: &Automation,
+    stored: &BTreeMap<Location, Value>,
+    previous: &BTreeMap<Location, Option<Value>>,
+    members: &Members,
+    before: &Members,
+    handle_name: &str,
+    event: BlockEventKind,
+) -> Option<Value> {
+    let values = Values { stored, previous };
+    let handle = automation.context.get(handle_name.trim())?;
+    match event {
+        BlockEventKind::CommentAdded | BlockEventKind::ReplyAdded => {
+            let block_id = handle.comments_block()?;
+            let now_list = members
+                .get(handle_name.trim())
+                .map_or(&[][..], Vec::as_slice);
+            let was_list = before
+                .get(handle_name.trim())
+                .map_or(now_list, Vec::as_slice);
+            let was_ids: BTreeSet<&str> = was_list.iter().filter_map(member_block_id).collect();
+            for member in now_list {
+                let Some(comment_id) = member_block_id(member) else {
+                    continue;
+                };
+                if was_ids.contains(comment_id) {
+                    continue;
+                }
+                let obj = values.member(member, false);
+                let reply_to = value_as_string(obj.get("reply_to"));
+                let is_reply = !reply_to.is_empty();
+                let matches_kind = match event {
+                    BlockEventKind::CommentAdded => !is_reply,
+                    BlockEventKind::ReplyAdded => is_reply,
+                    _ => false,
+                };
+                if !matches_kind {
+                    continue;
+                }
+                let thread_id = if is_reply {
+                    reply_to.clone()
+                } else {
+                    comment_id.to_owned()
+                };
+                return Some(json!({
+                    "kind": event.as_str(),
+                    "block_id": block_id,
+                    "comment_id": comment_id,
+                    "thread_id": thread_id,
+                    "reply_to": reply_to,
+                    "author": value_as_string(obj.get("author")),
+                    "body": value_as_string(obj.get("body")),
+                    "created_at": value_as_string(obj.get("created_at")),
+                    "resolved": value_as_bool(obj.get("resolved")),
+                }));
+            }
+            None
+        }
+        BlockEventKind::ReactionAdded
+        | BlockEventKind::ReactionRemoved
+        | BlockEventKind::LikeAdded
+        | BlockEventKind::LikeRemoved
+        | BlockEventKind::DislikeAdded
+        | BlockEventKind::DislikeRemoved => {
+            let block_id = handle.comments_block()?;
+            let now_list = members
+                .get(handle_name.trim())
+                .map_or(&[][..], Vec::as_slice);
+            let was_list = before
+                .get(handle_name.trim())
+                .map_or(now_list, Vec::as_slice);
+            // FR-AUTO-302: only inspect comments that existed before and still
+            // exist now so deleting a comment never emits reaction removals.
+            let was_ids: BTreeSet<&str> = was_list.iter().filter_map(member_block_id).collect();
+            for member in now_list {
+                let Some(comment_id) = member_block_id(member) else {
+                    continue;
+                };
+                if !was_ids.contains(comment_id) {
+                    continue;
+                }
+                let now_obj = values.member(member, false);
+                let was_obj = values.member(member, true);
+                let reply_to = value_as_string(now_obj.get("reply_to"));
+                let thread_id = if reply_to.is_empty() {
+                    comment_id.to_owned()
+                } else {
+                    reply_to.clone()
+                };
+                let make_payload = |kind: &str, action: &str, emoji: &str, user: &str| {
+                    json!({
+                        "kind": kind,
+                        "action": action,
+                        "emoji": emoji,
+                        "user": user,
+                        "block_id": block_id,
+                        "comment_id": comment_id,
+                        "thread_id": thread_id,
+                        "reply_to": reply_to,
+                        "comment_author": value_as_string(now_obj.get("author")),
+                        "comment_body": value_as_string(now_obj.get("body")),
+                        "like_count": value_as_i64(now_obj.get("like_count")),
+                        "dislike_count": value_as_i64(now_obj.get("dislike_count")),
+                        "reaction_count": value_as_i64(now_obj.get("reaction_count")),
+                    })
+                };
+                let was_likes = string_list(was_obj.get("likes"));
+                let now_likes = string_list(now_obj.get("likes"));
+                if matches!(
+                    event,
+                    BlockEventKind::LikeAdded | BlockEventKind::ReactionAdded
+                ) && let Some(user) = gained(&was_likes, &now_likes)
+                    .into_iter()
+                    .find_map(|v| v.as_str().map(str::to_owned))
+                {
+                    return Some(make_payload("like", "added", "", &user));
+                }
+                if matches!(
+                    event,
+                    BlockEventKind::LikeRemoved | BlockEventKind::ReactionRemoved
+                ) && let Some(user) = gained(&now_likes, &was_likes)
+                    .into_iter()
+                    .find_map(|v| v.as_str().map(str::to_owned))
+                {
+                    return Some(make_payload("like", "removed", "", &user));
+                }
+                let was_dislikes = string_list(was_obj.get("dislikes"));
+                let now_dislikes = string_list(now_obj.get("dislikes"));
+                if matches!(
+                    event,
+                    BlockEventKind::DislikeAdded | BlockEventKind::ReactionAdded
+                ) && let Some(user) = gained(&was_dislikes, &now_dislikes)
+                    .into_iter()
+                    .find_map(|v| v.as_str().map(str::to_owned))
+                {
+                    return Some(make_payload("dislike", "added", "", &user));
+                }
+                if matches!(
+                    event,
+                    BlockEventKind::DislikeRemoved | BlockEventKind::ReactionRemoved
+                ) && let Some(user) = gained(&now_dislikes, &was_dislikes)
+                    .into_iter()
+                    .find_map(|v| v.as_str().map(str::to_owned))
+                {
+                    return Some(make_payload("dislike", "removed", "", &user));
+                }
+                if matches!(
+                    event,
+                    BlockEventKind::ReactionAdded | BlockEventKind::ReactionRemoved
+                ) {
+                    let was_map = was_obj.get("reactions").and_then(Value::as_object);
+                    let now_map = now_obj.get("reactions").and_then(Value::as_object);
+                    let mut emojis: BTreeSet<&str> = BTreeSet::new();
+                    if let Some(m) = was_map {
+                        emojis.extend(m.keys().map(String::as_str));
+                    }
+                    if let Some(m) = now_map {
+                        emojis.extend(m.keys().map(String::as_str));
+                    }
+                    for emoji in emojis {
+                        let was_users = string_list(was_map.and_then(|m| m.get(emoji)));
+                        let now_users = string_list(now_map.and_then(|m| m.get(emoji)));
+                        let diff = if matches!(event, BlockEventKind::ReactionAdded) {
+                            gained(&was_users, &now_users)
+                        } else {
+                            gained(&now_users, &was_users)
+                        };
+                        if let Some(user) =
+                            diff.into_iter().find_map(|v| v.as_str().map(str::to_owned))
+                        {
+                            let action = if matches!(event, BlockEventKind::ReactionAdded) {
+                                "added"
+                            } else {
+                                "removed"
+                            };
+                            return Some(make_payload("reaction", action, emoji, &user));
+                        }
+                    }
+                }
+            }
+            None
+        }
+        BlockEventKind::VoteAdded | BlockEventKind::VoteRemoved => {
+            let block_id = handle.poll_block()?;
+            let Handle::Object { fields, .. } = handle else {
+                return None;
+            };
+            let options_slot = fields.get("options")?;
+            let now_options = values.read(options_slot, false, false);
+            let was_options = values.read(options_slot, true, false);
+            let now_arr = now_options.as_array()?;
+            let was_arr = was_options.as_array()?;
+            let was_by_id: BTreeMap<&str, &serde_json::Map<String, Value>> = was_arr
+                .iter()
+                .filter_map(Value::as_object)
+                .filter_map(|opt| opt.get("id").and_then(Value::as_str).map(|id| (id, opt)))
+                .collect();
+            let question = fields
+                .get("question")
+                .map_or_default(|slot| value_as_string(Some(&values.read(slot, false, false))));
+            let total_votes = fields.get("total_votes").map_or(0, |slot| {
+                value_as_i64(Some(&values.read(slot, false, false)))
+            });
+            let voter_count = fields.get("voter_count").map_or(0, |slot| {
+                value_as_i64(Some(&values.read(slot, false, false)))
+            });
+            for now_opt in now_arr.iter().filter_map(Value::as_object) {
+                let Some(opt_id) = now_opt.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                // FR-AUTO-304: match by option id so deleting or adding an
+                // option never emits spurious vote events.
+                let Some(was_opt) = was_by_id.get(opt_id) else {
+                    continue;
+                };
+                let was_votes = string_list(was_opt.get("votes"));
+                let now_votes = string_list(now_opt.get("votes"));
+                let diff = if matches!(event, BlockEventKind::VoteAdded) {
+                    gained(&was_votes, &now_votes)
+                } else {
+                    gained(&now_votes, &was_votes)
+                };
+                if let Some(voter) = diff.into_iter().find_map(|v| v.as_str().map(str::to_owned)) {
+                    let action = if matches!(event, BlockEventKind::VoteAdded) {
+                        "added"
+                    } else {
+                        "removed"
+                    };
+                    return Some(json!({
+                        "kind": event.as_str(),
+                        "action": action,
+                        "block_id": block_id,
+                        "question": question,
+                        "option_id": opt_id,
+                        "option_label": value_as_string(now_opt.get("label")),
+                        "voter": voter,
+                        "option_votes": value_as_i64(now_opt.get("vote_count")),
+                        "total_votes": total_votes,
+                        "voter_count": voter_count,
+                    }));
+                }
+            }
+            None
+        }
+        BlockEventKind::Closed => {
+            let block_id = handle.poll_block()?;
+            let Handle::Object { fields, .. } = handle else {
+                return None;
+            };
+            let closed_slot = fields.get("closed")?;
+            let closed_loc = closed_slot.location().whole();
+            if !previous.contains_key(&closed_loc) {
+                return None;
+            }
+            let was_closed = values
+                .read(closed_slot, true, false)
+                .as_bool()
+                .unwrap_or(false);
+            let now_closed = values
+                .read(closed_slot, false, false)
+                .as_bool()
+                .unwrap_or(false);
+            if was_closed || !now_closed {
+                return None;
+            }
+            Some(poll_status_payload("closed", block_id, stored, None))
+        }
     }
 }
 
@@ -415,6 +771,10 @@ pub fn fired_in(
 /// One write the automation asks for: where, and what it stores there,
 /// `None` to remove it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "wire-compatible JSON write-mode flags mirroring JS AutomationWrite (DR-0066, DR-0102)"
+)]
 pub struct Write {
     /// Another document; none for the automation's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -440,6 +800,14 @@ pub struct Write {
     /// (`FR-AUTO-264`, DR-0087).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replace_table: bool,
+    /// When true, appends a new comment or 1-level reply (`{ body, reply_to? }`)
+    /// to the `comments` block named by `block` (`FR-AUTO-300`, DR-0102).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub append_comment: bool,
+    /// When true, updates `map:blocks[block].poll.closed` to the boolean in
+    /// `value` (`FR-AUTO-303`, DR-0102).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub set_poll_closed: bool,
 }
 
 /// What running an automation came to.
@@ -514,6 +882,14 @@ pub(crate) enum PlannedTarget {
         block: String,
         location: Location,
         fields: BTreeMap<String, Slot>,
+    },
+    CommentAppend {
+        block: String,
+        location: Location,
+    },
+    PollClosed {
+        block: String,
+        location: Location,
     },
 }
 
@@ -1121,6 +1497,10 @@ fn run_checked(
         Fired::Removed { handle, .. } => format!("When {handle} loses items"),
         Fired::Schedule => "Schedule".to_owned(),
         Fired::Plugin { trigger, .. } => format!("Plugin {trigger}"),
+        Fired::BlockEvent { handle, event, .. } => {
+            format!("When {handle} {}", event.display_label())
+        }
+        Fired::PollDeadline { .. } => "Poll deadline".to_owned(),
         Fired::Rules { .. } => "Trigger".to_owned(),
     };
     collector.finish_step(
@@ -1773,6 +2153,63 @@ fn validate_table_row(value: Value, fields: &BTreeMap<String, Slot>) -> Result<V
     Ok(Value::Object(normalized))
 }
 
+fn validate_comment_append(value: Value) -> Result<Value, String> {
+    let (raw_body, raw_reply_to) = match value {
+        Value::String(text) => (text, None),
+        Value::Object(map) => {
+            let mut body: Option<String> = None;
+            let mut reply_to: Option<String> = None;
+            for (key, field_val) in map {
+                match key.as_str() {
+                    "body" => match field_val {
+                        Value::String(text) => body = Some(text),
+                        _ => return Err("needs 'body' to be text".to_owned()),
+                    },
+                    "reply_to" => match field_val {
+                        Value::String(text) => {
+                            let trimmed = text.trim().to_owned();
+                            if !trimmed.is_empty() {
+                                reply_to = Some(trimmed);
+                            }
+                        }
+                        Value::Null => {}
+                        _ => return Err("needs 'reply_to' to be text".to_owned()),
+                    },
+                    other => {
+                        return Err(format!(
+                            "has no field '{other}' (posting a comment accepts 'body' and optional 'reply_to')"
+                        ));
+                    }
+                }
+            }
+            let Some(body) = body else {
+                return Err("needs a 'body' text field".to_owned());
+            };
+            (body, reply_to)
+        }
+        _ => {
+            return Err(
+                "needs text or an object matching { body, reply_to? } to post a comment".to_owned(),
+            );
+        }
+    };
+    let trimmed = raw_body.trim();
+    if trimmed.is_empty() {
+        return Err("comment body must not be empty".to_owned());
+    }
+    if trimmed.chars().count() > MAX_COMMENT_BODY_CHARS {
+        return Err(format!(
+            "comment body exceeds maximum length of {MAX_COMMENT_BODY_CHARS} characters"
+        ));
+    }
+    let mut normalized = serde_json::Map::new();
+    normalized.insert("body".to_owned(), Value::String(trimmed.to_owned()));
+    if let Some(reply) = raw_reply_to {
+        normalized.insert("reply_to".to_owned(), Value::String(reply));
+    }
+    Ok(Value::Object(normalized))
+}
+
 fn validate_checklist_entry(value: Value) -> Result<Value, String> {
     let Value::Object(map) = value else {
         return Err("needs an object matching a checklist entry ({ label, checked })".to_owned());
@@ -1810,6 +2247,7 @@ pub(crate) struct Combined {
     order: Vec<Location>,
     // The locations in `order`, so adding one stays O(log n) (FR-AUTO-092).
     ordered: BTreeSet<Location>,
+    poll_closed_locations: BTreeSet<Location>,
     appended_entries: Vec<Write>,
 }
 
@@ -1831,6 +2269,7 @@ impl Combined {
             .iter()
             .filter(|location| only.is_none_or(|only| only.contains(*location)))
             .filter_map(|location| {
+                let set_poll_closed = self.poll_closed_locations.contains(location);
                 Some(Write {
                     document: location.document.clone(),
                     block: location.block.clone(),
@@ -1839,6 +2278,8 @@ impl Combined {
                     append_entry: false,
                     replace_checklist: false,
                     replace_table: false,
+                    append_comment: false,
+                    set_poll_closed,
                 })
             })
             .collect();
@@ -1884,6 +2325,8 @@ pub(crate) fn combine_write(
                 append_entry: true,
                 replace_checklist: false,
                 replace_table: false,
+                append_comment: false,
+                set_poll_closed: false,
             });
             return Ok(());
         }
@@ -1919,6 +2362,8 @@ pub(crate) fn combine_write(
                 append_entry: false,
                 replace_checklist: true,
                 replace_table: false,
+                append_comment: false,
+                set_poll_closed: false,
             });
             return Ok(());
         }
@@ -1958,7 +2403,53 @@ pub(crate) fn combine_write(
                 append_entry: false,
                 replace_checklist: false,
                 replace_table: true,
+                append_comment: false,
+                set_poll_closed: false,
             });
+            return Ok(());
+        }
+        PlannedTarget::CommentAppend { block, location } => {
+            if combined.appended_entries.len() >= MAX_MEMBERS {
+                return Err(format!(
+                    "'{}' cannot add more than {MAX_MEMBERS} comments in one run",
+                    automation.location_label(&location)
+                ));
+            }
+            let comment = validate_comment_append(value)
+                .map_err(|error| format!("'{}' {error}", automation.location_label(&location)))?;
+            combined.appended_entries.push(Write {
+                document: None,
+                block: Some(block),
+                property: String::new(),
+                value: Some(comment),
+                append_entry: false,
+                replace_checklist: false,
+                replace_table: false,
+                append_comment: true,
+                set_poll_closed: false,
+            });
+            return Ok(());
+        }
+        PlannedTarget::PollClosed { block, location } => {
+            if append {
+                return Err(format!(
+                    "'{}' is a field of a poll: it is set, not added to",
+                    automation.location_label(&location)
+                ));
+            }
+            let Value::Bool(closed) = value else {
+                return Err(format!(
+                    "'{}' holds a boolean (true or false)",
+                    automation.location_label(&location)
+                ));
+            };
+            let whole = Location::field(block, "closed".to_owned());
+            if combined.ordered.insert(whole.clone()) {
+                combined.order.push(whole.clone());
+            }
+            combined.poll_closed_locations.insert(whole.clone());
+            touched.insert(whole.clone());
+            combined.working.insert(whole, Some(Value::Bool(closed)));
             return Ok(());
         }
         PlannedTarget::Slot(slot) => slot,
@@ -1977,9 +2468,9 @@ pub(crate) fn combine_write(
         .path
         .is_empty()
         .then_some(location.property.as_str());
-    let next = if slot.is_entry_field() {
-        // A checklist entry's bare field keeps its kind: it is set, never
-        // removed or added to (DR-0066).
+    let next = if slot.is_bare_block_field() {
+        // A bare block field (checklist entry, comment `resolved`) keeps its
+        // kind: it is set, never removed by `()` or added to (DR-0066, DR-0102).
         if append {
             Err("is a field of a block: it is set, not added to".to_owned())
         } else {

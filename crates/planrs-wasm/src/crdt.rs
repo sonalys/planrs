@@ -132,6 +132,18 @@ impl WasmCrdtDocument {
         self.document.set_page_id(id);
     }
 
+    /// Tells the document which signed-in user is running local automations,
+    /// so comment actions attribute posted comments to that user (`DR-0102`,
+    /// `FR-AUTO-300`). Pass `undefined` or an empty string to clear.
+    #[wasm_bindgen(js_name = setActorId)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm-bindgen hands an optional string over by value"
+    )]
+    pub fn set_actor_id(&mut self, actor_id: Option<String>) {
+        self.document.set_actor_id(actor_id.as_deref());
+    }
+
     /// FR-AUTO-064: the problems `{ part, index?, message }` that keep
     /// an automation from sitting beside the page's others, as JSON;
     /// none for a value that is no automation (its own analysis says why).

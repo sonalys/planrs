@@ -20,8 +20,8 @@ import {
   incomingDataEdge,
   isAppendableReferenceNode,
   isLoopContainerNode,
+  isSettableReferenceNode,
   isUnwiredReadValueTriggerSource,
-  isWritableReferenceNode,
   loopContainerItemName,
   loopItemFieldOutputs,
   mapInputFieldOutputs,
@@ -31,6 +31,7 @@ import {
   type NodePort,
   type NodePosition,
   operatorSpec,
+  resolveBlockTriggerPayload,
   resolveLoopItemType,
   resolveMapInputType,
   resolveMapListOutputType,
@@ -589,6 +590,18 @@ export function computeNodePorts(
             offsetY: portRowCenter(rightPorts.length),
           })
         }
+      } else {
+        const blockPayload = resolveBlockTriggerPayload(node)
+        if (blockPayload) {
+          rightPorts.push({
+            id: 'payload',
+            side: 'out',
+            kind: 'data',
+            label: 'trigger',
+            valueType: blockPayload.schema.payload,
+            offsetY: portRowCenter(rightPorts.length),
+          })
+        }
       }
       return [...leftPorts, ...rightPorts]
     }
@@ -688,14 +701,14 @@ export function computeNodePorts(
           },
         ]
       }
-      if (isWritableReferenceNode(node, values)) {
-        const setExpected = resolvePortExpectedType(
-          node,
-          'set',
-          graph,
-          values,
-          catalog,
-        )
+      const settableRef = isSettableReferenceNode(node, values)
+      const appendableRef = isAppendableReferenceNode(
+        node,
+        graph.mode,
+        values,
+        graph,
+      )
+      if (settableRef || appendableRef) {
         const leftPorts: NodePort[] = [
           {
             id: 'gate',
@@ -705,16 +718,25 @@ export function computeNodePorts(
             valueType: { type: 'boolean' },
             offsetY: portRowCenter(0),
           },
-          {
+        ]
+        if (settableRef) {
+          const setExpected = resolvePortExpectedType(
+            node,
+            'set',
+            graph,
+            values,
+            catalog,
+          )
+          leftPorts.push({
             id: 'set',
             side: 'in',
             kind: 'data',
             label: 'Set',
             valueType: setExpected ?? ty,
-            offsetY: portRowCenter(1),
-          },
-        ]
-        if (isAppendableReferenceNode(node, graph.mode, values, graph)) {
+            offsetY: portRowCenter(leftPorts.length),
+          })
+        }
+        if (appendableRef) {
           const appendExpected = resolvePortExpectedType(
             node,
             'append',
@@ -728,7 +750,7 @@ export function computeNodePorts(
             kind: 'data',
             label: 'Add item',
             valueType: appendExpected,
-            offsetY: portRowCenter(2),
+            offsetY: portRowCenter(leftPorts.length),
           })
         }
         const unwiredTriggerSource = isUnwiredReadValueTriggerSource(

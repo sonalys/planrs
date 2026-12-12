@@ -1252,6 +1252,17 @@ export class WasmCrdtDocument {
         return v2;
     }
     /**
+     * Tells the document which signed-in user is running local automations,
+     * so comment actions attribute posted comments to that user (`DR-0102`,
+     * `FR-AUTO-300`). Pass `undefined` or an empty string to clear.
+     * @param {string | null} [actor_id]
+     */
+    setActorId(actor_id) {
+        var ptr0 = isLikeNone(actor_id) ? 0 : passStringToWasm0(actor_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len0 = WASM_VECTOR_LEN;
+        wasm.wasmcrdtdocument_setActorId(this.__wbg_ptr, ptr0, len0);
+    }
+    /**
      * The names the app knows the values of its automations by, as
      * JSON `{ <generated name>: <current name> }`: every message of a
      * run names values so (DR-0074 decision 9).

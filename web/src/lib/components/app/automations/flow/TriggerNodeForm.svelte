@@ -26,16 +26,25 @@
   } from '@/lib/models/automations/automations'
   import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
   import {
+    blockEventPayloadSchema,
+    COMMENTS_TRIGGER_EVENTS,
+    defaultTriggerEventForAttrs,
+    exprValueDisplayName,
     findVariableByAttrs,
     type FlowGraph,
+    isBlockTriggerEvent,
+    isCommentsHandle,
+    isPollHandle,
     isTypeCompatible,
     MAX_EVENTS,
     pluginDisplayName,
+    POLL_TRIGGER_EVENTS,
     type SlotValue,
     type TriggerEvent,
     type TriggerNode,
     triggerEventsForParts,
     valuePartsOf,
+    type ValueTriggerEventName,
   } from '@/lib/models/automations/flowGraph'
   import FlowRefText from './FlowRefText.svelte'
   import WiredPortField from './WiredPortField.svelte'
@@ -119,9 +128,31 @@
   const showPluginTriggerButton = $derived(
     availablePluginTriggers.length > 0 || activeKind === 'plugin_trigger',
   )
+  const pollVariables = $derived(
+    values.variables.filter((v) => isPollHandle(v.handle)),
+  )
+  const hasPollsOnPage = $derived(pollVariables.length > 0)
+  const pickerVariables = $derived(
+    hasPluginCall ? pollVariables : values.variables,
+  )
   const totalBranchEvents = $derived(branchEventCount ?? node.events.length)
   const branchAtLimit = $derived(totalBranchEvents >= MAX_EVENTS)
   const emptyAtLimit = $derived(!activeEvent && branchAtLimit)
+
+  const BLOCK_EVENT_OPTION_LABELS: Readonly<Record<string, string>> = {
+    comment_added: 'Comment added',
+    reply_added: 'Reply added',
+    reaction_added: 'Reaction, like, or dislike added',
+    reaction_removed: 'Reaction, like, or dislike removed',
+    like_added: 'Like added',
+    like_removed: 'Like removed',
+    dislike_added: 'Dislike added',
+    dislike_removed: 'Dislike removed',
+    vote_added: 'Vote added',
+    vote_removed: 'Vote removed',
+    closed: 'Poll closed',
+    deadline: 'Poll deadline reached (server)',
+  }
 
   let picker = $state<ValueTreePicker | null>(null)
 
@@ -133,10 +164,15 @@
     const exprVal = values.values.find((v) => v.node === 'value' && v.key === key)
     if (!exprVal) return
     if (emptyAtLimit) return
+    const variable = values.variables.find((v) => v.key === key)
+    const defaultEvent: ValueTriggerEventName =
+      hasPluginCall && isPollHandle(variable?.handle)
+        ? 'deadline'
+        : defaultTriggerEventForAttrs(exprVal.attrs, values)
     setSingleEvent({
       kind: 'value_change',
       attrs: { ...exprVal.attrs },
-      event: 'changed',
+      event: defaultEvent,
     })
   }
 
@@ -168,24 +204,29 @@
     parts: ReturnType<typeof valuePartsOf>
     isTable: boolean
     isChecklist: boolean
+    isComments: boolean
+    isPoll: boolean
     tableBlock: string | null
   } {
     const hit = findVariableByAttrs(event.attrs, values)
-    const dslType: DslType = hit?.variable ? handleType(hit.variable.handle) : { type: 'any' }
-    const isTable =
-      hit?.variable?.handle.kind === 'list' && hit.variable.handle.source?.kind === 'table'
+    const handle = hit?.variable?.handle
+    const dslType: DslType = handle ? handleType(handle) : { type: 'any' }
+    const isTable = handle?.kind === 'list' && handle.source?.kind === 'table'
     const isChecklist =
-      hit?.variable?.handle.kind === 'list' && hit.variable.handle.source?.kind === 'checklist'
-    const tableBlock =
-      hit?.variable?.handle.kind === 'list' ? hit.variable.handle.block : null
+      handle?.kind === 'list' && handle.source?.kind === 'checklist'
+    const isComments = isCommentsHandle(handle) || hit?.exprValue.type === 'comments'
+    const isPoll = isPollHandle(handle) || hit?.exprValue.type === 'poll'
+    const tableBlock = handle?.kind === 'list' ? handle.block : null
     const parts =
       event.column || event.field || event.keys?.length ? 'single' : valuePartsOf(dslType)
     return {
-      label: hit?.exprValue.name ?? 'Missing value',
+      label: hit ? exprValueDisplayName(hit.exprValue) : 'Missing value',
       dslType,
       parts,
       isTable,
       isChecklist,
+      isComments,
+      isPoll,
       tableBlock,
     }
   }
@@ -202,7 +243,7 @@
 
   {#if hasPluginCall}
     <p class="muted small" style="margin: 0;">
-      This branch calls a plugin, so only scheduled triggers or plugin triggers are allowed.
+      This branch calls a plugin, so only scheduled triggers, poll deadlines, or plugin triggers are allowed.
     </p>
   {/if}
 
@@ -212,7 +253,7 @@
         type="button"
         class="secondary small"
         aria-pressed={activeKind === 'value_change' ? 'true' : 'false'}
-        disabled={emptyAtLimit || hasPluginCall}
+        disabled={emptyAtLimit || (hasPluginCall && !hasPollsOnPage)}
         onclick={() => {
           void picker?.show()
         }}
@@ -250,7 +291,26 @@
     {@const event = activeEvent}
     {#if event.kind === 'value_change'}
       {@const info = eventDetails(event)}
-      {@const validKinds = triggerEventsForParts(info.parts)}
+      {@const validKinds: readonly ValueTriggerEventName[] = info.isComments
+        ? COMMENTS_TRIGGER_EVENTS
+        : info.isPoll
+          ? hasPluginCall
+            ? ['deadline']
+            : POLL_TRIGGER_EVENTS
+          : triggerEventsForParts(info.parts)}
+      {@const displayKinds: readonly ValueTriggerEventName[] = validKinds.includes(
+        event.event,
+      )
+        ? validKinds
+        : [event.event, ...validKinds]}
+      {@const selectedEvent: ValueTriggerEventName = event.event}
+      {@const blockPayloadSchema = isBlockTriggerEvent(selectedEvent)
+        ? blockEventPayloadSchema(selectedEvent)
+        : null}
+      {@const blockPayloadLines = blockPayloadSchema
+        ? prettySchemaLines(blockPayloadSchema.payload, blockPayloadSchema.fields)
+        : []}
+      {@const isPollDeadline = selectedEvent === 'deadline'}
       {@const columns = info.tableBlock
         ? values.columns.filter((c) => c.table === info.tableBlock)
         : []}
@@ -320,12 +380,14 @@
         <Select
           id={`${uid}-trig-ev-0`}
           ariaLabel="When"
+          ariaDescribedby={isPollDeadline ? `${uid}-trig-ev-hint` : undefined}
           {disabled}
-          value={validKinds.includes(event.event) ? event.event : 'changed'}
-          options={validKinds.map((kind) => ({
+          value={selectedEvent}
+          options={displayKinds.map((kind) => ({
             value: kind,
-            label:
-              kind === 'changed'
+            label: Object.hasOwn(BLOCK_EVENT_OPTION_LABELS, kind)
+              ? BLOCK_EVENT_OPTION_LABELS[kind]
+              : kind === 'changed'
                 ? 'Changes'
                 : kind === 'added'
                   ? 'Item / row added'
@@ -334,10 +396,26 @@
           onchange={(v) =>
             patchEvent({
               ...event,
-              event: v as 'changed' | 'added' | 'removed',
+              event: v as ValueTriggerEventName,
             })}
         />
+        {#if isPollDeadline}
+          <p id={`${uid}-trig-ev-hint`} class="muted small" style="margin: 0;">
+            Runs once on the server when the poll&rsquo;s deadline arrives (supports static dates and linked page properties).
+          </p>
+        {/if}
       </div>
+
+      {#if blockPayloadLines.length > 0}
+        <div class="flow-field">
+          <span class="flow-field-label">Event payload output</span>
+          <SchemaBlock lines={blockPayloadLines} ariaLabel="Event payload output schema" />
+          <p class="muted small" style="margin: 0;">
+            Wire the <code>trigger</code> output into an <strong>Unpack Fields</strong> block to
+            access individual fields.
+          </p>
+        </div>
+      {/if}
     {:else if event.kind === 'schedule'}
       <!-- FR-AUTO-033: fieldset disables every ScheduleField input, select, and weekday button in read-only mode. -->
       <fieldset class="flow-fieldset" {disabled}>
@@ -500,7 +578,7 @@
 
     <ValueTreePicker
       bind:this={picker}
-      variables={values.variables}
+      variables={pickerVariables}
       blockOf={pageBlock}
       {valueLook}
       buttonless={true}

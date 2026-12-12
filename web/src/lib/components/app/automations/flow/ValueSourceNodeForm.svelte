@@ -23,8 +23,8 @@
     type DataPill,
     type FlowGraph,
     isAppendableReferenceNode,
+    isSettableReferenceNode,
     isTypeCompatible,
-    isWritableReferenceNode,
     type LiteralValueType,
     recordShapeOf,
     referenceWriteActionKind,
@@ -200,18 +200,18 @@
     recordSchema ? new Set(Object.keys(recordSchema.fields)) : new Set<string>(),
   )
 
-  const writableRef = $derived(
-    activeMode === 'ref' && isWritableReferenceNode(node, values),
+  const settableRef = $derived(
+    activeMode === 'ref' && isSettableReferenceNode(node, values),
   )
   const appendableRef = $derived(
     activeMode === 'ref' &&
       isAppendableReferenceNode(node, graph.mode, values, graph),
   )
   const activeWriteOp = $derived(referenceWriteActionKind(graph, node))
-  const wiredSetPort = $derived(writableRef ? wiredInput('set') : null)
+  const wiredSetPort = $derived(settableRef ? wiredInput('set') : null)
   const wiredAppendPort = $derived(appendableRef ? wiredInput('append') : null)
   const setExpectedType = $derived(
-    writableRef
+    settableRef
       ? resolvePortExpectedType(node, 'set', graph, values, catalog)
       : null,
   )
@@ -265,7 +265,7 @@
       </div>
     {/if}
 
-    {#if writableRef}
+    {#if settableRef || appendableRef}
       <div class="flow-inspector-section">
         <div class="flow-inspector-section-head">
           <span class="flow-field-label">Write gate (optional)</span>
@@ -277,30 +277,38 @@
         </div>
         <p class="muted small" style="margin: 0;">
           {#if activeWriteOp === 'append'}
-            Appends the incoming item to this list when <strong>When</strong> holds, then continues via <strong>Then</strong>.
+            {#if !settableRef}
+              Posts the incoming comment text or <code>{'{ body, reply_to }'}</code> when <strong>When</strong> holds, then continues via <strong>Then</strong>.
+            {:else}
+              Appends the incoming item to this list when <strong>When</strong> holds, then continues via <strong>Then</strong>.
+            {/if}
           {:else if activeWriteOp === 'set'}
             Writes the incoming value when <strong>When</strong> holds, then continues via <strong>Then</strong>.
+          {:else if !settableRef}
+            Pure read (no <strong>When</strong> required). Connect <strong>Add item</strong> to post a comment or reply when <strong>When</strong> holds.
           {:else}
             Pure read (no <strong>When</strong> required). Connect <strong>Set</strong>{appendableRef ? ' or Add item' : ''} to turn this reference into a causal write gate.
           {/if}
         </p>
 
-        <WiredPortField
-          label="Set"
-          wired={wiredSetPort}
-          expectedType={setExpectedType}
-          incompatible={Boolean(
-            wiredSetPort &&
-              setExpectedType &&
-              wiredSetPort.type.type !== 'nothing' &&
-              !isTypeCompatible(wiredSetPort.type, setExpectedType),
-          )}
-          {disabled}
-          emptyText="Not connected (read-only)"
-          {onselectnode}
-          {ondisconnect}
-          onconnect={onrequestvalue ? (anchor) => onrequestvalue('set', anchor) : undefined}
-        />
+        {#if settableRef}
+          <WiredPortField
+            label="Set"
+            wired={wiredSetPort}
+            expectedType={setExpectedType}
+            incompatible={Boolean(
+              wiredSetPort &&
+                setExpectedType &&
+                wiredSetPort.type.type !== 'nothing' &&
+                !isTypeCompatible(wiredSetPort.type, setExpectedType),
+            )}
+            {disabled}
+            emptyText="Not connected (read-only)"
+            {onselectnode}
+            {ondisconnect}
+            onconnect={onrequestvalue ? (anchor) => onrequestvalue('set', anchor) : undefined}
+          />
+        {/if}
 
         {#if appendableRef}
           <WiredPortField

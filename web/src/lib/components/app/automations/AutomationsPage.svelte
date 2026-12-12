@@ -468,7 +468,10 @@
                   {:else if analysis.runs_offline}
                     Runs offline · watches {locationLabels(entry.automation, analysis.watches, entry.values).join(', ')}
                   {:else}
-                    Needs the server · {schedulesOf(entry.automation) || 'on a schedule'}{analysis
+                    Needs the server · {schedulesOf(entry.automation) ||
+                      (analysis.poll_deadlines?.length
+                        ? 'on poll deadline'
+                        : 'on a schedule')}{analysis
                       .watches.length > 0
                       ? ` · watches ${locationLabels(entry.automation, analysis.watches, entry.values).join(', ')}`
                       : ''}

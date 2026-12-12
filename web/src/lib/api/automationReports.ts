@@ -28,6 +28,11 @@ export interface LocalChanges {
   /** The entries each block held before its entries changed, in order. */
   inside: Record<string, EntryBlock[]>
   /**
+   * Each block record in `map:blocks` changed on this document, holding the
+   * JSON value it had before the first change (`null`: it had none; `DR-0102`).
+   */
+  blocks?: Record<string, unknown>
+  /**
    * The document's automations the change may fire that use another
    * document: the core left them to the device (FR-AUTO-044).
    */
@@ -97,12 +102,26 @@ export function parseLocalChanges(json: string): LocalChanges | null {
       )
     }
   }
+  const blocks: Record<string, unknown> = {}
+  const storedBlocks = read('blocks')
+  if (isRecord(storedBlocks)) {
+    for (const [blockId, before] of Object.entries(storedBlocks)) {
+      blocks[blockId] = before
+    }
+  }
   const storedAutomations = read('automations')
   const automations = Array.isArray(storedAutomations)
     ? storedAutomations.filter((id): id is string => typeof id === 'string')
     : []
-  const changes = { properties, fields, labels, inside, automations }
-  const empty = [properties, fields, labels, inside].every(
+  const changes: LocalChanges = {
+    properties,
+    fields,
+    labels,
+    inside,
+    ...(Object.keys(blocks).length > 0 ? { blocks } : {}),
+    automations,
+  }
+  const empty = [properties, fields, labels, inside, blocks].every(
     (map) => Object.keys(map).length === 0,
   )
   return empty && automations.length === 0 ? null : changes

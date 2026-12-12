@@ -1049,4 +1049,87 @@ describe('AutomationsPage', () => {
       screen.getByRole('list', { name: 'Automations' }),
     ).toBeInTheDocument()
   })
+
+  // FR-AUTO-306, FR-AUTO-308: `#Poll.deadline`-only automation renders
+  // "Needs the server · on poll deadline" instead of "on a schedule".
+  it('labels poll-deadline-only server automations as "on poll deadline"', () => {
+    const pageId = '0190a000-0000-7000-8000-00000000d0c9'
+    const pollId = '0190a000-0000-7000-8000-00000000b399'
+    const pollVar = `v_${pageId.replaceAll('-', '_')}_blk_${pollId.replaceAll('-', '_')}`
+    const closedVar = `v_${pageId.replaceAll('-', '_')}_blk_${pollId.replaceAll('-', '_')}_f_closed`
+    const values: Record<string, AutomationHandle> = {
+      [pollVar]: {
+        kind: 'object',
+        fields: {
+          question: { name: 'question', block: pollId, type: 'string' },
+          multiple: { name: 'multiple', block: pollId, type: 'boolean' },
+          deadline: { name: 'deadline', block: pollId, type: 'string' },
+          closed: { name: 'closed', block: pollId, type: 'boolean' },
+          total_votes: { name: 'total_votes', block: pollId, type: 'integer' },
+          voter_count: { name: 'voter_count', block: pollId, type: 'integer' },
+          voters: {
+            name: 'voters',
+            block: pollId,
+            type: 'list',
+            item_type: 'user',
+          },
+          options: {
+            name: 'options',
+            block: pollId,
+            type: 'list',
+            item_type: 'dict',
+          },
+        },
+        source: { kind: 'poll', label: 'Poll: Ship Friday?', block: pollId },
+      },
+      [closedVar]: {
+        kind: 'property',
+        name: 'closed',
+        block: pollId,
+        type: 'boolean',
+        source: { kind: 'poll_field', label: 'Poll: Ship Friday? › Closed', block: pollId },
+      },
+    }
+    const labels = {
+      [pollVar]: 'Poll: Ship Friday?',
+      [closedVar]: 'Poll: Ship Friday? › Closed',
+    }
+    const deadlineRule = {
+      name: 'Auto-close poll at deadline',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${pageId}" block="${pollId}"/>.deadline</expression>`,
+          if: [],
+          // biome-ignore lint/suspicious/noThenProperty: stored rule THEN list (DR-0071).
+          then: [
+            {
+              kind: 'set',
+              target: { value: { doc: pageId, block: pollId, field: 'closed' } },
+              value: '<expression v="1">true</expression>',
+            },
+          ],
+        },
+      ],
+    } as unknown as Automation
+    const report = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(deadlineRule),
+        pageId,
+        JSON.stringify(values),
+        JSON.stringify(labels),
+        '[]',
+      ),
+    ) as AutomationReport
+    expect(report.problems).toEqual([])
+    expect(report.analysis?.needs_server).toBe(true)
+    expect(report.analysis?.poll_deadlines).toEqual([pollId])
+
+    setup({
+      automations: [{ id: 'dl1', automation: deadlineRule, report, values }],
+    })
+    const item = screen.getByRole('listitem')
+    expect(item).toHaveTextContent('Needs the server · on poll deadline')
+    expect(item.textContent).not.toContain('on a schedule')
+  })
 })

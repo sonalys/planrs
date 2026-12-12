@@ -68,6 +68,10 @@ pub struct Analysis {
     /// (`FR-AUTO-275`, `DR-0093`): runs only on the server when the plugin
     /// emits that event.
     pub plugin_triggers: BTreeSet<(String, String)>,
+    /// The own-page `poll` block IDs watched for server-side deadline expiry
+    /// (`FR-AUTO-306`, `DR-0102`).
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub poll_deadlines: BTreeSet<String>,
     /// Per-rule write locations for shape-2 automations, indexed by rule
     /// position (`FR-AUTO-175`, `FR-AUTO-248`, DR-0079).
     #[serde(skip)]
@@ -200,7 +204,9 @@ fn holds_nul(automation: &Automation) -> bool {
         || automation.when.iter().any(|trigger| match trigger {
             Trigger::Changed { handle }
             | Trigger::Added { handle }
-            | Trigger::Removed { handle } => nul(handle),
+            | Trigger::Removed { handle }
+            | Trigger::BlockEvent { handle, .. } => nul(handle),
+            Trigger::PollDeadline { handle, block } => nul(handle) || nul(block),
             Trigger::Schedule(_) => false,
             Trigger::Plugin {
                 installation_id,
@@ -425,7 +431,53 @@ fn watched(automation: &Automation, trigger: &Trigger) -> Vec<Location> {
                 },
                 |location| vec![location],
             ),
-        Trigger::Schedule(_) | Trigger::Plugin { .. } => Vec::new(),
+        Trigger::BlockEvent { handle, event } => {
+            let Some(found) = automation.context.get(handle.trim()) else {
+                return Vec::new();
+            };
+            if event.is_comments_event() {
+                let mut locs = Vec::new();
+                match event {
+                    crate::model::BlockEventKind::CommentAdded
+                    | crate::model::BlockEventKind::ReplyAdded => {
+                        if let Some(members_loc) = found.members_location() {
+                            locs.push(members_loc);
+                        }
+                    }
+                    crate::model::BlockEventKind::LikeAdded
+                    | crate::model::BlockEventKind::LikeRemoved => {
+                        if let Some(field_locs) = found.list_locations(Some("likes")) {
+                            locs.extend(field_locs);
+                        }
+                    }
+                    crate::model::BlockEventKind::DislikeAdded
+                    | crate::model::BlockEventKind::DislikeRemoved => {
+                        if let Some(field_locs) = found.list_locations(Some("dislikes")) {
+                            locs.extend(field_locs);
+                        }
+                    }
+                    crate::model::BlockEventKind::ReactionAdded
+                    | crate::model::BlockEventKind::ReactionRemoved => {
+                        for field in ["likes", "dislikes", "reactions"] {
+                            if let Some(field_locs) = found.list_locations(Some(field)) {
+                                locs.extend(field_locs);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                locs
+            } else if let Some(block) = found.poll_block() {
+                let field = match event {
+                    crate::model::BlockEventKind::Closed => "closed",
+                    _ => "options",
+                };
+                vec![Location::field(block.to_owned(), field.to_owned())]
+            } else {
+                Vec::new()
+            }
+        }
+        Trigger::Schedule(_) | Trigger::Plugin { .. } | Trigger::PollDeadline { .. } => Vec::new(),
     }
 }
 
@@ -479,9 +531,11 @@ fn block_field_problems(part: Part, called: &str, slot: &crate::model::Slot) -> 
 
 fn trigger_handle(trigger: &Trigger) -> &str {
     match trigger {
-        Trigger::Changed { handle } | Trigger::Added { handle } | Trigger::Removed { handle } => {
-            handle
-        }
+        Trigger::Changed { handle }
+        | Trigger::Added { handle }
+        | Trigger::Removed { handle }
+        | Trigger::BlockEvent { handle, .. }
+        | Trigger::PollDeadline { handle, .. } => handle,
         Trigger::Schedule(_) | Trigger::Plugin { .. } => "",
     }
 }
@@ -987,6 +1041,56 @@ pub(crate) fn analyze_in(
                     }
                 }
             }
+            Trigger::BlockEvent { handle, event } => {
+                on_device += 1;
+                match automation.context.get(handle.trim()) {
+                    Some(found) if event.is_comments_event() && found.is_comments_in_page() => {
+                        analysis.watches.extend(watched(automation, trigger));
+                    }
+                    Some(found) if event.is_poll_event() && found.is_poll_in_page() => {
+                        analysis.watches.extend(watched(automation, trigger));
+                    }
+                    Some(_) => problems.push(Problem::new(
+                        part,
+                        format!("'{handle}' does not support the .{} event", event.as_str()),
+                    )),
+                    None => problems.push(Problem::new(
+                        part,
+                        format!("watches '{handle}', which the context does not name"),
+                    )),
+                }
+            }
+            Trigger::PollDeadline { handle, block } => {
+                analysis.needs_server = true;
+                let resolved_block = automation
+                    .context
+                    .get(handle.trim())
+                    .and_then(crate::Handle::poll_block)
+                    .map(str::to_owned)
+                    .or_else(|| (!block.trim().is_empty()).then(|| block.trim().to_owned()));
+                if let Some(block_id) = resolved_block {
+                    analysis.poll_deadlines.insert(block_id.clone());
+                    analysis.blocks.insert(block_id);
+                } else {
+                    problems.push(Problem::new(
+                        part,
+                        format!("watches deadline of '{handle}', which names no poll block"),
+                    ));
+                }
+                if let Some(found) = automation.context.get(handle.trim())
+                    && !found.is_poll_in_page()
+                {
+                    problems.push(Problem::new(
+                        part,
+                        format!("'{handle}' is not a poll block"),
+                    ));
+                } else if !rules && !automation.context.contains_key(handle.trim()) {
+                    problems.push(Problem::new(
+                        part,
+                        format!("watches '{handle}', which the context does not name"),
+                    ));
+                }
+            }
         }
     }
     analysis.runs_offline = !automation.when.is_empty() && on_device == automation.when.len();
@@ -1006,6 +1110,11 @@ pub(crate) fn analyze_in(
                 problems.push(Problem::new(
                     Part::Trigger(index),
                     "a plugin trigger can use only this page's own values, not another page's",
+                ));
+            } else if matches!(trigger, Trigger::PollDeadline { .. }) {
+                problems.push(Problem::new(
+                    Part::Trigger(index),
+                    "a poll deadline can use only this page's own values, not another page's",
                 ));
             }
         }

@@ -222,6 +222,8 @@
         return 'Plugin'
       case 'formula':
         return 'Formula'
+      case 'poll_deadline':
+        return 'Poll deadline'
     }
   }
 

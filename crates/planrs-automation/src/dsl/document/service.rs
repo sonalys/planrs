@@ -435,6 +435,50 @@ pub fn complete_header_document(
         }
         Some(_) => return plain,
         None => {
+            if super::super::header::is_comments_type(ty) {
+                for (name, info) in [
+                    ("comment_added", "Runs when a top-level comment is added."),
+                    ("reply_added", "Runs when a reply is added to a comment."),
+                    (
+                        "reaction_added",
+                        "Runs when a reaction, like, or dislike is added to a comment.",
+                    ),
+                    (
+                        "reaction_removed",
+                        "Runs when a reaction, like, or dislike is removed from a comment.",
+                    ),
+                    ("like_added", "Runs when a like is added to a comment."),
+                    (
+                        "like_removed",
+                        "Runs when a like is removed from a comment.",
+                    ),
+                    (
+                        "dislike_added",
+                        "Runs when a dislike is added to a comment.",
+                    ),
+                    (
+                        "dislike_removed",
+                        "Runs when a dislike is removed from a comment.",
+                    ),
+                ] {
+                    offers.push(event(name, info));
+                }
+            } else if super::super::header::is_poll_type(ty) {
+                for (name, info) in [
+                    ("vote_added", "Runs when a vote is added to a poll option."),
+                    (
+                        "vote_removed",
+                        "Runs when a vote is removed from a poll option.",
+                    ),
+                    ("closed", "Runs when the poll is manually closed."),
+                    (
+                        "deadline",
+                        "Runs once on the server when the poll's deadline expires.",
+                    ),
+                ] {
+                    offers.push(event(name, info));
+                }
+            }
             offers.push(event("changed", "Runs when it changes."));
             if parts != Parts::Single {
                 offers.push(event("added", "Runs when something is added to it."));

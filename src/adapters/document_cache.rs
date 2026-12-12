@@ -327,6 +327,11 @@ enum AutomationTrigger<'a> {
         inputs_json: &'a str,
         payload: &'a Value,
     },
+    PollDeadline {
+        block_id: &'a str,
+        deadline_iso: &'a str,
+        expected_source: Option<(DocumentId, &'a str)>,
+    },
 }
 
 /// A change to append to a document's log.
@@ -422,25 +427,49 @@ fn run_automation(
     document: &mut CrdtDocument,
     id: &str,
     trigger: AutomationTrigger<'_>,
+    actor_id: UserId,
     now: i64,
     plugins: Answers<'_>,
 ) -> RepositoryResult<(Made, Option<AutomationRun>)> {
+    let actor = actor_id.to_string();
     let outcome = document.edit_and_encode_delta(|document| match trigger {
-        AutomationTrigger::Schedule => document.run_scheduled_automation_with(id, now, plugins),
+        AutomationTrigger::Schedule => {
+            document.run_scheduled_automation_with_actor(id, Some(&actor), now, plugins)
+        }
         AutomationTrigger::Plugin {
             installation_id,
             trigger,
             inputs_json,
             payload,
-        } => document.run_plugin_triggered_automation_with(
+        } => document.run_plugin_triggered_automation_with_actor(
             id,
             installation_id,
             trigger,
             inputs_json,
             payload,
+            Some(&actor),
             now,
             plugins,
         ),
+        AutomationTrigger::PollDeadline {
+            block_id,
+            deadline_iso,
+            expected_source,
+        } => {
+            let expected_doc_str = expected_source.map(|(doc, _)| doc.to_string());
+            let expected = expected_doc_str
+                .as_deref()
+                .zip(expected_source.map(|(_, prop)| prop));
+            document.run_poll_deadline_automation_with(
+                id,
+                block_id,
+                deadline_iso,
+                expected,
+                Some(&actor),
+                now,
+                plugins,
+            )
+        }
     });
     match outcome {
         (Ok(run), Some(delta)) => Ok((applied(document, delta).map(Made::Changed)?, Some(run))),
@@ -517,13 +546,16 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
     let commenters = document
         .take_commenters_changed()
         .then(|| commented_members(document));
-    // FR-AUTO-021, FR-AUTO-280: project automations whenever the automations
-    // register changed OR a page value changed on a document that has
-    // parameterized plugin triggers whose subscriptions depend on live values.
+    // FR-AUTO-021, FR-AUTO-280, FR-AUTO-306: project automations whenever the
+    // automations register changed, a page value changed on a document with
+    // parameterized plugin triggers, OR a page property/block changed on a
+    // document with `#Poll.deadline` triggers.
+    let page_blocks_changed = document.take_page_blocks_changed();
     let automations_changed = document.take_automations_changed();
     let should_project_automations = automations_changed
         || ((properties.is_some() || !section_changes.is_empty())
-            && document.has_parameterized_plugin_triggers());
+            && document.has_parameterized_plugin_triggers())
+        || ((properties.is_some() || page_blocks_changed) && document.has_poll_deadline_triggers());
     let automations = should_project_automations.then(|| scheduled_automations(document));
     Ok(Applied {
         delta,
@@ -834,6 +866,37 @@ impl<S: DocumentStore> DocumentCache<S> {
         .await
     }
 
+    /// Runs the poll-deadline automation `automation_id` on the cached document
+    /// as `actor_id` (`DR-0102`, `FR-AUTO-306`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn run_poll_deadline_automation(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+        automation_id: &str,
+        block_id: &str,
+        deadline_iso: &str,
+        expected_source: Option<(DocumentId, &str)>,
+        now: i64,
+        plugins: Answers<'_>,
+    ) -> RepositoryResult<Option<AppendOutcome>> {
+        self.append(
+            id,
+            actor_id,
+            Change::Automation {
+                id: automation_id,
+                trigger: AutomationTrigger::PollDeadline {
+                    block_id,
+                    deadline_iso,
+                    expected_source,
+                },
+                now,
+                plugins,
+            },
+        )
+        .await
+    }
+
     /// Records `trace` into `map:automation-traces` on the cached document
     /// under the server's CRDT client as `actor_id` (`DR-0096`, `FR-AUTO-287`).
     pub(crate) async fn record_automation_trace(
@@ -985,7 +1048,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                     plugins,
                 } => {
                     let (made, ran) =
-                        run_automation(&mut entry.document, id, trigger, now, plugins)?;
+                        run_automation(&mut entry.document, id, trigger, actor_id, now, plugins)?;
                     run = ran;
                     made
                 }

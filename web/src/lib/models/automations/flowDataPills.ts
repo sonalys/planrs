@@ -9,6 +9,7 @@ import {
   canReadOldFromRef,
   canReadOldLoopItem,
   changeOfsForParts,
+  COMMENT_APPEND_RECORD_TYPE,
   compactTypeLabel,
   compareNodeIds,
   type DataPill,
@@ -33,10 +34,10 @@ import {
   pluginDisplayName,
   precedingCallNodes,
   recordShapeOf,
+  resolveBranchTriggerPayload,
   resolveLoopItemType,
   resolveMapInputType,
   resolveMapListOutputType,
-  resolvePluginTriggerPayload,
   resolvePortExpectedType,
   resolveTransformOutputType,
   resolveValueRefType,
@@ -149,53 +150,21 @@ export function availableDataPills(
     }
   }
 
-  // 1b. Plugin trigger payload outputs (`FR-AUTO-278`, `FR-AUTO-279`):
-  //     Available only downstream of that plugin trigger (or on an unconnected draft
-  //     node when the entire canvas has strictly 1 Trigger which is a plugin trigger).
-  let pluginTriggerNode: TriggerNode | null = null
-  if (graph.mode === 'rules') {
-    if (reached.length === 1) {
-      const candidate = graph.nodes[reached[0]]
-      if (
-        candidate?.kind === 'trigger' &&
-        candidate.events.length === 1 &&
-        candidate.events[0].kind === 'plugin_trigger'
-      ) {
-        pluginTriggerNode = candidate
-      }
-    } else if (reached.length === 0) {
-      const allTriggers = Object.values(graph.nodes).filter(
-        (n): n is TriggerNode => n.kind === 'trigger' && !n.parentLoopId,
-      )
-      if (
-        allTriggers.length === 1 &&
-        allTriggers[0].events.length === 1 &&
-        allTriggers[0].events[0].kind === 'plugin_trigger'
-      ) {
-        pluginTriggerNode = allTriggers[0]
-      }
-    }
-  }
-  if (pluginTriggerNode) {
-    const info = resolvePluginTriggerPayload(pluginTriggerNode, catalog)
-    const ev = pluginTriggerNode.events[0]
-    const trigLabel =
-      ev.kind === 'plugin_trigger'
-        ? `${info?.pluginName ?? 'Missing plugin'}.${ev.triggerName}`
-        : 'Plugin trigger'
-    const payloadType = info?.trigger.payload ?? { type: 'any' as const }
-    if (payloadType.type !== 'nothing') {
-      pills.push({
-        id: `trigger:payload:${pluginTriggerNode.id}`,
-        label: 'trigger',
-        group: 'trigger',
-        detail: `${trigLabel} event payload`,
-        type: payloadType,
-        typeLabel: flowTypeLabel(payloadType),
-        ref: { kind: 'trigger_payload', nodeId: pluginTriggerNode.id },
-        sourceNodeId: pluginTriggerNode.id,
-      })
-    }
+  // 1b. Typed trigger payload outputs (`FR-AUTO-278`, `FR-AUTO-279`, `FR-AUTO-308`):
+  //     Available downstream of a plugin trigger OR comments/poll block trigger
+  //     (including compatible merged trigger branches such as `#Poll.closed` + `#Poll.deadline`).
+  const branchPayload = resolveBranchTriggerPayload(graph, nodeId, catalog)
+  if (branchPayload && branchPayload.payload.type !== 'nothing') {
+    pills.push({
+      id: `trigger:payload:${branchPayload.nodeId}`,
+      label: 'trigger',
+      group: 'trigger',
+      detail: `${branchPayload.label} event payload`,
+      type: branchPayload.payload,
+      typeLabel: flowTypeLabel(branchPayload.payload),
+      ref: { kind: 'trigger_payload', nodeId: branchPayload.nodeId },
+      sourceNodeId: branchPayload.nodeId,
+    })
   }
 
   // 2. Loop item fields (For-Each body OR Filter Rows predicate)
@@ -970,6 +939,40 @@ export function valueCreateOptionsForPort(
       },
     )
   } else if (expectedShape) {
+    if (expected === COMMENT_APPEND_RECORD_TYPE) {
+      options.push(
+        {
+          id: 'create:literal:comment',
+          title: 'New comment text',
+          detail: 'Post a plain-text top-level comment',
+          typeLabel: 'string',
+          fullTypeLabel: 'string',
+          valueTypeName: 'string',
+          action: {
+            kind: 'value',
+            slotValue: { kind: 'literal', valueType: 'string', value: '' },
+          },
+          keywords: 'create new comment text string literal message post',
+        },
+        {
+          id: 'create:template:comment',
+          title: 'New comment template',
+          detail: 'Format a comment using strings and #values',
+          typeLabel: 'string',
+          fullTypeLabel: 'string',
+          valueTypeName: 'string',
+          action: {
+            kind: 'value',
+            slotValue: {
+              kind: 'template',
+              segments: [{ kind: 'text', text: '' }],
+              inputs: [],
+            },
+          },
+          keywords: 'create new comment string text template interpolate reply',
+        },
+      )
+    }
     const keys = Object.keys(expectedShape.fields)
     const shapeLabel = compactTypeLabel(expected)
     const fieldsHint =

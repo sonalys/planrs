@@ -102,6 +102,7 @@ export const wasmcrdtdocument_removeProperty: (a: number, b: number, c: number) 
 export const wasmcrdtdocument_removePropertyById: (a: number, b: number, c: number) => [number, number, number, number];
 export const wasmcrdtdocument_renameProperty: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const wasmcrdtdocument_rewriteAutomationIds: (a: number, b: number, c: number) => [number, number, number, number];
+export const wasmcrdtdocument_setActorId: (a: number, b: number, c: number) => void;
 export const wasmcrdtdocument_setAutomation: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const wasmcrdtdocument_setAutomationLabels: (a: number, b: number, c: number) => [number, number];
 export const wasmcrdtdocument_setBlock: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];

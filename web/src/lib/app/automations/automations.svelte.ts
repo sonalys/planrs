@@ -852,9 +852,11 @@ export function removeAutomation(id: string): boolean {
 export function setAutomationEnabled(id: string, enabled: boolean): boolean {
   const found = pageAutomations().find((entry) => entry.id === id)
   if (!found) return false
-  return write((crdt) =>
+  const ok = write((crdt) =>
     crdt.setAutomation(id, JSON.stringify({ ...found.automation, enabled })),
   )
+  if (ok) void loadServerStatus()
+  return ok
 }
 
 /**

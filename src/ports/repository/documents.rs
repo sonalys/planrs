@@ -328,6 +328,15 @@ pub trait DocumentRepository: Sync + Send {
         now: DateTime<Utc>,
         limit: i64,
     ) -> RepositoryResult<Vec<DueAutomation>>;
+    /// Claims at most `limit` unfired poll deadlines due at or before `now`
+    /// (`deadline_at <= now`) on live documents, atomically marking
+    /// `fired_deadline_at = deadline_at` so two servers never fire the same
+    /// deadline twice (`DR-0102`, `FR-AUTO-306`, `FR-AUTO-024`).
+    async fn claim_due_poll_deadlines(
+        &self,
+        now: DateTime<Utc>,
+        limit: i64,
+    ) -> RepositoryResult<Vec<DuePollDeadline>>;
     /// Reads again, at `now`, the schedules the server could not turn into
     /// a next run (`schedule_error`), for when this version reads what an
     /// older one could not (a time zone its tz database did not know); a
@@ -392,6 +401,21 @@ pub trait DocumentRepository: Sync + Send {
         now: DateTime<Utc>,
         plugins: planrs_automation::Answers<'_>,
     ) -> RepositoryResult<Option<ScheduledRun>>;
+    /// Runs the document's automation `automation_id` because poll block
+    /// `block_id`'s deadline expired at `deadline_iso`, as `actor_id`,
+    /// appending what it wrote to the log (`DR-0102`, `FR-AUTO-306`).
+    #[allow(clippy::too_many_arguments)]
+    async fn run_poll_deadline_automation_with(
+        &self,
+        id: DocumentId,
+        automation_id: &str,
+        block_id: &str,
+        deadline_iso: &str,
+        expected_source: Option<(DocumentId, &str)>,
+        actor_id: UserId,
+        now: DateTime<Utc>,
+        plugins: planrs_automation::Answers<'_>,
+    ) -> RepositoryResult<Option<ScheduledRun>>;
     /// Returns at most `limit` enabled automations of live (non-trashed)
     /// documents subscribed to `(installation_id, trigger, inputs_json)`,
     /// ordered deterministically (`FR-AUTO-277`, `FR-AUTO-280`, `DR-0095`).
@@ -442,9 +466,47 @@ pub trait DocumentRepository: Sync + Send {
     ) -> RepositoryResult<Vec<AutomationSchedule>>;
 }
 
+/// One `#Poll.deadline` trigger projected from an enabled automation and its
+/// page's poll block (`DR-0102`, `FR-AUTO-306`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectedPollDeadline {
+    pub block_id: String,
+    /// Resolved UTC expiry instant when known directly from the page itself
+    /// (static `deadline` or same-page `deadlineRef`); `None` when closed,
+    /// unconfigured, invalid, or awaiting cross-page resolution.
+    pub deadline_at: Option<DateTime<Utc>>,
+    /// Referenced document id when the open poll uses `poll.deadlineRef`.
+    pub source_document_id: Option<DocumentId>,
+    /// Dot-separated property path inside `source_document_id` when using
+    /// `poll.deadlineRef`.
+    pub source_property: Option<String>,
+    /// Whether the poll is currently manually closed (`poll.closed == true`).
+    pub closed: bool,
+}
+
+/// A poll-deadline trigger claimed due on the server (`DR-0102`, `FR-AUTO-306`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DuePollDeadline {
+    pub due: DueAutomation,
+    pub block_id: String,
+    pub deadline_at: DateTime<Utc>,
+    pub source_document_id: Option<DocumentId>,
+    pub source_property: Option<String>,
+}
+
+/// Unfired poll-deadline candidate attached to an [`AutomationSchedule`],
+/// withheld from `next_run_at` when the requester lacks read access to
+/// `source_document_id` (`DR-0102`, `FR-AUTO-307`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PollDeadlineCandidate {
+    pub deadline_at: DateTime<Utc>,
+    pub source_document_id: Option<DocumentId>,
+}
+
 /// A server-run automation of a document, as the server projects it from the
-/// document's register (`FR-AUTO-021`, `FR-AUTO-277`): an enabled automation
-/// that can run and has a schedule or a plugin trigger.
+/// document's register (`FR-AUTO-021`, `FR-AUTO-277`, `FR-AUTO-306`): an
+/// enabled automation that can run and has a schedule, plugin trigger, or
+/// poll-deadline trigger.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScheduledAutomation {
     pub id: String,
@@ -459,6 +521,8 @@ pub struct ScheduledAutomation {
     /// entries for exact per-input routing and `background.subscriptions()`
     /// (`FR-PLUGIN-099`, `FR-AUTO-280`).
     pub plugin_trigger_subscriptions: Vec<String>,
+    /// Projected `#Poll.deadline` triggers on this automation (`DR-0102`, `FR-AUTO-306`).
+    pub poll_deadlines: Vec<ProjectedPollDeadline>,
 }
 
 /// When a scheduled automation runs next, or why the server cannot run it.
@@ -516,6 +580,11 @@ pub struct AutomationSchedule {
     pub last_result: Option<Value>,
     /// The `"<installation_id>.<trigger>"` plugin triggers it subscribes to (`FR-AUTO-277`, `DR-0095`).
     pub plugin_triggers: Vec<String>,
+    /// Active unfired poll-deadline candidates used by the controller to fold
+    /// readable deadlines into `next_run_at` without leaking cross-page dates
+    /// (`DR-0102`, `FR-AUTO-307`).
+    #[serde(skip)]
+    pub poll_deadlines: Vec<PollDeadlineCandidate>,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]

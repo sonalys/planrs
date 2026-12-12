@@ -2412,3 +2412,854 @@ async fn cloning_strips_automation_traces_and_deleted_automation_rejects_orphan_
     ));
     assert!(workspace.stored().await.automation_traces().is_empty());
 }
+
+// FR-AUTO-306: static poll deadlines project to `next_run_at`, fire once on
+// the server (closing the poll + posting a comment attributed to the author),
+// suppress firing when manually closed, do not fire retroactively when first
+// learnt or reopened after expiry, and re-arm when extended to a new future time.
+#[tokio::test]
+async fn poll_deadline_static_fires_once_and_respects_close_reopen_and_extend() {
+    use planrs_automation::{TraceOrigin, TraceStatus, TraceTriggerKind};
+    const POLL: &str = "22222222-2222-4222-8222-222222222291";
+    const COMMENTS: &str = "33333333-3333-4333-8333-333333333391";
+
+    let workspace = Workspace::new().await;
+    let author = workspace.member("ann", Some("editor")).await;
+    let page = workspace.document.to_string();
+
+    let t1 = Utc::now() + Duration::minutes(10);
+    let t1_iso = planrs_automation::format_poll_deadline_utc(t1.timestamp_millis()).unwrap();
+
+    workspace
+        .save(author, |doc| {
+            doc.add_block(
+                &json!({
+                    "id": POLL,
+                    "type": "poll",
+                    "poll": { "question": "Ship Friday?", "deadline": t1_iso }
+                }),
+                None,
+                None,
+            )
+            .unwrap();
+            doc.add_block(
+                &json!({ "id": COMMENTS, "type": "comments", "comments": {} }),
+                None,
+                None,
+            )
+            .unwrap();
+            let poll_chip = format!(r#"<value block="{POLL}" doc="{page}"/>"#);
+            doc.set_automation(
+                "poll_dl",
+                &json!({
+                    "name": "Close on Deadline",
+                    "enabled": true,
+                    "rules": [{
+                        "on": format!(r#"<expression v="1">{poll_chip}.deadline</expression>"#),
+                        "then": [
+                            {
+                                "kind": "set",
+                                "target": { "value": { "doc": page, "block": POLL, "field": "closed" } },
+                                "value": r#"<expression v="1">true</expression>"#
+                            },
+                            {
+                                "kind": "append",
+                                "target": { "value": { "doc": page, "block": COMMENTS } },
+                                "value": r#"<expression v="1">&quot;Closed: &quot; + trigger.question</expression>"#
+                            }
+                        ]
+                    }]
+                }),
+            )
+            .unwrap();
+        })
+        .await;
+
+    // 1. Status endpoint exposes the poll deadline as `next_run_at`.
+    let (code, body) = workspace.status(Some(author)).await;
+    assert_eq!(code, StatusCode::OK);
+    let arr = body.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["automation"], "poll_dl");
+    assert_eq!(arr[0]["next_run_at"], json!(t1_iso));
+
+    // 2. Before deadline: nothing claimed.
+    let early = workspace.tick(t1 - Duration::seconds(5)).await;
+    assert_eq!(early.claimed, 0);
+
+    // 3. At deadline: fires once, closes poll, posts comment as author, writes PollDeadline trace.
+    let fired = workspace.tick(t1).await;
+    assert_eq!(fired.claimed, 1);
+    assert_eq!(fired.stored, 1);
+    assert_eq!(fired.failed, 0);
+    let stored = workspace.stored().await;
+    assert_eq!(
+        stored.block(POLL).unwrap().unwrap()["poll"]["closed"],
+        json!(true)
+    );
+    let comments = stored.blocks_inside(COMMENTS).unwrap();
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0]["author"], author.to_string());
+    assert_eq!(comments[0]["body"], "Closed: Ship Friday?");
+    assert!(stored.commenters().contains(&author.to_string()));
+    let trace_summary = stored.automation_trace_summary("poll_dl");
+    assert_eq!(trace_summary.traces.len(), 1);
+    assert_eq!(
+        trace_summary.traces[0].trigger_kind,
+        TraceTriggerKind::PollDeadline
+    );
+    assert_eq!(trace_summary.traces[0].origin, TraceOrigin::Server);
+    assert_eq!(trace_summary.traces[0].status, TraceStatus::Ran);
+
+    // 4. Subsequent tick does not fire again.
+    let again = workspace.tick(t1 + Duration::minutes(1)).await;
+    assert_eq!(again.claimed, 0);
+
+    // 5. Reopening a closed poll after a past deadline does NOT fire retroactively (FR-AUTO-066).
+    let past_iso = "2020-01-01T00:00:00.000Z";
+    workspace
+        .save(author, |doc| {
+            doc.patch_block(
+                POLL,
+                &json!({ "poll": { "question": "Ship Friday?", "deadline": past_iso } }),
+            )
+            .unwrap();
+        })
+        .await;
+    let reopen_past = workspace.tick(Utc::now()).await;
+    assert_eq!(reopen_past.claimed, 0);
+
+    // 6. Extending deadline to a new future time T2 re-arms; manually closing before T2 suppresses it.
+    let t2 = Utc::now() + Duration::minutes(30);
+    let t2_iso = planrs_automation::format_poll_deadline_utc(t2.timestamp_millis()).unwrap();
+    workspace
+        .save(author, |doc| {
+            doc.patch_block(
+                POLL,
+                &json!({ "poll": { "question": "Ship Friday?", "deadline": t2_iso } }),
+            )
+            .unwrap();
+        })
+        .await;
+    let (_, body2) = workspace.status(Some(author)).await;
+    assert_eq!(body2[0]["next_run_at"], json!(t2_iso));
+
+    workspace
+        .save(author, |doc| {
+            doc.patch_block(
+                POLL,
+                &json!({ "poll": { "question": "Ship Friday?", "deadline": t2_iso, "closed": true } }),
+            )
+            .unwrap();
+        })
+        .await;
+    let (_, body_closed) = workspace.status(Some(author)).await;
+    assert_eq!(body_closed[0]["next_run_at"], Value::Null);
+    let after_manual_close = workspace.tick(t2 + Duration::minutes(1)).await;
+    assert_eq!(after_manual_close.claimed, 0);
+}
+
+// FR-AUTO-306, FR-AUTO-307: cross-page `deadlineRef` takes strict precedence
+// over static `deadline`, refreshes on source property edits / trash / restore,
+// withholds `next_run_at` from viewers who cannot read the source document, and
+// refuses execution without leaking the date if the author loses read access.
+#[tokio::test]
+async fn poll_deadline_cross_page_ref_updates_and_enforces_read_access() {
+    const POLL: &str = "22222222-2222-4222-8222-222222222292";
+    let workspace = Workspace::new().await;
+    let author = workspace.member("ann", Some("editor")).await;
+    let outsider = workspace.member("bob", Some("viewer")).await;
+    let page = workspace.document.to_string();
+
+    // Create a second document holding the linked cutoff date property.
+    let source_doc = workspace
+        .state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "title": "Launch Plan",
+            "cutoff": { "type": "date", "value": "2030-06-15" }
+        }))
+        .await
+        .unwrap()
+        .id;
+    // Author can read `source_doc`; `outsider` cannot.
+    workspace
+        .state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(author),
+            "document",
+            &source_doc.to_string(),
+            "viewer",
+        )
+        .await
+        .unwrap();
+
+    let mut result_prop_id = String::new();
+    workspace
+        .save(author, |doc| {
+            result_prop_id = doc
+                .create_property(&page, "Summary", &json!({ "type": "string", "value": "" }), 1)
+                .unwrap();
+            doc.add_block(
+                &json!({
+                    "id": POLL,
+                    "type": "poll",
+                    "poll": {
+                        "question": "Go/No-Go?",
+                        // Static deadline in the past must be ignored because deadlineRef takes precedence.
+                        "deadline": "2020-01-01T00:00:00.000Z",
+                        "deadlineRef": { "$ref": source_doc.to_string(), "property": "cutoff" }
+                    }
+                }),
+                None,
+                None,
+            )
+            .unwrap();
+            let poll_chip = format!(r#"<value block="{POLL}" doc="{page}"/>"#);
+            doc.set_automation(
+                "linked_dl",
+                &json!({
+                    "name": "Linked Poll Deadline",
+                    "enabled": true,
+                    "rules": [{
+                        "on": format!(r#"<expression v="1">{poll_chip}.deadline</expression>"#),
+                        "then": [{
+                            "kind": "set",
+                            "target": { "value": { "doc": page, "property": result_prop_id } },
+                            "value": r#"<expression v="1">trigger.kind + &quot;:&quot; + trigger.deadline</expression>"#
+                        }]
+                    }]
+                }),
+            )
+            .unwrap();
+        })
+        .await;
+
+    // 1. Author sees 2030-06-16T00:00:00Z (date-only end-of-UTC-day); outsider sees null (FR-AUTO-307).
+    let (code_a, body_a) = workspace.status(Some(author)).await;
+    assert_eq!(code_a, StatusCode::OK);
+    assert_eq!(body_a[0]["next_run_at"], json!("2030-06-16T00:00:00Z"));
+    let (code_b, body_b) = workspace.status(Some(outsider)).await;
+    assert_eq!(code_b, StatusCode::OK);
+    assert_eq!(
+        body_b[0]["next_run_at"],
+        Value::Null,
+        "viewer without read access on deadlineRef source must not see deadline timestamp"
+    );
+
+    // 2. Updating source document property refreshes the projected deadline.
+    workspace
+        .state
+        .dependencies
+        .document_repository
+        .update_document_properties(
+            source_doc,
+            &json!({ "cutoff": { "type": "date", "value": "2030-06-18" } }),
+        )
+        .await
+        .unwrap();
+    let (_, body_updated) = workspace.status(Some(author)).await;
+    assert_eq!(
+        body_updated[0]["next_run_at"],
+        json!("2030-06-19T00:00:00Z")
+    );
+
+    // 3. Trashing source document clears the projected deadline; restoring re-arms it.
+    workspace
+        .state
+        .dependencies
+        .document_repository
+        .delete_document_returning_ids(source_doc, author)
+        .await
+        .unwrap();
+    let (_, body_trashed) = workspace.status(Some(author)).await;
+    assert_eq!(body_trashed[0]["next_run_at"], Value::Null);
+    workspace
+        .state
+        .dependencies
+        .document_repository
+        .restore_document_returning_ids(source_doc)
+        .await
+        .unwrap();
+    let (_, body_restored) = workspace.status(Some(author)).await;
+    assert_eq!(
+        body_restored[0]["next_run_at"],
+        json!("2030-06-19T00:00:00Z")
+    );
+
+    // 4. Revoking author read access on source_doc fails run without leaking the date (FR-AUTO-307).
+    workspace
+        .state
+        .dependencies
+        .access_repository
+        .delete_relation(
+            &SubjectId::user(author),
+            "document",
+            &source_doc.to_string(),
+        )
+        .await
+        .unwrap();
+    let due_june_19 = DateTime::parse_from_rfc3339("2030-06-19T00:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let refused = workspace.tick(due_june_19).await;
+    assert_eq!(refused.claimed, 1);
+    assert_eq!(refused.stored, 0);
+    assert_eq!(refused.failed, 1);
+    let recorded = workspace.schedule("linked_dl").await;
+    let err_msg = recorded.last_result.unwrap()["message"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
+    assert!(
+        !err_msg.contains("2030-06-18") && !err_msg.contains("2030-06-19"),
+        "refusal error must not leak source date: {err_msg}"
+    );
+    assert_eq!(
+        workspace.property("Summary").await.unwrap()["value"],
+        json!("")
+    );
+
+    // 5. Re-granting read access and advancing source date to 2030-06-25 fires cleanly.
+    workspace
+        .state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(author),
+            "document",
+            &source_doc.to_string(),
+            "viewer",
+        )
+        .await
+        .unwrap();
+    workspace
+        .state
+        .dependencies
+        .document_repository
+        .update_document_properties(
+            source_doc,
+            &json!({ "cutoff": { "type": "date", "value": "2030-06-25" } }),
+        )
+        .await
+        .unwrap();
+    let due_june_26 = DateTime::parse_from_rfc3339("2030-06-26T00:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let ran = workspace.tick(due_june_26).await;
+    assert_eq!(ran.claimed, 1);
+    assert_eq!(ran.stored, 1);
+    assert_eq!(ran.failed, 0);
+    assert_eq!(
+        workspace.property("Summary").await.unwrap()["value"],
+        json!("deadline:2030-06-26T00:00:00.000Z")
+    );
+}
+
+// FR-AUTO-306: edits to a referenced deadline property (same-page or
+// cross-page via CRDT updates, REST property writes, or pre-referenced
+// document creation) propagate immediately to the `#Poll.deadline` trigger —
+// shortening an armed unfired deadline to `<= now` fires once on the next tick,
+// moving an already-fired deadline to another past date does not double-fire,
+// extending re-arms, and clearing disarms.
+#[tokio::test]
+async fn poll_deadline_referenced_property_changes_propagate_to_trigger() {
+    const SAME_POLL: &str = "22222222-2222-4222-8222-222222222293";
+    const CROSS_POLL: &str = "22222222-2222-4222-8222-222222222294";
+    const LATE_POLL: &str = "22222222-2222-4222-8222-222222222295";
+    let workspace = Workspace::new().await;
+    let author = workspace.member("ann", Some("editor")).await;
+    let page = workspace.document.to_string();
+
+    // Cross-page source document edited via CRDT updates (like the web client).
+    let cross_doc = workspace
+        .state
+        .dependencies
+        .document_repository
+        .create_document(&json!({ "content_type": "page", "title": "Milestone" }))
+        .await
+        .unwrap()
+        .id;
+    let cross_page = cross_doc.to_string();
+    workspace
+        .state
+        .dependencies
+        .access_repository
+        .set_relation(&SubjectId::user(author), "document", &cross_page, "editor")
+        .await
+        .unwrap();
+    let cross_loaded = workspace
+        .state
+        .dependencies
+        .document_repository
+        .load_document(cross_doc)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut cross_crdt = CrdtDocument::restore(cross_loaded.state(), &[]).unwrap();
+    cross_crdt.declare_page(&cross_page).unwrap();
+    let cross_before = cross_crdt.state_vector();
+    let cross_cutoff_id = cross_crdt
+        .create_property(
+            &cross_page,
+            "cutoff",
+            &json!({ "type": "date", "value": "2030-09-10" }),
+            1,
+        )
+        .unwrap();
+    workspace
+        .state
+        .dependencies
+        .document_repository
+        .append_update(
+            cross_doc,
+            author,
+            &cross_crdt.encode_state_since(&cross_before),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Pre-allocated document id that does not exist yet when the poll links to it.
+    let late_source_id = DocumentId::new();
+
+    let mut same_cutoff_id = String::new();
+    let mut same_out_id = String::new();
+    let mut cross_out_id = String::new();
+    let mut late_out_id = String::new();
+    workspace
+        .save(author, |doc| {
+            same_cutoff_id = doc
+                .create_property(
+                    &page,
+                    "local_cutoff",
+                    &json!({ "type": "date", "value": "2030-08-01" }),
+                    1,
+                )
+                .unwrap();
+            same_out_id = doc
+                .create_property(
+                    &page,
+                    "SameOut",
+                    &json!({ "type": "string", "value": "" }),
+                    2,
+                )
+                .unwrap();
+            cross_out_id = doc
+                .create_property(
+                    &page,
+                    "CrossOut",
+                    &json!({ "type": "string", "value": "" }),
+                    3,
+                )
+                .unwrap();
+            late_out_id = doc
+                .create_property(
+                    &page,
+                    "LateOut",
+                    &json!({ "type": "string", "value": "" }),
+                    4,
+                )
+                .unwrap();
+            doc.add_block(
+                &json!({
+                    "id": SAME_POLL,
+                    "type": "poll",
+                    "poll": {
+                        "question": "Same-page ref?",
+                        "deadlineRef": { "$ref": page, "property": "local_cutoff" }
+                    }
+                }),
+                None,
+                None,
+            )
+            .unwrap();
+            doc.add_block(
+                &json!({
+                    "id": CROSS_POLL,
+                    "type": "poll",
+                    "poll": {
+                        "question": "Cross-page ref?",
+                        "deadlineRef": { "$ref": cross_page, "property": "cutoff" }
+                    }
+                }),
+                None,
+                None,
+            )
+            .unwrap();
+            doc.add_block(
+                &json!({
+                    "id": LATE_POLL,
+                    "type": "poll",
+                    "poll": {
+                        "question": "Late source ref?",
+                        "deadlineRef": { "$ref": late_source_id.to_string(), "property": "due" }
+                    }
+                }),
+                None,
+                None,
+            )
+            .unwrap();
+            let same_chip = format!(r#"<value block="{SAME_POLL}" doc="{page}"/>"#);
+            let cross_chip = format!(r#"<value block="{CROSS_POLL}" doc="{page}"/>"#);
+            let late_chip = format!(r#"<value block="{LATE_POLL}" doc="{page}"/>"#);
+            doc.set_automation(
+                "same_dl",
+                &json!({
+                    "name": "Same Ref Deadline",
+                    "enabled": true,
+                    "rules": [{
+                        "on": format!(r#"<expression v="1">{same_chip}.deadline</expression>"#),
+                        "then": [{
+                            "kind": "set",
+                            "target": { "value": { "doc": page, "property": same_out_id } },
+                            "value": r#"<expression v="1">trigger.deadline</expression>"#
+                        }]
+                    }]
+                }),
+            )
+            .unwrap();
+            doc.set_automation(
+                "cross_dl",
+                &json!({
+                    "name": "Cross Ref Deadline",
+                    "enabled": true,
+                    "rules": [{
+                        "on": format!(r#"<expression v="1">{cross_chip}.deadline</expression>"#),
+                        "then": [{
+                            "kind": "set",
+                            "target": { "value": { "doc": page, "property": cross_out_id } },
+                            "value": r#"<expression v="1">trigger.deadline</expression>"#
+                        }]
+                    }]
+                }),
+            )
+            .unwrap();
+            doc.set_automation(
+                "late_dl",
+                &json!({
+                    "name": "Late Ref Deadline",
+                    "enabled": true,
+                    "rules": [{
+                        "on": format!(r#"<expression v="1">{late_chip}.deadline</expression>"#),
+                        "then": [{
+                            "kind": "set",
+                            "target": { "value": { "doc": page, "property": late_out_id } },
+                            "value": r#"<expression v="1">trigger.deadline</expression>"#
+                        }]
+                    }]
+                }),
+            )
+            .unwrap();
+        })
+        .await;
+
+    let status_next = |body: &Value, id: &str| -> Value {
+        body.as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["automation"] == id)
+            .map_or(Value::Null, |item| item["next_run_at"].clone())
+    };
+
+    let (_, initial) = workspace.status(Some(author)).await;
+    assert_eq!(
+        status_next(&initial, "same_dl"),
+        json!("2030-08-02T00:00:00Z")
+    );
+    assert_eq!(
+        status_next(&initial, "cross_dl"),
+        json!("2030-09-11T00:00:00Z")
+    );
+    assert_eq!(status_next(&initial, "late_dl"), Value::Null);
+
+    // 1. Shortening an armed unfired same-page referenced deadline to <= now fires once on next tick.
+    workspace
+        .save(author, |doc| {
+            doc.set_property_value(
+                &same_cutoff_id,
+                &json!({ "type": "date", "value": "2020-05-01" }),
+            )
+            .unwrap();
+        })
+        .await;
+    let now = Utc::now();
+    let fired_same = workspace.tick(now).await;
+    assert_eq!(fired_same.claimed, 1);
+    assert_eq!(fired_same.stored, 1);
+    assert_eq!(
+        workspace.property("SameOut").await.unwrap()["value"],
+        json!("2020-05-02T00:00:00.000Z")
+    );
+
+    // 2. Moving an already-fired same-page referenced deadline to another past date does NOT double-fire.
+    workspace
+        .save(author, |doc| {
+            doc.set_property_value(
+                &same_cutoff_id,
+                &json!({ "type": "date", "value": "2020-04-01" }),
+            )
+            .unwrap();
+        })
+        .await;
+    let no_double = workspace.tick(Utc::now()).await;
+    assert_eq!(no_double.claimed, 0);
+    assert_eq!(
+        workspace.property("SameOut").await.unwrap()["value"],
+        json!("2020-05-02T00:00:00.000Z")
+    );
+
+    // 3. Extending same-page referenced deadline to a future date re-arms; clearing disarms.
+    workspace
+        .save(author, |doc| {
+            doc.set_property_value(
+                &same_cutoff_id,
+                &json!({ "type": "date", "value": "2031-01-15" }),
+            )
+            .unwrap();
+        })
+        .await;
+    let (_, rearmed) = workspace.status(Some(author)).await;
+    assert_eq!(
+        status_next(&rearmed, "same_dl"),
+        json!("2031-01-16T00:00:00Z")
+    );
+    workspace
+        .save(author, |doc| {
+            doc.remove_property_by_id(&same_cutoff_id).unwrap();
+        })
+        .await;
+    let (_, cleared) = workspace.status(Some(author)).await;
+    assert_eq!(status_next(&cleared, "same_dl"), Value::Null);
+
+    // 4. Shortening an armed unfired cross-page referenced deadline via CRDT update fires once on next tick.
+    let cross_before_shorten = cross_crdt.state_vector();
+    cross_crdt
+        .set_property_value(
+            &cross_cutoff_id,
+            &json!({ "type": "date", "value": "2020-06-01" }),
+        )
+        .unwrap();
+    workspace
+        .state
+        .dependencies
+        .document_repository
+        .append_update(
+            cross_doc,
+            author,
+            &cross_crdt.encode_state_since(&cross_before_shorten),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let fired_cross = workspace.tick(Utc::now()).await;
+    assert_eq!(fired_cross.claimed, 1);
+    assert_eq!(fired_cross.stored, 1);
+    assert_eq!(
+        workspace.property("CrossOut").await.unwrap()["value"],
+        json!("2020-06-02T00:00:00.000Z")
+    );
+
+    // 5. Creating a pre-referenced source document via `create_document_with_id` propagates immediately.
+    workspace
+        .state
+        .dependencies
+        .document_repository
+        .create_document_with_id(
+            late_source_id,
+            &json!({
+                "content_type": "page",
+                "due": { "type": "date", "value": "2032-03-20" }
+            }),
+        )
+        .await
+        .unwrap();
+    workspace
+        .state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(author),
+            "document",
+            &late_source_id.to_string(),
+            "viewer",
+        )
+        .await
+        .unwrap();
+    let (_, after_late_create) = workspace.status(Some(author)).await;
+    assert_eq!(
+        status_next(&after_late_create, "late_dl"),
+        json!("2032-03-21T00:00:00Z")
+    );
+
+    // 6. Trashing and restoring a poll's own document after a static deadline passes
+    // suppresses retroactive firing (`FR-AUTO-066`, `FR-AUTO-306`).
+    let static_poll = "22222222-2222-4222-8222-222222222284";
+    workspace
+        .save(author, |doc| {
+            let out_id = doc
+                .create_property(
+                    &page,
+                    "StaticOut",
+                    &json!({ "type": "string", "value": "" }),
+                    20,
+                )
+                .unwrap();
+            doc.add_block(
+                &json!({
+                    "id": static_poll,
+                    "type": "poll",
+                    "poll": {
+                        "question": "Static trash test?",
+                        "deadline": "2031-06-01T12:00:00Z"
+                    }
+                }),
+                None,
+                None,
+            )
+            .unwrap();
+            let chip = format!(r#"<value block="{static_poll}" doc="{page}"/>"#);
+            doc.set_automation(
+                "static_dl",
+                &json!({
+                    "name": "Static Trash Deadline",
+                    "enabled": true,
+                    "rules": [{
+                        "on": format!(r#"<expression v="1">{chip}.deadline</expression>"#),
+                        "then": [{
+                            "kind": "set",
+                            "target": { "value": { "doc": page, "property": out_id } },
+                            "value": r#"<expression v="1">trigger.deadline</expression>"#
+                        }]
+                    }]
+                }),
+            )
+            .unwrap();
+        })
+        .await;
+    // Shorten armed static deadline to 2020-01-01 (still unfired!), immediately trash
+    // BEFORE ticking, then restore: must NOT retroactively fire (`FR-AUTO-066`).
+    workspace
+        .save(author, |doc| {
+            doc.patch_block(
+                static_poll,
+                &json!({
+                    "poll": {
+                        "question": "Static trash test?",
+                        "deadline": "2020-01-01T00:00:00Z"
+                    }
+                }),
+            )
+            .unwrap();
+        })
+        .await;
+    workspace
+        .state
+        .dependencies
+        .document_repository
+        .delete_document_returning_ids(workspace.document, author)
+        .await
+        .unwrap();
+    workspace
+        .state
+        .dependencies
+        .document_repository
+        .restore_document_returning_ids(workspace.document)
+        .await
+        .unwrap();
+    let after_restore = workspace.tick(Utc::now()).await;
+    assert_eq!(after_restore.claimed, 0);
+    assert_eq!(
+        workspace.property("StaticOut").await.unwrap()["value"],
+        json!("")
+    );
+
+    // 7. Race between `claim_due_poll_deadlines` and `run_poll_deadline_automation_with`:
+    // extending a static deadline after claim causes execution to skip cleanly.
+    workspace
+        .save(author, |doc| {
+            doc.patch_block(
+                static_poll,
+                &json!({
+                    "poll": {
+                        "question": "Static trash test?",
+                        "deadline": "2031-07-01T00:00:00Z"
+                    }
+                }),
+            )
+            .unwrap();
+        })
+        .await;
+    workspace
+        .save(author, |doc| {
+            doc.patch_block(
+                static_poll,
+                &json!({
+                    "poll": {
+                        "question": "Static trash test?",
+                        "deadline": "2020-02-01T00:00:00Z"
+                    }
+                }),
+            )
+            .unwrap();
+        })
+        .await;
+    let claimed = workspace
+        .state
+        .dependencies
+        .document_repository
+        .claim_due_poll_deadlines(Utc::now(), 10)
+        .await
+        .unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].due.automation_id, "static_dl");
+    // Concurrently extend static deadline to 2032 before running the claimed job:
+    workspace
+        .save(author, |doc| {
+            doc.patch_block(
+                static_poll,
+                &json!({
+                    "poll": {
+                        "question": "Static trash test?",
+                        "deadline": "2032-08-01T00:00:00Z"
+                    }
+                }),
+            )
+            .unwrap();
+        })
+        .await;
+    let catalog = PluginCatalog::default();
+    let answers = planrs_automation::plugins::PluginAnswers::default();
+    let stale_run = workspace
+        .state
+        .dependencies
+        .document_repository
+        .run_poll_deadline_automation_with(
+            workspace.document,
+            "static_dl",
+            static_poll,
+            "2020-02-01T00:00:00.000Z",
+            None,
+            author,
+            Utc::now(),
+            planrs_automation::Answers {
+                catalog: &catalog,
+                answers: &answers,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        stale_run.run.result,
+        AutomationResult::Skipped { .. }
+    ));
+    assert_eq!(
+        workspace.property("StaticOut").await.unwrap()["value"],
+        json!("")
+    );
+}

@@ -1910,6 +1910,8 @@ fn whole_table_set_checks_and_emits_replace_table_writes() {
             append_entry: false,
             replace_checklist: false,
             replace_table: true,
+            append_comment: false,
+            set_poll_closed: false,
         }]
     );
 
@@ -2581,6 +2583,8 @@ fn rules_append_to_checklist_checks_entry_shape_and_runs() {
             append_entry: true,
             replace_checklist: false,
             replace_table: false,
+            append_comment: false,
+            set_poll_closed: false,
         }]
     );
 
@@ -2730,6 +2734,8 @@ fn rules_append_to_checklist_checks_entry_shape_and_runs() {
             append_entry: false,
             replace_checklist: true,
             replace_table: false,
+            append_comment: false,
+            set_poll_closed: false,
         }]
     );
 

@@ -89,6 +89,8 @@ fn conditions_that_hold_run_every_action_in_order() {
                     append_entry: false,
                     replace_checklist: false,
                     replace_table: false,
+                    append_comment: false,
+                    set_poll_closed: false,
                 },
                 Write {
                     document: None,
@@ -102,6 +104,8 @@ fn conditions_that_hold_run_every_action_in_order() {
                     append_entry: false,
                     replace_checklist: false,
                     replace_table: false,
+                    append_comment: false,
+                    set_poll_closed: false,
                 },
             ]
         }
@@ -632,6 +636,8 @@ fn values_of_other_documents_are_read_and_written_where_they_are() {
                     append_entry: false,
                     replace_checklist: false,
                     replace_table: false,
+                    append_comment: false,
+                    set_poll_closed: false,
                 },
                 Write {
                     document: None,
@@ -641,6 +647,8 @@ fn values_of_other_documents_are_read_and_written_where_they_are() {
                     append_entry: false,
                     replace_checklist: false,
                     replace_table: false,
+                    append_comment: false,
+                    set_poll_closed: false,
                 },
             ]
         }
@@ -1623,6 +1631,8 @@ fn an_object_variable_is_read_by_field_and_written_by_path() {
                     append_entry: false,
                     replace_checklist: false,
                     replace_table: false,
+                    append_comment: false,
+                    set_poll_closed: false,
                 },
                 Write {
                     document: Some("e1".into()),
@@ -1632,6 +1642,8 @@ fn an_object_variable_is_read_by_field_and_written_by_path() {
                     append_entry: false,
                     replace_checklist: false,
                     replace_table: false,
+                    append_comment: false,
+                    set_poll_closed: false,
                 },
             ]
         }
@@ -1697,6 +1709,8 @@ fn expressions_read_the_value_before_the_change() {
                 append_entry: false,
                 replace_checklist: false,
                 replace_table: false,
+                append_comment: false,
+                set_poll_closed: false,
             }]
         }
     );
@@ -2216,6 +2230,8 @@ fn an_entry_of_the_page_is_read_and_written_as_fields_of_its_block() {
                     append_entry: false,
                     replace_checklist: false,
                     replace_table: false,
+                    append_comment: false,
+                    set_poll_closed: false,
                 },
                 Write {
                     document: None,
@@ -2225,6 +2241,8 @@ fn an_entry_of_the_page_is_read_and_written_as_fields_of_its_block() {
                     append_entry: false,
                     replace_checklist: false,
                     replace_table: false,
+                    append_comment: false,
+                    set_poll_closed: false,
                 },
             ]
         }
@@ -2291,6 +2309,8 @@ fn a_write_to_a_blocks_field_keeps_its_kind() {
             append_entry: false,
             replace_checklist: false,
             replace_table: false,
+            append_comment: false,
+            set_poll_closed: false,
         }
     );
     // An addition is refused when saved, also in each item of a list
@@ -2590,7 +2610,11 @@ fn a_list_above_the_cap_fails_without_comparing_members() {
             match &fired {
                 Fired::Added { items, .. } | Fired::Removed { items, .. } => items.is_empty(),
                 Fired::Changed { .. } => when == "changed",
-                Fired::Schedule | Fired::Rules { .. } | Fired::Plugin { .. } => false,
+                Fired::Schedule
+                | Fired::Rules { .. }
+                | Fired::Plugin { .. }
+                | Fired::BlockEvent { .. }
+                | Fired::PollDeadline { .. } => false,
             },
             "{when}: {fired:?}"
         );

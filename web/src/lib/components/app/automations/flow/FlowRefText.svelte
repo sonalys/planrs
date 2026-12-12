@@ -2,9 +2,9 @@
   @component
   Renders flow display text with `#` value references styled as inline planrs
   reference chips (matching `.expression-chip` in `editor.css`), replacing
-  verbose `#Checklist: ` / `#Table: ` prefixes visually with crisp `checklist`
-  / `table` icons while keeping full DOM text accessible (`FR-AUTO-250`,
-  `FR-EDITOR-065`).
+  verbose `#Checklist: ` / `#Table: ` / `#Comments: ` / `#Poll: ` prefixes
+  visually with crisp icons while keeping full DOM text accessible
+  (`FR-AUTO-250`, `FR-AUTO-308`, `FR-EDITOR-065`).
 -->
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
@@ -19,7 +19,7 @@
     | { kind: 'text'; text: string }
     | {
         kind: 'ref'
-        refKind: 'checklist' | 'table' | 'property'
+        refKind: 'checklist' | 'table' | 'comments' | 'poll' | 'property'
         prefix: string
         name: string
       }
@@ -27,11 +27,11 @@
   /**
    * Splits `text` into plain text runs and inline `#Reference` chips.
    * Handles multi-word names (`#Checklist: Checklist 1`, `#Table: Budget › #Amount`,
-   * `old(#Status)`, `#Checklist: Tasks.checked`) while stopping cleanly before
-   * operators, event suffixes, and punctuation.
+   * `#Comments: Discussion`, `#Poll: Launch date?`, `old(#Status)`) while stopping
+   * cleanly before operators, domain event suffixes, and punctuation.
    */
   const REF_STOP_RE =
-    /\s+(?:(?:==|!=|>=|<=|[=><+→])(?=\s|$)|(?:changed|changes|added|removed|equals|does not equal|contains|does not contain|greater than|greater or equal|less than|less or equal|after|on or after|before|on or before|is empty|is not empty|is set|starts with|ends with|matches|any item|every item)\b)|\s*[›()[\]{},"#]|\.(?:checked|label|changed|added|removed|trim|lower|upper|length|count|sum|first|last|nth|map|filter)\b/i
+    /\s+(?:(?:==|!=|>=|<=|[=><+→])(?=\s|$)|closed(?=\s+or\b|$)|(?:comment added|reply added|reaction added|reaction removed|like added|like removed|dislike added|dislike removed|vote added|vote removed|deadline reached|changed|changes|added|removed|equals|does not equal|contains|does not contain|greater than|greater or equal|less than|less or equal|after|on or after|before|on or before|is empty|is not empty|is set|starts with|ends with|matches|any item|every item)\b)|\s*[›()[\]{},"#]|\.(?:checked|label|changed|added|removed|comment_added|reply_added|reaction_added|reaction_removed|like_added|like_removed|dislike_added|dislike_removed|vote_added|vote_removed|closed|deadline|trim|lower|upper|length|count|sum|first|last|nth|map|filter)\b/i
 
   const segments = $derived.by<Segment[]>(() => {
     if (!text.includes('#')) return [{ kind: 'text', text }]
@@ -60,7 +60,7 @@
         cursor = hashIdx + 1
         continue
       }
-      let refKind: 'checklist' | 'table' | 'property' = 'property'
+      let refKind: 'checklist' | 'table' | 'comments' | 'poll' | 'property' = 'property'
       let prefix = '#'
       let name = rawToken
       if (/^Checklist:\s*/i.test(rawToken)) {
@@ -73,6 +73,16 @@
         const m = /^Table:\s*/i.exec(rawToken)
         prefix = `#${m?.[0] ?? 'Table: '}`
         name = rawToken.slice(m?.[0].length ?? 0) || 'Table'
+      } else if (/^Comments:\s*/i.test(rawToken)) {
+        refKind = 'comments'
+        const m = /^Comments:\s*/i.exec(rawToken)
+        prefix = `#${m?.[0] ?? 'Comments: '}`
+        name = rawToken.slice(m?.[0].length ?? 0) || 'Comments'
+      } else if (/^Poll:\s*/i.test(rawToken)) {
+        refKind = 'poll'
+        const m = /^Poll:\s*/i.exec(rawToken)
+        prefix = `#${m?.[0] ?? 'Poll: '}`
+        name = rawToken.slice(m?.[0].length ?? 0) || 'Poll'
       }
       out.push({ kind: 'ref', refKind, prefix, name })
       cursor = hashIdx + 1 + rawToken.length
@@ -91,6 +101,14 @@
             class="flow-ref-icon"
           /><span class="visually-hidden">{seg.prefix}</span>{:else if seg.refKind === 'table'}<Icon
             name="table"
+            size={11}
+            class="flow-ref-icon"
+          /><span class="visually-hidden">{seg.prefix}</span>{:else if seg.refKind === 'comments'}<Icon
+            name="comment"
+            size={11}
+            class="flow-ref-icon"
+          /><span class="visually-hidden">{seg.prefix}</span>{:else if seg.refKind === 'poll'}<Icon
+            name="poll"
             size={11}
             class="flow-ref-icon"
           /><span class="visually-hidden">{seg.prefix}</span>{:else}<span class="flow-ref-hash"

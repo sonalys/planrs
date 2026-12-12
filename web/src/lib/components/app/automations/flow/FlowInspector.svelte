@@ -369,7 +369,11 @@
   function iconFor(n: FlowNode): FlowIconName {
     switch (n.kind) {
       case 'trigger':
-        return n.events.some((e) => e.kind === 'schedule')
+        return n.events.some(
+          (e) =>
+            e.kind === 'schedule' ||
+            (e.kind === 'value_change' && e.event === 'deadline'),
+        )
           ? 'schedule'
           : n.events.some((e) => e.kind === 'plugin_trigger')
             ? 'plugin'

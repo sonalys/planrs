@@ -7391,7 +7391,7 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     )
     expect(crossCheck.ok).toBe(false)
     if (!crossCheck.ok) {
-      expect(crossCheck.reason).toMatch(/downstream of this plugin trigger/i)
+      expect(crossCheck.reason).toMatch(/downstream of this trigger/i)
     }
 
     // Data pills on the other trigger's branch do NOT expose `n1`'s trigger payload

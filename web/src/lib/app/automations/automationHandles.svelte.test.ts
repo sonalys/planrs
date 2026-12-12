@@ -413,4 +413,93 @@ describe('native own-page table handles and labels (FR-AUTO-223, FR-AUTO-225)', 
     expect(crdtOnly.labels[amountKey]).toBe('Amount')
     expect(crdtOnly.labels[unnamedKey]).toBe('Column')
   })
+
+  // FR-AUTO-300, FR-AUTO-303: comments, poll, and poll_field handles preserve their
+  // exact source kinds and display labels (never mislabeled as checklists).
+  it('resolves own-page comments, poll, and poll_field handles with their display labels', () => {
+    const pageId = newDocumentId()
+    const commentsId = newSectionId()
+    const pollId = newSectionId()
+    const page = new WasmCrdtDocument()
+    declarePage(page, pageId)
+    page.setPageBlocks(
+      JSON.stringify([
+        { id: commentsId, type: 'comments', comments: { title: 'Review Notes' } },
+        {
+          id: pollId,
+          type: 'poll',
+          poll: { question: 'Release Friday?', multiple: false, closed: false },
+        },
+      ]),
+    )
+    routingState.selectedId = pageId
+    pageDocumentState.crdt = page
+    refreshSnapshot()
+    pageSectionsState.pageSections = [
+      { id: commentsId, type: 'comments', comments: { title: 'Review Notes' } },
+      {
+        id: pollId,
+        type: 'poll',
+        poll: { question: 'Release Friday?', multiple: false, closed: false },
+      },
+    ] as PageSectionEntry[]
+
+    const rule = {
+      name: 'Poll close note',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${pageId}" block="${pollId}"/>.closed</expression>`,
+          if: [],
+          // biome-ignore lint/suspicious/noThenProperty: stored rule THEN list (DR-0071).
+          then: [
+            {
+              kind: 'append',
+              target: { value: { doc: pageId, block: commentsId } },
+              value: '<expression v="1">"Poll closed"</expression>',
+            },
+            {
+              kind: 'set',
+              target: { value: { doc: pageId, block: pollId, field: 'closed' } },
+              value: '<expression v="1">true</expression>',
+            },
+          ],
+        },
+      ],
+    } as unknown as Automation
+
+    const resolved = automationValuesFor(rule, pageId, false)
+    const commentsHandle = Object.values(resolved.handles).find(
+      (handle) => handle.kind === 'list' && handle.block === commentsId,
+    )
+    const pollHandle = Object.values(resolved.handles).find(
+      (handle) => handle.kind === 'object' && handle.source?.kind === 'poll',
+    )
+    const closedHandle = Object.values(resolved.handles).find(
+      (handle) => handle.kind === 'property' && handle.source?.kind === 'poll_field',
+    )
+    expect(commentsHandle?.source).toMatchObject({
+      kind: 'comments',
+      label: 'Comments: Review Notes',
+      block: commentsId,
+    })
+    expect(pollHandle?.source).toMatchObject({
+      kind: 'poll',
+      label: 'Release Friday?',
+      block: pollId,
+    })
+    expect(closedHandle?.source).toMatchObject({
+      kind: 'poll_field',
+      label: 'Release Friday? › Closed',
+      block: pollId,
+    })
+
+    // Even before pageSectionsState hydrates, comments handles never fall back to 'checklist'.
+    pageSectionsState.pageSections = []
+    const crdtOnly = automationValuesFor(rule, pageId, false)
+    const crdtComments = Object.values(crdtOnly.handles).find(
+      (handle) => handle.kind === 'list' && handle.block === commentsId,
+    )
+    expect(crdtComments?.source?.kind).toBe('comments')
+  })
 })

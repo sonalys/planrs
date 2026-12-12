@@ -177,6 +177,8 @@ impl Rule {
             "; a schedule starts this rule with no change at all"
         } else if !self.plugin_triggers.is_empty() {
             "; a plugin trigger starts this rule with no change at all"
+        } else if self.server {
+            "; a poll deadline starts this rule with no change at all"
         } else if self.scope.is_some() {
             "; this rule starts on another value"
         } else if self.formula {

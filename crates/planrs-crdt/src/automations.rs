@@ -119,6 +119,11 @@ pub struct LocalChanges {
     /// By the block the entries lie inside.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub inside: BTreeMap<String, Vec<EntryBlock>>,
+    /// Block records in `map:blocks` changed locally, keyed by block id with
+    /// the JSON value before the first change (`None` when newly inserted;
+    /// `DR-0102`, `FR-AUTO-305`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub blocks: BTreeMap<String, Option<Value>>,
     /// The automations of the document these changes may fire that the core
     /// left to the device: they use another document (FR-AUTO-044).
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
@@ -133,6 +138,7 @@ impl LocalChanges {
             && self.fields.is_empty()
             && self.labels.is_empty()
             && self.inside.is_empty()
+            && self.blocks.is_empty()
     }
 
     /// Adds `later`, keeping for each value, and each block's entries, what
@@ -152,6 +158,9 @@ impl LocalChanges {
         }
         for (block, before) in later.inside {
             self.inside.entry(block).or_insert(before);
+        }
+        for (block, before) in later.blocks {
+            self.blocks.entry(block).or_insert(before);
         }
         self.automations.extend(later.automations);
     }
@@ -182,6 +191,7 @@ pub(crate) struct Tracked {
     /// the properties were touched (DR-0068 (l)).
     pub(crate) properties: BTreeMap<String, Option<Value>>,
     pub(crate) fields: BTreeMap<String, BTreeMap<String, Option<Value>>>,
+    pub(crate) blocks: BTreeMap<String, Option<Value>>,
     pub(crate) moved: bool,
     /// Whether the names root changed: a rename, a create, or a removal
     /// (DR-0068 (l)).
@@ -263,10 +273,10 @@ pub(crate) fn page_list_members(
             continue;
         };
         let block = block.trim();
-        let (expected_parent, expected_member) = if handle.source_kind() == Some("table") {
-            ("table", "row")
-        } else {
-            ("checklist", "entry")
+        let (expected_parent, expected_member) = match handle.source_kind() {
+            Some("table") => ("table", "row"),
+            Some("comments") => ("comments", "comment"),
+            _ => ("checklist", "entry"),
         };
         let held = view
             .get(block)
@@ -296,39 +306,142 @@ pub(crate) fn page_list_members(
 /// Whether `changes` reach a value a trigger of `automation` watches,
 /// `members` and `before` holding its lists of the page now and before:
 /// for an automation the core leaves to the device (FR-AUTO-044).
+fn poll_block_has_cross_page_deadline_ref(
+    document: &CrdtDocument,
+    poll_block: &str,
+    changes: &LocalChanges,
+) -> bool {
+    let this_page = document
+        .automation_page
+        .as_deref()
+        .or_else(|| document.declared_page())
+        .unwrap_or("");
+    let is_cross_page = |source: &planrs_automation::PollDeadlineSource| {
+        matches!(
+            source,
+            planrs_automation::PollDeadlineSource::Ref { document_id, .. }
+                if this_page.is_empty() || !document_id.eq_ignore_ascii_case(this_page)
+        )
+    };
+    if is_cross_page(&document.poll_deadline_info(poll_block).0) {
+        return true;
+    }
+    changes
+        .blocks
+        .get(poll_block)
+        .and_then(Option::as_ref)
+        .and_then(|record| record.get("poll"))
+        .is_some_and(|cfg| is_cross_page(&planrs_automation::parse_poll_deadline_source(cfg).0))
+}
+
+fn automation_uses_cross_page_poll_deadline(
+    document: &CrdtDocument,
+    automation: &planrs_automation::Automation,
+    changes: &LocalChanges,
+) -> bool {
+    automation.context.values().any(|handle| {
+        handle.poll_block().is_some_and(|poll_block| {
+            poll_block_has_cross_page_deadline_ref(document, poll_block, changes)
+        })
+    })
+}
+
 fn touched_by(
+    document: &CrdtDocument,
     automation: &planrs_automation::Automation,
     changes: &LocalChanges,
     members: &planrs_automation::Members,
     before: &planrs_automation::Members,
+    view: &EntriesView,
 ) -> bool {
     use planrs_automation::{Handle, Trigger};
-    automation.when.iter().any(|trigger| {
-        let (Trigger::Changed { handle } | Trigger::Added { handle } | Trigger::Removed { handle }) =
-            trigger
-        else {
-            return false;
-        };
-        let (name, field) = planrs_automation::split_path(handle);
-        match automation.context.get(name) {
-            Some(Handle::List { in_page: true, .. }) => {
-                members.get(name) != before.get(name)
-                    || [members, before]
-                        .iter()
-                        .filter_map(|lists| lists.get(name))
-                        .flatten()
-                        .flat_map(|member| {
-                            member
+    automation.when.iter().any(|trigger| match trigger {
+        Trigger::Changed { handle } | Trigger::Added { handle } | Trigger::Removed { handle } => {
+            let (name, field) = planrs_automation::split_path(handle);
+            match automation.context.get(name) {
+                Some(Handle::List { in_page: true, .. }) => {
+                    members.get(name) != before.get(name)
+                        || [members, before]
+                            .iter()
+                            .filter_map(|lists| lists.get(name))
+                            .flatten()
+                            .flat_map(|member| {
+                                member
+                                    .iter()
+                                    .filter(|(key, _)| field.is_none_or(|field| field == *key))
+                            })
+                            .any(|(_, slot)| changes.touch(slot))
+                }
+                Some(Handle::List { .. }) | None => false,
+                Some(h) if h.is_poll_in_page() || h.is_poll_field_in_page() => {
+                    let Some(poll_block) = h.poll_block() else {
+                        return false;
+                    };
+                    let ref_prop_changed = !changes.properties.is_empty() && {
+                        let this_page = document
+                            .automation_page
+                            .as_deref()
+                            .or_else(|| document.declared_page())
+                            .unwrap_or("");
+                        !this_page.is_empty()
+                            && matches!(
+                                document.poll_deadline_info(poll_block).0,
+                                planrs_automation::PollDeadlineSource::Ref {
+                                    document_id,
+                                    property,
+                                } if document_id.eq_ignore_ascii_case(this_page)
+                                    && property
+                                        .split('.')
+                                        .next()
+                                        .is_some_and(|root| changes.properties.contains_key(root))
+                            )
+                    };
+                    changes.blocks.contains_key(poll_block)
+                        || ref_prop_changed
+                        || changes.inside.contains_key(poll_block)
+                        || view.get(poll_block).is_some_and(|children| {
+                            children
                                 .iter()
-                                .filter(|(key, _)| field.is_none_or(|field| field == *key))
+                                .filter(|c| c.block_type == "poll_option")
+                                .any(|c| changes.fields.contains_key(&c.id))
                         })
-                        .any(|(_, slot)| changes.touch(slot))
+                }
+                Some(_) => automation
+                    .slots_at(handle)
+                    .is_some_and(|slots| slots.iter().any(|slot| changes.touch(slot))),
             }
-            Some(Handle::List { .. }) | None => false,
-            Some(_) => automation
-                .slots_at(handle)
-                .is_some_and(|slots| slots.iter().any(|slot| changes.touch(slot))),
         }
+        Trigger::BlockEvent { handle, event } => {
+            let Some(found) = automation.context.get(handle.trim()) else {
+                return false;
+            };
+            if event.is_comments_event() {
+                members.get(handle.trim()) != before.get(handle.trim())
+                    || members.get(handle.trim()).is_some_and(|list| {
+                        list.iter().any(|member| {
+                            member
+                                .values()
+                                .find_map(|slot| slot.block.as_deref())
+                                .is_some_and(|id| changes.fields.contains_key(id))
+                        })
+                    })
+            } else if let Some(poll_block) = found.poll_block() {
+                if matches!(event, planrs_automation::BlockEventKind::Closed) {
+                    changes.blocks.contains_key(poll_block)
+                } else {
+                    changes.inside.contains_key(poll_block)
+                        || view.get(poll_block).is_some_and(|children| {
+                            children
+                                .iter()
+                                .filter(|c| c.block_type == "poll_option")
+                                .any(|c| changes.fields.contains_key(&c.id))
+                        })
+                }
+            } else {
+                false
+            }
+        }
+        Trigger::Schedule(_) | Trigger::Plugin { .. } | Trigger::PollDeadline { .. } => false,
     })
 }
 
@@ -368,6 +481,34 @@ pub(crate) fn written_label(
             }
         }
         return "Table".to_owned();
+    }
+    if write.append_comment {
+        for (name, handle) in &automation.context {
+            if handle.comments_block() == Some(block) {
+                return handle
+                    .label()
+                    .filter(|label| !label.is_empty())
+                    .unwrap_or(name)
+                    .to_owned();
+            }
+        }
+        return "Comments".to_owned();
+    }
+    if write.set_poll_closed {
+        for (name, handle) in &automation.context {
+            if handle.poll_block() == Some(block) {
+                let label = handle
+                    .label()
+                    .filter(|label| !label.is_empty())
+                    .unwrap_or(name);
+                return if handle.is_poll_field_in_page() {
+                    label.to_owned()
+                } else {
+                    format!("{label} › Closed")
+                };
+            }
+        }
+        return "Poll › Closed".to_owned();
     }
     let source = |handle: &Handle| {
         let (Handle::Property { source, .. }
@@ -410,10 +551,10 @@ pub(crate) fn written_label(
                     .label()
                     .filter(|label| !label.is_empty())
                     .unwrap_or(name);
-                let item_word = if handle.source_kind() == Some("table") {
-                    "Row"
-                } else {
-                    "Entry"
+                let item_word = match handle.source_kind() {
+                    Some("table") => "Row",
+                    Some("comments") => "Comment",
+                    _ => "Entry",
                 };
                 return format!(
                     "{label} › {item_word} {} › {}",
@@ -510,6 +651,7 @@ impl CrdtDocument {
         let mut later = LocalChanges {
             properties,
             fields: tracked.fields,
+            blocks: tracked.blocks,
             ..LocalChanges::default()
         };
         if tracked.moved
@@ -618,6 +760,9 @@ impl CrdtDocument {
                     .map_or(!before.is_empty(), |now| now != before)
             });
         }
+        changes
+            .blocks
+            .retain(|block, before| plain(self.page_blocks.get(&txn, block)) != *before);
     }
 
     /// The entry blocks inside each shown block that holds any, in display
@@ -828,15 +973,18 @@ impl CrdtDocument {
             } else {
                 Default::default()
             };
-            if automation.uses_other_documents() {
-                if touched_by(&automation, changes, &members, &before) {
+            if automation.uses_other_documents()
+                || automation_uses_cross_page_poll_deadline(self, &automation, changes)
+            {
+                let view = view.get_or_insert_with(|| self.read_entries_view());
+                if touched_by(self, &automation, changes, &members, &before, view) {
                     changes.automations.insert(id);
                 }
                 continue;
             }
             // Each reads the document as the ones before it left it.
             let Ok((stored, previous)) =
-                self.automation_inputs(&automation, changes, [&members, &before])
+                self.automation_inputs(&automation, changes, [&members, &before], None)
             else {
                 continue;
             };
@@ -903,6 +1051,18 @@ impl CrdtDocument {
         now: i64,
         plugins: planrs_automation::Answers<'_>,
     ) -> Result<AutomationRun, CrdtError> {
+        self.run_scheduled_automation_with_actor(id, None, now, plugins)
+    }
+
+    /// [`Self::run_scheduled_automation_with`], attributing any posted
+    /// comments to `actor_id` (`DR-0102`, `FR-AUTO-300`).
+    pub fn run_scheduled_automation_with_actor(
+        &mut self,
+        id: &str,
+        actor_id: Option<&str>,
+        now: i64,
+        plugins: planrs_automation::Answers<'_>,
+    ) -> Result<AutomationRun, CrdtError> {
         let value = self
             .automations()
             .into_iter()
@@ -934,15 +1094,21 @@ impl CrdtDocument {
             &BTreeMap::new(),
             &shown_types,
         );
-        let (stored, previous) =
-            self.automation_inputs(&automation, &LocalChanges::default(), [&members, &members])?;
+        let (stored, previous) = self.automation_inputs(
+            &automation,
+            &LocalChanges::default(),
+            [&members, &members],
+            None,
+        )?;
         let inputs = RunInputs {
             stored,
             previous,
             before: members.clone(),
             members,
         };
-        Ok(with_native_clock(|clock| {
+        let prev_actor = self.automation_actor.take();
+        self.automation_actor = actor_id.map(str::to_owned);
+        let run = with_native_clock(|clock| {
             self.run_automation(
                 id.to_owned(),
                 &automation,
@@ -953,7 +1119,9 @@ impl CrdtDocument {
                 planrs_automation::TraceOrigin::Server,
                 clock,
             )
-        }))
+        });
+        self.automation_actor = prev_actor;
+        Ok(run)
     }
 
     /// Evaluates active plugin trigger subscriptions for `automation` against
@@ -971,9 +1139,12 @@ impl CrdtDocument {
             &BTreeMap::new(),
             &shown_types,
         );
-        let Ok((stored, _)) =
-            self.automation_inputs(automation, &LocalChanges::default(), [&members, &members])
-        else {
+        let Ok((stored, _)) = self.automation_inputs(
+            automation,
+            &LocalChanges::default(),
+            [&members, &members],
+            None,
+        ) else {
             return Vec::new();
         };
         planrs_automation::plugin_trigger_subscriptions(automation, &stored, &members, catalog)
@@ -1001,6 +1172,182 @@ impl CrdtDocument {
             })
     }
 
+    /// Whether this document currently holds any enabled automation with
+    /// `#Poll.deadline` triggers (`DR-0102`, `FR-AUTO-306`).
+    #[must_use]
+    pub fn has_poll_deadline_triggers(&self) -> bool {
+        self.automations()
+            .into_iter()
+            .take(MAX_AUTOMATIONS)
+            .any(|(_, def)| {
+                self.parse_automation(&def).is_ok_and(|auto| {
+                    auto.enabled
+                        && auto
+                            .when
+                            .iter()
+                            .any(|t| matches!(t, planrs_automation::Trigger::PollDeadline { .. }))
+                })
+            })
+    }
+
+    /// Reads the `poll` block `block_id`'s deadline source and `closed` flag
+    /// from `map:blocks` (`DR-0102`, `FR-AUTO-306`). Returns `(None, false)`
+    /// when `block_id` is not a shown `poll` block.
+    #[must_use]
+    pub fn poll_deadline_info(
+        &self,
+        block_id: &str,
+    ) -> (planrs_automation::PollDeadlineSource, bool) {
+        let txn = self.doc.transact();
+        if self.shown_block_type(&txn, block_id).as_deref() != Some("poll") {
+            return (planrs_automation::PollDeadlineSource::None, false);
+        }
+        let Some(yrs::Out::Any(record)) = self.page_blocks.get(&txn, block_id) else {
+            return (planrs_automation::PollDeadlineSource::None, false);
+        };
+        let Ok(Value::Object(map)) = any_to_json(record) else {
+            return (planrs_automation::PollDeadlineSource::None, false);
+        };
+        let Some(poll_cfg) = map.get("poll") else {
+            return (planrs_automation::PollDeadlineSource::None, false);
+        };
+        planrs_automation::parse_poll_deadline_source(poll_cfg)
+    }
+
+    /// Runs a server-only automation triggered when a poll block's deadline
+    /// expires (`DR-0102`, `FR-AUTO-306`), attributing any posted comments to
+    /// `actor_id`, verifying the live CRDT poll deadline still matches the
+    /// claimed source (`expected_source`: `None` for a static deadline that
+    /// must still be `<= now`, or `Some((source_doc_id, property))` for a
+    /// linked `deadlineRef`), binding the typed poll payload, and supporting
+    /// multi-round plugin calls.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_poll_deadline_automation_with(
+        &mut self,
+        id: &str,
+        block_id: &str,
+        deadline_iso: &str,
+        expected_source: Option<(&str, &str)>,
+        actor_id: Option<&str>,
+        now: i64,
+        plugins: planrs_automation::Answers<'_>,
+    ) -> Result<AutomationRun, CrdtError> {
+        let value = self
+            .automations()
+            .into_iter()
+            .find_map(|(key, value)| (key == id).then_some(value))
+            .ok_or_else(|| CrdtError::InvalidAutomation(format!("no automation '{id}'")))?;
+        let automation = self
+            .parse_automation(&value)
+            .map_err(CrdtError::InvalidAutomation)?;
+        if !automation.enabled {
+            return Err(CrdtError::InvalidAutomation(format!(
+                "automation '{id}' is disabled"
+            )));
+        }
+        let listens = automation.when.iter().any(|t| {
+            matches!(
+                t,
+                planrs_automation::Trigger::PollDeadline { block, .. } if block == block_id
+            )
+        });
+        if !listens {
+            return Err(CrdtError::InvalidAutomation(format!(
+                "automation '{id}' does not listen to poll deadline for '{block_id}'"
+            )));
+        }
+        // DR-0102 (`FR-AUTO-306`): if the poll was removed, manually closed, or
+        // had its deadline extended/cleared/repointed concurrently between
+        // claim and execution, skip cleanly without writing.
+        {
+            let txn = self.doc.transact();
+            if self.shown_block_type(&txn, block_id).as_deref() != Some("poll") {
+                return Ok(AutomationRun {
+                    automation: id.to_owned(),
+                    name: automation.name,
+                    result: AutomationResult::Skipped {
+                        condition: 0,
+                        made: Vec::new(),
+                    },
+                });
+            }
+        }
+        let (live_source, closed) = self.poll_deadline_info(block_id);
+        let live_deadline_override = if closed {
+            None
+        } else {
+            match (&live_source, expected_source) {
+                (planrs_automation::PollDeadlineSource::Static(ms), None) if *ms <= now => Some(
+                    planrs_automation::format_poll_deadline_utc(*ms)
+                        .unwrap_or_else(|| deadline_iso.to_owned()),
+                ),
+                (
+                    planrs_automation::PollDeadlineSource::Ref {
+                        document_id,
+                        property,
+                    },
+                    Some((expected_doc, expected_prop)),
+                ) if document_id == expected_doc && property == expected_prop => {
+                    Some(deadline_iso.to_owned())
+                }
+                _ => None,
+            }
+        };
+        let Some(effective_deadline_iso) = live_deadline_override else {
+            return Ok(AutomationRun {
+                automation: id.to_owned(),
+                name: automation.name,
+                result: AutomationResult::Skipped {
+                    condition: 0,
+                    made: Vec::new(),
+                },
+            });
+        };
+        self.absorb_local_changes();
+        let shown_types = self.shown_block_types(&self.doc.transact());
+        let (members, _) = page_list_members(
+            &automation,
+            &self.read_entries_view(),
+            &BTreeMap::new(),
+            &shown_types,
+        );
+        let mut overrides = BTreeMap::new();
+        if !effective_deadline_iso.is_empty() {
+            overrides.insert(block_id.to_owned(), effective_deadline_iso);
+        }
+        let (stored, previous) = self.automation_inputs(
+            &automation,
+            &LocalChanges::default(),
+            [&members, &members],
+            Some(&overrides),
+        )?;
+        let inputs = RunInputs {
+            stored,
+            previous,
+            before: members.clone(),
+            members,
+        };
+        let prev_actor = self.automation_actor.take();
+        self.automation_actor = actor_id.map(str::to_owned);
+        let run = with_native_clock(|clock| {
+            self.run_automation(
+                id.to_owned(),
+                &automation,
+                &planrs_automation::Fired::PollDeadline {
+                    block_id: block_id.to_owned(),
+                    deadline: deadline_iso.to_owned(),
+                },
+                &inputs,
+                now,
+                Some(plugins),
+                planrs_automation::TraceOrigin::Server,
+                clock,
+            )
+        });
+        self.automation_actor = prev_actor;
+        Ok(run)
+    }
+
     /// Runs a server-only automation triggered by a plugin background event
     /// (`DR-0093`, `FR-AUTO-275`, `FR-AUTO-276`, `FR-AUTO-280`), binding the
     /// typed payload to `trigger` and allowing multi-round plugin calls.
@@ -1012,6 +1359,32 @@ impl CrdtDocument {
         trigger: &str,
         inputs_json: &str,
         payload: &Value,
+        now: i64,
+        plugins: planrs_automation::Answers<'_>,
+    ) -> Result<AutomationRun, CrdtError> {
+        self.run_plugin_triggered_automation_with_actor(
+            id,
+            installation_id,
+            trigger,
+            inputs_json,
+            payload,
+            None,
+            now,
+            plugins,
+        )
+    }
+
+    /// [`Self::run_plugin_triggered_automation_with`], attributing any posted
+    /// comments to `actor_id` (`DR-0102`, `FR-AUTO-300`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_plugin_triggered_automation_with_actor(
+        &mut self,
+        id: &str,
+        installation_id: &str,
+        trigger: &str,
+        inputs_json: &str,
+        payload: &Value,
+        actor_id: Option<&str>,
         now: i64,
         plugins: planrs_automation::Answers<'_>,
     ) -> Result<AutomationRun, CrdtError> {
@@ -1055,15 +1428,21 @@ impl CrdtDocument {
             &BTreeMap::new(),
             &shown_types,
         );
-        let (stored, previous) =
-            self.automation_inputs(&automation, &LocalChanges::default(), [&members, &members])?;
+        let (stored, previous) = self.automation_inputs(
+            &automation,
+            &LocalChanges::default(),
+            [&members, &members],
+            None,
+        )?;
         let inputs = RunInputs {
             stored,
             previous,
             before: members.clone(),
             members,
         };
-        Ok(with_native_clock(|clock| {
+        let prev_actor = self.automation_actor.take();
+        self.automation_actor = actor_id.map(str::to_owned);
+        let run = with_native_clock(|clock| {
             self.run_automation(
                 id.to_owned(),
                 &automation,
@@ -1079,24 +1458,26 @@ impl CrdtDocument {
                 planrs_automation::TraceOrigin::Server,
                 clock,
             )
-        }))
+        });
+        self.automation_actor = prev_actor;
+        Ok(run)
     }
 
-    /// What a run reads (DR-0066): the document's properties, and the
+    /// What a run reads (DR-0066, DR-0102): the document's properties, the
     /// fields of every block the automation names and of every member its
-    /// lists hold or held before the change (an entry moved to another
-    /// checklist keeps its fields), as stored, an entry's label as the plain
-    /// text it shows (FR-AUTO-040); with each property and field `changes`
-    /// touched as it was before.
+    /// lists hold or held before the change, synthesized comment and poll
+    /// aggregates, and each changed property/field/block as it was before.
     #[expect(
         clippy::type_complexity,
-        reason = "the two maps a run takes, built in one place"
+        clippy::too_many_lines,
+        reason = "the two maps a run takes, including synthesized comment and poll snapshots, built in one place"
     )]
     fn automation_inputs(
         &self,
         automation: &planrs_automation::Automation,
         changes: &LocalChanges,
         lists: [&planrs_automation::Members; 2],
+        poll_deadline_overrides: Option<&BTreeMap<String, String>>,
     ) -> Result<
         (
             BTreeMap<planrs_automation::Location, Value>,
@@ -1105,11 +1486,39 @@ impl CrdtDocument {
         CrdtError,
     > {
         use planrs_automation::Location;
-        let mut stored: BTreeMap<Location, Value> = self
-            .get_properties()?
-            .into_iter()
-            .map(|(property, value)| (Location::property(None, property), value))
+        let props_map = self.get_properties()?;
+        let mut stored: BTreeMap<Location, Value> = props_map
+            .iter()
+            .map(|(property, value)| (Location::property(None, property.clone()), value.clone()))
             .collect();
+        let mut comment_blocks: BTreeSet<String> = BTreeSet::new();
+        for (name, handle) in &automation.context {
+            if handle.is_comments_in_page() {
+                for list in lists {
+                    if let Some(members) = list.get(name) {
+                        for member in members {
+                            if let Some(block_id) =
+                                member.values().find_map(|slot| slot.block.as_ref())
+                            {
+                                comment_blocks.insert(block_id.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut poll_blocks: BTreeSet<String> = automation
+            .context
+            .values()
+            .filter_map(|handle| handle.poll_block().map(str::to_owned))
+            .collect();
+        for trigger in &automation.when {
+            if let planrs_automation::Trigger::PollDeadline { block, .. } = trigger
+                && !block.trim().is_empty()
+            {
+                poll_blocks.insert(block.trim().to_owned());
+            }
+        }
         let blocks: BTreeSet<String> = automation
             .context
             .values()
@@ -1122,8 +1531,13 @@ impl CrdtDocument {
                     .flat_map(|member| member.values().cloned()),
             )
             .filter_map(|slot| slot.location().block)
+            .filter(|id| !comment_blocks.contains(id) && !poll_blocks.contains(id))
             .collect();
-        let shown_types = if blocks.is_empty() && changes.fields.is_empty() {
+        let shown_types = if blocks.is_empty()
+            && comment_blocks.is_empty()
+            && poll_blocks.is_empty()
+            && changes.fields.is_empty()
+        {
             std::collections::HashMap::new()
         } else {
             self.shown_block_types(&self.doc.transact())
@@ -1184,7 +1598,13 @@ impl CrdtDocument {
             );
         }
         for (block, fields) in &changes.fields {
+            if comment_blocks.contains(block) || poll_blocks.contains(block) {
+                continue;
+            }
             let block_type = block_types.get(block).map(String::as_str);
+            if matches!(block_type, Some("comment" | "poll_option")) {
+                continue;
+            }
             for (field, before) in fields {
                 // A field named as the label is not what a run reads of an
                 // entry (its label comes from `changes.labels`), while a table
@@ -1201,6 +1621,562 @@ impl CrdtDocument {
             }
         }
         keep_changed_labels(&stored, &mut previous, &block_types);
+
+        // DR-0102 (`FR-AUTO-300`–`302`): synthesize normalized fields and
+        // before-change reaction/like/dislike snapshots for referenced comments.
+        if !comment_blocks.is_empty() {
+            let txn = self.doc.transact();
+            let mut raw_by_comment: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
+            for (key, value) in self.fields.iter(&txn) {
+                let (Some((block, field)), yrs::Out::Any(val)) = (split_field_key(key), value)
+                else {
+                    continue;
+                };
+                if comment_blocks.contains(block)
+                    && let Ok(json_val) = any_to_json(val)
+                {
+                    raw_by_comment
+                        .entry(block.to_owned())
+                        .or_default()
+                        .insert(field.to_owned(), json_val);
+                }
+            }
+            for comment_id in &comment_blocks {
+                let raw = raw_by_comment.get(comment_id);
+                let get_str = |k: &str| {
+                    raw.and_then(|m| m.get(k))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                };
+                stored.insert(
+                    Location::field(comment_id.clone(), "_comment_id".to_owned()),
+                    Value::String(comment_id.clone()),
+                );
+                if let Some(author) = get_str("author") {
+                    stored.insert(
+                        Location::field(comment_id.clone(), "author".to_owned()),
+                        Value::String(author),
+                    );
+                }
+                let body_plain = get_str("body")
+                    .map_or_default(|b| planrs_automation::comment_body_plain_text(&b));
+                stored.insert(
+                    Location::field(comment_id.clone(), "body".to_owned()),
+                    Value::String(body_plain),
+                );
+                if let Some(created_at) = get_str("createdAt") {
+                    stored.insert(
+                        Location::field(comment_id.clone(), "created_at".to_owned()),
+                        Value::String(created_at),
+                    );
+                }
+                if let Some(edited_at) = get_str("editedAt") {
+                    stored.insert(
+                        Location::field(comment_id.clone(), "edited_at".to_owned()),
+                        Value::String(edited_at),
+                    );
+                }
+                let resolved = raw
+                    .and_then(|m| m.get("resolved"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                stored.insert(
+                    Location::field(comment_id.clone(), "resolved".to_owned()),
+                    Value::Bool(resolved),
+                );
+                if let Some(reply_to) = get_str("replyTo") {
+                    stored.insert(
+                        Location::field(comment_id.clone(), "reply_to".to_owned()),
+                        Value::String(reply_to),
+                    );
+                }
+                let mut likes: BTreeSet<String> = BTreeSet::new();
+                let mut dislikes: BTreeSet<String> = BTreeSet::new();
+                let mut reactions: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+                if let Some(map) = raw {
+                    for (k, v) in map {
+                        if v != &Value::Bool(true) {
+                            continue;
+                        }
+                        if let Some(uid) = k.strip_prefix("like:")
+                            && !uid.is_empty()
+                        {
+                            likes.insert(uid.to_owned());
+                        } else if let Some(uid) = k.strip_prefix("dislike:")
+                            && !uid.is_empty()
+                        {
+                            dislikes.insert(uid.to_owned());
+                        } else if let Some(rest) = k.strip_prefix("react:")
+                            && let Some((emoji, uid)) = rest.rsplit_once(':')
+                            && !emoji.is_empty()
+                            && !uid.is_empty()
+                        {
+                            reactions
+                                .entry(emoji.to_owned())
+                                .or_default()
+                                .insert(uid.to_owned());
+                        }
+                    }
+                }
+                let encode_reactions = |r: &BTreeMap<String, BTreeSet<String>>| -> (Value, usize) {
+                    let mut total = 0usize;
+                    let mut map = serde_json::Map::new();
+                    for (emoji, users) in r {
+                        if users.is_empty() {
+                            continue;
+                        }
+                        total += users.len();
+                        map.insert(
+                            emoji.clone(),
+                            Value::Array(users.iter().cloned().map(Value::String).collect()),
+                        );
+                    }
+                    (Value::Object(map), total)
+                };
+                let likes_val = Value::Array(likes.iter().cloned().map(Value::String).collect());
+                let dislikes_val =
+                    Value::Array(dislikes.iter().cloned().map(Value::String).collect());
+                let (reactions_val, react_count) = encode_reactions(&reactions);
+                stored.insert(
+                    Location::field(comment_id.clone(), "likes".to_owned()),
+                    likes_val,
+                );
+                stored.insert(
+                    Location::field(comment_id.clone(), "dislikes".to_owned()),
+                    dislikes_val,
+                );
+                stored.insert(
+                    Location::field(comment_id.clone(), "like_count".to_owned()),
+                    Value::from(likes.len()),
+                );
+                stored.insert(
+                    Location::field(comment_id.clone(), "dislike_count".to_owned()),
+                    Value::from(dislikes.len()),
+                );
+                stored.insert(
+                    Location::field(comment_id.clone(), "reactions".to_owned()),
+                    reactions_val,
+                );
+                stored.insert(
+                    Location::field(comment_id.clone(), "reaction_count".to_owned()),
+                    Value::from(react_count),
+                );
+                if let Some(changed) = changes.fields.get(comment_id) {
+                    let mut before_likes = likes.clone();
+                    let mut before_dislikes = dislikes.clone();
+                    let mut before_reactions = reactions.clone();
+                    for (k, before_val) in changed {
+                        let was_true = matches!(before_val, Some(Value::Bool(true)));
+                        if let Some(uid) = k.strip_prefix("like:")
+                            && !uid.is_empty()
+                        {
+                            if was_true {
+                                before_likes.insert(uid.to_owned());
+                            } else {
+                                before_likes.remove(uid);
+                            }
+                        } else if let Some(uid) = k.strip_prefix("dislike:")
+                            && !uid.is_empty()
+                        {
+                            if was_true {
+                                before_dislikes.insert(uid.to_owned());
+                            } else {
+                                before_dislikes.remove(uid);
+                            }
+                        } else if let Some(rest) = k.strip_prefix("react:")
+                            && let Some((emoji, uid)) = rest.rsplit_once(':')
+                            && !emoji.is_empty()
+                            && !uid.is_empty()
+                        {
+                            if was_true {
+                                before_reactions
+                                    .entry(emoji.to_owned())
+                                    .or_default()
+                                    .insert(uid.to_owned());
+                            } else if let Some(set) = before_reactions.get_mut(emoji) {
+                                set.remove(uid);
+                                if set.is_empty() {
+                                    before_reactions.remove(emoji);
+                                }
+                            }
+                        } else {
+                            let dsl_field = match k.as_str() {
+                                "body" => Some((
+                                    "body",
+                                    before_val.as_ref().and_then(Value::as_str).map(|s| {
+                                        Value::String(planrs_automation::comment_body_plain_text(s))
+                                    }),
+                                )),
+                                "resolved" => Some((
+                                    "resolved",
+                                    Some(Value::Bool(
+                                        before_val
+                                            .as_ref()
+                                            .and_then(Value::as_bool)
+                                            .unwrap_or(false),
+                                    )),
+                                )),
+                                "createdAt" => Some(("created_at", before_val.clone())),
+                                "editedAt" => Some(("edited_at", before_val.clone())),
+                                "replyTo" => Some(("reply_to", before_val.clone())),
+                                "author" => Some(("author", before_val.clone())),
+                                _ => None,
+                            };
+                            if let Some((name, val)) = dsl_field {
+                                previous.insert(
+                                    Location::field(comment_id.clone(), name.to_owned()),
+                                    val,
+                                );
+                            }
+                        }
+                    }
+                    if before_likes != likes {
+                        previous.insert(
+                            Location::field(comment_id.clone(), "likes".to_owned()),
+                            Some(Value::Array(
+                                before_likes.iter().cloned().map(Value::String).collect(),
+                            )),
+                        );
+                        previous.insert(
+                            Location::field(comment_id.clone(), "like_count".to_owned()),
+                            Some(Value::from(before_likes.len())),
+                        );
+                    }
+                    if before_dislikes != dislikes {
+                        previous.insert(
+                            Location::field(comment_id.clone(), "dislikes".to_owned()),
+                            Some(Value::Array(
+                                before_dislikes.iter().cloned().map(Value::String).collect(),
+                            )),
+                        );
+                        previous.insert(
+                            Location::field(comment_id.clone(), "dislike_count".to_owned()),
+                            Some(Value::from(before_dislikes.len())),
+                        );
+                    }
+                    if before_reactions != reactions {
+                        let (before_r_val, before_r_count) = encode_reactions(&before_reactions);
+                        previous.insert(
+                            Location::field(comment_id.clone(), "reactions".to_owned()),
+                            Some(before_r_val),
+                        );
+                        previous.insert(
+                            Location::field(comment_id.clone(), "reaction_count".to_owned()),
+                            Some(Value::from(before_r_count)),
+                        );
+                    }
+                }
+            }
+        }
+
+        // DR-0102 (`FR-AUTO-303`–`306`): synthesize normalized poll config,
+        // option vote aggregates, and before-change snapshots for referenced polls.
+        if !poll_blocks.is_empty() {
+            let txn = self.doc.transact();
+            let entries_view = self.read_entries_view();
+            let this_page = self
+                .automation_page
+                .as_deref()
+                .or_else(|| self.declared_page())
+                .unwrap_or("");
+            let mut option_ids: BTreeSet<String> = BTreeSet::new();
+            for poll_id in &poll_blocks {
+                if let Some(children) = entries_view.get(poll_id) {
+                    for child in children {
+                        if child.block_type == "poll_option" {
+                            option_ids.insert(child.id.clone());
+                        }
+                    }
+                }
+                if let Some(was_children) = changes.inside.get(poll_id) {
+                    for child in was_children {
+                        if child.block_type == "poll_option" {
+                            option_ids.insert(child.id.clone());
+                        }
+                    }
+                }
+            }
+            let mut raw_by_option: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
+            if !option_ids.is_empty() {
+                for (key, value) in self.fields.iter(&txn) {
+                    let (Some((block, field)), yrs::Out::Any(val)) = (split_field_key(key), value)
+                    else {
+                        continue;
+                    };
+                    if option_ids.contains(block)
+                        && let Ok(json_val) = any_to_json(val)
+                    {
+                        raw_by_option
+                            .entry(block.to_owned())
+                            .or_default()
+                            .insert(field.to_owned(), json_val);
+                    }
+                }
+            }
+            let before_props: Option<serde_json::Map<String, Value>> =
+                (!changes.properties.is_empty()).then(|| {
+                    let mut map = props_map.clone();
+                    for (key, old_val) in &changes.properties {
+                        match old_val {
+                            Some(val) => {
+                                map.insert(key.clone(), val.clone());
+                            }
+                            None => {
+                                map.remove(key);
+                            }
+                        }
+                    }
+                    map
+                });
+            let extract_poll_cfg =
+                |record: Option<&Value>,
+                 props: &serde_json::Map<String, Value>,
+                 override_deadline: Option<&str>| {
+                    let poll_cfg = record.and_then(|r| r.get("poll"));
+                    let question = poll_cfg
+                        .and_then(|p| p.get("question"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let multiple = poll_cfg
+                        .and_then(|p| p.get("multiple"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let closed = poll_cfg
+                        .and_then(|p| p.get("closed"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let deadline = if let Some(over) = override_deadline {
+                        (!over.is_empty()).then(|| over.to_owned())
+                    } else if let Some(cfg) = poll_cfg {
+                        match planrs_automation::parse_poll_deadline_source(cfg).0 {
+                            planrs_automation::PollDeadlineSource::Static(ms) => {
+                                planrs_automation::format_poll_deadline_utc(ms)
+                            }
+                            planrs_automation::PollDeadlineSource::Ref {
+                                document_id,
+                                property,
+                            } if !this_page.is_empty()
+                                && document_id.eq_ignore_ascii_case(this_page) =>
+                            {
+                                planrs_automation::resolve_poll_deadline_from_properties(
+                                    props, &property,
+                                )
+                                .and_then(planrs_automation::format_poll_deadline_utc)
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    (question, multiple, closed, deadline)
+                };
+            let build_options_snapshot =
+                |opt_list: &[&str], reverse_changes: bool| -> (Value, i64, Vec<String>) {
+                    let mut opts = Vec::with_capacity(opt_list.len());
+                    let mut total_votes: i64 = 0;
+                    let mut unique_voters: BTreeSet<String> = BTreeSet::new();
+                    for &opt_id in opt_list {
+                        let raw = raw_by_option.get(opt_id);
+                        let mut label = raw
+                            .and_then(|m| m.get("label"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        let mut votes: BTreeSet<String> = BTreeSet::new();
+                        if let Some(map) = raw {
+                            for (k, v) in map {
+                                if v == &Value::Bool(true)
+                                    && let Some(uid) = k.strip_prefix("vote:")
+                                    && !uid.is_empty()
+                                {
+                                    votes.insert(uid.to_owned());
+                                }
+                            }
+                        }
+                        if reverse_changes && let Some(changed) = changes.fields.get(opt_id) {
+                            for (k, before_val) in changed {
+                                if k == "label" {
+                                    before_val
+                                        .as_ref()
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .clone_into(&mut label);
+                                } else if let Some(uid) = k.strip_prefix("vote:")
+                                    && !uid.is_empty()
+                                {
+                                    if matches!(before_val, Some(Value::Bool(true))) {
+                                        votes.insert(uid.to_owned());
+                                    } else {
+                                        votes.remove(uid);
+                                    }
+                                }
+                            }
+                        }
+                        let vote_count = i64::try_from(votes.len()).unwrap_or(i64::MAX);
+                        total_votes = total_votes.saturating_add(vote_count);
+                        unique_voters.extend(votes.iter().cloned());
+                        opts.push(serde_json::json!({
+                            "id": opt_id,
+                            "label": label,
+                            "votes": votes.into_iter().collect::<Vec<_>>(),
+                            "vote_count": vote_count,
+                        }));
+                    }
+                    (
+                        Value::Array(opts),
+                        total_votes,
+                        unique_voters.into_iter().collect(),
+                    )
+                };
+            for poll_id in &poll_blocks {
+                let now_record = self
+                    .page_blocks
+                    .get(&txn, poll_id)
+                    .and_then(|out| match out {
+                        yrs::Out::Any(val) => any_to_json(val).ok(),
+                        _ => None,
+                    });
+                let override_dl = poll_deadline_overrides
+                    .and_then(|m| m.get(poll_id))
+                    .map(String::as_str);
+                let (question, multiple, closed, deadline) =
+                    extract_poll_cfg(now_record.as_ref(), &props_map, override_dl);
+                let now_opt_ids: Vec<&str> = entries_view.get(poll_id).map_or_default(|children| {
+                    children
+                        .iter()
+                        .filter(|c| c.block_type == "poll_option")
+                        .map(|c| c.id.as_str())
+                        .collect()
+                });
+                let (now_options, now_total_votes, now_voters) =
+                    build_options_snapshot(&now_opt_ids, false);
+                let now_voter_count = i64::try_from(now_voters.len()).unwrap_or(i64::MAX);
+                let now_voters_val =
+                    Value::Array(now_voters.iter().cloned().map(Value::String).collect());
+                stored.insert(
+                    Location::field(poll_id.clone(), "question".to_owned()),
+                    Value::String(question.clone()),
+                );
+                stored.insert(
+                    Location::field(poll_id.clone(), "multiple".to_owned()),
+                    Value::Bool(multiple),
+                );
+                if let Some(ref dl) = deadline {
+                    stored.insert(
+                        Location::field(poll_id.clone(), "deadline".to_owned()),
+                        Value::String(dl.clone()),
+                    );
+                }
+                stored.insert(
+                    Location::field(poll_id.clone(), "closed".to_owned()),
+                    Value::Bool(closed),
+                );
+                stored.insert(
+                    Location::field(poll_id.clone(), "total_votes".to_owned()),
+                    Value::from(now_total_votes),
+                );
+                stored.insert(
+                    Location::field(poll_id.clone(), "voter_count".to_owned()),
+                    Value::from(now_voter_count),
+                );
+                stored.insert(
+                    Location::field(poll_id.clone(), "voters".to_owned()),
+                    now_voters_val.clone(),
+                );
+                stored.insert(
+                    Location::field(poll_id.clone(), "options".to_owned()),
+                    now_options.clone(),
+                );
+                let prev_props = before_props.as_ref().unwrap_or(&props_map);
+                if let Some(Some(before_record)) = changes.blocks.get(poll_id) {
+                    let (old_q, old_m, old_c, old_d) =
+                        extract_poll_cfg(Some(before_record), prev_props, None);
+                    if old_q != question {
+                        previous.insert(
+                            Location::field(poll_id.clone(), "question".to_owned()),
+                            Some(Value::String(old_q)),
+                        );
+                    }
+                    if old_m != multiple {
+                        previous.insert(
+                            Location::field(poll_id.clone(), "multiple".to_owned()),
+                            Some(Value::Bool(old_m)),
+                        );
+                    }
+                    if old_c != closed {
+                        previous.insert(
+                            Location::field(poll_id.clone(), "closed".to_owned()),
+                            Some(Value::Bool(old_c)),
+                        );
+                    }
+                    if old_d != deadline {
+                        previous.insert(
+                            Location::field(poll_id.clone(), "deadline".to_owned()),
+                            old_d.map(Value::String),
+                        );
+                    }
+                } else if let Some(ref prev_props) = before_props {
+                    let (_, _, _, old_d) = extract_poll_cfg(now_record.as_ref(), prev_props, None);
+                    if old_d != deadline {
+                        previous.insert(
+                            Location::field(poll_id.clone(), "deadline".to_owned()),
+                            old_d.map(Value::String),
+                        );
+                    }
+                }
+                let options_touched = changes.inside.contains_key(poll_id)
+                    || now_opt_ids
+                        .iter()
+                        .any(|opt_id| changes.fields.contains_key(*opt_id))
+                    || changes.inside.get(poll_id).is_some_and(|was| {
+                        was.iter().any(|c| {
+                            c.block_type == "poll_option" && changes.fields.contains_key(&c.id)
+                        })
+                    });
+                if options_touched {
+                    let was_opt_ids: Vec<&str> = changes.inside.get(poll_id).map_or_else(
+                        || now_opt_ids.clone(),
+                        |children| {
+                            children
+                                .iter()
+                                .filter(|c| c.block_type == "poll_option")
+                                .map(|c| c.id.as_str())
+                                .collect()
+                        },
+                    );
+                    let (was_options, was_total_votes, was_voters) =
+                        build_options_snapshot(&was_opt_ids, true);
+                    let was_voter_count = i64::try_from(was_voters.len()).unwrap_or(i64::MAX);
+                    let was_voters_val =
+                        Value::Array(was_voters.into_iter().map(Value::String).collect());
+                    if was_options != now_options {
+                        previous.insert(
+                            Location::field(poll_id.clone(), "options".to_owned()),
+                            Some(was_options),
+                        );
+                    }
+                    if was_total_votes != now_total_votes {
+                        previous.insert(
+                            Location::field(poll_id.clone(), "total_votes".to_owned()),
+                            Some(Value::from(was_total_votes)),
+                        );
+                    }
+                    if was_voter_count != now_voter_count {
+                        previous.insert(
+                            Location::field(poll_id.clone(), "voter_count".to_owned()),
+                            Some(Value::from(was_voter_count)),
+                        );
+                    }
+                    if was_voters_val != now_voters_val {
+                        previous.insert(
+                            Location::field(poll_id.clone(), "voters".to_owned()),
+                            Some(was_voters_val),
+                        );
+                    }
+                }
+            }
+        }
         Ok((stored, previous))
     }
 
@@ -1229,6 +2205,12 @@ impl CrdtDocument {
     /// rules read their own page's values (DR-0074 package E4a).
     pub fn set_page_id(&mut self, id: &str) {
         self.automation_page = Some(id.to_owned());
+    }
+
+    /// Sets the acting member UUID used as `author` when an automation appends
+    /// a comment on this document (`DR-0102`, `FR-AUTO-300`).
+    pub fn set_actor_id(&mut self, actor: Option<&str>) {
+        self.automation_actor = actor.and_then(planrs_automation::normalize_uuid);
     }
 
     /// The names the app knows the values of its automations by, each
@@ -1390,25 +2372,75 @@ impl CrdtDocument {
                     ))
                 }),
             ValueAt::Block { block } if own => {
-                let kind = self.shown_block_type(&self.doc.transact(), block);
+                let txn = self.doc.transact();
+                let kind = self.shown_block_type(&txn, block);
                 match kind.as_deref() {
                     Some("checklist") => Lookup::Found(planrs_automation::checklist_handle(block)),
                     Some("entry") => Lookup::Found(planrs_automation::entry_handle(block)),
                     Some("table") => {
+                        drop(txn);
                         let inside = self.blocks_inside(block).unwrap_or_default();
                         let columns = Self::columns_from_inside(&inside, None);
                         Lookup::Found(planrs_automation::table_handle(block, &columns))
+                    }
+                    Some("comments") => {
+                        let title = self
+                            .page_blocks
+                            .get(&txn, block)
+                            .and_then(|out| match out {
+                                yrs::Out::Any(val) => any_to_json(val).ok(),
+                                _ => None,
+                            })
+                            .and_then(|val| {
+                                val.get("comments")?
+                                    .get("title")?
+                                    .as_str()
+                                    .map(str::to_owned)
+                            });
+                        Lookup::Found(planrs_automation::comments_handle(block, title.as_deref()))
+                    }
+                    Some("poll") => {
+                        let question = self
+                            .page_blocks
+                            .get(&txn, block)
+                            .and_then(|out| match out {
+                                yrs::Out::Any(val) => any_to_json(val).ok(),
+                                _ => None,
+                            })
+                            .and_then(|val| {
+                                val.get("poll")?
+                                    .get("question")?
+                                    .as_str()
+                                    .map(str::to_owned)
+                            });
+                        Lookup::Found(planrs_automation::poll_handle(block, question.as_deref()))
                     }
                     _ => Lookup::Gone,
                 }
             }
             ValueAt::Field { block, field } if own => {
                 let txn = self.doc.transact();
-                if self.shown_block_type(&txn, block).as_deref() == Some("entry") {
-                    planrs_automation::entry_field_handle(block, field)
-                        .map_or(Lookup::Gone, Lookup::Found)
-                } else {
-                    Lookup::Gone
+                match self.shown_block_type(&txn, block).as_deref() {
+                    Some("entry") => planrs_automation::entry_field_handle(block, field)
+                        .map_or(Lookup::Gone, Lookup::Found),
+                    Some("poll") => {
+                        let question = self
+                            .page_blocks
+                            .get(&txn, block)
+                            .and_then(|out| match out {
+                                yrs::Out::Any(val) => any_to_json(val).ok(),
+                                _ => None,
+                            })
+                            .and_then(|val| {
+                                val.get("poll")?
+                                    .get("question")?
+                                    .as_str()
+                                    .map(str::to_owned)
+                            });
+                        planrs_automation::poll_field_handle(block, field, question.as_deref())
+                            .map_or(Lookup::Gone, Lookup::Found)
+                    }
+                    _ => Lookup::Gone,
                 }
             }
             ValueAt::Row { block, row } if own => {
@@ -1485,6 +2517,22 @@ impl CrdtDocument {
         };
         let shown_types = self.shown_block_types(&self.doc.transact());
         for (variable, handle) in &automation.context {
+            if handle.is_poll_in_page() || handle.is_poll_field_in_page() {
+                if let Some(block) = handle.poll_block() {
+                    match shown_types.get(block).map(String::as_str) {
+                        Some("poll") => {}
+                        None => {
+                            let poll = label(variable, handle);
+                            return Some(format!("its poll ‘{poll}’ is no longer on this page"));
+                        }
+                        Some(_) => {
+                            let poll = label(variable, handle);
+                            return Some(format!("its poll ‘{poll}’ names no poll of this page"));
+                        }
+                    }
+                }
+                continue;
+            }
             let Handle::List {
                 block,
                 in_page: true,
@@ -1493,8 +2541,11 @@ impl CrdtDocument {
             else {
                 continue;
             };
-            let is_table = handle.source_kind() == Some("table");
-            let expected = if is_table { "table" } else { "checklist" };
+            let expected = match handle.source_kind() {
+                Some("table") => "table",
+                Some("comments") => "comments",
+                _ => "checklist",
+            };
             match shown_types.get(block.trim()).map(String::as_str) {
                 Some(kind) if kind == expected => {}
                 None => {
@@ -1512,6 +2563,7 @@ impl CrdtDocument {
         let entries: Vec<(&str, &Handle, bool, String)> = automation
             .context
             .iter()
+            .filter(|(_, handle)| !handle.is_poll_in_page() && !handle.is_poll_field_in_page())
             .flat_map(|(variable, handle)| {
                 let row_handle = matches!(handle.source_kind(), Some("row" | "cell"));
                 handle.slots().into_iter().filter_map(move |(_, slot)| {
@@ -1997,9 +3049,77 @@ impl CrdtDocument {
                 appends: Vec<BlockWrite>,
                 removals: Vec<String>,
             },
+            /// A new comment or 1-level reply appended inside a shown `comments`
+            /// block (`DR-0102`, `FR-AUTO-300`, `FR-COLLAB-088`).
+            AppendComment {
+                parent: String,
+                block: BlockWrite,
+                author: String,
+            },
+            /// Setting or clearing `poll.closed` in `map:blocks` (`DR-0102`,
+            /// `FR-AUTO-303`).
+            PollClosed {
+                block: String,
+                record: Any,
+            },
             Unchanged,
         }
         let refused = |message: String| CrdtError::InvalidAutomation(message);
+        let parse_comment = |val: &Value| -> Result<(String, Option<String>), CrdtError> {
+            let (raw_body, raw_reply_to) = match val {
+                Value::String(text) => (text.as_str(), None),
+                Value::Object(map) => {
+                    let mut body: Option<&str> = None;
+                    let mut reply_to: Option<&str> = None;
+                    for (key, field_val) in map {
+                        match key.as_str() {
+                            "body" => match field_val {
+                                Value::String(text) => body = Some(text.as_str()),
+                                _ => {
+                                    return Err(refused("a comment's 'body' must be text".into()));
+                                }
+                            },
+                            "reply_to" => match field_val {
+                                Value::String(text) => reply_to = Some(text.as_str()),
+                                Value::Null => reply_to = None,
+                                _ => {
+                                    return Err(refused(
+                                        "a comment's 'reply_to' must be text or blank".into(),
+                                    ));
+                                }
+                            },
+                            other => {
+                                return Err(refused(format!("'{other}' is no field of a comment")));
+                            }
+                        }
+                    }
+                    let Some(body) = body else {
+                        return Err(refused("a comment write requires a 'body' field".into()));
+                    };
+                    (body, reply_to)
+                }
+                _ => {
+                    return Err(refused(
+                        "a comment write needs text or { body, reply_to }".into(),
+                    ));
+                }
+            };
+            let body = raw_body.trim();
+            if body.is_empty() {
+                return Err(refused("a comment body cannot be blank".into()));
+            }
+            if body.chars().count() > planrs_automation::MAX_COMMENT_BODY_CHARS {
+                return Err(refused(format!(
+                    "a comment body cannot exceed {} characters",
+                    planrs_automation::MAX_COMMENT_BODY_CHARS
+                )));
+            }
+            let reply_to = raw_reply_to
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            Ok((body.to_owned(), reply_to))
+        };
         let parse_entry = |val: &Value| -> Result<(String, bool), CrdtError> {
             let Value::Object(map) = val else {
                 return Err(refused(
@@ -2041,6 +3161,12 @@ impl CrdtDocument {
             std::collections::HashMap::new();
         let mut table_rows: std::collections::HashMap<String, Vec<String>> =
             std::collections::HashMap::new();
+        let mut comments_by_section: std::collections::HashMap<
+            String,
+            std::collections::HashMap<String, Option<String>>,
+        > = std::collections::HashMap::new();
+        let mut poll_records: std::collections::HashMap<String, serde_json::Map<String, Value>> =
+            std::collections::HashMap::new();
         let mut mutated_entry_labels = std::collections::HashSet::new();
         let by_id = self.reads_properties_by_id();
         // What the run's earlier writes create and remove, so a later write
@@ -2077,11 +3203,184 @@ impl CrdtDocument {
                         };
                         let special_flags = u8::from(write.append_entry)
                             + u8::from(write.replace_checklist)
-                            + u8::from(write.replace_table);
+                            + u8::from(write.replace_table)
+                            + u8::from(write.append_comment)
+                            + u8::from(write.set_poll_closed);
                         if special_flags > 1 {
                             return Err(refused(
-                                "a collection write can use at most one of append, checklist replace, or table replace".into(),
+                                "a block write can use at most one special mode".into(),
                             ));
+                        }
+                        if write.append_comment {
+                            if block_type != "comments" {
+                                return Err(refused(format!(
+                                    "'{block}' is not a comments section of this page"
+                                )));
+                            }
+                            let Some(raw_author) = self.automation_actor.as_deref() else {
+                                return Err(refused(
+                                    "posting a comment requires a signed-in author".into(),
+                                ));
+                            };
+                            let Some(author) = planrs_automation::normalize_uuid(raw_author) else {
+                                return Err(refused(
+                                    "posting a comment requires a valid author user id".into(),
+                                ));
+                            };
+                            let Some(val) = &write.value else {
+                                return Err(refused(
+                                    "a comment write needs text or { body, reply_to }".into(),
+                                ));
+                            };
+                            let (body, raw_reply_to) = parse_comment(val)?;
+                            let section_comments =
+                                comments_by_section.entry(block.clone()).or_insert_with(|| {
+                                    let shown =
+                                        cached_shown.get_or_insert_with(|| self.shown_blocks(&txn));
+                                    let mut map = std::collections::HashMap::new();
+                                    for (_, blk) in &shown.blocks {
+                                        let Some(cid) = page_block_id(blk) else {
+                                            continue;
+                                        };
+                                        if blk.get("type").and_then(Value::as_str)
+                                            != Some("comment")
+                                            || shown.parents.get(cid).map(String::as_str)
+                                                != Some(block.as_str())
+                                        {
+                                            continue;
+                                        }
+                                        let parent_reply = self
+                                            .fields
+                                            .get(&txn, &field_key(cid, "replyTo"))
+                                            .and_then(|out| match out {
+                                                yrs::Out::Any(Any::String(s)) => {
+                                                    let trimmed = s.trim();
+                                                    (!trimmed.is_empty())
+                                                        .then(|| trimmed.to_owned())
+                                                }
+                                                _ => None,
+                                            });
+                                        map.insert(cid.to_owned(), parent_reply);
+                                    }
+                                    map
+                                });
+                            let resolved_reply_to = if let Some(target_id) = raw_reply_to {
+                                if !section_comments.contains_key(&target_id) {
+                                    return Err(refused(
+                                        "reply_to must reference a comment in this comments section"
+                                            .into(),
+                                    ));
+                                }
+                                // FR-COMMENT-016: flatten chained reply_to links
+                                // to the thread's top-level root comment.
+                                let mut current = target_id;
+                                let mut visited = std::collections::HashSet::new();
+                                visited.insert(current.clone());
+                                while let Some(Some(parent_id)) = section_comments.get(&current) {
+                                    if !section_comments.contains_key(parent_id)
+                                        || !visited.insert(parent_id.clone())
+                                    {
+                                        break;
+                                    }
+                                    current.clone_from(parent_id);
+                                }
+                                Some(current)
+                            } else {
+                                None
+                            };
+                            let comment_id =
+                                self.next_entry_id(&txn, now, &mut allocated_entries)?;
+                            let created_at = planrs_automation::format_poll_deadline_utc(now)
+                                .ok_or_else(|| {
+                                    refused("could not format comment timestamp".into())
+                                })?;
+                            let mut comment_obj = serde_json::Map::new();
+                            comment_obj.insert("id".to_owned(), Value::String(comment_id.clone()));
+                            comment_obj
+                                .insert("type".to_owned(), Value::String("comment".to_owned()));
+                            comment_obj.insert("author".to_owned(), Value::String(author.clone()));
+                            comment_obj.insert("body".to_owned(), Value::String(body));
+                            comment_obj.insert("createdAt".to_owned(), Value::String(created_at));
+                            if let Some(ref root_id) = resolved_reply_to {
+                                comment_obj
+                                    .insert("replyTo".to_owned(), Value::String(root_id.clone()));
+                            }
+                            let block_write = Self::stored_page_block(&Value::Object(comment_obj))?;
+                            section_comments.insert(comment_id, resolved_reply_to);
+                            planned.push(Planned::AppendComment {
+                                parent: block.clone(),
+                                block: block_write,
+                                author,
+                            });
+                            continue;
+                        }
+                        if write.set_poll_closed || (block_type == "poll" && name == "closed") {
+                            if block_type != "poll" {
+                                return Err(refused(format!(
+                                    "'{block}' is not a poll of this page"
+                                )));
+                            }
+                            if !name.is_empty() && name != "closed" {
+                                return Err(refused(format!(
+                                    "'{name}' is not a writable field of a poll"
+                                )));
+                            }
+                            let Some(Value::Bool(closed)) = &write.value else {
+                                return Err(refused(
+                                    "a poll's 'closed' must be true or false".into(),
+                                ));
+                            };
+                            let record = match poll_records.entry(block.clone()) {
+                                std::collections::hash_map::Entry::Occupied(entry) => {
+                                    entry.into_mut()
+                                }
+                                std::collections::hash_map::Entry::Vacant(entry) => {
+                                    let Some(yrs::Out::Any(stored)) =
+                                        self.page_blocks.get(&txn, block)
+                                    else {
+                                        return Err(refused(format!(
+                                            "'{block}' is a poll the page no longer shows"
+                                        )));
+                                    };
+                                    let Value::Object(obj) = any_to_json(stored)? else {
+                                        return Err(refused(format!(
+                                            "'{block}' is not a valid poll record"
+                                        )));
+                                    };
+                                    entry.insert(obj)
+                                }
+                            };
+                            let poll_val = record
+                                .entry("poll".to_owned())
+                                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+                            if !poll_val.is_object() {
+                                *poll_val = Value::Object(serde_json::Map::new());
+                            }
+                            let Some(poll_map) = poll_val.as_object_mut() else {
+                                return Err(refused(format!(
+                                    "'{block}' is not a valid poll record"
+                                )));
+                            };
+                            let was_closed = poll_map
+                                .get("closed")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            if was_closed == *closed {
+                                planned.push(Planned::Unchanged);
+                                continue;
+                            }
+                            if *closed {
+                                poll_map.insert("closed".to_owned(), Value::Bool(true));
+                            } else {
+                                poll_map.remove("closed");
+                            }
+                            let any_record = json_to_any(&Value::Object(record.clone()))?;
+                            check_js_integers(&any_record, "a page block")?;
+                            planned.push(Planned::PollClosed {
+                                block: block.clone(),
+                                record: any_record,
+                            });
+                            continue;
                         }
                         if write.append_entry {
                             if block_type != "checklist" {
@@ -2395,6 +3694,33 @@ impl CrdtDocument {
                             }
                             continue;
                         }
+                        if block_type == "comment" {
+                            // DR-0102 (FR-AUTO-300, FR-COMMENT-011): only
+                            // `resolved` is writable on a comment block; `false`
+                            // removes the field rather than storing `false`.
+                            if name != "resolved" {
+                                return Err(refused(format!(
+                                    "'{name}' is not a writable field of a comment"
+                                )));
+                            }
+                            let Some(Value::Bool(resolved)) = &write.value else {
+                                return Err(refused(
+                                    "a comment's 'resolved' must be true or false".into(),
+                                ));
+                            };
+                            let key = field_key(block, "resolved");
+                            if *resolved {
+                                planned.push(Planned::Field(key, Any::Bool(true)));
+                            } else {
+                                planned.push(Planned::RemoveField(key));
+                            }
+                            continue;
+                        }
+                        if block_type == "poll" {
+                            return Err(refused(format!(
+                                "'{name}' is not a writable field of a poll"
+                            )));
+                        }
                         let Some(value) = &write.value else {
                             return Err(refused(format!(
                                 "'{name}' is a field of a block, which is set, never removed"
@@ -2435,10 +3761,13 @@ impl CrdtDocument {
                         planned.push(Planned::Field(field_key(block, &field), value));
                     }
                     (None, None) => {
-                        if write.append_entry || write.replace_checklist || write.replace_table {
-                            return Err(refused(
-                                "a collection write needs a checklist or table block".into(),
-                            ));
+                        if write.append_entry
+                            || write.replace_checklist
+                            || write.replace_table
+                            || write.append_comment
+                            || write.set_poll_closed
+                        {
+                            return Err(refused("a block write needs a target block".into()));
                         }
                         // On a page read by id a name is trimmed as a
                         // property's name is, the system keys' included
@@ -2480,6 +3809,7 @@ impl CrdtDocument {
                 planned,
                 Planned::Label(..)
                     | Planned::AppendEntry { .. }
+                    | Planned::AppendComment { .. }
                     | Planned::ReplaceChecklist { .. }
                     | Planned::ReplaceTable { .. }
             )
@@ -2566,6 +3896,29 @@ impl CrdtDocument {
                             any = true;
                         }
                         any
+                    }
+                    Planned::AppendComment {
+                        parent,
+                        block,
+                        author,
+                    } => {
+                        let id = block.id.clone();
+                        self.write_parent(txn, &id, Some(&parent));
+                        self.write_block(txn, block, None)?;
+                        let registered = matches!(
+                            self.commenters.get(txn, &author),
+                            Some(yrs::Out::Any(Any::Bool(true)))
+                        );
+                        if !registered
+                            && (self.commenters.len(txn) as usize) < crate::MAX_REFERENCES
+                        {
+                            self.commenters
+                                .insert(txn, author.as_str(), Any::Bool(true));
+                        }
+                        true
+                    }
+                    Planned::PollClosed { block, record } => {
+                        self.page_blocks.try_update(txn, block, record)
                     }
                     Planned::Unchanged => false,
                 };

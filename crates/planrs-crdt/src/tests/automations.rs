@@ -985,6 +985,8 @@ fn for_each_writes_the_pages_entries_in_the_changes_update() {
             append_entry: false,
             replace_checklist: false,
             replace_table: false,
+            append_comment: false,
+            set_poll_closed: false,
         };
     let note = write(
         None,
@@ -2191,6 +2193,8 @@ fn automation_replaces_page_checklist_in_place_and_without_looping() {
         append_entry: false,
         replace_checklist: true,
         replace_table: false,
+        append_comment: false,
+        set_poll_closed: false,
     };
     assert_eq!(
         doc.write_automation_properties(&[shrink], NOW + 3000)
@@ -2214,6 +2218,8 @@ fn automation_replaces_page_checklist_in_place_and_without_looping() {
         append_entry: false,
         replace_checklist: true,
         replace_table: false,
+        append_comment: false,
+        set_poll_closed: false,
     };
     assert_eq!(
         doc.write_automation_properties(&[grow], NOW + 4000)
@@ -2234,6 +2240,8 @@ fn automation_replaces_page_checklist_in_place_and_without_looping() {
         append_entry: false,
         replace_checklist: true,
         replace_table: false,
+        append_comment: false,
+        set_poll_closed: false,
     };
     assert_eq!(
         doc.write_automation_properties(&[clear], NOW + 5000)
@@ -2241,4 +2249,880 @@ fn automation_replaces_page_checklist_in_place_and_without_looping() {
         vec![0]
     );
     assert!(doc.blocks_inside(LIST).unwrap().is_empty());
+}
+
+// FR-AUTO-300, FR-AUTO-301, FR-AUTO-302: comments triggers fire for top-level
+// comments, replies, likes, dislikes (including atomic like<->dislike switch),
+// and emoji reactions, while deleting a comment emits no reaction removals.
+#[test]
+fn comments_triggers_fire_on_comment_reply_like_dislike_and_reaction() {
+    const PAGE: &str = "11111111-1111-4111-8111-111111111111";
+    const SECTION: &str = "22222222-2222-4222-8222-222222222222";
+    const C1: &str = "33333333-3333-4333-8333-333333333333";
+    const R1: &str = "44444444-4444-4444-8444-444444444444";
+    const ALICE: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const BOB: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const PROP_LAST: &str = "55555555-5555-4555-8555-555555555555";
+    const PROP_DISLIKE: &str = "66666666-6666-4666-8666-666666666666";
+    const PROP_UNLIKE: &str = "77777777-7777-4777-8777-777777777777";
+    const PROP_REACT: &str = "88888888-8888-4888-8888-888888888888";
+
+    let mut doc = CrdtDocument::new();
+    doc.enable_update_recording();
+    doc.declare_page(PAGE).unwrap();
+    doc.set_page_id(PAGE);
+    doc.create_property(PAGE, "last_event", &json!(""), NOW)
+        .unwrap();
+    doc.create_property(PAGE, "last_reply", &json!(""), NOW)
+        .unwrap();
+    doc.create_property(PAGE, "last_dislike", &json!(""), NOW)
+        .unwrap();
+    doc.create_property(PAGE, "last_unlike", &json!(""), NOW)
+        .unwrap();
+    doc.create_property(PAGE, "last_react", &json!(""), NOW)
+        .unwrap();
+    // Look up actual property ids so Shape-2 value nodes reference them.
+    let prop_id = |doc: &CrdtDocument, name: &str| {
+        doc.properties_by_id()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.name == name)
+            .unwrap()
+            .id
+    };
+    let p_last = prop_id(&doc, "last_event");
+    let p_reply = prop_id(&doc, "last_reply");
+    let p_dislike = prop_id(&doc, "last_dislike");
+    let p_unlike = prop_id(&doc, "last_unlike");
+    let p_react = prop_id(&doc, "last_react");
+    let _ = (PROP_LAST, PROP_DISLIKE, PROP_UNLIKE, PROP_REACT);
+
+    doc.add_block(
+        &json!({ "id": SECTION, "type": "comments", "comments": { "title": "Discussion" } }),
+        None,
+        None,
+    )
+    .unwrap();
+
+    let block_chip = format!(r#"<value block="{SECTION}" doc="{PAGE}"/>"#);
+    let set_prop = |pid: &str, expr: &str| {
+        json!({
+            "kind": "set",
+            "target": { "value": { "doc": PAGE, "property": pid } },
+            "value": format!(r#"<expression v="1">{expr}</expression>"#),
+        })
+    };
+
+    doc.set_automation(
+        "comments_watch",
+        &json!({
+            "name": "Comments Watch",
+            "enabled": true,
+            "rules": [
+                {
+                    "on": format!(r#"<expression v="1">{block_chip}.comment_added</expression>"#),
+                    "then": [set_prop(&p_last, "&quot;comment:&quot; + trigger.author + &quot;:&quot; + trigger.body")]
+                },
+                {
+                    "on": format!(r#"<expression v="1">{block_chip}.reply_added</expression>"#),
+                    "then": [set_prop(&p_reply, "&quot;reply:&quot; + trigger.reply_to + &quot;:&quot; + trigger.body")]
+                },
+                {
+                    "on": format!(r#"<expression v="1">{block_chip}.dislike_added</expression>"#),
+                    "then": [set_prop(&p_dislike, "trigger.kind + &quot;:&quot; + trigger.action + &quot;:&quot; + trigger.user")]
+                },
+                {
+                    "on": format!(r#"<expression v="1">{block_chip}.like_removed</expression>"#),
+                    "then": [set_prop(&p_unlike, "trigger.kind + &quot;:&quot; + trigger.action + &quot;:&quot; + trigger.user")]
+                },
+                {
+                    "on": format!(r#"<expression v="1">{block_chip}.reaction_added</expression>"#),
+                    "then": [set_prop(&p_react, "trigger.kind + &quot;:&quot; + trigger.emoji + &quot;:&quot; + trigger.user")]
+                }
+            ]
+        }),
+    )
+    .unwrap();
+    let _ = doc.take_local_changes();
+
+    // 1. Top-level comment with HTML body triggers comment_added with stripped plain text.
+    doc.add_block(
+        &json!({
+            "id": C1,
+            "type": "comment",
+            "author": ALICE,
+            "body": "<p>Hello <strong>world</strong> &amp; team</p>",
+            "createdAt": "2026-12-12T10:00:00.000Z"
+        }),
+        None,
+        Some(SECTION),
+    )
+    .unwrap();
+    let mut changes = doc.take_local_changes();
+    let runs = doc.run_automations_for(&mut changes, NOW + 100);
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(
+        doc.get_properties().unwrap()["last_event"],
+        json!(format!("comment:{ALICE}:Hello world & team"))
+    );
+
+    // 2. Reply triggers reply_added (not comment_added).
+    doc.add_block(
+        &json!({
+            "id": R1,
+            "type": "comment",
+            "author": BOB,
+            "body": "Sounds good!",
+            "createdAt": "2026-12-12T10:01:00.000Z",
+            "replyTo": C1
+        }),
+        None,
+        Some(SECTION),
+    )
+    .unwrap();
+    let mut changes = doc.take_local_changes();
+    let runs = doc.run_automations_for(&mut changes, NOW + 200);
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(
+        doc.get_properties().unwrap()["last_reply"],
+        json!(format!("reply:{C1}:Sounds good!"))
+    );
+    // Top-level comment_added must NOT have fired for the reply.
+    assert_eq!(
+        doc.get_properties().unwrap()["last_event"],
+        json!(format!("comment:{ALICE}:Hello world & team"))
+    );
+
+    // 3. Add a like, then atomically switch like -> dislike in one transaction.
+    doc.set_block_fields(C1, &json!({ format!("like:{BOB}"): true }))
+        .unwrap();
+    let mut changes = doc.take_local_changes();
+    let _ = doc.run_automations_for(&mut changes, NOW + 300);
+
+    doc.set_block_fields(
+        C1,
+        &json!({
+            format!("like:{BOB}"): null,
+            format!("dislike:{BOB}"): true
+        }),
+    )
+    .unwrap();
+    let mut changes = doc.take_local_changes();
+    let runs = doc.run_automations_for(&mut changes, NOW + 400);
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let props = doc.get_properties().unwrap();
+    assert_eq!(props["last_unlike"], json!(format!("like:removed:{BOB}")));
+    assert_eq!(props["last_dislike"], json!(format!("dislike:added:{BOB}")));
+
+    // 4. Add an emoji reaction.
+    doc.set_block_fields(C1, &json!({ format!("react:🔥:{ALICE}"): true }))
+        .unwrap();
+    let mut changes = doc.take_local_changes();
+    let _ = doc.run_automations_for(&mut changes, NOW + 500);
+    assert_eq!(
+        doc.get_properties().unwrap()["last_react"],
+        json!(format!("reaction:🔥:{ALICE}"))
+    );
+
+    // 5. Deleting a comment that still has dislike/reaction must NOT emit removals.
+    doc.set_property_value(&p_unlike, &json!("sentinel"))
+        .unwrap();
+    let _ = doc.take_local_changes();
+    doc.remove_blocks(&[C1.to_owned()]).unwrap();
+    let mut changes = doc.take_local_changes();
+    let runs = doc.run_automations_for(&mut changes, NOW + 600);
+    assert!(
+        runs.is_empty(),
+        "deleting comment should not fire reaction/like removals: {runs:?}"
+    );
+    assert_eq!(
+        doc.get_properties().unwrap()["last_unlike"],
+        json!("sentinel")
+    );
+}
+
+// FR-AUTO-300, FR-COMMENT-011, FR-COMMENT-014, FR-COMMENT-016, FR-COLLAB-088:
+// posting comments/replies via automation attributes author, flattens replies
+// to root, syncs map:commenters, and toggles resolved (removing on false).
+#[test]
+fn comment_actions_post_flattened_reply_sync_commenters_and_toggle_resolved() {
+    const PAGE: &str = "11111111-1111-4111-8111-111111111112";
+    const SECTION: &str = "22222222-2222-4222-8222-222222222223";
+    const C1: &str = "33333333-3333-4333-8333-333333333334";
+    const R1: &str = "44444444-4444-4444-8444-444444444445";
+    const ALICE: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab";
+    const BOT: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+    let mut doc = CrdtDocument::new();
+    doc.enable_update_recording();
+    doc.declare_page(PAGE).unwrap();
+    doc.set_page_id(PAGE);
+    doc.add_block(
+        &json!({ "id": SECTION, "type": "comments", "comments": { "title": "Notes" } }),
+        None,
+        None,
+    )
+    .unwrap();
+    doc.add_block(
+        &json!({
+            "id": C1,
+            "type": "comment",
+            "author": ALICE,
+            "body": "Root question",
+            "createdAt": "2026-12-12T10:00:00.000Z"
+        }),
+        None,
+        Some(SECTION),
+    )
+    .unwrap();
+    doc.add_block(
+        &json!({
+            "id": R1,
+            "type": "comment",
+            "author": ALICE,
+            "body": "First reply",
+            "createdAt": "2026-12-12T10:01:00.000Z",
+            "replyTo": C1
+        }),
+        None,
+        Some(SECTION),
+    )
+    .unwrap();
+
+    // Without actor id, posting a comment is refused atomically.
+    let append_reply = planrs_automation::Write {
+        document: None,
+        block: Some(SECTION.into()),
+        property: String::new(),
+        value: Some(json!({ "body": "Automated follow-up", "reply_to": R1 })),
+        append_entry: false,
+        replace_checklist: false,
+        replace_table: false,
+        append_comment: true,
+        set_poll_closed: false,
+    };
+    assert!(
+        doc.write_automation_properties(std::slice::from_ref(&append_reply), NOW)
+            .is_err()
+    );
+
+    // With valid UUID actor, reply_to: R1 flattens to root C1 and registers BOT in map:commenters.
+    doc.set_actor_id(Some(BOT));
+    let changed = doc
+        .write_automation_properties(&[append_reply], NOW + 1000)
+        .unwrap();
+    assert_eq!(changed, vec![0]);
+    let inside = doc.blocks_inside(SECTION).unwrap();
+    assert_eq!(inside.len(), 3, "{inside:?}");
+    let posted = &inside[2];
+    assert_eq!(posted["type"], "comment");
+    assert_eq!(posted["author"], BOT);
+    assert_eq!(posted["body"], "Automated follow-up");
+    assert_eq!(
+        posted["replyTo"], C1,
+        "reply to a reply must flatten to root"
+    );
+    assert!(
+        doc.commenters().contains(&BOT.to_owned()),
+        "map:commenters synced"
+    );
+
+    // Set comment.resolved = true, then false (must remove field, not store false).
+    let resolve = planrs_automation::Write {
+        document: None,
+        block: Some(C1.into()),
+        property: "resolved".into(),
+        value: Some(json!(true)),
+        append_entry: false,
+        replace_checklist: false,
+        replace_table: false,
+        append_comment: false,
+        set_poll_closed: false,
+    };
+    assert_eq!(
+        doc.write_automation_properties(&[resolve], NOW + 2000)
+            .unwrap(),
+        vec![0]
+    );
+    assert_eq!(doc.block(C1).unwrap().unwrap()["resolved"], json!(true));
+
+    let unresolve = planrs_automation::Write {
+        document: None,
+        block: Some(C1.into()),
+        property: "resolved".into(),
+        value: Some(json!(false)),
+        append_entry: false,
+        replace_checklist: false,
+        replace_table: false,
+        append_comment: false,
+        set_poll_closed: false,
+    };
+    assert_eq!(
+        doc.write_automation_properties(&[unresolve], NOW + 3000)
+            .unwrap(),
+        vec![0]
+    );
+    assert!(
+        doc.block(C1).unwrap().unwrap().get("resolved").is_none(),
+        "resolved=false must remove the field per FR-COMMENT-011"
+    );
+
+    // Direct write to read-only comment field is refused.
+    let bad_write = planrs_automation::Write {
+        document: None,
+        block: Some(C1.into()),
+        property: "body".into(),
+        value: Some(json!("hijacked")),
+        append_entry: false,
+        replace_checklist: false,
+        replace_table: false,
+        append_comment: false,
+        set_poll_closed: false,
+    };
+    assert!(
+        doc.write_automation_properties(&[bad_write], NOW + 4000)
+            .is_err()
+    );
+}
+
+// FR-AUTO-303, FR-AUTO-304, FR-AUTO-305: poll vote_added/vote_removed (including atomic
+// single-choice switch and option-deletion suppression), poll_closed on
+// false->true only, and Set Poll.closed action without re-triggering.
+#[test]
+fn poll_vote_and_closure_triggers_and_close_reopen_actions() {
+    const PAGE: &str = "11111111-1111-4111-8111-111111111113";
+    const POLL: &str = "22222222-2222-4222-8222-222222222224";
+    const OPT1: &str = "33333333-3333-4333-8333-333333333335";
+    const OPT2: &str = "44444444-4444-4444-8444-444444444446";
+    const ALICE: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaac";
+
+    let mut doc = CrdtDocument::new();
+    doc.enable_update_recording();
+    doc.declare_page(PAGE).unwrap();
+    doc.set_page_id(PAGE);
+    doc.create_property(PAGE, "vote_in", &json!(""), NOW)
+        .unwrap();
+    doc.create_property(PAGE, "vote_out", &json!(""), NOW)
+        .unwrap();
+    doc.create_property(PAGE, "closed_msg", &json!(""), NOW)
+        .unwrap();
+    let prop_id = |doc: &CrdtDocument, name: &str| {
+        doc.properties_by_id()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.name == name)
+            .unwrap()
+            .id
+    };
+    let p_in = prop_id(&doc, "vote_in");
+    let p_out = prop_id(&doc, "vote_out");
+    let p_closed = prop_id(&doc, "closed_msg");
+
+    doc.add_blocks(&[
+        NewBlock {
+            block: json!({ "id": POLL, "type": "poll", "poll": { "question": "Lunch?" } }),
+            parent: None,
+            before: None,
+            label: None,
+        },
+        NewBlock {
+            block: json!({ "id": OPT1, "type": "poll_option", "label": "Pizza" }),
+            parent: Some(POLL.into()),
+            before: None,
+            label: None,
+        },
+        NewBlock {
+            block: json!({ "id": OPT2, "type": "poll_option", "label": "Sushi" }),
+            parent: Some(POLL.into()),
+            before: None,
+            label: None,
+        },
+    ])
+    .unwrap();
+
+    let poll_chip = format!(r#"<value block="{POLL}" doc="{PAGE}"/>"#);
+    let set_prop = |pid: &str, expr: &str| {
+        json!({
+            "kind": "set",
+            "target": { "value": { "doc": PAGE, "property": pid } },
+            "value": format!(r#"<expression v="1">{expr}</expression>"#),
+        })
+    };
+    doc.set_automation(
+        "poll_watch",
+        &json!({
+            "name": "Poll Watch",
+            "enabled": true,
+            "rules": [
+                {
+                    "on": format!(r#"<expression v="1">{poll_chip}.vote_added</expression>"#),
+                    "then": [set_prop(&p_in, "trigger.option_label + &quot;:&quot; + trigger.voter + &quot;:&quot; + text(trigger.total_votes)")]
+                },
+                {
+                    "on": format!(r#"<expression v="1">{poll_chip}.vote_removed</expression>"#),
+                    "then": [set_prop(&p_out, "trigger.option_label + &quot;:&quot; + trigger.voter")]
+                },
+                {
+                    "on": format!(r#"<expression v="1">{poll_chip}.closed</expression>"#),
+                    "then": [set_prop(&p_closed, "trigger.question + &quot;:&quot; + text(trigger.total_votes)")]
+                }
+            ]
+        }),
+    )
+    .unwrap();
+    let _ = doc.take_local_changes();
+
+    // 1. Alice votes Pizza.
+    doc.set_block_fields(OPT1, &json!({ format!("vote:{ALICE}"): true }))
+        .unwrap();
+    let mut changes = doc.take_local_changes();
+    let _ = doc.run_automations_for(&mut changes, NOW + 100);
+    assert_eq!(
+        doc.get_properties().unwrap()["vote_in"],
+        json!(format!("Pizza:{ALICE}:1"))
+    );
+
+    // 2. Single-choice switch Pizza -> Sushi in one transaction fires both vote_added and vote_removed.
+    doc.set_blocks_fields(&[
+        (OPT1.into(), [(format!("vote:{ALICE}"), json!(null))].into()),
+        (OPT2.into(), [(format!("vote:{ALICE}"), json!(true))].into()),
+    ])
+    .unwrap();
+    let mut changes = doc.take_local_changes();
+    let _ = doc.run_automations_for(&mut changes, NOW + 200);
+    let props = doc.get_properties().unwrap();
+    assert_eq!(props["vote_in"], json!(format!("Sushi:{ALICE}:1")));
+    assert_eq!(props["vote_out"], json!(format!("Pizza:{ALICE}")));
+
+    // 3. Deleting an option with votes must NOT fire vote_removed.
+    doc.set_property_value(&p_out, &json!("sentinel")).unwrap();
+    let _ = doc.take_local_changes();
+    doc.remove_blocks(&[OPT2.to_owned()]).unwrap();
+    let mut changes = doc.take_local_changes();
+    let runs = doc.run_automations_for(&mut changes, NOW + 300);
+    assert!(
+        runs.is_empty(),
+        "deleting option must not fire vote_removed: {runs:?}"
+    );
+    assert_eq!(doc.get_properties().unwrap()["vote_out"], json!("sentinel"));
+
+    // 4. Closing poll manually triggers poll_closed; reopening does NOT.
+    doc.patch_block(
+        POLL,
+        &json!({ "poll": { "question": "Lunch?", "closed": true } }),
+    )
+    .unwrap();
+    let mut changes = doc.take_local_changes();
+    let _ = doc.run_automations_for(&mut changes, NOW + 400);
+    assert_eq!(
+        doc.get_properties().unwrap()["closed_msg"],
+        json!("Lunch?:0")
+    );
+
+    doc.set_property_value(&p_closed, &json!("reset")).unwrap();
+    let _ = doc.take_local_changes();
+    doc.patch_block(POLL, &json!({ "poll": { "question": "Lunch?" } }))
+        .unwrap();
+    let mut changes = doc.take_local_changes();
+    let runs = doc.run_automations_for(&mut changes, NOW + 500);
+    assert!(
+        runs.is_empty(),
+        "reopening poll must not fire poll_closed: {runs:?}"
+    );
+
+    // 5. Automation write sets poll.closed = true without re-triggering, then false removes closed key.
+    let close_write = planrs_automation::Write {
+        document: None,
+        block: Some(POLL.into()),
+        property: "closed".into(),
+        value: Some(json!(true)),
+        append_entry: false,
+        replace_checklist: false,
+        replace_table: false,
+        append_comment: false,
+        set_poll_closed: true,
+    };
+    assert_eq!(
+        doc.write_automation_properties(std::slice::from_ref(&close_write), NOW + 600)
+            .unwrap(),
+        vec![0]
+    );
+    assert_eq!(
+        doc.block(POLL).unwrap().unwrap()["poll"]["closed"],
+        json!(true)
+    );
+    // Re-closing is a no-op.
+    assert!(
+        doc.write_automation_properties(&[close_write], NOW + 650)
+            .unwrap()
+            .is_empty()
+    );
+    // Automation writes do not leave local changes to re-trigger poll_closed.
+    assert!(doc.take_local_changes().is_empty());
+
+    let reopen_write = planrs_automation::Write {
+        document: None,
+        block: Some(POLL.into()),
+        property: "closed".into(),
+        value: Some(json!(false)),
+        append_entry: false,
+        replace_checklist: false,
+        replace_table: false,
+        append_comment: false,
+        set_poll_closed: true,
+    };
+    assert_eq!(
+        doc.write_automation_properties(&[reopen_write], NOW + 700)
+            .unwrap(),
+        vec![0]
+    );
+    assert!(
+        doc.block(POLL).unwrap().unwrap()["poll"]
+            .get("closed")
+            .is_none()
+    );
+}
+
+// FR-AUTO-306: poll deadline info parsing (including strict deadlineRef
+// precedence) and server-side run_poll_deadline_automation_with closing poll +
+// posting summary comment attributed to actor_id with PollDeadline trace kind.
+#[test]
+fn poll_deadline_server_run_closes_poll_and_posts_comment() {
+    const PAGE: &str = "11111111-1111-4111-8111-111111111114";
+    const REF_DOC: &str = "99999999-9999-4999-8999-999999999999";
+    const POLL: &str = "22222222-2222-4222-8222-222222222225";
+    const COMMENTS: &str = "33333333-3333-4333-8333-333333333336";
+    const AUTHOR: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+
+    let mut doc = CrdtDocument::new();
+    doc.enable_update_recording();
+    doc.declare_page(PAGE).unwrap();
+    doc.set_page_id(PAGE);
+    doc.add_blocks(&[
+        NewBlock {
+            block: json!({
+                "id": POLL,
+                "type": "poll",
+                "poll": {
+                    "question": "Release date?",
+                    "deadline": "2026-12-10T10:00:00Z",
+                    "deadlineRef": { "$ref": REF_DOC, "property": "launch.cutoff" }
+                }
+            }),
+            parent: None,
+            before: None,
+            label: None,
+        },
+        NewBlock {
+            block: json!({ "id": COMMENTS, "type": "comments", "comments": {} }),
+            parent: None,
+            before: None,
+            label: None,
+        },
+    ])
+    .unwrap();
+
+    // deadlineRef takes strict precedence over static deadline.
+    let (source, closed) = doc.poll_deadline_info(POLL);
+    assert!(!closed);
+    assert_eq!(
+        source,
+        planrs_automation::PollDeadlineSource::Ref {
+            document_id: REF_DOC.to_owned(),
+            property: "launch.cutoff".to_owned(),
+        }
+    );
+
+    let poll_chip = format!(r#"<value block="{POLL}" doc="{PAGE}"/>"#);
+    doc.set_automation(
+        "deadline_auto",
+        &json!({
+            "name": "Close on Deadline",
+            "enabled": true,
+            "rules": [
+                {
+                    "on": format!(r#"<expression v="1">{poll_chip}.deadline</expression>"#),
+                    "then": [
+                        {
+                            "kind": "set",
+                            "target": { "value": { "doc": PAGE, "block": POLL, "field": "closed" } },
+                            "value": r#"<expression v="1">true</expression>"#
+                        },
+                        {
+                            "kind": "append",
+                            "target": { "value": { "doc": PAGE, "block": COMMENTS } },
+                            "value": r#"<expression v="1">&quot;Poll closed at &quot; + trigger.deadline + &quot; (&quot; + trigger.question + &quot;)&quot;</expression>"#
+                        }
+                    ]
+                }
+            ]
+        }),
+    )
+    .unwrap();
+    assert!(doc.has_poll_deadline_triggers());
+
+    let catalog = planrs_automation::plugins::PluginCatalog::default();
+    let answers = PluginAnswers::default();
+    let run = doc
+        .run_poll_deadline_automation_with(
+            "deadline_auto",
+            POLL,
+            "2026-12-12T12:00:00.000Z",
+            Some((REF_DOC, "launch.cutoff")),
+            Some(AUTHOR),
+            NOW + 5000,
+            planrs_automation::Answers {
+                catalog: &catalog,
+                answers: &answers,
+            },
+        )
+        .unwrap();
+    assert!(
+        matches!(run.result, AutomationResult::Rules { .. }),
+        "expected Rules outcome: {run:?}"
+    );
+    assert_eq!(
+        doc.block(POLL).unwrap().unwrap()["poll"]["closed"],
+        json!(true)
+    );
+    let comments = doc.blocks_inside(COMMENTS).unwrap();
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0]["author"], AUTHOR);
+    assert_eq!(
+        comments[0]["body"],
+        "Poll closed at 2026-12-12T12:00:00.000Z (Release date?)"
+    );
+    assert!(doc.commenters().contains(&AUTHOR.to_owned()));
+    let traces = doc.automation_traces();
+    let latest = &traces["deadline_auto"].traces[0];
+    assert_eq!(
+        latest.trigger_kind,
+        planrs_automation::TraceTriggerKind::PollDeadline
+    );
+    assert_eq!(latest.origin, planrs_automation::TraceOrigin::Server);
+
+    // Reopen poll and verify stale claim races return `Skipped` without writing:
+    // (a) linked deadlineRef mismatch (repointed or static claim against ref poll)
+    doc.patch_block(
+        POLL,
+        &json!({
+            "poll": {
+                "question": "Release date?",
+                "closed": false,
+                "deadline": "2026-12-10T10:00:00Z",
+                "deadlineRef": { "$ref": REF_DOC, "property": "launch.cutoff" }
+            }
+        }),
+    )
+    .unwrap();
+    let mismatch = doc
+        .run_poll_deadline_automation_with(
+            "deadline_auto",
+            POLL,
+            "2026-12-12T12:00:00.000Z",
+            Some((REF_DOC, "other_prop")),
+            Some(AUTHOR),
+            NOW + 6000,
+            planrs_automation::Answers {
+                catalog: &catalog,
+                answers: &answers,
+            },
+        )
+        .unwrap();
+    assert!(matches!(mismatch.result, AutomationResult::Skipped { .. }));
+    assert_eq!(
+        doc.block(POLL).unwrap().unwrap()["poll"]["closed"],
+        json!(false)
+    );
+    // (b) static deadline extended to the future after claim returns `Skipped`
+    doc.patch_block(
+        POLL,
+        &json!({
+            "poll": {
+                "question": "Release date?",
+                "closed": false,
+                "deadline": "2035-01-01T00:00:00Z"
+            }
+        }),
+    )
+    .unwrap();
+    let extended = doc
+        .run_poll_deadline_automation_with(
+            "deadline_auto",
+            POLL,
+            "2026-12-12T12:00:00.000Z",
+            None,
+            Some(AUTHOR),
+            NOW + 7000,
+            planrs_automation::Answers {
+                catalog: &catalog,
+                answers: &answers,
+            },
+        )
+        .unwrap();
+    assert!(matches!(extended.result, AutomationResult::Skipped { .. }));
+    assert_eq!(
+        doc.block(POLL).unwrap().unwrap()["poll"]["closed"],
+        json!(false)
+    );
+    // (c) concurrent CRDT delete-vs-edit removing POLL from `page_block_order`
+    // while another replica keeps its `map:blocks` entry still marks `page_blocks_changed`.
+    #[cfg(feature = "server")]
+    {
+        let mut replica_a = CrdtDocument::restore(&doc.encode_state(), &[]).unwrap();
+        let mut replica_b = CrdtDocument::restore(&doc.encode_state(), &[]).unwrap();
+        let _ = replica_a.take_page_blocks_changed();
+        let _ = replica_b.take_page_blocks_changed();
+        let sv_a = replica_a.state_vector();
+        replica_a.remove_block(POLL).unwrap();
+        let del_update = replica_a.encode_state_since(&sv_a);
+        // Applying delete onto replica_b removes POLL from display order and flags `page_blocks_changed`.
+        let _ = replica_b.take_page_blocks_changed();
+        replica_b.apply_update(&del_update).unwrap();
+        assert!(replica_b.take_page_blocks_changed());
+    }
+}
+
+// FR-AUTO-303, FR-AUTO-306: editing a same-page property referenced by
+// `poll.deadlineRef` propagates old and new UTC deadlines to own-page
+// `#Poll › Deadline` change triggers, and marks cross-page `deadlineRef` polls
+// for the device runner when the poll block changes.
+#[test]
+fn same_page_poll_deadline_ref_change_triggers_deadline_watchers() {
+    const PAGE: &str = "11111111-1111-4111-8111-111111111160";
+    const OTHER: &str = "11111111-1111-4111-8111-111111111161";
+    const POLL: &str = "22222222-2222-4222-8222-222222222260";
+    const CROSS_POLL: &str = "22222222-2222-4222-8222-222222222261";
+    const NOW: i64 = 1_765_400_000_000;
+
+    let mut doc = CrdtDocument::new();
+    doc.enable_update_recording();
+    doc.declare_page(PAGE).unwrap();
+    doc.set_page_id(PAGE);
+    let cutoff_id = doc
+        .create_property(
+            PAGE,
+            "cutoff",
+            &json!({ "type": "date", "value": "2030-05-10" }),
+            1,
+        )
+        .unwrap();
+    let log_id = doc
+        .create_property(
+            PAGE,
+            "DeadlineLog",
+            &json!({ "type": "string", "value": "" }),
+            2,
+        )
+        .unwrap();
+    let cross_log_id = doc
+        .create_property(
+            PAGE,
+            "CrossLog",
+            &json!({ "type": "string", "value": "" }),
+            3,
+        )
+        .unwrap();
+    doc.add_blocks(&[
+        NewBlock {
+            block: json!({
+                "id": POLL,
+                "type": "poll",
+                "poll": {
+                    "question": "Same-page deadline?",
+                    "deadlineRef": { "$ref": PAGE, "property": "cutoff" }
+                }
+            }),
+            parent: None,
+            before: None,
+            label: None,
+        },
+        NewBlock {
+            block: json!({
+                "id": CROSS_POLL,
+                "type": "poll",
+                "poll": {
+                    "question": "Cross-page deadline?",
+                    "deadlineRef": { "$ref": OTHER, "property": "cutoff" }
+                }
+            }),
+            parent: None,
+            before: None,
+            label: None,
+        },
+    ])
+    .unwrap();
+
+    let poll_dl = format!(r#"<value block="{POLL}" doc="{PAGE}" field="deadline"/>"#);
+    let poll_dl_old = format!(r#"<value block="{POLL}" doc="{PAGE}" field="deadline" of="old"/>"#);
+    let cross_dl = format!(r#"<value block="{CROSS_POLL}" doc="{PAGE}" field="deadline"/>"#);
+    doc.set_automation(
+        "watch_same_dl",
+        &json!({
+            "name": "Watch Same-Page Ref Deadline",
+            "enabled": true,
+            "rules": [{
+                "on": format!(r#"<expression v="1">{poll_dl}.changed</expression>"#),
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": PAGE, "property": log_id } },
+                    "value": format!(r#"<expression v="1">{poll_dl_old} + &quot;-&gt;&quot; + {poll_dl}</expression>"#)
+                }]
+            }]
+        }),
+    )
+    .unwrap();
+    doc.set_automation(
+        "watch_cross_dl",
+        &json!({
+            "name": "Watch Cross-Page Ref Deadline",
+            "enabled": true,
+            "rules": [{
+                "on": format!(r#"<expression v="1">{cross_dl}.changed</expression>"#),
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": PAGE, "property": cross_log_id } },
+                    "value": format!(r#"<expression v="1">{cross_dl}</expression>"#)
+                }]
+            }]
+        }),
+    )
+    .unwrap();
+    let _ = doc.take_local_changes();
+
+    // 1. Editing the referenced same-page property fires the `#Poll › Deadline` trigger with exact old -> new UTC values.
+    doc.set_property_value(
+        &cutoff_id,
+        &json!({ "type": "date", "value": "2030-05-12" }),
+    )
+    .unwrap();
+    let mut changes = doc.take_local_changes();
+    let runs = doc.run_automations_for(&mut changes, NOW);
+    assert_eq!(runs.len(), 1, "expected watch_same_dl to run: {runs:?}");
+    assert_eq!(runs[0].automation, "watch_same_dl");
+    assert_eq!(
+        doc.get_properties().unwrap()["DeadlineLog"]["value"],
+        json!("2030-05-11T00:00:00.000Z->2030-05-13T00:00:00.000Z")
+    );
+
+    // 2. Patching the cross-page poll block delegates `watch_cross_dl` to the device runner via `changes.automations`.
+    let _ = doc.take_local_changes();
+    doc.patch_block(
+        CROSS_POLL,
+        &json!({
+            "poll": {
+                "question": "Cross-page deadline?",
+                "deadlineRef": { "$ref": OTHER, "property": "cutoff_v2" }
+            }
+        }),
+    )
+    .unwrap();
+    let mut cross_changes = doc.take_local_changes();
+    let cross_runs = doc.run_automations_for(&mut cross_changes, NOW + 1000);
+    assert!(cross_runs.is_empty());
+    assert!(
+        cross_changes.automations.contains("watch_cross_dl"),
+        "expected cross-page deadlineRef poll watcher to be handed to device runner: {:?}",
+        cross_changes.automations
+    );
 }

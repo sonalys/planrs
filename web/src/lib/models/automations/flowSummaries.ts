@@ -12,6 +12,7 @@ import {
   type ConditionOperator,
   effectiveActionTarget,
   effectivePortSlot,
+  exprValueDisplayName,
   findLoopEndNode,
   findLoopStartNode,
   findVariableByAttrs,
@@ -212,8 +213,9 @@ export function nodeSummary(
               : base
           }
           if (e.kind === 'expr') return 'Custom trigger'
+          const hit = values ? findVariableByAttrs(e.attrs, values) : undefined
           const base = values
-            ? `#${findVariableByAttrs(e.attrs, values)?.exprValue.name ?? 'Missing value'}`
+            ? `#${hit ? exprValueDisplayName(hit.exprValue) : 'Missing value'}`
             : 'Value'
           if (e.column) {
             const col =
@@ -223,7 +225,24 @@ export function nodeSummary(
           }
           if (e.field) return `${base}.${e.field} ${e.event}`
           if (e.keys?.length) return `${base}.${e.keys.join('.')} ${e.event}`
-          return `${base} ${e.event}`
+          const eventLabels: Readonly<Record<string, string>> = {
+            comment_added: 'comment added',
+            reply_added: 'reply added',
+            reaction_added: 'reaction added',
+            reaction_removed: 'reaction removed',
+            like_added: 'like added',
+            like_removed: 'like removed',
+            dislike_added: 'dislike added',
+            dislike_removed: 'dislike removed',
+            vote_added: 'vote added',
+            vote_removed: 'vote removed',
+            closed: 'closed',
+            deadline: 'deadline reached',
+          }
+          const evLabel = Object.hasOwn(eventLabels, e.event)
+            ? eventLabels[e.event]
+            : e.event
+          return `${base} ${evLabel}`
         })
         .join(' or ')
     }

@@ -222,6 +222,218 @@ pub fn table_row_handle(row: &str, columns: &[TableColumn]) -> Handle {
     }
 }
 
+/// The fields of a `comment` block inside an own-page `comments` block
+/// (`DR-0102`, `FR-AUTO-300`).
+fn comment_fields(block: Option<&str>) -> BTreeMap<String, Slot> {
+    let slot = |name: &str, value_type: ValueType, item_type: Option<ValueType>| Slot {
+        name: name.to_owned(),
+        document: None,
+        block: block.map(str::to_owned),
+        value_type: Some(value_type),
+        item_type,
+        path: Vec::new(),
+        typed: false,
+    };
+    BTreeMap::from([
+        (
+            "id".to_owned(),
+            slot("_comment_id", ValueType::String, None),
+        ),
+        ("author".to_owned(), slot("author", ValueType::User, None)),
+        ("body".to_owned(), slot("body", ValueType::String, None)),
+        (
+            "created_at".to_owned(),
+            slot("created_at", ValueType::String, None),
+        ),
+        (
+            "edited_at".to_owned(),
+            slot("edited_at", ValueType::String, None),
+        ),
+        (
+            "resolved".to_owned(),
+            slot("resolved", ValueType::Boolean, None),
+        ),
+        (
+            "reply_to".to_owned(),
+            slot("reply_to", ValueType::String, None),
+        ),
+        (
+            "likes".to_owned(),
+            slot("likes", ValueType::List, Some(ValueType::User)),
+        ),
+        (
+            "dislikes".to_owned(),
+            slot("dislikes", ValueType::List, Some(ValueType::User)),
+        ),
+        (
+            "like_count".to_owned(),
+            slot("like_count", ValueType::Integer, None),
+        ),
+        (
+            "dislike_count".to_owned(),
+            slot("dislike_count", ValueType::Integer, None),
+        ),
+        (
+            "reactions".to_owned(),
+            slot("reactions", ValueType::Dict, None),
+        ),
+        (
+            "reaction_count".to_owned(),
+            slot("reaction_count", ValueType::Integer, None),
+        ),
+    ])
+}
+
+/// An own-page `comments` block as a list of its active child `comment` blocks
+/// (`DR-0102`, `FR-AUTO-300`).
+#[must_use]
+pub fn comments_handle(block: &str, title: Option<&str>) -> Handle {
+    let label = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Comments");
+    Handle::List {
+        block: block.to_owned(),
+        in_page: true,
+        fields: comment_fields(None),
+        source: Some(serde_json::json!({
+            "kind": "comments",
+            "label": label,
+            "block": block,
+            "fields": {
+                "id": "ID",
+                "author": "Author",
+                "body": "Body",
+                "created_at": "Created at",
+                "edited_at": "Edited at",
+                "resolved": "Resolved",
+                "reply_to": "Reply to",
+                "likes": "Likes",
+                "dislikes": "Dislikes",
+                "like_count": "Like count",
+                "dislike_count": "Dislike count",
+                "reactions": "Reactions",
+                "reaction_count": "Reaction count",
+            },
+        })),
+    }
+}
+
+/// The fields of an own-page `poll` block (`DR-0102`, `FR-AUTO-303`).
+fn poll_fields(block: &str) -> BTreeMap<String, Slot> {
+    let slot = |name: &str, value_type: ValueType, item_type: Option<ValueType>| Slot {
+        name: name.to_owned(),
+        document: None,
+        block: Some(block.to_owned()),
+        value_type: Some(value_type),
+        item_type,
+        path: Vec::new(),
+        typed: false,
+    };
+    BTreeMap::from([
+        (
+            "question".to_owned(),
+            slot("question", ValueType::String, None),
+        ),
+        (
+            "multiple".to_owned(),
+            slot("multiple", ValueType::Boolean, None),
+        ),
+        (
+            "deadline".to_owned(),
+            slot("deadline", ValueType::String, None),
+        ),
+        (
+            "closed".to_owned(),
+            slot("closed", ValueType::Boolean, None),
+        ),
+        (
+            "total_votes".to_owned(),
+            slot("total_votes", ValueType::Integer, None),
+        ),
+        (
+            "voter_count".to_owned(),
+            slot("voter_count", ValueType::Integer, None),
+        ),
+        (
+            "voters".to_owned(),
+            slot("voters", ValueType::List, Some(ValueType::User)),
+        ),
+        (
+            "options".to_owned(),
+            slot("options", ValueType::List, Some(ValueType::Dict)),
+        ),
+    ])
+}
+
+fn poll_field_display_label(field: &str) -> Option<&'static str> {
+    match field {
+        "question" => Some("Question"),
+        "multiple" => Some("Multiple choice"),
+        "deadline" => Some("Deadline"),
+        "closed" => Some("Closed"),
+        "total_votes" => Some("Total votes"),
+        "voter_count" => Some("Voter count"),
+        "voters" => Some("Voters"),
+        "options" => Some("Options"),
+        _ => None,
+    }
+}
+
+/// An own-page `poll` block as an object of its metadata and vote aggregates
+/// (`DR-0102`, `FR-AUTO-303`).
+#[must_use]
+pub fn poll_handle(block: &str, question: Option<&str>) -> Handle {
+    let label = question
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Poll");
+    Handle::Object {
+        fields: poll_fields(block),
+        source: Some(serde_json::json!({
+            "kind": "poll",
+            "label": label,
+            "block": block,
+            "fields": {
+                "question": "Question",
+                "multiple": "Multiple choice",
+                "deadline": "Deadline",
+                "closed": "Closed",
+                "total_votes": "Total votes",
+                "voter_count": "Voter count",
+                "voters": "Voters",
+                "options": "Options",
+            },
+        })),
+    }
+}
+
+/// One field of an own-page `poll` block (`closed`, `question`, `deadline`,
+/// `total_votes`, `voter_count`, `voters`, `options`, `multiple`; `FR-AUTO-303`).
+#[must_use]
+pub fn poll_field_handle(block: &str, field: &str, question: Option<&str>) -> Option<Handle> {
+    let slot = poll_fields(block).remove(field)?;
+    let field_label = poll_field_display_label(field)?;
+    let poll_label = question
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Poll");
+    Some(Handle::Property {
+        name: slot.name,
+        document: None,
+        block: slot.block,
+        value_type: slot.value_type,
+        item_type: slot.item_type,
+        path: Vec::new(),
+        typed: false,
+        source: Some(serde_json::json!({
+            "kind": "poll_field",
+            "label": format!("{poll_label} › {field_label}"),
+            "block": block,
+        })),
+    })
+}
+
 /// One cell of a row of a table of the page (`FR-AUTO-223`).
 #[must_use]
 pub fn table_cell_handle(row: &str, column: &TableColumn) -> Handle {
@@ -384,6 +596,23 @@ pub(super) fn trigger(event: &Event) -> Trigger {
             trigger: trigger.clone(),
             args: args.clone(),
         },
+        Event::BlockEvent { value, event } => Trigger::BlockEvent {
+            handle: value.clone(),
+            event: *event,
+        },
+        Event::PollDeadline { value } => {
+            let block = match crate::dsl::value_chip(value) {
+                Some(crate::dsl::Address {
+                    at: crate::dsl::At::Block { block },
+                    ..
+                }) => block,
+                _ => String::new(),
+            };
+            Trigger::PollDeadline {
+                handle: value.clone(),
+                block,
+            }
+        }
     }
 }
 

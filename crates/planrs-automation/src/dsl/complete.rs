@@ -804,7 +804,7 @@ fn names(
     let (trigger_ty, trigger_info) = match rule.and_then(|rule| rule.trigger_payload.as_ref()) {
         Some(ty) => (
             ty.clone(),
-            "The typed payload emitted by the plugin trigger that started this rule.",
+            "The typed payload emitted by the trigger that started this rule.",
         ),
         None => (
             builtin(engine::TRIGGER).unwrap_or(Type::Any),

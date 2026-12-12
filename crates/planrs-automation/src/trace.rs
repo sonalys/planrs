@@ -73,6 +73,7 @@ pub enum TraceTriggerKind {
     Schedule,
     Plugin,
     Formula,
+    PollDeadline,
 }
 
 /// Terminal outcome of an execution trace.
@@ -943,6 +944,7 @@ pub fn trigger_kind_for(automation: &Automation, fired: &Fired) -> TraceTriggerK
     match fired {
         Fired::Schedule => TraceTriggerKind::Schedule,
         Fired::Plugin { .. } => TraceTriggerKind::Plugin,
+        Fired::PollDeadline { .. } => TraceTriggerKind::PollDeadline,
         Fired::Rules { .. }
             if !automation.rules.is_empty()
                 && automation.rules.iter().all(|rule| rule.on.is_none()) =>
