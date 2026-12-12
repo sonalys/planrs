@@ -68,8 +68,9 @@ interface MockMapInstance {
   setLayoutProperty: Mock<(id: string, name: string, value: unknown) => void>
   easeTo: Mock<
     (opts: {
-      center: [number, number]
-      zoom: number
+      center?: [number, number]
+      zoom?: number
+      around?: { lat: number; lng: number } | [number, number]
       bearing?: number
       pitch?: number
       duration?: number
@@ -77,12 +78,13 @@ interface MockMapInstance {
   >
   jumpTo: Mock<
     (opts: {
-      center: [number, number]
-      zoom: number
+      center?: [number, number]
+      zoom?: number
       bearing?: number
       pitch?: number
     }) => MockMapInstance
   >
+  unproject: Mock<(point: [number, number]) => { lat: number; lng: number }>
   getCenter: Mock<() => { lat: number; lng: number }>
   getZoom: Mock<() => number>
   resize: Mock<() => MockMapInstance>
@@ -156,8 +158,9 @@ vi.mock('maplibre-gl', () => {
     setLayoutProperty: Mock<(id: string, name: string, value: unknown) => void>
     easeTo: Mock<
       (opts: {
-        center: [number, number]
-        zoom: number
+        center?: [number, number]
+        zoom?: number
+        around?: { lat: number; lng: number } | [number, number]
         bearing?: number
         pitch?: number
         duration?: number
@@ -165,12 +168,13 @@ vi.mock('maplibre-gl', () => {
     >
     jumpTo: Mock<
       (opts: {
-        center: [number, number]
-        zoom: number
+        center?: [number, number]
+        zoom?: number
         bearing?: number
         pitch?: number
       }) => MockMapInstance
     >
+    unproject: Mock<(point: [number, number]) => { lat: number; lng: number }>
     getCenter: Mock<() => { lat: number; lng: number }>
     getZoom: Mock<() => number>
     resize: Mock<() => MockMapInstance>
@@ -233,32 +237,45 @@ vi.mock('maplibre-gl', () => {
       this.setLayoutProperty = vi.fn()
       this.easeTo = vi.fn(
         (opts: {
-          center: [number, number]
-          zoom: number
+          center?: [number, number]
+          zoom?: number
+          around?: { lat: number; lng: number } | [number, number]
           bearing?: number
           pitch?: number
           duration?: number
         }) => {
-          this.center = { lat: opts.center[1], lng: opts.center[0] }
-          this.zoom = opts.zoom
+          if (opts.center) {
+            this.center = { lat: opts.center[1], lng: opts.center[0] }
+          }
+          if (opts.zoom !== undefined) {
+            this.zoom = opts.zoom
+          }
           this.__emit('zoomend')
           return self
         },
       )
       this.jumpTo = vi.fn(
         (opts: {
-          center: [number, number]
-          zoom: number
+          center?: [number, number]
+          zoom?: number
           bearing?: number
           pitch?: number
         }) => {
-          this.center = { lat: opts.center[1], lng: opts.center[0] }
-          this.zoom = opts.zoom
+          if (opts.center) {
+            this.center = { lat: opts.center[1], lng: opts.center[0] }
+          }
+          if (opts.zoom !== undefined) {
+            this.zoom = opts.zoom
+          }
           // Simulate MapLibre emitting zoomend during jumpTo to prove no feedback loop.
           this.__emit('zoomend')
           return self
         },
       )
+      this.unproject = vi.fn(([x, y]: [number, number]) => ({
+        lat: this.center.lat - (y - 160) * 0.0001,
+        lng: this.center.lng + (x - 200) * 0.0001,
+      }))
       this.getCenter = vi.fn(() => this.center)
       this.getZoom = vi.fn(() => this.zoom)
       this.resize = vi.fn(() => self)
@@ -973,6 +990,411 @@ describe('MapBlock', () => {
     for (const match of css.matchAll(/z-index:\s*(\d+)/g)) {
       expect(Number(match[1])).toBeLessThan(30)
     }
+
+    // FR-MAP-018: selected map card mirrors CanvasBlock's accent active border
+    // and halo, suppresses under [data-in-selection], provides forced-colors
+    // Highlight outline fallback, and suppresses stray carets outside inputs.
+    expect(css).toContain('.map-card[data-map-selected]')
+    expect(css).toContain('inset 0 0 0 1px var(--accent)')
+    expect(css).toContain('0 0 0 3px var(--accent-soft)')
+    expect(css).toContain('.page-block-content[data-in-selection] .map-card')
+    expect(css).toContain('outline: 2px solid Highlight')
+    expect(css).toContain('caret-color: transparent')
+    expect(css).toContain('.map-card :is(input, textarea, [contenteditable="true"])')
+    expect(css).toContain('caret-color: auto')
+  })
+
+  // FR-MAP-018: selected active state toggles like CanvasBlock for both online and offline cards.
+  it('toggles selected state on pointer/focus inside online and offline map cards and clears on outside interaction', async () => {
+    const outside = document.createElement('button')
+    outside.textContent = 'Outside'
+    document.body.append(outside)
+    try {
+      const { container, rerender } = render(MapBlock, {
+        map: amsterdam,
+        canWrite: true,
+        networkOnline: true,
+      })
+      await vi.waitFor(() => expect(mockState.maps).toHaveLength(1))
+
+      const card = container.querySelector<HTMLElement>('article.map-card')
+      const header = container.querySelector<HTMLElement>('.map-card-header')
+      const editBtn = screen.getByRole('button', { name: 'Edit location' })
+      if (!card || !header) throw new Error('map card missing')
+
+      expect(card.getAttribute('tabindex')).toBe('-1')
+      expect(card.hasAttribute('data-map-selected')).toBe(false)
+
+      // Clicking header selects card; moving focus within keeps it selected.
+      await fireEvent.pointerDown(header, { pointerType: 'mouse' })
+      expect(card.hasAttribute('data-map-selected')).toBe(true)
+
+      await fireEvent.focusIn(editBtn)
+      await fireEvent.focusOut(header, { relatedTarget: editBtn })
+      expect(card.hasAttribute('data-map-selected')).toBe(true)
+
+      // Focusing an element outside clears selection.
+      await fireEvent.focusOut(editBtn, { relatedTarget: outside })
+      expect(card.hasAttribute('data-map-selected')).toBe(false)
+
+      // Works identically in offline static fallback mode.
+      await rerender({
+        map: amsterdam,
+        canWrite: false,
+        networkOnline: false,
+      })
+      const offlineBody = container.querySelector<HTMLElement>(
+        '.map-card-offline-body',
+      )
+      if (!offlineBody) throw new Error('offline body missing')
+      await fireEvent.pointerDown(offlineBody, { pointerType: 'mouse' })
+      expect(card.hasAttribute('data-map-selected')).toBe(true)
+
+      // Pointerdown outside clears selection even without focusout.
+      await fireEvent.pointerDown(outside, { pointerType: 'mouse' })
+      expect(card.hasAttribute('data-map-selected')).toBe(false)
+    } finally {
+      outside.remove()
+    }
+  })
+
+  // FR-MAP-019: Ctrl/Meta+wheel zooms the interactive map without page zoom; plain scroll leaves scrolling to the page.
+  it('zooms on Ctrl/Meta+wheel with preventDefault while leaving plain scroll and offline cards to the page', async () => {
+    const onChange = vi.fn()
+    const { container, rerender } = render(MapBlock, {
+      map: amsterdam,
+      canWrite: true,
+      networkOnline: true,
+      onChange,
+    })
+
+    await vi.waitFor(() => expect(mockState.maps).toHaveLength(1))
+    const mapInstance = mockState.maps[0]
+    const card = container.querySelector<HTMLElement>('article.map-card')
+    const header = container.querySelector<HTMLElement>('.map-card-header')
+    const canvasHost = container.querySelector<HTMLElement>('.map-card-canvas')
+    if (!mapInstance || !card || !header || !canvasHost) {
+      throw new Error('map elements missing')
+    }
+    canvasHost.getBoundingClientRect = () =>
+      ({ left: 100, top: 50, width: 400, height: 320 }) as DOMRect
+
+    // Unselected plain wheel over map leaves scrolling to the page.
+    const plainUnselected = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      deltaY: -120,
+    })
+    canvasHost.dispatchEvent(plainUnselected)
+    expect(plainUnselected.defaultPrevented).toBe(false)
+    expect(mapInstance.easeTo).not.toHaveBeenCalled()
+
+    // Unselected Ctrl+wheel over header is ignored; over viewport zooms map (matching Canvas).
+    const ctrlHeaderUnselected = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+      deltaY: -120,
+    })
+    header.dispatchEvent(ctrlHeaderUnselected)
+    expect(ctrlHeaderUnselected.defaultPrevented).toBe(false)
+    expect(mapInstance.easeTo).not.toHaveBeenCalled()
+
+    const ctrlViewportUnselected = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+      deltaY: -200,
+      clientX: 250,
+      clientY: 170,
+    })
+    canvasHost.dispatchEvent(ctrlViewportUnselected)
+    expect(ctrlViewportUnselected.defaultPrevented).toBe(true)
+    expect(mapInstance.unproject).toHaveBeenCalledWith([150, 120])
+    expect(mapInstance.easeTo).toHaveBeenCalledWith({
+      zoom: 13.5,
+      around: {
+        lat: expect.closeTo(52.3742, 5),
+        lng: expect.closeTo(4.8902, 5),
+      },
+      duration: 0,
+    })
+
+    // Ctrl+wheel on a Text node inside the viewport while unselected still zooms.
+    mapInstance.easeTo.mockClear()
+    const viewportTextHost = document.createElement('span')
+    const viewportTextNode = document.createTextNode('Attribution')
+    viewportTextHost.append(viewportTextNode)
+    canvasHost.append(viewportTextHost)
+    const ctrlViewportTextUnselected = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+      deltaY: -120,
+      clientX: 250,
+      clientY: 170,
+    })
+    viewportTextNode.dispatchEvent(ctrlViewportTextUnselected)
+    expect(ctrlViewportTextUnselected.defaultPrevented).toBe(true)
+    expect(mapInstance.easeTo).toHaveBeenCalledTimes(1)
+    viewportTextHost.remove()
+    mapInstance.zoom = 13.5
+
+    mapInstance.easeTo.mockClear()
+
+    // Select the map card: plain scroll STILL scrolls the page, Ctrl+wheel zooms even on header.
+    await fireEvent.pointerDown(card, { pointerType: 'mouse' })
+    expect(card.hasAttribute('data-map-selected')).toBe(true)
+
+    const plainSelected = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      deltaY: 120,
+    })
+    canvasHost.dispatchEvent(plainSelected)
+    expect(plainSelected.defaultPrevented).toBe(false)
+    expect(mapInstance.easeTo).not.toHaveBeenCalled()
+
+    // Meta+wheel on selected header zooms around viewport center (no around point).
+    const metaHeaderSelected = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      metaKey: true,
+      deltaMode: 1, // Firefox line mode: -3 * 32 = -96 -> +0.24 zoom
+      deltaY: -3,
+    })
+    header.dispatchEvent(metaHeaderSelected)
+    expect(metaHeaderSelected.defaultPrevented).toBe(true)
+    expect(mapInstance.easeTo).toHaveBeenCalledWith({
+      zoom: expect.closeTo(13.74, 4),
+      duration: 0,
+    })
+    expect(onChange).toHaveBeenCalledWith({
+      lat: 52.3702,
+      lng: 4.8952,
+      zoom: 14,
+      height: 320,
+      label: 'Amsterdam Centraal',
+    })
+
+    // At MAX_MAP_ZOOM boundary, Ctrl+wheel still cancels browser page zoom without extra easeTo.
+    mapInstance.easeTo.mockClear()
+    mapInstance.zoom = 19
+    const atMaxWheel = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+      deltaY: -200,
+    })
+    canvasHost.dispatchEvent(atMaxWheel)
+    expect(atMaxWheel.defaultPrevented).toBe(true)
+    expect(mapInstance.easeTo).not.toHaveBeenCalled()
+
+    // Ctrl+wheel inside open inline location editor (both element and Text node targets) is not intercepted.
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit location' }))
+    const locationInput = screen.getByLabelText('Location or map URL')
+    const editorWheel = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+      deltaY: -120,
+    })
+    locationInput.dispatchEvent(editorWheel)
+    expect(editorWheel.defaultPrevented).toBe(false)
+
+    const editorLabel = container.querySelector('.map-card-editor label')
+    const editorTextNode = editorLabel?.firstChild
+    if (!editorTextNode || editorTextNode.nodeType !== Node.TEXT_NODE) {
+      throw new Error('editor label text node missing')
+    }
+    const editorTextWheel = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+      deltaY: -120,
+    })
+    editorTextNode.dispatchEvent(editorTextWheel)
+    expect(editorTextWheel.defaultPrevented).toBe(false)
+    expect(mapInstance.easeTo).not.toHaveBeenCalled()
+
+    // Offline fallback card never intercepts Ctrl+wheel.
+    await rerender({
+      map: amsterdam,
+      canWrite: false,
+      networkOnline: false,
+      onChange,
+    })
+    const offlineWheel = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+      deltaY: -120,
+    })
+    card.dispatchEvent(offlineWheel)
+    expect(offlineWheel.defaultPrevented).toBe(false)
+  })
+
+  // FR-MAP-020: zooming after panning away from the pin never re-centers onto the pin.
+  it('preserves a panned viewport center when zooming in or out without snapping back to the pin', async () => {
+    const onChange = vi.fn()
+    const { rerender } = render(MapBlock, {
+      map: amsterdam,
+      canWrite: true,
+      networkOnline: true,
+      onChange,
+    })
+
+    await vi.waitFor(() => expect(mockState.maps).toHaveLength(1))
+    const mapInstance = mockState.maps[0]
+    if (!mapInstance) throw new Error('MapLibre not mounted')
+
+    // Simulate user panning the viewport away from Amsterdam pin to Rotterdam.
+    const pannedCenter = { lat: 51.9244, lng: 4.4777 }
+    mapInstance.center = { ...pannedCenter }
+
+    // User zooms in via +/- or Ctrl+scroll (fractional zoom 13.6 -> rounds to 14).
+    mapInstance.zoom = 13.6
+    mapInstance.__emit('zoomend')
+    expect(onChange).toHaveBeenCalledWith({
+      lat: amsterdam.lat,
+      lng: amsterdam.lng,
+      zoom: 14,
+      height: 320,
+      label: 'Amsterdam Centraal',
+    })
+
+    // Parent echoes persisted zoom prop back to MapBlock: must NOT call jumpTo or snap to pin!
+    await rerender({
+      map: { ...amsterdam, zoom: 14 },
+      canWrite: true,
+      networkOnline: true,
+      onChange,
+    })
+    expect(mapInstance.jumpTo).not.toHaveBeenCalled()
+    expect(mapInstance.center).toEqual(pannedCenter)
+    expect(mapInstance.zoom).toBe(13.6)
+
+    // Changing only the label while panned also preserves the panned viewport center.
+    await rerender({
+      map: { ...amsterdam, zoom: 14, label: 'Renamed' },
+      canWrite: true,
+      networkOnline: true,
+      onChange,
+    })
+    expect(mapInstance.jumpTo).not.toHaveBeenCalled()
+    expect(mapInstance.center).toEqual(pannedCenter)
+
+    // An external zoom-only update (e.g. remote collaborator or inline editor zoom)
+    // updates zoom without resetting the panned center onto the pin.
+    await rerender({
+      map: { ...amsterdam, zoom: 11, label: 'Renamed' },
+      canWrite: true,
+      networkOnline: true,
+      onChange,
+    })
+    expect(mapInstance.jumpTo).toHaveBeenCalledWith({ zoom: 11 })
+    expect(mapInstance.center).toEqual(pannedCenter)
+
+    // Explicit Recenter map on pin still recenters onto the pin coordinates.
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Recenter map on pin' }),
+    )
+    expect(mapInstance.easeTo).toHaveBeenCalledWith({
+      center: [amsterdam.lng, amsterdam.lat],
+      zoom: 11,
+      bearing: 0,
+      pitch: 0,
+      duration: 250,
+    })
+  })
+
+  // FR-MAP-020: rapid/async multi-step zoom commits before props echo back never yank zoom via jumpTo.
+  it('ignores queued intermediate zoom echoes during rapid async zoom bursts without yanking the camera', async () => {
+    const onChange = vi.fn()
+    const { rerender } = render(MapBlock, {
+      map: amsterdam,
+      canWrite: true,
+      networkOnline: true,
+      onChange,
+    })
+
+    await vi.waitFor(() => expect(mockState.maps).toHaveLength(1))
+    const mapInstance = mockState.maps[0]
+    if (!mapInstance) throw new Error('MapLibre not mounted')
+
+    const pannedCenter = { lat: 51.9244, lng: 4.4777 }
+    mapInstance.center = { ...pannedCenter }
+
+    // Burst 1: zoom 13.0 -> 13.6 (commits 14), then 13.6 -> 14.6 (commits 15) before parent echoes.
+    mapInstance.zoom = 13.6
+    mapInstance.__emit('zoomend')
+    mapInstance.zoom = 14.6
+    mapInstance.__emit('zoomend')
+    expect(onChange).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ zoom: 14 }),
+    )
+    expect(onChange).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ zoom: 15 }),
+    )
+
+    // Intermediate echo (14) and final echo (15) arrive asynchronously: neither calls jumpTo.
+    await rerender({
+      map: { ...amsterdam, zoom: 14 },
+      canWrite: true,
+      networkOnline: true,
+      onChange,
+    })
+    expect(mapInstance.jumpTo).not.toHaveBeenCalled()
+    expect(mapInstance.zoom).toBe(14.6)
+    expect(mapInstance.center).toEqual(pannedCenter)
+
+    await rerender({
+      map: { ...amsterdam, zoom: 15 },
+      canWrite: true,
+      networkOnline: true,
+      onChange,
+    })
+    expect(mapInstance.jumpTo).not.toHaveBeenCalled()
+    expect(mapInstance.zoom).toBe(14.6)
+    expect(mapInstance.center).toEqual(pannedCenter)
+
+    // Burst 2: zoom 14.6 -> 15.6 (commits 16), then nudge back 15.6 -> 15.4 (rounds to activeConfig.zoom=15).
+    // The in-flight echo for 16 must still be recognized as local and not jump the camera to 16.
+    mapInstance.zoom = 15.6
+    mapInstance.__emit('zoomend')
+    mapInstance.zoom = 15.4
+    mapInstance.__emit('zoomend')
+    await rerender({
+      map: { ...amsterdam, zoom: 16 },
+      canWrite: true,
+      networkOnline: true,
+      onChange,
+    })
+    expect(mapInstance.jumpTo).not.toHaveBeenCalled()
+    expect(mapInstance.zoom).toBe(15.4)
+    expect(mapInstance.center).toEqual(pannedCenter)
+
+    // Without an onChange handler, zoomend must not enqueue false local echoes,
+    // so a subsequent external prop zoom update still calls jumpTo({ zoom }).
+    await rerender({
+      map: { ...amsterdam, zoom: 16 },
+      canWrite: true,
+      networkOnline: true,
+      onChange: undefined,
+    })
+    mapInstance.zoom = 17.2
+    mapInstance.__emit('zoomend')
+    mapInstance.zoom = 15.8
+    await rerender({
+      map: { ...amsterdam, zoom: 17 },
+      canWrite: true,
+      networkOnline: true,
+      onChange: undefined,
+    })
+    expect(mapInstance.jumpTo).toHaveBeenCalledWith({ zoom: 17 })
+    expect(mapInstance.center).toEqual(pannedCenter)
   })
 
   // FR-MAP-013, FR-MAP-015, FR-MAP-016: linked location references from page coordinates properties.

@@ -1,9 +1,10 @@
-/* FR-MAP-001–FR-MAP-012 (DR-0099): Map card opaque block.
-   Container-query responsive header/editor, native MapLibre GL + OpenFreeMap
-   vector styling (light/dark), token-themed MapLibre controls, and stacking
-   isolated below --z-menu (30). */
+/* FR-MAP-001–FR-MAP-020 (DR-0099): Map card opaque block.
+   Container-query responsive header/editor, canvas-matched active selection
+   frame, native MapLibre GL + OpenFreeMap vector styling (light/dark),
+   token-themed MapLibre controls, and stacking isolated below --z-menu (30). */
 
 .map-card {
+  position: relative;
   container-type: inline-size;
   display: flex;
   flex-direction: column;
@@ -12,9 +13,50 @@
   border-radius: var(--radius-lg);
   background: var(--surface);
   color: var(--text);
+  caret-color: transparent;
   font-family: var(--sans);
   font-size: var(--text-base);
   line-height: 1.4;
+}
+
+.map-card :is(input, textarea, [contenteditable="true"]) {
+  caret-color: auto;
+}
+
+/* FR-MAP-018, FR-SECTION-143: selected map card matches CanvasBlock's entered
+   accent frame and soft halo across online and offline views, while deferring
+   to the page selection tint when covered by [data-in-selection]. */
+.map-card:focus {
+  outline: none;
+}
+
+.map-card[data-map-selected],
+.page-block-content:not([data-in-selection]) > .map-card[data-map-selected] {
+  border-color: var(--accent);
+  box-shadow:
+    inset 0 0 0 1px var(--accent),
+    0 0 0 3px var(--accent-soft);
+}
+
+.map-card[data-map-selected]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 16;
+  border-radius: calc(var(--radius-lg) - 1px);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  pointer-events: none;
+}
+
+.page-block-content[data-in-selection] .map-card,
+.page-block-content[data-in-selection] .map-card[data-map-selected] {
+  border-color: var(--border);
+  outline: none;
+  box-shadow: none;
+}
+
+.page-block-content[data-in-selection] .map-card[data-map-selected]::after {
+  display: none;
 }
 
 .map-card-header {
@@ -138,6 +180,8 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .map-card-copy-wrap {
@@ -209,6 +253,8 @@
   translate: -50% 0;
   opacity: 0;
   pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
   transition: opacity 120ms ease;
 }
 
@@ -318,6 +364,15 @@
   background: var(--surface);
   color: var(--text);
   font-family: var(--sans);
+}
+
+.map-card .maplibregl-canvas:focus {
+  outline: none;
+}
+
+.map-card .maplibregl-canvas:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 /* Cap all MapLibre controls and overlays strictly below --z-menu (30). */
@@ -550,8 +605,21 @@
 }
 
 @media (forced-colors: active) {
+  .map-card[data-map-selected],
+  .page-block-content:not([data-in-selection]) > .map-card[data-map-selected] {
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+    box-shadow: none;
+  }
+
+  .map-card[data-map-selected]::after {
+    display: none;
+  }
+
   .map-card-icon-btn:focus-visible,
   .map-card-source-link:focus-visible,
+  .map-card .maplibregl-canvas:focus-visible,
   .map-card .maplibregl-ctrl-group button:focus-visible,
   .map-card .maplibregl-ctrl-attrib-button:focus-visible {
     outline-color: Highlight;

@@ -99,6 +99,10 @@
   const LIGHT_STYLE_URL = 'https://tiles.openfreemap.org/styles/bright'
   const DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/fiord'
   const SVG_NS = 'http://www.w3.org/2000/svg'
+  const WHEEL_LINE_HEIGHT_PX = 32
+  const WHEEL_PAGE_HEIGHT_PX = 400
+  const WHEEL_ZOOM_SENSITIVITY = 0.0025
+  const MAX_WHEEL_ZOOM_DELTA = 1.5
 
   function isDarkThemeActive(): boolean {
     if (typeof document !== 'undefined') {
@@ -338,6 +342,8 @@
   const fallbackBannerIcon = $derived<'cloud-off' | 'alert-circle'>(
     linkedStatus === 'offline' || !isOnline ? 'cloud-off' : 'alert-circle',
   )
+  let cardEl = $state<HTMLElement | null>(null)
+  let selected = $state(false)
   let mapContainer = $state<HTMLDivElement | null>(null)
   let mapReady = $state(false)
   let webglUnavailable = $state(false)
@@ -374,6 +380,122 @@
   let mapMarker: MapLibreMarker | null = null
   let appliedStyleUrl: string | null = null
   let syncingFromProps = false
+  let lastSyncedCenter: { lat: number; lng: number } | null = null
+  let lastSyncedZoom: number | null = null
+  let pendingCommittedZooms: number[] = []
+
+  function normalizeWheelDeltaY(event: WheelEvent): number {
+    if (event.deltaMode === 1) return event.deltaY * WHEEL_LINE_HEIGHT_PX
+    if (event.deltaMode === 2) return event.deltaY * WHEEL_PAGE_HEIGHT_PX
+    return event.deltaY
+  }
+
+  // FR-MAP-019: match CanvasBlock's wheel model — leave plain scroll to the
+  // page, and on Ctrl/Meta+scroll cancel browser page zoom and smoothly zoom
+  // the interactive map around the cursor (or viewport center on card chrome).
+  function handleCardWheel(event: WheelEvent): void {
+    if (!(event.ctrlKey || event.metaKey)) return
+    const instance = mapInstance
+    if (!instance || !canRenderInteractiveMap) return
+    const target =
+      event.target instanceof Element
+        ? event.target
+        : event.target instanceof Node
+          ? event.target.parentElement
+          : null
+    if (target?.closest('.map-card-editor')) return
+    const inViewport = Boolean(
+      target?.closest('.map-card-viewport') ||
+        (mapContainer && target && mapContainer.contains(target)),
+    )
+    if (!selected && !inViewport) return
+
+    event.preventDefault()
+
+    const normalizedDelta = normalizeWheelDeltaY(event)
+    if (!Number.isFinite(normalizedDelta) || normalizedDelta === 0) return
+
+    const currentZoom = instance.getZoom()
+    const rawDelta = -normalizedDelta * WHEEL_ZOOM_SENSITIVITY
+    const zoomDelta = Math.max(
+      -MAX_WHEEL_ZOOM_DELTA,
+      Math.min(MAX_WHEEL_ZOOM_DELTA, rawDelta),
+    )
+    const nextZoom = Math.min(
+      MAX_MAP_ZOOM,
+      Math.max(MIN_MAP_ZOOM, currentZoom + zoomDelta),
+    )
+    if (Math.abs(nextZoom - currentZoom) < 1e-6) return
+
+    let around: ReturnType<MapLibreMap['unproject']> | undefined
+    if (
+      inViewport &&
+      mapContainer &&
+      typeof instance.unproject === 'function'
+    ) {
+      const rect = mapContainer.getBoundingClientRect()
+      if (rect.width > 0 && rect.height > 0) {
+        const x = event.clientX - rect.left
+        const y = event.clientY - rect.top
+        if (x >= 0 && x <= rect.width && y >= 0 && y <= rect.height) {
+          around = instance.unproject([x, y])
+        }
+      }
+    }
+
+    if (typeof instance.easeTo === 'function') {
+      instance.easeTo({
+        zoom: nextZoom,
+        ...(around ? { around } : {}),
+        duration: 0,
+      })
+    } else {
+      instance.jumpTo({ zoom: nextZoom })
+    }
+  }
+
+  // A wheel listener that cancels browser page zoom must be registered as
+  // non-passive, which a Svelte `onwheel` attribute does not guarantee.
+  function wheelAction(node: HTMLElement) {
+    node.addEventListener('wheel', handleCardWheel, { passive: false })
+    return {
+      destroy: () => node.removeEventListener('wheel', handleCardWheel),
+    }
+  }
+
+  // FR-MAP-018: track card selection matching CanvasBlock's active frame.
+  function handleCardPointerDownCapture(event: PointerEvent): void {
+    if (event.pointerType !== 'touch') {
+      selected = true
+    }
+  }
+
+  function handleCardPointerUp(event: PointerEvent): void {
+    if (event.pointerType === 'touch') {
+      selected = true
+    }
+  }
+
+  function handleCardFocusIn(): void {
+    selected = true
+  }
+
+  function handleCardFocusOut(event: FocusEvent): void {
+    const next = event.relatedTarget
+    if (next instanceof Node && cardEl?.contains(next)) return
+    if (next instanceof Node) {
+      selected = false
+      return
+    }
+    // Inner controls such as SearchPicker briefly replace focus before focusing
+    // their input; confirm focus actually left the card on the next microtask.
+    queueMicrotask(() => {
+      if (!cardEl) return
+      const active = document.activeElement
+      if (active instanceof Node && cardEl.contains(active)) return
+      if (!editing) selected = false
+    })
+  }
 
   const pageSearchOptions = $derived<SearchOption[]>(
     (linkOptions ?? []).map((option) => ({
@@ -439,8 +561,8 @@
       label?: string | undefined
       ref?: MapLocationReference | undefined
     },
-  ): void {
-    if (!isWritable || !onChange) return
+  ): boolean {
+    if (!isWritable || !onChange) return false
     const nextLat = roundCoordinate(clampLat(patch.lat ?? activeConfig.lat))
     const nextLng = roundCoordinate(wrapLng(patch.lng ?? activeConfig.lng))
     const nextZoom = clampMapZoom(patch.zoom ?? activeConfig.zoom)
@@ -456,8 +578,9 @@
       ...(nextLabel !== undefined ? { label: nextLabel } : {}),
       ...(nextRef !== undefined ? { ref: { ...nextRef } } : {}),
     }
-    if (parsedMap && sameConfig(next, activeConfig)) return
+    if (parsedMap && sameConfig(next, activeConfig)) return false
     onChange(next)
+    return true
   }
 
   // Close inline editor automatically if write permission is revoked.
@@ -485,6 +608,21 @@
     document.addEventListener('keydown', handleEscape)
     return () => {
       document.removeEventListener('keydown', handleEscape)
+    }
+  })
+
+  // FR-MAP-018: clear selected state when pointer interaction lands outside
+  // the map card (even if focus did not leave via focusout).
+  $effect(() => {
+    if (!selected || typeof document === 'undefined') return
+    const handleOutsidePointerDown = (event: PointerEvent): void => {
+      const target = event.target
+      if (target instanceof Node && cardEl?.contains(target)) return
+      selected = false
+    }
+    document.addEventListener('pointerdown', handleOutsidePointerDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsidePointerDown, true)
     }
   })
 
@@ -639,8 +777,13 @@
         instance.on('zoomend', () => {
           if (!isWritable || syncingFromProps) return
           const nextZoom = clampMapZoom(Math.round(instance.getZoom()))
-          if (nextZoom !== activeConfig.zoom) {
-            commitChange({ zoom: nextZoom })
+          if (nextZoom !== activeConfig.zoom && commitChange({ zoom: nextZoom })) {
+            if (pendingCommittedZooms.at(-1) !== nextZoom) {
+              pendingCommittedZooms.push(nextZoom)
+              if (pendingCommittedZooms.length > 16) {
+                pendingCommittedZooms.shift()
+              }
+            }
           }
         })
 
@@ -648,6 +791,9 @@
         mapInstance = instance
         mapMarker = marker
         appliedStyleUrl = initialStyle
+        lastSyncedCenter = { lat: initial.lat, lng: initial.lng }
+        lastSyncedZoom = initial.zoom
+        pendingCommittedZooms = []
         mapReady = true
         webglUnavailable = false
       })
@@ -662,6 +808,9 @@
       cancelled = true
       mapReady = false
       appliedStyleUrl = null
+      lastSyncedCenter = null
+      lastSyncedZoom = null
+      pendingCommittedZooms = []
       if (mountedMap) {
         mountedMap.remove()
       }
@@ -682,7 +831,8 @@
   })
 
   // Keep mounted MapLibre camera, marker position, and draggability synced to
-  // props (and live linked reference updates) without emitting feedback loops.
+  // props (and live linked reference updates) without emitting feedback loops
+  // or snapping a panned viewport back to the pin on zoom changes (FR-MAP-020).
   $effect(() => {
     if (!mapReady || !mapInstance || !mapMarker) return
     const { lat, lng, zoom, height, label } = activeConfig
@@ -707,20 +857,52 @@
       )
     }
 
-    const currentCenter = mapInstance.getCenter()
-    const currentZoom = mapInstance.getZoom()
-    const centerChanged =
-      !currentCenter ||
-      Math.abs(currentCenter.lat - lat) > 1e-6 ||
-      Math.abs(currentCenter.lng - lng) > 1e-6
-    const zoomChanged = Math.round(currentZoom) !== zoom
+    const centerPropChanged =
+      !lastSyncedCenter ||
+      Math.abs(lastSyncedCenter.lat - lat) > 1e-6 ||
+      Math.abs(lastSyncedCenter.lng - lng) > 1e-6
+    const zoomPropChanged = lastSyncedZoom === null || lastSyncedZoom !== zoom
+    let echoedLocalZoom = false
+    if (centerPropChanged) {
+      pendingCommittedZooms = []
+    } else if (zoomPropChanged) {
+      const matchIndex = pendingCommittedZooms.indexOf(zoom)
+      if (matchIndex !== -1) {
+        pendingCommittedZooms.splice(0, matchIndex + 1)
+        echoedLocalZoom = true
+      } else {
+        pendingCommittedZooms = []
+      }
+    }
 
-    if (centerChanged || zoomChanged) {
-      syncingFromProps = true
-      try {
-        mapInstance.jumpTo({ center: [lng, lat], zoom })
-      } finally {
-        syncingFromProps = false
+    lastSyncedCenter = { lat, lng }
+    lastSyncedZoom = zoom
+
+    if (centerPropChanged || (zoomPropChanged && !echoedLocalZoom)) {
+      const currentCenter = mapInstance.getCenter()
+      const currentZoom = mapInstance.getZoom()
+      const needsCenter =
+        centerPropChanged &&
+        (!currentCenter ||
+          Math.abs(currentCenter.lat - lat) > 1e-6 ||
+          Math.abs(currentCenter.lng - lng) > 1e-6)
+      const needsZoom =
+        zoomPropChanged && !echoedLocalZoom && Math.round(currentZoom) !== zoom
+
+      if (needsCenter) {
+        syncingFromProps = true
+        try {
+          mapInstance.jumpTo({ center: [lng, lat], zoom })
+        } finally {
+          syncingFromProps = false
+        }
+      } else if (needsZoom) {
+        syncingFromProps = true
+        try {
+          mapInstance.jumpTo({ zoom })
+        } finally {
+          syncingFromProps = false
+        }
       }
     }
 
@@ -892,6 +1074,7 @@
 
   function unlinkReference(): void {
     if (!isWritable || !linkedRef) return
+    pendingCommittedZooms = []
     commitChange({
       lat: activeConfig.lat,
       lng: activeConfig.lng,
@@ -916,6 +1099,7 @@
       const parsedFallback = chosen?.value
         ? parseLocationInput(chosen.value)
         : null
+      pendingCommittedZooms = []
       commitChange({
         lat: parsedFallback?.lat ?? activeConfig.lat,
         lng: parsedFallback?.lng ?? activeConfig.lng,
@@ -937,6 +1121,7 @@
       return
     }
 
+    pendingCommittedZooms = []
     commitChange({
       lat: parsedLocation.lat,
       lng: parsedLocation.lng,
@@ -979,11 +1164,20 @@
   }
 </script>
 
+<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <article
+  bind:this={cardEl}
   class="map-card"
   class:map-card-offline={!isOnline}
+  tabindex="-1"
   data-linked={linkedRef ? 'true' : undefined}
+  data-map-selected={selected ? '' : undefined}
   aria-label={cardAriaLabel}
+  use:wheelAction
+  onpointerdowncapture={handleCardPointerDownCapture}
+  onpointerup={handleCardPointerUp}
+  onfocusin={handleCardFocusIn}
+  onfocusout={handleCardFocusOut}
 >
   <header class="map-card-header">
     <div class="map-card-meta">
