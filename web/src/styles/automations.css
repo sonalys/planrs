@@ -1215,7 +1215,6 @@ button.automation-add:hover:not(:disabled) {
   background: var(--popover-bg, var(--page));
   box-shadow: var(--popover-shadow, var(--shadow));
   backdrop-filter: var(--popover-backdrop, none);
-  -webkit-backdrop-filter: var(--popover-backdrop, none);
 }
 
 .expression-suggestions {

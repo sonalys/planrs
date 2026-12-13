@@ -70,7 +70,6 @@
     var(--shell-gap);
   background: var(--main-bg);
   backdrop-filter: var(--main-backdrop);
-  -webkit-backdrop-filter: var(--main-backdrop);
   border: 1px solid var(--main-border);
   border-width: min(1px, var(--shell-padding));
   border-radius: var(--main-radius);
@@ -1321,7 +1320,6 @@
   border-bottom-right-radius: var(--topbar-radius);
   box-shadow: var(--topbar-shadow);
   backdrop-filter: var(--topbar-backdrop);
-  -webkit-backdrop-filter: var(--topbar-backdrop);
 }
 
 .topbar-left {

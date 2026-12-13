@@ -1359,4 +1359,122 @@ describe('CanvasBlock usability in Chromium', () => {
       spacer.remove()
     }
   })
+
+  // FR-CANVAS-255
+  it('anchors Insert menu and Next object directly below their toolbar triggers, omits redundant shortcut tooltips, and renders Card/Text tabs without an underline', async () => {
+    await page.viewport(1280, 800)
+    block += 1
+    const { container } = render(CanvasBlock, {
+      props: {
+        sectionId: `canvas-browser-${block}`,
+        objects: [shape(first, { x: 80, y: 120, width: 120, height: 64 })],
+        height: 420,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange: vi.fn(),
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+        oninsert: vi.fn(),
+      },
+    })
+
+    const surface = container.querySelector<HTMLElement>('.canvas-surface')
+    const toolbar = container.querySelector<HTMLElement>('.canvas-toolbar')
+    if (!surface || !toolbar) throw new Error('missing canvas surface or toolbar')
+    surface.focus()
+    await expect.poll(() => getComputedStyle(toolbar).transform).toBe('none')
+
+    // All keycap-bearing canvas buttons omit redundant shortcut suffixes from title tooltips.
+    const insertBtn = screen.getByRole('button', { name: 'Insert' })
+    const addPageBtn = screen.getByRole('button', {
+      name: 'Add an object from a page',
+    })
+    const rectBtn = screen.getByRole('button', { name: 'Rectangle' })
+    const fitBtn = screen.getByRole('button', { name: 'Fit canvas to view' })
+    expect(insertBtn.getAttribute('title')).toBe('Insert')
+    expect(insertBtn.getAttribute('aria-keyshortcuts')).toBe('8')
+    expect(addPageBtn.getAttribute('title')).toBe('Add an object from a page')
+    expect(rectBtn.getAttribute('title')).toBe('Rectangle')
+    expect(fitBtn.getAttribute('title')).toBe('Fit to view')
+    for (const btn of toolbar.querySelectorAll<HTMLButtonElement>('.canvas-tool')) {
+      expect(btn.getAttribute('title') ?? '').not.toContain('—')
+    }
+
+    // Insert menu anchors directly under the Insert button (not shifted right toward Expand).
+    await userEvent.click(insertBtn)
+    const insertMenu = await vi.waitFor(() => {
+      const el = container.querySelector<HTMLElement>('.canvas-insert-menu')
+      if (!el || el.getBoundingClientRect().height === 0) {
+        throw new Error('insert menu not open')
+      }
+      return el
+    })
+    const insertBtnRect = insertBtn.getBoundingClientRect()
+    const insertMenuRect = insertMenu.getBoundingClientRect()
+    expect(
+      insertMenu.closest<HTMLElement>('[data-floating-menu-root]')?.dataset
+        .floatingAnchored,
+    ).toBe('css')
+    expect(Math.abs(insertMenuRect.left - insertBtnRect.left)).toBeLessThanOrEqual(4)
+    expect(insertMenuRect.top).toBeGreaterThanOrEqual(insertBtnRect.bottom - 1)
+    expect(insertMenuRect.top - insertBtnRect.bottom).toBeLessThanOrEqual(16)
+    await userEvent.keyboard('{Escape}')
+
+    // Next object preset popup anchors directly under Rectangle, and Card tab has no underline ::after.
+    await userEvent.click(rectBtn)
+    await userEvent.click(rectBtn)
+    const presetPanel = await vi.waitFor(() => {
+      const el = container.querySelector<HTMLElement>(
+        '.canvas-panel.tool-preset-panel',
+      )
+      if (!el) throw new Error('preset panel not open')
+      return el
+    })
+    const rectBtnBox = rectBtn.getBoundingClientRect()
+    const presetBox = presetPanel.getBoundingClientRect()
+    expect(presetBox.top).toBeGreaterThanOrEqual(rectBtnBox.bottom - 1)
+    expect(presetBox.top - rectBtnBox.bottom).toBeLessThanOrEqual(20)
+    const expectedCenter = rectBtnBox.left + rectBtnBox.width / 2
+    const actualCenter = presetBox.left + presetBox.width / 2
+    expect(Math.abs(actualCenter - expectedCenter)).toBeLessThanOrEqual(16)
+
+    const selectedTab = presetPanel.querySelector<HTMLButtonElement>(
+      '.canvas-tabs button[aria-selected="true"]',
+    )
+    if (!selectedTab) throw new Error('missing selected canvas tab')
+    expect(getComputedStyle(selectedTab, '::after').content).toBe('none')
+
+    // Forced-colors active tab opts out of UA text backplate (`forced-color-adjust: none`)
+    // and keeps a distinct outward :focus-visible outline when keyboard focused.
+    const session = cdp() as unknown as {
+      send: (method: string, params?: object) => Promise<unknown>
+    }
+    await session.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'forced-colors', value: 'active' }],
+    })
+    try {
+      const unfocusedTab = getComputedStyle(selectedTab)
+      expect(unfocusedTab.forcedColorAdjust).toBe('none')
+      expect(unfocusedTab.outlineStyle).toBe('none')
+
+      presetPanel.focus()
+      await userEvent.keyboard('{Tab}{Tab}')
+      expect(document.activeElement).toBe(selectedTab)
+      const focusedTab = getComputedStyle(selectedTab)
+      expect(focusedTab.outlineStyle).toBe('solid')
+      expect(focusedTab.outlineWidth).toBe('2px')
+      expect(focusedTab.outlineOffset).toBe('2px')
+    } finally {
+      await session.send('Emulation.setEmulatedMedia', { features: [] })
+    }
+  })
 })

@@ -428,4 +428,53 @@ describe('design tokens and color contrast', () => {
       'outline-offset: calc(-1 * var(--focus-ring-width));',
     )
   })
+
+  // FR-THEME-037
+  it('never places trailing -webkit-backdrop-filter after backdrop-filter so production LightningCSS preserves standard blur', () => {
+    const walk = (dir: string): string[] => {
+      const files: string[] = []
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = resolve(dir, entry.name)
+        if (entry.isDirectory()) {
+          files.push(...walk(full))
+        } else if (entry.name.endsWith('.css') || entry.name.endsWith('.svelte')) {
+          files.push(full)
+        }
+      }
+      return files
+    }
+    const violations: string[] = []
+    for (const file of walk(resolve('src'))) {
+      const source = readFileSync(file, 'utf8')
+      const matches = [...source.matchAll(/-webkit-backdrop-filter\s*:/g)]
+      if (matches.length > 0) {
+        violations.push(`${file} (${matches.length})`)
+      }
+    }
+    expect(violations).toEqual([])
+  })
+
+  // FR-CANVAS-255, FR-MAP-047
+  it('centers canvas and map toolbars in layout without translateX(-50%) and omits the canvas tab underline', () => {
+    const mapBlockCss = readFileSync(resolve('src/styles/map-block.css'), 'utf8')
+    const canvasToolbarMatch = canvasCss.match(/\.canvas-toolbar\s*\{([^}]*)\}/)
+    expect(canvasToolbarMatch?.[1]).toContain('inset-inline: 0;')
+    expect(canvasToolbarMatch?.[1]).toContain('margin-inline: auto;')
+    expect(canvasToolbarMatch?.[1]).not.toContain('translateX(-50%)')
+    expect(canvasCss).not.toMatch(
+      /\.canvas-panel\s+\.canvas-tabs\s+button\[aria-selected="true"\]::after/,
+    )
+
+    const mapToolbarMatch = mapBlockCss.match(/\.map-toolbar\s*\{([^}]*)\}/)
+    expect(mapToolbarMatch?.[1]).toContain('inset-inline: 0;')
+    expect(mapToolbarMatch?.[1]).toContain('margin-inline: auto;')
+    expect(mapToolbarMatch?.[1]).not.toContain('translateX(-50%)')
+
+    const mapUnplacedMatch = mapBlockCss.match(
+      /\.map-unplaced-wrap\s*\{([^}]*)\}/,
+    )
+    expect(mapUnplacedMatch?.[1]).toContain('inset-inline: 0;')
+    expect(mapUnplacedMatch?.[1]).toContain('margin-inline: auto;')
+    expect(mapUnplacedMatch?.[1]).not.toContain('translateX(-50%)')
+  })
 })

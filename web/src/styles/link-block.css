@@ -267,7 +267,6 @@ button.property-link-toggle[aria-pressed="true"] {
   border-radius: var(--radius-md);
   background: var(--popover-bg);
   backdrop-filter: var(--popover-backdrop);
-  -webkit-backdrop-filter: var(--popover-backdrop);
   box-shadow: var(--popover-shadow);
   opacity: 0;
   pointer-events: none;
@@ -305,7 +304,6 @@ button.property-link-toggle[aria-pressed="true"] {
     border: 0;
     background: transparent;
     backdrop-filter: none;
-    -webkit-backdrop-filter: none;
     opacity: 1;
     box-shadow: none;
   }
@@ -467,7 +465,6 @@ button.property-link-toggle[aria-pressed="true"] {
   border-radius: var(--radius-md);
   background: var(--popover-bg);
   backdrop-filter: var(--popover-backdrop);
-  -webkit-backdrop-filter: var(--popover-backdrop);
   box-shadow: var(--popover-shadow);
   translate: -100% 0;
 }

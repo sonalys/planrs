@@ -2532,4 +2532,51 @@ describe('FlowCanvas', () => {
     expect(lastPath.dataset.fromNode).toBe(trigId)
     expect(lastPath).toHaveClass('highlighted')
   })
+
+  // FR-AUTO-310: keycap-bearing FlowToolbar buttons expose aria-keyshortcuts and
+  // omit redundant shortcut suffixes from their title tooltips.
+  it('omits redundant shortcut suffixes from FlowToolbar keycap button titles while exposing aria-keyshortcuts', () => {
+    const graph = createEmptyFlowGraph('toolbar-tooltips')
+    const layout = computeFlowLayout(graph, VALUES)
+    const { container } = render(FlowCanvas, {
+      graph,
+      layout,
+      values: VALUES,
+      catalog: null,
+      selectedNodeId: null,
+      canEdit: true,
+      problemsByNode: {},
+      errorNodeIds: new Set<string>(),
+      focusedErrorNodeIds: new Set<string>(),
+      collisionNodeIds: new Set<string>(),
+      onselect: vi.fn(),
+      onaddstep: vi.fn(),
+      oninsertstep: vi.fn(),
+      onconnectports: vi.fn(),
+      ondisconnectedge: vi.fn(),
+      onremovenode: vi.fn(),
+      onmovenode: vi.fn(),
+      ontidy: vi.fn(),
+    })
+
+    const expected: Array<[string, string]> = [
+      ['Fit flow to view', 'f'],
+      ['Tidy layout', 't'],
+      ['Add block', 'a'],
+      ['Add Trigger', '1'],
+      ['Add Value', '2'],
+      ['Add Condition', '3'],
+      ['Add Logic Gate (AND / OR)', '4'],
+      ['Add Transform', '5'],
+      ['Add Action', '6'],
+    ]
+    for (const [label, key] of expected) {
+      const btn = container.querySelector<HTMLButtonElement>(
+        `button.flow-tool-btn.has-key[aria-label="${label}"]`,
+      )
+      expect(btn, `missing FlowToolbar button "${label}"`).not.toBeNull()
+      expect(btn?.getAttribute('aria-keyshortcuts')).toBe(key)
+      expect(btn?.getAttribute('title') ?? '').not.toMatch(/\([A-Z0-9]\)$/)
+    }
+  })
 })

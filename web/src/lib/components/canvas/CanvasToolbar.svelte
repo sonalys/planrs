@@ -61,14 +61,19 @@
     )
   }
 
+  // FR-CANVAS-255: visible corner keycaps already show the shortcut on each
+  // tool button, so keep hover tooltips focused on the tool name (and preset hint).
   function toolTitle(entry: (typeof TOOLS)[number]): string {
-    const shortcut = `${entry.key.toUpperCase()}${entry.digit ? ` or ${entry.digit}` : ''}`
     const base =
       entry.tool === 'arrow'
-        ? `Arrow (${activeArrowMeta.shortLabel}) — ${shortcut}`
-        : `${entry.label} — ${shortcut}`
+        ? `Arrow (${activeArrowMeta.shortLabel})`
+        : entry.label
     if (!hasPresetPopup(entry.tool) || tool !== entry.tool) return base
     return `${base} · Click again ${nextPanelOpen ? 'to close style' : 'for style'}`
+  }
+
+  function toolKeyShortcuts(entry: (typeof TOOLS)[number]): string {
+    return entry.digit ? `${entry.key} ${entry.digit}` : entry.key
   }
 </script>
 
@@ -85,6 +90,7 @@
         aria-pressed={isActive}
         aria-expanded={supportsPreset && isActive ? nextPanelOpen : undefined}
         aria-label={entry.label}
+        aria-keyshortcuts={toolKeyShortcuts(entry)}
         title={toolTitle(entry)}
         data-canvas-tool={entry.tool}
         style:anchor-name={supportsPreset
@@ -112,7 +118,8 @@
       type="button"
       class="canvas-tool"
       aria-label="Add an object from a page"
-      title={`Add an object from a page — ${ADD_PAGE_KEY}`}
+      aria-keyshortcuts={ADD_PAGE_KEY}
+      title="Add an object from a page"
       data-canvas-add-page
       onclick={onAddFromPage}
     >

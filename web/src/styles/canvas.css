@@ -863,7 +863,6 @@
   border-radius: var(--radius-lg, 8px);
   background: var(--canvas-island);
   backdrop-filter: var(--popover-backdrop);
-  -webkit-backdrop-filter: var(--popover-backdrop);
   box-shadow: var(--canvas-island-shadow);
 }
 
@@ -881,9 +880,14 @@
   }
 }
 
+/* FR-CANVAS-255: center in layout without a persistent CSS transform so
+   CSS-anchored popovers (`Insert`, `Next object`) anchor to the toolbar's
+   true visual coordinates instead of an untransformed layout box. */
 .canvas-toolbar {
   top: 10px;
-  left: 50%;
+  inset-inline: 0;
+  inline-size: fit-content;
+  margin-inline: auto;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -893,7 +897,6 @@
   scrollbar-width: none;
   scroll-snap-type: x proximity;
   overscroll-behavior-x: contain;
-  transform: translateX(-50%);
   mask-image: linear-gradient(
     to right,
     black 0,
@@ -908,7 +911,7 @@
   .canvas-toolbar {
   opacity: 0;
   pointer-events: none;
-  transform: translateX(-50%) translateY(-4px);
+  transform: translateY(-4px);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -1041,7 +1044,6 @@
   border-radius: var(--radius-lg);
   background: var(--popover-bg);
   backdrop-filter: var(--popover-backdrop);
-  -webkit-backdrop-filter: var(--popover-backdrop);
   box-shadow: var(--popover-shadow);
   color: var(--text);
   font-size: var(--text-md);
@@ -1076,7 +1078,6 @@
   border-color: var(--popover-border);
   background: var(--popover-bg);
   backdrop-filter: var(--popover-backdrop);
-  -webkit-backdrop-filter: var(--popover-backdrop);
   box-shadow: var(--popover-shadow);
 }
 
@@ -1389,24 +1390,20 @@
   flex: 1;
   height: 24px;
   padding: 0 6px;
+  border: 1px solid transparent;
   border-radius: 5px;
   color: var(--canvas-muted);
   font-size: var(--text-sm);
 }
 
+/* FR-CANVAS-255: elevated segmented pill with hairline border and semibold
+   weight (forced-colors outline/SelectedItem fallback below; no bottom underline). */
 .canvas-panel .canvas-tabs button[aria-selected="true"] {
+  border-color: var(--canvas-line);
   background: var(--canvas-island);
   color: var(--canvas-ink);
+  font-weight: 600;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
-}
-
-/* WCAG 1.4.1 / forced-colors: non-color underline cue on selected tab. */
-.canvas-panel .canvas-tabs button[aria-selected="true"]::after {
-  content: "";
-  position: absolute;
-  inset: auto 6px 1px;
-  border-block-end: 2px solid var(--canvas-accent);
-  border-radius: 1px;
 }
 
 .canvas-tabpanel {
@@ -1636,7 +1633,6 @@
   border-color: var(--popover-border);
   background: var(--popover-bg);
   backdrop-filter: var(--popover-backdrop);
-  -webkit-backdrop-filter: var(--popover-backdrop);
   box-shadow: var(--popover-shadow);
 }
 
@@ -1736,6 +1732,19 @@
   .canvas-tool.active {
     outline: 2px solid Highlight;
     outline-offset: -2px;
+  }
+
+  .canvas-panel .canvas-tabs button[aria-selected="true"] {
+    forced-color-adjust: none;
+    border-color: Highlight;
+    background: SelectedItem;
+    color: SelectedItemText;
+    box-shadow: none;
+  }
+
+  .canvas-panel .canvas-tabs button:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 
   .canvas-fit-btn:focus-visible {
@@ -1865,7 +1874,6 @@
   border-radius: var(--radius-lg, 8px);
   background: var(--canvas-island);
   backdrop-filter: var(--popover-backdrop);
-  -webkit-backdrop-filter: var(--popover-backdrop);
   box-shadow: var(--canvas-island-shadow);
   pointer-events: auto;
 }
@@ -2115,16 +2123,10 @@
    and coarse-pointer screens by scrolling horizontally clear of Expand. */
 @media (max-width: 640px), (pointer: coarse) {
   .canvas-toolbar {
-    left: 10px;
-    right: auto;
-    width: fit-content;
+    inset-inline: 10px auto;
+    margin-inline: 0;
+    inline-size: fit-content;
     max-width: calc(100% - 64px);
-    transform: none;
-  }
-
-  .canvas-root:not(.expanded):not([data-canvas-entered]):not(:focus-within)
-    .canvas-toolbar {
-    transform: translateY(-4px);
   }
 
   .canvas-fit-label,

@@ -1101,6 +1101,15 @@ style panel for the selection, and zoom controls in a corner.
   or switches target properties, it shall position synchronously against its
   active anchor and re-anchor when the target changes so its page search list
   opens in the available viewport direction without overlapping the form title.
+- **FR-CANVAS-255** The top-center canvas toolbar (`.canvas-toolbar`) shall
+  center in layout without a persistent CSS transform so CSS-anchored popovers
+  (`Insert` menu and `Next object` preset panel) anchor directly to their visual
+  trigger button; toolbar and **Fit** buttons displaying visible shortcut
+  keycaps shall omit redundant shortcut suffixes from their `title` tooltips
+  while keeping accessible labels and `aria-keyshortcuts`; and `.canvas-tabs`
+  shall indicate the active tab with an elevated pill surface, hairline border,
+  and semibold weight (plus forced-colors `SelectedItem`/`Highlight` cues)
+  without a bottom accent underline.
 
 ## Non-functional requirements
 
@@ -1636,8 +1645,8 @@ style panel for the selection, and zoom controls in a corner.
   feature-tour canvas view.
 - `FR-CANVAS-246`, `FR-CANVAS-247`, `FR-CANVAS-248`, `FR-CANVAS-249`,
   `FR-CANVAS-250`, `FR-CANVAS-251`, `FR-CANVAS-252`, `FR-CANVAS-253`,
-  `FR-CANVAS-254` — `CanvasBlock.test.ts`, `CanvasBlock.browser.test.ts`, and
-  `CanvasLinkPanel.test.ts`
+  `FR-CANVAS-254`, `FR-CANVAS-255` — `CanvasBlock.test.ts`,
+  `CanvasBlock.browser.test.ts`, and `CanvasLinkPanel.test.ts`
   verify that selecting a drawing tool once activates it with the last preset
   and keeps the style popup closed, pressing the already-active tool button a
   second time opens the style popup anchored below that toolbar button, pressing

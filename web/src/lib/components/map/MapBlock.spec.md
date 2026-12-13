@@ -488,6 +488,13 @@ dynamically instead of persisting a single camera position.
   (`standard`, `auto`, `mercator`, `labels: true`, `buildings3d: false`,
   `terrain: false`, `tilt3d: false`, `pinLabels: true`, `scale: 'none'`)
   without throwing or mutating stored data (DR-0067).
+- **FR-MAP-047** The top-center map toolbar (`.map-toolbar`) and bottom-center
+  unplaced-pins wrapper (`.map-unplaced-wrap`) shall center in layout without a
+  persistent CSS transform so CSS-anchored popovers (`Next pin` / `Next link`
+  preset panel and unplaced-pins menu) anchor directly to their visual trigger
+  button; map toolbar, **Fit**, and **Layers** buttons displaying visible
+  shortcut keycaps shall omit redundant shortcut suffixes from their `title`
+  tooltips while preserving accessible labels and `aria-keyshortcuts`.
 
 ## Out of scope
 
@@ -552,7 +559,7 @@ dynamically instead of persisting a single camera position.
   viewport pan/zoom/fit, projected SVG pin-to-pin link rendering, content-driven
   viewport bounds fitting, full-screen expand/collapse with `map.resize()` and
   layered `Escape` unwinding, and OSMF attribution behavior.
-- `FR-MAP-041`–`FR-MAP-046`, `FR-COLLAB-091` — `crates/planrs-crdt/src/tests/blocks.rs`,
+- `FR-MAP-041`–`FR-MAP-047`, `FR-COLLAB-091` — `crates/planrs-crdt/src/tests/blocks.rs`,
   `web/src/lib/collab/pageBlocks.test.ts`, `web/src/lib/collab/blocksInside.test.ts`,
   `web/src/lib/models/page/blockFields.test.ts`, `web/src/lib/editor/pageClipboard.test.ts`,
   `web/src/lib/models/map/map.test.ts`, `web/src/lib/app/map/map.svelte.test.ts`,

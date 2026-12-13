@@ -346,7 +346,6 @@
     border-left: 1px solid var(--sidebar-border);
     background: var(--sidebar-bg);
     backdrop-filter: var(--sidebar-backdrop);
-    -webkit-backdrop-filter: var(--sidebar-backdrop);
   }
 
   .page-toc.overlay-scrollbar .page-toc-panel {

@@ -231,4 +231,81 @@ describe('FloatingMenu browser behavior', () => {
       container.remove()
     }
   })
+
+  // FR-ASSISTIVE-027
+  it('anchors element and point menus to visual coordinates inside transformed ancestors and clears stale JS sizing when returning to CSS anchoring', async () => {
+    await page.viewport(900, 600)
+    const wrapper = document.createElement('div')
+    wrapper.style.cssText =
+      'position: fixed; left: 450px; top: 40px; width: 320px; transform: translateX(-160px);'
+    document.body.append(wrapper)
+    try {
+      const { unmount } = render(FloatingMenuHarness, {
+        target: wrapper,
+        props: {
+          placement: 'bottom-start',
+          controlled: true,
+          width: 'anchor',
+          triggerStyle: 'margin-left: 220px; width: 120px;',
+        },
+      })
+      const trigger = wrapper.querySelector<HTMLButtonElement>('button')
+      if (!trigger) throw new Error('trigger missing')
+
+      // 1. Element-anchored open inside transformed ancestor uses JS visual rect.
+      await userEvent.click(trigger)
+      const root = await vi.waitFor(() => {
+        const el = wrapper.querySelector<HTMLElement>('[data-floating-menu-root]')
+        if (!el?.matches(':popover-open')) throw new Error('menu not open')
+        return el
+      })
+      expect(root.dataset.floatingAnchored).toBe('js')
+      expect(root.dataset.floatingWidth).toBeUndefined()
+      const triggerRect = trigger.getBoundingClientRect()
+      const menuRect = root.getBoundingClientRect()
+      expect(Math.abs(menuRect.left - triggerRect.left)).toBeLessThanOrEqual(4)
+      expect(menuRect.top).toBeGreaterThanOrEqual(triggerRect.bottom - 1)
+      expect(menuRect.top - triggerRect.bottom).toBeLessThanOrEqual(16)
+      await userEvent.keyboard('{Escape}')
+      await vi.waitFor(() => expect(root.matches(':popover-open')).toBe(false))
+
+      // 2. Point-anchored open inside transformed ancestor also falls back to JS
+      // so `.floating-menu-point-anchor` is not shifted by the transformed ancestor.
+      trigger.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: 310,
+          clientY: 190,
+        }),
+      )
+      await vi.waitFor(() => expect(root.matches(':popover-open')).toBe(true))
+      expect(root.dataset.floatingAnchored).toBe('js')
+      const pointRect = root.getBoundingClientRect()
+      expect(Math.abs(pointRect.left - 310)).toBeLessThanOrEqual(6)
+      expect(Math.abs(pointRect.top - 190)).toBeLessThanOrEqual(6)
+      await userEvent.keyboard('{Escape}')
+      await vi.waitFor(() => expect(root.matches(':popover-open')).toBe(false))
+
+      // 3. Removing the ancestor transform lets the same controlled FloatingMenu
+      // return to native CSS anchoring with stale JS inline sizing cleared.
+      wrapper.style.transform = 'none'
+      await userEvent.click(trigger)
+      await vi.waitFor(() => expect(root.matches(':popover-open')).toBe(true))
+      expect(root.dataset.floatingAnchored).toBe('css')
+      expect(root.dataset.floatingWidth).toBe('anchor')
+      expect(root.style.width).toBe('')
+      expect(root.style.maxHeight).toBe('')
+      expect(root.style.maxWidth).toBe('')
+      const settledTriggerRect = trigger.getBoundingClientRect()
+      const settledMenuRect = root.getBoundingClientRect()
+      expect(
+        Math.abs(settledMenuRect.left - settledTriggerRect.left),
+      ).toBeLessThanOrEqual(4)
+
+      unmount()
+    } finally {
+      wrapper.remove()
+    }
+  })
 })

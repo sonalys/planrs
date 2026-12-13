@@ -229,6 +229,12 @@ Related specs: [`accessibility.spec.md`](../../web/src/lib/components/common/acc
   bars and floating editors (including `.link-card-actions`,
   `.emoji-picker-popover`, and `.table-cell-editor.floating`) shall adopt the
   shared `--popover-*` surface tokens.
+- **FR-THEME-037** Every translucent glass surface rule using `backdrop-filter`
+  across `web/src/` stylesheets and Svelte components shall preserve standard
+  unprefixed `backdrop-filter` in production CSS bundles (never placing a
+  trailing `-webkit-backdrop-filter` after `backdrop-filter`, which CSS
+  minifiers collapse into a prefix-only rule), ensuring frosted blur renders in
+  production across Chromium, Safari, and Firefox.
 
 ## Non-functional requirements
 
@@ -270,7 +276,7 @@ Related specs: [`accessibility.spec.md`](../../web/src/lib/components/common/acc
   admin-only 401/403 gating, member vs public catalog isolation, and synced
   `user_preferences` validation and fallback.
 - `FR-THEME-001`, `FR-THEME-002`, `FR-THEME-005`, `FR-THEME-022`,
-  `FR-THEME-030`–`036`, `NFR-THEME-001`, `NFR-THEME-002` —
+  `FR-THEME-030`–`037`, `NFR-THEME-001`, `NFR-THEME-002` —
   `web/src/lib/components/common/designTokens.test.ts`,
   `web/src/lib/models/canvas/canvasInks.test.ts`,
   `web/src/lib/models/theme/themeModel.test.ts`,

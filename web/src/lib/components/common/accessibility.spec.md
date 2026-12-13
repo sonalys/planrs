@@ -162,6 +162,10 @@ share dialog loads and saves) and
   outline conform cleanly to the rounded end corners without clipping, and leave
   balanced right-end breathing room for shortcut badges on trailing horizontal
   toolbar buttons.
+- **FR-ASSISTIVE-027** When a `FloatingMenu`'s anchor element or any ancestor
+  carries a CSS transform, `FloatingMenu` shall fall back to visual
+  bounding-rect positioning so top-layer popovers never anchor to untransformed
+  layout coordinates.
 
 ## Implementation notes
 
@@ -233,7 +237,7 @@ are verified in the running app, not in jsdom.
   tests verify `prefers-reduced-transparency: reduce` opaque surface fallbacks
   and `forced-colors: active` resets across built-in and themed surfaces.
 - `FR-ASSISTIVE-023`, `FR-ASSISTIVE-024`, `FR-ASSISTIVE-025`,
-  `FR-ASSISTIVE-026` — `FloatingMenu.test.ts`, `FloatingMenu.browser.test.ts`,
+  `FR-ASSISTIVE-026`, `FR-ASSISTIVE-027` — `FloatingMenu.test.ts`, `FloatingMenu.browser.test.ts`,
   `CommentsBlock.browser.test.ts`, `CanvasBlock.browser.test.ts`,
   `LinkPreviewCard.browser.test.ts`, `SearchPicker.browser.test.ts`,
   `designTokens.test.ts`, and `Select.browser.test.ts` verify blur (`focusout`)

@@ -2732,6 +2732,10 @@ by their installation's immutable UUID (`DR-0095`).
   keyboard shortcut), the flow canvas background shall render the same faint
   linear grid as the Diagram Canvas, and the flow canvas surface shall not draw
   an outer focus border when keyboard shortcuts like `0` are pressed.
+- **FR-AUTO-310** Flow toolbar buttons that render visible corner shortcut
+  keycaps (**Fit**, **Tidy**, **Add**, and block-add controls `1`–`6`) shall
+  omit redundant shortcut suffixes from their `title` tooltips while exposing
+  matching `aria-keyshortcuts` for assistive technology.
 
 ## Non-functional requirements
 
@@ -2846,6 +2850,9 @@ by their installation's immutable UUID (`DR-0095`).
   trash icon in `FlowInspector`'s header and `FlowCanvas.browser.test.ts` verifies
   the card-anchored floating `.flow-inspector` sits beside its selected card with
   zero card overlap and flips left for right-edge cards.
+- `FR-AUTO-310` — `FlowCanvas.test.ts` verifies that keycap-bearing
+  `FlowToolbar` buttons expose `aria-keyshortcuts` and omit redundant shortcut
+  suffixes from `title` tooltips.
 - `FR-AUTO-300`–`FR-AUTO-308` (DR-0102) —
   `crates/planrs-automation/src/tests/blocks.rs` (comments/poll handles,
   header parsing, typed `trigger` payloads, static read-only/append validation,

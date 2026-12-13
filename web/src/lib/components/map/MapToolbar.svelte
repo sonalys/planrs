@@ -34,8 +34,10 @@
     `--map-tool-${uid.replace(/[^a-zA-Z0-9_-]/g, '')}`,
   )
 
+  // FR-MAP-047: visible corner keycaps already show the shortcut on each tool
+  // button, so keep hover tooltips free of redundant shortcut suffixes.
   function toolTitle(entry: (typeof TOOLS)[number]): string {
-    const base = `${entry.label} — ${entry.key} or ${entry.digit}`
+    const base = entry.label
     if (entry.tool === 'select' || tool !== entry.tool) return base
     return `${base} · Click again ${nextPanelOpen ? 'to close style' : 'for style'}`
   }
@@ -147,6 +149,7 @@
           aria-pressed={isActive}
           aria-expanded={supportsPreset && isActive ? nextPanelOpen : undefined}
           aria-label={entry.label}
+          aria-keyshortcuts={`${entry.key.toLowerCase()} ${entry.digit}`}
           title={toolTitle(entry)}
           data-map-tool={entry.tool}
           style:anchor-name={supportsPreset
@@ -169,7 +172,8 @@
         type="button"
         class="map-tool"
         aria-label="Add pin from page"
-        title="Add pin from page — 4"
+        aria-keyshortcuts="4"
+        title="Add pin from page"
         data-map-add-page
         onclick={onAddFromPage}
       >

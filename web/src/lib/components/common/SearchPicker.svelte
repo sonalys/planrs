@@ -412,7 +412,6 @@
     border-radius: var(--radius-md);
     background: var(--popover-bg);
     backdrop-filter: var(--popover-backdrop);
-    -webkit-backdrop-filter: var(--popover-backdrop);
     box-shadow: var(--popover-shadow);
   }
 
