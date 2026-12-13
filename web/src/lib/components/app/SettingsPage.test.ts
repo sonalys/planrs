@@ -214,6 +214,24 @@ describe('SettingsPage', () => {
     expect(screen.getByText('Pinned Page')).toBeVisible()
   })
 
+  // FR-SYNC-047
+  it.each(['users', 'plugins'] as const)(
+    'falls back to the User tab instead of an empty panel when a non-admin lands on %s',
+    (adminTab) => {
+      setup({
+        isAdmin: false,
+        settingsTab: adminTab,
+        networkOnline: false,
+      })
+
+      expect(screen.getByRole('heading', { name: 'alice' })).toBeVisible()
+      expect(
+        screen.getByRole('tab', { name: 'User', selected: true }),
+      ).toBeVisible()
+      expect(screen.getByText('Offline — edits sync later')).toBeVisible()
+    },
+  )
+
   it('lists members and starts an edit from the members tab', async () => {
     const user = userEvent.setup()
     const member: UserSummary = {

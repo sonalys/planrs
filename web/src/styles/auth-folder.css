@@ -33,6 +33,14 @@
   line-height: 1.25;
 }
 
+.lazy-route-fallback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
 .empty-workspace-action {
   margin-top: 6px;
   padding: 8px 16px;

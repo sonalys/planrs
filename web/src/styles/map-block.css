@@ -442,10 +442,12 @@
 
 .map-pin-glyph > svg {
   display: block;
+  /* Counteract 16->20px viewBox scaling so lines stay crisp (~1.38px) rather than heavy (FR-MAP-049). */
+  stroke-width: 1.1;
 }
 
 .map-pin-glyph.is-emoji {
-  font-size: 14px;
+  font-size: 18px;
   line-height: 1;
 }
 
@@ -1625,7 +1627,12 @@
   border: 1.5px solid var(--page);
   border-radius: 50%;
   background-color: var(--map-pin-bg, var(--accent));
-  font-size: 12px;
+  font-size: 14px;
+}
+
+.map-reader-badge > svg {
+  display: block;
+  stroke-width: 1.35;
 }
 
 .map-reader-name {

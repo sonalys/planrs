@@ -870,8 +870,8 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
     }
   })
 
-  // FR-MAP-036, FR-MAP-037
-  it('anchors the map tool preset popup below the active toolbar button, closes on 3rd press keeping settings, and dismisses popups on outside click', async () => {
+  // FR-MAP-036, FR-MAP-037, FR-MAP-048, FR-MAP-049
+  it('anchors the map tool preset popup below the active toolbar button, closes on 3rd press keeping settings, resets tools on outside click, and renders larger pin icons', async () => {
     const outside = document.createElement('p')
     outside.textContent = 'Outside map paragraph'
     outside.style.margin = '16px'
@@ -882,13 +882,16 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
     document.head.append(markerStyle)
 
     try {
+      const emojiPin: MapPinObject = { ...PIN_RTM, icon: '☕' }
+      const oncreatepin = vi.fn(async () => null)
       const { container } = render(MapBlock, {
         props: {
           sectionId: 'map-browser-popups',
-          objects: [PIN_AMS, PIN_RTM] as MapObject[],
+          objects: [PIN_AMS, emojiPin] as MapObject[],
           height: 220,
           canWrite: true,
           networkOnline: true,
+          oncreatepin,
         },
       })
       await waitFor(() => expect(mockMaps).toHaveLength(1))
@@ -988,16 +991,47 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       ).toBe('true')
       await userEvent.click(outside)
       expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
+      // FR-MAP-048: clicking outside resets Pin tool to Select while hiding toolbar.
+      const selectBtn = must(
+        container.querySelector<HTMLButtonElement>('[data-map-tool="select"]'),
+        'select tool button',
+      )
+      expect(selectBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('false')
+      mockMaps[0]?.__emit('click', {
+        lngLat: { lng: 4.9, lat: 52.37 },
+        point: { x: 180, y: 120 },
+        originalEvent: new MouseEvent('click'),
+      })
+      expect(oncreatepin).not.toHaveBeenCalled()
+
+      // FR-MAP-049: curated vector pin SVG renders at 20x20 with refined thinner
+      // stroke weight and emoji glyph at 18px inside 28px head.
+      const vectorSvg = must(
+        container.querySelector<SVGSVGElement>(
+          `[data-map-pin-id="${PIN_AMS.id}"] .map-pin-glyph svg`,
+        ),
+        'vector pin icon svg',
+      )
+      const vectorRect = vectorSvg.getBoundingClientRect()
+      expect(Math.round(vectorRect.width)).toBe(20)
+      expect(Math.round(vectorRect.height)).toBe(20)
+      expect(Number.parseFloat(getComputedStyle(vectorSvg).strokeWidth)).toBeCloseTo(
+        1.1,
+        2,
+      )
+      const emojiGlyph = must(
+        container.querySelector<HTMLElement>(
+          `[data-map-pin-id="${PIN_RTM.id}"] .map-pin-glyph.is-emoji`,
+        ),
+        'emoji pin glyph',
+      )
+      expect(getComputedStyle(emojiGlyph).fontSize).toBe('18px')
 
       // FR-MAP-038: open anchored pin inspector, verify fixed z-index > entered focus border,
       // frosted glass backdrop-filter, and dismissal when user moves the viewport.
       mapCard.style.setProperty('--popover-backdrop', 'blur(28px) saturate(190%)')
       mapSurface.focus()
-      const selectBtn = must(
-        container.querySelector<HTMLButtonElement>('[data-map-tool="select"]'),
-        'select tool button',
-      )
-      await userEvent.click(selectBtn)
       const pinMarker = must(
         container.querySelector<HTMLButtonElement>(
           `[data-map-pin-id="${PIN_AMS.id}"]`,

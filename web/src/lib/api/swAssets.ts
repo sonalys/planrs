@@ -7,8 +7,8 @@ export const SW_VERSION_PLACEHOLDER = '__PLANRS_BUILD_VERSION__'
 export const PRECOMPRESS_MIN_BYTES = 1024
 
 const PRECACHE_EXTENSION =
-  /\.(js|css|wasm|json|svg|png|jpe?g|gif|webp|woff2?)$/
-const PRECOMPRESS_EXTENSION = /\.(js|css|wasm|json|svg|html)$/
+  /\.(m?js|css|wasm|json|svg|png|jpe?g|gif|webp|woff2?)$/
+const PRECOMPRESS_EXTENSION = /\.(m?js|css|wasm|json|svg|html)$/
 const OPTIONAL_DATA_ASSET = /(^|\/)data-[^/]+\.json$/
 
 export interface OfflineAssetManifest {

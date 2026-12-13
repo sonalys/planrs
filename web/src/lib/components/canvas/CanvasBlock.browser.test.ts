@@ -925,8 +925,8 @@ describe('CanvasBlock usability in Chromium', () => {
     ])
   })
 
-  // FR-CANVAS-246, FR-CANVAS-247
-  it('anchors the tool preset popup below the active toolbar button, closes on 3rd press keeping settings, and dismisses on outside click', async () => {
+  // FR-CANVAS-246, FR-CANVAS-247, FR-CANVAS-256
+  it('anchors the tool preset popup below the active toolbar button, closes on 3rd press keeping settings, and dismisses popups and resets tool on outside click', async () => {
     const outside = document.createElement('p')
     outside.textContent = 'Outside canvas paragraph'
     outside.style.margin = '16px'
@@ -934,13 +934,14 @@ describe('CanvasBlock usability in Chromium', () => {
 
     try {
       block += 1
+      const oncreate = vi.fn(async () => null)
       const { container } = render(CanvasBlock, {
         props: {
           sectionId: `canvas-browser-${block}`,
           objects: [shape(first, { x: 80, y: 120, width: 100, height: 60 })],
           height: 360,
           canWrite: true,
-          oncreate: vi.fn(async () => null),
+          oncreate,
           onchange: vi.fn(),
           onremove: vi.fn(),
           onduplicate: vi.fn(async () => []),
@@ -1008,6 +1009,22 @@ describe('CanvasBlock usability in Chromium', () => {
       ).toBeTruthy()
       await userEvent.click(outside)
       expect(container.querySelector('.canvas-panel.tool-preset-panel')).toBeNull()
+      // FR-CANVAS-256: leaving the inline canvas resets the active tool to Select so
+      // clicking back into the surface does not create an object inadvertently.
+      expect(
+        screen.getByRole('button', { name: 'Selection' }).getAttribute('aria-pressed'),
+      ).toBe('true')
+      expect(arrowBtn.getAttribute('aria-pressed')).toBe('false')
+      const rectBtn = screen.getByRole('button', { name: 'Rectangle' })
+      surface.focus()
+      await userEvent.click(rectBtn)
+      expect(rectBtn.getAttribute('aria-pressed')).toBe('true')
+      await userEvent.click(outside)
+      expect(rectBtn.getAttribute('aria-pressed')).toBe('false')
+      const returnBox = surface.getBoundingClientRect()
+      await mouse('mousePressed', { x: returnBox.left + 260, y: returnBox.top + 180 })
+      await mouse('mouseReleased', { x: returnBox.left + 260, y: returnBox.top + 180 })
+      expect(oncreate).not.toHaveBeenCalled()
 
       // FR-CANVAS-248, FR-CANVAS-249: floating Properties popup escapes canvas above
       // bottom controls with theme backdrop blur, and Fit (button / F) frames objects

@@ -160,32 +160,36 @@
 
   const uid = $props.id()
 
+  // FR-SYNC-047: never render an empty tabpanel if a non-admin lands on an
+  // admin-only tab (e.g. after offline route restore or permission change).
+  const effectiveTab = $derived<SettingsTab>(
+    !isAdmin && (settingsTab === 'users' || settingsTab === 'plugins')
+      ? 'user'
+      : settingsTab,
+  )
+
   const activeTabId = $derived(
-    settingsTab === 'user'
+    effectiveTab === 'user'
       ? `${uid}-tab-user`
-      : settingsTab === 'appearance'
+      : effectiveTab === 'appearance'
         ? `${uid}-tab-appearance`
-        : settingsTab === 'offline'
+        : effectiveTab === 'offline'
           ? `${uid}-tab-offline`
-          : isAdmin && settingsTab === 'plugins'
+          : effectiveTab === 'plugins'
             ? `${uid}-tab-plugins`
-            : isAdmin
-              ? `${uid}-tab-users`
-              : undefined,
+            : `${uid}-tab-users`,
   )
 
   const activeTabLabel = $derived(
-    settingsTab === 'user'
+    effectiveTab === 'user'
       ? 'User'
-      : settingsTab === 'appearance'
+      : effectiveTab === 'appearance'
         ? 'Appearance'
-        : settingsTab === 'offline'
+        : effectiveTab === 'offline'
           ? 'Offline'
-          : isAdmin && settingsTab === 'plugins'
+          : effectiveTab === 'plugins'
             ? 'Plugins'
-            : isAdmin
-              ? 'Members'
-              : 'User',
+            : 'Members',
   )
 
   const tabItems = $derived.by<readonly TabItem<SettingsTab>[]>(() => {
@@ -243,7 +247,7 @@
 >
   {#snippet tabs()}
     <TabList
-      value={settingsTab}
+      value={effectiveTab}
       items={tabItems}
       ariaLabel="Settings sections"
       onchange={onSelectTab}
@@ -252,7 +256,7 @@
 
   <h2 class="visually-hidden">{activeTabLabel} settings</h2>
 
-  {#if settingsTab === 'user' && session}
+  {#if effectiveTab === 'user' && session}
     <SettingsGeneralTab
       {session}
       {isAdmin}
@@ -264,14 +268,14 @@
       {onSelectTab}
       {onSignOut}
     />
-  {:else if settingsTab === 'appearance'}
+  {:else if effectiveTab === 'appearance'}
     <AppearanceTab
       {isAdmin}
       online={networkOnline}
       {appearanceRoute}
       {onSelectAppearanceRoute}
     />
-  {:else if settingsTab === 'offline'}
+  {:else if effectiveTab === 'offline'}
     <SettingsOfflineTab
       {offlineStorageLoading}
       {offlineStoragePageCount}
@@ -290,7 +294,7 @@
       {onPruneUnusedOfflinePages}
       {onConfirmClearOfflinePages}
     />
-  {:else if settingsTab === 'plugins' && isAdmin}
+  {:else if effectiveTab === 'plugins' && isAdmin}
     <PluginsTab
       online={networkOnline}
       {pluginsRoute}
