@@ -337,6 +337,7 @@
   )
 
   let mapReady = $state(false)
+  let styleReady = $state(false)
   let webglUnavailable = $state(false)
   let darkTheme = $state(isDarkThemeActive())
   let themeVersion = $state(0)
@@ -672,6 +673,11 @@
           !instance.getLayer?.(TERRARIUM_HILLSHADE_LAYER_ID) &&
           typeof instance.addLayer === 'function'
         ) {
+          const beforeLayerId =
+            findFirstSymbolLayerId(instance) ??
+            (instance.getLayer?.(SATELLITE_LABELS_LAYER_ID)
+              ? SATELLITE_LABELS_LAYER_ID
+              : undefined)
           instance.addLayer(
             {
               id: TERRARIUM_HILLSHADE_LAYER_ID,
@@ -681,7 +687,7 @@
                 'hillshade-exaggeration': styleMeta.isRaster ? 0.25 : 0.35,
               },
             },
-            findFirstSymbolLayerId(instance),
+            beforeLayerId,
           )
         }
         instance.setTerrain?.({
@@ -959,7 +965,7 @@
           : null
     if (
       target?.closest(
-        '.map-panel, .map-menu, .map-link-form, .map-unplaced-popover',
+        '.map-panel, .map-menu, .map-link-form, .map-unplaced-popover, .map-display-popover',
       )
     ) {
       return
@@ -997,6 +1003,7 @@
 
     let around: ReturnType<MapLibreMap['unproject']> | undefined
     if (
+      effectiveDisplay.projection !== 'globe' &&
       inViewport &&
       mapContainer &&
       typeof instance.unproject === 'function'
@@ -1534,6 +1541,16 @@
       event.preventDefault()
       event.stopPropagation()
       fitAllPins()
+      return
+    }
+    if (!mod && !event.altKey && event.key.toLowerCase() === 'm') {
+      event.preventDefault()
+      event.stopPropagation()
+      entered = true
+      contextMenu = null
+      unplacedMenuOpen = false
+      nextPanelCollapsed = true
+      displayMenuOpen = !displayMenuOpen
       return
     }
     if (!isWritable) return
@@ -2084,8 +2101,11 @@
   $effect(() => {
     if (!isOnline) {
       mapReady = false
+      styleReady = false
       webglUnavailable = false
       appliedStyleKey = null
+      displayMenuOpen = false
+      unplacedMenuOpen = false
       return
     }
     const container = mapContainer
@@ -2150,6 +2170,7 @@
           }
 
           const syncStyleDecorations = (): void => {
+            styleReady = true
             originalLayerPaints.clear()
             appliedPaletteKey = null
             const cfg = untrack(() => effectiveDisplay)
@@ -2278,6 +2299,9 @@
         pendingStepZoom = null
         userControlledViewport = false
         lastFittedSignature = ''
+        styleReady =
+          typeof instance.isStyleLoaded !== 'function' ||
+          Boolean(instance.isStyleLoaded())
         mapReady = true
         webglUnavailable = false
 
@@ -2294,6 +2318,7 @@
     return () => {
       cancelled = true
       mapReady = false
+      styleReady = false
       appliedStyleKey = null
       appliedPaletteKey = null
       originalLayerPaints.clear()
@@ -2352,6 +2377,7 @@
       originalLayerPaints.clear()
       appliedStyleKey = active.styleSpec.key
       appliedPaletteKey = null
+      styleReady = false
       mapInstance.setStyle(active.styleSpec.style)
       return
     }
@@ -2366,16 +2392,9 @@
   // Apply projection, labels, 3D buildings, and 3D terrain reactively without
   // reloading the basemap when only overlay knobs change (FR-MAP-043–045).
   $effect(() => {
-    if (!mapReady || !mapInstance) return
+    if (!mapReady || !styleReady || !mapInstance) return
     const cfg = effectiveDisplay
     const active = resolveActiveMapStyle(cfg, darkTheme)
-    // Wait for `style.load` if a style swap is currently in progress.
-    if (
-      typeof mapInstance.isStyleLoaded === 'function' &&
-      !mapInstance.isStyleLoaded()
-    ) {
-      return
-    }
     applyStyleDecorations(mapInstance, cfg, active.styleSpec)
     syncProjectedPoints()
   })
@@ -2767,7 +2786,7 @@
     class:read-only={!isWritable}
     class:map-card-offline={!isOnline}
     data-map={sectionId}
-    data-map-entered={entered || expanded ? '' : undefined}
+    data-map-entered={entered || expanded || displayMenuOpen ? '' : undefined}
     aria-label="Map"
     use:wheelAction
     onkeydown={handleCardKeydown}
@@ -2834,38 +2853,17 @@
           </div>
         {/if}
 
-        <div class="map-card-top-right">
-          <button
-            bind:this={displayTriggerEl}
-            type="button"
-            class="map-card-layers-btn"
-            class:customized={hasActiveDisplayCustomization}
-            aria-label="Map display options"
-            title="Map display options"
-            aria-haspopup="dialog"
-            aria-expanded={displayMenuOpen}
-            onclick={() => {
-              entered = true
-              contextMenu = null
-              unplacedMenuOpen = false
-              displayMenuOpen = !displayMenuOpen
-            }}
-          >
-            <Icon name="map-layers" size={16} />
-          </button>
-
-          <button
-            bind:this={expandButtonEl}
-            type="button"
-            class="map-card-expand"
-            aria-label={expanded ? 'Exit full screen' : 'Expand map to full screen'}
-            title={expanded ? 'Exit full screen (Esc)' : 'Full screen'}
-            aria-pressed={expanded}
-            onclick={() => void toggleExpanded()}
-          >
-            <Icon name={expanded ? 'collapse' : 'expand'} />
-          </button>
-        </div>
+        <button
+          bind:this={expandButtonEl}
+          type="button"
+          class="map-card-expand"
+          aria-label={expanded ? 'Exit full screen' : 'Expand map to full screen'}
+          title={expanded ? 'Exit full screen (Esc)' : 'Full screen'}
+          aria-pressed={expanded}
+          onclick={() => void toggleExpanded()}
+        >
+          <Icon name={expanded ? 'collapse' : 'expand'} />
+        </button>
 
         {#if displayMenuOpen}
           <MapDisplayPopover
@@ -3002,6 +3000,29 @@
                   <Icon name="fit" size={15} />
                   <span class="map-recenter-label">Fit</span>
                   <span class="map-recenter-key" aria-hidden="true">F</span>
+                </button>
+                <button
+                  bind:this={displayTriggerEl}
+                  type="button"
+                  class="map-card-recenter-btn map-card-layers-btn has-key"
+                  class:customized={hasActiveDisplayCustomization}
+                  aria-label="Map layers"
+                  aria-keyshortcuts="m"
+                  aria-haspopup="dialog"
+                  aria-expanded={displayMenuOpen}
+                  title="Map layers (M)"
+                  onclick={(event) => {
+                    event.stopPropagation()
+                    entered = true
+                    contextMenu = null
+                    unplacedMenuOpen = false
+                    nextPanelCollapsed = true
+                    displayMenuOpen = !displayMenuOpen
+                  }}
+                >
+                  <Icon name="map-layers" size={15} />
+                  <span class="map-recenter-label">Layers</span>
+                  <span class="map-recenter-key" aria-hidden="true">M</span>
                 </button>
               </div>
             </div>
@@ -3302,7 +3323,7 @@
     <p class="visually-hidden" role="status">{statusAnnouncement}</p>
     <span id={`${uid}-key-hint`} class="visually-hidden">
       {entered || expanded
-        ? 'Inside map; use arrow keys to pan, P to place a pin, L to link pins, or Escape to exit.'
+        ? 'Inside map; use arrow keys to pan, F to fit pins, M for map layers, P to place a pin, L to link pins, or Escape to exit.'
         : 'Press Enter to enter the map; use arrow keys to move between blocks.'}
     </span>
     {@render linkForm?.()}

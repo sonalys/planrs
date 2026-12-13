@@ -428,13 +428,103 @@ describe('theme model validation, contrast, and compiler', () => {
     expect(preview.light?.accent).toBe(accentTokensForHue(285, 'light')['--accent'])
     expect(preview.dark?.accent).toBe(accentTokensForHue(285, 'dark')['--accent'])
 
-    // Forking Default carries active Default options into the custom theme tokens.
-    const forked = createStarterCustomTheme(null, customOptions)
+    // Forking Default carries active Default options into the custom theme tokens
+    // and resolves oklab color-mix tints to concrete hex with zero contrast warnings.
+    const forked = createStarterCustomTheme(null, {
+      ...customOptions,
+      surface_tint: 'rich',
+    })
     expect(forked.variants.light?.tokens['--accent']).toBe(
       accentTokensForHue(285, 'light')['--accent'],
     )
+    expect(forked.variants.light?.tokens['--bg']).toMatch(/^#[0-9a-f]{6}$/)
+    expect(forked.variants.dark?.tokens['--surface']).toMatch(/^#[0-9a-f]{6}$/)
     expect(forked.variants.light?.tokens['--shell-padding']).toBe('10px')
     expect(forked.variants.dark?.tokens['--radius-card']).toBe('16px')
     expect(validateThemeManifest(forked)).toEqual([])
+    const forkedAudit = auditThemeContrast(forked)
+    expect(forkedAudit.passed).toBe(true)
+    expect(forkedAudit.issues).toEqual([])
+
+    // Exhaustive WCAG 2.1 AA (>= 4.5:1) check across all 361 hues (0..=360)
+    // against --page, --surface, and --bg in both Light and Dark schemes.
+    const lightSurfaces = ['#ffffff', '#fafaf8', '#f5f5f2'].map((hex) => parseRgba(hex)!)
+    const darkSurfaces = ['#252525', '#2b2b29', '#171717'].map((hex) => parseRgba(hex)!)
+    for (let deg = 0; deg <= 360; deg += 1) {
+      const lt = accentTokensForHue(deg, 'light')
+      const lAccent = parseRgba(lt['--accent']!)!
+      const lFg = parseRgba(lt['--on-accent']!)!
+      expect(contrastRatio(lAccent, lFg)).toBeGreaterThanOrEqual(4.5)
+      for (const bg of lightSurfaces) {
+        expect(contrastRatio(lAccent, bg)).toBeGreaterThanOrEqual(4.5)
+      }
+
+      const dk = accentTokensForHue(deg, 'dark')
+      const dAccent = parseRgba(dk['--accent']!)!
+      const dFg = parseRgba(dk['--on-accent']!)!
+      expect(contrastRatio(dAccent, dFg)).toBeGreaterThanOrEqual(4.5)
+      for (const bg of darkSurfaces) {
+        expect(contrastRatio(dAccent, bg)).toBeGreaterThanOrEqual(4.5)
+      }
+    }
+
+    // Client-side `kind: "hue"` schema validation matches Rust manifest rules.
+    const baseHueManifest: ThemeManifest = {
+      ...DEFAULT_THEME_MANIFEST,
+      options: [
+        {
+          key: 'tint',
+          label: 'Tint',
+          kind: 'hue',
+          default: 'hue:211',
+          choices: [],
+        },
+      ],
+    }
+    expect(validateThemeManifest(baseHueManifest)).toEqual([])
+
+    const badHueManifest: ThemeManifest = {
+      ...DEFAULT_THEME_MANIFEST,
+      options: [
+        {
+          key: 'tint',
+          label: 'Tint',
+          kind: 'hue',
+          default: 'hue:211',
+          target_tokens: ['--accent'],
+          choices: [
+            { value: 'hue:120', label: 'Reserved' },
+            { value: 'ocean', label: 'Ocean' },
+            { value: 'ocean', label: 'Ocean dup' },
+            { value: 'bad\u0007', label: '   ' },
+          ],
+        },
+      ],
+    }
+    const hueProblems = validateThemeManifest(badHueManifest).map((p) => p.field)
+    expect(hueProblems).toContain('options[0].target_tokens')
+    expect(hueProblems).toContain('options[0].choices[0].value')
+    expect(hueProblems).toContain('options[0].choices[2].value')
+    expect(hueProblems).toContain('options[0].choices[3].value')
+    expect(hueProblems).toContain('options[0].choices[3].label')
+
+    const tooManyChoices: ThemeManifest = {
+      ...DEFAULT_THEME_MANIFEST,
+      options: [
+        {
+          key: 'tint',
+          label: 'Tint',
+          kind: 'hue',
+          default: 'hue:211',
+          choices: Array.from({ length: 17 }, (_, i) => ({
+            value: `p${i}`,
+            label: `Preset ${i}`,
+          })),
+        },
+      ],
+    }
+    expect(
+      validateThemeManifest(tooManyChoices).some((p) => p.field === 'options[0].choices'),
+    ).toBe(true)
   })
 })

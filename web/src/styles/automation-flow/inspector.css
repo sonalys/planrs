@@ -1,14 +1,23 @@
-/* Right Slide-Over Node Inspector & Data-Mapping Drawer (text selectable!) */
+/* Card-Anchored Floating Node Inspector & Data-Mapping Popover (FR-AUTO-309, text selectable!) */
 .flow-inspector {
-  inline-size: 100%;
+  position: absolute;
+  inset: auto;
+  inline-size: min(360px, calc(100% - 20px));
+  max-block-size: min(560px, calc(100% - 16px));
   min-inline-size: 0;
   display: flex;
   flex-direction: column;
   min-block-size: 0;
-  border-inline-start: 1px solid var(--border);
-  background: var(--page);
+  margin: 0;
+  border: 1px solid var(--popover-border);
+  border-radius: max(var(--radius-card), var(--sidebar-radius));
+  background: var(--popover-bg);
+  backdrop-filter: var(--popover-backdrop);
+  -webkit-backdrop-filter: var(--popover-backdrop);
+  box-shadow: var(--popover-shadow);
   color: var(--text);
-  z-index: var(--z-drawer);
+  overflow: hidden;
+  z-index: calc(var(--z-menu) - 1);
   -webkit-user-select: text;
   user-select: text;
 }
@@ -147,18 +156,18 @@
   display: none;
 }
 
-@media (max-width: 1023px) {
+@media (max-width: 639px) {
   .flow-inspector {
-    position: absolute;
-    inset-block: 0;
-    inset-inline-end: 0;
-    inline-size: min(400px, 92vw);
-    box-shadow: var(--shadow);
+    position: fixed;
+    inset: 56px 10px 10px;
+    inline-size: auto;
+    max-block-size: none;
+    z-index: var(--z-drawer);
   }
 
   .flow-inspector-backdrop {
     display: block;
-    position: absolute;
+    position: fixed;
     inset: 0;
     width: 100%;
     height: 100%;
@@ -467,10 +476,11 @@
   overflow-y: auto;
   padding: 4px;
   border: 1px solid var(--popover-border, var(--border-strong));
-  border-radius: var(--popover-radius, var(--radius-md));
+  border-radius: var(--radius-md);
   background: var(--popover-bg, var(--page));
   box-shadow: var(--popover-shadow, var(--shadow));
   backdrop-filter: var(--popover-backdrop, none);
+  -webkit-backdrop-filter: var(--popover-backdrop, none);
 }
 
 @supports (position-area: block-end) {

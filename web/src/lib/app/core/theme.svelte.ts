@@ -50,6 +50,7 @@ interface ThemePreviewOverride {
   manifest: ThemeManifest | null
   options: ThemeOptionValues
   schemeOverride: ThemeScheme | null
+  banner: boolean
 }
 
 interface BootThemeCache {
@@ -540,6 +541,9 @@ export const themeState = {
   get previewing(): boolean {
     return previewOverride !== null
   },
+  get previewBanner(): boolean {
+    return Boolean(previewOverride?.banner)
+  },
   get loaded(): boolean {
     return themesLoaded
   },
@@ -800,8 +804,14 @@ export function setThemePreview(
   manifest: ThemeManifest | null,
   options: ThemeOptionValues = {},
   schemeOverride: ThemeScheme | null = null,
+  previewOptions?: { banner?: boolean },
 ): void {
-  previewOverride = { manifest, options, schemeOverride }
+  previewOverride = {
+    manifest,
+    options,
+    schemeOverride,
+    banner: previewOptions?.banner ?? true,
+  }
   applyActiveTheme()
 }
 

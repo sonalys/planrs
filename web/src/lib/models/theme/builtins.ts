@@ -6,6 +6,7 @@
  * Kept in 1:1 parity with `crates/planrs-themes/src/default_theme.rs`.
  */
 import { resolveThemeTokens } from './compiler'
+import { resolveStaticColorMixTokens } from './contrast'
 import type {
   ThemeManifest,
   ThemeOptionValues,
@@ -603,7 +604,10 @@ export const DEFAULT_THEME_MANIFEST: ThemeManifest = {
   ],
 }
 
-const DEFAULT_THEME_PREVIEW: ThemePreview = {
+const DEFAULT_THEME_PREVIEW: Readonly<{
+  light: ThemePreviewSwatches
+  dark: ThemePreviewSwatches
+}> = {
   light: {
     shell: '#f5f5f2',
     sidebar: '#f7f7f5',
@@ -646,8 +650,8 @@ export function resolveDefaultPreview(
   const build = (scheme: ThemeScheme): ThemePreviewSwatches => {
     const base =
       scheme === 'light'
-        ? DEFAULT_THEME_PREVIEW.light!
-        : DEFAULT_THEME_PREVIEW.dark!
+        ? DEFAULT_THEME_PREVIEW.light
+        : DEFAULT_THEME_PREVIEW.dark
     const { rootTokens } = resolveThemeTokens(
       DEFAULT_THEME_MANIFEST,
       scheme,
@@ -722,18 +726,24 @@ export function createStarterCustomTheme(
     tags: ['custom'],
     variants: {
       light: {
-        tokens: {
-          ...DEFAULT_LIGHT_TOKENS,
-          ...(lightOverrides?.rootTokens ?? {}),
-          ...(lightOverrides?.canvasTokens ?? {}),
-        },
+        tokens: resolveStaticColorMixTokens(
+          {
+            ...DEFAULT_LIGHT_TOKENS,
+            ...(lightOverrides?.rootTokens ?? {}),
+            ...(lightOverrides?.canvasTokens ?? {}),
+          },
+          'light',
+        ),
       },
       dark: {
-        tokens: {
-          ...DEFAULT_DARK_TOKENS,
-          ...(darkOverrides?.rootTokens ?? {}),
-          ...(darkOverrides?.canvasTokens ?? {}),
-        },
+        tokens: resolveStaticColorMixTokens(
+          {
+            ...DEFAULT_DARK_TOKENS,
+            ...(darkOverrides?.rootTokens ?? {}),
+            ...(darkOverrides?.canvasTokens ?? {}),
+          },
+          'dark',
+        ),
       },
     },
     options: [],

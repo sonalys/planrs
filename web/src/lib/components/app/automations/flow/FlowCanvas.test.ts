@@ -1282,33 +1282,14 @@ describe('FlowCanvas', () => {
         },
       })
 
-      // 1. FR-AUTO-244: delete button lives in `.flow-node-floating-actions` trail under card, NOT inline inside `.flow-node-header`
+      // 1. FR-AUTO-244, FR-AUTO-309: cards omit both inline header delete buttons and pop-under floating delete trails (deletion lives in FlowInspector header & Delete key)
       const compCard = container.querySelector<HTMLElement>(
         `[data-node-id="${CSS.escape(comp.nodeId)}"]`,
       )
       if (!compCard) throw new Error('expected compose card')
-      expect(
-        compCard.querySelector('.flow-node-header .flow-node-floating-delete'),
-      ).toBeNull()
-      expect(
-        compCard.querySelector(
-          '.flow-node-floating-actions .flow-node-floating-delete',
-        ),
-      ).not.toBeNull()
-
-      // Touch press-and-hold (450ms) opens `.touch-delete-open`; Escape dismisses it
-      await fireEvent.pointerDown(compCard, {
-        pointerId: 7,
-        pointerType: 'touch',
-        clientX: 100,
-        clientY: 100,
-      })
-      vi.advanceTimersByTime(460)
-      await vi.waitFor(() => {
-        expect(compCard).toHaveClass('touch-delete-open')
-      })
-      await fireEvent.keyDown(document, { key: 'Escape' })
-      expect(compCard).not.toHaveClass('touch-delete-open')
+      expect(compCard.querySelector('.flow-node-floating-actions')).toBeNull()
+      expect(compCard.querySelector('.flow-node-floating-trail')).toBeNull()
+      expect(compCard.querySelector('.flow-node-floating-delete')).toBeNull()
 
       // 2. FR-AUTO-245: animated directional progress-bar SVG wire gradients + pause/play toggle + filled/hollow port classes
       const edgePaths = container.querySelectorAll<SVGPathElement>(

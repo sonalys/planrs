@@ -642,7 +642,7 @@
 .map-presence {
   position: absolute;
   inset-block-start: 10px;
-  inset-inline-end: 90px;
+  inset-inline-end: 52px;
   z-index: 10;
   display: flex;
   align-items: center;
@@ -651,23 +651,18 @@
   block-size: 32px;
 }
 
-/* FR-MAP-017, FR-MAP-021, FR-MAP-022, FR-MAP-032, FR-MAP-038: Floating
-   top-right control cluster (Map layers + Expand) and stacked bottom-left
-   HistoryControls + Reset North + Fit-all-pins + ZoomControl. */
-.map-card-top-right {
+/* FR-MAP-017, FR-MAP-021, FR-MAP-022, FR-MAP-032, FR-MAP-041: Floating
+   top-right Expand button and stacked bottom-left HistoryControls + Reset North
+   + unified Zoom/Fit/Layers island. */
+.map-card-expand {
   position: absolute;
   inset-block-start: 10px;
   inset-inline-end: 10px;
   z-index: 10;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
 }
 
-.map-card-layers-btn,
 .map-card-expand,
 .map-card-compass-btn {
-  position: relative;
   display: inline-grid;
   place-items: center;
   min-inline-size: 32px;
@@ -687,6 +682,10 @@
   cursor: pointer;
 }
 
+.map-card-compass-btn {
+  position: relative;
+}
+
 .map-card-layers-btn[aria-expanded="true"] {
   border-color: var(--canvas-accent);
   background: var(--canvas-accent-soft);
@@ -696,13 +695,12 @@
 .map-card-layers-btn.customized::after {
   content: "";
   position: absolute;
-  inset-block-start: 5px;
-  inset-inline-end: 5px;
-  inline-size: 6px;
-  block-size: 6px;
+  inset-block-start: 3px;
+  inset-inline-end: 4px;
+  inline-size: 5px;
+  block-size: 5px;
   border-radius: 50%;
   background: var(--canvas-accent);
-  box-shadow: 0 0 0 1.5px var(--canvas-island);
 }
 
 .map-card-compass-needle {
@@ -842,7 +840,6 @@
 }
 
 @media (hover: hover) {
-  .map-card-layers-btn:hover,
   .map-card-expand:hover,
   .map-card-compass-btn:hover {
     background:
@@ -857,9 +854,13 @@
     color: var(--canvas-ink);
     filter: none;
   }
+
+  .map-card-layers-btn[aria-expanded="true"]:hover {
+    background: var(--canvas-accent-soft);
+    color: var(--canvas-accent-ink);
+  }
 }
 
-.map-card-layers-btn:focus-visible,
 .map-card-expand:focus-visible,
 .map-card-compass-btn:focus-visible {
   outline: 2px solid var(--canvas-accent);
@@ -875,20 +876,47 @@
 .floating-menu.map-display-popover {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
   inline-size: 268px;
   max-inline-size: calc(100vw - 16px);
-  max-block-size: min(480px, calc(100vh - 80px));
+  max-block-size: min(640px, calc(100dvh - 32px));
   overflow-y: auto;
-  padding: 12px;
+  padding: 9px 12px;
   font-size: var(--text-sm);
 }
 
 .map-display-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.map-display-close {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  inline-size: 24px;
+  block-size: 24px;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.map-display-close:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.map-display-close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .map-display-head-copy {
@@ -975,18 +1003,29 @@
 }
 
 .map-display-swatch.swatch-standard {
-  background:
-    linear-gradient(135deg, #c9e7c2 0 38%, #f3efe6 38% 72%, #b5d6f4 72% 100%);
+  background: linear-gradient(
+    135deg,
+    light-dark(#c4dec5, #1f3526) 0 38%,
+    light-dark(#f3f2ed, #1b1b1a) 38% 72%,
+    light-dark(#a4cce6, #1e354f) 72% 100%
+  );
 }
 
 .map-display-swatch.swatch-minimal {
-  background:
-    linear-gradient(135deg, #eef0f3 0 60%, #dfe3e9 60% 100%);
+  background: linear-gradient(
+    135deg,
+    light-dark(#eef0f3, #242629) 0 60%,
+    light-dark(#dfe3e9, #181a1d) 60% 100%
+  );
 }
 
 .map-display-swatch.swatch-detailed {
-  background:
-    linear-gradient(135deg, #d7e6c4 0 32%, #f8e5b6 32% 65%, #a8cdee 65% 100%);
+  background: linear-gradient(
+    135deg,
+    light-dark(#d7e6c4, #223843) 0 32%,
+    light-dark(#f8e5b6, #324a5e) 32% 65%,
+    light-dark(#a8cdee, #16293d) 65% 100%
+  );
 }
 
 .map-display-swatch.swatch-satellite {
@@ -1050,8 +1089,8 @@
   justify-content: space-between;
   gap: 8px;
   inline-size: 100%;
-  min-block-size: 30px;
-  padding: 4px 6px;
+  min-block-size: 28px;
+  padding: 3px 6px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -1117,6 +1156,10 @@
 .map-display-toggle[aria-checked="true"] .map-display-switch::after {
   transform: translateX(13px);
   background: var(--on-accent);
+}
+
+:dir(rtl) .map-display-toggle[aria-checked="true"] .map-display-switch::after {
+  transform: translateX(-13px);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2000,7 +2043,6 @@
   }
 
   .map-tool,
-  .map-card-layers-btn,
   .map-card-expand,
   .map-card-compass-btn {
     min-inline-size: 36px;
@@ -2021,7 +2063,6 @@
 
 @media (hover: none), (pointer: coarse) {
   .map-tool,
-  .map-card-layers-btn,
   .map-card-expand,
   .map-card-compass-btn {
     min-inline-size: 38px;
@@ -2110,7 +2151,6 @@
   }
 
   .map-toolbar,
-  .map-card-layers-btn,
   .map-card-expand,
   .map-card-compass-btn,
   .map-card-controls-island,

@@ -19,6 +19,7 @@
     disabled?: boolean
     onchange: (key: string, value: string | boolean) => void
     onpreview?: (key: string, value: string | boolean) => void
+    oncancelpreview?: () => void
     onreset?: () => void
   }
 
@@ -29,6 +30,7 @@
     disabled = false,
     onchange,
     onpreview,
+    oncancelpreview,
     onreset,
   }: Props = $props()
 
@@ -89,6 +91,13 @@
     return accentTokensForHue(activeHueAngle(opt), scheme)['--accent'] ?? '#1a6fc7'
   }
 
+  function clearHueDraft(key: string): void {
+    if (!(key in hueDrafts)) return
+    const nextDrafts = { ...hueDrafts }
+    delete nextDrafts[key]
+    hueDrafts = nextDrafts
+  }
+
   function handleHueInput(opt: ThemeOption, event: Event): void {
     const deg = Math.max(
       0,
@@ -103,18 +112,27 @@
       0,
       Math.min(360, Math.round(Number((event.currentTarget as HTMLInputElement).value))),
     )
-    const nextDrafts = { ...hueDrafts }
-    delete nextDrafts[opt.key]
-    hueDrafts = nextDrafts
+    clearHueDraft(opt.key)
     onchange(opt.key, `hue:${deg}`)
   }
 
-  function selectHuePreset(opt: ThemeOption, value: string): void {
-    if (opt.key in hueDrafts) {
-      const nextDrafts = { ...hueDrafts }
-      delete nextDrafts[opt.key]
-      hueDrafts = nextDrafts
+  function handleHueRelease(opt: ThemeOption): void {
+    // If the user dragged the slider away and returned to its initial angle,
+    // native <input type="range"> skips `change`; cancel the transient preview
+    // so the swatch and live tokens don't stay stuck in a silent override.
+    if (!(opt.key in hueDrafts)) return
+    const draftDeg = hueDrafts[opt.key]
+    clearHueDraft(opt.key)
+    const persistedDeg = activeHueAngle(opt)
+    if (draftDeg === persistedDeg) {
+      oncancelpreview?.()
+    } else {
+      onchange(opt.key, `hue:${draftDeg}`)
     }
+  }
+
+  function selectHuePreset(opt: ThemeOption, value: string): void {
+    clearHueDraft(opt.key)
     onchange(opt.key, value)
   }
 </script>
@@ -184,9 +202,11 @@
                   {disabled}
                   oninput={(event) => handleHueInput(opt, event)}
                   onchange={(event) => handleHueCommit(opt, event)}
+                  onpointerup={() => handleHueRelease(opt)}
+                  onblur={() => handleHueRelease(opt)}
                 />
                 <span class="theme-hue-readout small muted">
-                  {customHue ? `Hue ${deg}°` : `${deg}°`}
+                  {deg}°
                 </span>
               </div>
             </div>

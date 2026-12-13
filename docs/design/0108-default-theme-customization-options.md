@@ -31,10 +31,11 @@ just like Apple Glass, without forking a full personal JSON theme. Enables
    - Compiled in `web/src/lib/models/theme/compiler.ts`: named presets apply
      their declared light/dark tokens; `"hue:<deg>"` computes WCAG 2.1 AA
      (`>= 4.5:1`) verified Light and Dark `--accent`, `--on-accent`,
-     `--accent-soft`, `--btn-primary-bg`, `--focus-ring-color`, and
-     `--canvas-chip` colors in perceptual OKLCH/sRGB space against the active
-     page surface so every hue from `0°` to `360°` maintains accessible text and
-     button contrast in both schemes.
+     `--accent-soft`, `--btn-primary-bg`, `--btn-primary-border`,
+     `--focus-ring-color`, and `--canvas-chip` colors in HSL/sRGB space checked
+     against the most restrictive page/surface/background colors (`#f5f5f2` in
+     light, `#2b2b29` in dark) so every hue from `0°` to `360°` maintains
+     accessible text and button contrast in both schemes.
    - Rendered in `ThemeOptionsForm.svelte` as quick-pick swatch pills paired
      with a continuous `0°–360°` spectrum hue range slider and live degree/color
      indicator.
@@ -49,9 +50,9 @@ just like Apple Glass, without forking a full personal JSON theme. Enables
      tints using `color-mix(in oklab, var(--accent) …, …)` — strictly `in oklab`
      per `modern-web-guidance` `color` guidance to avoid Chromium's `in oklch`
      neutral hue bug), `Warm` (warm paper / espresso), and `Cool` (crisp slate).
-   - `corners` (`kind: "choice"`, default `"default"`): `Sharp`, `Default`,
+   - `corners` (`kind: "choice"`, default `"default"`): `Sharp`, `Balanced`,
      `Rounded`.
-   - `layout` (`kind: "choice"`, default `"docked"`): `Docked`, `Floating`.
+   - `layout` (`kind: "choice"`, default `"docked"`): `Docked`, `Floating panes`.
 3. **Preserve `FR-THEME-001` verbatim when uncustomized; zero-FOUC when customized:**
    - When all `theme_options["default"]` values equal their defaults (or are
      absent), `applyActiveTheme()` emits `''` (zero `@layer theme` rules) and
@@ -60,8 +61,8 @@ just like Apple Glass, without forking a full personal JSON theme. Enables
    - When any Default option is customized, `applyActiveTheme()` compiles only
      the active option override tokens into `@layer theme` and writes
      `planrs:theme-boot` so reloads paint immediately without flash.
-   - Server `PATCH /api/me/appearance` (`src/services/themes.rs`) assigns
-     `active_manifest = Some(default_theme_manifest())` for
+   - Server `PATCH /api/me/appearance` (`src/services/themes.rs`) evaluates
+     `active_manifest = Some(default_theme_manifest())` directly for
      `ThemeSelection::Default`, enforcing `FR-THEME-021` `422` validation and
      stale-key pruning on `theme_options["default"]`.
    - Forking Default in Theme Studio (`createStarterCustomTheme`) starts from

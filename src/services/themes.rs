@@ -323,9 +323,7 @@ impl Themes {
         // options were carried over untouched (e.g. after a theme upgrade
         // removed a choice), prune stale entries instead of failing unrelated saves.
         let key = match next_selection {
-            ThemeSelection::Installed => {
-                next_installation_id.map_or_default(|id| id.to_string())
-            }
+            ThemeSelection::Installed => next_installation_id.map_or_default(|id| id.to_string()),
             ThemeSelection::Custom => "custom".to_owned(),
             ThemeSelection::Default => "default".to_owned(),
         };

@@ -63,8 +63,6 @@
     selected: boolean
     focused: boolean
     canEdit: boolean
-    deletable?: boolean
-    touchDeleteOpen?: boolean
     errorCount?: number
     errorSummary?: string | null
     errorRelated?: boolean
@@ -83,8 +81,6 @@
     onedit?: (id: string) => void
     onopenmap?: (id: string) => void
     onfocus?: (id: string) => void
-    ondelete?: (id: string) => void
-    ontouchdeleteopen?: (id: string) => void
     onrenameport?: (nodeId: string, portId: string, name: string) => void
     onpointerdragstart?: (id: string, event: PointerEvent) => void
     onportpointerdown?: (nodeId: string, port: NodePort, event: PointerEvent) => void
@@ -121,8 +117,6 @@
     selected,
     focused,
     canEdit,
-    deletable = true,
-    touchDeleteOpen = false,
     errorCount = 0,
     errorSummary = null,
     errorRelated = false,
@@ -140,8 +134,6 @@
     onedit,
     onopenmap,
     onfocus,
-    ondelete,
-    ontouchdeleteopen,
     onrenameport,
     onpointerdragstart,
     onportpointerdown,
@@ -195,58 +187,6 @@
     return `${port.side}:${port.id}`
   }
 
-  const TOUCH_HOLD_MS = 450
-  let touchHoldTimer: ReturnType<typeof setTimeout> | null = null
-  let touchHoldStart: { pointerId: number; x: number; y: number } | null = null
-  let suppressNextClick = false
-
-  function cancelTouchHold(): void {
-    if (touchHoldTimer !== null) {
-      clearTimeout(touchHoldTimer)
-      touchHoldTimer = null
-    }
-    touchHoldStart = null
-  }
-
-  $effect(() => () => cancelTouchHold())
-
-  function handleCardPointerDown(event: PointerEvent): void {
-    if (!canEdit || !deletable || !ondelete || traceActive) return
-    if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return
-    const target = event.target as HTMLElement | null
-    if (target?.closest('.flow-port, button, input, .flow-node-floating-actions')) return
-    cancelTouchHold()
-    touchHoldStart = {
-      pointerId: event.pointerId,
-      x: event.clientX,
-      y: event.clientY,
-    }
-    touchHoldTimer = setTimeout(() => {
-      touchHoldTimer = null
-      touchHoldStart = null
-      suppressNextClick = true
-      ontouchdeleteopen?.(id)
-    }, TOUCH_HOLD_MS)
-  }
-
-  function handleCardPointerMove(event: PointerEvent): void {
-    if (!touchHoldStart || event.pointerId !== touchHoldStart.pointerId) return
-    if (
-      Math.hypot(
-        event.clientX - touchHoldStart.x,
-        event.clientY - touchHoldStart.y,
-      ) > 8
-    ) {
-      cancelTouchHold()
-    }
-  }
-
-  function handleCardPointerEnd(event: PointerEvent): void {
-    if (touchHoldStart && event.pointerId === touchHoldStart.pointerId) {
-      cancelTouchHold()
-    }
-  }
-
   function handleKeyDown(event: KeyboardEvent): void {
     if (event.target !== event.currentTarget) return
     if (event.key === 'Enter') {
@@ -289,7 +229,6 @@
   class:flow-node-anchor={Boolean(anchor)}
   class:flow-node-map-card={isMapList}
   class:selected
-  class:touch-delete-open={touchDeleteOpen}
   class:has-error={errorCount > 0 || errorRelated}
   class:error-focused={errorFocused}
   class:collision={Boolean(collisionText)}
@@ -317,21 +256,8 @@
   style:height={`${height}px`}
   style:--flow-port-y={`${portY}px`}
   style:view-transition-name={heroTransitionName ?? undefined}
-  onpointerdown={handleCardPointerDown}
-  onpointermove={handleCardPointerMove}
-  onpointerup={handleCardPointerEnd}
-  onpointercancel={handleCardPointerEnd}
-  oncontextmenu={(event) => {
-    if (suppressNextClick || touchDeleteOpen) {
-      event.preventDefault()
-    }
-  }}
   onclick={(event) => {
     event.stopPropagation()
-    if (suppressNextClick) {
-      suppressNextClick = false
-      return
-    }
     onselect(id)
   }}
   ondblclick={(event) => {
@@ -393,27 +319,6 @@
           <span>{selector.name}</span>
         </span>
       {/each}
-    </div>
-  {/if}
-
-  {#if canEdit && deletable && ondelete && !traceActive}
-    <div class="flow-node-floating-actions">
-      <div class="flow-node-floating-trail">
-        <button
-          type="button"
-          class="flow-node-floating-delete"
-          aria-label={`Remove ${title}`}
-          title={`Remove ${title}`}
-          tabindex={focused || selected ? 0 : -1}
-          onpointerdown={(event) => event.stopPropagation()}
-          onclick={(event) => {
-            event.stopPropagation()
-            ondelete(id)
-          }}
-        >
-          <Icon name="trash" size={13} />
-        </button>
-      </div>
     </div>
   {/if}
 

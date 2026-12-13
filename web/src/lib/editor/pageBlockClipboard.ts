@@ -1,4 +1,5 @@
 import type { DocumentId } from '@/lib/models/ids'
+import { readMapDisplayFields } from '@/lib/models/map/mapDisplay'
 import type { CommentEntryState } from '@/lib/models/page/comments'
 import type { PollOptionState } from '@/lib/models/page/poll'
 import type {
@@ -309,6 +310,7 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
           type: 'map',
           map: deps.mapConfigFor?.(section.id) ?? {
             ...(section.height !== undefined ? { height: section.height } : {}),
+            ...readMapDisplayFields(section),
             objects: [],
           },
         })

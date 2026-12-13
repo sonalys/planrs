@@ -980,10 +980,11 @@
   max-width: min(360px, calc(100vw - 16px));
   padding: 4px 4px 4px 9px;
   border: 1px solid var(--popover-border, var(--border));
-  border-radius: var(--popover-radius, 6px);
+  border-radius: var(--radius-md);
   background: var(--popover-bg, var(--bg));
   box-shadow: var(--popover-shadow, var(--shadow));
   backdrop-filter: var(--popover-backdrop, none);
+  -webkit-backdrop-filter: var(--popover-backdrop, none);
   color: var(--text);
   font: inherit;
   font-size: var(--text-sm);

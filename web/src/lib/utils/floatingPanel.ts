@@ -93,7 +93,7 @@ function readFloatingViewport(
   if (
     avoidTopbar &&
     typeof document !== 'undefined' &&
-    (!anchor || !anchor.closest('.topbar'))
+    !anchor?.closest('.topbar')
   ) {
     const topbar = document.querySelector<HTMLElement>('.topbar')
     const barRect = topbar?.getBoundingClientRect()

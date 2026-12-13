@@ -389,7 +389,7 @@
       {/if}
     </div>
 
-    {#if themeState.previewing}
+    {#if themeState.previewBanner}
       <div class="card appearance-preview-banner" role="status">
         <span class="small">Live preview is active (unsaved).</span>
         <button
@@ -750,7 +750,13 @@
               if (themeState.activeKey === 'default') {
                 previewDefaultOptions = nextOpts
               }
-              setThemePreview(themeState.persistedActiveManifest, nextOpts)
+              setThemePreview(themeState.persistedActiveManifest, nextOpts, null, {
+                banner: false,
+              })
+            }}
+            oncancelpreview={() => {
+              previewDefaultOptions = null
+              clearThemePreview()
             }}
             onchange={(key, value) => {
               previewDefaultOptions = null

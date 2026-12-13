@@ -494,10 +494,16 @@
         scheme={themeState.effectiveScheme}
         disabled={themeState.saving}
         onpreview={(key, value) =>
-          setThemePreview(themeState.persistedActiveManifest, {
-            ...activeThemeSavedOptions,
-            [key]: value,
-          })}
+          setThemePreview(
+            themeState.persistedActiveManifest,
+            {
+              ...activeThemeSavedOptions,
+              [key]: value,
+            },
+            null,
+            { banner: false },
+          )}
+        oncancelpreview={() => clearThemePreview()}
         onchange={(key, value) =>
           void setThemeOption(themeState.activeKey, key, value)}
         onreset={() => void resetThemeOptions(themeState.activeKey)}

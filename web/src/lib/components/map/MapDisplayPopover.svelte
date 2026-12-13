@@ -88,8 +88,8 @@
 <FloatingMenu
   class="map-display-popover"
   {anchor}
-  placement="bottom-end"
-  gap={6}
+  placement="top-start"
+  gap={8}
   mode="dialog"
   initialFocus="container"
   restoreFocus="escape"
@@ -105,11 +105,12 @@
     </div>
     <button
       type="button"
-      class="canvas-panel-close"
+      class="map-display-close"
       aria-label="Close map display options"
+      title="Close (Esc)"
       onclick={onclose}
     >
-      <Icon name="close" size={12} />
+      <Icon name="close" size={13} />
     </button>
   </div>
 

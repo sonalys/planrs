@@ -129,7 +129,7 @@ pub(crate) fn field_kind(block_type: &str, name: &str) -> Option<FieldKind> {
 const CANVAS_HEIGHT_FIELD: &str = "height";
 
 /// Optional display configuration fields a `map` block keeps in
-/// [`FIELDS_ROOT`] (DR-0107, `FR-COLLAB-091`, `FR-MAP-038`–`043`).
+/// [`FIELDS_ROOT`] (DR-0107, `FR-COLLAB-091`, `FR-MAP-041`–`046`).
 const MAP_DISPLAY_FIELDS: &[&str] = &[
     "basemap",
     "mapTheme",
@@ -279,9 +279,9 @@ pub(crate) fn field_write(name: &str, value: &Value) -> Result<FieldWrite, CrdtE
 }
 
 /// The writes that remove the fields a block of `old_type` declares (or
-/// optionally routes for `canvas`, `checklist`, and `table`) that `new_type`
-/// does not keep: what a change of its type drops (`FR-COLLAB-042`,
-/// `FR-COLLAB-085`, `FR-COLLAB-087`).
+/// optionally routes for `canvas`, `map`, `checklist`, and `table`) that
+/// `new_type` does not keep: what a change of its type drops (`FR-COLLAB-042`,
+/// `FR-COLLAB-085`, `FR-COLLAB-087`, `FR-COLLAB-091`).
 fn retyped_fields(old_type: &str, new_type: &str) -> Vec<FieldWrite> {
     let mut removals: Vec<FieldWrite> = block_fields(old_type)
         .iter()

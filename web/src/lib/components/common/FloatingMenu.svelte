@@ -60,7 +60,7 @@
 </script>
 
 <script lang="ts">
-  import { onDestroy, tick, type Snippet } from 'svelte'
+  import { onDestroy, tick, untrack, type Snippet } from 'svelte'
   import {
     positionFloatingPanel,
     positionFloatingPoint,
@@ -195,6 +195,7 @@
   const anchorCssName = `--fm-${uid.replace(/[^a-zA-Z0-9_-]/g, '')}`
 
   let menuEl = $state<HTMLDivElement | null>(null)
+  let menuGroupEl = $state<HTMLDivElement | null>(null)
   let pointAnchorEl = $state<HTMLSpanElement | null>(null)
   let isActive = false
   let openedByNativeToggle = false
@@ -203,7 +204,6 @@
   let anchoredElement: HTMLElement | null = null
   let prevAnchorCssName: string | null = null
 
-  const isControlled = $derived(open !== undefined)
   const isOpen = $derived(open ?? true)
   const usePopover = $derived(topLayer && supportsPopover())
   const effectiveInitialFocus = $derived(
@@ -240,9 +240,8 @@
     for (const entry of keepFocus) {
       if (!entry) continue
       if (typeof entry === 'string') {
-        if (target instanceof Element && target.closest(entry)) return true
-        const found = document.querySelector(entry)
-        if (found?.contains(target)) return true
+        const targetEl = target instanceof Element ? target : target.parentElement
+        if (targetEl?.closest(entry)) return true
       } else if (entry instanceof HTMLElement && entry.contains(target)) {
         return true
       }
@@ -342,50 +341,59 @@
     pointAnchorEl.style.top = `${point.y}px`
   }
 
-  function setupPositioning(): void {
+  function prepareCssAnchor(): boolean {
     jsPlacement?.destroy()
     jsPlacement = null
     releaseAnchorName()
+    if (!menuEl) return false
+
+    const anchorEl = resolveAnchorElement()
+    if (!isCssAnchored()) {
+      menuEl.dataset.floatingAnchored = 'js'
+      menuEl.style.removeProperty('position-anchor')
+      return false
+    }
+
+    menuEl.dataset.floatingAnchored = 'css'
+    const targetAnchor = anchorEl ?? pointAnchorEl
+    if (targetAnchor) {
+      if (targetAnchor === pointAnchorEl) {
+        syncPointAnchorStyle()
+      }
+      const computedAnchor =
+        typeof getComputedStyle === 'function'
+          ? getComputedStyle(targetAnchor).getPropertyValue('anchor-name').trim()
+          : ''
+      const existing =
+        targetAnchor.style.getPropertyValue('anchor-name').trim() ||
+        (computedAnchor && computedAnchor !== 'none' ? computedAnchor : '')
+      if (existing) {
+        menuEl.style.setProperty('position-anchor', existing)
+      } else {
+        anchoredElement = targetAnchor
+        prevAnchorCssName = ''
+        targetAnchor.style.setProperty('anchor-name', anchorCssName)
+        menuEl.style.setProperty('position-anchor', anchorCssName)
+      }
+    }
+    if (width === 'anchor') {
+      menuEl.dataset.floatingWidth = 'anchor'
+    } else {
+      delete menuEl.dataset.floatingWidth
+    }
+    menuEl.style.left = ''
+    menuEl.style.top = ''
+    menuEl.style.right = ''
+    menuEl.style.bottom = ''
+    return true
+  }
+
+  function setupJsPositioning(): void {
+    jsPlacement?.destroy()
+    jsPlacement = null
     if (!menuEl) return
 
     const anchorEl = resolveAnchorElement()
-    if (isCssAnchored()) {
-      menuEl.dataset.floatingAnchored = 'css'
-      const targetAnchor = anchorEl ?? pointAnchorEl
-      if (targetAnchor) {
-        if (targetAnchor === pointAnchorEl) {
-          syncPointAnchorStyle()
-        }
-        const computedAnchor =
-          typeof getComputedStyle === 'function'
-            ? getComputedStyle(targetAnchor).getPropertyValue('anchor-name').trim()
-            : ''
-        const existing =
-          targetAnchor.style.getPropertyValue('anchor-name').trim() ||
-          (computedAnchor && computedAnchor !== 'none' ? computedAnchor : '')
-        if (existing) {
-          menuEl.style.setProperty('position-anchor', existing)
-        } else {
-          anchoredElement = targetAnchor
-          prevAnchorCssName = ''
-          targetAnchor.style.setProperty('anchor-name', anchorCssName)
-          menuEl.style.setProperty('position-anchor', anchorCssName)
-        }
-      }
-      if (width === 'anchor') {
-        menuEl.dataset.floatingWidth = 'anchor'
-      } else {
-        delete menuEl.dataset.floatingWidth
-      }
-      menuEl.style.left = ''
-      menuEl.style.top = ''
-      menuEl.style.right = ''
-      menuEl.style.bottom = ''
-      return
-    }
-
-    menuEl.dataset.floatingAnchored = 'js'
-    menuEl.style.removeProperty('position-anchor')
     if (anchorEl) {
       jsPlacement = positionFloatingPanel(menuEl, resolveAnchorElement, {
         width,
@@ -487,19 +495,29 @@
       openMenuStack.push(stackToken)
     }
 
-    setupPositioning()
+    // Prepare CSS anchoring before top-layer promotion so the browser opens
+    // tethered to the anchor; measure JS positioning AFTER `showNativePopover()`
+    // so `offsetWidth`/`offsetHeight` are never zero on the opening frame.
+    // Untrack positioning prop reads so coordinate updates use the refresh
+    // effect instead of tearing down listeners or stealing focus.
+    const cssAnchored = untrack(() => prepareCssAnchor())
     if (openedByNativeToggle) {
       openedByNativeToggle = false
     } else {
       showNativePopover()
     }
+    if (!cssAnchored) {
+      untrack(() => setupJsPositioning())
+    }
 
+    const containerFocusTarget =
+      mode === 'menu' && menuGroupEl ? menuGroupEl : el
     if (effectiveInitialFocus === 'first') {
       const first = menuItems()[0]
       if (first) first.focus({ preventScroll: true })
-      else el.focus({ preventScroll: true })
+      else containerFocusTarget.focus({ preventScroll: true })
     } else if (effectiveInitialFocus === 'container') {
-      el.focus({ preventScroll: true })
+      containerFocusTarget.focus({ preventScroll: true })
     }
 
     // Allow initial open focus transitions to settle before treating focusin
@@ -538,6 +556,18 @@
     const onWindowKeydown = (event: KeyboardEvent) => {
       if (!isActive || !isTopmost() || event.defaultPrevented) return
       if (event.key === 'Escape' && closeOnEscape) {
+        // Yield Escape to any native modal dialog or nested non-FloatingMenu
+        // popover (e.g. ConfirmDialog, ColorField, PopupForm) above this menu.
+        if (document.querySelector('dialog:modal')) return
+        const targetEl =
+          event.target instanceof Element
+            ? event.target
+            : event.target instanceof Node
+              ? event.target.parentElement
+              : null
+        if (targetEl?.closest('.popup-form')) return
+        const openPopover = targetEl?.closest('[popover]:popover-open')
+        if (openPopover && openPopover !== el) return
         event.preventDefault()
         event.stopPropagation()
         event.stopImmediatePropagation()
@@ -602,10 +632,14 @@
       return
     }
 
+    const hasExplicitMenuitemRoles =
+      menuEl?.querySelector(
+        '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]',
+      ) !== null
     const isNavKey =
       event.key === 'Home' ||
       event.key === 'End' ||
-      (!SUPPORTS_FOCUSGROUP &&
+      ((!SUPPORTS_FOCUSGROUP || hasExplicitMenuitemRoles) &&
         (event.key === 'ArrowDown' || event.key === 'ArrowUp'))
     if (!isNavKey) return
 
@@ -669,14 +703,16 @@
 
   const containerRole = $derived(
     mode === 'menu'
-      ? SUPPORTS_FOCUSGROUP
-        ? undefined
-        : 'menu'
+      ? undefined
       : mode === 'dialog'
         ? 'dialog'
         : mode === 'listbox'
           ? 'listbox'
           : 'group',
+  )
+
+  const resolvedAriaLabel = $derived(
+    ariaLabelledBy ? undefined : ariaLabel || (mode === 'menu' ? 'Actions' : undefined),
   )
 
   const effectivePlacement = $derived(
@@ -699,16 +735,14 @@
   data-floating-menu-root=""
   data-floating-mode={mode}
   data-floating-placement={effectivePlacement}
-  popover={topLayer && (usePopover || isControlled) ? popoverMode : undefined}
+  popover={topLayer && usePopover ? popoverMode : undefined}
   hidden={!usePopover && !isOpen ? true : undefined}
-  style:display={!usePopover && isControlled && isOpen ? 'flex' : undefined}
   role={containerRole}
-  aria-label={ariaLabelledBy ? undefined : ariaLabel || (mode === 'menu' ? 'Actions' : undefined)}
-  aria-labelledby={ariaLabelledBy}
-  aria-describedby={ariaDescribedBy}
+  aria-label={mode === 'menu' ? undefined : resolvedAriaLabel}
+  aria-labelledby={mode === 'menu' ? undefined : ariaLabelledBy}
+  aria-describedby={mode === 'menu' ? undefined : ariaDescribedBy}
   tabindex="-1"
   style:--floating-gap={`${point && !anchor && !anchorSelector ? 0 : gap}px`}
-  {...focusgroupAttrs}
   onfocusout={handleFocusOut}
   onpointermove={handlePointerMove}
   oncontextmenu={blockContextMenu
@@ -719,5 +753,21 @@
     : undefined}
 >
   {#if title}<div class="context-menu-title">{title}</div>{/if}
-  {@render children()}
+  {#if mode === 'menu'}
+    <!-- Nested inside [popover] per `menu` guide: Chromium otherwise drops focusgroup keyboard behavior. -->
+    <div
+      bind:this={menuGroupEl}
+      class="floating-menu-group"
+      role="menu"
+      tabindex="-1"
+      aria-label={resolvedAriaLabel}
+      aria-labelledby={ariaLabelledBy}
+      aria-describedby={ariaDescribedBy}
+      {...focusgroupAttrs}
+    >
+      {@render children()}
+    </div>
+  {:else}
+    {@render children()}
+  {/if}
 </div>

@@ -467,14 +467,25 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
       theme_options: { default: { accent: 'emerald' } },
     })
 
-    // Scrubbing the hue slider previews live, then commits hue:<deg> on change.
+    // Scrubbing the hue slider previews live without showing the unsaved
+    // preview banner (which would shift layout mid-drag), then commits on change.
     await fireEvent.input(hueSlider, { target: { value: '285' } })
     expect(themeState.previewing).toBe(true)
+    expect(themeState.previewBanner).toBe(false)
+    expect(screen.queryByText(/Live preview is active/i)).toBeNull()
     await fireEvent.change(hueSlider, { target: { value: '285' } })
     expect(themeState.previewing).toBe(false)
     expect(themesApi.updateMyAppearance).toHaveBeenLastCalledWith({
       theme_options: { default: { accent: 'hue:285' } },
     })
+
+    // Scrubbing away and returning to the starting hue before pointerup cancels
+    // the silent live preview instead of leaving a stale previewOverride.
+    await fireEvent.input(hueSlider, { target: { value: '120' } })
+    expect(themeState.previewing).toBe(true)
+    await fireEvent.input(hueSlider, { target: { value: '285' } })
+    await fireEvent.pointerUp(hueSlider)
+    expect(themeState.previewing).toBe(false)
 
     // Picking a surface tint and floating layout updates Default options.
     await user.click(screen.getByRole('button', { name: 'Subtle tint' }))

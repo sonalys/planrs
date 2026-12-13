@@ -2524,13 +2524,18 @@ describe('CanvasBlock', () => {
     expect(root.hasAttribute('data-canvas-entered')).toBe(false)
     expect(document.activeElement).toBe(surface)
 
-    // Focus moving outside canvas-root clears entered state; moving inside keeps it.
+    // Focus moving outside canvas-root clears entered state and inner object
+    // selection (FR-CANVAS-251); moving focus inside keeps both.
     await fireEvent.keyDown(surface, { key: 'Enter' })
     expect(root.hasAttribute('data-canvas-entered')).toBe(true)
+    await fireEvent.keyDown(surface, { key: 'a', ctrlKey: true })
+    expect(container.querySelector('.canvas-selection')).not.toBeNull()
     await fireEvent.focusOut(surface, { relatedTarget: zoomIn })
     expect(root.hasAttribute('data-canvas-entered')).toBe(true)
+    expect(container.querySelector('.canvas-selection')).not.toBeNull()
     await fireEvent.focusOut(surface, { relatedTarget: document.body })
     expect(root.hasAttribute('data-canvas-entered')).toBe(false)
+    expect(container.querySelector('.canvas-selection')).toBeNull()
   })
 
   // FR-SECTION-153, FR-SECTION-154

@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { documentId, mapObjectId, userId } from '@/lib/models/ids'
 import type { MapLinkObject, MapObject, MapPinObject } from '@/lib/models/map/map'
+import { DEFAULT_MAP_DISPLAY } from '@/lib/models/map/mapDisplay'
 import MapBlock from './MapBlock.svelte'
 
 /*
@@ -29,6 +30,7 @@ interface MockMapInstance {
   setTerrain: ReturnType<typeof vi.fn>
   getTerrain: ReturnType<typeof vi.fn>
   getStyle: ReturnType<typeof vi.fn>
+  isStyleLoaded?: ReturnType<typeof vi.fn>
   getSource: ReturnType<typeof vi.fn>
   addSource: ReturnType<typeof vi.fn>
   removeSource: ReturnType<typeof vi.fn>
@@ -1376,10 +1378,25 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     const writerMap = must(mapMocks.maps[0], 'writer map')
 
     const layersBtn = must(
-      writer.container.querySelector<HTMLButtonElement>('.map-card-layers-btn'),
-      'map layers button',
+      writer.container.querySelector<HTMLButtonElement>(
+        '.map-card-controls-island .map-card-layers-btn',
+      ),
+      'map layers button inside bottom-left controls island',
     )
+    expect(layersBtn.getAttribute('aria-keyshortcuts')).toBe('m')
     expect(layersBtn.getAttribute('aria-expanded')).toBe('false')
+
+    // Pressing M toggles the map display popover while entered (FR-MAP-041).
+    const surface = must(
+      writer.container.querySelector<HTMLElement>('.map-surface'),
+      'map surface',
+    )
+    await fireEvent.keyDown(surface, { key: 'Enter' })
+    await fireEvent.keyDown(surface, { key: 'm' })
+    expect(layersBtn.getAttribute('aria-expanded')).toBe('true')
+    await fireEvent.keyDown(surface, { key: 'm' })
+    expect(layersBtn.getAttribute('aria-expanded')).toBe('false')
+
     await fireEvent.click(layersBtn)
     expect(layersBtn.getAttribute('aria-expanded')).toBe('true')
     const popover = must(
@@ -1514,5 +1531,65 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     expect(resetBtn.textContent?.trim()).toBe('Reset to map default')
     await fireEvent.click(resetBtn)
     expect(readerOnChange).not.toHaveBeenCalled()
+  })
+
+  // FR-MAP-041–045: toggling display decorations while tiles are still streaming
+  // (`isStyleLoaded() === false`) still applies immediately after `style.load`,
+  // Layers trigger matches visible label (WCAG 2.5.3), and globe wheel zoom omits `around`.
+  it('applies display toggles while tiles stream, matches Layers accessible name, and omits around on globe wheel zoom', async () => {
+    const ondisplaychange = vi.fn()
+    const baseProps = {
+      sectionId: 'map-display-streaming',
+      objects: [PIN_AMS],
+      canWrite: true,
+      networkOnline: true,
+      ondisplaychange,
+    }
+    const { container, getByRole, rerender } = render(MapBlock, {
+      props: baseProps,
+    })
+    await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+    const map = must(mapMocks.maps[0], 'map instance')
+    map.emit('style.load')
+
+    // Simulate in-flight tiles where MapLibre's isStyleLoaded() returns false.
+    map.isStyleLoaded = vi.fn(() => false)
+    map.setProjection = vi.fn()
+    map.easeTo = vi.fn()
+
+    const layersBtn = getByRole('button', { name: 'Map layers' })
+    expect(layersBtn).toBeInTheDocument()
+    await fireEvent.click(layersBtn)
+
+    await fireEvent.click(getByRole('button', { name: 'Globe' }))
+    expect(ondisplaychange).toHaveBeenCalledWith({ projection: 'globe' })
+    await rerender({
+      ...baseProps,
+      display: { ...DEFAULT_MAP_DISPLAY, projection: 'globe' },
+    })
+    await waitFor(() =>
+      expect(map.setProjection).toHaveBeenCalledWith({ type: 'globe' }),
+    )
+
+    // Wheel inside the open MapDisplayPopover does not close it or zoom the map.
+    const popover = must(
+      container.querySelector<HTMLElement>('.map-display-popover'),
+      'map display popover',
+    )
+    await fireEvent.wheel(popover, { deltaY: -120, ctrlKey: true })
+    expect(map.easeTo).not.toHaveBeenCalled()
+    expect(container.querySelector('.map-display-popover')).not.toBeNull()
+
+    // Ctrl+wheel on the map surface in globe mode omits `around`.
+    const viewport = must(
+      container.querySelector<HTMLElement>('.map-card-viewport'),
+      'map viewport',
+    )
+    await fireEvent.wheel(viewport, { deltaY: -120, ctrlKey: true })
+    expect(map.easeTo).toHaveBeenCalled()
+    const easeArg = (map.easeTo as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0] as
+      | Record<string, unknown>
+      | undefined
+    expect(easeArg?.around).toBeUndefined()
   })
 })

@@ -533,6 +533,18 @@ describe('mapValues — icons, colors, property links, tolerant CRDT resolution,
     expect(
       resolveMapStyleSpec(
         { ...DEFAULT_MAP_DISPLAY, basemap: 'detailed' },
+        false,
+      ).style,
+    ).toBe(OPENFREEMAP_STYLES.liberty)
+    expect(
+      resolveMapStyleSpec(
+        { ...DEFAULT_MAP_DISPLAY, basemap: 'detailed' },
+        true,
+      ).style,
+    ).toBe(OPENFREEMAP_STYLES.fiord)
+    expect(
+      resolveMapStyleSpec(
+        { ...DEFAULT_MAP_DISPLAY, basemap: 'detailed', mapTheme: 'light' },
         true,
       ).style,
     ).toBe(OPENFREEMAP_STYLES.liberty)

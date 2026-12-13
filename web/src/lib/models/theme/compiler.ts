@@ -29,8 +29,21 @@ export interface CompiledTheme {
 export const DEFAULT_LIGHT_THEME_COLOR = '#f5f5f2'
 export const DEFAULT_DARK_THEME_COLOR = '#171717'
 
-const LIGHT_PAGE_BG: Rgba = { r: 1, g: 1, b: 1, a: 1 }
-const DARK_PAGE_BG: Rgba = { r: 37 / 255, g: 37 / 255, b: 37 / 255, a: 1 }
+// Most restrictive light/dark surfaces (`--bg: #f5f5f2` in light, `--surface: #2b2b29`
+// in dark) so every generated hue achieves WCAG 2.1 AA (>= 4.5:1) across --page,
+// --surface, and --bg including tinted variants (FR-ASSISTIVE-011, FR-THEME-035).
+const LIGHT_CONSTRAINING_BG: Rgba = {
+  r: 245 / 255,
+  g: 245 / 255,
+  b: 242 / 255,
+  a: 1,
+}
+const DARK_CONSTRAINING_BG: Rgba = {
+  r: 43 / 255,
+  g: 43 / 255,
+  b: 41 / 255,
+  a: 1,
+}
 
 function hslToRgb(h: number, s: number, l: number): [number, number, number] {
   const hue = ((h % 360) + 360) % 360
@@ -83,7 +96,7 @@ export function accentTokensForHue(
   scheme: ThemeScheme,
 ): Record<string, string> {
   const hue = ((Math.round(hueDeg) % 360) + 360) % 360
-  const surfaceBg = scheme === 'dark' ? DARK_PAGE_BG : LIGHT_PAGE_BG
+  const surfaceBg = scheme === 'dark' ? DARK_CONSTRAINING_BG : LIGHT_CONSTRAINING_BG
   const sat = scheme === 'dark' ? 0.84 : 0.78
   let l = scheme === 'dark' ? 0.68 : 0.44
   let rgb = hslToRgb(hue, sat, l)
@@ -95,17 +108,17 @@ export function accentTokensForHue(
     const fgRgba = parseRgba(candidateFg)
     if (!accentRgba || !fgRgba) return false
     return (
-      contrastRatio(accentRgba, surfaceBg) >= 4.7 &&
+      contrastRatio(accentRgba, surfaceBg) >= 4.9 &&
       contrastRatio(accentRgba, fgRgba) >= 4.7
     )
   }
 
-  for (let step = 0; step < 30; step += 1) {
+  for (let step = 0; step < 36; step += 1) {
     if (meetsContrast(hex, fg)) break
     l =
       scheme === 'dark'
-        ? Math.min(0.88, l + 0.015)
-        : Math.max(0.18, l - 0.015)
+        ? Math.min(0.9, l + 0.015)
+        : Math.max(0.16, l - 0.015)
     rgb = hslToRgb(hue, sat, l)
     hex = rgbToHex(rgb[0], rgb[1], rgb[2])
     fg = pickReadableForeground(hex)

@@ -140,6 +140,7 @@ pub struct ThemeOption {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<ThemeOptionChoice>,
     /// Target color token(s) set by a `color` option (defaults to `["--accent"]`).
+    /// Not allowed on `hue` options, which compute the full accent palette automatically.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub target_tokens: Vec<String>,
     /// Token overrides applied when a `boolean` option is `true`.
@@ -481,60 +482,8 @@ pub fn validate_manifest(manifest: &ThemeManifest, require_public_key: bool) -> 
                         format!("Choice option must list 1..={MAX_OPTION_CHOICES} choices."),
                     );
                 }
-                let mut choice_values = BTreeSet::new();
-                for (c_idx, choice) in option.choices.iter().enumerate() {
-                    let c_prefix = format!("{prefix}.choices[{c_idx}]");
-                    if choice.value.trim().is_empty()
-                        || choice.value.len() > 48
-                        || choice.value.chars().any(char::is_control)
-                    {
-                        push(
-                            &mut problems,
-                            &format!("{c_prefix}.value"),
-                            "Choice value must be 1..=48 printable characters.".to_owned(),
-                        );
-                    } else if !choice_values.insert(choice.value.as_str()) {
-                        push(
-                            &mut problems,
-                            &format!("{c_prefix}.value"),
-                            format!("Duplicate choice value `{}`.", choice.value),
-                        );
-                    }
-                    if choice.label.trim().is_empty()
-                        || choice.label.chars().count() > 80
-                        || choice.label.chars().any(char::is_control)
-                    {
-                        push(
-                            &mut problems,
-                            &format!("{c_prefix}.label"),
-                            "Choice label must be 1..=80 printable characters.".to_owned(),
-                        );
-                    }
-                    if let Some(swatch) = choice.swatch.as_deref()
-                        && let Err(why) = validate_color(swatch)
-                    {
-                        push(
-                            &mut problems,
-                            &format!("{c_prefix}.swatch"),
-                            format!("Invalid swatch color: {why}"),
-                        );
-                    }
-                    validate_token_map(
-                        &choice.tokens,
-                        &format!("{c_prefix}.tokens"),
-                        &mut problems,
-                    );
-                    validate_token_map(
-                        &choice.light_tokens,
-                        &format!("{c_prefix}.light_tokens"),
-                        &mut problems,
-                    );
-                    validate_token_map(
-                        &choice.dark_tokens,
-                        &format!("{c_prefix}.dark_tokens"),
-                        &mut problems,
-                    );
-                }
+                let choice_values =
+                    validate_option_choices(&option.choices, &prefix, false, &mut problems);
                 let valid_default = option
                     .default
                     .as_str()
@@ -606,74 +555,14 @@ pub fn validate_manifest(manifest: &ThemeManifest, require_public_key: bool) -> 
                         format!("Hue option may list at most {MAX_OPTION_CHOICES} preset choices."),
                     );
                 }
-                let mut choice_values = BTreeSet::new();
-                for (c_idx, choice) in option.choices.iter().enumerate() {
-                    let c_prefix = format!("{prefix}.choices[{c_idx}]");
-                    if choice.value.trim().is_empty()
-                        || choice.value.len() > 48
-                        || choice.value.chars().any(char::is_control)
-                    {
-                        push(
-                            &mut problems,
-                            &format!("{c_prefix}.value"),
-                            "Choice value must be 1..=48 printable characters.".to_owned(),
-                        );
-                    } else if !choice_values.insert(choice.value.as_str()) {
-                        push(
-                            &mut problems,
-                            &format!("{c_prefix}.value"),
-                            format!("Duplicate choice value `{}`.", choice.value),
-                        );
-                    }
-                    if choice.label.trim().is_empty()
-                        || choice.label.chars().count() > 80
-                        || choice.label.chars().any(char::is_control)
-                    {
-                        push(
-                            &mut problems,
-                            &format!("{c_prefix}.label"),
-                            "Choice label must be 1..=80 printable characters.".to_owned(),
-                        );
-                    }
-                    if let Some(swatch) = choice.swatch.as_deref()
-                        && let Err(why) = validate_color(swatch)
-                    {
-                        push(
-                            &mut problems,
-                            &format!("{c_prefix}.swatch"),
-                            format!("Invalid swatch color: {why}"),
-                        );
-                    }
-                    validate_token_map(
-                        &choice.tokens,
-                        &format!("{c_prefix}.tokens"),
+                let choice_values =
+                    validate_option_choices(&option.choices, &prefix, true, &mut problems);
+                if !option.target_tokens.is_empty() {
+                    push(
                         &mut problems,
+                        &format!("{prefix}.target_tokens"),
+                        "Hue options compute accent palette tokens automatically and must not declare `target_tokens`.".to_owned(),
                     );
-                    validate_token_map(
-                        &choice.light_tokens,
-                        &format!("{c_prefix}.light_tokens"),
-                        &mut problems,
-                    );
-                    validate_token_map(
-                        &choice.dark_tokens,
-                        &format!("{c_prefix}.dark_tokens"),
-                        &mut problems,
-                    );
-                }
-                for (t_idx, token_name) in option.target_tokens.iter().enumerate() {
-                    let ok = find_token_spec(token_name).is_some_and(|spec| {
-                        matches!(
-                            spec.kind,
-                            crate::tokens::TokenKind::Color | crate::tokens::TokenKind::Paint
-                        )
-                    });
-                    if !ok {
-                        push(
-                            &mut problems,
-                            &format!("{prefix}.target_tokens[{t_idx}]"),
-                            format!("`{token_name}` is not an allowlisted color or paint token."),
-                        );
-                    }
                 }
                 let valid_default = option.default.as_str().is_some_and(|val| {
                     choice_values.contains(val) || parse_hue_option_value(val).is_some()
@@ -762,6 +651,67 @@ pub fn validate_option_values(
         }
     }
     problems
+}
+
+fn validate_option_choices<'a>(
+    choices: &'a [ThemeOptionChoice],
+    prefix: &str,
+    reject_hue_prefix: bool,
+    problems: &mut Vec<ThemeProblem>,
+) -> BTreeSet<&'a str> {
+    let mut choice_values = BTreeSet::new();
+    for (c_idx, choice) in choices.iter().enumerate() {
+        let c_prefix = format!("{prefix}.choices[{c_idx}]");
+        if choice.value.trim().is_empty()
+            || choice.value.len() > 48
+            || choice.value.chars().any(char::is_control)
+        {
+            problems.push(ThemeProblem {
+                field: format!("{c_prefix}.value"),
+                message: "Choice value must be 1..=48 printable characters.".to_owned(),
+            });
+        } else if reject_hue_prefix && choice.value.to_ascii_lowercase().starts_with("hue:") {
+            problems.push(ThemeProblem {
+                field: format!("{c_prefix}.value"),
+                message: "Hue preset choice values must not start with the reserved `hue:` prefix."
+                    .to_owned(),
+            });
+        } else if !choice_values.insert(choice.value.as_str()) {
+            problems.push(ThemeProblem {
+                field: format!("{c_prefix}.value"),
+                message: format!("Duplicate choice value `{}`.", choice.value),
+            });
+        }
+        if choice.label.trim().is_empty()
+            || choice.label.chars().count() > 80
+            || choice.label.chars().any(char::is_control)
+        {
+            problems.push(ThemeProblem {
+                field: format!("{c_prefix}.label"),
+                message: "Choice label must be 1..=80 printable characters.".to_owned(),
+            });
+        }
+        if let Some(swatch) = choice.swatch.as_deref()
+            && let Err(why) = validate_color(swatch)
+        {
+            problems.push(ThemeProblem {
+                field: format!("{c_prefix}.swatch"),
+                message: format!("Invalid swatch color: {why}"),
+            });
+        }
+        validate_token_map(&choice.tokens, &format!("{c_prefix}.tokens"), problems);
+        validate_token_map(
+            &choice.light_tokens,
+            &format!("{c_prefix}.light_tokens"),
+            problems,
+        );
+        validate_token_map(
+            &choice.dark_tokens,
+            &format!("{c_prefix}.dark_tokens"),
+            problems,
+        );
+    }
+    choice_values
 }
 
 fn validate_token_map(

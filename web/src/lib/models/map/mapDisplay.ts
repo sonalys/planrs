@@ -136,7 +136,7 @@ export function isRasterBasemap(basemap: MapBasemap): boolean {
 
 /** Whether `basemap` has distinct light and dark vector styles. */
 export function supportsMapThemeOverride(basemap: MapBasemap): boolean {
-  return basemap === 'standard' || basemap === 'minimal'
+  return !isRasterBasemap(basemap)
 }
 
 /**
@@ -318,8 +318,10 @@ export function resolveMapStyleSpec(
       return { key: url, style: url, isRaster: false, isDark: effectiveDark }
     }
     case 'detailed': {
-      const url = OPENFREEMAP_STYLES.liberty
-      return { key: url, style: url, isRaster: false, isDark: false }
+      const url = effectiveDark
+        ? OPENFREEMAP_STYLES.fiord
+        : OPENFREEMAP_STYLES.liberty
+      return { key: url, style: url, isRaster: false, isDark: effectiveDark }
     }
     case 'satellite':
       return {
@@ -335,7 +337,6 @@ export function resolveMapStyleSpec(
         isRaster: true,
         isDark: false,
       }
-    case 'standard':
     default: {
       const url = effectiveDark
         ? OPENFREEMAP_STYLES.dark

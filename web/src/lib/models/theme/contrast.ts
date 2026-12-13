@@ -155,6 +155,92 @@ const DEFAULT_DARK_PALETTE: Record<string, string> = {
   '--bad-bg': '#3a1511',
 }
 
+function srgbToLinear(c: number): number {
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
+}
+
+function linearToSrgb(c: number): number {
+  const clamped = Math.max(0, Math.min(1, c))
+  return clamped <= 0.0031308
+    ? clamped * 12.92
+    : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055
+}
+
+function rgbaToOklab(c: Rgba): [number, number, number] {
+  const r = srgbToLinear(c.r)
+  const g = srgbToLinear(c.g)
+  const b = srgbToLinear(c.b)
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+  return [
+    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+  ]
+}
+
+function oklabToRgba(L: number, a: number, b: number, alpha: number): Rgba {
+  const l_ = L + 0.3963377774 * a + 0.2158037573 * b
+  const m_ = L - 0.1055613458 * a - 0.0638541728 * b
+  const s_ = L - 0.0894841775 * a - 1.291485548 * b
+  const l = l_ * l_ * l_
+  const m = m_ * m_ * m_
+  const s = s_ * s_ * s_
+  return {
+    r: linearToSrgb(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+    g: linearToSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+    b: linearToSrgb(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s),
+    a: Math.max(0, Math.min(1, alpha)),
+  }
+}
+
+function rgbaToHex(c: Rgba): string {
+  const byte = (v: number) =>
+    Math.max(0, Math.min(255, Math.round(v * 255)))
+      .toString(16)
+      .padStart(2, '0')
+  return `#${byte(c.r)}${byte(c.g)}${byte(c.b)}`
+}
+
+function resolveColorValue(
+  raw: string,
+  tokens: Record<string, string>,
+  defaults: Record<string, string>,
+  depth = 0,
+): Rgba | null {
+  if (depth > 4) return null
+  const s = raw.trim()
+  if (!s) return null
+  if (s.startsWith('var(') && s.endsWith(')')) {
+    const target = s.slice(4, -1).split(',')[0]?.trim()
+    if (!target) return null
+    return resolveColor(tokens, defaults, target, depth + 1)
+  }
+  const mixMatch =
+    /^color-mix\(\s*in\s+oklab\s*,\s*([^,]+?)\s+([0-9]+(?:\.[0-9]+)?)%\s*,\s*([^,)]+?)\s*\)$/i.exec(
+      s,
+    )
+  if (mixMatch) {
+    const first = resolveColorValue(mixMatch[1], tokens, defaults, depth + 1)
+    const pct = Number(mixMatch[2])
+    const second = resolveColorValue(mixMatch[3], tokens, defaults, depth + 1)
+    if (!first || !second || !Number.isFinite(pct) || pct < 0 || pct > 100) {
+      return null
+    }
+    const w = pct / 100
+    const [L1, a1, b1] = rgbaToOklab(first)
+    const [L2, a2, b2] = rgbaToOklab(second)
+    return oklabToRgba(
+      L1 * w + L2 * (1 - w),
+      a1 * w + a2 * (1 - w),
+      b1 * w + b2 * (1 - w),
+      first.a * w + second.a * (1 - w),
+    )
+  }
+  return parseRgba(s)
+}
+
 function resolveColor(
   tokens: Record<string, string>,
   defaults: Record<string, string>,
@@ -164,12 +250,28 @@ function resolveColor(
   if (depth > 4) return null
   const raw = (tokens[name] ?? defaults[name])?.trim()
   if (!raw) return null
-  if (raw.startsWith('var(') && raw.endsWith(')')) {
-    const target = raw.slice(4, -1).split(',')[0]?.trim()
-    if (!target) return null
-    return resolveColor(tokens, defaults, target, depth + 1)
+  return resolveColorValue(raw, tokens, defaults, depth)
+}
+
+/**
+ * Materializes any `color-mix(in oklab, ...)` expressions in a token map into
+ * static `#rrggbb` hex strings so forked custom themes display concrete color
+ * pickers and pass static contrast auditing cleanly.
+ */
+export function resolveStaticColorMixTokens(
+  tokens: Record<string, string>,
+  scheme: ThemeScheme,
+): Record<string, string> {
+  const defaults = scheme === 'light' ? DEFAULT_LIGHT_PALETTE : DEFAULT_DARK_PALETTE
+  const out: Record<string, string> = { ...tokens }
+  for (const [key, value] of Object.entries(tokens)) {
+    if (!value.trim().toLowerCase().startsWith('color-mix(')) continue
+    const resolved = resolveColorValue(value, tokens, defaults)
+    if (resolved && resolved.a >= 0.999) {
+      out[key] = rgbaToHex(resolved)
+    }
   }
-  return parseRgba(raw)
+  return out
 }
 
 function auditTokensContrast(

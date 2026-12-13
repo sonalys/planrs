@@ -568,9 +568,18 @@ fn validates_default_theme_manifest_and_hue_option_values() {
         );
     }
 
-    // Invalid hue syntax, out-of-range angles, and unknown option keys fail.
-    for bad in ["hue:", "hue:-1", "hue:361", "hue:042", "hue:abc", "magenta"] {
-        let opts = BTreeMap::from([("accent".to_owned(), json!(bad))]);
+    // Invalid hue syntax, out-of-range angles, non-string values, and unknown keys fail.
+    for bad in [
+        json!("hue:"),
+        json!("hue:-1"),
+        json!("hue:361"),
+        json!("hue:042"),
+        json!("hue:abc"),
+        json!("magenta"),
+        json!(180),
+        json!(true),
+    ] {
+        let opts = BTreeMap::from([("accent".to_owned(), bad.clone())]);
         assert!(
             !validate_option_values(&manifest, &opts).is_empty(),
             "expected `{bad}` to fail validation"
@@ -578,4 +587,152 @@ fn validates_default_theme_manifest_and_hue_option_values() {
     }
     let unknown = BTreeMap::from([("nonexistent".to_owned(), json!("x"))]);
     assert!(!validate_option_values(&manifest, &unknown).is_empty());
+
+    // Base token parity: both light and dark variants declare all 49 Default tokens.
+    let light_tokens = &manifest.variants.light.as_ref().unwrap().tokens;
+    let dark_tokens = &manifest.variants.dark.as_ref().unwrap().tokens;
+    assert_eq!(light_tokens.len(), 49);
+    assert_eq!(dark_tokens.len(), 49);
+    for key in [
+        "--sidebar-backdrop",
+        "--sidebar-shadow",
+        "--topbar-backdrop",
+        "--topbar-shadow",
+        "--main-backdrop",
+        "--main-shadow",
+        "--card-backdrop",
+        "--card-shadow",
+        "--popover-backdrop",
+        "--dialog-backdrop",
+        "--radius-control",
+        "--radius-card",
+        "--radius-dialog",
+    ] {
+        assert!(light_tokens.contains_key(key), "missing light token {key}");
+        assert!(dark_tokens.contains_key(key), "missing dark token {key}");
+    }
+
+    // Hue manifest edge cases: 0 choices with hue default passes; >16 choices,
+    // duplicate values, reserved `hue:` preset prefix, and non-empty
+    // `target_tokens` are all rejected.
+    let (_sk, pk) = generate_keypair();
+    let mut hue_zero = sample_manifest(&pk);
+    hue_zero.options = vec![ThemeOption {
+        key: "tint".to_owned(),
+        label: "Tint".to_owned(),
+        help: String::new(),
+        kind: ThemeOptionKind::Hue,
+        default: json!("hue:211"),
+        choices: vec![],
+        target_tokens: vec![],
+        true_tokens: BTreeMap::new(),
+        false_tokens: BTreeMap::new(),
+    }];
+    assert_eq!(validate_manifest(&hue_zero, false), Vec::new());
+
+    let mut too_many = hue_zero.clone();
+    too_many.options[0].choices = (0..17)
+        .map(|i| ThemeOptionChoice {
+            value: format!("p{i}"),
+            label: format!("Preset {i}"),
+            swatch: None,
+            tokens: BTreeMap::new(),
+            light_tokens: BTreeMap::new(),
+            dark_tokens: BTreeMap::new(),
+        })
+        .collect();
+    assert!(
+        validate_manifest(&too_many, false)
+            .iter()
+            .any(|p| p.field == "options[0].choices")
+    );
+
+    let mut dup_choice = hue_zero.clone();
+    dup_choice.options[0].choices = vec![
+        ThemeOptionChoice {
+            value: "ocean".to_owned(),
+            label: "Ocean".to_owned(),
+            swatch: None,
+            tokens: BTreeMap::new(),
+            light_tokens: BTreeMap::new(),
+            dark_tokens: BTreeMap::new(),
+        },
+        ThemeOptionChoice {
+            value: "ocean".to_owned(),
+            label: "Ocean 2".to_owned(),
+            swatch: None,
+            tokens: BTreeMap::new(),
+            light_tokens: BTreeMap::new(),
+            dark_tokens: BTreeMap::new(),
+        },
+    ];
+    assert!(
+        validate_manifest(&dup_choice, false)
+            .iter()
+            .any(|p| p.field == "options[0].choices[1].value")
+    );
+
+    let mut reserved_prefix = hue_zero.clone();
+    reserved_prefix.options[0].choices = vec![ThemeOptionChoice {
+        value: "HUE:120".to_owned(),
+        label: "Reserved".to_owned(),
+        swatch: None,
+        tokens: BTreeMap::new(),
+        light_tokens: BTreeMap::new(),
+        dark_tokens: BTreeMap::new(),
+    }];
+    assert!(
+        validate_manifest(&reserved_prefix, false)
+            .iter()
+            .any(|p| p.field == "options[0].choices[0].value")
+    );
+
+    let mut with_targets = hue_zero.clone();
+    with_targets.options[0].target_tokens = vec!["--accent".to_owned()];
+    assert!(
+        validate_manifest(&with_targets, false)
+            .iter()
+            .any(|p| p.field == "options[0].target_tokens")
+    );
+
+    // Compatibility diffing (`compat.rs`): removing a Hue preset or changing
+    // Hue <-> Choice kind is flagged as a breaking change.
+    let mut hue_v1 = hue_zero;
+    hue_v1.options[0].choices = vec![
+        ThemeOptionChoice {
+            value: "blue".to_owned(),
+            label: "Blue".to_owned(),
+            swatch: None,
+            tokens: BTreeMap::new(),
+            light_tokens: BTreeMap::new(),
+            dark_tokens: BTreeMap::new(),
+        },
+        ThemeOptionChoice {
+            value: "rose".to_owned(),
+            label: "Rose".to_owned(),
+            swatch: None,
+            tokens: BTreeMap::new(),
+            light_tokens: BTreeMap::new(),
+            dark_tokens: BTreeMap::new(),
+        },
+    ];
+    hue_v1.options[0].default = json!("blue");
+
+    let mut hue_v2_removed_preset = hue_v1.clone();
+    hue_v2_removed_preset.version = "2.0.0".to_owned();
+    hue_v2_removed_preset.options[0].choices.pop();
+    let diff_removed = diff_theme_installation(&hue_v1, &hue_v2_removed_preset);
+    assert!(
+        diff_removed.has_breaking,
+        "removing a Hue preset should report a breaking change"
+    );
+
+    let mut hue_v2_kind_change = hue_v1.clone();
+    hue_v2_kind_change.version = "2.0.0".to_owned();
+    hue_v2_kind_change.options[0].kind = ThemeOptionKind::Choice;
+    let diff_kind = diff_theme_installation(&hue_v1, &hue_v2_kind_change);
+    assert!(
+        diff_kind.has_breaking,
+        "changing Hue -> Choice kind should report a breaking change"
+    );
 }

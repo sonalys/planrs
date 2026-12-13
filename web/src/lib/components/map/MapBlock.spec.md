@@ -104,9 +104,9 @@ dynamically instead of persisting a single camera position.
   OpenFreeMap vector styling (`pitch: 0`, `maxPitch: 0`, `dragRotate: false`,
   `pitchWithRotate: false`, `touchPitch: false`, rotation disabled, and
   `fill-extrusion` 3D layers hidden on `style.load` unless configured otherwise
-  via `FR-MAP-038`–`042`) with license-compliant collapsible MapLibre
+  via `FR-MAP-041`–`045`) with license-compliant collapsible MapLibre
   attribution in the bottom-right corner (`FR-MAP-023`) alongside the shared
-  percentage zoom, fit-all-pins, map display layers (`FR-MAP-038`), and
+  percentage zoom, fit-all-pins, map display layers (`FR-MAP-041`), and
   full-screen expand controls (`FR-MAP-017`, `FR-MAP-021`, `FR-MAP-022`), and
   display custom markers for each resolved pin (`FR-MAP-027`) and a projected
   SVG overlay for each resolved link (`FR-MAP-029`); if WebGL initialization
@@ -425,11 +425,11 @@ dynamically instead of persisting a single camera position.
 - **FR-MAP-039** The map's top-center toolbar (`FR-MAP-027`, styled identically
   to `CanvasToolbar` with matching pill/button radius, `32px` square tool
   buttons, soft accent active fill, `16px` icons, and monospace keycaps),
-  bottom-left Undo/Redo `HistoryControls`, and the **Fit** button (plus its
-  vertical separator inside the bottom-left controls island) shall be shown only
-  while the map card is focused, entered, or expanded (`:focus-within`,
-  `[data-map-entered]`, or `.expanded`), while `ZoomControl` remains visible in
-  its snug bottom-left pill when unfocused.
+  bottom-left Undo/Redo `HistoryControls`, and the **Fit** and **Layers**
+  buttons (plus their vertical separator inside the bottom-left controls
+  island) shall be shown only while the map card is focused, entered, or
+  expanded (`:focus-within`, `[data-map-entered]`, or `.expanded`), while
+  `ZoomControl` remains visible in its snug bottom-left pill when unfocused.
 - **FR-MAP-040** When an active theme sets `--map-style` (`bright`, `liberty`,
   `positron`, `dark`, or `fiord`) or semantic vector palette tokens (`--map-bg`,
   `--map-water`, `--map-park`, `--map-building`, `--map-road`, `--map-label`) on
@@ -448,8 +448,9 @@ dynamically instead of persisting a single camera position.
 ### Map display configuration (DR-0107)
 
 - **FR-MAP-041** When a map block is rendered online, the system shall expose a
-  floating **Map layers** trigger in the top-right control cluster opening a
-  shared `FloatingMenu` popover (`FR-ASSISTIVE-023`) for configuring how the
+  **Layers** control beside **Fit** inside the bottom-left controls island
+  (with `M` shortcut when entered, leaving `L` / `3` for **Link pins**) opening
+  a shared `FloatingMenu` popover (`FR-ASSISTIVE-023`) for configuring how the
   map is shown; writers' changes shall persist in CRDT `map:fields`
   (`FR-COLLAB-091`) and carry across clipboard copy/paste and page duplication
   (`FR-MAP-034`), while readers' changes shall update only ephemeral local view
@@ -458,11 +459,12 @@ dynamically instead of persisting a single camera position.
 - **FR-MAP-042** The map display controls shall allow selecting a basemap style
   among `standard` (theme-matched via `FR-MAP-040`, defaulting to built-in
   `positron`/`dark` palettes or the active theme's `--map-*` tokens), `minimal`
-  (clean unstyled OpenFreeMap `positron`/`dark`), `detailed` (OpenFreeMap
-  `liberty`), `satellite` (keyless Esri World Imagery raster tiles with
-  optional Esri reference labels when `labels` is enabled), and `topo` (keyless
-  OpenTopoMap raster tiles), plus an explicit `auto` / `light` / `dark` tone
-  override for theme-adaptive vector styles, surfacing accurate provider
+  (clean unstyled OpenFreeMap `positron`/`dark`), `detailed` (theme-adaptive
+  OpenFreeMap `liberty` in light mode / `fiord` in dark mode), `satellite`
+  (keyless Esri World Imagery raster tiles with optional Esri reference labels
+  when `labels` is enabled), and `topo` (keyless OpenTopoMap raster tiles),
+  plus an explicit `auto` / `light` / `dark` tone override for all three vector
+  styles (`standard`, `minimal`, `detailed`), surfacing accurate provider
   attribution in the collapsible attribution control (`FR-MAP-023`) and issuing
   zero tile or DEM requests when offline (`FR-MAP-011`).
 - **FR-MAP-043** The map display controls shall allow switching projection

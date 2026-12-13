@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { documentId, userId } from '@/lib/models/ids'
 import { authState } from './auth.svelte'
-import { closeContextMenu, dialogsState, openContextMenu } from './dialogs.svelte'
+import {
+  closeContextMenu,
+  dialogsState,
+  getContextMenuAnchor,
+  openContextMenu,
+} from './dialogs.svelte'
 
 /*
  * Requirements (FR-SECTION-148): click-opened button menus (such as the
@@ -55,14 +60,15 @@ describe('openContextMenu anchoring', () => {
     vi.restoreAllMocks()
   })
 
-  // FR-SECTION-148
-  it('anchors click-opened menus below the triggering button', () => {
+  // FR-SECTION-148, FR-ASSISTIVE-023 (DR-0106)
+  it('anchors click-opened menus directly to the triggering button', () => {
     const button = mockButtonAt({ left: 200, right: 228, top: 140, bottom: 168 })
     const event = new MouseEvent('click', { clientX: 214, clientY: 152 })
     Object.defineProperty(event, 'currentTarget', { value: button })
 
     openContextMenu(event, { kind: 'offline-page', pageId: SAMPLE_PAGE })
 
+    expect(getContextMenuAnchor()).toBe(button)
     expect(dialogsState.contextMenu).toEqual({
       x: 200,
       y: 174,
@@ -70,8 +76,8 @@ describe('openContextMenu anchoring', () => {
     })
   })
 
-  // FR-SECTION-148
-  it('right-aligns click-opened menus near the right viewport edge', () => {
+  // FR-SECTION-148, FR-ASSISTIVE-023 (DR-0106)
+  it('sets end-alignment hint for click-opened menus on the right side of the viewport', () => {
     const button = mockButtonAt({
       left: 1210,
       right: 1238,
@@ -83,72 +89,41 @@ describe('openContextMenu anchoring', () => {
 
     openContextMenu(event, { kind: 'offline-page', pageId: SAMPLE_PAGE })
 
+    expect(getContextMenuAnchor()).toBe(button)
     expect(dialogsState.contextMenu).toEqual({
-      x: 1018,
+      x: 1210,
       y: 42,
       right: 42,
       target: { kind: 'offline-page', pageId: SAMPLE_PAGE },
     })
   })
 
-  // FR-SECTION-148
-  it('clamps narrow-viewport click menus inside the viewport without overflowing left', () => {
-    Object.defineProperty(window, 'innerWidth', {
-      configurable: true,
-      value: 360,
-    })
-    const button = mockButtonAt({
-      left: 183,
-      right: 211,
-      top: 186,
-      bottom: 226,
-    })
-    const event = new MouseEvent('click', { clientX: 197, clientY: 206 })
-    Object.defineProperty(event, 'currentTarget', { value: button })
+  // FR-SECTION-148, FR-ASSISTIVE-023 (DR-0106)
+  it('passes raw anchor and edge coordinates without pre-clamping against guessed menu sizes', () => {
+    const button = mockButtonAt({ left: 200, right: 228, top: 740, bottom: 768 })
+    const clickEvent = new MouseEvent('click', { clientX: 214, clientY: 754 })
+    Object.defineProperty(clickEvent, 'currentTarget', { value: button })
 
-    openContextMenu(event, { kind: 'offline-page', pageId: SAMPLE_PAGE })
+    openContextMenu(clickEvent, { kind: 'offline-page', pageId: SAMPLE_PAGE })
 
-    expect(dialogsState.contextMenu).toEqual({
-      x: 132,
-      y: 232,
-      right: 8,
-      target: { kind: 'offline-page', pageId: SAMPLE_PAGE },
-    })
-    // A 220px menu anchored at right=8 occupies [132, 352] inside [8, 352].
-    expect(360 - (dialogsState.contextMenu?.right ?? 0) - 220).toBeGreaterThanOrEqual(8)
-  })
-
-  // FR-SECTION-148
-  it('flips click-opened menus above the button when clipped near the bottom', () => {
-    const button = mockButtonAt({
-      left: 200,
-      right: 228,
-      top: 740,
-      bottom: 768,
-    })
-    const event = new MouseEvent('click', { clientX: 214, clientY: 754 })
-    Object.defineProperty(event, 'currentTarget', { value: button })
-
-    openContextMenu(event, { kind: 'offline-page', pageId: SAMPLE_PAGE })
-
+    expect(getContextMenuAnchor()).toBe(button)
     expect(dialogsState.contextMenu).toEqual({
       x: 200,
-      y: 554,
+      y: 774,
       target: { kind: 'offline-page', pageId: SAMPLE_PAGE },
     })
-  })
 
-  // FR-SECTION-148
-  it('keeps pointer coordinates for right-click contextmenu events', () => {
-    const button = mockButtonAt({ left: 200, right: 228, top: 140, bottom: 168 })
-    const event = new MouseEvent('contextmenu', { clientX: 410, clientY: 260 })
-    Object.defineProperty(event, 'currentTarget', { value: button })
+    // Right-click near the bottom-right viewport corner preserves exact cursor
+    // coordinates so FloatingMenu flips and clamps from real DOM dimensions.
+    const ctxEvent = new MouseEvent('contextmenu', { clientX: 1265, clientY: 790 })
+    Object.defineProperty(ctxEvent, 'currentTarget', { value: button })
 
-    openContextMenu(event, { kind: 'offline-page', pageId: SAMPLE_PAGE })
+    openContextMenu(ctxEvent, { kind: 'offline-page', pageId: SAMPLE_PAGE })
 
+    expect(getContextMenuAnchor()).toBeNull()
     expect(dialogsState.contextMenu).toEqual({
-      x: 410,
-      y: 260,
+      x: 1265,
+      y: 790,
       target: { kind: 'offline-page', pageId: SAMPLE_PAGE },
     })
     expect(dialogsState.contextMenu?.right).toBeUndefined()

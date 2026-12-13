@@ -1001,20 +1001,23 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
 
     await nextFrame()
 
-    // 1. Trigger inspector opens immediately beside canvas with zero overlap
-    const canvasSurface = container.querySelector<HTMLElement>(
-      '.flow-canvas-surface',
+    // 1. FR-AUTO-309: Trigger inspector opens as a floating card anchored beside
+    // the Trigger node without overlapping the Trigger card itself.
+    const triggerCard = container.querySelector<HTMLElement>(
+      '[data-category="trigger"]',
     )
     const inspector = container.querySelector<HTMLElement>('.flow-inspector')
-    if (!canvasSurface || !inspector) {
-      throw new Error('expected canvas surface and docked Trigger inspector')
+    if (!triggerCard || !inspector) {
+      throw new Error('expected trigger card and floating Trigger inspector')
     }
     expect(
       screen.getByRole('complementary', { name: /Inspector: Trigger/ }),
     ).toBeInTheDocument()
-    expect(canvasSurface.getBoundingClientRect().right).toBeLessThanOrEqual(
-      inspector.getBoundingClientRect().left + 1,
-    )
+    const trigBox = triggerCard.getBoundingClientRect()
+    const inspBox = inspector.getBoundingClientRect()
+    expect(
+      inspBox.left >= trigBox.right - 1 || inspBox.right <= trigBox.left + 1,
+    ).toBe(true)
 
     // 2. ZERO red error badges or .has-error cards on mount; calm onboarding copy in Trigger inspector.
     expect(container.querySelectorAll('.has-error').length).toBe(0)
@@ -1025,13 +1028,38 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       'Watch a value change or run on a schedule.',
     )
 
-    // 2a. Pressing Enter in the focused Name input renames calmly without submitting or showing errors!
+    // 2c. DR-0077 regression check (P1-1): Inspector `.secondary.small` icon+text buttons
+    // keep SVG and text horizontally side-by-side AND vertically centered (never stacked vertically!)
+    const inspectorIconBtns = [
+      ...inspector.querySelectorAll<HTMLButtonElement>(
+        'button.secondary.small',
+      ),
+    ].filter((btn) => Boolean(btn.querySelector('svg')))
+    expect(inspectorIconBtns.length).toBeGreaterThanOrEqual(2)
+    for (const btn of inspectorIconBtns) {
+      const svg = btn.querySelector<SVGElement>('svg')
+      if (!svg) continue
+      const br = btn.getBoundingClientRect()
+      const sr = svg.getBoundingClientRect()
+      expect(br.height).toBeLessThanOrEqual(34)
+      expect(
+        Math.abs(sr.top + sr.height / 2 - (br.top + br.height / 2)),
+      ).toBeLessThanOrEqual(1.5)
+    }
+
+    // 2a. Pressing Enter in the focused Name input renames calmly without submitting or showing errors,
+    // and clicking/focusing Name after selecting a card blurs and closes the floating inspector (FR-AUTO-309)!
+    await userEvent.click(triggerCard)
+    await nextFrame()
+    expect(container.querySelector('.flow-inspector')).not.toBeNull()
     const nameInput = screen.getByLabelText('Name') as HTMLInputElement
+    await userEvent.click(nameInput)
     await userEvent.type(nameInput, 'Calm rename{Enter}')
     await nextFrame()
     expect(nameInput.value).toBe('Calm rename')
     expect(screen.queryByRole('alert')).toBeNull()
     expect(container.querySelectorAll('.has-error').length).toBe(0)
+    expect(container.querySelector('.flow-inspector')).toBeNull()
     // Clear back so step 4 still verifies Save validation on empty name
     await userEvent.clear(nameInput)
     await nextFrame()
@@ -1079,25 +1107,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     expect(Math.abs(expandRect.right - canvasShellRect.right)).toBeLessThanOrEqual(16)
     expect(Math.abs(expandRect.top - canvasShellRect.top)).toBeLessThanOrEqual(16)
 
-    // 2c. DR-0077 regression check (P1-1): Inspector `.secondary.small` icon+text buttons
-    // keep SVG and text horizontally side-by-side AND vertically centered (never stacked vertically!)
-    const inspectorIconBtns = [
-      ...inspector.querySelectorAll<HTMLButtonElement>(
-        'button.secondary.small',
-      ),
-    ].filter((btn) => Boolean(btn.querySelector('svg')))
-    expect(inspectorIconBtns.length).toBeGreaterThanOrEqual(2)
-    for (const btn of inspectorIconBtns) {
-      const svg = btn.querySelector<SVGElement>('svg')
-      if (!svg) continue
-      const br = btn.getBoundingClientRect()
-      const sr = svg.getBoundingClientRect()
-      expect(br.height).toBeLessThanOrEqual(34)
-      expect(
-        Math.abs(sr.top + sr.height / 2 - (br.top + br.height / 2)),
-      ).toBeLessThanOrEqual(1.5)
-    }
-
     // 3. Adding an empty Condition via bottom Block Add Bar keeps immutable ID across inspector close
     const blockBar = screen.getByRole('toolbar', { name: 'Add blocks' })
     await userEvent.click(
@@ -1122,6 +1131,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       name: 'Connect a value',
     })
     expect(valuePickerDialog).toBeInTheDocument()
+    const canvasSurface = container.querySelector('.flow-canvas-surface') as HTMLElement
     expect(valuePickerDialog.getBoundingClientRect().right).toBeLessThanOrEqual(
       canvasSurface.getBoundingClientRect().right + 2,
     )
@@ -1227,10 +1237,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       }
     }
 
-    await userEvent.click(
-      screen.getByRole('button', { name: 'Close inspector' }),
-    )
-    await nextFrame()
+    // Clicking Fit blurred the canvas selection, closing the floating inspector while preserving the empty Condition card (FR-AUTO-309)
     expect(container.querySelector('.flow-inspector')).toBeNull()
     expect(
       container.querySelector(`[data-node-id="${condId}"]`),
@@ -1736,8 +1743,9 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     await nextFrame()
     expect(world.style.transform).toBe(transformOpen)
 
-    // Close inspector again, then click the far-right Compose card (which is covered once the 390px inspector opens):
-    // opening should pan it into view, and closing should roll back to `transformBeforeRightClick`.
+    // Close inspector again, then click the far-right Compose card:
+    // FR-AUTO-309 floating inspector flips cleanly to the LEFT of the card
+    // instead of covering it or squeezing the canvas viewport.
     await userEvent.click(
       screen.getByRole('button', { name: /Close inspector/i }),
     )
@@ -1747,7 +1755,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       `[data-node-id="${compose.nodeId}"]`,
     )
     if (!composeEl) throw new Error('expected compose card')
-    // Pan via wheel so composeEl sits inside the rightmost 390px strip covered by FlowInspector
     const surfaceEl = container.querySelector<HTMLElement>('.flow-canvas-surface')
     if (!surfaceEl) throw new Error('expected surface')
     const surfBox = surfaceEl.getBoundingClientRect()
@@ -1763,18 +1770,18 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       }),
     )
     await nextFrame()
-    const transformBeforeRightClick = world.style.transform
     await userEvent.click(composeEl)
     await nextFrame()
     await nextFrame()
-    expect(world.style.transform).not.toBe(transformBeforeRightClick)
-    // Closing the inspector rolls back the auto-pan to the exact previous viewport
+    const composeInspector = container.querySelector<HTMLElement>('.flow-inspector')
+    if (!composeInspector) throw new Error('expected floating compose inspector')
+    expect(composeInspector.getBoundingClientRect().right).toBeLessThanOrEqual(
+      composeEl.getBoundingClientRect().left + 1,
+    )
     await userEvent.click(
       screen.getByRole('button', { name: /Close inspector/i }),
     )
     await nextFrame()
-    await nextFrame()
-    expect(world.style.transform).toBe(transformBeforeRightClick)
   })
 
   // FR-AUTO-267 (DR-0089): Real Chromium wire-drag and pixel-geometry verification
@@ -2581,9 +2588,12 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       expect(histRect.bottom).toBeLessThanOrEqual(zoomRect.top + 1)
       expect(Math.abs(histRect.left - zoomRect.left)).toBeLessThanOrEqual(8)
 
-      // At 1020px host with 390px docked inspector open, `.flow-canvas-shell` is ~630px (> 590px):
-      // full Add blocks bar stays EXPANDED cleanly on a second row UNDER the Zoom/Fit/Tidy toolbar
-      // with ZERO right overflow!
+      // At 640px canvas width (> 590px, < 820px), full Add blocks bar stays
+      // EXPANDED cleanly on a second row UNDER the Zoom/Fit/Tidy toolbar with
+      // ZERO right overflow!
+      host.style.width = '640px'
+      await nextFrame()
+      await nextFrame()
       const shellRect = shell.getBoundingClientRect()
       const controlsBar = screen.getByRole('toolbar', { name: 'Canvas controls' })
       const blockBar = screen.getByRole('toolbar', { name: 'Add blocks' })
@@ -2651,7 +2661,10 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       await nextFrame()
       await userEvent.keyboard('a')
       await nextFrame()
-      expect(compactPopover?.getBoundingClientRect().height).toBeGreaterThan(80)
+      const reopenedCompactPopover = container.querySelector<HTMLElement>(
+        '.flow-compact-add-popover',
+      )
+      expect(reopenedCompactPopover?.getBoundingClientRect().height).toBeGreaterThan(80)
       await userEvent.keyboard('{Escape}')
       await nextFrame()
 

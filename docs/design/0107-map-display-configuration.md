@@ -27,7 +27,9 @@ and `FR-MAP-041`–`046` in
    - `basemap`: `'standard' | 'minimal' | 'detailed' | 'satellite' | 'topo'`
      (default `'standard'`, omitted when default).
    - `mapTheme`: `'auto' | 'light' | 'dark'` (default `'auto'`, applies to
-     theme-adaptive vector basemaps `standard` and `minimal`).
+     all three theme-adaptive vector basemaps: `standard`, `minimal`, and
+     `detailed`, with `detailed` mapping to `liberty` in light mode and
+     `fiord` in dark mode).
    - `projection`: `'mercator' | 'globe'` (default `'mercator'`).
    - `labels`: `boolean` (default `true`; toggles `symbol` layers on vector
      basemaps and Esri reference labels on `satellite`).
@@ -53,14 +55,16 @@ and `FR-MAP-041`–`046` in
      `maxzoom: 19`) paired with optional Esri `Reference/World_Boundaries_and_Places`
      overlay when `labels` is true (providing Satellite ↔ Hybrid seamlessly).
    - Topographic basemap: OpenTopoMap raster tiles
-     (`https://tile.opentopomap.org/{z}/{y}/{x}.png`, `maxzoom: 17`).
+     (`https://tile.opentopomap.org/{z}/{x}/{y}.png`, `maxzoom: 17`).
    - Elevation DEM: AWS Open Data Terrarium tiles
      (`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{y}/{x}.png`,
      `encoding: 'terrarium'`, `maxzoom: 15`).
    Every raster/DEM source declares accurate provider attribution HTML surfaced
    automatically by MapLibre's collapsible `AttributionControl` (`FR-MAP-023`).
 3. **Writer CRDT persistence vs. reader ephemeral view controls:**
-   A compact floating **Map layers** button in the top-right map cluster opens
+   A **Layers** button (`M` shortcut when entered, leaving `L` / `3` for
+   **Link pins**) sits beside **Fit** inside the bottom-left controls island
+   (keeping the top-right Expand control clean) and opens
    `MapDisplayPopover.svelte` (built on `FloatingMenu.svelte`, DR-0106) for both
    writers and readers. Writers persist changes immediately to `map:fields`
    (propagating across collaborators, clipboard copy/paste, and page

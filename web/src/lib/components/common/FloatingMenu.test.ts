@@ -106,4 +106,38 @@ describe('FloatingMenu', () => {
     await user.keyboard('{Tab}')
     expect(onclose).toHaveBeenCalledWith('tab')
   })
+
+  // FR-ASSISTIVE-023 (DR-0106): focusgroup nests inside [popover] and Escape
+  // yields to any modal dialog or popup-form opened above the FloatingMenu.
+  it('nests focusgroup on the inner menu group and yields Escape to open popup forms', async () => {
+    const onclose = vi.fn()
+    const user = userEvent.setup()
+    const { container } = render(FloatingMenuHarness, {
+      props: {
+        initialFocus: 'first',
+        onclose,
+      },
+    })
+
+    const trigger = screen.getByRole('button', { name: 'Open menu' })
+    await user.click(trigger)
+
+    const root = container.querySelector<HTMLElement>('[data-floating-menu-root]')
+    const group = container.querySelector<HTMLElement>('.floating-menu-group')
+    expect(root).not.toBeNull()
+    expect(group).not.toBeNull()
+    expect(root?.hasAttribute('focusgroup')).toBe(false)
+    expect(group?.getAttribute('focusgroup')).toBe('menu nomemory')
+    expect(group?.getAttribute('role')).toBe('menu')
+
+    // A nested non-FloatingMenu `.popup-form` receives Escape without closing the menu.
+    const popupForm = document.createElement('div')
+    popupForm.className = 'popup-form'
+    const popupInput = document.createElement('input')
+    popupForm.append(popupInput)
+    document.body.append(popupForm)
+    await fireEvent.keyDown(popupInput, { key: 'Escape', bubbles: true })
+    expect(onclose).not.toHaveBeenCalled()
+    popupForm.remove()
+  })
 })

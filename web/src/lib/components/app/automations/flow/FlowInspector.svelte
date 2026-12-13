@@ -10,7 +10,7 @@
     Gate, Transform/Plugin Query, and Action nodes.
 -->
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import type { PluginCatalog } from '@/lib/api/plugins'
   import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
@@ -66,6 +66,7 @@
   import WiredPortField from './WiredPortField.svelte'
 
   interface Props {
+    getWorkspace?: () => HTMLElement | null
     node: FlowNode | null
     graph: FlowGraph
     values: ExpressionValues
@@ -100,6 +101,7 @@
   }
 
   let {
+    getWorkspace,
     node,
     graph,
     values,
@@ -133,6 +135,8 @@
   let narrowViewport = $state(false)
   let asideEl = $state<HTMLElement | null>(null)
   let bodyEl = $state<HTMLDivElement | null>(null)
+  let floatingLeft = $state<number | null>(null)
+  let floatingTop = $state<number | null>(null)
 
   const FOCUSABLE_SELECTOR =
     'input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"], button:not([disabled]):not([aria-disabled="true"]), [tabindex]:not([tabindex="-1"]):not([disabled])'
@@ -207,13 +211,208 @@
 
   onMount(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
-    const mq = window.matchMedia('(max-width: 1023px)')
+    const mq = window.matchMedia('(max-width: 639px)')
     narrowViewport = mq.matches
     const onChange = (event: MediaQueryListEvent) => {
       narrowViewport = event.matches
     }
     mq.addEventListener('change', onChange)
     return () => mq.removeEventListener('change', onChange)
+  })
+
+  // FR-AUTO-309: position the floating node inspector anchored beside its
+  // selected canvas card using smart four-quadrant placement (right of card
+  // when space allows, flipping left near the right edge, growing upward near
+  // the bottom, matching Canvas/Map floating inspectors).
+  $effect(() => {
+    const activeNodeId = node?.id ?? null
+    const el = asideEl
+    if (!activeNodeId || !el || narrowViewport) {
+      floatingLeft = null
+      floatingTop = null
+      return
+    }
+    const workspace = getWorkspace?.() ?? el.closest<HTMLElement>('.flow-workspace')
+    if (!workspace) return
+
+    let rafId: number | null = null
+
+    const place = (): void => {
+      rafId = null
+      const width = el.offsetWidth || 360
+      const height = el.offsetHeight || 320
+      const margin = 10
+      const gap = 12
+      const wsRect = workspace.getBoundingClientRect()
+      const hasWsLayout = wsRect.width > 0 || wsRect.height > 0
+      const wsWidth = hasWsLayout ? wsRect.width : window.innerWidth || 1280
+      const wsHeight = hasWsLayout ? wsRect.height : window.innerHeight || 800
+      const boundLeft = margin
+      const boundRight = Math.max(boundLeft, wsWidth - margin)
+      const minTop = 8
+      const maxTop = Math.max(minTop, wsHeight - height - margin)
+      const cardEl = workspace.querySelector<HTMLElement>(
+        `[data-node-id="${CSS.escape(activeNodeId)}"]`,
+      )
+      if (cardEl) {
+        const rect = cardEl.getBoundingClientRect()
+        const hasLayout = rect.width > 0 || rect.height > 0
+        if (hasLayout) {
+          const relLeft = hasWsLayout ? rect.left - wsRect.left : rect.left
+          const relRight = hasWsLayout ? rect.right - wsRect.left : rect.right
+          const relTop = hasWsLayout ? rect.top - wsRect.top : rect.top
+          const relBottom = hasWsLayout ? rect.bottom - wsRect.top : rect.bottom
+          const inView =
+            !hasWsLayout ||
+            (relBottom > 0 && relTop < wsHeight && relRight > 0 && relLeft < wsWidth)
+          if (inView) {
+            const rightCandidate = relRight + gap
+            const leftCandidate = relLeft - gap - width
+            const rightRoom = boundRight - rightCandidate
+            const leftRoom = relLeft - gap - boundLeft
+            let left: number
+            if (rightRoom >= width) {
+              left = rightCandidate
+            } else if (leftRoom >= width) {
+              left = leftCandidate
+            } else if (rightRoom >= leftRoom) {
+              left = rightCandidate
+            } else {
+              left = leftCandidate
+            }
+            const maxLeft = Math.max(boundLeft, boundRight - width)
+            left = Math.max(boundLeft, Math.min(left, maxLeft))
+
+            const bottomRoom = wsHeight - margin - relTop
+            const topRoom = relBottom - minTop
+            const preferUp = bottomRoom < height && topRoom > bottomRoom
+            const rawTop = preferUp ? relBottom - height : relTop
+            const top = Math.max(minTop, Math.min(rawTop, maxTop))
+
+            floatingLeft = Math.round(left)
+            floatingTop = Math.round(top)
+            return
+          }
+        }
+      }
+
+      // Fallback when card layout is unavailable (e.g. jsdom or panned/resized off-screen):
+      // float cleanly near the top-right inside the workspace.
+      const fallbackLeft = Math.max(boundLeft, boundRight - width)
+      const fallbackTop = Math.max(minTop, Math.min(minTop + 4, maxTop))
+      floatingLeft = Math.round(fallbackLeft)
+      floatingTop = Math.round(fallbackTop)
+    }
+
+    const schedulePlace = (): void => {
+      if (rafId !== null) return
+      rafId = requestAnimationFrame(place)
+    }
+
+    place()
+
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedulePlace) : null
+    resizeObserver?.observe(el)
+    resizeObserver?.observe(workspace)
+
+    const mutationObserver =
+      typeof MutationObserver !== 'undefined' ? new MutationObserver(schedulePlace) : null
+    const worldEl = workspace.querySelector<HTMLElement>('.flow-world')
+    if (worldEl) {
+      mutationObserver?.observe(worldEl, {
+        attributes: true,
+        attributeFilter: ['style'],
+      })
+    }
+    const cardEl = workspace.querySelector<HTMLElement>(
+      `[data-node-id="${CSS.escape(activeNodeId)}"]`,
+    )
+    if (cardEl) {
+      mutationObserver?.observe(cardEl, {
+        attributes: true,
+        attributeFilter: ['style'],
+      })
+    }
+
+    window.addEventListener('resize', schedulePlace)
+    window.addEventListener('scroll', schedulePlace, true)
+
+    // FR-AUTO-309: close the floating node inspector on outside press or when
+    // focus leaves the inspector, its anchored node card, and owned popovers.
+    const isOwnedTarget = (target: Node | null): boolean => {
+      if (!target) return false
+      if (el.contains(target)) return true
+      const currentCard = workspace.querySelector<HTMLElement>(
+        `[data-node-id="${CSS.escape(activeNodeId)}"]`,
+      )
+      if (currentCard?.contains(target)) return true
+      const targetEl = target instanceof Element ? target : target.parentElement
+      if (
+        targetEl?.closest(
+          'dialog, [popover], .floating-menu, .flow-value-picker-popover, .flow-palette-popover, .flow-ref-autocomplete',
+        )
+      ) {
+        return true
+      }
+      return false
+    }
+
+    let cancelled = false
+    let readyForBlur = false
+    queueMicrotask(() => {
+      if (!cancelled) readyForBlur = true
+    })
+
+    const onWindowPointerDown = (event: PointerEvent): void => {
+      if (cancelled || !node) return
+      const target = event.target as Node | null
+      if (!target || isOwnedTarget(target)) return
+      const targetEl = target instanceof Element ? target : target.parentElement
+      // Let canvas card clicks switch selection directly instead of closing first.
+      if (targetEl?.closest('.flow-node')) return
+      onclose()
+    }
+
+    const onDocumentFocusIn = (event: FocusEvent): void => {
+      if (cancelled || !readyForBlur || !node) return
+      const target = event.target as Node | null
+      if (!target || isOwnedTarget(target)) return
+      onclose()
+    }
+
+    const onInspectorFocusOut = (event: FocusEvent): void => {
+      if (cancelled || !readyForBlur || !node) return
+      const next = event.relatedTarget as Node | null
+      if (next !== null) {
+        if (isOwnedTarget(next)) return
+        onclose()
+        return
+      }
+      void tick().then(() => {
+        if (cancelled || !readyForBlur || !node) return
+        const active = document.activeElement
+        if (active && active !== document.body && !isOwnedTarget(active)) {
+          onclose()
+        }
+      })
+    }
+
+    window.addEventListener('pointerdown', onWindowPointerDown, true)
+    document.addEventListener('focusin', onDocumentFocusIn, true)
+    el.addEventListener('focusout', onInspectorFocusOut)
+
+    return () => {
+      cancelled = true
+      if (rafId !== null) cancelAnimationFrame(rafId)
+      resizeObserver?.disconnect()
+      mutationObserver?.disconnect()
+      window.removeEventListener('resize', schedulePlace)
+      window.removeEventListener('scroll', schedulePlace, true)
+      window.removeEventListener('pointerdown', onWindowPointerDown, true)
+      document.removeEventListener('focusin', onDocumentFocusIn, true)
+      el.removeEventListener('focusout', onInspectorFocusOut)
+    }
   })
 
   // Escape closes the narrow-screen overlay drawer.
@@ -366,7 +565,8 @@
     }
   })
 
-  function iconFor(n: FlowNode): FlowIconName {
+  function iconFor(n: FlowNode | null): FlowIconName {
+    if (!n) return 'trigger'
     switch (n.kind) {
       case 'trigger':
         return n.events.some(
@@ -415,7 +615,8 @@
     }
   }
 
-  function titleFor(n: FlowNode): string {
+  function titleFor(n: FlowNode | null): string {
+    if (!n) return ''
     switch (n.kind) {
       case 'trigger':
         return 'Trigger'
@@ -567,6 +768,8 @@
     aria-modal={narrowViewport ? 'true' : undefined}
     aria-label={`Inspector: ${titleFor(node)}`}
     tabindex="-1"
+    style:left={!narrowViewport && floatingLeft !== null ? `${floatingLeft}px` : undefined}
+    style:top={!narrowViewport && floatingTop !== null ? `${floatingTop}px` : undefined}
     bind:this={asideEl}
     onkeydown={handleInspectorKeyDown}
   >

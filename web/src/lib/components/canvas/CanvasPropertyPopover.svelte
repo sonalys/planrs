@@ -74,7 +74,6 @@
     linkAnchor: (property: CanvasProperty) => string
     getRoot: () => HTMLDivElement | null
     getSurface: () => HTMLDivElement | null
-    toolbarClearTop: () => number
     onAct: (action: () => void) => void
     onRemoveDots: (indexes: number[] | 'all') => void
     onOpenProperties: () => void
@@ -126,7 +125,6 @@
     linkAnchor,
     getRoot,
     getSurface,
-    toolbarClearTop,
     onAct,
     onRemoveDots,
     onOpenProperties,
@@ -523,26 +521,6 @@
     name: CanvasInk | 'transparent'
     label: string
   }> = [{ name: 'transparent', label: 'None' }, ...CANVAS_INKS]
-
-  /** Lift the open editor until all of it is inside the canvas. */
-  function keepInside(node: HTMLElement, _at: unknown) {
-    const fit = () => {
-      const surface = getSurface()
-      if (!node.classList.contains('floating') || !surface) return
-      const room = surface.getBoundingClientRect().height
-      const minTop = node.classList.contains('canvas-panel')
-        ? toolbarClearTop()
-        : 8
-      const over = node.offsetTop + node.offsetHeight + 8 - room
-      if (over > 0) {
-        node.style.top = `${Math.max(minTop, node.offsetTop - over)}px`
-      } else if (node.offsetTop < minTop) {
-        node.style.top = `${minTop}px`
-      }
-    }
-    fit()
-    return { update: fit }
-  }
 
   /**
    * FR-CANVAS-217: split a `Page · Property` label at its last separator so

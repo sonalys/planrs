@@ -2512,7 +2512,7 @@ fn map_block_height_lives_solely_in_fields_and_drops_on_retype() {
     }
 }
 
-// DR-0107, FR-COLLAB-091, FR-MAP-038, FR-MAP-043:
+// DR-0107, FR-COLLAB-091, FR-MAP-041, FR-MAP-046:
 // Optional map display fields route solely through `map:fields`, merge
 // concurrently across disjoint keys, stay out of `map:blocks`, and drop when a
 // `map` block is retyped (including `map` -> `canvas`, which retains `height`).
@@ -2576,7 +2576,8 @@ fn map_display_fields_route_through_map_fields_merge_and_drop_on_retype() {
     assert_eq!(merged["pinLabels"], json!(false));
     assert_eq!(merged["scale"], json!("metric"));
 
-    // Rogue display keys in `map:blocks` are ignored; `map:fields` wins.
+    // Rogue display keys in `map:blocks` are ignored; `map:fields` wins and
+    // absent `map:fields` entries are omitted even if present in `map:blocks`.
     let rogue = peer_writes(
         &left,
         PAGE_BLOCKS_ROOT,
@@ -2590,6 +2591,51 @@ fn map_display_fields_route_through_map_fields_merge_and_drop_on_retype() {
         left.block("m1").unwrap().unwrap()["basemap"],
         json!("satellite")
     );
+
+    // `patch_block` writes and clears (`null`) individual map display fields in
+    // `map:fields`; clearing a field also omits any rogue value in `map:blocks`.
+    assert!(
+        left.patch_block("m1", &json!({ "basemap": null, "scale": "imperial" }))
+            .unwrap()
+    );
+    {
+        let txn = left.doc.transact();
+        assert!(left.fields.get(&txn, "m1|basemap").is_none());
+        assert_eq!(
+            left.fields.get(&txn, "m1|scale"),
+            Some(yrs::Out::Any(any(&json!("imperial"))))
+        );
+    }
+    let after_patch = left.block("m1").unwrap().unwrap();
+    assert!(after_patch.get("basemap").is_none());
+    assert_eq!(after_patch["scale"], json!("imperial"));
+
+    // Retyping `map` -> `text` drops both `height` and all 9 display fields.
+    assert!(
+        right
+            .patch_block("m1", &json!({ "type": "text", "value": "Notes" }))
+            .unwrap()
+    );
+    {
+        let txn = right.doc.transact();
+        for key in [
+            "m1|height",
+            "m1|basemap",
+            "m1|mapTheme",
+            "m1|projection",
+            "m1|labels",
+            "m1|buildings3d",
+            "m1|terrain",
+            "m1|tilt3d",
+            "m1|pinLabels",
+            "m1|scale",
+        ] {
+            assert!(
+                right.fields.get(&txn, key).is_none(),
+                "expected {key} dropped on map -> text retype"
+            );
+        }
+    }
 
     // Retyping `map` -> `canvas` preserves `height` but drops all 9 display fields.
     assert!(

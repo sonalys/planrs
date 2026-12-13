@@ -3208,10 +3208,10 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
     ).toBeLessThan(10_000)
   })
 
-  it('2e. Keyboard-only workflow + Narrow viewport (<1024px) dialog inspector + Read-only (FR-AUTO-033) immutability', async () => {
+  it('2e. Keyboard-only workflow + Narrow viewport (<640px) dialog inspector + Read-only (FR-AUTO-033) immutability', async () => {
     const originalMatchMedia = window.matchMedia
     window.matchMedia = vi.fn((query: string) => ({
-      matches: query.includes('1023px'),
+      matches: query.includes('639px'),
       media: query,
       onchange: null,
       addEventListener: vi.fn(),
@@ -3517,8 +3517,15 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       },
     })
 
+    // FR-AUTO-309: delete the transform via the top-right inspector header trash icon
     const tx1 = firstNodeEl(container, `[data-node-id="${cnt.nodeId}"]`)
-    await fireEvent.click(within(tx1).getByRole('button', { name: /Remove/ }))
+    await fireEvent.click(tx1)
+    const txInspector = screen.getByRole('complementary', {
+      name: /Inspector:/,
+    })
+    await fireEvent.click(
+      within(txInspector).getByRole('button', { name: /Delete/ }),
+    )
 
     expect(
       container.querySelector(`[data-node-id="${s1.nodeId}"]`),
@@ -5602,15 +5609,23 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
     expect(
       container.querySelector('.flow-wire-notice')?.textContent ?? '',
     ).toMatch(/single trigger/i)
-    // Remove the temporary empty gate before testing recovery
+    // Remove the temporary empty gate via the top-right inspector header trash icon (FR-AUTO-309)
+    await fireEvent.click(gateCard)
+    const gateInspector = screen.getByRole('complementary', {
+      name: /Inspector: Match All/,
+    })
     await fireEvent.click(
-      within(gateCard).getByRole('button', { name: /Remove/ }),
+      within(gateInspector).getByRole('button', { name: /Delete/ }),
     )
 
     // 5. Removing the 2nd converging trigger restores exclusive branch scope so old(#Status) wires & saves cleanly!
     const trig2ToRemove = firstNodeEl(container, `[data-node-id="${trig2Id}"]`)
+    await fireEvent.click(trig2ToRemove)
+    const trig2DeleteInspector = screen.getByRole('complementary', {
+      name: /Inspector: Trigger/,
+    })
     await fireEvent.click(
-      within(trig2ToRemove).getByRole('button', { name: /Remove/ }),
+      within(trig2DeleteInspector).getByRole('button', { name: /Delete/ }),
     )
     const oldOutAfter = container.querySelector<HTMLButtonElement>(
       `[data-port-node-id="${CSS.escape(oldValId)}"][data-port-side="out"]`,

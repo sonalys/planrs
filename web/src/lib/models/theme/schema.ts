@@ -803,6 +803,8 @@ export function validateThemeTokenValue(
   }
 }
 
+const MAX_OPTION_CHOICES = 16
+
 export function validateThemeManifest(manifest: ThemeManifest): ThemeProblem[] {
   const problems: ThemeProblem[] = []
   if (manifest.schema !== THEME_SCHEMA) {
@@ -958,15 +960,48 @@ export function validateThemeManifest(manifest: ThemeManifest): ThemeProblem[] {
       }
     } else if (opt.kind === 'hue') {
       const choices = opt.choices ?? []
+      if (choices.length > MAX_OPTION_CHOICES) {
+        problems.push({
+          field: `options[${idx}].choices`,
+          message: `Hue option may list at most ${MAX_OPTION_CHOICES} preset choices.`,
+        })
+      }
       const choiceValues = new Set<string>()
       for (const [cIdx, choice] of choices.entries()) {
-        if (!choice.value || choice.value.length > 48) {
+        if (
+          !choice.value ||
+          choice.value.trim().length === 0 ||
+          choice.value.length > 48 ||
+          hasControlChars(choice.value)
+        ) {
           problems.push({
             field: `options[${idx}].choices[${cIdx}].value`,
-            message: 'Choice value must be 1..=48 characters.',
+            message: 'Choice value must be 1..=48 printable characters.',
+          })
+        } else if (/^hue:/i.test(choice.value)) {
+          problems.push({
+            field: `options[${idx}].choices[${cIdx}].value`,
+            message:
+              'Hue preset choice values must not start with the reserved `hue:` prefix.',
+          })
+        } else if (choiceValues.has(choice.value)) {
+          problems.push({
+            field: `options[${idx}].choices[${cIdx}].value`,
+            message: `Duplicate choice value \`${choice.value}\`.`,
           })
         } else {
           choiceValues.add(choice.value)
+        }
+        if (
+          !choice.label ||
+          choice.label.trim().length === 0 ||
+          choice.label.length > 80 ||
+          hasControlChars(choice.label)
+        ) {
+          problems.push({
+            field: `options[${idx}].choices[${cIdx}].label`,
+            message: 'Choice label must be 1..=80 printable characters.',
+          })
         }
         if (choice.swatch) {
           const swErr = validateThemeColorInternal(
@@ -996,14 +1031,12 @@ export function validateThemeManifest(manifest: ThemeManifest): ThemeProblem[] {
           }
         }
       }
-      for (const [tIdx, target] of (opt.target_tokens ?? []).entries()) {
-        const spec = TOKEN_SPEC_MAP.get(target)
-        if (!spec || (spec.kind !== 'color' && spec.kind !== 'paint')) {
-          problems.push({
-            field: `options[${idx}].target_tokens[${tIdx}]`,
-            message: `\`${target}\` is not an allowlisted color or paint token.`,
-          })
-        }
+      if ((opt.target_tokens ?? []).length > 0) {
+        problems.push({
+          field: `options[${idx}].target_tokens`,
+          message:
+            'Hue options compute accent palette tokens automatically and must not declare `target_tokens`.',
+        })
       }
       const validDefault =
         typeof opt.default === 'string' &&
