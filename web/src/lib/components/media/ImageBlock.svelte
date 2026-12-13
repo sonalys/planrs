@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte'
+  import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import { blockSelectionState, watchSelection } from '@/lib/editor/blockSelection'
   import { rememberShownImage } from '@/lib/editor/shownImages'
@@ -198,19 +199,6 @@
     if (layoutOpen) measureColumn()
   }
 
-  function layoutFocusOut(event: FocusEvent): void {
-    const to = event.relatedTarget
-    if (!(to instanceof Node) || !figure?.contains(to)) layoutOpen = false
-  }
-
-  function layoutKeydown(event: KeyboardEvent): void {
-    if (event.key !== 'Escape' || !layoutOpen) return
-    event.preventDefault()
-    event.stopPropagation()
-    layoutOpen = false
-    layoutToggle?.focus({ preventScroll: true })
-  }
-
   $effect(() => {
     if (networkOnline) untrack(loader.reconnect)
   })
@@ -266,27 +254,6 @@
   $effect(() => {
     if (!editable) untrack(resize.cancelResize)
   })
-
-  // Where a click does not focus a button (Safari, Firefox on macOS), focus
-  // may never be in the block: a press outside it, or Escape anywhere,
-  // closes the panel as well.
-  $effect(() => {
-    if (!layoutOpen) return
-    const press = (event: PointerEvent): void => {
-      if (event.target instanceof Node && figure?.contains(event.target)) return
-      layoutOpen = false
-    }
-    const key = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
-      layoutOpen = false
-    }
-    document.addEventListener('pointerdown', press, true)
-    document.addEventListener('keydown', key)
-    return () => {
-      document.removeEventListener('pointerdown', press, true)
-      document.removeEventListener('keydown', key)
-    }
-  })
 </script>
 
 <svelte:window ononline={loader.reconnect} />
@@ -304,8 +271,6 @@
   data-align={align}
   data-resizing={draftWidth !== null ? '' : undefined}
   data-layout-open={layoutOpen ? '' : undefined}
-  onfocusout={editable ? layoutFocusOut : undefined}
-  onkeydown={editable ? layoutKeydown : undefined}
 >
   <!-- FR-IMAGE-028: the image takes focus when it is clicked or reached
        with the arrow keys; it is not a Tab stop of its own. -->
@@ -437,61 +402,71 @@
     >
       <span class="align-glyph" data-align={align} aria-hidden="true"></span>
     </button>
-    <div
-      class="image-block-layout"
-      id={`${uid}-layout`}
-      role="group"
-      aria-label={`Layout of ${alt}`}
-      hidden={!layoutOpen}
-    >
-      <div class="image-block-layout-field">
-        <span class="image-block-layout-name" id={`${uid}-align`}>Align</span>
-        <div
-          class="image-block-layout-choices"
-          role="group"
-          aria-labelledby={`${uid}-align`}
-        >
-          {#each IMAGE_ALIGNMENTS as choice (choice.value)}
-            <button
-              type="button"
-              class="image-block-choice"
-              data-choice={`align:${choice.value}`}
-              aria-pressed={align === choice.value}
-              aria-label={choice.label}
-              title={choice.label}
-              onclick={() => resize.chooseAlign(choice.value)}
-            >
-              <span class="align-glyph" data-align={choice.value} aria-hidden="true"
-              ></span>
-            </button>
-          {/each}
+    {#if layoutOpen}
+      <FloatingMenu
+        id={`${uid}-layout`}
+        class="image-block-layout"
+        anchor={layoutToggle}
+        placement={align === 'right' ? 'bottom-end' : 'bottom-start'}
+        gap={6}
+        mode="group"
+        initialFocus="none"
+        restoreFocus="escape"
+        keepFocus={[figure]}
+        ariaLabel={`Layout of ${alt}`}
+        onclose={() => {
+          layoutOpen = false
+        }}
+      >
+        <div class="image-block-layout-field">
+          <span class="image-block-layout-name" id={`${uid}-align`}>Align</span>
+          <div
+            class="image-block-layout-choices"
+            role="group"
+            aria-labelledby={`${uid}-align`}
+          >
+            {#each IMAGE_ALIGNMENTS as choice (choice.value)}
+              <button
+                type="button"
+                class="image-block-choice"
+                data-choice={`align:${choice.value}`}
+                aria-pressed={align === choice.value}
+                aria-label={choice.label}
+                title={choice.label}
+                onclick={() => resize.chooseAlign(choice.value)}
+              >
+                <span class="align-glyph" data-align={choice.value} aria-hidden="true"
+                ></span>
+              </button>
+            {/each}
+          </div>
         </div>
-      </div>
-      <div class="image-block-layout-field">
-        <label class="image-block-layout-name" for={`${uid}-width`}>Width</label>
-        <input
-          id={`${uid}-width`}
-          class="image-block-width"
-          type="range"
-          min={minPercent}
-          max={MAX_WIDTH_PERCENT}
-          step="1"
-          value={widthPercent}
-          aria-valuetext={`${widthPercent}% of the page width`}
-          onpointerdown={measureColumn}
-          oninput={slideWidth}
-          onchange={resize.commitSlider}
-        />
-      </div>
-      {#if storedWidth !== undefined}
-        <button
-          type="button"
-          class="image-block-layout-reset"
-          onclick={resize.resetSize}
-        >
-          Original size
-        </button>
-      {/if}
-    </div>
+        <div class="image-block-layout-field">
+          <label class="image-block-layout-name" for={`${uid}-width`}>Width</label>
+          <input
+            id={`${uid}-width`}
+            class="image-block-width"
+            type="range"
+            min={minPercent}
+            max={MAX_WIDTH_PERCENT}
+            step="1"
+            value={widthPercent}
+            aria-valuetext={`${widthPercent}% of the page width`}
+            onpointerdown={measureColumn}
+            oninput={slideWidth}
+            onchange={resize.commitSlider}
+          />
+        </div>
+        {#if storedWidth !== undefined}
+          <button
+            type="button"
+            class="image-block-layout-reset"
+            onclick={resize.resetSize}
+          >
+            Original size
+          </button>
+        {/if}
+      </FloatingMenu>
+    {/if}
   {/if}
 </figure>

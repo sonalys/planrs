@@ -79,10 +79,7 @@
   )
 
   const activeThemeOptions = $derived(
-    activeInstalled?.manifest.options ??
-      (themeState.appearance.theme_selection === 'custom'
-        ? (themeState.appearance.custom_theme?.options ?? [])
-        : []),
+    themeState.persistedActiveManifest?.options ?? [],
   )
 
   const activeThemeSavedOptions = $derived(
@@ -180,7 +177,10 @@
   }
 
   function startFrom(source?: ThemeManifest | null): void {
-    const created = createStarterCustomTheme(source)
+    const created = createStarterCustomTheme(
+      source,
+      source ? null : themeState.appearance.theme_options.default,
+    )
     draft = created
     dirty = true
     saveError = ''
@@ -491,7 +491,13 @@
       <ThemeOptionsForm
         options={activeThemeOptions}
         values={activeThemeSavedOptions}
+        scheme={themeState.effectiveScheme}
         disabled={themeState.saving}
+        onpreview={(key, value) =>
+          setThemePreview(themeState.persistedActiveManifest, {
+            ...activeThemeSavedOptions,
+            [key]: value,
+          })}
         onchange={(key, value) =>
           void setThemeOption(themeState.activeKey, key, value)}
         onreset={() => void resetThemeOptions(themeState.activeKey)}

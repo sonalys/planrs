@@ -1,11 +1,13 @@
 <script lang="ts">
   import type {
+    IControl,
     Map as MapLibreMap,
     MapMouseEvent,
     Marker as MapLibreMarker,
   } from 'maplibre-gl'
   import { type Snippet, tick, untrack } from 'svelte'
   import type { AwarenessPresence } from '@/lib/collab/awareness'
+  import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
   import HistoryControls from '@/lib/components/common/HistoryControls.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import { ICONS, type IconName } from '@/lib/components/common/icons'
@@ -13,18 +15,23 @@
   import ZoomControl from '@/lib/components/common/ZoomControl.svelte'
   import type { DocumentId, MapObjectId, UserId } from '@/lib/models/ids'
   import {
+    BUILDINGS_3D_LAYER_ID,
     builtinMapPinIconName,
     clampLat,
     clampMapHeight,
     clampMapZoom,
+    DEFAULT_MAP_DISPLAY,
     DEFAULT_MAP_ZOOM,
     formatCoordinates,
     formatDecimalCoordinates,
+    isDefaultMapDisplay,
+    isGlobePointOccluded,
     MAP_DEFAULT_HEIGHT,
     MAP_DEFAULT_STYLE,
     MAX_MAP_ZOOM,
     MIN_MAP_ZOOM,
     type MapChange,
+    type MapDisplayConfig,
     type MapLinkInit,
     type MapLinkObject,
     type MapLinkableProperty,
@@ -32,20 +39,32 @@
     type MapPinInit,
     type MapPinObject,
     type MapPropertyLink,
+    type MapScaleUnit,
     type MapStyle,
+    type ResolvedMapStyle,
+    SATELLITE_LABELS_LAYER_ID,
+    TERRARIUM_ATTRIBUTION,
+    TERRARIUM_DEM_SOURCE_ID,
+    TERRARIUM_DEM_TILE_URL,
+    TERRARIUM_HILLSHADE_LAYER_ID,
     mapBoundsForPins,
     mapColorCss,
+    mapDisplaysEqual,
     mapZoomToScale,
+    normalizeMapDisplay,
     osmExternalUrl,
     parseLocationInput,
+    resolveMapStyleSpec,
     roundCoordinate,
     wrapLng,
   } from '@/lib/models/map/map'
   import {
     applyMapThemeToStyle,
+    type MapThemePalette,
     type OriginalLayerPaints,
     readMapThemeFromElement,
   } from '@/lib/models/map/mapTheme'
+  import MapDisplayPopover from './MapDisplayPopover.svelte'
   import MapLinkLayer, { type ScreenPoint } from './MapLinkLayer.svelte'
   import MapPropertyPopover, {
     type MapContextMenuState,
@@ -68,12 +87,14 @@
     sectionId: string
     objects: readonly MapObject[]
     height?: number
+    display?: MapDisplayConfig
     canWrite?: boolean
     networkOnline?: boolean
     people?: AwarenessPresence[]
     style?: MapStyle
     linkLabel?: (link: MapPropertyLink) => string
     onstyle?: (style: MapStyle) => void
+    ondisplaychange?: (patch: Partial<MapDisplayConfig>) => void
     oncreatepin?: (init: MapPinInit) => Promise<MapObjectId | null>
     oncreatelink?: (init: MapLinkInit) => Promise<MapObjectId | null>
     onchange?: (changes: MapChange[]) => void
@@ -111,12 +132,14 @@
     sectionId,
     objects = [],
     height = MAP_DEFAULT_HEIGHT,
+    display: externalDisplay,
     canWrite = false,
     networkOnline = true,
     people = [],
     style: externalStyle,
     linkLabel = (link) => link.property,
     onstyle,
+    ondisplaychange,
     oncreatepin,
     oncreatelink,
     onchange,
@@ -293,13 +316,68 @@
   let linkStartPinId = $state<MapObjectId | null>(null)
   let pointerScreenPos = $state<ScreenPoint | null>(null)
   let unplacedMenuOpen = $state(false)
+  let unplacedTriggerEl = $state<HTMLButtonElement | null>(null)
+  let displayMenuOpen = $state(false)
+  let displayTriggerEl = $state<HTMLButtonElement | null>(null)
+  let localDisplayOverride = $state<Partial<MapDisplayConfig>>({})
+
+  const persistedDisplay = $derived(normalizeMapDisplay(externalDisplay))
+  const effectiveDisplay = $derived<MapDisplayConfig>(
+    isWritable && ondisplaychange
+      ? persistedDisplay
+      : normalizeMapDisplay({ ...persistedDisplay, ...localDisplayOverride }),
+  )
+  const hasReaderDisplayOverride = $derived(
+    !isWritable && !mapDisplaysEqual(effectiveDisplay, persistedDisplay),
+  )
+  const hasActiveDisplayCustomization = $derived(
+    isWritable
+      ? !isDefaultMapDisplay(effectiveDisplay)
+      : hasReaderDisplayOverride,
+  )
 
   let mapReady = $state(false)
   let webglUnavailable = $state(false)
   let darkTheme = $state(isDarkThemeActive())
   let themeVersion = $state(0)
   let liveZoom = $state(DEFAULT_MAP_ZOOM)
+  let liveBearing = $state(0)
+  let livePitch = $state(0)
   let pinPoints = $state<Map<MapObjectId, ScreenPoint>>(new Map())
+
+  function resolveActiveMapStyle(
+    cfg: MapDisplayConfig,
+    appDark: boolean,
+  ): { styleSpec: ResolvedMapStyle; palette: MapThemePalette | null } {
+    if (cfg.basemap === 'standard') {
+      const effectiveDark =
+        cfg.mapTheme === 'dark'
+          ? true
+          : cfg.mapTheme === 'light'
+            ? false
+            : appDark
+      const themeElement =
+        cfg.mapTheme === 'auto' || effectiveDark === appDark ? cardEl : null
+      const mapTheme = readMapThemeFromElement(themeElement, effectiveDark)
+      return {
+        styleSpec: {
+          key: `theme:${mapTheme.styleUrl}`,
+          style: mapTheme.styleUrl,
+          isRaster: false,
+          isDark: effectiveDark,
+        },
+        palette: mapTheme.palette,
+      }
+    }
+    return {
+      styleSpec: resolveMapStyleSpec(cfg, appDark),
+      palette: null,
+    }
+  }
+
+  const showCompass = $derived(
+    Math.abs(liveBearing) > 0.5 || Math.abs(livePitch) > 0.5,
+  )
 
   let statusAnnouncement = $state('')
   let lastAnnouncement = ''
@@ -313,9 +391,12 @@
 
   let mapInstance: MapLibreMap | null = null
   let mapLibreModuleRef: MapLibreNamespace | null = null
-  let appliedStyleUrl: string | null = null
+  let appliedStyleKey: string | null = null
   let appliedPaletteKey: string | null = null
   const originalLayerPaints: OriginalLayerPaints = new Map()
+  let scaleControlRef: IControl | null = null
+  let appliedScaleUnit: MapScaleUnit = 'none'
+  let prevTilt3d: boolean | null = null
   let animatingExpand = false
   let destroyed = false
   let pendingStepZoom: number | null = null
@@ -380,9 +461,22 @@
   function syncProjectedPoints(): void {
     const instance = mapInstance
     if (!instance || typeof instance.project !== 'function') return
+    const isGlobe = effectiveDisplay.projection === 'globe'
+    const rawCenter = isGlobe ? instance.getCenter?.() : null
+    const centerCoords =
+      rawCenter &&
+      Number.isFinite(rawCenter.lat) &&
+      Number.isFinite(rawCenter.lng)
+        ? { lat: rawCenter.lat, lng: rawCenter.lng }
+        : null
     const next = new Map<MapObjectId, ScreenPoint>()
     for (const pin of resolvedPins) {
       const live = draggingCoords.get(pin.id) ?? pin.coordinates
+      if (isGlobe) {
+        const markerEl = markerRecords.get(pin.id)?.el
+        if (markerEl?.classList.contains('maplibregl-marker-covered')) continue
+        if (centerCoords && isGlobePointOccluded(centerCoords, live)) continue
+      }
       const projected = instance.project([live.lng, live.lat])
       if (
         projected &&
@@ -393,6 +487,225 @@
       }
     }
     pinPoints = next
+  }
+
+  function handleDisplayChange(patch: Partial<MapDisplayConfig>): void {
+    entered = true
+    if (isWritable && ondisplaychange) {
+      ondisplaychange(patch)
+    } else {
+      localDisplayOverride = { ...localDisplayOverride, ...patch }
+    }
+  }
+
+  function handleDisplayReset(): void {
+    entered = true
+    if (isWritable && ondisplaychange) {
+      ondisplaychange({ ...DEFAULT_MAP_DISPLAY })
+    } else {
+      localDisplayOverride = {}
+    }
+  }
+
+  function resetNorthAndTilt(): void {
+    entered = true
+    const instance = mapInstance
+    if (!instance) return
+    collapseAttributionOnInteraction?.()
+    if (!prefersReducedMotion() && typeof instance.easeTo === 'function') {
+      instance.easeTo({ bearing: 0, pitch: 0, duration: 220 })
+    } else {
+      instance.jumpTo?.({ bearing: 0, pitch: 0 })
+    }
+    liveBearing = 0
+    livePitch = 0
+    keepFocusInsideCard()
+  }
+
+  function findFirstSymbolLayerId(instance: MapLibreMap): string | undefined {
+    const layers = instance.getStyle?.()?.layers ?? []
+    for (const layer of layers) {
+      if (layer.type === 'symbol') return layer.id
+    }
+    return undefined
+  }
+
+  function findVectorBuildingSource(instance: MapLibreMap): string | null {
+    const style = instance.getStyle?.()
+    const layers = style?.layers ?? []
+    for (const layer of layers) {
+      const sourceLayer = (layer as { 'source-layer'?: string })['source-layer']
+      const source = (layer as { source?: string }).source
+      if (sourceLayer === 'building' && typeof source === 'string') {
+        return source
+      }
+    }
+    const sources = style?.sources ?? {}
+    if ('openmaptiles' in sources) return 'openmaptiles'
+    return null
+  }
+
+  /**
+   * FR-MAP-001, FR-MAP-012, FR-MAP-040–042: apply projection, sky, map labels,
+   * 3D buildings, and 3D terrain/hillshade idempotently to the active style.
+   */
+  function applyStyleDecorations(
+    instance: MapLibreMap,
+    cfg: MapDisplayConfig,
+    styleMeta: ResolvedMapStyle,
+  ): void {
+    try {
+      instance.setProjection?.({ type: cfg.projection })
+    } catch {
+      // Ignore projection errors while style is mid-transition.
+    }
+
+    try {
+      if (cfg.projection === 'globe') {
+        instance.setSky?.({
+          'atmosphere-blend': [
+            'interpolate',
+            ['linear'],
+            ['zoom'],
+            0,
+            0.85,
+            5,
+            0.35,
+            7,
+            0,
+          ],
+        })
+      } else {
+        instance.setSky?.(undefined as never)
+      }
+    } catch {
+      // Ignore on environments without sky support.
+    }
+
+    const layers = instance.getStyle?.()?.layers ?? []
+
+    // Map labels (vector symbol layers or Esri satellite reference overlay).
+    if (cfg.basemap === 'satellite') {
+      if (instance.getLayer?.(SATELLITE_LABELS_LAYER_ID)) {
+        instance.setLayoutProperty?.(
+          SATELLITE_LABELS_LAYER_ID,
+          'visibility',
+          cfg.labels ? 'visible' : 'none',
+        )
+      }
+    } else if (!styleMeta.isRaster) {
+      const visibility = cfg.labels ? 'visible' : 'none'
+      for (const layer of layers) {
+        if (layer.type === 'symbol') {
+          instance.setLayoutProperty?.(layer.id, 'visibility', visibility)
+        }
+      }
+    }
+
+    // 3D buildings (vector styles only; flat 2D hides all fill-extrusion layers).
+    if (!styleMeta.isRaster) {
+      let hasExtrusionLayer = false
+      for (const layer of layers) {
+        if (layer.type === 'fill-extrusion') {
+          hasExtrusionLayer = true
+          instance.setLayoutProperty?.(
+            layer.id,
+            'visibility',
+            cfg.buildings3d ? 'visible' : 'none',
+          )
+        }
+      }
+      if (cfg.buildings3d && !hasExtrusionLayer && !instance.getLayer?.(BUILDINGS_3D_LAYER_ID)) {
+        const buildingSource = findVectorBuildingSource(instance)
+        if (buildingSource && typeof instance.addLayer === 'function') {
+          try {
+            instance.addLayer(
+              {
+                id: BUILDINGS_3D_LAYER_ID,
+                source: buildingSource,
+                'source-layer': 'building',
+                type: 'fill-extrusion',
+                minzoom: 14,
+                paint: {
+                  'fill-extrusion-color': styleMeta.isDark
+                    ? '#434b5c'
+                    : '#d6d9e0',
+                  'fill-extrusion-height': [
+                    'coalesce',
+                    ['get', 'render_height'],
+                    10,
+                  ],
+                  'fill-extrusion-base': [
+                    'coalesce',
+                    ['get', 'render_min_height'],
+                    0,
+                  ],
+                  'fill-extrusion-opacity': 0.72,
+                },
+              },
+              findFirstSymbolLayerId(instance),
+            )
+          } catch {
+            // Style source may lack building extrusions.
+          }
+        }
+      }
+    }
+
+    // 3D terrain + hillshade via keyless AWS Open Data Terrarium DEM.
+    if (cfg.terrain) {
+      try {
+        if (
+          !instance.getSource?.(TERRARIUM_DEM_SOURCE_ID) &&
+          typeof instance.addSource === 'function'
+        ) {
+          instance.addSource(TERRARIUM_DEM_SOURCE_ID, {
+            type: 'raster-dem',
+            tiles: [TERRARIUM_DEM_TILE_URL],
+            tileSize: 256,
+            maxzoom: 15,
+            encoding: 'terrarium',
+            attribution: TERRARIUM_ATTRIBUTION,
+          })
+        }
+        if (
+          !instance.getLayer?.(TERRARIUM_HILLSHADE_LAYER_ID) &&
+          typeof instance.addLayer === 'function'
+        ) {
+          instance.addLayer(
+            {
+              id: TERRARIUM_HILLSHADE_LAYER_ID,
+              type: 'hillshade',
+              source: TERRARIUM_DEM_SOURCE_ID,
+              paint: {
+                'hillshade-exaggeration': styleMeta.isRaster ? 0.25 : 0.35,
+              },
+            },
+            findFirstSymbolLayerId(instance),
+          )
+        }
+        instance.setTerrain?.({
+          source: TERRARIUM_DEM_SOURCE_ID,
+          exaggeration: 1.25,
+        })
+      } catch {
+        // Ignore DEM attachment errors in mock/headless WebGL environments.
+      }
+    } else {
+      try {
+        if (instance.getTerrain?.()) {
+          instance.setTerrain?.(null)
+        }
+        if (instance.getLayer?.(TERRARIUM_HILLSHADE_LAYER_ID)) {
+          instance.removeLayer?.(TERRARIUM_HILLSHADE_LAYER_ID)
+        }
+        if (instance.getSource?.(TERRARIUM_DEM_SOURCE_ID)) {
+          instance.removeSource?.(TERRARIUM_DEM_SOURCE_ID)
+        }
+      } catch {
+        // Ignore cleanup errors if style was swapped.
+      }
+    }
   }
 
   // FR-MAP-032: frame the camera so every resolved child object fits inside
@@ -462,6 +775,7 @@
     contextMenu = null
     propertiesOpen = false
     unplacedMenuOpen = false
+    displayMenuOpen = false
     nextPanelCollapsed = true
   }
 
@@ -581,6 +895,7 @@
     const timing = { duration: 280, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' }
 
     contextMenu = null
+    displayMenuOpen = false
     nextPanelCollapsed = true
     if (!expanded) {
       slotMinHeight = rect && rect.height > 0 ? Math.round(rect.height) : null
@@ -944,6 +1259,7 @@
     if (!isWritable || !onlink) return
     entered = true
     contextMenu = null
+    displayMenuOpen = false
     nextPanelCollapsed = true
     unplacedMenuOpen = false
     const anchor = `[data-map="${CSS.escape(sectionId)}"] [data-map-add-page]`
@@ -1385,11 +1701,13 @@
     propertiesOpen = false
     contextMenu = null
     unplacedMenuOpen = false
+    displayMenuOpen = false
     if (!expanded) entered = false
   }
 
   // FR-MAP-037: leaving the map card dismisses open popups and clears entered state.
   function handleCardFocusOut(event: FocusEvent): void {
+    if (popoverRef?.isEmojiPickerOpen()) return
     const next = event.relatedTarget
     if (next instanceof Node) {
       if (cardEl?.contains(next)) return
@@ -1403,6 +1721,7 @@
     focusOutTimer = setTimeout(() => {
       focusOutTimer = null
       if (destroyed || !cardEl || pointerInsideCard) return
+      if (popoverRef?.isEmojiPickerOpen()) return
       const active = document.activeElement
       if (active instanceof Node && cardEl.contains(active)) return
       if (isOwnedPortaledOverlay(active)) return
@@ -1429,13 +1748,18 @@
         !nextPanelCollapsed) ||
       propertiesOpen ||
       contextMenu !== null ||
-      unplacedMenuOpen
+      unplacedMenuOpen ||
+      displayMenuOpen
     if (!hasOpenPopup && (!entered || expanded)) return
     const handleOutsidePointerDown = (event: PointerEvent) => {
       const target = event.target
       if (target instanceof Node && cardEl?.contains(target)) return
       if (isOwnedPortaledOverlay(target)) {
         markPointerInsideCard()
+        return
+      }
+      if (popoverRef?.isEmojiPickerOpen()) {
+        // First outside press unwinds only the nested EmojiPicker layer.
         return
       }
       clearPointerInsideCard()
@@ -1761,7 +2085,7 @@
     if (!isOnline) {
       mapReady = false
       webglUnavailable = false
-      appliedStyleUrl = null
+      appliedStyleKey = null
       return
     }
     const container = mapContainer
@@ -1795,49 +2119,53 @@
             : initialFit.center
         const initialZoom =
           initialFit.kind === 'bounds' ? DEFAULT_MAP_ZOOM : initialFit.zoom
-        const initialTheme = untrack(() =>
-          readMapThemeFromElement(cardEl, darkTheme),
+        const initialDisplay = untrack(() => effectiveDisplay)
+        const initialActive = untrack(() =>
+          resolveActiveMapStyle(initialDisplay, darkTheme),
         )
-        const initialStyle = initialTheme.styleUrl
+        const initialResolved = initialActive.styleSpec
 
         let instance: MapLibreMap
         try {
           instance = new maplibregl.Map({
             container,
-            style: initialStyle,
+            style: initialResolved.style,
             center: initialCenter,
             zoom: initialZoom,
             minZoom: MIN_MAP_ZOOM,
             maxZoom: MAX_MAP_ZOOM,
-            pitch: 0,
-            maxPitch: 0,
-            dragRotate: false,
-            pitchWithRotate: false,
-            touchPitch: false,
+            pitch: initialDisplay.tilt3d ? 45 : 0,
+            maxPitch: initialDisplay.tilt3d ? 60 : 0,
+            dragRotate: initialDisplay.tilt3d,
+            pitchWithRotate: initialDisplay.tilt3d,
+            touchPitch: initialDisplay.tilt3d,
             scrollZoom: false,
             attributionControl: false,
           })
 
-          instance.touchZoomRotate?.disableRotation?.()
+          if (initialDisplay.tilt3d) {
+            instance.touchZoomRotate?.enableRotation?.()
+          } else {
+            instance.touchZoomRotate?.disableRotation?.()
+          }
 
-          const applyStyleDefaults = (): void => {
+          const syncStyleDecorations = (): void => {
             originalLayerPaints.clear()
             appliedPaletteKey = null
-            instance.setProjection?.({ type: 'mercator' })
-            for (const layer of instance.getStyle?.()?.layers ?? []) {
-              if (layer.type === 'fill-extrusion') {
-                instance.setLayoutProperty?.(layer.id, 'visibility', 'none')
-              }
+            const cfg = untrack(() => effectiveDisplay)
+            const active = untrack(() => resolveActiveMapStyle(cfg, darkTheme))
+            applyStyleDecorations(instance, cfg, active.styleSpec)
+            if (active.palette) {
+              applyMapThemeToStyle(
+                instance,
+                active.palette,
+                originalLayerPaints,
+              )
+              appliedPaletteKey = JSON.stringify(active.palette)
             }
-            const currentTheme = readMapThemeFromElement(cardEl, darkTheme)
-            applyMapThemeToStyle(
-              instance,
-              currentTheme.palette,
-              originalLayerPaints,
-            )
-            appliedPaletteKey = JSON.stringify(currentTheme.palette)
+            syncProjectedPoints()
           }
-          instance.on('style.load', applyStyleDefaults)
+          instance.on('style.load', syncStyleDecorations)
 
           instance.addControl(
             new maplibregl.AttributionControl({ compact: true }),
@@ -1875,6 +2203,7 @@
           entered = true
           contextMenu = null
           unplacedMenuOpen = false
+          displayMenuOpen = false
           nextPanelCollapsed = true
           if (isWritable && tool === 'pin' && oncreatepin) {
             const lat = roundCoordinate(clampLat(event.lngLat.lat))
@@ -1907,10 +2236,14 @@
           if (pendingStepZoom === null) {
             liveZoom = instance.getZoom()
           }
+          liveBearing = instance.getBearing?.() ?? 0
+          livePitch = instance.getPitch?.() ?? 0
           syncProjectedPoints()
         }
         instance.on('move', syncView)
         instance.on('zoom', syncView)
+        instance.on('rotate', syncView)
+        instance.on('pitch', syncView)
         instance.on('resize', syncView)
         instance.on('render', syncProjectedPoints)
 
@@ -1938,7 +2271,10 @@
         mountedMap = instance
         mapInstance = instance
         mapLibreModuleRef = maplibregl
-        appliedStyleUrl = initialStyle
+        appliedStyleKey = initialResolved.key
+        prevTilt3d = initialDisplay.tilt3d
+        liveBearing = instance.getBearing?.() ?? 0
+        livePitch = instance.getPitch?.() ?? (initialDisplay.tilt3d ? 45 : 0)
         pendingStepZoom = null
         userControlledViewport = false
         lastFittedSignature = ''
@@ -1958,9 +2294,19 @@
     return () => {
       cancelled = true
       mapReady = false
-      appliedStyleUrl = null
+      appliedStyleKey = null
       appliedPaletteKey = null
       originalLayerPaints.clear()
+      prevTilt3d = null
+      if (scaleControlRef && mountedMap) {
+        try {
+          mountedMap.removeControl?.(scaleControlRef)
+        } catch {
+          // Map already tearing down.
+        }
+      }
+      scaleControlRef = null
+      appliedScaleUnit = 'none'
       pendingStepZoom = null
       cleanupAttribution?.()
       cleanupAttribution = null
@@ -1995,23 +2341,102 @@
     return () => observer.disconnect()
   })
 
-  // Switch OpenFreeMap basemap style and semantic layer palette reactively
-  // when color scheme or active theme tokens change (FR-MAP-012, FR-MAP-040).
+  // Switch vector/raster basemap, light/dark tone, and semantic theme palette
+  // reactively when color scheme, active theme tokens, or display options
+  // change (FR-MAP-012, FR-MAP-040, FR-MAP-042).
   $effect(() => {
     void themeVersion
     if (!mapReady || !mapInstance) return
-    const nextTheme = readMapThemeFromElement(cardEl, darkTheme)
-    if (nextTheme.styleUrl !== appliedStyleUrl) {
+    const active = resolveActiveMapStyle(effectiveDisplay, darkTheme)
+    if (active.styleSpec.key !== appliedStyleKey) {
       originalLayerPaints.clear()
-      appliedStyleUrl = nextTheme.styleUrl
+      appliedStyleKey = active.styleSpec.key
       appliedPaletteKey = null
-      mapInstance.setStyle(nextTheme.styleUrl)
+      mapInstance.setStyle(active.styleSpec.style)
       return
     }
-    const nextPaletteKey = JSON.stringify(nextTheme.palette)
-    if (nextPaletteKey === appliedPaletteKey) return
-    applyMapThemeToStyle(mapInstance, nextTheme.palette, originalLayerPaints)
-    appliedPaletteKey = nextPaletteKey
+    if (active.palette) {
+      const nextPaletteKey = JSON.stringify(active.palette)
+      if (nextPaletteKey === appliedPaletteKey) return
+      applyMapThemeToStyle(mapInstance, active.palette, originalLayerPaints)
+      appliedPaletteKey = nextPaletteKey
+    }
+  })
+
+  // Apply projection, labels, 3D buildings, and 3D terrain reactively without
+  // reloading the basemap when only overlay knobs change (FR-MAP-043–045).
+  $effect(() => {
+    if (!mapReady || !mapInstance) return
+    const cfg = effectiveDisplay
+    const active = resolveActiveMapStyle(cfg, darkTheme)
+    // Wait for `style.load` if a style swap is currently in progress.
+    if (
+      typeof mapInstance.isStyleLoaded === 'function' &&
+      !mapInstance.isStyleLoaded()
+    ) {
+      return
+    }
+    applyStyleDecorations(mapInstance, cfg, active.styleSpec)
+    syncProjectedPoints()
+  })
+
+  // Toggle 3D tilt & rotate interaction and animate pitch smoothly (FR-MAP-044).
+  $effect(() => {
+    if (!mapReady || !mapInstance) return
+    const enabled = effectiveDisplay.tilt3d
+    mapInstance.setMaxPitch?.(enabled ? 60 : 0)
+    if (enabled) {
+      mapInstance.dragRotate?.enable?.()
+      mapInstance.touchPitch?.enable?.()
+      mapInstance.touchZoomRotate?.enableRotation?.()
+    } else {
+      mapInstance.dragRotate?.disable?.()
+      mapInstance.touchPitch?.disable?.()
+      mapInstance.touchZoomRotate?.disableRotation?.()
+    }
+    if (prevTilt3d !== null && prevTilt3d !== enabled) {
+      const currentPitch = mapInstance.getPitch?.() ?? livePitch
+      if (enabled && currentPitch < 5) {
+        if (!prefersReducedMotion() && typeof mapInstance.easeTo === 'function') {
+          mapInstance.easeTo({ pitch: 45, duration: 240 })
+        } else {
+          mapInstance.jumpTo?.({ pitch: 45 })
+        }
+        livePitch = 45
+      } else if (!enabled && (currentPitch > 0.5 || Math.abs(liveBearing) > 0.5)) {
+        if (!prefersReducedMotion() && typeof mapInstance.easeTo === 'function') {
+          mapInstance.easeTo({ pitch: 0, bearing: 0, duration: 200 })
+        } else {
+          mapInstance.jumpTo?.({ pitch: 0, bearing: 0 })
+        }
+        livePitch = 0
+        liveBearing = 0
+      }
+    }
+    prevTilt3d = enabled
+  })
+
+  // Mount/remove MapLibre ScaleControl reactively (FR-MAP-045).
+  $effect(() => {
+    const instance = mapInstance
+    const maplibregl = mapLibreModuleRef
+    if (!mapReady || !instance || !maplibregl) return
+    const unit = effectiveDisplay.scale
+    if (unit === appliedScaleUnit) return
+    if (scaleControlRef) {
+      try {
+        instance.removeControl?.(scaleControlRef)
+      } catch {
+        // Ignore if already detached.
+      }
+      scaleControlRef = null
+    }
+    appliedScaleUnit = unit
+    if (unit !== 'none' && typeof maplibregl.ScaleControl === 'function') {
+      const ctrl = new maplibregl.ScaleControl({ unit, maxWidth: 112 })
+      instance.addControl(ctrl, 'bottom-right')
+      scaleControlRef = ctrl
+    }
   })
 
   // Re-fit viewport automatically when children change while the user has not
@@ -2037,6 +2462,7 @@
     isSingleSelected: boolean,
     isLinkSource: boolean,
     isDraggable: boolean,
+    showLabel: boolean,
   ): void {
     const hasLinkedProp = Object.keys(pin.links).length > 0
     // Preserve MapLibre's `.maplibregl-marker` / `.maplibregl-marker-draggable`
@@ -2112,7 +2538,7 @@
     body.append(head)
     el.append(body)
 
-    if (pin.name) {
+    if (showLabel && pin.name) {
       const label = document.createElement('span')
       label.className = 'map-pin-label'
       label.textContent = pin.name
@@ -2130,6 +2556,7 @@
     const selectedSet = new Set<string>(selectedIds)
     const activeLinkStart = linkStartPinId
     const writable = isWritable
+    const showPinLabels = effectiveDisplay.pinLabels
 
     for (const [id, record] of [...markerRecords]) {
       if (!activeIds.has(id)) {
@@ -2156,6 +2583,7 @@
         isSingleSelected ? '1' : '0',
         isLinkSource ? '1' : '0',
         isDraggable ? '1' : '0',
+        showPinLabels ? '1' : '0',
       ].join('|')
 
       let record = markerRecords.get(pin.id)
@@ -2170,6 +2598,7 @@
           isSingleSelected,
           isLinkSource,
           isDraggable,
+          showPinLabels,
         )
 
         const pinId = pin.id
@@ -2276,6 +2705,7 @@
             isSingleSelected,
             isLinkSource,
             isDraggable,
+            showPinLabels,
           )
         }
         record.marker.setDraggable?.(isDraggable)
@@ -2404,23 +2834,60 @@
           </div>
         {/if}
 
-        <button
-          bind:this={expandButtonEl}
-          type="button"
-          class="map-card-expand"
-          aria-label={expanded ? 'Exit full screen' : 'Expand map to full screen'}
-          title={expanded ? 'Exit full screen (Esc)' : 'Full screen'}
-          aria-pressed={expanded}
-          onclick={() => void toggleExpanded()}
-        >
-          <Icon name={expanded ? 'collapse' : 'expand'} />
-        </button>
+        <div class="map-card-top-right">
+          <button
+            bind:this={displayTriggerEl}
+            type="button"
+            class="map-card-layers-btn"
+            class:customized={hasActiveDisplayCustomization}
+            aria-label="Map display options"
+            title="Map display options"
+            aria-haspopup="dialog"
+            aria-expanded={displayMenuOpen}
+            onclick={() => {
+              entered = true
+              contextMenu = null
+              unplacedMenuOpen = false
+              displayMenuOpen = !displayMenuOpen
+            }}
+          >
+            <Icon name="map-layers" size={16} />
+          </button>
+
+          <button
+            bind:this={expandButtonEl}
+            type="button"
+            class="map-card-expand"
+            aria-label={expanded ? 'Exit full screen' : 'Expand map to full screen'}
+            title={expanded ? 'Exit full screen (Esc)' : 'Full screen'}
+            aria-pressed={expanded}
+            onclick={() => void toggleExpanded()}
+          >
+            <Icon name={expanded ? 'collapse' : 'expand'} />
+          </button>
+        </div>
+
+        {#if displayMenuOpen}
+          <MapDisplayPopover
+            anchor={displayTriggerEl}
+            display={effectiveDisplay}
+            canWrite={isWritable}
+            hasReaderOverride={hasReaderDisplayOverride}
+            onChange={handleDisplayChange}
+            onReset={handleDisplayReset}
+            onclose={() => {
+              displayMenuOpen = false
+            }}
+          />
+        {/if}
 
         {#if unplacedPins.length > 0}
           <div class="map-unplaced-wrap">
             <button
+              bind:this={unplacedTriggerEl}
               type="button"
               class="map-unplaced-pill"
+              aria-haspopup="menu"
               aria-expanded={unplacedMenuOpen}
               onclick={() => {
                 entered = true
@@ -2435,10 +2902,23 @@
               </span>
             </button>
             {#if unplacedMenuOpen}
-              <div class="map-unplaced-popover" role="group" aria-label="Unplaced linked pins">
+              <FloatingMenu
+                class="map-unplaced-popover"
+                anchor={unplacedTriggerEl}
+                placement="top-center"
+                gap={6}
+                mode="menu"
+                initialFocus="container"
+                restoreFocus="escape"
+                ariaLabel="Unplaced linked pins"
+                onclose={() => {
+                  unplacedMenuOpen = false
+                }}
+              >
                 {#each unplacedPins as pin (pin.id)}
                   <button
                     type="button"
+                    role="menuitem"
                     class="map-unplaced-item"
                     onclick={() => {
                       selectedIds = [pin.id]
@@ -2459,7 +2939,7 @@
                     <span class="map-unplaced-state">{pin.coordinatesStatus}</span>
                   </button>
                 {/each}
-              </div>
+              </FloatingMenu>
             {/if}
           </div>
         {/if}
@@ -2474,6 +2954,22 @@
               {onredo}
               onclick={handleZoomControlClick}
             />
+          {/if}
+          {#if showCompass}
+            <button
+              type="button"
+              class="map-card-compass-btn"
+              aria-label="Reset north and tilt"
+              title="Reset north and tilt"
+              onclick={resetNorthAndTilt}
+            >
+              <span
+                class="map-card-compass-needle"
+                style:transform={`rotate(${-liveBearing}deg)`}
+              >
+                <Icon name="map-compass" size={15} />
+              </span>
+            </button>
           {/if}
           <div class="map-card-controls-island">
             <ZoomControl

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tryDocumentId } from '@/lib/models/ids'
   import type { DocumentId } from '@/lib/models/ids'
+  import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
 
   export interface BreadcrumbDocument {
@@ -25,14 +26,12 @@
 
   let menu = $state<{
     item: BreadcrumbItem
-    x: number
-    y: number
-    maxHeight: number
+    anchor: HTMLElement
+    enter: boolean
   } | null>(null)
   let pathMenu = $state<{
-    x: number
-    y: number
-    maxHeight: number
+    anchor: HTMLElement
+    enter: boolean
   } | null>(null)
   let root = $state<HTMLElement | null>(null)
   let measure = $state<HTMLElement | null>(null)
@@ -79,21 +78,6 @@
     ]
   })
 
-  function menuPosition(event: MouseEvent): {
-    x: number
-    y: number
-    maxHeight: number
-  } {
-    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-    const width = 280
-    const y = rect.bottom + 6
-    return {
-      x: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
-      y,
-      maxHeight: Math.max(80, Math.min(320, window.innerHeight - y - 12)),
-    }
-  }
-
   function togglePathMenu(event: MouseEvent): void {
     event.stopPropagation()
     if (pathMenu) {
@@ -101,7 +85,10 @@
       return
     }
     menu = null
-    pathMenu = menuPosition(event)
+    pathMenu = {
+      anchor: event.currentTarget as HTMLElement,
+      enter: event.detail === 0,
+    }
   }
 
   function openPathItem(item: BreadcrumbItem): void {
@@ -118,7 +105,8 @@
     pathMenu = null
     menu = {
       item,
-      ...menuPosition(event),
+      anchor: event.currentTarget as HTMLElement,
+      enter: event.detail === 0,
     }
   }
 
@@ -126,37 +114,6 @@
     const id = tryDocumentId(pageId)
     if (id) onopenpage?.(id)
     menu = null
-  }
-
-  function portal(node: HTMLElement): { destroy: () => void } {
-    document.body.appendChild(node)
-    return {
-      destroy() {
-        node.remove()
-      },
-    }
-  }
-
-  function handleWindowClick(event: MouseEvent): void {
-    if (!menu && !pathMenu) return
-    const target = event.target
-    if (
-      target instanceof Element &&
-      target.closest(
-        '.breadcrumb-menu, .breadcrumb-menu-trigger, .breadcrumb-path-menu, .breadcrumb-ellipsis',
-      )
-    ) {
-      return
-    }
-    menu = null
-    pathMenu = null
-  }
-
-  function handleWindowKeydown(event: KeyboardEvent): void {
-    if (event.key !== 'Escape' || (!menu && !pathMenu)) return
-    event.preventDefault()
-    menu = null
-    pathMenu = null
   }
 
   $effect(() => {
@@ -223,15 +180,6 @@
     }
   })
 </script>
-
-<svelte:window
-  onclick={handleWindowClick}
-  onkeydown={handleWindowKeydown}
-  onresize={() => {
-    menu = null
-    pathMenu = null
-  }}
-/>
 
 <nav class="breadcrumb" aria-label="Breadcrumb" bind:this={root}>
   <ol class="breadcrumb-list">
@@ -337,12 +285,18 @@
     </ol>
   </div>
   {#if menu}
-    <div
+    <FloatingMenu
       class="breadcrumb-menu"
-      role="menu"
-      aria-label={`Documents in ${menu.item.label}`}
-      style={`left: ${menu.x}px; top: ${menu.y}px; max-height: ${menu.maxHeight}px`}
-      use:portal
+      anchor={menu.anchor}
+      placement="bottom-start"
+      gap={6}
+      mode="menu"
+      initialFocus={menu.enter ? 'first' : 'container'}
+      restoreFocus="escape"
+      ariaLabel={`Documents in ${menu.item.label}`}
+      onclose={() => {
+        menu = null
+      }}
     >
       <p class="breadcrumb-menu-heading">{menu.item.label}</p>
       {#if (menu.item.documents ?? []).length === 0}
@@ -365,15 +319,21 @@
           {/each}
         </ul>
       {/if}
-    </div>
+    </FloatingMenu>
   {/if}
   {#if pathMenu}
-    <div
+    <FloatingMenu
       class="breadcrumb-menu breadcrumb-path-menu"
-      role="menu"
-      aria-label="Full path"
-      style={`left: ${pathMenu.x}px; top: ${pathMenu.y}px; max-height: ${pathMenu.maxHeight}px`}
-      use:portal
+      anchor={pathMenu.anchor}
+      placement="bottom-start"
+      gap={6}
+      mode="menu"
+      initialFocus={pathMenu.enter ? 'first' : 'container'}
+      restoreFocus="escape"
+      ariaLabel="Full path"
+      onclose={() => {
+        pathMenu = null
+      }}
     >
       <p class="breadcrumb-menu-heading">Full path</p>
       <ul class="breadcrumb-menu-list">
@@ -398,7 +358,7 @@
           </li>
         {/each}
       </ul>
-    </div>
+    </FloatingMenu>
   {/if}
 </nav>
 
@@ -562,19 +522,11 @@
     transform: rotate(180deg);
   }
 
-  .breadcrumb-menu {
-    position: fixed;
-    z-index: 50;
+  :global(.floating-menu.breadcrumb-menu) {
     width: min(280px, calc(100vw - 16px));
+    max-width: min(280px, calc(100vw - 16px));
     max-height: 320px;
-    overflow: auto;
     padding: 6px;
-    border: 1px solid var(--popover-border);
-    border-radius: var(--radius-lg);
-    background: var(--popover-bg);
-    backdrop-filter: var(--popover-backdrop);
-    -webkit-backdrop-filter: var(--popover-backdrop);
-    box-shadow: var(--popover-shadow);
   }
 
   .breadcrumb-menu-heading {

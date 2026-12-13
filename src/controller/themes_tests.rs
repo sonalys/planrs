@@ -936,4 +936,62 @@ async fn catalog_visibility_and_synced_user_appearance_work_with_fallbacks() {
         saved_custom.json()["custom_theme"]["variants"]["light"]["tokens"]["--map-style"],
         "positron"
     );
+
+    // FR-THEME-035, FR-THEME-021 (DR-0108): built-in Default theme options
+    // accept presets and continuous hue angles under `theme_options["default"]`
+    // and reject invalid values with 422 field problems.
+    let valid_default_opts = ws
+        .member(
+            Method::PATCH,
+            "/api/me/appearance",
+            Some(json!({
+                "theme_selection": "default",
+                "theme_options": {
+                    "default": {
+                        "accent": "hue:285",
+                        "surface_tint": "subtle",
+                        "corners": "rounded",
+                        "layout": "floating"
+                    }
+                }
+            })),
+        )
+        .await;
+    assert_eq!(
+        valid_default_opts.status,
+        StatusCode::OK,
+        "{}",
+        valid_default_opts.text
+    );
+    assert_eq!(
+        valid_default_opts.json()["theme_options"]["default"]["accent"],
+        "hue:285"
+    );
+    assert_eq!(
+        valid_default_opts.json()["theme_options"]["default"]["surface_tint"],
+        "subtle"
+    );
+
+    let invalid_default_hue = ws
+        .member(
+            Method::PATCH,
+            "/api/me/appearance",
+            Some(json!({
+                "theme_selection": "default",
+                "theme_options": {
+                    "default": {
+                        "accent": "hue:420"
+                    }
+                }
+            })),
+        )
+        .await;
+    assert_eq!(invalid_default_hue.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        invalid_default_hue.json()["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["field"] == "theme_options.accent")
+    );
 }

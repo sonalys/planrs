@@ -43,6 +43,7 @@ import {
   linkedMapStoredValue,
   MAP_LINK_DEFAULTS,
   MAP_LINKABLE_PROPERTIES,
+  readMapDisplayFields,
   MAP_OBJECT_BLOCK_TYPE,
   MAP_PIN_DEFAULTS,
   type MapChange,
@@ -204,10 +205,15 @@ export function mapClipboardConfig(sectionId: string): MapClipboardConfig {
       fields: $state.snapshot(rest),
     }
   })
+  const display =
+    section?.type === 'map'
+      ? readMapDisplayFields(section as unknown as Record<string, unknown>)
+      : {}
   return {
     ...(section?.type === 'map' && section.height !== undefined
       ? { height: section.height }
       : {}),
+    ...display,
     objects,
   }
 }
@@ -735,5 +741,6 @@ export {
   chooseMapStyle,
   forgetMapState,
   requestMapSelection,
+  setMapDisplayFields,
   setMapHeight,
 } from './mapViewport'

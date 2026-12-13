@@ -97,14 +97,16 @@ dynamically instead of persisting a single camera position.
 
 ### Online map rendering, theme, and attribution
 
-- **FR-MAP-001** *(amended by DR-0104)* When a map block is rendered while
-  online (`networkOnline` is true), the system shall lazily load MapLibre GL JS
-  and its stylesheet, mount a flat 2D Mercator OpenFreeMap vector map
-  (`pitch: 0`, `maxPitch: 0`, `dragRotate: false`, `pitchWithRotate: false`,
-  `touchPitch: false`, rotation disabled, and `fill-extrusion` 3D layers hidden
-  on `style.load`) framed to contain all resolved child objects (`FR-MAP-032`)
-  with license-compliant collapsible MapLibre attribution in the bottom-right
-  corner (`FR-MAP-023`) alongside the shared percentage zoom, fit-all-pins, and
+- **FR-MAP-001** *(amended by DR-0104, DR-0107)* When a map block is rendered
+  while online (`networkOnline` is true), the system shall lazily load MapLibre
+  GL JS and its stylesheet, mount an interactive map framed to contain all
+  resolved child objects (`FR-MAP-032`) defaulting to flat 2D Mercator
+  OpenFreeMap vector styling (`pitch: 0`, `maxPitch: 0`, `dragRotate: false`,
+  `pitchWithRotate: false`, `touchPitch: false`, rotation disabled, and
+  `fill-extrusion` 3D layers hidden on `style.load` unless configured otherwise
+  via `FR-MAP-038`–`042`) with license-compliant collapsible MapLibre
+  attribution in the bottom-right corner (`FR-MAP-023`) alongside the shared
+  percentage zoom, fit-all-pins, map display layers (`FR-MAP-038`), and
   full-screen expand controls (`FR-MAP-017`, `FR-MAP-021`, `FR-MAP-022`), and
   display custom markers for each resolved pin (`FR-MAP-027`) and a projected
   SVG overlay for each resolved link (`FR-MAP-029`); if WebGL initialization
@@ -163,7 +165,8 @@ dynamically instead of persisting a single camera position.
   pins (each with icon, color, name, formatted coordinates or linked source
   badge, Copy coordinates with live-region feedback, and Open in OpenStreetMap)
   and links, while allowing writers to add, edit, link, and remove pins offline.
-- **FR-MAP-012** *(amended by `FR-MAP-040`)* When no theme overrides
+- **FR-MAP-012** *(amended by `FR-MAP-040`, DR-0107)* By default
+  (`basemap: 'standard'`, `mapTheme: 'auto'`), when no theme overrides
   `--map-style`, the map block shall render the OpenFreeMap `positron` vector
   style (`https://tiles.openfreemap.org/styles/positron`) with the built-in
   Default Light high-contrast warm-paper vector palette in light mode and the
@@ -172,11 +175,12 @@ dynamically instead of persisting a single camera position.
   (respecting explicit `<meta name="color-scheme">` overrides and OS
   `prefers-color-scheme` changes reactively via `setStyle`), shall enforce
   flat 2D Mercator projection with any `fill-extrusion` layers hidden on every
-  `style.load`, shall theme the floating island controls, toolbar, panels, and
-  compact attribution control with shared design tokens in both light and dark
-  modes without CSS `invert()` filters, and shall isolate inline map control
-  stacking strictly below `--z-menu` so application popovers and menus are
-  never covered while using `--z-fullscreen` when expanded (`FR-MAP-022`).
+  `style.load` unless configured otherwise (`FR-MAP-042`–`045`), shall theme
+  the floating island controls, toolbar, panels, scale bar, and compact
+  attribution control with shared design tokens in both light and dark modes
+  without CSS `invert()` filters, and shall isolate inline map control stacking
+  strictly below `--z-menu` so application popovers and menus are never covered
+  while using `--z-fullscreen` when expanded (`FR-MAP-022`).
 - **FR-MAP-013** Withdrawn (2026-12-12, DR-0104): superseded by per-property
   pin/link page-property linking (`FR-MAP-030`, `FR-MAP-031`). The ID is
   retired and is not reused.
@@ -402,8 +406,8 @@ dynamically instead of persisting a single camera position.
 - **FR-MAP-037** When focus leaves the map card or the user clicks outside the
   map card (excluding portaled overlays owned by the map such as `EmojiPicker`
   or `MapLinkPanel`), the map shall dismiss any open tool preset popup, pin/link
-  inspector panel, context menu, or unplaced-pins popover without discarding
-  saved preset settings.
+  inspector panel, context menu, map display popover, or unplaced-pins popover
+  without discarding saved preset settings.
 - **FR-MAP-038** Floating map inspectors, preset popups, and context menus shall
   use themed popover surface styling (`--popover-bg`, `--popover-border`,
   `--popover-backdrop`, `--popover-shadow`) so frosted glass themes blur behind
@@ -440,6 +444,48 @@ dynamically instead of persisting a single camera position.
   `symbol` text with matching halo) on every `style.load` and live theme or
   option change without remounting the map, restoring original layer paint
   properties cleanly when palette overrides are cleared.
+
+### Map display configuration (DR-0107)
+
+- **FR-MAP-041** When a map block is rendered online, the system shall expose a
+  floating **Map layers** trigger in the top-right control cluster opening a
+  shared `FloatingMenu` popover (`FR-ASSISTIVE-023`) for configuring how the
+  map is shown; writers' changes shall persist in CRDT `map:fields`
+  (`FR-COLLAB-091`) and carry across clipboard copy/paste and page duplication
+  (`FR-MAP-034`), while readers' changes shall update only ephemeral local view
+  state without mutating the document (`FR-MAP-010`), offering a reset action
+  when overridden.
+- **FR-MAP-042** The map display controls shall allow selecting a basemap style
+  among `standard` (theme-matched via `FR-MAP-040`, defaulting to built-in
+  `positron`/`dark` palettes or the active theme's `--map-*` tokens), `minimal`
+  (clean unstyled OpenFreeMap `positron`/`dark`), `detailed` (OpenFreeMap
+  `liberty`), `satellite` (keyless Esri World Imagery raster tiles with
+  optional Esri reference labels when `labels` is enabled), and `topo` (keyless
+  OpenTopoMap raster tiles), plus an explicit `auto` / `light` / `dark` tone
+  override for theme-adaptive vector styles, surfacing accurate provider
+  attribution in the collapsible attribution control (`FR-MAP-023`) and issuing
+  zero tile or DEM requests when offline (`FR-MAP-011`).
+- **FR-MAP-043** The map display controls shall allow switching projection
+  between `mercator` (flat 2D) and `globe` (spherical 3D with atmospheric sky);
+  in `globe` projection, projected SVG pin-to-pin links whose endpoints lie on
+  the occluded far hemisphere shall be hidden instead of cutting across the
+  globe.
+- **FR-MAP-044** The map display controls shall allow toggling `tilt3d`
+  (unlocking pitch up to `60°`, drag/touch rotation and pitch, and showing a
+  Reset North compass control whenever bearing or pitch is non-zero),
+  `buildings3d` (showing or injecting `fill-extrusion` 3D buildings on vector
+  styles), and `terrain` (attaching keyless AWS Open Data Terrarium `raster-dem`
+  for hillshade relief and 3D terrain elevation).
+- **FR-MAP-045** The map display controls shall allow toggling `labels` (hiding
+  or showing vector `symbol` layers or the satellite reference-labels overlay),
+  toggling `pinLabels` (hiding or showing `.map-pin-label` pills beneath pins),
+  and selecting a `scale` bar (`none`, `metric`, or `imperial`) rendered via
+  MapLibre `ScaleControl` themed with shared tokens.
+- **FR-MAP-046** When reading stored or untrusted map display fields from
+  `map:fields`, unknown or invalid values shall fall back tolerantly to defaults
+  (`standard`, `auto`, `mercator`, `labels: true`, `buildings3d: false`,
+  `terrain: false`, `tilt3d: false`, `pinLabels: true`, `scale: 'none'`)
+  without throwing or mutating stored data (DR-0067).
 
 ## Out of scope
 
@@ -504,3 +550,15 @@ dynamically instead of persisting a single camera position.
   viewport pan/zoom/fit, projected SVG pin-to-pin link rendering, content-driven
   viewport bounds fitting, full-screen expand/collapse with `map.resize()` and
   layered `Escape` unwinding, and OSMF attribution behavior.
+- `FR-MAP-041`–`FR-MAP-046`, `FR-COLLAB-091` — `crates/planrs-crdt/src/tests/blocks.rs`,
+  `web/src/lib/collab/pageBlocks.test.ts`, `web/src/lib/collab/blocksInside.test.ts`,
+  `web/src/lib/models/page/blockFields.test.ts`, `web/src/lib/editor/pageClipboard.test.ts`,
+  `web/src/lib/models/map/map.test.ts`, `web/src/lib/app/map/map.svelte.test.ts`,
+  `web/src/lib/components/map/MapBlock.test.ts`, and
+  `web/src/lib/components/map/MapBlock.browser.test.ts` verify CRDT `map:fields`
+  routing and retype cleanup for all display fields, tolerant defaults,
+  clipboard/duplication preservation, writer CRDT persistence vs reader ephemeral
+  local override, basemap/satellite/hybrid/topo styles with provider attribution,
+  globe projection with link occlusion, 3D tilt/compass reset, 3D buildings,
+  3D terrain DEM/hillshade, label/pin-label toggles, scale bar, and zero-network
+  offline isolation.

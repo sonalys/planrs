@@ -553,11 +553,11 @@ describe('sidebar footer icon and avatar alignment', () => {
     }
   })
 
-  // FR-SIDEBAR-088
+  // FR-SIDEBAR-088, FR-ASSISTIVE-023
   it('clamps the footer connection popover within the sidebar and viewport at narrow widths and dismisses on blur or outside click', async () => {
     host.style.gridTemplateColumns = '180px'
     const onToggle = vi.fn()
-    const { container } = show({
+    const { container, rerender } = show({
       sidebarWidth: 180,
       connectionOnline: false,
       connectionLabel: 'Offline',
@@ -567,31 +567,37 @@ describe('sidebar footer icon and avatar alignment', () => {
       handleConnectionToggle: onToggle,
       sidebarRows: [pageRow(PAGE, 0)],
     })
-    const details = container.querySelector<HTMLDetailsElement>('.connection-menu')
-    const summary = container.querySelector<HTMLElement>('.connection-trigger')
-    const popover = container.querySelector<HTMLElement>('.connection-popover')
-    expect(details).not.toBeNull()
-    expect(summary).not.toBeNull()
+    const trigger = container.querySelector<HTMLButtonElement>('.connection-trigger')
+    const popover = document.querySelector<HTMLElement>('.connection-popover')
+    expect(trigger).not.toBeNull()
     expect(popover).not.toBeNull()
     const rect = (popover as HTMLElement).getBoundingClientRect()
     expect(rect.left).toBeGreaterThanOrEqual(0)
     expect(rect.right).toBeLessThanOrEqual(window.innerWidth)
 
-    // Blurring the connection trigger closes the popover.
-    ;(summary as HTMLElement).focus()
-    expect(details?.open).toBe(true)
-    ;(summary as HTMLElement).blur()
-    await vi.waitFor(() => expect(details?.open).toBe(false))
+    // Moving focus outside the trigger/popover dismisses via blur.
+    const external = document.createElement('button')
+    external.textContent = 'Outside'
+    document.body.append(external)
+    ;(trigger as HTMLButtonElement).focus()
+    external.focus()
+    await vi.waitFor(() => expect(onToggle).toHaveBeenCalledWith(false))
+    external.remove()
 
-    // Clicking outside while open also closes the popover.
-    ;(details as HTMLDetailsElement).open = true
+    // Pressing outside while open also dismisses the popover.
+    onToggle.mockClear()
+    await rerender({ connectionMenuOpen: false })
+    await rerender({ connectionMenuOpen: true })
     document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
-    await vi.waitFor(() => expect(details?.open).toBe(false))
+    document.body.click()
+    await vi.waitFor(() => expect(onToggle).toHaveBeenCalledWith(false))
 
-    // Pressing Escape while open also closes the popover.
-    ;(details as HTMLDetailsElement).open = true
-    ;(summary as HTMLElement).focus()
+    // Pressing Escape while open also dismisses the popover and returns focus.
+    onToggle.mockClear()
+    await rerender({ connectionMenuOpen: false })
+    await rerender({ connectionMenuOpen: true })
+    ;(trigger as HTMLButtonElement).focus()
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    await vi.waitFor(() => expect(details?.open).toBe(false))
+    await vi.waitFor(() => expect(onToggle).toHaveBeenCalledWith(false))
   })
 })

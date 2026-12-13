@@ -3,6 +3,7 @@ import {
   APP_BLOCK_KEYS,
   CANVAS_HEIGHT_FIELD,
   CANVAS_OBJECT_FIELDS,
+  MAP_DISPLAY_FIELD_NAMES,
 } from '@/lib/models/page/blockFields'
 import type { CoreBlock } from '@/lib/models/types'
 import {
@@ -145,8 +146,11 @@ function wholeBlock(
     for (const key of Object.keys(whole)) {
       if (key !== 'id' && key !== 'type') delete whole[key]
     }
-  } else if (type === 'canvas' || type === 'map') {
+  } else if (type === 'canvas') {
     delete whole[CANVAS_HEIGHT_FIELD]
+  } else if (type === 'map') {
+    delete whole[CANVAS_HEIGHT_FIELD]
+    for (const key of MAP_DISPLAY_FIELD_NAMES) delete whole[key]
   } else if (type === 'checklist' || type === 'table') {
     for (const key of CANVAS_OBJECT_FIELDS) delete whole[key]
   }

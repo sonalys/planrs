@@ -9,6 +9,7 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import type { PluginCatalog } from '@/lib/api/plugins'
+  import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import type { DslType } from '@/lib/models/automations/automations'
   import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
@@ -145,71 +146,12 @@
     })).filter((section) => section.items.length > 0),
   )
 
-  const position = $derived.by(() => {
-    if (!picker || typeof window === 'undefined') {
-      return {
-        left: 24,
-        top: 80 as number | null,
-        bottom: null as number | null,
-        maxHeight: 420,
-      }
-    }
-    const anchor = picker.anchorRect
-    const surfBox = surface?.getBoundingClientRect()
-    const minLeft = surfBox && surfBox.width > 0 ? Math.max(12, Math.round(surfBox.left) + 8) : 12
-    const maxRight =
-      surfBox && surfBox.width > 0
-        ? Math.min(window.innerWidth - 12, Math.round(surfBox.right) - 8)
-        : window.innerWidth - 12
-    const minTop = surfBox && surfBox.height > 0 ? Math.max(12, Math.round(surfBox.top) + 8) : 12
-    const maxBottom =
-      surfBox && surfBox.height > 0
-        ? Math.min(window.innerHeight - 12, Math.round(surfBox.bottom) - 8)
-        : window.innerHeight - 12
-    const availW = Math.max(220, maxRight - minLeft)
-    const width = Math.min(320, availW)
-    const left = Math.max(minLeft, Math.min(Math.round(anchor.left), maxRight - width))
-    const spaceBelow = maxBottom - (anchor.bottom + 6)
-    const spaceAbove = anchor.top - 6 - minTop
-    if (spaceBelow >= 240 || spaceBelow >= spaceAbove) {
-      const top = Math.max(minTop, Math.round(anchor.bottom + 6))
-      const maxHeight = Math.min(420, Math.max(160, Math.round(maxBottom - top)))
-      return { left, top, bottom: null as number | null, maxHeight }
-    }
-    const minBottom = Math.max(12, Math.round(window.innerHeight - maxBottom))
-    const bottom = Math.max(minBottom, Math.round(window.innerHeight - anchor.top + 6))
-    const maxHeight = Math.min(420, Math.max(160, Math.round(anchor.top - 6 - minTop)))
-    return { left, top: null as number | null, bottom, maxHeight }
-  })
-
   $effect(() => {
     if (!picker) {
       query = ''
       return
     }
     void tick().then(() => input?.focus({ preventScroll: true }))
-  })
-
-  $effect(() => {
-    if (!picker) return
-    const handleDocPointerDown = (event: PointerEvent) => {
-      if (panel && !panel.contains(event.target as Node)) {
-        onclose(false)
-      }
-    }
-    const handleDocKeydown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        onclose(true)
-      }
-    }
-    document.addEventListener('pointerdown', handleDocPointerDown, true)
-    document.addEventListener('keydown', handleDocKeydown, true)
-    return () => {
-      document.removeEventListener('pointerdown', handleDocPointerDown, true)
-      document.removeEventListener('keydown', handleDocKeydown, true)
-    }
   })
 
   function handleSearchKeydown(event: KeyboardEvent): void {
@@ -246,23 +188,36 @@
 </script>
 
 {#if picker}
-  <div
+  <FloatingMenu
+    bind:element={panel}
     class="flow-palette-popover"
-    role="dialog"
-    tabindex="-1"
-    aria-label={isTargetPort
+    anchorRect={{
+      left: picker.anchorRect.left,
+      right: picker.anchorRect.right,
+      top: picker.anchorRect.top,
+      bottom: picker.anchorRect.bottom,
+      width: picker.anchorRect.right - picker.anchorRect.left,
+      height: picker.anchorRect.bottom - picker.anchorRect.top,
+    }}
+    bounds={surface ? () => surface.getBoundingClientRect() : undefined}
+    placement="bottom-start"
+    gap={6}
+    margin={12}
+    mode="dialog"
+    initialFocus="none"
+    restoreFocus="none"
+    ariaLabel={isTargetPort
       ? targetNode?.kind === 'append'
         ? 'Connect list or checklist'
         : 'Connect target'
       : 'Connect a value'}
-    style:left={`${position.left}px`}
-    style:top={position.top !== null ? `${position.top}px` : undefined}
-    style:bottom={position.bottom !== null ? `${position.bottom}px` : undefined}
-    style:max-height={`${position.maxHeight}px`}
-    bind:this={panel}
-    onpointerdown={(event) => event.stopPropagation()}
+    onclose={(reason) => onclose(reason === 'escape')}
   >
-    <div class="flow-palette-search">
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="flow-palette-search"
+      onpointerdown={(event) => event.stopPropagation()}
+    >
       <Icon name="search" size={14} />
       <input
         type="search"
@@ -292,7 +247,11 @@
       </button>
     </div>
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="flow-palette-list" onkeydown={handleListKeydown}>
+    <div
+      class="flow-palette-list"
+      onpointerdown={(event) => event.stopPropagation()}
+      onkeydown={handleListKeydown}
+    >
       {#if createOptions.length > 0}
         <div>
           <div class="flow-palette-group-label">Create inline value block</div>
@@ -375,5 +334,5 @@
         {/each}
       {/if}
     </div>
-  </div>
+  </FloatingMenu>
 {/if}

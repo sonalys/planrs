@@ -20,6 +20,17 @@ class DialogsState {
 
 export const dialogsState = new DialogsState()
 
+let contextMenuAnchor: HTMLElement | null = null
+let contextMenuEnter = false
+
+export function getContextMenuAnchor(): HTMLElement | null {
+  return contextMenuAnchor
+}
+
+export function getContextMenuEnter(): boolean {
+  return contextMenuEnter
+}
+
 export const emojiDrawer = createEmojiDrawer()
 
 export function openContextMenu(
@@ -81,6 +92,8 @@ export function openContextMenu(
     x = event.clientX > 0 ? event.clientX : (rect?.left ?? 8)
     y = event.clientY > 0 ? event.clientY : (rect?.bottom ?? 8)
   }
+  contextMenuAnchor = anchorToButton ? anchor : null
+  contextMenuEnter = event.type === 'click' && event.detail === 0
   dialogsState.contextMenu = {
     x: Math.max(8, Math.min(x, window.innerWidth - width - 8)),
     y: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
@@ -90,6 +103,8 @@ export function openContextMenu(
 }
 
 export function closeContextMenu(): void {
+  contextMenuAnchor = null
+  contextMenuEnter = false
   dialogsState.contextMenu = null
 }
 

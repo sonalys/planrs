@@ -251,4 +251,30 @@ export const mapIcons = {
       { type: 'path', d: 'M7 6 3 10l4 4M13 6l4 4-4 4' },
     ],
   },
+  // Map display layers & compass controls (DR-0107, FR-MAP-038, FR-MAP-041).
+  'map-layers': {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'path', d: 'M8 2.25 14 5.5 8 8.75 2 5.5 8 2.25Z' },
+      { type: 'path', d: 'm2 8.25 6 3.25 6-3.25' },
+      { type: 'path', d: 'm2 11 6 3.25 6-3.25' },
+    ],
+  },
+  'map-compass': {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'path', d: 'M8 2.25 10.6 8 8 13.75 5.4 8 8 2.25Z' },
+      { type: 'path', d: 'M5.6 8h4.8' },
+    ],
+  },
 } satisfies Record<string, IconDefinition>

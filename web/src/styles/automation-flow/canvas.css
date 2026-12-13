@@ -1198,41 +1198,13 @@
   inset-block-end: 4px;
 }
 
-.flow-compact-add-popover {
-  display: none;
+.floating-menu.flow-compact-add-popover {
+  display: flex;
   flex-direction: column;
   gap: 2px;
   min-inline-size: 168px;
   padding: 5px;
-  margin: 0;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
-  background: var(--page);
-  color: var(--text);
-  box-shadow: var(--shadow);
   z-index: var(--z-popover);
-}
-
-.flow-compact-add-popover:is(:popover-open, .\:popover-open) {
-  display: flex;
-}
-
-@supports (position-area: block-start) {
-  .flow-compact-add-popover[popover] {
-    position-anchor: var(--flow-add-anchor);
-    inset: auto;
-    margin: 0 0 8px;
-    position-area: block-start span-inline-end;
-    position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
-  }
-}
-
-@supports not (position-area: block-start) {
-  .flow-compact-add-popover[popover] {
-    position: fixed;
-    inset: auto;
-    margin: 0;
-  }
 }
 
 .flow-compact-add-item {
@@ -1340,33 +1312,16 @@
   flex: none;
 }
 
-/* Searchable + Add Step Palette Popover (viewport-aware-dropdowns) */
-.flow-palette-popover {
-  position: fixed;
+/* Searchable + Add Step Palette Popover (hosted on FloatingMenu, DR-0106) */
+.floating-menu.flow-palette-popover {
   z-index: var(--z-popover);
   width: min(320px, calc(100vw - 24px));
   max-height: min(440px, calc(100svh - 32px));
   display: flex;
   flex-direction: column;
   padding: 0;
-  border: 1px solid var(--border-strong);
   border-radius: var(--radius-xl);
-  background: var(--page);
-  color: var(--text);
-  box-shadow: var(--shadow);
   overflow: hidden;
-}
-
-@supports (position-area: block-end) {
-  .flow-palette-popover[popover] {
-    inset: auto;
-    margin: 6px 0 0;
-    position-area: block-end span-inline-end;
-    position-try-fallbacks:
-      flip-block,
-      flip-inline,
-      flip-block flip-inline;
-  }
 }
 
 .flow-palette-search {

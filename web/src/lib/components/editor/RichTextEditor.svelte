@@ -19,6 +19,7 @@
   import { type NewPageBlock, pageBlockTypes } from '@/lib/collab/pageBlocks'
   import { richTextRoot } from '@/lib/collab/pageBody'
   import { iconMarkup } from '@/lib/components/common/icons'
+  import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
   import LinkActionSheet from '@/lib/components/media/LinkActionSheet.svelte'
   import LinkLayoutChoice from '@/lib/components/media/LinkLayoutChoice.svelte'
   import type { PageSectionHostContext } from '@/lib/components/page/pageSectionHostContext'
@@ -403,6 +404,7 @@
   let ready = $state(false)
   let revision = $state(0)
   let colorOpen = $state(false)
+  let colorTriggerEl = $state<HTMLButtonElement | null>(null)
   let colorBelow = $state(false)
   /** FR-EDITOR-045: the text alignment menu of the toolbar is open. */
   let alignOpen = $state(false)
@@ -444,6 +446,7 @@
     'This text cannot be edited as it is now. Reload the page to continue.'
 
   let linkOpen = $state(false)
+  let linkTriggerEl = $state<HTMLButtonElement | null>(null)
   let linkLabel = $state('')
   let linkUrl = $state('')
   const pickerState = $state<PickerState>(createInitialPickerState())
@@ -2379,6 +2382,7 @@
       </button>
       <div class="rich-text-link-control">
         <button
+          bind:this={linkTriggerEl}
           type="button"
           class:active={linkOpen || isActive(LINK_MARK)}
           title="Link"
@@ -2389,88 +2393,89 @@
           🔗
         </button>
         {#if linkOpen}
-          <form
-            class="rich-text-link-panel"
-            class:below={linkBelow}
-            onsubmit={(event) => {
-              event.preventDefault()
-              applyLink()
+          <FloatingMenu
+            class={`rich-text-link-panel${linkBelow ? ' below' : ''}`}
+            anchor={linkTriggerEl}
+            placement={linkBelow ? 'bottom-center' : 'top-center'}
+            gap={6}
+            mode="dialog"
+            initialFocus="none"
+            restoreFocus="none"
+            keepFocus={['.rich-text-toolbar']}
+            ariaLabel="Edit link"
+            onclose={(reason) => {
+              linkOpen = false
+              if (reason === 'escape') editor?.commands.focus()
             }}
           >
-            <label class="rich-text-link-row">
-              <span>Label</span>
-              <input
-                bind:value={linkLabel}
-                placeholder="Link text"
-                aria-label="Link label"
-                onkeydown={(event) => {
-                  if (event.key === 'Escape') {
-                    event.preventDefault()
-                    linkOpen = false
-                    editor?.commands.focus()
-                  }
-                }}
-              />
-            </label>
-            <label class="rich-text-link-row">
-              <span>URL</span>
-              <input
-                bind:value={linkUrl}
-                use:focusInput
-                placeholder="Paste link, email, or phone"
-                aria-label="Link URL"
-                aria-invalid={linkUrl.trim() !== '' && !isValidLinkInput(linkUrl)
-                  ? 'true'
-                  : undefined}
-                onkeydown={(event) => {
-                  if (event.key === 'Escape') {
-                    event.preventDefault()
-                    linkOpen = false
-                    editor?.commands.focus()
-                  }
-                }}
-              />
-            </label>
-            {#if linkUrl.trim() !== '' && !isValidLinkInput(linkUrl)}
-              <p class="rich-text-link-error" role="alert">
-                Enter a valid URL, email, or phone number.
-              </p>
-            {/if}
-            {#if linkToPreview()}
-              <!-- FR-LINK-021, FR-LINK-042: the link is shown as a link; a
-                   card choice makes a block of it with its preview. -->
-              <div class="rich-text-link-row">
-                <span aria-hidden="true">Show</span>
-                <LinkLayoutChoice
-                  current="link"
-                  label="Show link as"
-                  onchoose={(choice) => {
-                    if (choice !== 'link') showLinkPreview(choice)
-                  }}
+            <form
+              class="rich-text-link-form"
+              onsubmit={(event) => {
+                event.preventDefault()
+                applyLink()
+              }}
+            >
+              <label class="rich-text-link-row">
+                <span>Label</span>
+                <input
+                  bind:value={linkLabel}
+                  placeholder="Link text"
+                  aria-label="Link label"
                 />
-              </div>
-            {/if}
-            <div class="rich-text-link-actions">
-              <button
-                type="submit"
-                title="Apply link"
-                aria-label="Apply link"
-                disabled={!isValidLinkInput(linkUrl)}
-              >
-                Apply
-              </button>
-              {#if isActive(LINK_MARK)}
-                <button
-                  type="button"
-                  title="Remove link"
-                  aria-label="Remove link"
-                  onclick={removeLink}
-                >
-                  Remove
-                </button>
+              </label>
+              <label class="rich-text-link-row">
+                <span>URL</span>
+                <input
+                  bind:value={linkUrl}
+                  use:focusInput
+                  placeholder="Paste link, email, or phone"
+                  aria-label="Link URL"
+                  aria-invalid={linkUrl.trim() !== '' && !isValidLinkInput(linkUrl)
+                    ? 'true'
+                    : undefined}
+                />
+              </label>
+              {#if linkUrl.trim() !== '' && !isValidLinkInput(linkUrl)}
+                <p class="rich-text-link-error" role="alert">
+                  Enter a valid URL, email, or phone number.
+                </p>
               {/if}
-            </div>
-          </form>
+              {#if linkToPreview()}
+                <!-- FR-LINK-021, FR-LINK-042: the link is shown as a link; a
+                     card choice makes a block of it with its preview. -->
+                <div class="rich-text-link-row">
+                  <span aria-hidden="true">Show</span>
+                  <LinkLayoutChoice
+                    current="link"
+                    label="Show link as"
+                    onchoose={(choice) => {
+                      if (choice !== 'link') showLinkPreview(choice)
+                    }}
+                  />
+                </div>
+              {/if}
+              <div class="rich-text-link-actions">
+                <button
+                  type="submit"
+                  title="Apply link"
+                  aria-label="Apply link"
+                  disabled={!isValidLinkInput(linkUrl)}
+                >
+                  Apply
+                </button>
+                {#if isActive(LINK_MARK)}
+                  <button
+                    type="button"
+                    title="Remove link"
+                    aria-label="Remove link"
+                    onclick={removeLink}
+                  >
+                    Remove
+                  </button>
+                {/if}
+              </div>
+            </form>
+          </FloatingMenu>
         {/if}
       </div>
       {#if !inlineOnly}
@@ -2581,6 +2586,7 @@
       <span class="rich-text-separator"></span>
       <div class="rich-text-color-control">
         <button
+          bind:this={colorTriggerEl}
           type="button"
           class:active={colorOpen || currentColor() !== ''}
           title="Text color"
@@ -2602,11 +2608,19 @@
           </span>
         </button>
         {#if colorOpen}
-          <div
-            class="rich-text-colors"
-            class:below={colorBelow}
-            role="menu"
-            aria-label="Text color"
+          <FloatingMenu
+            class={`rich-text-colors${colorBelow ? ' below' : ''}`}
+            anchor={colorTriggerEl}
+            placement={colorBelow ? 'bottom-center' : 'top-center'}
+            gap={6}
+            mode="group"
+            initialFocus="none"
+            restoreFocus="escape"
+            keepFocus={['.rich-text-toolbar']}
+            ariaLabel="Text color"
+            onclose={() => {
+              colorOpen = false
+            }}
           >
             {#each TEXT_COLORS as color (color.value)}
               <button
@@ -2626,7 +2640,7 @@
             >
               Default
             </button>
-          </div>
+          </FloatingMenu>
         {/if}
       </div>
       <!-- FR-EDITOR-071: hide Undo/Redo toolbar controls while both stacks are empty. -->

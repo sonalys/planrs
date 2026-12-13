@@ -3,6 +3,10 @@ import { parseCommentsConfig } from './comments'
 import { parseEmbedConfig } from './embed'
 import { parseFileConfig } from './file'
 import type { ColumnId, DocumentId, SectionId, TableRowKey } from '@/lib/models/ids'
+import {
+  MAP_DISPLAY_FIELDS,
+  readMapDisplayFields,
+} from '@/lib/models/map/mapDisplay'
 import { parseLinkValue } from './link'
 import { parseMathConfig } from './math'
 import { parsePollConfig } from './poll'
@@ -86,6 +90,12 @@ export const APP_BLOCK_KEYS = [
  * `map:fields` on a `canvas` block.
  */
 export const CANVAS_HEIGHT_FIELD = 'height'
+
+/**
+ * FR-COLLAB-091 (DR-0107): optional display fields a `map` block keeps in
+ * `map:fields`, matching `MAP_DISPLAY_FIELDS` in `crates/planrs-crdt/src/blocks.rs`.
+ */
+export const MAP_DISPLAY_FIELD_NAMES = MAP_DISPLAY_FIELDS
 
 /**
  * FR-COLLAB-086, FR-COLLAB-087 (DR-0060 stage 4): the 25 fields a canvas
@@ -241,6 +251,15 @@ export function normalizePageBlock(raw: unknown): PageSectionEntry | null {
     const height = positive(raw[CANVAS_HEIGHT_FIELD])
     if (height === undefined) delete block[CANVAS_HEIGHT_FIELD]
     else block[CANVAS_HEIGHT_FIELD] = height
+  }
+  if (block.type === 'map') {
+    const display = readMapDisplayFields(raw)
+    for (const key of MAP_DISPLAY_FIELD_NAMES) {
+      if (!(key in raw)) continue
+      const normalized = display[key]
+      if (normalized === undefined) delete block[key]
+      else block[key] = normalized
+    }
   }
   return block as unknown as PageSectionEntry
 }

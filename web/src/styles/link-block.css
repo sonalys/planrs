@@ -402,38 +402,17 @@ button.property-link-toggle[aria-pressed="true"] {
   color: var(--text);
 }
 
-/* FR-LINK-057: the panel the button expands, above the actions at their end
-   edge, drawn as an image's layout panel (FR-IMAGE-045). It takes the
-   pointer, so a press on it never reaches the card's link (FR-LINK-027). */
-.link-align-panel {
-  position: absolute;
-  inset-block-end: calc(100% + 6px);
-  inset-inline-end: -3px;
-  z-index: 1;
+/* FR-LINK-057, FR-ASSISTIVE-023: alignment panel hosted on FloatingMenu. */
+.floating-menu.link-align-panel {
   display: grid;
   grid-template-columns: auto auto;
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--page);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
-  color: var(--text);
   font-size: var(--text-md);
   line-height: 1.2;
   white-space: nowrap;
   pointer-events: auto;
-}
-
-.link-align-panel[hidden] {
-  display: none;
-}
-
-@media (forced-colors: active) {
-  .link-align-panel {
-    border-color: CanvasText;
-  }
 }
 
 /* FR-LINK-046, FR-LINK-047, FR-EDITOR-063: the popup under a link of the
@@ -449,10 +428,12 @@ button.property-link-toggle[aria-pressed="true"] {
   gap: 2px;
   max-inline-size: min(260px, calc(100vw - 16px));
   padding: 3px 4px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--page);
-  box-shadow: 0 4px 14px rgb(0 0 0 / 0.22);
+  border: 1px solid var(--popover-border);
+  border-radius: var(--radius-md);
+  background: var(--popover-bg);
+  backdrop-filter: var(--popover-backdrop);
+  -webkit-backdrop-filter: var(--popover-backdrop);
+  box-shadow: var(--popover-shadow);
   translate: -100% 0;
 }
 

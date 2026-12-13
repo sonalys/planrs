@@ -82,13 +82,28 @@ pub struct ThemeVariants {
     pub dark: Option<ThemeVariant>,
 }
 
-/// Control kind for a declarative theme option (`FR-THEME-031`).
+/// Control kind for a declarative theme option (`FR-THEME-031`, `FR-THEME-035`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeOptionKind {
     Choice,
     Color,
     Boolean,
+    Hue,
+}
+
+/// Parses a continuous hue option value (`"hue:<0..=360>"`, `FR-THEME-035`).
+#[must_use]
+pub fn parse_hue_option_value(raw: &str) -> Option<u16> {
+    let rest = raw.strip_prefix("hue:")?;
+    if rest.is_empty() || rest.len() > 3 || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if rest.len() > 1 && rest.starts_with('0') {
+        return None;
+    }
+    let deg: u16 = rest.parse().ok()?;
+    (deg <= 360).then_some(deg)
 }
 
 /// One choice of a `choice` theme option with per-scheme token overrides.
@@ -583,6 +598,95 @@ pub fn validate_manifest(manifest: &ThemeManifest, require_public_key: bool) -> 
                     &mut problems,
                 );
             }
+            ThemeOptionKind::Hue => {
+                if option.choices.len() > MAX_OPTION_CHOICES {
+                    push(
+                        &mut problems,
+                        &format!("{prefix}.choices"),
+                        format!("Hue option may list at most {MAX_OPTION_CHOICES} preset choices."),
+                    );
+                }
+                let mut choice_values = BTreeSet::new();
+                for (c_idx, choice) in option.choices.iter().enumerate() {
+                    let c_prefix = format!("{prefix}.choices[{c_idx}]");
+                    if choice.value.trim().is_empty()
+                        || choice.value.len() > 48
+                        || choice.value.chars().any(char::is_control)
+                    {
+                        push(
+                            &mut problems,
+                            &format!("{c_prefix}.value"),
+                            "Choice value must be 1..=48 printable characters.".to_owned(),
+                        );
+                    } else if !choice_values.insert(choice.value.as_str()) {
+                        push(
+                            &mut problems,
+                            &format!("{c_prefix}.value"),
+                            format!("Duplicate choice value `{}`.", choice.value),
+                        );
+                    }
+                    if choice.label.trim().is_empty()
+                        || choice.label.chars().count() > 80
+                        || choice.label.chars().any(char::is_control)
+                    {
+                        push(
+                            &mut problems,
+                            &format!("{c_prefix}.label"),
+                            "Choice label must be 1..=80 printable characters.".to_owned(),
+                        );
+                    }
+                    if let Some(swatch) = choice.swatch.as_deref()
+                        && let Err(why) = validate_color(swatch)
+                    {
+                        push(
+                            &mut problems,
+                            &format!("{c_prefix}.swatch"),
+                            format!("Invalid swatch color: {why}"),
+                        );
+                    }
+                    validate_token_map(
+                        &choice.tokens,
+                        &format!("{c_prefix}.tokens"),
+                        &mut problems,
+                    );
+                    validate_token_map(
+                        &choice.light_tokens,
+                        &format!("{c_prefix}.light_tokens"),
+                        &mut problems,
+                    );
+                    validate_token_map(
+                        &choice.dark_tokens,
+                        &format!("{c_prefix}.dark_tokens"),
+                        &mut problems,
+                    );
+                }
+                for (t_idx, token_name) in option.target_tokens.iter().enumerate() {
+                    let ok = find_token_spec(token_name).is_some_and(|spec| {
+                        matches!(
+                            spec.kind,
+                            crate::tokens::TokenKind::Color | crate::tokens::TokenKind::Paint
+                        )
+                    });
+                    if !ok {
+                        push(
+                            &mut problems,
+                            &format!("{prefix}.target_tokens[{t_idx}]"),
+                            format!("`{token_name}` is not an allowlisted color or paint token."),
+                        );
+                    }
+                }
+                let valid_default = option.default.as_str().is_some_and(|val| {
+                    choice_values.contains(val) || parse_hue_option_value(val).is_some()
+                });
+                if !valid_default {
+                    push(
+                        &mut problems,
+                        &format!("{prefix}.default"),
+                        "Hue option default must match a preset choice or `hue:<0..360>`."
+                            .to_owned(),
+                    );
+                }
+            }
         }
     }
 
@@ -638,6 +742,20 @@ pub fn validate_option_values(
                     problems.push(ThemeProblem {
                         field: format!("theme_options.{key}"),
                         message: format!("Value for `{key}` must be a boolean."),
+                    });
+                }
+            }
+            ThemeOptionKind::Hue => {
+                let valid = value.as_str().is_some_and(|selected| {
+                    option.choices.iter().any(|choice| choice.value == selected)
+                        || parse_hue_option_value(selected).is_some()
+                });
+                if !valid {
+                    problems.push(ThemeProblem {
+                        field: format!("theme_options.{key}"),
+                        message: format!(
+                            "Value for `{key}` must be an allowed preset or `hue:<0..360>`."
+                        ),
                     });
                 }
             }

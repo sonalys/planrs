@@ -1,9 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { createStarterCustomTheme } from './builtins'
-import { compileThemeCss, resolveEffectiveScheme } from './compiler'
+import {
+  createStarterCustomTheme,
+  DEFAULT_THEME_MANIFEST,
+  hasCustomDefaultOptions,
+  resolveDefaultPreview,
+} from './builtins'
+import {
+  accentTokensForHue,
+  compileThemeCss,
+  resolveEffectiveScheme,
+} from './compiler'
 import { auditThemeContrast, contrastRatio, parseRgba } from './contrast'
 import {
   extractThemePreview,
+  parseHueOptionValue,
   parseThemeManifestJson,
   type ThemeManifest,
   validateThemeColor,
@@ -352,5 +362,79 @@ describe('theme model validation, contrast, and compiler', () => {
     const oceanLight = compileThemeCss(manifest, 'light', { palette: 'ocean' })
     expect(oceanLight.canvasTokens['--map-style']).toBe('positron')
     expect(oceanLight.canvasTokens['--map-water']).toBe('#94d5f4')
+  })
+
+  // DR-0108, FR-THEME-001, FR-THEME-035
+  it('validates built-in Default manifest, preserves zero overrides at defaults, guarantees >=4.5:1 WCAG contrast for all 361 hues, uses oklab tinting, and carries options into forks', () => {
+    expect(validateThemeManifest(DEFAULT_THEME_MANIFEST)).toEqual([])
+    const contrast = auditThemeContrast(DEFAULT_THEME_MANIFEST)
+    expect(contrast.passed).toBe(true)
+
+    // Uncustomized Default emits zero @layer theme CSS (FR-THEME-001).
+    expect(hasCustomDefaultOptions({})).toBe(false)
+    expect(compileThemeCss(DEFAULT_THEME_MANIFEST, 'light', {}).css).toBe('')
+    expect(compileThemeCss(DEFAULT_THEME_MANIFEST, 'dark', {}).css).toBe('')
+    expect(
+      compileThemeCss(DEFAULT_THEME_MANIFEST, 'light', {
+        accent: 'blue',
+        surface_tint: 'neutral',
+        corners: 'default',
+        layout: 'docked',
+      }).css,
+    ).toBe('')
+
+    // Hue option parser enforces exact 0..=360 canonical format.
+    expect(parseHueOptionValue('hue:0')).toBe(0)
+    expect(parseHueOptionValue('hue:215')).toBe(215)
+    expect(parseHueOptionValue('hue:360')).toBe(360)
+    expect(parseHueOptionValue('hue:361')).toBeNull()
+    expect(parseHueOptionValue('hue:042')).toBeNull()
+    expect(parseHueOptionValue('hue:-1')).toBeNull()
+
+    // Every integer hue angle 0..=360 passes WCAG 2.1 AA (>= 4.5:1) in both schemes.
+    const lightPage = parseRgba('#ffffff')!
+    const darkPage = parseRgba('#252525')!
+    for (let deg = 0; deg <= 360; deg += 1) {
+      for (const scheme of ['light', 'dark'] as const) {
+        const tokens = accentTokensForHue(deg, scheme)
+        const accent = parseRgba(tokens['--accent']!)!
+        const onAccent = parseRgba(tokens['--on-accent']!)!
+        const page = scheme === 'light' ? lightPage : darkPage
+        expect(contrastRatio(accent, page)).toBeGreaterThanOrEqual(4.5)
+        expect(contrastRatio(accent, onAccent)).toBeGreaterThanOrEqual(4.5)
+      }
+    }
+
+    // Customized Default compiles only overrides and uses color-mix(in oklab, ...), never in oklch.
+    const customOptions = {
+      accent: 'hue:285',
+      surface_tint: 'subtle',
+      corners: 'rounded',
+      layout: 'floating',
+    }
+    expect(hasCustomDefaultOptions(customOptions)).toBe(true)
+    const compiled = compileThemeCss(
+      DEFAULT_THEME_MANIFEST,
+      'light',
+      customOptions,
+    )
+    expect(compiled.css).toContain('@layer theme')
+    expect(compiled.css).toContain('color-mix(in oklab,')
+    expect(compiled.css).not.toContain('in oklch')
+    expect(compiled.css).toContain('--shell-padding: 10px;')
+    expect(compiled.css).toContain('--radius-card: 16px;')
+
+    const preview = resolveDefaultPreview(customOptions)
+    expect(preview.light?.accent).toBe(accentTokensForHue(285, 'light')['--accent'])
+    expect(preview.dark?.accent).toBe(accentTokensForHue(285, 'dark')['--accent'])
+
+    // Forking Default carries active Default options into the custom theme tokens.
+    const forked = createStarterCustomTheme(null, customOptions)
+    expect(forked.variants.light?.tokens['--accent']).toBe(
+      accentTokensForHue(285, 'light')['--accent'],
+    )
+    expect(forked.variants.light?.tokens['--shell-padding']).toBe('10px')
+    expect(forked.variants.dark?.tokens['--radius-card']).toBe('16px')
+    expect(validateThemeManifest(forked)).toEqual([])
   })
 })

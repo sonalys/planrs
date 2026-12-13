@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { tick } from 'svelte'
   import type { UserId } from '@/lib/models/ids'
+  import FloatingMenu from './FloatingMenu.svelte'
   import MemberAvatar from './MemberAvatar.svelte'
 
   export interface PresenceUser {
@@ -40,12 +40,10 @@
 
   let host = $state<HTMLDivElement | null>(null)
   let counterButton = $state<HTMLButtonElement | null>(null)
-  let cardElement = $state<HTMLDivElement | null>(null)
   let cardTrigger = $state<HTMLButtonElement | null>(null)
   let available = $state(0)
   let open = $state(false)
   let cardUser = $state<PresenceUser | null>(null)
-  let cardPosition = $state({ top: 0, left: 0 })
 
   let step = $derived(avatarSize - overlap)
 
@@ -135,15 +133,6 @@
     }
   })
 
-  function portal(node: HTMLElement): { destroy: () => void } {
-    document.body.appendChild(node)
-    return {
-      destroy() {
-        node.remove()
-      },
-    }
-  }
-
   function toggleList(event: MouseEvent): void {
     event.stopPropagation()
     cardUser = null
@@ -162,18 +151,9 @@
       closeCard(true)
       return
     }
-    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-    const width = 236
-    const viewportWidth = window.innerWidth || 0
-    const left = Math.max(
-      8,
-      Math.min(rect.right - width, viewportWidth - width - 8),
-    )
     open = false
     cardUser = user
-    cardPosition = { top: rect.bottom + 8, left }
     cardTrigger = event.currentTarget as HTMLButtonElement
-    void tick().then(() => cardElement?.focus())
   }
 
   function openProfile(user: PresenceUser): void {
@@ -181,35 +161,7 @@
     closeCard()
     onopenuser(user.id)
   }
-
-  function handleWindowClick(event: MouseEvent): void {
-    const target = event.target
-    if (target instanceof Element) {
-      if (target.closest('.presence-card')) return
-      if (target.closest('.presence-avatar-button')) return
-      if (target.closest('.presence')) {
-        return
-      }
-    }
-    if (open) open = false
-    if (cardUser) closeCard()
-  }
-
-  function handleWindowKeydown(event: KeyboardEvent): void {
-    if (event.key !== 'Escape') return
-    if (cardUser) {
-      event.preventDefault()
-      closeCard(true)
-      return
-    }
-    if (!open) return
-    event.preventDefault()
-    open = false
-    counterButton?.focus()
-  }
 </script>
-
-<svelte:window onclick={handleWindowClick} onkeydown={handleWindowKeydown} />
 
 <div
   class="presence"
@@ -274,7 +226,19 @@
     {/if}
   </div>
   {#if showList}
-    <div class="presence-popover" role="dialog" aria-label="People viewing this page">
+    <FloatingMenu
+      class="presence-popover"
+      anchor={counterButton}
+      placement="bottom-end"
+      gap={8}
+      mode="dialog"
+      initialFocus="container"
+      restoreFocus="escape"
+      ariaLabel="People viewing this page"
+      onclose={() => {
+        open = false
+      }}
+    >
       <p class="presence-popover-heading">Viewing this page</p>
       <ul class="presence-list">
         {#each users as user (user.clientId)}
@@ -320,19 +284,23 @@
           </li>
         {/each}
       </ul>
-    </div>
+    </FloatingMenu>
   {/if}
 </div>
 
 {#if cardUser}
-  <div
+  <FloatingMenu
     class="presence-card"
-    role="dialog"
-    aria-label={`${cardUser.name} is viewing this page`}
-    tabindex="-1"
-    style={`top: ${cardPosition.top}px; left: ${cardPosition.left}px`}
-    bind:this={cardElement}
-    use:portal
+    anchor={cardTrigger}
+    placement="bottom-end"
+    gap={8}
+    mode="dialog"
+    initialFocus="container"
+    restoreFocus="escape"
+    ariaLabel={`${cardUser.name} is viewing this page`}
+    onclose={() => {
+      cardUser = null
+    }}
   >
     <div class="presence-card-identity">
       <span
@@ -362,7 +330,7 @@
     {:else}
       <p class="presence-card-note">Profile unavailable for this guest.</p>
     {/if}
-  </div>
+  </FloatingMenu>
 {/if}
 
 <style>
@@ -455,21 +423,12 @@
     background: var(--border-strong);
   }
 
-  .presence-popover {
-    position: absolute;
-    top: calc(100% + 8px);
-    right: 0;
-    left: auto;
-    z-index: 40;
+  :global(.floating-menu.presence-popover) {
     min-width: 200px;
     max-width: min(280px, 70vw);
     max-height: 260px;
-    overflow: auto;
     padding: 6px;
-    border: 1px solid var(--border);
     border-radius: 10px;
-    background: var(--page);
-    box-shadow: var(--shadow);
   }
 
   .presence-popover-heading {
@@ -543,19 +502,13 @@
     outline: none;
   }
 
-  .presence-card {
-    position: fixed;
-    z-index: 120;
+  :global(.floating-menu.presence-card) {
     display: flex;
     flex-direction: column;
     gap: 12px;
     width: 236px;
     padding: 14px;
-    border: 1px solid var(--border);
     border-radius: 12px;
-    background: var(--page);
-    box-shadow: var(--shadow);
-    outline: none;
   }
 
   .presence-card-identity {

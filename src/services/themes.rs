@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use planrs_plugins::Transport;
 use planrs_themes::{
-    ThemeManifest, ThemeProblem, parse_and_validate_theme, validate_manifest,
-    validate_option_values,
+    ThemeManifest, ThemeProblem, default_theme_manifest, parse_and_validate_theme,
+    validate_manifest, validate_option_values,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -277,9 +277,8 @@ impl Themes {
             }
         };
 
-        let mut active_manifest: Option<ThemeManifest> = None;
-        match next_selection {
-            ThemeSelection::Default => {}
+        let active_manifest = match next_selection {
+            ThemeSelection::Default => default_theme_manifest(),
             ThemeSelection::Installed => {
                 let Some(id) = next_installation_id else {
                     return Err(ThemeError::single(
@@ -299,7 +298,7 @@ impl Themes {
                         "That theme is disabled by an administrator.",
                     ));
                 }
-                active_manifest = Some(inst.manifest);
+                inst.manifest
             }
             ThemeSelection::Custom => {
                 let Some(custom) = &custom_theme else {
@@ -312,9 +311,9 @@ impl Themes {
                 if !problems.is_empty() {
                     return Err(ThemeError::Invalid(problems));
                 }
-                active_manifest = Some(custom.clone());
+                custom.clone()
             }
-        }
+        };
 
         let options_explicitly_supplied = request.theme_options.is_some();
         let mut next_options = request.theme_options.unwrap_or(existing.theme_options);
@@ -323,26 +322,24 @@ impl Themes {
         // Validate option values for the active theme key when present; when
         // options were carried over untouched (e.g. after a theme upgrade
         // removed a choice), prune stale entries instead of failing unrelated saves.
-        if let Some(manifest) = &active_manifest {
-            let key = match next_selection {
-                ThemeSelection::Installed => {
-                    next_installation_id.map_or_default(|id| id.to_string())
+        let key = match next_selection {
+            ThemeSelection::Installed => {
+                next_installation_id.map_or_default(|id| id.to_string())
+            }
+            ThemeSelection::Custom => "custom".to_owned(),
+            ThemeSelection::Default => "default".to_owned(),
+        };
+        if let Some(opts) = next_options.get_mut(&key) {
+            if options_explicitly_supplied {
+                let problems = validate_option_values(&active_manifest, opts);
+                if !problems.is_empty() {
+                    return Err(ThemeError::Invalid(problems));
                 }
-                ThemeSelection::Custom => "custom".to_owned(),
-                ThemeSelection::Default => "default".to_owned(),
-            };
-            if let Some(opts) = next_options.get_mut(&key) {
-                if options_explicitly_supplied {
-                    let problems = validate_option_values(manifest, opts);
-                    if !problems.is_empty() {
-                        return Err(ThemeError::Invalid(problems));
-                    }
-                } else {
-                    opts.retain(|opt_key, opt_val| {
-                        let single = BTreeMap::from([(opt_key.clone(), opt_val.clone())]);
-                        validate_option_values(manifest, &single).is_empty()
-                    });
-                }
+            } else {
+                opts.retain(|opt_key, opt_val| {
+                    let single = BTreeMap::from([(opt_key.clone(), opt_val.clone())]);
+                    validate_option_values(&active_manifest, &single).is_empty()
+                });
             }
         }
 

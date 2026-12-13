@@ -709,10 +709,7 @@ describe('installing a version on the full-page screen', () => {
     expect(sigPopover).not.toBeNull()
     expect(sigPopover).toHaveAttribute('popover', 'auto')
     expect(sigPopover).toHaveAttribute('hidden')
-    expect(sigToggle.style.getPropertyValue('--sig-anchor')).toBeTruthy()
-    expect(sigPopover?.style.getPropertyValue('--sig-anchor')).toBe(
-      sigToggle.style.getPropertyValue('--sig-anchor'),
-    )
+    expect(sigPopover).toHaveAttribute('data-floating-menu-root', '')
 
     // Opening the popover reveals the key & fingerprint; Escape light-dismisses back to trigger
     // without bubbling to window-level Escape handlers (e.g. closing Settings).

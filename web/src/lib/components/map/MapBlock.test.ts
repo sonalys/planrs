@@ -16,11 +16,32 @@ interface MockMapInstance {
   options: Record<string, unknown>
   center: { lat: number; lng: number }
   zoom: number
+  bearing: number
+  pitch: number
+  terrain: unknown
+  sources: Map<string, unknown>
+  extraLayers: Map<string, Record<string, unknown>>
   handlers: Map<string, Handler[]>
   setStyle: ReturnType<typeof vi.fn>
   setProjection: ReturnType<typeof vi.fn>
+  setSky: ReturnType<typeof vi.fn>
+  setMaxPitch: ReturnType<typeof vi.fn>
+  setTerrain: ReturnType<typeof vi.fn>
+  getTerrain: ReturnType<typeof vi.fn>
   getStyle: ReturnType<typeof vi.fn>
+  getSource: ReturnType<typeof vi.fn>
+  addSource: ReturnType<typeof vi.fn>
+  removeSource: ReturnType<typeof vi.fn>
+  getLayer: ReturnType<typeof vi.fn>
+  addLayer: ReturnType<typeof vi.fn>
+  removeLayer: ReturnType<typeof vi.fn>
   setLayoutProperty: ReturnType<typeof vi.fn>
+  dragRotate: { enable: ReturnType<typeof vi.fn>; disable: ReturnType<typeof vi.fn> }
+  touchPitch: { enable: ReturnType<typeof vi.fn>; disable: ReturnType<typeof vi.fn> }
+  touchZoomRotate: {
+    enableRotation: ReturnType<typeof vi.fn>
+    disableRotation: ReturnType<typeof vi.fn>
+  }
   easeTo: ReturnType<typeof vi.fn>
   jumpTo: ReturnType<typeof vi.fn>
   fitBounds: ReturnType<typeof vi.fn>
@@ -31,7 +52,10 @@ interface MockMapInstance {
   remove: ReturnType<typeof vi.fn>
   getCenter: ReturnType<typeof vi.fn>
   getZoom: ReturnType<typeof vi.fn>
+  getBearing: ReturnType<typeof vi.fn>
+  getPitch: ReturnType<typeof vi.fn>
   addControl: ReturnType<typeof vi.fn>
+  removeControl: ReturnType<typeof vi.fn>
   emit: (event: string, payload?: unknown) => void
 }
 
@@ -83,18 +107,99 @@ vi.mock('maplibre-gl', () => {
     }
   }
 
+  class MockScaleControl {
+    el: HTMLElement | null = null
+    options: { unit?: string }
+    constructor(options: { unit?: string } = {}) {
+      this.options = options
+    }
+    onAdd(): HTMLElement {
+      const el = document.createElement('div')
+      el.className = 'maplibregl-ctrl maplibregl-ctrl-scale'
+      el.dataset.unit = this.options.unit ?? 'metric'
+      el.textContent = this.options.unit === 'imperial' ? '50 mi' : '50 km'
+      this.el = el
+      return el
+    }
+    onRemove(): void {
+      this.el?.remove()
+      this.el = null
+    }
+  }
+
   class MockMap {
     options: Record<string, unknown>
     container: HTMLElement
     center: { lat: number; lng: number }
     zoom: number
+    bearing = 0
+    pitch = 0
+    terrain: unknown = null
+    sources = new Map<string, unknown>()
+    extraLayers = new Map<string, Record<string, unknown>>()
     handlers = new Map<string, Handler[]>()
-    touchZoomRotate = { disableRotation: vi.fn() }
-    setStyle = vi.fn(() => this)
+    dragRotate = { enable: vi.fn(), disable: vi.fn() }
+    touchPitch = { enable: vi.fn(), disable: vi.fn() }
+    touchZoomRotate = { enableRotation: vi.fn(), disableRotation: vi.fn() }
+    setStyle = vi.fn((style: unknown) => {
+      this.options.style = style
+      this.sources.clear()
+      this.extraLayers.clear()
+      this.terrain = null
+      this.emit('style.load')
+      return this
+    })
     setProjection = vi.fn(() => this)
-    getStyle = vi.fn(() => ({
-      layers: [{ id: '3d-buildings', type: 'fill-extrusion' }],
-    }))
+    setSky = vi.fn(() => this)
+    setMaxPitch = vi.fn(() => this)
+    setTerrain = vi.fn((next: unknown) => {
+      this.terrain = next
+      return this
+    })
+    getTerrain = vi.fn(() => this.terrain)
+    getStyle = vi.fn(() => {
+      const style = this.options.style
+      if (style && typeof style === 'object' && 'layers' in style) {
+        const spec = style as {
+          layers: Record<string, unknown>[]
+          sources?: Record<string, unknown>
+        }
+        return {
+          sources: spec.sources ?? {},
+          layers: [...spec.layers, ...this.extraLayers.values()],
+        }
+      }
+      return {
+        sources: { openmaptiles: { type: 'vector' } },
+        layers: [
+          { id: '3d-buildings', type: 'fill-extrusion' },
+          { id: 'place-label', type: 'symbol' },
+          ...this.extraLayers.values(),
+        ],
+      }
+    })
+    getSource = vi.fn((id: string) => this.sources.get(id))
+    addSource = vi.fn((id: string, spec: unknown) => {
+      this.sources.set(id, spec)
+      return this
+    })
+    removeSource = vi.fn((id: string) => {
+      this.sources.delete(id)
+      return this
+    })
+    getLayer = vi.fn((id: string) => {
+      if (this.extraLayers.has(id)) return this.extraLayers.get(id)
+      const style = this.getStyle()
+      return style.layers.find((layer: Record<string, unknown>) => layer.id === id)
+    })
+    addLayer = vi.fn((layer: Record<string, unknown>) => {
+      this.extraLayers.set(String(layer.id), layer)
+      return this
+    })
+    removeLayer = vi.fn((id: string) => {
+      this.extraLayers.delete(id)
+      return this
+    })
     setLayoutProperty = vi.fn()
     resize = vi.fn(() => this)
     remove = vi.fn()
@@ -102,6 +207,10 @@ vi.mock('maplibre-gl', () => {
       if (control?.onAdd) {
         this.container.append(control.onAdd(this))
       }
+      return this
+    })
+    removeControl = vi.fn((control: { onRemove?: () => void }) => {
+      control?.onRemove?.()
       return this
     })
     on = vi.fn((event: string, handler: Handler) => {
@@ -112,6 +221,8 @@ vi.mock('maplibre-gl', () => {
     })
     getCenter = vi.fn(() => this.center)
     getZoom = vi.fn(() => this.zoom)
+    getBearing = vi.fn(() => this.bearing)
+    getPitch = vi.fn(() => this.pitch)
     project = vi.fn(([lng, lat]: [number, number]) => ({
       x: 200 + (lng - this.center.lng) * 20,
       y: 160 - (lat - this.center.lat) * 20,
@@ -120,22 +231,40 @@ vi.mock('maplibre-gl', () => {
       lat: this.center.lat - (y - 160) * 0.05,
       lng: this.center.lng + (x - 200) * 0.05,
     }))
-    easeTo = vi.fn((opts: { center?: [number, number]; zoom?: number }) => {
-      if (opts.center) {
-        this.center = { lat: opts.center[1], lng: opts.center[0] }
-      }
-      if (opts.zoom !== undefined) this.zoom = opts.zoom
-      this.emit('zoomend')
-      return this
-    })
-    jumpTo = vi.fn((opts: { center?: [number, number]; zoom?: number }) => {
-      if (opts.center) {
-        this.center = { lat: opts.center[1], lng: opts.center[0] }
-      }
-      if (opts.zoom !== undefined) this.zoom = opts.zoom
-      this.emit('move')
-      return this
-    })
+    easeTo = vi.fn(
+      (opts: {
+        center?: [number, number]
+        zoom?: number
+        bearing?: number
+        pitch?: number
+      }) => {
+        if (opts.center) {
+          this.center = { lat: opts.center[1], lng: opts.center[0] }
+        }
+        if (opts.zoom !== undefined) this.zoom = opts.zoom
+        if (opts.bearing !== undefined) this.bearing = opts.bearing
+        if (opts.pitch !== undefined) this.pitch = opts.pitch
+        this.emit('zoomend')
+        return this
+      },
+    )
+    jumpTo = vi.fn(
+      (opts: {
+        center?: [number, number]
+        zoom?: number
+        bearing?: number
+        pitch?: number
+      }) => {
+        if (opts.center) {
+          this.center = { lat: opts.center[1], lng: opts.center[0] }
+        }
+        if (opts.zoom !== undefined) this.zoom = opts.zoom
+        if (opts.bearing !== undefined) this.bearing = opts.bearing
+        if (opts.pitch !== undefined) this.pitch = opts.pitch
+        this.emit('move')
+        return this
+      },
+    )
     fitBounds = vi.fn(
       (
         bounds: [[number, number], [number, number]],
@@ -228,6 +357,7 @@ vi.mock('maplibre-gl', () => {
     Map: MockMap,
     Marker: MockMarker,
     AttributionControl: MockAttributionControl,
+    ScaleControl: MockScaleControl,
     setWorkerUrl: vi.fn(),
   }
   return { default: maplibregl, ...maplibregl }
@@ -1125,8 +1255,9 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
         expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull(),
       )
 
-      // Real EmojiPicker backdrop click closes ONLY the emoji picker, keeping the preset popup open;
-      // clicking another block's unrelated overlay dismisses the map popup.
+      // Pressing outside while the nested EmojiPicker is open closes ONLY the
+      // emoji picker, keeping the preset popup open; a subsequent press on
+      // another block's unrelated overlay dismisses the map popup.
       await fireEvent.click(pinBtn)
       const emojiBtn = must(
         container.querySelector<HTMLButtonElement>(
@@ -1136,14 +1267,9 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       )
       await fireEvent.click(emojiBtn)
       await waitFor(() =>
-        expect(document.body.querySelector('.emoji-picker-backdrop')).not.toBeNull(),
+        expect(document.body.querySelector('.emoji-picker-popover')).not.toBeNull(),
       )
-      const backdrop = must(
-        document.body.querySelector<HTMLButtonElement>('.emoji-picker-backdrop'),
-        'emoji picker backdrop',
-      )
-      await fireEvent.pointerDown(backdrop)
-      await fireEvent.click(backdrop)
+      await fireEvent.pointerDown(outside)
       await waitFor(() =>
         expect(document.body.querySelector('.emoji-picker-portal')).toBeNull(),
       )
@@ -1206,5 +1332,187 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       outside.remove()
       otherBlockPopover.remove()
     }
+  })
+
+  // DR-0107, FR-MAP-041–FR-MAP-046: Map display popover (Satellite, Globe with
+  // link occlusion, 3D tilt + Reset North, 3D buildings, 3D terrain, labels,
+  // pin labels, scale bar, writer persistence, and reader ephemeral override).
+  it('configures satellite basemap, globe projection, 3D layers, labels, and scale for writers and locally for readers', async () => {
+    const ondisplaychange = vi.fn()
+    const farPin: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000001055'),
+      kind: 'pin',
+      coordinates: { lat: -52.3702, lng: -175.1048 },
+      coordinatesStatus: 'resolved',
+      name: 'Antipode',
+      icon: 'pin',
+      color: 'orange',
+      links: {},
+      locked: [],
+    }
+    const farLink: MapLinkObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000002055'),
+      kind: 'link',
+      start: PIN_AMS.id,
+      end: farPin.id,
+      name: 'Long haul',
+      color: 'orange',
+      stroke_style: 'solid',
+      arrow: 'none',
+      links: {},
+      locked: [],
+    }
+
+    const writer = render(MapBlock, {
+      props: {
+        sectionId: 'map-display-writer',
+        objects: [PIN_AMS, PIN_RTM, farPin, LINK_TRAIN, farLink],
+        canWrite: true,
+        networkOnline: true,
+        ondisplaychange,
+      },
+    })
+    await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+    const writerMap = must(mapMocks.maps[0], 'writer map')
+
+    const layersBtn = must(
+      writer.container.querySelector<HTMLButtonElement>('.map-card-layers-btn'),
+      'map layers button',
+    )
+    expect(layersBtn.getAttribute('aria-expanded')).toBe('false')
+    await fireEvent.click(layersBtn)
+    expect(layersBtn.getAttribute('aria-expanded')).toBe('true')
+    const popover = must(
+      writer.container.querySelector<HTMLElement>('.map-display-popover'),
+      'map display popover',
+    )
+
+    // Writer chooses Satellite -> persists via ondisplaychange.
+    await fireEvent.click(
+      must(
+        popover.querySelector<HTMLButtonElement>('[data-basemap="satellite"]'),
+        'satellite basemap button',
+      ),
+    )
+    expect(ondisplaychange).toHaveBeenCalledWith({ basemap: 'satellite' })
+
+    // Re-render with persisted satellite + globe + terrain + tilt3d + scale + pinLabels off.
+    await writer.rerender({
+      sectionId: 'map-display-writer',
+      objects: [PIN_AMS, PIN_RTM, farPin, LINK_TRAIN, farLink],
+      canWrite: true,
+      networkOnline: true,
+      display: {
+        basemap: 'satellite',
+        mapTheme: 'auto',
+        projection: 'globe',
+        labels: false,
+        buildings3d: false,
+        terrain: true,
+        tilt3d: true,
+        pinLabels: false,
+        scale: 'metric',
+      },
+      ondisplaychange,
+    })
+
+    await waitFor(() => expect(writerMap.setStyle).toHaveBeenCalled())
+    const styleArg = writerMap.setStyle.mock.calls.at(-1)?.[0] as {
+      sources?: Record<string, unknown>
+    }
+    expect(styleArg?.sources?.['esri-imagery']).toBeDefined()
+    expect(writerMap.setProjection).toHaveBeenCalledWith({ type: 'globe' })
+    expect(writerMap.setSky).toHaveBeenCalled()
+    expect(writerMap.setTerrain).toHaveBeenCalledWith(
+      expect.objectContaining({ source: 'planrs-terrain-dem' }),
+    )
+    expect(writerMap.setMaxPitch).toHaveBeenCalledWith(60)
+    expect(writerMap.dragRotate.enable).toHaveBeenCalled()
+    expect(
+      writer.container.querySelector('.maplibregl-ctrl-scale')?.textContent,
+    ).toBe('50 km')
+    expect(writer.container.querySelectorAll('.map-pin-label')).toHaveLength(0)
+
+    // 3D buildings switch is disabled on raster Satellite basemap.
+    const buildingsSwitch = must(
+      writer.container.querySelector<HTMLButtonElement>(
+        '.map-display-toggle:has(span)',
+      ) &&
+        [...writer.container.querySelectorAll<HTMLButtonElement>('.map-display-toggle')].find(
+          (btn) => btn.textContent?.includes('3D buildings'),
+        ),
+      '3D buildings toggle',
+    )
+    expect(buildingsSwitch.disabled).toBe(true)
+
+    // Reset North compass appears when pitched/rotated and resets bearing & pitch to 0.
+    writerMap.center = { lat: 52.3702, lng: 4.8952 }
+    writerMap.bearing = 35
+    writerMap.pitch = 45
+    writerMap.emit('rotate')
+    await waitFor(() =>
+      expect(
+        writer.container.querySelector('.map-card-compass-btn'),
+      ).not.toBeNull(),
+    )
+    // In globe mode, link to far-hemisphere Antipode is occluded while local link stays visible.
+    expect(
+      writer.container.querySelector(`[data-map-link-id="${LINK_TRAIN.id}"]`),
+    ).not.toBeNull()
+    expect(
+      writer.container.querySelector(`[data-map-link-id="${farLink.id}"]`),
+    ).toBeNull()
+
+    await fireEvent.click(
+      must(
+        writer.container.querySelector<HTMLButtonElement>('.map-card-compass-btn'),
+        'reset north compass',
+      ),
+    )
+    expect(writerMap.bearing).toBe(0)
+    expect(writerMap.pitch).toBe(0)
+
+    // Reader gets ephemeral local view overrides without calling ondisplaychange.
+    const readerOnChange = vi.fn()
+    const reader = render(MapBlock, {
+      props: {
+        sectionId: 'map-display-reader',
+        objects: [PIN_AMS],
+        canWrite: false,
+        networkOnline: true,
+        ondisplaychange: readerOnChange,
+      },
+    })
+    await waitFor(() => expect(mapMocks.maps).toHaveLength(2))
+    const readerMap = must(mapMocks.maps[1], 'reader map')
+
+    await fireEvent.click(
+      must(
+        reader.container.querySelector<HTMLButtonElement>('.map-card-layers-btn'),
+        'reader layers button',
+      ),
+    )
+    expect(reader.container.textContent).toContain('Local view only')
+    await fireEvent.click(
+      must(
+        reader.container.querySelector<HTMLButtonElement>('[data-basemap="topo"]'),
+        'topo basemap button',
+      ),
+    )
+    expect(readerOnChange).not.toHaveBeenCalled()
+    await waitFor(() => expect(readerMap.setStyle).toHaveBeenCalled())
+    const topoArg = readerMap.setStyle.mock.calls.at(-1)?.[0] as {
+      sources?: Record<string, unknown>
+    }
+    expect(topoArg?.sources?.opentopomap).toBeDefined()
+
+    // Reader can reset back to the map default.
+    const resetBtn = must(
+      reader.container.querySelector<HTMLButtonElement>('.map-display-reset'),
+      'reader reset button',
+    )
+    expect(resetBtn.textContent?.trim()).toBe('Reset to map default')
+    await fireEvent.click(resetBtn)
+    expect(readerOnChange).not.toHaveBeenCalled()
   })
 })

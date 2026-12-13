@@ -145,39 +145,37 @@ describe('Page block rails', () => {
     host.remove()
   })
 
-  // FR-TABLE-054
-  it('keeps the column menu mark inside a header at its narrowest', async () => {
+  // FR-TABLE-054, FR-TABLE-111
+  it('keeps the column header name and type inside a header at its narrowest without an ellipsis indicator', async () => {
     await page.viewport(414, 896)
-    const cell = document.createElement('div')
-    cell.style.width = '80px'
+    const table = document.createElement('table')
+    table.className = 'data-table fixed-columns'
+    const thead = document.createElement('thead')
+    const tr = document.createElement('tr')
+    const th = document.createElement('th')
+    th.style.width = '80px'
     const button = document.createElement('button')
     button.className = 'table-column-button'
     const name = document.createElement('span')
     name.className = 'table-column-name'
     name.textContent = 'Coordinates'
-    const row = document.createElement('span')
-    row.className = 'table-column-meta-row'
     const meta = document.createElement('span')
     meta.className = 'table-column-meta'
     meta.textContent = 'coordinates'
-    const more = document.createElement('span')
-    more.className = 'table-column-more'
-    more.textContent = '⋯'
-    row.append(meta, more)
-    button.append(name, row)
-    cell.append(button)
-    document.body.append(cell)
+    button.append(name, meta)
+    th.append(button)
+    tr.append(th)
+    thead.append(tr)
+    table.append(thead)
+    document.body.append(table)
 
-    const bounds = rect(cell)
-    const mark = rect(more)
-    expect(mark.width).toBeGreaterThanOrEqual(16)
-    expect(mark.left).toBeGreaterThanOrEqual(bounds.left)
-    expect(mark.right).toBeLessThanOrEqual(bounds.right)
-    // The type gives way to the mark instead of pushing it out.
-    expect(rect(meta).right).toBeLessThanOrEqual(mark.left)
+    const bounds = rect(th)
+    expect(button.querySelector('.table-column-more')).toBeNull()
+    expect(rect(name).right).toBeLessThanOrEqual(bounds.right)
+    expect(rect(meta).right).toBeLessThanOrEqual(bounds.right)
     expect(getComputedStyle(button).paddingLeft).toBe('8px')
 
-    cell.remove()
+    table.remove()
   })
 
   it('collapses the table gutter and hides the row grip on touch', async () => {

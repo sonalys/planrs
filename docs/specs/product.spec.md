@@ -654,13 +654,16 @@ These requirements extend `FR-COLLAB-033`–`042` and `FR-COLLAB-085`–`086` to
 `map` blocks and child `map_object` blocks stored inside a page's `map` block
 (DR-0104).
 
-- **FR-COLLAB-091** (DR-0104) A `map` block shall store its `height` only in
-  `map:fields` and never in the block's record: adding or updating a `map`
-  block with `height` shall write it to `map:fields`, reading it whole shall
-  read `height` only from `map:fields` (omitting `height` when absent and
-  ignoring any `height` key in `map:blocks`), and changing a `map` block's type
-  to a type other than `canvas` or `map` shall remove its `height` field in the
-  same write (`FR-COLLAB-041`–`042`).
+- **FR-COLLAB-091** (DR-0104, amended by DR-0107) A `map` block shall store its
+  `height` and optional display configuration fields (`basemap`, `mapTheme`,
+  `projection`, `labels`, `buildings3d`, `terrain`, `tilt3d`, `pinLabels`,
+  `scale`) only in `map:fields` and never in the block's record: adding or
+  updating a `map` block with any of those fields shall write them to
+  `map:fields`, reading it whole shall read them only from `map:fields`
+  (omitting absent fields and ignoring any matching keys in `map:blocks`), and
+  changing a `map` block's type shall remove map-only display fields in the same
+  write (preserving `height` only when retyping between `map` and `canvas`,
+  `FR-COLLAB-041`–`042`).
 - **FR-COLLAB-092** (DR-0104) A `map_object` block shall hold all non-identity
   fields only in `map:fields` and never in the block's record: adding or
   updating a `map_object` block with fields shall write them to `map:fields` in

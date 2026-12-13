@@ -5,13 +5,17 @@ import {
   builtinMapPinIconName,
   clampMapHeight,
   clampMapZoom,
+  DEFAULT_MAP_DISPLAY,
   DEFAULT_MAP_ZOOM,
   EMPTY_MAP_VIEW,
+  ESRI_ATTRIBUTION,
   FIT_MAX_MAP_ZOOM,
   formatCoordinates,
   formatDecimalCoordinates,
   isCompatibleMapPropertyType,
+  isDefaultMapDisplay,
   isEmojiPinIcon,
+  isGlobePointOccluded,
   linkedMapStoredValue,
   MAP_DEFAULT_HEIGHT,
   MAP_DEFAULT_STYLE,
@@ -20,17 +24,24 @@ import {
   mapBoundsForPins,
   mapColorCss,
   mapColorHex,
+  mapDisplayPatchToCrdtFields,
   mapPropertyLinkValue,
   mapStoredValue,
   mapZoomToScale,
+  normalizeMapDisplay,
+  OPENFREEMAP_STYLES,
+  OPENTOPOMAP_ATTRIBUTION,
   offsetDuplicateCoordinates,
   osmExternalUrl,
   parseLocationInput,
   readMapColor,
+  readMapDisplayFields,
   readMapIcon,
   readMapStyle,
   remappedMapLinkEnds,
   resolveMapObjects,
+  resolveMapStyleSpec,
+  SATELLITE_LABELS_LAYER_ID,
 } from './map'
 
 /*
@@ -460,5 +471,105 @@ describe('mapValues — icons, colors, property links, tolerant CRDT resolution,
       linkStrokeStyle: 'dotted',
       linkArrow: 'both',
     })
+  })
+
+  // DR-0107, FR-MAP-042, FR-MAP-043, FR-MAP-046: tolerant display normalization,
+  // style specs with provider attributions, compact CRDT diffs, and globe occlusion.
+  it('normalizes untrusted display fields, resolves vector/satellite/topo styles, and detects globe occlusion', () => {
+    expect(
+      normalizeMapDisplay({
+        basemap: 'unknown-style',
+        mapTheme: 42,
+        projection: 'flat-earth',
+        labels: 'yes',
+        buildings3d: 1,
+        terrain: null,
+        tilt3d: 'true',
+        pinLabels: 0,
+        scale: 'nautical',
+      }),
+    ).toEqual(DEFAULT_MAP_DISPLAY)
+    expect(isDefaultMapDisplay(DEFAULT_MAP_DISPLAY)).toBe(true)
+    expect(
+      readMapDisplayFields({
+        basemap: 'satellite',
+        projection: 'globe',
+        labels: false,
+        bogus: 'ignored',
+      }),
+    ).toEqual({
+      basemap: 'satellite',
+      projection: 'globe',
+      labels: false,
+    })
+
+    // Default values serialize as null so CRDT map:fields stays compact.
+    expect(
+      mapDisplayPatchToCrdtFields({
+        basemap: 'satellite',
+        projection: 'mercator',
+        terrain: true,
+        labels: true,
+      }),
+    ).toEqual({
+      basemap: 'satellite',
+      projection: null,
+      terrain: true,
+      labels: null,
+    })
+
+    expect(resolveMapStyleSpec(DEFAULT_MAP_DISPLAY, false).style).toBe(
+      OPENFREEMAP_STYLES.positron,
+    )
+    expect(resolveMapStyleSpec(DEFAULT_MAP_DISPLAY, true).style).toBe(
+      OPENFREEMAP_STYLES.dark,
+    )
+    expect(
+      resolveMapStyleSpec(
+        { ...DEFAULT_MAP_DISPLAY, basemap: 'minimal', mapTheme: 'dark' },
+        false,
+      ).style,
+    ).toBe(OPENFREEMAP_STYLES.dark)
+    expect(
+      resolveMapStyleSpec(
+        { ...DEFAULT_MAP_DISPLAY, basemap: 'detailed' },
+        true,
+      ).style,
+    ).toBe(OPENFREEMAP_STYLES.liberty)
+
+    const sat = resolveMapStyleSpec(
+      { ...DEFAULT_MAP_DISPLAY, basemap: 'satellite', labels: false },
+      false,
+    )
+    expect(sat.isRaster).toBe(true)
+    expect(typeof sat.style).toBe('object')
+    if (typeof sat.style === 'object') {
+      const imagery = sat.style.sources['esri-imagery'] as {
+        attribution?: string
+      }
+      expect(imagery.attribution).toBe(ESRI_ATTRIBUTION)
+      const labelLayer = sat.style.layers.find(
+        (l) => l.id === SATELLITE_LABELS_LAYER_ID,
+      )
+      expect(labelLayer?.layout).toEqual({ visibility: 'none' })
+    }
+
+    const topo = resolveMapStyleSpec(
+      { ...DEFAULT_MAP_DISPLAY, basemap: 'topo' },
+      false,
+    )
+    expect(topo.isRaster).toBe(true)
+    if (typeof topo.style === 'object') {
+      const src = topo.style.sources.opentopomap as { attribution?: string }
+      expect(src.attribution).toBe(OPENTOPOMAP_ATTRIBUTION)
+    }
+
+    // Globe far-hemisphere occlusion (FR-MAP-043).
+    expect(
+      isGlobePointOccluded({ lat: 52, lng: 5 }, { lat: 48, lng: 2 }),
+    ).toBe(false)
+    expect(
+      isGlobePointOccluded({ lat: 52, lng: 5 }, { lat: -52, lng: -175 }),
+    ).toBe(true)
   })
 })

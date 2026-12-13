@@ -128,6 +128,20 @@ pub(crate) fn field_kind(block_type: &str, name: &str) -> Option<FieldKind> {
 /// than filled with a zero value.
 const CANVAS_HEIGHT_FIELD: &str = "height";
 
+/// Optional display configuration fields a `map` block keeps in
+/// [`FIELDS_ROOT`] (DR-0107, `FR-COLLAB-091`, `FR-MAP-038`–`043`).
+const MAP_DISPLAY_FIELDS: &[&str] = &[
+    "basemap",
+    "mapTheme",
+    "projection",
+    "labels",
+    "buildings3d",
+    "terrain",
+    "tilt3d",
+    "pinLabels",
+    "scale",
+];
+
 /// The 25 fields a canvas object carries in [`FIELDS_ROOT`] (DR-0060 stage 4,
 /// FR-COLLAB-086, FR-COLLAB-087). Stored in `map:fields` for `canvas_object`
 /// blocks (alongside any other non-identity field) and for canvas-hosted
@@ -177,7 +191,8 @@ fn all_fields_in_map(block_type: &str) -> bool {
 /// (`FR-COLLAB-085`, `FR-COLLAB-087`, `FR-COLLAB-091`).
 fn is_optional_routed_field(block_type: &str, name: &str) -> bool {
     match block_type {
-        "canvas" | "map" => name == CANVAS_HEIGHT_FIELD,
+        "canvas" => name == CANVAS_HEIGHT_FIELD,
+        "map" => name == CANVAS_HEIGHT_FIELD || MAP_DISPLAY_FIELDS.contains(&name),
         "checklist" | "table" => CANVAS_OBJECT_FIELDS.contains(&name),
         _ => false,
     }
@@ -275,6 +290,11 @@ fn retyped_fields(old_type: &str, new_type: &str) -> Vec<FieldWrite> {
         .collect();
     if matches!(old_type, "canvas" | "map") && !matches!(new_type, "canvas" | "map") {
         removals.push((CANVAS_HEIGHT_FIELD.to_owned(), None));
+    }
+    if old_type == "map" && new_type != "map" {
+        for name in MAP_DISPLAY_FIELDS {
+            removals.push(((*name).to_owned(), None));
+        }
     } else if matches!(old_type, "checklist" | "table")
         && !matches!(new_type, "canvas_object" | "checklist" | "table")
     {
@@ -506,10 +526,17 @@ pub(crate) fn whole_block(
         // source of truth for table rows, canvas objects, poll options, and
         // comments; extra keys in the block record are ignored.
         object.retain(|name, _| matches!(name.as_str(), "id" | "type"));
-    } else if matches!(block_type.as_str(), "canvas" | "map") {
-        // FR-COLLAB-085, FR-COLLAB-091: a canvas or map block's `height` is
-        // read only from `map:fields`.
+    } else if block_type == "canvas" {
+        // FR-COLLAB-085: a canvas block's `height` is read only from
+        // `map:fields`.
         object.remove(CANVAS_HEIGHT_FIELD);
+    } else if block_type == "map" {
+        // FR-COLLAB-091 (DR-0104, DR-0107): a map block's `height` and display
+        // configuration fields are read only from `map:fields`.
+        object.remove(CANVAS_HEIGHT_FIELD);
+        for name in MAP_DISPLAY_FIELDS {
+            object.remove(*name);
+        }
     } else if matches!(block_type.as_str(), "checklist" | "table") {
         // FR-COLLAB-087: canvas object fields on canvas-hosted checklists and
         // tables are read only from `map:fields`.
@@ -881,9 +908,18 @@ impl CrdtDocument {
                     fields.push(field_write(name, &value)?);
                 }
             }
-            if matches!(block_type.as_str(), "canvas" | "map") {
+            if block_type == "canvas" {
                 if let Some(value) = record.remove(CANVAS_HEIGHT_FIELD) {
                     fields.push(field_write(CANVAS_HEIGHT_FIELD, &value)?);
+                }
+            } else if block_type == "map" {
+                if let Some(value) = record.remove(CANVAS_HEIGHT_FIELD) {
+                    fields.push(field_write(CANVAS_HEIGHT_FIELD, &value)?);
+                }
+                for name in MAP_DISPLAY_FIELDS {
+                    if let Some(value) = record.remove(*name) {
+                        fields.push(field_write(name, &value)?);
+                    }
                 }
             } else if matches!(block_type.as_str(), "checklist" | "table") {
                 for name in CANVAS_OBJECT_FIELDS {

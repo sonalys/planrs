@@ -462,14 +462,15 @@
   .group-tooltip {
     max-width: 240px;
     padding: 6px 9px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--page);
+    border: 1px solid var(--popover-border, var(--border));
+    border-radius: var(--popover-radius, var(--radius-md));
+    background: var(--popover-bg, var(--page));
     color: var(--text);
     font-size: var(--text-xs);
     font-weight: 400;
     line-height: 1.4;
-    box-shadow: var(--shadow);
+    box-shadow: var(--popover-shadow, var(--shadow));
+    backdrop-filter: var(--popover-backdrop, none);
     text-align: left;
   }
 

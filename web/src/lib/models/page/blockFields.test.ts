@@ -439,4 +439,34 @@ describe('normalizeColumn and normalizeRow with arbitrary values', () => {
       expect(shown.cells).not.toHaveProperty('parent')
     }
   })
+
+  // DR-0107, FR-MAP-043: map display fields normalize tolerantly, dropping
+  // invalid values while keeping valid ones.
+  it('tolerantly normalizes map display fields on map blocks', () => {
+    const shown = normalizePageBlock({
+      id: 'm1',
+      type: 'map',
+      height: 480,
+      basemap: 'satellite',
+      mapTheme: 'invalid',
+      projection: 'globe',
+      labels: false,
+      buildings3d: 'nope',
+      terrain: true,
+      tilt3d: 123,
+      pinLabels: false,
+      scale: 'imperial',
+    })
+    expect(shown).toEqual({
+      id: 'm1',
+      type: 'map',
+      height: 480,
+      basemap: 'satellite',
+      projection: 'globe',
+      labels: false,
+      terrain: true,
+      pinLabels: false,
+      scale: 'imperial',
+    })
+  })
 })

@@ -14,6 +14,7 @@
     PAGE_CLIPBOARD_MIME,
     serializePageClipboard,
   } from '@/lib/editor/pageClipboard'
+  import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import CopyLinkButton from './CopyLinkButton.svelte'
   import LinkActionSheet from './LinkActionSheet.svelte'
@@ -136,55 +137,16 @@
    */
   let alignOpen = $state(false)
   let alignToggle = $state<HTMLButtonElement | null>(null)
-  let alignPanel = $state<HTMLElement | null>(null)
   let section = $state<HTMLElement | null>(null)
 
   function toggleAlign(): void {
     alignOpen = !alignOpen
   }
 
-  function alignFocusOut(event: FocusEvent): void {
-    const to = event.relatedTarget
-    if (!(to instanceof Node) || !section?.contains(to)) alignOpen = false
-  }
-
-  // Where a click does not focus a button (Safari, Firefox on macOS), focus
-  // may never be in the block: a press outside it, or Escape anywhere,
-  // closes the panel as well.
-  $effect(() => {
-    if (!alignOpen) return
-    const press = (event: PointerEvent): void => {
-      if (event.target instanceof Node && section?.contains(event.target)) return
-      alignOpen = false
-    }
-    const key = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
-      alignOpen = false
-    }
-    document.addEventListener('pointerdown', press, true)
-    document.addEventListener('keydown', key)
-    return () => {
-      document.removeEventListener('pointerdown', press, true)
-      document.removeEventListener('keydown', key)
-    }
-  })
-
   // The panel goes away with write access.
   $effect(() => {
     if (!canAlign && alignOpen) alignOpen = false
   })
-
-  /** FR-LINK-057: Escape closes the panel, giving focus back to its button. */
-  function alignKeydown(event: KeyboardEvent): void {
-    if (event.key !== 'Escape' || !alignOpen) return
-    event.preventDefault()
-    event.stopPropagation()
-    const inPanel =
-      document.activeElement instanceof Node &&
-      (alignPanel?.contains(document.activeElement) ?? false)
-    alignOpen = false
-    if (inPanel) alignToggle?.focus({ preventScroll: true })
-  }
 
   // FR-LINK-050, FR-LINK-026: the action sheet, opened by holding the card
   // or with More where nothing can hover.
@@ -244,39 +206,50 @@
       aria-label={`Alignment: ${name}`}
       title="Alignment"
       aria-expanded={alignOpen}
-      aria-controls={`${uid}-align`}
+      aria-controls={alignOpen ? `${uid}-align` : undefined}
       onclick={toggleAlign}
     >
       <span class="align-glyph" data-align={align} aria-hidden="true"></span>
     </button>
-    <div
-      class="link-align-panel"
-      id={`${uid}-align`}
-      bind:this={alignPanel}
-      hidden={!alignOpen}
-    >
-      <span class="link-align-name" id={`${uid}-align-name`}>Align</span>
-      <!-- One of the three is always pressed (FR-LINK-057). -->
-      <div
-        class="link-align-choices"
-        role="group"
-        aria-labelledby={`${uid}-align-name`}
+    {#if alignOpen}
+      <FloatingMenu
+        id={`${uid}-align`}
+        class="link-align-panel"
+        anchor={alignToggle}
+        placement="top-end"
+        gap={6}
+        mode="group"
+        initialFocus="none"
+        restoreFocus="escape"
+        keepFocus={[section]}
+        ariaLabel={`Alignment: ${name}`}
+        onclose={() => {
+          alignOpen = false
+        }}
       >
-        {#each ALIGNMENTS as choice (choice.value)}
-          <button
-            type="button"
-            class="link-align-choice"
-            aria-pressed={align === choice.value}
-            aria-label={choice.label}
-            title={choice.label}
-            onclick={() => chooseAlign(choice.value)}
-          >
-            <span class="align-glyph" data-align={choice.value} aria-hidden="true"
-            ></span>
-          </button>
-        {/each}
-      </div>
-    </div>
+        <span class="link-align-name" id={`${uid}-align-name`}>Align</span>
+        <!-- One of the three is always pressed (FR-LINK-057). -->
+        <div
+          class="link-align-choices"
+          role="group"
+          aria-labelledby={`${uid}-align-name`}
+        >
+          {#each ALIGNMENTS as choice (choice.value)}
+            <button
+              type="button"
+              class="link-align-choice"
+              aria-pressed={align === choice.value}
+              aria-label={choice.label}
+              title={choice.label}
+              onclick={() => chooseAlign(choice.value)}
+            >
+              <span class="align-glyph" data-align={choice.value} aria-hidden="true"
+              ></span>
+            </button>
+          {/each}
+        </div>
+      </FloatingMenu>
+    {/if}
   {/if}
   {#if canWrite && canLoadPreview}
     <button
@@ -294,8 +267,6 @@
   class="link-section"
   bind:this={section}
   use:holdCard
-  onfocusout={canAlign ? alignFocusOut : undefined}
-  onkeydown={canAlign ? alignKeydown : undefined}
 >
   {#if value}
     <LinkPreviewCard

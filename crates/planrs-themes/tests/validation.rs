@@ -535,3 +535,47 @@ fn validates_allowlisted_map_basemap_and_palette_tokens() {
         "color option targeting --map-style must be rejected"
     );
 }
+
+// DR-0108, FR-THEME-035, FR-THEME-021
+#[test]
+fn validates_default_theme_manifest_and_hue_option_values() {
+    let manifest = planrs_themes::default_theme_manifest();
+    assert_eq!(manifest.id, planrs_themes::DEFAULT_THEME_ID);
+    assert_eq!(validate_manifest(&manifest, false), Vec::new());
+
+    let contrast = audit_theme_contrast(&manifest);
+    assert!(
+        contrast.passed && contrast.issues.is_empty(),
+        "Default theme contrast issues: {:?}",
+        contrast.issues
+    );
+
+    // Valid preset and continuous hue angles 0..=360 pass validation.
+    let valid_preset = BTreeMap::from([
+        ("accent".to_owned(), json!("emerald")),
+        ("surface_tint".to_owned(), json!("subtle")),
+        ("corners".to_owned(), json!("rounded")),
+        ("layout".to_owned(), json!("floating")),
+    ]);
+    assert_eq!(validate_option_values(&manifest, &valid_preset), Vec::new());
+
+    for deg in [0u16, 42, 180, 275, 360] {
+        let valid_hue = BTreeMap::from([("accent".to_owned(), json!(format!("hue:{deg}")))]);
+        assert_eq!(
+            validate_option_values(&manifest, &valid_hue),
+            Vec::new(),
+            "hue:{deg} should be accepted"
+        );
+    }
+
+    // Invalid hue syntax, out-of-range angles, and unknown option keys fail.
+    for bad in ["hue:", "hue:-1", "hue:361", "hue:042", "hue:abc", "magenta"] {
+        let opts = BTreeMap::from([("accent".to_owned(), json!(bad))]);
+        assert!(
+            !validate_option_values(&manifest, &opts).is_empty(),
+            "expected `{bad}` to fail validation"
+        );
+    }
+    let unknown = BTreeMap::from([("nonexistent".to_owned(), json!("x"))]);
+    assert!(!validate_option_values(&manifest, &unknown).is_empty());
+}

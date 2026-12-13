@@ -655,6 +655,7 @@
 
 <script lang="ts">
   import { tick } from 'svelte'
+  import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import FlowIcon from './FlowIcon.svelte'
 
@@ -736,64 +737,12 @@
 
   const grouped = $derived.by(() => groupItemsIntoSections(filtered))
 
-  const position = $derived.by(() => {
-    if (!anchorRect || typeof window === 'undefined') {
-      return {
-        left: 24,
-        top: 80 as number | null,
-        bottom: null as number | null,
-        maxHeight: 440,
-      }
-    }
-    const minLeft = boundsRect ? Math.max(12, Math.round(boundsRect.left) + 8) : 12
-    const maxRight = boundsRect
-      ? Math.min(window.innerWidth - 12, Math.round(boundsRect.right) - 8)
-      : window.innerWidth - 12
-    const minTop = boundsRect ? Math.max(12, Math.round(boundsRect.top) + 8) : 12
-    const maxBottom = boundsRect
-      ? Math.min(window.innerHeight - 12, Math.round(boundsRect.bottom) - 8)
-      : window.innerHeight - 12
-    const width = Math.min(320, Math.max(220, maxRight - minLeft))
-    const left = Math.max(minLeft, Math.min(Math.round(anchorRect.left), maxRight - width))
-    const spaceBelow = maxBottom - (anchorRect.bottom + 6)
-    const spaceAbove = anchorRect.top - 6 - minTop
-    if (spaceBelow >= 260 || spaceBelow >= spaceAbove) {
-      const top = Math.max(minTop, Math.round(anchorRect.bottom + 6))
-      const maxHeight = Math.min(440, Math.max(160, Math.round(maxBottom - top)))
-      return { left, top, bottom: null as number | null, maxHeight }
-    }
-    const minBottom = Math.max(12, Math.round(window.innerHeight - maxBottom))
-    const bottom = Math.max(minBottom, Math.round(window.innerHeight - anchorRect.top + 6))
-    const maxHeight = Math.min(440, Math.max(160, Math.round(anchorRect.top - 6 - minTop)))
-    return { left, top: null as number | null, bottom, maxHeight }
-  })
-
   $effect(() => {
     if (!open) {
       query = ''
       return
     }
     void tick().then(() => searchInput?.focus({ preventScroll: true }))
-  })
-
-  $effect(() => {
-    if (!open) return
-    const handlePointerDown = (event: PointerEvent) => {
-      if (panel && !panel.contains(event.target as Node)) onclose()
-    }
-    const handleKeydown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        onclose()
-      }
-    }
-    document.addEventListener('pointerdown', handlePointerDown, true)
-    document.addEventListener('keydown', handleKeydown, true)
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown, true)
-      document.removeEventListener('keydown', handleKeydown, true)
-    }
   })
 
   function choose(option: FlowPaletteOption): void {
@@ -861,19 +810,43 @@
 </script>
 
 {#if open}
-  <div
+  <FloatingMenu
+    bind:element={panel}
     class="flow-palette-popover"
-    role="dialog"
-    tabindex="-1"
-    aria-label={isSpliceMode ? 'Insert step on wire' : isDropMode ? 'Connect new block' : 'Add step'}
-    style:left={`${position.left}px`}
-    style:top={position.top !== null ? `${position.top}px` : undefined}
-    style:bottom={position.bottom !== null ? `${position.bottom}px` : undefined}
-    style:max-height={`${position.maxHeight}px`}
-    bind:this={panel}
-    onpointerdown={(event) => event.stopPropagation()}
+    anchorRect={anchorRect
+      ? {
+          left: anchorRect.left,
+          right: anchorRect.right,
+          top: anchorRect.top,
+          bottom: anchorRect.bottom,
+          width: anchorRect.right - anchorRect.left,
+          height: anchorRect.bottom - anchorRect.top,
+        }
+      : null}
+    point={anchorRect ? null : { x: 24, y: 80 }}
+    bounds={boundsRect
+      ? () =>
+          new DOMRect(
+            boundsRect.left,
+            boundsRect.top,
+            boundsRect.right - boundsRect.left,
+            boundsRect.bottom - boundsRect.top,
+          )
+      : undefined}
+    placement="bottom-start"
+    gap={6}
+    margin={12}
+    mode="dialog"
+    initialFocus="none"
+    restoreFocus="none"
+    ariaLabel={isSpliceMode ? 'Insert step on wire' : isDropMode ? 'Connect new block' : 'Add step'}
+    onclose={() => onclose()}
   >
-    <div class="flow-palette-search">
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="flow-palette-search"
+      onpointerdown={(event) => event.stopPropagation()}
+    >
       <Icon name="search" size={14} />
       <input
         type="search"
@@ -905,7 +878,11 @@
       </button>
     </div>
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="flow-palette-list" onkeydown={handleListKeydown}>
+    <div
+      class="flow-palette-list"
+      onpointerdown={(event) => event.stopPropagation()}
+      onkeydown={handleListKeydown}
+    >
       {#if isSpliceMode}
         {#if filteredSplice.length === 0}
           <p class="muted small" style="margin: 8px 10px;">
@@ -1028,5 +1005,5 @@
         {/each}
       {/if}
     </div>
-  </div>
+  </FloatingMenu>
 {/if}

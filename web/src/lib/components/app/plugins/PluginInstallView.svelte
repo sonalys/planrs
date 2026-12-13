@@ -21,6 +21,7 @@
    */
   import { onMount, tick } from 'svelte'
   import Chip, { type ChipTone } from '@/lib/components/common/Chip.svelte'
+  import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select, { type SelectOption } from '@/lib/components/forms/Select.svelte'
   import PluginApiExplorer from './PluginApiExplorer.svelte'
@@ -60,7 +61,6 @@
     upgradePlugin,
     validatePluginName,
   } from '@/lib/app/plugins/plugins.svelte'
-  import { positionFloatingPanel } from '@/lib/utils/floatingPanel'
   import { formatBytes } from '@/lib/utils/format'
 
   const SCHEME_OPTIONS: SelectOption[] = [
@@ -156,31 +156,15 @@
   const grantHelpId = `${uid}-grant-help`
   const signaturePanelId = `${uid}-sig-panel`
   const signatureHeadingId = `${uid}-sig-heading`
-  const signatureAnchorName = `--sig-${uid.replace(/[^a-zA-Z0-9_-]/g, '-')}`
   const limitsPanelId = `${uid}-limits-panel`
 
   /** Native `switch` attribute paired with accessible pill-switch styling (`switch` guide). */
   const switchAttribute: Record<string, string> = { switch: '' }
 
-  /** Feature-detect native Popover API (`viewport-aware-dropdowns` guide). */
-  const nativePopover =
-    typeof HTMLElement !== 'undefined' &&
-    Object.hasOwn(HTMLElement.prototype, 'popover') &&
-    typeof HTMLElement.prototype.showPopover === 'function' &&
-    typeof HTMLElement.prototype.hidePopover === 'function'
-
-  /** Where CSS cannot anchor the popover to its badge, script positions it instead. */
-  const anchoredByCss =
-    typeof CSS !== 'undefined' &&
-    typeof CSS.supports === 'function' &&
-    CSS.supports('position-area: block-end')
-
   let form = $state<HTMLFormElement | null>(null)
   let headingEl = $state<HTMLHeadingElement | null>(null)
   let discardButton = $state<HTMLButtonElement | null>(null)
   let signatureTriggerEl = $state<HTMLButtonElement | null>(null)
-  let signaturePanelEl = $state<HTMLDivElement | null>(null)
-  let signaturePlacement: { destroy(): void } | null = null
   let limitsPanelEl = $state<HTMLDivElement | null>(null)
 
   let inspection = $state<Inspection | null>(null)
@@ -517,109 +501,27 @@
     discardButton?.focus()
   }
 
-  function clearSignaturePlacement(): void {
-    signaturePlacement?.destroy()
-    signaturePlacement = null
-    if (!signaturePanelEl) return
-    signaturePanelEl.style.removeProperty('position-area')
-    signaturePanelEl.style.removeProperty('inset')
-    signaturePanelEl.style.removeProperty('margin')
-    signaturePanelEl.style.removeProperty('left')
-    signaturePanelEl.style.removeProperty('top')
-    signaturePanelEl.style.removeProperty('width')
-    signaturePanelEl.style.removeProperty('visibility')
-  }
-
-  function applyFallbackSignaturePlacement(): void {
-    if (!signaturePanelEl || anchoredByCss || typeof ResizeObserver === 'undefined') return
-    signaturePanelEl.style.setProperty('position-area', 'none')
-    signaturePanelEl.style.inset = 'auto'
-    signaturePanelEl.style.margin = '0'
-    signaturePlacement = positionFloatingPanel(signaturePanelEl, () => signatureTriggerEl, {
-      width: 'panel',
-      minWidth: 320,
-    })
-  }
-
-  /** Sync `aria-expanded` from the popover `toggle` event (`tooltip` guide). */
-  function handleSignatureToggle(event: ToggleEvent): void {
-    const isOpen = event.newState === 'open'
-    signatureOpen = isOpen
-    clearSignaturePlacement()
-    if (isOpen) applyFallbackSignaturePlacement()
+  function supportsNativePopover(): boolean {
+    return (
+      typeof HTMLElement !== 'undefined' &&
+      typeof HTMLElement.prototype.showPopover === 'function'
+    )
   }
 
   function handleSignatureTriggerClick(): void {
-    if (nativePopover) return
+    if (supportsNativePopover()) return
     signatureOpen = !signatureOpen
   }
 
   function handleSignatureCloseClick(): void {
-    if (nativePopover) return
     signatureOpen = false
     signatureTriggerEl?.focus()
   }
 
-  function isSignaturePopoverOpen(): boolean {
-    if (!signaturePanelEl || typeof signaturePanelEl.matches !== 'function') return false
-    try {
-      return signaturePanelEl.matches(':popover-open')
-    } catch {
-      return false
-    }
-  }
-
   async function openSignaturePopover(): Promise<void> {
-    if (nativePopover && signaturePanelEl && typeof signaturePanelEl.showPopover === 'function') {
-      try {
-        if (!isSignaturePopoverOpen()) {
-          signaturePanelEl.showPopover()
-        }
-      } catch {
-        // Already open or detached from the document.
-      }
-    }
     signatureOpen = true
     await tick()
-    if (signaturePlacement) {
-      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
-    }
   }
-
-  $effect(() => () => clearSignaturePlacement())
-
-  // Keep Escape scoped to the open Verified popover so WindowEvents does not
-  // also close Settings behind it. Do not call preventDefault() when native
-  // popover is active so native `popover="auto"` light-dismiss still closes it.
-  $effect(() => {
-    if (!signatureOpen) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.stopPropagation()
-      if (!nativePopover) {
-        signatureOpen = false
-        signatureTriggerEl?.focus()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
-  })
-
-  // Fallback light-dismiss and placement when the native Popover API is unavailable (e.g. jsdom).
-  $effect(() => {
-    if (nativePopover || !signatureOpen) return
-    applyFallbackSignaturePlacement()
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null
-      if (signaturePanelEl?.contains(target) || signatureTriggerEl?.contains(target)) return
-      signatureOpen = false
-    }
-    window.addEventListener('pointerdown', onPointerDown, true)
-    return () => {
-      clearSignaturePlacement()
-      window.removeEventListener('pointerdown', onPointerDown, true)
-    }
-  })
 
   async function copyDeveloperKey(): Promise<void> {
     if (!developerKey || !navigator.clipboard) return
@@ -925,7 +827,6 @@
                   type="button"
                   class="verified-chip-btn"
                   popovertarget={signaturePanelId}
-                  style:--sig-anchor={signatureAnchorName}
                   aria-expanded={signatureOpen}
                   aria-controls={signaturePanelId}
                   title={developerFingerprint
@@ -938,103 +839,107 @@
                   </Chip>
                 </button>
 
-                <!-- FR-PLUGIN-080: Anchored floating popover for developer signing key & optional expected-key check -->
-                <div
-                  bind:this={signaturePanelEl}
+                <!-- FR-PLUGIN-080, FR-ASSISTIVE-023: Anchored floating popover for developer signing key -->
+                <FloatingMenu
+                  open={signatureOpen}
                   id={signaturePanelId}
                   class="sig-popover"
-                  popover="auto"
-                  role="region"
-                  aria-labelledby={signatureHeadingId}
-                  style:--sig-anchor={signatureAnchorName}
-                  style:display={!nativePopover && signatureOpen ? 'block' : undefined}
-                  hidden={!nativePopover && !signatureOpen}
-                  ontoggle={handleSignatureToggle}
+                  anchor={signatureTriggerEl}
+                  placement="bottom-start"
+                  gap={6}
+                  mode="dialog"
+                  initialFocus="container"
+                  restoreFocus="escape"
+                  ariaLabelledBy={signatureHeadingId}
+                  onopen={() => {
+                    signatureOpen = true
+                  }}
+                  onclose={() => {
+                    signatureOpen = false
+                  }}
                 >
-                  <div class="sig-popover-body">
-                    <div class="sig-popover-header">
-                      <span id={signatureHeadingId} class="sig-label muted small">
-                        Developer signing key (ed25519)
-                      </span>
-                      <button
-                        type="button"
-                        class="sig-popover-close"
-                        popovertarget={signaturePanelId}
-                        popovertargetaction="hide"
-                        aria-label="Close developer signing key"
-                        onclick={handleSignatureCloseClick}
-                      >
-                        <Icon name="close" size={13} />
-                      </button>
-                    </div>
-                    <div class="sig-panel-head">
-                      {#if developerFingerprint}
-                        <code class="sig-fp">{developerFingerprint}</code>
-                      {/if}
-                      <button
-                        type="button"
-                        class="secondary small nowrap-btn"
-                        onclick={() => void copyDeveloperKey()}
-                      >
-                        <Icon name={keyCopied ? 'check' : 'copy'} size={13} />
-                        <span>{keyCopied ? 'Copied' : 'Copy key'}</span>
-                      </button>
-                    </div>
-                    <code class="sig-full-key">{developerKey}</code>
-
-                    {#if installing}
-                      <div class="inline-field sig-verify-field">
-                        <label for={`${uid}-expected-key`}>
-                          Verify developer public key (optional)
-                        </label>
-                        <span id={`${uid}-expected-key-help`} class="muted small">
-                          Paste the key published by the plugin developer to confirm it matches
-                          before pinning it for future updates.
+                    <div class="sig-popover-body">
+                      <div class="sig-popover-header">
+                        <span id={signatureHeadingId} class="sig-label muted small">
+                          Developer signing key (ed25519)
                         </span>
-                        <input
-                          id={`${uid}-expected-key`}
-                          name="expected_public_key"
-                          data-label="the expected developer public key"
-                          autocomplete="off"
-                          autocapitalize="none"
-                          autocorrect="off"
-                          spellcheck="false"
-                          placeholder="Optional base64 ed25519 public key"
-                          bind:value={expectedPublicKey}
-                          aria-invalid={expectedKeyState === 'mismatch' ||
-                          problemsByField.others.expected_public_key
-                            ? 'true'
-                            : 'false'}
-                          aria-describedby={[
-                            `${uid}-expected-key-help`,
-                            expectedKeyState === 'mismatch' ||
-                            problemsByField.others.expected_public_key
-                              ? `${uid}-expected-key-error`
-                              : '',
-                          ]
-                            .filter(Boolean)
-                            .join(' ')}
-                        />
-                        {#if problemsByField.others.expected_public_key}
-                          {@render fieldError(
-                            'expected_public_key',
-                            `${uid}-expected-key-error`,
-                            problemsByField.others.expected_public_key,
-                          )}
-                        {:else if expectedKeyState === 'mismatch'}
-                          <p id={`${uid}-expected-key-error`} class="error small inline-field-error">
-                            <span class="visually-hidden">Error:</span> Does not match this
-                            plugin's signing key.
-                          </p>
-                        {:else if expectedKeyState === 'match'}
-                          <p class="small key-match-ok">
-                            <Icon name="check" size={14} /> Matches the developer's signing key.
-                          </p>
-                        {/if}
+                        <button
+                          type="button"
+                          class="sig-popover-close"
+                          aria-label="Close developer signing key"
+                          onclick={handleSignatureCloseClick}
+                        >
+                          <Icon name="close" size={13} />
+                        </button>
                       </div>
-                    {/if}
-                  </div>
-                </div>
+                      <div class="sig-panel-head">
+                        {#if developerFingerprint}
+                          <code class="sig-fp">{developerFingerprint}</code>
+                        {/if}
+                        <button
+                          type="button"
+                          class="secondary small nowrap-btn"
+                          onclick={() => void copyDeveloperKey()}
+                        >
+                          <Icon name={keyCopied ? 'check' : 'copy'} size={13} />
+                          <span>{keyCopied ? 'Copied' : 'Copy key'}</span>
+                        </button>
+                      </div>
+                      <code class="sig-full-key">{developerKey}</code>
+
+                      {#if installing}
+                        <div class="inline-field sig-verify-field">
+                          <label for={`${uid}-expected-key`}>
+                            Verify developer public key (optional)
+                          </label>
+                          <span id={`${uid}-expected-key-help`} class="muted small">
+                            Paste the key published by the plugin developer to confirm it matches
+                            before pinning it for future updates.
+                          </span>
+                          <input
+                            id={`${uid}-expected-key`}
+                            name="expected_public_key"
+                            data-label="the expected developer public key"
+                            autocomplete="off"
+                            autocapitalize="none"
+                            autocorrect="off"
+                            spellcheck="false"
+                            placeholder="Optional base64 ed25519 public key"
+                            bind:value={expectedPublicKey}
+                            aria-invalid={expectedKeyState === 'mismatch' ||
+                            problemsByField.others.expected_public_key
+                              ? 'true'
+                              : 'false'}
+                            aria-describedby={[
+                              `${uid}-expected-key-help`,
+                              expectedKeyState === 'mismatch' ||
+                              problemsByField.others.expected_public_key
+                                ? `${uid}-expected-key-error`
+                                : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' ')}
+                          />
+                          {#if problemsByField.others.expected_public_key}
+                            {@render fieldError(
+                              'expected_public_key',
+                              `${uid}-expected-key-error`,
+                              problemsByField.others.expected_public_key,
+                            )}
+                          {:else if expectedKeyState === 'mismatch'}
+                            <p id={`${uid}-expected-key-error`} class="error small inline-field-error">
+                              <span class="visually-hidden">Error:</span> Does not match this
+                              plugin's signing key.
+                            </p>
+                          {:else if expectedKeyState === 'match'}
+                            <p class="small key-match-ok">
+                              <Icon name="check" size={14} /> Matches the developer's signing key.
+                            </p>
+                          {/if}
+                        </div>
+                      {/if}
+                    </div>
+                  </FloatingMenu>
               {/if}
             </div>
 
@@ -2047,73 +1952,14 @@
     outline-offset: 2px;
   }
 
-  /* FR-PLUGIN-080: Top-layer floating popover anchored to the Verified badge.
-     Keep `inset: auto` / `margin` gated inside `@supports (position-area: ...)`
-     so browsers without CSS Anchor Positioning retain viewport centering until
-     `positionFloatingPanel` anchors it (`viewport-aware-dropdowns` guide). */
-  .sig-popover {
+  /* FR-PLUGIN-080, FR-ASSISTIVE-023: Sized cleanly on FloatingMenu. */
+  :global(.floating-menu.sig-popover) {
     z-index: var(--z-popover, 50);
     inline-size: min(27rem, calc(100vw - 1.5rem));
     max-block-size: calc(100dvh - 1.5rem);
-    overflow-y: auto;
     overscroll-behavior: contain;
     padding: 0.9rem 1rem;
-    border: 1px solid var(--border-strong, var(--border));
-    border-radius: var(--radius-lg, 8px);
-    background: var(--page, var(--bg));
-    color: var(--text);
-    box-shadow: var(--shadow);
     text-align: start;
-  }
-
-  .sig-popover:is(:popover-open, .\:popover-open) {
-    display: block;
-  }
-
-  .sig-popover::backdrop {
-    background: transparent;
-  }
-
-  @supports (position-area: block-end) {
-    .sig-popover {
-      position-anchor: var(--sig-anchor);
-      inset: auto;
-      margin-block: 0.4rem;
-      margin-inline: 0;
-      position-area: block-end span-inline-end;
-      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
-    }
-
-    @media (max-width: 32rem) {
-      .sig-popover {
-        margin-inline: auto;
-        position-area: block-end span-all;
-        position-try-fallbacks: flip-block;
-      }
-    }
-  }
-
-  @supports not selector(:popover-open) {
-    .sig-popover {
-      position: fixed;
-    }
-
-    .sig-popover:not(.\:popover-open)[hidden] {
-      display: none;
-    }
-  }
-
-  @media (prefers-reduced-motion: no-preference) {
-    .sig-popover:popover-open {
-      animation: sig-popover-in 120ms ease-out;
-    }
-  }
-
-  @keyframes sig-popover-in {
-    from {
-      opacity: 0;
-      translate: 0 -4px;
-    }
   }
 
   .sig-popover-body {

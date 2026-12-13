@@ -336,6 +336,16 @@ export interface PageSectionEntry {
   view?: ViewBlockConfig
   /** FR-CANVAS-235, FR-MAP-026: persisted canvas or map height in CSS pixels (stored in `map:fields`). */
   height?: number
+  /** FR-MAP-038–043, FR-COLLAB-091: persisted map display configuration (stored in `map:fields`). */
+  basemap?: 'standard' | 'minimal' | 'detailed' | 'satellite' | 'topo'
+  mapTheme?: 'auto' | 'light' | 'dark'
+  projection?: 'mercator' | 'globe'
+  labels?: boolean
+  buildings3d?: boolean
+  terrain?: boolean
+  tilt3d?: boolean
+  pinLabels?: boolean
+  scale?: 'none' | 'metric' | 'imperial'
   image?: ImageBlockConfig
   link?: LinkBlockConfig
   poll?: PollBlockConfig

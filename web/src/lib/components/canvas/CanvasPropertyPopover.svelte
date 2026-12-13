@@ -12,6 +12,7 @@
 </script>
 
 <script lang="ts">
+  import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import type { IconName } from '@/lib/components/common/icons'
   import {
@@ -767,16 +768,22 @@
 {/snippet}
 
 {#if actionsOpen && menu}
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-  <div
-    bind:this={menuEl}
+  {@const surfaceRect = getSurface()?.getBoundingClientRect()}
+  <FloatingMenu
+    bind:element={menuEl}
     class="canvas-menu floating"
-    role="menu"
-    tabindex="-1"
-    aria-label="Object actions"
-    style:left={`${menu.x}px`}
-    style:top={`${menu.y}px`}
-    use:keepInside={menu}
+    point={{
+      x: (surfaceRect?.left ?? 0) + menu.x,
+      y: (surfaceRect?.top ?? 0) + menu.y,
+    }}
+    placement="bottom-start"
+    mode="menu"
+    initialFocus="container"
+    restoreFocus="escape"
+    returnFocusTo={() => getSurface()}
+    ariaLabel="Object actions"
+    blockContextMenu
+    onclose={() => onClosePanel()}
   >
     {#if menuDot !== null}
       <button
@@ -876,7 +883,7 @@
       <span>Delete</span>
       <kbd>Del</kbd>
     </button>
-  </div>
+  </FloatingMenu>
 {/if}
 
 {#if canWrite && (menuOpen || ((shapeTool || tool === 'arrow') && !nextPanelCollapsed))}

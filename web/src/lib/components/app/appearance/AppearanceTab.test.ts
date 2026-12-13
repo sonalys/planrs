@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/svelte'
+import { fireEvent, render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -447,5 +447,49 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
         }),
       }),
     )
+  })
+
+  // DR-0108, FR-THEME-035, FR-THEME-001
+  it('renders inline Default options with accent presets, continuous hue slider, surface tint, corners, and layout, and resets cleanly', async () => {
+    const user = userEvent.setup()
+    render(AppearanceTab, { isAdmin: false, online: true })
+
+    // Built-in Default is active -> "Default options" renders inline automatically.
+    expect(screen.getByRole('heading', { name: 'Default options' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Emerald' })).toBeVisible()
+    const hueSlider = screen.getByLabelText('Accent color hue') as HTMLInputElement
+    expect(hueSlider).toHaveAttribute('min', '0')
+    expect(hueSlider).toHaveAttribute('max', '360')
+
+    // Picking an accent preset persists under theme_options.default and compiles CSS.
+    await user.click(screen.getByRole('button', { name: 'Emerald' }))
+    expect(themesApi.updateMyAppearance).toHaveBeenLastCalledWith({
+      theme_options: { default: { accent: 'emerald' } },
+    })
+
+    // Scrubbing the hue slider previews live, then commits hue:<deg> on change.
+    await fireEvent.input(hueSlider, { target: { value: '285' } })
+    expect(themeState.previewing).toBe(true)
+    await fireEvent.change(hueSlider, { target: { value: '285' } })
+    expect(themeState.previewing).toBe(false)
+    expect(themesApi.updateMyAppearance).toHaveBeenLastCalledWith({
+      theme_options: { default: { accent: 'hue:285' } },
+    })
+
+    // Picking a surface tint and floating layout updates Default options.
+    await user.click(screen.getByRole('button', { name: 'Subtle tint' }))
+    expect(themesApi.updateMyAppearance).toHaveBeenLastCalledWith({
+      theme_options: {
+        default: { accent: 'hue:285', surface_tint: 'subtle' },
+      },
+    })
+
+    // Reset clears theme_options.default back to clean defaults.
+    await user.click(
+      screen.getByRole('button', { name: 'Reset theme options' }),
+    )
+    expect(themesApi.updateMyAppearance).toHaveBeenLastCalledWith({
+      theme_options: {},
+    })
   })
 })
