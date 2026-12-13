@@ -8,7 +8,7 @@
   interface Props {
     ariaLabel: string
     position: (node: HTMLElement) => PositionCleanup | undefined
-    onclose: () => void
+    onclose: (reason?: 'escape' | 'blur') => void
     keepFocus?: string[]
     unpublished?: boolean
     class?: string
@@ -68,7 +68,7 @@
     if (next && event.currentTarget instanceof Node) {
       if (event.currentTarget.contains(next)) return
       if (keepsFocus(next)) return
-      onclose()
+      onclose('blur')
       return
     }
     // A control inside the panel can be replaced while the panel stays open,
@@ -86,7 +86,7 @@
         lastFocused = null
         return
       }
-      onclose()
+      onclose('blur')
     }, 0)
   }
 
@@ -111,7 +111,7 @@
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
-      onclose()
+      onclose('escape')
     }
   }}
 >

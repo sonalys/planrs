@@ -384,4 +384,48 @@ describe('design tokens and color contrast', () => {
       expect(rootBlock, `missing ${token} on :root`).toContain(`${token}:`)
     }
   })
+
+  // FR-THEME-036, FR-ASSISTIVE-025
+  it('uses shared --popover-* material on hover action bars, floating table editors, and EmojiPicker without opaque --page overrides', () => {
+    const linkBlockCss = readFileSync(
+      resolve('src/styles/link-block.css'),
+      'utf8',
+    )
+    const tableCss = readFileSync(resolve('src/styles/table.css'), 'utf8')
+    const overlaysCss = readFileSync(resolve('src/styles/overlays.css'), 'utf8')
+
+    expect(linkBlockCss).toMatch(
+      /\.link-card-actions\s*\{[^}]*background:\s*var\(--popover-bg\);[^}]*backdrop-filter:\s*var\(--popover-backdrop\);/,
+    )
+    expect(tableCss).toMatch(
+      /\.table-cell-editor\.floating\s*\{[^}]*background:\s*var\(--popover-bg\);[^}]*backdrop-filter:\s*var\(--popover-backdrop\);/,
+    )
+    expect(overlaysCss).toMatch(
+      /\.emoji-picker-popover emoji-picker\s*\{[^}]*--background:\s*transparent;/,
+    )
+    expect(overlaysCss).toMatch(
+      /\.emoji-picker-footer\s*\{[^}]*background:\s*transparent;/,
+    )
+    expect(canvasCss).not.toMatch(/^\.canvas-menu\s*\{/m)
+  })
+
+  // FR-ASSISTIVE-026
+  it('defines concentric menu and toolbar end-radius tokens and applies inset focus rings on shared menus', () => {
+    const dialogsMenusCss = readFileSync(
+      resolve('src/styles/dialogs-menus.css'),
+      'utf8',
+    )
+    expect(tokensCss).toContain('--radius-menu-end:')
+    expect(tokensCss).toContain('--radius-menu-end-md:')
+    expect(tokensCss).toContain('--radius-strip-end:')
+    expect(dialogsMenusCss).toContain(
+      'border-start-start-radius: var(--radius-menu-end);',
+    )
+    expect(dialogsMenusCss).toContain(
+      'border-end-start-radius: var(--radius-menu-end);',
+    )
+    expect(dialogsMenusCss).toContain(
+      'outline-offset: calc(-1 * var(--focus-ring-width));',
+    )
+  })
 })

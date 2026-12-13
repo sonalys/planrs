@@ -138,6 +138,30 @@ share dialog loads and saves) and
   restoring focus to the opener), and `Tab` in menu mode, provides arrow-key /
   `Home` / `End` menu navigation and pointer hover-focus sync, and renders with
   the shared `--popover-*` surface tokens (`FR-ASSISTIVE-022`).
+- **FR-ASSISTIVE-024** When a secondary-button context menu (`contextmenu`)
+  opens a `FloatingMenu` while that secondary pointer press is still active,
+  the menu shall remain open after the pointer button is released until
+  explicitly dismissed or activated, while keyboard, touch, and synthetic opens
+  shall open immediately.
+- **FR-ASSISTIVE-025** When `EmojiPicker` opens from any trigger (page title,
+  sidebar, comments reaction button, or map pin), it shall remain visibly open
+  in the top layer (`:popover-open`) portaled to `document.body`, anchor to its
+  trigger element when provided so a second trigger press toggles it closed,
+  and render with the host `FloatingMenu`'s translucent `--popover-*` material
+  without an opaque inner page cover (while keeping floating shadow-DOM submenus
+  such as `.skintone-list` readable over the emoji grid).
+- **FR-ASSISTIVE-026** Items inside rounded vertical menus/listboxes
+  (`.context-menu`, `Select`, `SearchPicker`, autocomplete pickers) and
+  horizontal floating toolbars (`.canvas-toolbar`, `.map-toolbar`,
+  `.canvas-controls-island`, `ZoomControl`, `HistoryControls`,
+  `.rich-text-toolbar`, `.link-card-actions`) shall round only the outer corners
+  of their first and last entries concentrically with their container's
+  `border-radius` (`--radius-menu-end`, `--radius-menu-end-md`,
+  `--radius-strip-end`), keep middle entries square (`border-radius: 0`), draw
+  `:focus-visible` outlines inset inside each item so the background fill and
+  outline conform cleanly to the rounded end corners without clipping, and leave
+  balanced right-end breathing room for shortcut badges on trailing horizontal
+  toolbar buttons.
 
 ## Implementation notes
 
@@ -208,14 +232,23 @@ are verified in the running app, not in jsdom.
 - `FR-ASSISTIVE-022` — `designTokens.test.ts` and `tokens.css` / theme compiler
   tests verify `prefers-reduced-transparency: reduce` opaque surface fallbacks
   and `forced-colors: active` resets across built-in and themed surfaces.
-- `FR-ASSISTIVE-023` — `FloatingMenu.test.ts` and `FloatingMenu.browser.test.ts`
-  verify blur (`focusout`) dismissal, outside-press light dismiss, single-layer
-  Escape focus restoration, Tab closing, arrow/Home/End navigation, mouse
-  hover-focus sync, viewport-aware edge flipping and clamping, and `--popover-*`
-  surface tokens; `TableColumnMenu.test.ts`, `CanvasBlock.test.ts`,
-  `MapBlock.test.ts`, `Breadcrumb.test.ts`, `Sidebar.test.ts`,
-  `PresenceAvatars.test.ts`, `EmojiPicker.test.ts`, and `FlowCanvas.test.ts`
-  verify shared menu behavior across their surfaces.
+- `FR-ASSISTIVE-023`, `FR-ASSISTIVE-024`, `FR-ASSISTIVE-025`,
+  `FR-ASSISTIVE-026` — `FloatingMenu.test.ts`, `FloatingMenu.browser.test.ts`,
+  `CommentsBlock.browser.test.ts`, `CanvasBlock.browser.test.ts`,
+  `LinkPreviewCard.browser.test.ts`, `SearchPicker.browser.test.ts`,
+  `designTokens.test.ts`, and `Select.browser.test.ts` verify blur (`focusout`)
+  dismissal, outside-press light dismiss, secondary-button right-click
+  persistence past `pointerup` (and stuck-pointer recovery on unprevented native
+  context menus), single-layer Escape focus restoration, Tab closing,
+  arrow/Home/End navigation, mouse hover-focus sync, viewport-aware edge
+  flipping and clamping, visibly `:popover-open` portaled `EmojiPicker` anchored
+  to its trigger with translucent `--popover-*` surface material and opaque
+  `.skintone-list` submenu backing, concentric outer-end rounding with square
+  middle entries and inset `:focus-visible` outlines across menus/selects/toolbars,
+  and `--popover-*` surface tokens; `TableColumnMenu.test.ts`,
+  `CanvasBlock.test.ts`, `MapBlock.test.ts`, `Breadcrumb.test.ts`,
+  `Sidebar.test.ts`, `PresenceAvatars.test.ts`, `EmojiPicker.test.ts`, and
+  `FlowCanvas.test.ts` verify shared menu behavior across their surfaces.
 
 ## Out of scope
 

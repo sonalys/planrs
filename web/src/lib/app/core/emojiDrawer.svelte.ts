@@ -16,6 +16,7 @@ export type EmojiTarget =
 interface EmojiDrawerState {
   x: number
   y: number
+  anchor?: HTMLElement
   target: EmojiTarget
 }
 
@@ -88,6 +89,7 @@ export function createEmojiDrawer(): EmojiDrawer {
     target: EmojiTarget,
     trigger: HTMLElement | null,
     fallback: HTMLElement | null = null,
+    anchorElement: HTMLElement | null = null,
   ): void {
     opener = trigger
     fallbackOpener = fallback
@@ -98,6 +100,7 @@ export function createEmojiDrawer(): EmojiDrawer {
     open = {
       x: Math.max(PICKER_MARGIN, Math.min(x, maxX)),
       y: Math.max(PICKER_MARGIN, Math.min(y, maxY)),
+      ...(anchorElement ? { anchor: anchorElement } : {}),
       target,
     }
   }
@@ -121,7 +124,7 @@ export function createEmojiDrawer(): EmojiDrawer {
     fallback: HTMLElement | null = null,
   ): void {
     const rect = anchor.getBoundingClientRect()
-    openWithOpener(rect.left, rect.bottom + 8, target, anchor, fallback)
+    openWithOpener(rect.left, rect.bottom + 8, target, anchor, fallback, anchor)
   }
 
   return {

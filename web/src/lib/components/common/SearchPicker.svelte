@@ -109,7 +109,11 @@
     const bottom = boundaryRect?.bottom ?? window.innerHeight
     const below = bottom - rect.bottom - 10
     const above = rect.top - top - 10
-    dropUp = below < contentHeight && above > below
+    // FR-CANVAS-254: keep the listbox opening downward whenever comfortable
+    // vertical room exists (>= 140px) so it scrolls below the input instead of
+    // covering an enclosing popup form's title and description.
+    const minComfortableDown = Math.min(contentHeight, 140)
+    dropUp = below < minComfortableDown && above > below
     const available = dropUp ? above : below
     menuMaxHeight = Math.min(240, Math.max(0, available))
   }
@@ -224,7 +228,11 @@
     window.addEventListener('scroll', update, true)
     window.addEventListener('resize', update)
     void tick().then(update)
+    // FR-CANVAS-254: re-evaluate after the next frame in case an enclosing
+    // floating panel finishes measuring/moving after mount.
+    const frame = requestAnimationFrame(update)
     return () => {
+      cancelAnimationFrame(frame)
       window.removeEventListener('scroll', update, true)
       window.removeEventListener('resize', update)
     }
@@ -257,6 +265,9 @@
             event.preventDefault()
             event.stopPropagation()
             closePicker()
+            // Keep focus inside the owning popup so a second Escape dismisses
+            // the popup instead of dropping focus on document.body.
+            void tick().then(() => trigger?.focus())
           } else if (event.key === 'Enter') {
             const option = filtered[0]
             if (!option) return
@@ -412,9 +423,9 @@
 
   .search-picker-menu button {
     width: 100%;
-    padding: 7px 9px;
+    padding: 7px 10px;
     border: 0;
-    border-radius: 5px;
+    border-radius: 0;
     background: transparent;
     color: var(--text);
     font: inherit;
@@ -423,9 +434,24 @@
     cursor: pointer;
   }
 
+  .search-picker-menu button:first-child {
+    border-start-start-radius: var(--radius-menu-end-md, 5px);
+    border-start-end-radius: var(--radius-menu-end-md, 5px);
+  }
+
+  .search-picker-menu button:last-child {
+    border-end-start-radius: var(--radius-menu-end-md, 5px);
+    border-end-end-radius: var(--radius-menu-end-md, 5px);
+  }
+
   .search-picker-menu button:hover {
     background: var(--accent-soft);
     color: var(--accent);
+  }
+
+  .search-picker-menu button:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: calc(-1 * var(--focus-ring-width));
   }
 
   .search-picker-option-title,

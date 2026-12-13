@@ -247,10 +247,10 @@ button.property-link-toggle[aria-pressed="true"] {
   bottom: 4px;
 }
 
-/* FR-LINK-024–FR-LINK-027, FR-LINK-042: a writer's actions. They come after
-   the title link in the card, so they paint above its hit area and using one
-   never opens the link. The box itself takes no pointer; only its buttons
-   do, and only while they show.
+/* FR-LINK-024–FR-LINK-027, FR-LINK-042, FR-THEME-036: a writer's actions.
+   They come after the title link in the card, so they paint above its hit area
+   and using one never opens the link. The box itself takes no pointer; only
+   its buttons do, and only while they show.
 
    Where the pointer can hover (FR-LINK-024, FR-LINK-025), the actions sit in
    the card's bottom corner at the end of the line, where the short site line
@@ -263,10 +263,12 @@ button.property-link-toggle[aria-pressed="true"] {
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--page);
-  box-shadow: 0 1px 4px rgb(0 0 0 / 0.14);
+  border: 1px solid var(--popover-border);
+  border-radius: var(--radius-md);
+  background: var(--popover-bg);
+  backdrop-filter: var(--popover-backdrop);
+  -webkit-backdrop-filter: var(--popover-backdrop);
+  box-shadow: var(--popover-shadow);
   opacity: 0;
   pointer-events: none;
   transition: opacity 120ms ease;
@@ -302,6 +304,8 @@ button.property-link-toggle[aria-pressed="true"] {
     padding: 0;
     border: 0;
     background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
     opacity: 1;
     box-shadow: none;
   }
@@ -356,12 +360,17 @@ button.property-link-toggle[aria-pressed="true"] {
   border-inline-end: 1px solid var(--border);
 }
 
-/* Load preview, a text button. */
+/* Load preview, a text button, and shared end-rounding across hover actions. */
+.link-card-actions > button,
+.link-card-actions .link-copy-button,
+.link-card-actions .link-layout-choice button {
+  border-radius: 0;
+}
+
 .link-card-actions > button {
   min-block-size: 24px;
   padding: 2px 6px;
   border: 0;
-  border-radius: 4px;
   background: transparent;
   color: var(--muted);
   font: inherit;
@@ -371,6 +380,30 @@ button.property-link-toggle[aria-pressed="true"] {
   cursor: pointer;
 }
 
+.link-card-actions
+  > :nth-child(1 of button:not(.link-card-more), .link-layout-choice),
+.link-card-actions
+  > .link-layout-choice:nth-child(
+    1 of button:not(.link-card-more),
+    .link-layout-choice
+  )
+  > button:first-child {
+  border-start-start-radius: var(--radius-menu-end-md, 3px);
+  border-end-start-radius: var(--radius-menu-end-md, 3px);
+}
+
+.link-card-actions
+  > :nth-last-child(1 of button:not(.link-card-more), .link-layout-choice),
+.link-card-actions
+  > .link-layout-choice:nth-last-child(
+    1 of button:not(.link-card-more),
+    .link-layout-choice
+  )
+  > button:last-child {
+  border-start-end-radius: var(--radius-menu-end-md, 3px);
+  border-end-end-radius: var(--radius-menu-end-md, 3px);
+}
+
 @media (hover: hover) {
   .link-card-actions > button:hover {
     background: var(--hover);
@@ -378,9 +411,11 @@ button.property-link-toggle[aria-pressed="true"] {
   }
 }
 
-.link-card-actions > button:focus-visible {
+.link-card-actions > button:focus-visible,
+.link-card-actions .link-copy-button:focus-visible,
+.link-card-actions .link-layout-choice button:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline-offset: -2px;
 }
 
 /* FR-LINK-057: the Alignment button, an icon button among the actions that

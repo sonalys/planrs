@@ -47,14 +47,34 @@
     onLink,
   }: Props = $props()
 
-  const position = (node: HTMLElement) =>
-    floatAnchoredPanel(node, editor.anchor)
+  let panelAnchorHandle: ReturnType<typeof floatAnchoredPanel> | null = null
+  const position = (node: HTMLElement) => {
+    const handle = floatAnchoredPanel(node, editor.anchor)
+    panelAnchorHandle = handle
+    return {
+      destroy() {
+        if (panelAnchorHandle === handle) panelAnchorHandle = null
+        handle.destroy()
+      },
+    }
+  }
   const label = $derived(MAP_PROPERTY_LABELS[editor.property])
 
   const keepFocusSelectors: string[] = []
   $effect.pre(() => {
     keepFocusSelectors.splice(0, keepFocusSelectors.length, editor.anchor)
   })
+  $effect(() => {
+    panelAnchorHandle?.update(editor.anchor)
+  })
+
+  function handleClose(reason?: 'escape' | 'blur'): void {
+    const anchorEl = document.querySelector<HTMLElement>(editor.anchor)
+    onclose()
+    if (reason !== 'blur' && anchorEl?.isConnected) {
+      anchorEl.focus({ preventScroll: true })
+    }
+  }
 
   const emptyFieldsMessage = $derived.by(() => {
     if (editor.property === 'coordinates') {
@@ -79,7 +99,7 @@
   keepFocus={keepFocusSelectors}
   unpublished={editor.docId !== null}
   focusPanel
-  {onclose}
+  onclose={handleClose}
 >
   <p class="muted small canvas-link-title">
     {editor.objectId
@@ -129,7 +149,7 @@
         Unlink
       </button>
     {/if}
-    <button type="button" class="secondary small" onclick={onclose}>
+    <button type="button" class="secondary small" onclick={() => handleClose('escape')}>
       Cancel
     </button>
     <button

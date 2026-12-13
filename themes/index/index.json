@@ -41,10 +41,10 @@
         {
           "version": "1.0.0",
           "url": "apple-glass-1.0.0.planrstheme.json",
-          "sha256": "e26ff5376907a1e08e750e659a1ae55f3eef46baa8a1f640813ccbb489a3aef2",
-          "size": 24735,
+          "sha256": "42f1e213da09a907d10cac25f3d2198822a9fab8bb6e20479e3567079c5e8e82",
+          "size": 38160,
           "schema": "planrs:theme@1",
-          "signature": "tFU8lAXxefISEgNMS3IkRgLQzfNgmbw3KDBtRCTbaqGxg/ZeAu8hKaVhU46KziTHRN+Q+vltypEvIckeLi6RCQ=="
+          "signature": "CxXy3boLcaQaTUAoV7sxAQxsbMfQZl9PX57UvYUxx0GP+9jnGgf4R8wgAY+59QIfgUaQhnB81vlTIbezKtIHDA=="
         }
       ]
     }

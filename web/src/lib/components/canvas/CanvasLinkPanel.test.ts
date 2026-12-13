@@ -74,6 +74,42 @@ describe('CanvasLinkPanel', () => {
     const submit = screen.getByRole('button', { name: 'Link property' })
     expect((submit as HTMLButtonElement).disabled).toBe(true)
 
+    const panel = document.querySelector<HTMLElement>('.canvas-link-form')
+    if (!panel) throw new Error('missing canvas-link-form')
+    // FR-CANVAS-254: positioned synchronously below the active anchor on mount.
+    expect(panel.style.top).toBe('130px')
+
+    // FR-CANVAS-254: blurring to an outside element closes without hijacking focus back to anchor.
+    const outsideBtn = document.createElement('button')
+    outsideBtn.textContent = 'Outside control'
+    document.body.appendChild(outsideBtn)
+    const onBlurClose = vi.fn()
+    await rerender({
+      editor: {
+        objectId: OBJECT,
+        property: 'text_color',
+        anchor: '[data-canvas-link="text_color"]',
+        docId: PAGE,
+        path: '',
+        loading: false,
+        error: '',
+      },
+      pageOptions: [{ id: PAGE, title: 'Roadmap' }],
+      fieldOptions: [],
+      linked: false,
+      onclose: onBlurClose,
+      onChooseDoc: vi.fn(),
+      onChooseProperty: vi.fn(),
+      onUnlink: vi.fn(),
+      onLink,
+    })
+    const cancelBtn = screen.getByRole('button', { name: 'Cancel' })
+    cancelBtn.focus()
+    outsideBtn.focus()
+    expect(onBlurClose).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(outsideBtn)
+    outsideBtn.remove()
+
     await rerender({
       editor: {
         objectId: OBJECT,
@@ -96,6 +132,8 @@ describe('CanvasLinkPanel', () => {
     expect(screen.getByRole('status').textContent?.trim()).toBe(
       'This page has no text or colour properties compatible with Background.',
     )
+    // FR-CANVAS-254: switching target property re-anchors the form immediately.
+    await vi.waitFor(() => expect(panel.style.top).toBe('170px'))
 
     // With a compatible property selected, submitting invokes onLink and
     // unmounting while focused emits no warnings.

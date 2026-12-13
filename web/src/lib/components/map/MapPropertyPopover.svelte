@@ -6,7 +6,7 @@
 </script>
 
 <script lang="ts">
-  import type { Component } from 'svelte'
+  import { tick, type Component } from 'svelte'
   import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import type { IconName } from '@/lib/components/common/icons'
@@ -160,10 +160,11 @@
   let syncedCoords = $state('')
   let syncedPanelOpen = $state(false)
 
-  // Lazy EmojiPicker for custom emoji pin icons (FR-MAP-028).
+  // Lazy EmojiPicker for custom emoji pin icons (FR-MAP-028, FR-ASSISTIVE-025).
   type EmojiPickerProps = {
     x: number
     y: number
+    anchor?: HTMLElement | null
     showRemove?: boolean
     ariaLabel?: string
     onpick: (emoji: string) => void
@@ -173,9 +174,11 @@
   let emojiAnchor = $state<{
     x: number
     y: number
+    anchor: HTMLElement
     target: 'selection' | 'next'
   } | null>(null)
   let emojiTriggerEl: HTMLElement | null = null
+  let emojiClosing = false
   let emojiOpenToken = 0
 
   let menuEl = $state<HTMLDivElement | null>(null)
@@ -190,7 +193,7 @@
   let pinPreferredBlock = $state<'start' | 'end'>('end')
 
   export function isEmojiPickerOpen(): boolean {
-    return emojiAnchor !== null
+    return emojiAnchor !== null || emojiClosing
   }
 
   export function focusMenu(): void {
@@ -635,11 +638,24 @@
     }
   }
 
+  function closeEmojiPicker(restoreFocus = true): void {
+    emojiClosing = true
+    emojiAnchor = null
+    void tick().then(() => {
+      emojiClosing = false
+      if (restoreFocus) restoreEmojiFocus()
+    })
+  }
+
   async function openEmojiPicker(
     event: MouseEvent,
     target: 'selection' | 'next',
   ): Promise<void> {
     const button = event.currentTarget as HTMLElement
+    if (emojiAnchor && emojiAnchor.anchor === button) {
+      closeEmojiPicker(true)
+      return
+    }
     emojiTriggerEl = button
     const token = ++emojiOpenToken
     const rect = button.getBoundingClientRect()
@@ -653,19 +669,18 @@
     if (token !== emojiOpenToken) return
     if (target === 'selection' && !showSelectionPanel) return
     if (target === 'next' && !showNextStylePanel) return
-    emojiAnchor = { x, y, target }
+    emojiAnchor = { x, y, anchor: button, target }
   }
 
   function handlePickEmoji(emoji: string): void {
     const target = emojiAnchor?.target ?? 'selection'
-    emojiAnchor = null
     const nextIcon = emoji.trim() === '' ? 'pin' : emoji.trim()
+    closeEmojiPicker(true)
     if (target === 'next') {
       onApplyStyle({ pinIcon: nextIcon })
     } else {
       chooseIcon(nextIcon)
     }
-    restoreEmojiFocus()
   }
 
   function linkStatusNote(pin: MapPinObject): string | null {
@@ -1446,14 +1461,13 @@
 {/if}
 
 {#if emojiAnchor && EmojiPickerComponent}
+  {@const activeEmoji = emojiAnchor}
   <EmojiPickerComponent
-    x={emojiAnchor.x}
-    y={emojiAnchor.y}
+    x={activeEmoji.x}
+    y={activeEmoji.y}
+    anchor={activeEmoji.anchor}
     ariaLabel="Choose pin emoji"
     onpick={handlePickEmoji}
-    onclose={() => {
-      emojiAnchor = null
-      restoreEmojiFocus()
-    }}
+    onclose={() => closeEmojiPicker(true)}
   />
 {/if}

@@ -15,7 +15,10 @@ Implemented by: `crates/planrs-themes/`, `migrations/202612120004_themes.sql`,
 `src/adapters/memory/themes.rs`, `src/services/themes.rs`
 (`src/services/themes/{dto,store}.rs`), `src/controller/themes.rs`,
 `src/controller/router.rs`, `web/index.html`, `web/src/app.css`,
-`web/src/styles/tokens.css`, `web/src/lib/models/theme/`,
+`web/src/styles/tokens.css`, `web/src/styles/dialogs-menus.css`,
+`web/src/styles/overlays.css`, `web/src/styles/link-block.css`,
+`web/src/styles/table.css`, `web/src/styles/canvas.css`,
+`web/src/lib/models/theme/`,
 `web/src/lib/api/themes.ts`, `web/src/lib/app/core/theme.svelte.ts`,
 `web/src/lib/app/themes/themes.svelte.ts`,
 `web/src/lib/components/app/appearance/`,
@@ -216,6 +219,16 @@ Related specs: [`accessibility.spec.md`](../../web/src/lib/components/common/acc
   forked personal themes (`FR-THEME-031`), and emitting zero `@layer theme`
   overrides when all options are at their defaults so `FR-THEME-001` remains
   preserved verbatim.
+- **FR-THEME-036** In the shipped **Apple Glass** theme (`FR-THEME-033`), hover
+  menus, popovers, dialogs, and floating canvas islands (`--popover-bg`,
+  `--popover-border`, `--dialog-bg`, `--canvas-island`) shall carry frosted
+  translucency calibrated across the `frost` presets (`subtle`, `balanced`,
+  `rich`) and harmonize their glass tint with the active `wallpaper` and
+  `accent` options while preserving >= `4.5:1` WCAG contrast and opaque
+  `prefers-reduced-transparency` fallbacks (`FR-ASSISTIVE-022`); hover action
+  bars and floating editors (including `.link-card-actions`,
+  `.emoji-picker-popover`, and `.table-cell-editor.floating`) shall adopt the
+  shared `--popover-*` surface tokens.
 
 ## Non-functional requirements
 
@@ -242,11 +255,12 @@ Related specs: [`accessibility.spec.md`](../../web/src/lib/components/common/acc
 ## Acceptance criteria
 
 - `FR-THEME-003`, `FR-THEME-004`, `FR-THEME-011`, `FR-THEME-013`,
-  `FR-THEME-015`, `FR-THEME-033`, `FR-THEME-034`, `NFR-THEME-001` — `crates/planrs-themes`
+  `FR-THEME-015`, `FR-THEME-033`, `FR-THEME-034`, `FR-THEME-036`, `NFR-THEME-001` — `crates/planrs-themes`
   unit and integration tests covering `planrs:theme@1` parsing, CSS injection
   and external-URL rejection, SVG icon/wallpaper sanitization, WCAG contrast
   compositing, ed25519 signing/verification, SemVer update & compatibility
-  diffing, and verification of `themes/apple-glass/theme.json`,
+  diffing, and verification of `themes/apple-glass/theme.json` (including
+  wallpaper/accent/frost hover-menu tinting and translucency),
   `themes/index/index.json`, and `themes/published/index.json`.
 - `FR-THEME-010`–`016`, `FR-THEME-020`, `FR-THEME-021`, `NFR-THEME-003` —
   `src/controller/themes_tests.rs`, `src/main.rs` (`plugins_and_file_indexes_are_off_unless_turned_on`),
@@ -256,7 +270,7 @@ Related specs: [`accessibility.spec.md`](../../web/src/lib/components/common/acc
   admin-only 401/403 gating, member vs public catalog isolation, and synced
   `user_preferences` validation and fallback.
 - `FR-THEME-001`, `FR-THEME-002`, `FR-THEME-005`, `FR-THEME-022`,
-  `FR-THEME-030`–`035`, `NFR-THEME-001`, `NFR-THEME-002` —
+  `FR-THEME-030`–`036`, `NFR-THEME-001`, `NFR-THEME-002` —
   `web/src/lib/components/common/designTokens.test.ts`,
   `web/src/lib/models/canvas/canvasInks.test.ts`,
   `web/src/lib/models/theme/themeModel.test.ts`,

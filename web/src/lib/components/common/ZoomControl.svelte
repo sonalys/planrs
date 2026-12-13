@@ -113,7 +113,7 @@
     margin: 0;
     padding: 0 6px;
     border: 1px solid transparent;
-    border-radius: var(--radius-md, 6px);
+    border-radius: 0;
     background: transparent;
     color: var(--canvas-ink, var(--text));
     font: inherit;
@@ -122,6 +122,16 @@
     line-height: 1;
     white-space: nowrap;
     cursor: pointer;
+  }
+
+  .zoom-control-btn:first-child {
+    border-start-start-radius: var(--radius-strip-end, 4px);
+    border-end-start-radius: var(--radius-strip-end, 4px);
+  }
+
+  .zoom-control.is-island .zoom-control-btn:last-child {
+    border-start-end-radius: var(--radius-strip-end, 4px);
+    border-end-end-radius: var(--radius-strip-end, 4px);
   }
 
   .zoom-control-value {
@@ -141,7 +151,7 @@
 
   .zoom-control-btn:focus-visible {
     outline: 2px solid var(--canvas-accent, var(--accent));
-    outline-offset: 1px;
+    outline-offset: -2px;
   }
 
   @media (hover: hover) {

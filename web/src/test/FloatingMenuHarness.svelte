@@ -19,6 +19,7 @@
   }: Props = $props()
 
   let open = $state(false)
+  let contextPoint = $state<{ x: number; y: number } | null>(null)
   let trigger = $state<HTMLButtonElement | null>(null)
 </script>
 
@@ -30,7 +31,13 @@
     aria-haspopup="menu"
     aria-expanded={open}
     onclick={() => {
+      contextPoint = null
       open = !open
+    }}
+    oncontextmenu={(event) => {
+      event.preventDefault()
+      contextPoint = { x: event.clientX, y: event.clientY }
+      open = true
     }}
   >
     Open menu
@@ -38,12 +45,14 @@
   <button type="button">Outside control</button>
   {#if open}
     <FloatingMenu
-      anchor={trigger}
+      anchor={contextPoint ? null : trigger}
+      point={contextPoint}
       {placement}
       {initialFocus}
       ariaLabel="Demo actions"
       onclose={(reason) => {
         open = false
+        contextPoint = null
         onclose?.(reason)
       }}
     >

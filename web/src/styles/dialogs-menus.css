@@ -237,7 +237,7 @@
 }
 
 .context-menu-title {
-  padding: 5px 8px 6px;
+  padding: 5px 10px 6px;
   overflow: hidden;
   color: var(--muted);
   font-size: var(--text-xs);
@@ -252,9 +252,9 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 6px 8px;
+  padding: 6px 10px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 0;
   background: transparent;
   color: var(--text);
   font: inherit;
@@ -263,6 +263,46 @@
   text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
+}
+
+/* Shared concentric end-rounding + inset focus outline for all vertical
+   floating menus and autocomplete listboxes (DR-0106, FR-ASSISTIVE-023). */
+:is(
+    .context-menu,
+    .flow-compact-add-popover,
+    .reference-picker-list,
+    .reference-picker-table,
+    .mention-picker-list,
+    .slash-picker
+  )
+  :is(button, a):first-child {
+  border-start-start-radius: var(--radius-menu-end);
+  border-start-end-radius: var(--radius-menu-end);
+}
+
+:is(
+    .context-menu,
+    .flow-compact-add-popover,
+    .reference-picker-list,
+    .reference-picker-table,
+    .mention-picker-list,
+    .slash-picker
+  )
+  :is(button, a):last-child {
+  border-end-start-radius: var(--radius-menu-end);
+  border-end-end-radius: var(--radius-menu-end);
+}
+
+:is(
+    .context-menu,
+    .flow-compact-add-popover,
+    .reference-picker,
+    .mention-picker-list,
+    .slash-picker
+  )
+  :is(button, a):focus-visible:not(:disabled) {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: calc(-1 * var(--focus-ring-width));
 }
 
 .context-menu button > svg,

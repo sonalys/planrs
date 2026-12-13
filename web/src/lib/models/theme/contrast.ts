@@ -43,6 +43,9 @@ export function contrastRatio(a: Rgba, b: Rgba): number {
 
 export function parseRgba(raw: string): Rgba | null {
   const s = raw.trim()
+  if (s.toLowerCase() === 'transparent') {
+    return { r: 0, g: 0, b: 0, a: 0 }
+  }
   if (s.startsWith('#')) {
     const hex = s.slice(1)
     if (hex.length === 3 || hex.length === 4) {
@@ -203,40 +206,125 @@ function rgbaToHex(c: Rgba): string {
   return `#${byte(c.r)}${byte(c.g)}${byte(c.b)}`
 }
 
+function splitTopLevelCommas(input: string): string[] | null {
+  const parts: string[] = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i]
+    if (ch === '(') {
+      depth += 1
+    } else if (ch === ')') {
+      depth -= 1
+      if (depth < 0) return null
+    } else if (ch === ',' && depth === 0) {
+      parts.push(input.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  if (depth !== 0) return null
+  parts.push(input.slice(start).trim())
+  return parts
+}
+
+function parseMixComponent(arg: string): [string, number | null] | null {
+  const trimmed = arg.trim()
+  if (!trimmed) return null
+  let depth = 0
+  let lastWs = -1
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i]
+    if (ch === '(') depth += 1
+    else if (ch === ')') {
+      depth -= 1
+      if (depth < 0) return null
+    } else if (/\s/.test(ch) && depth === 0) {
+      lastWs = i
+    }
+  }
+  if (lastWs !== -1) {
+    const tail = trimmed.slice(lastWs).trim()
+    if (tail.endsWith('%')) {
+      const pct = Number(tail.slice(0, -1))
+      if (Number.isFinite(pct) && pct >= 0 && pct <= 100) {
+        return [trimmed.slice(0, lastWs).trim(), pct]
+      }
+    }
+  }
+  const firstWs = trimmed.search(/\s/)
+  if (firstWs !== -1) {
+    const head = trimmed.slice(0, firstWs).trim()
+    if (head.endsWith('%')) {
+      const pct = Number(head.slice(0, -1))
+      if (Number.isFinite(pct) && pct >= 0 && pct <= 100) {
+        return [trimmed.slice(firstWs).trim(), pct]
+      }
+    }
+  }
+  return [trimmed, null]
+}
+
 function resolveColorValue(
   raw: string,
   tokens: Record<string, string>,
   defaults: Record<string, string>,
   depth = 0,
 ): Rgba | null {
-  if (depth > 4) return null
+  if (depth > 8) return null
   const s = raw.trim()
   if (!s) return null
   if (s.startsWith('var(') && s.endsWith(')')) {
-    const target = s.slice(4, -1).split(',')[0]?.trim()
-    if (!target) return null
-    return resolveColor(tokens, defaults, target, depth + 1)
-  }
-  const mixMatch =
-    /^color-mix\(\s*in\s+oklab\s*,\s*([^,]+?)\s+([0-9]+(?:\.[0-9]+)?)%\s*,\s*([^,)]+?)\s*\)$/i.exec(
-      s,
-    )
-  if (mixMatch) {
-    const first = resolveColorValue(mixMatch[1], tokens, defaults, depth + 1)
-    const pct = Number(mixMatch[2])
-    const second = resolveColorValue(mixMatch[3], tokens, defaults, depth + 1)
-    if (!first || !second || !Number.isFinite(pct) || pct < 0 || pct > 100) {
-      return null
+    const parts = splitTopLevelCommas(s.slice(4, -1))
+    if (!parts || parts.length === 0) return null
+    const target = parts[0]?.trim()
+    if (target) {
+      const resolved = resolveColor(tokens, defaults, target, depth + 1)
+      if (resolved) return resolved
     }
-    const w = pct / 100
-    const [L1, a1, b1] = rgbaToOklab(first)
-    const [L2, a2, b2] = rgbaToOklab(second)
-    return oklabToRgba(
-      L1 * w + L2 * (1 - w),
-      a1 * w + a2 * (1 - w),
-      b1 * w + b2 * (1 - w),
-      first.a * w + second.a * (1 - w),
-    )
+    if (parts.length > 1) {
+      return resolveColorValue(parts[1], tokens, defaults, depth + 1)
+    }
+    return null
+  }
+  if (s.toLowerCase().startsWith('color-mix(') && s.endsWith(')')) {
+    const parts = splitTopLevelCommas(s.slice(10, -1))
+    if (!parts || parts.length !== 3) return null
+    const space = parts[0].trim().toLowerCase().split(/\s+/)
+    if (space.length !== 2 || space[0] !== 'in') return null
+    const comp1 = parseMixComponent(parts[1])
+    const comp2 = parseMixComponent(parts[2])
+    if (!comp1 || !comp2) return null
+    const first = resolveColorValue(comp1[0], tokens, defaults, depth + 1)
+    const second = resolveColorValue(comp2[0], tokens, defaults, depth + 1)
+    if (!first || !second) return null
+    const p1 = comp1[1] ?? (comp2[1] !== null ? 100 - comp2[1] : 50)
+    const p2 = comp2[1] ?? (comp1[1] !== null ? 100 - comp1[1] : 50)
+    const sum = p1 + p2
+    if (sum <= 0) return null
+    const alphaMult = sum < 100 ? sum / 100 : 1
+    const w1 = p1 / sum
+    const w2 = p2 / sum
+    if (space[1] === 'srgb') {
+      const a = first.a * w1 + second.a * w2
+      if (a <= 0) return { r: 0, g: 0, b: 0, a: 0 }
+      return {
+        r: Math.min(1, Math.max(0, (first.r * first.a * w1 + second.r * second.a * w2) / a)),
+        g: Math.min(1, Math.max(0, (first.g * first.a * w1 + second.g * second.a * w2) / a)),
+        b: Math.min(1, Math.max(0, (first.b * first.a * w1 + second.b * second.a * w2) / a)),
+        a: Math.min(1, Math.max(0, a * alphaMult)),
+      }
+    }
+    if (space[1] === 'oklab') {
+      const [L1, a1, b1] = rgbaToOklab(first)
+      const [L2, a2, b2] = rgbaToOklab(second)
+      return oklabToRgba(
+        L1 * w1 + L2 * w2,
+        a1 * w1 + a2 * w2,
+        b1 * w1 + b2 * w2,
+        (first.a * w1 + second.a * w2) * alphaMult,
+      )
+    }
+    return null
   }
   return parseRgba(s)
 }
@@ -247,10 +335,23 @@ function resolveColor(
   name: string,
   depth = 0,
 ): Rgba | null {
-  if (depth > 4) return null
+  if (depth > 8) return null
   const raw = (tokens[name] ?? defaults[name])?.trim()
   if (!raw) return null
   return resolveColorValue(raw, tokens, defaults, depth)
+}
+
+/**
+ * Resolves a theme color token (including `var(...)`, `transparent`, and nested
+ * `color-mix(in srgb|oklab, ...)`) against `tokens` and built-in scheme defaults.
+ */
+export function resolveThemeColor(
+  tokens: Record<string, string>,
+  scheme: ThemeScheme,
+  name: string,
+): Rgba | null {
+  const defaults = scheme === 'light' ? DEFAULT_LIGHT_PALETTE : DEFAULT_DARK_PALETTE
+  return resolveColor(tokens, defaults, name, 0)
 }
 
 /**
@@ -321,15 +422,19 @@ function auditTokensContrast(
       continue
     }
     const bgRaw =
-      resolveColor(tokens, defaults, bgName) ??
-      (opaqueName ? resolveColor(tokens, defaults, opaqueName) : null) ??
-      (bgName === '--main-bg' || bgName === '--popover-bg' || bgName === '--dialog-bg'
-        ? resolveColor(tokens, defaults, '--page')
-        : bgName === '--sidebar-bg'
-          ? resolveColor(tokens, defaults, '--sidebar')
-          : bgName === '--card-bg'
-            ? resolveColor(tokens, defaults, '--surface')
-            : null)
+      bgName in tokens
+        ? resolveColor(tokens, defaults, bgName)
+        : (resolveColor(tokens, defaults, bgName) ??
+          (opaqueName ? resolveColor(tokens, defaults, opaqueName) : null) ??
+          (bgName === '--main-bg' ||
+          bgName === '--popover-bg' ||
+          bgName === '--dialog-bg'
+            ? resolveColor(tokens, defaults, '--page')
+            : bgName === '--sidebar-bg'
+              ? resolveColor(tokens, defaults, '--sidebar')
+              : bgName === '--card-bg'
+                ? resolveColor(tokens, defaults, '--surface')
+                : null))
     if (!bgRaw) {
       if (bgName in tokens) {
         issues.push({

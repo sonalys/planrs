@@ -67,6 +67,34 @@ export interface FloatingCoords {
 const DEFAULT_MARGIN = 10
 const DEFAULT_GAP = 6
 
+/**
+ * Minimum viewport top coordinate that stays clear of a visible topbar
+ * (including floating-shell themes such as Apple Glass where `.topbar` sits
+ * inset below `--shell-padding`, FR-CANVAS-253).
+ */
+export function topbarMinTop(
+  viewportTop = 0,
+  margin = DEFAULT_MARGIN,
+  anchor?: HTMLElement | null,
+): number {
+  let minTop = viewportTop + margin
+  if (typeof document === 'undefined' || anchor?.closest('.topbar')) {
+    return minTop
+  }
+  const topbar = document.querySelector<HTMLElement>('.topbar')
+  const barRect = topbar?.getBoundingClientRect()
+  if (
+    barRect &&
+    barRect.height > 0 &&
+    barRect.bottom > viewportTop &&
+    barRect.top >= viewportTop - 4 &&
+    barRect.top <= viewportTop + 48
+  ) {
+    minTop = Math.max(minTop, Math.ceil(barRect.bottom) + 4)
+  }
+  return minTop
+}
+
 function readFloatingViewport(
   margin: number,
   avoidTopbar: boolean,
@@ -89,23 +117,7 @@ function readFloatingViewport(
     height = Math.max(0, bottom - top)
   }
 
-  let minTop = top + margin
-  if (
-    avoidTopbar &&
-    typeof document !== 'undefined' &&
-    !anchor?.closest('.topbar')
-  ) {
-    const topbar = document.querySelector<HTMLElement>('.topbar')
-    const barRect = topbar?.getBoundingClientRect()
-    if (
-      barRect &&
-      barRect.height > 0 &&
-      barRect.bottom > top &&
-      barRect.top <= top + 4
-    ) {
-      minTop = Math.max(minTop, Math.ceil(barRect.bottom) + 4)
-    }
-  }
+  const minTop = avoidTopbar ? topbarMinTop(top, margin, anchor) : top + margin
 
   return { left, top, width, height, minTop }
 }

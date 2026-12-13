@@ -516,3 +516,56 @@ describe('holding a link card', () => {
     }
   })
 })
+
+describe('link card action strip', () => {
+  // FR-ASSISTIVE-026
+  it('rounds only outer ends of .link-card-actions and keeps middle layout buttons square even while Alignment is open', async () => {
+    const { article } = await card(
+      { href: 'https://example.com/a', preview, align: 'center' },
+      520,
+      { onLayoutChange: vi.fn(), onAlignChange: vi.fn() },
+    )
+    const actions = article.querySelector<HTMLElement>('.link-card-actions')
+    const copyBtn = actions?.querySelector<HTMLButtonElement>('.link-copy-button')
+    const layoutBtns = [
+      ...(actions?.querySelectorAll<HTMLButtonElement>(
+        '.link-layout-choice button',
+      ) ?? []),
+    ]
+    const alignBtn = actions?.querySelector<HTMLButtonElement>('.link-align-toggle')
+    if (!copyBtn || layoutBtns.length < 2 || !alignBtn) {
+      throw new Error('missing link-card-actions controls')
+    }
+
+    const expectActionRadii = () => {
+      const copyStyle = getComputedStyle(copyBtn)
+      expect(parseFloat(copyStyle.borderTopLeftRadius)).toBeGreaterThan(0)
+      expect(parseFloat(copyStyle.borderBottomLeftRadius)).toBeGreaterThan(0)
+      expect(parseFloat(copyStyle.borderTopRightRadius)).toBe(0)
+      expect(parseFloat(copyStyle.borderBottomRightRadius)).toBe(0)
+
+      for (const btn of layoutBtns) {
+        const s = getComputedStyle(btn)
+        expect(parseFloat(s.borderTopLeftRadius)).toBe(0)
+        expect(parseFloat(s.borderTopRightRadius)).toBe(0)
+        expect(parseFloat(s.borderBottomLeftRadius)).toBe(0)
+        expect(parseFloat(s.borderBottomRightRadius)).toBe(0)
+      }
+
+      const alignStyle = getComputedStyle(alignBtn)
+      expect(parseFloat(alignStyle.borderTopLeftRadius)).toBe(0)
+      expect(parseFloat(alignStyle.borderBottomLeftRadius)).toBe(0)
+      expect(parseFloat(alignStyle.borderTopRightRadius)).toBeGreaterThan(0)
+      expect(parseFloat(alignStyle.borderBottomRightRadius)).toBeGreaterThan(0)
+    }
+
+    expectActionRadii()
+    // Browser harness emulates hover: none (where hover actions are hidden), so
+    // invoke the DOM click directly to mount .link-align-panel as a trailing child.
+    alignBtn.click()
+    await waitFor(() =>
+      expect(article.querySelector('.link-align-panel')).not.toBeNull(),
+    )
+    expectActionRadii()
+  })
+})

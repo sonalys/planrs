@@ -80,10 +80,18 @@ impl Rgba {
     }
 }
 
-/// Parses `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb(...)`, and `rgba(...)`.
+/// Parses `transparent`, `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb(...)`, and `rgba(...)`.
 #[must_use]
 pub fn parse_rgba(raw: &str) -> Option<Rgba> {
     let s = raw.trim();
+    if s.eq_ignore_ascii_case("transparent") {
+        return Some(Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        });
+    }
     if let Some(hex) = s.strip_prefix('#') {
         return parse_hex(hex);
     }
@@ -251,28 +259,175 @@ fn default_tokens(scheme: ThemeScheme) -> BTreeMap<&'static str, &'static str> {
     map
 }
 
+fn split_top_level_commas(input: &str) -> Option<Vec<&str>> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (idx, ch) in input.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.checked_sub(1)?;
+            }
+            ',' if depth == 0 => {
+                parts.push(input[start..idx].trim());
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    parts.push(input[start..].trim());
+    Some(parts)
+}
+
+fn parse_mix_component(arg: &str) -> Option<(&str, Option<f64>)> {
+    let trimmed = arg.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Check trailing `<number>%` outside parentheses.
+    let mut depth = 0usize;
+    let mut last_ws = None;
+    for (idx, ch) in trimmed.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.checked_sub(1)?,
+            c if c.is_ascii_whitespace() && depth == 0 => last_ws = Some(idx),
+            _ => {}
+        }
+    }
+    if let Some(ws) = last_ws {
+        let tail = trimmed[ws..].trim();
+        if let Some(num) = tail.strip_suffix('%')
+            && let Ok(pct) = num.parse::<f64>()
+            && pct.is_finite()
+            && (0.0..=100.0).contains(&pct)
+        {
+            return Some((trimmed[..ws].trim(), Some(pct)));
+        }
+    }
+    // Check leading `<number>%` followed by whitespace.
+    if let Some(ws) = trimmed.find(char::is_whitespace) {
+        let head = trimmed[..ws].trim();
+        if let Some(num) = head.strip_suffix('%')
+            && let Ok(pct) = num.parse::<f64>()
+            && pct.is_finite()
+            && (0.0..=100.0).contains(&pct)
+        {
+            return Some((trimmed[ws..].trim(), Some(pct)));
+        }
+    }
+    Some((trimmed, None))
+}
+
+fn resolve_color_expr(
+    raw: &str,
+    tokens: &BTreeMap<String, String>,
+    defaults: &BTreeMap<&'static str, &'static str>,
+    depth: usize,
+) -> Option<Rgba> {
+    if depth > 8 {
+        return None;
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(inner) = trimmed
+        .strip_prefix("var(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let parts = split_top_level_commas(inner)?;
+        let target = parts.first()?.trim();
+        if let Some(resolved) = resolve_color(tokens, defaults, target, depth + 1) {
+            return Some(resolved);
+        }
+        if let Some(fallback) = parts.get(1) {
+            return resolve_color_expr(fallback, tokens, defaults, depth + 1);
+        }
+        return None;
+    }
+    let lower_prefix = trimmed.get(..10).map(str::to_ascii_lowercase);
+    if lower_prefix.as_deref() == Some("color-mix(")
+        && let Some(inner) = trimmed.strip_suffix(')').map(|s| &s[10..])
+    {
+        let parts = split_top_level_commas(inner)?;
+        if parts.len() != 3 {
+            return None;
+        }
+        let space: Vec<String> = parts[0]
+            .split_whitespace()
+            .map(str::to_ascii_lowercase)
+            .collect();
+        if space.len() != 2 || space[0] != "in" || space[1] != "srgb" {
+            return None;
+        }
+        let (c1_expr, p1_opt) = parse_mix_component(parts[1])?;
+        let (c2_expr, p2_opt) = parse_mix_component(parts[2])?;
+        let c1 = resolve_color_expr(c1_expr, tokens, defaults, depth + 1)?;
+        let c2 = resolve_color_expr(c2_expr, tokens, defaults, depth + 1)?;
+        let (p1, p2) = match (p1_opt, p2_opt) {
+            (None, None) => (50.0, 50.0),
+            (Some(a), None) => (a, 100.0 - a),
+            (None, Some(b)) => (100.0 - b, b),
+            (Some(a), Some(b)) => (a, b),
+        };
+        let sum = p1 + p2;
+        if sum <= 0.0 {
+            return None;
+        }
+        let alpha_mult = if sum < 100.0 { sum / 100.0 } else { 1.0 };
+        let w1 = p1 / sum;
+        let w2 = p2 / sum;
+        let a = c1.a * w1 + c2.a * w2;
+        if a <= 0.0 {
+            return Some(Rgba {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            });
+        }
+        return Some(Rgba {
+            r: ((c1.r * c1.a * w1 + c2.r * c2.a * w2) / a).clamp(0.0, 1.0),
+            g: ((c1.g * c1.a * w1 + c2.g * c2.a * w2) / a).clamp(0.0, 1.0),
+            b: ((c1.b * c1.a * w1 + c2.b * c2.a * w2) / a).clamp(0.0, 1.0),
+            a: (a * alpha_mult).clamp(0.0, 1.0),
+        });
+    }
+    parse_rgba(trimmed)
+}
+
 fn resolve_color(
     tokens: &BTreeMap<String, String>,
     defaults: &BTreeMap<&'static str, &'static str>,
     name: &str,
     depth: usize,
 ) -> Option<Rgba> {
-    if depth > 4 {
+    if depth > 8 {
         return None;
     }
     let raw = tokens
         .get(name)
         .map(String::as_str)
         .or_else(|| defaults.get(name).copied())?;
-    let trimmed = raw.trim();
-    if let Some(inner) = trimmed
-        .strip_prefix("var(")
-        .and_then(|s| s.strip_suffix(')'))
-    {
-        let target = inner.split(',').next()?.trim();
-        return resolve_color(tokens, defaults, target, depth + 1);
-    }
-    parse_rgba(trimmed)
+    resolve_color_expr(raw, tokens, defaults, depth)
+}
+
+/// Resolves a CSS color token (including `var(...)`, `transparent`, and nested
+/// `color-mix(in srgb, ...)`) against `tokens` and the built-in `scheme`
+/// defaults (`FR-THEME-004`, `FR-THEME-036`).
+#[must_use]
+pub fn resolve_color_token(
+    tokens: &BTreeMap<String, String>,
+    scheme: ThemeScheme,
+    name: &str,
+) -> Option<Rgba> {
+    let defaults = default_tokens(scheme);
+    resolve_color(tokens, &defaults, name, 0)
 }
 
 /// Audits WCAG 2.1 contrast across every variant supported by `manifest`
@@ -348,16 +503,20 @@ fn audit_variant_tokens(
             }
             continue;
         };
-        let bg_raw = resolve_color(tokens, &defaults, bg_name, 0)
-            .or_else(|| opaque_name.and_then(|op| resolve_color(tokens, &defaults, op, 0)))
-            .or_else(|| match bg_name {
-                "--main-bg" | "--popover-bg" | "--dialog-bg" => {
-                    resolve_color(tokens, &defaults, "--page", 0)
-                }
-                "--sidebar-bg" => resolve_color(tokens, &defaults, "--sidebar", 0),
-                "--card-bg" => resolve_color(tokens, &defaults, "--surface", 0),
-                _ => None,
-            });
+        let bg_raw = if tokens.contains_key(bg_name) {
+            resolve_color(tokens, &defaults, bg_name, 0)
+        } else {
+            resolve_color(tokens, &defaults, bg_name, 0)
+                .or_else(|| opaque_name.and_then(|op| resolve_color(tokens, &defaults, op, 0)))
+                .or_else(|| match bg_name {
+                    "--main-bg" | "--popover-bg" | "--dialog-bg" => {
+                        resolve_color(tokens, &defaults, "--page", 0)
+                    }
+                    "--sidebar-bg" => resolve_color(tokens, &defaults, "--sidebar", 0),
+                    "--card-bg" => resolve_color(tokens, &defaults, "--surface", 0),
+                    _ => None,
+                })
+        };
         let Some(bg_raw) = bg_raw else {
             if tokens.contains_key(bg_name) {
                 issues.push(ContrastIssue {

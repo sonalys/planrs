@@ -16,7 +16,7 @@ const chromiumPath =
 export default defineConfig({
   plugins: [svelte()],
   optimizeDeps: {
-    include: ['katex'],
+    include: ['katex', 'emoji-picker-element/picker'],
     exclude: ['maplibre-gl'],
   },
   resolve: {

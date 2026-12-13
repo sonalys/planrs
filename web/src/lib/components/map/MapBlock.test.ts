@@ -1271,6 +1271,17 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       await waitFor(() =>
         expect(document.body.querySelector('.emoji-picker-popover')).not.toBeNull(),
       )
+      // FR-ASSISTIVE-025: second press on the map emoji trigger toggles it closed
+      // without dismissing the enclosing preset panel.
+      await fireEvent.click(emojiBtn)
+      await waitFor(() =>
+        expect(document.body.querySelector('.emoji-picker-portal')).toBeNull(),
+      )
+      expect(container.querySelector('.map-panel.tool-preset-panel')).not.toBeNull()
+      await fireEvent.click(emojiBtn)
+      await waitFor(() =>
+        expect(document.body.querySelector('.emoji-picker-popover')).not.toBeNull(),
+      )
       await fireEvent.pointerDown(outside)
       await waitFor(() =>
         expect(document.body.querySelector('.emoji-picker-portal')).toBeNull(),

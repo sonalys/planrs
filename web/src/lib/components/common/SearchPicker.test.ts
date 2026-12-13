@@ -73,13 +73,16 @@ describe('SearchPicker', () => {
     expect(onchange).toHaveBeenCalledWith(pages[2]?.id)
   })
 
-  it('closes when the user presses Escape', async () => {
+  it('closes when the user presses Escape and restores focus to the trigger', async () => {
     setup()
     await openPicker()
 
     await userEvent.keyboard('{Escape}')
 
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    expect(
+      await screen.findByRole('button', { name: 'Search pages' }),
+    ).toHaveFocus()
   })
 
   it('closes when the user taps outside the picker', async () => {

@@ -5,8 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
 import type { CanvasObject } from '@/lib/models/canvas/canvas'
 import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
-import { canvasObjectId, type CanvasObjectId } from '@/lib/models/ids'
+import { canvasObjectId, documentId, type CanvasObjectId } from '@/lib/models/ids'
 import CanvasBlock from './CanvasBlock.svelte'
+import CanvasLinkPanel from './CanvasLinkPanel.svelte'
 import CanvasLinkEmbed from '@/lib/components/app/canvas/CanvasLinkEmbed.svelte'
 
 /**
@@ -1044,6 +1045,318 @@ describe('CanvasBlock usability in Chromium', () => {
       canvasRoot.style.removeProperty('--popover-backdrop')
     } finally {
       outside.remove()
+    }
+  })
+
+  // FR-CANVAS-252, FR-CANVAS-253, FR-CANVAS-254
+  it('keeps right-click canvas menu open past pointerup, flips cleanly near viewport bottom, tracks live object bounds and topbar clearance, and opens CanvasLinkPanel SearchPicker downward', async () => {
+    await page.viewport(900, 680)
+    const topbar = document.createElement('header')
+    topbar.className = 'topbar'
+    topbar.style.cssText =
+      'position: fixed; top: 12px; left: 0; right: 0; height: 44px; z-index: 5;'
+    const spacer = document.createElement('div')
+    spacer.style.height = '320px'
+    document.body.prepend(topbar, spacer)
+
+    try {
+      block += 1
+      let currentObjects = [
+        shape(first, { x: 80, y: 240, width: 120, height: 60 }),
+      ]
+      const { container, rerender } = render(CanvasBlock, {
+        props: {
+          sectionId: `canvas-browser-${block}`,
+          objects: currentObjects,
+          height: 340,
+          canWrite: true,
+          oncreate: vi.fn(async () => null),
+          onchange: vi.fn(),
+          onremove: vi.fn(),
+          onduplicate: vi.fn(async () => []),
+          onlayer: vi.fn(),
+          onheight: vi.fn(),
+          onlink: vi.fn(),
+          onunlink: vi.fn(),
+          onpointer: vi.fn(),
+          onselection: vi.fn(),
+          onview: vi.fn(),
+          onexit: vi.fn(),
+          onvalue: vi.fn(),
+          oninsert: vi.fn(),
+        },
+      })
+
+      const surface = container.querySelector<HTMLElement>('.canvas-surface')
+      if (!surface) throw new Error('missing canvas surface')
+      const box = surface.getBoundingClientRect()
+      const rightX = Math.round(box.left + 130)
+      const rightY = Math.round(box.top + 270)
+
+      // FR-CANVAS-252: Real CDP right-button press + release on an object near
+      // the viewport bottom keeps `.canvas-menu` open (`:popover-open`) and
+      // flipped completely inside the viewport (not squished to ~65px).
+      const session = cdp() as unknown as {
+        send: (method: string, params: object) => Promise<unknown>
+      }
+      const clickPt = framePoint(rightX, rightY)
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        ...clickPt,
+        button: 'right',
+        buttons: 2,
+        clickCount: 1,
+      })
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        ...clickPt,
+        button: 'right',
+        buttons: 0,
+        clickCount: 1,
+      })
+
+      const ctxMenu = await vi.waitFor(() => {
+        const el = container.querySelector<HTMLElement>('.canvas-menu')
+        if (!el?.matches(':popover-open')) {
+          throw new Error('canvas context menu did not remain open')
+        }
+        return el
+      })
+      const ctxStyle = getComputedStyle(ctxMenu)
+      expect(ctxStyle.position).toBe('fixed')
+      const ctxRect = ctxMenu.getBoundingClientRect()
+      expect(ctxRect.height).toBeGreaterThanOrEqual(180)
+      expect(ctxRect.top).toBeGreaterThanOrEqual(0)
+      expect(ctxRect.bottom).toBeLessThanOrEqual(680)
+
+      // Pressing Escape on the open `.canvas-menu` dismisses and unmounts it.
+      await userEvent.keyboard('{Escape}')
+      await vi.waitFor(() => {
+        expect(container.querySelector('.canvas-menu')).toBeNull()
+      })
+
+      // Reopen via right-click and open Properties… from the persisted menu.
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        ...clickPt,
+        button: 'right',
+        buttons: 2,
+        clickCount: 1,
+      })
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        ...clickPt,
+        button: 'right',
+        buttons: 0,
+        clickCount: 1,
+      })
+      await vi.waitFor(() => {
+        const el = container.querySelector<HTMLElement>('.canvas-menu')
+        if (!el?.matches(':popover-open')) {
+          throw new Error('canvas context menu did not reopen')
+        }
+      })
+
+      // Click Properties… from the persisted right-click menu.
+      await userEvent.click(screen.getByRole('menuitem', { name: 'Properties…' }))
+      const propsPanel = await vi.waitFor(() => {
+        const el = container.querySelector<HTMLElement>('.canvas-panel.floating')
+        if (!el) throw new Error('missing properties panel')
+        return el
+      })
+      const initialRect = propsPanel.getBoundingClientRect()
+      // FR-CANVAS-253: stays below the live 56px Apple-Glass-like topbar (12 + 44 + 4 = 60).
+      expect(initialRect.top).toBeGreaterThanOrEqual(60)
+
+      // FR-ASSISTIVE-026: horizontal canvas toolbar rounds only first/last outer ends.
+      const tools = [
+        ...container.querySelectorAll<HTMLButtonElement>(
+          '.canvas-toolbar > .canvas-tool',
+        ),
+      ]
+      expect(tools.length).toBeGreaterThanOrEqual(3)
+      expect(
+        parseFloat(getComputedStyle(tools[0]).borderTopLeftRadius),
+      ).toBeGreaterThan(0)
+      expect(parseFloat(getComputedStyle(tools[0]).borderTopRightRadius)).toBe(0)
+      expect(parseFloat(getComputedStyle(tools[1]).borderTopLeftRadius)).toBe(0)
+      expect(parseFloat(getComputedStyle(tools[1]).borderTopRightRadius)).toBe(0)
+      expect(
+        parseFloat(
+          getComputedStyle(tools[tools.length - 1]).borderTopLeftRadius,
+        ),
+      ).toBe(0)
+      expect(
+        parseFloat(
+          getComputedStyle(tools[tools.length - 1]).borderTopRightRadius,
+        ),
+      ).toBeGreaterThan(0)
+
+      // Scroll the canvas up so the selected object sits near y = 0 behind the
+      // floating topbar (top: 12px, bottom: 56px) and verify Object Properties
+      // clamps below the topbar (top >= 60).
+      spacer.style.height = '0px'
+      currentObjects = [shape(first, { x: 80, y: 4, width: 120, height: 50 })]
+      await rerender({
+        sectionId: `canvas-browser-${block}`,
+        objects: currentObjects,
+        height: 340,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange: vi.fn(),
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+        oninsert: vi.fn(),
+      })
+      await vi.waitFor(() => {
+        expect(propsPanel.getBoundingClientRect().top).toBeGreaterThanOrEqual(60)
+      })
+      spacer.style.height = '320px'
+
+      // Moving the object updates Object Properties anchor live.
+      currentObjects = [shape(first, { x: 260, y: 240, width: 120, height: 60 })]
+      await rerender({
+        sectionId: `canvas-browser-${block}`,
+        objects: currentObjects,
+        height: 340,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange: vi.fn(),
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+        oninsert: vi.fn(),
+      })
+      await vi.waitFor(() => {
+        const movedRect = propsPanel.getBoundingClientRect()
+        expect(Math.abs(movedRect.left - initialRect.left)).toBeGreaterThan(80)
+      })
+
+      // FR-CANVAS-253: wide object where neither horizontal side fits places
+      // Object Properties above/below (clamping max-height when 160 <= room < height)
+      // instead of overlapping the object.
+      await page.viewport(560, 520)
+      spacer.style.height = '100px'
+      currentObjects = [shape(first, { x: 20, y: 120, width: 480, height: 80 })]
+      await rerender({
+        sectionId: `canvas-browser-${block}`,
+        objects: currentObjects,
+        height: 340,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange: vi.fn(),
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+        oninsert: vi.fn(),
+      })
+      await vi.waitFor(() => {
+        const wideObj = container
+          .querySelector<HTMLElement>(`[data-canvas-object="${first}"]`)
+          ?.getBoundingClientRect()
+        const panelRect = propsPanel.getBoundingClientRect()
+        if (!wideObj) throw new Error('missing wide object')
+        const clearAbove = panelRect.bottom <= wideObj.top + 2
+        const clearBelow = panelRect.top >= wideObj.bottom - 2
+        expect(clearAbove || clearBelow).toBe(true)
+        expect(panelRect.top).toBeGreaterThanOrEqual(60)
+        expect(panelRect.bottom).toBeLessThanOrEqual(520)
+      })
+
+      // FR-CANVAS-254: CanvasLinkPanel positions synchronously so auto-opened
+      // SearchPicker opens downward when room exists below.
+      await page.viewport(900, 680)
+      const anchorBtn = document.createElement('button')
+      anchorBtn.type = 'button'
+      anchorBtn.setAttribute('data-canvas-link', 'stroke')
+      // Place anchor in the lower half (~175px room below input) to verify
+      // SearchPicker still opens downward cleanly without covering the title.
+      anchorBtn.style.cssText = 'position: fixed; left: 160px; top: 410px; width: 24px; height: 24px;'
+      document.body.append(anchorBtn)
+      const pageA = documentId('0190a000-0000-7000-8000-00000000a101')
+      const pageB = documentId('0190a000-0000-7000-8000-00000000a102')
+      const onLinkClose = vi.fn()
+      const linkView = render(CanvasLinkPanel, {
+        props: {
+          editor: {
+            objectId: first,
+            property: 'stroke',
+            anchor: '[data-canvas-link="stroke"]',
+            docId: null,
+            path: '',
+            loading: false,
+            error: '',
+          },
+          pageOptions: [
+            { id: pageA, title: 'Alpha page' },
+            { id: pageB, title: 'Beta page' },
+          ],
+          fieldOptions: [],
+          linked: false,
+          onclose: onLinkClose,
+          onChooseDoc: vi.fn(),
+          onChooseProperty: vi.fn(),
+          onUnlink: vi.fn(),
+          onLink: vi.fn(),
+        },
+      })
+      try {
+        await vi.waitFor(() => {
+          const menu = linkView.container.querySelector<HTMLElement>(
+            '.search-picker-menu',
+          )
+          if (!menu) throw new Error('missing search picker menu')
+          expect(menu.classList.contains('drop-up')).toBe(false)
+          const input = linkView.container.querySelector<HTMLElement>(
+            '.search-picker-input',
+          )
+          expect(menu.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+            (input?.getBoundingClientRect().bottom ?? 0) - 1,
+          )
+        })
+        // 1st Escape closes SearchPicker keeping focus inside form; 2nd Escape closes CanvasLinkPanel.
+        await userEvent.keyboard('{Escape}')
+        await vi.waitFor(() => {
+          expect(linkView.container.querySelector('.search-picker-menu')).toBeNull()
+        })
+        expect(onLinkClose).not.toHaveBeenCalled()
+        await userEvent.keyboard('{Escape}')
+        await vi.waitFor(() => {
+          expect(onLinkClose).toHaveBeenCalledOnce()
+        })
+        expect(document.activeElement).toBe(anchorBtn)
+      } finally {
+        linkView.unmount()
+        anchorBtn.remove()
+      }
+    } finally {
+      topbar.remove()
+      spacer.remove()
     }
   })
 })

@@ -1088,6 +1088,19 @@ style panel for the selection, and zoom controls in a corner.
   the canvas root such as property link popups), the canvas shall clear its
   inner object selection so the selection rectangle and resize handles are not
   shown while the canvas is unfocused.
+- **FR-CANVAS-252** Canvas right-click context menus (`.canvas-menu`) shall
+  anchor at the pointer coordinates without canvas-edge pre-clamping or legacy
+  absolute-position/height overrides so they flip cleanly near viewport edges
+  with themed `--radius-lg` corners and remain open after releasing the right
+  mouse button (`FR-ASSISTIVE-024`).
+- **FR-CANVAS-253** Floating canvas Object Properties popups shall track live
+  selection geometry, viewport transforms, and live `.topbar` clearance (using
+  viewport edges when expanded full screen), placing above or below wide
+  selections when neither horizontal side fits cleanly.
+- **FR-CANVAS-254** When a canvas property link popup (`CanvasLinkPanel`) opens
+  or switches target properties, it shall position synchronously against its
+  active anchor and re-anchor when the target changes so its page search list
+  opens in the available viewport direction without overlapping the form title.
 
 ## Non-functional requirements
 
@@ -1622,16 +1635,22 @@ style panel for the selection, and zoom controls in a corner.
   and miniature previews; verified in the running app on the seeded gallery and
   feature-tour canvas view.
 - `FR-CANVAS-246`, `FR-CANVAS-247`, `FR-CANVAS-248`, `FR-CANVAS-249`,
-  `FR-CANVAS-250`, `FR-CANVAS-251` — `CanvasBlock.test.ts` and
-  `CanvasBlock.browser.test.ts`
+  `FR-CANVAS-250`, `FR-CANVAS-251`, `FR-CANVAS-252`, `FR-CANVAS-253`,
+  `FR-CANVAS-254` — `CanvasBlock.test.ts`, `CanvasBlock.browser.test.ts`, and
+  `CanvasLinkPanel.test.ts`
   verify that selecting a drawing tool once activates it with the last preset
   and keeps the style popup closed, pressing the already-active tool button a
   second time opens the style popup anchored below that toolbar button, pressing
   it again closes the popup keeping current settings, blurring or clicking
-  outside the canvas card dismisses open popups, the floating Object Properties
-  popup escapes `.canvas-root` with fixed positioning above bottom controls and
-  frosted popover material, manual viewport pan/zoom/fit closes open floating
-  menus, the unified bottom-left Zoom+Fit island (`Fit` button and `F` shortcut)
-  frames all canvas objects comfortably inside the viewport, and the toolbar,
-  Undo/Redo, and Fit button appear only while focused, entered, or expanded
-  while `ZoomControl` stays visible when unfocused.
+  outside the canvas card dismisses open popups, real right-click context menus
+  stay open past `pointerup` and flip cleanly at the viewport bottom with themed
+  corners, the floating Object Properties popup escapes `.canvas-root` with
+  fixed positioning above bottom controls and frosted popover material while
+  tracking live selection geometry, live `.topbar` clearance, and above/below
+  placement for wide selections, `CanvasLinkPanel` positions synchronously and
+  re-anchors on property switches so `SearchPicker` opens downward when room
+  allows, manual viewport pan/zoom/fit closes open floating menus, the unified
+  bottom-left Zoom+Fit island (`Fit` button and `F` shortcut) frames all canvas
+  objects comfortably inside the viewport, and the toolbar, Undo/Redo, and Fit
+  button appear only while focused, entered, or expanded while `ZoomControl`
+  stays visible when unfocused.

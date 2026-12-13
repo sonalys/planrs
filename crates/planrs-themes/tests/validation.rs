@@ -9,11 +9,11 @@ use planrs_themes::tokens::{find_token_spec, validate_color};
 use planrs_themes::version::SemVer;
 use planrs_themes::{
     ChangeSeverity, ContrastLevel, IndexTheme, IndexVersion, THEME_SCHEMA, ThemeIndex,
-    ThemeManifest, ThemeOption, ThemeOptionChoice, ThemeOptionKind, ThemeSchemes, ThemeVariant,
-    ThemeVariants, audit_theme_contrast, diff_theme_installation, generate_keypair,
-    key_fingerprint, parse_and_validate_theme, resolve_artifact_url, sha256_hex, sign_artifact,
-    validate_icon_data_uri, validate_manifest, validate_option_values, validate_token_value,
-    verify_artifact,
+    ThemeManifest, ThemeOption, ThemeOptionChoice, ThemeOptionKind, ThemeScheme, ThemeSchemes,
+    ThemeVariant, ThemeVariants, audit_theme_contrast, diff_theme_installation, generate_keypair,
+    key_fingerprint, parse_and_validate_theme, resolve_artifact_url, resolve_color_token,
+    sha256_hex, sign_artifact, validate_icon_data_uri, validate_manifest, validate_option_values,
+    validate_token_value, verify_artifact,
 };
 use serde_json::json;
 
@@ -474,7 +474,222 @@ fn apple_glass_reference_theme_and_store_indexes_are_valid_and_signed() {
                 "Apple Glass wallpaper {choice_val} dark missing {token}"
             );
         }
+        // FR-THEME-036: each wallpaper harmonizes hover-menu and island tints.
+        for token in ["--popover-bg", "--popover-bg-opaque", "--canvas-island"] {
+            assert!(
+                choice.light_tokens.contains_key(token),
+                "Apple Glass wallpaper {choice_val} light missing {token}"
+            );
+            assert!(
+                choice.dark_tokens.contains_key(token),
+                "Apple Glass wallpaper {choice_val} dark missing {token}"
+            );
+        }
     }
+
+    // FR-THEME-036: all 5 accents harmonize hover menus consistently; frost choices
+    // adjust --popover-backdrop blur and --popover-bg translucency monotonically;
+    // every (scheme × wallpaper × accent × frost) combination meets >= 4.5:1 WCAG AA.
+    let accent_opt = manifest
+        .options
+        .iter()
+        .find(|opt| opt.key == "accent")
+        .expect("Apple Glass accent option");
+    for choice_val in ["blue", "indigo", "rose", "emerald", "amber"] {
+        let choice = accent_opt
+            .choices
+            .iter()
+            .find(|c| c.value == choice_val)
+            .unwrap_or_else(|| panic!("missing accent choice {choice_val}"));
+        assert!(choice.light_tokens.contains_key("--popover-bg"));
+        assert!(choice.dark_tokens.contains_key("--popover-bg"));
+        assert!(choice.light_tokens.contains_key("--popover-border"));
+        assert!(choice.dark_tokens.contains_key("--popover-border"));
+    }
+    let frost_opt = manifest
+        .options
+        .iter()
+        .find(|opt| opt.key == "frost")
+        .expect("Apple Glass frost option");
+    for choice_val in ["subtle", "rich"] {
+        let choice = frost_opt
+            .choices
+            .iter()
+            .find(|c| c.value == choice_val)
+            .unwrap_or_else(|| panic!("missing frost choice {choice_val}"));
+        assert!(choice.tokens.contains_key("--popover-backdrop"));
+        assert!(choice.light_tokens.contains_key("--popover-bg"));
+        assert!(choice.dark_tokens.contains_key("--popover-bg"));
+        assert!(choice.light_tokens.contains_key("--canvas-island"));
+        assert!(choice.dark_tokens.contains_key("--canvas-island"));
+    }
+
+    let parse_blur_px = |raw: &str| -> f64 {
+        let after = raw
+            .split("blur(")
+            .nth(1)
+            .and_then(|s| s.split("px)").next())
+            .unwrap_or_else(|| panic!("missing blur(Npx) in {raw}"));
+        after.parse::<f64>().expect("numeric blur px")
+    };
+
+    for scheme in [ThemeScheme::Light, ThemeScheme::Dark] {
+        let base_tokens = &manifest.variant(scheme).expect("scheme variant").tokens;
+        for wp in &wallpaper_opt.choices {
+            for acc in &accent_opt.choices {
+                let mut frost_metrics: Vec<(&str, f64, f64)> = Vec::new();
+                for frost in &frost_opt.choices {
+                    let mut merged = base_tokens.clone();
+                    for choice in [wp, acc, frost] {
+                        for (k, v) in &choice.tokens {
+                            merged.insert(k.clone(), v.clone());
+                        }
+                        let scheme_map = match scheme {
+                            ThemeScheme::Light => &choice.light_tokens,
+                            ThemeScheme::Dark => &choice.dark_tokens,
+                        };
+                        for (k, v) in scheme_map {
+                            merged.insert(k.clone(), v.clone());
+                        }
+                    }
+
+                    let combo = format!(
+                        "{scheme:?} wp={} acc={} frost={}",
+                        wp.value, acc.value, frost.value
+                    );
+
+                    // Opaque fallbacks for prefers-reduced-transparency must be genuinely opaque.
+                    for opaque_tok in [
+                        "--sidebar-bg-opaque",
+                        "--topbar-bg-opaque",
+                        "--main-bg-opaque",
+                        "--card-bg-opaque",
+                        "--popover-bg-opaque",
+                        "--dialog-bg-opaque",
+                    ] {
+                        let c = resolve_color_token(&merged, scheme, opaque_tok)
+                            .unwrap_or_else(|| panic!("{combo}: unresolved {opaque_tok}"));
+                        assert!(
+                            (c.a - 1.0).abs() < 1e-6,
+                            "{combo}: {opaque_tok} must be opaque, got alpha={}",
+                            c.a
+                        );
+                    }
+
+                    let shell_bg = resolve_color_token(&merged, scheme, "--bg")
+                        .unwrap_or_else(|| panic!("{combo}: unresolved --bg"));
+                    let popover_raw = resolve_color_token(&merged, scheme, "--popover-bg")
+                        .unwrap_or_else(|| panic!("{combo}: unresolved --popover-bg"));
+                    let popover_op = resolve_color_token(&merged, scheme, "--popover-bg-opaque")
+                        .unwrap_or_else(|| panic!("{combo}: unresolved --popover-bg-opaque"));
+                    let popover_over_op = popover_raw.over(popover_op);
+                    let popover_over_bg = popover_raw.over(shell_bg);
+                    let sidebar_op = resolve_color_token(&merged, scheme, "--sidebar-bg-opaque")
+                        .unwrap_or_else(|| panic!("{combo}: unresolved --sidebar-bg-opaque"));
+                    let sidebar_raw = resolve_color_token(&merged, scheme, "--sidebar-bg")
+                        .unwrap_or_else(|| panic!("{combo}: unresolved --sidebar-bg"));
+                    let sidebar_over_bg = sidebar_raw.over(shell_bg);
+                    let surface = resolve_color_token(&merged, scheme, "--surface")
+                        .unwrap_or_else(|| panic!("{combo}: unresolved --surface"));
+                    let page = resolve_color_token(&merged, scheme, "--page")
+                        .unwrap_or_else(|| panic!("{combo}: unresolved --page"));
+                    let canvas_paper = resolve_color_token(&merged, scheme, "--canvas-paper")
+                        .unwrap_or_else(|| panic!("{combo}: unresolved --canvas-paper"));
+                    let island_raw = resolve_color_token(&merged, scheme, "--canvas-island")
+                        .unwrap_or_else(|| panic!("{combo}: unresolved --canvas-island"));
+                    let island_over_paper = island_raw.over(canvas_paper);
+
+                    let text = resolve_color_token(&merged, scheme, "--text").expect("--text");
+                    let muted = resolve_color_token(&merged, scheme, "--muted").expect("--muted");
+                    let accent =
+                        resolve_color_token(&merged, scheme, "--accent").expect("--accent");
+                    let on_accent =
+                        resolve_color_token(&merged, scheme, "--on-accent").expect("--on-accent");
+                    let canvas_ink =
+                        resolve_color_token(&merged, scheme, "--canvas-ink").expect("--canvas-ink");
+                    let canvas_muted = resolve_color_token(&merged, scheme, "--canvas-muted")
+                        .expect("--canvas-muted");
+
+                    let checks = [
+                        ("--text on popover(opaque)", text, popover_over_op),
+                        ("--text on popover(bg)", text, popover_over_bg),
+                        ("--text on popover-opaque", text, popover_op),
+                        ("--muted on popover(opaque)", muted, popover_over_op),
+                        ("--muted on popover(bg)", muted, popover_over_bg),
+                        ("--accent on popover(opaque)", accent, popover_over_op),
+                        ("--accent on popover(bg)", accent, popover_over_bg),
+                        ("--accent on popover-opaque", accent, popover_op),
+                        ("--accent on sidebar(bg)", accent, sidebar_over_bg),
+                        ("--accent on sidebar-opaque", accent, sidebar_op),
+                        ("--accent on surface", accent, surface),
+                        ("--accent on page", accent, page),
+                        ("--accent on bg", accent, shell_bg),
+                        ("--on-accent on accent", on_accent, accent),
+                        ("--canvas-ink on island", canvas_ink, island_over_paper),
+                        ("--canvas-muted on island", canvas_muted, island_over_paper),
+                    ];
+                    for (label, fg, bg) in checks {
+                        let ratio = fg.contrast_ratio(bg);
+                        assert!(ratio >= 4.5, "{combo}: {label} contrast {ratio:.2} < 4.50");
+                    }
+
+                    if scheme == ThemeScheme::Dark {
+                        let border = resolve_color_token(&merged, scheme, "--popover-border")
+                            .unwrap_or_else(|| panic!("{combo}: unresolved --popover-border"));
+                        assert!(
+                            border.a <= 0.30,
+                            "{combo}: dark --popover-border alpha {} too heavy",
+                            border.a
+                        );
+                    }
+
+                    let blur_px = parse_blur_px(
+                        merged
+                            .get("--popover-backdrop")
+                            .expect("--popover-backdrop"),
+                    );
+                    frost_metrics.push((frost.value.as_str(), blur_px, popover_raw.a));
+                }
+
+                // subtle < balanced < rich blur; subtle > balanced > rich opacity.
+                assert_eq!(frost_metrics.len(), 3);
+                assert!(
+                    frost_metrics[0].1 < frost_metrics[1].1
+                        && frost_metrics[1].1 < frost_metrics[2].1,
+                    "{scheme:?} {} {}: blur not monotonic: {frost_metrics:?}",
+                    wp.value,
+                    acc.value
+                );
+                assert!(
+                    frost_metrics[0].2 > frost_metrics[1].2
+                        && frost_metrics[1].2 > frost_metrics[2].2,
+                    "{scheme:?} {} {}: opacity not monotonic: {frost_metrics:?}",
+                    wp.value,
+                    acc.value
+                );
+            }
+        }
+    }
+}
+
+// FR-THEME-004, FR-THEME-036
+#[test]
+fn contrast_resolver_evaluates_nested_srgb_color_mix_and_transparent() {
+    let mut tokens = BTreeMap::new();
+    tokens.insert("--popover-bg-opaque".to_owned(), "#2c1628".to_owned());
+    tokens.insert("--accent".to_owned(), "#fb7185".to_owned());
+    tokens.insert(
+        "--popover-bg".to_owned(),
+        "color-mix(in srgb, color-mix(in srgb, var(--popover-bg-opaque) 90%, var(--accent)) 58%, transparent)"
+            .to_owned(),
+    );
+    let resolved = resolve_color_token(&tokens, ThemeScheme::Dark, "--popover-bg")
+        .expect("nested color-mix must resolve");
+    assert!((resolved.a - 0.58).abs() < 1e-6);
+    assert!(
+        (resolved.r - (0.9 * (f64::from(0x2c) / 255.0) + 0.1 * (f64::from(0xfb) / 255.0))).abs()
+            < 1e-4
+    );
 }
 
 // FR-THEME-034, NFR-THEME-001

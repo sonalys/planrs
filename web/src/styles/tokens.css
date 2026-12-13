@@ -48,6 +48,20 @@
     --radius-control: 5px;
     --radius-card: var(--radius-xl);
     --radius-dialog: var(--radius-xl);
+    /* Concentric outer-end radii for items inside rounded menus/listboxes
+       (4px padding + 1px border) and horizontal toolbar strips (3px padding + 1px border). */
+    --radius-menu-end: max(
+      min(var(--radius-lg), 4px),
+      calc(var(--radius-lg) - 5px)
+    );
+    --radius-menu-end-md: max(
+      min(var(--radius-md), 3px),
+      calc(var(--radius-md) - 5px)
+    );
+    --radius-strip-end: max(
+      min(var(--radius-lg), 4px),
+      calc(var(--radius-lg) - 4px)
+    );
     /* Semantic typography scale (rem, respecting root browser font-size). */
     --text-2xs: 0.625rem;
     --text-xs: 0.6875rem;

@@ -1117,10 +1117,15 @@
     const bounds = surface?.getBoundingClientRect()
     const width = bounds?.width ?? 0
     const boundsHeight = bounds?.height ?? 0
+    // FR-CANVAS-252: keep pointer coordinates anchored at the cursor so
+    // FloatingMenu flips and clamps cleanly against viewport edges.
     menu = {
       view: 'menu',
-      x: Math.max(8, Math.min(screen.x, width - 208)),
-      y: Math.max(8, Math.min(screen.y, boundsHeight - 60)),
+      x: width > 0 ? Math.max(0, Math.min(screen.x, width)) : Math.max(0, screen.x),
+      y:
+        boundsHeight > 0
+          ? Math.max(0, Math.min(screen.y, boundsHeight))
+          : Math.max(0, screen.y),
       ...(dot !== null && editedArrow?.points[dot]
         ? {
             dot: {
@@ -1261,7 +1266,7 @@
 
   function closePanel(event?: MouseEvent): void {
     event?.stopPropagation()
-    if (menuOpen) {
+    if (menu) {
       menu = null
     } else {
       nextPanelCollapsed = true
@@ -1809,6 +1814,9 @@
       {single}
       {selected}
       {selectedShapes}
+      {selectionBounds}
+      {viewport}
+      {expanded}
       {style}
       {barHeight}
       canRenameSingle={canRename(single)}

@@ -57,6 +57,102 @@
   const SUPPORTS_FOCUSGROUP =
     typeof HTMLElement !== 'undefined' &&
     'focusGroup' in HTMLElement.prototype
+
+  // FR-ASSISTIVE-024: Track in-flight secondary pointer presses (right click or
+  // macOS Ctrl+click). On Linux/macOS, `contextmenu` fires between `pointerdown`
+  // and `pointerup`; calling `showPopover()` on a `popover="auto"` menu before
+  // `pointerup` causes the browser's light-dismiss handler to close the menu on
+  // button release (modern-web-guidance `context-menu` guide).
+  let secondaryTrackingInstalled = false
+  let activeSecondaryPointerId: number | null = null
+  const secondaryReleaseCallbacks = new Set<() => void>()
+
+  function flushSecondaryRelease(): void {
+    activeSecondaryPointerId = null
+    if (secondaryReleaseCallbacks.size === 0) return
+    const callbacks = [...secondaryReleaseCallbacks]
+    secondaryReleaseCallbacks.clear()
+    // Defer one macrotask so the browser's `pointerup` default light-dismiss
+    // handler finishes before `showPopover()` promotes the popover.
+    setTimeout(() => {
+      for (const callback of callbacks) callback()
+    }, 0)
+  }
+
+  function ensureSecondaryPointerTracking(): void {
+    if (secondaryTrackingInstalled || typeof window === 'undefined') return
+    secondaryTrackingInstalled = true
+    window.addEventListener(
+      'pointerdown',
+      (event: PointerEvent) => {
+        if (event.button === 2 || (event.button === 0 && event.ctrlKey)) {
+          activeSecondaryPointerId = event.pointerId
+        } else if (
+          activeSecondaryPointerId !== null &&
+          (event.buttons & 2) === 0 &&
+          !event.ctrlKey
+        ) {
+          activeSecondaryPointerId = null
+        }
+      },
+      true,
+    )
+    const onRelease = (event: PointerEvent) => {
+      if (
+        activeSecondaryPointerId !== null &&
+        (event.pointerId === activeSecondaryPointerId || event.button === 2)
+      ) {
+        flushSecondaryRelease()
+      }
+    }
+    window.addEventListener('pointerup', onRelease, true)
+    window.addEventListener('pointercancel', onRelease, true)
+    window.addEventListener(
+      'pointermove',
+      (event: PointerEvent) => {
+        if (
+          activeSecondaryPointerId !== null &&
+          (event.buttons & 2) === 0 &&
+          !((event.buttons & 1) !== 0 && event.ctrlKey)
+        ) {
+          flushSecondaryRelease()
+        }
+      },
+      true,
+    )
+    // Native browser context menu swallows `pointerup`; clear state when no
+    // app listener prevented the default menu so future keyboard opens stay instant.
+    window.addEventListener('contextmenu', (event: MouseEvent) => {
+      if (!event.defaultPrevented && activeSecondaryPointerId !== null) {
+        flushSecondaryRelease()
+      }
+    })
+    window.addEventListener(
+      'keydown',
+      (event: KeyboardEvent) => {
+        if (
+          activeSecondaryPointerId !== null &&
+          event.key !== 'Control' &&
+          secondaryReleaseCallbacks.size === 0
+        ) {
+          activeSecondaryPointerId = null
+        }
+      },
+      true,
+    )
+    window.addEventListener('blur', () => {
+      if (activeSecondaryPointerId !== null) flushSecondaryRelease()
+    })
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden && activeSecondaryPointerId !== null) {
+          flushSecondaryRelease()
+        }
+      })
+    }
+  }
+
+  ensureSecondaryPointerTracking()
 </script>
 
 <script lang="ts">
@@ -501,31 +597,52 @@
     // so `offsetWidth`/`offsetHeight` are never zero on the opening frame.
     // Untrack positioning prop reads so coordinate updates use the refresh
     // effect instead of tearing down listeners or stealing focus.
+    let cancelled = false
+    let pendingSecondaryOpen: (() => void) | null = null
     const cssAnchored = untrack(() => prepareCssAnchor())
-    if (openedByNativeToggle) {
-      openedByNativeToggle = false
+
+    const finishOpen = () => {
+      if (cancelled || !isActive) return
+      if (openedByNativeToggle) {
+        openedByNativeToggle = false
+      } else {
+        showNativePopover()
+      }
+      if (!cssAnchored) {
+        untrack(() => setupJsPositioning())
+      }
+
+      const containerFocusTarget =
+        mode === 'menu' && menuGroupEl ? menuGroupEl : el
+      if (effectiveInitialFocus === 'first') {
+        const first = menuItems()[0]
+        if (first) first.focus({ preventScroll: true })
+        else containerFocusTarget.focus({ preventScroll: true })
+      } else if (effectiveInitialFocus === 'container') {
+        containerFocusTarget.focus({ preventScroll: true })
+      }
+
+      // Allow initial open focus transitions to settle before treating focusin
+      // outside as a blur dismissal.
+      queueMicrotask(() => {
+        if (!cancelled && isActive) readyForFocusClose = true
+      })
+    }
+
+    if (
+      usePopover &&
+      popoverMode === 'auto' &&
+      !openedByNativeToggle &&
+      activeSecondaryPointerId !== null
+    ) {
+      pendingSecondaryOpen = () => {
+        pendingSecondaryOpen = null
+        finishOpen()
+      }
+      secondaryReleaseCallbacks.add(pendingSecondaryOpen)
     } else {
-      showNativePopover()
+      finishOpen()
     }
-    if (!cssAnchored) {
-      untrack(() => setupJsPositioning())
-    }
-
-    const containerFocusTarget =
-      mode === 'menu' && menuGroupEl ? menuGroupEl : el
-    if (effectiveInitialFocus === 'first') {
-      const first = menuItems()[0]
-      if (first) first.focus({ preventScroll: true })
-      else containerFocusTarget.focus({ preventScroll: true })
-    } else if (effectiveInitialFocus === 'container') {
-      containerFocusTarget.focus({ preventScroll: true })
-    }
-
-    // Allow initial open focus transitions to settle before treating focusin
-    // outside as a blur dismissal.
-    queueMicrotask(() => {
-      if (isActive) readyForFocusClose = true
-    })
 
     const onPointerDown = (event: PointerEvent) => {
       if (!isActive || !closeOnOutsidePress) return
@@ -589,6 +706,11 @@
     document.addEventListener('focusin', onDocumentFocusIn, true)
 
     return () => {
+      cancelled = true
+      if (pendingSecondaryOpen) {
+        secondaryReleaseCallbacks.delete(pendingSecondaryOpen)
+        pendingSecondaryOpen = null
+      }
       isActive = false
       readyForFocusClose = false
       popFromStack()
