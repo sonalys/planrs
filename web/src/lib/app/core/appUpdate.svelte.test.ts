@@ -269,4 +269,34 @@ describe('appUpdate detector', () => {
     applyAppUpdate()
     expect(reload).toHaveBeenCalledOnce()
   })
+
+  // FR-SYNC-047, FR-NOTICE-021
+  it('leaves offline vite:preloadError unprevented and requests ENSURE_CACHED when online', () => {
+    const controller = new MockEventTarget()
+    installSwContainer(controller)
+    const fetchFn = vi.fn(async () => manifestResponse('build-1'))
+    stop = startAppUpdateWatcher({ buildVersion: 'build-1', fetchFn })
+
+    const registration = mockRegistration()
+    watchServiceWorkerRegistration(
+      registration as unknown as ServiceWorkerRegistration,
+    )
+    expect(controller.posted).toEqual([{ type: 'ENSURE_CACHED' }])
+
+    // Offline preload error must not preventDefault so lazy route recovery sees the rejection.
+    vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false)
+    const offlinePreload = new Event('vite:preloadError', { cancelable: true })
+    window.dispatchEvent(offlinePreload)
+    expect(offlinePreload.defaultPrevented).toBe(false)
+    expect(appUpdateState.available).toBe(false)
+    expect(fetchFn).not.toHaveBeenCalled()
+
+    // Returning online requests ENSURE_CACHED again to repair any missing assets.
+    vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true)
+    window.dispatchEvent(new Event('online'))
+    expect(controller.posted).toEqual([
+      { type: 'ENSURE_CACHED' },
+      { type: 'ENSURE_CACHED' },
+    ])
+  })
 })

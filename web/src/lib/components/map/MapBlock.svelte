@@ -1719,7 +1719,17 @@
     contextMenu = null
     unplacedMenuOpen = false
     displayMenuOpen = false
-    if (!expanded) entered = false
+    if (!expanded) {
+      entered = false
+      // FR-MAP-048: reset active toolbar tool to Select and cancel any pending
+      // link start when leaving an inline map card so returning with a click
+      // does not inadvertently place a pin or start a link.
+      if (tool !== 'select') tool = 'select'
+      if (linkStartPinId !== null || pointerScreenPos !== null) {
+        linkStartPinId = null
+        pointerScreenPos = null
+      }
+    }
   }
 
   // FR-MAP-037: leaving the map card dismisses open popups and clears entered state.
@@ -1756,8 +1766,9 @@
     }, 0)
   }
 
-  // FR-MAP-037: clicking anywhere outside the map card (including non-focusable
-  // page background) dismisses open popups and clears inline entered state.
+  // FR-MAP-037, FR-MAP-048: clicking anywhere outside the map card (including
+  // non-focusable page background) dismisses open popups, clears inline
+  // entered state, and resets the active toolbar tool to Select.
   $effect(() => {
     const hasOpenPopup =
       (isWritable &&
@@ -1767,7 +1778,7 @@
       contextMenu !== null ||
       unplacedMenuOpen ||
       displayMenuOpen
-    if (!hasOpenPopup && (!entered || expanded)) return
+    if (!hasOpenPopup && (expanded || (!entered && tool === 'select'))) return
     const handleOutsidePointerDown = (event: PointerEvent) => {
       const target = event.target
       if (target instanceof Node && cardEl?.contains(target)) return
@@ -2539,7 +2550,8 @@
     iconWrap.className = 'map-pin-glyph'
     const builtinIcon = builtinMapPinIconName(pin.icon)
     if (builtinIcon) {
-      iconWrap.append(createSvgIconElement(builtinIcon, 14))
+      // FR-MAP-049: size curated 16x16 pin icons to fill the 28px pin head legibly.
+      iconWrap.append(createSvgIconElement(builtinIcon, 20))
     } else {
       iconWrap.classList.add('is-emoji')
       iconWrap.textContent = pin.icon
@@ -3158,7 +3170,7 @@
                     {#if builtinMapPinIconName(pin.icon)}
                       <Icon
                         name={builtinMapPinIconName(pin.icon) ?? 'pin-dot'}
-                        size={13}
+                        size={16}
                       />
                     {:else}
                       <span>{pin.icon}</span>

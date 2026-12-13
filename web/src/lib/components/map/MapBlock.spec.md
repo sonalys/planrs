@@ -495,6 +495,21 @@ dynamically instead of persisting a single camera position.
   button; map toolbar, **Fit**, and **Layers** buttons displaying visible
   shortcut keycaps shall omit redundant shortcut suffixes from their `title`
   tooltips while preserving accessible labels and `aria-keyshortcuts`.
+- **FR-MAP-048** When focus leaves an inline (non-expanded) map card or the
+  user clicks outside the map card (excluding portaled overlays owned by the
+  map) and the toolbar hides (`FR-MAP-039`), the map shall reset its active
+  toolbar tool to **Select** (`select`) and cancel any in-progress pin link
+  start while preserving saved tool presets (`FR-MAP-037`), so clicking back
+  into the map does not inadvertently place a pin or start a link; while
+  expanded full screen (where the toolbar stays visible), the active tool shall
+  remain unchanged.
+- **FR-MAP-049** Inside each map pin's `28px` circular head (`.map-pin-head`),
+  curated vector pin icons and emoji glyphs shall render at a larger, clearly
+  legible scale (`20px` for `16×16` built-in vector pin icons with a refined
+  thinner stroke weight of `1.1` user units / ~`1.38px` rendered, and `18px`
+  for emoji glyphs, with proportional sizing in `.map-reader-badge` at `16px`
+  vector / `1.35` stroke / `14px` emoji) while remaining centered with clean
+  breathing room inside the circular head silhouette (`FR-MAP-028`).
 
 ## Out of scope
 
@@ -559,7 +574,7 @@ dynamically instead of persisting a single camera position.
   viewport pan/zoom/fit, projected SVG pin-to-pin link rendering, content-driven
   viewport bounds fitting, full-screen expand/collapse with `map.resize()` and
   layered `Escape` unwinding, and OSMF attribution behavior.
-- `FR-MAP-041`–`FR-MAP-047`, `FR-COLLAB-091` — `crates/planrs-crdt/src/tests/blocks.rs`,
+- `FR-MAP-041`–`FR-MAP-049`, `FR-COLLAB-091` — `crates/planrs-crdt/src/tests/blocks.rs`,
   `web/src/lib/collab/pageBlocks.test.ts`, `web/src/lib/collab/blocksInside.test.ts`,
   `web/src/lib/models/page/blockFields.test.ts`, `web/src/lib/editor/pageClipboard.test.ts`,
   `web/src/lib/models/map/map.test.ts`, `web/src/lib/app/map/map.svelte.test.ts`,
@@ -569,5 +584,7 @@ dynamically instead of persisting a single camera position.
   clipboard/duplication preservation, writer CRDT persistence vs reader ephemeral
   local override, basemap/satellite/hybrid/topo styles with provider attribution,
   globe projection with link occlusion, 3D tilt/compass reset, 3D buildings,
-  3D terrain DEM/hillshade, label/pin-label toggles, scale bar, and zero-network
-  offline isolation.
+  3D terrain DEM/hillshade, label/pin-label toggles, scale bar, zero-network
+  offline isolation, inline focus-loss/outside-click toolbar reset to Select
+  (clearing pending link starts while keeping presets and preserving expanded
+  tools), and larger centered vector and emoji pin icons inside `.map-pin-head`.

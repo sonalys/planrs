@@ -94,6 +94,20 @@ function detachRegistrationWatcher(): void {
   registrationCleanup = null
 }
 
+function requestServiceWorkerCacheCheck(): void {
+  if (
+    typeof navigator === 'undefined' ||
+    !('serviceWorker' in navigator) ||
+    navigator.onLine === false
+  ) {
+    return
+  }
+  const controller = navigator.serviceWorker.controller
+  if (controller && typeof controller.postMessage === 'function') {
+    controller.postMessage({ type: 'ENSURE_CACHED' })
+  }
+}
+
 /**
  * Attaches lifecycle listeners to a registered service worker so a waiting
  * replacement build surfaces the standing update notice (FR-NOTICE-021).
@@ -126,6 +140,9 @@ export function watchServiceWorkerRegistration(
     registration.removeEventListener('updatefound', onUpdateFound)
   }
   checkWaiting()
+  if (hasServiceWorkerController()) {
+    requestServiceWorkerCacheCheck()
+  }
 }
 
 /**
@@ -228,13 +245,17 @@ export function startAppUpdateWatcher(
     }
   }
   const onOnline = () => {
+    requestServiceWorkerCacheCheck()
     void checkForAppUpdate(true)
   }
   const onPreloadError = (event: Event) => {
+    // FR-SYNC-047: while offline, do not call `preventDefault()` because
+    // Vite's preload helper swallows prevented rejections as `undefined`,
+    // hiding offline chunk failures from lazy-route recovery UI.
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return
     // A missing hashed chunk after a deploy should offer Update cleanly
     // rather than stranding the open tab with an uncaught preload error.
     if (typeof event.preventDefault === 'function') event.preventDefault()
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return
     appUpdateState.available = true
     void checkForAppUpdate(true)
   }

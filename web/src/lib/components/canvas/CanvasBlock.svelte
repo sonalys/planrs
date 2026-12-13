@@ -574,6 +574,9 @@
     menu = null
     if (!expanded) {
       entered = false
+      // FR-CANVAS-256: reset active toolbar tool to Select when leaving an
+      // inline canvas card so returning with a click does not draw inadvertently.
+      if (tool !== 'select') tool = 'select'
       // FR-CANVAS-251: clear inner object selection when leaving an inline canvas card.
       if (selection.length > 0) selection = []
     }
@@ -609,14 +612,14 @@
     }, 0)
   }
 
-  // FR-CANVAS-247, FR-CANVAS-251: clicking anywhere outside the canvas card
-  // (including non-focusable page background) dismisses open popups and clears
-  // inner object selection immediately.
+  // FR-CANVAS-247, FR-CANVAS-251, FR-CANVAS-256: clicking anywhere outside the
+  // canvas card (including non-focusable page background) dismisses open
+  // popups, clears inline selection, and resets the active tool to Select.
   $effect(() => {
     const hasOpenPopup =
       (canWrite && !menuOpen && isPresetTool(tool) && !nextPanelCollapsed) ||
       menu !== null ||
-      (!expanded && selection.length > 0)
+      (!expanded && (entered || selection.length > 0 || tool !== 'select'))
     if (!hasOpenPopup) return
     const handleOutsidePointerDown = (event: PointerEvent) => {
       const target = event.target

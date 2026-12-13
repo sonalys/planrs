@@ -115,10 +115,12 @@ and popovers.
 - **FR-NOTICE-021** In production builds, the system shall detect a newer
   frontend build through a waiting service worker, a newer version in
   `/sw-assets.json` (checked when the tab becomes visible, when the browser
-  reconnects, periodically while visible, or on a Vite chunk preload error),
-  shall activate any waiting service worker and reload once when the member
-  activates **Update**, and shall keep the notice dismissed for that build
-  version until an even newer build arrives.
+  reconnects, periodically while visible, or on a Vite chunk preload error
+  while online; offline preload errors shall remain unprevented so lazy-route
+  error handling can recover, `FR-SYNC-047`), shall activate any waiting
+  service worker and reload once when the member activates **Update**, and
+  shall keep the notice dismissed for that build version until an even newer
+  build arrives.
 
 ### Assistive technology
 
@@ -175,12 +177,14 @@ and popovers.
   `editorError` is cleared.
 - `FR-NOTICE-021` — `web/src/lib/app/core/appUpdate.svelte.test.ts` covers waiting
   service worker detection, `/sw-assets.json` version checks (on visibility
-  with throttling, online reconnect, periodic polling, and `vite:preloadError`),
-  activating a waiting service worker via `SKIP_WAITING` with single-reload
-  guard and fallback timeout, and per-version dismissal that re-surfaces only
-  when a newer build version arrives. `web/src/lib/api/swAssets.test.ts` covers
-  service worker waiting behavior, `SKIP_WAITING` handling, manifest filtering,
-  pre-compression eligibility, and stale `/assets/*` cache pruning on activate.
+  with throttling, online reconnect, periodic polling, and online vs. offline
+  `vite:preloadError`), activating a waiting service worker via `SKIP_WAITING`
+  with single-reload guard and fallback timeout, and per-version dismissal that
+  re-surfaces only when a newer build version arrives.
+  `web/src/lib/api/swAssets.test.ts` covers service worker waiting behavior,
+  staged shell preservation until activation, `SKIP_WAITING` handling, manifest
+  filtering, pre-compression eligibility, and stale `/assets/*` cache pruning on
+  activate.
 - `FR-NOTICE-004`, `FR-NOTICE-006`–`FR-NOTICE-008`, `FR-NOTICE-013` —
   `web/src/lib/components/app/NoticeStack.browser.test.ts` renders the stack
   in a real browser and checks the bottom right corner, the surface against

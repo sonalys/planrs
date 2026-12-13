@@ -3797,7 +3797,8 @@ describe('canvas usability regressions', () => {
         }),
       ).toBeNull()
 
-      // Open preset popup, change preset, dismiss via outside click, reopen and verify preset kept.
+      // Open preset popup, change preset, dismiss via outside click, verify tool
+      // resets to Select (FR-CANVAS-256), then reactivate + reopen to verify preset kept.
       await fireEvent.click(rectBtn)
       await fireEvent.click(rectBtn)
       await fireEvent.click(
@@ -3809,6 +3810,13 @@ describe('canvas usability regressions', () => {
           name: 'Style of the next object',
         }),
       ).toBeNull()
+      expect(
+        within(container)
+          .getByRole('button', { name: 'Selection' })
+          .getAttribute('aria-pressed'),
+      ).toBe('true')
+      expect(rectBtn.getAttribute('aria-pressed')).toBe('false')
+      await fireEvent.click(rectBtn)
       await fireEvent.click(rectBtn)
       const panel = within(container).getByRole('group', {
         name: 'Style of the next object',
@@ -3820,13 +3828,14 @@ describe('canvas usability regressions', () => {
         }),
       ).toBeTruthy()
 
-      // Focusout to an outside node dismisses popup immediately.
+      // Focusout to an outside node dismisses popup and resets tool to Select immediately.
       await fireEvent.focusOut(panel, { relatedTarget: outside })
       expect(
         within(container).queryByRole('group', {
           name: 'Style of the next object',
         }),
       ).toBeNull()
+      expect(rectBtn.getAttribute('aria-pressed')).toBe('false')
 
       // Context menu (.canvas-menu) and Object properties editor dismiss on outside click.
       await fireEvent.contextMenu(surface, { clientX: 150, clientY: 130 })
@@ -4791,5 +4800,55 @@ describe('CanvasBlock pointermove and route performance', () => {
     await pointer('pointerup', 400, 90)
     await fireEvent.keyDown(surface, { key: 'Enter' })
     expect(document.activeElement).toBe(dictWrapper)
+  })
+
+  // FR-CANVAS-256
+  it('resets the active drawing tool to Select when an inline canvas loses focus or receives an outside click, while keeping the tool while expanded', async () => {
+    const outside = document.createElement('button')
+    outside.textContent = 'Outside canvas button'
+    document.body.append(outside)
+
+    try {
+      const { container, oncreate, pointer, surface } = setup({
+        objects: [shape(first, { x: 80, y: 120, width: 100, height: 60 })],
+      })
+      const selectBtn = within(container).getByRole('button', {
+        name: 'Selection',
+      })
+      const rectBtn = within(container).getByRole('button', {
+        name: 'Rectangle',
+      })
+      const expandBtn = within(container).getByRole('button', {
+        name: 'Expand canvas to full screen',
+      })
+
+      // 1st click selects Rectangle (preset panel stays closed); outside click resets to Select.
+      await fireEvent.click(rectBtn)
+      expect(rectBtn.getAttribute('aria-pressed')).toBe('true')
+      await fireEvent.pointerDown(outside)
+      expect(selectBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(rectBtn.getAttribute('aria-pressed')).toBe('false')
+
+      // Returning with a click on the canvas must NOT inadvertently create a rectangle.
+      await pointer('pointerdown', 280, 200)
+      await pointer('pointerup', 280, 200)
+      expect(oncreate).not.toHaveBeenCalled()
+
+      // Focus leaving to another element also resets a selected tool to Select.
+      await fireEvent.click(rectBtn)
+      expect(rectBtn.getAttribute('aria-pressed')).toBe('true')
+      await fireEvent.focusOut(surface, { relatedTarget: outside })
+      expect(selectBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(rectBtn.getAttribute('aria-pressed')).toBe('false')
+
+      // In full-screen expanded mode, the toolbar remains visible and keeps the active tool.
+      await fireEvent.click(expandBtn)
+      await fireEvent.click(rectBtn)
+      expect(rectBtn.getAttribute('aria-pressed')).toBe('true')
+      await fireEvent.focusOut(surface, { relatedTarget: outside })
+      expect(rectBtn.getAttribute('aria-pressed')).toBe('true')
+    } finally {
+      outside.remove()
+    }
   })
 })

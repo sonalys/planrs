@@ -4,6 +4,7 @@ import {
   settingsRouteHash,
   type SettingsTab,
 } from '@/lib/navigation/router'
+import { accessState } from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
 import { layoutState } from '@/lib/app/core/layout.svelte'
 import type { LifecycleBreadcrumb } from '@/lib/app/core/lifecycle'
@@ -149,7 +150,14 @@ export function setAppearanceRoute(
  * FR-NAV-023, FR-NAV-004).
  */
 export function getSettingsBreadcrumbs(): ReadonlyArray<LifecycleBreadcrumb> {
-  if (settingsState.settingsTab === 'user') {
+  const effectiveTab: SettingsTab =
+    accessState.accessControl !== null &&
+    !authState.isAdmin &&
+    (settingsState.settingsTab === 'users' ||
+      settingsState.settingsTab === 'plugins')
+      ? 'user'
+      : settingsState.settingsTab
+  if (effectiveTab === 'user') {
     return [
       {
         id: 'settings:user',
@@ -158,7 +166,7 @@ export function getSettingsBreadcrumbs(): ReadonlyArray<LifecycleBreadcrumb> {
       },
     ]
   }
-  if (settingsState.settingsTab === 'offline') {
+  if (effectiveTab === 'offline') {
     return [
       {
         id: 'settings:offline',
@@ -167,7 +175,7 @@ export function getSettingsBreadcrumbs(): ReadonlyArray<LifecycleBreadcrumb> {
       },
     ]
   }
-  if (settingsState.settingsTab === 'users') {
+  if (effectiveTab === 'users') {
     return [
       {
         id: 'settings:users',
@@ -176,7 +184,7 @@ export function getSettingsBreadcrumbs(): ReadonlyArray<LifecycleBreadcrumb> {
       },
     ]
   }
-  if (settingsState.settingsTab === 'appearance') {
+  if (effectiveTab === 'appearance') {
     const crumbs: LifecycleBreadcrumb[] = [
       {
         id: 'settings:appearance',
@@ -236,7 +244,7 @@ export function getSettingsBreadcrumbs(): ReadonlyArray<LifecycleBreadcrumb> {
     return crumbs
   }
 
-  if (settingsState.settingsTab !== 'plugins') return []
+  if (effectiveTab !== 'plugins') return []
   const crumbs: LifecycleBreadcrumb[] = [
     {
       id: 'settings:plugins',

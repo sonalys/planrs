@@ -1290,8 +1290,11 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
 
       await fireEvent.pointerDown(otherBlockPopover)
       expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
+      // FR-MAP-048: leaving the inline map resets the tool to Select while keeping presets.
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('false')
 
-      // Reopen via active Pin, verify purple/star kept, and dismiss via focusout to outside element.
+      // Reactivate Pin + reopen preset popup to verify purple/star kept, then dismiss via focusout.
+      await fireEvent.click(pinBtn)
       await fireEvent.click(pinBtn)
       const reopened = must(
         container.querySelector<HTMLElement>('.map-panel.tool-preset-panel'),
@@ -1306,8 +1309,10 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       ).toBe('true')
       await fireEvent.focusOut(reopened, { relatedTarget: outside })
       expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('false')
 
       // Right-clicking a pin while preset popup is open closes preset popup so they never coexist.
+      await fireEvent.click(pinBtn)
       await fireEvent.click(pinBtn)
       expect(container.querySelector('.map-panel.tool-preset-panel')).not.toBeNull()
       const markerBtn = must(
@@ -1602,5 +1607,157 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       | Record<string, unknown>
       | undefined
     expect(easeArg?.around).toBeUndefined()
+  })
+
+  // FR-MAP-048
+  it('resets Pin and Link tools (and pending link starts) to Select when an inline map loses focus or receives an outside click, while preserving expanded tools', async () => {
+    const outside = document.createElement('button')
+    outside.textContent = 'Outside map button'
+    document.body.append(outside)
+    const oncreatepin = vi.fn(async () => null)
+
+    try {
+      const { container, getByRole } = render(MapBlock, {
+        props: {
+          sectionId: 'map-tool-reset',
+          objects: [PIN_AMS, PIN_RTM],
+          canWrite: true,
+          networkOnline: true,
+          oncreatepin,
+        },
+      })
+      await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+      const map = must(mapMocks.maps[0], 'map instance')
+      const surface = must(
+        container.querySelector<HTMLElement>('.map-surface'),
+        'map surface',
+      )
+      const selectBtn = must(
+        container.querySelector<HTMLButtonElement>('[data-map-tool="select"]'),
+        'select button',
+      )
+      const pinBtn = must(
+        container.querySelector<HTMLButtonElement>('[data-map-tool="pin"]'),
+        'pin button',
+      )
+      const linkBtn = must(
+        container.querySelector<HTMLButtonElement>('[data-map-tool="link"]'),
+        'link button',
+      )
+      const expandBtn = getByRole('button', {
+        name: 'Expand map to full screen',
+      })
+
+      // Selecting Pin and clicking outside resets tool to Select so a return click creates no pin.
+      await fireEvent.click(pinBtn)
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('true')
+      await fireEvent.pointerDown(outside)
+      expect(selectBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('false')
+      map.emit('click', {
+        lngLat: { lng: 4.9, lat: 52.37 },
+        point: { x: 200, y: 150 },
+        originalEvent: new MouseEvent('click'),
+      })
+      expect(oncreatepin).not.toHaveBeenCalled()
+
+      // Selecting Link, picking a start pin, then blurring out resets tool and clears link-source.
+      await fireEvent.click(linkBtn)
+      const amsMarker = must(
+        container.querySelector<HTMLButtonElement>(
+          `[data-map-pin-id="${PIN_AMS.id}"]`,
+        ),
+        'amsterdam pin marker',
+      )
+      await fireEvent.click(amsMarker)
+      expect(amsMarker.classList.contains('link-source')).toBe(true)
+      await fireEvent.focusOut(surface, { relatedTarget: outside })
+      expect(selectBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(linkBtn.getAttribute('aria-pressed')).toBe('false')
+      expect(amsMarker.classList.contains('link-source')).toBe(false)
+
+      // While expanded full screen, the active tool stays selected.
+      await fireEvent.click(expandBtn)
+      await fireEvent.click(pinBtn)
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('true')
+      await fireEvent.focusOut(surface, { relatedTarget: outside })
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('true')
+    } finally {
+      outside.remove()
+    }
+  })
+
+  // FR-MAP-049
+  it('renders larger curated vector icons inside map pin heads and offline pin badges', async () => {
+    const emojiPin: MapPinObject = {
+      ...PIN_RTM,
+      icon: '☕',
+    }
+    const { container, rerender } = render(MapBlock, {
+      props: {
+        sectionId: 'map-pin-icon-size',
+        objects: [PIN_AMS, emojiPin],
+        canWrite: true,
+        networkOnline: true,
+      },
+    })
+    await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+
+    const amsSvg = must(
+      container.querySelector<SVGSVGElement>(
+        `[data-map-pin-id="${PIN_AMS.id}"] .map-pin-glyph svg`,
+      ),
+      'built-in pin SVG icon',
+    )
+    expect(amsSvg.getAttribute('width')).toBe('20')
+    expect(amsSvg.getAttribute('height')).toBe('20')
+
+    const emojiGlyph = must(
+      container.querySelector<HTMLElement>(
+        `[data-map-pin-id="${PIN_RTM.id}"] .map-pin-glyph.is-emoji`,
+      ),
+      'emoji pin glyph',
+    )
+    expect(emojiGlyph.textContent).toBe('☕')
+
+    // Offline pin badge uses the proportionally sized 16px vector icon.
+    await rerender({
+      sectionId: 'map-pin-icon-size',
+      objects: [PIN_AMS, emojiPin],
+      canWrite: true,
+      networkOnline: false,
+    })
+    const offlineSvg = must(
+      container.querySelector<SVGSVGElement>('.map-reader-badge svg'),
+      'offline pin badge SVG icon',
+    )
+    expect(offlineSvg.getAttribute('width')).toBe('16')
+    expect(offlineSvg.getAttribute('height')).toBe('16')
+
+    // Read-only inspector card also renders its .map-reader-badge vector icon at 16px.
+    await rerender({
+      sectionId: 'map-pin-icon-size',
+      objects: [PIN_AMS, emojiPin],
+      canWrite: false,
+      networkOnline: true,
+    })
+    await waitFor(() =>
+      expect(
+        container.querySelector(`[data-map-pin-id="${PIN_AMS.id}"]`),
+      ).not.toBeNull(),
+    )
+    const amsBtn = must(
+      container.querySelector<HTMLButtonElement>(
+        `[data-map-pin-id="${PIN_AMS.id}"]`,
+      ),
+      'read-only pin marker',
+    )
+    await fireEvent.click(amsBtn)
+    const readerCardSvg = must(
+      container.querySelector<SVGSVGElement>('.map-reader-card .map-reader-badge svg'),
+      'reader popover badge SVG icon',
+    )
+    expect(readerCardSvg.getAttribute('width')).toBe('16')
+    expect(readerCardSvg.getAttribute('height')).toBe('16')
   })
 })

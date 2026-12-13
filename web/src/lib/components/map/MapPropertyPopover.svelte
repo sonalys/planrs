@@ -1077,7 +1077,7 @@
               {#if builtinMapPinIconName(singlePin.icon)}
                 <Icon
                   name={builtinMapPinIconName(singlePin.icon) ?? 'pin-dot'}
-                  size={13}
+                  size={16}
                 />
               {:else}
                 <span>{singlePin.icon}</span>

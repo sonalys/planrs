@@ -150,6 +150,7 @@
   import AppOverlays from '@/lib/components/app/AppOverlays.svelte'
   import AppSidebar from '@/lib/components/app/AppSidebar.svelte'
   import AppTopbar from '@/lib/components/app/AppTopbar.svelte'
+  import LazyRouteFallback from '@/lib/components/app/LazyRouteFallback.svelte'
   import MainScrollbarProxy from '@/lib/components/navigation/MainScrollbarProxy.svelte'
   import {
     createViewChrome,
@@ -164,7 +165,8 @@
     lazySettingsPage,
     lazySetupScreen,
     lazyUserProfile,
-    prefetchEmojiPicker,
+    prefetchOfflineViews,
+    retryFailedLazyRoutes,
   } from '@/lib/components/app/lazyRoutes'
   import PageView from '@/lib/components/app/PageView.svelte'
   import WindowEvents from '@/lib/components/app/WindowEvents.svelte'
@@ -232,7 +234,18 @@
   $effect(scheduleWorkspaceCache)
   $effect(paintRemoteSectionFocus)
   $effect(watchOpenPageRow)
-  installPageLifecycle(prefetchEmojiPicker)
+  installPageLifecycle(prefetchOfflineViews)
+  let wasNetworkOnline = untrack(() => connectionState.networkOnline)
+  $effect(() => {
+    const online = connectionState.networkOnline
+    if (online && !wasNetworkOnline) {
+      untrack(() => {
+        retryFailedLazyRoutes()
+        prefetchOfflineViews()
+      })
+    }
+    wasNetworkOnline = online
+  })
   $effect(focusChecklistDraft)
   $effect(syncTableData)
   $effect(stopTableDataOnPageChange)
@@ -301,6 +314,12 @@
           onsubmit={() => void submitSetup()}
           onsso={() => void startSso()}
         />
+      {:else if lazySetupScreen.failed}
+        <LazyRouteFallback
+          title="Could not open Setup"
+          online={connectionState.networkOnline}
+          onRetry={() => void lazySetupScreen.retry()}
+        />
       {/if}
     {:else if authState.invitationCode}
       {@const InvitationScreen = lazyInvitationScreen.get()}
@@ -319,6 +338,14 @@
           onjoin={() => void joinWithInvitation()}
           onleave={leaveInvitation}
         />
+      {:else if lazyInvitationScreen.failed}
+        <LazyRouteFallback
+          title="Could not open Invitation"
+          online={connectionState.networkOnline}
+          onRetry={() => void lazyInvitationScreen.retry()}
+          onBack={leaveInvitation}
+          backLabel="Back to sign in"
+        />
       {/if}
     {:else if sessionState.otherAccount}
       {@const OtherAccountScreen = lazyOtherAccountScreen.get()}
@@ -329,6 +356,12 @@
           signOutError={sessionState.signOutError}
           onSignOut={signOutKeepingDeviceData}
           onDiscard={discardOtherAccountChanges}
+        />
+      {:else if lazyOtherAccountScreen.failed}
+        <LazyRouteFallback
+          title="Could not open Account notice"
+          online={connectionState.networkOnline}
+          onRetry={() => void lazyOtherAccountScreen.retry()}
         />
       {/if}
     {:else if !authState.session && !authState.publicMode}
@@ -410,6 +443,13 @@
           onSaveUserEdit={() => void saveUserEdit()}
           onRemoveUser={removeUser}
         />
+      {:else if lazySettingsPage.failed}
+        <LazyRouteFallback
+          title="Could not open Settings"
+          online={connectionState.networkOnline}
+          onRetry={() => void lazySettingsPage.retry()}
+          onBack={closeSettings}
+        />
       {/if}
     {:else if routingState.profileUserId}
       <!-- FR-PROFILE-060–062: the account's username stays separate from the
@@ -437,6 +477,14 @@
             account={authState.ownProfileAccount}
           />
         {/key}
+      {:else if lazyUserProfile.failed}
+        <LazyRouteFallback
+          title="Could not open Profile"
+          online={connectionState.networkOnline}
+          onRetry={() => void lazyUserProfile.retry()}
+          onBack={() => void closeUserProfile()}
+          backLabel={profileBackTitle()}
+        />
       {/if}
     {:else if !routingState.selectedId && (workspaceSeedState.empty || workspaceSeedState.seeding)}
       {@const EmptyWorkspace = lazyEmptyWorkspace.get()}
@@ -446,6 +494,12 @@
           seeding={workspaceSeedState.seeding}
           error={workspaceSeedState.error}
           onseed={() => void seedDemoWorkspace()}
+        />
+      {:else if lazyEmptyWorkspace.failed}
+        <LazyRouteFallback
+          title="Could not open Workspace"
+          online={connectionState.networkOnline}
+          onRetry={() => void lazyEmptyWorkspace.retry()}
         />
       {/if}
     {:else if !routingState.selectedId}
@@ -470,6 +524,12 @@
           oncopyfolderlink={copyFolderLink}
           ondeletefolder={confirmDeleteFolder}
           onkeydown={handleFolderDocumentKeydown}
+        />
+      {:else if lazyFolderView.failed}
+        <LazyRouteFallback
+          title="Could not open Folder"
+          online={connectionState.networkOnline}
+          onRetry={() => void lazyFolderView.retry()}
         />
       {/if}
     {:else if automationsShown()}
@@ -511,6 +571,13 @@
           onremove={(id) => void removeAutomation(id)}
           onsave={saveDraft}
           oncancel={closeEditor}
+        />
+      {:else if lazyAutomationsPage.failed}
+        <LazyRouteFallback
+          title="Could not open Automations"
+          online={connectionState.networkOnline}
+          onRetry={() => void lazyAutomationsPage.retry()}
+          onBack={closeAutomations}
         />
       {/if}
     {:else}

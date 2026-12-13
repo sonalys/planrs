@@ -1110,6 +1110,14 @@ style panel for the selection, and zoom controls in a corner.
   shall indicate the active tab with an elevated pill surface, hairline border,
   and semibold weight (plus forced-colors `SelectedItem`/`Highlight` cues)
   without a bottom accent underline.
+- **FR-CANVAS-256** When focus leaves an inline (non-expanded) canvas card or
+  the user clicks outside the canvas card (excluding overlays contained inside
+  the canvas root) and the toolbar hides (`FR-CANVAS-250`), the canvas shall
+  reset its active toolbar tool to **Select** (`select`) while preserving saved
+  tool presets (`FR-CANVAS-247`), so clicking back into the canvas does not
+  inadvertently create a previously selected shape, arrow, or text object;
+  while expanded full screen (where the toolbar stays visible), the active tool
+  shall remain unchanged.
 
 ## Non-functional requirements
 
@@ -1645,13 +1653,16 @@ style panel for the selection, and zoom controls in a corner.
   feature-tour canvas view.
 - `FR-CANVAS-246`, `FR-CANVAS-247`, `FR-CANVAS-248`, `FR-CANVAS-249`,
   `FR-CANVAS-250`, `FR-CANVAS-251`, `FR-CANVAS-252`, `FR-CANVAS-253`,
-  `FR-CANVAS-254`, `FR-CANVAS-255` — `CanvasBlock.test.ts`,
+  `FR-CANVAS-254`, `FR-CANVAS-255`, `FR-CANVAS-256` — `CanvasBlock.test.ts`,
   `CanvasBlock.browser.test.ts`, and `CanvasLinkPanel.test.ts`
   verify that selecting a drawing tool once activates it with the last preset
   and keeps the style popup closed, pressing the already-active tool button a
   second time opens the style popup anchored below that toolbar button, pressing
   it again closes the popup keeping current settings, blurring or clicking
-  outside the canvas card dismisses open popups, real right-click context menus
+  outside an inline canvas card dismisses open popups, clears selection, and
+  resets the active tool to Select without discarding saved presets (so
+  returning with a click does not create a shape, while expanded mode keeps the
+  active tool), real right-click context menus
   stay open past `pointerup` and flip cleanly at the viewport bottom with themed
   corners, the floating Object Properties popup escapes `.canvas-root` with
   fixed positioning above bottom controls and frosted popover material while
