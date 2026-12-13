@@ -740,7 +740,10 @@ describe('image size and alignment', () => {
   }
 
   function open(container: HTMLElement): boolean {
-    return !panel(container).hidden && getComputedStyle(panel(container)).display !== 'none'
+    const found = container.querySelector<HTMLElement>('.image-block-layout')
+    return Boolean(
+      found && !found.hidden && getComputedStyle(found).display !== 'none',
+    )
   }
 
   function choice(container: HTMLElement, label: string): HTMLElement {

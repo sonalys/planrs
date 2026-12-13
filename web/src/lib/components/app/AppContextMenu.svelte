@@ -1,5 +1,9 @@
 <script lang="ts">
   import ContextMenu from '@/lib/components/common/ContextMenu.svelte'
+  import {
+    getContextMenuAnchor,
+    getContextMenuEnter,
+  } from '@/lib/app/core/dialogs.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import type { ContextTarget } from '@/lib/models/workspace/contextTarget'
   import type { EmojiTarget } from '@/lib/app/core/emojiDrawer.svelte'
@@ -158,6 +162,8 @@
   x={menu.x}
   y={menu.y}
   right={menu.right}
+  anchor={getContextMenuAnchor()}
+  enter={getContextMenuEnter()}
   title={title}
   onclose={onClose}
 >

@@ -3,6 +3,7 @@ import {
   APP_BLOCK_KEYS,
   CANVAS_HEIGHT_FIELD,
   CANVAS_OBJECT_FIELDS,
+  MAP_DISPLAY_FIELD_NAMES,
   normalizePageBlock,
 } from '@/lib/models/page/blockFields'
 import { sameValue } from '@/lib/utils/equality'
@@ -93,9 +94,21 @@ function extractRoutedFields(
     fields.push([name, record[name]])
     delete record[name]
   }
-  if ((type === 'canvas' || type === 'map') && CANVAS_HEIGHT_FIELD in record) {
-    fields.push([CANVAS_HEIGHT_FIELD, record[CANVAS_HEIGHT_FIELD]])
-    delete record[CANVAS_HEIGHT_FIELD]
+  if (type === 'canvas') {
+    if (CANVAS_HEIGHT_FIELD in record) {
+      fields.push([CANVAS_HEIGHT_FIELD, record[CANVAS_HEIGHT_FIELD]])
+      delete record[CANVAS_HEIGHT_FIELD]
+    }
+  } else if (type === 'map') {
+    if (CANVAS_HEIGHT_FIELD in record) {
+      fields.push([CANVAS_HEIGHT_FIELD, record[CANVAS_HEIGHT_FIELD]])
+      delete record[CANVAS_HEIGHT_FIELD]
+    }
+    for (const name of MAP_DISPLAY_FIELD_NAMES) {
+      if (!(name in record)) continue
+      fields.push([name, record[name]])
+      delete record[name]
+    }
   } else if (type === 'checklist' || type === 'table') {
     for (const name of CANVAS_OBJECT_FIELDS) {
       if (!(name in record)) continue
@@ -199,19 +212,25 @@ export function observePageBlocks(
     pending = transaction
     listener()
   }
-  const heightSuffix = `${FIELD_KEY_SEPARATOR}${CANVAS_HEIGHT_FIELD}`
+  const mapRoutedFieldNames = new Set<string>([
+    CANVAS_HEIGHT_FIELD,
+    ...MAP_DISPLAY_FIELD_NAMES,
+  ])
   const fieldObserver = (
     event: Y.YMapEvent<unknown>,
     transaction: Y.Transaction,
   ): void => {
     if (pending === transaction) return
     for (const key of event.keysChanged) {
-      if (!key.endsWith(heightSuffix)) continue
-      const id = key.slice(0, key.length - heightSuffix.length)
+      const sep = key.indexOf(FIELD_KEY_SEPARATOR)
+      if (sep <= 0) continue
+      const id = key.slice(0, sep)
+      const name = key.slice(sep + 1)
       const blockType = blocks.get(id)?.type
+      if (parents.has(id)) continue
       if (
-        (blockType === 'canvas' || blockType === 'map') &&
-        !parents.has(id)
+        (blockType === 'canvas' && name === CANVAS_HEIGHT_FIELD) ||
+        (blockType === 'map' && mapRoutedFieldNames.has(name))
       ) {
         pending = transaction
         listener()
@@ -336,13 +355,19 @@ export function shownPageBlocks(source: Y.Doc | PageBlockRoots): PageBlock[] {
   return shownEntries(roots).map(({ block }) => {
     const copy = structuredClone(block)
     if (copy.type === 'canvas' || copy.type === 'map') {
-      // FR-COLLAB-085, FR-COLLAB-091: read `height` only from `map:fields`,
-      // ignoring any copy in `map:blocks`.
-      delete copy[CANVAS_HEIGHT_FIELD]
-      const key = `${copy.id}${FIELD_KEY_SEPARATOR}${CANVAS_HEIGHT_FIELD}`
-      const height = roots.fields.get(key)
-      if (height !== undefined && !(height instanceof Y.AbstractType)) {
-        copy[CANVAS_HEIGHT_FIELD] = structuredClone(height)
+      // FR-COLLAB-085, FR-COLLAB-091: read `height` (and map display fields)
+      // only from `map:fields`, ignoring any copy in `map:blocks`.
+      const fieldNames: readonly string[] =
+        copy.type === 'map'
+          ? [CANVAS_HEIGHT_FIELD, ...MAP_DISPLAY_FIELD_NAMES]
+          : [CANVAS_HEIGHT_FIELD]
+      for (const name of fieldNames) {
+        delete copy[name]
+        const key = `${copy.id}${FIELD_KEY_SEPARATOR}${name}`
+        const value = roots.fields.get(key)
+        if (value !== undefined && !(value instanceof Y.AbstractType)) {
+          copy[name] = structuredClone(value)
+        }
       }
     }
     return copy
@@ -468,6 +493,13 @@ function dropRetypedFields(
   ) {
     const key = `${id}${FIELD_KEY_SEPARATOR}${CANVAS_HEIGHT_FIELD}`
     if (roots.fields.has(key)) roots.fields.delete(key)
+  }
+  if (old === 'map' && nextType !== 'map') {
+    for (const name of MAP_DISPLAY_FIELD_NAMES) {
+      if (keep.has(name)) continue
+      const key = `${id}${FIELD_KEY_SEPARATOR}${name}`
+      if (roots.fields.has(key)) roots.fields.delete(key)
+    }
   } else if (
     (old === 'checklist' || old === 'table') &&
     nextType !== 'canvas_object' &&

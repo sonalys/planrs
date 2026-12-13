@@ -54,41 +54,8 @@
   const uid = $props.id()
   const unlinkHintId = `${uid}-unlink-hint`
 
-  // FR-SECTION-131: keep the floating view source picker clamped below the
-  // sticky topbar so its top header and upward search dropdown never clip.
-  const position = (node: HTMLElement) => {
-    const inner = floatAnchoredPanel(node, editor.anchor)
-    let clamping = false
-    const clampBelowTopbar = () => {
-      if (clamping) return
-      const currentTop = Number.parseFloat(node.style.top)
-      if (!Number.isFinite(currentTop)) return
-      const topbar = document.querySelector<HTMLElement>('.topbar')
-      const topbarBottom = Math.ceil(topbar?.getBoundingClientRect().bottom ?? 0)
-      const minTop = Math.max(10, topbarBottom + 8)
-      if (currentTop < minTop) {
-        clamping = true
-        node.style.top = `${minTop}px`
-        clamping = false
-      }
-    }
-    const observer =
-      typeof MutationObserver === 'function'
-        ? new MutationObserver(clampBelowTopbar)
-        : null
-    observer?.observe(node, { attributes: true, attributeFilter: ['style'] })
-    clampBelowTopbar()
-    return {
-      update(next?: string) {
-        if (typeof next === 'string') inner.update?.(next)
-        clampBelowTopbar()
-      },
-      destroy() {
-        observer?.disconnect()
-        inner.destroy?.()
-      },
-    }
-  }
+  // FR-SECTION-131: `positionFloatingPanel` (DR-0106) avoids `.topbar` natively.
+  const position = (node: HTMLElement) => floatAnchoredPanel(node, editor.anchor)
 
   let listbox = $state<HTMLElement | null>(null)
   /** The option that takes Tab focus, moved by the arrow keys. */

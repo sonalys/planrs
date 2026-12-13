@@ -14,7 +14,7 @@ export const MAX_BOOT_CSS_BYTES = 16 * 1024
 
 export type ThemeSchemes = 'both' | 'light' | 'dark'
 export type ThemeScheme = 'light' | 'dark'
-type ThemeOptionKind = 'choice' | 'color' | 'boolean'
+type ThemeOptionKind = 'choice' | 'color' | 'boolean' | 'hue'
 export type ThemeSelection = 'default' | 'installed' | 'custom'
 export type ContrastLevel = 'pass' | 'warning' | 'fail'
 
@@ -703,6 +703,18 @@ export function validateThemeColor(rawValue: string): string | null {
 }
 
 /**
+ * Parses a continuous hue option value (`"hue:<0..=360>"`, FR-THEME-035),
+ * matching `parse_hue_option_value` in `crates/planrs-themes/src/manifest.rs`.
+ */
+export function parseHueOptionValue(rawValue: string): number | null {
+  if (!rawValue.startsWith('hue:')) return null
+  const rest = rawValue.slice(4)
+  if (!/^(0|[1-9][0-9]{0,2})$/.test(rest)) return null
+  const deg = Number(rest)
+  return Number.isInteger(deg) && deg >= 0 && deg <= 360 ? deg : null
+}
+
+/**
  * Validates one CSS custom property name + value client-side before injecting
  * into `@layer theme` (`FR-THEME-003`, `NFR-THEME-001`).
  */
@@ -790,6 +802,8 @@ export function validateThemeTokenValue(
     }
   }
 }
+
+const MAX_OPTION_CHOICES = 16
 
 export function validateThemeManifest(manifest: ThemeManifest): ThemeProblem[] {
   const problems: ThemeProblem[] = []
@@ -943,6 +957,97 @@ export function validateThemeManifest(manifest: ThemeManifest): ThemeProblem[] {
             })
           }
         }
+      }
+    } else if (opt.kind === 'hue') {
+      const choices = opt.choices ?? []
+      if (choices.length > MAX_OPTION_CHOICES) {
+        problems.push({
+          field: `options[${idx}].choices`,
+          message: `Hue option may list at most ${MAX_OPTION_CHOICES} preset choices.`,
+        })
+      }
+      const choiceValues = new Set<string>()
+      for (const [cIdx, choice] of choices.entries()) {
+        if (
+          !choice.value ||
+          choice.value.trim().length === 0 ||
+          choice.value.length > 48 ||
+          hasControlChars(choice.value)
+        ) {
+          problems.push({
+            field: `options[${idx}].choices[${cIdx}].value`,
+            message: 'Choice value must be 1..=48 printable characters.',
+          })
+        } else if (/^hue:/i.test(choice.value)) {
+          problems.push({
+            field: `options[${idx}].choices[${cIdx}].value`,
+            message:
+              'Hue preset choice values must not start with the reserved `hue:` prefix.',
+          })
+        } else if (choiceValues.has(choice.value)) {
+          problems.push({
+            field: `options[${idx}].choices[${cIdx}].value`,
+            message: `Duplicate choice value \`${choice.value}\`.`,
+          })
+        } else {
+          choiceValues.add(choice.value)
+        }
+        if (
+          !choice.label ||
+          choice.label.trim().length === 0 ||
+          choice.label.length > 80 ||
+          hasControlChars(choice.label)
+        ) {
+          problems.push({
+            field: `options[${idx}].choices[${cIdx}].label`,
+            message: 'Choice label must be 1..=80 printable characters.',
+          })
+        }
+        if (choice.swatch) {
+          const swErr = validateThemeColorInternal(
+            `options[${idx}].choices[${cIdx}].swatch`,
+            choice.swatch,
+          )
+          if (swErr) {
+            problems.push({
+              field: `options[${idx}].choices[${cIdx}].swatch`,
+              message: swErr,
+            })
+          }
+        }
+        for (const [bucket, map] of [
+          ['tokens', choice.tokens],
+          ['light_tokens', choice.light_tokens],
+          ['dark_tokens', choice.dark_tokens],
+        ] as const) {
+          for (const [token, value] of Object.entries(map ?? {})) {
+            const err = validateThemeTokenValue(token, value)
+            if (err) {
+              problems.push({
+                field: `options[${idx}].choices[${cIdx}].${bucket}.${token}`,
+                message: err,
+              })
+            }
+          }
+        }
+      }
+      if ((opt.target_tokens ?? []).length > 0) {
+        problems.push({
+          field: `options[${idx}].target_tokens`,
+          message:
+            'Hue options compute accent palette tokens automatically and must not declare `target_tokens`.',
+        })
+      }
+      const validDefault =
+        typeof opt.default === 'string' &&
+        (choiceValues.has(opt.default) ||
+          parseHueOptionValue(opt.default) !== null)
+      if (!validDefault) {
+        problems.push({
+          field: `options[${idx}].default`,
+          message:
+            'Hue option default must match a preset choice or `hue:<0..360>`.',
+        })
       }
     }
   }

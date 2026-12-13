@@ -34,7 +34,9 @@ import {
 import {
   formatDecimalCoordinates,
   MAP_OBJECT_BLOCK_TYPE,
+  type MapDisplayFields,
   readMapCoordinates,
+  readMapDisplayFields,
   readMapName,
   remappedMapLinkEnds,
 } from '@/lib/models/map/map'
@@ -130,7 +132,7 @@ export interface MapClipboardObject {
  * FR-MAP-034 (DR-0104): a copied map block with its persisted height and
  * ordered child `map_object` blocks.
  */
-export interface MapClipboardConfig {
+export interface MapClipboardConfig extends MapDisplayFields {
   height?: number
   objects: MapClipboardObject[]
 }
@@ -330,11 +332,13 @@ function parseMapClipboard(value: unknown): MapClipboardConfig | null {
     objects.push({ id, fields })
   }
   const height = value.height
+  const display = readMapDisplayFields(value)
   return {
     objects,
     ...(typeof height === 'number' && Number.isFinite(height) && height > 0
       ? { height }
       : {}),
+    ...display,
   }
 }
 
@@ -820,12 +824,16 @@ export async function pageSectionsFromClipboard(
       for (const object of block.map.objects) {
         idMap.set(object.id, makeObjectId())
       }
+      const display = readMapDisplayFields(
+        block.map as unknown as Record<string, unknown>,
+      )
       sections.push({
         id,
         type: 'map',
         ...(block.map.height !== undefined
           ? { height: block.map.height }
           : {}),
+        ...display,
       })
       for (const object of block.map.objects) {
         const copyId = idMap.get(object.id) ?? makeObjectId()

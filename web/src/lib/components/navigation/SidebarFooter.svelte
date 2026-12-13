@@ -1,4 +1,5 @@
 <script lang="ts">
+  import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import { avatarColor } from '@/lib/utils/avatar'
@@ -37,7 +38,7 @@
     signingOut?: boolean
     /** Why the last sign-out failed (FR-SESSION-005), or empty. */
     signOutError?: string
-    handleConnectionToggle: (event: Event) => void
+    handleConnectionToggle: (next: boolean | Event) => void
     openUserProfile: (userId: UserId | null | undefined) => void
     openSettings: (tab: SettingsTab) => void
     onSignOut: () => void
@@ -70,58 +71,25 @@
 
   const uid = $props.id()
   const signOutNoteId = `${uid}-sign-out-note`
-  let connectionMenuEl = $state<HTMLDetailsElement | null>(null)
-  let pointerInsideConnection = false
+  const connectionPopoverId = `${uid}-connection-popover`
+  let connectionTrigger = $state<HTMLButtonElement | null>(null)
+  let connectionPopoverEl = $state<HTMLDivElement | null>(null)
+
+  function toggleConnectionMenu(): void {
+    handleConnectionToggle(!connectionMenuOpen)
+  }
 
   function closeConnectionMenu(): void {
-    if (connectionMenuEl?.open) {
-      connectionMenuEl.open = false
+    if (connectionMenuOpen) {
+      handleConnectionToggle(false)
     }
   }
 
-  // FR-SIDEBAR-088: dismiss the connection status popover on outside click, Escape, or blur.
-  $effect(() => {
+  function handleTriggerFocusOut(event: FocusEvent): void {
     if (!connectionMenuOpen) return
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null
-      if (target && connectionMenuEl?.contains(target)) {
-        pointerInsideConnection = true
-        return
-      }
-      pointerInsideConnection = false
-      closeConnectionMenu()
-    }
-    const onPointerUp = () => {
-      pointerInsideConnection = false
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      const focusInside = Boolean(
-        document.activeElement && connectionMenuEl?.contains(document.activeElement),
-      )
-      closeConnectionMenu()
-      if (focusInside) {
-        connectionMenuEl
-          ?.querySelector<HTMLElement>('.connection-trigger')
-          ?.focus({ preventScroll: true })
-      }
-    }
-    document.addEventListener('pointerdown', onPointerDown, true)
-    document.addEventListener('pointerup', onPointerUp, true)
-    document.addEventListener('keydown', onKeyDown, true)
-    return () => {
-      pointerInsideConnection = false
-      document.removeEventListener('pointerdown', onPointerDown, true)
-      document.removeEventListener('pointerup', onPointerUp, true)
-      document.removeEventListener('keydown', onKeyDown, true)
-    }
-  })
-
-  function handleConnectionFocusOut(event: FocusEvent): void {
-    if (!connectionMenuEl?.open) return
     const next = event.relatedTarget as Node | null
-    if (next && connectionMenuEl.contains(next)) return
-    if (next === null && pointerInsideConnection) return
+    if (next && connectionPopoverEl?.contains(next)) return
+    if (next === null) return
     closeConnectionMenu()
   }
 
@@ -158,20 +126,21 @@
         {displayUsername()}
       </span>
     </button>
-    <details
-      bind:this={connectionMenuEl}
-      class="connection-menu"
-      open={connectionMenuOpen}
-      ontoggle={handleConnectionToggle}
-      onfocusout={handleConnectionFocusOut}
-    >
-      <summary
+    <div class="connection-menu">
+      <button
+        bind:this={connectionTrigger}
+        type="button"
         class="connection-trigger"
         title={transportDetail || connectionDetail || connectionLabel}
         aria-label={`${connectionLabel}. ${pendingSyncLabel}`}
+        aria-haspopup="dialog"
+        aria-expanded={connectionMenuOpen}
+        aria-controls={connectionMenuOpen ? connectionPopoverId : undefined}
+        onclick={toggleConnectionMenu}
+        onfocusout={handleTriggerFocusOut}
       >
         <!-- FR-SIDEBAR-066–FR-SIDEBAR-069: a dot, or a ring filling as
-             unsent changes reach the server; the summary's name carries
+             unsent changes reach the server; the button's name carries
              the count (FR-SIDEBAR-073). -->
         <span
           class="connection-dot"
@@ -180,15 +149,33 @@
           style:--sync-progress={syncProgress}
           aria-hidden="true"
         ></span>
-      </summary>
-      <div class="connection-popover" role="status" aria-live="polite" tabindex="-1">
-        <strong>{connectionLabel}</strong>
-        <p>{pendingSyncStatus}</p>
-        {#if transportDetail || connectionDetail}
-          <p class="muted small">{transportDetail || connectionDetail}</p>
-        {/if}
-      </div>
-    </details>
+      </button>
+      {#if connectionMenuOpen}
+        <!-- FR-SIDEBAR-088, FR-ASSISTIVE-023: shared FloatingMenu for blur,
+             outside-click, Escape, and viewport clamping. -->
+        <FloatingMenu
+          bind:element={connectionPopoverEl}
+          id={connectionPopoverId}
+          class="connection-popover"
+          anchor={connectionTrigger}
+          placement="top-end"
+          gap={8}
+          mode="dialog"
+          initialFocus="none"
+          restoreFocus="escape"
+          ariaLabel="Connection status"
+          onclose={closeConnectionMenu}
+        >
+          <div role="status" aria-live="polite">
+            <strong>{connectionLabel}</strong>
+            <p>{pendingSyncStatus}</p>
+            {#if transportDetail || connectionDetail}
+              <p class="muted small">{transportDetail || connectionDetail}</p>
+            {/if}
+          </div>
+        </FloatingMenu>
+      {/if}
+    </div>
   </div>
   {#if session}
     <button

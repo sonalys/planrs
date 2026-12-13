@@ -205,6 +205,17 @@ Related specs: [`accessibility.spec.md`](../../web/src/lib/components/common/acc
   configurable per Light/Dark variant, per theme option choice, and in Theme
   Studio (`FR-THEME-031`), falling back to the built-in Default Light and
   Default Dark high-contrast map palettes when omitted (`FR-MAP-040`).
+- **FR-THEME-035** *(DR-0108)* The built-in `Default` theme shall expose
+  declarative customization options (`accent` tint presets plus continuous
+  `0°–360°` WCAG-adaptive hue selection via `kind: "hue"`, `surface_tint` with
+  accent-harmonized `color-mix(in oklab, …)`, warm, and cool options, `corners`
+  roundness, and `layout` docked vs. floating window geometry) rendered inline
+  in Settings → Appearance and Customize via `ThemeOptionsForm`, validated by
+  the server under `theme_options["default"]` (`FR-THEME-021`), cached for
+  offline zero-FOUC reloads (`FR-THEME-022`) when customized, carried into
+  forked personal themes (`FR-THEME-031`), and emitting zero `@layer theme`
+  overrides when all options are at their defaults so `FR-THEME-001` remains
+  preserved verbatim.
 
 ## Non-functional requirements
 
@@ -245,7 +256,7 @@ Related specs: [`accessibility.spec.md`](../../web/src/lib/components/common/acc
   admin-only 401/403 gating, member vs public catalog isolation, and synced
   `user_preferences` validation and fallback.
 - `FR-THEME-001`, `FR-THEME-002`, `FR-THEME-005`, `FR-THEME-022`,
-  `FR-THEME-030`–`034`, `NFR-THEME-001`, `NFR-THEME-002` —
+  `FR-THEME-030`–`035`, `NFR-THEME-001`, `NFR-THEME-002` —
   `web/src/lib/components/common/designTokens.test.ts`,
   `web/src/lib/models/canvas/canvasInks.test.ts`,
   `web/src/lib/models/theme/themeModel.test.ts`,
@@ -255,7 +266,9 @@ Related specs: [`accessibility.spec.md`](../../web/src/lib/components/common/acc
   `web/src/lib/app/themes/themes.svelte.test.ts`,
   `web/src/lib/components/app/appearance/AppearanceTab.test.ts`,
   `web/src/lib/components/app/SettingsPage.test.ts`, and
-  `web/src/lib/navigation/router.test.ts`.
+  `web/src/lib/navigation/router.test.ts`; Rust validation of `kind: "hue"` and
+  built-in Default options in `crates/planrs-themes/tests/validation.rs` and
+  `src/controller/themes_tests.rs`.
 - Running-app check: with `PLANRS_THEME_FILE_INDEXES=on`, verify Default Light
   and Dark are unchanged, add `file://<checkout>/themes/index/index.json` in
   Settings → Appearance → Sources, inspect and install Apple Glass, switch

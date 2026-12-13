@@ -2,7 +2,7 @@
   @component
   Graph-First interactive pan/zoom Visual Automation Flow Canvas (DR-0077,
   FR-AUTO-229–FR-AUTO-237):
-  - Explicit non-moving node coordinates on a 20px dot grid (`FLOW_GRID_SIZE`,
+  - Explicit non-moving node coordinates on a 20px grid (`FLOW_GRID_SIZE`,
     `Alt` bypasses snap) and explicit port-to-port edges
   - Distinct WCAG-verified category & data-type accents across Value cards,
     magnetic ports, wires, and per-type SVG arrowheads
@@ -362,7 +362,6 @@
   let hoveredNodeId = $state<string | null>(null)
   let focusedNodeId = $state<string | null>(null)
   let domFocusedNodeId = $state<string | null>(null)
-  let touchDeleteNodeId = $state<string | null>(null)
   let lastSelectedId = untrack(() => selectedNodeId)
   let lastNodeCount = untrack(() => Object.keys(graph.nodes).length)
   let preInspectorViewport: Viewport | null = null
@@ -500,10 +499,6 @@
     getPendingConnect: () => pendingConnect,
     setPendingConnect: (next) => {
       pendingConnect = next
-    },
-    getTouchDeleteNodeId: () => touchDeleteNodeId,
-    setTouchDeleteNodeId: (next) => {
-      touchDeleteNodeId = next
     },
     clearWireNotice: () => {
       wireNotice = null
@@ -1039,23 +1034,6 @@
     })
   })
 
-  // Dismiss touch-held floating delete pill when tapping outside that card, dragging, or deleting it.
-  $effect(() => {
-    const activeId = touchDeleteNodeId
-    if (!activeId) return
-    if (!graph.nodes[activeId]) {
-      touchDeleteNodeId = null
-      return
-    }
-    const onDocPointerDown = (event: PointerEvent) => {
-      const target = event.target instanceof Element ? event.target : null
-      if (target?.closest(`[data-node-id="${CSS.escape(activeId)}"]`)) return
-      touchDeleteNodeId = null
-    }
-    window.addEventListener('pointerdown', onDocPointerDown, true)
-    return () => window.removeEventListener('pointerdown', onDocPointerDown, true)
-  })
-
   // Ensure a pending card or wire drag before 4px pointer-capture cleans up if released outside the canvas.
   $effect(() => {
     const activePointerId = draggingNode?.pointerId ?? wireDrag?.pointerId
@@ -1332,11 +1310,6 @@
     })
   }
 
-  function handleTouchDeleteOpen(nodeId: string): void {
-    gestures.cancelUnmovedNodeDrag()
-    touchDeleteNodeId = nodeId
-  }
-
   function openPalette(target: PaletteTarget, anchorEl: HTMLElement): void {
     if (!canEdit) return
     closeValuePicker(false)
@@ -1517,6 +1490,7 @@
 
     const routePostTransitionFocus = async (): Promise<void> => {
       await tick()
+      if (paletteOpen || valuePicker !== null || selectedNodeId !== null) return
       if (opts.direction === 'open') {
         const startId = opts.nextScopeId
           ? findLoopStartNode(graph, opts.nextScopeId)?.id
@@ -1646,6 +1620,10 @@
       const next = findSpatialNeighbor(layout, graph, nodeId, event.key)
       if (!next) return
       event.preventDefault()
+      // FR-AUTO-309: moving focus off the selected card with arrow keys closes its floating menu.
+      if (selectedNodeId && selectedNodeId !== next) {
+        onselect(null)
+      }
       focusNodeById(next)
       return
     }
@@ -1812,7 +1790,7 @@
         : 'Map List flow canvas'
       : 'Automation flow canvas'}
     bind:this={surface}
-    style:--flow-grid-size={`${Math.max(10, FLOW_GRID_SIZE * viewport.zoom)}px`}
+    style:--flow-grid-size={`${(viewport.zoom < 0.5 ? FLOW_GRID_SIZE * 5 : FLOW_GRID_SIZE) * viewport.zoom}px`}
     style:--flow-grid-x={`${viewport.x}px`}
     style:--flow-grid-y={`${viewport.y}px`}
     use:gestures.wheel
@@ -1928,8 +1906,6 @@
             selected={!traceOverlay && selectedNodeId === node.id}
             focused={activeFocusId === node.id}
             {canEdit}
-            deletable={!traceOverlay && isDeletableNode(graph, node)}
-            touchDeleteOpen={!traceOverlay && touchDeleteNodeId === node.id}
             errorCount={problems.length}
             errorSummary={problemSummary(problems)}
             errorRelated={errorNodeIds.has(node.id) || (isMapNode && problems.length > 0)}
@@ -1948,11 +1924,6 @@
             onedit={(id) => (oneditnode ? oneditnode(id) : onselect(id))}
             onopenmap={(id) => onopenmap?.(id)}
             onfocus={(id) => (focusedNodeId = id)}
-            ondelete={(id) => {
-              if (touchDeleteNodeId === id) touchDeleteNodeId = null
-              handleRemoveNode(id)
-            }}
-            ontouchdeleteopen={handleTouchDeleteOpen}
             {onrenameport}
             onpointerdragstart={gestures.handleNodeDragStart}
             onportpointerdown={gestures.handlePortPointerDown}

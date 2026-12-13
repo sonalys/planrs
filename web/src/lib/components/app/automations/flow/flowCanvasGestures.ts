@@ -491,8 +491,6 @@ export interface FlowCanvasGestureHost {
   setWireDrag: (drag: FlowWireDragState | null) => void
   getPendingConnect: () => FlowPendingConnect | null
   setPendingConnect: (pending: FlowPendingConnect | null) => void
-  getTouchDeleteNodeId: () => string | null
-  setTouchDeleteNodeId: (id: string | null) => void
   clearWireNotice: () => void
   showWireNotice: (message: string) => void
   announce: (message: string) => void
@@ -748,10 +746,6 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     const rect = host.getLayout().nodes[nodeId]
     if (!rect) return
     event.stopPropagation()
-    const touchDeleteId = host.getTouchDeleteNodeId()
-    if (touchDeleteId && touchDeleteId !== nodeId) {
-      host.setTouchDeleteNodeId(null)
-    }
     host.setDraggingNode({
       nodeId,
       pointerId: event.pointerId,
@@ -1373,13 +1367,6 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     }
   }
 
-  function cancelUnmovedNodeDrag(): void {
-    const drag = host.getDraggingNode()
-    if (drag && !drag.moved) {
-      host.setDraggingNode(null)
-    }
-  }
-
   function handleWindowKeyDown(event: KeyboardEvent): void {
     if (event.defaultPrevented) return
     if (event.key === 'Escape') {
@@ -1405,11 +1392,6 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
         host.setPendingConnect(null)
         host.setWireDrag(null)
         host.announce('Connection cancelled')
-        return
-      }
-      if (host.getTouchDeleteNodeId()) {
-        event.preventDefault()
-        host.setTouchDeleteNodeId(null)
         return
       }
       if (host.getSelectedNodeId() && !isEditableCanvasTarget(event.target)) {
@@ -1581,7 +1563,6 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     handlePointerLeave,
     handleSurfaceClick,
     cancelUnmovedPointer,
-    cancelUnmovedNodeDrag,
     handleWindowKeyDown,
     handleWindowKeyUp,
     handleWindowBlur,

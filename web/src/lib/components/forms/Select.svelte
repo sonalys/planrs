@@ -158,11 +158,13 @@
     .select-control select::picker(select) {
       padding: 4px;
       margin-block: 4px;
-      border: 1px solid var(--border);
+      border: 1px solid var(--popover-border);
       border-radius: var(--radius-lg, 8px);
-      background: var(--page);
+      background: var(--popover-bg);
+      backdrop-filter: var(--popover-backdrop);
+      -webkit-backdrop-filter: var(--popover-backdrop);
       color: var(--text);
-      box-shadow: var(--shadow);
+      box-shadow: var(--popover-shadow);
     }
 
     .select-control option {

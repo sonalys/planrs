@@ -1083,6 +1083,11 @@ style panel for the selection, and zoom controls in a corner.
   the canvas card is focused, entered, or expanded (`:focus-within`,
   `[data-canvas-entered]`, or `.expanded`), while `ZoomControl` remains visible
   in its snug bottom-left pill when unfocused.
+- **FR-CANVAS-251** When focus leaves an inline (non-expanded) canvas card or
+  the user clicks outside the canvas card (excluding overlays contained inside
+  the canvas root such as property link popups), the canvas shall clear its
+  inner object selection so the selection rectangle and resize handles are not
+  shown while the canvas is unfocused.
 
 ## Non-functional requirements
 
@@ -1617,7 +1622,8 @@ style panel for the selection, and zoom controls in a corner.
   and miniature previews; verified in the running app on the seeded gallery and
   feature-tour canvas view.
 - `FR-CANVAS-246`, `FR-CANVAS-247`, `FR-CANVAS-248`, `FR-CANVAS-249`,
-  `FR-CANVAS-250` — `CanvasBlock.test.ts` and `CanvasBlock.browser.test.ts`
+  `FR-CANVAS-250`, `FR-CANVAS-251` — `CanvasBlock.test.ts` and
+  `CanvasBlock.browser.test.ts`
   verify that selecting a drawing tool once activates it with the last preset
   and keeps the style popup closed, pressing the already-active tool button a
   second time opens the style popup anchored below that toolbar button, pressing

@@ -53,10 +53,7 @@
           )}
       >
         <span class="table-column-name">{column.name}</span>
-        <span class="table-column-meta-row">
-          <span class="table-column-meta">{column.type}</span>
-          <span class="table-column-more" aria-hidden="true">⋯</span>
-        </span>
+        <span class="table-column-meta">{column.type}</span>
       </button>
     {:else}
       <div class="table-column-button">

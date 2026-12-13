@@ -65,12 +65,9 @@
     display: grid;
   }
 
-  /* The menu is opened from inside the mobile sidebar, so it must stack above
-     the sidebar and its backdrop while staying below drawers and pickers. */
-  .context-menu-backdrop {
-    z-index: calc(var(--z-menu-mobile) - 1);
-  }
-
+  /* The menu is opened from inside the mobile sidebar, so its non-popover
+     fallback stacks above the sidebar and its backdrop. */
+  .floating-menu,
   .context-menu {
     z-index: var(--z-menu-mobile);
   }

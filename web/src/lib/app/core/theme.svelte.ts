@@ -5,6 +5,11 @@ import {
 } from '@/lib/api/themes'
 import { NetworkError } from '@/lib/api/client'
 import {
+  DEFAULT_THEME_ID,
+  DEFAULT_THEME_MANIFEST,
+  hasCustomDefaultOptions,
+} from '@/lib/models/theme/builtins'
+import {
   compileThemeCss,
   DEFAULT_DARK_THEME_COLOR,
   DEFAULT_LIGHT_THEME_COLOR,
@@ -45,6 +50,7 @@ interface ThemePreviewOverride {
   manifest: ThemeManifest | null
   options: ThemeOptionValues
   schemeOverride: ThemeScheme | null
+  banner: boolean
 }
 
 interface BootThemeCache {
@@ -214,7 +220,10 @@ function writeBootCache(
   options: ThemeOptionValues,
   resolvedScheme: ThemeScheme,
 ): void {
-  if (!manifest) {
+  if (
+    !manifest ||
+    (manifest.id === DEFAULT_THEME_ID && !hasCustomDefaultOptions(options))
+  ) {
     writeStoredJson(THEME_BOOT_STORAGE_KEY, null)
     return
   }
@@ -299,7 +308,12 @@ function resolvePersistedActive(): {
         }
       }
     }
-    return { key: 'default', name: 'Default', manifest: null, options: {} }
+    return {
+      key: 'default',
+      name: 'Default',
+      manifest: DEFAULT_THEME_MANIFEST,
+      options: {},
+    }
   }
 
   if (
@@ -343,7 +357,12 @@ function resolvePersistedActive(): {
     }
   }
 
-  return { key: 'default', name: 'Default', manifest: null, options: {} }
+  return {
+    key: 'default',
+    name: 'Default',
+    manifest: DEFAULT_THEME_MANIFEST,
+    options: appearance.theme_options.default ?? {},
+  }
 }
 
 function getEffectiveManifestAndOptions(): {
@@ -374,7 +393,11 @@ function applyActiveTheme(): void {
   const userScheme = resolvedUserScheme()
   const { manifest, options, schemeOverride } = getEffectiveManifestAndOptions()
 
-  if (!manifest) {
+  const isUncustomizedDefault =
+    !manifest ||
+    (manifest.id === DEFAULT_THEME_ID && !hasCustomDefaultOptions(options))
+
+  if (isUncustomizedDefault) {
     applyThemeStylesheet('')
     applyColorSchemeMeta(preference, schemeOverride)
     if (typeof document !== 'undefined') {
@@ -517,6 +540,9 @@ export const themeState = {
   },
   get previewing(): boolean {
     return previewOverride !== null
+  },
+  get previewBanner(): boolean {
+    return Boolean(previewOverride?.banner)
   },
   get loaded(): boolean {
     return themesLoaded
@@ -707,6 +733,7 @@ export function setThemeOption(
   optionKey: string,
   value: string | boolean,
 ): Promise<string | null> {
+  previewOverride = null
   const nextOptions: Record<string, ThemeOptionValues> = {
     ...appearance.theme_options,
     [themeKey]: {
@@ -723,6 +750,7 @@ export function setThemeOption(
 
 /** Resets all saved declarative option overrides for `themeKey`. */
 export function resetThemeOptions(themeKey: string): Promise<string | null> {
+  previewOverride = null
   const nextOptions = { ...appearance.theme_options }
   delete nextOptions[themeKey]
   const next: UserAppearance = {
@@ -776,8 +804,14 @@ export function setThemePreview(
   manifest: ThemeManifest | null,
   options: ThemeOptionValues = {},
   schemeOverride: ThemeScheme | null = null,
+  previewOptions?: { banner?: boolean },
 ): void {
-  previewOverride = { manifest, options, schemeOverride }
+  previewOverride = {
+    manifest,
+    options,
+    schemeOverride,
+    banner: previewOptions?.banner ?? true,
+  }
   applyActiveTheme()
 }
 

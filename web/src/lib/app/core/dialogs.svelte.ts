@@ -20,6 +20,17 @@ class DialogsState {
 
 export const dialogsState = new DialogsState()
 
+let contextMenuAnchor: HTMLElement | null = null
+let contextMenuEnter = false
+
+export function getContextMenuAnchor(): HTMLElement | null {
+  return contextMenuAnchor
+}
+
+export function getContextMenuEnter(): boolean {
+  return contextMenuEnter
+}
+
 export const emojiDrawer = createEmojiDrawer()
 
 export function openContextMenu(
@@ -36,19 +47,11 @@ export function openContextMenu(
   ) {
     return
   }
-  const width = 220
-  const height =
-    target.kind === 'page'
-      ? 300
-      : target.kind === 'offline-page'
-        ? 180
-        : target.kind === 'folder'
-          ? 190
-          : 130
   // Button clicks (e.g., topbar offline cache or sidebar row actions) anchor
-  // the menu below the triggering button instead of popping over the trigger
-  // and its neighbouring icons. Right-click context menus open at the pointer
-  // (falling back to the target element on keyboard ContextMenu activation).
+  // directly to the triggering button via FloatingMenu (DR-0106), letting real
+  // DOM measurement / CSS Anchor Positioning flip and clamp without guessed
+  // dimensions. Right-click context menus pass raw pointer coordinates so
+  // FloatingMenu opens right at the cursor and flips cleanly near edges.
   const anchor =
     event.currentTarget instanceof HTMLElement
       ? event.currentTarget
@@ -58,38 +61,34 @@ export function openContextMenu(
   const rect = anchor?.getBoundingClientRect() ?? null
   const anchorToButton = event.type === 'click' && rect !== null
   const gap = 6
-  let x: number
-  let y: number
-  let right: number | undefined
-  if (anchorToButton) {
-    if (rect.left + width + 8 <= window.innerWidth) {
-      x = rect.left
-    } else if (rect.right - width >= 8) {
-      right = Math.max(8, Math.round(window.innerWidth - rect.right))
-      x = rect.right - width
-    } else {
-      right = 8
-      x = Math.max(8, window.innerWidth - width - 8)
-    }
-    const belowY = rect.bottom + gap
-    const aboveY = rect.top - height - gap
-    y =
-      belowY + height + 8 <= window.innerHeight || aboveY < 8
-        ? belowY
-        : aboveY
-  } else {
-    x = event.clientX > 0 ? event.clientX : (rect?.left ?? 8)
-    y = event.clientY > 0 ? event.clientY : (rect?.bottom ?? 8)
-  }
+  const x = anchorToButton
+    ? Math.round(rect.left)
+    : event.clientX > 0
+      ? event.clientX
+      : Math.round(rect?.left ?? 8)
+  const y = anchorToButton
+    ? Math.round(rect.bottom + gap)
+    : event.clientY > 0
+      ? event.clientY
+      : Math.round(rect?.bottom ?? 8)
+  const alignEnd =
+    anchorToButton && rect.right > window.innerWidth / 2 && rect.left > window.innerWidth / 2
+  const right = alignEnd
+    ? Math.max(8, Math.round(window.innerWidth - rect.right))
+    : undefined
+  contextMenuAnchor = anchorToButton ? anchor : null
+  contextMenuEnter = event.type === 'click' && event.detail === 0
   dialogsState.contextMenu = {
-    x: Math.max(8, Math.min(x, window.innerWidth - width - 8)),
-    y: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
+    x,
+    y,
     ...(right !== undefined ? { right } : {}),
     target,
   }
 }
 
 export function closeContextMenu(): void {
+  contextMenuAnchor = null
+  contextMenuEnter = false
   dialogsState.contextMenu = null
 }
 

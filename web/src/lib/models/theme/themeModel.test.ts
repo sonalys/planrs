@@ -1,9 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { createStarterCustomTheme } from './builtins'
-import { compileThemeCss, resolveEffectiveScheme } from './compiler'
+import {
+  createStarterCustomTheme,
+  DEFAULT_THEME_MANIFEST,
+  hasCustomDefaultOptions,
+  resolveDefaultPreview,
+} from './builtins'
+import {
+  accentTokensForHue,
+  compileThemeCss,
+  resolveEffectiveScheme,
+} from './compiler'
 import { auditThemeContrast, contrastRatio, parseRgba } from './contrast'
 import {
   extractThemePreview,
+  parseHueOptionValue,
   parseThemeManifestJson,
   type ThemeManifest,
   validateThemeColor,
@@ -352,5 +362,169 @@ describe('theme model validation, contrast, and compiler', () => {
     const oceanLight = compileThemeCss(manifest, 'light', { palette: 'ocean' })
     expect(oceanLight.canvasTokens['--map-style']).toBe('positron')
     expect(oceanLight.canvasTokens['--map-water']).toBe('#94d5f4')
+  })
+
+  // DR-0108, FR-THEME-001, FR-THEME-035
+  it('validates built-in Default manifest, preserves zero overrides at defaults, guarantees >=4.5:1 WCAG contrast for all 361 hues, uses oklab tinting, and carries options into forks', () => {
+    expect(validateThemeManifest(DEFAULT_THEME_MANIFEST)).toEqual([])
+    const contrast = auditThemeContrast(DEFAULT_THEME_MANIFEST)
+    expect(contrast.passed).toBe(true)
+
+    // Uncustomized Default emits zero @layer theme CSS (FR-THEME-001).
+    expect(hasCustomDefaultOptions({})).toBe(false)
+    expect(compileThemeCss(DEFAULT_THEME_MANIFEST, 'light', {}).css).toBe('')
+    expect(compileThemeCss(DEFAULT_THEME_MANIFEST, 'dark', {}).css).toBe('')
+    expect(
+      compileThemeCss(DEFAULT_THEME_MANIFEST, 'light', {
+        accent: 'blue',
+        surface_tint: 'neutral',
+        corners: 'default',
+        layout: 'docked',
+      }).css,
+    ).toBe('')
+
+    // Hue option parser enforces exact 0..=360 canonical format.
+    expect(parseHueOptionValue('hue:0')).toBe(0)
+    expect(parseHueOptionValue('hue:215')).toBe(215)
+    expect(parseHueOptionValue('hue:360')).toBe(360)
+    expect(parseHueOptionValue('hue:361')).toBeNull()
+    expect(parseHueOptionValue('hue:042')).toBeNull()
+    expect(parseHueOptionValue('hue:-1')).toBeNull()
+
+    // Every integer hue angle 0..=360 passes WCAG 2.1 AA (>= 4.5:1) in both schemes.
+    const lightPage = parseRgba('#ffffff')!
+    const darkPage = parseRgba('#252525')!
+    for (let deg = 0; deg <= 360; deg += 1) {
+      for (const scheme of ['light', 'dark'] as const) {
+        const tokens = accentTokensForHue(deg, scheme)
+        const accent = parseRgba(tokens['--accent']!)!
+        const onAccent = parseRgba(tokens['--on-accent']!)!
+        const page = scheme === 'light' ? lightPage : darkPage
+        expect(contrastRatio(accent, page)).toBeGreaterThanOrEqual(4.5)
+        expect(contrastRatio(accent, onAccent)).toBeGreaterThanOrEqual(4.5)
+      }
+    }
+
+    // Customized Default compiles only overrides and uses color-mix(in oklab, ...), never in oklch.
+    const customOptions = {
+      accent: 'hue:285',
+      surface_tint: 'subtle',
+      corners: 'rounded',
+      layout: 'floating',
+    }
+    expect(hasCustomDefaultOptions(customOptions)).toBe(true)
+    const compiled = compileThemeCss(
+      DEFAULT_THEME_MANIFEST,
+      'light',
+      customOptions,
+    )
+    expect(compiled.css).toContain('@layer theme')
+    expect(compiled.css).toContain('color-mix(in oklab,')
+    expect(compiled.css).not.toContain('in oklch')
+    expect(compiled.css).toContain('--shell-padding: 10px;')
+    expect(compiled.css).toContain('--radius-card: 16px;')
+
+    const preview = resolveDefaultPreview(customOptions)
+    expect(preview.light?.accent).toBe(accentTokensForHue(285, 'light')['--accent'])
+    expect(preview.dark?.accent).toBe(accentTokensForHue(285, 'dark')['--accent'])
+
+    // Forking Default carries active Default options into the custom theme tokens
+    // and resolves oklab color-mix tints to concrete hex with zero contrast warnings.
+    const forked = createStarterCustomTheme(null, {
+      ...customOptions,
+      surface_tint: 'rich',
+    })
+    expect(forked.variants.light?.tokens['--accent']).toBe(
+      accentTokensForHue(285, 'light')['--accent'],
+    )
+    expect(forked.variants.light?.tokens['--bg']).toMatch(/^#[0-9a-f]{6}$/)
+    expect(forked.variants.dark?.tokens['--surface']).toMatch(/^#[0-9a-f]{6}$/)
+    expect(forked.variants.light?.tokens['--shell-padding']).toBe('10px')
+    expect(forked.variants.dark?.tokens['--radius-card']).toBe('16px')
+    expect(validateThemeManifest(forked)).toEqual([])
+    const forkedAudit = auditThemeContrast(forked)
+    expect(forkedAudit.passed).toBe(true)
+    expect(forkedAudit.issues).toEqual([])
+
+    // Exhaustive WCAG 2.1 AA (>= 4.5:1) check across all 361 hues (0..=360)
+    // against --page, --surface, and --bg in both Light and Dark schemes.
+    const lightSurfaces = ['#ffffff', '#fafaf8', '#f5f5f2'].map((hex) => parseRgba(hex)!)
+    const darkSurfaces = ['#252525', '#2b2b29', '#171717'].map((hex) => parseRgba(hex)!)
+    for (let deg = 0; deg <= 360; deg += 1) {
+      const lt = accentTokensForHue(deg, 'light')
+      const lAccent = parseRgba(lt['--accent']!)!
+      const lFg = parseRgba(lt['--on-accent']!)!
+      expect(contrastRatio(lAccent, lFg)).toBeGreaterThanOrEqual(4.5)
+      for (const bg of lightSurfaces) {
+        expect(contrastRatio(lAccent, bg)).toBeGreaterThanOrEqual(4.5)
+      }
+
+      const dk = accentTokensForHue(deg, 'dark')
+      const dAccent = parseRgba(dk['--accent']!)!
+      const dFg = parseRgba(dk['--on-accent']!)!
+      expect(contrastRatio(dAccent, dFg)).toBeGreaterThanOrEqual(4.5)
+      for (const bg of darkSurfaces) {
+        expect(contrastRatio(dAccent, bg)).toBeGreaterThanOrEqual(4.5)
+      }
+    }
+
+    // Client-side `kind: "hue"` schema validation matches Rust manifest rules.
+    const baseHueManifest: ThemeManifest = {
+      ...DEFAULT_THEME_MANIFEST,
+      options: [
+        {
+          key: 'tint',
+          label: 'Tint',
+          kind: 'hue',
+          default: 'hue:211',
+          choices: [],
+        },
+      ],
+    }
+    expect(validateThemeManifest(baseHueManifest)).toEqual([])
+
+    const badHueManifest: ThemeManifest = {
+      ...DEFAULT_THEME_MANIFEST,
+      options: [
+        {
+          key: 'tint',
+          label: 'Tint',
+          kind: 'hue',
+          default: 'hue:211',
+          target_tokens: ['--accent'],
+          choices: [
+            { value: 'hue:120', label: 'Reserved' },
+            { value: 'ocean', label: 'Ocean' },
+            { value: 'ocean', label: 'Ocean dup' },
+            { value: 'bad\u0007', label: '   ' },
+          ],
+        },
+      ],
+    }
+    const hueProblems = validateThemeManifest(badHueManifest).map((p) => p.field)
+    expect(hueProblems).toContain('options[0].target_tokens')
+    expect(hueProblems).toContain('options[0].choices[0].value')
+    expect(hueProblems).toContain('options[0].choices[2].value')
+    expect(hueProblems).toContain('options[0].choices[3].value')
+    expect(hueProblems).toContain('options[0].choices[3].label')
+
+    const tooManyChoices: ThemeManifest = {
+      ...DEFAULT_THEME_MANIFEST,
+      options: [
+        {
+          key: 'tint',
+          label: 'Tint',
+          kind: 'hue',
+          default: 'hue:211',
+          choices: Array.from({ length: 17 }, (_, i) => ({
+            value: `p${i}`,
+            label: `Preset ${i}`,
+          })),
+        },
+      ],
+    }
+    expect(
+      validateThemeManifest(tooManyChoices).some((p) => p.field === 'options[0].choices'),
+    ).toBe(true)
   })
 })

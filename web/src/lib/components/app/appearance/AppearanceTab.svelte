@@ -31,11 +31,12 @@
     themesAdminState,
     updateThemeInstallation,
   } from '@/lib/app/themes/themes.svelte'
-  import { DEFAULT_THEME_PREVIEW } from '@/lib/models/theme/builtins'
+  import { resolveDefaultPreview } from '@/lib/models/theme/builtins'
   import {
     type AvailableThemeUpdate,
     extractThemePreview,
     parseThemeManifestJson,
+    type ThemeOptionValues,
     type ThemeSchemes,
   } from '@/lib/models/theme/schema'
   import type {
@@ -270,6 +271,16 @@
   const defaultActive = $derived(
     themeState.appearance.theme_selection === 'default',
   )
+  let previewDefaultOptions = $state<ThemeOptionValues | null>(null)
+  const defaultEffectiveOptions = $derived(
+    previewDefaultOptions ?? themeState.appearance.theme_options.default ?? {},
+  )
+  const defaultPreview = $derived(
+    resolveDefaultPreview(defaultEffectiveOptions),
+  )
+  const defaultFloating = $derived(
+    defaultEffectiveOptions.layout === 'floating',
+  )
 
   const disabledInstallations = $derived(
     isAdmin ? themesAdminState.installations.filter((i) => !i.enabled) : [],
@@ -378,7 +389,7 @@
       {/if}
     </div>
 
-    {#if themeState.previewing}
+    {#if themeState.previewBanner}
       <div class="card appearance-preview-banner" role="status">
         <span class="small">Live preview is active (unsaved).</span>
         <button
@@ -471,8 +482,9 @@
           >
             <ThemePreviewCard
               name="Default"
-              preview={DEFAULT_THEME_PREVIEW}
+              preview={defaultPreview}
               scheme={themeState.effectiveScheme}
+              floating={defaultFloating}
             />
             <div class="theme-card-body">
               <div class="theme-card-head">
@@ -728,10 +740,32 @@
           <ThemeOptionsForm
             options={activeThemeOptions}
             values={themeState.persistedActiveOptions}
+            scheme={themeState.effectiveScheme}
             disabled={themeState.saving}
-            onchange={(key, value) =>
-              void setThemeOption(themeState.activeKey, key, value)}
-            onreset={() => void resetThemeOptions(themeState.activeKey)}
+            onpreview={(key, value) => {
+              const nextOpts = {
+                ...themeState.persistedActiveOptions,
+                [key]: value,
+              }
+              if (themeState.activeKey === 'default') {
+                previewDefaultOptions = nextOpts
+              }
+              setThemePreview(themeState.persistedActiveManifest, nextOpts, null, {
+                banner: false,
+              })
+            }}
+            oncancelpreview={() => {
+              previewDefaultOptions = null
+              clearThemePreview()
+            }}
+            onchange={(key, value) => {
+              previewDefaultOptions = null
+              void setThemeOption(themeState.activeKey, key, value)
+            }}
+            onreset={() => {
+              previewDefaultOptions = null
+              void resetThemeOptions(themeState.activeKey)
+            }}
           />
         </section>
       {/if}

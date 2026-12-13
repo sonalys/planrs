@@ -5,7 +5,8 @@ import {
   setThemePreference,
   setThemePreview,
 } from '@/lib/app/core/theme.svelte'
-import { compileThemeCss } from './compiler'
+import { DEFAULT_THEME_MANIFEST } from './builtins'
+import { accentTokensForHue, compileThemeCss } from './compiler'
 import type { ThemeManifest } from './schema'
 
 afterEach(() => {
@@ -270,5 +271,52 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
     expect(defaultBarStyle.borderTopLeftRadius).toBe('0px')
     expect(defaultMainStyle.borderRightWidth).toBe('0px')
     expect(defaultMainStyle.scrollbarWidth).toBe('auto')
+  })
+
+  // DR-0108, FR-THEME-035, FR-THEME-001: customizing built-in Default updates
+  // computed accent, oklab surface tint, and floating layout; resetting
+  // restores native light-dark() defaults verbatim.
+  it('applies customized Default hue, oklab tint, and floating layout in Chromium and restores FR-THEME-001 on reset', () => {
+    setThemePreference('light')
+    const root = document.documentElement
+
+    setThemePreview(
+      DEFAULT_THEME_MANIFEST,
+      {
+        accent: 'hue:310',
+        surface_tint: 'subtle',
+        corners: 'rounded',
+        layout: 'floating',
+      },
+      'light',
+    )
+
+    const expectedAccent = accentTokensForHue(310, 'light')['--accent']
+    expect(getComputedStyle(root).getPropertyValue('--accent').trim()).toBe(
+      expectedAccent,
+    )
+    expect(
+      getComputedStyle(root).getPropertyValue('--shell-padding').trim(),
+    ).toBe('10px')
+    expect(
+      getComputedStyle(root).getPropertyValue('--radius-card').trim(),
+    ).toBe('16px')
+
+    // Clearing restores exact built-in Default tokens untouched (FR-THEME-001).
+    clearThemePreview()
+    expect(getComputedStyle(root).getPropertyValue('--accent').trim()).toBe(
+      'light-dark(#1a6fc7, #6ea8ff)',
+    )
+
+    // Hue range slider meets WCAG 2.5.8 minimum >= 24px target height.
+    const hueInput = document.createElement('input')
+    hueInput.type = 'range'
+    hueInput.className = 'theme-hue-range'
+    document.body.append(hueInput)
+    try {
+      expect(hueInput.getBoundingClientRect().height).toBeGreaterThanOrEqual(24)
+    } finally {
+      hueInput.remove()
+    }
   })
 })

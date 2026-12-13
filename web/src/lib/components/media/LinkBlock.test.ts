@@ -344,19 +344,19 @@ describe('LinkBlock alignment', () => {
     expect(container.querySelector('.link-card-actions')?.contains(button)).toBe(true)
     expect(button.querySelector('.align-glyph')?.getAttribute('data-align')).toBe('right')
     expect(button.getAttribute('aria-expanded')).toBe('false')
-    expect(panel(container).hidden).toBe(true)
-    expect(button.getAttribute('aria-controls')).toBe(panel(container).id)
+    expect(container.querySelector('.link-align-panel')).toBeNull()
 
     await fireEvent.click(button)
     expect(button.getAttribute('aria-expanded')).toBe('true')
-    expect(panel(container).hidden).toBe(false)
+    expect(panel(container)).not.toBeNull()
+    expect(button.getAttribute('aria-controls')).toBe(panel(container).id)
     expect(
       screen.getByRole('group', { name: 'Align' }).querySelectorAll('button'),
     ).toHaveLength(3)
     expect(pressed(container)).toEqual(['Align right'])
     // The button closes it again.
     await fireEvent.click(button)
-    expect(panel(container).hidden).toBe(true)
+    expect(container.querySelector('.link-align-panel')).toBeNull()
   })
 
   // FR-LINK-058: only another alignment is reported; the panel stays open.
@@ -375,11 +375,11 @@ describe('LinkBlock alignment', () => {
     expect(onAlignChange).toHaveBeenCalledExactlyOnceWith('center')
     await fireEvent.click(screen.getByRole('button', { name: 'Align right' }))
     expect(onAlignChange).toHaveBeenLastCalledWith('right')
-    expect(panel(container).hidden).toBe(false)
+    expect(container.querySelector('.link-align-panel')).not.toBeNull()
   })
 
-  // FR-LINK-057: Escape closes the panel and gives focus back to the
-  // button; so do a press outside the block and focus leaving it.
+  // FR-LINK-057, FR-ASSISTIVE-023: Escape closes the panel and gives focus back
+  // to the button; so do a press outside the block and focus leaving it.
   it('closes on Escape, a press outside, and focus leaving the block', async () => {
     const outside = document.createElement('button')
     document.body.append(outside)
@@ -393,23 +393,25 @@ describe('LinkBlock alignment', () => {
       const centre = screen.getByRole('button', { name: 'Align centre' })
       centre.focus()
       await fireEvent.keyDown(centre, { key: 'Escape' })
-      expect(panel(container).hidden).toBe(true)
+      expect(container.querySelector('.link-align-panel')).toBeNull()
       expect(document.activeElement).toBe(toggle())
 
       await fireEvent.click(toggle())
+      const centre2 = screen.getByRole('button', { name: 'Align centre' })
       // A press inside the block keeps it open; one outside closes it.
-      await fireEvent.pointerDown(centre)
-      expect(panel(container).hidden).toBe(false)
+      await fireEvent.pointerDown(centre2)
+      expect(container.querySelector('.link-align-panel')).not.toBeNull()
       await fireEvent.pointerDown(outside)
-      expect(panel(container).hidden).toBe(true)
+      expect(container.querySelector('.link-align-panel')).toBeNull()
 
       await fireEvent.click(toggle())
-      centre.focus()
+      const centre3 = screen.getByRole('button', { name: 'Align centre' })
+      centre3.focus()
       // Focus moving within the block keeps it open; leaving closes it.
-      await fireEvent.focusOut(centre, { relatedTarget: toggle() })
-      expect(panel(container).hidden).toBe(false)
-      await fireEvent.focusOut(centre, { relatedTarget: outside })
-      expect(panel(container).hidden).toBe(true)
+      await fireEvent.focusOut(centre3, { relatedTarget: toggle() })
+      expect(container.querySelector('.link-align-panel')).not.toBeNull()
+      await fireEvent.focusOut(centre3, { relatedTarget: outside })
+      expect(container.querySelector('.link-align-panel')).toBeNull()
     } finally {
       outside.remove()
     }

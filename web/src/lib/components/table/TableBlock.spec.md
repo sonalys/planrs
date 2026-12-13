@@ -516,6 +516,9 @@ page history step (`FR-TABLE-105`).
 - **FR-TABLE-054** A column header shall show no reorder grip and no control
   on its border for inserting a column; its right edge shall only resize the
   column.
+- **FR-TABLE-111** A writable column header shall display only the column name
+  and type with no ellipsis (`⋯`) menu indicator; activating the column header
+  button shall remain the trigger for the column actions menu (`FR-TABLE-049`).
 - **FR-TABLE-055** A reader's column header shall offer no menu.
 - **FR-TABLE-090** When a writer presses Enter while a column header has
   focus, the system shall open the column dialog to edit that column's name
@@ -852,12 +855,16 @@ page history step (`FR-TABLE-105`).
   touch, and the column moves without the menu opening; `touchDrag.test.ts`
   and `touchDrag.browser.test.ts` cover the drag paths the header uses
   (`FR-DRAG-001`, `FR-DRAG-005`).
-- `FR-TABLE-054` — `pageBlocks.browser.test.ts` lays out a header in an 80px
-  column and asserts its menu mark stays inside it; the live app finds no grip
-  and no insert control in a header and resizes from the edge.
+- `FR-TABLE-054`, `FR-TABLE-111` — `PageTableColumnHeader.test.ts` asserts a
+  writable column header displays only the column name and type with no
+  ellipsis (`⋯`) menu indicator while click/Space still opens the column menu
+  and Enter opens the column dialog; `pageBlocks.browser.test.ts` lays out a
+  header in an 80px column and asserts its name and type stay contained inside
+  it; the live app finds no grip, no ellipsis indicator, and no insert control
+  in a header and resizes from the edge.
 - `FR-TABLE-055` — `TableBlock.test.ts` covers the read-only table having no
   drag sources; the live app, opened as a guest through the public link,
-  shows headers that are plain text with no menu mark.
+  shows headers that are plain text with no column menu trigger.
 - `FR-TABLE-056` — `TableBlock.browser.test.ts` asks a resized table to reset
   one width and then all of them and asserts the stored widths and the
   automatic layout.

@@ -115,7 +115,7 @@
     dropOnRoot: (event: DragEvent) => void
     endSidebarResize: (event: PointerEvent) => void
     folderMenuVisible: (folder: ResolvedFolder) => boolean
-    handleConnectionToggle: (event: Event) => void
+    handleConnectionToggle: (next: boolean | Event) => void
     handleFolderClick: (
       event: MouseEvent | KeyboardEvent,
       folder: ResolvedFolder,

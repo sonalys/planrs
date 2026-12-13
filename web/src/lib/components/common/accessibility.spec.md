@@ -125,6 +125,20 @@ share dialog loads and saves) and
 - **FR-ASSISTIVE-012** The page properties table shall name every column,
   including the column that holds the edit action.
 
+### Floating menus and anchored popovers (DR-0106)
+
+- **FR-ASSISTIVE-023** Floating menus and anchored action or info popovers
+  shall use the shared `FloatingMenu` component so each overlay promotes above
+  ancestor clipping containers (`popover="auto"` where supported, with a
+  fixed-position fallback), anchors to its trigger element or pointer
+  coordinates with viewport-aware flipping and clamping (`@supports
+  (position-area: block-end)` plus scroll/resize/topbar-aware script fallback),
+  closes consistently on outside press, focus blur (`focusout`/`focusin` outside
+  the overlay and its owned anchors), `Escape` (unwinding one overlay layer and
+  restoring focus to the opener), and `Tab` in menu mode, provides arrow-key /
+  `Home` / `End` menu navigation and pointer hover-focus sync, and renders with
+  the shared `--popover-*` surface tokens (`FR-ASSISTIVE-022`).
+
 ## Implementation notes
 
 `modalDialog.ts` is a Svelte action that shows a native `<dialog>` with
@@ -194,11 +208,21 @@ are verified in the running app, not in jsdom.
 - `FR-ASSISTIVE-022` — `designTokens.test.ts` and `tokens.css` / theme compiler
   tests verify `prefers-reduced-transparency: reduce` opaque surface fallbacks
   and `forced-colors: active` resets across built-in and themed surfaces.
+- `FR-ASSISTIVE-023` — `FloatingMenu.test.ts` and `FloatingMenu.browser.test.ts`
+  verify blur (`focusout`) dismissal, outside-press light dismiss, single-layer
+  Escape focus restoration, Tab closing, arrow/Home/End navigation, mouse
+  hover-focus sync, viewport-aware edge flipping and clamping, and `--popover-*`
+  surface tokens; `TableColumnMenu.test.ts`, `CanvasBlock.test.ts`,
+  `MapBlock.test.ts`, `Breadcrumb.test.ts`, `Sidebar.test.ts`,
+  `PresenceAvatars.test.ts`, `EmojiPicker.test.ts`, and `FlowCanvas.test.ts`
+  verify shared menu behavior across their surfaces.
 
 ## Out of scope
 
-- Non-modal overlays: context menus, pickers, the emoji picker, and the presence
-  popover.
+- Native `<select>` pickers (`Select`, `FieldDropdown`) and host-owned editor
+  inline completion popups (Tiptap bubble toolbar and ProseMirror autocomplete
+  surfaces keep their editor lifecycle while sharing `--popover-*` surface
+  tokens).
 - Pointer target sizes in the sidebar: `FR-SIDEBAR-065` in
   [Sidebar.spec.md](../navigation/Sidebar.spec.md).
 

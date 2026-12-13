@@ -397,10 +397,12 @@
     max-height: 240px;
     padding: 4px;
     overflow-y: auto;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--page);
-    box-shadow: var(--shadow);
+    border: 1px solid var(--popover-border);
+    border-radius: var(--radius-md);
+    background: var(--popover-bg);
+    backdrop-filter: var(--popover-backdrop);
+    -webkit-backdrop-filter: var(--popover-backdrop);
+    box-shadow: var(--popover-shadow);
   }
 
   .search-picker-menu.drop-up {

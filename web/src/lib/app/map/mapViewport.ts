@@ -6,7 +6,9 @@ import { findPageSection } from '@/lib/app/page/pageSections.svelte'
 import type { MapObjectId } from '@/lib/models/ids'
 import {
   clampMapHeight,
+  type MapDisplayConfig,
   type MapStyle,
+  mapDisplayPatchToCrdtFields,
 } from '@/lib/models/map/map'
 import { MAP_STYLE_KEY, mapState } from './map.svelte'
 
@@ -36,6 +38,24 @@ export async function setMapHeight(
   const clamped = clampMapHeight(height)
   writePageBlocks((page, made) =>
     made(setBlockFields(page, sectionId, { height: clamped })),
+  )
+}
+
+/**
+ * FR-MAP-038, FR-COLLAB-091: persist map display configuration overrides in
+ * `map:fields` without recording a page history step; fields equal to defaults
+ * are cleared (`null`) so stored maps stay minimal.
+ */
+export async function setMapDisplayFields(
+  sectionId: string,
+  patch: Partial<MapDisplayConfig>,
+): Promise<void> {
+  if (!requirePageWrite()) return
+  if (findPageSection(sectionId)?.type !== 'map') return
+  const fields = mapDisplayPatchToCrdtFields(patch)
+  if (Object.keys(fields).length === 0) return
+  writePageBlocks((page, made) =>
+    made(setBlockFields(page, sectionId, fields)),
   )
 }
 

@@ -7,6 +7,7 @@
 
 <script lang="ts">
   import type { Component } from 'svelte'
+  import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import type { IconName } from '@/lib/components/common/icons'
   import type { DocumentId, MapObjectId } from '@/lib/models/ids'
@@ -179,8 +180,6 @@
 
   let menuEl = $state<HTMLDivElement | null>(null)
   let panelEl = $state<HTMLDivElement | null>(null)
-  let menuLeft = $state<number | null>(null)
-  let menuTop = $state<number | null>(null)
   let fallbackLeft = $state<number | null>(null)
   let fallbackTop = $state<number | null>(null)
   let fallbackVisible = $state(true)
@@ -194,20 +193,10 @@
     return emojiAnchor !== null
   }
 
-  const supportsNativeFocusgroup =
-    typeof HTMLElement !== 'undefined' && 'focusGroup' in HTMLElement.prototype
-
-  function enabledMenuItems(): HTMLElement[] {
-    if (!menuEl) return []
-    return [
-      ...menuEl.querySelectorAll<HTMLElement>(
-        '[role="menuitem"]:not(:disabled):not([aria-disabled="true"])',
-      ),
-    ]
-  }
-
   export function focusMenu(): void {
-    const first = enabledMenuItems()[0]
+    const first = menuEl?.querySelector<HTMLElement>(
+      '[role="menuitem"]:not(:disabled):not([aria-disabled="true"])',
+    )
     if (first) {
       first.focus({ preventScroll: true })
     } else {
@@ -217,42 +206,6 @@
 
   export function focusPanel(): void {
     panelEl?.focus({ preventScroll: true })
-  }
-
-  function handleMenuKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      event.stopPropagation()
-      onCloseContextMenu(true)
-      return
-    }
-    if (event.key === 'Tab') {
-      onCloseContextMenu(false)
-      return
-    }
-    if (supportsNativeFocusgroup) return
-    const items = enabledMenuItems()
-    if (items.length === 0) return
-    const currentIndex = items.findIndex(
-      (item) => item === document.activeElement,
-    )
-    let nextIndex = -1
-    if (event.key === 'ArrowDown') {
-      nextIndex = currentIndex >= 0 ? (currentIndex + 1) % items.length : 0
-    } else if (event.key === 'ArrowUp') {
-      nextIndex =
-        currentIndex >= 0
-          ? (currentIndex - 1 + items.length) % items.length
-          : items.length - 1
-    } else if (event.key === 'Home') {
-      nextIndex = 0
-    } else if (event.key === 'End') {
-      nextIndex = items.length - 1
-    }
-    if (nextIndex < 0) return
-    event.preventDefault()
-    event.stopPropagation()
-    items[nextIndex]?.focus({ preventScroll: true })
   }
 
   // FR-MAP-036: anchor the Next-pin / Next-link preset popup below its active
@@ -464,31 +417,6 @@
     lastPlacedPinPoint = { x: pt.x, y: pt.y }
     placeSelectionPanel()
   })
-
-  // Clamp context menu dynamically against its offset parent (including short 160px maps).
-  $effect(() => {
-    const menu = contextMenu
-    const el = menuEl
-    if (!menu || !el) {
-      menuLeft = null
-      menuTop = null
-      return
-    }
-    const parent = el.offsetParent as HTMLElement | null
-    const maxW = parent ? parent.clientWidth : 0
-    const maxH = parent ? parent.clientHeight : 0
-    const width = el.offsetWidth
-    const height = el.offsetHeight
-    menuLeft =
-      maxW > 0
-        ? Math.max(6, Math.min(menu.x, Math.max(6, maxW - width - 6)))
-        : menu.x
-    menuTop =
-      maxH > 0
-        ? Math.max(6, Math.min(menu.y, Math.max(6, maxH - height - 6)))
-        : menu.y
-  })
-
   $effect(() => {
     const currentId = single?.id ?? null
     const nextName = single?.name ?? ''
@@ -900,16 +828,21 @@
 {/snippet}
 
 {#if canWrite && contextMenu && selected.length > 0}
-  <div
-    bind:this={menuEl}
+  {@const cardRect = getCard()?.getBoundingClientRect()}
+  <FloatingMenu
+    bind:element={menuEl}
     class="canvas-menu floating map-menu"
-    role="menu"
-    {...({ focusgroup: 'menu nomemory' } as Record<string, string>)}
-    tabindex="-1"
-    aria-label="Map object actions"
-    style:left={`${menuLeft ?? contextMenu.x}px`}
-    style:top={`${menuTop ?? contextMenu.y}px`}
-    onkeydown={handleMenuKeydown}
+    point={{
+      x: (cardRect?.left ?? 0) + contextMenu.x,
+      y: (cardRect?.top ?? 0) + contextMenu.y,
+    }}
+    placement="bottom-start"
+    mode="menu"
+    initialFocus="first"
+    restoreFocus="none"
+    ariaLabel="Map object actions"
+    blockContextMenu
+    onclose={(reason) => onCloseContextMenu(reason === 'escape')}
   >
     <button
       type="button"
@@ -991,7 +924,7 @@
       <span>Delete</span>
       <kbd>Del</kbd>
     </button>
-  </div>
+  </FloatingMenu>
 {/if}
 
 {#if showNextStylePanel}

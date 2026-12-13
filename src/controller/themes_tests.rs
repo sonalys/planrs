@@ -32,7 +32,10 @@ use crate::{
         InMemoryInvitationRepository, InMemoryOnboardingRepository, InMemorySessionRepository,
         InMemoryUserRepository, themes::InMemoryThemeRepository,
     },
-    ports::repository::{SessionRepository, User, UserRepository},
+    ports::{
+        repository::{SessionRepository, User, UserRepository},
+        themes::{ThemeRepository, ThemeSelection, UserAppearanceRecord},
+    },
     services::{plugins::tests::FakeTransport, themes::Themes},
 };
 
@@ -175,8 +178,10 @@ fn signed_index_bytes(
 struct Workspace {
     app: Router,
     transport: Arc<FakeTransport>,
+    themes_repo: Arc<InMemoryThemeRepository>,
     admin: String,
     member: String,
+    member_id: Uuid,
     signing_key: String,
     public_key: String,
     v1_bytes: Vec<u8>,
@@ -198,8 +203,9 @@ impl Workspace {
             ),
         );
 
+        let themes_repo = Arc::new(InMemoryThemeRepository::new());
         let themes = Arc::new(Themes::new(
-            Arc::new(InMemoryThemeRepository::new()),
+            themes_repo.clone(),
             transport.clone(),
             file_indexes,
         ));
@@ -229,6 +235,7 @@ impl Workspace {
             .await
             .unwrap();
         let mut tokens = Vec::new();
+        let mut user_ids = Vec::new();
         for (name, role) in [("root", "admin"), ("mia", "member")] {
             let user = User::new(name.to_owned(), "x".to_owned()).with_role(role);
             users.create_user(&user).await.unwrap();
@@ -238,14 +245,18 @@ impl Workspace {
                 .await
                 .unwrap();
             tokens.push(token);
+            user_ids.push(user.id);
         }
         let member = tokens.pop().unwrap();
         let admin = tokens.pop().unwrap();
+        let member_id = *user_ids.pop().unwrap();
         Self {
             app: app_with_state(state),
             transport,
+            themes_repo,
             admin,
             member,
+            member_id,
             signing_key,
             public_key,
             v1_bytes,
@@ -936,4 +947,155 @@ async fn catalog_visibility_and_synced_user_appearance_work_with_fallbacks() {
         saved_custom.json()["custom_theme"]["variants"]["light"]["tokens"]["--map-style"],
         "positron"
     );
+
+    // FR-THEME-035, FR-THEME-021 (DR-0108): built-in Default theme options
+    // accept presets and continuous hue angles under `theme_options["default"]`
+    // and reject invalid values with 422 field problems.
+    let valid_default_opts = ws
+        .member(
+            Method::PATCH,
+            "/api/me/appearance",
+            Some(json!({
+                "theme_selection": "default",
+                "theme_options": {
+                    "default": {
+                        "accent": "hue:285",
+                        "surface_tint": "subtle",
+                        "corners": "rounded",
+                        "layout": "floating"
+                    }
+                }
+            })),
+        )
+        .await;
+    assert_eq!(
+        valid_default_opts.status,
+        StatusCode::OK,
+        "{}",
+        valid_default_opts.text
+    );
+    assert_eq!(
+        valid_default_opts.json()["theme_options"]["default"]["accent"],
+        "hue:285"
+    );
+    assert_eq!(
+        valid_default_opts.json()["theme_options"]["default"]["surface_tint"],
+        "subtle"
+    );
+
+    let invalid_default_hue = ws
+        .member(
+            Method::PATCH,
+            "/api/me/appearance",
+            Some(json!({
+                "theme_selection": "default",
+                "theme_options": {
+                    "default": {
+                        "accent": "hue:420"
+                    }
+                }
+            })),
+        )
+        .await;
+    assert_eq!(invalid_default_hue.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        invalid_default_hue.json()["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["field"] == "theme_options.accent")
+    );
+
+    // Omitting `theme_selection` while `default` is already active still
+    // validates against the canonical Default manifest, rejects unknown keys,
+    // non-string values, and invalid choices with 422, and persists valid updates.
+    let omit_selection_ok = ws
+        .member(
+            Method::PATCH,
+            "/api/me/appearance",
+            Some(json!({
+                "theme_options": {
+                    "default": {
+                        "accent": "emerald",
+                        "surface_tint": "rich"
+                    }
+                }
+            })),
+        )
+        .await;
+    assert_eq!(
+        omit_selection_ok.status,
+        StatusCode::OK,
+        "{}",
+        omit_selection_ok.text
+    );
+    assert_eq!(
+        omit_selection_ok.json()["theme_options"]["default"]["accent"],
+        "emerald"
+    );
+
+    for (bad_body, expected_field) in [
+        (
+            json!({ "theme_options": { "default": { "unknown_key": "x" } } }),
+            "theme_options.unknown_key",
+        ),
+        (
+            json!({ "theme_options": { "default": { "accent": true } } }),
+            "theme_options.accent",
+        ),
+        (
+            json!({ "theme_options": { "default": { "surface_tint": "neon" } } }),
+            "theme_options.surface_tint",
+        ),
+        (
+            json!({ "theme_options": { "default": { "corners": "pill" } } }),
+            "theme_options.corners",
+        ),
+        (
+            json!({ "theme_options": { "default": { "layout": "grid" } } }),
+            "theme_options.layout",
+        ),
+    ] {
+        let res = ws
+            .member(Method::PATCH, "/api/me/appearance", Some(bad_body))
+            .await;
+        assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", res.text);
+        assert!(
+            res.json()["problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["field"] == expected_field),
+            "expected problem on {expected_field}, got {}",
+            res.text
+        );
+    }
+
+    // Stale/legacy keys already present in `theme_options["default"]` are
+    // pruned when saving appearance preferences while Default is active.
+    let mut record = UserAppearanceRecord::default_for(ws.member_id);
+    record.theme_selection = ThemeSelection::Default;
+    record.theme_options.insert(
+        "default".to_owned(),
+        BTreeMap::from([
+            ("accent".to_owned(), json!("emerald")),
+            ("legacy_stale_key".to_owned(), json!("old")),
+        ]),
+    );
+    ws.themes_repo.save_user_appearance(&record).await.unwrap();
+
+    let pruned = ws
+        .member(
+            Method::PATCH,
+            "/api/me/appearance",
+            Some(json!({ "theme_selection": "default" })),
+        )
+        .await;
+    assert_eq!(pruned.status, StatusCode::OK, "{}", pruned.text);
+    let default_opts = pruned.json()["theme_options"]["default"]
+        .as_object()
+        .unwrap()
+        .clone();
+    assert_eq!(default_opts.get("accent"), Some(&json!("emerald")));
+    assert!(!default_opts.contains_key("legacy_stale_key"));
 }

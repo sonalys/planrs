@@ -1259,9 +1259,56 @@ describe('poll_option and comment child blocks written through the JavaScript re
     expect(roots.fields.get('m1|height')).toBe(560)
     expect(readBlock(wasm, 'm1')).toEqual({ id: 'm1', type: 'map', height: 560 })
 
-    // Retyping `map` <-> `canvas` via `setPageBlock` preserves `height`; retyping to `text` drops it.
+    // DR-0107, FR-COLLAB-091: map display fields also route solely through
+    // `map:fields`, trigger `observePageBlocks`, and drop on retype to `canvas`.
+    let displayObserved = 0
+    const stopDisplayObs = observePageBlocks(doc, () => {
+      displayObserved += 1
+    })
+    write((r) =>
+      setPageBlock(r, {
+        id: 'm1',
+        type: 'map',
+        height: 560,
+        basemap: 'satellite',
+        projection: 'globe',
+        terrain: true,
+        labels: false,
+      }),
+    )
+    stopDisplayObs()
+    expect(displayObserved).toBeGreaterThan(0)
+    expect(roots.blocks.get('m1')).toEqual({ id: 'm1', type: 'map' })
+    expect(roots.fields.get('m1|basemap')).toBe('satellite')
+    expect(roots.fields.get('m1|projection')).toBe('globe')
+    expect(roots.fields.get('m1|terrain')).toBe(true)
+    expect(roots.fields.get('m1|labels')).toBe(false)
+    expect(shownPageBlocks(doc).find((b) => b.id === 'm1')).toEqual({
+      id: 'm1',
+      type: 'map',
+      height: 560,
+      basemap: 'satellite',
+      projection: 'globe',
+      terrain: true,
+      labels: false,
+    })
+    expect(readBlock(wasm, 'm1')).toEqual({
+      id: 'm1',
+      type: 'map',
+      height: 560,
+      basemap: 'satellite',
+      projection: 'globe',
+      terrain: true,
+      labels: false,
+    })
+
+    // Retyping `map` -> `canvas` preserves `height` but drops map display fields.
     write((r) => setPageBlock(r, { id: 'm1', type: 'canvas', height: 560 }))
     expect(roots.fields.get('m1|height')).toBe(560)
+    expect(roots.fields.has('m1|basemap')).toBe(false)
+    expect(roots.fields.has('m1|projection')).toBe(false)
+    expect(roots.fields.has('m1|terrain')).toBe(false)
+    expect(roots.fields.has('m1|labels')).toBe(false)
     write((r) => setPageBlock(r, { id: 'm1', type: 'map', height: 560 }))
     expect(roots.fields.get('m1|height')).toBe(560)
 

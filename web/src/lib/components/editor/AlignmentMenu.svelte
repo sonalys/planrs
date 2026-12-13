@@ -1,4 +1,5 @@
 <script lang="ts">
+  import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
   import {
     TEXT_ALIGN_CHOICES,
     type TextAlignChoice,
@@ -33,7 +34,7 @@
   }
 </script>
 
-<!-- FR-EDITOR-045: the canvas's alignment choices, in a button group. -->
+<!-- FR-EDITOR-045, FR-ASSISTIVE-023: alignment choices hosted on FloatingMenu. -->
 <div class="rich-text-align-control">
   <button
     type="button"
@@ -42,34 +43,25 @@
     title="Text alignment"
     aria-label="Text alignment"
     aria-expanded={open}
-    aria-controls={menuId}
+    aria-controls={open ? menuId : undefined}
     onclick={ontoggle}
-    onkeydown={(event) => {
-      if (event.key === 'Escape' && open) {
-        event.preventDefault()
-        event.stopPropagation()
-        onclose()
-      }
-    }}
   >
     <span class="align-glyph" data-align={currentAlign} aria-hidden="true"
     ></span>
   </button>
   {#if open}
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <div
-      class="rich-text-aligns"
-      class:below
+    <FloatingMenu
       id={menuId}
-      role="group"
-      aria-label="Text alignment"
-      onkeydown={(event) => {
-        if (event.key !== 'Escape') return
-        event.preventDefault()
-        event.stopPropagation()
-        onclose()
-        toggleButton?.focus()
-      }}
+      class={`rich-text-aligns${below ? ' below' : ''}`}
+      anchor={toggleButton}
+      placement={below ? 'bottom-center' : 'top-center'}
+      gap={6}
+      mode="group"
+      initialFocus="none"
+      restoreFocus="escape"
+      keepFocus={['.rich-text-toolbar']}
+      ariaLabel="Text alignment"
+      onclose={() => onclose()}
     >
       {#each TEXT_ALIGN_CHOICES as choice (choice.value)}
         {@const label = alignChoiceLabel(choice)}
@@ -86,6 +78,6 @@
           ></span>
         </button>
       {/each}
-    </div>
+    </FloatingMenu>
   {/if}
 </div>

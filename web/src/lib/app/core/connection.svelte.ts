@@ -417,10 +417,13 @@ export function refreshPendingSyncCount(): Promise<void> {
   return countUnsentForIndicator()
 }
 
-export function handleConnectionToggle(event: Event): void {
-  const details = event.currentTarget as HTMLDetailsElement
-  connectionState.connectionMenuOpen = details.open
-  if (details.open) {
+export function handleConnectionToggle(next: boolean | Event): void {
+  const open =
+    typeof next === 'boolean'
+      ? next
+      : Boolean((next.currentTarget as HTMLDetailsElement | null)?.open)
+  connectionState.connectionMenuOpen = open
+  if (open) {
     showSyncStatusNow()
     void refreshPendingSyncCount()
   }

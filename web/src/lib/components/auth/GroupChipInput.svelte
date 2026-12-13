@@ -590,10 +590,12 @@
     max-block-size: 220px;
     padding: 4px;
     overflow-y: auto;
-    border: 1px solid var(--border);
+    border: 1px solid var(--popover-border);
     border-radius: var(--radius-md, 6px);
-    background: var(--page);
-    box-shadow: var(--shadow);
+    background: var(--popover-bg);
+    backdrop-filter: var(--popover-backdrop);
+    -webkit-backdrop-filter: var(--popover-backdrop);
+    box-shadow: var(--popover-shadow);
     z-index: 40;
   }
 

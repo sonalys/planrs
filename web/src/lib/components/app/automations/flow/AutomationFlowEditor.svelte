@@ -400,6 +400,7 @@
   let headingEl = $state<HTMLElement | null>(null)
   let canvasRef = $state<FlowCanvas | null>(null)
   let inspectorRef = $state<FlowInspector | null>(null)
+  let workspaceEl = $state<HTMLDivElement | null>(null)
 
   const compiled = $derived(compileFlowWithMap($state.snapshot(graph), baseValues, catalog))
   const compiledDraft = $derived(compiled.draft)
@@ -1607,8 +1608,8 @@
     </div>
   {/if}
 
-  <!-- Main Workspace: Full-bleed Canvas + Docked / Slide-Over Inspector -->
-  <div class="flow-workspace">
+  <!-- Main Workspace: Full-bleed Canvas + Card-Anchored Floating Inspector -->
+  <div class="flow-workspace" bind:this={workspaceEl}>
     <FlowCanvas
       bind:this={canvasRef}
       graph={displayGraph}
@@ -1676,6 +1677,7 @@
 
     <FlowInspector
       bind:this={inspectorRef}
+      getWorkspace={() => workspaceEl}
       node={traceOverlay ? null : selectedNode}
       graph={displayGraph}
       values={inspectorValues}

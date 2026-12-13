@@ -185,11 +185,13 @@
    elsewhere script places it the same way (positionFloatingPanel). */
 .color-field-popup {
   padding: 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--page);
+  border: 1px solid var(--popover-border);
+  border-radius: var(--radius-lg);
+  background: var(--popover-bg);
+  backdrop-filter: var(--popover-backdrop);
+  -webkit-backdrop-filter: var(--popover-backdrop);
   color: var(--text);
-  box-shadow: var(--shadow);
+  box-shadow: var(--popover-shadow);
   overflow: visible;
 }
 

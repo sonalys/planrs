@@ -1967,12 +1967,11 @@ then they stand as written.
   helper reused via `<name>();` calls, and preserve lossless import of `if`
   actions and helper functions when opening a legacy shape-2 automation without
   persisted `flow`.
-- **FR-AUTO-244** When rendering the visual flow editor header and cards, the
+- **FR-AUTO-244** *(amended by `FR-AUTO-309`)* When rendering the visual flow editor header and cards, the
   system shall omit the `Flow` mode chip next to the `Enabled` toggle in rules
-  mode (keeping the `Formula` chip only in formula mode), reveal each deletable
-  card's remove control in a borderless neutral trail expanding from under the
-  card on mouse hover, keyboard focus, or touch press-and-hold (dismissible by
-  tapping outside) rather than permanently occupying card headers, and display
+  mode (keeping the `Formula` chip only in formula mode), omit permanent delete
+  buttons from card headers (consolidating deletion into the inspector header
+  action and `Delete`/`Backspace` shortcut per `FR-AUTO-309`), and display
   explicit comparison operator wording (`equals`, `does not equal`, `contains`,
   `greater than`, `greater or equal`, `less than`, `less or equal`, `after`,
   `on or after`, `before`, `on or before`, `is empty`, `is not empty`,
@@ -2718,6 +2717,21 @@ by their installation's immutable UUID (`DR-0095`).
   triggers), expose the `Add item` write gate on `comments` reference cards and
   the `Set` write gate on `Poll › Closed` reference cards, and display server
   poll-deadline executions clearly in the execution trace timeline.
+- **FR-AUTO-309** *(amends `FR-AUTO-244`)* In the visual flow editor, the
+  node inspector (`.flow-inspector`) shall render as a floating popover card
+  anchored near the selected canvas node card using smart four-quadrant
+  placement (preferring the right side of the card, flipping left near the
+  right viewport edge, growing upward near the bottom, staying clamped within
+  the viewport, tracking pan/zoom without squeezing the canvas column, and
+  dismissing on blur or outside press) styled with shared popover/card theme
+  tokens (`--popover-bg`, `--popover-border`, `--popover-backdrop`,
+  `--popover-shadow`, and rounded corners matching
+  `max(--radius-card, --sidebar-radius)`), flow node cards shall omit the
+  pop-under floating delete trail (consolidating block deletion into the
+  top-right trash icon in the inspector header and the `Delete`/`Backspace`
+  keyboard shortcut), the flow canvas background shall render the same faint
+  linear grid as the Diagram Canvas, and the flow canvas surface shall not draw
+  an outer focus border when keyboard shortcuts like `0` are pressed.
 
 ## Non-functional requirements
 
@@ -2826,6 +2840,12 @@ by their installation's immutable UUID (`DR-0095`).
   aggregated per-block inner `Map List` / `Filter List` timing and error
   attribution, short-circuiting inner gates, nested list scopes, historical
   trace overlay fallback, and WASM parity).
+- `FR-AUTO-309` — `FlowCanvas.test.ts` and `AutomationFlowEditor.test.ts` verify
+  that flow node cards render no pop-under `.flow-node-floating-trail` /
+  `.flow-node-floating-delete` button while deletable blocks expose the top-right
+  trash icon in `FlowInspector`'s header and `FlowCanvas.browser.test.ts` verifies
+  the card-anchored floating `.flow-inspector` sits beside its selected card with
+  zero card overlap and flips left for right-edge cards.
 - `FR-AUTO-300`–`FR-AUTO-308` (DR-0102) —
   `crates/planrs-automation/src/tests/blocks.rs` (comments/poll handles,
   header parsing, typed `trigger` payloads, static read-only/append validation,

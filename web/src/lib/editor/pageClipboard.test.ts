@@ -796,6 +796,10 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
       type: 'map',
       map: {
         height: 440,
+        basemap: 'satellite',
+        projection: 'globe',
+        terrain: true,
+        scale: 'metric',
         objects: [
           {
             id: mapObjectId('0190a000-0000-7000-8000-00000000a101'),
@@ -906,7 +910,15 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
       { id: expect.any(String), type: 'poll_option', label: 'Tacos' },
     ])
     const mapId = sections[1]?.id as string
-    expect(sections[1]).toEqual({ id: mapId, type: 'map', height: 440 })
+    expect(sections[1]).toEqual({
+      id: mapId,
+      type: 'map',
+      height: 440,
+      basemap: 'satellite',
+      projection: 'globe',
+      terrain: true,
+      scale: 'metric',
+    })
     const mapInside = inside.filter((entry) => entry.parent === mapId)
     expect(mapInside).toHaveLength(3)
     const pastedPins = mapInside

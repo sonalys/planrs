@@ -37,41 +37,15 @@
   color: var(--on-bad);
 }
 
-/* Emoji picker */
+/* Emoji picker (hosted inside FloatingMenu, DR-0106) */
 
-.emoji-picker-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-overlay);
-  width: 100%;
-  height: 100%;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  cursor: default;
-}
-
-.emoji-picker-popover {
-  position: fixed;
+.floating-menu.emoji-picker-popover {
   z-index: calc(var(--z-overlay) + 1);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid var(--popover-border);
+  padding: 0;
   border-radius: var(--radius-xl);
-  background: var(--popover-bg);
-  backdrop-filter: var(--popover-backdrop);
-  box-shadow: var(--popover-shadow);
-}
-
-.emoji-picker-popover:focus:not(:focus-visible) {
-  outline: none;
-}
-
-.emoji-picker-popover:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
 }
 
 .emoji-picker-popover emoji-picker {

@@ -2512,6 +2512,161 @@ fn map_block_height_lives_solely_in_fields_and_drops_on_retype() {
     }
 }
 
+// DR-0107, FR-COLLAB-091, FR-MAP-041, FR-MAP-046:
+// Optional map display fields route solely through `map:fields`, merge
+// concurrently across disjoint keys, stay out of `map:blocks`, and drop when a
+// `map` block is retyped (including `map` -> `canvas`, which retains `height`).
+#[test]
+fn map_display_fields_route_through_map_fields_merge_and_drop_on_retype() {
+    let (mut left, mut right) = synced_pair(&json!([{
+        "id": "m1",
+        "type": "map",
+        "height": 460,
+        "basemap": "satellite",
+        "labels": false,
+        "projection": "globe",
+        "scale": "metric"
+    }]));
+
+    {
+        let txn = left.doc.transact();
+        assert_eq!(
+            left.page_blocks.get(&txn, "m1").unwrap(),
+            yrs::Out::Any(any(&json!({ "id": "m1", "type": "map" })))
+        );
+        assert_eq!(
+            left.fields.get(&txn, "m1|basemap"),
+            Some(yrs::Out::Any(any(&json!("satellite"))))
+        );
+        assert_eq!(
+            left.fields.get(&txn, "m1|labels"),
+            Some(yrs::Out::Any(any(&json!(false))))
+        );
+        assert_eq!(
+            left.fields.get(&txn, "m1|projection"),
+            Some(yrs::Out::Any(any(&json!("globe"))))
+        );
+        assert_eq!(
+            left.fields.get(&txn, "m1|scale"),
+            Some(yrs::Out::Any(any(&json!("metric"))))
+        );
+    }
+
+    // Disjoint display edits on left (`terrain`) and right (`tilt3d`, `pinLabels`)
+    // converge cleanly without overwriting each other.
+    left.set_block_fields("m1", &json!({ "terrain": true, "buildings3d": true }))
+        .unwrap();
+    right
+        .set_block_fields(
+            "m1",
+            &json!({ "tilt3d": true, "pinLabels": false, "mapTheme": "dark" }),
+        )
+        .unwrap();
+    sync(&mut left, &mut right);
+
+    let merged = left.block("m1").unwrap().unwrap();
+    assert_eq!(merged, right.block("m1").unwrap().unwrap());
+    assert_eq!(merged["basemap"], json!("satellite"));
+    assert_eq!(merged["mapTheme"], json!("dark"));
+    assert_eq!(merged["projection"], json!("globe"));
+    assert_eq!(merged["labels"], json!(false));
+    assert_eq!(merged["buildings3d"], json!(true));
+    assert_eq!(merged["terrain"], json!(true));
+    assert_eq!(merged["tilt3d"], json!(true));
+    assert_eq!(merged["pinLabels"], json!(false));
+    assert_eq!(merged["scale"], json!("metric"));
+
+    // Rogue display keys in `map:blocks` are ignored; `map:fields` wins and
+    // absent `map:fields` entries are omitted even if present in `map:blocks`.
+    let rogue = peer_writes(
+        &left,
+        PAGE_BLOCKS_ROOT,
+        &[(
+            "m1",
+            any(&json!({ "id": "m1", "type": "map", "basemap": "topo" })),
+        )],
+    );
+    left.apply_update(&rogue).unwrap();
+    assert_eq!(
+        left.block("m1").unwrap().unwrap()["basemap"],
+        json!("satellite")
+    );
+
+    // `patch_block` writes and clears (`null`) individual map display fields in
+    // `map:fields`; clearing a field also omits any rogue value in `map:blocks`.
+    assert!(
+        left.patch_block("m1", &json!({ "basemap": null, "scale": "imperial" }))
+            .unwrap()
+    );
+    {
+        let txn = left.doc.transact();
+        assert!(left.fields.get(&txn, "m1|basemap").is_none());
+        assert_eq!(
+            left.fields.get(&txn, "m1|scale"),
+            Some(yrs::Out::Any(any(&json!("imperial"))))
+        );
+    }
+    let after_patch = left.block("m1").unwrap().unwrap();
+    assert!(after_patch.get("basemap").is_none());
+    assert_eq!(after_patch["scale"], json!("imperial"));
+
+    // Retyping `map` -> `text` drops both `height` and all 9 display fields.
+    assert!(
+        right
+            .patch_block("m1", &json!({ "type": "text", "value": "Notes" }))
+            .unwrap()
+    );
+    {
+        let txn = right.doc.transact();
+        for key in [
+            "m1|height",
+            "m1|basemap",
+            "m1|mapTheme",
+            "m1|projection",
+            "m1|labels",
+            "m1|buildings3d",
+            "m1|terrain",
+            "m1|tilt3d",
+            "m1|pinLabels",
+            "m1|scale",
+        ] {
+            assert!(
+                right.fields.get(&txn, key).is_none(),
+                "expected {key} dropped on map -> text retype"
+            );
+        }
+    }
+
+    // Retyping `map` -> `canvas` preserves `height` but drops all 9 display fields.
+    assert!(
+        left.patch_block("m1", &json!({ "type": "canvas" }))
+            .unwrap()
+    );
+    {
+        let txn = left.doc.transact();
+        assert_eq!(
+            left.fields.get(&txn, "m1|height"),
+            Some(yrs::Out::Any(any(&json!(460))))
+        );
+        for key in [
+            "m1|basemap",
+            "m1|mapTheme",
+            "m1|projection",
+            "m1|labels",
+            "m1|buildings3d",
+            "m1|terrain",
+            "m1|tilt3d",
+            "m1|pinLabels",
+            "m1|scale",
+        ] {
+            assert!(
+                left.fields.get(&txn, key).is_none(),
+                "expected {key} dropped"
+            );
+        }
+    }
+}
+
 // DR-0104, FR-COLLAB-092, FR-MAP-033:
 // Child `map_object` blocks keep all non-identity fields solely in `map:fields`,
 // merge concurrent disjoint pin/field edits cleanly, drop all fields on retype

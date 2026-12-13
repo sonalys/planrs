@@ -1,7 +1,8 @@
 import { cleanup, render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cdp, userEvent } from 'vitest/browser'
+import { cdp, page, userEvent } from 'vitest/browser'
 import { mapObjectId, type SectionId } from '@/lib/models/ids'
+import { DEFAULT_MAP_DISPLAY } from '@/lib/models/map/mapDisplay'
 import {
   clearThemePreview,
   setThemePreview,
@@ -1031,5 +1032,78 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       outside.remove()
       markerStyle.remove()
     }
+  })
+
+  // FR-MAP-041–045 (DR-0107): Layers trigger sits beside Fit in the bottom-left
+  // controls island, opens the FloatingMenu-backed MapDisplayPopover without
+  // clipping Reset display on desktop, and preserves scrolling inside the popover.
+  it('opens MapDisplayPopover from the bottom-left Layers button without clipping Reset display (FR-MAP-041–045)', async () => {
+    await page.viewport(1280, 900)
+    const ondisplaychange = vi.fn()
+    const { container } = render(MapBlock, {
+      props: {
+        sectionId: 'map-browser-display',
+        objects: [PIN_AMS],
+        display: {
+          ...DEFAULT_MAP_DISPLAY,
+          basemap: 'detailed',
+          scale: 'metric',
+        },
+        canWrite: true,
+        networkOnline: true,
+        ondisplaychange,
+      },
+    })
+
+    await waitFor(() => expect(mockMaps.length).toBe(1))
+    const mapCard = must(
+      container.querySelector<HTMLElement>('.map-card'),
+      'map card',
+    )
+    const mapSurface = must(
+      container.querySelector<HTMLElement>('.map-surface'),
+      'map surface',
+    )
+    mapSurface.focus()
+
+    const fitBtn = must(
+      mapCard.querySelector<HTMLButtonElement>('.map-card-recenter-btn:not(.map-card-layers-btn)'),
+      'fit button',
+    )
+    const layersBtn = must(
+      mapCard.querySelector<HTMLButtonElement>('button[aria-label="Map layers"]'),
+      'layers button',
+    )
+    await waitFor(() => {
+      const fitRect = fitBtn.getBoundingClientRect()
+      const layersRect = layersBtn.getBoundingClientRect()
+      expect(fitRect.width).toBeGreaterThan(20)
+      expect(layersRect.left).toBeGreaterThanOrEqual(fitRect.right - 1)
+    })
+
+    await userEvent.click(layersBtn)
+    const popover = must(
+      container.querySelector<HTMLElement>('.map-display-popover'),
+      'map display popover',
+    )
+    const resetBtn = must(
+      popover.querySelector<HTMLButtonElement>('.map-display-reset'),
+      'reset display button',
+    )
+    const popRect = popover.getBoundingClientRect()
+    const resetRect = resetBtn.getBoundingClientRect()
+    expect(resetRect.bottom).toBeLessThanOrEqual(popRect.bottom + 1)
+    expect(popRect.bottom).toBeLessThanOrEqual(window.innerHeight)
+    expect(popRect.top).toBeGreaterThanOrEqual(0)
+
+    // Wheel inside popover must neither dismiss it nor trigger map zoom.
+    const wheelEvent = new WheelEvent('wheel', {
+      deltaY: 60,
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    popover.dispatchEvent(wheelEvent)
+    expect(container.querySelector('.map-display-popover')).not.toBeNull()
   })
 })

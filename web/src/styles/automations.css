@@ -1234,10 +1234,12 @@ button.automation-add:hover:not(:disabled) {
   flex-direction: column;
   gap: 4px;
   padding: 4px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--page);
-  box-shadow: var(--shadow);
+  border: 1px solid var(--popover-border, var(--border));
+  border-radius: var(--radius-lg);
+  background: var(--popover-bg, var(--page));
+  box-shadow: var(--popover-shadow, var(--shadow));
+  backdrop-filter: var(--popover-backdrop, none);
+  -webkit-backdrop-filter: var(--popover-backdrop, none);
 }
 
 .expression-suggestions {

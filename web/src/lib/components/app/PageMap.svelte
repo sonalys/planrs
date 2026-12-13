@@ -21,6 +21,7 @@
     openMapLinkEditor,
     removeMapObjects,
     saveMapLink,
+    setMapDisplayFields,
     setMapHeight,
     unlinkMapProperty,
   } from '@/lib/app/map/map.svelte'
@@ -29,7 +30,7 @@
   import MapBlock from '@/lib/components/map/MapBlock.svelte'
   import MapLinkPanel from '@/lib/components/map/MapLinkPanel.svelte'
   import { pageUndoTimeline } from '@/lib/editor/undoTimeline'
-  import { MAP_DEFAULT_HEIGHT } from '@/lib/models/map/map'
+  import { MAP_DEFAULT_HEIGHT, normalizeMapDisplay } from '@/lib/models/map/map'
   import { propertyLabel } from '@/lib/models/page/properties'
   import type { PageSectionEntry } from '@/lib/models/types'
   import { focusBlockEnd } from '@/lib/navigation/focusNavigation'
@@ -53,6 +54,7 @@
     mapState.linkEditor?.sectionId === section.id ? mapState.linkEditor : null,
   )
   const mapHeight = $derived(section.height ?? MAP_DEFAULT_HEIGHT)
+  const mapDisplay = $derived(normalizeMapDisplay(section))
 </script>
 
 {#snippet linkForm()}
@@ -79,6 +81,7 @@
   sectionId={section.id}
   objects={mapObjects(section)}
   height={mapHeight}
+  display={mapDisplay}
   canWrite={accessState.pageCanWrite}
   networkOnline={connectionState.networkOnline}
   people={pageDocumentState.awarenessUsers}
@@ -92,6 +95,7 @@
   onremove={(ids) => void removeMapObjects(section.id, ids)}
   onduplicate={(ids) => duplicateMapObjects(section.id, ids)}
   onheight={(nextHeight) => void setMapHeight(section.id, nextHeight)}
+  ondisplaychange={(patch) => void setMapDisplayFields(section.id, patch)}
   onlink={(objectId, property, anchor) =>
     openMapLinkEditor(section.id, objectId, property, anchor)}
   onunlink={(objectId, property) =>

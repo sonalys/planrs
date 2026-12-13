@@ -572,7 +572,11 @@
     }
     nextPanelCollapsed = true
     menu = null
-    if (!expanded) entered = false
+    if (!expanded) {
+      entered = false
+      // FR-CANVAS-251: clear inner object selection when leaving an inline canvas card.
+      if (selection.length > 0) selection = []
+    }
   }
 
   /** FR-CANVAS-224, FR-CANVAS-247: leaving the canvas card dismisses open popups and clears entered state. */
@@ -605,12 +609,14 @@
     }, 0)
   }
 
-  // FR-CANVAS-247: clicking anywhere outside the canvas card (including
-  // non-focusable page background) dismisses open popups immediately.
+  // FR-CANVAS-247, FR-CANVAS-251: clicking anywhere outside the canvas card
+  // (including non-focusable page background) dismisses open popups and clears
+  // inner object selection immediately.
   $effect(() => {
     const hasOpenPopup =
       (canWrite && !menuOpen && isPresetTool(tool) && !nextPanelCollapsed) ||
-      menu !== null
+      menu !== null ||
+      (!expanded && selection.length > 0)
     if (!hasOpenPopup) return
     const handleOutsidePointerDown = (event: PointerEvent) => {
       const target = event.target
@@ -1814,7 +1820,6 @@
       {linkAnchor}
       getRoot={() => root}
       getSurface={() => surface}
-      {toolbarClearTop}
       onAct={act}
       onRemoveDots={removeDots}
       onOpenProperties={openProperties}

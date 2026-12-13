@@ -170,7 +170,7 @@ pub fn diff_theme_installation(
             );
             continue;
         }
-        if cur_opt.kind == ThemeOptionKind::Choice {
+        if matches!(cur_opt.kind, ThemeOptionKind::Choice | ThemeOptionKind::Hue) {
             let cand_choices: BTreeSet<&str> =
                 cand_opt.choices.iter().map(|c| c.value.as_str()).collect();
             for old_choice in &cur_opt.choices {

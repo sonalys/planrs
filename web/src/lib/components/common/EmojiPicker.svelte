@@ -2,10 +2,12 @@
   import { onMount, tick } from 'svelte'
   import Picker from 'emoji-picker-element/picker'
   import emojiDataUrl from 'emoji-picker-element-data/en/emojibase/data.json?url'
+  import FloatingMenu from './FloatingMenu.svelte'
 
   interface Props {
     x: number
     y: number
+    anchor?: HTMLElement | null
     showRemove?: boolean
     ariaLabel?: string
     onpick: (emoji: string) => void
@@ -15,6 +17,7 @@
   let {
     x,
     y,
+    anchor = null,
     showRemove = true,
     ariaLabel = 'Choose an emoji',
     onpick,
@@ -23,6 +26,16 @@
   let host = $state<HTMLDivElement | null>(null)
   let popover = $state<HTMLDivElement | null>(null)
   let removeButton = $state<HTMLButtonElement | null>(null)
+  let disposed = false
+  let focusFrame = 0
+
+  function cancelPendingFocus(): void {
+    disposed = true
+    if (focusFrame !== 0) {
+      cancelAnimationFrame(focusFrame)
+      focusFrame = 0
+    }
+  }
 
   function portalToBody(node: HTMLElement) {
     if (typeof document !== 'undefined' && document.body) {
@@ -55,7 +68,7 @@
 
   onMount(() => {
     if (!host) return
-    let disposed = false
+    disposed = false
     const picker = new Picker({ dataSource: emojiDataUrl })
     picker.style.width = 'min(336px, calc(100vw - 16px))'
     picker.style.height = 'min(380px, calc(100vh - 56px))'
@@ -84,7 +97,10 @@
     })
     const handleEmojiClick = (event: Event) => {
       const detail = (event as CustomEvent<{ unicode?: string }>).detail
-      if (detail?.unicode) onpick(detail.unicode)
+      if (detail?.unicode) {
+        cancelPendingFocus()
+        onpick(detail.unicode)
+      }
     }
     picker.addEventListener('emoji-click', handleEmojiClick)
     host.appendChild(picker)
@@ -98,29 +114,17 @@
       input.focus()
       return true
     }
-    let frame = 0
     void tick().then(() => {
       if (focusSearch()) return
-      frame = requestAnimationFrame(() => {
-        frame = 0
+      focusFrame = requestAnimationFrame(() => {
+        focusFrame = 0
         if (focusSearch()) return
         if (!disposed) (removeButton ?? popover)?.focus()
       })
     })
 
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      event.stopPropagation()
-      onclose()
-    }
-    const popoverNode = popover
-    popoverNode?.addEventListener('keydown', handleEscape)
-
     return () => {
-      disposed = true
-      if (frame !== 0) cancelAnimationFrame(frame)
-      popoverNode?.removeEventListener('keydown', handleEscape)
+      cancelPendingFocus()
       media?.removeEventListener?.('change', syncTheme)
       observer?.disconnect()
       picker.removeEventListener('emoji-click', handleEmojiClick)
@@ -130,19 +134,21 @@
 </script>
 
 <div class="emoji-picker-portal" use:portalToBody>
-  <button
-    type="button"
-    class="emoji-picker-backdrop"
-    aria-label="Close emoji picker"
-    onclick={onclose}
-  ></button>
-  <div
+  <FloatingMenu
+    bind:element={popover}
     class="emoji-picker-popover"
-    bind:this={popover}
-    style={`left: ${x}px; top: ${y}px`}
-    role="dialog"
-    tabindex="-1"
-    aria-label={ariaLabel}
+    {anchor}
+    point={anchor ? null : { x, y }}
+    placement="bottom-start"
+    gap={anchor ? 6 : 0}
+    mode="dialog"
+    initialFocus="none"
+    restoreFocus="none"
+    {ariaLabel}
+    onclose={() => {
+      cancelPendingFocus()
+      onclose()
+    }}
   >
     <div class="emoji-picker-host" bind:this={host}></div>
     {#if showRemove}
@@ -151,11 +157,14 @@
           type="button"
           class="emoji-picker-remove"
           bind:this={removeButton}
-          onclick={() => onpick('')}
+          onclick={() => {
+            cancelPendingFocus()
+            onpick('')
+          }}
         >
           Remove emoji
         </button>
       </div>
     {/if}
-  </div>
+  </FloatingMenu>
 </div>

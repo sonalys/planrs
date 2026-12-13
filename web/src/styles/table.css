@@ -343,64 +343,6 @@
   text-transform: uppercase;
 }
 
-/* The type line of a writer's header ends in the mark of the column's menu
-   (FR-TABLE-049). It is always shown, so the menu can be found without a
-   pointer to hover with, and it fits a column at its narrowest without a
-   second ellipsis sitting next to `⋯`. */
-@keyframes table-meta-overflow-flag {
-  from,
-  to {
-    --table-meta-truncated: 1;
-  }
-}
-
-.table-column-meta-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.table-column-meta-row .table-column-meta {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: clip;
-  white-space: nowrap;
-}
-
-@supports (animation-timeline: scroll(x self)) {
-  .table-column-meta-row .table-column-meta {
-    --table-meta-truncated: 0;
-    animation: table-meta-overflow-flag linear both;
-    animation-timeline: scroll(x self);
-    mask-image: linear-gradient(
-      to right,
-      #000 calc(100% - 14px * var(--table-meta-truncated)),
-      rgb(0 0 0 / calc(1 - var(--table-meta-truncated)))
-    );
-  }
-}
-
-.table-column-more {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 20px;
-  height: 16px;
-  border-radius: 4px;
-  color: var(--muted);
-  font-size: var(--text-base);
-  font-weight: 600;
-  line-height: 1;
-}
-
-.table-column-button:hover .table-column-more,
-.table-column-button[aria-expanded="true"] .table-column-more {
-  background: var(--hover);
-  color: var(--text);
-}
-
 .table-column-button[aria-expanded="true"] {
   background: var(--hover);
 }
@@ -926,15 +868,17 @@ div.table-column-button:hover {
   gap: 8px;
   width: min(340px, calc(100vw - 20px));
   padding: 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--page);
+  border: 1px solid var(--popover-border);
+  border-radius: var(--radius-lg);
+  background: var(--popover-bg);
+  backdrop-filter: var(--popover-backdrop);
+  -webkit-backdrop-filter: var(--popover-backdrop);
 }
 
 .table-cell-setup.floating {
   position: fixed;
   z-index: var(--z-drawer);
-  box-shadow: var(--shadow);
+  box-shadow: var(--popover-shadow);
 }
 
 .table-cell-setup-actions {
@@ -996,9 +940,11 @@ div.table-column-button:hover {
   gap: 8px;
   width: min(320px, calc(100vw - 20px));
   padding: 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--page);
+  border: 1px solid var(--popover-border);
+  border-radius: var(--radius-lg);
+  background: var(--popover-bg);
+  backdrop-filter: var(--popover-backdrop);
+  -webkit-backdrop-filter: var(--popover-backdrop);
 }
 
 /* The form only exists for submit; the panel keeps laying out its fields. */
@@ -1009,7 +955,7 @@ div.table-column-button:hover {
 .table-column-editor.floating {
   position: fixed;
   z-index: var(--z-drawer);
-  box-shadow: var(--shadow);
+  box-shadow: var(--popover-shadow);
 }
 
 .table-column-editor input,
@@ -1099,7 +1045,12 @@ div.table-column-button:hover {
 .table-row-link.floating {
   position: fixed;
   z-index: var(--z-drawer);
-  box-shadow: var(--shadow);
+  border-color: var(--popover-border, var(--border));
+  border-radius: var(--radius-lg);
+  background: var(--popover-bg, var(--page));
+  box-shadow: var(--popover-shadow, var(--shadow));
+  backdrop-filter: var(--popover-backdrop, none);
+  -webkit-backdrop-filter: var(--popover-backdrop, none);
 }
 
 .table-row-link-input {

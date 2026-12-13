@@ -194,10 +194,12 @@
   width: var(--heading-level-width);
   gap: 2px;
   padding: 3px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--page);
-  box-shadow: var(--shadow);
+  border: 1px solid var(--popover-border);
+  border-radius: var(--radius-md);
+  background: var(--popover-bg);
+  backdrop-filter: var(--popover-backdrop);
+  -webkit-backdrop-filter: var(--popover-backdrop);
+  box-shadow: var(--popover-shadow);
   opacity: 0;
   pointer-events: none;
   transform: translateY(-4px);
@@ -589,10 +591,12 @@
   gap: 1px;
   max-width: calc(100vw - 16px);
   padding: 3px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--page);
-  box-shadow: var(--shadow);
+  border: 1px solid var(--popover-border);
+  border-radius: var(--radius-lg);
+  background: var(--popover-bg);
+  backdrop-filter: var(--popover-backdrop);
+  -webkit-backdrop-filter: var(--popover-backdrop);
+  box-shadow: var(--popover-shadow);
   visibility: hidden;
   opacity: 0;
 }
@@ -648,25 +652,10 @@
 /* FR-EDITOR-045: the alignment choices open above the floating toolbar so they
    do not obscure the selected text below it, flipping below only near the top
    edge of the viewport. */
-.rich-text-aligns {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  top: auto;
-  left: 50%;
-  z-index: 2;
+.floating-menu.rich-text-aligns {
   display: flex;
   gap: 4px;
   padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--page);
-  box-shadow: var(--shadow);
-  transform: translateX(-50%);
-}
-
-.rich-text-aligns.below {
-  top: calc(100% + 6px);
-  bottom: auto;
 }
 
 .rich-text-toolbar .rich-text-aligns button {
@@ -698,27 +687,15 @@
   }
 }
 
-.rich-text-link-panel {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  top: auto;
-  left: 50%;
-  z-index: 2;
+.floating-menu.rich-text-link-panel {
+  width: min(310px, calc(100vw - 16px));
+  padding: 8px;
+}
+
+.rich-text-link-form {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  width: 310px;
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--page);
-  box-shadow: var(--shadow);
-  transform: translateX(-50%);
-}
-
-.rich-text-link-panel.below {
-  top: calc(100% + 6px);
-  bottom: auto;
 }
 
 .rich-text-link-error {
@@ -775,26 +752,11 @@
   line-height: 1.1;
 }
 
-.rich-text-colors {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  top: auto;
-  left: 50%;
-  z-index: 2;
+.floating-menu.rich-text-colors {
   display: grid;
   grid-template-columns: repeat(5, 22px);
   gap: 5px;
   padding: 7px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--page);
-  box-shadow: var(--shadow);
-  transform: translateX(-50%);
-}
-
-.rich-text-colors.below {
-  top: calc(100% + 6px);
-  bottom: auto;
 }
 
 .rich-text-toolbar .rich-text-color-swatch {
@@ -1017,10 +979,12 @@
   gap: 7px;
   max-width: min(360px, calc(100vw - 16px));
   padding: 4px 4px 4px 9px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--popover-border, var(--border));
+  border-radius: var(--radius-md);
+  background: var(--popover-bg, var(--bg));
+  box-shadow: var(--popover-shadow, var(--shadow));
+  backdrop-filter: var(--popover-backdrop, none);
+  -webkit-backdrop-filter: var(--popover-backdrop, none);
   color: var(--text);
   font: inherit;
   font-size: var(--text-sm);
@@ -1186,10 +1150,12 @@
   max-height: 280px;
   padding: 4px;
   overflow-y: auto;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--page);
-  box-shadow: var(--shadow);
+  border: 1px solid var(--popover-border);
+  border-radius: var(--radius-lg);
+  background: var(--popover-bg);
+  backdrop-filter: var(--popover-backdrop);
+  -webkit-backdrop-filter: var(--popover-backdrop);
+  box-shadow: var(--popover-shadow);
 }
 
 .reference-picker:focus:not(:focus-visible),
@@ -1451,10 +1417,12 @@
   max-height: 260px;
   padding: 4px;
   overflow-y: auto;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--page);
-  box-shadow: var(--shadow);
+  border: 1px solid var(--popover-border);
+  border-radius: var(--radius-lg);
+  background: var(--popover-bg);
+  backdrop-filter: var(--popover-backdrop);
+  -webkit-backdrop-filter: var(--popover-backdrop);
+  box-shadow: var(--popover-shadow);
 }
 
 .mention-picker-search {

@@ -3,9 +3,15 @@
  * overrides into a scoped `@layer theme { ... }` stylesheet and browser
  * `theme-color` (DR-0105, FR-THEME-002, FR-THEME-005, NFR-THEME-001).
  */
-import { pickReadableForeground } from './contrast'
+import {
+  contrastRatio,
+  parseRgba,
+  pickReadableForeground,
+  type Rgba,
+} from './contrast'
 import {
   findTokenSpec,
+  parseHueOptionValue,
   type ThemeManifest,
   type ThemeOptionValues,
   type ThemeScheme,
@@ -22,6 +28,113 @@ export interface CompiledTheme {
 
 export const DEFAULT_LIGHT_THEME_COLOR = '#f5f5f2'
 export const DEFAULT_DARK_THEME_COLOR = '#171717'
+
+// Most restrictive light/dark surfaces (`--bg: #f5f5f2` in light, `--surface: #2b2b29`
+// in dark) so every generated hue achieves WCAG 2.1 AA (>= 4.5:1) across --page,
+// --surface, and --bg including tinted variants (FR-ASSISTIVE-011, FR-THEME-035).
+const LIGHT_CONSTRAINING_BG: Rgba = {
+  r: 245 / 255,
+  g: 245 / 255,
+  b: 242 / 255,
+  a: 1,
+}
+const DARK_CONSTRAINING_BG: Rgba = {
+  r: 43 / 255,
+  g: 43 / 255,
+  b: 41 / 255,
+  a: 1,
+}
+
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+  const hue = ((h % 360) + 360) % 360
+  const c = (1 - Math.abs(2 * l - 1)) * s
+  const x = c * (1 - Math.abs(((hue / 60) % 2) - 1))
+  const m = l - c / 2
+  let r = 0
+  let g = 0
+  let b = 0
+  if (hue < 60) {
+    r = c
+    g = x
+  } else if (hue < 120) {
+    r = x
+    g = c
+  } else if (hue < 180) {
+    g = c
+    b = x
+  } else if (hue < 240) {
+    g = x
+    b = c
+  } else if (hue < 300) {
+    r = x
+    b = c
+  } else {
+    r = c
+    b = x
+  }
+  return [
+    Math.round((r + m) * 255),
+    Math.round((g + m) * 255),
+    Math.round((b + m) * 255),
+  ]
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const byte = (n: number) =>
+    Math.max(0, Math.min(255, Math.round(n)))
+      .toString(16)
+      .padStart(2, '0')
+  return `#${byte(r)}${byte(g)}${byte(b)}`
+}
+
+/**
+ * Generates a WCAG 2.1 AA (`>= 4.5:1`) scheme-adaptive accent token set for
+ * any hue angle `0..=360` (`FR-THEME-035`, DR-0108).
+ */
+export function accentTokensForHue(
+  hueDeg: number,
+  scheme: ThemeScheme,
+): Record<string, string> {
+  const hue = ((Math.round(hueDeg) % 360) + 360) % 360
+  const surfaceBg = scheme === 'dark' ? DARK_CONSTRAINING_BG : LIGHT_CONSTRAINING_BG
+  const sat = scheme === 'dark' ? 0.84 : 0.78
+  let l = scheme === 'dark' ? 0.68 : 0.44
+  let rgb = hslToRgb(hue, sat, l)
+  let hex = rgbToHex(rgb[0], rgb[1], rgb[2])
+  let fg = pickReadableForeground(hex)
+
+  const meetsContrast = (candidateHex: string, candidateFg: string): boolean => {
+    const accentRgba = parseRgba(candidateHex)
+    const fgRgba = parseRgba(candidateFg)
+    if (!accentRgba || !fgRgba) return false
+    return (
+      contrastRatio(accentRgba, surfaceBg) >= 4.9 &&
+      contrastRatio(accentRgba, fgRgba) >= 4.7
+    )
+  }
+
+  for (let step = 0; step < 36; step += 1) {
+    if (meetsContrast(hex, fg)) break
+    l =
+      scheme === 'dark'
+        ? Math.min(0.9, l + 0.015)
+        : Math.max(0.16, l - 0.015)
+    rgb = hslToRgb(hue, sat, l)
+    hex = rgbToHex(rgb[0], rgb[1], rgb[2])
+    fg = pickReadableForeground(hex)
+  }
+
+  const [r, g, b] = rgb
+  return {
+    '--accent': hex,
+    '--on-accent': fg,
+    '--accent-soft': `rgba(${r}, ${g}, ${b}, ${scheme === 'dark' ? 0.18 : 0.11})`,
+    '--btn-primary-bg': hex,
+    '--btn-primary-border': hex,
+    '--focus-ring-color': hex,
+    '--canvas-chip': `rgba(${r}, ${g}, ${b}, ${scheme === 'dark' ? 0.2 : 0.12})`,
+  }
+}
 
 /**
  * Resolves the effective Light/Dark scheme for an active theme without mutating
@@ -42,10 +155,11 @@ export function resolveEffectiveScheme(
  * filtering every entry through the strict token allowlist and syntax validator
  * before CSS emission (`NFR-THEME-001`).
  */
-function resolveThemeTokens(
+export function resolveThemeTokens(
   manifest: ThemeManifest,
   scheme: ThemeScheme,
   optionValues: ThemeOptionValues = {},
+  optionsOnly = false,
 ): {
   rootTokens: Record<string, string>
   canvasTokens: Record<string, string>
@@ -64,8 +178,11 @@ function resolveThemeTokens(
     }
   }
 
-  const variant = scheme === 'light' ? manifest.variants?.light : manifest.variants?.dark
-  applyMap(variant?.tokens)
+  if (!optionsOnly) {
+    const variant =
+      scheme === 'light' ? manifest.variants?.light : manifest.variants?.dark
+    applyMap(variant?.tokens)
+  }
 
   for (const opt of manifest.options ?? []) {
     const raw = optionValues[opt.key] ?? opt.default
@@ -77,6 +194,35 @@ function resolveThemeTokens(
       if (!choice) continue
       applyMap(choice.tokens)
       applyMap(scheme === 'light' ? choice.light_tokens : choice.dark_tokens)
+    } else if (opt.kind === 'hue') {
+      const value = typeof raw === 'string' ? raw.trim() : String(opt.default)
+      const preset = opt.choices?.find((entry) => entry.value === value)
+      if (preset) {
+        applyMap(preset.tokens)
+        applyMap(scheme === 'light' ? preset.light_tokens : preset.dark_tokens)
+      } else {
+        const deg = parseHueOptionValue(value)
+        if (deg !== null) {
+          applyMap(accentTokensForHue(deg, scheme))
+        } else {
+          const fallbackPreset = opt.choices?.find(
+            (entry) => entry.value === opt.default,
+          )
+          if (fallbackPreset) {
+            applyMap(fallbackPreset.tokens)
+            applyMap(
+              scheme === 'light'
+                ? fallbackPreset.light_tokens
+                : fallbackPreset.dark_tokens,
+            )
+          } else if (typeof opt.default === 'string') {
+            const fallbackDeg = parseHueOptionValue(opt.default)
+            if (fallbackDeg !== null) {
+              applyMap(accentTokensForHue(fallbackDeg, scheme))
+            }
+          }
+        }
+      }
     } else if (opt.kind === 'boolean') {
       const value = typeof raw === 'boolean' ? raw : Boolean(opt.default)
       applyMap(value ? opt.true_tokens : opt.false_tokens)
@@ -131,12 +277,16 @@ export function compileThemeCss(
   manifest: ThemeManifest,
   userResolvedScheme: ThemeScheme,
   optionValues: ThemeOptionValues = {},
+  compileOptions: { optionsOnly?: boolean } = {},
 ): CompiledTheme {
   const effectiveScheme = resolveEffectiveScheme(manifest, userResolvedScheme)
+  const optionsOnly =
+    compileOptions.optionsOnly ?? manifest.id === 'builtin.default'
   const { rootTokens, canvasTokens, themeColor } = resolveThemeTokens(
     manifest,
     effectiveScheme,
     optionValues,
+    optionsOnly,
   )
 
   const formatCssValue = (key: string, value: string): string => {
