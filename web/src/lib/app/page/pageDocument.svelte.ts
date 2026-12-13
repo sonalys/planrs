@@ -41,7 +41,10 @@ import {
   requireLocalWrite,
 } from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
-import { connectionState } from '@/lib/app/core/connection.svelte'
+import {
+  connectionState,
+  flushWorkspaceQueues,
+} from '@/lib/app/core/connection.svelte'
 import {
   applySubscriptionActivity,
   documentsState,
@@ -76,10 +79,7 @@ import {
   scheduleMentionReconcile,
   sendLocalAwareness,
 } from './pageCollaboration.svelte'
-import {
-  flushQueuedProperties,
-  pagePropertiesState,
-} from './pageProperties.svelte'
+import { pagePropertiesState } from './pageProperties.svelte'
 import { pageSectionsState, sectionSaveTimers } from './pageSections.svelte'
 import { pageTitleState } from './pageTitle.svelte'
 import {
@@ -314,7 +314,7 @@ function makeHandlers(token: number) {
       connectionState.connectionDetail = detail ?? ''
       if (status === 'open') {
         connectionState.networkOnline = true
-        void flushQueuedProperties()
+        void flushWorkspaceQueues()
         if (wasOffline) schedulePageMetaRefresh()
       }
     },

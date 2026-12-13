@@ -90,7 +90,22 @@ beforeEach(() => {
       if (method === 'POST' && url.pathname === '/api/graphql') {
         const payload = JSON.parse(String(init?.body ?? '{}')) as {
           operationName?: string
-          variables?: { q?: string | null; kind?: string | null }
+          query?: string
+          variables?: {
+            q?: string | null
+            kind?: string | null
+            blobId?: string
+            documentId?: string
+          }
+        }
+        if (payload.query?.includes('addBlobReference')) {
+          references.push(
+            `${payload.variables?.blobId ?? ''}:${payload.variables?.documentId ?? ''}`,
+          )
+          return new Response(
+            JSON.stringify({ data: { addBlobReference: true } }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
         }
         if (payload.operationName === 'UploadedBlobs') {
           const q = (payload.variables?.q ?? '').trim().toLowerCase()
@@ -123,10 +138,6 @@ beforeEach(() => {
       }
       if (!url.pathname.startsWith('/api/blobs')) {
         return fetchFromNetwork(input, init)
-      }
-      if (method === 'PUT' && url.pathname.includes('/references/')) {
-        references.push(url.pathname)
-        return new Response(null, { status: 204 })
       }
       if (method === 'GET') {
         reads.push(url.pathname)
@@ -363,7 +374,7 @@ describe('adding image blocks', () => {
     expect(uploads).toHaveLength(0)
     expect(blocks[1]?.image?.blob).toBe(existingId)
     await waitFor(() =>
-      expect(references).toContain(`/api/blobs/${existingId}/references/${PAGE}`),
+      expect(references).toContain(`${existingId}:${PAGE}`),
     )
     expect(document.querySelector('dialog.blob-picker-dialog')).toBeNull()
   })
@@ -434,7 +445,7 @@ describe('adding image blocks', () => {
     })
     expect(uploads).toHaveLength(0)
     await waitFor(() =>
-      expect(references).toContain(`/api/blobs/${existingId}/references/${PAGE}`),
+      expect(references).toContain(`${existingId}:${PAGE}`),
     )
     expect(document.querySelector('dialog.blob-picker-dialog')).toBeNull()
   })

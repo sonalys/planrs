@@ -1,15 +1,16 @@
 /**
- * HTTP client for Workspace Themes, Theme Store, Catalog, and Synced User
- * Appearance Preferences (`src/controller/themes.spec.md`, DR-0105).
+ * GraphQL client for Workspace Themes administration (`src/controller/themes.spec.md`,
+ * `FR-GRAPHQL-065`, DR-0105, DR-0111). Member theme catalog & appearance live on
+ * `WorkspaceClient`.
  */
 import {
   ApiError,
-  httpErrorMessage,
+  graphqlErrorStatus,
   NetworkError,
   UnexpectedResponseError,
-} from './client'
+} from './errors'
+import { graphqlRequest } from './graphql'
 import type {
-  ThemeCatalog,
   ThemeIndex,
   ThemeInspection,
   ThemeInstallation,
@@ -19,7 +20,6 @@ import type {
   ThemeSelection,
   ThemeStoreResponse,
   ThemeUpdateInspection,
-  UserAppearance,
 } from '@/lib/models/theme/schema'
 
 export class ThemeProblemsError extends Error {
@@ -60,178 +60,152 @@ export interface UpdateAppearancePayload {
   custom_theme?: ThemeManifest | null
 }
 
-async function requestJson<T>(
-  path: string,
-  options: RequestInit = {},
+async function themeGraphql<T>(
+  query: string,
+  variables: Record<string, unknown> = {},
 ): Promise<T> {
-  let response: Response
   try {
-    response = await fetch(path, {
-      credentials: 'same-origin',
-      headers: {
-        Accept: 'application/json',
-        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-        ...(options.headers ?? {}),
-      },
-      ...options,
-    })
+    return await graphqlRequest<T>(query, variables)
   } catch (error) {
-    throw new NetworkError(
-      error instanceof Error ? error.message : 'Network error',
-    )
-  }
-
-  if (response.status === 204) {
-    return undefined as T
-  }
-
-  const text = await response.text()
-  let data: unknown = null
-  if (text.trim() !== '') {
-    try {
-      data = JSON.parse(text)
-    } catch {
-      if (!response.ok) {
-        throw new ApiError(response.status, httpErrorMessage(response, text))
-      }
-      throw new UnexpectedResponseError('Expected JSON response from server.')
-    }
-  }
-
-  if (!response.ok) {
-    if (
-      data &&
-      typeof data === 'object' &&
-      'problems' in data &&
-      Array.isArray((data as { problems: unknown }).problems)
-    ) {
-      throw new ThemeProblemsError(
-        (data as { problems: ThemeProblem[] }).problems,
-        response.status,
+    if (error instanceof UnexpectedResponseError) throw error
+    if (error instanceof ApiError) {
+      const status = graphqlErrorStatus(
+        error.code,
+        error.message,
+        error.status,
       )
+      if (error.problems && error.problems.length > 0) {
+        throw new ThemeProblemsError(
+          error.problems.map((problem) => ({
+            field: problem.field,
+            message: problem.message,
+          })),
+          status >= 400 ? status : 422,
+        )
+      }
+      throw new ApiError(status, error.message, error.code, error.problems)
     }
-    const message =
-      data &&
-      typeof data === 'object' &&
-      'error' in data &&
-      typeof (data as { error: unknown }).error === 'string'
-        ? (data as { error: string }).error
-        : httpErrorMessage(response, text)
-    throw new ApiError(response.status, message)
+    throw new NetworkError(error)
   }
+}
 
-  return data as T
+function parseThemeJson<T>(raw: unknown): T {
+  if (typeof raw !== 'string') {
+    throw new UnexpectedResponseError('Expected JSON response from server.')
+  }
+  try {
+    return JSON.parse(raw) as T
+  } catch {
+    throw new UnexpectedResponseError('Expected JSON response from server.')
+  }
 }
 
 export const themesApi = {
-  /** Public or signed-in enabled theme catalog (FR-THEME-020). */
-  catalog(): Promise<ThemeCatalog> {
-    return requestJson<ThemeCatalog>('/api/themes/catalog')
-  },
-
-  /** Signed-in user's synced appearance preferences (FR-THEME-021). */
-  getMyAppearance(): Promise<UserAppearance> {
-    return requestJson<UserAppearance>('/api/me/appearance')
-  },
-
-  /** Update signed-in user's synced appearance preferences (FR-THEME-021). */
-  updateMyAppearance(
-    payload: UpdateAppearancePayload,
-  ): Promise<UserAppearance> {
-    return requestJson<UserAppearance>('/api/me/appearance', {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    })
-  },
-
-  /** Admin: list all workspace theme installations (FR-THEME-016). */
-  installations(): Promise<{ installations: ThemeInstallation[] }> {
-    return requestJson<{ installations: ThemeInstallation[] }>(
-      '/api/admin/themes',
+  /** Admin: list all workspace theme installations (FR-THEME-016, FR-GRAPHQL-065). */
+  async installations(): Promise<{ installations: ThemeInstallation[] }> {
+    const data = await themeGraphql<{ adminThemes: string }>(
+      `query AdminThemes { adminThemes }`,
+    )
+    return parseThemeJson<{ installations: ThemeInstallation[] }>(
+      data.adminThemes,
     )
   },
 
-  /** Admin: list theme store index sources (FR-THEME-011). */
-  indexes(): Promise<ThemeIndex[]> {
-    return requestJson<ThemeIndex[]>('/api/admin/themes/indexes')
+  /** Admin: list theme store index sources (FR-THEME-011, FR-GRAPHQL-065). */
+  async indexes(): Promise<ThemeIndex[]> {
+    const data = await themeGraphql<{ adminThemeIndexes: string }>(
+      `query AdminThemeIndexes { adminThemeIndexes }`,
+    )
+    return parseThemeJson<ThemeIndex[]>(data.adminThemeIndexes)
   },
 
-  /** Admin: add theme store index by URL only (FR-THEME-011). */
-  addIndex(url: string): Promise<ThemeIndex> {
-    return requestJson<ThemeIndex>('/api/admin/themes/indexes', {
-      method: 'POST',
-      body: JSON.stringify({ url }),
-    })
+  /** Admin: add theme store index by URL only (FR-THEME-011, FR-GRAPHQL-065). */
+  async addIndex(url: string): Promise<ThemeIndex> {
+    const data = await themeGraphql<{ addThemeIndex: string }>(
+      `mutation AddThemeIndex($url: String!) { addThemeIndex(url: $url) }`,
+      { url },
+    )
+    return parseThemeJson<ThemeIndex>(data.addThemeIndex)
   },
 
-  /** Admin: remove theme store index (FR-THEME-011). */
-  removeIndex(id: string): Promise<void> {
-    return requestJson<void>(
-      `/api/admin/themes/indexes/${encodeURIComponent(id)}`,
-      { method: 'DELETE' },
+  /** Admin: remove theme store index (FR-THEME-011, FR-GRAPHQL-065). */
+  async removeIndex(id: string): Promise<void> {
+    await themeGraphql<{ removeThemeIndex: boolean }>(
+      `mutation RemoveThemeIndex($id: String!) { removeThemeIndex(id: $id) }`,
+      { id },
     )
   },
 
-  /** Admin: load all theme store indexes & detect updates (FR-THEME-012). */
-  store(): Promise<ThemeStoreResponse> {
-    return requestJson<ThemeStoreResponse>('/api/admin/themes/store')
+  /** Admin: load all theme store indexes & detect updates (FR-THEME-012, FR-GRAPHQL-065). */
+  async store(): Promise<ThemeStoreResponse> {
+    const data = await themeGraphql<{ adminThemeStore: string }>(
+      `query AdminThemeStore { adminThemeStore }`,
+    )
+    return parseThemeJson<ThemeStoreResponse>(data.adminThemeStore)
   },
 
-  /** Admin: inspect a store theme version before installing (FR-THEME-013). */
-  inspect(payload: {
+  /** Admin: inspect a store theme version before installing (FR-THEME-013, FR-GRAPHQL-065). */
+  async inspect(payload: {
     index_id: string
     theme_id: string
     version: string
     expected_public_key?: string
   }): Promise<ThemeInspection> {
-    return requestJson<ThemeInspection>('/api/admin/themes/inspect', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    })
+    const data = await themeGraphql<{ inspectTheme: string }>(
+      `mutation InspectTheme($inputJson: String!) {
+        inspectTheme(inputJson: $inputJson)
+      }`,
+      { inputJson: JSON.stringify(payload) },
+    )
+    return parseThemeJson<ThemeInspection>(data.inspectTheme)
   },
 
-  /** Admin: install from signed store OR import a `.planrstheme.json` manifest (FR-THEME-013, 014). */
-  install(payload: InstallThemePayload): Promise<ThemeInstallation> {
-    return requestJson<ThemeInstallation>('/api/admin/themes', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    })
+  /** Admin: install from signed store OR import a `.planrstheme.json` manifest (FR-THEME-013, 014, FR-GRAPHQL-065). */
+  async install(payload: InstallThemePayload): Promise<ThemeInstallation> {
+    const data = await themeGraphql<{ installTheme: string }>(
+      `mutation InstallTheme($inputJson: String!) {
+        installTheme(inputJson: $inputJson)
+      }`,
+      { inputJson: JSON.stringify(payload) },
+    )
+    return parseThemeJson<ThemeInstallation>(data.installTheme)
   },
 
-  /** Admin: rename, enable/disable, or toggle workspace default (FR-THEME-016). */
-  update(id: string, payload: UpdateThemePayload): Promise<ThemeInstallation> {
-    return requestJson<ThemeInstallation>(
-      `/api/admin/themes/${encodeURIComponent(id)}`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify(payload),
-      },
+  /** Admin: rename, enable/disable, or toggle workspace default (FR-THEME-016, FR-GRAPHQL-065). */
+  async update(id: string, payload: UpdateThemePayload): Promise<ThemeInstallation> {
+    const data = await themeGraphql<{ updateTheme: string }>(
+      `mutation UpdateTheme($id: String!, $patchJson: String!) {
+        updateTheme(id: $id, patchJson: $patchJson)
+      }`,
+      { id, patchJson: JSON.stringify(payload) },
+    )
+    return parseThemeJson<ThemeInstallation>(data.updateTheme)
+  },
+
+  /** Admin: remove an installed workspace theme (FR-THEME-016, FR-GRAPHQL-065). */
+  async remove(id: string): Promise<void> {
+    await themeGraphql<{ removeTheme: boolean }>(
+      `mutation RemoveTheme($id: String!) { removeTheme(id: $id) }`,
+      { id },
     )
   },
 
-  /** Admin: remove an installed workspace theme (FR-THEME-016). */
-  remove(id: string): Promise<void> {
-    return requestJson<void>(`/api/admin/themes/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    })
-  },
-
-  /** Admin: inspect an available update & breaking diff (FR-THEME-015). */
-  inspectUpdate(
+  /** Admin: inspect an available update & breaking diff (FR-THEME-015, FR-GRAPHQL-065). */
+  async inspectUpdate(
     id: string,
     payload: { index_id: string; version: string },
   ): Promise<ThemeUpdateInspection> {
-    return requestJson<ThemeUpdateInspection>(
-      `/api/admin/themes/${encodeURIComponent(id)}/inspect-update`,
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      },
+    const data = await themeGraphql<{ inspectThemeUpdate: string }>(
+      `mutation InspectThemeUpdate($id: String!, $inputJson: String!) {
+        inspectThemeUpdate(id: $id, inputJson: $inputJson)
+      }`,
+      { id, inputJson: JSON.stringify(payload) },
     )
+    return parseThemeJson<ThemeUpdateInspection>(data.inspectThemeUpdate)
   },
 
-  /** Admin: upgrade an installed store theme in place (FR-THEME-015). */
-  upgrade(
+  /** Admin: upgrade an installed store theme in place (FR-THEME-015, FR-GRAPHQL-065). */
+  async upgrade(
     id: string,
     payload: {
       index_id: string
@@ -239,12 +213,12 @@ export const themesApi = {
       acknowledge_breaking?: boolean
     },
   ): Promise<ThemeInstallation> {
-    return requestJson<ThemeInstallation>(
-      `/api/admin/themes/${encodeURIComponent(id)}/upgrade`,
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      },
+    const data = await themeGraphql<{ upgradeTheme: string }>(
+      `mutation UpgradeTheme($id: String!, $inputJson: String!) {
+        upgradeTheme(id: $id, inputJson: $inputJson)
+      }`,
+      { id, inputJson: JSON.stringify(payload) },
     )
+    return parseThemeJson<ThemeInstallation>(data.upgradeTheme)
   },
 }

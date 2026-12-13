@@ -110,6 +110,7 @@ fn preview(image: Option<&'static [u8]>, description: Option<&str>) -> FetchedPr
     }
 }
 
+#[derive(Clone)]
 struct Member {
     id: UserId,
     token: String,
@@ -245,39 +246,105 @@ impl Workspace {
             .unwrap()
     }
 
-    /// `POST /api/link-previews{query}` with `body` as JSON.
+    /// Calls GraphQL `Mutation.previewLink(documentId, url)` through `/api/graphql`
+    /// (`FR-GRAPHQL-063`, `FR-UNFURL-001`) and maps GraphQL status/data into a
+    /// response so every test drives the full HTTP + GraphQL stack.
+    async fn preview_graphql(
+        &self,
+        member: Option<&Member>,
+        document_id: &str,
+        url: &str,
+        site: Option<&str>,
+    ) -> Response {
+        let payload = json!({
+            "query": "mutation($documentId: String!, $url: String!) { previewLink(documentId: $documentId, url: $url) { url title description site image { id mediaType size } } }",
+            "variables": { "documentId": document_id, "url": url },
+        });
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/api/graphql")
+            .header(CONTENT_TYPE, "application/json");
+        if let Some(member) = member {
+            req = req.header(COOKIE, format!("session={}", member.token));
+        }
+        if let Some(site) = site {
+            req = req.header("sec-fetch-site", site);
+        }
+        let response = self
+            .send(req.body(Body::from(payload.to_string())).unwrap())
+            .await;
+        if response.status() != StatusCode::OK {
+            return response;
+        }
+        let bytes = body_bytes(response).await;
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        if let Some(errors) = body["errors"].as_array()
+            && !errors.is_empty()
+        {
+            let err = &errors[0];
+            let msg = err["message"].as_str().unwrap_or_default().to_string();
+            let status = match err["extensions"]["code"].as_str() {
+                Some("BAD_REQUEST") => StatusCode::BAD_REQUEST,
+                Some("FORBIDDEN") => {
+                    if msg == "Unauthorized" {
+                        StatusCode::UNAUTHORIZED
+                    } else {
+                        StatusCode::FORBIDDEN
+                    }
+                }
+                Some("NOT_FOUND") => StatusCode::NOT_FOUND,
+                Some("UNPROCESSABLE_ENTITY") => StatusCode::UNPROCESSABLE_ENTITY,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            return Response::builder()
+                .status(status)
+                .body(Body::from(msg))
+                .unwrap();
+        }
+        let data = &body["data"]["previewLink"];
+        let image = if data["image"].is_null() {
+            Value::Null
+        } else {
+            json!({
+                "id": data["image"]["id"],
+                "media_type": data["image"]["mediaType"],
+                "size": data["image"]["size"],
+            })
+        };
+        let mapped = json!({
+            "url": data["url"],
+            "title": data["title"],
+            "description": data["description"],
+            "site": data["site"],
+            "image": image,
+        });
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(mapped.to_string()))
+            .unwrap()
+    }
+
     async fn ask(&self, member: Option<&Member>, query: &str, body: Value) -> Response {
-        self.send(request(
-            member,
-            query,
-            Some("application/json"),
-            None,
-            body.to_string(),
-        ))
-        .await
+        let document = query.strip_prefix("?document=").unwrap_or("");
+        let url = body["url"].as_str().unwrap_or("");
+        self.preview_graphql(member, document, url, None).await
     }
 
     /// Asks for `url`'s preview in `document`.
     async fn preview(&self, member: &Member, document: DocumentId, url: &str) -> Response {
-        self.ask(
-            Some(member),
-            &format!("?document={document}"),
-            json!({ "url": url }),
-        )
-        .await
+        self.preview_graphql(Some(member), &document.to_string(), url, None)
+            .await
     }
 }
 
-fn request(
+fn graphql_request(
     member: Option<&Member>,
-    query: &str,
     content_type: Option<&str>,
     site: Option<&str>,
     body: String,
 ) -> Request<Body> {
-    let mut request = Request::builder()
-        .method("POST")
-        .uri(format!("/api/link-previews{query}"));
+    let mut request = Request::builder().method("POST").uri("/api/graphql");
     if let Some(member) = member {
         request = request.header(COOKIE, format!("session={}", member.token));
     }
@@ -419,24 +486,27 @@ async fn requests_from_another_origin_are_refused() {
     let workspace = Workspace::new(Some(fetcher.clone()));
     let alice = workspace.member("alice").await;
     let page = workspace.page(&alice).await;
-    let body = json!({ "url": "https://example.com/" }).to_string();
-    let ask = |site: &str| {
-        request(
-            Some(&alice),
-            &format!("?document={page}"),
-            Some("application/json"),
-            Some(site),
-            body.clone(),
-        )
-    };
-
     for site in ["same-site", "cross-site"] {
-        let response = workspace.send(ask(site)).await;
+        let response = workspace
+            .preview_graphql(
+                Some(&alice),
+                &page.to_string(),
+                "https://example.com/",
+                Some(site),
+            )
+            .await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{site}");
     }
     assert!(fetcher.links().is_empty());
     for site in ["same-origin", "none"] {
-        let response = workspace.send(ask(site)).await;
+        let response = workspace
+            .preview_graphql(
+                Some(&alice),
+                &page.to_string(),
+                "https://example.com/",
+                Some(site),
+            )
+            .await;
         assert_eq!(response.status(), StatusCode::OK, "{site}");
     }
 }
@@ -508,14 +578,12 @@ async fn access_is_decided_again_before_the_thumbnail_is_created() {
 
     let asking = {
         let workspace = workspace.clone();
-        let request = request(
-            Some(&alice),
-            &format!("?document={page}"),
-            Some("application/json"),
-            None,
-            json!({ "url": "https://example.com/" }).to_string(),
-        );
-        tokio::spawn(async move { workspace.send(request).await })
+        let alice = alice.clone();
+        tokio::spawn(async move {
+            workspace
+                .preview(&alice, page, "https://example.com/")
+                .await
+        })
     };
     // While the page is fetched, the document goes to the trash and becomes
     // read-only.
@@ -541,39 +609,31 @@ async fn bodies_that_are_not_a_previewable_link_are_refused() {
     let workspace = Workspace::new(Some(fetcher.clone()));
     let alice = workspace.member("alice").await;
     let page = workspace.page(&alice).await;
-    let query = format!("?document={page}");
-    let send = async |content_type: Option<&str>, body: String| {
-        workspace
-            .send(request(Some(&alice), &query, content_type, None, body))
-            .await
-            .status()
-    };
+    let valid_gql = json!({
+        "query": "mutation($documentId: String!, $url: String!) { previewLink(documentId: $documentId, url: $url) { url } }",
+        "variables": { "documentId": page.to_string(), "url": "https://example.com/" },
+    })
+    .to_string();
 
-    let link = json!({ "url": "https://example.com/" }).to_string();
     for content_type in [
         None,
         Some("text/plain"),
         Some("application/x-www-form-urlencoded"),
     ] {
+        let status = workspace
+            .send(graphql_request(
+                Some(&alice),
+                content_type,
+                None,
+                valid_gql.clone(),
+            ))
+            .await
+            .status();
         assert_eq!(
-            send(content_type, link.clone()).await,
-            StatusCode::BAD_REQUEST,
+            status,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "{content_type:?}"
         );
-    }
-    let json = Some("application/json");
-    for body in [
-        String::new(),
-        "not json".to_string(),
-        "[]".to_string(),
-        "{}".to_string(),
-        json!({ "url": 1 }).to_string(),
-        json!({ "url": null }).to_string(),
-        json!({ "href": "https://example.com/" }).to_string(),
-        json!({ "url": format!("https://example.com/{}", "a".repeat(40 * 1024)) }).to_string(),
-    ] {
-        let shown = body.chars().take(60).collect::<String>();
-        assert_eq!(send(json, body).await, StatusCode::BAD_REQUEST, "{shown}");
     }
     let too_long = format!("https://example.com/{}", "a".repeat(4096));
     for url in [
@@ -589,16 +649,40 @@ async fn bodies_that_are_not_a_previewable_link_are_refused() {
         "https://example.com:8443/",
         too_long.as_str(),
     ] {
-        let body = json!({ "url": url }).to_string();
-        assert_eq!(send(json, body).await, StatusCode::BAD_REQUEST, "{url}");
+        let status = workspace.preview(&alice, page, url).await.status();
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{url}");
     }
     assert!(fetcher.links().is_empty());
 
     // A charset on the media type is fine.
     assert_eq!(
-        send(Some("application/json; charset=utf-8"), link).await,
+        workspace
+            .send(graphql_request(
+                Some(&alice),
+                Some("application/json; charset=utf-8"),
+                None,
+                valid_gql,
+            ))
+            .await
+            .status(),
         StatusCode::OK
     );
+
+    // Legacy REST /api/link-previews is removed (DR-0111).
+    let legacy = workspace
+        .send(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/link-previews?document={page}"))
+                .header(COOKIE, format!("session={}", alice.token))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "url": "https://example.com/" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(legacy.status(), StatusCode::NOT_FOUND);
 }
 
 // FR-UNFURL-013

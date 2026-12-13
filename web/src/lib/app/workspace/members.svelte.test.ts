@@ -6,7 +6,6 @@ vi.mock('@/lib/api/client', async (importOriginal) => {
     ...actual,
     api: {
       ...actual.api,
-      listGroups: vi.fn(),
       createGroup: vi.fn(),
       deleteGroup: vi.fn(),
     },
@@ -39,12 +38,14 @@ const admin: GroupSummary = { name: 'admin', builtin: true }
 const member: GroupSummary = { name: 'member', builtin: true }
 const editors: GroupSummary = { name: 'editors', builtin: false }
 
+let listGroupsSpy: ReturnType<typeof vi.spyOn>
+
 beforeEach(() => {
-  vi.mocked(api.listGroups).mockReset()
   vi.mocked(api.createGroup).mockReset()
   vi.mocked(api.deleteGroup).mockReset()
-  // A refresh after a change answers with what the client already shows.
-  vi.mocked(api.listGroups).mockImplementation(async () => membersState.groups)
+  listGroupsSpy = vi
+    .spyOn(workspace, 'listGroups')
+    .mockImplementation(async () => membersState.groups)
   connectionState.networkOnline = true
   membersState.groups = [admin, member, editors]
   membersState.groupsError = ''
@@ -52,6 +53,10 @@ beforeEach(() => {
   membersState.groupBusy = null
   membersState.inviteGroupsDraft = ['member']
   dialogsState.confirmDialog = null
+})
+
+afterEach(() => {
+  listGroupsSpy?.mockRestore()
 })
 
 async function confirmDialog(): Promise<void> {
@@ -112,7 +117,7 @@ describe('createGroup', () => {
     expect(membersState.groupNotice).toBe('Created the auditors_2 group.')
     expect(membersState.groupsError).toBe('')
     expect(membersState.groupBusy).toBeNull()
-    expect(api.listGroups).toHaveBeenCalled()
+    expect(listGroupsSpy).toHaveBeenCalled()
   })
 
   // FR-MEMBER-008

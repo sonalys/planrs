@@ -2,12 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use axum::{
-    Json,
-    body::to_bytes,
-    extract::{Path, State},
-    http::StatusCode,
-};
+use axum::{Json, body::to_bytes, extract::State, http::StatusCode};
 use planrs_api::{
     DeleteRelationInput, DocumentFilter, DocumentsQuery, ObjectId, SetRelationInput, UserPageQuery,
     WorkspaceBackend, WorkspaceError,
@@ -21,9 +16,7 @@ use crate::{
         access::document_access,
         error::ServiceError,
         graphql::{GraphqlRequest, execute_graphql},
-        users::{
-            CreateUserRequest, UpdateUserRequest, create_user, delete_user, list_users, update_user,
-        },
+        router::app_with_state,
     },
     crdt::CrdtDocument,
     services::{
@@ -1334,127 +1327,147 @@ async fn user_and_relation_endpoints_require_admin_privileges() {
     let admin_caller = authenticated(admin.id, "admin", "admin");
     let member_caller = authenticated(member.id, "bob", "member");
 
-    assert_eq!(
-        list_users(State(state.clone()), None).await.status(),
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        create_user(
-            State(state.clone()),
-            None,
-            Json(CreateUserRequest {
-                username: "eve".to_string(),
-                password: "password".to_string(),
-                groups: None,
-            }),
-        )
-        .await
-        .status(),
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        delete_user(State(state.clone()), None, Path(member.id))
-            .await
-            .status(),
-        StatusCode::UNAUTHORIZED
-    );
+    let code_of = |body: &Value| {
+        body["errors"]
+            .as_array()
+            .and_then(|errors| errors.first())
+            .and_then(|error| error["extensions"]["code"].as_str())
+            .map(str::to_string)
+    };
 
     assert_eq!(
-        list_users(State(state.clone()), member_caller.clone())
+        code_of(&graphql_call(&state, None, "{ users { id } }".to_string()).await).as_deref(),
+        Some("FORBIDDEN")
+    );
+    assert_eq!(
+        code_of(
+            &graphql_call(
+                &state,
+                None,
+                r#"mutation { createUser(username: "eve", password: "password") { id } }"#
+                    .to_string(),
+            )
             .await
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        create_user(
-            State(state.clone()),
-            member_caller.clone(),
-            Json(CreateUserRequest {
-                username: "eve".to_string(),
-                password: "password".to_string(),
-                groups: None,
-            }),
         )
-        .await
-        .status(),
-        StatusCode::FORBIDDEN
+        .as_deref(),
+        Some("FORBIDDEN")
     );
     assert_eq!(
-        delete_user(State(state.clone()), member_caller.clone(), Path(member.id))
+        code_of(
+            &graphql_call(
+                &state,
+                None,
+                format!("mutation {{ deleteUser(id: \"{}\") }}", member.id),
+            )
             .await
-            .status(),
-        StatusCode::FORBIDDEN
+        )
+        .as_deref(),
+        Some("FORBIDDEN")
+    );
+
+    // Members may read the workspace user directory (FR-GRAPHQL-030: workspace
+    // members/admins only, while admins see all accounts per FR-GRAPHQL-032),
+    // while user administration and invitations stay admin-only.
+    let member_users = graphql_call(
+        &state,
+        member_caller.clone(),
+        "{ users { id } }".to_string(),
+    )
+    .await;
+    assert_eq!(code_of(&member_users), None);
+    assert_eq!(member_users["data"]["users"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        code_of(
+            &graphql_call(
+                &state,
+                member_caller.clone(),
+                "{ invitations { id } }".to_string()
+            )
+            .await
+        )
+        .as_deref(),
+        Some("FORBIDDEN")
     );
     assert_eq!(
-        update_user(
-            State(state.clone()),
-            member_caller.clone(),
-            None,
-            Path(admin.id),
-            Json(UpdateUserRequest {
-                username: Some("root".to_string()),
-                password: None,
-                groups: None,
-            }),
+        code_of(
+            &graphql_call(
+                &state,
+                member_caller.clone(),
+                r#"mutation { createUser(username: "eve", password: "password") { id } }"#
+                    .to_string(),
+            )
+            .await
         )
-        .await
-        .status(),
-        StatusCode::FORBIDDEN
+        .as_deref(),
+        Some("FORBIDDEN")
+    );
+    assert_eq!(
+        code_of(
+            &graphql_call(
+                &state,
+                member_caller.clone(),
+                format!("mutation {{ deleteUser(id: \"{}\") }}", member.id),
+            )
+            .await
+        )
+        .as_deref(),
+        Some("FORBIDDEN")
+    );
+    assert_eq!(
+        code_of(
+            &graphql_call(
+                &state,
+                member_caller.clone(),
+                format!(
+                    "mutation {{ updateUser(id: \"{}\", username: \"root\") {{ id }} }}",
+                    admin.id
+                ),
+            )
+            .await
+        )
+        .as_deref(),
+        Some("FORBIDDEN")
     );
     // Members may change their own password, but not their own groups.
+    let self_pw = graphql_call(
+        &state,
+        member_caller.clone(),
+        format!(
+            "mutation {{ updateUser(id: \"{}\", password: \"new-password\") {{ id }} }}",
+            member.id
+        ),
+    )
+    .await;
+    assert_eq!(code_of(&self_pw), None, "{self_pw}");
     assert_eq!(
-        update_user(
-            State(state.clone()),
-            member_caller.clone(),
-            None,
-            Path(member.id),
-            Json(UpdateUserRequest {
-                username: None,
-                password: Some("new-password".to_string()),
-                groups: None,
-            }),
+        code_of(
+            &graphql_call(
+                &state,
+                member_caller.clone(),
+                format!(
+                    "mutation {{ updateUser(id: \"{}\", groups: [\"admin\"]) {{ id }} }}",
+                    member.id
+                ),
+            )
+            .await
         )
-        .await
-        .status(),
-        StatusCode::OK
-    );
-    assert_eq!(
-        update_user(
-            State(state.clone()),
-            member_caller.clone(),
-            None,
-            Path(member.id),
-            Json(UpdateUserRequest {
-                username: None,
-                password: None,
-                groups: Some(vec!["admin".to_string()]),
-            }),
-        )
-        .await
-        .status(),
-        StatusCode::FORBIDDEN
+        .as_deref(),
+        Some("FORBIDDEN")
     );
 
-    assert_eq!(
-        list_users(State(state.clone()), admin_caller.clone())
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    assert_eq!(
-        create_user(
-            State(state.clone()),
-            admin_caller.clone(),
-            Json(CreateUserRequest {
-                username: "eve".to_string(),
-                password: "password".to_string(),
-                groups: None,
-            }),
-        )
-        .await
-        .status(),
-        StatusCode::CREATED
-    );
+    let admin_users =
+        graphql_call(&state, admin_caller.clone(), "{ users { id } }".to_string()).await;
+    assert_eq!(code_of(&admin_users), None);
+    assert_eq!(admin_users["data"]["users"].as_array().unwrap().len(), 2);
+    let created = graphql_call(
+        &state,
+        admin_caller.clone(),
+        r#"mutation { createUser(username: "eve", password: "password") { id username } }"#
+            .to_string(),
+    )
+    .await;
+    assert_eq!(code_of(&created), None, "{created}");
+    assert_eq!(created["data"]["createUser"]["username"], "eve");
 
     // GraphQL relation mutations follow the same admin-only rule.
     let denied = graphql_call(
@@ -2411,4 +2424,790 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
             .unwrap()
             .is_none()
     );
+}
+
+// FR-GRAPHQL-032, FR-GRAPHQL-034, FR-GRAPHQL-035, FR-GRAPHQL-036,
+// FR-GRAPHQL-037, FR-GRAPHQL-038, FR-GRAPHQL-057, FR-THEME-023,
+// FR-PLUGIN-108, FR-BLOB-041, FR-AUTO-311: server GraphQL parity for users,
+// groups, themes, appearance, plugin catalog, document automations, and blob
+// references.
+#[tokio::test]
+async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
+    use std::collections::BTreeMap as StdBTreeMap;
+
+    use crate::{
+        adapters::memory::themes::InMemoryThemeRepository,
+        ports::themes::{NewThemeInstallation, ThemeRepository},
+        services::{plugins::tests::FakeTransport, themes::Themes},
+    };
+    use planrs_themes::{ThemeManifest, ThemeSchemes, ThemeVariant, ThemeVariants};
+
+    let documents = Arc::new(InMemoryDocumentRepository::default());
+    let users_repo = Arc::new(InMemoryUserRepository::new());
+    let access_repo = Arc::new(InMemoryAccessRepository::sharing(&users_repo));
+    let themes_repo = Arc::new(InMemoryThemeRepository::new());
+    let themes_service = Arc::new(Themes::new(
+        themes_repo.clone(),
+        Arc::new(FakeTransport::default()),
+        false,
+    ));
+    let state = Arc::new(AppState::new(Dependencies {
+        user_repository: users_repo.clone(),
+        document_repository: documents.clone(),
+        session_repository: Arc::new(InMemorySessionRepository::with_users(users_repo.clone())),
+        access_repository: access_repo.clone(),
+        onboarding_repository: Arc::new(InMemoryOnboardingRepository::with_users(
+            users_repo.clone(),
+        )),
+        invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+        document_batch_writer: Arc::new(InMemoryDocumentBatchWriter::new(
+            documents.clone(),
+            access_repo.clone(),
+        )),
+        oidc: None,
+        blob_store: test_blob_store(),
+        link_previews: None,
+        plugins: None,
+        themes: Some(themes_service),
+        pool_demand: None,
+    }));
+    grant_admin_relations(&state).await;
+
+    // Seed users across admin, member, and a custom-only group plus an empty custom group.
+    users_repo.ensure_group("admin").await.unwrap();
+    users_repo.ensure_group("member").await.unwrap();
+    users_repo.create_group("contractors").await.unwrap();
+    users_repo.create_group("empty-team").await.unwrap();
+    let admin_user = test_user("admin".to_string(), "pw").with_groups(["admin"]);
+    users_repo.create_user(&admin_user).await.unwrap();
+    let member_user = test_user("member".to_string(), "pw").with_groups(["member"]);
+    users_repo.create_user(&member_user).await.unwrap();
+    access_repo
+        .set_relation(
+            &SubjectId::user(member_user.id),
+            "folder",
+            PROJECTS_FOLDER,
+            "viewer",
+        )
+        .await
+        .unwrap();
+    let contractor = test_user("contractor".to_string(), "pw").with_groups(["contractors"]);
+    users_repo.create_user(&contractor).await.unwrap();
+
+    let admin_ext = Some(Extension(AuthenticatedUser {
+        user_id: admin_user.id,
+        username: "admin".to_string(),
+        groups: vec!["admin".to_string()],
+    }));
+    let member_ext = Some(Extension(AuthenticatedUser {
+        user_id: member_user.id,
+        username: "member".to_string(),
+        groups: vec!["member".to_string()],
+    }));
+
+    // FR-GRAPHQL-032: admin sees all live accounts; member sees members + admins; anon rejected.
+    let admin_users = graphql_call(
+        &state,
+        admin_ext.clone(),
+        "{ users { username groups } }".to_string(),
+    )
+    .await;
+    let admin_names: Vec<&str> = admin_users["data"]["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["username"].as_str().unwrap())
+        .collect();
+    assert!(admin_names.contains(&"admin"), "{admin_users}");
+    assert!(admin_names.contains(&"member"), "{admin_users}");
+    assert!(admin_names.contains(&"contractor"), "{admin_users}");
+
+    let member_users = graphql_call(
+        &state,
+        member_ext.clone(),
+        "{ users { username groups } }".to_string(),
+    )
+    .await;
+    let member_names: Vec<&str> = member_users["data"]["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["username"].as_str().unwrap())
+        .collect();
+    assert!(member_names.contains(&"admin"), "{member_users}");
+    assert!(member_names.contains(&"member"), "{member_users}");
+    assert!(!member_names.contains(&"contractor"), "{member_users}");
+
+    let anon_users = graphql_call(&state, None, "{ users { username } }".to_string()).await;
+    assert_eq!(anon_users["errors"][0]["extensions"]["code"], "FORBIDDEN");
+
+    // FR-GRAPHQL-034: any signed-in user sees built-in + custom (including empty) groups.
+    let member_groups = graphql_call(
+        &state,
+        member_ext.clone(),
+        "{ groups { name builtin } }".to_string(),
+    )
+    .await;
+    let group_rows = member_groups["data"]["groups"].as_array().unwrap();
+    assert!(
+        group_rows
+            .iter()
+            .any(|g| g["name"] == "empty-team" && g["builtin"] == false),
+        "{member_groups}"
+    );
+    assert!(
+        group_rows
+            .iter()
+            .any(|g| g["name"] == "admin" && g["builtin"] == true),
+        "{member_groups}"
+    );
+    let anon_groups = graphql_call(&state, None, "{ groups { name } }".to_string()).await;
+    assert_eq!(anon_groups["errors"][0]["extensions"]["code"], "FORBIDDEN");
+
+    // FR-GRAPHQL-035, FR-GRAPHQL-036, FR-THEME-023: themeCatalog & myAppearance & updateMyAppearance.
+    let make_manifest = |id: &str, name: &str| ThemeManifest {
+        schema: "planrs:theme@1".to_string(),
+        id: id.to_string(),
+        name: name.to_string(),
+        version: "1.0.0".to_string(),
+        summary: String::new(),
+        publisher: String::new(),
+        homepage: String::new(),
+        license: String::new(),
+        public_key: String::new(),
+        icon: None,
+        schemes: ThemeSchemes::Both,
+        tags: Vec::new(),
+        options: Vec::new(),
+        variants: ThemeVariants {
+            light: Some(ThemeVariant {
+                tokens: StdBTreeMap::from([("--bg".to_string(), "#ffffff".to_string())]),
+            }),
+            dark: Some(ThemeVariant {
+                tokens: StdBTreeMap::from([("--bg".to_string(), "#0f172a".to_string())]),
+            }),
+        },
+    };
+    let default_theme_id = Uuid::now_v7();
+    let other_theme_id = Uuid::now_v7();
+    let default_manifest = make_manifest("planrs-test.default", "Default Glass");
+    let other_manifest = make_manifest("planrs-test.second", "Second Theme");
+    themes_repo
+        .create_installation(NewThemeInstallation {
+            id: default_theme_id,
+            name: "Default Glass".to_string(),
+            index_id: None,
+            theme_id: "planrs-test.default".to_string(),
+            version: "1.0.0".to_string(),
+            artifact_sha256: "a".repeat(64),
+            artifact_bytes: serde_json::to_vec(&default_manifest).unwrap(),
+            public_key: None,
+            manifest: default_manifest,
+            enabled: true,
+            is_workspace_default: true,
+            created_by: Some(admin_user.id.into_uuid()),
+        })
+        .await
+        .unwrap();
+    themes_repo
+        .create_installation(NewThemeInstallation {
+            id: other_theme_id,
+            name: "Second Theme".to_string(),
+            index_id: None,
+            theme_id: "planrs-test.second".to_string(),
+            version: "1.0.0".to_string(),
+            artifact_sha256: "b".repeat(64),
+            artifact_bytes: serde_json::to_vec(&other_manifest).unwrap(),
+            public_key: None,
+            manifest: other_manifest,
+            enabled: true,
+            is_workspace_default: false,
+            created_by: Some(admin_user.id.into_uuid()),
+        })
+        .await
+        .unwrap();
+
+    let authed_catalog = graphql_call(
+        &state,
+        member_ext.clone(),
+        "{ themeCatalog { workspaceDefaultId themesJson } }".to_string(),
+    )
+    .await;
+    assert_eq!(
+        authed_catalog["data"]["themeCatalog"]["workspaceDefaultId"],
+        default_theme_id.to_string()
+    );
+    let authed_themes: Value = serde_json::from_str(
+        authed_catalog["data"]["themeCatalog"]["themesJson"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(authed_themes.as_array().unwrap().len(), 2);
+
+    // Public catalog returns ONLY the enabled workspace default theme (FR-THEME-020).
+    let public_catalog = graphql_call(
+        &state,
+        None,
+        "{ themeCatalog { workspaceDefaultId themesJson } }".to_string(),
+    )
+    .await;
+    let public_themes: Value = serde_json::from_str(
+        public_catalog["data"]["themeCatalog"]["themesJson"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(public_themes.as_array().unwrap().len(), 1);
+    assert_eq!(public_themes[0]["id"], default_theme_id.to_string());
+
+    // Signed-in updateMyAppearance supports 3-state custom_theme & returns structured problems on invalid input.
+    let valid_custom =
+        serde_json::to_value(make_manifest("planrs-test.custom", "My Theme")).unwrap();
+    let patch_set = json!({
+        "theme_selection": "custom",
+        "custom_theme": valid_custom
+    })
+    .to_string();
+    let resp_set = execute_graphql(
+        State(state.clone()),
+        member_ext.clone(),
+        Json(GraphqlRequest {
+            query: "mutation($p: String!) { updateMyAppearance(patchJson: $p) { themeSelection customThemeJson } }".to_string(),
+            variables: Some(json!({ "p": patch_set })),
+            operation_name: None,
+        }),
+    )
+    .await;
+    let body_set: Value =
+        serde_json::from_slice(&to_bytes(resp_set.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(
+        body_set["data"]["updateMyAppearance"]["themeSelection"],
+        "custom"
+    );
+    assert!(body_set["data"]["updateMyAppearance"]["customThemeJson"].is_string());
+
+    // Clearing custom_theme with null returns to default cleanly.
+    let patch_clear = json!({
+        "theme_selection": "default",
+        "custom_theme": null
+    })
+    .to_string();
+    let resp_clear = execute_graphql(
+        State(state.clone()),
+        member_ext.clone(),
+        Json(GraphqlRequest {
+            query: "mutation($p: String!) { updateMyAppearance(patchJson: $p) { themeSelection customThemeJson } }".to_string(),
+            variables: Some(json!({ "p": patch_clear })),
+            operation_name: None,
+        }),
+    )
+    .await;
+    let body_clear: Value =
+        serde_json::from_slice(&to_bytes(resp_clear.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert!(body_clear["data"]["updateMyAppearance"]["customThemeJson"].is_null());
+
+    // Invalid selection returns BAD_REQUEST with `extensions.problems`.
+    let resp_invalid = execute_graphql(
+        State(state.clone()),
+        member_ext.clone(),
+        Json(GraphqlRequest {
+            query: "mutation($p: String!) { updateMyAppearance(patchJson: $p) { themeSelection } }"
+                .to_string(),
+            variables: Some(json!({ "p": json!({ "theme_selection": "installed" }).to_string() })),
+            operation_name: None,
+        }),
+    )
+    .await;
+    let body_invalid: Value = serde_json::from_slice(
+        &to_bytes(resp_invalid.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        body_invalid["errors"][0]["extensions"]["code"],
+        "UNPROCESSABLE_ENTITY"
+    );
+    assert!(
+        !body_invalid["errors"][0]["extensions"]["problems"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{body_invalid}"
+    );
+
+    let anon_app = graphql_call(
+        &state,
+        None,
+        "{ myAppearance { themeSelection } }".to_string(),
+    )
+    .await;
+    assert_eq!(anon_app["errors"][0]["extensions"]["code"], "FORBIDDEN");
+
+    // FR-GRAPHQL-037, FR-PLUGIN-108: pluginCatalog returns empty list when plugins disabled, rejects anon.
+    let authed_plugins = graphql_call(
+        &state,
+        member_ext.clone(),
+        "{ pluginCatalog { pluginsJson } }".to_string(),
+    )
+    .await;
+    assert_eq!(authed_plugins["data"]["pluginCatalog"]["pluginsJson"], "[]");
+    let anon_plugins = graphql_call(
+        &state,
+        None,
+        "{ pluginCatalog { pluginsJson } }".to_string(),
+    )
+    .await;
+    assert_eq!(anon_plugins["errors"][0]["extensions"]["code"], "FORBIDDEN");
+
+    // FR-GRAPHQL-038, FR-AUTO-311: documentAutomations enforces read access.
+    let page_a = documents
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Page A"
+        }))
+        .await
+        .unwrap();
+    let page_b = documents
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": PRIVATE_FOLDER,
+            "title": "Page B"
+        }))
+        .await
+        .unwrap();
+    access_repo
+        .set_relation(
+            &SubjectId::user(member_user.id),
+            "document",
+            &page_a.id.to_string(),
+            "editor",
+        )
+        .await
+        .unwrap();
+    let readable_autos = graphql_call(
+        &state,
+        member_ext.clone(),
+        format!(
+            "{{ documentAutomations(id: \"{}\") {{ automation }} }}",
+            page_a.id
+        ),
+    )
+    .await;
+    assert_eq!(readable_autos["data"]["documentAutomations"], json!([]));
+    let unreadable_autos = graphql_call(
+        &state,
+        member_ext.clone(),
+        format!(
+            "{{ documentAutomations(id: \"{}\") {{ automation }} }}",
+            page_b.id
+        ),
+    )
+    .await;
+    assert_eq!(
+        unreadable_autos["errors"][0]["extensions"]["code"],
+        "NOT_FOUND"
+    );
+
+    // FR-GRAPHQL-057, FR-BLOB-041: addBlobReference enforces blob read + target write, idempotency, and 64-referrer CONFLICT.
+    let blob = documents
+        .create_document(&json!({
+            "content_type": "blob",
+            "referrers": [page_a.id.to_string()],
+            "state": "stored",
+            "path": "blobs/sample.png"
+        }))
+        .await
+        .unwrap();
+    access_repo
+        .set_relation(
+            &SubjectId::user(member_user.id),
+            "document",
+            &page_b.id.to_string(),
+            "editor",
+        )
+        .await
+        .unwrap();
+    let ref_ok = graphql_call(
+        &state,
+        member_ext.clone(),
+        format!(
+            "mutation {{ addBlobReference(blobId: \"{}\", documentId: \"{}\") }}",
+            blob.id, page_b.id
+        ),
+    )
+    .await;
+    assert_eq!(ref_ok["data"]["addBlobReference"], json!(true), "{ref_ok}");
+    let updated_blob = documents
+        .get_document_summary(blob.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let referrers = updated_blob.properties["referrers"].as_array().unwrap();
+    assert_eq!(referrers.len(), 2);
+
+    // Anonymous caller rejected with FORBIDDEN.
+    let ref_anon = graphql_call(
+        &state,
+        None,
+        format!(
+            "mutation {{ addBlobReference(blobId: \"{}\", documentId: \"{}\") }}",
+            blob.id, page_b.id
+        ),
+    )
+    .await;
+    assert_eq!(ref_anon["errors"][0]["extensions"]["code"], "FORBIDDEN");
+
+    // Missing blob rejected with NOT_FOUND.
+    let ref_missing = graphql_call(
+        &state,
+        member_ext.clone(),
+        format!(
+            "mutation {{ addBlobReference(blobId: \"{}\", documentId: \"{}\") }}",
+            DocumentId::new(),
+            page_b.id
+        ),
+    )
+    .await;
+    assert_eq!(ref_missing["errors"][0]["extensions"]["code"], "NOT_FOUND");
+
+    // Exceeding 64 referrers returns CONFLICT.
+    let mut full_referrers: Vec<String> = (0..64).map(|_| DocumentId::new().to_string()).collect();
+    full_referrers[0] = page_a.id.to_string();
+    let full_blob = documents
+        .create_document(&json!({
+            "content_type": "blob",
+            "referrers": full_referrers,
+            "state": "stored",
+            "path": "blobs/full.png"
+        }))
+        .await
+        .unwrap();
+    let ref_conflict = graphql_call(
+        &state,
+        member_ext.clone(),
+        format!(
+            "mutation {{ addBlobReference(blobId: \"{}\", documentId: \"{}\") }}",
+            full_blob.id, page_b.id
+        ),
+    )
+    .await;
+    assert_eq!(
+        ref_conflict["errors"][0]["extensions"]["code"], "CONFLICT",
+        "{ref_conflict}"
+    );
+
+    // Idempotency at 64 referrers: re-adding an already-referenced document succeeds.
+    let ref_idempotent = graphql_call(
+        &state,
+        member_ext.clone(),
+        format!(
+            "mutation {{ addBlobReference(blobId: \"{}\", documentId: \"{}\") }}",
+            full_blob.id, page_a.id
+        ),
+    )
+    .await;
+    assert_eq!(
+        ref_idempotent["data"]["addBlobReference"],
+        json!(true),
+        "{ref_idempotent}"
+    );
+
+    // Read-only target returns FORBIDDEN; unreadable target / blob / non-blob return NOT_FOUND; malformed ID returns BAD_REQUEST.
+    let readonly_page = documents
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": PRIVATE_FOLDER,
+            "title": "Readonly Page"
+        }))
+        .await
+        .unwrap();
+    access_repo
+        .set_relation(
+            &SubjectId::user(member_user.id),
+            "document",
+            &readonly_page.id.to_string(),
+            "viewer",
+        )
+        .await
+        .unwrap();
+    let ref_readonly = graphql_call(
+        &state,
+        member_ext.clone(),
+        format!(
+            "mutation {{ addBlobReference(blobId: \"{}\", documentId: \"{}\") }}",
+            blob.id, readonly_page.id
+        ),
+    )
+    .await;
+    assert_eq!(
+        ref_readonly["errors"][0]["extensions"]["code"], "FORBIDDEN",
+        "{ref_readonly}"
+    );
+
+    let private_page = documents
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": PRIVATE_FOLDER,
+            "title": "Secret Page"
+        }))
+        .await
+        .unwrap();
+    let ref_unreadable_target = graphql_call(
+        &state,
+        member_ext.clone(),
+        format!(
+            "mutation {{ addBlobReference(blobId: \"{}\", documentId: \"{}\") }}",
+            blob.id, private_page.id
+        ),
+    )
+    .await;
+    assert_eq!(
+        ref_unreadable_target["errors"][0]["extensions"]["code"], "NOT_FOUND",
+        "{ref_unreadable_target}"
+    );
+
+    let private_blob = documents
+        .create_document(&json!({
+            "content_type": "blob",
+            "referrers": [private_page.id.to_string()],
+            "state": "stored",
+            "path": "blobs/secret.png"
+        }))
+        .await
+        .unwrap();
+    let ref_unreadable_blob = graphql_call(
+        &state,
+        member_ext.clone(),
+        format!(
+            "mutation {{ addBlobReference(blobId: \"{}\", documentId: \"{}\") }}",
+            private_blob.id, page_b.id
+        ),
+    )
+    .await;
+    assert_eq!(
+        ref_unreadable_blob["errors"][0]["extensions"]["code"], "NOT_FOUND",
+        "{ref_unreadable_blob}"
+    );
+
+    let ref_non_blob = graphql_call(
+        &state,
+        member_ext.clone(),
+        format!(
+            "mutation {{ addBlobReference(blobId: \"{}\", documentId: \"{}\") }}",
+            page_a.id, page_b.id
+        ),
+    )
+    .await;
+    assert_eq!(
+        ref_non_blob["errors"][0]["extensions"]["code"], "NOT_FOUND",
+        "{ref_non_blob}"
+    );
+
+    let ref_malformed = graphql_call(
+        &state,
+        member_ext.clone(),
+        format!(
+            "mutation {{ addBlobReference(blobId: \"{}\", documentId: \"not-a-uuid\") }}",
+            blob.id
+        ),
+    )
+    .await;
+    assert_eq!(
+        ref_malformed["errors"][0]["extensions"]["code"], "BAD_REQUEST",
+        "{ref_malformed}"
+    );
+
+    // FR-GRAPHQL-056: updateMyAppearance rejects anonymous, preserves omitted custom_theme, rejects malformed JSON.
+    let anon_update = graphql_call(
+        &state,
+        None,
+        r#"mutation { updateMyAppearance(patchJson: "{\"theme_selection\":\"default\"}") { themeSelection } }"#
+            .to_string(),
+    )
+    .await;
+    assert_eq!(
+        anon_update["errors"][0]["extensions"]["code"], "FORBIDDEN",
+        "{anon_update}"
+    );
+
+    let keep_manifest = serde_json::to_value(make_manifest("planrs-test.keep", "Keep Me")).unwrap();
+    let set_custom = execute_graphql(
+        State(state.clone()),
+        member_ext.clone(),
+        Json(GraphqlRequest {
+            query: "mutation($p: String!) { updateMyAppearance(patchJson: $p) { themeSelection customThemeJson } }".to_string(),
+            variables: Some(json!({
+                "p": json!({
+                    "theme_selection": "custom",
+                    "custom_theme": keep_manifest
+                }).to_string()
+            })),
+            operation_name: None,
+        }),
+    )
+    .await;
+    let set_custom_body: Value =
+        serde_json::from_slice(&to_bytes(set_custom.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert!(set_custom_body["data"]["updateMyAppearance"]["customThemeJson"].is_string());
+
+    let keep_custom = execute_graphql(
+        State(state.clone()),
+        member_ext.clone(),
+        Json(GraphqlRequest {
+            query: "mutation($p: String!) { updateMyAppearance(patchJson: $p) { themeSelection customThemeJson } }".to_string(),
+            variables: Some(json!({
+                "p": json!({ "theme_selection": "default" }).to_string()
+            })),
+            operation_name: None,
+        }),
+    )
+    .await;
+    let keep_custom_body: Value =
+        serde_json::from_slice(&to_bytes(keep_custom.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(
+        keep_custom_body["data"]["updateMyAppearance"]["themeSelection"],
+        "default"
+    );
+    assert!(
+        keep_custom_body["data"]["updateMyAppearance"]["customThemeJson"]
+            .as_str()
+            .unwrap()
+            .contains("Keep Me"),
+        "omitting custom_theme must preserve stored custom theme: {keep_custom_body}"
+    );
+
+    let malformed_patch = graphql_call(
+        &state,
+        member_ext.clone(),
+        r#"mutation { updateMyAppearance(patchJson: "{bad") { themeSelection } }"#.to_string(),
+    )
+    .await;
+    assert_eq!(
+        malformed_patch["errors"][0]["extensions"]["code"], "BAD_REQUEST",
+        "{malformed_patch}"
+    );
+
+    // FR-GRAPHQL-038: documentAutomations invalid ID -> BAD_REQUEST; public visitor on public vs private doc.
+    let bad_auto = graphql_call(
+        &state,
+        member_ext.clone(),
+        r#"{ documentAutomations(id: "not-a-uuid") { automation } }"#.to_string(),
+    )
+    .await;
+    assert_eq!(
+        bad_auto["errors"][0]["extensions"]["code"], "BAD_REQUEST",
+        "{bad_auto}"
+    );
+    let public_page = documents
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Public Page"
+        }))
+        .await
+        .unwrap();
+    access_repo
+        .set_relation(
+            &SubjectId::public(),
+            "document",
+            &public_page.id.to_string(),
+            "viewer",
+        )
+        .await
+        .unwrap();
+    let pub_autos = graphql_call(
+        &state,
+        None,
+        format!(
+            "{{ documentAutomations(id: \"{}\") {{ automation }} }}",
+            public_page.id
+        ),
+    )
+    .await;
+    assert_eq!(pub_autos["data"]["documentAutomations"], json!([]));
+    let priv_autos = graphql_call(
+        &state,
+        None,
+        format!(
+            "{{ documentAutomations(id: \"{}\") {{ automation }} }}",
+            page_a.id
+        ),
+    )
+    .await;
+    assert_eq!(priv_autos["errors"][0]["extensions"]["code"], "NOT_FOUND");
+
+    // Auth is checked before ID parsing on admin/user mutations.
+    for query in [
+        r#"mutation { deleteUser(id: "not-a-uuid") }"#,
+        r#"mutation { revokeInvitation(id: "not-a-uuid") }"#,
+        r#"mutation { archiveInvitation(id: "not-a-uuid") }"#,
+        r#"mutation { updateUser(id: "not-a-uuid", password: "secret") { id } }"#,
+    ] {
+        let anon_denied = graphql_call(&state, None, query.to_string()).await;
+        assert_eq!(
+            anon_denied["errors"][0]["extensions"]["code"], "FORBIDDEN",
+            "{query}: {anon_denied}"
+        );
+    }
+    for query in [
+        r#"mutation { deleteUser(id: "not-a-uuid") }"#,
+        r#"mutation { revokeInvitation(id: "not-a-uuid") }"#,
+        r#"mutation { archiveInvitation(id: "not-a-uuid") }"#,
+    ] {
+        let member_denied = graphql_call(&state, member_ext.clone(), query.to_string()).await;
+        assert_eq!(
+            member_denied["errors"][0]["extensions"]["code"], "FORBIDDEN",
+            "{query}: {member_denied}"
+        );
+    }
+
+    // FR-GRAPHQL-066: cross-site browser requests are rejected with 403 before JSON parsing.
+    let app = app_with_state(state.clone());
+    let cross_site = axum::http::Request::builder()
+        .method("POST")
+        .uri("/api/graphql")
+        .header("sec-fetch-site", "cross-site")
+        .header(axum::http::header::CONTENT_TYPE, "text/plain")
+        .body(axum::body::Body::from("not-json"))
+        .unwrap();
+    let cross_resp = tower::ServiceExt::oneshot(app.clone(), cross_site)
+        .await
+        .unwrap();
+    assert_eq!(cross_resp.status(), StatusCode::FORBIDDEN);
+
+    // FR-GRAPHQL-061..066: legacy JSON REST endpoints are removed and return 404.
+    for (method, uri) in [
+        ("GET", "/api/themes/catalog"),
+        ("GET", "/api/me/appearance"),
+        ("PATCH", "/api/me/appearance"),
+        ("GET", "/api/plugins/catalog"),
+        ("GET", "/api/users"),
+        ("POST", "/api/users"),
+        ("GET", "/api/groups"),
+        ("POST", "/api/groups"),
+        ("GET", "/api/invitations"),
+        ("POST", "/api/invitations"),
+        ("POST", "/api/link-previews"),
+        ("GET", "/api/admin/plugins"),
+        ("GET", "/api/admin/themes"),
+        ("GET", &format!("/api/documents/{}/automations", page_a.id)),
+        (
+            "PUT",
+            &format!("/api/blobs/{}/references/{}", blob.id, page_b.id),
+        ),
+    ] {
+        let req = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = tower::ServiceExt::oneshot(app.clone(), req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{method} {uri}");
+    }
 }

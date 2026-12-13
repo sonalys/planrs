@@ -7,10 +7,16 @@ import {
   type UserId,
 } from '@/lib/models/ids'
 import type {
+  AutomationServerStatus,
+  PluginCatalog,
+} from '@/lib/models/automations/automations'
+import type { ThemeCatalog, UserAppearance } from '@/lib/models/theme/schema'
+import type {
   AccessGrant,
   AccessRelation,
   DocumentActivity,
   DocumentSummary,
+  GroupSummary,
   HistoryEvent,
   Page,
   UploadedBlobItem,
@@ -18,14 +24,18 @@ import type {
   UserActivityEntry,
   UserCommentEntry,
   UserMentionEntry,
+  UserSummary,
 } from '@/lib/models/types'
+import { queueBlobReference } from './blobQueue'
 import { MAX_ANCESTORS } from './documentAccess'
 import {
   cacheDocumentInitial,
   cacheJson,
   isUnsyncedDocument,
   listQueuedBlobUploads,
+  queueAppearancePatch,
   queueDocumentMutation,
+  queuePropertyPatch,
   queueTrashMutation,
   readCachedState,
   readCommentedDocuments,
@@ -37,6 +47,7 @@ import {
   type QueuedBlobUploadSummary,
 } from './offline'
 import { loadedCopy } from './pageDeclaration'
+import type { UpdateAppearancePayload } from './themes'
 import {
   initWasm,
   parseSnapshot,
@@ -46,11 +57,23 @@ import {
 import { folderShareChain } from '@/lib/models/workspace/folders'
 import {
   seedWorkspaceCore,
+  workspaceCoreAddBlobReference,
   workspaceCoreDocument,
+  workspaceCoreDocumentActivity,
+  workspaceCoreDocumentAutomations,
   workspaceCoreDocuments,
   workspaceCoreFolderRelations,
+  workspaceCoreGroups,
+  workspaceCoreMyAppearance,
+  workspaceCorePluginCatalog,
   workspaceCoreRelations,
+  workspaceCoreThemeCatalog,
+  workspaceCoreUpdateDocumentProperties,
+  workspaceCoreUpdateMyAppearance,
   workspaceCoreUploadedBlobs,
+  workspaceCoreUserActivity,
+  workspaceCoreUserDocuments,
+  workspaceCoreUsers,
 } from './workspaceCore'
 import {
   applyRelationMutation,
@@ -208,6 +231,22 @@ export interface WorkspaceSocket {
     options?: UploadedBlobsQueryOptions,
     ownerId?: string | null,
   ): Promise<Page<UploadedBlobItem>>
+  /** FR-REL-042, FR-REL-046: workspace user directory (members + admins, or all accounts for admins). */
+  listUsers(): Promise<UserSummary[]>
+  /** FR-REL-046, FR-GRAPHQL-034: workspace group catalog (built-in and custom). */
+  listGroups(): Promise<GroupSummary[]>
+  /** FR-REL-044, FR-GRAPHQL-035: enabled workspace theme catalog. */
+  themeCatalog(): Promise<ThemeCatalog>
+  /** FR-REL-044, FR-GRAPHQL-036: signed-in member's synced appearance preferences. */
+  myAppearance(): Promise<UserAppearance>
+  /** FR-REL-044, FR-THEME-023: update the signed-in member's appearance preferences. */
+  updateMyAppearance(patch: UpdateAppearancePayload): Promise<UserAppearance>
+  /** FR-REL-045, FR-GRAPHQL-037: enabled member plugin catalog. */
+  pluginCatalog(): Promise<PluginCatalog>
+  /** FR-REL-048, FR-GRAPHQL-038: scheduled automation statuses for one document. */
+  documentAutomations(id: DocumentId): Promise<AutomationServerStatus[]>
+  /** FR-REL-047, FR-GRAPHQL-057: register `documentId` as a referrer of `blobId`. */
+  addBlobReference(blobId: DocumentId, documentId: DocumentId): Promise<void>
 }
 
 export function compactFilter(filter: DocumentFilter): Record<string, string> {
@@ -445,6 +484,8 @@ function isAfterDocumentTimeCursor(
 export class LocalWorkspaceSocket implements WorkspaceSocket {
   readonly kind = 'local' as const
 
+  constructor(private readonly deviceOwner?: () => string | null) {}
+
   async listDocuments(
     filter: DocumentFilter,
     before: DocumentId | null,
@@ -453,26 +494,6 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
   ): Promise<Page<DocumentSummary>> {
     const allDocuments = cachedDocuments()
     const cached = offlineDocuments(allDocuments)
-    if (trashed) {
-      // The trash as this device knows it: what was there when it was last
-      // listed online, plus pages trashed here, minus pages restored here.
-      const properties = compactFilter(filter)
-      const local = new Map(
-        allDocuments.map((document) => [document.id, document]),
-      )
-      const items = [
-        ...allDocuments.filter((document) => document.deleted_at != null),
-        ...readJsonArray<DocumentSummary>(TRASH_CACHE_KEY).filter(
-          (document) => !local.has(document.id),
-        ),
-      ]
-        .filter((document) => matchesFilter(document, properties))
-        .sort((left, right) =>
-          (right.deleted_at ?? '').localeCompare(left.deleted_at ?? ''),
-        )
-        .slice(0, limit)
-      return { items, next_cursor: null }
-    }
     try {
       await seedWorkspaceCore(allDocuments, cachedRelations())
       return await workspaceCoreDocuments(
@@ -485,11 +506,27 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
       // Keep the pre-WASM fallback for browsers without WebAssembly or when
       // the local module fails to initialize.
       const properties = compactFilter(filter)
-      let documents = cached.filter(
-        (document) =>
-          (document.deleted_at != null) === trashed &&
-          matchesFilter(document, properties),
-      )
+      let documents: DocumentSummary[]
+      if (trashed) {
+        // FR-TRASH-005: public visitors cannot read trashed documents.
+        if (readJson('session', null) === null) {
+          return { items: [], next_cursor: null }
+        }
+        const local = new Map(
+          allDocuments.map((document) => [document.id, document]),
+        )
+        documents = [
+          ...allDocuments.filter((document) => document.deleted_at != null),
+          ...readJsonArray<DocumentSummary>(TRASH_CACHE_KEY).filter(
+            (document) => !local.has(document.id),
+          ),
+        ].filter((document) => matchesFilter(document, properties))
+      } else {
+        documents = cached.filter(
+          (document) =>
+            document.deleted_at == null && matchesFilter(document, properties),
+        )
+      }
       documents.sort((left, right) =>
         left.id < right.id ? 1 : left.id > right.id ? -1 : 0,
       )
@@ -659,10 +696,57 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     return summaries
   }
 
-  async updateDocumentProperties(): Promise<DocumentSummary> {
-    throw new OfflineUnavailableError(
-      'Changing structural properties requires a connection.',
-    )
+  /**
+   * FR-REL-049 (DR-0111): apply a structural property patch optimistically in
+   * both the cached document list and `WorkspaceCore`, and queue it for replay
+   * on reconnect so offline moves/reparenting survive reloads.
+   */
+  async updateDocumentProperties(
+    id: DocumentId,
+    properties: Record<string, unknown>,
+  ): Promise<DocumentSummary> {
+    const now = new Date().toISOString()
+    const current = cachedDocuments()
+    const existing = current.find((document) => document.id === id)
+    if (existing?.deleted_at != null) {
+      throw new Error('Cannot update a trashed document')
+    }
+    let optimistic: DocumentSummary | null = null
+    if (existing) {
+      const merged: DocumentSummary = {
+        ...existing,
+        updated_at: now,
+        properties: {
+          ...existing.properties,
+          ...properties,
+        },
+      }
+      optimistic = merged
+      cacheJson(
+        'documents',
+        current.map((document) => (document.id === id ? merged : document)),
+      )
+    }
+    let coreUpdated: DocumentSummary | null = null
+    try {
+      await seedWorkspaceCore(cachedDocuments(), cachedRelations())
+      coreUpdated = await workspaceCoreUpdateDocumentProperties(id, properties)
+    } catch {
+      // Fall back to the locally merged summary when WASM is unavailable or
+      // the document is not yet projected into the core.
+    }
+    const result =
+      coreUpdated ??
+      optimistic ??
+      ({
+        id,
+        created_at: now,
+        updated_at: now,
+        deleted_at: null,
+        properties: { ...properties },
+      } satisfies DocumentSummary)
+    queuePropertyPatch(id, properties)
+    return result
   }
 
   /**
@@ -700,7 +784,13 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     return restored
   }
 
-  async documentActivity(_id: DocumentId): Promise<DocumentActivity> {
+  async documentActivity(id: DocumentId): Promise<DocumentActivity> {
+    try {
+      const cached = await workspaceCoreDocumentActivity(id)
+      if (cached) return cached
+    } catch {
+      // Fall through to unavailable error when WASM is unavailable.
+    }
     throw new OfflineUnavailableError(
       'Document activity is not cached offline.',
     )
@@ -874,41 +964,51 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
   async userActivity(
     userId: UserId,
     before: string | null,
-    _limit: number,
+    limit: number,
   ): Promise<Page<UserActivityEntry>> {
-    if (before !== null) {
-      throw new OfflineUnavailableError(
-        'Older activity pages are not cached offline.',
+    try {
+      const cached = await workspaceCoreUserActivity(userId, before, limit)
+      if (cached) return cached
+    } catch {
+      // Fall through to legacy localStorage fallback below.
+    }
+    if (before === null) {
+      const legacy = readJson<Page<UserActivityEntry> | null>(
+        `profileActivity:${userId}`,
+        null,
       )
+      if (legacy) return legacy
     }
-    const cached = readJson<Page<UserActivityEntry> | null>(
-      `profileActivity:${userId}`,
-      null,
+    throw new OfflineUnavailableError(
+      before !== null
+        ? 'Older activity pages are not cached offline.'
+        : 'This profile is not cached offline.',
     )
-    if (!cached) {
-      throw new OfflineUnavailableError('This profile is not cached offline.')
-    }
-    return cached
   }
 
   async userDocuments(
     userId: UserId,
     before: string | null,
-    _limit: number,
+    limit: number,
   ): Promise<Page<DocumentSummary>> {
-    if (before !== null) {
-      throw new OfflineUnavailableError(
-        'Older created-page lists are not cached offline.',
+    try {
+      const cached = await workspaceCoreUserDocuments(userId, before, limit)
+      if (cached) return cached
+    } catch {
+      // Fall through to legacy localStorage fallback below.
+    }
+    if (before === null) {
+      const legacy = readJson<Page<DocumentSummary> | null>(
+        `profileDocuments:${userId}`,
+        null,
       )
+      if (legacy) return legacy
     }
-    const cached = readJson<Page<DocumentSummary> | null>(
-      `profileDocuments:${userId}`,
-      null,
+    throw new OfflineUnavailableError(
+      before !== null
+        ? 'Older created-page lists are not cached offline.'
+        : 'This profile is not cached offline.',
     )
-    if (!cached) {
-      throw new OfflineUnavailableError('This profile is not cached offline.')
-    }
-    return cached
   }
 
   /**
@@ -1036,6 +1136,89 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
       items,
       next_cursor: hasMore && last ? `${last.created_at}|${last.id}` : null,
     }
+  }
+
+  async listUsers(): Promise<UserSummary[]> {
+    try {
+      return await workspaceCoreUsers()
+    } catch {
+      return []
+    }
+  }
+
+  async listGroups(): Promise<GroupSummary[]> {
+    try {
+      return await workspaceCoreGroups()
+    } catch {
+      return []
+    }
+  }
+
+  async themeCatalog(): Promise<ThemeCatalog> {
+    try {
+      return await workspaceCoreThemeCatalog()
+    } catch {
+      return { workspace_default_id: null, themes: [] }
+    }
+  }
+
+  async myAppearance(): Promise<UserAppearance> {
+    try {
+      return await workspaceCoreMyAppearance()
+    } catch {
+      return {
+        theme_selection: 'default',
+        theme_installation_id: null,
+        theme_options: {},
+        custom_theme: null,
+      }
+    }
+  }
+
+  async updateMyAppearance(
+    patch: UpdateAppearancePayload,
+  ): Promise<UserAppearance> {
+    queueAppearancePatch(patch)
+    try {
+      return await workspaceCoreUpdateMyAppearance(patch)
+    } catch {
+      return {
+        theme_selection: patch.theme_selection ?? 'default',
+        theme_installation_id: patch.theme_installation_id ?? null,
+        theme_options: patch.theme_options ?? {},
+        custom_theme: patch.custom_theme ?? null,
+      }
+    }
+  }
+
+  async pluginCatalog(): Promise<PluginCatalog> {
+    try {
+      return await workspaceCorePluginCatalog()
+    } catch {
+      return { plugins: [] }
+    }
+  }
+
+  async documentAutomations(id: DocumentId): Promise<AutomationServerStatus[]> {
+    try {
+      return await workspaceCoreDocumentAutomations(id)
+    } catch {
+      return []
+    }
+  }
+
+  async addBlobReference(
+    blobId: DocumentId,
+    documentId: DocumentId,
+  ): Promise<void> {
+    await queueBlobReference({
+      blob: blobId,
+      document: documentId,
+      owner: this.deviceOwner?.() ?? null,
+    })
+    await workspaceCoreAddBlobReference(blobId, documentId).catch(
+      () => undefined,
+    )
   }
 }
 

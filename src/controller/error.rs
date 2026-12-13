@@ -66,6 +66,33 @@ impl ServiceError {
     }
 }
 
+/// Structured controller error returned by GraphQL-backed operations.
+#[derive(Debug)]
+pub(super) enum ApiOpError {
+    BadRequest(String),
+    Forbidden(String),
+    NotFound(String),
+    Conflict(String),
+    UnprocessableEntity(String),
+    PluginsOff,
+    Problems {
+        message: String,
+        problems: Vec<(String, String)>,
+    },
+    Internal(String),
+}
+
+impl From<ServiceError> for ApiOpError {
+    fn from(error: ServiceError) -> Self {
+        match error {
+            ServiceError::BadRequest(message) => Self::BadRequest(message),
+            ServiceError::Forbidden => Self::Forbidden("Forbidden".to_string()),
+            ServiceError::NotFound => Self::NotFound("Not found".to_string()),
+            ServiceError::Backend => Self::Internal("Internal error".to_string()),
+        }
+    }
+}
+
 /// A failed dependency of a workspace service. An error the caller caused
 /// keeps its text; anything else is logged and reported as a backend failure.
 pub(crate) fn service_backend(error: impl Into<HandlerError>) -> ServiceError {

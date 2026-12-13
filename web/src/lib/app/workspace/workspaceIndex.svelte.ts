@@ -36,7 +36,11 @@ import {
 import type { DocumentSummary, Snapshot } from '@/lib/models/types'
 import { cacheRoute } from '@/lib/navigation/router'
 import { authState } from '@/lib/app/core/auth.svelte'
-import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
+import {
+  connectionState,
+  flushWorkspaceQueues,
+  workspace,
+} from '@/lib/app/core/connection.svelte'
 import {
   documentsState,
   fetchAllPages,
@@ -45,7 +49,6 @@ import {
 } from '@/lib/app/core/documents.svelte'
 import { showNotice } from '@/lib/app/core/notices.svelte'
 import { closeSelectedPage } from '@/lib/app/page/pageDocument.svelte'
-import { flushQueuedProperties } from '@/lib/app/page/pageProperties.svelte'
 import {
   applyRoute,
   currentRouteHash,
@@ -291,7 +294,7 @@ export async function connectIndex(id: DocumentId): Promise<void> {
               ? Promise.resolve(true)
               : confirmAccountAfterReconnect()
           ).then((confirmed) => {
-            if (confirmed) void flushQueuedProperties()
+            if (confirmed) void flushWorkspaceQueues()
           })
         }
       },

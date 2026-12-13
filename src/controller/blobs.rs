@@ -502,32 +502,26 @@ async fn fill_pending(
     }
 }
 
-/// The blob document `id` names, when the principal can read it; `None`
-/// when it should look missing (`FR-BLOB-011`).
-async fn readable_blob(
+/// The blob document `id` names, when the principal can read it (`FR-BLOB-011`).
+/// Shared by `GET /api/blobs/{id}` and GraphQL `Mutation.addBlobReference`.
+async fn readable_blob_summary(
     state: &AppState,
     principal: &AccessPrincipal,
     id: &str,
-) -> Result<Option<DocumentSummary>, Box<Response>> {
+) -> Result<DocumentSummary, ServiceError> {
     let Ok(id) = DocumentId::parse(id) else {
-        return Ok(None);
+        return Err(ServiceError::NotFound);
     };
-    let (document, relations) = match tokio::try_join!(
+    let (document, relations) = tokio::try_join!(
         state
             .dependencies
             .document_repository
             .get_document_summary(id),
         effective_relations(state, principal),
-    ) {
-        Ok((Some(document), relations)) => (document, relations),
-        Ok((None, _)) => return Ok(None),
-        Err(error) => {
-            tracing::error!(
-                error = &error as &dyn std::error::Error,
-                "Failed to load a blob document"
-            );
-            return Err(Box::new(internal_error()));
-        }
+    )
+    .map_err(service_backend)?;
+    let Some(document) = document else {
+        return Err(ServiceError::NotFound);
     };
     if document
         .properties
@@ -535,19 +529,15 @@ async fn readable_blob(
         .and_then(Value::as_str)
         != Some(BLOB_CONTENT_TYPE)
     {
-        return Ok(None);
+        return Err(ServiceError::NotFound);
     }
-    match document_access_with_relations(state, principal, &document, relations).await {
-        Ok(access) if access.can_read() => Ok(Some(document)),
-        Ok(_) => Ok(None),
-        Err(error) => {
-            tracing::error!(
-                error = &error as &dyn std::error::Error,
-                "Failed to check access to a blob document"
-            );
-            Err(Box::new(internal_error()))
-        }
+    let access = document_access_with_relations(state, principal, &document, relations)
+        .await
+        .map_err(service_backend)?;
+    if !access.can_read() {
+        return Err(ServiceError::NotFound);
     }
+    Ok(document)
 }
 
 /// `GET /api/blobs/{id}`: the bytes of a blob document the principal can
@@ -560,10 +550,10 @@ pub(super) async fn download_blob(
     headers: HeaderMap,
 ) -> Response {
     let principal = AccessPrincipal::from_extension(user.as_ref());
-    let document = match readable_blob(&state, &principal, &id).await {
-        Ok(Some(document)) => document,
-        Ok(None) => return not_found(),
-        Err(response) => return *response,
+    let document = match readable_blob_summary(&state, &principal, &id).await {
+        Ok(document) => document,
+        Err(ServiceError::NotFound) => return not_found(),
+        Err(error) => return service_error(error),
     };
     // FR-BLOB-024: the bytes are on their way; the reader tries again.
     if is_pending(&document) {
@@ -624,46 +614,40 @@ pub(super) async fn download_blob(
     response
 }
 
-/// `PUT /api/blobs/{id}/references/{document}`: makes `document` refer to
-/// the blob, so its readers read the blob too (`FR-BLOB-015`). Whoever reads
-/// the blob and writes the document may; asking again changes nothing.
-#[tracing::instrument(name = "http.reference_blob", skip_all)]
-pub(super) async fn reference_blob(
-    State(state): State<Arc<AppState>>,
-    user: Option<Extension<AuthenticatedUser>>,
-    Path((id, document)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    let Some(Extension(user)) = user else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
-    if from_another_origin(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
+/// Outcome failure for [`add_blob_reference_for_principal`].
+pub(super) enum BlobReferenceError {
+    Service(ServiceError),
+    Conflict(String),
+}
+
+impl From<ServiceError> for BlobReferenceError {
+    fn from(error: ServiceError) -> Self {
+        Self::Service(error)
     }
-    let principal = AccessPrincipal::from_user(&user);
-    let blob = match readable_blob(&state, &principal, &id).await {
-        Ok(Some(blob)) => blob,
-        Ok(None) => return not_found(),
-        Err(response) => return *response,
+}
+
+/// Referrer registration used by GraphQL `Mutation.addBlobReference`
+/// (`FR-BLOB-015`, `FR-BLOB-016`, `FR-BLOB-041`, `FR-GRAPHQL-057`).
+pub(super) async fn add_blob_reference_for_principal(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    id: &str,
+    document: &str,
+) -> Result<(), BlobReferenceError> {
+    let blob = readable_blob_summary(state, principal, id).await?;
+    let Ok(document) = DocumentId::parse(document) else {
+        return Err(ServiceError::BadRequest("Invalid document".to_string()).into());
     };
-    let Ok(document) = DocumentId::parse(&document) else {
-        return plain(StatusCode::BAD_REQUEST, "Invalid document");
-    };
-    if let Err(error) = require_writable(&state, &principal, document).await {
-        return service_error(error);
-    }
+    require_writable(state, principal, document).await?;
     if blob_referrers(&blob.properties).contains(&document) {
-        return StatusCode::NO_CONTENT.into_response();
+        return Ok(());
     }
-    let added = match state
+    let added = state
         .dependencies
         .document_repository
         .add_blob_referrer(blob.id, document, MAX_BLOB_REFERRERS)
         .await
-    {
-        Ok(added) => added,
-        Err(error) => return service_error(service_backend(error)),
-    };
+        .map_err(service_backend)?;
     if !added {
         // Someone else's request changed the blob since it was read.
         return match state
@@ -671,16 +655,13 @@ pub(super) async fn reference_blob(
             .document_repository
             .get_document_summary(blob.id)
             .await
+            .map_err(service_backend)?
         {
-            Ok(Some(blob)) if blob_referrers(&blob.properties).contains(&document) => {
-                StatusCode::NO_CONTENT.into_response()
-            }
-            Ok(Some(_)) => plain(
-                StatusCode::CONFLICT,
-                format!("A file can be used by at most {MAX_BLOB_REFERRERS} documents"),
-            ),
-            Ok(None) => not_found(),
-            Err(error) => service_error(service_backend(error)),
+            Some(blob) if blob_referrers(&blob.properties).contains(&document) => Ok(()),
+            Some(_) => Err(BlobReferenceError::Conflict(format!(
+                "A file can be used by at most {MAX_BLOB_REFERRERS} documents"
+            ))),
+            None => Err(ServiceError::NotFound.into()),
         };
     }
     tracing::info!(
@@ -692,8 +673,8 @@ pub(super) async fn reference_blob(
         "Referenced blob"
     );
     // Open subscriptions to the blob document re-evaluate who reads it.
-    publish_document_access_change(&state, blob.id);
-    StatusCode::NO_CONTENT.into_response()
+    publish_document_access_change(state, blob.id);
+    Ok(())
 }
 
 /// Why blob maintenance stopped.

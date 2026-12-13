@@ -16,7 +16,7 @@ import {
   themeState,
   toggleThemePreference,
 } from './theme.svelte'
-import { themesApi } from '@/lib/api/themes'
+import { workspace } from './connection.svelte'
 import type { ThemeManifest, UserAppearance } from '@/lib/models/theme/schema'
 
 /*
@@ -390,13 +390,13 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     expect(localStorage.getItem(THEME_BOOT_STORAGE_KEY)).toBeNull()
   })
 
-  // FR-THEME-021: overlapping saves ignore stale out-of-order responses
+  // FR-THEME-021, FR-THEME-023: overlapping saves ignore stale out-of-order responses
   it('guards concurrent appearance updates against out-of-order responses', async () => {
-    vi.spyOn(themesApi, 'catalog').mockResolvedValue({
+    vi.spyOn(workspace, 'themeCatalog').mockResolvedValue({
       workspace_default_id: null,
       themes: [],
     })
-    vi.spyOn(themesApi, 'getMyAppearance').mockResolvedValue({
+    vi.spyOn(workspace, 'myAppearance').mockResolvedValue({
       theme_selection: 'default',
       theme_installation_id: null,
       theme_options: {},
@@ -407,7 +407,7 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     let resolveFirst!: (val: UserAppearance) => void
     let resolveSecond!: (val: UserAppearance) => void
     const updateSpy = vi
-      .spyOn(themesApi, 'updateMyAppearance')
+      .spyOn(workspace, 'updateMyAppearance')
       .mockImplementationOnce(
         () =>
           new Promise<UserAppearance>((res) => {

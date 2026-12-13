@@ -173,21 +173,27 @@ access rule are built this way is recorded in DR-0042.
 
 ### References
 
-- **FR-BLOB-015** When a member who can read a blob document and write another
-  document sends `PUT /api/blobs/{id}/references/{document}`, the server shall
-  add that document to the blob's referrers and answer `204`; when it is
-  already a referrer, the server shall change nothing and answer `204`. The
-  server shall answer `401` without a session, `404` when the blob is
-  malformed, missing, unreadable, or not a blob document, `400` when the
-  document id is malformed, `404` when the document is missing or unreadable,
-  and `403` when the member can only read the document.
+- **FR-BLOB-015** *(amended by DR-0111)* When a member who can read a blob
+  document and write another document calls GraphQL
+  `Mutation.addBlobReference(blobId, documentId)`, the server shall add that
+  document to the blob's referrers and return `true`; when it is already a
+  referrer, the server shall change nothing and return `true`. The server shall
+  refuse requests without a session (`FORBIDDEN`), return `NOT_FOUND` when the
+  blob is malformed, missing, unreadable, or not a blob document, `BAD_REQUEST`
+  when the document id is malformed, `NOT_FOUND` when the document is missing
+  or unreadable, and `FORBIDDEN` when the member can only read the document.
 - **FR-BLOB-017** When an upload or a reference request carries a
   `Sec-Fetch-Site` header other than `same-origin` or `none`, the server shall
   answer `403` and change nothing, so a page of another origin cannot upload
   or reference in a member's name.
 - **FR-BLOB-016** A blob document shall have at most 64 referrers. When a
-  reference would add a 65th, the server shall answer `409` and change
+  reference would add a 65th, the server shall answer `CONFLICT` and change
   nothing; access decisions consider at most the first 64 referrers.
+- **FR-BLOB-041** *(DR-0111)* Blob referrer registration shall be served
+  exclusively through GraphQL `Mutation.addBlobReference(blobId, documentId)`
+  (retiring legacy REST `PUT /api/blobs/{id}/references/{document}`), sharing
+  all authentication, readability, writability, idempotency, 64-referrer cap,
+  audit, and notification rules of `FR-BLOB-015`–`FR-BLOB-017`.
 
 ### Blob documents
 
@@ -302,10 +308,14 @@ access rule are built this way is recorded in DR-0042.
 ## Acceptance criteria
 
 - `FR-BLOB-001`–`FR-BLOB-019`, `FR-BLOB-020`–`FR-BLOB-022`,
-  `FR-BLOB-024`, `FR-BLOB-030`–`FR-BLOB-033`, `FR-BLOB-050`–`FR-BLOB-054` —
-  `src/controller/blobs_tests.rs` drives REST blob routes and GraphQL
-  `uploadedBlobs` through the full HTTP stack against the in-memory
-  repositories and a temporary filesystem store.
+  `FR-BLOB-024`, `FR-BLOB-030`–`FR-BLOB-033`, `FR-BLOB-041`,
+  `FR-BLOB-050`–`FR-BLOB-054` — `src/controller/blobs_tests.rs`,
+  `src/controller/tests/graphql_relations.rs`,
+  `crates/planrs-local-graphql/src/tests.rs`, and
+  `web/src/lib/api/workspaceSocket.test.ts` drive binary blob routes, GraphQL
+  `Query.uploadedBlobs`, and GraphQL `Mutation.addBlobReference` through the
+  full HTTP stack and local WASM core against the in-memory repositories and a
+  temporary filesystem store.
 - `FR-BLOB-050`–`FR-BLOB-052`, `NFR-BLOB-003` (shared parsing and local WASM
   GraphQL parity) — `crates/planrs-api/src/blobs.rs` unit tests and
   `crates/planrs-local-graphql/src/tests.rs`.

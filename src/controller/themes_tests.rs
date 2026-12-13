@@ -270,24 +270,239 @@ impl Workspace {
         token: Option<&str>,
         body: Option<Value>,
     ) -> Answer {
-        let mut request = Request::builder().method(method).uri(uri);
+        enum Kind {
+            JsonString,
+            NoContent,
+            ThemeCatalog,
+            UserAppearance,
+        }
+        let body_val = body.unwrap_or_else(|| json!({}));
+        let body_json = body_val.to_string();
+        let (gql_query, variables, field, ok_status, kind) = match (method, uri) {
+            (Method::GET, "/api/themes/catalog") => (
+                "query { themeCatalog { workspaceDefaultId themesJson } }".to_string(),
+                json!({}),
+                "themeCatalog",
+                StatusCode::OK,
+                Kind::ThemeCatalog,
+            ),
+            (Method::GET, "/api/me/appearance") => (
+                "query { myAppearance { themeSelection themeInstallationId themeOptionsJson customThemeJson } }".to_string(),
+                json!({}),
+                "myAppearance",
+                StatusCode::OK,
+                Kind::UserAppearance,
+            ),
+            (Method::PATCH, "/api/me/appearance") => (
+                "mutation($patchJson: String!) { updateMyAppearance(patchJson: $patchJson) { themeSelection themeInstallationId themeOptionsJson customThemeJson } }".to_string(),
+                json!({ "patchJson": body_json }),
+                "updateMyAppearance",
+                StatusCode::OK,
+                Kind::UserAppearance,
+            ),
+            (Method::GET, "/api/admin/themes") => (
+                "query { adminThemes }".to_string(),
+                json!({}),
+                "adminThemes",
+                StatusCode::OK,
+                Kind::JsonString,
+            ),
+            (Method::POST, "/api/admin/themes") => (
+                "mutation($inputJson: String!) { installTheme(inputJson: $inputJson) }".to_string(),
+                json!({ "inputJson": body_json }),
+                "installTheme",
+                StatusCode::CREATED,
+                Kind::JsonString,
+            ),
+            (Method::GET, "/api/admin/themes/indexes") => (
+                "query { adminThemeIndexes }".to_string(),
+                json!({}),
+                "adminThemeIndexes",
+                StatusCode::OK,
+                Kind::JsonString,
+            ),
+            (Method::POST, "/api/admin/themes/indexes") => (
+                "mutation($url: String!) { addThemeIndex(url: $url) }".to_string(),
+                json!({ "url": body_val["url"].as_str().unwrap_or("") }),
+                "addThemeIndex",
+                StatusCode::CREATED,
+                Kind::JsonString,
+            ),
+            (Method::GET, "/api/admin/themes/store") => (
+                "query { adminThemeStore }".to_string(),
+                json!({}),
+                "adminThemeStore",
+                StatusCode::OK,
+                Kind::JsonString,
+            ),
+            (Method::POST, "/api/admin/themes/inspect") => (
+                "mutation($inputJson: String!) { inspectTheme(inputJson: $inputJson) }".to_string(),
+                json!({ "inputJson": body_json }),
+                "inspectTheme",
+                StatusCode::OK,
+                Kind::JsonString,
+            ),
+            (Method::DELETE, p) if p.starts_with("/api/admin/themes/indexes/") => {
+                let id = p.trim_start_matches("/api/admin/themes/indexes/");
+                (
+                    "mutation($id: String!) { removeThemeIndex(id: $id) }".to_string(),
+                    json!({ "id": id }),
+                    "removeThemeIndex",
+                    StatusCode::NO_CONTENT,
+                    Kind::NoContent,
+                )
+            }
+            (Method::POST, p)
+                if p.starts_with("/api/admin/themes/") && p.ends_with("/inspect-update") =>
+            {
+                let id = p
+                    .trim_start_matches("/api/admin/themes/")
+                    .trim_end_matches("/inspect-update");
+                (
+                    "mutation($id: String!, $inputJson: String!) { inspectThemeUpdate(id: $id, inputJson: $inputJson) }".to_string(),
+                    json!({ "id": id, "inputJson": body_json }),
+                    "inspectThemeUpdate",
+                    StatusCode::OK,
+                    Kind::JsonString,
+                )
+            }
+            (Method::POST, p)
+                if p.starts_with("/api/admin/themes/") && p.ends_with("/upgrade") =>
+            {
+                let id = p
+                    .trim_start_matches("/api/admin/themes/")
+                    .trim_end_matches("/upgrade");
+                (
+                    "mutation($id: String!, $inputJson: String!) { upgradeTheme(id: $id, inputJson: $inputJson) }".to_string(),
+                    json!({ "id": id, "inputJson": body_json }),
+                    "upgradeTheme",
+                    StatusCode::OK,
+                    Kind::JsonString,
+                )
+            }
+            (Method::PATCH, p) if p.starts_with("/api/admin/themes/") => {
+                let id = p.trim_start_matches("/api/admin/themes/");
+                (
+                    "mutation($id: String!, $patchJson: String!) { updateTheme(id: $id, patchJson: $patchJson) }".to_string(),
+                    json!({ "id": id, "patchJson": body_json }),
+                    "updateTheme",
+                    StatusCode::OK,
+                    Kind::JsonString,
+                )
+            }
+            (Method::DELETE, p) if p.starts_with("/api/admin/themes/") => {
+                let id = p.trim_start_matches("/api/admin/themes/");
+                (
+                    "mutation($id: String!) { removeTheme(id: $id) }".to_string(),
+                    json!({ "id": id }),
+                    "removeTheme",
+                    StatusCode::NO_CONTENT,
+                    Kind::NoContent,
+                )
+            }
+            (method, other) => panic!("unmapped theme test route: {method} {other}"),
+        };
+        let payload = json!({ "query": gql_query, "variables": variables });
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/graphql")
+            .header(CONTENT_TYPE, "application/json");
         if let Some(token) = token {
             request = request.header(COOKIE, format!("session={token}"));
         }
-        let body = match body {
-            Some(body) => {
-                request = request.header(CONTENT_TYPE, "application/json");
-                Body::from(body.to_string())
-            }
-            None => Body::empty(),
-        };
-        let response = tower::ServiceExt::oneshot(self.app.clone(), request.body(body).unwrap())
-            .await
-            .unwrap();
-        let status = response.status();
+        let response = tower::ServiceExt::oneshot(
+            self.app.clone(),
+            request.body(Body::from(payload.to_string())).unwrap(),
+        )
+        .await
+        .unwrap();
+        let http_status = response.status();
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let text = String::from_utf8(bytes.to_vec()).unwrap();
-        Answer { status, text }
+        let raw_text = String::from_utf8(bytes.to_vec()).unwrap();
+        if http_status != StatusCode::OK {
+            return Answer {
+                status: http_status,
+                text: raw_text,
+            };
+        }
+        let parsed: Value = serde_json::from_str(&raw_text).unwrap();
+        if let Some(errors) = parsed["errors"].as_array()
+            && !errors.is_empty()
+        {
+            let err = &errors[0];
+            let msg = err["message"].as_str().unwrap_or_default();
+            let code = err["extensions"]["code"].as_str();
+            if code == Some("UNPROCESSABLE_ENTITY")
+                && let Some(problems) = err["extensions"].get("problems")
+            {
+                return Answer {
+                    status: StatusCode::UNPROCESSABLE_ENTITY,
+                    text: json!({ "problems": problems }).to_string(),
+                };
+            }
+            let status = match code {
+                Some("BAD_REQUEST") => StatusCode::BAD_REQUEST,
+                Some("FORBIDDEN") => {
+                    if msg == "Unauthorized" {
+                        StatusCode::UNAUTHORIZED
+                    } else {
+                        StatusCode::FORBIDDEN
+                    }
+                }
+                Some("NOT_FOUND") => StatusCode::NOT_FOUND,
+                Some("UNPROCESSABLE_ENTITY") => StatusCode::UNPROCESSABLE_ENTITY,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            return Answer {
+                status,
+                text: json!({ "error": msg }).to_string(),
+            };
+        }
+        match kind {
+            Kind::NoContent => Answer {
+                status: StatusCode::NO_CONTENT,
+                text: String::new(),
+            },
+            Kind::JsonString => Answer {
+                status: ok_status,
+                text: parsed["data"][field]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            },
+            Kind::ThemeCatalog => {
+                let cat = &parsed["data"][field];
+                let themes: Value =
+                    serde_json::from_str(cat["themesJson"].as_str().unwrap_or("[]")).unwrap();
+                Answer {
+                    status: ok_status,
+                    text: json!({
+                        "workspace_default_id": cat["workspaceDefaultId"],
+                        "themes": themes,
+                    })
+                    .to_string(),
+                }
+            }
+            Kind::UserAppearance => {
+                let app = &parsed["data"][field];
+                let theme_options: Value =
+                    serde_json::from_str(app["themeOptionsJson"].as_str().unwrap_or("{}")).unwrap();
+                let custom_theme: Value = app["customThemeJson"]
+                    .as_str()
+                    .and_then(|raw| serde_json::from_str(raw).ok())
+                    .unwrap_or(Value::Null);
+                Answer {
+                    status: ok_status,
+                    text: json!({
+                        "theme_selection": app["themeSelection"],
+                        "theme_installation_id": app["themeInstallationId"],
+                        "theme_options": theme_options,
+                        "custom_theme": custom_theme,
+                    })
+                    .to_string(),
+                }
+            }
+        }
     }
 
     async fn admin(&self, method: Method, uri: &str, body: Option<Value>) -> Answer {

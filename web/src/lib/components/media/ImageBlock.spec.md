@@ -20,15 +20,16 @@ clamping, and slider layout helpers), `imageUpload.svelte.ts`
 for refused queued images), `blobQueue.ts` (keeping, showing, sending, and re-syncing queued uploads,
 references, and cleaned-up blobs), `offline.ts` (`offlineBlobStore.ts` for the
 `blobs` queue store and `offlineBlobCache.ts` for the SHA-256 deduplicated local
-blob cache), `workspaceCore.ts` and `workspaceClient.ts` (GraphQL `uploadedBlobs`
-online/offline routing and local WASM `uploaded_blobs` catalog), `documentBlobs.ts` (extracting blob ids from synced document
+blob cache), `workspaceCore.ts` and `workspaceClient.ts` (GraphQL `uploadedBlobs` and
+`addBlobReference` online/offline routing, `uploadBlob` fallback, and local WASM
+`uploaded_blobs` catalog), `documentBlobs.ts` (extracting blob ids from synced document
 snapshots), `workspaceSocket.ts` (`queueBlobUpload` makes the pending blob
 document through the document queue; `flushBlobQueue` sends the queue after it
 and reconciles blobs of synced offline documents),
 `connection.svelte.ts` (queued records among the unsent changes, the device
 owner), `imageFiles.ts` (picking and
 filtering image files), `models/page/image.ts` (the block value), `client.ts`
-(`uploadBlob`, `addBlobReference`, `blobUrl`), `shownImages.ts` (the bytes
+(`uploadBlob`, `blobUrl`), `shownImages.ts` (the bytes
 the page shows, by blob, which a copy takes), `sectionCommands.ts` and
 `sectionCommands.svelte.ts` (the **Image** command), `RichTextEditor.svelte`
 (paste and drop of image files, the place fixed when they arrive, and

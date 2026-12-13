@@ -12,6 +12,7 @@ import {
   takeAutomationTracesChanged,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
+import type { AutomationServerStatus } from '@/lib/models/automations/automations'
 import type { DocumentId } from '@/lib/models/ids'
 
 vi.mock('@/lib/app/core/access.svelte', () => ({
@@ -22,8 +23,15 @@ vi.mock('@/lib/app/core/access.svelte', () => ({
   requireLocalWrite: () => true,
 }))
 
+const documentAutomationsMock = vi.hoisted(() =>
+  vi.fn(async (): Promise<AutomationServerStatus[]> => []),
+)
+
 vi.mock('@/lib/app/core/connection.svelte', () => ({
-  connectionState: { status: 'connected' },
+  connectionState: { status: 'connected', connectionOnline: false, networkOnline: false },
+  workspace: {
+    documentAutomations: documentAutomationsMock,
+  },
 }))
 
 vi.mock('@/lib/app/core/notices.svelte', () => ({
@@ -58,6 +66,7 @@ vi.mock('./automationHandles', () => ({
 import {
   anyPageAutomationErrored,
   automationsState,
+  loadServerStatus,
   pageAutomations,
   pageAutomationTraces,
   pageAutomationTraceSummary,
@@ -260,5 +269,31 @@ describe('automations default visual flow routing (FR-AUTO-249)', () => {
       last_error: null,
     })
     expect(pageAutomationTraceSummary('auto-1').traces).toHaveLength(2)
+  })
+
+  // FR-AUTO-311, FR-REL-048: loadServerStatus delegates unconditionally to
+  // `workspace.documentAutomations` even when offline so cached schedules stay visible.
+  it('loads cached automation server statuses offline via workspace.documentAutomations', async () => {
+    documentAutomationsMock.mockResolvedValueOnce([
+      {
+        automation: 'auto-offline',
+        every_minutes: 30,
+        next_run_at: '2026-12-13T18:00:00Z',
+        schedule_error: null,
+        anchor_at: null,
+        last_run_at: null,
+        last_result: null,
+        plugin_triggers: [],
+      },
+    ])
+
+    await loadServerStatus()
+
+    expect(documentAutomationsMock).toHaveBeenCalledWith(PAGE_ID)
+    expect(automationsState.serverStatus['auto-offline']).toMatchObject({
+      automation: 'auto-offline',
+      every_minutes: 30,
+      next_run_at: '2026-12-13T18:00:00Z',
+    })
   })
 })

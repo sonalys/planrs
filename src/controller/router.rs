@@ -1,32 +1,16 @@
 //! The route table and the state every handler shares.
 
 pub use super::automations::AutomationScheduler;
-use super::automations::{list_automations, spawn_scheduler};
+use super::automations::spawn_scheduler;
 use super::awareness::AwarenessOwners;
-use super::blobs::{download_blob, reference_blob, upload_blob};
+use super::blobs::{download_blob, upload_blob};
 use super::events::{AccessEvent, AwarenessEvent, PublishedUpdate};
-use super::graphql::execute_graphql;
-use super::groups::{create_group, delete_group, list_groups};
+use super::graphql::execute_graphql_http;
 use super::hub::Topics;
-use super::invitations::{
-    accept_invitation, archive_invitation, create_invitation, get_invitation, list_invitations,
-    revoke_invitation,
-};
-use super::link_previews::preview_link;
+use super::invitations::{accept_invitation, get_invitation};
 use super::oidc::{oidc_callback, oidc_login, sign_in_methods};
-use super::plugins::{
-    add_plugin_index, clear_plugin_storage, inspect_plugin, inspect_plugin_update, install_plugin,
-    list_plugin_indexes, list_plugins, plugin_catalog, plugin_logs, plugin_store, remove_plugin,
-    remove_plugin_index, restart_plugin_background, update_plugin, upgrade_plugin,
-};
 use super::session::{login, logout, recover_session};
 use super::setup::{create_initial_admin, setup_status};
-use super::themes::{
-    add_theme_index, get_my_appearance, inspect_theme, inspect_theme_update, install_theme,
-    list_theme_indexes, list_themes, remove_theme, remove_theme_index, theme_catalog, theme_store,
-    update_my_appearance, update_theme, upgrade_theme,
-};
-use super::users::{create_user, delete_user, list_users, update_user};
 use super::ws_session::websocket;
 use crate::{
     ports::repository::DocumentId,
@@ -38,7 +22,7 @@ use axum::{
     http::{HeaderValue, StatusCode, header::CACHE_CONTROL},
     middleware::{Next, from_fn, from_fn_with_state},
     response::Response,
-    routing::{delete, get, patch, post, put},
+    routing::{get, post},
 };
 use std::{
     path::{Path as FsPath, PathBuf},
@@ -148,6 +132,9 @@ fn serve_web_dir(state: Arc<AppState>, web_dir: impl AsRef<FsPath>) -> Router {
 }
 
 pub(super) fn app_with_state(state: Arc<AppState>) -> Router {
+    // Only non-GraphQL-friendly endpoints stay on HTTP/REST (DR-0111):
+    // HTTP-cookie/redirect auth bootstrap routes (`FR-AUTH-016`, `FR-AUTH-018`),
+    // binary blob upload/download, WebSocket, and the single `/graphql` endpoint.
     let api = Router::new()
         .route("/setup", get(setup_status).post(create_initial_admin))
         .route("/login", post(login))
@@ -155,73 +142,11 @@ pub(super) fn app_with_state(state: Arc<AppState>) -> Router {
         .route("/auth/methods", get(sign_in_methods))
         .route("/auth/oidc/login", get(oidc_login))
         .route("/auth/oidc/callback", get(oidc_callback))
-        .route("/users", get(list_users).post(create_user))
-        .route("/groups", get(list_groups).post(create_group))
-        .route("/groups/{name}", delete(delete_group))
-        .route("/users/{user_id}", patch(update_user).delete(delete_user))
-        .route(
-            "/invitations",
-            get(list_invitations).post(create_invitation),
-        )
-        .route("/invitations/{invitation_id}", delete(revoke_invitation))
-        .route(
-            "/invitations/{invitation_id}/archive",
-            post(archive_invitation),
-        )
         .route("/invitations/code/{code}", get(get_invitation))
         .route("/invitations/code/{code}/accept", post(accept_invitation))
         .route("/blobs", post(upload_blob))
         .route("/blobs/{id}", get(download_blob))
-        .route("/blobs/{id}/references/{document}", put(reference_blob))
-        .route("/documents/{id}/automations", get(list_automations))
-        .route("/link-previews", post(preview_link))
-        .route("/admin/plugins", get(list_plugins).post(install_plugin))
-        .route(
-            "/admin/plugins/indexes",
-            get(list_plugin_indexes).post(add_plugin_index),
-        )
-        .route("/admin/plugins/indexes/{id}", delete(remove_plugin_index))
-        .route("/admin/plugins/store", get(plugin_store))
-        .route("/admin/plugins/inspect", post(inspect_plugin))
-        .route(
-            "/admin/plugins/{id}",
-            patch(update_plugin).delete(remove_plugin),
-        )
-        .route(
-            "/admin/plugins/{id}/inspect-update",
-            post(inspect_plugin_update),
-        )
-        .route("/admin/plugins/{id}/upgrade", post(upgrade_plugin))
-        .route(
-            "/admin/plugins/{id}/background/restart",
-            post(restart_plugin_background),
-        )
-        .route("/admin/plugins/{id}/storage", delete(clear_plugin_storage))
-        .route("/admin/plugins/{id}/logs", get(plugin_logs))
-        .route("/plugins/catalog", get(plugin_catalog))
-        .route("/admin/themes", get(list_themes).post(install_theme))
-        .route(
-            "/admin/themes/indexes",
-            get(list_theme_indexes).post(add_theme_index),
-        )
-        .route("/admin/themes/indexes/{id}", delete(remove_theme_index))
-        .route("/admin/themes/store", get(theme_store))
-        .route("/admin/themes/inspect", post(inspect_theme))
-        .route(
-            "/admin/themes/{id}",
-            patch(update_theme).delete(remove_theme),
-        )
-        .route(
-            "/admin/themes/{id}/inspect-update",
-            post(inspect_theme_update),
-        )
-        .route("/admin/themes/{id}/upgrade", post(upgrade_theme))
-        .route("/themes/catalog", get(theme_catalog))
-        .route(
-            "/me/appearance",
-            get(get_my_appearance).patch(update_my_appearance),
-        )
-        .route("/graphql", post(execute_graphql))
+        .route("/graphql", post(execute_graphql_http))
         .route("/ws", get(websocket))
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(from_fn_with_state(state.clone(), recover_session))

@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  documentId,
   groupSubject,
   newDocumentId,
   userId,
@@ -25,6 +26,14 @@ import {
   seedWorkspaceCore,
   workspaceCoreReconcileUploadedBlobs,
   workspaceCoreRelations,
+  workspaceCoreReplaceGroups,
+  workspaceCoreReplaceUsers,
+  workspaceCoreSetDocumentActivity,
+  workspaceCoreSetDocumentAutomations,
+  workspaceCoreSetPluginCatalog,
+  workspaceCoreSetThemeCatalog,
+  workspaceCoreSetUserActivityPage,
+  workspaceCoreSetUserDocumentsPage,
   workspaceCoreUploadedBlobMeta,
   workspaceCoreUpsertUploadedBlobs,
 } from './workspaceCore'
@@ -261,7 +270,318 @@ describe('WorkspaceCore offline parity', () => {
     }
   })
 
+  // FR-REL-044, FR-THEME-023
+  it('stores theme catalog and applies 3-state appearance updates in WorkspaceCore', async () => {
+    const socket = new LocalWorkspaceSocket()
+    await workspaceCoreSetThemeCatalog({
+      workspace_default_id: 't-ocean',
+      themes: [
+        {
+          id: 't-ocean',
+          name: 'Ocean',
+          theme_id: 'planrs.ocean',
+          summary: 'Cool blue palette',
+          version: '1.0.0',
+          publisher: 'planrs',
+          icon: null,
+          schemes: 'both',
+          tags: ['calm'],
+          preview: {},
+          is_workspace_default: true,
+          revision: 2,
+          contrast: { passed: true, issues: [] },
+          manifest: {
+            schema: 'planrs:theme@1',
+            id: 'planrs.ocean',
+            name: 'Ocean',
+            version: '1.0.0',
+            schemes: 'both',
+            variants: { light: { tokens: {} }, dark: { tokens: {} } },
+          },
+        },
+      ],
+    })
+
+    const catalog = await socket.themeCatalog()
+    expect(catalog.workspace_default_id).toBe('t-ocean')
+    expect(catalog.themes.map((t) => t.id)).toEqual(['t-ocean'])
+
+    const customManifest = {
+      schema: 'planrs:theme@1' as const,
+      id: 'custom.me',
+      name: 'My Custom',
+      version: '1.0.0',
+      schemes: 'both' as const,
+      variants: { light: { tokens: {} }, dark: { tokens: {} } },
+    }
+    const saved = await socket.updateMyAppearance({
+      theme_selection: 'custom',
+      theme_installation_id: 't-ocean',
+      theme_options: { 't-ocean': { density: 'compact' } },
+      custom_theme: customManifest,
+    })
+    expect(saved.theme_selection).toBe('custom')
+    expect(saved.theme_installation_id).toBeNull()
+    expect(saved.custom_theme?.id).toBe('custom.me')
+
+    // Clearing custom_theme explicitly with null preserves theme_options and selection.
+    const cleared = await socket.updateMyAppearance({ custom_theme: null })
+    expect(cleared.theme_selection).toBe('custom')
+    expect(cleared.theme_installation_id).toBeNull()
+    expect(cleared.theme_options).toEqual({ 't-ocean': { density: 'compact' } })
+    expect(cleared.custom_theme).toBeNull()
+    expect((await socket.myAppearance()).custom_theme).toBeNull()
+  })
+
+  // FR-REL-045, FR-PLUGIN-108
+  it('caches and serves the member plugin catalog from WorkspaceCore', async () => {
+    await workspaceCoreSetPluginCatalog({
+      plugins: [
+        {
+          id: 'inst-weather',
+          name: 'Weather',
+          summary: 'Local forecast',
+          functions: [
+            {
+              name: 'forecast',
+              wit_name: 'forecast',
+              kind: 'query',
+              about: 'Get forecast',
+              params: [],
+              returns: { type: 'string' },
+            },
+          ],
+          triggers: [],
+        },
+      ],
+    })
+
+    const socket = new LocalWorkspaceSocket()
+    const catalog = await socket.pluginCatalog()
+    expect(catalog.plugins).toHaveLength(1)
+    expect(catalog.plugins[0]?.name).toBe('Weather')
+    expect(catalog.plugins[0]?.functions[0]?.name).toBe('forecast')
+  })
+
+  // FR-REL-046, FR-REL-042
+  it('serves cached users and groups (including empty custom groups) from WorkspaceCore', async () => {
+    const adaId = userId('0190a000-0000-7000-8000-00000000d021')
+    await workspaceCoreReplaceUsers([
+      {
+        id: adaId,
+        username: 'ada',
+        first_name: 'Ada',
+        last_name: 'Lovelace',
+        avatar_url: null,
+        groups: ['member', 'design'],
+      },
+    ])
+    await workspaceCoreReplaceGroups([
+      { name: 'design', builtin: false },
+      { name: 'empty-team', builtin: false },
+    ])
+
+    const socket = new LocalWorkspaceSocket()
+    const users = await socket.listUsers()
+    const groups = await socket.listGroups()
+    expect(users).toEqual([
+      expect.objectContaining({
+        id: adaId,
+        username: 'ada',
+        first_name: 'Ada',
+        last_name: 'Lovelace',
+        groups: ['member', 'design'],
+      }),
+    ])
+    expect(groups).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'design', builtin: false }),
+        expect.objectContaining({ name: 'empty-team', builtin: false }),
+      ]),
+    )
+  })
+
+  // FR-REL-048, FR-AUTO-311
+  it('caches and queries document scheduled automation statuses per document', async () => {
+    const pageA = newDocumentId()
+    const pageB = newDocumentId()
+    await workspaceCoreSetDocumentAutomations(pageA, [
+      {
+        automation: 'Daily Digest',
+        every_minutes: 60,
+        next_run_at: '2026-12-13T08:00:00Z',
+        schedule_error: null,
+        anchor_at: '2026-12-12T08:00:00Z',
+        last_run_at: '2026-12-12T08:00:00Z',
+        last_result: null,
+        plugin_triggers: [],
+      },
+    ])
+
+    const socket = new LocalWorkspaceSocket()
+    const statusA = await socket.documentAutomations(pageA)
+    const statusB = await socket.documentAutomations(pageB)
+    expect(statusA).toHaveLength(1)
+    expect(statusA[0]?.automation).toBe('Daily Digest')
+    expect(statusA[0]?.every_minutes).toBe(60)
+    expect(statusB).toEqual([])
+  })
+
+  // FR-REL-049
+  it('applies structural property patches optimistically in both localStorage and WorkspaceCore', async () => {
+    const memberId = userId('0190a000-0000-7000-8000-00000000d031')
+    const parent = makePage(newDocumentId(), { title: 'Parent' })
+    const child = makePage(newDocumentId(), { title: 'Child' })
+    cacheJson('session', {
+      user_id: memberId,
+      username: 'ada',
+      groups: ['member'],
+    })
+    cacheJson('documents', [parent, child])
+
+    const socket = new LocalWorkspaceSocket()
+    const updated = await socket.updateDocumentProperties(child.id, {
+      parent: parent.id,
+      done: true,
+    })
+    expect(updated.properties.parent).toBe(parent.id)
+    expect(updated.properties.done).toBe(true)
+
+    // Reading back via WorkspaceCore reflects the optimistic structural move.
+    const reloaded = await socket.getDocument(child.id)
+    expect(reloaded?.properties.parent).toBe(parent.id)
+    expect(reloaded?.properties.done).toBe(true)
+  })
+
+  // FR-REL-050, FR-TRASH-005
+  it('paginates trashed documents through WorkspaceCore for members and hides them in public mode', async () => {
+    const memberId = userId('0190a000-0000-7000-8000-00000000d041')
+    const live = makePage(newDocumentId(), { title: 'Live' })
+    const trash1 = makePage(
+      newDocumentId(),
+      { title: 'Trash 1' },
+      '2026-12-10T01:00:00Z',
+    )
+    const trash2 = makePage(
+      newDocumentId(),
+      { title: 'Trash 2' },
+      '2026-12-10T02:00:00Z',
+    )
+    const trash3 = makePage(
+      newDocumentId(),
+      { title: 'Trash 3' },
+      '2026-12-10T03:00:00Z',
+    )
+    cacheJson('session', {
+      user_id: memberId,
+      username: 'ada',
+      groups: ['member'],
+    })
+    cacheJson('documents', [live])
+    cacheJson('trashDocuments', [trash1, trash2, trash3])
+    // Active offline set only pins `live`; trashed rows must still be retained.
+    writeOfflineDocumentIds([live.id])
+
+    const socket = new LocalWorkspaceSocket()
+    const firstPage = await socket.listDocuments({}, null, 2, true)
+    expect(firstPage.items).toHaveLength(2)
+    expect(firstPage.next_cursor).not.toBeNull()
+
+    const secondPage = await socket.listDocuments(
+      {},
+      firstPage.next_cursor ? documentId(firstPage.next_cursor) : null,
+      2,
+      true,
+    )
+    expect(secondPage.items).toHaveLength(1)
+    expect(secondPage.next_cursor).toBeNull()
+    expect(
+      [...firstPage.items, ...secondPage.items].map((d) => d.id).sort(),
+    ).toEqual([trash1.id, trash2.id, trash3.id].sort())
+
+    // Public principal must never receive trashed rows (FR-TRASH-005).
+    cacheJson('session', null)
+    const publicTrash = await socket.listDocuments({}, null, 10, true)
+    expect(publicTrash.items).toEqual([])
+  })
+
+  // FR-REL-051
+  it('serves cached documentActivity and paginated userActivity/userDocuments offline', async () => {
+    const adaId = userId('0190a000-0000-7000-8000-00000000d051')
+    const page1 = makePage(newDocumentId(), { title: 'First' })
+    const page2 = makePage(newDocumentId(), { title: 'Second' })
+    const page3 = makePage(newDocumentId(), { title: 'Third' })
+
+    await workspaceCoreSetDocumentActivity(page1.id, {
+      author: { id: adaId, username: 'ada' },
+      author_at: '2026-12-01T00:00:00Z',
+      last_editor: { id: adaId, username: 'ada' },
+      last_editor_at: '2026-12-10T00:00:00Z',
+      deleted_by: null,
+      deleted_at: null,
+    })
+
+    await workspaceCoreSetUserActivityPage(adaId, null, {
+      items: [
+        {
+          document: page1,
+          last_activity_at: '2026-12-10T03:00:00Z',
+          activity_count: 2,
+        },
+        {
+          document: page2,
+          last_activity_at: '2026-12-10T02:00:00Z',
+          activity_count: 1,
+        },
+      ],
+      next_cursor: 'cursor-act-2',
+    })
+    await workspaceCoreSetUserActivityPage(adaId, 'cursor-act-2', {
+      items: [
+        {
+          document: page3,
+          last_activity_at: '2026-12-10T01:00:00Z',
+          activity_count: 1,
+        },
+      ],
+      next_cursor: null,
+    })
+
+    await workspaceCoreSetUserDocumentsPage(adaId, null, {
+      items: [page1, page2],
+      next_cursor: 'cursor-doc-2',
+    })
+    await workspaceCoreSetUserDocumentsPage(adaId, 'cursor-doc-2', {
+      items: [page3],
+      next_cursor: null,
+    })
+
+    const socket = new LocalWorkspaceSocket()
+    const activity = await socket.documentActivity(page1.id)
+    expect(activity?.author).toEqual({ id: adaId, username: 'ada' })
+    expect(activity?.last_editor_at).toBe('2026-12-10T00:00:00Z')
+
+    const actPage1 = await socket.userActivity(adaId, null, 2)
+    expect(actPage1.items.map((e) => e.document.id)).toEqual([
+      page1.id,
+      page2.id,
+    ])
+    expect(actPage1.next_cursor).not.toBeNull()
+    const actPage2 = await socket.userActivity(adaId, actPage1.next_cursor, 2)
+    expect(actPage2.items.map((e) => e.document.id)).toEqual([page3.id])
+    expect(actPage2.next_cursor).toBeNull()
+
+    const docPage1 = await socket.userDocuments(adaId, null, 2)
+    expect(docPage1.items.map((d) => d.id)).toEqual([page1.id, page2.id])
+    expect(docPage1.next_cursor).not.toBeNull()
+    const docPage2 = await socket.userDocuments(adaId, docPage1.next_cursor, 2)
+    expect(docPage2.items.map((d) => d.id)).toEqual([page3.id])
+    expect(docPage2.next_cursor).toBeNull()
+  })
+
   // FR-BLOB-050–052, FR-IMAGE-068–069, FR-FILE-018–019, DR-0110
+  // Kept last in this suite because it invokes `clearDeviceData()` +
+  // `vi.resetModules()` to simulate a post-sign-out reload.
   it('queries, searches, paginates, reconciles, merges queued uploads, and guards owned cache reads in WASM GraphQL', async () => {
     const b1 = newDocumentId()
     const b2 = newDocumentId()

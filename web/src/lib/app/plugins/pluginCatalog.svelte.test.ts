@@ -1,33 +1,27 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/api/wasm', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api/wasm')>()
   return { ...actual, initWasm: vi.fn(async () => {}), setPluginCatalog: vi.fn() }
 })
-vi.mock('@/lib/api/plugins', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/api/plugins')>()
-  return { ...actual, pluginsApi: { ...actual.pluginsApi, catalog: vi.fn() } }
-})
 
-import { NetworkError } from '@/lib/api/client'
-import type { PluginCatalog } from '@/lib/api/plugins'
-import { pluginsApi } from '@/lib/api/plugins'
 import { setPluginCatalog } from '@/lib/api/wasm'
+import type { PluginCatalog } from '@/lib/models/automations/automations'
 import { userId } from '@/lib/models/ids'
 import type { WhoAmI } from '@/lib/models/types'
 import { authState } from '@/lib/app/core/auth.svelte'
+import { workspace } from '@/lib/app/core/connection.svelte'
 import {
   hasPluginCommands,
   pluginCatalogState,
   refreshPluginCatalog,
-  storedCatalog,
 } from './pluginCatalog.svelte'
 
 /*
  * Requirements: after sign-in and on reconnect the device fetches the
- * plugins' catalog, keeps the last one per account, and hands it to the
- * core so expressions that call plugins are checked and completed; offline,
- * the stored one is used (FR-AUTO-130, FR-AUTO-134).
+ * plugins' catalog through `WorkspaceClient` (GraphQL online, `WorkspaceCore`
+ * cache offline) and hands it to the core so expressions that call plugins are
+ * checked and completed (FR-AUTO-130, FR-AUTO-134, FR-PLUGIN-108, FR-REL-045).
  */
 
 const catalog: PluginCatalog = {
@@ -49,8 +43,8 @@ const catalog: PluginCatalog = {
   ],
 }
 
-const fetchCatalog = vi.mocked(pluginsApi.catalog)
 const apply = vi.mocked(setPluginCatalog)
+let fetchCatalog: ReturnType<typeof vi.spyOn>
 
 function signIn(id: string): void {
   authState.session = { user_id: userId(id), username: 'ada' } as unknown as WhoAmI
@@ -59,40 +53,44 @@ function signIn(id: string): void {
 describe('the plugins catalog on the device', () => {
   beforeEach(() => {
     localStorage.clear()
-    fetchCatalog.mockReset()
+    fetchCatalog = vi.spyOn(workspace, 'pluginCatalog')
     apply.mockReset()
     pluginCatalogState.catalog = null
   })
 
-  // FR-AUTO-130, FR-AUTO-134
-  it('fetches the catalog, keeps it for the account, and hands it to the core', async () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  // FR-AUTO-130, FR-AUTO-134, FR-PLUGIN-108, FR-REL-045
+  it('fetches the catalog through WorkspaceClient and hands it to the core', async () => {
     signIn('0190f5c2-0000-7000-8000-000000000001')
     fetchCatalog.mockResolvedValueOnce(catalog)
     await refreshPluginCatalog()
     expect(apply).toHaveBeenCalledWith(JSON.stringify(catalog))
-    expect(storedCatalog('0190f5c2-0000-7000-8000-000000000001')).toEqual(catalog)
-    expect(storedCatalog('0190f5c2-0000-7000-8000-000000000002')).toBeNull()
     expect(pluginCatalogState.catalog).toEqual(catalog)
     expect(hasPluginCommands()).toBe(false)
+    // Retired raw localStorage cache key must not be written (DR-0111).
+    expect(
+      localStorage.getItem('planrs:json:pluginCatalog:0190f5c2-0000-7000-8000-000000000001'),
+    ).toBeNull()
   })
 
-  // FR-AUTO-134
-  it('applies the stored catalog offline', async () => {
+  // FR-AUTO-134, FR-REL-045
+  it('keeps the existing catalog if WorkspaceClient rejects after a prior load', async () => {
     signIn('0190f5c2-0000-7000-8000-000000000001')
     fetchCatalog.mockResolvedValueOnce(catalog)
     await refreshPluginCatalog()
     apply.mockReset()
-    pluginCatalogState.catalog = null
 
-    fetchCatalog.mockRejectedValueOnce(new NetworkError(new TypeError('Failed to fetch')))
+    fetchCatalog.mockRejectedValueOnce(new Error('unexpected failure'))
     await refreshPluginCatalog()
-    expect(apply).toHaveBeenCalledTimes(1)
-    expect(apply).toHaveBeenCalledWith(JSON.stringify(catalog))
+    expect(apply).not.toHaveBeenCalled()
     expect(pluginCatalogState.catalog).toEqual(catalog)
   })
 
-  // FR-AUTO-134
-  it('applies the stored catalog before the fresh one arrives', async () => {
+  // FR-AUTO-134, FR-REL-045
+  it('updates the applied catalog when WorkspaceClient returns a newer one', async () => {
     signIn('0190f5c2-0000-7000-8000-000000000001')
     fetchCatalog.mockResolvedValueOnce(catalog)
     await refreshPluginCatalog()
@@ -100,11 +98,8 @@ describe('the plugins catalog on the device', () => {
     const next: PluginCatalog = { plugins: [] }
     fetchCatalog.mockResolvedValueOnce(next)
     await refreshPluginCatalog()
-    expect(apply.mock.calls.map(([json]) => json)).toEqual([
-      JSON.stringify(catalog),
-      JSON.stringify(next),
-    ])
-    expect(storedCatalog('0190f5c2-0000-7000-8000-000000000001')).toEqual(next)
+    expect(apply).toHaveBeenCalledWith(JSON.stringify(next))
+    expect(pluginCatalogState.catalog).toEqual(next)
   })
 
   it('does nothing signed out', async () => {

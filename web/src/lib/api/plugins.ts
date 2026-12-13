@@ -1,16 +1,18 @@
 /**
- * The plugins' REST surface (`src/controller/plugins.spec.md`, DR-0072, DR-0084):
- * the administrator's store sources (URL-only), auto-loaded store and update
- * checks, per-plugin developer signature inspection, pre-update breaking-change
- * diffing, in-place upgrades, installations, logs, and the member catalog
- * (FR-PLUGIN-070).
+ * The plugins' GraphQL surface (`src/controller/plugins.spec.md`,
+ * `FR-GRAPHQL-064`, DR-0072, DR-0084, DR-0111): the administrator's store
+ * sources (URL-only), auto-loaded store and update checks, per-plugin
+ * developer signature inspection, pre-update breaking-change diffing, in-place
+ * upgrades, installations, and logs. The member catalog lives on
+ * `WorkspaceClient` (`Query.pluginCatalog`, FR-PLUGIN-070).
  */
 import {
   ApiError,
-  httpErrorMessage,
+  graphqlErrorStatus,
   NetworkError,
   UnexpectedResponseError,
-} from './client'
+} from './errors'
+import { graphqlRequest } from './graphql'
 import type {
   PluginCatalog,
   PluginFunction,
@@ -401,106 +403,111 @@ export class PluginsOffError extends ApiError {
   }
 }
 
-function isFieldProblem(value: unknown): value is FieldProblem {
-  return (
-    !!value &&
-    typeof value === 'object' &&
-    typeof (value as FieldProblem).field === 'string' &&
-    typeof (value as FieldProblem).message === 'string'
-  )
-}
-
-/** The error an answer that is not `ok` stands for. */
-async function pluginFailure(response: Response): Promise<ApiError> {
-  const text = await response.text().catch(() => '')
-  if (response.status === 422) {
-    try {
-      const body = JSON.parse(text) as { problems?: unknown }
-      if (Array.isArray(body.problems)) {
-        return new PluginProblemsError(body.problems.filter(isFieldProblem))
-      }
-    } catch {
-      // Not the problems shape: a plain 422.
-    }
-  }
-  if (response.status === 404 && text.trim() === '') return new PluginsOffError()
-  let message = httpErrorMessage(response, text)
+async function pluginGraphql<T>(
+  query: string,
+  variables: Record<string, unknown> = {},
+): Promise<T> {
   try {
-    const body = JSON.parse(text) as { error?: unknown; message?: unknown }
-    if (typeof body.error === 'string') message = body.error
-    else if (typeof body.message === 'string') message = body.message
-  } catch {
-    // Plain text or sanitized HTML error fallback from `httpErrorMessage`.
-  }
-  return new ApiError(response.status, message)
-}
-
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers)
-  if (init.body !== undefined) headers.set('Content-Type', 'application/json')
-  let response: Response
-  try {
-    response = await fetch(path, { ...init, credentials: 'include', headers })
+    return await graphqlRequest<T>(query, variables)
   } catch (error) {
+    if (error instanceof UnexpectedResponseError) throw error
+    if (error instanceof ApiError) {
+      if (error.code === 'PLUGINS_OFF') throw new PluginsOffError()
+      if (error.problems && error.problems.length > 0) {
+        throw new PluginProblemsError(
+          error.problems.map((problem) => ({
+            field: problem.field,
+            message: problem.message,
+          })),
+        )
+      }
+      const status = graphqlErrorStatus(
+        error.code,
+        error.message,
+        error.status,
+      )
+      throw new ApiError(status, error.message, error.code, error.problems)
+    }
     throw new NetworkError(error)
   }
-  if (!response.ok) throw await pluginFailure(response)
-  const text = await response.text()
-  if (!text) return null as T
+}
+
+function parsePluginJson<T>(raw: unknown): T {
+  if (typeof raw !== 'string') {
+    throw new UnexpectedResponseError('The server did not answer with JSON')
+  }
   try {
-    return JSON.parse(text) as T
+    return JSON.parse(raw) as T
   } catch {
     throw new UnexpectedResponseError('The server did not answer with JSON')
   }
 }
 
-function json(method: string, body?: unknown): RequestInit {
-  return body === undefined ? { method } : { method, body: JSON.stringify(body) }
-}
-
-const ADMIN = '/api/admin/plugins'
-
-function installationPath(id: string): string {
-  return `${ADMIN}/${encodeURIComponent(id)}`
-}
-
 // ---------------------------------------------------------------------------
-// Endpoints
+// Endpoints (`FR-GRAPHQL-064`, DR-0111)
 // ---------------------------------------------------------------------------
 
 export const pluginsApi = {
   /** FR-PLUGIN-023: every installation with its state. */
-  async installations(): Promise<{ secret_key: boolean; installations: Installation[] }> {
-    const answer = await request<{ secret_key?: boolean; installations?: Installation[] } | null>(
-      ADMIN,
+  async installations(): Promise<{
+    secret_key: boolean
+    installations: Installation[]
+  }> {
+    const data = await pluginGraphql<{ adminPlugins: string }>(
+      `query AdminPlugins { adminPlugins }`,
     )
+    const answer = parsePluginJson<{
+      secret_key?: boolean
+      installations?: Installation[]
+    } | null>(data.adminPlugins)
     return {
       secret_key: answer?.secret_key === true,
-      installations: Array.isArray(answer?.installations) ? answer.installations : [],
+      installations: Array.isArray(answer?.installations)
+        ? answer.installations
+        : [],
     }
   },
 
   async indexes(): Promise<PluginIndex[]> {
-    const answer = await request<PluginIndex[] | { indexes?: PluginIndex[] } | null>(
-      `${ADMIN}/indexes`,
+    const data = await pluginGraphql<{ adminPluginIndexes: string }>(
+      `query AdminPluginIndexes { adminPluginIndexes }`,
     )
+    const answer = parsePluginJson<
+      PluginIndex[] | { indexes?: PluginIndex[] } | null
+    >(data.adminPluginIndexes)
     if (Array.isArray(answer)) return answer
     return Array.isArray(answer?.indexes) ? answer.indexes : []
   },
 
   /** FR-PLUGIN-002: added by URL only (no index public key). */
   async addIndex(url: string): Promise<PluginIndex> {
-    return request<PluginIndex>(`${ADMIN}/indexes`, json('POST', { url }))
+    const data = await pluginGraphql<{ addPluginIndex: string }>(
+      `mutation AddPluginIndex($inputJson: String!) {
+        addPluginIndex(inputJson: $inputJson)
+      }`,
+      { inputJson: JSON.stringify({ url }) },
+    )
+    return parsePluginJson<PluginIndex>(data.addPluginIndex)
   },
 
   /** FR-PLUGIN-005: the installations made from it stay. */
   async removeIndex(id: string): Promise<void> {
-    await request<null>(`${ADMIN}/indexes/${encodeURIComponent(id)}`, json('DELETE'))
+    await pluginGraphql<{ removePluginIndex: boolean }>(
+      `mutation RemovePluginIndex($id: String!) {
+        removePluginIndex(id: $id)
+      }`,
+      { id },
+    )
   },
 
   /** FR-PLUGIN-004, FR-PLUGIN-082: every index read again plus available updates. */
   async store(): Promise<StoreResponse> {
-    const answer = await request<Partial<StoreResponse> | null>(`${ADMIN}/store`)
+    const data = await pluginGraphql<{ adminPluginStore: string }>(
+      `query AdminPluginStore { adminPluginStore }`,
+    )
+    const answer = parsePluginJson<Partial<StoreResponse> | null>(
+      data.adminPluginStore,
+    )
     return {
       indexes: Array.isArray(answer?.indexes) ? answer.indexes : [],
       updates: Array.isArray(answer?.updates) ? answer.updates : [],
@@ -522,7 +529,13 @@ export const pluginsApi = {
     if (expectedPublicKey && expectedPublicKey.trim() !== '') {
       payload.expected_public_key = expectedPublicKey.trim()
     }
-    const answer = await request<Partial<Inspection>>(`${ADMIN}/inspect`, json('POST', payload))
+    const data = await pluginGraphql<{ inspectPlugin: string }>(
+      `mutation InspectPlugin($inputJson: String!) {
+        inspectPlugin(inputJson: $inputJson)
+      }`,
+      { inputJson: JSON.stringify(payload) },
+    )
+    const answer = parsePluginJson<Partial<Inspection>>(data.inspectPlugin)
     return {
       sha256: answer.sha256 ?? '',
       public_key: answer.public_key ?? '',
@@ -531,16 +544,27 @@ export const pluginsApi = {
       manifest: answer.manifest ?? null,
       functions: Array.isArray(answer.functions) ? answer.functions : [],
       triggers: Array.isArray(answer.triggers) ? answer.triggers : [],
-      capabilities: Array.isArray(answer.capabilities) ? answer.capabilities : [],
+      capabilities: Array.isArray(answer.capabilities)
+        ? answer.capabilities
+        : [],
       problems: Array.isArray(answer.problems) ? answer.problems : [],
     }
   },
 
   /** FR-PLUGIN-083: verifies candidate update against pinned key & computes breaking diff. */
-  async inspectUpdate(id: string, indexId: string, version: string): Promise<UpdateInspection> {
-    const answer = await request<Partial<UpdateInspection>>(
-      `${installationPath(id)}/inspect-update`,
-      json('POST', { index_id: indexId, version }),
+  async inspectUpdate(
+    id: string,
+    indexId: string,
+    version: string,
+  ): Promise<UpdateInspection> {
+    const data = await pluginGraphql<{ inspectPluginUpdate: string }>(
+      `mutation InspectPluginUpdate($id: String!, $inputJson: String!) {
+        inspectPluginUpdate(id: $id, inputJson: $inputJson)
+      }`,
+      { id, inputJson: JSON.stringify({ index_id: indexId, version }) },
+    )
+    const answer = parsePluginJson<Partial<UpdateInspection>>(
+      data.inspectPluginUpdate,
     )
     return {
       sha256: answer.sha256 ?? '',
@@ -550,7 +574,9 @@ export const pluginsApi = {
       manifest: answer.manifest ?? null,
       functions: Array.isArray(answer.functions) ? answer.functions : [],
       triggers: Array.isArray(answer.triggers) ? answer.triggers : [],
-      capabilities: Array.isArray(answer.capabilities) ? answer.capabilities : [],
+      capabilities: Array.isArray(answer.capabilities)
+        ? answer.capabilities
+        : [],
       compatibility: answer.compatibility ?? null,
       problems: Array.isArray(answer.problems) ? answer.problems : [],
     }
@@ -558,51 +584,95 @@ export const pluginsApi = {
 
   /** Throws `PluginProblemsError` for settings that do not fit (FR-PLUGIN-015). */
   async install(body: InstallRequest): Promise<Installation> {
-    return request<Installation>(ADMIN, json('POST', body))
+    const data = await pluginGraphql<{ installPlugin: string }>(
+      `mutation InstallPlugin($inputJson: String!) {
+        installPlugin(inputJson: $inputJson)
+      }`,
+      { inputJson: JSON.stringify(body) },
+    )
+    return parsePluginJson<Installation>(data.installPlugin)
   },
 
   /** FR-PLUGIN-083, FR-PLUGIN-084: upgrades an installation in place. */
   async upgrade(id: string, body: UpgradeRequest): Promise<Installation> {
-    return request<Installation>(`${installationPath(id)}/upgrade`, json('POST', body))
+    const data = await pluginGraphql<{ upgradePlugin: string }>(
+      `mutation UpgradePlugin($id: String!, $inputJson: String!) {
+        upgradePlugin(id: $id, inputJson: $inputJson)
+      }`,
+      { id, inputJson: JSON.stringify(body) },
+    )
+    return parsePluginJson<Installation>(data.upgradePlugin)
   },
 
   /** FR-PLUGIN-018, FR-PLUGIN-022. */
   async update(id: string, patch: InstallationPatch): Promise<Installation> {
-    return request<Installation>(installationPath(id), json('PATCH', patch))
+    const data = await pluginGraphql<{ updatePlugin: string }>(
+      `mutation UpdatePlugin($id: String!, $patchJson: String!) {
+        updatePlugin(id: $id, patchJson: $patchJson)
+      }`,
+      { id, patchJson: JSON.stringify(patch) },
+    )
+    return parsePluginJson<Installation>(data.updatePlugin)
   },
 
   /** FR-PLUGIN-017. */
   async remove(id: string): Promise<void> {
-    await request<null>(installationPath(id), json('DELETE'))
+    await pluginGraphql<{ removePlugin: boolean }>(
+      `mutation RemovePlugin($id: String!) { removePlugin(id: $id) }`,
+      { id },
+    )
   },
 
   /** FR-PLUGIN-058. */
   async emptyStorage(id: string): Promise<void> {
-    await request<null>(`${installationPath(id)}/storage`, json('DELETE'))
+    await pluginGraphql<{ clearPluginStorage: boolean }>(
+      `mutation ClearPluginStorage($id: String!) {
+        clearPluginStorage(id: $id)
+      }`,
+      { id },
+    )
   },
 
   /** FR-PLUGIN-097: resets failure state and requests immediate restart of the background activity. */
   async restartBackground(id: string): Promise<Installation> {
-    return request<Installation>(`${installationPath(id)}/background/restart`, json('POST'))
+    const data = await pluginGraphql<{ restartPluginBackground: string }>(
+      `mutation RestartPluginBackground($id: String!) {
+        restartPluginBackground(id: $id)
+      }`,
+      { id },
+    )
+    return parsePluginJson<Installation>(data.restartPluginBackground)
   },
 
   /** FR-PLUGIN-064: oldest first; without `after`, the newest page. */
   async logs(id: string, query: LogQuery = {}): Promise<LogLine[]> {
-    const params = new URLSearchParams()
-    if (query.after !== undefined) params.set('after', String(query.after))
-    if (query.before !== undefined) params.set('before', String(query.before))
-    if (query.level) params.set('level', query.level)
-    if (query.limit !== undefined) params.set('limit', String(query.limit))
-    const search = params.size > 0 ? `?${params}` : ''
-    const answer = await request<{ lines?: LogLine[] } | null>(
-      `${installationPath(id)}/logs${search}`,
+    const data = await pluginGraphql<{ adminPluginLogs: string }>(
+      `query AdminPluginLogs(
+        $id: String!
+        $after: String
+        $before: String
+        $level: String
+        $limit: Int
+      ) {
+        adminPluginLogs(
+          id: $id
+          after: $after
+          before: $before
+          level: $level
+          limit: $limit
+        )
+      }`,
+      {
+        id,
+        after: query.after !== undefined ? String(query.after) : null,
+        before: query.before !== undefined ? String(query.before) : null,
+        level: query.level ?? null,
+        limit: query.limit ?? null,
+      },
+    )
+    const answer = parsePluginJson<{ lines?: LogLine[] } | null>(
+      data.adminPluginLogs,
     )
     return Array.isArray(answer?.lines) ? answer.lines : []
-  },
-
-  /** FR-PLUGIN-070: any signed-in member. */
-  async catalog(): Promise<PluginCatalog> {
-    const answer = await request<PluginCatalog | null>('/api/plugins/catalog')
-    return { plugins: Array.isArray(answer?.plugins) ? answer.plugins : [] }
   },
 }

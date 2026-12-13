@@ -25,7 +25,7 @@ import {
   rebuildAccessControl,
   refreshAccessRelations,
 } from './access.svelte'
-import { connectionState } from './connection.svelte'
+import { connectionState, flushWorkspaceQueues } from './connection.svelte'
 import { coreLifecycle } from './lifecycle'
 import { showError } from './notices.svelte'
 import {
@@ -556,7 +556,7 @@ export async function login(): Promise<void> {
     updateLocalAuthIdentity()
     coreLifecycle.refreshCollaborationIdentity()
     await refreshAccessRelations(true)
-    await coreLifecycle.flushQueuedProperties()
+    await flushWorkspaceQueues()
     await coreLifecycle.loadWorkspace()
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {

@@ -16,7 +16,16 @@ const client = vi.hoisted(() => ({
   addBlobReference: vi.fn(),
 }))
 
-vi.mock('@/lib/api/client', () => client)
+vi.mock('@/lib/api/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/client')>()),
+  requestLinkPreview: client.requestLinkPreview,
+}))
+
+vi.mock('@/lib/app/core/connection.svelte', () => ({
+  workspace: {
+    addBlobReference: client.addBlobReference,
+  },
+}))
 
 const {
   linkPreviewKey,

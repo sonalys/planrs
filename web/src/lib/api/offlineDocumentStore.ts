@@ -11,7 +11,9 @@ import {
   readJson,
   readJsonArray,
   readOfflineDocumentLimit,
+  removeJson,
 } from '@/lib/storage/jsonCache'
+import type { UpdateAppearancePayload } from './themes'
 import {
   COMMENTERS,
   deleteRecords,
@@ -52,6 +54,7 @@ import { loadedCopy } from './pageDeclaration'
 import { WasmCrdtDocument, initWasm, normalizeSnapshot } from './wasm'
 
 const PROPERTY_PATCHES_KEY = 'propertyPatches'
+const APPEARANCE_PATCH_KEY = 'appearancePatch'
 
 /**
  * Pages opened on this device rotate through a fixed-size offline cache.
@@ -87,6 +90,8 @@ export interface PropertyPatch {
   id: DocumentId
   properties: Record<string, unknown>
   queuedAt: number
+  /** Monotonic per-device sequence number so same-millisecond patches are distinct. */
+  seq?: number
 }
 
 interface DocumentRecord {
@@ -1226,12 +1231,26 @@ export function removeTrashMutation(mutation: TrashMutation): void {
   notifyUnsentChange()
 }
 
+let propertyPatchSeqCounter = 0
+
 export function queuePropertyPatch(
   id: DocumentId,
   properties: Record<string, unknown>,
 ): void {
   const patches = readJsonArray<PropertyPatch>(PROPERTY_PATCHES_KEY)
-  patches.push({ id, properties, queuedAt: Date.now() })
+  let maxSeq = propertyPatchSeqCounter
+  for (const existing of patches) {
+    if (typeof existing.seq === 'number' && existing.seq > maxSeq) {
+      maxSeq = existing.seq
+    }
+  }
+  propertyPatchSeqCounter = maxSeq + 1
+  patches.push({
+    id,
+    properties,
+    queuedAt: Date.now(),
+    seq: propertyPatchSeqCounter,
+  })
   cacheJson(PROPERTY_PATCHES_KEY, patches)
   notifyUnsentChange()
 }
@@ -1241,12 +1260,105 @@ export function readPropertyPatches(): PropertyPatch[] {
 }
 
 export function removePropertyPatch(patch: PropertyPatch): void {
-  const patches = readPropertyPatches().filter(
-    (entry) =>
-      !(entry.id === patch.id && entry.queuedAt === patch.queuedAt),
-  )
+  const patches = readPropertyPatches().filter((entry) => {
+    if (patch.seq !== undefined && entry.seq !== undefined) {
+      return entry.seq !== patch.seq
+    }
+    return !(entry.id === patch.id && entry.queuedAt === patch.queuedAt)
+  })
   cacheJson(PROPERTY_PATCHES_KEY, patches)
   notifyUnsentChange()
+}
+
+/**
+ * FR-REL-044, FR-THEME-023 (DR-0111): last-writer-wins offline outbox for the
+ * signed-in member's synced appearance preferences. Explicit `null` values
+ * (such as `custom_theme: null` or `theme_installation_id: null`) are kept
+ * verbatim so clearing a custom theme or switching back to Default replays
+ * identically on reconnect.
+ */
+export interface QueuedAppearancePatch {
+  patch: UpdateAppearancePayload
+  queuedAt: number
+  /** Strictly monotonic revision so same-millisecond concurrent edits never collide. */
+  revision: number
+}
+
+let appearanceRevisionCounter = 0
+
+export function readAppearancePatch(): QueuedAppearancePatch | null {
+  const stored = readJson<unknown>(APPEARANCE_PATCH_KEY, null)
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) {
+    return null
+  }
+  const record = stored as {
+    patch?: unknown
+    queuedAt?: unknown
+    revision?: unknown
+  }
+  if (
+    !record.patch ||
+    typeof record.patch !== 'object' ||
+    Array.isArray(record.patch)
+  ) {
+    return null
+  }
+  const queuedAt =
+    typeof record.queuedAt === 'number' && Number.isFinite(record.queuedAt)
+      ? record.queuedAt
+      : 0
+  const revision =
+    typeof record.revision === 'number' && Number.isFinite(record.revision)
+      ? record.revision
+      : queuedAt
+  return {
+    patch: record.patch as UpdateAppearancePayload,
+    queuedAt,
+    revision,
+  }
+}
+
+export function mergeAppearancePayloads(
+  base: UpdateAppearancePayload | null | undefined,
+  incoming: UpdateAppearancePayload,
+): UpdateAppearancePayload {
+  const merged: Record<string, unknown> = base ? { ...base } : {}
+  for (const key of Object.keys(incoming)) {
+    if (!Object.hasOwn(incoming, key)) continue
+    const value = (incoming as Record<string, unknown>)[key]
+    if (value !== undefined) {
+      merged[key] = value
+    }
+  }
+  return merged as UpdateAppearancePayload
+}
+
+export function queueAppearancePatch(
+  patch: UpdateAppearancePayload,
+): QueuedAppearancePatch {
+  const existing = readAppearancePatch()
+  appearanceRevisionCounter = Math.max(
+    appearanceRevisionCounter,
+    existing?.revision ?? 0,
+  ) + 1
+  const next: QueuedAppearancePatch = {
+    patch: mergeAppearancePayloads(existing?.patch, patch),
+    queuedAt: Date.now(),
+    revision: appearanceRevisionCounter,
+  }
+  cacheJson(APPEARANCE_PATCH_KEY, next)
+  notifyUnsentChange()
+  return next
+}
+
+export function clearAppearancePatch(): void {
+  if (readAppearancePatch() === null) return
+  removeJson(APPEARANCE_PATCH_KEY)
+  notifyUnsentChange()
+}
+
+export function hasQueuedAppearancePatch(): boolean {
+  return readAppearancePatch() !== null
 }
 
 onDeviceDataClear(() => {

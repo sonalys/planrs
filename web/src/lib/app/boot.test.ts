@@ -70,11 +70,6 @@ vi.mock('@/lib/app/workspace/workspaceLoad', async (importOriginal) => ({
   resetDeviceStateForSetup: vi.fn(),
 }))
 
-vi.mock('@/lib/app/page/pageProperties.svelte', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/app/page/pageProperties.svelte')>()),
-  flushQueuedProperties: vi.fn(async () => true),
-}))
-
 const ada: WhoAmI = {
   user_id: 'u-ada' as UserId,
   username: 'ada',

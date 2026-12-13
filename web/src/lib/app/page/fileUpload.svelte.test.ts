@@ -56,26 +56,37 @@ vi.mock('@/lib/api/blobQueue', async (importOriginal) => ({
   },
 }))
 
-vi.mock('@/lib/app/core/connection.svelte', () => ({
-  connectionState: {
-    get networkOnline() {
-      return fake.online
-    },
-  },
-  workspace: {
+vi.mock('@/lib/app/core/connection.svelte', async () => {
+  const { WorkspaceClient } = await import('@/lib/api/workspaceSocket')
+  const isOnline = () =>
+    fake.online && (typeof navigator === 'undefined' || navigator.onLine !== false)
+  const client = new WorkspaceClient({
+    isOnline,
     deviceOwner: () => 'user-1',
-    queueBlobUpload: async (file: File, page: string) => {
-      if (fake.queueFails) throw fake.queueFails
-      const blob = `0190a000-0000-7000-8000-${String(fake.queued.length + 1).padStart(12, '0')}`
-      fake.queued.push({ file, page, blob })
-      return blob
+  })
+  client.queueBlobUpload = async (file: Blob & { name?: string }, page) => {
+    if (fake.queueFails) throw fake.queueFails
+    const blob = documentId(
+      `0190a000-0000-7000-8000-${String(fake.queued.length + 1).padStart(12, '0')}`,
+    )
+    fake.queued.push({ file: file as File, page, blob })
+    return blob
+  }
+  client.flushDocumentMutations = async () => {
+    if (!isOnline()) return false
+    fake.flushes += 1
+    return false
+  }
+  client.rememberUploadedBlob = async () => {}
+  return {
+    connectionState: {
+      get networkOnline() {
+        return fake.online
+      },
     },
-    flushDocumentMutations: async () => {
-      fake.flushes += 1
-      return false
-    },
-  },
-}))
+    workspace: client,
+  }
+})
 
 vi.mock('@/lib/app/core/access.svelte', () => ({
   requirePageWrite: () => fake.writable,

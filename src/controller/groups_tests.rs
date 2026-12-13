@@ -3,11 +3,11 @@
 //! administrator group, users may hold multiple groups, and administrators
 //! create and delete custom groups.
 
-use super::access::workspace_admin_capability;
+use super::access::{AccessPrincipal, can_manage_workspace};
 use super::events::{
     AccessEvent, access_subject_key, publish_subject_relations, subscribe_access_events,
 };
-use super::groups::{CreateGroupRequest, create_group, delete_group, list_groups};
+use super::graphql::{GraphqlRequest, execute_graphql};
 use super::router::{AppState, Dependencies, app_with_state};
 use super::session::AuthenticatedUser;
 use crate::{
@@ -21,9 +21,8 @@ use crate::{
 use axum::{
     Json,
     body::{Body, to_bytes},
-    extract::{Extension, Path, State},
+    extract::{Extension, State},
     http::{Request, StatusCode},
-    response::Response,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -86,45 +85,58 @@ impl Workspace {
             .unwrap()
     }
 
-    async fn create(&self, as_user: &User, name: &str) -> (StatusCode, String) {
-        read(
-            create_group(
-                State(self.state.clone()),
-                Some(Self::session(as_user)),
-                Json(CreateGroupRequest {
-                    name: name.to_string(),
-                }),
-            )
-            .await,
+    async fn graphql(&self, as_user: Option<&User>, query: &str, variables: Value) -> Value {
+        let response = execute_graphql(
+            State(self.state.clone()),
+            as_user.map(Self::session),
+            Json(GraphqlRequest {
+                query: query.to_string(),
+                variables: Some(variables),
+                operation_name: None,
+            }),
         )
-        .await
+        .await;
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn create(&self, as_user: &User, name: &str) -> (StatusCode, String) {
+        let body = self
+            .graphql(
+                Some(as_user),
+                "mutation($name: String!) { createGroup(name: $name) { name builtin } }",
+                json!({ "name": name }),
+            )
+            .await;
+        graphql_status(&body, "createGroup", StatusCode::CREATED)
     }
 
     async fn delete(&self, name: &str) -> (StatusCode, String) {
-        read(
-            delete_group(
-                State(self.state.clone()),
-                Some(Self::session(&self.root)),
-                Path(name.to_string()),
+        let body = self
+            .graphql(
+                Some(&self.root),
+                "mutation($name: String!) { deleteGroup(name: $name) }",
+                json!({ "name": name }),
             )
-            .await,
-        )
-        .await
+            .await;
+        graphql_status(&body, "deleteGroup", StatusCode::NO_CONTENT)
     }
 
     async fn groups(&self) -> Value {
-        let (status, body) =
-            read(list_groups(State(self.state.clone()), Some(Self::session(&self.root))).await)
-                .await;
-        assert_eq!(status, StatusCode::OK);
-        serde_json::from_str(&body).unwrap()
+        let body = self
+            .graphql(Some(&self.root), "{ groups { name builtin } }", json!({}))
+            .await;
+        assert!(
+            body["errors"].as_array().is_none_or(Vec::is_empty),
+            "{body}"
+        );
+        body["data"]["groups"].clone()
     }
 
     async fn administers(&self, user: &User) -> bool {
         let user = self.user(user.id).await;
-        workspace_admin_capability(&self.state, &Self::session(&user).0)
-            .await
-            .unwrap()
+        let principal = AccessPrincipal::from_user(&Self::session(&user).0);
+        can_manage_workspace(&self.state, &principal).await.unwrap()
     }
 
     async fn set_groups(&self, user: &User, groups: &[&str]) -> User {
@@ -142,13 +154,32 @@ impl Workspace {
     }
 }
 
-async fn read(response: Response) -> (StatusCode, String) {
-    let status = response.status();
-    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    (status, String::from_utf8(body.to_vec()).unwrap())
+fn graphql_status(body: &Value, field: &str, ok_status: StatusCode) -> (StatusCode, String) {
+    if let Some(errors) = body["errors"].as_array()
+        && !errors.is_empty()
+    {
+        let status = match errors[0]["extensions"]["code"].as_str() {
+            Some("BAD_REQUEST") => StatusCode::BAD_REQUEST,
+            Some("FORBIDDEN") => StatusCode::FORBIDDEN,
+            Some("NOT_FOUND") => StatusCode::NOT_FOUND,
+            Some("CONFLICT") => StatusCode::CONFLICT,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        let message = errors[0]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        return (status, message);
+    }
+    let payload = if ok_status == StatusCode::NO_CONTENT {
+        String::new()
+    } else {
+        body["data"][field].to_string()
+    };
+    (ok_status, payload)
 }
 
-// FR-WORKSPACE-006, FR-MEMBER-011
+// FR-WORKSPACE-006, FR-MEMBER-011, FR-GRAPHQL-034
 #[tokio::test]
 async fn groups_are_listed_with_built_in_flags() {
     let workspace = Workspace::new().await;
@@ -159,15 +190,26 @@ async fn groups_are_listed_with_built_in_flags() {
             { "name": "member", "builtin": true },
         ])
     );
-    let (status, _) = read(
-        list_groups(
-            State(workspace.state.clone()),
-            Some(Workspace::session(&workspace.mia)),
+    // Authenticated members can read the group directory (FR-GRAPHQL-034);
+    // unauthenticated visitors are refused.
+    let member_groups = workspace
+        .graphql(
+            Some(&workspace.mia),
+            "{ groups { name builtin } }",
+            json!({}),
         )
-        .await,
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+        .await;
+    assert_eq!(
+        member_groups["data"]["groups"],
+        json!([
+            { "name": "admin", "builtin": true },
+            { "name": "member", "builtin": true },
+        ])
+    );
+    let anon = workspace
+        .graphql(None, "{ groups { name builtin } }", json!({}))
+        .await;
+    assert_eq!(anon["errors"][0]["extensions"]["code"], "FORBIDDEN");
 }
 
 // FR-MEMBER-008, FR-WORKSPACE-006
@@ -212,7 +254,7 @@ async fn administrators_create_non_admin_groups_with_valid_names() {
         .await;
     assert!(!workspace.administers(&mia).await);
 
-    // PATCH /api/groups/{name} does not exist: only built-in `admin` administers.
+    // Legacy REST /api/groups/{name} does not exist (DR-0111).
     let response = app_with_state(workspace.state.clone())
         .oneshot(
             Request::patch("/api/groups/engineering")
@@ -222,7 +264,7 @@ async fn administrators_create_non_admin_groups_with_valid_names() {
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 // FR-MEMBER-012, FR-MEMBER-013

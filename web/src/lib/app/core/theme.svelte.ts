@@ -1,9 +1,7 @@
 import {
   ThemeProblemsError,
-  themesApi,
   type UpdateAppearancePayload,
 } from '@/lib/api/themes'
-import { NetworkError } from '@/lib/api/client'
 import {
   DEFAULT_THEME_ID,
   DEFAULT_THEME_MANIFEST,
@@ -18,7 +16,6 @@ import {
 import {
   type CatalogTheme,
   MAX_BOOT_CSS_BYTES,
-  type ThemeCatalog,
   type ThemeManifest,
   type ThemeOptionValues,
   type ThemeScheme,
@@ -26,18 +23,18 @@ import {
   type UserAppearance,
 } from '@/lib/models/theme/schema'
 import type { ResolvedTheme, ThemePreference } from '@/lib/storage/jsonCache'
+import { workspace } from './connection.svelte'
 
 export type { ResolvedTheme, ThemePreference }
 
 export const STORAGE_KEY = 'color-scheme'
 export const SIGN_OUT_THEME_PARAM = 'color_scheme'
 export const THEME_BOOT_STORAGE_KEY = 'planrs:theme-boot'
-const THEME_CATALOG_STORAGE_KEY = 'planrs:theme-catalog'
-const THEME_APPEARANCE_STORAGE_KEY = 'planrs:theme-appearance'
 
 const DARK_MEDIA_QUERY = '(prefers-color-scheme: dark)'
 const RUNTIME_STYLE_ID = 'planrs-theme'
 const BOOT_STYLE_ID = 'planrs-theme-boot'
+const THEME_SYNC_CHANNEL_NAME = 'planrs-theme-sync'
 
 const EMPTY_APPEARANCE: UserAppearance = {
   theme_selection: 'default',
@@ -85,16 +82,6 @@ function readStoredPreference(): ThemePreference {
     }
   }
   return 'system'
-}
-
-function readStoredJson<T>(key: string): T | null {
-  try {
-    const raw = localStorage.getItem(key)
-    if (!raw) return null
-    return JSON.parse(raw) as T
-  } catch {
-    return null
-  }
 }
 
 function writeStoredJson(key: string, value: unknown): void {
@@ -461,6 +448,28 @@ function attachMediaQuery(): void {
   systemTheme = next.matches ? 'dark' : 'light'
 }
 
+let themeSyncChannel: BroadcastChannel | null = null
+
+function broadcastAppearance(next: UserAppearance): void {
+  try {
+    themeSyncChannel?.postMessage({ type: 'appearance', appearance: next })
+  } catch {
+    // Cross-tab sync is advisory; ignore closed or unavailable channels.
+  }
+}
+
+function handleThemeSyncMessage(event: MessageEvent<unknown>): void {
+  if (!signedInContext) return
+  const data = event.data as {
+    type?: unknown
+    appearance?: UserAppearance
+  } | null
+  if (data?.type === 'appearance' && data.appearance) {
+    appearance = data.appearance
+    applyActiveTheme()
+  }
+}
+
 function handleStorage(event: StorageEvent): void {
   if (event.storageArea) {
     try {
@@ -468,14 +477,6 @@ function handleStorage(event: StorageEvent): void {
     } catch {
       // Blocked storage access must not prevent syncing from the event payload.
     }
-  }
-  if (event.key === THEME_APPEARANCE_STORAGE_KEY && signedInContext) {
-    const stored = readStoredJson<UserAppearance>(THEME_APPEARANCE_STORAGE_KEY)
-    if (stored) {
-      appearance = stored
-      applyActiveTheme()
-    }
-    return
   }
   if (event.key !== null && event.key !== STORAGE_KEY) return
   const next =
@@ -594,71 +595,75 @@ export function syncThemeFromStorage(): void {
   applyActiveTheme()
 }
 
-function hydrateFromLocalCache(signedIn: boolean): void {
-  const cachedCatalog = readStoredJson<ThemeCatalog>(THEME_CATALOG_STORAGE_KEY)
-  if (cachedCatalog && Array.isArray(cachedCatalog.themes)) {
-    catalog = cachedCatalog.themes
-    workspaceDefaultId = cachedCatalog.workspace_default_id ?? null
-  }
-  if (signedIn) {
-    const cachedAppearance = readStoredJson<UserAppearance>(
-      THEME_APPEARANCE_STORAGE_KEY,
-    )
-    if (cachedAppearance) {
-      appearance = cachedAppearance
-    }
-  } else {
-    appearance = structuredClone(EMPTY_APPEARANCE)
-  }
+/**
+ * Applies a server-confirmed appearance after background outbox replay
+ * (`FR-REL-044`, `FR-THEME-023`).
+ */
+export function applySyncedAppearance(saved: UserAppearance): void {
+  if (!signedInContext) return
+  appearance = saved
+  appearanceError = ''
   applyActiveTheme()
+  broadcastAppearance(saved)
+}
+
+/**
+ * Surfaces a permanent refusal when replaying a queued offline appearance
+ * edit (`FR-REL-044`).
+ */
+export function handleAppearanceSyncRejected(error: unknown): void {
+  if (!signedInContext) return
+  appearanceError =
+    error instanceof ThemeProblemsError || error instanceof Error
+      ? error.message
+      : String(error)
 }
 
 /**
  * Loads the enabled workspace theme catalog and (when signed in) the user's
- * synced appearance preferences (`FR-THEME-020`, `FR-THEME-021`).
+ * synced appearance preferences through `WorkspaceClient` (`FR-THEME-020`,
+ * `FR-THEME-021`, `FR-THEME-023`, `FR-REL-044`).
  */
 export async function loadThemes(options: { signedIn: boolean }): Promise<void> {
   const generation = ++loadGeneration
   signedInContext = options.signedIn
-  hydrateFromLocalCache(options.signedIn)
+  if (!options.signedIn) {
+    appearance = structuredClone(EMPTY_APPEARANCE)
+  }
   try {
     if (options.signedIn) {
       const [freshCatalog, freshAppearance] = await Promise.all([
-        themesApi.catalog(),
-        themesApi.getMyAppearance(),
+        workspace.themeCatalog(),
+        workspace.myAppearance(),
       ])
       if (generation !== loadGeneration) return
       catalog = freshCatalog.themes
       workspaceDefaultId = freshCatalog.workspace_default_id
       appearance = freshAppearance
-      writeStoredJson(THEME_CATALOG_STORAGE_KEY, freshCatalog)
-      writeStoredJson(THEME_APPEARANCE_STORAGE_KEY, freshAppearance)
     } else {
-      const freshCatalog = await themesApi.catalog()
+      const freshCatalog = await workspace.themeCatalog()
       if (generation !== loadGeneration) return
       catalog = freshCatalog.themes
       workspaceDefaultId = freshCatalog.workspace_default_id
       appearance = structuredClone(EMPTY_APPEARANCE)
-      writeStoredJson(THEME_CATALOG_STORAGE_KEY, freshCatalog)
     }
     themesLoaded = true
     applyActiveTheme()
   } catch {
-    // Offline or transient network failures keep the cached theme active.
     themesLoaded = true
+    applyActiveTheme()
   }
 }
 
 /** Refreshes the theme catalog after an admin installs, updates, or removes a theme. */
 export async function refreshThemeCatalog(): Promise<void> {
   try {
-    const freshCatalog = await themesApi.catalog()
+    const freshCatalog = await workspace.themeCatalog()
     catalog = freshCatalog.themes
     workspaceDefaultId = freshCatalog.workspace_default_id
-    writeStoredJson(THEME_CATALOG_STORAGE_KEY, freshCatalog)
     applyActiveTheme()
   } catch {
-    // Keep existing catalog when offline.
+    // Keep existing catalog when unavailable.
   }
 }
 
@@ -672,7 +677,6 @@ async function persistAppearance(
   appearanceError = ''
   savingAppearance = true
   applyActiveTheme()
-  writeStoredJson(THEME_APPEARANCE_STORAGE_KEY, optimistic)
 
   if (!signedInContext) {
     if (gen === saveGeneration) {
@@ -682,20 +686,15 @@ async function persistAppearance(
   }
 
   try {
-    const saved = await themesApi.updateMyAppearance(payload)
+    const saved = await workspace.updateMyAppearance(payload)
     if (gen !== saveGeneration) return null
     appearance = saved
-    writeStoredJson(THEME_APPEARANCE_STORAGE_KEY, saved)
     applyActiveTheme()
+    broadcastAppearance(saved)
     return null
   } catch (error) {
     if (gen !== saveGeneration) return null
-    if (error instanceof NetworkError) {
-      appearanceError = 'Saved locally; will apply here until reconnected.'
-      return null
-    }
     appearance = previous
-    writeStoredJson(THEME_APPEARANCE_STORAGE_KEY, previous)
     applyActiveTheme()
     const message =
       error instanceof ThemeProblemsError || error instanceof Error
@@ -835,8 +834,6 @@ export function resetThemeStateForSignOut(): void {
   savingAppearance = false
   themesLoaded = false
   writeStoredJson(THEME_BOOT_STORAGE_KEY, null)
-  writeStoredJson(THEME_CATALOG_STORAGE_KEY, null)
-  writeStoredJson(THEME_APPEARANCE_STORAGE_KEY, null)
   applyActiveTheme()
 }
 
@@ -848,8 +845,15 @@ if (typeof window !== 'undefined') {
     applyColorSchemeMeta(initialPreference, null)
   }
   window.addEventListener('storage', handleStorage)
+  if (typeof BroadcastChannel !== 'undefined') {
+    themeSyncChannel = new BroadcastChannel(THEME_SYNC_CHANNEL_NAME)
+    themeSyncChannel.addEventListener('message', handleThemeSyncMessage)
+  }
   import.meta.hot?.dispose(() => {
     window.removeEventListener('storage', handleStorage)
+    themeSyncChannel?.removeEventListener('message', handleThemeSyncMessage)
+    themeSyncChannel?.close()
+    themeSyncChannel = null
     mediaQuery?.removeEventListener?.('change', handleSystemThemeChange)
     mediaQuery = null
   })

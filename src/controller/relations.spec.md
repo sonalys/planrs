@@ -1,6 +1,6 @@
 # GraphQL Relation Specification
 
-Status: implemented (2026-12-12)
+Status: implemented (2026-12-13)
 
 Registry: [`docs/specs/README.md`](../../docs/specs/README.md).
 
@@ -13,7 +13,7 @@ Postgres (`src/adapters/postgres/access.rs`) and in-memory (`src/adapters/memory
 Related specs: [ShareDialog.spec.md](../../web/src/lib/components/auth/ShareDialog.spec.md)
 (client flow), [workspaceSocket.spec.md](../../web/src/lib/api/workspaceSocket.spec.md)
 (transport), [product.spec.md](../../docs/specs/product.spec.md) (`FR-ACCESS`,
-`FR-SYNC`), and DR-0003 / DR-0008 / DR-0103.
+`FR-SYNC`), and DR-0003 / DR-0008 / DR-0103 / DR-0111.
 
 ## Authorization model
 
@@ -80,10 +80,37 @@ Related specs: [ShareDialog.spec.md](../../web/src/lib/components/auth/ShareDial
 - **FR-GRAPHQL-030** The query shall remain available to any authenticated user.
 - **FR-GRAPHQL-031** The query shall return `id`, `username`, and `groups`
   (DR-0094).
-- **FR-GRAPHQL-032** The directory shall contain workspace members and admins,
-  matching the existing share-directory filter.
+- **FR-GRAPHQL-032** *(amended by DR-0111)* For workspace administrators, the
+  directory shall return all live workspace accounts; for non-admin members, it
+  shall contain workspace members and admins, matching the existing
+  share-directory filter.
 - **FR-GRAPHQL-033** Existing clients that select only `id` and `username` shall
   remain compatible.
+
+### `groups`, `themeCatalog`, `myAppearance`, `pluginCatalog`, `documentAutomations`
+
+- **FR-GRAPHQL-034** `Query.groups` shall return the workspace's group summaries
+  (`name`, `builtin`) to any authenticated user and return `Forbidden` to
+  unauthenticated visitors (DR-0111).
+- **FR-GRAPHQL-035** `Query.themeCatalog` shall return the enabled workspace
+  theme catalog (`workspaceDefaultId`, `themesJson`), returning all enabled
+  themes to signed-in members and only the enabled workspace default theme (or
+  an empty list) to unauthenticated visitors (`FR-THEME-020`, DR-0111).
+- **FR-GRAPHQL-036** `Query.myAppearance` and
+  `Mutation.updateMyAppearance(patchJson)` shall read and update the signed-in
+  member's synced appearance preferences (`FR-THEME-021`), preserving
+  three-state `custom_theme` omission/clear/set semantics, returning `Forbidden`
+  to unauthenticated visitors, and carrying structured field validation
+  `problems` in GraphQL error `extensions` (DR-0111).
+- **FR-GRAPHQL-037** `Query.pluginCatalog` shall return the enabled member
+  plugin catalog (`pluginsJson`) to any signed-in user (empty when
+  `PLANRS_PLUGINS` is off) and return `Forbidden` to unauthenticated visitors
+  (`FR-PLUGIN-070`, DR-0111).
+- **FR-GRAPHQL-038** `Query.documentAutomations(id)` shall return the document's
+  scheduled automation statuses to any principal who can read the document,
+  withholding cross-page poll-deadline `nextRunAt` values when the caller cannot
+  read the referenced document (`FR-AUTO-025`, `FR-AUTO-307`), and returning
+  `NotFound` for missing or unreadable documents (DR-0111).
 
 ## Mutations
 
@@ -115,20 +142,65 @@ Related specs: [ShareDialog.spec.md](../../web/src/lib/components/auth/ShareDial
   return a GraphQL error. The batch is not a single database transaction;
   earlier edits may already be persisted.
 
+### `addBlobReference(blobId, documentId)`
+
+- **FR-GRAPHQL-057** `Mutation.addBlobReference(blobId, documentId)` shall add
+  `documentId` as a referrer of `blobId` with full authentication, readability,
+  writability, idempotency, 64-referrer cap (`CONFLICT`), audit, and
+  access-notification enforcement (`FR-BLOB-015`, `FR-BLOB-016`, `FR-BLOB-041`,
+  DR-0111).
+
+### Online-only administration and link-preview operations
+
+- **FR-GRAPHQL-061** `Mutation.createUser`, `Mutation.updateUser`,
+  `Mutation.deleteUser`, `Mutation.createGroup`, and `Mutation.deleteGroup`
+  shall enforce all workspace-administrator, self-edit, last-administrator
+  (`FR-MEMBER-007`), session-invalidation, and group-deletion (`FR-MEMBER-008`,
+  `FR-MEMBER-010`, `FR-MEMBER-012`) rules over `/api/graphql` (DR-0111).
+- **FR-GRAPHQL-062** `Query.invitations`, `Mutation.createInvitation`,
+  `Mutation.revokeInvitation`, and `Mutation.archiveInvitation` shall expose
+  workspace-administrator invitation management (`FR-MEMBER-002`,
+  `FR-MEMBER-004`, `FR-OIDC-061`) over `/api/graphql` (DR-0111).
+- **FR-GRAPHQL-063** `Mutation.previewLink(documentId, url)` shall expose link
+  preview fetching and thumbnail creation over `/api/graphql` enforcing every
+  authentication, writability, SSRF, validation, disable-switch (`NOT_FOUND`),
+  and generic unpreviewable (`UNPROCESSABLE_ENTITY`) rule of `FR-UNFURL`
+  (DR-0111).
+- **FR-GRAPHQL-064** `Query.{adminPlugins,adminPluginIndexes,adminPluginStore,adminPluginLogs}`
+  and `Mutation.{addPluginIndex,removePluginIndex,inspectPlugin,installPlugin,updatePlugin,removePlugin,inspectPluginUpdate,upgradePlugin,restartPluginBackground,clearPluginStorage}`
+  shall expose administrator plugin management over `/api/graphql`, returning
+  `PLUGINS_OFF` when `PLANRS_PLUGINS` is off (`FR-PLUGIN-001`), `FORBIDDEN` for
+  non-administrators, and structured field `problems` in error `extensions` on
+  validation failure (`FR-PLUGIN-015`, DR-0111).
+- **FR-GRAPHQL-065** `Query.{adminThemes,adminThemeIndexes,adminThemeStore}`
+  and `Mutation.{addThemeIndex,removeThemeIndex,inspectTheme,installTheme,updateTheme,removeTheme,inspectThemeUpdate,upgradeTheme}`
+  shall expose administrator theme management over `/api/graphql`, returning
+  `FORBIDDEN` for non-administrators and structured field `problems` in error
+  `extensions` on validation failure (`FR-THEME-011`–`016`, DR-0111).
+
 ## Request handling
 
 - **FR-GRAPHQL-060** The HTTP GraphQL request body shall accept camelCase
   `operationName` as well as the existing snake_case form.
+- **FR-GRAPHQL-066** When `POST /api/graphql` carries a `Sec-Fetch-Site` header
+  other than `same-origin` or `none`, the server shall answer `403` without
+  executing the operation (`FR-BLOB-017`, `FR-UNFURL-004`, DR-0111).
 
 ## Acceptance criteria
 
-- `src/controller/tests.rs` (`src/controller/tests/graphql_relations.rs`) covers folder-chain authorization, malformed
+- `src/controller/tests.rs` (`src/controller/tests/graphql_relations.rs`,
+  `src/controller/tests/auth_users.rs`), `src/controller/groups_tests.rs`,
+  `src/controller/blobs_tests.rs`, `src/controller/link_previews_tests.rs`,
+  `src/controller/automations_tests.rs`, `src/controller/plugins_tests.rs`, and
+  `src/controller/themes_tests.rs` cover folder-chain authorization, malformed
   keys, batched relation changes, owner protection, public link grant
   validation, `none` and `inherit` validation, private-document admin
-  exclusion, `inheritedRelations`, and GraphQL relation queries.
+  exclusion, `inheritedRelations`, `users`, `groups`, `themeCatalog`,
+  `myAppearance`, `updateMyAppearance`, `pluginCatalog`, `documentAutomations`,
+  `addBlobReference`, user/group/invitation/plugin/theme administration,
+  `previewLink`, and `Sec-Fetch-Site` rejection on `/api/graphql`.
 - `src/adapters/postgres/access.rs` (`src/adapters/postgres.rs`) implements the single-query folder-chain read and indexed inheritance-break reads.
-- `crates/planrs-local-graphql/src/{lib,db,schema,tests}.rs` mirrors `folderRelations`, `inheritedRelations`, and `none`/`inherit` mutations for the
-  offline transport.
+- `crates/planrs-local-graphql/src/{lib,db,schema,tests}.rs` mirrors `folderRelations`, `inheritedRelations`, `none`/`inherit` mutations, `users`, `groups`, `themeCatalog`, `myAppearance`, `updateMyAppearance`, `pluginCatalog`, `documentAutomations`, `documentActivity`, `userActivity`, `userDocuments`, and `updateDocumentProperties` for the offline transport.
 
 ## Out of scope
 

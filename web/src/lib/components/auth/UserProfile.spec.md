@@ -163,8 +163,8 @@ pictures from single sign-on),
   `isOwnProfile` (in `users.ts`) matches the routed profile id to the session's
   user id; its `onSaveUsername` and
   `onSavePassword` resolve to `null` on success or to the reason on failure.
-- Both changes go through `PATCH /api/users/<id>`; the server remains the
-  authority (`FR-MEMBER-001`, `FR-AUTH-006`).
+- Both changes go through GraphQL `Mutation.updateUser`; the server remains the
+  authority (`FR-MEMBER-001`, `FR-AUTH-006`, `FR-GRAPHQL-061`).
 - `applyUserSummary` in `members.svelte.ts` propagates a rename to the session, the
   cached directory, the offline sign-in identity, and collaboration presence.
 - `memberDisplayName` and `MemberAvatar.svelte` are the one rule for the shown

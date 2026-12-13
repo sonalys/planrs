@@ -675,7 +675,7 @@ fn offline_set_filter_follows_up_to_max_ancestors_hops() {
     }
 
     let leaf = ids[26];
-    let kept = filter_documents(&docs, &[leaf.to_string()]);
+    let kept = filter_documents(&docs, &[leaf.to_string()], false);
     let kept_ids: HashSet<DocumentId> = kept.iter().map(|doc| doc.id).collect();
     assert_eq!(kept_ids.len(), MAX_ANCESTORS + 1);
     for &id in &ids[1..] {
@@ -743,4 +743,209 @@ fn workspace_core_preserves_inheritance_breaks_and_revocations() {
         inherited.contains("\"inheritedRelations\":[]"),
         "{inherited}"
     );
+}
+
+// FR-REL-050, FR-TRASH-005: authenticated import retains trashed documents even
+// when offline_set narrows active documents; public import omits them.
+#[test]
+fn workspace_core_keeps_trashed_documents_for_authenticated_principals_only() {
+    let kept_active = DocumentId::new();
+    let other_active = DocumentId::new();
+    let trashed_id = DocumentId::new();
+    let mut trashed = document(trashed_id, "page");
+    trashed.deleted_at = Some("2026-12-13T10:00:00Z".to_string());
+    let docs = vec![
+        document(kept_active, "page"),
+        document(other_active, "page"),
+        trashed,
+    ];
+    let user = SubjectId::user(UserId::new());
+    let relations = vec![
+        ApiAccessRelation {
+            subject_id: user,
+            object_type: "folder".to_string(),
+            object_id: ROOT_FOLDER.into(),
+            relation: "editor".to_string(),
+        },
+        ApiAccessRelation {
+            subject_id: SubjectId::public(),
+            object_type: "folder".to_string(),
+            object_id: ROOT_FOLDER.into(),
+            relation: "viewer".to_string(),
+        },
+    ];
+
+    let mut authed = WorkspaceCore::new();
+    authed
+        .import_workspace(
+            &serde_json::to_string(&docs).unwrap(),
+            &serde_json::to_string(&relations).unwrap(),
+            r#"["member"]"#,
+            &serde_json::to_string(&[kept_active.to_string()]).unwrap(),
+        )
+        .unwrap();
+    let trashed_res = authed.execute(
+        "{ documents(trashed: true) { items { id deletedAt } nextCursor } }",
+        "",
+    );
+    assert!(
+        trashed_res.contains(&trashed_id.to_string()),
+        "authenticated trashed query should include trashed doc: {trashed_res}"
+    );
+
+    let mut public = WorkspaceCore::new();
+    public
+        .import_workspace(
+            &serde_json::to_string(&docs).unwrap(),
+            &serde_json::to_string(&relations).unwrap(),
+            "null",
+            &serde_json::to_string(&[kept_active.to_string()]).unwrap(),
+        )
+        .unwrap();
+    let public_trashed = public.execute(
+        "{ documents(trashed: true) { items { id } nextCursor } }",
+        "",
+    );
+    assert!(
+        public_trashed.contains("\"items\":[]"),
+        "public trashed query must omit trashed docs: {public_trashed}"
+    );
+}
+
+// FR-REL-047, FR-REL-049, FR-REL-050, FR-SESSION-012:
+// - `WorkspaceCore::execute` refreshes access graph immediately after mutations
+// - trashed document cursor pagination (`before`, `limit`, `nextCursor`) works offline
+// - public `import_workspace` clears authenticated caches while keeping public docs
+// - older snapshot format versions are rejected by `WorkspaceCore::restore`
+#[test]
+fn workspace_core_refreshes_access_after_mutations_paginates_trash_and_clears_public_caches() {
+    let other_folder = "0190a000-0000-7000-8000-0000000000f9";
+    let page_id = DocumentId::new();
+    let blob_id = DocumentId::new();
+    let trash_1 = DocumentId::new();
+    let trash_2 = DocumentId::new();
+    let trash_3 = DocumentId::new();
+
+    let mut blob = document(blob_id, "blob");
+    blob.properties["referrers"] = json!([]);
+    blob.properties.as_object_mut().unwrap().remove("folder");
+
+    let mut t1 = document(trash_1, "page");
+    t1.deleted_at = Some("2026-12-13T10:01:00Z".to_string());
+    let mut t2 = document(trash_2, "page");
+    t2.deleted_at = Some("2026-12-13T10:02:00Z".to_string());
+    let mut t3 = document(trash_3, "page");
+    t3.deleted_at = Some("2026-12-13T10:03:00Z".to_string());
+
+    let user = SubjectId::user(UserId::new());
+    let relations = vec![
+        ApiAccessRelation {
+            subject_id: user.clone(),
+            object_type: "folder".to_string(),
+            object_id: ROOT_FOLDER.into(),
+            relation: "editor".to_string(),
+        },
+        ApiAccessRelation {
+            subject_id: user,
+            object_type: "folder".to_string(),
+            object_id: other_folder.into(),
+            relation: "viewer".to_string(),
+        },
+    ];
+
+    let mut core = WorkspaceCore::new();
+    core.import_workspace(
+        &serde_json::to_string(&[document(page_id, "page"), blob, t1, t2, t3]).unwrap(),
+        &serde_json::to_string(&relations).unwrap(),
+        r#"["member"]"#,
+        "[]",
+    )
+    .unwrap();
+
+    // Initially page is writable (in ROOT_FOLDER) and unreferenced blob is unreadable.
+    assert!(core.can_write(&page_id.to_string()));
+    assert!(!core.can_read(&blob_id.to_string()));
+
+    // Adding a blob reference via `execute` immediately makes the blob readable.
+    let add_ref = core.execute(
+        "mutation($b: String!, $d: String!) { addBlobReference(blobId: $b, documentId: $d) }",
+        &json!({ "b": blob_id.to_string(), "d": page_id.to_string() }).to_string(),
+    );
+    assert!(add_ref.contains("\"addBlobReference\":true"), "{add_ref}");
+    assert!(core.can_read(&blob_id.to_string()));
+
+    // Moving the page to a viewer-only folder via `execute` immediately drops write access.
+    let moved = core.execute(
+        "mutation($id: String!, $props: String!) { updateDocumentProperties(id: $id, propertiesJson: $props) { id folder } }",
+        &json!({
+            "id": page_id.to_string(),
+            "props": json!({ "folder": other_folder }).to_string()
+        })
+        .to_string(),
+    );
+    assert!(moved.contains(other_folder), "{moved}");
+    assert!(core.can_read(&page_id.to_string()));
+    assert!(!core.can_write(&page_id.to_string()));
+
+    // Trashed cursor pagination returns 2 items + cursor, then the final item + null cursor.
+    let page1: Value = serde_json::from_str(&core.execute(
+        "{ documents(trashed: true, limit: 2) { items { id } nextCursor } }",
+        "",
+    ))
+    .unwrap();
+    let p1_items = page1["data"]["documents"]["items"].as_array().unwrap();
+    assert_eq!(p1_items.len(), 2);
+    let cursor = page1["data"]["documents"]["nextCursor"]
+        .as_str()
+        .expect("expected nextCursor")
+        .to_string();
+    let page2: Value = serde_json::from_str(&core.execute(
+        "query($before: String) { documents(trashed: true, limit: 2, before: $before) { items { id } nextCursor } }",
+        &json!({ "before": cursor }).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(
+        page2["data"]["documents"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(page2["data"]["documents"]["nextCursor"].is_null());
+
+    // Seed private caches then re-import as public principal -> private caches cleared.
+    assert!(
+        core.execute(
+            "mutation($users: [DirectoryUserInput!]!) { replaceUsers(users: $users) }",
+            &json!({ "users": [{ "id": "u-1", "username": "ada", "groups": ["member"] }] })
+                .to_string(),
+        )
+        .contains("\"replaceUsers\":true")
+    );
+    assert!(
+        core.execute(
+            "mutation($p: String!) { setPluginCatalog(pluginsJson: $p) }",
+            &json!({ "p": "[{\"id\":\"p1\"}]" }).to_string(),
+        )
+        .contains("\"setPluginCatalog\":true")
+    );
+    let snap = core.snapshot().unwrap();
+    core.import_workspace("[]", "[]", "null", "[]").unwrap();
+    let after_public: Value = serde_json::from_str(&core.execute(
+        "{ users { id } groups { name } pluginCatalog { pluginsJson } }",
+        "",
+    ))
+    .unwrap();
+    assert_eq!(after_public["data"]["users"], json!([]));
+    assert_eq!(after_public["data"]["groups"], json!([]));
+    assert_eq!(after_public["data"]["pluginCatalog"]["pluginsJson"], "[]");
+
+    // Older snapshot format versions (valid magic, version 4) are rejected.
+    let mut bad_snap = snap;
+    assert!(bad_snap.starts_with(CORE_SNAPSHOT_MAGIC));
+    let version_offset = CORE_SNAPSHOT_MAGIC.len();
+    assert_eq!(bad_snap[version_offset], 5);
+    bad_snap[version_offset] = 4;
+    let mut restored = WorkspaceCore::new();
+    assert!(!restored.restore(&bad_snap));
 }

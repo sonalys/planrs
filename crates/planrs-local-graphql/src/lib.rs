@@ -26,14 +26,19 @@ use db::LocalDatabase;
 use schema::execute_with_database;
 
 pub use planrs_api::graphql::{
-    AccessRelation, Document, DocumentPage, UploadedBlob, UploadedBlobPage,
+    AccessRelation, ActivityPerson, DirectoryUser, Document, DocumentActivity,
+    DocumentAutomationStatus, DocumentPage, GroupSummary, PluginCatalog, ThemeCatalog,
+    UploadedBlob, UploadedBlobPage, UserActivityEntry, UserActivityPage, UserAppearance,
 };
 pub use schema::{Context, Mutation, Query, schema_sdl};
 
 /// Version of the snapshot layout: the codec and the `GlueSQL` storage types it
 /// serializes. Raise it when either changes; an older snapshot is refused and
 /// the host rebuilds the cache from the server.
-pub(crate) const SNAPSHOT_VERSION: u32 = 4;
+/// Version 4 added `uploaded_blobs` (DR-0110); version 5 adds local cache
+/// tables for users, groups, theme catalog, user appearance, plugin catalog,
+/// document automations, document activity, and profile pages (DR-0111).
+pub(crate) const SNAPSHOT_VERSION: u32 = 5;
 
 #[derive(Clone, Debug, GraphQLInputObject, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,6 +83,24 @@ pub struct LocalUploadedBlobMeta {
     pub owner_id: Option<String>,
     pub width: Option<i32>,
     pub height: Option<i32>,
+}
+
+#[derive(Clone, Debug, GraphQLInputObject, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryUserInput {
+    pub id: String,
+    pub username: String,
+    pub groups: Vec<String>,
+    pub first_name: Option<String>,
+    pub last_name: Option<String>,
+    pub avatar_url: Option<String>,
+}
+
+#[derive(Clone, Debug, GraphQLInputObject, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupSummaryInput {
+    pub name: String,
+    pub builtin: bool,
 }
 
 /// Per-instance local GraphQL engine. The workspace core owns one of these;
@@ -136,6 +159,34 @@ impl LocalGraphql {
     pub fn all_documents(&self) -> Result<Vec<Document>, String> {
         let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
         database.all_documents()
+    }
+
+    pub fn all_relations(&self) -> Result<Vec<AccessRelation>, String> {
+        let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
+        database.relations(None, None, None)
+    }
+
+    pub fn take_access_dirty(&self) -> (bool, bool) {
+        self.database
+            .lock()
+            .map_or((false, false), |mut database| database.take_access_dirty())
+    }
+
+    pub fn clear_private_caches(
+        &self,
+        clear_theme_catalog: bool,
+        keep_public_document_ids: &std::collections::HashSet<String>,
+    ) -> Result<(), String> {
+        let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
+        database.clear_private_caches(clear_theme_catalog, keep_public_document_ids)
+    }
+
+    pub fn prune_document_caches(
+        &self,
+        keep_document_ids: &std::collections::HashSet<String>,
+    ) -> Result<(), String> {
+        let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
+        database.prune_caches(Some(keep_document_ids), &std::collections::HashSet::new())
     }
 }
 

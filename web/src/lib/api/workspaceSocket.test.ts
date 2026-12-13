@@ -28,41 +28,95 @@ vi.mock('./workspaceCore', () => ({
   applyWorkspaceCoreUpdate: vi.fn(async () => {}),
   readOwnedCachedBlob: vi.fn(async () => null),
   seedWorkspaceCore: vi.fn(async () => {}),
+  workspaceCoreAddBlobReference: vi.fn(async () => {}),
   workspaceCoreDocument: vi.fn(),
+  workspaceCoreDocumentActivity: vi.fn(async () => null),
+  workspaceCoreDocumentAutomations: vi.fn(async () => []),
   workspaceCoreDocuments: vi.fn(),
   workspaceCoreFolderRelations: vi.fn(async () => []),
+  workspaceCoreGroups: vi.fn(async () => []),
+  workspaceCoreMyAppearance: vi.fn(async () => ({
+    theme_selection: 'default' as const,
+    theme_installation_id: null,
+    theme_options: {},
+    custom_theme: null,
+  })),
+  workspaceCorePluginCatalog: vi.fn(async () => ({ plugins: [] })),
+  workspaceCorePruneCaches: vi.fn(async () => {}),
   workspaceCoreReconcileUploadedBlobs: vi.fn(async () => {}),
   workspaceCoreRelations: vi.fn(async () => []),
+  workspaceCoreReplaceGroups: vi.fn(async () => {}),
+  workspaceCoreReplaceUsers: vi.fn(async () => {}),
+  workspaceCoreSetDocumentActivity: vi.fn(async () => {}),
+  workspaceCoreSetDocumentAutomations: vi.fn(async () => {}),
+  workspaceCoreSetMyAppearance: vi.fn(async () => {}),
+  workspaceCoreSetPluginCatalog: vi.fn(async () => {}),
+  workspaceCoreSetThemeCatalog: vi.fn(async () => {}),
+  workspaceCoreSetUserActivityPage: vi.fn(async () => {}),
+  workspaceCoreSetUserDocumentsPage: vi.fn(async () => {}),
+  workspaceCoreThemeCatalog: vi.fn(async () => ({
+    workspace_default_id: null,
+    themes: [],
+  })),
+  workspaceCoreUpdateDocumentProperties: vi.fn(async () => null),
+  workspaceCoreUpdateMyAppearance: vi.fn(async (patch) => ({
+    theme_selection: patch.theme_selection ?? 'default',
+    theme_installation_id: patch.theme_installation_id ?? null,
+    theme_options: patch.theme_options ?? {},
+    custom_theme: patch.custom_theme ?? null,
+  })),
   workspaceCoreUploadedBlobMeta: vi.fn(async () => null),
   workspaceCoreUploadedBlobs: vi.fn(async () => ({ items: [], next_cursor: null })),
   workspaceCoreUpsertUploadedBlobs: vi.fn(async () => {}),
+  workspaceCoreUserActivity: vi.fn(async () => null),
+  workspaceCoreUserDocuments: vi.fn(async () => null),
+  workspaceCoreUsers: vi.fn(async () => []),
 }))
 
 import { ApiError } from './client'
 import { graphqlRequest } from './graphql'
 import {
+  cacheDocumentInitial,
+  cacheJson,
   cacheLocalUpdate,
   isUnsyncedDocument,
   newUpdateKey,
+  queuedBlobCount,
+  readAppearancePatch,
   readCachedState,
   readDocumentMutations,
+  readPropertyPatches,
   readTrashMutations,
   resetUnsyncedDocuments,
-  cacheDocumentInitial,
-  cacheJson,
 } from './offline'
+import { cacheBlobData } from './blobQueue'
 import { setSessionEndedHandler } from './sessionEnd'
 import { DocumentSocket, setReplayEnabled } from './socket'
+import { ThemeProblemsError } from './themes'
 import { WorkspaceClient } from './workspaceSocket'
 import { initWasm, WasmCrdtDocument } from './wasm'
 import {
   seedWorkspaceCore,
+  workspaceCoreDocumentAutomations,
   workspaceCoreDocuments,
   workspaceCoreFolderRelations,
+  workspaceCoreGroups,
+  workspaceCoreMyAppearance,
+  workspaceCorePluginCatalog,
   workspaceCoreReconcileUploadedBlobs,
   workspaceCoreRelations,
+  workspaceCoreReplaceGroups,
+  workspaceCoreReplaceUsers,
+  workspaceCoreSetDocumentAutomations,
+  workspaceCoreSetMyAppearance,
+  workspaceCoreSetPluginCatalog,
+  workspaceCoreSetThemeCatalog,
+  workspaceCoreThemeCatalog,
+  workspaceCoreUpdateDocumentProperties,
+  workspaceCoreUpdateMyAppearance,
   workspaceCoreUploadedBlobs,
   workspaceCoreUpsertUploadedBlobs,
+  workspaceCoreUsers,
 } from './workspaceCore'
 
 /*
@@ -1536,6 +1590,10 @@ describe('documents made offline', () => {
       JSON.stringify([cachedPage(kept), cachedPage(trashed)]),
     )
     // Without the WASM core the listing falls back to the cached summaries.
+    localStorage.setItem(
+      'planrs:offline:session',
+      JSON.stringify({ user_id: member, username: 'ada', groups: ['member'] }),
+    )
     vi.mocked(workspaceCoreDocuments).mockRejectedValue(new Error('no core'))
     let online = false
     const client = new WorkspaceClient({ isOnline: () => online })
@@ -1762,5 +1820,664 @@ describe('replaying after the connection returns', () => {
       vi.unstubAllGlobals()
       setReplayEnabled(false)
     }
+  })
+})
+
+describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
+  // FR-REL-044, FR-THEME-023
+  it('coalesces offline appearance patches, prevents stale server overwrite, and replays on reconnect', async () => {
+    let online = false
+    let canReplay = false
+    const synced: unknown[] = []
+    const client = new WorkspaceClient({
+      isOnline: () => online,
+      canReplay: () => canReplay,
+      onAppearanceSynced: (saved) => synced.push(saved),
+    })
+
+    const customManifest = {
+      schema: 'planrs:theme@1' as const,
+      id: 'custom.me',
+      name: 'Custom',
+      version: '1.0.0',
+      schemes: 'both' as const,
+      variants: { light: { tokens: {} }, dark: { tokens: {} } },
+    }
+    vi.mocked(workspaceCoreUpdateMyAppearance)
+      .mockResolvedValueOnce({
+        theme_selection: 'custom',
+        theme_installation_id: null,
+        theme_options: {},
+        custom_theme: customManifest,
+      })
+      .mockResolvedValueOnce({
+        theme_selection: 'installed',
+        theme_installation_id: 't-ocean',
+        theme_options: {},
+        custom_theme: null,
+      })
+
+    await client.updateMyAppearance({
+      theme_selection: 'custom',
+      custom_theme: customManifest,
+    })
+    await client.updateMyAppearance({
+      theme_selection: 'installed',
+      theme_installation_id: 't-ocean',
+      custom_theme: null,
+    })
+
+    expect(client.pendingAppearance()).toBe(1)
+    expect(readAppearancePatch()?.patch).toEqual({
+      theme_selection: 'installed',
+      theme_installation_id: 't-ocean',
+      custom_theme: null,
+    })
+
+    // Going online before account confirmation / replay must NOT overwrite the queued offline edit with stale server data.
+    online = true
+    vi.mocked(workspaceCoreMyAppearance).mockResolvedValueOnce({
+      theme_selection: 'installed',
+      theme_installation_id: 't-ocean',
+      theme_options: {},
+      custom_theme: null,
+    })
+    const duringQueue = await client.myAppearance()
+    expect(duringQueue.theme_selection).toBe('installed')
+    expect(graphqlRequest).not.toHaveBeenCalled()
+
+    // Once replay is allowed, flushing sends the coalesced LWW patch and clears the outbox.
+    canReplay = true
+    vi.mocked(graphqlRequest).mockResolvedValueOnce({
+      updateMyAppearance: {
+        themeSelection: 'installed',
+        themeInstallationId: 't-ocean',
+        themeOptionsJson: '{}',
+        customThemeJson: null,
+      },
+    })
+    expect(await client.flushAppearancePatch()).toBe(true)
+    expect(client.pendingAppearance()).toBe(0)
+    expect(readAppearancePatch()).toBeNull()
+    expect(synced).toEqual([
+      {
+        theme_selection: 'installed',
+        theme_installation_id: 't-ocean',
+        theme_options: {},
+        custom_theme: null,
+      },
+    ])
+    expect(workspaceCoreSetMyAppearance).toHaveBeenCalled()
+  })
+
+  // FR-REL-044, FR-THEME-023
+  it('propagates ThemeProblemsError on validation refusal without queueing offline', async () => {
+    const client = new WorkspaceClient({ isOnline: () => true })
+    vi.mocked(graphqlRequest).mockRejectedValueOnce(
+      new ApiError(422, 'Theme validation failed', undefined, [
+        { field: 'theme_selection', message: 'invalid theme selection' },
+      ]),
+    )
+
+    await expect(
+      client.updateMyAppearance({ theme_selection: 'installed' }),
+    ).rejects.toBeInstanceOf(ThemeProblemsError)
+    expect(readAppearancePatch()).toBeNull()
+  })
+
+  // FR-REL-044, FR-REL-045, FR-REL-046, FR-REL-048, FR-THEME-023, FR-PLUGIN-108, FR-AUTO-311
+  it('fetches themeCatalog, pluginCatalog, users, groups, and documentAutomations via GraphQL online and falls back to WorkspaceCore offline', async () => {
+    let online = true
+    const client = new WorkspaceClient({ isOnline: () => online })
+    const pageId = documentId('0190a000-0000-7000-8000-00000000f101')
+
+    vi.mocked(graphqlRequest)
+      .mockResolvedValueOnce({
+        themeCatalog: { workspaceDefaultId: 't-1', themesJson: '[]' },
+      })
+      .mockResolvedValueOnce({
+        pluginCatalog: { pluginsJson: '[]' },
+      })
+      .mockResolvedValueOnce({
+        users: [
+          {
+            id: member,
+            username: 'ada',
+            firstName: 'Ada',
+            lastName: null,
+            avatarUrl: null,
+            groups: ['member'],
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        groups: [
+          { name: 'member', builtin: true },
+          { name: 'empty-team', builtin: false },
+        ],
+      })
+      .mockResolvedValueOnce({
+        documentAutomations: [
+          {
+            automation: 'Digest',
+            everyMinutes: 60,
+            nextRunAt: null,
+            scheduleError: null,
+            anchorAt: null,
+            lastRunAt: null,
+            lastResultJson: null,
+            pluginTriggers: [],
+          },
+        ],
+      })
+
+    expect(await client.themeCatalog()).toEqual({
+      workspace_default_id: 't-1',
+      themes: [],
+    })
+    expect(workspaceCoreSetThemeCatalog).toHaveBeenCalledWith({
+      workspace_default_id: 't-1',
+      themes: [],
+    })
+
+    expect(await client.pluginCatalog()).toEqual({ plugins: [] })
+    expect(workspaceCoreSetPluginCatalog).toHaveBeenCalledWith({ plugins: [] })
+
+    expect(await client.listUsers()).toEqual([
+      expect.objectContaining({ id: member, username: 'ada' }),
+    ])
+    expect(workspaceCoreReplaceUsers).toHaveBeenCalled()
+
+    expect(await client.listGroups()).toEqual([
+      { name: 'member', builtin: true },
+      { name: 'empty-team', builtin: false },
+    ])
+    expect(workspaceCoreReplaceGroups).toHaveBeenCalled()
+
+    expect(await client.documentAutomations(pageId)).toEqual([
+      expect.objectContaining({ automation: 'Digest', every_minutes: 60 }),
+    ])
+    expect(workspaceCoreSetDocumentAutomations).toHaveBeenCalledWith(
+      pageId,
+      expect.arrayContaining([expect.objectContaining({ automation: 'Digest' })]),
+    )
+
+    // Switch offline: every read falls back cleanly to WorkspaceCore.
+    online = false
+    vi.mocked(workspaceCoreThemeCatalog).mockResolvedValueOnce({
+      workspace_default_id: 't-1',
+      themes: [],
+    })
+    vi.mocked(workspaceCorePluginCatalog).mockResolvedValueOnce({ plugins: [] })
+    vi.mocked(workspaceCoreUsers).mockResolvedValueOnce([
+      { id: member, username: 'ada', groups: ['member'] },
+    ])
+    vi.mocked(workspaceCoreGroups).mockResolvedValueOnce([
+      { name: 'empty-team', builtin: false },
+    ])
+    vi.mocked(workspaceCoreDocumentAutomations).mockResolvedValueOnce([
+      {
+        automation: 'Digest',
+        every_minutes: 60,
+        next_run_at: null,
+        schedule_error: null,
+        anchor_at: null,
+        last_run_at: null,
+        last_result: null,
+        plugin_triggers: [],
+      },
+    ])
+
+    expect((await client.themeCatalog()).workspace_default_id).toBe('t-1')
+    expect(await client.pluginCatalog()).toEqual({ plugins: [] })
+    expect(await client.listUsers()).toHaveLength(1)
+    expect(await client.listGroups()).toEqual([
+      { name: 'empty-team', builtin: false },
+    ])
+    expect(await client.documentAutomations(pageId)).toHaveLength(1)
+  })
+
+  // FR-REL-047, FR-BLOB-041
+  it('routes addBlobReference via GraphQL online, queues offline, resyncs on 404, and falls back uploadBlob on network errors', async () => {
+    const pageId = documentId('0190a000-0000-7000-8000-00000000f201')
+    const blobId = documentId('0190a000-0000-7000-8000-00000000f202')
+    let online = true
+    const client = new WorkspaceClient({
+      isOnline: () => online,
+      onOffline: () => {
+        online = false
+      },
+    })
+
+    // Online GraphQL mutation succeeds.
+    vi.mocked(graphqlRequest).mockResolvedValueOnce({ addBlobReference: true })
+    await client.addBlobReference(blobId, pageId)
+    expect(String(vi.mocked(graphqlRequest).mock.calls[0]?.[0])).toContain(
+      'addBlobReference',
+    )
+
+    // Online 404 with locally cached blob bytes triggers restore/resync.
+    await cacheBlobData(
+      blobId,
+      new Blob([new Uint8Array([9, 8, 7])], { type: 'image/png' }),
+      { owner: null, name: 'x.png', mediaType: 'image/png' },
+    )
+    vi.mocked(graphqlRequest)
+      .mockRejectedValueOnce(new ApiError(404, 'Not found', 'NOT_FOUND'))
+      .mockResolvedValueOnce({ addBlobReference: true })
+    const restoreFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ id: blobId, name: 'x.png', media_type: 'image/png', size: 3 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    )
+    vi.stubGlobal('fetch', restoreFetch)
+    try {
+      await client.addBlobReference(blobId, pageId)
+      expect(restoreFetch).toHaveBeenCalledTimes(1)
+      expect(graphqlRequest).toHaveBeenCalledTimes(3)
+
+      // uploadBlob falls back to queueBlobUpload on NetworkError, while rethrowing ApiError.
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          new Response(JSON.stringify({ error: 'Too large' }), {
+            status: 413,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        ),
+      )
+      await expect(
+        client.uploadBlob(new File([new Uint8Array([1])], 'big.png', { type: 'image/png' }), pageId),
+      ).rejects.toBeInstanceOf(ApiError)
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))),
+      )
+      vi.mocked(graphqlRequest).mockRejectedValueOnce(
+        new TypeError('Failed to fetch'),
+      )
+      const uploaded = await client.uploadBlob(
+        new File([new Uint8Array([1, 2])], 'offline.png', { type: 'image/png' }),
+        pageId,
+      )
+      expect(uploaded.queued).toBe(true)
+      expect(online).toBe(false)
+      expect(await queuedBlobCount()).toBeGreaterThanOrEqual(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  // FR-REL-049
+  it('queues offline structural property patches and replays them after creations and before trash mutations', async () => {
+    const parentId = documentId('0190a000-0000-7000-8000-00000000f301')
+    const existingId = documentId('0190a000-0000-7000-8000-00000000f302')
+    localStorage.setItem(
+      'planrs:offline:documents',
+      JSON.stringify([
+        {
+          id: existingId,
+          created_at: '2026-11-30T00:00:00Z',
+          updated_at: '2026-11-30T00:00:00Z',
+          deleted_at: null,
+          properties: { content_type: 'page', title: 'Existing' },
+        },
+      ]),
+    )
+    vi.mocked(workspaceCoreUpdateDocumentProperties).mockImplementation(
+      async (id, props) => ({
+        id,
+        created_at: '2026-11-30T00:00:00Z',
+        updated_at: '2026-11-30T00:00:01Z',
+        deleted_at: null,
+        properties: { content_type: 'page', ...props },
+      }),
+    )
+
+    let online = false
+    const updatedEvents: DocumentSummary[] = []
+    const client = new WorkspaceClient({
+      isOnline: () => online,
+      onDocumentUpdated: (doc) => updatedEvents.push(doc),
+    })
+
+    const createdParent = await client.createDocument(
+      { content_type: 'page', title: 'New Parent' },
+      parentId,
+    )
+    const moved = await client.updateDocumentProperties(existingId, {
+      parent: createdParent.id,
+    })
+    expect(moved.properties.parent).toBe(parentId)
+    expect(readPropertyPatches()).toEqual([
+      expect.objectContaining({ id: existingId, properties: { parent: parentId } }),
+    ])
+    await client.deleteDocument(existingId)
+
+    online = true
+    const order: string[] = []
+    vi.mocked(graphqlRequest).mockImplementation(async (query, variables) => {
+      const text = String(query)
+      if (text.includes('createDocument')) {
+        order.push(`create:${String(variables?.id)}`)
+        return {
+          createDocument: {
+            id: String(variables?.id),
+            createdAt: '2026-11-30T00:00:00Z',
+            updatedAt: '2026-11-30T00:00:00Z',
+            propertiesJson: String(variables?.propertiesJson ?? '{}'),
+          },
+        }
+      }
+      if (text.includes('updateDocumentProperties')) {
+        order.push(`patch:${String(variables?.id)}`)
+        return {
+          updateDocumentProperties: {
+            id: String(variables?.id),
+            createdAt: '2026-11-30T00:00:00Z',
+            updatedAt: '2026-11-30T00:00:02Z',
+            propertiesJson: JSON.stringify({
+              content_type: 'page',
+              parent: parentId,
+            }),
+          },
+        }
+      }
+      if (text.includes('deleteDocument')) {
+        order.push(`delete:${String(variables?.id)}`)
+        return { deleteDocument: true }
+      }
+      throw new Error(`unexpected query: ${text}`)
+    })
+
+    expect(await client.flushDocumentMutations()).toBe(true)
+    expect(order).toEqual([
+      `create:${parentId}`,
+      `patch:${existingId}`,
+      `delete:${existingId}`,
+    ])
+    expect(readPropertyPatches()).toEqual([])
+    expect(updatedEvents).toHaveLength(1)
+    expect(updatedEvents[0]?.id).toBe(existingId)
+  })
+
+  // FR-REL-044, FR-SESSION-012, FR-SESSION-017, FR-SESSION-020: appearance outbox
+  // guards against replay bypass, concurrent mid-flight edits, stale reads,
+  // permanent refusal recovery, and device-data-on-hold theme catalog writes.
+  it('guards appearance outbox races, permanent refusal recovery, and held device data', async () => {
+    let online = true
+    let canReplay = false
+    let onHold = true
+    const synced: unknown[] = []
+    const rejected: unknown[] = []
+    const client = new WorkspaceClient({
+      isOnline: () => online,
+      canReplay: () => canReplay,
+      isDeviceDataOnHold: () => onHold,
+      onAppearanceSynced: (saved) => synced.push(saved),
+      onAppearanceRejected: (err) => rejected.push(err),
+    })
+
+    // While device data is on hold, public themeCatalog refresh must not overwrite WorkspaceCore.
+    vi.mocked(graphqlRequest).mockResolvedValueOnce({
+      themeCatalog: { workspaceDefaultId: 'pub', themesJson: '[]' },
+    })
+    vi.mocked(workspaceCoreSetThemeCatalog).mockClear()
+    await client.themeCatalog()
+    expect(workspaceCoreSetThemeCatalog).not.toHaveBeenCalled()
+    onHold = false
+
+    // Queue an edit offline, then go online while `!canReplay()`: a follow-up edit
+    // must coalesce into the local outbox instead of bypassing `canReplay()`.
+    online = false
+    await client.updateMyAppearance({ theme_selection: 'installed', theme_installation_id: 't1' })
+    online = true
+    vi.mocked(graphqlRequest).mockClear()
+    await client.updateMyAppearance({ theme_options: { t1: { density: 'compact' } } })
+    expect(graphqlRequest).not.toHaveBeenCalled()
+    expect(readAppearancePatch()?.patch).toEqual({
+      theme_selection: 'installed',
+      theme_installation_id: 't1',
+      theme_options: { t1: { density: 'compact' } },
+    })
+
+    // Concurrent edit mid-flush (same millisecond): stale flush resolution must not
+    // clear the newer revision or clobber WorkspaceCore; follow-up flush sends latest.
+    canReplay = true
+    let resolveFirst!: (val: unknown) => void
+    vi.mocked(graphqlRequest)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve
+          }),
+      )
+      .mockResolvedValueOnce({
+        updateMyAppearance: {
+          themeSelection: 'default',
+          themeInstallationId: null,
+          themeOptionsJson: '{}',
+          customThemeJson: null,
+        },
+      })
+    const flushing = client.flushAppearancePatch()
+    // Queue a newer edit while the first flush is still in flight.
+    online = false
+    await client.updateMyAppearance({ theme_selection: 'default' })
+    online = true
+    vi.mocked(workspaceCoreSetMyAppearance).mockClear()
+    resolveFirst({
+      updateMyAppearance: {
+        themeSelection: 'installed',
+        themeInstallationId: 't1',
+        themeOptionsJson: '{}',
+        customThemeJson: null,
+      },
+    })
+    await flushing
+    await vi.waitFor(() => expect(readAppearancePatch()).toBeNull())
+    expect(synced.at(-1)).toMatchObject({ theme_selection: 'default' })
+
+    // Stale `myAppearance()` in flight during a newer edit must not overwrite WorkspaceCore.
+    let resolveRead!: (val: unknown) => void
+    vi.mocked(graphqlRequest).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRead = resolve
+        }),
+    )
+    vi.mocked(workspaceCoreMyAppearance).mockResolvedValueOnce({
+      theme_selection: 'installed',
+      theme_installation_id: 't-new',
+      theme_options: {},
+      custom_theme: null,
+    })
+    const reading = client.myAppearance()
+    online = false
+    await client.updateMyAppearance({
+      theme_selection: 'installed',
+      theme_installation_id: 't-new',
+    })
+    vi.mocked(workspaceCoreSetMyAppearance).mockClear()
+    resolveRead({
+      myAppearance: {
+        themeSelection: 'default',
+        themeInstallationId: null,
+        themeOptionsJson: '{}',
+        customThemeJson: null,
+      },
+    })
+    const readResult = await reading
+    expect(readResult.theme_installation_id).toBe('t-new')
+    expect(workspaceCoreSetMyAppearance).not.toHaveBeenCalled()
+
+    // Permanent refusal during flush clears outbox, fetches server state, and notifies onAppearanceRejected.
+    online = true
+    vi.mocked(graphqlRequest)
+      .mockRejectedValueOnce(new ApiError(400, 'invalid theme', 'BAD_REQUEST'))
+      .mockResolvedValueOnce({
+        myAppearance: {
+          themeSelection: 'default',
+          themeInstallationId: null,
+          themeOptionsJson: '{}',
+          customThemeJson: null,
+        },
+      })
+    expect(await client.flushAppearancePatch()).toBe(false)
+    expect(readAppearancePatch()).toBeNull()
+    expect(rejected).toHaveLength(1)
+    expect(synced.at(-1)).toMatchObject({ theme_selection: 'default' })
+
+    // Overlapping stale `updateMyAppearance()` failing with NetworkError after a
+    // newer edit succeeded must NOT revert WorkspaceCore or overwrite appearancePatch.
+    let rejectFirst!: (err: unknown) => void
+    vi.mocked(graphqlRequest)
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectFirst = reject
+          }),
+      )
+      .mockResolvedValueOnce({
+        updateMyAppearance: {
+          themeSelection: 'installed',
+          themeInstallationId: 't-new',
+          themeOptionsJson: '{}',
+          customThemeJson: null,
+        },
+      })
+    vi.mocked(workspaceCoreMyAppearance).mockResolvedValueOnce({
+      theme_selection: 'installed',
+      theme_installation_id: 't-new',
+      theme_options: {},
+      custom_theme: null,
+    })
+    const staleCall = client.updateMyAppearance({
+      theme_selection: 'installed',
+      theme_installation_id: 't-stale',
+    })
+    await client.updateMyAppearance({
+      theme_selection: 'installed',
+      theme_installation_id: 't-new',
+    })
+    vi.mocked(workspaceCoreUpdateMyAppearance).mockClear()
+    rejectFirst(new TypeError('Failed to fetch'))
+    const staleResolved = await staleCall
+    expect(staleResolved.theme_installation_id).toBe('t-new')
+    expect(readAppearancePatch()).toBeNull()
+    expect(workspaceCoreUpdateMyAppearance).not.toHaveBeenCalled()
+
+    // HTTP 200 GraphQL FORBIDDEN/"Unauthorized" during flush preserves queued appearancePatch (FR-SESSION-011).
+    online = false
+    await client.updateMyAppearance({
+      theme_selection: 'installed',
+      theme_installation_id: 't-keep',
+    })
+    online = true
+    vi.mocked(graphqlRequest).mockRejectedValueOnce(
+      new ApiError(200, 'Unauthorized', 'FORBIDDEN'),
+    )
+    expect(await client.flushAppearancePatch()).toBe(false)
+    expect(readAppearancePatch()?.patch).toEqual({
+      theme_selection: 'installed',
+      theme_installation_id: 't-keep',
+    })
+  })
+
+  // FR-REL-049, FR-REL-050, FR-TRASH-005: property patch causality, 401/5xx/refusal handling,
+  // multi-page trash cache merge, and public non-WASM trash refusal.
+  it('preserves property patch causality, handles 401/refusal/5xx, and merges paginated trash caches', async () => {
+    const docA = documentId('0190a000-0000-7000-8000-00000000f401')
+    const docB = documentId('0190a000-0000-7000-8000-00000000f402')
+    const docC = documentId('0190a000-0000-7000-8000-00000000f403')
+    let online = false
+    const refused: DocumentId[] = []
+    const client = new WorkspaceClient({
+      isOnline: () => online,
+      onPropertyPatchRejected: (id) => refused.push(id),
+    })
+
+    // Queue first patch for docA offline, then go online: a second patch for docA
+    // must still queue behind it so causality is preserved (and monotonic seq separates both).
+    await client.updateDocumentProperties(docA, { folder: 'f1' })
+    online = true
+    vi.mocked(graphqlRequest).mockClear()
+    await client.updateDocumentProperties(docA, { folder: 'f2' })
+    expect(graphqlRequest).not.toHaveBeenCalled()
+    expect(readPropertyPatches()).toHaveLength(2)
+
+    // Direct 401 on an unrelated doc queues the patch rather than throwing.
+    vi.mocked(graphqlRequest).mockRejectedValueOnce(new ApiError(401, 'ended'))
+    await client.updateDocumentProperties(docB, { folder: 'f3' })
+    expect(readPropertyPatches()).toHaveLength(3)
+
+    // Permanent refusal drops only the first patch (not same-ms second patch!) and continues.
+    vi.mocked(graphqlRequest)
+      .mockRejectedValueOnce(new ApiError(403, 'Forbidden', 'FORBIDDEN'))
+      .mockResolvedValueOnce({
+        updateDocumentProperties: {
+          id: docA,
+          createdAt: '2026-11-30T00:00:00Z',
+          updatedAt: '2026-11-30T00:00:01Z',
+          deletedAt: null,
+          deletedBy: null,
+          properties: JSON.stringify({ folder: 'f2' }),
+        },
+      })
+      .mockRejectedValueOnce(new ApiError(500, 'Internal error', 'INTERNAL'))
+    await client.flushDocumentMutations()
+    expect(refused).toEqual([docA])
+    // Patch 3 (`docB`) stopped on 500 and stayed queued for retry.
+    expect(readPropertyPatches().map((p) => p.id)).toEqual([docB])
+
+    // Multi-page remote trash listing merges page 2 into TRASH_CACHE_KEY instead of wiping page 1.
+    vi.mocked(graphqlRequest)
+      .mockResolvedValueOnce({
+        documents: {
+          items: [
+            {
+              id: docA,
+              createdAt: '2026-11-30T00:00:00Z',
+              updatedAt: '2026-11-30T00:00:00Z',
+              deletedAt: '2026-12-01T00:00:00Z',
+              deletedBy: null,
+              properties: '{}',
+            },
+          ],
+          nextCursor: docA,
+        },
+      })
+      .mockResolvedValueOnce({
+        documents: {
+          items: [
+            {
+              id: docC,
+              createdAt: '2026-11-30T00:00:00Z',
+              updatedAt: '2026-11-30T00:00:00Z',
+              deletedAt: '2026-12-01T00:00:00Z',
+              deletedBy: null,
+              properties: '{}',
+            },
+          ],
+          nextCursor: null,
+        },
+      })
+    await client.listDocuments({}, null, 1, true)
+    await client.listDocuments({}, docA, 1, true)
+    const cachedTrash = JSON.parse(
+      localStorage.getItem('planrs:offline:trashDocuments') ?? '[]',
+    ) as DocumentSummary[]
+    expect(cachedTrash.map((d) => d.id)).toEqual([docA, docC])
+
+    // Non-WASM fallback refuses trashed listing when signed out (public visitor).
+    online = false
+    localStorage.removeItem('planrs:offline:session')
+    vi.mocked(workspaceCoreDocuments).mockRejectedValueOnce(new Error('no core'))
+    expect(await client.listDocuments({}, null, 10, true)).toEqual({
+      items: [],
+      next_cursor: null,
+    })
   })
 })

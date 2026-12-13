@@ -1,6 +1,6 @@
 # Session End on the Device Specification
 
-Status: implemented (2026-12-12)
+Status: implemented (2026-12-13)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -50,8 +50,8 @@ DR-0040.
   preferences. Only the signed-out mark (`FR-SESSION-006`) and the
   non-sensitive appearance override (`FR-SESSION-009`) are not device data.
 - **Unsent changes** — queued page creations, trash changes, relation edits,
-  property patches, and pending page edits not yet acknowledged by the
-  server.
+  property patches, appearance updates (`FR-REL-044`), queued blob uploads and
+  references, and pending page edits not yet acknowledged by the server.
 - **Ended session** — the device's session cookie belongs to no live
   session: the server answers `401` (`FR-AUTH-016`) or closes the WebSocket
   with `4401` (`FR-AUTH-017`).

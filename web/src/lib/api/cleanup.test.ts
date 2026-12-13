@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { indexStateWithFolder } from '@/test/crdtFixtures'
 import { forgetUserLocalData, pruneWorkspaceCaches } from './cleanup'
+import * as workspaceCore from './workspaceCore'
 import {
   documentId,
   folderKey,
@@ -404,5 +405,31 @@ describe('offline policy cleanup', () => {
     expect(readJson('offlineDocuments', null)).toEqual([])
     expect(readJson('offlineRecent', null)).toEqual([])
     expect(readOfflineDocumentIds()).toEqual([])
+  })
+
+  // FR-REL-046, FR-REL-048, FR-REL-051: cleanup delegates stale doc and deleted-user pruning to WorkspaceCore.
+  it('prunes WorkspaceCore caches on pruneWorkspaceCaches and forgetUserLocalData', async () => {
+    const pruneSpy = vi
+      .spyOn(workspaceCore, 'workspaceCorePruneCaches')
+      .mockResolvedValue()
+    const keepId = documentId('0190a000-0000-7000-8000-000000000451')
+    const deletedUser = userId('0190a000-0000-7000-8000-000000000452')
+
+    await pruneWorkspaceCaches({
+      keepDocumentIds: new Set([keepId]),
+      folderKeys: new Set([WORKSPACE]),
+      deletedSubjects: new Set([deletedUser]),
+    })
+    expect(pruneSpy).toHaveBeenCalledWith({
+      keepDocumentIds: new Set([keepId]),
+      deletedUserIds: new Set([deletedUser]),
+    })
+
+    pruneSpy.mockClear()
+    forgetUserLocalData(deletedUser)
+    expect(pruneSpy).toHaveBeenCalledWith({
+      deletedUserIds: [deletedUser],
+    })
+    pruneSpy.mockRestore()
   })
 })

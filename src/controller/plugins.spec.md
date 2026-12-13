@@ -477,6 +477,12 @@ without holding the document, is
   showing `Refresh` once at least one store source is available and preserving
   keyboard focus inside the Plugins page if `Refresh` or a removed store source
   held focus when it disappeared.
+- **FR-PLUGIN-108** *(DR-0111)* The member plugin catalog (`FR-PLUGIN-070`)
+  and administrator plugin operations (`FR-PLUGIN-001`–`102`) shall be served
+  exclusively over `/api/graphql` (`Query.pluginCatalog` backed by
+  `WorkspaceCore` for offline parity, plus online-only admin queries and
+  mutations per `FR-GRAPHQL-064`), retiring legacy `/api/plugins/catalog` and
+  `/api/admin/plugins*` REST routes.
 
 ## Non-functional requirements
 
@@ -542,10 +548,14 @@ without holding the document, is
   `plugin_background_state` leases), and
   `web/src/lib/components/app/plugins/*.test.ts` (transparent background
   manifest/sandbox/status UI and wildcard grant disclosure).
-- `FR-PLUGIN-002`, `004`, `023`, `030`, `031`, `058`, `064`, `080`–`087`, `092`, `097`, `100`–`107` —
+- `FR-PLUGIN-002`, `004`, `023`, `030`, `031`, `058`, `064`, `080`–`087`, `092`, `097`, `100`–`108` —
   `web/src/lib/components/app/plugins/*.test.ts` (including `PluginsTab.browser.test.ts`),
   `web/src/lib/app/plugins/plugins.svelte.test.ts`,
-  `web/src/lib/api/plugins.test.ts`, `web/src/lib/api/client.test.ts`, `crates/planrs-plugins/tests/integration/{runtime,background,compat,manifest}.rs`, and `src/services/plugins/tests.rs`; running-app check: add the example index
+  `web/src/lib/app/plugins/pluginCatalog.svelte.test.ts`,
+  `web/src/lib/api/plugins.test.ts`, `web/src/lib/api/workspaceSocket.test.ts`,
+  `web/src/lib/api/workspaceCore.test.ts`, `src/controller/plugins_tests.rs`,
+  `src/controller/tests/graphql_relations.rs`,
+  `crates/planrs-local-graphql/src/tests.rs`, `web/src/lib/api/client.test.ts`, `crates/planrs-plugins/tests/integration/{runtime,background,compat,manifest}.rs`, and `src/services/plugins/tests.rs`; running-app check: add the example index
   by URL only, verify auto-loaded store with bundled Weather icon and generic
   default icon, inspect developer key fingerprint and install on the dedicated
   full-page install screen with an editable display name, rename the installed
@@ -558,9 +568,11 @@ without holding the document, is
 
 ## Implementation notes
 
-- **Endpoints** (JSON; administrator endpoints answer 401 signed out, 403 to
-  a member, 404 when `PLANRS_PLUGINS` is off):
-  - `GET /api/admin/plugins` → `{ secret_key: bool, installations:
+- **GraphQL operations** (`/api/graphql`, `FR-GRAPHQL-037`, `FR-GRAPHQL-064`,
+  DR-0111; administrator operations answer `FORBIDDEN` signed out or to a
+  non-admin member, `PLUGINS_OFF` when `PLANRS_PLUGINS` is off, and
+  `UNPROCESSABLE_ENTITY` with `extensions.problems` on validation failure):
+  - `Query.adminPlugins` → JSON `{ secret_key: bool, installations:
     [Installation] }`. An installation is `{ id, name, plugin_name, index_id,
     plugin_id, summary, version, sha256, public_key, public_key_fingerprint, icon,
     capabilities, enabled, disabled_reason: null | "admin" | "load_failed",
@@ -571,40 +583,40 @@ without holding the document, is
     allow_private }`; limits are `{ memory_mib, call_timeout_ms,
     request_timeout_ms, requests_per_call, storage_bytes, background_allowed,
     background_requests_per_minute, background_events_per_minute }`.
-  - `GET /api/admin/plugins/indexes`, `POST /api/admin/plugins/indexes`
-    (`{ url }`), `DELETE /api/admin/plugins/indexes/{id}`.
-  - `GET /api/admin/plugins/store` → `{ indexes: [{ id, url, name,
+  - `Query.adminPluginIndexes`, `Mutation.addPluginIndex(inputJson)` (`{ url }`),
+    `Mutation.removePluginIndex(id)`.
+  - `Query.adminPluginStore` → JSON `{ indexes: [{ id, url, name,
     description, error, plugins: [{ id, name, summary, publisher, homepage,
     license, public_key, public_key_fingerprint, icon, capabilities, versions:
     [{ version, sha256, size, host, signature }], installed: [{ id, name }] }] }],
     updates: [{ installation_id, name, plugin_id, current_version,
     latest_version, index_id, index_name, major_bump, host_changed,
     host_unsupported, key_mismatch }] }`.
-  - `POST /api/admin/plugins/inspect` (`{ index_id, plugin_id, version,
-    expected_public_key? }`) → `{ sha256, public_key, public_key_fingerprint,
-    signature_verified, manifest, functions, capabilities, problems: [string]
-    }`.
-  - `POST /api/admin/plugins` (`{ index_id, plugin_id, version, name?,
+  - `Mutation.inspectPlugin(inputJson)` (`{ index_id, plugin_id, version,
+    expected_public_key? }`) → JSON `{ sha256, public_key,
+    public_key_fingerprint, signature_verified, manifest, functions,
+    capabilities, problems: [string] }`.
+  - `Mutation.installPlugin(inputJson)` (`{ index_id, plugin_id, version, name?,
     expected_public_key?, settings, secrets: { key: text }, grants, limits,
-    enabled }`) → 201 and the installation (off with its load error when it
-    failed to load), or 422 `{ problems: [{ field, message }] }`.
-  - `POST /api/admin/plugins/{id}/inspect-update` (`{ index_id, version }`) →
-    `{ sha256, public_key, public_key_fingerprint, signature_verified,
+    enabled }`) → JSON installation (off with its load error when it failed to
+    load), or `UNPROCESSABLE_ENTITY` with `extensions.problems`.
+  - `Mutation.inspectPluginUpdate(id, inputJson)` (`{ index_id, version }`) →
+    JSON `{ sha256, public_key, public_key_fingerprint, signature_verified,
     manifest, functions, capabilities, compatibility: null | { from_version,
     to_version, has_breaking, changes: [{ severity, category, code, subject,
     message }] }, problems: [string] }`.
-  - `POST /api/admin/plugins/{id}/upgrade` (`{ index_id, version, settings?,
-    secrets?, grants?, limits?, acknowledge_breaking }`) → 200 and the
-    updated installation, or 422 `{ problems: [{ field, message }] }`.
-  - `PATCH /api/admin/plugins/{id}` (`{ name?, settings?, secrets?: { key: text |
-    null }, grants?, limits?, enabled? }`), `DELETE /api/admin/plugins/{id}`,
-    `DELETE /api/admin/plugins/{id}/storage`.
-  - `GET /api/admin/plugins/{id}/logs?after=&before=&level=&limit=` →
+  - `Mutation.upgradePlugin(id, inputJson)` (`{ index_id, version, settings?,
+    secrets?, grants?, limits?, acknowledge_breaking }`) → JSON updated
+    installation, or `UNPROCESSABLE_ENTITY` with `extensions.problems`.
+  - `Mutation.updatePlugin(id, patchJson)` (`{ name?, settings?, secrets?: { key:
+    text | null }, grants?, limits?, enabled? }`), `Mutation.removePlugin(id)`,
+    `Mutation.clearPluginStorage(id)`, `Mutation.restartPluginBackground(id)`.
+  - `Query.adminPluginLogs(id, after, before, level, limit)` → JSON
     `{ lines: [{ id, at, level, source: "plugin" | "host", message,
     call_id, automation_id, document_id }] }`, oldest first, at most 500;
     without `after`, the newest page.
-  - `GET /api/plugins/catalog` (any signed-in member) → the
-    `PluginCatalog` JSON.
+  - `Query.pluginCatalog` (any signed-in member; also mirrored in
+    `planrs-local-graphql`) → `{ pluginsJson }` (`PluginCatalog`).
 - **Tables** (`migrations/202612050001_plugins.sql`, amended by
   `migrations/202612100002_plugin_uuid_references.sql`): `plugin_indexes`
   (URL-only), `plugin_artifacts` (`sha256` key, `bytes`),

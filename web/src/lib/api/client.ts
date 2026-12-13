@@ -10,53 +10,16 @@ import type {
   UserSummary,
 } from '@/lib/models/types'
 import { MEMBER_GROUP, sortGroups } from '@/lib/models/workspace/users'
+import {
+  ApiError,
+  graphqlErrorStatus,
+  httpErrorMessage,
+  NetworkError,
+  UnexpectedResponseError,
+} from './errors'
+import { graphqlRequest } from './graphql'
 
-export class ApiError extends Error {
-  readonly status: number
-  /**
-   * The GraphQL error's `extensions.code` (`INTERNAL`, `BAD_REQUEST`,
-   * `FORBIDDEN`, `NOT_FOUND`), when the server named one.
-   */
-  readonly code: string | undefined
-
-  constructor(status: number, message: string, code?: string) {
-    super(message)
-    this.name = 'ApiError'
-    this.status = status
-    this.code = code
-  }
-}
-
-/**
- * Formats a non-2xx HTTP response body into a human-readable error message
- * (`FR-PLUGIN-105`), suppressing raw HTML error pages from reverse proxies
- * (such as HTTP 502/503/504 gateway pages).
- */
-export function httpErrorMessage(response: Response, text: string): string {
-  const trimmed = text.trim()
-  const contentType = response.headers?.get('content-type')?.toLowerCase() ?? ''
-  const lower = trimmed.toLowerCase()
-  const isHtml =
-    contentType.includes('text/html') ||
-    contentType.includes('application/xhtml') ||
-    lower.startsWith('<!doctype html') ||
-    lower.startsWith('<html') ||
-    lower.startsWith('<head') ||
-    lower.startsWith('<body')
-  if (isHtml) {
-    if (
-      response.status === 502 ||
-      response.status === 503 ||
-      response.status === 504
-    ) {
-      return `Could not reach the server (HTTP ${response.status}).`
-    }
-    return response.statusText
-      ? `Request failed (${response.status} ${response.statusText}).`
-      : `Request failed (HTTP ${response.status}).`
-  }
-  return trimmed || response.statusText || `HTTP ${response.status}`
-}
+export { ApiError, NetworkError, UnexpectedResponseError }
 
 async function jsonRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
@@ -76,9 +39,32 @@ async function jsonRequest<T>(path: string, init: RequestInit = {}): Promise<T> 
 }
 
 /**
- * Remaining REST surface: login and user administration. All workspace
- * data, document mutations, activity, history, and relations use `/api/graphql`.
+ * Maps HTTP 200 GraphQL error codes onto HTTP-equivalent statuses so callers
+ * checking `error.status` (e.g. `handleUnauthorized`, conflict notices) work
+ * identically across auth REST and GraphQL operations (DR-0111).
  */
+async function graphqlOp<T>(
+  query: string,
+  variables: Record<string, unknown> = {},
+  options: { signal?: AbortSignal } = {},
+): Promise<T> {
+  try {
+    return await graphqlRequest<T>(query, variables, undefined, options)
+  } catch (error) {
+    if (error instanceof ApiError) {
+      const status = graphqlErrorStatus(
+        error.code,
+        error.message,
+        error.status,
+      )
+      if (status !== error.status) {
+        throw new ApiError(status, error.message, error.code, error.problems)
+      }
+    }
+    throw error
+  }
+}
+
 function parseGroups(value: unknown): string[] {
   if (!Array.isArray(value)) return [MEMBER_GROUP]
   const valid = sortGroups(
@@ -97,41 +83,67 @@ function parseUserSummary(
   }
 }
 
-function parseCreatedInvitation(value: {
-  invitation: Omit<InvitationSummary, 'created_by' | 'used_by' | 'groups'> & {
-    created_by: string
-    used_by: string | null
-    groups?: string[]
-  }
-  code: string
-}): CreatedInvitation {
+interface GraphqlUser {
+  id: string
+  username: string
+  groups: string[]
+  firstName?: string | null
+  lastName?: string | null
+  avatarUrl?: string | null
+}
+
+function parseGraphqlUser(value: GraphqlUser): UserSummary {
   return {
-    code: value.code,
-    invitation: {
-      ...value.invitation,
-      groups: parseGroups(value.invitation.groups),
-      created_by: userId(value.invitation.created_by),
-      used_by: value.invitation.used_by
-        ? userId(value.invitation.used_by)
-        : null,
-    },
+    id: userId(value.id),
+    username: value.username,
+    groups: parseGroups(value.groups),
+    first_name: value.firstName ?? null,
+    last_name: value.lastName ?? null,
+    avatar_url: value.avatarUrl ?? null,
   }
 }
 
-function parseInvitation(
-  value: {
-    id: string
-    created_by: string
-    used_by: string | null
-    groups?: string[]
-  } & Omit<InvitationSummary, 'id' | 'created_by' | 'used_by' | 'groups'>,
-): InvitationSummary {
+interface GraphqlInvitation {
+  id: string
+  groups: string[]
+  username: string | null
+  usernamePinned: boolean
+  createdBy: string
+  createdAt: string
+  expiresAt: string
+  usedAt: string | null
+  usedBy: string | null
+  revokedAt: string | null
+  archivedAt: string | null
+}
+
+const INVITATION_FIELDS = `
+  id
+  groups
+  username
+  usernamePinned
+  createdBy
+  createdAt
+  expiresAt
+  usedAt
+  usedBy
+  revokedAt
+  archivedAt
+`
+
+function parseGraphqlInvitation(value: GraphqlInvitation): InvitationSummary {
   return {
-    ...value,
     id: value.id,
     groups: parseGroups(value.groups),
-    created_by: userId(value.created_by),
-    used_by: value.used_by ? userId(value.used_by) : null,
+    username: value.username,
+    username_pinned: value.usernamePinned,
+    created_by: userId(value.createdBy),
+    created_at: value.createdAt,
+    expires_at: value.expiresAt,
+    used_at: value.usedAt,
+    used_by: value.usedBy ? userId(value.usedBy) : null,
+    revoked_at: value.revokedAt,
+    archived_at: value.archivedAt,
   }
 }
 
@@ -147,10 +159,6 @@ function parseGroup(value: GroupPayload): GroupSummary {
   }
 }
 
-function groupPath(name: string): string {
-  return `/api/groups/${encodeURIComponent(name)}`
-}
-
 /** A stored blob as the upload answers it (FR-BLOB-001). */
 export interface UploadedBlob {
   id: DocumentId
@@ -164,22 +172,6 @@ export interface UploadedBlob {
 
 type FetchPriority = 'high' | 'low' | 'auto'
 type PriorityRequestInit = RequestInit & { priority?: FetchPriority }
-
-/** The request got no answer: no connection, or the server is unreachable. */
-export class NetworkError extends Error {
-  constructor(cause: unknown) {
-    super('No connection to the server', { cause })
-    this.name = 'NetworkError'
-  }
-}
-
-/** The server accepted the request but answered with something unexpected. */
-export class UnexpectedResponseError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'UnexpectedResponseError'
-  }
-}
 
 async function failure(response: Response): Promise<ApiError> {
   const text = await response.text().catch(() => '')
@@ -216,9 +208,9 @@ export function blobUrl(id: string): string {
  * Upload a file as a blob for the document `document`, which the member must
  * be able to write; the document's readers can then read it (FR-BLOB). The
  * body is the raw file and its media type the `Content-Type` header, so this
- * does not go through `jsonRequest`. `id` names the blob document, for an
- * image queued on this device: its pending document is filled, and a replay
- * changes nothing (FR-BLOB-018). `name` replaces the file's own name.
+ * does not go through GraphQL. `id` names the blob document, for an image
+ * queued on this device: its pending document is filled, and a replay changes
+ * nothing (FR-BLOB-018). `name` replaces the file's own name.
  */
 export async function uploadBlob(
   file: Blob & { name?: string },
@@ -262,58 +254,72 @@ export async function uploadBlob(
   }
 }
 
-/**
- * Let the readers of `document` read the blob `blob` too, for an image block
- * pasted or duplicated into it (FR-BLOB).
- */
-export async function addBlobReference(
-  blob: DocumentId,
-  document: DocumentId,
-  options: { priority?: FetchPriority } = {},
-): Promise<void> {
-  const response = await send(
-    `${blobUrl(blob)}/references/${encodeURIComponent(document)}`,
-    {
-      method: 'PUT',
-      credentials: 'include',
-      ...(options.priority ? { priority: options.priority } : {}),
-    },
-  )
-  if (!response.ok) throw await failure(response)
-}
-
 /** How long the app waits for a preview, in milliseconds. */
 const LINK_PREVIEW_TIMEOUT_MS = 20_000
 
 /**
- * Ask the server for the preview of `href`, with `document` as the document
- * the link is added to; its thumbnail becomes a blob that document refers to
- * (FR-UNFURL-001). Answers `null` for every failure: no connection, previews
- * turned off, a link the server will not fetch, or a page without a preview.
- * A failed preview is never an error to show (FR-LINK-004, FR-PROP-068).
+ * Ask the server over GraphQL (`Mutation.previewLink`, FR-GRAPHQL-063) for the
+ * preview of `href`, with `document` as the document the link is added to; its
+ * thumbnail becomes a blob that document refers to (FR-UNFURL-001). Answers
+ * `null` for every failure: no connection, previews turned off, a link the
+ * server will not fetch, or a page without a preview. A failed preview is
+ * never an error to show (FR-LINK-004, FR-PROP-068).
  */
 export async function requestLinkPreview(
   href: string,
   options: { document: DocumentId; signal?: AbortSignal },
 ): Promise<LinkPreview | null> {
-  const query = new URLSearchParams({ document: options.document })
   try {
-    const response = await fetch(`/api/link-previews?${query}`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: href }),
-      // The server answers within ten seconds (NFR-UNFURL-001); a request
-      // that hangs longer ends, so a loading state never sticks.
-      signal: options.signal ?? AbortSignal.timeout(LINK_PREVIEW_TIMEOUT_MS),
+    const data = await graphqlRequest<{
+      previewLink: {
+        url: string
+        title: string
+        description: string | null
+        site: string
+        image: { id: string; mediaType: string; size: number } | null
+      }
+    }>(
+      `mutation PreviewLink($documentId: String!, $url: String!) {
+        previewLink(documentId: $documentId, url: $url) {
+          url
+          title
+          description
+          site
+          image { id mediaType size }
+        }
+      }`,
+      { documentId: options.document, url: href },
+      undefined,
+      {
+        // The server answers within ten seconds (NFR-UNFURL-001); a request
+        // that hangs longer ends, so a loading state never sticks.
+        signal: options.signal ?? AbortSignal.timeout(LINK_PREVIEW_TIMEOUT_MS),
+      },
+    )
+    const raw = data.previewLink
+    return linkPreviewFromAnswer({
+      url: raw.url,
+      title: raw.title,
+      description: raw.description,
+      site: raw.site,
+      image: raw.image
+        ? {
+            id: raw.image.id,
+            media_type: raw.image.mediaType,
+            size: raw.image.size,
+          }
+        : null,
     })
-    if (response.status !== 200) return null
-    return linkPreviewFromAnswer(await response.json())
   } catch {
     return null
   }
 }
 
+/**
+ * Auth bootstrap routes stay on REST (HTTP cookie / Clear-Site-Data /
+ * works_signed_out). All user, group, and invitation administration operations
+ * go through `/api/graphql` (FR-GRAPHQL-061, FR-GRAPHQL-062, DR-0111).
+ */
 export const api = {
   async setupStatus(): Promise<{ required: boolean }> {
     return jsonRequest<{ required: boolean }>('/api/setup')
@@ -377,128 +383,120 @@ export const api = {
     }
   },
 
-  async listUsers(): Promise<UserSummary[]> {
-    const users = await jsonRequest<Array<Omit<UserSummary, 'id'> & { id: string }>>(
-      '/api/users',
-    )
-    return users.map(parseUserSummary)
-  },
-
-  async listGroups(): Promise<GroupSummary[]> {
-    const groups = await jsonRequest<GroupPayload[]>('/api/groups')
-    return groups.map(parseGroup)
-  },
-
-  /** Creates a custom group (FR-MEMBER-008). */
+  /** Creates a custom group (`FR-GRAPHQL-061`, `FR-MEMBER-008`). */
   async createGroup(name: string): Promise<GroupSummary> {
-    const group = await jsonRequest<GroupPayload>('/api/groups', {
-      method: 'POST',
-      body: JSON.stringify({ name }),
-    })
-    return parseGroup(group)
+    const data = await graphqlOp<{ createGroup: GroupPayload }>(
+      `mutation CreateGroup($name: String!) {
+        createGroup(name: $name) { name builtin }
+      }`,
+      { name },
+    )
+    return parseGroup(data.createGroup)
   },
 
-  /** Deletes a custom group nobody holds (FR-MEMBER-010). */
+  /** Deletes a custom group nobody holds (`FR-GRAPHQL-061`, `FR-MEMBER-010`). */
   async deleteGroup(name: string): Promise<void> {
-    await jsonRequest<null>(groupPath(name), { method: 'DELETE' })
+    await graphqlOp<{ deleteGroup: boolean }>(
+      `mutation DeleteGroup($name: String!) { deleteGroup(name: $name) }`,
+      { name },
+    )
   },
 
+  /** Creates a workspace user (`FR-GRAPHQL-061`). */
   async createUser(
     username: string,
     password: string,
     groups: string[] = [MEMBER_GROUP],
   ): Promise<UserSummary> {
-    const user = await jsonRequest<Omit<UserSummary, 'id'> & { id: string }>(
-      '/api/users',
-      {
-        method: 'POST',
-        body: JSON.stringify({ username, password, groups }),
-      },
+    const data = await graphqlOp<{ createUser: GraphqlUser }>(
+      `mutation CreateUser($username: String!, $password: String!, $groups: [String!]) {
+        createUser(username: $username, password: $password, groups: $groups) {
+          id username groups firstName lastName avatarUrl
+        }
+      }`,
+      { username, password, groups },
     )
-    return parseUserSummary(user)
+    return parseGraphqlUser(data.createUser)
   },
 
+  /** Updates a user's username, password, or groups (`FR-GRAPHQL-061`). */
   async updateUser(
     id: UserId,
     updates: { username?: string; password?: string; groups?: string[] },
   ): Promise<UserSummary> {
-    const user = await jsonRequest<Omit<UserSummary, 'id'> & { id: string }>(
-      `/api/users/${encodeURIComponent(id)}`,
+    const data = await graphqlOp<{ updateUser: GraphqlUser }>(
+      `mutation UpdateUser($id: String!, $username: String, $password: String, $groups: [String!]) {
+        updateUser(id: $id, username: $username, password: $password, groups: $groups) {
+          id username groups firstName lastName avatarUrl
+        }
+      }`,
       {
-        method: 'PATCH',
-        body: JSON.stringify(updates),
+        id,
+        username: updates.username ?? null,
+        password: updates.password ?? null,
+        groups: updates.groups ?? null,
       },
     )
-    return parseUserSummary(user)
+    return parseGraphqlUser(data.updateUser)
   },
 
-  async deleteUser(id: import('@/lib/models/ids').UserId): Promise<void> {
-    const response = await fetch(`/api/users/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-      credentials: 'include',
-    })
-    if (!response.ok) {
-      throw await failure(response)
-    }
+  /** Soft-deletes a workspace user (`FR-GRAPHQL-061`). */
+  async deleteUser(id: UserId): Promise<void> {
+    await graphqlOp<{ deleteUser: boolean }>(
+      `mutation DeleteUser($id: String!) { deleteUser(id: $id) }`,
+      { id },
+    )
   },
 
+  /** Lists active/archived workspace invitations (`FR-GRAPHQL-062`). */
   async listInvitations(): Promise<InvitationSummary[]> {
-    const invitations = await jsonRequest<
-      Array<{ id: string; created_by: string; used_by: string | null } & Omit<
-        InvitationSummary,
-        'id' | 'created_by' | 'used_by'
-      >>
-    >('/api/invitations')
-    return invitations.map(parseInvitation)
+    const data = await graphqlOp<{ invitations: GraphqlInvitation[] }>(
+      `query Invitations { invitations { ${INVITATION_FIELDS} } }`,
+    )
+    return data.invitations.map(parseGraphqlInvitation)
   },
 
+  /** Creates a single-use invitation link (`FR-GRAPHQL-062`). */
   async createInvitation(
     groups: string[],
     username: string | null = null,
     pinUsername = false,
   ): Promise<CreatedInvitation> {
-    const created = await jsonRequest<{
-      invitation: Omit<InvitationSummary, 'created_by' | 'used_by' | 'groups'> & {
-        created_by: string
-        used_by: string | null
-        groups?: string[]
-      }
-      code: string
-    }>('/api/invitations', {
-      method: 'POST',
-      body: JSON.stringify({
+    const data = await graphqlOp<{
+      createInvitation: { invitation: GraphqlInvitation; code: string }
+    }>(
+      `mutation CreateInvitation($groups: [String!], $username: String, $pinUsername: Boolean) {
+        createInvitation(groups: $groups, username: $username, pinUsername: $pinUsername) {
+          code
+          invitation { ${INVITATION_FIELDS} }
+        }
+      }`,
+      {
         groups,
         username: username?.trim() || null,
-        pin_username: pinUsername,
-      }),
-    })
-    return parseCreatedInvitation(created)
+        pinUsername,
+      },
+    )
+    return {
+      code: data.createInvitation.code,
+      invitation: parseGraphqlInvitation(data.createInvitation.invitation),
+    }
   },
 
+  /** Revokes an active invitation (`FR-GRAPHQL-062`). */
   async revokeInvitation(id: string): Promise<void> {
-    const response = await fetch(
-      `/api/invitations/${encodeURIComponent(id)}`,
-      {
-        method: 'DELETE',
-        credentials: 'include',
-      },
+    await graphqlOp<{ revokeInvitation: boolean }>(
+      `mutation RevokeInvitation($id: String!) { revokeInvitation(id: $id) }`,
+      { id },
     )
-    if (!response.ok) {
-      throw await failure(response)
-    }
   },
 
+  /** Archives an invitation (`FR-GRAPHQL-062`). */
   async archiveInvitation(id: string): Promise<void> {
-    const response = await fetch(
-      `/api/invitations/${encodeURIComponent(id)}/archive`,
-      {
-        method: 'POST',
-        credentials: 'include',
-      },
+    await graphqlOp<{ archiveInvitation: boolean }>(
+      `mutation ArchiveInvitation($id: String!) { archiveInvitation(id: $id) }`,
+      { id },
     )
-    if (!response.ok) {
-      throw await failure(response)
-    }
   },
 
   async getInvitation(code: string): Promise<InvitationDetails> {

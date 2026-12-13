@@ -993,7 +993,625 @@ fn uploaded_blobs_query_reconcile_and_snapshot_match_server_contract() {
         assert!(!err["errors"].as_array().unwrap().is_empty(), "{err}");
     }
 
-    // Prior SNAPSHOT_VERSION (v3) snapshots are rejected cleanly.
+    // Prior SNAPSHOT_VERSION (v3/v4) snapshots are rejected cleanly.
     let old_snapshot = postcard::to_allocvec(&(3_u32, Vec::<u8>::new())).unwrap();
     assert!(LocalGraphql::restore(&old_snapshot).is_err());
+}
+
+// FR-REL-044, FR-REL-045, FR-REL-046, FR-REL-047, FR-REL-048, FR-REL-049,
+// FR-REL-050, FR-REL-051: local GraphQL caches, optimistic mutations,
+// snapshot/restore, and cache pruning round-trip cleanly.
+#[test]
+fn local_graphql_parity_caches_mutations_snapshot_and_prune() {
+    let local = LocalGraphql::new();
+    let execute = |query: &str, variables: &str| local.execute(query, variables, None);
+
+    // Users & groups directory (FR-REL-046, FR-GRAPHQL-034)
+    assert!(
+        execute(
+            "mutation($users: [DirectoryUserInput!]!) { replaceUsers(users: $users) }",
+            &json!({
+                "users": [
+                    { "id": "u-1", "username": "ada", "groups": ["admin", "design"], "firstName": "Ada", "lastName": "Lovelace", "avatarUrl": null },
+                    { "id": "u-2", "username": "bob", "groups": ["member"], "firstName": null, "lastName": null, "avatarUrl": null }
+                ]
+            })
+            .to_string(),
+        )
+        .contains("\"replaceUsers\":true")
+    );
+    assert!(
+        execute(
+            "mutation($groups: [GroupSummaryInput!]!) { replaceGroups(groups: $groups) }",
+            &json!({
+                "groups": [
+                    { "name": "admin", "builtin": true },
+                    { "name": "member", "builtin": true },
+                    { "name": "empty-team", "builtin": false }
+                ]
+            })
+            .to_string(),
+        )
+        .contains("\"replaceGroups\":true")
+    );
+    let users_res: serde_json::Value = serde_json::from_str(&execute(
+        "{ users { id username groups firstName } groups { name builtin } }",
+        "",
+    ))
+    .unwrap();
+    assert_eq!(users_res["data"]["users"].as_array().unwrap().len(), 2);
+    assert!(
+        users_res["data"]["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["name"] == "empty-team" && g["builtin"] == false)
+    );
+
+    // Theme catalog & appearance with 3-state custom_theme (FR-REL-044, FR-THEME-023)
+    assert!(
+        execute(
+            "mutation($defaultId: String, $themesJson: String!) { setThemeCatalog(workspaceDefaultId: $defaultId, themesJson: $themesJson) }",
+            &json!({
+                "defaultId": "theme-1",
+                "themesJson": json!([{ "id": "theme-1", "name": "Ocean" }]).to_string()
+            })
+            .to_string(),
+        )
+        .contains("\"setThemeCatalog\":true")
+    );
+    let updated_app: serde_json::Value = serde_json::from_str(&execute(
+        "mutation($patch: String!) { updateMyAppearance(patchJson: $patch) { themeSelection themeInstallationId themeOptionsJson customThemeJson } }",
+        &json!({
+            "patch": json!({
+                "theme_selection": "custom",
+                "custom_theme": { "schema": "planrs:theme@1", "id": "custom", "name": "Mine" }
+            }).to_string()
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(
+        updated_app["data"]["updateMyAppearance"]["themeSelection"],
+        "custom"
+    );
+    assert!(
+        updated_app["data"]["updateMyAppearance"]["customThemeJson"]
+            .as_str()
+            .unwrap()
+            .contains("\"Mine\"")
+    );
+    // Omitting custom_theme keeps it; explicit null clears it.
+    let kept_app: serde_json::Value = serde_json::from_str(&execute(
+        "mutation($patch: String!) { updateMyAppearance(patchJson: $patch) { themeSelection themeOptionsJson customThemeJson } }",
+        &json!({
+            "patch": json!({ "theme_options": { "custom": { "density": "compact" } } }).to_string()
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert!(kept_app["data"]["updateMyAppearance"]["customThemeJson"].is_string());
+    let cleared_app: serde_json::Value = serde_json::from_str(&execute(
+        "mutation($patch: String!) { updateMyAppearance(patchJson: $patch) { themeSelection customThemeJson } }",
+        &json!({
+            "patch": json!({ "theme_selection": "default", "custom_theme": null }).to_string()
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert!(cleared_app["data"]["updateMyAppearance"]["customThemeJson"].is_null());
+
+    // Plugin catalog (FR-REL-045)
+    assert!(
+        execute(
+            "mutation($pluginsJson: String!) { setPluginCatalog(pluginsJson: $pluginsJson) }",
+            &json!({ "pluginsJson": json!([{ "id": "p-1", "name": "Weather" }]).to_string() })
+                .to_string(),
+        )
+        .contains("\"setPluginCatalog\":true")
+    );
+
+    // Document properties optimistic merge + trashed refusal + blob reference (FR-REL-047, FR-REL-049)
+    let root = "0190a000-0000-7000-8000-000000000001";
+    let dest = "0190a000-0000-7000-8000-000000000002";
+    let doc_id = "0190a000-0000-7000-8000-0000000000aa";
+    let trashed_id = "0190a000-0000-7000-8000-0000000000bb";
+    let blob_id = "0190a000-0000-7000-8000-0000000000cc";
+    assert!(
+        execute(
+            "mutation($docs: [DocumentInput!]!) { replaceDocuments(documents: $docs) }",
+            &json!({
+                "docs": [
+                    {
+                        "id": doc_id,
+                        "createdAt": "2026-12-01T00:00:00Z",
+                        "updatedAt": "2026-12-01T00:00:00Z",
+                        "deletedAt": null,
+                        "deletedBy": null,
+                        "properties": json!({ "content_type": "page", "title": "Spec", "folder": root }).to_string()
+                    },
+                    {
+                        "id": trashed_id,
+                        "createdAt": "2026-12-01T00:00:00Z",
+                        "updatedAt": "2026-12-01T00:00:00Z",
+                        "deletedAt": "2026-12-02T00:00:00Z",
+                        "deletedBy": "u-1",
+                        "properties": json!({ "content_type": "page", "title": "Old", "folder": root }).to_string()
+                    },
+                    {
+                        "id": blob_id,
+                        "createdAt": "2026-12-01T00:00:00Z",
+                        "updatedAt": "2026-12-01T00:00:00Z",
+                        "deletedAt": null,
+                        "deletedBy": null,
+                        "properties": json!({ "content_type": "blob", "referrers": [] }).to_string()
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .contains("\"replaceDocuments\":true")
+    );
+    let moved: serde_json::Value = serde_json::from_str(&execute(
+        "mutation($id: String!, $props: String!) { updateDocumentProperties(id: $id, propertiesJson: $props) { id folder properties } }",
+        &json!({ "id": doc_id, "props": json!({ "folder": format!("/{dest}/") }).to_string() }).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(moved["data"]["updateDocumentProperties"]["folder"], dest);
+    assert!(
+        moved["data"]["updateDocumentProperties"]["properties"]
+            .as_str()
+            .unwrap()
+            .contains("\"title\":\"Spec\"")
+    );
+    let trashed_err = execute(
+        "mutation($id: String!, $props: String!) { updateDocumentProperties(id: $id, propertiesJson: $props) { id } }",
+        &json!({ "id": trashed_id, "props": json!({ "folder": dest }).to_string() }).to_string(),
+    );
+    assert!(trashed_err.contains("Not found"), "{trashed_err}");
+    assert!(
+        execute(
+            "mutation($b: String!, $d: String!) { addBlobReference(blobId: $b, documentId: $d) }",
+            &json!({ "b": blob_id, "d": doc_id }).to_string(),
+        )
+        .contains("\"addBlobReference\":true")
+    );
+    let blob_after: serde_json::Value = serde_json::from_str(&execute(
+        &format!("{{ document(id: \"{blob_id}\") {{ properties }} }}"),
+        "",
+    ))
+    .unwrap();
+    assert!(
+        blob_after["data"]["document"]["properties"]
+            .as_str()
+            .unwrap()
+            .contains(doc_id)
+    );
+
+    // Automations, documentActivity, and multi-page profile caches (FR-REL-048, FR-REL-051)
+    assert!(
+        execute(
+            "mutation($id: String!, $statuses: String!) { setDocumentAutomations(id: $id, statusesJson: $statuses) }",
+            &json!({
+                "id": doc_id,
+                "statuses": json!([{
+                    "automation": "auto-1",
+                    "every_minutes": 15,
+                    "next_run_at": "2026-12-13T15:00:00Z",
+                    "schedule_error": null,
+                    "anchor_at": null,
+                    "last_run_at": "2026-12-13T14:45:00Z",
+                    "last_result_json": "{\"result\":\"ok\"}",
+                    "plugin_triggers": ["weather.alert"]
+                }]).to_string()
+            })
+            .to_string(),
+        )
+        .contains("\"setDocumentAutomations\":true")
+    );
+    assert!(
+        execute(
+            "mutation($id: String!, $activity: String!) { setDocumentActivity(id: $id, activityJson: $activity) }",
+            &json!({
+                "id": doc_id,
+                "activity": json!({
+                    "author": { "id": "u-1", "username": "ada" },
+                    "author_at": "2026-12-01T00:00:00Z",
+                    "last_editor": { "id": "u-2", "username": "bob" },
+                    "last_editor_at": "2026-12-02T00:00:00Z",
+                    "deleted_by": null,
+                    "deleted_at": null
+                }).to_string()
+            })
+            .to_string(),
+        )
+        .contains("\"setDocumentActivity\":true")
+    );
+    let doc_json = json!({
+        "id": doc_id,
+        "created_at": "2026-12-01T00:00:00Z",
+        "updated_at": "2026-12-01T00:00:00Z",
+        "deleted_at": null,
+        "deleted_by": null,
+        "properties": "{}",
+        "title": "Spec",
+        "content_type": "page",
+        "folder": dest,
+        "parent": null
+    });
+    assert!(
+        execute(
+            "mutation($uid: String!, $before: String, $page: String!) { setUserActivityPage(userId: $uid, before: $before, pageJson: $page) }",
+            &json!({
+                "uid": "u-1",
+                "before": null,
+                "page": json!({
+                    "items": [{ "document": doc_json, "last_activity_at": "2026-12-02T00:00:00Z", "activity_count": 3 }],
+                    "next_cursor": "cursor-1"
+                }).to_string()
+            })
+            .to_string(),
+        )
+        .contains("\"setUserActivityPage\":true")
+    );
+    assert!(
+        execute(
+            "mutation($uid: String!, $before: String, $page: String!) { setUserActivityPage(userId: $uid, before: $before, pageJson: $page) }",
+            &json!({
+                "uid": "u-1",
+                "before": "cursor-1",
+                "page": json!({
+                    "items": [{ "document": doc_json, "last_activity_at": "2026-12-01T00:00:00Z", "activity_count": 1 }],
+                    "next_cursor": null
+                }).to_string()
+            })
+            .to_string(),
+        )
+        .contains("\"setUserActivityPage\":true")
+    );
+
+    // Snapshot & restore preserves every new table.
+    let bytes = local.snapshot().unwrap();
+    let restored = LocalGraphql::restore(&bytes).unwrap();
+    let snapshot_read: serde_json::Value = serde_json::from_str(&restored.execute(
+        &format!(
+            "{{ users {{ username }} groups {{ name }} themeCatalog {{ workspaceDefaultId }} pluginCatalog {{ pluginsJson }} documentAutomations(id: \"{doc_id}\") {{ automation everyMinutes pluginTriggers }} documentActivity(id: \"{doc_id}\") {{ author {{ username }} }} page2: userActivity(userId: \"u-1\", before: \"cursor-1\") {{ items {{ activityCount }} nextCursor }} }}"
+        ),
+        "",
+        None,
+    ))
+    .unwrap();
+    assert_eq!(
+        snapshot_read["data"]["themeCatalog"]["workspaceDefaultId"],
+        "theme-1"
+    );
+    assert!(
+        snapshot_read["data"]["pluginCatalog"]["pluginsJson"]
+            .as_str()
+            .unwrap()
+            .contains("Weather")
+    );
+    assert_eq!(
+        snapshot_read["data"]["documentAutomations"][0]["automation"],
+        "auto-1"
+    );
+    assert_eq!(
+        snapshot_read["data"]["documentActivity"]["author"]["username"],
+        "ada"
+    );
+    assert_eq!(
+        snapshot_read["data"]["page2"]["items"][0]["activityCount"],
+        1
+    );
+
+    // Prune caches drops deleted documents and deleted users.
+    assert!(
+        restored
+            .execute(
+                "mutation($keep: [String!], $del: [String!]) { pruneCaches(keepDocumentIds: $keep, deletedUserIds: $del) }",
+                &json!({ "keep": [], "del": ["u-1"] }).to_string(),
+                None,
+            )
+            .contains("\"pruneCaches\":true")
+    );
+    let after_prune: serde_json::Value = serde_json::from_str(&restored.execute(
+        &format!("{{ users {{ id }} documentAutomations(id: \"{doc_id}\") {{ automation }} }}"),
+        "",
+        None,
+    ))
+    .unwrap();
+    assert_eq!(after_prune["data"]["users"].as_array().unwrap().len(), 1);
+    assert_eq!(after_prune["data"]["users"][0]["id"], "u-2");
+    assert!(
+        after_prune["data"]["documentAutomations"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let pruned_activity = restored.execute(
+        &format!("{{ documentActivity(id: \"{doc_id}\") {{ authorAt }} }}"),
+        "",
+        None,
+    );
+    assert!(pruned_activity.contains("not cached"), "{pruned_activity}");
+}
+
+// FR-REL-044, FR-REL-046, FR-REL-047, FR-REL-051, FR-MEMBER-005: edge-case parity
+// for appearance null/clear semantics, group ordering, userDocuments pagination &
+// truncation, 64-referrer cap/idempotency, deleted-user scrubbing, and snapshot versioning.
+#[test]
+fn local_graphql_parity_edge_cases_and_snapshot_version() {
+    let local = LocalGraphql::new();
+    let execute = |query: &str, variables: &str| local.execute(query, variables, None);
+
+    // Groups return built-ins first (`admin`, `member`), then custom alphabetically.
+    assert!(
+        execute(
+            "mutation($groups: [GroupSummaryInput!]!) { replaceGroups(groups: $groups) }",
+            &json!({
+                "groups": [
+                    { "name": "zeta", "builtin": false },
+                    { "name": "member", "builtin": true },
+                    { "name": "alpha", "builtin": false },
+                    { "name": "admin", "builtin": true }
+                ]
+            })
+            .to_string(),
+        )
+        .contains("\"replaceGroups\":true")
+    );
+    let groups_res: serde_json::Value =
+        serde_json::from_str(&execute("{ groups { name builtin } }", "")).unwrap();
+    let names: Vec<&str> = groups_res["data"]["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["admin", "member", "alpha", "zeta"]);
+
+    // Appearance: JSON `null` on theme_selection/theme_installation_id/theme_options keeps
+    // existing values, and switching away from `installed` clears `theme_installation_id`.
+    let set_installed: serde_json::Value = serde_json::from_str(&execute(
+        "mutation($patch: String!) { updateMyAppearance(patchJson: $patch) { themeSelection themeInstallationId themeOptionsJson } }",
+        &json!({
+            "patch": json!({
+                "theme_selection": "installed",
+                "theme_installation_id": "inst-1",
+                "theme_options": { "inst-1": { "accent": "blue" } }
+            }).to_string()
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(
+        set_installed["data"]["updateMyAppearance"]["themeSelection"],
+        "installed"
+    );
+    assert_eq!(
+        set_installed["data"]["updateMyAppearance"]["themeInstallationId"],
+        "inst-1"
+    );
+    let keep_on_null: serde_json::Value = serde_json::from_str(&execute(
+        "mutation($patch: String!) { updateMyAppearance(patchJson: $patch) { themeSelection themeInstallationId themeOptionsJson } }",
+        &json!({
+            "patch": json!({
+                "theme_selection": null,
+                "theme_installation_id": null,
+                "theme_options": null
+            }).to_string()
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(
+        keep_on_null["data"]["updateMyAppearance"]["themeSelection"],
+        "installed"
+    );
+    assert_eq!(
+        keep_on_null["data"]["updateMyAppearance"]["themeInstallationId"],
+        "inst-1"
+    );
+    assert!(
+        keep_on_null["data"]["updateMyAppearance"]["themeOptionsJson"]
+            .as_str()
+            .unwrap()
+            .contains("\"blue\"")
+    );
+    let clear_on_default: serde_json::Value = serde_json::from_str(&execute(
+        "mutation($patch: String!) { updateMyAppearance(patchJson: $patch) { themeSelection themeInstallationId } }",
+        &json!({ "patch": json!({ "theme_selection": "default" }).to_string() }).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(
+        clear_on_default["data"]["updateMyAppearance"]["themeSelection"],
+        "default"
+    );
+    assert!(clear_on_default["data"]["updateMyAppearance"]["themeInstallationId"].is_null());
+
+    // Multi-page `userDocuments` caching, truncation clearing `next_cursor`, and page-1 refresh
+    // invalidating stale page 2.
+    let doc_a = json!({
+        "id": "0190a000-0000-7000-8000-000000000001",
+        "created_at": "2026-12-01T00:00:00Z",
+        "updated_at": "2026-12-01T00:00:00Z",
+        "deleted_at": null,
+        "deleted_by": null,
+        "properties": "{}",
+        "title": "A",
+        "content_type": "page",
+        "folder": "0190a000-0000-7000-8000-0000000000f0",
+        "parent": null
+    });
+    let doc_b = json!({
+        "id": "0190a000-0000-7000-8000-000000000002",
+        "created_at": "2026-12-02T00:00:00Z",
+        "updated_at": "2026-12-02T00:00:00Z",
+        "deleted_at": null,
+        "deleted_by": null,
+        "properties": "{}",
+        "title": "B",
+        "content_type": "page",
+        "folder": "0190a000-0000-7000-8000-0000000000f0",
+        "parent": null
+    });
+    assert!(
+        execute(
+            "mutation($uid: String!, $before: String, $page: String!) { setUserDocumentsPage(userId: $uid, before: $before, pageJson: $page) }",
+            &json!({
+                "uid": "u-1",
+                "before": null,
+                "page": json!({ "items": [doc_a, doc_b], "next_cursor": "c1" }).to_string()
+            })
+            .to_string(),
+        )
+        .contains("\"setUserDocumentsPage\":true")
+    );
+    assert!(
+        execute(
+            "mutation($uid: String!, $before: String, $page: String!) { setUserDocumentsPage(userId: $uid, before: $before, pageJson: $page) }",
+            &json!({
+                "uid": "u-1",
+                "before": "c1",
+                "page": json!({ "items": [doc_b], "next_cursor": null }).to_string()
+            })
+            .to_string(),
+        )
+        .contains("\"setUserDocumentsPage\":true")
+    );
+    // Truncating with limit=1 clears `nextCursor` so callers don't skip truncated rows.
+    let truncated: serde_json::Value = serde_json::from_str(&execute(
+        "{ userDocuments(userId: \"u-1\", limit: 1) { items { id } nextCursor } }",
+        "",
+    ))
+    .unwrap();
+    assert_eq!(
+        truncated["data"]["userDocuments"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(truncated["data"]["userDocuments"]["nextCursor"].is_null());
+
+    // Refreshing page 1 invalidates cached page 2.
+    assert!(
+        execute(
+            "mutation($uid: String!, $before: String, $page: String!) { setUserDocumentsPage(userId: $uid, before: $before, pageJson: $page) }",
+            &json!({
+                "uid": "u-1",
+                "before": null,
+                "page": json!({ "items": [doc_a], "next_cursor": null }).to_string()
+            })
+            .to_string(),
+        )
+        .contains("\"setUserDocumentsPage\":true")
+    );
+    let stale_page2 = execute(
+        "{ userDocuments(userId: \"u-1\", before: \"c1\") { items { id } } }",
+        "",
+    );
+    assert!(stale_page2.contains("not cached"), "{stale_page2}");
+
+    // 64-referrer cap & idempotency in local `addBlobReference`.
+    let blob_id = "0190a000-0000-7000-8000-0000000000bb";
+    let existing_ref = "0190a000-0000-7000-8000-000000000001";
+    let refs_64: Vec<String> = (1..=64)
+        .map(|i| format!("0190a000-0000-7000-8000-{i:012x}"))
+        .collect();
+    assert!(
+        execute(
+            "mutation($docs: [DocumentInput!]!) { replaceDocuments(documents: $docs) }",
+            &json!({
+                "docs": [{
+                    "id": blob_id,
+                    "createdAt": "2026-12-01T00:00:00Z",
+                    "updatedAt": "2026-12-01T00:00:00Z",
+                    "deletedAt": null,
+                    "deletedBy": null,
+                    "properties": json!({ "content_type": "blob", "referrers": refs_64 }).to_string()
+                }]
+            })
+            .to_string(),
+        )
+        .contains("\"replaceDocuments\":true")
+    );
+    // Re-adding existing referrer succeeds idempotently.
+    assert!(
+        execute(
+            "mutation($b: String!, $d: String!) { addBlobReference(blobId: $b, documentId: $d) }",
+            &json!({ "b": blob_id, "d": existing_ref }).to_string(),
+        )
+        .contains("\"addBlobReference\":true")
+    );
+    // Adding a 65th distinct referrer fails with CONFLICT.
+    let overflow = execute(
+        "mutation($b: String!, $d: String!) { addBlobReference(blobId: $b, documentId: $d) }",
+        &json!({ "b": blob_id, "d": "0190a000-0000-7000-8000-0000000000ff" }).to_string(),
+    );
+    assert!(overflow.contains("64"), "{overflow}");
+
+    // `pruneCaches` removes deleted user's relations and scrubs username in `documentActivity`
+    // while keeping non-deleted user's activity intact (FR-MEMBER-005).
+    assert!(
+        execute(
+            "mutation($rels: [RelationInput!]!) { replaceRelations(relations: $rels) }",
+            &json!({
+                "rels": [
+                    { "subjectId": "u-del", "objectType": "document", "objectId": existing_ref, "relation": "editor" },
+                    { "subjectId": "u-keep", "objectType": "document", "objectId": existing_ref, "relation": "viewer" }
+                ]
+            })
+            .to_string(),
+        )
+        .contains("\"replaceRelations\":true")
+    );
+    assert!(
+        execute(
+            "mutation($id: String!, $activity: String!) { setDocumentActivity(id: $id, activityJson: $activity) }",
+            &json!({
+                "id": existing_ref,
+                "activity": json!({
+                    "author": { "id": "u-del", "username": "gone" },
+                    "author_at": "2026-12-01T00:00:00Z",
+                    "last_editor": { "id": "u-keep", "username": "still-here" },
+                    "last_editor_at": "2026-12-02T00:00:00Z",
+                    "deleted_by": null,
+                    "deleted_at": null
+                }).to_string()
+            })
+            .to_string(),
+        )
+        .contains("\"setDocumentActivity\":true")
+    );
+    assert!(
+        execute(
+            "mutation($keep: [String!], $del: [String!]) { pruneCaches(keepDocumentIds: $keep, deletedUserIds: $del) }",
+            &json!({ "keep": [existing_ref.to_uppercase()], "del": ["u-del"] }).to_string(),
+        )
+        .contains("\"pruneCaches\":true")
+    );
+    let scrubbed: serde_json::Value = serde_json::from_str(&execute(
+        &format!(
+            "{{ relations {{ subjectId }} documentActivity(id: \"{existing_ref}\") {{ author {{ id username }} lastEditor {{ id username }} }} }}"
+        ),
+        "",
+    ))
+    .unwrap();
+    assert_eq!(
+        scrubbed["data"]["relations"],
+        json!([{ "subjectId": "u-keep" }])
+    );
+    assert!(scrubbed["data"]["documentActivity"]["author"]["username"].is_null());
+    assert_eq!(
+        scrubbed["data"]["documentActivity"]["lastEditor"]["username"],
+        "still-here"
+    );
+
+    // Reject older snapshot format versions cleanly.
+    let mut snapshot = local.snapshot().unwrap();
+    snapshot[0] = 4;
+    assert!(LocalGraphql::restore(&snapshot).is_err());
+    snapshot[0] = 3;
+    assert!(LocalGraphql::restore(&snapshot).is_err());
 }

@@ -184,19 +184,20 @@ members or public links.
 - **FR-MEMBER-007** The last live user belonging to the `admin` group shall
   not be removed or stripped of the `admin` group, also when several such
   changes are made at the same time (DR-0094).
-- **FR-MEMBER-008** An administrator shall be able to create a custom group via
-  `POST /api/groups` with `{ name }` of lowercase letters, digits, `-`, and `_`
-  (at most 64 characters), other than `public`; custom groups shall never
-  administer the workspace, and a name that is already a group shall be refused
-  (DR-0094).
+- **FR-MEMBER-008** *(amended by DR-0111)* An administrator shall be able to
+  create a custom group via GraphQL `Mutation.createGroup(name)` of lowercase
+  letters, digits, `-`, and `_` (at most 64 characters), other than `public`;
+  custom groups shall never administer the workspace, and a name that is already
+  a group shall be refused (DR-0094, DR-0111).
 - **FR-MEMBER-009** Withdrawn (2026-12-10, DR-0094): built-in `admin` is now
   the only administrator group, so mutable custom role levels and
   `PATCH /api/roles/{name}` were removed. The ID is retired and is not reused.
-- **FR-MEMBER-010** An administrator shall be able to delete a group other than
-  built-in `admin` and `member` via `DELETE /api/groups/{name}` when no live
-  account and no active invitation holds it; deleting it shall remove every
-  grant addressed to `group:<name>`, and remove it from soft-deleted accounts
-  and past invitations (assigning `member` if no group remains) (DR-0094).
+- **FR-MEMBER-010** *(amended by DR-0111)* An administrator shall be able to
+  delete a group other than built-in `admin` and `member` via GraphQL
+  `Mutation.deleteGroup(name)` when no live account and no active invitation
+  holds it; deleting it shall remove every grant addressed to `group:<name>`,
+  and remove it from soft-deleted accounts and past invitations (assigning
+  `member` if no group remains) (DR-0094, DR-0111).
 - **FR-MEMBER-011** The settings members tab shall list the workspace groups
   with how many users hold each (labelled as `user` / `users`), keeping
   `Built in` on built-in rows without repeating `admin`/`member` as a duplicate
@@ -204,11 +205,12 @@ members or public links.
   explaining why a built-in group (`Built-in groups cannot be deleted.`) or a
   group in use cannot be deleted in an accessible tooltip on the disabled
   delete button (DR-0094).
-- **FR-MEMBER-012** Every live user shall belong to one or more workspace
-  groups (defaulting to `["member"]`), and an administrator shall be able to
-  assign or remove multiple groups per user via `PATCH /api/users/{id}` and the
-  settings members tab, except removing `admin` from themselves or from the
-  last live administrator (`FR-MEMBER-007`, DR-0094).
+- **FR-MEMBER-012** *(amended by DR-0111)* Every live user shall belong to one
+  or more workspace groups (defaulting to `["member"]`), and an administrator
+  shall be able to assign or remove multiple groups per user via GraphQL
+  `Mutation.updateUser` and the settings members tab, except removing `admin`
+  from themselves or from the last live administrator (`FR-MEMBER-007`, DR-0094,
+  DR-0111).
 - **FR-MEMBER-013** ReBAC access control shall address group grants as
   `group:<name>` subjects and combine effective permissions across every group
   a user holds; only `group:admin` may grant workspace administration

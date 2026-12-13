@@ -1,89 +1,66 @@
 //! Workspace groups (`FR-WORKSPACE-006`, `FR-MEMBER-008`, `FR-MEMBER-010`,
-//! `FR-MEMBER-011`, DR-0094).
+//! `FR-MEMBER-011`, `FR-GRAPHQL-034`, `FR-GRAPHQL-061`, DR-0094, DR-0111).
 //!
 //! Built-in `admin` is the sole administrator group (`group:admin` on
 //! `system:workspace#admin`). Built-in `member` and all custom groups carry no
 //! built-in administrative privileges; grants addressed to `group:<name>` are
 //! ordinary relations shared by every user belonging to that group.
 
-use super::access::workspace_admin_capability;
+use super::access::{AccessPrincipal, can_manage_workspace};
+use super::error::{ApiOpError, INTERNAL_ERROR_MESSAGE};
 use super::router::AppState;
 use super::session::AuthenticatedUser;
 use crate::{
     ports::repository::{GroupDeletion, GroupSummary, RepositoryError, is_builtin_group},
     services::oidc::valid_group_name,
 };
-use axum::{
-    Json,
-    extract::{Extension, Path, State},
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
-use std::sync::Arc;
 
 const GROUP_NAME_RULE: &str = "Use lowercase letters, numbers, hyphens, and underscores";
 
-/// The administrator making a request, or the response refusing it: 401
-/// signed out, 403 to anyone else.
-pub(super) async fn administrator(
+/// Require an authenticated workspace administrator (`FR-ACCESS-005`).
+pub(super) async fn require_admin<'a>(
     state: &AppState,
-    user: Option<Extension<AuthenticatedUser>>,
-) -> Result<AuthenticatedUser, Box<Response>> {
-    let Some(Extension(user)) = user else {
-        return Err(Box::new(StatusCode::UNAUTHORIZED.into_response()));
+    user: Option<&'a AuthenticatedUser>,
+) -> Result<&'a AuthenticatedUser, ApiOpError> {
+    let Some(user) = user else {
+        return Err(ApiOpError::Forbidden("Unauthorized".to_string()));
     };
-    match workspace_admin_capability(state, &user).await {
+    let principal = AccessPrincipal::from_user(user);
+    match can_manage_workspace(state, &principal).await {
         Ok(true) => Ok(user),
-        Ok(false) => Err(Box::new(StatusCode::FORBIDDEN.into_response())),
-        Err(response) => Err(response),
+        Ok(false) => Err(ApiOpError::Forbidden("Forbidden".to_string())),
+        Err(error) => {
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to check workspace administrator access"
+            );
+            Err(ApiOpError::Internal(INTERNAL_ERROR_MESSAGE.to_string()))
+        }
     }
 }
 
-fn storage_failure(context: &'static str) -> impl FnOnce(RepositoryError) -> Response {
+fn storage_failure(context: &'static str) -> impl FnOnce(RepositoryError) -> ApiOpError {
     move |error| {
         tracing::error!(error = &error as &dyn std::error::Error, "{context}");
-        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        ApiOpError::Internal(INTERNAL_ERROR_MESSAGE.to_string())
     }
 }
 
-#[tracing::instrument(name = "http.list_groups", skip_all)]
-pub(super) async fn list_groups(
-    State(state): State<Arc<AppState>>,
-    user: Option<Extension<AuthenticatedUser>>,
-) -> Response {
-    if let Err(response) = administrator(&state, user).await {
-        return *response;
-    }
-    match state.dependencies.user_repository.list_groups().await {
-        Ok(groups) => Json(groups).into_response(),
-        Err(error) => storage_failure("Failed to list groups")(error),
-    }
-}
-
-#[derive(serde::Deserialize)]
-pub(super) struct CreateGroupRequest {
-    pub(super) name: String,
-}
-
-/// `FR-MEMBER-008`
-#[tracing::instrument(name = "http.create_group", skip_all)]
-pub(super) async fn create_group(
-    State(state): State<Arc<AppState>>,
-    user: Option<Extension<AuthenticatedUser>>,
-    Json(payload): Json<CreateGroupRequest>,
-) -> Response {
-    let actor = match administrator(&state, user).await {
-        Ok(actor) => actor,
-        Err(response) => return *response,
-    };
-    let name = payload.name.trim().to_string();
+/// `FR-MEMBER-008`, `FR-GRAPHQL-061`
+pub(super) async fn create_group_op(
+    state: &AppState,
+    user: Option<&AuthenticatedUser>,
+    name: String,
+) -> Result<GroupSummary, ApiOpError> {
+    let actor = require_admin(state, user).await?;
+    let name = name.trim().to_string();
     if !valid_group_name(&name) {
-        return (StatusCode::BAD_REQUEST, GROUP_NAME_RULE).into_response();
+        return Err(ApiOpError::BadRequest(GROUP_NAME_RULE.to_string()));
     }
     match state.dependencies.user_repository.create_group(&name).await {
         Ok(true) => {}
-        Ok(false) => return (StatusCode::CONFLICT, "Group already exists").into_response(),
-        Err(error) => return storage_failure("Failed to create a group")(error),
+        Ok(false) => return Err(ApiOpError::Conflict("Group already exists".to_string())),
+        Err(error) => return Err(storage_failure("Failed to create a group")(error)),
     }
     tracing::info!(
         target: "audit",
@@ -92,40 +69,37 @@ pub(super) async fn create_group(
         group = %name,
         "Created group"
     );
-    (StatusCode::CREATED, Json(GroupSummary::new(name))).into_response()
+    Ok(GroupSummary::new(name))
 }
 
-/// `FR-MEMBER-010`
-#[tracing::instrument(name = "http.delete_group", skip_all)]
-pub(super) async fn delete_group(
-    State(state): State<Arc<AppState>>,
-    user: Option<Extension<AuthenticatedUser>>,
-    Path(name): Path<String>,
-) -> Response {
+/// `FR-MEMBER-010`, `FR-GRAPHQL-061`
+pub(super) async fn delete_group_op(
+    state: &AppState,
+    user: Option<&AuthenticatedUser>,
+    name: String,
+) -> Result<bool, ApiOpError> {
     const IN_USE: &str = "The group is still held by a member or an active invitation";
-    let actor = match administrator(&state, user).await {
-        Ok(actor) => actor,
-        Err(response) => return *response,
-    };
+    let actor = require_admin(state, user).await?;
     if is_builtin_group(&name) {
-        return (StatusCode::BAD_REQUEST, "Built-in groups cannot be deleted").into_response();
+        return Err(ApiOpError::BadRequest(
+            "Built-in groups cannot be deleted".to_string(),
+        ));
     }
     // The store checks again in the same unit as the delete; this answers
     // the same for stores that keep invitations apart.
-    let invited = match state
+    let invited = state
         .dependencies
         .invitation_repository
         .list_invitations()
         .await
-    {
-        Ok(invitations) => invitations.iter().any(|invitation| {
+        .map_err(storage_failure("Failed to list invitations"))?
+        .iter()
+        .any(|invitation| {
             invitation.groups.iter().any(|group| group == &name)
                 && invitation.is_active(chrono::Utc::now())
-        }),
-        Err(error) => return storage_failure("Failed to list invitations")(error),
-    };
+        });
     if invited {
-        return (StatusCode::CONFLICT, IN_USE).into_response();
+        return Err(ApiOpError::Conflict(IN_USE.to_string()));
     }
     match state.dependencies.user_repository.delete_group(&name).await {
         Ok(GroupDeletion::Deleted) => {
@@ -136,10 +110,10 @@ pub(super) async fn delete_group(
                 group = %name,
                 "Deleted group"
             );
-            StatusCode::NO_CONTENT.into_response()
+            Ok(true)
         }
-        Ok(GroupDeletion::NotFound) => StatusCode::NOT_FOUND.into_response(),
-        Ok(GroupDeletion::InUse) => (StatusCode::CONFLICT, IN_USE).into_response(),
-        Err(error) => storage_failure("Failed to delete a group")(error),
+        Ok(GroupDeletion::NotFound) => Err(ApiOpError::NotFound("Group not found".to_string())),
+        Ok(GroupDeletion::InUse) => Err(ApiOpError::Conflict(IN_USE.to_string())),
+        Err(error) => Err(storage_failure("Failed to delete a group")(error)),
     }
 }

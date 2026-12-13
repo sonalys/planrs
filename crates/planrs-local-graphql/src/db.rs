@@ -7,14 +7,16 @@ use planrs_api::{
     matches_blob_search, parse_blob_cursor, parse_blob_kind, parse_blob_search_tokens,
 };
 use planrs_auth::{
-    AccessControl, AccessRelation as AuthAccessRelation, WORKSPACE_FOLDER, parent_folder_key,
-    resolve_inherited_relations, valid_folder_key,
+    AccessControl, AccessRelation as AuthAccessRelation, BLOB_CONTENT_TYPE, MAX_BLOB_REFERRERS,
+    WORKSPACE_FOLDER, parent_folder_key, resolve_inherited_relations, valid_folder_key,
 };
 use serde_json::{Value as JsonValue, json};
 
 use crate::{
-    AccessRelation, Document, DocumentInput, DocumentPage, LocalUploadedBlobMeta, RelationInput,
-    SNAPSHOT_VERSION, UploadedBlob, UploadedBlobInput, UploadedBlobPage,
+    AccessRelation, DirectoryUser, DirectoryUserInput, Document, DocumentActivity,
+    DocumentAutomationStatus, DocumentInput, DocumentPage, GroupSummary, GroupSummaryInput,
+    LocalUploadedBlobMeta, PluginCatalog, RelationInput, SNAPSHOT_VERSION, ThemeCatalog,
+    UploadedBlob, UploadedBlobInput, UploadedBlobPage, UserActivityPage, UserAppearance,
 };
 
 /// Validates, trims, and canonicalizes a UUID-path folder key (`FR-GRAPHQL-005`).
@@ -53,7 +55,69 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         width INT, \
         height INT\
     )",
+    "CREATE TABLE IF NOT EXISTS users (\
+        id TEXT PRIMARY KEY, \
+        username TEXT, \
+        groups_json TEXT, \
+        first_name TEXT, \
+        last_name TEXT, \
+        avatar_url TEXT\
+    )",
+    "CREATE TABLE IF NOT EXISTS groups (\
+        name TEXT PRIMARY KEY, \
+        builtin TEXT\
+    )",
+    "CREATE TABLE IF NOT EXISTS singleton_cache (\
+        key TEXT PRIMARY KEY, \
+        payload TEXT\
+    )",
+    "CREATE TABLE IF NOT EXISTS document_automations (\
+        document_id TEXT PRIMARY KEY, \
+        payload TEXT\
+    )",
+    "CREATE TABLE IF NOT EXISTS document_activities (\
+        document_id TEXT PRIMARY KEY, \
+        payload TEXT\
+    )",
+    "CREATE TABLE IF NOT EXISTS user_activity_pages (\
+        key TEXT PRIMARY KEY, \
+        user_id TEXT, \
+        cursor_key TEXT, \
+        payload TEXT\
+    )",
+    "CREATE TABLE IF NOT EXISTS user_document_pages (\
+        key TEXT PRIMARY KEY, \
+        user_id TEXT, \
+        cursor_key TEXT, \
+        payload TEXT\
+    )",
 ];
+
+const CACHE_KEY_THEME_CATALOG: &str = "theme_catalog";
+const CACHE_KEY_MY_APPEARANCE: &str = "my_appearance";
+const CACHE_KEY_PLUGIN_CATALOG: &str = "plugin_catalog";
+
+fn default_user_appearance() -> UserAppearance {
+    UserAppearance {
+        theme_selection: "default".to_string(),
+        theme_installation_id: None,
+        theme_options_json: "{}".to_string(),
+        custom_theme_json: None,
+    }
+}
+
+fn default_theme_catalog() -> ThemeCatalog {
+    ThemeCatalog {
+        workspace_default_id: None,
+        themes_json: "[]".to_string(),
+    }
+}
+
+fn default_plugin_catalog() -> PluginCatalog {
+    PluginCatalog {
+        plugins_json: "[]".to_string(),
+    }
+}
 
 #[derive(Clone)]
 struct StoredUploadedBlob {
@@ -134,6 +198,8 @@ fn document_matches(document: &Document, filter: &BTreeMap<String, String>) -> b
 
 pub(crate) struct LocalDatabase {
     glue: Glue<MemoryStorage>,
+    access_dirty: bool,
+    relations_dirty: bool,
 }
 
 impl LocalDatabase {
@@ -144,7 +210,11 @@ impl LocalDatabase {
                 panic!("local schema initialization failed: {error}");
             }
         }
-        Self { glue }
+        Self {
+            glue,
+            access_dirty: false,
+            relations_dirty: false,
+        }
     }
 
     pub(crate) fn from_snapshot(snapshot: &[u8]) -> Result<Self, String> {
@@ -157,7 +227,21 @@ impl LocalDatabase {
         }
         Ok(Self {
             glue: Glue::new(storage),
+            access_dirty: false,
+            relations_dirty: false,
         })
+    }
+
+    pub(crate) fn take_access_dirty(&mut self) -> (bool, bool) {
+        let state = (self.access_dirty, self.relations_dirty);
+        self.access_dirty = false;
+        self.relations_dirty = false;
+        state
+    }
+
+    pub(crate) fn mark_reset_dirty(&mut self) {
+        self.access_dirty = true;
+        self.relations_dirty = true;
     }
 
     pub(crate) fn snapshot(&self) -> Result<Vec<u8>, String> {
@@ -321,6 +405,7 @@ impl LocalDatabase {
                 ],
             )
             .map_err(|error| error.to_string())?;
+        self.access_dirty = true;
         Ok(())
     }
 
@@ -338,6 +423,7 @@ impl LocalDatabase {
         self.glue
             .execute("DELETE FROM documents")
             .map_err(|error| error.to_string())?;
+        self.access_dirty = true;
         self.upsert_documents(documents)
     }
 
@@ -345,6 +431,7 @@ impl LocalDatabase {
         self.glue
             .execute_with_params("DELETE FROM documents WHERE id = $1", gluesql::params![id])
             .map_err(|error| error.to_string())?;
+        self.access_dirty = true;
         Ok(())
     }
 
@@ -429,6 +516,8 @@ impl LocalDatabase {
                 )
                 .map_err(|error| error.to_string())?;
         }
+        self.access_dirty = true;
+        self.relations_dirty = true;
         Ok(())
     }
 
@@ -511,6 +600,8 @@ impl LocalDatabase {
         self.glue
             .execute("DELETE FROM relations")
             .map_err(|error| error.to_string())?;
+        self.access_dirty = true;
+        self.relations_dirty = true;
         // Bulk snapshot replacement intentionally allows later rows in the
         // batch to supersede earlier duplicate tuples (for example stale cached
         // owner rows followed by post-transfer `[userA:editor, userB:owner]`).
@@ -814,6 +905,748 @@ impl LocalDatabase {
         })
     }
 
+    pub(crate) fn users(&mut self) -> Result<Vec<DirectoryUser>, String> {
+        let rows = self.select_rows(
+            "SELECT id, username, groups_json, first_name, last_name, avatar_url \
+             FROM users ORDER BY username, id",
+        )?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let groups_json = row
+                    .get(2)
+                    .and_then(text)
+                    .unwrap_or_else(|| "[]".to_string());
+                let groups = serde_json::from_str::<Vec<String>>(&groups_json).unwrap_or_default();
+                Some(DirectoryUser {
+                    id: text(row.first()?)?,
+                    username: row.get(1).and_then(text).unwrap_or_default(),
+                    groups,
+                    first_name: row.get(3).and_then(text),
+                    last_name: row.get(4).and_then(text),
+                    avatar_url: row.get(5).and_then(text),
+                })
+            })
+            .collect())
+    }
+
+    pub(crate) fn replace_users(&mut self, users: Vec<DirectoryUserInput>) -> Result<(), String> {
+        self.glue
+            .execute("DELETE FROM users")
+            .map_err(|error| error.to_string())?;
+        for user in users {
+            let groups_json =
+                serde_json::to_string(&user.groups).unwrap_or_else(|_| "[]".to_string());
+            self.glue
+                .execute_with_params(
+                    "DELETE FROM users WHERE id = $1",
+                    gluesql::params![user.id.clone()],
+                )
+                .map_err(|error| error.to_string())?;
+            self.glue
+                .execute_with_params(
+                    "INSERT INTO users (id, username, groups_json, first_name, last_name, avatar_url) \
+                     VALUES ($1, $2, $3, $4, $5, $6)",
+                    gluesql::params![
+                        user.id,
+                        user.username,
+                        groups_json,
+                        user.first_name,
+                        user.last_name,
+                        user.avatar_url
+                    ],
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn groups(&mut self) -> Result<Vec<GroupSummary>, String> {
+        let rows = self.select_rows("SELECT name, builtin FROM groups")?;
+        let mut groups: Vec<GroupSummary> = rows
+            .into_iter()
+            .filter_map(|row| {
+                Some(GroupSummary {
+                    name: text(row.first()?)?,
+                    builtin: row.get(1).and_then(text).as_deref() == Some("1"),
+                })
+            })
+            .collect();
+        groups.sort_by(|left, right| {
+            let rank = |name: &str| match name {
+                "admin" => 0_u8,
+                "member" => 1_u8,
+                _ => 2_u8,
+            };
+            rank(&left.name)
+                .cmp(&rank(&right.name))
+                .then_with(|| left.name.cmp(&right.name))
+        });
+        Ok(groups)
+    }
+
+    pub(crate) fn replace_groups(&mut self, groups: Vec<GroupSummaryInput>) -> Result<(), String> {
+        self.glue
+            .execute("DELETE FROM groups")
+            .map_err(|error| error.to_string())?;
+        for group in groups {
+            let builtin = if group.builtin { "1" } else { "0" };
+            self.glue
+                .execute_with_params(
+                    "DELETE FROM groups WHERE name = $1",
+                    gluesql::params![group.name.clone()],
+                )
+                .map_err(|error| error.to_string())?;
+            self.glue
+                .execute_with_params(
+                    "INSERT INTO groups (name, builtin) VALUES ($1, $2)",
+                    gluesql::params![group.name, builtin],
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn read_singleton(&mut self, key: &str) -> Result<Option<String>, String> {
+        let rows = self.select_rows("SELECT key, payload FROM singleton_cache")?;
+        Ok(rows.into_iter().find_map(|row| {
+            if row.first().and_then(text).as_deref() == Some(key) {
+                row.get(1).and_then(text)
+            } else {
+                None
+            }
+        }))
+    }
+
+    fn write_singleton(&mut self, key: &str, payload: &str) -> Result<(), String> {
+        self.glue
+            .execute_with_params(
+                "DELETE FROM singleton_cache WHERE key = $1",
+                gluesql::params![key],
+            )
+            .map_err(|error| error.to_string())?;
+        self.glue
+            .execute_with_params(
+                "INSERT INTO singleton_cache (key, payload) VALUES ($1, $2)",
+                gluesql::params![key, payload],
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    fn delete_singleton(&mut self, key: &str) -> Result<(), String> {
+        self.glue
+            .execute_with_params(
+                "DELETE FROM singleton_cache WHERE key = $1",
+                gluesql::params![key],
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    pub(crate) fn theme_catalog(&mut self) -> Result<ThemeCatalog, String> {
+        let Some(raw) = self.read_singleton(CACHE_KEY_THEME_CATALOG)? else {
+            return Ok(default_theme_catalog());
+        };
+        Ok(serde_json::from_str(&raw).unwrap_or_else(|_| default_theme_catalog()))
+    }
+
+    pub(crate) fn set_theme_catalog(
+        &mut self,
+        workspace_default_id: Option<String>,
+        themes_json: String,
+    ) -> Result<(), String> {
+        let catalog = ThemeCatalog {
+            workspace_default_id,
+            themes_json,
+        };
+        let payload = serde_json::to_string(&catalog).map_err(|error| error.to_string())?;
+        self.write_singleton(CACHE_KEY_THEME_CATALOG, &payload)
+    }
+
+    pub(crate) fn my_appearance(&mut self) -> Result<UserAppearance, String> {
+        let Some(raw) = self.read_singleton(CACHE_KEY_MY_APPEARANCE)? else {
+            return Ok(default_user_appearance());
+        };
+        Ok(serde_json::from_str(&raw).unwrap_or_else(|_| default_user_appearance()))
+    }
+
+    pub(crate) fn set_my_appearance(&mut self, appearance: &UserAppearance) -> Result<(), String> {
+        let payload = serde_json::to_string(appearance).map_err(|error| error.to_string())?;
+        self.write_singleton(CACHE_KEY_MY_APPEARANCE, &payload)
+    }
+
+    pub(crate) fn clear_private_caches(
+        &mut self,
+        clear_theme_catalog: bool,
+        keep_public_document_ids: &HashSet<String>,
+    ) -> Result<(), String> {
+        for sql in [
+            "DELETE FROM uploaded_blobs",
+            "DELETE FROM users",
+            "DELETE FROM groups",
+            "DELETE FROM document_activities",
+            "DELETE FROM user_activity_pages",
+            "DELETE FROM user_document_pages",
+        ] {
+            self.glue.execute(sql).map_err(|error| error.to_string())?;
+        }
+        self.delete_singleton(CACHE_KEY_MY_APPEARANCE)?;
+        self.delete_singleton(CACHE_KEY_PLUGIN_CATALOG)?;
+        if clear_theme_catalog {
+            self.delete_singleton(CACHE_KEY_THEME_CATALOG)?;
+        }
+        let keep: HashSet<String> = keep_public_document_ids
+            .iter()
+            .map(|id| canonical_document_id(id))
+            .collect();
+        let rows = self.select_rows("SELECT document_id FROM document_automations")?;
+        for row in rows {
+            if let Some(doc_id) = row.first().and_then(text)
+                && !keep.contains(&canonical_document_id(&doc_id))
+            {
+                self.glue
+                    .execute_with_params(
+                        "DELETE FROM document_automations WHERE document_id = $1",
+                        gluesql::params![doc_id],
+                    )
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn update_my_appearance(
+        &mut self,
+        patch_json: &str,
+    ) -> Result<UserAppearance, String> {
+        let parsed: JsonValue = serde_json::from_str(patch_json)
+            .map_err(|error| format!("Invalid appearance patch JSON: {error}"))?;
+        let Some(patch) = parsed.as_object() else {
+            return Err("Appearance patch must be a JSON object".to_string());
+        };
+        let mut current = self.my_appearance()?;
+        if let Some(selection) = patch.get("theme_selection")
+            && !selection.is_null()
+        {
+            let Some(selection) = selection.as_str() else {
+                return Err("Invalid theme_selection".to_string());
+            };
+            if !matches!(selection, "default" | "installed" | "custom") {
+                return Err("Invalid theme_selection".to_string());
+            }
+            current.theme_selection = selection.to_string();
+        }
+        if let Some(installation_id) = patch.get("theme_installation_id")
+            && !installation_id.is_null()
+        {
+            if let Some(id) = installation_id.as_str() {
+                current.theme_installation_id = Some(id.to_string());
+            } else {
+                return Err("Invalid theme_installation_id".to_string());
+            }
+        }
+        if current.theme_selection != "installed" {
+            current.theme_installation_id = None;
+        }
+        if let Some(options) = patch.get("theme_options")
+            && !options.is_null()
+        {
+            if !options.is_object() {
+                return Err("Invalid theme_options".to_string());
+            }
+            current.theme_options_json =
+                serde_json::to_string(options).map_err(|error| error.to_string())?;
+        }
+        if let Some(custom_theme) = patch.get("custom_theme") {
+            if custom_theme.is_null() {
+                current.custom_theme_json = None;
+            } else if custom_theme.is_object() {
+                current.custom_theme_json =
+                    Some(serde_json::to_string(custom_theme).map_err(|error| error.to_string())?);
+            } else {
+                return Err("Invalid custom_theme".to_string());
+            }
+        }
+        self.set_my_appearance(&current)?;
+        Ok(current)
+    }
+
+    pub(crate) fn plugin_catalog(&mut self) -> Result<PluginCatalog, String> {
+        let Some(raw) = self.read_singleton(CACHE_KEY_PLUGIN_CATALOG)? else {
+            return Ok(default_plugin_catalog());
+        };
+        Ok(serde_json::from_str(&raw).unwrap_or_else(|_| default_plugin_catalog()))
+    }
+
+    pub(crate) fn set_plugin_catalog(&mut self, plugins_json: String) -> Result<(), String> {
+        let catalog = PluginCatalog { plugins_json };
+        let payload = serde_json::to_string(&catalog).map_err(|error| error.to_string())?;
+        self.write_singleton(CACHE_KEY_PLUGIN_CATALOG, &payload)
+    }
+
+    pub(crate) fn document_automations(
+        &mut self,
+        document_id: &str,
+    ) -> Result<Vec<DocumentAutomationStatus>, String> {
+        let id = canonical_document_id(document_id);
+        let rows = self.select_rows("SELECT document_id, payload FROM document_automations")?;
+        let raw = rows.into_iter().find_map(|row| {
+            if row.first().and_then(text).as_deref() == Some(id.as_str()) {
+                row.get(1).and_then(text)
+            } else {
+                None
+            }
+        });
+        let Some(raw) = raw else {
+            return Ok(Vec::new());
+        };
+        Ok(serde_json::from_str(&raw).unwrap_or_default())
+    }
+
+    pub(crate) fn set_document_automations(
+        &mut self,
+        document_id: &str,
+        statuses_json: &str,
+    ) -> Result<(), String> {
+        let id = canonical_document_id(document_id);
+        // Validate that the payload decodes cleanly to our shared DTO list.
+        let statuses: Vec<DocumentAutomationStatus> = serde_json::from_str(statuses_json)
+            .map_err(|error| format!("Invalid automation status JSON: {error}"))?;
+        let normalized = serde_json::to_string(&statuses).map_err(|error| error.to_string())?;
+        self.glue
+            .execute_with_params(
+                "DELETE FROM document_automations WHERE document_id = $1",
+                gluesql::params![id.clone()],
+            )
+            .map_err(|error| error.to_string())?;
+        self.glue
+            .execute_with_params(
+                "INSERT INTO document_automations (document_id, payload) VALUES ($1, $2)",
+                gluesql::params![id, normalized],
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    pub(crate) fn document_activity(
+        &mut self,
+        document_id: &str,
+    ) -> Result<DocumentActivity, String> {
+        let id = canonical_document_id(document_id);
+        let rows = self.select_rows("SELECT document_id, payload FROM document_activities")?;
+        let raw = rows.into_iter().find_map(|row| {
+            if row.first().and_then(text).as_deref() == Some(id.as_str()) {
+                row.get(1).and_then(text)
+            } else {
+                None
+            }
+        });
+        let Some(raw) = raw else {
+            return Err("Document activity is not cached offline.".to_string());
+        };
+        serde_json::from_str(&raw)
+            .map_err(|_| "Document activity is not cached offline.".to_string())
+    }
+
+    pub(crate) fn set_document_activity(
+        &mut self,
+        document_id: &str,
+        activity_json: &str,
+    ) -> Result<(), String> {
+        let id = canonical_document_id(document_id);
+        let activity: DocumentActivity = serde_json::from_str(activity_json)
+            .map_err(|error| format!("Invalid document activity JSON: {error}"))?;
+        let normalized = serde_json::to_string(&activity).map_err(|error| error.to_string())?;
+        self.glue
+            .execute_with_params(
+                "DELETE FROM document_activities WHERE document_id = $1",
+                gluesql::params![id.clone()],
+            )
+            .map_err(|error| error.to_string())?;
+        self.glue
+            .execute_with_params(
+                "INSERT INTO document_activities (document_id, payload) VALUES ($1, $2)",
+                gluesql::params![id, normalized],
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    pub(crate) fn user_activity(
+        &mut self,
+        user_id: &str,
+        before: Option<&str>,
+        limit: usize,
+    ) -> Result<UserActivityPage, String> {
+        let cursor_key = before.unwrap_or("");
+        let rows =
+            self.select_rows("SELECT user_id, cursor_key, payload FROM user_activity_pages")?;
+        let raw = rows.into_iter().find_map(|row| {
+            if row.first().and_then(text).as_deref() == Some(user_id)
+                && row.get(1).and_then(text).as_deref() == Some(cursor_key)
+            {
+                row.get(2).and_then(text)
+            } else {
+                None
+            }
+        });
+        let Some(raw) = raw else {
+            return Err(if before.is_some() {
+                "Older activity pages are not cached offline.".to_string()
+            } else {
+                "This profile is not cached offline.".to_string()
+            });
+        };
+        let mut page: UserActivityPage = serde_json::from_str(&raw)
+            .map_err(|_| "This profile is not cached offline.".to_string())?;
+        if limit > 0 && page.items.len() > limit {
+            page.items.truncate(limit);
+            page.next_cursor = None;
+        }
+        Ok(page)
+    }
+
+    pub(crate) fn set_user_activity_page(
+        &mut self,
+        user_id: &str,
+        before: Option<&str>,
+        page_json: &str,
+    ) -> Result<(), String> {
+        let page: UserActivityPage = serde_json::from_str(page_json)
+            .map_err(|error| format!("Invalid user activity page JSON: {error}"))?;
+        let normalized = serde_json::to_string(&page).map_err(|error| error.to_string())?;
+        let cursor_key = before.unwrap_or("");
+        if before.is_none() {
+            self.glue
+                .execute_with_params(
+                    "DELETE FROM user_activity_pages WHERE user_id = $1",
+                    gluesql::params![user_id],
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        let key = format!("{user_id}|{cursor_key}");
+        self.glue
+            .execute_with_params(
+                "DELETE FROM user_activity_pages WHERE key = $1",
+                gluesql::params![key.clone()],
+            )
+            .map_err(|error| error.to_string())?;
+        self.glue
+            .execute_with_params(
+                "INSERT INTO user_activity_pages (key, user_id, cursor_key, payload) \
+                 VALUES ($1, $2, $3, $4)",
+                gluesql::params![key, user_id, cursor_key, normalized],
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    pub(crate) fn user_documents(
+        &mut self,
+        user_id: &str,
+        before: Option<&str>,
+        limit: usize,
+    ) -> Result<DocumentPage, String> {
+        let cursor_key = before.unwrap_or("");
+        let rows =
+            self.select_rows("SELECT user_id, cursor_key, payload FROM user_document_pages")?;
+        let raw = rows.into_iter().find_map(|row| {
+            if row.first().and_then(text).as_deref() == Some(user_id)
+                && row.get(1).and_then(text).as_deref() == Some(cursor_key)
+            {
+                row.get(2).and_then(text)
+            } else {
+                None
+            }
+        });
+        let Some(raw) = raw else {
+            return Err(if before.is_some() {
+                "Older created-page lists are not cached offline.".to_string()
+            } else {
+                "This profile is not cached offline.".to_string()
+            });
+        };
+        let mut page: DocumentPage = serde_json::from_str(&raw)
+            .map_err(|_| "This profile is not cached offline.".to_string())?;
+        if limit > 0 && page.items.len() > limit {
+            page.items.truncate(limit);
+            page.next_cursor = None;
+        }
+        Ok(page)
+    }
+
+    pub(crate) fn set_user_documents_page(
+        &mut self,
+        user_id: &str,
+        before: Option<&str>,
+        page_json: &str,
+    ) -> Result<(), String> {
+        let page: DocumentPage = serde_json::from_str(page_json)
+            .map_err(|error| format!("Invalid user documents page JSON: {error}"))?;
+        let normalized = serde_json::to_string(&page).map_err(|error| error.to_string())?;
+        let cursor_key = before.unwrap_or("");
+        if before.is_none() {
+            self.glue
+                .execute_with_params(
+                    "DELETE FROM user_document_pages WHERE user_id = $1",
+                    gluesql::params![user_id],
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        let key = format!("{user_id}|{cursor_key}");
+        self.glue
+            .execute_with_params(
+                "DELETE FROM user_document_pages WHERE key = $1",
+                gluesql::params![key.clone()],
+            )
+            .map_err(|error| error.to_string())?;
+        self.glue
+            .execute_with_params(
+                "INSERT INTO user_document_pages (key, user_id, cursor_key, payload) \
+                 VALUES ($1, $2, $3, $4)",
+                gluesql::params![key, user_id, cursor_key, normalized],
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    pub(crate) fn update_document_properties(
+        &mut self,
+        id: &str,
+        properties_json: &str,
+    ) -> Result<Document, String> {
+        let parsed: JsonValue = serde_json::from_str(properties_json)
+            .map_err(|error| format!("Invalid properties JSON: {error}"))?;
+        let Some(mut updates) = parsed.as_object().cloned() else {
+            return Err("Properties must be a JSON object".to_string());
+        };
+        if updates.is_empty() {
+            return Err("At least one property is required".to_string());
+        }
+        if updates.keys().any(|key| key.trim().is_empty()) {
+            return Err("Property names must not be empty".to_string());
+        }
+        if let Some(folder_value) = updates.get("folder").filter(|value| !value.is_null()) {
+            let Some(normalized) = folder_value.as_str().and_then(normalize_folder_key) else {
+                return Err("Invalid folder key".to_string());
+            };
+            updates.insert("folder".to_string(), JsonValue::from(normalized));
+        }
+        let canonical = canonical_document_id(id);
+        let Some(existing) = self.document(&canonical)? else {
+            return Err("Not found".to_string());
+        };
+        if existing.deleted_at.is_some() {
+            return Err("Not found".to_string());
+        }
+        let mut merged = match serde_json::from_str::<JsonValue>(&existing.properties) {
+            Ok(JsonValue::Object(map)) => map,
+            _ => serde_json::Map::new(),
+        };
+        for (key, value) in updates {
+            merged.insert(key, value);
+        }
+        let next_properties = JsonValue::Object(merged).to_string();
+        let next_input = DocumentInput {
+            id: existing.id.clone(),
+            created_at: existing.created_at.clone(),
+            updated_at: existing.updated_at.clone(),
+            deleted_at: existing.deleted_at,
+            deleted_by: existing.deleted_by,
+            properties: next_properties.clone(),
+        };
+        self.upsert_document(next_input)?;
+        Ok(Document::from_parts(
+            existing.id,
+            existing.created_at,
+            existing.updated_at,
+            None,
+            None,
+            next_properties,
+        ))
+    }
+
+    pub(crate) fn add_blob_reference(
+        &mut self,
+        blob_id: &str,
+        document_id: &str,
+    ) -> Result<(), String> {
+        let canonical_blob = canonical_document_id(blob_id);
+        let canonical_doc = canonical_document_id(document_id);
+        let Some(existing) = self.document(&canonical_blob)? else {
+            return Ok(());
+        };
+        let Ok(JsonValue::Object(mut props)) =
+            serde_json::from_str::<JsonValue>(&existing.properties)
+        else {
+            return Ok(());
+        };
+        if props.get("content_type").and_then(JsonValue::as_str) != Some(BLOB_CONTENT_TYPE) {
+            return Ok(());
+        }
+        let mut referrers: Vec<String> = props
+            .get("referrers")
+            .and_then(JsonValue::as_array)
+            .map_or_default(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(canonical_document_id))
+                    .collect()
+            });
+        if referrers.iter().any(|entry| entry == &canonical_doc) {
+            return Ok(());
+        }
+        if referrers.len() >= MAX_BLOB_REFERRERS {
+            return Err(format!(
+                "A file can be used by at most {MAX_BLOB_REFERRERS} documents"
+            ));
+        }
+        referrers.push(canonical_doc);
+        props.insert("referrers".to_string(), json!(referrers));
+        self.upsert_document(DocumentInput {
+            id: existing.id,
+            created_at: existing.created_at,
+            updated_at: existing.updated_at,
+            deleted_at: existing.deleted_at,
+            deleted_by: existing.deleted_by,
+            properties: JsonValue::Object(props).to_string(),
+        })
+    }
+
+    pub(crate) fn prune_caches(
+        &mut self,
+        keep_document_ids: Option<&HashSet<String>>,
+        deleted_user_ids: &HashSet<String>,
+    ) -> Result<(), String> {
+        let canonical_keep = keep_document_ids.map(|keep| {
+            keep.iter()
+                .map(|id| canonical_document_id(id))
+                .collect::<HashSet<_>>()
+        });
+        if let Some(keep) = canonical_keep.as_ref() {
+            for table in ["document_automations", "document_activities"] {
+                let rows = self.select_rows(&format!("SELECT document_id FROM {table}"))?;
+                for row in rows {
+                    if let Some(doc_id) = row.first().and_then(text)
+                        && !keep.contains(&canonical_document_id(&doc_id))
+                    {
+                        self.glue
+                            .execute_with_params(
+                                format!("DELETE FROM {table} WHERE document_id = $1"),
+                                gluesql::params![doc_id],
+                            )
+                            .map_err(|error| error.to_string())?;
+                    }
+                }
+            }
+        }
+        if !deleted_user_ids.is_empty() {
+            for user_id in deleted_user_ids {
+                for sql in [
+                    "DELETE FROM uploaded_blobs WHERE owner_id = $1",
+                    "DELETE FROM users WHERE id = $1",
+                    "DELETE FROM relations WHERE subject_id = $1",
+                    "DELETE FROM user_activity_pages WHERE user_id = $1",
+                    "DELETE FROM user_document_pages WHERE user_id = $1",
+                ] {
+                    self.glue
+                        .execute_with_params(sql, gluesql::params![user_id.as_str()])
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            self.access_dirty = true;
+            self.relations_dirty = true;
+            // FR-MEMBER-005: clear cached usernames for soft-deleted users in
+            // document_activities, matching server `resolve_activity_person`.
+            let activity_rows =
+                self.select_rows("SELECT document_id, payload FROM document_activities")?;
+            for row in activity_rows {
+                let (Some(doc_id), Some(payload)) =
+                    (row.first().and_then(text), row.get(1).and_then(text))
+                else {
+                    continue;
+                };
+                if let Ok(mut activity) = serde_json::from_str::<DocumentActivity>(&payload) {
+                    let mut changed = false;
+                    for person in [
+                        &mut activity.author,
+                        &mut activity.last_editor,
+                        &mut activity.deleted_by,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        if deleted_user_ids.contains(&person.id) && person.username.is_some() {
+                            person.username = None;
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        let next_payload =
+                            serde_json::to_string(&activity).map_err(|error| error.to_string())?;
+                        self.glue
+                            .execute_with_params(
+                                "UPDATE document_activities SET payload = $1 WHERE document_id = $2",
+                                gluesql::params![next_payload, doc_id],
+                            )
+                            .map_err(|error| error.to_string())?;
+                    }
+                }
+            }
+        }
+        if let Some(keep) = canonical_keep.as_ref() {
+            let activity_rows = self
+                .select_rows("SELECT key, user_id, cursor_key, payload FROM user_activity_pages")?;
+            for row in activity_rows {
+                let (Some(key), Some(payload)) =
+                    (row.first().and_then(text), row.get(3).and_then(text))
+                else {
+                    continue;
+                };
+                if let Ok(mut page) = serde_json::from_str::<UserActivityPage>(&payload) {
+                    let before_len = page.items.len();
+                    page.items
+                        .retain(|entry| keep.contains(&canonical_document_id(&entry.document.id)));
+                    if page.items.len() != before_len {
+                        let next_payload =
+                            serde_json::to_string(&page).map_err(|error| error.to_string())?;
+                        self.glue
+                            .execute_with_params(
+                                "UPDATE user_activity_pages SET payload = $1 WHERE key = $2",
+                                gluesql::params![next_payload, key],
+                            )
+                            .map_err(|error| error.to_string())?;
+                    }
+                }
+            }
+            let document_rows = self
+                .select_rows("SELECT key, user_id, cursor_key, payload FROM user_document_pages")?;
+            for row in document_rows {
+                let (Some(key), Some(payload)) =
+                    (row.first().and_then(text), row.get(3).and_then(text))
+                else {
+                    continue;
+                };
+                if let Ok(mut page) = serde_json::from_str::<DocumentPage>(&payload) {
+                    let before_len = page.items.len();
+                    page.items
+                        .retain(|doc| keep.contains(&canonical_document_id(&doc.id)));
+                    if page.items.len() != before_len {
+                        let next_payload =
+                            serde_json::to_string(&page).map_err(|error| error.to_string())?;
+                        self.glue
+                            .execute_with_params(
+                                "UPDATE user_document_pages SET payload = $1 WHERE key = $2",
+                                gluesql::params![next_payload, key],
+                            )
+                            .map_err(|error| error.to_string())?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
     fn select_rows(&mut self, sql: &str) -> Result<Vec<Vec<Value>>, String> {
         let payloads = self.glue.execute(sql).map_err(|error| error.to_string())?;
         let mut rows = Vec::new();

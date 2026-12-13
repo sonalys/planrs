@@ -50,6 +50,7 @@ import {
 } from '@/lib/app/core/auth.svelte'
 import {
   connectionState,
+  flushWorkspaceQueues,
   handleBrowserOffline,
   handleBrowserOnline,
   refreshPendingSyncCount,
@@ -79,7 +80,6 @@ import {
   refreshCollaborationIdentity,
 } from '@/lib/app/page/pageDocument.svelte'
 import {
-  flushQueuedProperties,
   handlePropertyPointerDown,
   pagePropertiesState,
   pagePropertyKey,
@@ -219,7 +219,6 @@ export function registerAppLifecycle(): () => void {
         syncReferences()
       }
     },
-    flushQueuedProperties: () => flushQueuedProperties(),
     syncPageTitleDraft: (title) => {
       if (!pageTitleState.titleEditing) pageTitleState.titleDraft.value = title
     },
@@ -550,7 +549,7 @@ export function startApp() {
       } finally {
         authState.booting = false
       }
-      if (fresh) void flushQueuedProperties()
+      if (fresh) void flushWorkspaceQueues()
       return
     }
 
@@ -576,7 +575,7 @@ export function startApp() {
       refreshCollaborationIdentity()
       await Promise.all([refreshAccessRelations(), wasmReady])
       rebuildAccessControl()
-      await flushQueuedProperties()
+      await flushWorkspaceQueues()
       await loadWorkspace()
     } catch (error) {
       await Promise.all([wasmReady, methodsRequest])

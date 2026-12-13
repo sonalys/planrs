@@ -1,5 +1,4 @@
 import { pruneWorkspaceCaches } from '@/lib/api/cleanup'
-import { graphqlUsers } from '@/lib/api/graphql'
 import {
   cacheJson,
   readJson,
@@ -27,7 +26,11 @@ import {
   saveLocalAuth,
   updateLocalAuthIdentity,
 } from '@/lib/app/core/auth.svelte'
-import { connectionState } from '@/lib/app/core/connection.svelte'
+import {
+  connectionState,
+  flushWorkspaceQueues,
+  workspace,
+} from '@/lib/app/core/connection.svelte'
 import {
   documentsState,
   fetchAllPages,
@@ -49,7 +52,6 @@ import {
   closeSelectedPage,
   refreshCollaborationIdentity,
 } from '@/lib/app/page/pageDocument.svelte'
-import { flushQueuedProperties } from '@/lib/app/page/pageProperties.svelte'
 import { refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
 import { loadThemes } from '@/lib/app/core/theme.svelte'
 import { currentRouteHash, routingState } from '@/lib/app/core/routing.svelte'
@@ -100,11 +102,15 @@ export async function loadPublicWorkspace(): Promise<void> {
 
 export async function refreshUserDirectory(): Promise<void> {
   try {
-    const users = await graphqlUsers()
+    const [users, groups] = await Promise.all([
+      workspace.listUsers(),
+      workspace.listGroups(),
+    ])
+    membersState.managedUsers = users
     membersState.userDirectory = users
-    cacheJson('users', users)
+    membersState.groups = groups
   } catch {
-    // Keep the cached directory so offline mentions still resolve.
+    // Keep the cached directory so offline mentions and share still resolve.
   }
 }
 
@@ -356,6 +362,7 @@ export function resetDeviceStateForSetup(): void {
   offlineState.offlineCacheConfigured = false
   membersState.managedUsers = []
   membersState.userDirectory = []
+  membersState.groups = []
   settingsState.settingsOpen = false
   rebuildAccessControl()
   if (location.hash !== '' && location.hash !== '#/') {
@@ -387,6 +394,6 @@ export async function finishSignIn(
   updateLocalAuthIdentity()
   refreshCollaborationIdentity()
   await refreshAccessRelations(true)
-  await flushQueuedProperties()
+  await flushWorkspaceQueues()
   await loadWorkspace()
 }

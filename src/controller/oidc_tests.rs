@@ -889,26 +889,16 @@ async fn a_linked_identity_returns_to_its_account_and_the_provider_keeps_the_pro
         entry,
         json!({ "id": ada.id.to_string(), "firstName": "Augusta", "lastName": "King", "avatarUrl": null })
     );
-    let listed = Harness::json(harness.get("/api/users", Some(&root_session)).await).await;
-    let listed = listed
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|user| user["id"] == ada.id.to_string())
-        .cloned()
-        .unwrap();
-    assert_eq!(listed["first_name"], "Augusta");
-    assert_eq!(listed["last_name"], "King");
-    assert_eq!(listed["avatar_url"], Value::Null);
-    let root_entry = Harness::json(harness.get("/api/users", Some(&root_session)).await).await;
-    let root_entry = root_entry
+    let root_entry = directory["data"]["users"]
         .as_array()
         .unwrap()
         .iter()
         .find(|user| user["id"] == root.id.to_string())
         .cloned()
         .unwrap();
-    assert_eq!(root_entry["first_name"], Value::Null);
+    assert_eq!(root_entry["firstName"], Value::Null);
+    assert_eq!(root_entry["lastName"], Value::Null);
+    assert_eq!(root_entry["avatarUrl"], Value::Null);
 }
 
 // FR-OIDC-022
@@ -1741,14 +1731,20 @@ async fn synced_groups_drive_rebac_admin_and_multi_group_document_access() {
     assert!(!can_write(&session, direct_design_doc).await.0);
     assert!(can_read(&session, workspace_doc).await);
     assert!(!can_write(&session, workspace_doc).await.0);
-    assert_eq!(
-        harness.get("/api/users", Some(&session)).await.status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        harness.get("/api/groups", Some(&session)).await.status(),
-        StatusCode::FORBIDDEN
-    );
+    let can_admin = async |session: &str| {
+        let response = harness
+            .post_json(
+                "/api/graphql",
+                &json!({ "query": "{ invitations { id } }" }),
+                Some(session),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = Harness::json(response).await;
+        body["data"]["invitations"].is_array()
+            && body["errors"].as_array().is_none_or(Vec::is_empty)
+    };
+    assert!(!can_admin(&session).await);
 
     // Explicit admin map plus Engineering grants workspace administration
     // (including workspace-folder write) and retains engineering access while
@@ -1765,14 +1761,7 @@ async fn synced_groups_drive_rebac_admin_and_multi_group_document_access() {
         harness.me(&session).await["groups"],
         json!(["admin", "engineering"])
     );
-    assert_eq!(
-        harness.get("/api/users", Some(&session)).await.status(),
-        StatusCode::OK
-    );
-    assert_eq!(
-        harness.get("/api/groups", Some(&session)).await.status(),
-        StatusCode::OK
-    );
+    assert!(can_admin(&session).await);
     assert!(can_read(&session, workspace_doc).await);
     let (ok, body) = can_write(&session, workspace_doc).await;
     assert!(ok, "admin group must allow workspace folder write: {body}");
@@ -1791,10 +1780,7 @@ async fn synced_groups_drive_rebac_admin_and_multi_group_document_access() {
         .await
         .assert_signed_in();
     assert_eq!(harness.me(&session).await["groups"], json!(["design"]));
-    assert_eq!(
-        harness.get("/api/users", Some(&session)).await.status(),
-        StatusCode::FORBIDDEN
-    );
+    assert!(!can_admin(&session).await);
     assert!(!can_write(&session, workspace_doc).await.0);
     assert!(!can_write(&session, eng_doc).await.0);
     assert!(can_read(&session, design_doc).await);
@@ -1827,10 +1813,18 @@ async fn initial_sso_admin_syncs_claim_groups_while_keeping_admin() {
     let groups = harness.groups().await;
     assert!(groups.contains(&"design".to_string()));
     assert!(groups.contains(&"engineering".to_string()));
-    assert_eq!(
-        harness.get("/api/users", Some(&session)).await.status(),
-        StatusCode::OK
-    );
+    let admin_check = Harness::json(
+        harness
+            .post_json(
+                "/api/graphql",
+                &json!({ "query": "{ invitations { id } }" }),
+                Some(&session),
+            )
+            .await,
+    )
+    .await;
+    assert!(admin_check["data"]["invitations"].is_array());
+    assert!(admin_check["errors"].as_array().is_none_or(Vec::is_empty));
 
     // Follow-up sign-in without `Admins` would leave no administrator, so
     // `FR-OIDC-035` keeps the existing groups unchanged and still signs in.
@@ -1993,7 +1987,7 @@ async fn the_same_first_sign_in_from_two_tabs_makes_one_account() {
 async fn with_password_sign_in_disabled_no_invitation_is_created() {
     let harness = Harness::start(&[("PLANRS_OIDC_DISABLE_PASSWORD_LOGIN", "true")]).await;
     let root = harness.finish_setup().await;
-    let response = super::invitations::create_invitation(
+    let response = super::graphql::execute_graphql(
         State(harness.state.clone()),
         Some(axum::extract::Extension(
             super::session::AuthenticatedUser {
@@ -2002,14 +1996,15 @@ async fn with_password_sign_in_disabled_no_invitation_is_created() {
                 groups: root.groups.clone(),
             },
         )),
-        Json(super::invitations::CreateInvitationRequest {
-            groups: Some(vec!["member".to_string()]),
-            username: None,
-            pin_username: false,
+        Json(super::graphql::GraphqlRequest {
+            query: r#"mutation { createInvitation(groups: ["member"]) { code } }"#.to_string(),
+            variables: None,
+            operation_name: None,
         }),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body = Harness::json(response).await;
+    assert_eq!(body["errors"][0]["extensions"]["code"], "FORBIDDEN");
     assert!(
         harness
             .invitations

@@ -5,9 +5,6 @@ vi.mock('@/lib/api/themes', async (importOriginal) => {
   return {
     ...actual,
     themesApi: {
-      catalog: vi.fn(),
-      getMyAppearance: vi.fn(),
-      updateMyAppearance: vi.fn(),
       installations: vi.fn(),
       indexes: vi.fn(),
       addIndex: vi.fn(),
@@ -24,7 +21,7 @@ vi.mock('@/lib/api/themes', async (importOriginal) => {
 })
 
 import { themesApi } from '@/lib/api/themes'
-import { connectionState } from '@/lib/app/core/connection.svelte'
+import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import {
   addThemeIndex,
   installTheme,
@@ -82,7 +79,7 @@ beforeEach(() => {
   themesAdminState.error = ''
   themesAdminState.notice = ''
   themesAdminState.loaded = false
-  vi.mocked(themesApi.catalog).mockResolvedValue({
+  vi.spyOn(workspace, 'themeCatalog').mockResolvedValue({
     workspace_default_id: null,
     themes: [],
   })

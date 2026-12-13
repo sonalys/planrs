@@ -3,14 +3,12 @@
     cacheBlobData,
     queuedImageStatus,
     readQueuedImage,
-    restoreMissingBlob,
     watchBlobQueue,
   } from '@/lib/api/blobQueue'
   import { blobUrl } from '@/lib/api/client'
   import { setCanvasImageFit } from '@/lib/app/canvas/canvasMediaObjects'
   import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
   import { routingState } from '@/lib/app/core/routing.svelte'
-  import { shownImage } from '@/lib/editor/shownImages'
   import type { DocumentId } from '@/lib/models/ids'
   import Icon from '@/lib/components/common/Icon.svelte'
   import ImageBlock from '@/lib/components/media/ImageBlock.svelte'
@@ -82,7 +80,7 @@
     restoreMissingBlob={(id: DocumentId) => {
       const page = routingState.selectedId
       return page
-        ? restoreMissingBlob(id, page, workspace.deviceOwner(), shownImage)
+        ? workspace.restoreMissingBlob(id, page)
         : Promise.resolve(false)
     }}
   />

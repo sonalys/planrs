@@ -6,20 +6,27 @@ import {
   clearDeviceData,
   pendingDocumentUpdateCount,
   queuedBlobCount,
+  queueAppearancePatch,
   queuePropertyPatch,
+  readAppearancePatch,
   readJson,
   readPropertyPatches,
   SIGNED_OUT_KEY,
   stopDeviceWrites,
 } from '@/lib/api/offline'
+import { setSessionEndedHandler } from '@/lib/api/sessionEnd'
 import { reconnectAccess } from '@/lib/api/socket'
 import { documentId, type UserId } from '@/lib/models/ids'
 import type { AccessRelation, WhoAmI } from '@/lib/models/types'
 import { applyAccessRelations } from './access.svelte'
 import { authState } from './auth.svelte'
-import { connectionState, workspace } from './connection.svelte'
+import {
+  connectionState,
+  countUnsentChanges,
+  flushWorkspaceQueues,
+  workspace,
+} from './connection.svelte'
 import { dialogsState } from './dialogs.svelte'
-import { flushQueuedProperties } from '@/lib/app/page/pageProperties.svelte'
 import {
   adoptSignOutFromAddress,
   confirmAccountAfterReconnect,
@@ -37,7 +44,9 @@ import {
   signOutKeepingDeviceData,
   watchSignOutInOtherTabs,
 } from './session.svelte'
+import { registerCoreLifecycle } from './lifecycle'
 import {
+  resetThemeStateForSignOut,
   STORAGE_KEY as THEME_STORAGE_KEY,
   setThemePreference,
   syncThemeFromStorage,
@@ -121,9 +130,11 @@ beforeEach(async () => {
     '<meta name="color-scheme" content="light dark" />'
   setThemePreference('system')
   syncThemeFromStorage()
+  setSessionEndedHandler(() => void handleSessionEnded())
 })
 
 afterEach(() => {
+  setSessionEndedHandler(null)
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   localStorage.clear()
@@ -282,21 +293,44 @@ describe('an ended session', () => {
     expect(readJson('accessRelations', null)).toEqual([relation])
   })
 
-  // FR-SESSION-011
+  // FR-SESSION-011, FR-REL-049
   it('keeps a property patch the server refused because the session ended', async () => {
     const id = documentId('0190a000-0000-7000-8000-000000000c01')
     queuePropertyPatch(id, { done: true })
     authState.session = ada
-    vi.spyOn(workspace, 'flushDocumentMutations').mockResolvedValue(false)
-    vi.spyOn(workspace, 'updateDocumentProperties').mockRejectedValue(
-      new ApiError(401, 'Unauthorized'),
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ errors: [{ message: 'Unauthorized' }] }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      }),
     )
 
-    await flushQueuedProperties()
+    await flushWorkspaceQueues()
 
     expect(readPropertyPatches()).toEqual([
       expect.objectContaining({ id, properties: { done: true } }),
     ])
+    expect(sessionState.ended).toBe(true)
+  })
+
+  // FR-SESSION-002, FR-SESSION-011, FR-REL-044
+  it('counts and preserves a queued appearance patch when the session ends', async () => {
+    queueAppearancePatch({ theme_selection: 'installed' })
+    authState.session = ada
+    expect(await countUnsentChanges()).toBe(1)
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ errors: [{ message: 'Unauthorized' }] }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+
+    await flushWorkspaceQueues()
+
+    expect(readAppearancePatch()?.patch).toEqual({
+      theme_selection: 'installed',
+    })
     expect(sessionState.ended).toBe(true)
   })
 
@@ -664,7 +698,7 @@ describe("replaying the device owner's changes", () => {
     authState.session = bob
     expect(replayAllowed()).toBe(false)
 
-    expect(await flushQueuedProperties()).toBe(false)
+    expect(await flushWorkspaceQueues()).toBe(false)
     expect(await workspace.flushDocumentMutations()).toBe(false)
     expect(send).not.toHaveBeenCalled()
     expect(readPropertyPatches()).toEqual([
@@ -681,7 +715,7 @@ describe("replaying the device owner's changes", () => {
     sessionState.ended = false
     authState.session = ada
     expect(replayAllowed()).toBe(false)
-    expect(await flushQueuedProperties()).toBe(false)
+    expect(await flushWorkspaceQueues()).toBe(false)
 
     expect(await confirmSignedInAccount(ada)).toBe('proceed')
     expect(replayAllowed()).toBe(true)
@@ -803,5 +837,31 @@ describe('images queued on the device', () => {
     vi.mocked(queuedBlobCount).mockRejectedValue(new Error('IndexedDB is unavailable'))
     expect(await confirmSignedInAccount(bob)).toBe('blocked')
     expect(sessionState.otherAccount?.unsentCount).toBeNull()
+  })
+
+  // FR-SESSION-010, FR-SESSION-011, FR-REL-044: ended session with `boot.ts`-wired
+  // `onSessionClear` (`resetThemeStateForSignOut`) preserves queued appearancePatch
+  // and counts it in `sessionState.unsentCount`.
+  it('preserves queued appearance changes when a session ends with onSessionClear wired', async () => {
+    registerCoreLifecycle({
+      onSessionClear: () => {
+        resetThemeStateForSignOut()
+      },
+    })
+    queueAppearancePatch({
+      theme_selection: 'installed',
+      theme_installation_id: 't-ocean',
+    })
+    authState.session = ada
+
+    await handleSessionEnded()
+
+    expect(readAppearancePatch()?.patch).toEqual({
+      theme_selection: 'installed',
+      theme_installation_id: 't-ocean',
+    })
+    expect(sessionState.ended).toBe(true)
+    expect(sessionState.unsentCount).toBe(1)
+    expect(clearDeviceData).not.toHaveBeenCalled()
   })
 })
