@@ -204,6 +204,7 @@
   let anchoredElement: HTMLElement | null = null
   let prevAnchorCssName: string | null = null
 
+  const isControlled = $derived(open !== undefined)
   const isOpen = $derived(open ?? true)
   const usePopover = $derived(topLayer && supportsPopover())
   const effectiveInitialFocus = $derived(
@@ -735,8 +736,9 @@
   data-floating-menu-root=""
   data-floating-mode={mode}
   data-floating-placement={effectivePlacement}
-  popover={topLayer && usePopover ? popoverMode : undefined}
+  popover={topLayer && (usePopover || isControlled) ? popoverMode : undefined}
   hidden={!usePopover && !isOpen ? true : undefined}
+  style:display={!usePopover && isControlled && isOpen ? 'flex' : undefined}
   role={containerRole}
   aria-label={mode === 'menu' ? undefined : resolvedAriaLabel}
   aria-labelledby={mode === 'menu' ? undefined : ariaLabelledBy}
