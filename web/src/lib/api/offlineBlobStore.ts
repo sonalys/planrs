@@ -147,6 +147,56 @@ export function removeQueuedBlob(key: string): Promise<void> {
   return deleteRecords(BLOBS, [key])
 }
 
+/** Metadata of a locally queued upload, without retaining its byte payload. */
+export interface QueuedBlobUploadSummary {
+  id: DocumentId
+  name: string
+  media_type: string
+  size: number
+  created_at: string
+  owner: string | null
+}
+
+/**
+ * List metadata of queued uploads for `owner` without retaining their
+ * `ArrayBuffer` payloads in memory (DR-0110).
+ */
+export function listQueuedBlobUploads(
+  owner: string | null,
+): Promise<QueuedBlobUploadSummary[]> {
+  return openDatabase().then(
+    (db) =>
+      new Promise<QueuedBlobUploadSummary[]>((resolve, reject) => {
+        const transaction = db.transaction(BLOBS, 'readonly')
+        const index = transaction.objectStore(BLOBS).index(BLOBS_BY_KIND)
+        const range = IDBKeyRange.bound(['upload', ''], ['upload', '\uffff'])
+        const request = index.openCursor(range)
+        const items: QueuedBlobUploadSummary[] = []
+        request.onsuccess = () => {
+          const cursor = request.result
+          if (!cursor) {
+            resolve(items)
+            return
+          }
+          const record = cursor.value as QueuedBlobRecord
+          if (record.owner === null || record.owner === owner) {
+            items.push({
+              id: record.blob,
+              name: record.name,
+              media_type: record.media_type,
+              size: record.size,
+              created_at: new Date(record.queuedAt).toISOString(),
+              owner: record.owner,
+            })
+          }
+          cursor.continue()
+        }
+        request.onerror = () =>
+          reject(request.error ?? new Error('Offline blob queue read failed'))
+      }),
+  )
+}
+
 /** Queued image uploads and references, unsent changes (FR-IMAGE-034). */
 export function queuedBlobCount(): Promise<number> {
   return openDatabase().then(

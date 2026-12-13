@@ -124,6 +124,7 @@ async fn who_a_document_tags_is_stored_with_the_update_that_changes_it() {
                         true,
                     )),
                     relations: Vec::new(),
+                    uploaded_blob: None,
                 }],
             )
             .await
@@ -270,6 +271,7 @@ async fn who_commented_on_a_document_is_stored_with_the_update_that_changes_it()
                         properties: json!({}),
                         update: None,
                         relations: Vec::new(),
+                        uploaded_blob: None,
                     },
                     DocumentBatchEntry {
                         id: batched,
@@ -282,6 +284,7 @@ async fn who_commented_on_a_document_is_stored_with_the_update_that_changes_it()
                             true,
                         )),
                         relations: Vec::new(),
+                        uploaded_blob: None,
                     },
                 ],
             )
@@ -721,6 +724,7 @@ async fn scheduled_automations_are_projected_and_claimed_once() {
                         Some(&stamp(1440)),
                     )),
                     relations: Vec::new(),
+                    uploaded_blob: None,
                 }],
             )
             .await
@@ -1032,6 +1036,7 @@ async fn automation_traces_preserve_projections_and_strip_on_clone() {
                     properties: json!({}),
                     update: None,
                     relations: Vec::new(),
+                    uploaded_blob: None,
                 }],
             )
             .await
@@ -1384,6 +1389,7 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
                     }),
                     update: None,
                     relations: Vec::new(),
+                    uploaded_blob: None,
                 }],
             )
             .await

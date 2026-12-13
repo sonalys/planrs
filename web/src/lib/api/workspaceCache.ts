@@ -13,6 +13,8 @@ import type {
   DocumentSummary,
   HistoryEvent,
   Page,
+  UploadedBlobItem,
+  UploadedBlobsQueryOptions,
   UserActivityEntry,
   UserCommentEntry,
   UserMentionEntry,
@@ -22,6 +24,7 @@ import {
   cacheDocumentInitial,
   cacheJson,
   isUnsyncedDocument,
+  listQueuedBlobUploads,
   queueDocumentMutation,
   queueTrashMutation,
   readCachedState,
@@ -31,6 +34,7 @@ import {
   readOfflineDocumentIds,
   readTaggingDocuments,
   type DocumentMutation,
+  type QueuedBlobUploadSummary,
 } from './offline'
 import { loadedCopy } from './pageDeclaration'
 import {
@@ -46,6 +50,7 @@ import {
   workspaceCoreDocuments,
   workspaceCoreFolderRelations,
   workspaceCoreRelations,
+  workspaceCoreUploadedBlobs,
 } from './workspaceCore'
 import {
   applyRelationMutation,
@@ -194,6 +199,15 @@ export interface WorkspaceSocket {
     before: string | null,
     limit: number,
   ): Promise<Page<UserCommentEntry>>
+  /**
+   * FR-BLOB-050–052, FR-IMAGE-067–068, FR-FILE-017–018, DR-0110: list,
+   * search, and cursor-paginate uploaded blobs via GraphQL (server online,
+   * `planrs-local-graphql` offline).
+   */
+  listUploadedBlobs(
+    options?: UploadedBlobsQueryOptions,
+    ownerId?: string | null,
+  ): Promise<Page<UploadedBlobItem>>
 }
 
 export function compactFilter(filter: DocumentFilter): Record<string, string> {
@@ -978,4 +992,132 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
           : null,
     }
   }
+
+  /**
+   * FR-IMAGE-068, FR-FILE-018, DR-0110: query `uploadedBlobs` through the
+   * local WASM GraphQL engine merged with locally queued uploads on this
+   * device using exact keyset cursor continuity.
+   */
+  async listUploadedBlobs(
+    options: UploadedBlobsQueryOptions = {},
+    ownerId: string | null = null,
+  ): Promise<Page<UploadedBlobItem>> {
+    if (!ownerId) {
+      return { items: [], next_cursor: null }
+    }
+    const limit = Math.min(100, Math.max(1, Math.trunc(options.limit ?? 24)))
+    const [corePage, queued] = await Promise.all([
+      workspaceCoreUploadedBlobs({
+        ownerId,
+        q: options.q,
+        kind: options.kind,
+        before: options.before,
+        limit,
+      }).catch(
+        (): Page<UploadedBlobItem> => ({ items: [], next_cursor: null }),
+      ),
+      listQueuedBlobUploads(ownerId).catch(() => []),
+    ])
+    const cursor = documentTimeCursorParts(options.before ?? null)
+    const matchingQueued = filterMatchingQueuedBlobs(queued, options).filter(
+      (item) => !cursor || isBeforeBlobCursor(item, cursor),
+    )
+    if (matchingQueued.length === 0) return corePage
+
+    const byId = new Map<DocumentId, UploadedBlobItem>()
+    for (const item of corePage.items) byId.set(item.id, item)
+    for (const item of matchingQueued) byId.set(item.id, item)
+
+    const merged = [...byId.values()].sort(compareBlobOrderDesc)
+    const hasMore = merged.length > limit || corePage.next_cursor !== null
+    const items = merged.slice(0, limit)
+    const last = items.at(-1)
+    return {
+      items,
+      next_cursor: hasMore && last ? `${last.created_at}|${last.id}` : null,
+    }
+  }
+}
+
+/**
+ * Parse an RFC 3339 timestamp to UTC nanoseconds (preserving sub-millisecond
+ * precision from Postgres/Rust `SecondsFormat::AutoSi` cursors) so keyset
+ * comparisons match the server and WASM engines identically.
+ */
+function parseRfc3339Nanos(iso: string): bigint | null {
+  const ms = Date.parse(iso)
+  if (!Number.isFinite(ms)) return null
+  const fracMatch = /\.(\d+)(?:Z|[+-]\d{2}:\d{2})$/i.exec(iso)
+  const extraDigits = fracMatch?.[1] ? fracMatch[1].slice(3, 9).padEnd(6, '0') : '0'
+  return BigInt(Math.trunc(ms)) * 1_000_000n + BigInt(extraDigits)
+}
+
+function isBeforeBlobCursor(
+  item: { created_at: string; id: string },
+  cursor: { at: string; id: string },
+): boolean {
+  const itemNanos = parseRfc3339Nanos(item.created_at)
+  const cursorNanos = parseRfc3339Nanos(cursor.at)
+  if (itemNanos !== null && cursorNanos !== null) {
+    if (itemNanos !== cursorNanos) return itemNanos < cursorNanos
+    return item.id < cursor.id
+  }
+  if (item.created_at !== cursor.at) return item.created_at < cursor.at
+  return item.id < cursor.id
+}
+
+function compareBlobOrderDesc(
+  left: { created_at: string; id: string },
+  right: { created_at: string; id: string },
+): number {
+  const leftNanos = parseRfc3339Nanos(left.created_at) ?? 0n
+  const rightNanos = parseRfc3339Nanos(right.created_at) ?? 0n
+  if (rightNanos !== leftNanos) return rightNanos > leftNanos ? 1 : -1
+  if (right.id === left.id) return 0
+  return right.id > left.id ? 1 : -1
+}
+
+/**
+ * Filter locally queued blob uploads (`BLOBS` store) using the same kind and
+ * multi-token substring matching as `uploadedBlobs` (`FR-BLOB-051`,
+ * `FR-BLOB-052`).
+ */
+export function filterMatchingQueuedBlobs(
+  queued: readonly QueuedBlobUploadSummary[],
+  options: Pick<UploadedBlobsQueryOptions, 'q' | 'kind'>,
+): UploadedBlobItem[] {
+  const kind = options.kind ?? 'all'
+  const tokens: string[] = []
+  const trimmed = (options.q ?? '').trim()
+  if (trimmed !== '') {
+    for (const part of trimmed.split(/\s+/)) {
+      const lower = part.toLowerCase()
+      if (lower !== '' && !tokens.includes(lower)) {
+        tokens.push(lower)
+        if (tokens.length >= 5) break
+      }
+    }
+  }
+  return queued
+    .filter((entry) => {
+      if (
+        kind === 'image' &&
+        !entry.media_type.toLowerCase().startsWith('image/')
+      ) {
+        return false
+      }
+      if (tokens.length === 0) return true
+      const haystack = `${entry.name.toLowerCase()} ${entry.media_type.toLowerCase()}`
+      return tokens.every((token) => haystack.includes(token))
+    })
+    .sort(compareBlobOrderDesc)
+    .map((entry) => ({
+      id: entry.id,
+      name: entry.name === '' ? null : entry.name,
+      media_type: entry.media_type,
+      size: entry.size,
+      sha256: '',
+      created_at: entry.created_at,
+      queued: true,
+    }))
 }

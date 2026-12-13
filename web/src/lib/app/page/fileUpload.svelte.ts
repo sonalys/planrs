@@ -58,38 +58,6 @@ interface UploadedFileEntry {
   queued: boolean
 }
 
-let pickerInput: HTMLInputElement | null = null
-
-/**
- * FR-FILE-001: open the system file picker accepting any file type and
- * multiple files. Cancelling it calls nothing and cleans up the hidden input.
- */
-export function pickAnyFiles(onFiles: (files: File[]) => void): void {
-  pickerInput?.remove()
-  const input = document.createElement('input')
-  input.type = 'file'
-  input.multiple = true
-  input.hidden = true
-  input.dataset.filePicker = ''
-  const finish = (): void => {
-    input.remove()
-    if (pickerInput === input) pickerInput = null
-  }
-  input.addEventListener(
-    'change',
-    () => {
-      const files = input.files ? Array.from(input.files) : []
-      finish()
-      if (files.length > 0) onFiles(files)
-    },
-    { once: true },
-  )
-  input.addEventListener('cancel', finish, { once: true })
-  document.body.append(input)
-  pickerInput = input
-  input.click()
-}
-
 function nameLabel(name: string): string {
   const trimmed = name.trim()
   return trimmed === '' ? 'a file' : `“${trimmed}”`
@@ -159,8 +127,11 @@ function queueFailure(file: File, error: unknown): string {
 interface StoredFileBlob {
   blob: DocumentId
   name: string
+  /** Raw filename from the server or file picker (null when unnamed). */
+  rawName: string | null
   mediaType: string
   size: number
+  sha256: string
   queued: boolean
 }
 
@@ -181,14 +152,17 @@ async function storeFile(
         mediaType: uploaded.media_type,
         owner: workspace.deviceOwner?.() ?? null,
       })
+      const rawName = blobName(uploaded.name ?? file.name) || null
       return {
         blob: uploaded.id,
-        name: blobName(uploaded.name ?? file.name) || DEFAULT_FILE_NAME,
+        name: rawName ?? DEFAULT_FILE_NAME,
+        rawName,
         mediaType: uploaded.media_type || file.type || DEFAULT_MEDIA_TYPE,
         size:
           Number.isFinite(uploaded.size) && uploaded.size >= 0
             ? uploaded.size
             : file.size,
+        sha256: uploaded.sha256 ?? '',
         queued: false,
       }
     } catch (error) {
@@ -197,11 +171,14 @@ async function storeFile(
   }
   try {
     const blob = await workspace.queueBlobUpload(file, page)
+    const rawName = blobName(file.name) || null
     return {
       blob,
-      name: blobName(file.name) || DEFAULT_FILE_NAME,
+      name: rawName ?? DEFAULT_FILE_NAME,
+      rawName,
       mediaType: file.type || DEFAULT_MEDIA_TYPE,
       size: file.size,
+      sha256: '',
       queued: true,
     }
   } catch (error) {
@@ -262,6 +239,19 @@ async function uploadOneFile(
       naturalImageSize(file),
     ])
     if (typeof stored === 'string') return stored
+    if (!stored.queued) {
+      // FR-FILE-018, FR-IMAGE-068: record the uploaded file in the local GraphQL catalog.
+      void workspace.rememberUploadedBlob?.({
+        id: stored.blob,
+        name: stored.rawName,
+        media_type: stored.mediaType,
+        size: stored.size,
+        sha256: stored.sha256,
+        created_at: new Date().toISOString(),
+        owner: workspace.deviceOwner?.() ?? null,
+        ...(dims ?? {}),
+      })
+    }
     const config: FileBlockConfig = {
       blob: stored.blob,
       name: stored.name,

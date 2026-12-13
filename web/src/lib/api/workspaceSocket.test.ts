@@ -26,11 +26,16 @@ import {
 vi.mock('./graphql', () => ({ graphqlRequest: vi.fn() }))
 vi.mock('./workspaceCore', () => ({
   applyWorkspaceCoreUpdate: vi.fn(async () => {}),
+  readOwnedCachedBlob: vi.fn(async () => null),
   seedWorkspaceCore: vi.fn(async () => {}),
   workspaceCoreDocument: vi.fn(),
   workspaceCoreDocuments: vi.fn(),
   workspaceCoreFolderRelations: vi.fn(async () => []),
+  workspaceCoreReconcileUploadedBlobs: vi.fn(async () => {}),
   workspaceCoreRelations: vi.fn(async () => []),
+  workspaceCoreUploadedBlobMeta: vi.fn(async () => null),
+  workspaceCoreUploadedBlobs: vi.fn(async () => ({ items: [], next_cursor: null })),
+  workspaceCoreUpsertUploadedBlobs: vi.fn(async () => {}),
 }))
 
 import { ApiError } from './client'
@@ -54,7 +59,10 @@ import {
   seedWorkspaceCore,
   workspaceCoreDocuments,
   workspaceCoreFolderRelations,
+  workspaceCoreReconcileUploadedBlobs,
   workspaceCoreRelations,
+  workspaceCoreUploadedBlobs,
+  workspaceCoreUpsertUploadedBlobs,
 } from './workspaceCore'
 
 /*
@@ -86,6 +94,133 @@ beforeEach(() => {
   vi.mocked(workspaceCoreFolderRelations).mockResolvedValue([])
   vi.mocked(workspaceCoreRelations).mockReset()
   vi.mocked(workspaceCoreRelations).mockResolvedValue([])
+  vi.mocked(workspaceCoreUploadedBlobs).mockReset()
+  vi.mocked(workspaceCoreUploadedBlobs).mockResolvedValue({
+    items: [],
+    next_cursor: null,
+  })
+  vi.mocked(workspaceCoreUpsertUploadedBlobs).mockReset()
+  vi.mocked(workspaceCoreReconcileUploadedBlobs).mockReset()
+})
+
+describe('WorkspaceClient uploadedBlobs GraphQL routing', () => {
+  // FR-BLOB-050–052, FR-IMAGE-067–068, FR-FILE-017–018, DR-0110
+  it('queries GraphQL online, reconciles into WorkspaceCore, and falls back to local GraphQL on network error', async () => {
+    const blobId = documentId('0190a000-0000-7000-8000-0000000007f1')
+    const localBlobId = documentId('0190a000-0000-7000-8000-0000000007f2')
+    const onOffline = vi.fn()
+    const client = new WorkspaceClient({
+      isOnline: () => true,
+      deviceOwner: () => 'u-ada',
+      onOffline,
+    })
+
+    vi.mocked(graphqlRequest).mockResolvedValueOnce({
+      uploadedBlobs: {
+        items: [
+          {
+            id: blobId,
+            name: 'Diagram.png',
+            mediaType: 'image/png',
+            size: 1234,
+            sha256: 'ab',
+            createdAt: '2026-06-01T10:00:00Z',
+          },
+        ],
+        nextCursor: null,
+      },
+    })
+
+    const online = await client.queryUploadedBlobs({ kind: 'image', limit: 24 })
+    expect(online.fromServer).toBe(true)
+    expect(online.page.items).toEqual([
+      {
+        id: blobId,
+        name: 'Diagram.png',
+        media_type: 'image/png',
+        size: 1234,
+        sha256: 'ab',
+        created_at: '2026-06-01T10:00:00Z',
+        queued: false,
+      },
+    ])
+    expect(workspaceCoreReconcileUploadedBlobs).toHaveBeenCalledWith(
+      'u-ada',
+      'image',
+      [expect.objectContaining({ id: blobId, owner: 'u-ada' })],
+      false,
+    )
+
+    // Network error falls back cleanly to local WASM GraphQL.
+    vi.mocked(graphqlRequest).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    vi.mocked(workspaceCoreUploadedBlobs).mockResolvedValueOnce({
+      items: [
+        {
+          id: localBlobId,
+          name: 'Cached.png',
+          media_type: 'image/png',
+          size: 512,
+          sha256: 'cd',
+          created_at: '2026-06-01T09:00:00Z',
+          queued: false,
+        },
+      ],
+      next_cursor: null,
+    })
+    const fallback = await client.queryUploadedBlobs({ kind: 'image', q: 'cached' })
+    expect(fallback.fromServer).toBe(false)
+    expect(onOffline).toHaveBeenCalledTimes(1)
+    expect(fallback.page.items.map((item) => item.id)).toEqual([localBlobId])
+  })
+
+  // FR-SESSION-011, FR-SESSION-020, FR-IMAGE-068, FR-IMAGE-069, FR-FILE-019:
+  // held device data / unconfirmed reconnect never reads or stamps another
+  // owner's local blob catalog or cached bytes.
+  it('blocks local blob reads and catalog writes when activeOwner is null or canReplay is false', async () => {
+    const blobId = documentId('0190a000-0000-7000-8000-0000000007f5')
+    const heldClient = new WorkspaceClient({
+      isOnline: () => false,
+      deviceOwner: () => 'u-ada',
+      activeOwner: () => null,
+    })
+
+    const heldList = await heldClient.queryUploadedBlobs({ kind: 'all' })
+    expect(heldList).toEqual({
+      page: { items: [], next_cursor: null },
+      fromServer: false,
+    })
+    expect(workspaceCoreUploadedBlobs).not.toHaveBeenCalled()
+    await expect(heldClient.readOwnedCachedBlob(blobId)).resolves.toBeNull()
+
+    // While reconnect account confirmation is still pending (`canReplay() === false`),
+    // neither `warmUploadedBlobs` nor online `queryUploadedBlobs` writes into `WorkspaceCore`.
+    const unconfirmedClient = new WorkspaceClient({
+      isOnline: () => true,
+      canReplay: () => false,
+      deviceOwner: () => 'u-ada',
+      activeOwner: () => 'u-ada',
+    })
+    await unconfirmedClient.warmUploadedBlobs()
+    expect(graphqlRequest).not.toHaveBeenCalled()
+
+    vi.mocked(graphqlRequest).mockResolvedValueOnce({
+      uploadedBlobs: {
+        items: [
+          {
+            id: blobId,
+            name: 'Unconfirmed.png',
+            mediaType: 'image/png',
+            size: 100,
+            sha256: 'aa',
+            createdAt: '2026-06-01T10:00:00Z',
+          },
+        ],
+        nextCursor: null,
+      },
+    })
+    await unconfirmedClient.queryUploadedBlobs({ kind: 'all' })
+    expect(workspaceCoreReconcileUploadedBlobs).not.toHaveBeenCalled()
+  })
 })
 
 describe('WorkspaceClient document lookups', () => {

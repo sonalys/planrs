@@ -1,10 +1,12 @@
 import { cleanup, render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cdp, userEvent } from 'vitest/browser'
+import { closeBlobPicker } from '@/lib/app/page/blobPicker.svelte'
 import { imageUploadState, pasteImageFiles } from '@/lib/app/page/imageUpload.svelte'
 import { clearNotices, noticesState } from '@/lib/app/core/notices.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
 import { applyTextSectionCommand } from '@/lib/app/page/sectionCommands.svelte'
+import BlobPickerHost from '@/lib/components/app/BlobPickerHost.svelte'
 import { packClipboardHtml } from '@/lib/editor/clipboardCommands'
 import {
   PAGE_CLIPBOARD_MIME,
@@ -41,6 +43,15 @@ let blocks: PageSectionEntry[] = []
 /** How many times the page document changed the block list. */
 let blockWrites = 0
 let uploads: Array<{ url: URL; body: unknown }> = []
+let references: string[] = []
+let listedBlobs: Array<{
+  id: DocumentId
+  name: string | null
+  media_type: string
+  size: number
+  sha256: string
+  created_at: string
+}> = []
 /** Blobs read through `fetch` (FR-IMAGE-025, FR-IMAGE-036), not uploads. */
 let reads: string[] = []
 /** The natural size of the image every blob download answers with. */
@@ -65,6 +76,8 @@ beforeEach(() => {
   routingState.selectedId = PAGE
   blocks = []
   uploads = []
+  references = []
+  listedBlobs = []
   reads = []
   served = { width: 120, height: 80 }
   holdDownloads = null
@@ -73,10 +86,49 @@ beforeEach(() => {
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), location.href)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (method === 'POST' && url.pathname === '/api/graphql') {
+        const payload = JSON.parse(String(init?.body ?? '{}')) as {
+          operationName?: string
+          variables?: { q?: string | null; kind?: string | null }
+        }
+        if (payload.operationName === 'UploadedBlobs') {
+          const q = (payload.variables?.q ?? '').trim().toLowerCase()
+          const kind = payload.variables?.kind ?? 'all'
+          const items = listedBlobs
+            .filter((item) => {
+              if (kind === 'image' && !item.media_type.startsWith('image/')) {
+                return false
+              }
+              if (!q) return true
+              return `${item.name ?? ''} ${item.media_type}`
+                .toLowerCase()
+                .includes(q)
+            })
+            .map((item) => ({
+              id: item.id,
+              name: item.name,
+              mediaType: item.media_type,
+              size: item.size,
+              sha256: item.sha256,
+              createdAt: item.created_at,
+            }))
+          return new Response(
+            JSON.stringify({
+              data: { uploadedBlobs: { items, nextCursor: null } },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+      }
       if (!url.pathname.startsWith('/api/blobs')) {
         return fetchFromNetwork(input, init)
       }
-      if ((init?.method ?? 'GET') === 'GET') {
+      if (method === 'PUT' && url.pathname.includes('/references/')) {
+        references.push(url.pathname)
+        return new Response(null, { status: 204 })
+      }
+      if (method === 'GET') {
         reads.push(url.pathname)
         if (holdDownloads) await holdDownloads
         return new Response(await png('stored.png', served.width, served.height), {
@@ -99,6 +151,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  closeBlobPicker()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   routingState.selectedId = null
@@ -144,6 +197,7 @@ function setup(
     onPasteImageFiles,
     imageUploads: () => imageUploadState.uploading,
   })
+  render(BlobPickerHost)
   return container
 }
 
@@ -236,7 +290,7 @@ async function caretAtEnd(element: HTMLElement): Promise<void> {
 
 describe('adding image blocks', () => {
   // FR-IMAGE-001, FR-SECTION-076
-  it('uploads the picked image of the Image command in place of the command', async () => {
+  it('uploads a new image via the /image picker portal in place of the command', async () => {
     const container = setup([text('<p>Before</p>'), text('<p></p>'), text('<p>After</p>')])
     await paragraph(container, 'Before')
     const empty = flowEditor(container).querySelectorAll('p')[1]
@@ -244,13 +298,23 @@ describe('adding image blocks', () => {
     await userEvent.click(empty)
     await userEvent.keyboard('/image')
     await userEvent.keyboard('{Enter}')
+
+    const uploadButton = await waitFor(() => {
+      const dialog = document.querySelector<HTMLDialogElement>('dialog.blob-picker-dialog')
+      if (!dialog?.open) throw new Error('picker portal did not open')
+      const button = dialog.querySelector<HTMLButtonElement>('.blob-picker-upload-btn')
+      if (!button) throw new Error('upload button missing')
+      return button
+    })
+    await userEvent.click(uploadButton)
+
     await waitFor(() => expect(picked).toHaveLength(1))
     const input = picked[0] as HTMLInputElement
     expect(input.accept).toBe('image/*')
     expect(input.multiple).toBe(true)
 
     input.files = transfer([await png('diagram.png')]).files
-    input.dispatchEvent(new Event('change'))
+    input.dispatchEvent(new Event('change', { bubbles: true }))
 
     await waitFor(() =>
       expect(kinds()).toEqual(['text Before', 'image diagram', 'text After']),
@@ -260,11 +324,52 @@ describe('adding image blocks', () => {
     const added = blocks[1]?.image
     expect(added?.width).toBe(3)
     expect(added?.height).toBe(2)
-    expect(container.querySelector('[data-image-picker]')).toBeNull()
+    expect(document.querySelector('dialog.blob-picker-dialog')).toBeNull()
+  })
+
+  // FR-IMAGE-001, FR-IMAGE-066, FR-IMAGE-067
+  it('selects an existing uploaded image from the /image portal without re-uploading', async () => {
+    const existingId = newDocumentId()
+    listedBlobs = [
+      {
+        id: existingId,
+        name: 'System Map.png',
+        media_type: 'image/png',
+        size: 128,
+        sha256: 'ab',
+        created_at: '2026-06-01T10:00:00Z',
+      },
+    ]
+    const container = setup([text('<p>Before</p>'), text('<p></p>'), text('<p>After</p>')])
+    await paragraph(container, 'Before')
+    const empty = flowEditor(container).querySelectorAll('p')[1]
+    if (!(empty instanceof HTMLElement)) throw new Error('empty line missing')
+    await userEvent.click(empty)
+    await userEvent.keyboard('/image')
+    await userEvent.keyboard('{Enter}')
+
+    const tile = await waitFor(() => {
+      const el = document.querySelector<HTMLButtonElement>(
+        `dialog.blob-picker-dialog button[data-blob="${existingId}"]`,
+      )
+      if (!el) throw new Error('existing blob tile missing')
+      return el
+    })
+    await userEvent.click(tile)
+
+    await waitFor(() =>
+      expect(kinds()).toEqual(['text Before', 'image System Map', 'text After']),
+    )
+    expect(uploads).toHaveLength(0)
+    expect(blocks[1]?.image?.blob).toBe(existingId)
+    await waitFor(() =>
+      expect(references).toContain(`/api/blobs/${existingId}/references/${PAGE}`),
+    )
+    expect(document.querySelector('dialog.blob-picker-dialog')).toBeNull()
   })
 
   // FR-IMAGE-001
-  it('adds nothing when the picker is cancelled', async () => {
+  it('adds nothing when the /image picker portal is dismissed', async () => {
     const container = setup([text('<p>Before</p>'), text('<p></p>')])
     await paragraph(container, 'Before')
     const empty = flowEditor(container).querySelectorAll('p')[1]
@@ -272,12 +377,66 @@ describe('adding image blocks', () => {
     await userEvent.click(empty)
     await userEvent.keyboard('/image')
     await userEvent.keyboard('{Enter}')
-    await waitFor(() => expect(picked).toHaveLength(1))
-    picked[0]?.dispatchEvent(new Event('cancel'))
-    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    await waitFor(() => {
+      const dialog = document.querySelector<HTMLDialogElement>('dialog.blob-picker-dialog')
+      if (!dialog?.open) throw new Error('picker portal did not open')
+    })
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() =>
+      expect(document.querySelector('dialog.blob-picker-dialog')).toBeNull(),
+    )
     expect(uploads).toHaveLength(0)
     expect(blocks.some((block) => block.type === 'image')).toBe(false)
-    expect(document.querySelector('[data-image-picker]')).toBeNull()
+  })
+
+  // FR-FILE-001, FR-FILE-016, FR-FILE-017: `/file` opens the picker portal,
+  // selects an existing file without re-uploading, and uploads new files.
+  it('opens the /file picker portal to reuse an existing file or upload a new one', async () => {
+    const existingId = newDocumentId()
+    listedBlobs = [
+      {
+        id: existingId,
+        name: 'Quarterly Plan.pdf',
+        media_type: 'application/pdf',
+        size: 4096,
+        sha256: 'ab',
+        created_at: '2026-06-01T10:00:00Z',
+      },
+    ]
+    const container = setup([text('<p>Before</p>'), text('<p></p>'), text('<p>After</p>')])
+    await paragraph(container, 'Before')
+    const empty = flowEditor(container).querySelectorAll('p')[1]
+    if (!(empty instanceof HTMLElement)) throw new Error('empty line missing')
+    await userEvent.click(empty)
+    await userEvent.keyboard('/file')
+    await userEvent.keyboard('{Enter}')
+
+    const row = await waitFor(() => {
+      const dialog = document.querySelector<HTMLDialogElement>('dialog.blob-picker-dialog')
+      if (!dialog?.open) throw new Error('file picker did not open')
+      const el = dialog.querySelector<HTMLButtonElement>(
+        `button[data-blob="${existingId}"]`,
+      )
+      if (!el) throw new Error('existing file row missing')
+      return el
+    })
+    await userEvent.click(row)
+
+    await waitFor(() => {
+      const added = blocks.find((block) => block.type === 'file')
+      expect(added?.file).toMatchObject({
+        blob: existingId,
+        name: 'Quarterly Plan.pdf',
+        mediaType: 'application/pdf',
+        size: 4096,
+      })
+    })
+    expect(uploads).toHaveLength(0)
+    await waitFor(() =>
+      expect(references).toContain(`/api/blobs/${existingId}/references/${PAGE}`),
+    )
+    expect(document.querySelector('dialog.blob-picker-dialog')).toBeNull()
   })
 
   // FR-IMAGE-002, FR-IMAGE-004, FR-SECTION-075

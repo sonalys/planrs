@@ -11,11 +11,16 @@ import { documentId, isDocumentId, type DocumentId } from '@/lib/models/ids'
 
 vi.mock('./graphql', () => ({ graphqlRequest: vi.fn() }))
 vi.mock('./workspaceCore', () => ({
+  readOwnedCachedBlob: vi.fn(async () => null),
   seedWorkspaceCore: vi.fn(async () => {}),
   workspaceCoreDocument: vi.fn(),
   workspaceCoreDocuments: vi.fn(),
   workspaceCoreFolderRelations: vi.fn(async () => []),
+  workspaceCoreReconcileUploadedBlobs: vi.fn(async () => {}),
   workspaceCoreRelations: vi.fn(async () => []),
+  workspaceCoreUploadedBlobMeta: vi.fn(async () => null),
+  workspaceCoreUploadedBlobs: vi.fn(async () => ({ items: [], next_cursor: null })),
+  workspaceCoreUpsertUploadedBlobs: vi.fn(async () => {}),
 }))
 // The real store, with a way to make the device refuse a write.
 vi.mock('./offline', async (importOriginal) => {

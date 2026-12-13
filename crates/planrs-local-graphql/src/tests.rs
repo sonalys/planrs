@@ -617,3 +617,383 @@ fn local_graphql_supports_none_inherit_and_inherited_relations() {
         "{after_break}"
     );
 }
+
+// FR-BLOB-050, FR-BLOB-051, FR-BLOB-052, FR-IMAGE-068, FR-IMAGE-069, DR-0110
+#[test]
+fn uploaded_blobs_query_reconcile_and_snapshot_match_server_contract() {
+    let local = LocalGraphql::new();
+    let execute = |query: &str, variables: serde_json::Value| -> serde_json::Value {
+        serde_json::from_str(&local.execute(query, &variables.to_string(), None)).unwrap()
+    };
+
+    let b1 = "0190a000-0000-7000-8000-00000000b101";
+    let b2 = "0190a000-0000-7000-8000-00000000b102";
+    let b3 = "0190a000-0000-7000-8000-00000000b103";
+    let bob_blob = "0190a000-0000-7000-8000-00000000b104";
+
+    let upsert = execute(
+        "mutation($blobs: [UploadedBlobInput!]!) { upsertUploadedBlobs(blobs: $blobs) }",
+        json!({
+            "blobs": [
+                {
+                    "id": b1,
+                    "ownerId": "u-ada",
+                    "name": "Architecture Diagram.png",
+                    "mediaType": "image/png",
+                    "size": 1024,
+                    "sha256": "11",
+                    "createdAt": "2026-06-01T10:00:00Z",
+                    "width": 800,
+                    "height": 600
+                },
+                {
+                    "id": b2,
+                    "ownerId": "u-ada",
+                    "name": "Quarterly Report.pdf",
+                    "mediaType": "application/pdf",
+                    "size": 2048,
+                    "sha256": "22",
+                    "createdAt": "2026-06-02T10:00:00Z"
+                },
+                {
+                    "id": b3,
+                    "ownerId": "u-ada",
+                    "name": "100%_final.webp",
+                    "mediaType": "image/webp",
+                    "size": 512,
+                    "sha256": "33",
+                    "createdAt": "2026-06-03T10:00:00Z"
+                },
+                {
+                    "id": bob_blob,
+                    "ownerId": "u-bob",
+                    "name": "Bob Private.png",
+                    "mediaType": "image/png",
+                    "size": 999,
+                    "sha256": "44",
+                    "createdAt": "2026-06-04T10:00:00Z"
+                }
+            ]
+        }),
+    );
+    assert_eq!(
+        upsert["data"]["upsertUploadedBlobs"],
+        json!(true),
+        "{upsert}"
+    );
+
+    // Upserting server metadata without dimensions preserves previously saved width/height.
+    let preserve = execute(
+        "mutation($blobs: [UploadedBlobInput!]!) { upsertUploadedBlobs(blobs: $blobs) }",
+        json!({
+            "blobs": [{
+                "id": b1,
+                "ownerId": "u-ada",
+                "name": "Architecture Diagram.png",
+                "mediaType": "image/png",
+                "size": 1024,
+                "sha256": "11",
+                "createdAt": "2026-06-01T10:00:00Z"
+            }]
+        }),
+    );
+    assert_eq!(preserve["data"]["upsertUploadedBlobs"], json!(true));
+
+    let meta = execute(
+        "query($id: String!) { uploadedBlobMeta(id: $id) { id ownerId width height } }",
+        json!({ "id": b1 }),
+    );
+    assert_eq!(
+        meta["data"]["uploadedBlobMeta"],
+        json!({ "id": b1, "ownerId": "u-ada", "width": 800, "height": 600 })
+    );
+
+    // Query with ownerId + keyset pagination matches newest-first order.
+    let list_query = "query($q: String, $kind: String, $before: String, $limit: Int, $ownerId: String) { \
+        uploadedBlobs(q: $q, kind: $kind, before: $before, limit: $limit, ownerId: $ownerId) { \
+            items { id name mediaType size sha256 createdAt } \
+            nextCursor \
+        } \
+    }";
+    let page1 = execute(list_query, json!({ "ownerId": "u-ada", "limit": 2 }));
+    let items1 = page1["data"]["uploadedBlobs"]["items"].as_array().unwrap();
+    assert_eq!(items1.len(), 2);
+    assert_eq!(items1[0]["id"], json!(b3));
+    assert_eq!(items1[1]["id"], json!(b2));
+    let cursor = page1["data"]["uploadedBlobs"]["nextCursor"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let page2 = execute(
+        list_query,
+        json!({ "ownerId": "u-ada", "before": cursor, "limit": 2 }),
+    );
+    let items2 = page2["data"]["uploadedBlobs"]["items"].as_array().unwrap();
+    assert_eq!(items2.len(), 1);
+    assert_eq!(items2[0]["id"], json!(b1));
+    assert_eq!(page2["data"]["uploadedBlobs"]["nextCursor"], json!(null));
+
+    // Kind filter + multi-token case-insensitive substring search.
+    let imgs = execute(
+        list_query,
+        json!({ "ownerId": "u-ada", "kind": "image", "q": "100%_final WEBP" }),
+    );
+    let img_items = imgs["data"]["uploadedBlobs"]["items"].as_array().unwrap();
+    assert_eq!(img_items.len(), 1);
+    assert_eq!(img_items[0]["id"], json!(b3));
+
+    // Snapshot & restore preserves `uploaded_blobs` rows and cached dimensions.
+    let bytes = local.snapshot().unwrap();
+    let restored = LocalGraphql::restore(&bytes).unwrap();
+    let restored_meta: serde_json::Value = serde_json::from_str(&restored.execute(
+        "query($id: String!) { uploadedBlobMeta(id: $id) { id ownerId width height } }",
+        &json!({ "id": b1 }).to_string(),
+        None,
+    ))
+    .unwrap();
+    assert_eq!(
+        restored_meta["data"]["uploadedBlobMeta"],
+        json!({ "id": b1, "ownerId": "u-ada", "width": 800, "height": 600 })
+    );
+
+    // Authoritative reconciliation prunes missing rows within head window while
+    // leaving another owner's rows untouched.
+    let reconcile = execute(
+        "mutation($ownerId: String, $kind: String, $blobs: [UploadedBlobInput!]!, $hasMore: Boolean!) { \
+            reconcileUploadedBlobs(ownerId: $ownerId, kind: $kind, blobs: $blobs, hasMore: $hasMore) \
+        }",
+        json!({
+            "ownerId": "u-ada",
+            "kind": "all",
+            "hasMore": false,
+            "blobs": [{
+                "id": b3,
+                "ownerId": "u-ada",
+                "name": "100%_final.webp",
+                "mediaType": "image/webp",
+                "size": 512,
+                "sha256": "33",
+                "createdAt": "2026-06-03T10:00:00Z"
+            }]
+        }),
+    );
+    assert_eq!(reconcile["data"]["reconcileUploadedBlobs"], json!(true));
+
+    let after = execute(list_query, json!({ "ownerId": "u-ada" }));
+    assert_eq!(
+        after["data"]["uploadedBlobs"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let bob_after = execute(list_query, json!({ "ownerId": "u-bob" }));
+    assert_eq!(
+        bob_after["data"]["uploadedBlobs"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Missing/empty ownerId returns empty without leaking any owner's rows,
+    // and rows without an ownerId never leak to a concrete owner.
+    let ownerless_id = "0190a000-0000-7000-8000-000000000909";
+    let upsert_ownerless = execute(
+        "mutation($blobs: [UploadedBlobInput!]!) { upsertUploadedBlobs(blobs: $blobs) }",
+        json!({
+            "blobs": [{
+                "id": ownerless_id,
+                "ownerId": null,
+                "name": "Ownerless.png",
+                "mediaType": "image/png",
+                "size": 10,
+                "sha256": "99",
+                "createdAt": "2026-06-05T10:00:00Z"
+            }]
+        }),
+    );
+    assert_eq!(upsert_ownerless["data"]["upsertUploadedBlobs"], json!(true));
+    for empty_owner in [
+        json!({}),
+        json!({ "ownerId": null }),
+        json!({ "ownerId": "" }),
+    ] {
+        let res = execute(list_query, empty_owner);
+        assert_eq!(
+            res["data"]["uploadedBlobs"]["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+    }
+    let ada_no_leak = execute(list_query, json!({ "ownerId": "u-ada" }));
+    assert!(
+        ada_no_leak["data"]["uploadedBlobs"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["id"] != json!(ownerless_id))
+    );
+    // Reconcile with null ownerId is a no-op and never deletes concrete owners' rows.
+    let noop_reconcile = execute(
+        "mutation($ownerId: String, $kind: String, $blobs: [UploadedBlobInput!]!, $hasMore: Boolean!) { \
+            reconcileUploadedBlobs(ownerId: $ownerId, kind: $kind, blobs: $blobs, hasMore: $hasMore) \
+        }",
+        json!({ "ownerId": null, "kind": "all", "hasMore": false, "blobs": [] }),
+    );
+    assert_eq!(
+        noop_reconcile["data"]["reconcileUploadedBlobs"],
+        json!(true)
+    );
+    assert_eq!(
+        execute(list_query, json!({ "ownerId": "u-bob" }))["data"]["uploadedBlobs"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Same-timestamp keyset tie-breaking (`id DESC`), duplicate batch upsert
+    // dimension preservation, and `hasMore: true` + `kind: "image"` reconcile.
+    let tie_a = "0190a000-0000-7000-8000-000000000910";
+    let tie_b = "0190a000-0000-7000-8000-000000000911";
+    let older_pdf = "0190a000-0000-7000-8000-000000000912";
+    let older_img = "0190a000-0000-7000-8000-000000000913";
+    let dup_batch = execute(
+        "mutation($blobs: [UploadedBlobInput!]!) { upsertUploadedBlobs(blobs: $blobs) }",
+        json!({
+            "blobs": [
+                {
+                    "id": tie_a,
+                    "ownerId": "u-ada",
+                    "name": "Tie A.png",
+                    "mediaType": "image/png",
+                    "size": 100,
+                    "sha256": "aa",
+                    "createdAt": "2026-06-10T10:00:00Z",
+                    "width": 320,
+                    "height": 240
+                },
+                {
+                    "id": tie_a,
+                    "ownerId": "u-ada",
+                    "name": "Tie A.png",
+                    "mediaType": "image/png",
+                    "size": 100,
+                    "sha256": "aa",
+                    "createdAt": "2026-06-10T10:00:00Z"
+                },
+                {
+                    "id": tie_b,
+                    "ownerId": "u-ada",
+                    "name": "Tie B.png",
+                    "mediaType": "image/png",
+                    "size": 100,
+                    "sha256": "bb",
+                    "createdAt": "2026-06-10T10:00:00Z"
+                },
+                {
+                    "id": older_pdf,
+                    "ownerId": "u-ada",
+                    "name": "Older.pdf",
+                    "mediaType": "application/pdf",
+                    "size": 100,
+                    "sha256": "cc",
+                    "createdAt": "2026-06-09T10:00:00Z"
+                },
+                {
+                    "id": older_img,
+                    "ownerId": "u-ada",
+                    "name": "Older.png",
+                    "mediaType": "image/png",
+                    "size": 100,
+                    "sha256": "dd",
+                    "createdAt": "2026-06-01T00:00:00Z"
+                }
+            ]
+        }),
+    );
+    assert_eq!(dup_batch["data"]["upsertUploadedBlobs"], json!(true));
+    let tie_meta = execute(
+        "query($id: String!) { uploadedBlobMeta(id: $id) { id ownerId width height } }",
+        json!({ "id": tie_a }),
+    );
+    assert_eq!(
+        tie_meta["data"]["uploadedBlobMeta"],
+        json!({ "id": tie_a, "ownerId": "u-ada", "width": 320, "height": 240 })
+    );
+
+    let tie_page1 = execute(list_query, json!({ "ownerId": "u-ada", "limit": 1 }));
+    assert_eq!(
+        tie_page1["data"]["uploadedBlobs"]["items"][0]["id"],
+        json!(tie_b)
+    );
+    let tie_cursor = tie_page1["data"]["uploadedBlobs"]["nextCursor"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let tie_page2 = execute(
+        list_query,
+        json!({ "ownerId": "u-ada", "before": tie_cursor, "limit": 1 }),
+    );
+    assert_eq!(
+        tie_page2["data"]["uploadedBlobs"]["items"][0]["id"],
+        json!(tie_a)
+    );
+
+    // `reconcileUploadedBlobs` with `kind: "image"` and `hasMore: true` prunes
+    // `tie_b` inside the head window (`>= oldest`) while keeping `older_img`
+    // below `oldest` and keeping non-image `older_pdf`.
+    let head_reconcile = execute(
+        "mutation($ownerId: String, $kind: String, $blobs: [UploadedBlobInput!]!, $hasMore: Boolean!) { \
+            reconcileUploadedBlobs(ownerId: $ownerId, kind: $kind, blobs: $blobs, hasMore: $hasMore) \
+        }",
+        json!({
+            "ownerId": "u-ada",
+            "kind": "image",
+            "hasMore": true,
+            "blobs": [{
+                "id": tie_a,
+                "ownerId": "u-ada",
+                "name": "Tie A.png",
+                "mediaType": "image/png",
+                "size": 100,
+                "sha256": "aa",
+                "createdAt": "2026-06-10T10:00:00Z"
+            }]
+        }),
+    );
+    assert_eq!(
+        head_reconcile["data"]["reconcileUploadedBlobs"],
+        json!(true)
+    );
+    let ids_after_head: Vec<String> =
+        execute(list_query, json!({ "ownerId": "u-ada" }))["data"]["uploadedBlobs"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_string())
+            .collect();
+    assert!(ids_after_head.contains(&tie_a.to_string()));
+    assert!(!ids_after_head.contains(&tie_b.to_string()));
+    assert!(ids_after_head.contains(&older_pdf.to_string()));
+    assert!(ids_after_head.contains(&older_img.to_string()));
+
+    // Input validation parity (`kind`, `before`, `q` length, control chars).
+    for invalid_vars in [
+        json!({ "ownerId": "u-ada", "kind": "video" }),
+        json!({ "ownerId": "u-ada", "before": "not-a-cursor" }),
+        json!({ "ownerId": "u-ada", "q": "a".repeat(201) }),
+        json!({ "ownerId": "u-ada", "q": "bad\nquery" }),
+    ] {
+        let err = execute(list_query, invalid_vars);
+        assert!(!err["errors"].as_array().unwrap().is_empty(), "{err}");
+    }
+
+    // Prior SNAPSHOT_VERSION (v3) snapshots are rejected cleanly.
+    let old_snapshot = postcard::to_allocvec(&(3_u32, Vec::<u8>::new())).unwrap();
+    assert!(LocalGraphql::restore(&old_snapshot).is_err());
+}

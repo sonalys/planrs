@@ -25,6 +25,7 @@ fn entry(relations: &[(&SubjectId, &str)]) -> DocumentBatchEntry {
             .iter()
             .map(|(subject, relation)| ((*subject).clone(), (*relation).to_string()))
             .collect(),
+        uploaded_blob: None,
     }
 }
 

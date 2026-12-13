@@ -308,9 +308,23 @@ pub trait DocumentRepository: Sync + Send {
     /// (`FR-BLOB-031`, `FR-BLOB-016`).
     async fn purge_unreferenced_blobs(&self, before: DateTime<Utc>) -> RepositoryResult<u64>;
     /// Merges `stored` into the properties of the pending blob document `id`
-    /// (`state: "pending"`), as one step. Returns `false`, changing nothing,
-    /// when `id` is not a pending blob document (`FR-BLOB-018`).
-    async fn fill_pending_blob(&self, id: DocumentId, stored: &Value) -> RepositoryResult<bool>;
+    /// (`state: "pending"`), as one step, and indexes the stored upload under
+    /// `owner_id` (`FR-BLOB-018`, `FR-BLOB-053`). Returns `false`, changing
+    /// nothing, when `id` is not a pending blob document.
+    async fn fill_pending_blob(
+        &self,
+        id: DocumentId,
+        owner_id: UserId,
+        stored: &Value,
+    ) -> RepositoryResult<bool>;
+    /// Lists stored blobs explicitly uploaded by `query.owner_id`, newest
+    /// first (`created_at DESC, id DESC`), optionally filtered by kind and
+    /// case-insensitive substring tokens with keyset pagination
+    /// (`FR-BLOB-050`–`054`, `NFR-BLOB-003`).
+    async fn list_uploaded_blobs(
+        &self,
+        query: &UploadedBlobsQuery,
+    ) -> RepositoryResult<Vec<UploadedBlobSummary>>;
     /// Hard-deletes, with their access relations, the pending blob documents
     /// created before `before`, whose bytes never arrived. Returns how many
     /// were deleted (`FR-BLOB-032`).
@@ -585,6 +599,32 @@ pub struct AutomationSchedule {
     /// (`DR-0102`, `FR-AUTO-307`).
     #[serde(skip)]
     pub poll_deadlines: Vec<PollDeadlineCandidate>,
+}
+
+pub use planrs_api::BlobKindFilter;
+
+/// One stored blob uploaded by a member (`FR-BLOB-050`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct UploadedBlobSummary {
+    pub id: DocumentId,
+    pub name: Option<String>,
+    pub media_type: String,
+    pub size: u64,
+    pub sha256: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Indexed query parameters for listing a member's uploaded blobs
+/// (`FR-BLOB-050`–`052`, `NFR-BLOB-003`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadedBlobsQuery {
+    pub owner_id: UserId,
+    pub kind: BlobKindFilter,
+    /// Normalized lowercased search tokens; every token must match `name` or
+    /// `media_type` as a literal substring.
+    pub search_tokens: Vec<String>,
+    pub before: Option<(DateTime<Utc>, DocumentId)>,
+    pub limit: i64,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]

@@ -1,6 +1,6 @@
 # Image Block Specification
 
-Status: implemented (2026-12-10)
+Status: implemented (2026-12-13)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -10,14 +10,18 @@ offline; showing it; and how image blocks behave as blocks (removal, undo,
 copy and paste).
 
 Implemented by: `ImageBlock.svelte` (shell, layout panel, focus target, and
-selected state), `imageLoader.ts` (downloading, the image states, queued-blob
-reading, and retries), `imageResize.ts` (drag handle pointer tracking, width
+selected state), `BlobPickerDialog.svelte` (uploaded media picker portal),
+`BlobPickerHost.svelte` (app overlay host), `app/page/blobPicker.svelte.ts`
+(portal state, search, pagination, existing selection, and offline fallback),
+`imageLoader.ts` (downloading, the image states, queued-blob
+reading, owner-cached offline reading, and retries), `imageResize.ts` (drag handle pointer tracking, width
 clamping, and slider layout helpers), `imageUpload.svelte.ts`
 (upload state, validation, references, the offline path, and the notice
 for refused queued images), `blobQueue.ts` (keeping, showing, sending, and re-syncing queued uploads,
 references, and cleaned-up blobs), `offline.ts` (`offlineBlobStore.ts` for the
 `blobs` queue store and `offlineBlobCache.ts` for the SHA-256 deduplicated local
-blob cache), `documentBlobs.ts` (extracting blob ids from synced document
+blob cache), `workspaceCore.ts` and `workspaceClient.ts` (GraphQL `uploadedBlobs`
+online/offline routing and local WASM `uploaded_blobs` catalog), `documentBlobs.ts` (extracting blob ids from synced document
 snapshots), `workspaceSocket.ts` (`queueBlobUpload` makes the pending blob
 document through the document queue; `flushBlobQueue` sends the queue after it
 and reconciles blobs of synced offline documents),
@@ -36,7 +40,7 @@ the page shows, by blob, which a copy takes), `sectionCommands.ts` and
 `PageSections.svelte` (block rendering, insertion, the upload status, the
 file-drop guard and the drop preview's lifetime, selecting and focusing an
 image block, its keys, and the
-page's paste outside its text), `PageBody.svelte`,
+page's paste outside its text), `PageBody.svelte`, `AppOverlays.svelte`,
 `pageSections.svelte.ts` (references for pasted blocks), `duplicate.ts`
 (references for a duplicated page), `virtualSections.ts` (the `image` widget
 kind), `pageClipboard.ts` (image blocks on the clipboard,
@@ -44,19 +48,21 @@ kind), `pageClipboard.ts` (image blocks on the clipboard,
 `writeSystemClipboard`, `pngImage`: the `image/png` part),
 `viewSource.svelte.ts` and `viewPreviews.ts` (no image view sources, labels),
 `pageSectionFocus.ts` (arrow keys onto an image), `types.ts` and
-`pageModel.ts` (the block type), and `.image-section`, `.image-block`,
+`pageModel.ts` (the block type), `.blob-picker-dialog` in `blob-picker.css`,
+and `.image-section`, `.image-block`,
 `.image-block-focus`, `.image-block-placeholder`, `.image-block-status`,
 `.image-block-badge`, `.image-block-progress`, `.image-block-retry`,
 `.image-block-resize`, `.image-block-layout-toggle`, `.image-block-layout`,
-`.align-glyph`, and `.image-drop-preview` in `app.css`.
+`.align-glyph`, and `.image-drop-preview` in `image-block.css`.
 
 Related specs: [`session.spec.md`](../../app/core/session.spec.md) (`FR-SESSION`,
 unsent changes), [`blobs.spec.md`](../../../../../src/controller/blobs.spec.md)
-(`FR-BLOB`, the upload and download endpoints),
+(`FR-BLOB`, the upload, search/list, download, and reference endpoints),
+[`FileBlock.spec.md`](FileBlock.spec.md) (`FR-FILE`, shared picker portal),
 [`PageSections.spec.md`](../page/PageSections.spec.md) (`FR-SECTION`, block
 placement, removal, undo, clipboard),
 [`RichTextEditor.spec.md`](../editor/RichTextEditor.spec.md) (`FR-EDITOR`),
-DR-0042, DR-0045, DR-0046, DR-0049, and DR-0092.
+DR-0042, DR-0045, DR-0046, DR-0049, DR-0092, and DR-0110.
 
 ## Context
 
@@ -87,10 +93,12 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
 ### Inserting
 
 - **FR-IMAGE-001** On a page the member can write, the slash menu shall offer
-  **Image**. Choosing it shall open the system file picker for image files;
-  the chosen image shall be uploaded and inserted as an image block placed as
-  a slash-inserted block is (`FR-SECTION-076`). Cancelling the picker shall
-  insert nothing.
+  **Image** (`/image`). Choosing it shall open the image picker portal
+  (`FR-IMAGE-066`–`070`), allowing the writer to select a previously uploaded
+  image or upload new image files via the system file picker or drag-and-drop;
+  chosen or uploaded images shall be inserted as image blocks placed as a
+  slash-inserted block is (`FR-SECTION-076`). Closing or cancelling the portal
+  shall insert nothing.
 - **FR-IMAGE-002** When a paste into a page the member can write carries one
   or more image files and no plain text, the page shall upload each image and
   insert one image block per image, in clipboard order, placed as pasted
@@ -253,6 +261,41 @@ it shows the box an image block takes until its size is known
   image block receives `404` while the device holds the blob's bytes for the
   device owner, it shall attempt once per online session to restore the blob
   for its document before remaining redacted.
+
+### Uploaded-image picker portal
+
+- **FR-IMAGE-066** Selecting an existing image in the `/image` picker portal
+  shall insert an image block referencing that blob id (with its filename-based
+  alt text and natural dimensions when known) without re-uploading bytes, and
+  shall register the target page as a referrer of the blob (`FR-BLOB-015`,
+  queued offline via `FR-IMAGE-033` and warning once with `IMAGE_SHARE_WARNING`
+  if refused).
+- **FR-IMAGE-067** While online, the `/image` picker portal shall search and
+  cursor-paginate the member's own uploaded images via GraphQL
+  `uploadedBlobs(kind: "image", ...)` (`FR-BLOB-050`–`052`), merge locally
+  queued image uploads at the top with their queue status, and allow uploading
+  new image files via a native file picker (`accept="image/*"`, `multiple`) or
+  drag-and-drop onto the dialog.
+- **FR-IMAGE-068** The device shall mirror the signed-in member's uploaded blob
+  metadata in the local WASM GraphQL workspace core (`planrs-local-graphql`
+  `uploaded_blobs` table persisted in `workspaceCore`, owner-scoped, excluded
+  from unsent counts, and cleared on sign-out, DR-0110) updated on uploads,
+  completed queue drains, and online listings; while offline or when the
+  listing request fails with a network error, `WorkspaceClient` shall execute
+  the same `uploadedBlobs` GraphQL query locally merged with locally queued
+  image uploads using identical multi-token substring matching and newest-first
+  keyset order.
+- **FR-IMAGE-069** While offline, when an image blob is verified to belong to
+  the confirmed device owner in `WorkspaceCore` (`uploaded_blobs`) and its
+  bytes reside in the local SHA-256 blob cache (`FR-IMAGE-061`), both the
+  `/image` portal and `ImageBlock` shall display it from local cache without
+  bypassing server revalidation for online reads or non-owned blobs
+  (`FR-IMAGE-039`, DR-0110).
+- **FR-IMAGE-070** The `/image` picker portal shall render as a native modal
+  `<dialog>` (`closedby="any"`, `<h1>` title, explicitly labeled `autofocus`
+  search input with IME-safe Enter handling, spatial arrow-key navigation
+  across thumbnail tiles, accessible **Load more** pagination alongside scroll
+  auto-loading, focus return on close, and zero broken `<img>` placeholders).
 
 ### Showing
 
@@ -442,8 +485,10 @@ the left of the page column.
 
 ## Out of scope
 
-- Offline display of images that were uploaded already: only images queued
-  on the device show offline (`FR-IMAGE-031`).
+- Offline display of images uploaded by other members (non-owned blobs stay
+  server-revalidated per `FR-IMAGE-039` and DR-0042; only queued uploads and
+  locally cached blobs owned by the confirmed device owner show offline per
+  `FR-IMAGE-031` and `FR-IMAGE-069`).
 - Cropping, captions, editing the text alternative, text wrapping around an
   image, and a height that does not follow the aspect ratio.
 - Views of an image block (`FR-SECTION-077`).
@@ -453,6 +498,18 @@ the left of the page column.
 
 ## Acceptance criteria
 
+- `FR-IMAGE-066`–`FR-IMAGE-070` — `web/src/lib/api/workspaceCore.test.ts` and
+  `web/src/lib/api/workspaceSocket.test.ts` verify `WorkspaceCore` WASM GraphQL
+  `uploadedBlobs`, owner scoping, reconciliation, queued-upload merging,
+  server-to-local fallback, clear-on-sign-out, and owner-cached offline blob
+  reads; `web/src/lib/app/page/blobPicker.svelte.test.ts` verifies
+  online/offline listing, network fallback, existing image selection +
+  referrer registration, upload delegation, and page-change close;
+  `web/src/lib/components/media/BlobPickerDialog.test.ts` verifies modal
+  semantics, search + IME-safe Enter, grid layout, pagination, drag-and-drop,
+  and offline/empty/error states; `web/src/lib/components/media/ImageBlock.browser.test.ts`
+  verifies `/image` opening the portal, selecting an existing image, uploading
+  a new image, and cancelling without inserting.
 - `FR-IMAGE-061`–`FR-IMAGE-065` — `web/src/lib/api/offline.test.ts` upgrades
   version 6 to version 7, deduplicates cached blob bytes by SHA-256, evicts
   least-recently-used entries and unreferenced byte records under budget,

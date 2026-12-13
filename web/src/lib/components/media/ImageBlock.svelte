@@ -56,6 +56,8 @@
     blobUrl?: (id: DocumentId) => string
     /** Read bytes for an image still queued on this device (FR-IMAGE-031). */
     readQueuedImage?: (id: DocumentId) => Promise<Blob | null>
+    /** Read locally cached bytes offline for blobs owned by the device owner (FR-IMAGE-069). */
+    readOfflineOwnedBlob?: (id: DocumentId) => Promise<Blob | null>
     /** Read current upload status of a queued image (FR-IMAGE-038). */
     queuedImageStatus?: (id: DocumentId) => QueuedImageStatus | null
     /** Observe queued image status transitions (FR-IMAGE-038). */
@@ -76,6 +78,7 @@
     networkOnline = true,
     blobUrl = defaultBlobUrl,
     readQueuedImage,
+    readOfflineOwnedBlob,
     queuedImageStatus,
     watchBlobQueue,
     onBlobDownloaded,
@@ -142,6 +145,7 @@
     isNetworkOnline: () => networkOnline,
     blobUrl: (id) => blobUrl(id),
     readQueuedImage: () => readQueuedImage,
+    readOfflineOwnedBlob: () => readOfflineOwnedBlob,
     queuedImageStatus: () => queuedImageStatus,
     onBlobDownloaded: () => onBlobDownloaded,
     restoreMissingBlob: () => (canWrite ? restoreMissingBlob : undefined),

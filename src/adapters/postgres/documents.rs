@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use sqlx::{PgPool, postgres::PgRow, types::Json};
+use sqlx::{PgPool, QueryBuilder, postgres::PgRow, types::Json};
 use uuid::Uuid;
 
 use super::{
@@ -20,11 +20,11 @@ use crate::{
     },
     crdt::CrdtDocument,
     ports::repository::{
-        AutomationSchedule, DocumentActivity, DocumentCommand, DocumentComment, DocumentId,
-        DocumentMention, DocumentRepository, DocumentSummary, DocumentUpdate, DueAutomation,
-        DuePollDeadline, LoadedDocument, NextRun, PollDeadlineCandidate, RepositoryError,
-        RepositoryResult, ScheduledAutomation, ScheduledRun, UpdateOutcome, UserDocumentActivity,
-        UserId,
+        AutomationSchedule, BlobKindFilter, DocumentActivity, DocumentCommand, DocumentComment,
+        DocumentId, DocumentMention, DocumentRepository, DocumentSummary, DocumentUpdate,
+        DueAutomation, DuePollDeadline, LoadedDocument, NextRun, PollDeadlineCandidate,
+        RepositoryError, RepositoryResult, ScheduledAutomation, ScheduledRun, UpdateOutcome,
+        UploadedBlobSummary, UploadedBlobsQuery, UserDocumentActivity, UserId,
     },
     services::planning::{
         clone_properties, commented_members, learnt_schedule, next_scheduled_run, reread_schedule,
@@ -35,6 +35,35 @@ use crate::{
 /// Members' ids as PostgreSQL binds a `uuid[]`.
 fn member_uuids(members: &[UserId]) -> Vec<Uuid> {
     members.iter().map(UserId::as_uuid).collect()
+}
+
+/// Escapes `LIKE` metacharacters (`\`, `%`, `_`) with PostgreSQL's default
+/// backslash escape so `search_text LIKE $pattern` uses the native `~~`
+/// operator and matches `gin_trgm_ops` (`FR-BLOB-052`, `NFR-BLOB-003`).
+fn escape_like_pattern(token: &str) -> String {
+    let mut pattern = String::with_capacity(token.len() + 2);
+    pattern.push('%');
+    for character in token.chars() {
+        if matches!(character, '\\' | '%' | '_') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    pattern.push('%');
+    pattern
+}
+
+fn uploaded_blob_from_row(row: &PgRow) -> RepositoryResult<UploadedBlobSummary> {
+    let name = column::<String>(row, "name")?;
+    let size = column::<i64>(row, "size")?;
+    Ok(UploadedBlobSummary {
+        id: DocumentId::from(column::<Uuid>(row, "document_id")?),
+        name: (!name.is_empty()).then_some(name),
+        media_type: column(row, "media_type")?,
+        size: u64::try_from(size).unwrap_or(0),
+        sha256: column(row, "sha256")?,
+        created_at: column(row, "created_at")?,
+    })
 }
 
 /// A scheduled automation as `APPEND_UPDATE` reads it from `$9`, learnt at
@@ -1946,12 +1975,36 @@ impl DocumentRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn fill_pending_blob(&self, id: DocumentId, stored: &Value) -> RepositoryResult<bool> {
-        // One statement: of two uploads into the same pending document, the
-        // second finds it stored and changes nothing.
-        let result = sqlx::query(
-            "UPDATE documents SET properties = properties || $2::jsonb, updated_at = now() \
-             WHERE id = $1 AND properties @> $3::jsonb",
+    async fn fill_pending_blob(
+        &self,
+        id: DocumentId,
+        owner_id: UserId,
+        stored: &Value,
+    ) -> RepositoryResult<bool> {
+        // One atomic statement: of two uploads into the same pending document,
+        // the second finds it stored and changes nothing, while the winning
+        // upload indexes the blob in `uploaded_blobs` (`FR-BLOB-018`,
+        // `FR-BLOB-053`).
+        let updated: i64 = sqlx::query_scalar(
+            "WITH updated AS ( \
+                 UPDATE documents SET properties = properties || $2::jsonb, updated_at = now() \
+                 WHERE id = $1 AND properties @> $3::jsonb \
+                 RETURNING id, created_at, properties \
+             ), \
+             indexed AS ( \
+                 INSERT INTO uploaded_blobs \
+                     (document_id, owner_id, name, media_type, size, sha256, created_at) \
+                 SELECT updated.id, \
+                        $4, \
+                        COALESCE(updated.properties->>'name', ''), \
+                        COALESCE(updated.properties->>'media_type', 'application/octet-stream'), \
+                        COALESCE(NULLIF(updated.properties->>'size', '')::bigint, 0), \
+                        COALESCE(updated.properties->>'sha256', ''), \
+                        updated.created_at \
+                 FROM updated \
+                 ON CONFLICT (document_id) DO NOTHING \
+             ) \
+             SELECT count(*)::bigint FROM updated",
         )
         .bind(id.as_uuid())
         .bind(Json(stored))
@@ -1959,10 +2012,53 @@ impl DocumentRepository for PostgresRepository {
             "content_type": crate::auth::BLOB_CONTENT_TYPE,
             "state": crate::auth::BLOB_PENDING,
         })))
-        .execute(&self.pool)
+        .bind(owner_id.as_uuid())
+        .fetch_one(&self.pool)
         .await
         .map_err(RepositoryError::storage("Failed to store a pending blob"))?;
-        Ok(result.rows_affected() > 0)
+        Ok(updated > 0)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_uploaded_blobs(
+        &self,
+        query: &UploadedBlobsQuery,
+    ) -> RepositoryResult<Vec<UploadedBlobSummary>> {
+        if query.limit <= 0 {
+            return Ok(Vec::new());
+        }
+        // Uses `uploaded_blobs_owner_recent_idx` / `uploaded_blobs_owner_images_recent_idx`
+        // (covering index-only scans for unfiltered pages) and `uploaded_blobs_search_trgm_idx`
+        // (`public.gin_trgm_ops`) for multi-token substring search (`FR-BLOB-050`–052,
+        // `NFR-BLOB-003`).
+        let mut builder = QueryBuilder::<sqlx::Postgres>::new(
+            "SELECT document_id, name, media_type, size, sha256, created_at \
+             FROM uploaded_blobs \
+             WHERE owner_id = ",
+        );
+        builder.push_bind(query.owner_id.as_uuid());
+        if query.kind == BlobKindFilter::Image {
+            builder.push(" AND is_image");
+        }
+        for token in &query.search_tokens {
+            builder.push(" AND search_text LIKE ");
+            builder.push_bind(escape_like_pattern(token));
+        }
+        if let Some((before_created_at, before_id)) = query.before {
+            builder.push(" AND (created_at, document_id) < (");
+            builder.push_bind(before_created_at);
+            builder.push(", ");
+            builder.push_bind(before_id.as_uuid());
+            builder.push(")");
+        }
+        builder.push(" ORDER BY created_at DESC, document_id DESC LIMIT ");
+        builder.push_bind(query.limit);
+        let rows = builder
+            .build()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(RepositoryError::storage("Failed to list uploaded blobs"))?;
+        rows.iter().map(uploaded_blob_from_row).collect()
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]

@@ -31,6 +31,7 @@ import {
   refreshAccessRelations,
   syncReferenceTargets,
 } from './access.svelte'
+import { authState } from './auth.svelte'
 import { documentsState } from './documents.svelte'
 import { coreLifecycle } from './lifecycle'
 import { showError, showWarning } from './notices.svelte'
@@ -41,6 +42,7 @@ import {
 } from './offline.svelte'
 import {
   confirmAccountAfterReconnect,
+  deviceDataOnHold,
   readDeviceOwner,
   replayAllowed,
 } from './session.svelte'
@@ -185,6 +187,15 @@ export const workspace = new WorkspaceClient({
   },
   // FR-IMAGE-034: queued images and references belong to the device owner.
   deviceOwner: () => readDeviceOwner()?.user_id ?? null,
+  // FR-IMAGE-069, FR-FILE-019, FR-SESSION-011, FR-SESSION-020: only the active
+  // signed-in owner (never public mode or a held device) reads/reconciles
+  // owner-scoped local blob metadata and cached bytes.
+  activeOwner: () =>
+    !deviceDataOnHold() &&
+    authState.session !== null &&
+    authState.session.user_id === readDeviceOwner()?.user_id
+      ? authState.session.user_id
+      : null,
   // FR-IMAGE-062, FR-IMAGE-063: fallback to bytes currently shown in memory.
   fallbackBlob: shownImage,
   // FR-IMAGE-032, FR-IMAGE-033

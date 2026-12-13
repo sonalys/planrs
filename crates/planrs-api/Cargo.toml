@@ -12,6 +12,7 @@ server = ["dep:async-trait"]
 
 [dependencies]
 async-trait = { workspace = true, optional = true }
+chrono.workspace = true
 juniper = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true

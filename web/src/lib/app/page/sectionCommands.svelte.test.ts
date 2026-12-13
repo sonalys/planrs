@@ -10,8 +10,7 @@ import type { PageSectionEntry } from '@/lib/models/types'
 
 const beginChecklistDraft = vi.fn()
 const focusChecklistDraftLabel = vi.fn()
-const pickAnyFiles = vi.fn()
-const uploadFileBlocks = vi.fn()
+const openBlobPicker = vi.fn()
 
 const checklistEntriesState = {
   checklistDraft: null as null | {
@@ -60,12 +59,15 @@ vi.mock('@/lib/navigation/focusNavigation', () => ({
   focusTableCell: vi.fn(() => true),
 }))
 
-vi.mock('./fileUpload.svelte', () => ({
-  pickAnyFiles: (onFiles: (files: File[]) => void) => pickAnyFiles(onFiles),
-  uploadFileBlocks: (...args: unknown[]) => uploadFileBlocks(...args),
+vi.mock('./blobPicker.svelte', () => ({
+  openBlobPicker: (...args: unknown[]) => openBlobPicker(...args),
 }))
 
-const { applyTextSectionCommand } = await import('./sectionCommands.svelte')
+const {
+  applyTextSectionCommand,
+  chooseNewSectionCommand,
+  sectionCommandsState,
+} = await import('./sectionCommands.svelte')
 
 describe('sectionCommands checklist settle', () => {
   afterEach(() => {
@@ -73,8 +75,8 @@ describe('sectionCommands checklist settle', () => {
     checklistEntriesState.checklistDraft = null
     beginChecklistDraft.mockReset()
     focusChecklistDraftLabel.mockReset()
-    pickAnyFiles.mockReset()
-    uploadFileBlocks.mockReset()
+    openBlobPicker.mockReset()
+    sectionCommandsState.newSectionAfterKey = null
     vi.restoreAllMocks()
   })
 
@@ -142,24 +144,25 @@ describe('sectionCommands checklist settle', () => {
     expect(frames).toHaveLength(0)
   })
 
-  // FR-FILE-001: `/file` opens the file picker synchronously and passes chosen files to uploadFileBlocks.
-  it('opens the file picker synchronously on /file and forwards selected files to uploadFileBlocks', () => {
+  // FR-IMAGE-001, FR-FILE-001: `/image` and `/file` open the uploaded-blob
+  // picker portal with the insertion site and empty-replacement flag.
+  it('opens the blob picker portal on /image and /file slash commands', () => {
     const sourceId = newSectionId()
     const insert = vi.fn(() => ({ replaced: true }))
-    const sample = new File(['hello'], 'notes.txt', { type: 'text/plain' })
-    pickAnyFiles.mockImplementation((cb: (files: File[]) => void) =>
-      cb([sample]),
-    )
 
-    applyTextSectionCommand(sourceId, 'file', '<p></p>', insert)
+    applyTextSectionCommand(sourceId, 'image', '<p></p>', insert)
+    expect(openBlobPicker).toHaveBeenCalledWith('image', sourceId, true, insert)
 
-    expect(pickAnyFiles).toHaveBeenCalledTimes(1)
-    expect(uploadFileBlocks).toHaveBeenCalledWith(
-      sourceId,
-      [sample],
-      true,
-      insert,
-    )
+    applyTextSectionCommand(sourceId, 'file', '<p>Keep me</p>', insert)
+    expect(openBlobPicker).toHaveBeenCalledWith('file', sourceId, false, insert)
+
+    sectionCommandsState.newSectionAfterKey = sourceId
+    chooseNewSectionCommand('image')
+    expect(openBlobPicker).toHaveBeenCalledWith('image', sourceId, false, null)
+
+    sectionCommandsState.newSectionAfterKey = sourceId
+    chooseNewSectionCommand('file')
+    expect(openBlobPicker).toHaveBeenCalledWith('file', sourceId, false, null)
   })
 
   // FR-POLL-002, FR-MAP-001, FR-MATH-001, FR-EMBED-001, FR-COMMENT-001

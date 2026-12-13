@@ -27,12 +27,13 @@ use juniper::{EmptySubscription, FieldResult, GraphQLObject, RootNode, Variables
 use opentelemetry::trace::Status as OtelStatus;
 use planrs_api::graphql::{
     AccessRelation as GraphqlAccessRelation, Document as GraphqlDocument,
-    DocumentPage as GraphqlDocumentPage,
+    DocumentPage as GraphqlDocumentPage, UploadedBlob as GraphqlUploadedBlob,
+    UploadedBlobPage as GraphqlUploadedBlobPage,
 };
 use planrs_api::{
     AccessRelation as ApiAccessRelation, DeleteRelationInput, DocumentFilter,
     DocumentSummary as ApiDocumentSummary, DocumentsQuery, Page as ApiPage, SetRelationInput,
-    UserPageQuery, WorkspaceBackend, WorkspaceError,
+    UploadedBlobsQuery, UserPageQuery, WorkspaceBackend, WorkspaceError, clamp_blob_limit,
 };
 use serde_json::Value;
 use std::{
@@ -537,6 +538,42 @@ impl GraphqlQuery {
                 .map(|entry| GraphqlUserCommentEntry {
                     document: graphql_document(entry.document),
                     commented_at: entry.commented_at,
+                })
+                .collect(),
+            next_cursor: page.next_cursor,
+        })
+    }
+
+    /// The signed-in member's own stored uploaded blobs, newest first, with
+    /// optional kind filter, substring search, and keyset cursor
+    /// (`FR-BLOB-050`–`054`, DR-0110).
+    async fn uploaded_blobs(
+        context: &GraphqlContext,
+        q: Option<String>,
+        kind: Option<String>,
+        before: Option<String>,
+        limit: Option<i32>,
+    ) -> FieldResult<GraphqlUploadedBlobPage> {
+        let page = graphql_backend(context)
+            .uploaded_blobs(UploadedBlobsQuery {
+                q,
+                kind,
+                before,
+                limit: Some(clamp_blob_limit(limit)),
+            })
+            .await
+            .map_err(graphql_error)?;
+        Ok(GraphqlUploadedBlobPage {
+            items: page
+                .items
+                .into_iter()
+                .map(|blob| GraphqlUploadedBlob {
+                    id: blob.id.to_string(),
+                    name: blob.name,
+                    media_type: blob.media_type,
+                    size: i32::try_from(blob.size).unwrap_or(i32::MAX),
+                    sha256: blob.sha256,
+                    created_at: blob.created_at,
                 })
                 .collect(),
             next_cursor: page.next_cursor,

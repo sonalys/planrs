@@ -18,14 +18,17 @@ use crate::{
     },
     ports::repository::{
         DeleteRelationOutcome, DocumentComment, DocumentId, DocumentMention, DocumentSummary,
-        SubjectId, UserId,
+        SubjectId, UploadedBlobsQuery as RepoUploadedBlobsQuery, UserId,
     },
 };
 use planrs_api::{
-    AccessRelation as ApiAccessRelation, DeleteRelationInput,
-    DocumentSummary as ApiDocumentSummary, DocumentsQuery, Page as ApiPage, SetRelationInput,
-    UserActivityEntry as ApiUserActivityEntry, UserCommentEntry as ApiUserCommentEntry,
-    UserMentionEntry as ApiUserMentionEntry, UserPageQuery, WorkspaceBackend, WorkspaceError,
+    AccessRelation as ApiAccessRelation, DEFAULT_UPLOADED_BLOBS_LIMIT, DeleteRelationInput,
+    DocumentSummary as ApiDocumentSummary, DocumentsQuery, MAX_UPLOADED_BLOBS_LIMIT,
+    Page as ApiPage, SetRelationInput, UploadedBlobSummary as ApiUploadedBlobSummary,
+    UploadedBlobsQuery, UserActivityEntry as ApiUserActivityEntry,
+    UserCommentEntry as ApiUserCommentEntry, UserMentionEntry as ApiUserMentionEntry,
+    UserPageQuery, WorkspaceBackend, WorkspaceError, format_blob_cursor, parse_blob_cursor,
+    parse_blob_kind, parse_blob_search_tokens,
 };
 use serde::Serialize;
 use std::collections::HashSet;
@@ -887,6 +890,61 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
                 .collect(),
             next_cursor: next
                 .map(|(commented_at, id)| format!("{}|{id}", commented_at.to_rfc3339())),
+        })
+    }
+
+    async fn uploaded_blobs(
+        &self,
+        query: UploadedBlobsQuery,
+    ) -> Result<ApiPage<ApiUploadedBlobSummary>, WorkspaceError> {
+        let Some(owner_id) = self.principal.subject_id.user_id() else {
+            return Err(WorkspaceError::Unauthorized);
+        };
+        let kind = parse_blob_kind(query.kind.as_deref()).map_err(workspace_invalid)?;
+        let search_tokens =
+            parse_blob_search_tokens(query.q.as_deref()).map_err(workspace_invalid)?;
+        let before = parse_blob_cursor(query.before.as_deref()).map_err(workspace_invalid)?;
+        let page_size = query
+            .limit
+            .unwrap_or(DEFAULT_UPLOADED_BLOBS_LIMIT)
+            .clamp(1, MAX_UPLOADED_BLOBS_LIMIT);
+        let limit = usize::try_from(page_size).unwrap_or(DEFAULT_UPLOADED_BLOBS_LIMIT as usize);
+        let mut rows = self
+            .state
+            .dependencies
+            .document_repository
+            .list_uploaded_blobs(&RepoUploadedBlobsQuery {
+                owner_id,
+                kind,
+                search_tokens,
+                before,
+                limit: i64::from(page_size) + 1,
+            })
+            .await
+            .map_err(workspace_backend_error)?;
+        let has_more = rows.len() > limit;
+        rows.truncate(limit);
+        let next_cursor = has_more
+            .then(|| {
+                rows.last()
+                    .map(|last| format_blob_cursor(last.created_at, last.id))
+            })
+            .flatten();
+        Ok(ApiPage {
+            items: rows
+                .into_iter()
+                .map(|row| ApiUploadedBlobSummary {
+                    id: row.id,
+                    name: row.name,
+                    media_type: row.media_type,
+                    size: row.size,
+                    sha256: row.sha256,
+                    created_at: row
+                        .created_at
+                        .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+                })
+                .collect(),
+            next_cursor,
         })
     }
 

@@ -141,6 +141,13 @@ interface ImageLoaderCallbacks {
   isNetworkOnline: () => boolean
   blobUrl: (id: DocumentId) => string
   readQueuedImage: () => ((id: DocumentId) => Promise<Blob | null>) | undefined
+  /**
+   * FR-IMAGE-069, DR-0110: read locally cached bytes while offline strictly
+   * when `WorkspaceCore` verifies the confirmed device owner uploaded `id`.
+   */
+  readOfflineOwnedBlob?: () =>
+    | ((id: DocumentId) => Promise<Blob | null>)
+    | undefined
   queuedImageStatus: () =>
     | ((id: DocumentId) => QueuedImageStatus | null)
     | undefined
@@ -278,6 +285,13 @@ export function createImageLoader(
     }
     callbacks.setQueued(null)
     if (offline()) {
+      const readOwned = callbacks.readOfflineOwnedBlob?.()
+      const owned = readOwned ? await readOwned(id).catch(() => null) : null
+      if (token !== loadToken) return
+      if (owned) {
+        await show(owned)
+        return
+      }
       callbacks.setView({ state: 'offline' })
       return
     }

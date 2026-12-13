@@ -66,6 +66,24 @@ pub struct AccessRelation {
     pub relation: String,
 }
 
+/// Summary of one stored blob uploaded by the caller (`FR-BLOB-050`, DR-0110).
+#[derive(Clone, Debug, GraphQLObject)]
+pub struct UploadedBlob {
+    pub id: String,
+    pub name: Option<String>,
+    pub media_type: String,
+    pub size: i32,
+    pub sha256: String,
+    pub created_at: String,
+}
+
+/// One keyset-paginated page of `uploadedBlobs` (`FR-BLOB-050`, `FR-BLOB-051`).
+#[derive(Clone, Debug, GraphQLObject)]
+pub struct UploadedBlobPage {
+    pub items: Vec<UploadedBlob>,
+    pub next_cursor: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::Document;

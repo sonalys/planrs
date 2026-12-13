@@ -18,14 +18,15 @@ pub use self::accounts::{
 };
 pub use self::batch::{
     DocumentBatchEntry, DocumentBatchError, DocumentBatchSource, DocumentBatchWriter,
-    PlannedDocument,
+    PlannedDocument, UploadedBlobIndex,
 };
 pub use self::documents::{
-    AutomationSchedule, ClientOwners, DocumentActivity, DocumentCommand, DocumentComment,
-    DocumentMention, DocumentRepository, DocumentSectionChange, DocumentSummary, DocumentUpdate,
-    DueAutomation, DuePollDeadline, LoadedDocument, MAX_DOCUMENT_STATE_BYTES, NextRun,
-    PluginTriggerInvocation, PollDeadlineCandidate, ProjectedPollDeadline, ScheduledAutomation,
-    ScheduledRun, UpdateOutcome, UserDocumentActivity,
+    AutomationSchedule, BlobKindFilter, ClientOwners, DocumentActivity, DocumentCommand,
+    DocumentComment, DocumentMention, DocumentRepository, DocumentSectionChange, DocumentSummary,
+    DocumentUpdate, DueAutomation, DuePollDeadline, LoadedDocument, MAX_DOCUMENT_STATE_BYTES,
+    NextRun, PluginTriggerInvocation, PollDeadlineCandidate, ProjectedPollDeadline,
+    ScheduledAutomation, ScheduledRun, UpdateOutcome, UploadedBlobSummary, UploadedBlobsQuery,
+    UserDocumentActivity,
 };
 pub use super::error::{BoxError, RepositoryError, RepositoryResult};
 pub use crate::auth::AccessRelation;

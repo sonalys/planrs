@@ -1,5 +1,6 @@
 import {
   onDeviceDataClear,
+  readCachedBlob,
   readJson,
   readOfflineDocumentIds,
   readWorkspaceCoreSnapshot,
@@ -10,14 +11,18 @@ import {
   accessObjectId,
   documentId,
   subjectId,
+  tryDocumentId,
   tryUserId,
 } from '@/lib/models/ids'
 import type { DocumentId, FolderKey, SubjectId } from '@/lib/models/ids'
 import type {
   AccessGrant,
   AccessRelation,
+  BlobKindFilter,
   DocumentSummary,
   Page,
+  UploadedBlobItem,
+  UploadedBlobRecord,
 } from '@/lib/models/types'
 import { MEMBER_GROUP, sortGroups } from '@/lib/models/workspace/users'
 import { WorkspaceCore, initWasm } from './wasm'
@@ -49,6 +54,27 @@ interface LocalRelation {
   objectType: string
   objectId: string
   relation: string
+}
+
+interface LocalUploadedBlob {
+  id: string
+  name: string | null
+  mediaType: string
+  size: number
+  sha256: string
+  createdAt: string
+}
+
+interface LocalUploadedBlobPage {
+  items: LocalUploadedBlob[]
+  nextCursor: string | null
+}
+
+export interface LocalUploadedBlobMeta {
+  id: DocumentId
+  ownerId: string | null
+  width?: number
+  height?: number
 }
 
 let corePromise: Promise<WorkspaceCore> | null = null
@@ -222,12 +248,13 @@ export async function seedWorkspaceCore(
 async function executeWorkspaceCore<T>(
   query: string,
   variables: Record<string, unknown> = {},
+  persist = false,
 ): Promise<WorkspaceCoreResult<T>> {
   const core = await loadCore()
   const result = JSON.parse(
     core.execute(query, JSON.stringify(variables)),
   ) as WorkspaceCoreResult<T>
-  schedulePersist(core)
+  if (persist) schedulePersist(core)
   return result
 }
 
@@ -370,4 +397,212 @@ function fromLocalRelation(relation: LocalRelation): AccessRelation {
     object_id: accessObjectId(relation.objectId),
     relation: relation.relation as AccessGrant,
   }
+}
+
+function fromLocalUploadedBlob(blob: LocalUploadedBlob): UploadedBlobItem {
+  return {
+    id: documentId(blob.id),
+    name: blob.name && blob.name !== '' ? blob.name : null,
+    media_type: blob.mediaType || 'application/octet-stream',
+    size: Number.isFinite(blob.size) ? blob.size : 0,
+    sha256: blob.sha256 ?? '',
+    created_at: blob.createdAt,
+    queued: false,
+  }
+}
+
+function toUploadedBlobInput(record: UploadedBlobRecord) {
+  return {
+    id: record.id,
+    ownerId: record.owner,
+    name: record.name && record.name !== '' ? record.name : null,
+    mediaType: record.media_type || 'application/octet-stream',
+    size: Number.isFinite(record.size) ? Math.max(0, Math.trunc(record.size)) : 0,
+    sha256: record.sha256 ?? '',
+    createdAt: record.created_at,
+    width:
+      typeof record.width === 'number' && Number.isInteger(record.width)
+        ? record.width
+        : null,
+    height:
+      typeof record.height === 'number' && Number.isInteger(record.height)
+        ? record.height
+        : null,
+  }
+}
+
+/**
+ * Execute `uploadedBlobs` against the local WASM GraphQL workspace core
+ * (`FR-BLOB-050`–`052`, `FR-IMAGE-068`, `FR-FILE-018`, DR-0110).
+ */
+export async function workspaceCoreUploadedBlobs(options: {
+  ownerId?: string | null
+  q?: string
+  kind?: BlobKindFilter
+  before?: string | null
+  limit?: number
+}): Promise<Page<UploadedBlobItem>> {
+  const result = await executeWorkspaceCore<{
+    uploadedBlobs: LocalUploadedBlobPage
+  }>(
+    `query UploadedBlobs(
+      $q: String
+      $kind: String
+      $before: String
+      $limit: Int
+      $ownerId: String
+    ) {
+      uploadedBlobs(
+        q: $q
+        kind: $kind
+        before: $before
+        limit: $limit
+        ownerId: $ownerId
+      ) {
+        items {
+          id
+          name
+          mediaType
+          size
+          sha256
+          createdAt
+        }
+        nextCursor
+      }
+    }`,
+    {
+      q: options.q?.trim() || null,
+      kind: options.kind && options.kind !== 'all' ? options.kind : null,
+      before: options.before ?? null,
+      limit: options.limit ?? 24,
+      ownerId: options.ownerId ?? null,
+    },
+  )
+  throwIfErrors(result)
+  const page = result.data?.uploadedBlobs
+  if (!page) throw new Error('The workspace core returned no uploaded blobs page.')
+  return {
+    items: page.items.map(fromLocalUploadedBlob),
+    next_cursor: page.nextCursor,
+  }
+}
+
+/**
+ * Look up owner and cached dimensions for a locally mirrored upload in
+ * `WorkspaceCore` (`FR-IMAGE-069`, `FR-FILE-019`, DR-0110).
+ */
+export async function workspaceCoreUploadedBlobMeta(
+  id: DocumentId,
+): Promise<LocalUploadedBlobMeta | null> {
+  try {
+    const result = await executeWorkspaceCore<{
+      uploadedBlobMeta: {
+        id: string
+        ownerId: string | null
+        width: number | null
+        height: number | null
+      } | null
+    }>(
+      `query UploadedBlobMeta($id: String!) {
+        uploadedBlobMeta(id: $id) {
+          id
+          ownerId
+          width
+          height
+        }
+      }`,
+      { id },
+    )
+    if (result.errors && result.errors.length > 0) return null
+    const meta = result.data?.uploadedBlobMeta
+    if (!meta) return null
+    const parsedId = tryDocumentId(meta.id)
+    if (!parsedId) return null
+    return {
+      id: parsedId,
+      ownerId: meta.ownerId,
+      ...(typeof meta.width === 'number' ? { width: meta.width } : {}),
+      ...(typeof meta.height === 'number' ? { height: meta.height } : {}),
+    }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Mirror one or more uploaded blob metadata records into the local WASM
+ * GraphQL catalog (`FR-IMAGE-068`, DR-0110). Best-effort: never rejects.
+ */
+export async function workspaceCoreUpsertUploadedBlobs(
+  blobs: readonly UploadedBlobRecord[],
+): Promise<void> {
+  if (blobs.length === 0) return
+  try {
+    await executeWorkspaceCore<{ upsertUploadedBlobs: boolean }>(
+      `mutation UpsertUploadedBlobs($blobs: [UploadedBlobInput!]!) {
+        upsertUploadedBlobs(blobs: $blobs)
+      }`,
+      { blobs: blobs.map(toUploadedBlobInput) },
+      true,
+    )
+  } catch {
+    // Best-effort offline metadata mirror.
+  }
+}
+
+/**
+ * Reconcile an authoritative unfiltered first page from server GraphQL
+ * `uploadedBlobs` into the local WASM catalog, pruning blobs purged on the
+ * server (`FR-BLOB-054`, `FR-IMAGE-068`, DR-0110).
+ */
+export async function workspaceCoreReconcileUploadedBlobs(
+  ownerId: string | null,
+  kind: BlobKindFilter,
+  blobs: readonly UploadedBlobRecord[],
+  hasMore: boolean,
+): Promise<void> {
+  try {
+    await executeWorkspaceCore<{ reconcileUploadedBlobs: boolean }>(
+      `mutation ReconcileUploadedBlobs(
+        $ownerId: String
+        $kind: String
+        $blobs: [UploadedBlobInput!]!
+        $hasMore: Boolean!
+      ) {
+        reconcileUploadedBlobs(
+          ownerId: $ownerId
+          kind: $kind
+          blobs: $blobs
+          hasMore: $hasMore
+        )
+      }`,
+      {
+        ownerId,
+        kind,
+        blobs: blobs.map(toUploadedBlobInput),
+        hasMore,
+      },
+      true,
+    )
+  } catch {
+    // Best-effort offline catalog reconciliation.
+  }
+}
+
+/**
+ * FR-IMAGE-069, FR-FILE-019, DR-0110: read locally cached bytes for `blob`
+ * strictly when `WorkspaceCore` confirms `owner` uploaded it. Non-owned blobs
+ * cached from other members' pages always return null so reader access stays
+ * server-revalidated (`DR-0042`).
+ */
+export async function readOwnedCachedBlob(
+  blob: DocumentId,
+  owner: string | null,
+): Promise<Blob | null> {
+  if (!owner) return null
+  const meta = await workspaceCoreUploadedBlobMeta(blob)
+  if (!meta || meta.ownerId !== owner) return null
+  const cached = await readCachedBlob(blob, owner)
+  if (!cached) return null
+  return new Blob([cached.bytes], { type: cached.media_type })
 }

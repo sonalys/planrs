@@ -160,6 +160,7 @@ pub(super) struct BatchRows {
     pub(super) relations: BinaryCopy,
     pub(super) mentions: BinaryCopy,
     pub(super) commenters: BinaryCopy,
+    pub(super) uploaded_blobs: BinaryCopy,
     /// The scheduled automations of the batch documents, as
     /// [`INSERT_BATCH_AUTOMATIONS`] reads them (`FR-AUTO-021`).
     automations: Vec<Value>,
@@ -209,6 +210,9 @@ const COPY_DOCUMENT_MENTIONS: &str = "COPY document_mentions \
 const COPY_DOCUMENT_COMMENTS: &str = "COPY document_comments \
      (document_id, user_id, commented_at) \
      FROM STDIN WITH (FORMAT binary)";
+const COPY_UPLOADED_BLOBS: &str = "COPY uploaded_blobs \
+     (document_id, owner_id, name, media_type, size, sha256, created_at) \
+     FROM STDIN WITH (FORMAT binary)";
 
 /// Every row of a batch with its final values, so nothing is updated after
 /// it is copied. `event_ids` are the reserved `document_updates` ids,
@@ -233,6 +237,7 @@ pub(super) fn batch_rows(
         relations: BinaryCopy::new(5),
         mentions: BinaryCopy::new(3),
         commenters: BinaryCopy::new(3),
+        uploaded_blobs: BinaryCopy::new(7),
         automations: Vec::new(),
         poll_deadline_docs: Vec::new(),
         summaries: Vec::with_capacity(entries.len()),
@@ -352,6 +357,20 @@ pub(super) fn batch_rows(
                 .text("document")?
                 .text(&object_id)?
                 .text(relation)?
+                .timestamptz(created_at)?;
+        }
+        if let Some(blob) = &entry.uploaded_blob {
+            let size = i64::try_from(blob.size).map_err(RepositoryError::storage(
+                "Uploaded blob size exceeds BIGINT",
+            ))?;
+            rows.uploaded_blobs
+                .row()?
+                .uuid(id)?
+                .uuid(blob.owner_id.as_uuid())?
+                .text(&blob.name)?
+                .text(&blob.media_type)?
+                .int8(size)?
+                .text(&blob.sha256)?
                 .timestamptz(created_at)?;
         }
 
@@ -560,6 +579,11 @@ impl DocumentBatchWriter for PostgresRepository {
             .await
             .map_err(RepositoryError::storage(
                 "Failed to record who commented on the batch documents",
+            ))?;
+        copy_batch_rows(&mut transaction, COPY_UPLOADED_BLOBS, rows.uploaded_blobs)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to index the uploaded blobs",
             ))?;
         if !rows.automations.is_empty() {
             sqlx::query(INSERT_BATCH_AUTOMATIONS)

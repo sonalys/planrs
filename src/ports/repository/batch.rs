@@ -7,6 +7,17 @@ use super::{
     UserId,
 };
 
+/// Uploaded-blob projection entry persisted atomically with a stored user
+/// upload (`FR-BLOB-050`, `FR-BLOB-053`, DR-0110).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadedBlobIndex {
+    pub owner_id: UserId,
+    pub name: String,
+    pub media_type: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
 /// One document of a batch, already authorized and resolved by the caller.
 #[derive(Clone, Debug)]
 pub struct DocumentBatchEntry {
@@ -22,6 +33,9 @@ pub struct DocumentBatchEntry {
     /// Direct `document` relations to store on the new document, as
     /// `(subject, relation)`.
     pub relations: Vec<(SubjectId, String)>,
+    /// When `Some`, atomically indexes this document in `uploaded_blobs` as a
+    /// stored user upload (`FR-BLOB-053`).
+    pub uploaded_blob: Option<UploadedBlobIndex>,
 }
 
 #[derive(Debug, thiserror::Error)]

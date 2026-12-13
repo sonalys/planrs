@@ -2,7 +2,8 @@
 
 use chrono::Utc;
 use planrs::ports::repository::{
-    AccessRepository, DocumentId, DocumentRepository, SubjectId, UserId,
+    AccessRepository, BlobKindFilter, DocumentBatchEntry, DocumentBatchWriter, DocumentId,
+    DocumentRepository, SubjectId, UploadedBlobIndex, UploadedBlobsQuery, UserId,
 };
 use serde_json::{Value, json};
 
@@ -314,7 +315,7 @@ async fn pending_blob_documents_are_filled_once_and_expire() {
         let fill = async |id: DocumentId| {
             database
                 .repository
-                .fill_pending_blob(id, &stored)
+                .fill_pending_blob(id, actor, &stored)
                 .await
                 .unwrap()
         };
@@ -478,6 +479,387 @@ async fn postgres_rebac_queries_and_guards() {
                 .collect::<std::collections::HashSet<_>>(),
             std::collections::HashSet::from([root, child, grandchild])
         );
+    })
+    .await;
+}
+
+// FR-BLOB-050, FR-BLOB-051, FR-BLOB-052, FR-BLOB-053, FR-BLOB-054, NFR-BLOB-003
+#[tokio::test]
+async fn uploaded_blobs_projection_supports_indexed_search_pagination_and_cascade_purge() {
+    use sqlx::Row;
+
+    with_database(|database| async move {
+        let alice = UserId::new();
+        let bob = UserId::new();
+        let alice_page = database
+            .seed(alice, json!({ "content_type": "page" }))
+            .await;
+        let bob_page = database.seed(bob, json!({ "content_type": "page" })).await;
+
+        let make_blob_entry = |id: DocumentId,
+                               owner_id: UserId,
+                               page: DocumentId,
+                               name: &str,
+                               media_type: &str,
+                               size: u64,
+                               sha: &str,
+                               index: bool| {
+            let mut properties = json!({
+                "content_type": "blob",
+                "state": "stored",
+                "media_type": media_type,
+                "size": size,
+                "sha256": sha,
+                "path": sha,
+                "referrers": [page],
+            });
+            if !name.is_empty() {
+                properties["name"] = json!(name);
+            }
+            DocumentBatchEntry {
+                id,
+                source: None,
+                properties,
+                update: None,
+                relations: Vec::new(),
+                uploaded_blob: index.then(|| UploadedBlobIndex {
+                    owner_id,
+                    name: name.to_string(),
+                    media_type: media_type.to_string(),
+                    size,
+                    sha256: sha.to_string(),
+                }),
+            }
+        };
+
+        let img1 = DocumentId::new();
+        let doc1 = DocumentId::new();
+        let wild = DocumentId::new();
+        let wild_distractor = DocumentId::new();
+        let preview = DocumentId::new();
+        let bob_img = DocumentId::new();
+
+        database
+            .repository
+            .apply_document_batch(
+                alice,
+                &[
+                    make_blob_entry(
+                        img1,
+                        alice,
+                        alice_page,
+                        "Architecture Diagram.png",
+                        "image/png",
+                        1024,
+                        &"1".repeat(64),
+                        true,
+                    ),
+                    make_blob_entry(
+                        doc1,
+                        alice,
+                        alice_page,
+                        "Quarterly Report.pdf",
+                        "application/pdf",
+                        2048,
+                        &"2".repeat(64),
+                        true,
+                    ),
+                    make_blob_entry(
+                        wild,
+                        alice,
+                        alice_page,
+                        "100%_budget\\final.webp",
+                        "image/webp",
+                        512,
+                        &"3".repeat(64),
+                        true,
+                    ),
+                    // Distractor that would match if `%` or `_` were unescaped wildcards.
+                    make_blob_entry(
+                        wild_distractor,
+                        alice,
+                        alice_page,
+                        "1000-budget\\final.webp",
+                        "image/webp",
+                        513,
+                        &"7".repeat(64),
+                        true,
+                    ),
+                    // Link-preview thumbnail (`uploaded_blob: None`) excluded from index.
+                    make_blob_entry(
+                        preview,
+                        alice,
+                        alice_page,
+                        "og-preview.png",
+                        "image/png",
+                        300,
+                        &"4".repeat(64),
+                        false,
+                    ),
+                    make_blob_entry(
+                        bob_img,
+                        bob,
+                        bob_page,
+                        "Bob Secret.png",
+                        "image/png",
+                        999,
+                        &"5".repeat(64),
+                        true,
+                    ),
+                ],
+            )
+            .await
+            .unwrap();
+
+        // Pending blob filled via `fill_pending_blob` is atomically indexed.
+        let pending = database
+            .insert(json!({
+                "content_type": "blob",
+                "state": "pending",
+                "name": "Offline Capture.jpeg",
+                "media_type": "image/jpeg",
+                "referrers": [alice_page],
+            }))
+            .await;
+        assert!(
+            database
+                .repository
+                .fill_pending_blob(
+                    pending,
+                    alice,
+                    &json!({
+                        "state": "stored",
+                        "path": "6".repeat(64),
+                        "sha256": "6".repeat(64),
+                        "size": 777,
+                    }),
+                )
+                .await
+                .unwrap()
+        );
+
+        // Owner isolation + link-preview exclusion: Alice has 5 indexed blobs.
+        let all = database
+            .repository
+            .list_uploaded_blobs(&UploadedBlobsQuery {
+                owner_id: alice,
+                kind: BlobKindFilter::All,
+                search_tokens: Vec::new(),
+                before: None,
+                limit: 10,
+            })
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 5);
+        assert!(all.iter().all(|row| row.id != preview && row.id != bob_img));
+
+        // Image filter returns 4 image/* rows.
+        let images = database
+            .repository
+            .list_uploaded_blobs(&UploadedBlobsQuery {
+                owner_id: alice,
+                kind: BlobKindFilter::Image,
+                search_tokens: Vec::new(),
+                before: None,
+                limit: 10,
+            })
+            .await
+            .unwrap();
+        assert_eq!(images.len(), 4);
+        assert!(
+            images
+                .iter()
+                .all(|row| row.media_type.starts_with("image/"))
+        );
+
+        // Keyset pagination traverses deterministically without overlap.
+        let page1 = database
+            .repository
+            .list_uploaded_blobs(&UploadedBlobsQuery {
+                owner_id: alice,
+                kind: BlobKindFilter::All,
+                search_tokens: Vec::new(),
+                before: None,
+                limit: 2,
+            })
+            .await
+            .unwrap();
+        assert_eq!(page1.len(), 2);
+        let cursor = (page1[1].created_at, page1[1].id);
+        let page2 = database
+            .repository
+            .list_uploaded_blobs(&UploadedBlobsQuery {
+                owner_id: alice,
+                kind: BlobKindFilter::All,
+                search_tokens: Vec::new(),
+                before: Some(cursor),
+                limit: 10,
+            })
+            .await
+            .unwrap();
+        assert_eq!(page2.len(), 3);
+        let combined: std::collections::HashSet<DocumentId> =
+            page1.iter().chain(&page2).map(|row| row.id).collect();
+        assert_eq!(
+            combined,
+            std::collections::HashSet::from([img1, doc1, wild, wild_distractor, pending])
+        );
+
+        // Multi-token trigram search + LIKE wildcard escaping (`%`, `_`, `\`).
+        let found_pdf = database
+            .repository
+            .list_uploaded_blobs(&UploadedBlobsQuery {
+                owner_id: alice,
+                kind: BlobKindFilter::All,
+                search_tokens: vec!["quarterly".to_string(), "pdf".to_string()],
+                before: None,
+                limit: 10,
+            })
+            .await
+            .unwrap();
+        assert_eq!(found_pdf.len(), 1);
+        assert_eq!(found_pdf[0].id, doc1);
+
+        let found_wild = database
+            .repository
+            .list_uploaded_blobs(&UploadedBlobsQuery {
+                owner_id: alice,
+                kind: BlobKindFilter::Image,
+                search_tokens: vec!["100%_budget\\final".to_string()],
+                before: None,
+                limit: 10,
+            })
+            .await
+            .unwrap();
+        assert_eq!(found_wild.len(), 1);
+        assert_eq!(found_wild[0].id, wild);
+
+        // NFR-BLOB-003: verify PostgreSQL plans index scans on all three indexes
+        // (owner/recency covering, partial image covering, and GIN trigram).
+        let mut tx = database.pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL enable_seqscan = off")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+
+        let explain_all: Value = sqlx::query(
+            "EXPLAIN (FORMAT JSON) \
+             SELECT document_id, name, media_type, size, sha256, created_at \
+             FROM uploaded_blobs WHERE owner_id = $1 \
+             ORDER BY created_at DESC, document_id DESC LIMIT 25",
+        )
+        .bind(alice.as_uuid())
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap()
+        .get(0);
+        let plan_all = explain_all.to_string();
+        assert!(
+            plan_all.contains("uploaded_blobs_owner_recent_idx"),
+            "expected covering owner/recency index scan, got: {plan_all}"
+        );
+
+        let explain_img: Value = sqlx::query(
+            "EXPLAIN (FORMAT JSON) \
+             SELECT document_id, name, media_type, size, sha256, created_at \
+             FROM uploaded_blobs WHERE owner_id = $1 AND is_image \
+             ORDER BY created_at DESC, document_id DESC LIMIT 25",
+        )
+        .bind(alice.as_uuid())
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap()
+        .get(0);
+        let plan_img = explain_img.to_string();
+        assert!(
+            plan_img.contains("uploaded_blobs_owner_images_recent_idx"),
+            "expected partial image covering index scan, got: {plan_img}"
+        );
+
+        let explain_keyset: Value = sqlx::query(
+            "EXPLAIN (FORMAT JSON) \
+             SELECT document_id, name, media_type, size, sha256, created_at \
+             FROM uploaded_blobs \
+             WHERE owner_id = $1 AND (created_at, document_id) < ($2, $3) \
+             ORDER BY created_at DESC, document_id DESC LIMIT 25",
+        )
+        .bind(alice.as_uuid())
+        .bind(cursor.0)
+        .bind(cursor.1.as_uuid())
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap()
+        .get(0);
+        let plan_keyset = explain_keyset.to_string();
+        assert!(
+            plan_keyset.contains("uploaded_blobs_owner_recent_idx"),
+            "expected keyset covering index scan, got: {plan_keyset}"
+        );
+
+        let explain_trgm: Value = sqlx::query(
+            "EXPLAIN (FORMAT JSON) \
+             SELECT document_id, name, media_type, size, sha256, created_at \
+             FROM uploaded_blobs WHERE search_text LIKE $1 \
+             ORDER BY created_at DESC, document_id DESC LIMIT 25",
+        )
+        .bind("%architecture%")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap()
+        .get(0);
+        let plan_trgm = explain_trgm.to_string();
+        assert!(
+            plan_trgm.contains("uploaded_blobs_search_trgm_idx"),
+            "expected GIN trigram index scan, got: {plan_trgm}"
+        );
+        tx.rollback().await.unwrap();
+
+        // FR-BLOB-054: ON DELETE CASCADE removes `uploaded_blobs` rows when
+        // maintenance purges unreferenced blob documents.
+        database
+            .repository
+            .delete_document(alice_page, alice)
+            .await
+            .unwrap();
+        database
+            .repository
+            .purge_trashed_before(Utc::now() + chrono::Duration::seconds(1))
+            .await
+            .unwrap();
+        let purged = database
+            .repository
+            .purge_unreferenced_blobs(Utc::now() + chrono::Duration::seconds(1))
+            .await
+            .unwrap();
+        assert_eq!(purged, 6);
+
+        let remaining = database
+            .repository
+            .list_uploaded_blobs(&UploadedBlobsQuery {
+                owner_id: alice,
+                kind: BlobKindFilter::All,
+                search_tokens: Vec::new(),
+                before: None,
+                limit: 10,
+            })
+            .await
+            .unwrap();
+        assert!(remaining.is_empty());
+
+        // Bob's upload is untouched.
+        let bob_rows = database
+            .repository
+            .list_uploaded_blobs(&UploadedBlobsQuery {
+                owner_id: bob,
+                kind: BlobKindFilter::All,
+                search_tokens: Vec::new(),
+                before: None,
+                limit: 10,
+            })
+            .await
+            .unwrap();
+        assert_eq!(bob_rows.len(), 1);
+        assert_eq!(bob_rows[0].id, bob_img);
     })
     .await;
 }

@@ -12,6 +12,9 @@ import type {
   DocumentSummary,
   HistoryEvent,
   Page,
+  UploadedBlobItem,
+  UploadedBlobRecord,
+  UploadedBlobsQueryOptions,
   UserActivityEntry,
   UserCommentEntry,
   UserMentionEntry,
@@ -28,6 +31,7 @@ import {
   hasQueuedCreations,
   isNetworkError,
   isUnsyncedDocument,
+  listQueuedBlobUploads,
   readDocumentMutations,
   readTrashMutations,
   removeDocumentMutation,
@@ -42,12 +46,19 @@ import {
   subscribeAccess as subscribeAccessTransport,
 } from './socket'
 import {
+  filterMatchingQueuedBlobs,
   fromBase64,
   LocalWorkspaceSocket,
   type DocumentBatchOperation,
   type DocumentFilter,
   type WorkspaceSocket,
 } from './workspaceCache'
+import {
+  readOwnedCachedBlob,
+  workspaceCoreReconcileUploadedBlobs,
+  workspaceCoreUploadedBlobMeta,
+  workspaceCoreUpsertUploadedBlobs,
+} from './workspaceCore'
 import { RemoteWorkspaceSocket } from './workspaceGraphqlMappers'
 import {
   applyRelationMutation,
@@ -127,6 +138,13 @@ export interface WorkspaceClientOptions {
    * one queued by another account is never sent (FR-IMAGE-034).
    */
   deviceOwner?: () => string | null
+  /**
+   * The signed-in active owner allowed to read/reconcile owner-scoped local
+   * blob metadata and cached bytes (`FR-IMAGE-069`, `FR-FILE-019`,
+   * `FR-SESSION-011`, `FR-SESSION-020`). Returns `null` when signed out, in
+   * public mode, or while `deviceDataOnHold()` is active.
+   */
+  activeOwner?: () => string | null
   /** Optional in-memory blob fallback for resyncing cleaned-up blobs (DR-0092). */
   fallbackBlob?: (blob: DocumentId) => Blob | undefined
   /** Queued images and references the server refused and that were dropped. */
@@ -171,6 +189,17 @@ export class WorkspaceClient implements WorkspaceSocket {
   /** The device owner's user id, or null when unowned. */
   deviceOwner(): string | null {
     return this.options.deviceOwner?.() ?? null
+  }
+
+  /**
+   * The active signed-in owner permitted to access owner-scoped local blob
+   * data (`FR-IMAGE-069`, `FR-FILE-019`, `FR-SESSION-020`). Falls back to
+   * `deviceOwner()` when the caller did not supply a separate session gate.
+   */
+  private activeOwner(): string | null {
+    return this.options.activeOwner
+      ? this.options.activeOwner()
+      : this.deviceOwner()
   }
 
   /** Online, and the queued changes' owner is confirmed (FR-SESSION-020). */
@@ -453,6 +482,7 @@ export class WorkspaceClient implements WorkspaceSocket {
     return drainBlobQueue({
       owner: this.options.deviceOwner?.() ?? null,
       fallbackBlob: this.options.fallbackBlob,
+      onUploaded: (record) => this.rememberUploadedBlob(record),
       onOffline: () => this.options.onOffline?.(),
       onRejected: (rejected) => this.options.onBlobsRejected?.(rejected),
       // After a server error, or another tab's drain: through these checks
@@ -886,5 +916,132 @@ export class WorkspaceClient implements WorkspaceSocket {
       () => this.remote.userComments(userId, before, limit),
       () => this.local.userComments(userId, before, limit),
     )
+  }
+
+  /**
+   * FR-BLOB-050–052, FR-IMAGE-067–068, FR-FILE-017–018, DR-0110: list,
+   * search, and cursor-paginate uploaded blobs via GraphQL (server online,
+   * local WASM GraphQL offline or on network fallback).
+   */
+  async listUploadedBlobs(
+    options: UploadedBlobsQueryOptions = {},
+  ): Promise<Page<UploadedBlobItem>> {
+    return (await this.queryUploadedBlobs(options)).page
+  }
+
+  /**
+   * As `listUploadedBlobs`, and whether the server answered so the picker UI
+   * can surface offline mode when it falls back to local WASM GraphQL.
+   */
+  async queryUploadedBlobs(
+    options: UploadedBlobsQueryOptions = {},
+  ): Promise<{ page: Page<UploadedBlobItem>; fromServer: boolean }> {
+    const owner = this.activeOwner()
+    const { value, fromServer } = await this.callFrom(
+      () => this.remote.listUploadedBlobs(options),
+      () => this.local.listUploadedBlobs(options, owner),
+    )
+    if (!fromServer) {
+      return { page: value, fromServer: false }
+    }
+
+    // FR-SESSION-020: only write server results into `WorkspaceCore` once the
+    // active owner is confirmed so a switched session never stamps another
+    // account's blobs under the previous device owner.
+    if (owner && this.canReplay()) {
+      const records: UploadedBlobRecord[] = value.items.map((item) => ({
+        id: item.id,
+        owner,
+        name: item.name,
+        media_type: item.media_type,
+        size: item.size,
+        sha256: item.sha256,
+        created_at: item.created_at,
+      }))
+      if (!options.before && (options.q?.trim() ?? '') === '') {
+        void workspaceCoreReconcileUploadedBlobs(
+          owner,
+          options.kind ?? 'all',
+          records,
+          value.next_cursor !== null,
+        )
+      } else {
+        void workspaceCoreUpsertUploadedBlobs(records)
+      }
+    }
+
+    if (options.before || !owner) {
+      return { page: value, fromServer: true }
+    }
+
+    const serverIds = new Set(value.items.map((item) => item.id))
+    const queued = filterMatchingQueuedBlobs(
+      await listQueuedBlobUploads(owner).catch(() => []),
+      options,
+    ).filter((entry) => !serverIds.has(entry.id))
+    return {
+      page: {
+        items: queued.length > 0 ? [...queued, ...value.items] : value.items,
+        next_cursor: value.next_cursor,
+      },
+      fromServer: true,
+    }
+  }
+
+  /** Record a stored uploaded blob in the local WASM GraphQL catalog (FR-IMAGE-068). */
+  rememberUploadedBlob(record: UploadedBlobRecord): Promise<void> {
+    return workspaceCoreUpsertUploadedBlobs([record])
+  }
+
+  /** Look up locally remembered image dimensions for a mirrored upload. */
+  async uploadedBlobDimensions(
+    id: DocumentId,
+  ): Promise<{ width: number; height: number } | null> {
+    const meta = await workspaceCoreUploadedBlobMeta(id)
+    return meta?.width !== undefined && meta.height !== undefined
+      ? { width: meta.width, height: meta.height }
+      : null
+  }
+
+  /**
+   * FR-IMAGE-069, FR-FILE-019, DR-0110: read locally cached bytes strictly
+   * when `WorkspaceCore` confirms the active signed-in device owner uploaded `id`.
+   */
+  readOwnedCachedBlob(id: DocumentId): Promise<Blob | null> {
+    return readOwnedCachedBlob(id, this.activeOwner())
+  }
+
+  /**
+   * Best-effort background warm-up after workspace boot when online and owner
+   * is confirmed so recent uploads are mirrored in `WorkspaceCore` before going
+   * offline (`FR-IMAGE-068`, `FR-SESSION-020`).
+   */
+  async warmUploadedBlobs(): Promise<void> {
+    if (!this.canReplay()) return
+    const owner = this.activeOwner()
+    if (!owner) return
+    try {
+      const page = await this.remote.listUploadedBlobs({
+        limit: 50,
+        priority: 'low',
+      })
+      if (!this.canReplay() || this.activeOwner() !== owner) return
+      await workspaceCoreReconcileUploadedBlobs(
+        owner,
+        'all',
+        page.items.map((item) => ({
+          id: item.id,
+          owner,
+          name: item.name,
+          media_type: item.media_type,
+          size: item.size,
+          sha256: item.sha256,
+          created_at: item.created_at,
+        })),
+        page.next_cursor !== null,
+      )
+    } catch {
+      // Best-effort offline catalog warm-up.
+    }
   }
 }

@@ -120,7 +120,7 @@ vi.mock('@/lib/app/core/routing.svelte', () => ({
   },
 }))
 
-const { fileUploadState, pickAnyFiles, uploadFileBlocks } = await import(
+const { fileUploadState, uploadFileBlocks } = await import(
   './fileUpload.svelte'
 )
 const { QueueStorageError } = await import('@/lib/api/blobQueue')
@@ -233,58 +233,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  for (const node of document.querySelectorAll('input[data-file-picker]')) {
-    node.remove()
-  }
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
-})
-
-describe('pickAnyFiles', () => {
-  // FR-FILE-001
-  it('opens a multi-file picker accepting any type and cleans up on change', () => {
-    const onFiles = vi.fn()
-    const clickSpy = vi
-      .spyOn(HTMLInputElement.prototype, 'click')
-      .mockImplementation(() => {})
-
-    pickAnyFiles(onFiles)
-
-    expect(clickSpy).toHaveBeenCalledTimes(1)
-    const input = document.querySelector<HTMLInputElement>(
-      'input[data-file-picker]',
-    )
-    expect(input).not.toBeNull()
-    expect(input?.type).toBe('file')
-    expect(input?.multiple).toBe(true)
-    expect(input?.getAttribute('accept')).toBeNull()
-
-    const pdf = makeFile('report.pdf', 'application/pdf')
-    const png = makeFile('chart.png', 'image/png')
-    Object.defineProperty(input, 'files', { value: [pdf, png] })
-    input?.dispatchEvent(new Event('change'))
-
-    expect(onFiles).toHaveBeenCalledTimes(1)
-    expect(onFiles).toHaveBeenCalledWith([pdf, png])
-    expect(document.querySelector('input[data-file-picker]')).toBeNull()
-  })
-
-  // FR-FILE-001
-  it('inserts nothing and removes the input when cancelled', () => {
-    const onFiles = vi.fn()
-    vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {})
-
-    pickAnyFiles(onFiles)
-    const input = document.querySelector<HTMLInputElement>(
-      'input[data-file-picker]',
-    )
-    expect(input).not.toBeNull()
-
-    input?.dispatchEvent(new Event('cancel'))
-
-    expect(onFiles).not.toHaveBeenCalled()
-    expect(document.querySelector('input[data-file-picker]')).toBeNull()
-  })
 })
 
 describe('online file uploads', () => {

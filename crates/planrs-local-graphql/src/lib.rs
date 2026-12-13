@@ -19,19 +19,21 @@ mod tests;
 
 use std::sync::{Arc, Mutex};
 
-use juniper::GraphQLInputObject;
+use juniper::{GraphQLInputObject, GraphQLObject};
 use serde::{Deserialize, Serialize};
 
 use db::LocalDatabase;
 use schema::execute_with_database;
 
-pub use planrs_api::graphql::{AccessRelation, Document, DocumentPage};
+pub use planrs_api::graphql::{
+    AccessRelation, Document, DocumentPage, UploadedBlob, UploadedBlobPage,
+};
 pub use schema::{Context, Mutation, Query, schema_sdl};
 
 /// Version of the snapshot layout: the codec and the `GlueSQL` storage types it
 /// serializes. Raise it when either changes; an older snapshot is refused and
 /// the host rebuilds the cache from the server.
-pub(crate) const SNAPSHOT_VERSION: u32 = 3;
+pub(crate) const SNAPSHOT_VERSION: u32 = 4;
 
 #[derive(Clone, Debug, GraphQLInputObject, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,6 +53,31 @@ pub struct RelationInput {
     pub object_type: String,
     pub object_id: String,
     pub relation: String,
+}
+
+/// Local catalog row for one stored user-uploaded blob (`FR-IMAGE-068`, DR-0110).
+#[derive(Clone, Debug, GraphQLInputObject, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadedBlobInput {
+    pub id: String,
+    pub owner_id: Option<String>,
+    pub name: Option<String>,
+    pub media_type: String,
+    pub size: i32,
+    pub sha256: String,
+    pub created_at: String,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+}
+
+/// Owner and cached image dimensions for one locally mirrored upload
+/// (`FR-IMAGE-069`, `FR-FILE-019`, DR-0110).
+#[derive(Clone, Debug, GraphQLObject)]
+pub struct LocalUploadedBlobMeta {
+    pub id: String,
+    pub owner_id: Option<String>,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
 }
 
 /// Per-instance local GraphQL engine. The workspace core owns one of these;

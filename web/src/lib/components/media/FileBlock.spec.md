@@ -1,11 +1,12 @@
 # File Block Specification
 
-Status: implemented (2026-12-11)
+Status: implemented (2026-12-13)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
 Scope: file card opaque blocks (`file`) in a page: inserting any file via the
-`/file` slash command, uploading online or queueing offline with the existing
+`/file` slash command picker portal (selecting a previously uploaded file or
+uploading new files), uploading online or queueing offline with the existing
 blob infrastructure, displaying image thumbnails or category-styled file cards
 with metadata and upload status, downloading online or offline with the
 original filename, read-only viewing for readers, and preserving blob
@@ -13,6 +14,10 @@ references across copy/paste and page duplication.
 
 Implemented by: `FileBlock.svelte` (file card UI, thumbnail loading, key-only
 queue status probing via `hasQueuedUpload`, and online/offline download),
+`BlobPickerDialog.svelte` (uploaded-file picker portal),
+`BlobPickerHost.svelte` (app overlay host), `app/page/blobPicker.svelte.ts`
+(portal state, search, pagination, existing file insertion + referrer sharing,
+and offline catalog fallback), `blob-picker.css` (portal dialog styles),
 `file-block.css` (responsive container-query card layout, category tints, focus
 indicators, forced-colors and coarse-pointer support), `models/page/file.ts`
 (tolerant config parser, category and extension classification, and file size
@@ -21,20 +26,22 @@ validation, online upload, local caching, and offline queueing),
 `api/documentBlobs.ts` (`snapshotBlobIds`), `app/page/{pageSections.svelte,imageUpload.svelte,sectionCommands.svelte}.ts`
 (`pageImageBlobs`, blob reference sharing, `/file` slash command),
 `editor/{pageClipboard,pageBlockClipboard}.ts` (copy/paste),
-`PageBlockRenderer.svelte`, `PageSections.svelte`, `PageBody.svelte`,
+`PageBlockRenderer.svelte`, `PageSections.svelte`, `PageBody.svelte`, `AppOverlays.svelte`,
 `imageLoader.ts` (shared image thumbnail loading, backoff retry, local queue
-reading, and restore hooks), `blobQueue.ts` and `offline.ts` (offline `blobs`
-queue, `hasQueuedUpload`, `reconcileDocumentBlobs`, and SHA-256 deduplicated
-local blob cache), and `client.ts` (`uploadBlob`, `blobUrl`,
+and owner-cached offline reading, and restore hooks), `blobQueue.ts` and
+`offline.ts` (offline `blobs` queue, `hasQueuedUpload`, `reconcileDocumentBlobs`,
+and SHA-256 deduplicated local blob cache), `workspaceCore.ts` and
+`workspaceClient.ts` (GraphQL `uploadedBlobs` online/offline routing and local
+WASM `uploaded_blobs` catalog), and `client.ts` (`uploadBlob`, `blobUrl`,
 `addBlobReference`).
 
 Related specs: [`blobs.spec.md`](../../../../../src/controller/blobs.spec.md)
-(`FR-BLOB`, blob upload, download, and reference endpoints),
-[`ImageBlock.spec.md`](ImageBlock.spec.md) (`FR-IMAGE`, shared blob queue,
-SHA-256 local blob cache, restoration, and thumbnail states),
+(`FR-BLOB`, blob upload, list/search, download, and reference endpoints),
+[`ImageBlock.spec.md`](ImageBlock.spec.md) (`FR-IMAGE`, shared picker portal,
+blob queue, SHA-256 local blob cache, restoration, and thumbnail states),
 [`PageSections.spec.md`](../page/PageSections.spec.md) (`FR-SECTION`, block
 placement, removal, undo, clipboard), DR-0042, DR-0045, DR-0067, DR-0083,
-DR-0092, and DR-0099.
+DR-0092, DR-0099, and DR-0110.
 
 ## Context
 
@@ -70,11 +77,12 @@ bytes until the user downloads the file.
 ### Inserting and uploading
 
 - **FR-FILE-001** On a page the member can write, the slash menu shall offer
-  **File** (`/file`). Choosing it shall open the system file picker accepting
-  any file type and multiple files; chosen files shall be uploaded and inserted
-  as `file` blocks in picker order, placed as a slash-inserted block is
-  (`FR-SECTION-076`). Cancelling the picker or selecting no files shall insert
-  nothing.
+  **File** (`/file`). Choosing it shall open the file picker portal
+  (`FR-FILE-016`–`018`), allowing the writer to select a previously uploaded
+  file or upload new files of any type via the system file picker or
+  drag-and-drop; chosen or uploaded files shall be inserted as `file` blocks
+  placed as a slash-inserted block is (`FR-SECTION-076`). Closing or cancelling
+  the portal shall insert nothing.
 - **FR-FILE-002** When the device is online, the page shall upload each file to
   `POST /api/blobs` with the page as `document` so the page becomes the blob's
   first referrer (`FR-BLOB-004`, `FR-BLOB-022`), record the blob id, filename,
@@ -160,20 +168,51 @@ bytes until the user downloads the file.
   re-synced from the local cache on reconnect (`FR-IMAGE-063`); and file blocks
   shall not be offered in the view source picker (`VIEWABLE = false`).
 
+### Uploaded-file picker portal
+
+- **FR-FILE-016** Selecting an existing file in the `/file` picker portal shall
+  insert a `file` block carrying that blob's id, name, media type, byte size,
+  and (for images when known) natural width and height without re-uploading
+  bytes, and shall register the target page as a referrer of the blob
+  (`FR-BLOB-015`, queued offline via `FR-IMAGE-033`, warning once if refused).
+- **FR-FILE-017** While online, the `/file` picker portal shall search and
+  cursor-paginate all of the member's uploaded files via GraphQL
+  `uploadedBlobs` (`FR-BLOB-050`–`052`), merge locally queued uploads at the top
+  with their queue status, display image thumbnails or category/extension badges
+  matching `FileBlock`, and allow uploading new files of any type via picker or
+  drag-and-drop onto the dialog.
+- **FR-FILE-018** While offline or when the listing request fails with a
+  network error, the `/file` picker portal shall search and paginate the
+  owner-scoped local GraphQL `uploaded_blobs` catalog (`FR-IMAGE-068`) merged
+  with locally queued uploads via `WorkspaceClient` and allow queueing new file
+  uploads offline (`FR-FILE-005`).
+- **FR-FILE-019** While offline, when a file block references a blob verified
+  to belong to the confirmed device owner in `WorkspaceCore` (`uploaded_blobs`)
+  whose bytes reside in the local SHA-256 blob cache (`FR-IMAGE-061`),
+  `FileBlock` shall display its image thumbnail (for `image/*`) and complete
+  **Download** locally without network requests (DR-0110).
+
 ## Acceptance criteria
+
+- `FR-FILE-001`, `FR-FILE-016`–`FR-FILE-019` — `web/src/lib/app/page/blobPicker.svelte.test.ts`,
+  `web/src/lib/app/page/sectionCommands.svelte.test.ts`,
+  `web/src/lib/components/media/BlobPickerDialog.test.ts`, and
+  `web/src/lib/components/media/FileBlock.test.ts` verify opening the `/file`
+  portal, searching and paginating online and offline, selecting an existing
+  file and registering its referrer, uploading new files from the portal, and
+  offline thumbnail/download support for owner-cached blobs.
 
 - `FR-FILE-003`, `FR-FILE-006`, `FR-FILE-007`, `FR-FILE-010` —
   `web/src/lib/models/page/file.test.ts` verifies `FILE_SIZE_LIMIT`, tolerant
   `parseFileConfig` normalization and fallbacks, `fileCategory`,
   `fileExtension`, `fileCategoryLabel`, `formatFileSize`, and `isImageFile`.
-- `FR-FILE-001`–`FR-FILE-005`, `FR-FILE-014` —
-  `web/src/lib/app/page/fileUpload.svelte.test.ts` verifies `pickAnyFiles`
-  (any file type, multiple files, cancel cleanup), `uploadFileBlocks` online
-  upload via `POST /api/blobs` + `cacheBlobData`, image-only natural dimension
-  probing, 50 MiB limit enforcement online and offline, server error handling,
-  upload counter lifecycle, page-navigation abort error, offline/network-error
-  queueing via `queueBlobUpload`, `QueueStorageError` handling, and read-only
-  write guards.
+- `FR-FILE-002`–`FR-FILE-005`, `FR-FILE-014` —
+  `web/src/lib/app/page/fileUpload.svelte.test.ts` verifies `uploadFileBlocks`
+  online upload via `POST /api/blobs` + `cacheBlobData`, image-only natural
+  dimension probing, 50 MiB limit enforcement online and offline, server error
+  handling, upload counter lifecycle, page-navigation abort error,
+  offline/network-error queueing via `queueBlobUpload`, `QueueStorageError`
+  handling, and read-only write guards.
 - `FR-FILE-007`–`FR-FILE-014` —
   `web/src/lib/components/media/FileBlock.test.ts` verifies rich card rendering
   for non-image categories (icon + uppercase extension badge, zero eager
