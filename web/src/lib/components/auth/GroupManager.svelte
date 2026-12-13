@@ -471,7 +471,6 @@
     line-height: 1.4;
     box-shadow: var(--popover-shadow, var(--shadow));
     backdrop-filter: var(--popover-backdrop, none);
-    -webkit-backdrop-filter: var(--popover-backdrop, none);
     text-align: left;
   }
 

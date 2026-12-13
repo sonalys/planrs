@@ -2994,7 +2994,7 @@
                   class="map-card-recenter-btn has-key"
                   aria-label="Fit all pins"
                   aria-keyshortcuts="f"
-                  title="Fit all pins (F)"
+                  title="Fit all pins"
                   onclick={handleFitClick}
                 >
                   <Icon name="fit" size={15} />
@@ -3010,7 +3010,7 @@
                   aria-keyshortcuts="m"
                   aria-haspopup="dialog"
                   aria-expanded={displayMenuOpen}
-                  title="Map layers (M)"
+                  title="Map layers"
                   onclick={(event) => {
                     event.stopPropagation()
                     entered = true

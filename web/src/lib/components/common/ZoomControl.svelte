@@ -99,7 +99,6 @@
     border-radius: var(--radius-lg, 8px);
     background: var(--canvas-island, var(--popover-bg, var(--page)));
     backdrop-filter: var(--popover-backdrop, none);
-    -webkit-backdrop-filter: var(--popover-backdrop, none);
     box-shadow: var(--canvas-island-shadow, var(--shadow));
   }
 

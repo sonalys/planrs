@@ -8,6 +8,8 @@
     initialFocus?: 'first' | 'container' | 'none'
     placement?: FloatingPlacement
     triggerStyle?: string
+    controlled?: boolean
+    width?: 'auto' | 'anchor' | 'panel'
     onclose?: (reason: FloatingCloseReason) => void
   }
 
@@ -15,6 +17,8 @@
     initialFocus = 'container',
     placement = 'bottom-start',
     triggerStyle = '',
+    controlled = false,
+    width = 'auto',
     onclose,
   }: Props = $props()
 
@@ -43,11 +47,13 @@
     Open menu
   </button>
   <button type="button">Outside control</button>
-  {#if open}
+  {#if controlled || open}
     <FloatingMenu
+      open={controlled ? open : undefined}
       anchor={contextPoint ? null : trigger}
       point={contextPoint}
       {placement}
+      {width}
       {initialFocus}
       ariaLabel="Demo actions"
       onclose={(reason) => {

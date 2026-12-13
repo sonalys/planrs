@@ -1881,7 +1881,7 @@
               class="canvas-fit-btn has-key"
               aria-label="Fit canvas to view"
               aria-keyshortcuts="f"
-              title="Fit to view (F)"
+              title="Fit to view"
               onclick={(event) => {
                 fitToContent()
                 refocus(event)

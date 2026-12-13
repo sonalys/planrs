@@ -270,7 +270,8 @@
         type="button"
         class="flow-tool-btn has-key"
         aria-label="Fit flow to view"
-        title="Fit to view (F)"
+        aria-keyshortcuts="f"
+        title="Fit to view"
         onclick={onfit}
       >
         <FlowIcon name="fit" size={15} />
@@ -282,7 +283,8 @@
           type="button"
           class="flow-tool-btn has-key"
           aria-label="Tidy layout"
-          title="Tidy layout (T)"
+          aria-keyshortcuts="t"
+          title="Tidy layout"
           onclick={ontidy}
         >
           <FlowIcon name="tidy" size={15} />
@@ -314,10 +316,11 @@
         type="button"
         class="flow-tool-btn has-key flow-block-compact-trigger"
         aria-label="Add block"
+        aria-keyshortcuts="a"
         aria-haspopup="menu"
         aria-expanded={compactMenuOpen ? 'true' : 'false'}
         aria-controls={compactMenuOpen ? compactMenuId : undefined}
-        title={atNodeLimit ? `Maximum of ${MAX_FLOW_NODES} blocks reached` : 'Add block (A)'}
+        title={atNodeLimit ? `Maximum of ${MAX_FLOW_NODES} blocks reached` : 'Add block'}
         aria-disabled={atNodeLimit ? 'true' : undefined}
         onclick={(event) => {
           if (atNodeLimit) return
@@ -435,13 +438,14 @@
           class="flow-tool-btn has-key"
           bind:this={triggerBtnEl}
           aria-label="Add Trigger"
+          aria-keyshortcuts="1"
           title={inMapScope
             ? 'Triggers run on the outer flow (Each item anchors this Map List)'
             : isFormula
               ? 'Convert Formula to Flow to add triggers'
               : atNodeLimit
                 ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
-                : 'Add a page, schedule, or plugin Trigger (1)'}
+                : 'Add a page, schedule, or plugin Trigger'}
           aria-disabled={triggerDisabled ? 'true' : undefined}
           onclick={(event) => {
             if (triggerDisabled) return
@@ -457,9 +461,10 @@
           class="flow-tool-btn has-key"
           bind:this={valueBtnEl}
           aria-label="Add Value"
+          aria-keyshortcuts="2"
           title={atNodeLimit
             ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
-            : 'Add a Value block, Text Template, or Plugin Query (2)'}
+            : 'Add a Value block, Text Template, or Plugin Query'}
           aria-disabled={atNodeLimit ? 'true' : undefined}
           onclick={(event) => {
             if (atNodeLimit) return
@@ -477,11 +482,12 @@
           type="button"
           class="flow-tool-btn has-key"
           aria-label="Add Condition"
+          aria-keyshortcuts="3"
           title={isFormula && !inMapScope
             ? 'Conditions are not available in Formula mode'
             : atNodeLimit
               ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
-              : 'Add an atomic Condition block (3)'}
+              : 'Add an atomic Condition block'}
           aria-disabled={logicDisabled ? 'true' : undefined}
           onclick={() => {
             if (!logicDisabled) onaddstep('condition')
@@ -495,11 +501,12 @@
           type="button"
           class="flow-tool-btn has-key"
           aria-label="Add Logic Gate (AND / OR)"
+          aria-keyshortcuts="4"
           title={isFormula && !inMapScope
             ? 'Logic Gates are not available in Formula mode'
             : atNodeLimit
               ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
-              : 'Add an AND / OR / NOT Logic Gate (4)'}
+              : 'Add an AND / OR / NOT Logic Gate'}
           aria-disabled={logicDisabled ? 'true' : undefined}
           onclick={() => {
             if (!logicDisabled) onaddstep('logic_gate')
@@ -517,9 +524,10 @@
           class="flow-tool-btn has-key"
           bind:this={transformBtnEl}
           aria-label="Add Transform"
+          aria-keyshortcuts="5"
           title={atNodeLimit
             ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
-            : 'Add a Data Transform block (5)'}
+            : 'Add a Data Transform block'}
           aria-disabled={atNodeLimit ? 'true' : undefined}
           onclick={(event) => {
             if (atNodeLimit) return
@@ -535,11 +543,12 @@
           class="flow-tool-btn has-key"
           bind:this={actionBtnEl}
           aria-label="Add Action"
+          aria-keyshortcuts="6"
           title={inMapScope
             ? 'Actions run outside Map List — return mapped items and connect Result to a reference block Set port'
             : atNodeLimit
               ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
-              : 'Write a page value or run a plugin command (6)'}
+              : 'Write a page value or run a plugin command'}
           aria-disabled={actionDisabled ? 'true' : undefined}
           onclick={(event) => {
             if (actionDisabled) return

@@ -145,7 +145,6 @@
   border-radius: inherit;
   background: var(--card-bg);
   backdrop-filter: var(--card-backdrop);
-  -webkit-backdrop-filter: var(--card-backdrop);
   pointer-events: none;
 }
 
@@ -785,7 +784,6 @@
   border-radius: inherit;
   background: var(--card-bg);
   backdrop-filter: var(--card-backdrop);
-  -webkit-backdrop-filter: var(--card-backdrop);
   pointer-events: none;
 }
 

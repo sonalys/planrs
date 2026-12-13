@@ -1034,76 +1034,173 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
     }
   })
 
-  // FR-MAP-041–045 (DR-0107): Layers trigger sits beside Fit in the bottom-left
-  // controls island, opens the FloatingMenu-backed MapDisplayPopover without
-  // clipping Reset display on desktop, and preserves scrolling inside the popover.
-  it('opens MapDisplayPopover from the bottom-left Layers button without clipping Reset display (FR-MAP-041–045)', async () => {
+  // FR-MAP-041–045 (DR-0107), FR-MAP-047: Layers trigger sits beside Fit in the
+  // bottom-left controls island, opens MapDisplayPopover without clipping Reset
+  // display on desktop, preserves scrolling inside the popover, centers toolbar
+  // and unplaced-pins wrapper without translateX(-50%) so anchored popups align,
+  // and omits redundant shortcut suffixes from keycap button tooltips.
+  it('opens MapDisplayPopover from the bottom-left Layers button without clipping Reset display and anchors toolbar/unplaced popups (FR-MAP-041–045, FR-MAP-047)', async () => {
     await page.viewport(1280, 900)
+    const unplacedPin: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-00000000a009'),
+      kind: 'pin',
+      coordinates: null,
+      coordinatesStatus: 'waiting',
+      name: 'Unplaced HQ',
+      icon: 'pin',
+      color: 'orange',
+      links: {},
+      locked: [],
+    }
+    const host = document.createElement('div')
+    host.style.cssText = 'margin: 0 240px; width: 640px;'
+    document.body.append(host)
     const ondisplaychange = vi.fn()
-    const { container } = render(MapBlock, {
-      props: {
-        sectionId: 'map-browser-display',
-        objects: [PIN_AMS],
-        display: {
-          ...DEFAULT_MAP_DISPLAY,
-          basemap: 'detailed',
-          scale: 'metric',
+    try {
+      const { container } = render(MapBlock, {
+        target: host,
+        props: {
+          sectionId: 'map-browser-display',
+          objects: [PIN_AMS, unplacedPin],
+          display: {
+            ...DEFAULT_MAP_DISPLAY,
+            basemap: 'detailed',
+            scale: 'metric',
+          },
+          canWrite: true,
+          networkOnline: true,
+          ondisplaychange,
         },
-        canWrite: true,
-        networkOnline: true,
-        ondisplaychange,
-      },
-    })
+      })
 
-    await waitFor(() => expect(mockMaps.length).toBe(1))
-    const mapCard = must(
-      container.querySelector<HTMLElement>('.map-card'),
-      'map card',
-    )
-    const mapSurface = must(
-      container.querySelector<HTMLElement>('.map-surface'),
-      'map surface',
-    )
-    mapSurface.focus()
+      await waitFor(() => expect(mockMaps.length).toBe(1))
+      const mapCard = must(
+        container.querySelector<HTMLElement>('.map-card'),
+        'map card',
+      )
+      const mapSurface = must(
+        container.querySelector<HTMLElement>('.map-surface'),
+        'map surface',
+      )
+      mapSurface.focus()
 
-    const fitBtn = must(
-      mapCard.querySelector<HTMLButtonElement>('.map-card-recenter-btn:not(.map-card-layers-btn)'),
-      'fit button',
-    )
-    const layersBtn = must(
-      mapCard.querySelector<HTMLButtonElement>('button[aria-label="Map layers"]'),
-      'layers button',
-    )
-    await waitFor(() => {
-      const fitRect = fitBtn.getBoundingClientRect()
-      const layersRect = layersBtn.getBoundingClientRect()
-      expect(fitRect.width).toBeGreaterThan(20)
-      expect(layersRect.left).toBeGreaterThanOrEqual(fitRect.right - 1)
-    })
+      const fitBtn = must(
+        mapCard.querySelector<HTMLButtonElement>('.map-card-recenter-btn:not(.map-card-layers-btn)'),
+        'fit button',
+      )
+      const layersBtn = must(
+        mapCard.querySelector<HTMLButtonElement>('button[aria-label="Map layers"]'),
+        'layers button',
+      )
+      await waitFor(() => {
+        const fitRect = fitBtn.getBoundingClientRect()
+        const layersRect = layersBtn.getBoundingClientRect()
+        expect(fitRect.width).toBeGreaterThan(20)
+        expect(layersRect.left).toBeGreaterThanOrEqual(fitRect.right - 1)
+      })
 
-    await userEvent.click(layersBtn)
-    const popover = must(
-      container.querySelector<HTMLElement>('.map-display-popover'),
-      'map display popover',
-    )
-    const resetBtn = must(
-      popover.querySelector<HTMLButtonElement>('.map-display-reset'),
-      'reset display button',
-    )
-    const popRect = popover.getBoundingClientRect()
-    const resetRect = resetBtn.getBoundingClientRect()
-    expect(resetRect.bottom).toBeLessThanOrEqual(popRect.bottom + 1)
-    expect(popRect.bottom).toBeLessThanOrEqual(window.innerHeight)
-    expect(popRect.top).toBeGreaterThanOrEqual(0)
+      await userEvent.click(layersBtn)
+      const popover = must(
+        container.querySelector<HTMLElement>('.map-display-popover'),
+        'map display popover',
+      )
+      const resetBtn = must(
+        popover.querySelector<HTMLButtonElement>('.map-display-reset'),
+        'reset display button',
+      )
+      const popRect = popover.getBoundingClientRect()
+      const resetRect = resetBtn.getBoundingClientRect()
+      expect(resetRect.bottom).toBeLessThanOrEqual(popRect.bottom + 1)
+      expect(popRect.bottom).toBeLessThanOrEqual(window.innerHeight)
+      expect(popRect.top).toBeGreaterThanOrEqual(0)
 
-    // Wheel inside popover must neither dismiss it nor trigger map zoom.
-    const wheelEvent = new WheelEvent('wheel', {
-      deltaY: 60,
-      ctrlKey: true,
-      bubbles: true,
-      cancelable: true,
-    })
-    popover.dispatchEvent(wheelEvent)
-    expect(container.querySelector('.map-display-popover')).not.toBeNull()
+      // Wheel inside popover must neither dismiss it nor trigger map zoom.
+      const wheelEvent = new WheelEvent('wheel', {
+        deltaY: 60,
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      popover.dispatchEvent(wheelEvent)
+      expect(container.querySelector('.map-display-popover')).not.toBeNull()
+
+      // FR-MAP-047: map toolbar and unplaced-pins wrapper center without a
+      // horizontal transform, anchored popups align directly to their triggers,
+      // and keycap buttons expose aria-keyshortcuts without redundant title suffixes.
+      await userEvent.keyboard('{Escape}')
+      const mapToolbar = must(
+        mapCard.querySelector<HTMLElement>('.map-toolbar'),
+        'map toolbar',
+      )
+      await expect.poll(() => getComputedStyle(mapToolbar).transform).toBe('none')
+      expect(fitBtn.getAttribute('title')).toBe('Fit all pins')
+      expect(fitBtn.getAttribute('aria-keyshortcuts')).toBe('f')
+      expect(layersBtn.getAttribute('title')).toBe('Map layers')
+      expect(layersBtn.getAttribute('aria-keyshortcuts')).toBe('m')
+      const mapToolButtons = [
+        ...mapToolbar.querySelectorAll<HTMLButtonElement>('.map-tool'),
+      ]
+      for (const btn of mapToolButtons) {
+        expect(btn.getAttribute('title') ?? '').not.toContain('—')
+        expect(btn.getAttribute('aria-keyshortcuts')).toBeTruthy()
+      }
+
+      // 2nd click on Pin opens Next pin centered directly beneath the Pin button.
+      const pinBtn = must(
+        mapToolbar.querySelector<HTMLButtonElement>('[data-map-tool="pin"]'),
+        'pin tool button',
+      )
+      await userEvent.click(pinBtn)
+      await userEvent.click(pinBtn)
+      const presetPanel = await waitFor(() =>
+        must(
+          container.querySelector<HTMLElement>('.map-panel.tool-preset-panel'),
+          'map preset panel',
+        ),
+      )
+      const pinRect = pinBtn.getBoundingClientRect()
+      const presetRect = presetPanel.getBoundingClientRect()
+      expect(
+        Math.abs(
+          presetRect.left +
+            presetRect.width / 2 -
+            (pinRect.left + pinRect.width / 2),
+        ),
+      ).toBeLessThanOrEqual(16)
+      expect(presetRect.top).toBeGreaterThanOrEqual(pinRect.bottom - 1)
+      await userEvent.keyboard('{Escape}')
+
+      // Unplaced pins wrapper centers without transform and opens its FloatingMenu
+      // anchored via CSS directly above the pill trigger.
+      const unplacedWrap = must(
+        mapCard.querySelector<HTMLElement>('.map-unplaced-wrap'),
+        'unplaced wrap',
+      )
+      expect(getComputedStyle(unplacedWrap).transform).toBe('none')
+      const unplacedPill = must(
+        unplacedWrap.querySelector<HTMLButtonElement>('.map-unplaced-pill'),
+        'unplaced pill',
+      )
+      await userEvent.click(unplacedPill)
+      const unplacedPopover = await waitFor(() =>
+        must(
+          container.querySelector<HTMLElement>('.map-unplaced-popover'),
+          'unplaced popover',
+        ),
+      )
+      expect(unplacedPopover.dataset.floatingAnchored).toBe('css')
+      const pillRect = unplacedPill.getBoundingClientRect()
+      const unplacedPopRect = unplacedPopover.getBoundingClientRect()
+      expect(
+        Math.abs(
+          unplacedPopRect.left +
+            unplacedPopRect.width / 2 -
+            (pillRect.left + pillRect.width / 2),
+        ),
+      ).toBeLessThanOrEqual(20)
+      expect(unplacedPopRect.bottom).toBeLessThanOrEqual(pillRect.top + 1)
+    } finally {
+      host.remove()
+    }
   })
 })

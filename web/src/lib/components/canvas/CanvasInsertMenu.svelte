@@ -100,10 +100,11 @@
   class="canvas-tool"
   class:active={insertOpen}
   aria-label="Insert"
+  aria-keyshortcuts={INSERT_KEY}
   aria-haspopup="menu"
   aria-expanded={insertOpen}
   aria-controls={insertOpen ? insertMenuId : undefined}
-  title={`Insert — ${INSERT_KEY}`}
+  title="Insert"
   data-canvas-insert
   onpointerdown={() => {
     insertEnter = false

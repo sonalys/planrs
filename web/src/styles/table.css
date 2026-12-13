@@ -516,7 +516,6 @@ div.table-column-button:hover {
   border-radius: var(--radius-sm);
   background: var(--popover-bg);
   backdrop-filter: var(--popover-backdrop);
-  -webkit-backdrop-filter: var(--popover-backdrop);
   color: var(--text);
   box-shadow:
     0 0 0 2px var(--accent),
@@ -874,7 +873,6 @@ div.table-column-button:hover {
   border-radius: var(--radius-lg);
   background: var(--popover-bg);
   backdrop-filter: var(--popover-backdrop);
-  -webkit-backdrop-filter: var(--popover-backdrop);
 }
 
 .table-cell-setup.floating {
@@ -946,7 +944,6 @@ div.table-column-button:hover {
   border-radius: var(--radius-lg);
   background: var(--popover-bg);
   backdrop-filter: var(--popover-backdrop);
-  -webkit-backdrop-filter: var(--popover-backdrop);
 }
 
 /* The form only exists for submit; the panel keeps laying out its fields. */
@@ -1052,7 +1049,6 @@ div.table-column-button:hover {
   background: var(--popover-bg, var(--page));
   box-shadow: var(--popover-shadow, var(--shadow));
   backdrop-filter: var(--popover-backdrop, none);
-  -webkit-backdrop-filter: var(--popover-backdrop, none);
 }
 
 .table-row-link-input {

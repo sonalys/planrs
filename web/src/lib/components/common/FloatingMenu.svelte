@@ -322,10 +322,33 @@
     return resolveAnchorElement()
   }
 
+  // FR-ASSISTIVE-027: CSS Anchor Positioning evaluates untransformed layout
+  // boxes for top-layer `[popover]` overlays, so any transformed anchor or
+  // ancestor (e.g. blocks inside a panned/zoomed canvas world or mid-transition
+  // chrome) must use visual `getBoundingClientRect()` JS positioning instead.
+  function hasTransformAncestor(el: HTMLElement | null): boolean {
+    if (!el || typeof getComputedStyle !== 'function') return false
+    let node: HTMLElement | null = el
+    while (node && node !== document.documentElement) {
+      const style = getComputedStyle(node)
+      if (
+        (style.transform && style.transform !== 'none') ||
+        (style.translate && style.translate !== 'none') ||
+        (style.scale && style.scale !== 'none') ||
+        (style.rotate && style.rotate !== 'none')
+      ) {
+        return true
+      }
+      node = node.parentElement
+    }
+    return false
+  }
+
   function isCssAnchored(): boolean {
     if (!usePopover || !supportsAnchor() || bounds || anchorRect) return false
-    if (resolveAnchorElement()) return true
-    if (point) return true
+    const anchorEl = resolveAnchorElement()
+    if (anchorEl) return !hasTransformAncestor(anchorEl)
+    if (point) return !hasTransformAncestor(pointAnchorEl)
     return false
   }
 
@@ -447,6 +470,7 @@
     const anchorEl = resolveAnchorElement()
     if (!isCssAnchored()) {
       menuEl.dataset.floatingAnchored = 'js'
+      delete menuEl.dataset.floatingWidth
       menuEl.style.removeProperty('position-anchor')
       return false
     }
@@ -482,6 +506,9 @@
     menuEl.style.top = ''
     menuEl.style.right = ''
     menuEl.style.bottom = ''
+    menuEl.style.width = ''
+    menuEl.style.maxHeight = ''
+    menuEl.style.maxWidth = ''
     return true
   }
 

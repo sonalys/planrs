@@ -13,7 +13,6 @@
   border-radius: max(var(--radius-card), var(--sidebar-radius));
   background: var(--popover-bg);
   backdrop-filter: var(--popover-backdrop);
-  -webkit-backdrop-filter: var(--popover-backdrop);
   box-shadow: var(--popover-shadow);
   color: var(--text);
   overflow: hidden;
@@ -480,7 +479,6 @@
   background: var(--popover-bg, var(--page));
   box-shadow: var(--popover-shadow, var(--shadow));
   backdrop-filter: var(--popover-backdrop, none);
-  -webkit-backdrop-filter: var(--popover-backdrop, none);
 }
 
 @supports (position-area: block-end) {
