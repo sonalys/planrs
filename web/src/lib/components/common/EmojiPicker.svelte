@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte'
+  import { tick } from 'svelte'
   import Picker from 'emoji-picker-element/picker'
   import emojiDataUrl from 'emoji-picker-element-data/en/emojibase/data.json?url'
   import FloatingMenu from './FloatingMenu.svelte'
@@ -23,6 +23,8 @@
     onpick,
     onclose,
   }: Props = $props()
+  let portalEl = $state<HTMLDivElement | null>(null)
+  let portaled = $state(false)
   let host = $state<HTMLDivElement | null>(null)
   let popover = $state<HTMLDivElement | null>(null)
   let removeButton = $state<HTMLButtonElement | null>(null)
@@ -37,16 +39,21 @@
     }
   }
 
-  function portalToBody(node: HTMLElement) {
-    if (typeof document !== 'undefined' && document.body) {
+  // FR-ASSISTIVE-025: Portal the host wrapper into document.body BEFORE
+  // mounting <FloatingMenu> so showPopover() runs on an already-portaled node
+  // (moving an open [popover] ancestor immediately hides it per the HTML spec).
+  $effect.pre(() => {
+    const node = portalEl
+    if (!node || typeof document === 'undefined' || !document.body) return
+    if (node.parentElement !== document.body) {
       document.body.appendChild(node)
     }
-    return {
-      destroy() {
-        node.remove()
-      },
+    portaled = true
+    return () => {
+      portaled = false
+      node.remove()
     }
-  }
+  })
 
   function isDarkThemeActive(): boolean {
     if (typeof document !== 'undefined') {
@@ -66,12 +73,22 @@
     return false
   }
 
-  onMount(() => {
-    if (!host) return
+  $effect(() => {
+    const container = host
+    if (!container) return
     disposed = false
     const picker = new Picker({ dataSource: emojiDataUrl })
     picker.style.width = 'min(336px, calc(100vw - 16px))'
     picker.style.height = 'min(380px, calc(100vh - 56px))'
+    // Keep the outer picker body transparent so `.floating-menu`'s frosted glass
+    // shows through, while giving the floating shadow-DOM `.skintone-list` menu
+    // a solid popover backing so swatches never bleed over the emoji grid.
+    if (picker.shadowRoot && typeof document !== 'undefined') {
+      const skinStyle = document.createElement('style')
+      skinStyle.textContent =
+        '.skintone-list { background: var(--popover-bg-opaque, var(--page)); border: 1px solid var(--popover-border, var(--border)); box-shadow: var(--popover-shadow, var(--shadow-md)); }'
+      picker.shadowRoot.appendChild(skinStyle)
+    }
     const syncTheme = (): void => {
       const dark = isDarkThemeActive()
       picker.classList.toggle('dark', dark)
@@ -103,7 +120,7 @@
       }
     }
     picker.addEventListener('emoji-click', handleEmojiClick)
-    host.appendChild(picker)
+    container.appendChild(picker)
 
     // FR-ASSISTIVE-017: move focus into the picker's shadow-DOM search input on
     // open so typing filters immediately (including when opened via `:` in title).
@@ -133,38 +150,40 @@
   })
 </script>
 
-<div class="emoji-picker-portal" use:portalToBody>
-  <FloatingMenu
-    bind:element={popover}
-    class="emoji-picker-popover"
-    {anchor}
-    point={anchor ? null : { x, y }}
-    placement="bottom-start"
-    gap={anchor ? 6 : 0}
-    mode="dialog"
-    initialFocus="none"
-    restoreFocus="none"
-    {ariaLabel}
-    onclose={() => {
-      cancelPendingFocus()
-      onclose()
-    }}
-  >
-    <div class="emoji-picker-host" bind:this={host}></div>
-    {#if showRemove}
-      <div class="emoji-picker-footer">
-        <button
-          type="button"
-          class="emoji-picker-remove"
-          bind:this={removeButton}
-          onclick={() => {
-            cancelPendingFocus()
-            onpick('')
-          }}
-        >
-          Remove emoji
-        </button>
-      </div>
-    {/if}
-  </FloatingMenu>
+<div class="emoji-picker-portal" bind:this={portalEl}>
+  {#if portaled}
+    <FloatingMenu
+      bind:element={popover}
+      class="emoji-picker-popover"
+      {anchor}
+      point={anchor ? null : { x, y }}
+      placement="bottom-start"
+      gap={anchor ? 6 : 0}
+      mode="dialog"
+      initialFocus="none"
+      restoreFocus="none"
+      {ariaLabel}
+      onclose={() => {
+        cancelPendingFocus()
+        onclose()
+      }}
+    >
+      <div class="emoji-picker-host" bind:this={host}></div>
+      {#if showRemove}
+        <div class="emoji-picker-footer">
+          <button
+            type="button"
+            class="emoji-picker-remove"
+            bind:this={removeButton}
+            onclick={() => {
+              cancelPendingFocus()
+              onpick('')
+            }}
+          >
+            Remove emoji
+          </button>
+        </div>
+      {/if}
+    </FloatingMenu>
+  {/if}
 </div>

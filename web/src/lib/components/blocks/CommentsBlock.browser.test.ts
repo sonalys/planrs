@@ -493,4 +493,72 @@ describe('CommentsBlock browser UX and #references', () => {
       )
     })
   })
+
+  // FR-COMMENT-019, FR-ASSISTIVE-025
+  it('opens a visibly :popover-open portaled EmojiPicker anchored to Add reaction, toggles closed on 2nd click, and records picked emoji', async () => {
+    const comment = makeComment()
+    const onToggleReaction = vi.fn()
+    const { container } = render(CommentsBlock, {
+      commentsConfig: {},
+      comments: [comment],
+      users: USERS,
+      canWrite: true,
+      currentUserId: ALICE_ID,
+      currentUser: { id: ALICE_ID, username: 'alice' },
+      onAddComment: vi.fn(),
+      onToggleReaction,
+    })
+
+    const addReactionBtn = container.querySelector<HTMLButtonElement>(
+      'button.comments-reaction-add-btn',
+    )
+    if (!addReactionBtn) throw new Error('missing Add reaction button')
+    const btnRect = addReactionBtn.getBoundingClientRect()
+
+    await userEvent.click(addReactionBtn)
+    const popover = await waitFor(
+      () => {
+        const el = document.querySelector<HTMLElement>('.emoji-picker-popover')
+        if (!el?.matches(':popover-open')) {
+          throw new Error('emoji picker not visibly open')
+        }
+        return el
+      },
+      { timeout: 5000 },
+    )
+    expect(popover.closest('.emoji-picker-portal')?.parentElement).toBe(
+      document.body,
+    )
+    const popRect = popover.getBoundingClientRect()
+    expect(popRect.width).toBeGreaterThan(200)
+    expect(popRect.height).toBeGreaterThan(200)
+    // Anchored near the Add reaction button (below or above within viewport).
+    expect(Math.abs(popRect.left - btnRect.left)).toBeLessThan(260)
+
+    // Clicking Add reaction a second time toggles closed instead of reopening.
+    await userEvent.click(addReactionBtn)
+    await waitFor(() => {
+      expect(document.querySelector('.emoji-picker-popover')).toBeNull()
+    })
+
+    // Reopen and pick an emoji via emoji-click event.
+    await userEvent.click(addReactionBtn)
+    const pickerEl = await waitFor(
+      () => {
+        const el = document.querySelector<HTMLElement>(
+          '.emoji-picker-popover emoji-picker',
+        )
+        if (!el) throw new Error('emoji-picker element missing')
+        return el
+      },
+      { timeout: 5000 },
+    )
+    pickerEl.dispatchEvent(
+      new CustomEvent('emoji-click', { detail: { unicode: '🚀' } }),
+    )
+    await waitFor(() => {
+      expect(onToggleReaction).toHaveBeenCalledExactlyOnceWith(comment.id, '🚀')
+      expect(document.querySelector('.emoji-picker-popover')).toBeNull()
+    })
+  })
 })

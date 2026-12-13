@@ -268,10 +268,13 @@ both online and offline under page-level ReBAC write enforcement (DR-0099).
   action buttons, thread replies rendering and hiding with resolved parents,
   mutually exclusive thumbs-up/thumbs-down controls, 1-click portaled full
   `EmojiPicker` reaction pills, and viewer read-only rendering.
-- `FR-COMMENT-020`, `FR-COMMENT-021`, `FR-COMMENT-022` —
+- `FR-COMMENT-019`, `FR-COMMENT-020`, `FR-COMMENT-021`, `FR-COMMENT-022` —
   `web/src/lib/components/blocks/CommentsBlock.browser.test.ts` and
-  `web/src/lib/components/blocks/CommentsBlock.test.ts` prove transparent
-  background styling on comment `@` mentions, prominent `16px` reaction icons
+  `web/src/lib/components/blocks/CommentsBlock.test.ts` prove clicking **Add
+  reaction** opens a visibly `:popover-open` `EmojiPicker` portaled to
+  `document.body` and anchored to the button (with toggling closed on a second
+  button click and selecting a reaction), transparent background styling on
+  comment `@` mentions, prominent `16px` reaction icons
   and `>= 1rem` reaction emojis, strokeless filled vs outline thumbs-up and
   thumbs-down icon parity across active buttons and read-only pills without
   stroke bloat or layout shift, two-step `Escape` dismissal (picker first,

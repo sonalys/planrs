@@ -958,6 +958,28 @@
   border-radius: var(--radius-md, 6px);
 }
 
+.canvas-toolbar > .canvas-tool {
+  border-radius: 0;
+}
+
+.canvas-toolbar > .canvas-tool:first-of-type {
+  border-start-start-radius: var(--radius-menu-end);
+  border-end-start-radius: var(--radius-menu-end);
+}
+
+.canvas-toolbar > .canvas-tool:last-of-type {
+  border-start-end-radius: var(--radius-menu-end);
+  border-end-end-radius: var(--radius-menu-end);
+  width: auto;
+  min-inline-size: 36px;
+  padding-inline: 8px 12px;
+}
+
+.canvas-toolbar > .canvas-tool:last-of-type .canvas-tool-key {
+  inset-inline-end: 7px;
+  inset-block-end: 2px;
+}
+
 .canvas-root .canvas-expand {
   position: absolute;
   top: 10px;
@@ -981,7 +1003,11 @@
   color: var(--canvas-accent-ink);
 }
 
-.canvas-toolbar button:focus-visible,
+.canvas-toolbar button:focus-visible {
+  outline: 2px solid var(--canvas-accent);
+  outline-offset: -2px;
+}
+
 .canvas-panel button:focus-visible,
 .canvas-expand:focus-visible {
   outline: 2px solid var(--canvas-accent);
@@ -1012,7 +1038,7 @@
   padding: 10px 12px;
   overflow-y: auto;
   border: 1px solid var(--popover-border);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   background: var(--popover-bg);
   backdrop-filter: var(--popover-backdrop);
   -webkit-backdrop-filter: var(--popover-backdrop);
@@ -1035,24 +1061,6 @@
   background: transparent;
   color: var(--canvas-muted);
   cursor: pointer;
-}
-
-/* FR-CANVAS-101, FR-CANVAS-248: what can be done with the selection. */
-.canvas-menu {
-  position: absolute;
-  z-index: 3;
-  display: flex;
-  flex-direction: column;
-  width: 200px;
-  max-height: calc(100% - 68px);
-  padding: 4px;
-  overflow-y: auto;
-  border: 1px solid var(--popover-border);
-  border-radius: 8px;
-  background: var(--popover-bg);
-  backdrop-filter: var(--popover-backdrop);
-  -webkit-backdrop-filter: var(--popover-backdrop);
-  box-shadow: var(--popover-shadow);
 }
 
 /* FR-CANVAS-248: Object properties popup escapes .canvas-root (overflow: hidden)
@@ -1101,7 +1109,7 @@
   align-items: center;
   gap: 8px;
   min-height: 28px;
-  padding: 0 8px;
+  padding: 0 10px;
 }
 
 .floating-menu.canvas-menu button span:not(.canvas-menu-glyph) {
@@ -1122,7 +1130,7 @@
 
 .canvas-menu-divider {
   height: 1px;
-  margin: 4px 0;
+  margin: 4px 6px;
   background: var(--border);
 }
 
@@ -1145,8 +1153,7 @@
   align-items: center;
   gap: 8px;
   min-height: 28px;
-  padding: 0 8px;
-  border-radius: 5px;
+  padding: 0 10px;
   text-align: left;
 }
 
@@ -1863,6 +1870,14 @@
   pointer-events: auto;
 }
 
+.canvas-root:not(.expanded):not([data-canvas-entered]):not(:focus-within)
+  .canvas-controls-island
+  .zoom-control.is-inline
+  .zoom-control-btn:last-child {
+  border-start-end-radius: var(--radius-strip-end, 4px);
+  border-end-end-radius: var(--radius-strip-end, 4px);
+}
+
 .canvas-fit-reveal {
   display: inline-grid;
   grid-template-columns: 1fr;
@@ -1918,9 +1933,11 @@
   min-block-size: 28px;
   block-size: 28px;
   margin: 0;
-  padding: 4px 7px;
+  padding: 4px 8px;
   border: 1px solid transparent;
-  border-radius: var(--radius-md, 6px);
+  border-radius: 0;
+  border-start-end-radius: var(--radius-strip-end, 4px);
+  border-end-end-radius: var(--radius-strip-end, 4px);
   background: transparent;
   color: var(--canvas-ink);
   font: inherit;
@@ -1932,13 +1949,13 @@
 }
 
 .canvas-fit-btn.has-key {
-  padding-inline-end: 17px;
+  padding-inline: 8px 22px;
 }
 
 .canvas-fit-key {
   position: absolute;
-  inset-inline-end: 4px;
-  inset-block-end: 2px;
+  inset-inline-end: 8px;
+  inset-block-end: 3px;
   color: var(--canvas-muted);
   font-family: var(--mono);
   font-size: 0.5625rem;
@@ -2140,6 +2157,10 @@
     min-block-size: 38px;
     width: 38px;
     height: 38px;
+  }
+
+  .canvas-toolbar > .canvas-tool:last-of-type {
+    padding-inline: 0;
   }
 
   .canvas-tool-key {

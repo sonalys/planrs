@@ -505,7 +505,7 @@ div.table-column-button:hover {
 
 /* The open editor is a surface laid over its cell. `floatCellEditor` sizes and
    places it, so a narrow column does not decide how much room there is to
-   edit in (FR-TABLE-033, FR-TABLE-034). */
+   edit in (FR-TABLE-033, FR-TABLE-034, FR-THEME-036). */
 .table-cell-editor.floating {
   position: fixed;
   inset: auto;
@@ -513,12 +513,14 @@ div.table-column-button:hover {
   box-sizing: border-box;
   margin: 0;
   border: 0;
-  border-radius: 4px;
-  background: var(--page);
+  border-radius: var(--radius-sm);
+  background: var(--popover-bg);
+  backdrop-filter: var(--popover-backdrop);
+  -webkit-backdrop-filter: var(--popover-backdrop);
   color: var(--text);
   box-shadow:
     0 0 0 2px var(--accent),
-    var(--shadow);
+    var(--popover-shadow);
   overflow: auto;
 }
 

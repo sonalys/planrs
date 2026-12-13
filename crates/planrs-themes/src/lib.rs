@@ -17,7 +17,9 @@ pub use compat::{
     ChangeCategory, ChangeSeverity, ThemeCompatibilityChange, ThemeCompatibilityReport,
     diff_theme_installation,
 };
-pub use contrast::{ContrastIssue, ContrastLevel, ContrastReport, audit_theme_contrast};
+pub use contrast::{
+    ContrastIssue, ContrastLevel, ContrastReport, Rgba, audit_theme_contrast, resolve_color_token,
+};
 pub use default_theme::{DEFAULT_THEME_ID, default_theme_manifest};
 pub use index::{
     INDEX_VERSION, IndexError, IndexTheme, IndexVersion, MAX_INDEX_BYTES, ThemeIndex,

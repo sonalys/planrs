@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   createStarterCustomTheme,
@@ -10,7 +12,12 @@ import {
   compileThemeCss,
   resolveEffectiveScheme,
 } from './compiler'
-import { auditThemeContrast, contrastRatio, parseRgba } from './contrast'
+import {
+  auditThemeContrast,
+  contrastRatio,
+  parseRgba,
+  resolveThemeColor,
+} from './contrast'
 import {
   extractThemePreview,
   parseHueOptionValue,
@@ -526,5 +533,45 @@ describe('theme model validation, contrast, and compiler', () => {
     expect(
       validateThemeManifest(tooManyChoices).some((p) => p.field === 'options[0].choices'),
     ).toBe(true)
+  })
+
+  // FR-THEME-004, FR-THEME-036
+  it('evaluates nested sRGB color-mix tokens and validates shipped Apple Glass theme across options', () => {
+    const nested = resolveThemeColor(
+      {
+        '--popover-bg-opaque': '#2c1628',
+        '--accent': '#fb7185',
+        '--popover-bg':
+          'color-mix(in srgb, color-mix(in srgb, var(--popover-bg-opaque) 90%, var(--accent)) 58%, transparent)',
+      },
+      'dark',
+      '--popover-bg',
+    )
+    expect(nested).not.toBeNull()
+    expect(nested?.a).toBeCloseTo(0.58, 5)
+    expect(nested?.r).toBeCloseTo(0.9 * (0x2c / 255) + 0.1 * (0xfb / 255), 3)
+
+    const raw = readFileSync(
+      resolve(process.cwd(), '../themes/apple-glass/theme.json'),
+      'utf8',
+    )
+    const parsed = parseThemeManifestJson(raw)
+    expect(parsed.problems).toEqual([])
+    expect(parsed.manifest).not.toBeNull()
+    const glass = parsed.manifest as ThemeManifest
+    expect(auditThemeContrast(glass).passed).toBe(true)
+
+    const sunsetRose = compileThemeCss(glass, 'dark', {
+      wallpaper: 'sunset',
+      accent: 'rose',
+      frost: 'rich',
+    })
+    expect(sunsetRose.rootTokens['--popover-bg']).toContain('color-mix(in srgb')
+    const resolvedPopover = resolveThemeColor(
+      sunsetRose.rootTokens,
+      'dark',
+      '--popover-bg',
+    )
+    expect(resolvedPopover?.a).toBeCloseTo(0.46, 5)
   })
 })

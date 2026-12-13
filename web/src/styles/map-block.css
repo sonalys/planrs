@@ -602,11 +602,29 @@
   margin: 0;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-md, 6px);
+  border-radius: 0;
   background: transparent;
   color: var(--canvas-ink);
   font: inherit;
   cursor: pointer;
+}
+
+.map-toolbar-group:first-child > .map-tool:first-child {
+  border-start-start-radius: var(--radius-menu-end);
+  border-end-start-radius: var(--radius-menu-end);
+}
+
+.map-toolbar-group:last-child > .map-tool:last-child {
+  border-start-end-radius: var(--radius-menu-end);
+  border-end-end-radius: var(--radius-menu-end);
+  inline-size: auto;
+  min-inline-size: 36px;
+  padding-inline: 8px 12px;
+}
+
+.map-toolbar-group:last-child > .map-tool:last-child .map-tool-key {
+  inset-inline-end: 7px;
+  inset-block-end: 2px;
 }
 
 @media (hover: hover) {
@@ -622,7 +640,7 @@
 
 .map-tool:focus-visible {
   outline: 2px solid var(--canvas-accent);
-  outline-offset: 1px;
+  outline-offset: -2px;
 }
 
 .map-tool-key {
@@ -750,6 +768,14 @@
   pointer-events: auto;
 }
 
+.map-card:not(.expanded):not([data-map-entered]):not(:focus-within)
+  .map-card-controls-island
+  .zoom-control.is-inline
+  .zoom-control-btn:last-child {
+  border-start-end-radius: var(--radius-strip-end, 4px);
+  border-end-end-radius: var(--radius-strip-end, 4px);
+}
+
 .map-fit-reveal {
   display: inline-grid;
   grid-template-columns: 1fr;
@@ -805,9 +831,9 @@
   min-block-size: 28px;
   block-size: 28px;
   margin: 0;
-  padding: 4px 7px;
+  padding: 4px 8px;
   border: 1px solid transparent;
-  border-radius: var(--radius-md, 6px);
+  border-radius: 0;
   background: transparent;
   color: var(--canvas-ink);
   font: inherit;
@@ -818,8 +844,17 @@
   cursor: pointer;
 }
 
+.map-fit-reveal-inner > .map-card-recenter-btn:last-child {
+  border-start-end-radius: var(--radius-strip-end, 4px);
+  border-end-end-radius: var(--radius-strip-end, 4px);
+}
+
 .map-card-recenter-btn.has-key {
   padding-inline-end: 17px;
+}
+
+.map-fit-reveal-inner > .map-card-recenter-btn.has-key:last-child {
+  padding-inline: 8px 22px;
 }
 
 .map-recenter-key {
@@ -833,6 +868,11 @@
   line-height: 1;
   opacity: 0.85;
   pointer-events: none;
+}
+
+.map-fit-reveal-inner > .map-card-recenter-btn:last-child .map-recenter-key {
+  inset-inline-end: 8px;
+  inset-block-end: 3px;
 }
 
 .map-card-recenter-btn > svg {
@@ -2056,8 +2096,9 @@
     display: none;
   }
 
-  .map-card-recenter-btn.has-key {
-    padding-inline-end: 7px;
+  .map-card-recenter-btn.has-key,
+  .map-fit-reveal-inner > .map-card-recenter-btn.has-key:last-child {
+    padding-inline-end: 8px;
   }
 }
 
@@ -2071,6 +2112,10 @@
     block-size: 38px;
   }
 
+  .map-toolbar-group:last-child > .map-tool:last-child {
+    padding-inline: 0;
+  }
+
   .map-tool-key,
   .map-recenter-key {
     display: none;
@@ -2082,8 +2127,9 @@
     block-size: 36px;
   }
 
-  .map-card-recenter-btn.has-key {
-    padding-inline-end: 7px;
+  .map-card-recenter-btn.has-key,
+  .map-fit-reveal-inner > .map-card-recenter-btn.has-key:last-child {
+    padding-inline-end: 8px;
   }
 
   .map-card .canvas-swatch {

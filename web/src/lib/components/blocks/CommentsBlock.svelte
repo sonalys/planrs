@@ -169,6 +169,7 @@
 
   let emojiPickerState = $state<{
     commentId: SectionId
+    anchor: HTMLElement
     x: number
     y: number
   } | null>(null)
@@ -648,7 +649,7 @@
       belowY + pickerH > viewportH - 8 && rect.top > viewportH - rect.bottom
     const rawY = flipAbove ? rect.top - pickerH - 6 : belowY
     const y = Math.max(8, Math.min(rawY, Math.max(8, viewportH - pickerH - 8)))
-    emojiPickerState = { commentId, x, y }
+    emojiPickerState = { commentId, anchor, x, y }
   }
 
   async function closeFullEmojiPicker(): Promise<void> {
@@ -1380,6 +1381,7 @@
   {@const activePicker = emojiPickerState}
   {#await import('@/lib/components/common/EmojiPicker.svelte') then { default: EmojiPicker }}
     <EmojiPicker
+      anchor={activePicker.anchor}
       x={activePicker.x}
       y={activePicker.y}
       showRemove={false}

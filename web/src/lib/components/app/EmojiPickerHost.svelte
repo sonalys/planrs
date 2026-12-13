@@ -14,6 +14,7 @@
   {@const open = drawer.open}
   {#await import('@/lib/components/common/EmojiPicker.svelte') then { default: EmojiPicker }}
     <EmojiPicker
+      anchor={open.anchor ?? null}
       x={open.x}
       y={open.y}
       {showRemove}

@@ -169,10 +169,20 @@
 
     .select-control option {
       padding: 6px 10px;
-      border-radius: var(--radius-sm, 4px);
+      border-radius: 0;
       background: transparent;
       color: var(--text);
       cursor: pointer;
+    }
+
+    .select-control option:first-child {
+      border-start-start-radius: var(--radius-menu-end, 4px);
+      border-start-end-radius: var(--radius-menu-end, 4px);
+    }
+
+    .select-control option:last-child {
+      border-end-start-radius: var(--radius-menu-end, 4px);
+      border-end-end-radius: var(--radius-menu-end, 4px);
     }
 
     .select-control option:hover:not(:disabled) {

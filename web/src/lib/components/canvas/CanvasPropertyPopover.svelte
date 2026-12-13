@@ -12,9 +12,11 @@
 </script>
 
 <script lang="ts">
+  import { untrack } from 'svelte'
   import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import type { IconName } from '@/lib/components/common/icons'
+  import { topbarMinTop } from '@/lib/utils/floatingPanel'
   import {
     arrowLineStyle,
     CANVAS_ARROW_STYLES,
@@ -32,6 +34,8 @@
     type CanvasProperty,
     type CanvasStyle,
     type CanvasValues,
+    type Rect,
+    type Viewport,
     canvasPaint,
     roundCanvas,
   } from '@/lib/models/canvas/canvas'
@@ -63,6 +67,9 @@
     single: CanvasObject | null
     selected: CanvasObject[]
     selectedShapes: CanvasObject[]
+    selectionBounds?: Rect | null
+    viewport?: Viewport | null
+    expanded?: boolean
     style: CanvasStyle
     barHeight: number
     canRenameSingle: boolean
@@ -114,6 +121,9 @@
     single,
     selected,
     selectedShapes,
+    selectionBounds = null,
+    viewport = null,
+    expanded = false,
     style,
     barHeight,
     canRenameSingle,
@@ -160,6 +170,7 @@
   let fallbackVisible = $state(true)
   let floatingLeft = $state<number | null>(null)
   let floatingTop = $state<number | null>(null)
+  let floatingMaxHeight = $state<number | null>(null)
   let floatingVisible = $state(true)
 
   export function focusMenu(): void {
@@ -170,9 +181,17 @@
     panelEl?.focus({ preventScroll: true })
   }
 
+  // FR-CANVAS-253: read actual sticky `.topbar` bottom edge (e.g. 57px in
+  // Apple Glass floating shell vs 44px docked) when inline; use viewport edge
+  // when expanded full screen.
+  function viewportMinTop(isExpanded = expanded): number {
+    return isExpanded ? 8 : topbarMinTop(0, 8)
+  }
+
   // FR-CANVAS-246: anchor the Next-object preset popup below its active toolbar
   // button when CSS Anchor Positioning (`position-area: block-end`) is absent.
   $effect(() => {
+    const isExpanded = expanded
     if (!isToolPresetPanel || !panelEl || ANCHOR_POS) {
       fallbackLeft = null
       fallbackTop = null
@@ -187,10 +206,11 @@
       )
       if (!anchor) return
       const rect = anchor.getBoundingClientRect()
+      const minTop = viewportMinTop(isExpanded)
       const hasLayout = rect.width > 0 || rect.height > 0
       const anchorInView =
         !hasLayout ||
-        (rect.bottom > 0 &&
+        (rect.bottom > minTop &&
           rect.top < window.innerHeight &&
           rect.right > 0 &&
           rect.left < window.innerWidth)
@@ -208,79 +228,203 @@
       const below = rect.bottom + 10
       const top =
         below + height > window.innerHeight - 8
-          ? Math.max(8, rect.top - 10 - height)
-          : below
+          ? Math.max(minTop, rect.top - 10 - height)
+          : Math.max(minTop, below)
       fallbackLeft = Math.round(left)
       fallbackTop = Math.round(top)
     }
     place()
+    let frame = 0
+    const schedule = () => {
+      if (frame !== 0) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        place()
+      })
+    }
     const observer =
-      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(place) : null
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null
     observer?.observe(node)
     window.addEventListener('resize', place)
     window.addEventListener('scroll', place, true)
     return () => {
+      if (frame !== 0) cancelAnimationFrame(frame)
       observer?.disconnect()
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
     }
   })
 
-  // FR-CANVAS-248: position the floating Object properties popup in viewport
-  // coordinates so it paints above bottom Zoom/Undo controls and grows cleanly
-  // outside `.canvas-root` when the viewport has room.
-  $effect(() => {
+  function placeFloatingPanel(): void {
     const activeMenu = menuOpen ? menu : null
-    void panelTab
-    if (!activeMenu || !panelEl) {
+    const node = panelEl
+    if (!activeMenu || !node) {
       floatingLeft = null
       floatingTop = null
+      floatingMaxHeight = null
       floatingVisible = true
       return
     }
-    const node = panelEl
-    const place = () => {
-      const surface = getSurface()
-      if (!surface) return
-      const rect = surface.getBoundingClientRect()
-      const hasLayout = rect.width > 0 || rect.height > 0
-      const inView =
-        !hasLayout ||
-        (rect.bottom > 44 &&
-          rect.top < window.innerHeight &&
-          rect.right > 0 &&
-          rect.left < window.innerWidth)
-      floatingVisible = inView
-      if (!inView) return
-      const width = node.offsetWidth || 248
-      const height = node.offsetHeight || 280
-      const rawLeft = rect.left + activeMenu.x
-      const anchorTop = rect.top + activeMenu.y
-      const anchorBottom = rect.top + (activeMenu.yBottom ?? activeMenu.y)
-      const bottomRoom = window.innerHeight - 8 - anchorTop
-      const topRoom = anchorBottom - 52
-      const preferredTop =
-        bottomRoom < height && topRoom > bottomRoom
-          ? anchorBottom - height
-          : anchorTop
-      floatingLeft = Math.round(
-        Math.max(8, Math.min(rawLeft, window.innerWidth - width - 8)),
-      )
-      floatingTop = Math.round(
-        Math.max(52, Math.min(preferredTop, window.innerHeight - height - 8)),
-      )
+    const surface = getSurface()
+    if (!surface) return
+    const rect = surface.getBoundingClientRect()
+    const minTop = viewportMinTop(expanded)
+    const hasLayout = rect.width > 0 || rect.height > 0
+    const inView =
+      !hasLayout ||
+      (rect.bottom > minTop &&
+        rect.top < window.innerHeight &&
+        rect.right > 0 &&
+        rect.left < window.innerWidth)
+    floatingVisible = inView
+    if (!inView) return
+    const width = node.offsetWidth || 248
+    // Measure natural height (including vertical border) even if a previous
+    // wide-object clamp shrank `max-height` so switching tabs or moving the
+    // object can restore full size without 1–2px clamp oscillation.
+    const borderY = Math.max(0, node.offsetHeight - node.clientHeight)
+    const naturalHeight =
+      floatingMaxHeight !== null
+        ? Math.max(node.scrollHeight + borderY, node.offsetHeight)
+        : node.offsetHeight
+    const height = naturalHeight || 280
+    const margin = 8
+    const maxLeft = Math.max(margin, window.innerWidth - width - margin)
+    const maxTop = Math.max(minTop, window.innerHeight - height - margin)
+
+    if (hasLayout && selectionBounds && viewport) {
+      const gap = 12
+      const objLeft =
+        rect.left + selectionBounds.x * viewport.zoom + viewport.x
+      const objRight =
+        rect.left +
+        (selectionBounds.x + selectionBounds.width) * viewport.zoom +
+        viewport.x
+      const objTop = rect.top + selectionBounds.y * viewport.zoom + viewport.y
+      const objBottom =
+        rect.top +
+        (selectionBounds.y + selectionBounds.height) * viewport.zoom +
+        viewport.y
+
+      const rightX = objRight + gap
+      const leftX = objLeft - gap - width
+      const fitsRight = rightX + width <= window.innerWidth - margin
+      const fitsLeft = leftX >= margin
+      const centerOnLeft =
+        (objLeft + objRight) / 2 < rect.left + rect.width / 2
+
+      const sideTop = () => {
+        const anchorTop = Math.max(minTop, objTop)
+        const bottomRoom = window.innerHeight - margin - anchorTop
+        const topRoom = objBottom - minTop
+        const preferred =
+          bottomRoom < height && topRoom > bottomRoom
+            ? objBottom - height
+            : anchorTop
+        return Math.max(minTop, Math.min(preferred, maxTop))
+      }
+
+      if (fitsRight && (centerOnLeft || !fitsLeft)) {
+        floatingMaxHeight = null
+        floatingLeft = Math.round(Math.max(margin, Math.min(rightX, maxLeft)))
+        floatingTop = Math.round(sideTop())
+        return
+      }
+      if (fitsLeft) {
+        floatingMaxHeight = null
+        floatingLeft = Math.round(Math.max(margin, Math.min(leftX, maxLeft)))
+        floatingTop = Math.round(sideTop())
+        return
+      }
+
+      const belowTop = objBottom + gap
+      const aboveTop = objTop - gap - height
+      const belowRoom = window.innerHeight - margin - belowTop
+      const aboveRoom = objTop - gap - minTop
+      const alignedLeft = Math.max(margin, Math.min(objLeft, maxLeft))
+      if (belowRoom >= height || (belowRoom >= aboveRoom && belowRoom >= 160)) {
+        floatingLeft = Math.round(alignedLeft)
+        if (belowRoom < height) {
+          floatingTop = Math.round(Math.max(minTop, belowTop))
+          floatingMaxHeight = Math.floor(belowRoom)
+        } else {
+          floatingMaxHeight = null
+          floatingTop = Math.round(Math.max(minTop, Math.min(belowTop, maxTop)))
+        }
+        return
+      }
+      if (aboveRoom >= height || aboveRoom >= 160) {
+        floatingLeft = Math.round(alignedLeft)
+        if (aboveRoom < height) {
+          floatingTop = Math.round(minTop)
+          floatingMaxHeight = Math.floor(aboveRoom)
+        } else {
+          floatingMaxHeight = null
+          floatingTop = Math.round(Math.max(minTop, Math.min(aboveTop, maxTop)))
+        }
+        return
+      }
+
+      floatingMaxHeight = null
+      const rightRoom = window.innerWidth - margin - objRight
+      const leftRoom = objLeft - margin
+      floatingLeft = Math.round(rightRoom >= leftRoom ? maxLeft : margin)
+      floatingTop = Math.round(sideTop())
+      return
     }
-    place()
+
+    floatingMaxHeight = null
+    const rawLeft = rect.left + activeMenu.x
+    const anchorTop = rect.top + activeMenu.y
+    const anchorBottom = rect.top + (activeMenu.yBottom ?? activeMenu.y)
+    const bottomRoom = window.innerHeight - margin - anchorTop
+    const topRoom = anchorBottom - minTop
+    const preferredTop =
+      bottomRoom < height && topRoom > bottomRoom
+        ? anchorBottom - height
+        : anchorTop
+    floatingLeft = Math.round(Math.max(margin, Math.min(rawLeft, maxLeft)))
+    floatingTop = Math.round(Math.max(minTop, Math.min(preferredTop, maxTop)))
+  }
+
+  // FR-CANVAS-248, FR-CANVAS-253: keep observers/listeners registered once per
+  // open session rather than re-subscribing on every drag/pan frame.
+  $effect(() => {
+    const node = menuOpen ? panelEl : null
+    if (!node) return
+    let frame = 0
+    const schedule = () => {
+      if (frame !== 0) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        placeFloatingPanel()
+      })
+    }
     const observer =
-      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(place) : null
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null
     observer?.observe(node)
-    window.addEventListener('resize', place)
-    window.addEventListener('scroll', place, true)
+    window.addEventListener('resize', placeFloatingPanel)
+    window.addEventListener('scroll', placeFloatingPanel, true)
     return () => {
+      if (frame !== 0) cancelAnimationFrame(frame)
       observer?.disconnect()
-      window.removeEventListener('resize', place)
-      window.removeEventListener('scroll', place, true)
+      window.removeEventListener('resize', placeFloatingPanel)
+      window.removeEventListener('scroll', placeFloatingPanel, true)
     }
+  })
+
+  // Lightweight reactive placement update when selection bounds, viewport,
+  // tab, or expanded state change. Untrack `placeFloatingPanel()` so reads of
+  // `floatingMaxHeight` inside it never re-trigger this effect.
+  $effect(() => {
+    void menuOpen
+    void menu
+    void selectionBounds
+    void viewport
+    void expanded
+    void panelTab
+    void panelEl
+    untrack(() => placeFloatingPanel())
   })
 
   // FR-CANVAS-148: the dot the menu was opened on, while it is still that
@@ -908,6 +1052,9 @@
       : fallbackTop !== null
         ? `${fallbackTop}px`
         : undefined}
+    style:max-height={menuOpen && floatingMaxHeight !== null
+      ? `${floatingMaxHeight}px`
+      : undefined}
     style:visibility={menuOpen
       ? !floatingVisible || floatingLeft === null
         ? 'hidden'

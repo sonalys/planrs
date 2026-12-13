@@ -40,14 +40,28 @@
     onLink,
   }: Props = $props()
 
-  const position = (node: HTMLElement) =>
-    floatAnchoredPanel(node, editor.anchor)
+  let panelAnchorHandle: ReturnType<typeof floatAnchoredPanel> | null = null
+  const position = (node: HTMLElement) => {
+    const handle = floatAnchoredPanel(node, editor.anchor)
+    panelAnchorHandle = handle
+    return {
+      destroy() {
+        if (panelAnchorHandle === handle) panelAnchorHandle = null
+        handle.destroy()
+      },
+    }
+  }
   const label = $derived(CANVAS_PROPERTY_LABELS[editor.property])
   // Plain array kept in sync before paint so PopupForm's teardown focusout
   // never evaluates a prop-derived selector after this component is inert.
   const keepFocusSelectors: string[] = []
   $effect.pre(() => {
     keepFocusSelectors.splice(0, keepFocusSelectors.length, editor.anchor)
+  })
+  // FR-CANVAS-254: re-anchor immediately when switching which canvas property
+  // is being linked while the form stays mounted.
+  $effect(() => {
+    panelAnchorHandle?.update(editor.anchor)
   })
   // FR-CANVAS-211, FR-CANVAS-231, FR-CANVAS-232: explain why a chosen page offers no compatible properties.
   const emptyFieldsMessage = $derived.by(() => {
@@ -60,6 +74,13 @@
     }
     return `This page has no properties compatible with ${label}.`
   })
+  function handleClose(reason?: 'escape' | 'blur'): void {
+    const anchorEl = document.querySelector<HTMLElement>(editor.anchor)
+    onclose()
+    if (reason !== 'blur' && anchorEl?.isConnected) {
+      anchorEl.focus({ preventScroll: true })
+    }
+  }
 </script>
 
 <PopupForm
@@ -71,7 +92,7 @@
   keepFocus={keepFocusSelectors}
   unpublished={editor.docId !== null}
   focusPanel
-  {onclose}
+  onclose={handleClose}
 >
   <p class="muted small canvas-link-title">
     {editor.objectId
@@ -119,7 +140,11 @@
         Unlink
       </button>
     {/if}
-    <button type="button" class="secondary small" onclick={onclose}>
+    <button
+      type="button"
+      class="secondary small"
+      onclick={() => handleClose('escape')}
+    >
       Cancel
     </button>
     <button

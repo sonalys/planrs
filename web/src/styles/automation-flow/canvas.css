@@ -1170,9 +1170,9 @@
   gap: 8px;
   inline-size: 100%;
   min-block-size: 30px;
-  padding: 5px 8px;
+  padding: 5px 10px;
   border: 0;
-  border-radius: var(--radius-md);
+  border-radius: 0;
   background: transparent;
   color: var(--text);
   font: inherit;

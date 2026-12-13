@@ -52,7 +52,7 @@
   width: 336px;
   height: 380px;
   color-scheme: inherit;
-  --background: var(--page);
+  --background: transparent;
   --border-color: var(--border);
   --border-radius: 0;
   --border-size: 0;
@@ -62,7 +62,7 @@
   --category-font-color: var(--text);
   --emoji-size: 1.35rem;
   --indicator-color: var(--accent);
-  --input-border-color: var(--border-strong);
+  --input-border-color: var(--input-border, var(--border-strong));
   --input-border-radius: 6px;
   --input-border-size: 1px;
   --input-font-color: var(--text);
@@ -78,7 +78,7 @@
   justify-content: flex-end;
   padding: 6px 8px;
   border-top: 1px solid var(--border);
-  background: var(--page);
+  background: transparent;
 }
 
 .emoji-picker-remove {
