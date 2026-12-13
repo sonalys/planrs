@@ -11,6 +11,7 @@ vi.mock('@/lib/api/client', async (importOriginal) => {
 })
 
 import SettingsPage from './SettingsPage.svelte'
+import SettingsEscapeHarness from '@/test/SettingsEscapeHarness.svelte'
 import { ApiError, api } from '@/lib/api/client'
 import { authState } from '@/lib/app/core/auth.svelte'
 import { connectionState } from '@/lib/app/core/connection.svelte'
@@ -613,7 +614,7 @@ describe('SettingsPage', () => {
       await user.click(backButtons[0])
       expect(onClose).not.toHaveBeenCalled()
       expect(screen.getByRole('button', { name: 'Manage Healthcheck Monitor' })).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Back to workspace' })).toHaveTextContent('Back')
     } finally {
       pluginsState.installations = []
       pluginsState.store = null
@@ -736,6 +737,178 @@ describe('SettingsPage', () => {
       )
     } finally {
       resetThemesAdminState()
+    }
+  })
+
+  // FR-NAV-022: Settings uses a single h1 heading and sequential h2 tab section heading.
+  it('renders Settings in ViewLayout with a single h1 and sequential h2 tab heading', () => {
+    setup({ isAdmin: true, settingsTab: 'offline' })
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Settings' }),
+    ).toBeVisible()
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Offline settings' }),
+    ).toBeInTheDocument()
+  })
+
+  // FR-NAV-024: real WindowEvents Escape unwinds nested Settings sub-views
+  // before closing Settings, and ignores IME composition Escape.
+  it('unwinds a nested plugin detail view on WindowEvents Escape before closing Settings', async () => {
+    const user = userEvent.setup()
+    pluginsState.off = false
+    pluginsState.loading = false
+    pluginsState.loaded = true
+    pluginsState.indexes = []
+    pluginsState.updates = []
+    pluginsState.store = []
+    pluginsState.installations = [
+      {
+        id: '0190a000-0000-7000-8000-000000007788',
+        name: 'Healthcheck Monitor',
+        plugin_id: 'planrs-examples.healthcheck',
+        plugin_name: 'Healthcheck Monitor',
+        summary: 'Monitors endpoint health.',
+        version: '0.1.0',
+        sha256: 'abc123',
+        index_id: null,
+        enabled: true,
+        disabled_reason: null,
+        load_error: null,
+        revision: 1,
+        settings: {},
+        secrets: {},
+        grants: [],
+        limits: {
+          memory_mib: 16,
+          call_timeout_ms: 10000,
+          request_timeout_ms: 5000,
+          requests_per_call: 2,
+          storage_bytes: 16384,
+          background_allowed: false,
+          background_requests_per_minute: 30,
+          background_events_per_minute: 30,
+        },
+        storage: { used: 0, limit: 16384 },
+        manifest: {
+          plugin: {
+            id: 'planrs-examples.healthcheck',
+            name: 'Healthcheck Monitor',
+            version: '0.1.0',
+            host: 'planrs:plugin@0.1.0',
+          },
+        },
+        functions: [],
+        triggers: [],
+        background: null,
+        created_at: '2026-12-04T10:00:00Z',
+        updated_at: '2026-12-04T10:00:00Z',
+      },
+    ]
+
+    const onClose = vi.fn()
+    try {
+      render(SettingsEscapeHarness, {
+        session: { user_id: alice, username: 'alice', groups: ['admin'] },
+        isAdmin: true,
+        networkOnline: true,
+        displayUsername: () => 'alice',
+        settingsTab: 'plugins',
+        onSelectTab: vi.fn(),
+        onClose,
+        onSignOut: vi.fn(),
+        signingOut: false,
+        signOutError: '',
+        offlineStorageLoading: false,
+        offlineStoragePageCount: 0,
+        offlineStorageBytes: 0,
+        offlinePolicies: {},
+        offlineStorageQuota: null,
+        offlineLimit: 20,
+        offlineStorageBusy: null,
+        offlineStorageError: '',
+        offlineStorageNotice: '',
+        offlineStorageRows: [],
+        onLoadOfflineStorage: vi.fn(),
+        onSetOfflineLimit: vi.fn(),
+        onSetOfflinePolicy: vi.fn(),
+        onRemoveOfflinePage: vi.fn(),
+        onPruneUnusedOfflinePages: vi.fn(),
+        onConfirmClearOfflinePages: vi.fn(),
+        groups: [],
+        inviteGroupsDraft: [],
+        inviteUsernameDraft: '',
+        pinInviteUsername: false,
+        creatingInvitation: false,
+        createdInvitation: null,
+        createdInvitationLink: '',
+        invitationsError: '',
+        invitationNotice: '',
+        invitations: [],
+        invitationsLoading: false,
+        archivingInvitationId: null,
+        onCreateInvitation: vi.fn(),
+        onCopyCreatedInvitation: vi.fn(),
+        onCancelInvitation: vi.fn(),
+        onArchiveInvitation: vi.fn(),
+        managedUsers: [],
+        usersLoading: false,
+        usersError: '',
+        editingUser: null,
+        savingUser: false,
+        onOpenUserProfile: vi.fn(),
+        onStartUserEdit: vi.fn(),
+        onCancelUserEdit: vi.fn(),
+        onSaveUserEdit: vi.fn(),
+        onRemoveUser: vi.fn(),
+      })
+
+      await user.click(
+        screen.getByRole('button', { name: 'Manage Healthcheck Monitor' }),
+      )
+      expect(
+        screen.getByRole('button', { name: 'Back to plugins' }),
+      ).toBeVisible()
+
+      // Escape during IME composition must not unwind or close Settings.
+      const composingEsc = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      })
+      Object.defineProperty(composingEsc, 'isComposing', { value: true })
+      window.dispatchEvent(composingEsc)
+      expect(
+        screen.getByRole('button', { name: 'Back to plugins' }),
+      ).toBeVisible()
+      expect(onClose).not.toHaveBeenCalled()
+
+      // First non-composing Escape unwinds plugin detail back to the Plugins list.
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      expect(
+        await screen.findByRole('button', {
+          name: 'Manage Healthcheck Monitor',
+        }),
+      ).toBeVisible()
+      expect(onClose).not.toHaveBeenCalled()
+
+      // Second Escape closes Settings via the base Back action.
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      expect(onClose).toHaveBeenCalledOnce()
+    } finally {
+      pluginsState.installations = []
+      pluginsState.store = null
     }
   })
 })

@@ -31,6 +31,7 @@
   import { pluginCatalogState, refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
   import { awarenessMemberKey } from '@/lib/collab/awareness'
   import Chip from '@/lib/components/common/Chip.svelte'
+  import BackButton from '@/lib/components/common/BackButton.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import PresenceAvatars, {
     type PresenceUser,
@@ -1424,16 +1425,11 @@
   <!-- Top bar (Row 1: right-aligned Back; Row 2: stretching Name + actions; Row 3: Enabled, Parallelism & status pills) -->
   <header class="flow-topbar">
     <div class="flow-topbar-back-row">
-      <button
-        type="button"
-        class="settings-back"
-        aria-label={parentScopeLabel ? `Back to ${parentScopeLabel}` : 'Back to the automations'}
+      <BackButton
+        ariaLabel={parentScopeLabel ? `Back to ${parentScopeLabel}` : 'Back to the automations'}
         title={parentScopeLabel ? `Back to ${parentScopeLabel} (Esc)` : 'Back to the automations'}
         onclick={handleBack}
-      >
-        <Icon name="arrow-left" />
-        <span>Back</span>
-      </button>
+      />
     </div>
 
     <div class="flow-topbar-primary">

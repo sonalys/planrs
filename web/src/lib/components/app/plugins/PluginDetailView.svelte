@@ -13,6 +13,7 @@
    *   (`flowTypeLabel`, FR-AUTO-252).
    */
   import { tick } from 'svelte'
+  import BackButton from '@/lib/components/common/BackButton.svelte'
   import Chip, { type ChipTone } from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import PluginApiExplorer from './PluginApiExplorer.svelte'
@@ -261,10 +262,7 @@
 <div class="plugin-detail">
   {#if showBackButton}
     <div class="detail-nav">
-      <button type="button" class="secondary small back-btn" onclick={onBack}>
-        <Icon name="arrow-left" size={14} />
-        <span>Back to plugins</span>
-      </button>
+      <BackButton label="Back to plugins" onclick={onBack} />
     </div>
   {/if}
 
@@ -698,12 +696,6 @@
   .detail-nav {
     display: flex;
     align-items: center;
-  }
-
-  .back-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
   }
 
   .detail-hero {

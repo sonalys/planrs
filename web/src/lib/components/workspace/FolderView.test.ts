@@ -89,7 +89,15 @@ describe('FolderView', () => {
 
     expect(container.querySelector('.folder-view-icon')).toBeNull()
     expect(container.querySelector('.folder-card-icon')).toBeNull()
-    expect(screen.getByRole('heading', { name: '🏠 Workspace' })).toBeVisible()
+    expect(
+      screen.getByRole('heading', { level: 1, name: '🏠 Workspace' }),
+    ).toBeVisible()
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Subfolders' }),
+    ).toBeVisible()
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Documents' }),
+    ).toBeVisible()
     expect(screen.getAllByText('1 document')).toHaveLength(2)
     expect(screen.getByText('🚀 Projects')).toBeVisible()
     expect(screen.getByText('Title 0001')).toBeVisible()
@@ -101,14 +109,14 @@ describe('FolderView', () => {
     expect(onopenpage).toHaveBeenCalledWith(firstPage.id)
   })
 
-  // FR-SECTION-156
+  // FR-SECTION-156, FR-NAV-022
   it('renders a clickable leading emoji button in the folder heading for admins only', async () => {
     const { onopenfoldericonpicker, unmount } = setup(folder(), {
       canEditFolder: true,
     })
 
     const heading = screen.getByRole('heading', {
-      level: 2,
+      level: 1,
       name: '🏠 Workspace',
     })
     const trigger = screen.getByRole('button', {
@@ -148,7 +156,7 @@ describe('FolderView', () => {
   it('shows the empty workspace when no folder resolved', () => {
     setup(null)
     expect(
-      screen.getByRole('heading', { name: 'No folders yet' }),
+      screen.getByRole('heading', { level: 1, name: 'No folders yet' }),
     ).toBeVisible()
     expect(screen.queryByRole('button', { name: '+ New page' })).toBeNull()
   })

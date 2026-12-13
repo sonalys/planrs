@@ -1,13 +1,12 @@
 /* Login / empty */
 
-.splash,
-.empty-workspace {
+.splash {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 12px;
-  min-height: calc(100vh - 45px);
+  min-height: 100dvh;
   padding: 40px;
   text-align: center;
 }
@@ -23,10 +22,15 @@
   font-size: 2.75rem;
 }
 
-.workspace-empty h2,
+.workspace-empty :is(h1, h2),
 .workspace-empty p {
   margin: 0;
   max-width: 420px;
+}
+
+.workspace-empty h1 {
+  font-size: var(--text-2xl);
+  line-height: 1.25;
 }
 
 .empty-workspace-action {
@@ -50,43 +54,6 @@
   opacity: 0.6;
   cursor: progress;
   filter: none;
-}
-
-.folder-view {
-  width: min(760px, calc(100% - 48px));
-  margin: 0 auto;
-  padding: 42px 0 90px;
-}
-
-.folder-view-header {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding-bottom: 18px;
-  border-bottom: 1px solid var(--border);
-}
-
-.folder-view-heading {
-  min-width: 0;
-  flex: 1;
-}
-
-.folder-view-heading h2 {
-  margin: 0;
-  font-size: 1.5rem;
-  font-weight: 650;
-  line-height: 1.25;
-  overflow-wrap: anywhere;
-}
-
-.folder-view-heading h2:focus:not(:focus-visible) {
-  outline: none;
-}
-
-.folder-view-heading h2:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: 4px;
 }
 
 .folder-view-emoji {
@@ -115,18 +82,6 @@
 .folder-view-emoji:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-}
-
-.folder-view-heading p {
-  margin: 3px 0 0;
-  font-size: var(--text-sm);
-}
-
-.folder-view-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
 }
 
 .folder-view-new {
@@ -196,8 +151,8 @@
   font-size: var(--text-sm);
 }
 
-.folder-section {
-  margin-top: 26px;
+.folder-section + .folder-section {
+  margin-top: 8px;
 }
 
 .folder-section-title {

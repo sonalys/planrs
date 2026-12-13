@@ -134,11 +134,6 @@
     padding: 0 12px;
   }
 
-  .folder-view {
-    width: calc(100% - 32px);
-    padding: 26px 0 80px;
-  }
-
   .folder-card-grid {
     grid-template-columns: 1fr;
   }

@@ -91,4 +91,21 @@ describe('Breadcrumb document menu', () => {
     await fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
   })
+
+  // FR-NAV-023: per-item onSelect runs directly without needing a centralized onselect dispatcher.
+  it('invokes an ancestor crumb onSelect handler directly without requiring onselect', async () => {
+    const selectRoot = vi.fn()
+    const fallback = vi.fn()
+    render(Breadcrumb, {
+      items: [
+        { id: 'settings', label: 'Settings', icon: '⚙️', onSelect: selectRoot },
+        { id: 'settings:offline', label: 'Offline' },
+      ],
+      onselect: fallback,
+    })
+
+    await userEvent.click(screen.getByRole('button', { name: /Settings/ }))
+    expect(selectRoot).toHaveBeenCalledOnce()
+    expect(fallback).not.toHaveBeenCalled()
+  })
 })

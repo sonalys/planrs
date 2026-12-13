@@ -14,6 +14,8 @@
     label: string
     icon?: string
     documents?: BreadcrumbDocument[]
+    /** Self-contained navigation action for this crumb (DR-0109, FR-NAV-023). */
+    onSelect?: () => void
   }
 
   interface Props {
@@ -91,8 +93,16 @@
     }
   }
 
+  function activateItem(item: BreadcrumbItem): void {
+    if (item.onSelect) {
+      item.onSelect()
+    } else {
+      onselect?.(item)
+    }
+  }
+
   function openPathItem(item: BreadcrumbItem): void {
-    onselect?.(item)
+    activateItem(item)
     pathMenu = null
   }
 
@@ -215,13 +225,13 @@
             {/if}
             {segment.item.label}
           </span>
-        {:else if onselect}
+        {:else if segment.item.onSelect || onselect}
           <button
             type="button"
             class="breadcrumb-link"
             class:breadcrumb-root={index === 0}
             title={`Go to ${segment.item.label}`}
-            onclick={() => onselect?.(segment.item)}
+            onclick={() => activateItem(segment.item)}
           >
             {#if segment.item.icon}
               <span class="breadcrumb-icon" aria-hidden="true"
@@ -585,6 +595,13 @@
     .breadcrumb-link,
     .breadcrumb-menu-trigger :global(svg) {
       transition: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .breadcrumb-leaf[aria-current='page'] {
+      text-decoration: underline;
+      text-underline-offset: 3px;
     }
   }
 </style>

@@ -11,6 +11,7 @@
   import type { WorkspaceSocket } from '@/lib/api/workspaceSocket'
   import Chip from '@/lib/components/common/Chip.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
+  import ViewLayout from '@/lib/components/common/ViewLayout.svelte'
   import AccountSettings from './AccountSettings.svelte'
 
   interface Props {
@@ -27,6 +28,10 @@
       'userActivity' | 'userDocuments' | 'userMentions' | 'userComments'
     >
     onOpenDocument: (id: DocumentId) => void
+    /** Optional Back handler returning to the prior workspace place (FR-NAV-024). */
+    onBack?: () => void
+    /** Tooltip text for the Back button (`Back to workspace` by default). */
+    backTitle?: string
     /** Present only on the signed-in user's own profile. */
     account?: AccountControls | null
   }
@@ -39,6 +44,8 @@
     color = 'var(--accent)',
     workspace,
     onOpenDocument,
+    onBack,
+    backTitle = 'Back to workspace',
     account = null,
   }: Props = $props()
 
@@ -199,8 +206,12 @@
   })
 </script>
 
-<section class="user-profile" aria-label={`Profile for ${shownName}`}>
-  <header class="user-profile-head">
+<ViewLayout
+  width="wide"
+  title={shownName}
+  back={onBack ? { title: backTitle, action: onBack } : null}
+>
+  {#snippet leading()}
     <span
       class="user-profile-avatar"
       style={`background: ${color}`}
@@ -208,23 +219,24 @@
     >
       <MemberAvatar name={shownName} {avatarUrl} />
     </span>
-    <div class="user-profile-heading">
-      <div class="user-profile-name">
-        <h1>{shownName}</h1>
-        {#if account}
-          <Chip size="sm" uppercase>You</Chip>
-        {/if}
-      </div>
-      {#if showUsername}
-        <p class="user-profile-username muted">@{username.trim()}</p>
-      {/if}
-      <p class="muted small">
-        {account
-          ? 'Your account, your recent edits, the pages you created, where you are tagged, and where you commented.'
-          : 'Recent edits, pages this member created, where they are tagged, and where they commented.'}
-      </p>
-    </div>
-  </header>
+  {/snippet}
+
+  {#snippet titleAside()}
+    {#if account}
+      <Chip size="sm" uppercase>You</Chip>
+    {/if}
+  {/snippet}
+
+  {#snippet subtitleContent()}
+    {#if showUsername}
+      <p class="user-profile-username muted">@{username.trim()}</p>
+    {/if}
+    <p class="user-profile-summary muted small">
+      {account
+        ? 'Your account, your recent edits, the pages you created, where you are tagged, and where you commented.'
+        : 'Recent edits, pages this member created, where they are tagged, and where they commented.'}
+    </p>
+  {/snippet}
 
   {#if account}
     <AccountSettings
@@ -486,22 +498,9 @@
       </section>
     </div>
   </div>
-</section>
+</ViewLayout>
 
 <style>
-  .user-profile {
-    width: min(960px, 100%);
-    margin: 0 auto;
-    padding: 40px 32px 80px;
-  }
-
-  .user-profile-head {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    margin-bottom: 30px;
-  }
-
   .user-profile-avatar {
     display: grid;
     place-items: center;
@@ -517,32 +516,14 @@
     text-transform: uppercase;
   }
 
-  .user-profile-heading {
-    min-width: 0;
-  }
-
-  .user-profile-name {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px 8px;
-  }
-
-  .user-profile-heading h1 {
-    min-width: 0;
-    margin: 0;
-    overflow-wrap: anywhere;
-    font-size: 26px;
-    line-height: 1.25;
-  }
-
-  .user-profile-heading p {
-    margin: 2px 0 0;
-  }
-
   .user-profile-username {
+    margin: 2px 0 0;
     overflow-wrap: anywhere;
     font-size: 13px;
+  }
+
+  .user-profile-summary {
+    margin: 2px 0 0;
   }
 
   .user-profile-grid {
@@ -660,11 +641,7 @@
     margin: 10px 8px 0;
   }
 
-  @media (max-width: 800px) {
-    .user-profile {
-      padding: 24px 18px 60px;
-    }
-
+  @container view-layout (inline-size <= 760px) {
     .user-profile-grid {
       grid-template-columns: minmax(0, 1fr);
       gap: 24px;

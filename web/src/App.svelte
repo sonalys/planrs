@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import {
     canCreateFolderKey,
     resetReferenceAccessOnChange,
@@ -95,11 +95,14 @@
   } from '@/lib/app/page/pageDocument.svelte'
   import { ensureMinimumPageSection } from '@/lib/app/page/pageSections.svelte'
   import { openFolderIconPicker } from '@/lib/app/page/pageTitle.svelte'
-  import { paintRemoteSectionFocus } from '@/lib/app/page/presence'
+  import { paintRemoteSectionFocus, restoreFocusKey } from '@/lib/app/page/presence'
   import { trackPagePropertyReferences } from '@/lib/app/page/references.svelte'
   import {
+    closeUserProfile,
+    copyFolderLink,
     openDocumentReference,
     openUserProfile,
+    profileBackTitle,
     returnToPublicMode,
     routingState,
     syncRouteHash,
@@ -124,6 +127,8 @@
     setSettingsTab,
     settingsState,
   } from '@/lib/app/workspace/settings.svelte'
+  import { shareFolder } from '@/lib/app/workspace/share.svelte'
+  import { confirmDeleteFolder } from '@/lib/app/workspace/sidebarActions.svelte'
   import { openFolder } from '@/lib/app/workspace/sidebarSelection.svelte'
   import { startSso } from '@/lib/app/core/sso'
   import { closeStaleTableColumnMenu } from '@/lib/app/page/tableColumns.svelte'
@@ -147,6 +152,10 @@
   import AppTopbar from '@/lib/components/app/AppTopbar.svelte'
   import MainScrollbarProxy from '@/lib/components/navigation/MainScrollbarProxy.svelte'
   import {
+    createViewChrome,
+    setViewChrome,
+  } from '@/lib/components/navigation/viewChrome.svelte'
+  import {
     lazyAutomationsPage,
     lazyEmptyWorkspace,
     lazyFolderView,
@@ -164,9 +173,51 @@
   import {
     handleFolderDocumentKeydown,
   } from '@/lib/navigation/folderNavigation'
+  import { syncMainScrollOnViewChange } from '@/lib/navigation/viewScroll'
   import { avatarColor } from '@/lib/utils/avatar'
 
   let mainElement = $state<HTMLElement | null>(null)
+  setViewChrome(createViewChrome())
+
+  // FR-NAV-025: reset main pane scroll position when switching top-level views
+  // without an active block deep-link focus target.
+  const activeViewKey = $derived(
+    authState.booting
+      ? 'boot'
+      : authState.setupRequired
+        ? 'setup'
+        : authState.invitationCode
+          ? 'invite'
+          : sessionState.otherAccount
+            ? 'other-account'
+            : !authState.session && !authState.publicMode
+              ? 'sign-in'
+              : settingsState.settingsOpen
+                ? `settings:${settingsState.settingsTab}`
+                : routingState.profileUserId
+                  ? `profile:${routingState.profileUserId}`
+                  : !routingState.selectedId &&
+                      (workspaceSeedState.empty || workspaceSeedState.seeding)
+                    ? 'empty'
+                    : !routingState.selectedId
+                      ? `folder:${routingState.selectedFolderId ?? ''}`
+                      : automationsShown()
+                        ? `automations:${routingState.selectedId}:${automationsState.creating ? 'new' : (automationsState.rules?.id ?? automationsState.draft?.id ?? 'list')}`
+                        : `page:${routingState.selectedId}`,
+  )
+  let lastViewKey: string | null = null
+  $effect(() => {
+    const nextKey = activeViewKey
+    const focusedKey = untrack(() => routingState.focusedSectionKey)
+    syncMainScrollOnViewChange(
+      mainElement,
+      lastViewKey,
+      nextKey,
+      focusedKey,
+      (key) => restoreFocusKey(key, 0, false),
+    )
+    lastViewKey = nextKey
+  })
 
   $effect(syncTransportWithNetwork)
   $effect(syncTabTitle)
@@ -381,6 +432,8 @@
             color={avatarColor(routingState.profileUserId)}
             workspace={workspace}
             onOpenDocument={(id) => void openDocumentReference(id)}
+            onBack={() => void closeUserProfile()}
+            backTitle={profileBackTitle()}
             account={authState.ownProfileAccount}
           />
         {/key}
@@ -413,6 +466,9 @@
           onopenfolder={openFolder}
           onopenfoldericonpicker={openFolderIconPicker}
           onopenpage={(id) => void openDocumentReference(id)}
+          onsharefolder={shareFolder}
+          oncopyfolderlink={copyFolderLink}
+          ondeletefolder={confirmDeleteFolder}
           onkeydown={handleFolderDocumentKeydown}
         />
       {/if}

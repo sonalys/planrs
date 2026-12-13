@@ -28,6 +28,8 @@ import { stopScrollTracking } from '@/lib/navigation/focusNavigation'
 import {
   automationBreadcrumbs,
   automationsRoute,
+  closeAutomations,
+  showAutomationList,
   showAutomations,
 } from '@/lib/app/automations/automations.svelte'
 import { canvasState } from '@/lib/app/canvas/canvas.svelte'
@@ -144,6 +146,7 @@ import {
   loadWorkspace,
   resetDeviceStateForSetup,
 } from '@/lib/app/workspace/workspaceLoad'
+import { openFolder } from '@/lib/app/workspace/sidebarSelection.svelte'
 import {
   folderDocuments,
   workspaceTreeState,
@@ -166,6 +169,7 @@ export function registerAppLifecycle(): () => void {
     getPageFolderMap: () => workspaceIndexState.pageFolderMap,
     getSelectedFolder: () => workspaceTreeState.selectedFolder,
     getFolderDocuments: (folder) => folderDocuments(folder),
+    openFolder: (folder) => openFolder(folder),
     resolvePageTree: (force) => resolvePageTree(force),
 
     loadWorkspace: () => loadWorkspace(),
@@ -252,6 +256,8 @@ export function registerAppLifecycle(): () => void {
     getAutomationsRoute: () => automationsRoute(),
     getAutomationBreadcrumbs: () => automationBreadcrumbs(),
     showAutomations: (route) => showAutomations(route),
+    closeAutomations: () => closeAutomations(),
+    showAutomationList: () => showAutomationList(),
   })
 }
 
