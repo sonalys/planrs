@@ -20,17 +20,23 @@ interface GraphqlResponse<T> {
   errors?: GraphqlError[]
 }
 
+type PriorityRequestInit = RequestInit & { priority?: 'high' | 'low' | 'auto' }
+
 export async function graphqlRequest<T>(
   query: string,
   variables: Record<string, unknown> = {},
   operationName?: string,
+  options?: { signal?: AbortSignal; priority?: 'high' | 'low' | 'auto' },
 ): Promise<T> {
-  const response = await fetch('/api/graphql', {
+  const init: PriorityRequestInit = {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query, variables, operationName }),
-  })
+    ...(options?.signal ? { signal: options.signal } : {}),
+    ...(options?.priority ? { priority: options.priority } : {}),
+  }
+  const response = await fetch('/api/graphql', init)
   const body = (await response.json().catch(() => null)) as
     | GraphqlResponse<T>
     | null

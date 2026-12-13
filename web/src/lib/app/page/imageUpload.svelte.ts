@@ -159,7 +159,19 @@ function queueFailure(file: File, error: unknown): string {
 async function storeImage(
   file: File,
   page: DocumentId,
-): Promise<{ blob: DocumentId; queued: boolean } | string> {
+): Promise<
+  | {
+      blob: DocumentId
+      queued: boolean
+      uploaded?: {
+        name: string
+        mediaType: string
+        size: number
+        sha256: string
+      }
+    }
+  | string
+> {
   if (!offline()) {
     try {
       const uploaded = await uploadBlob(file, { document: page })
@@ -169,7 +181,16 @@ async function storeImage(
         mediaType: uploaded.media_type,
         owner: workspace.deviceOwner?.() ?? null,
       })
-      return { blob: uploaded.id, queued: false }
+      return {
+        blob: uploaded.id,
+        queued: false,
+        uploaded: {
+          name: uploaded.name ?? file.name,
+          mediaType: uploaded.media_type,
+          size: uploaded.size,
+          sha256: uploaded.sha256 ?? '',
+        },
+      }
     } catch (error) {
       // FR-IMAGE-007: only an upload that got no answer is queued.
       if (!(error instanceof NetworkError)) return uploadFailure(file, error)
@@ -234,6 +255,19 @@ async function uploadImage(
       naturalSize(file),
     ])
     if (typeof stored === 'string') return stored
+    if (stored.uploaded) {
+      // FR-IMAGE-068: record the uploaded image in the local GraphQL catalog.
+      void workspace.rememberUploadedBlob?.({
+        id: stored.blob,
+        name: stored.uploaded.name || null,
+        media_type: stored.uploaded.mediaType,
+        size: stored.uploaded.size,
+        sha256: stored.uploaded.sha256,
+        created_at: new Date().toISOString(),
+        owner: workspace.deviceOwner?.() ?? null,
+        ...(size ?? {}),
+      })
+    }
     return {
       file,
       queued: stored.queued,

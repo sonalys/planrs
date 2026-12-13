@@ -29,7 +29,7 @@ use crate::{
         blob_store::{BlobKey, BlobStore, BlobStoreError, BlobStream, PutBlob},
         repository::{
             DocumentBatchEntry, DocumentBatchError, DocumentId, DocumentRepository,
-            DocumentSummary, RepositoryError,
+            DocumentSummary, RepositoryError, UploadedBlobIndex,
         },
     },
 };
@@ -168,6 +168,7 @@ async fn create_blob_document(
     principal: &AccessPrincipal,
     id: DocumentId,
     properties: Value,
+    uploaded_blob: Option<UploadedBlobIndex>,
 ) -> Result<DocumentSummary, BlobCreateError> {
     // Every document records an owner, so creation requires a real user.
     let Some(actor_id) = principal.subject_id.user_id() else {
@@ -179,6 +180,7 @@ async fn create_blob_document(
         properties,
         update: None,
         relations: vec![(principal.subject_id.clone(), "owner".to_string())],
+        uploaded_blob,
     };
     let document = state
         .dependencies
@@ -289,7 +291,9 @@ pub(super) async fn create_blob(
         .map_err(CreateBlobError::Service)?;
     let properties =
         new_blob_properties(&stored_properties(media_type, size, &key, name), document);
-    match create_blob_document(state, principal, DocumentId::default(), properties).await {
+    // Link preview thumbnails are fetched automatically, not uploaded by the
+    // member, so they stay out of `uploaded_blobs` (`FR-BLOB-053`).
+    match create_blob_document(state, principal, DocumentId::default(), properties, None).await {
         Ok(created) => Ok(CreatedBlob {
             id: created.id,
             size,
@@ -424,7 +428,14 @@ pub(super) async fn upload_blob(
     }
     let properties = new_blob_properties(&stored, document);
     let id = requested.unwrap_or_default();
-    match create_blob_document(&state, &principal, id, properties).await {
+    let indexed = UploadedBlobIndex {
+        owner_id: user.user_id,
+        name: name.unwrap_or_default(),
+        media_type,
+        size,
+        sha256: key.as_str().to_string(),
+    };
+    match create_blob_document(&state, &principal, id, properties, Some(indexed)).await {
         Ok(created) => upload_response(StatusCode::CREATED, &created),
         // The same upload replayed concurrently: the other request stored
         // it first (FR-BLOB-018).
@@ -457,8 +468,14 @@ async fn fill_pending(
     pending: &DocumentSummary,
     stored: &Value,
 ) -> Response {
+    let Some(owner_id) = principal.subject_id.user_id() else {
+        return service_error(ServiceError::Forbidden);
+    };
     let documents = &state.dependencies.document_repository;
-    match documents.fill_pending_blob(pending.id, stored).await {
+    match documents
+        .fill_pending_blob(pending.id, owner_id, stored)
+        .await
+    {
         Ok(true) => match documents.get_document_summary(pending.id).await {
             Ok(Some(filled)) => {
                 tracing::info!(

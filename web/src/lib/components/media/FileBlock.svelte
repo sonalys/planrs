@@ -39,6 +39,8 @@
     hasQueuedUpload?: (id: DocumentId) => Promise<boolean>
     /** Read bytes for a blob queued on this device (FR-FILE-008, FR-FILE-012). */
     readQueuedImage?: (id: DocumentId) => Promise<Blob | null>
+    /** Read locally cached bytes offline for blobs owned by the device owner (FR-FILE-019). */
+    readOfflineOwnedBlob?: (id: DocumentId) => Promise<Blob | null>
     /** Read current upload status of a queued blob (FR-FILE-011). */
     queuedImageStatus?: (id: DocumentId) => QueuedImageStatus | null
     /** Observe queued blob status transitions (FR-FILE-011). */
@@ -59,6 +61,7 @@
     blobUrl = defaultBlobUrl,
     hasQueuedUpload,
     readQueuedImage,
+    readOfflineOwnedBlob,
     queuedImageStatus,
     watchBlobQueue,
     onBlobDownloaded,
@@ -160,6 +163,7 @@
     isNetworkOnline: () => networkOnline,
     blobUrl: (id) => blobUrl(id),
     readQueuedImage: () => readQueuedImage,
+    readOfflineOwnedBlob: () => readOfflineOwnedBlob,
     queuedImageStatus: () => queuedImageStatus,
     onBlobDownloaded: () => onBlobDownloaded,
     restoreMissingBlob: () => (canWrite ? restoreMissingBlob : undefined),
@@ -249,6 +253,13 @@
     }
 
     if (isOfflineNow()) {
+      if (readOfflineOwnedBlob) {
+        const owned = await readOfflineOwnedBlob(id).catch(() => null)
+        if (owned) {
+          saveBlob(owned, filename)
+          return
+        }
+      }
       downloadError = OFFLINE_ERROR
       return
     }

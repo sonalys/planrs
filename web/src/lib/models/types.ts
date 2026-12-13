@@ -215,6 +215,44 @@ export interface UserCommentEntry {
   commented_at: string
 }
 
+export type BlobKindFilter = 'all' | 'image'
+
+/** One stored or locally queued uploaded blob listed by `uploadedBlobs` (FR-BLOB-050, DR-0110). */
+export interface UploadedBlobItem {
+  id: DocumentId
+  name: string | null
+  media_type: string
+  size: number
+  sha256: string
+  created_at: string
+  width?: number
+  height?: number
+  /** True when the upload is still waiting in this device's offline queue. */
+  queued?: boolean
+}
+
+/** Input record mirrored into the local WASM GraphQL `uploaded_blobs` catalog (DR-0110). */
+export interface UploadedBlobRecord {
+  id: DocumentId
+  owner: string | null
+  name: string | null
+  media_type: string
+  size: number
+  sha256: string
+  created_at: string
+  width?: number
+  height?: number
+}
+
+export interface UploadedBlobsQueryOptions {
+  q?: string
+  kind?: BlobKindFilter
+  before?: string | null
+  limit?: number
+  signal?: AbortSignal
+  priority?: 'high' | 'low' | 'auto'
+}
+
 export type AccessGrant = 'viewer' | 'editor' | 'owner' | 'none'
 type SystemGrant = 'admin'
 

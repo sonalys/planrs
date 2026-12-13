@@ -244,6 +244,8 @@
     hasQueuedUpload?: (id: DocumentId) => Promise<boolean>
     /** Read bytes for an image queued on this device (FR-IMAGE-025, FR-IMAGE-031). */
     readQueuedImage?: (id: DocumentId) => Promise<Blob | null>
+    /** Read locally cached bytes offline for blobs owned by the device owner (FR-IMAGE-069, FR-FILE-019). */
+    readOfflineOwnedBlob?: (id: DocumentId) => Promise<Blob | null>
     /** Read current upload status of a queued image (FR-IMAGE-038). */
     queuedImageStatus?: (id: DocumentId) => QueuedImageStatus | null
     /** Observe queued image status transitions (FR-IMAGE-038). */
@@ -533,6 +535,7 @@
     blobUrl = defaultBlobUrl,
     hasQueuedUpload,
     readQueuedImage,
+    readOfflineOwnedBlob,
     queuedImageStatus,
     watchBlobQueue,
     onBlobDownloaded,
@@ -1127,6 +1130,7 @@
     {blobUrl}
     {hasQueuedUpload}
     {readQueuedImage}
+    {readOfflineOwnedBlob}
     {queuedImageStatus}
     {watchBlobQueue}
     {onBlobDownloaded}

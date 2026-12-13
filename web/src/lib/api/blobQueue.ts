@@ -1,5 +1,6 @@
 import { type DocumentId, isDocumentId } from '@/lib/models/ids'
 import type { BlobQueueEvent, QueuedImageStatus } from '@/lib/models/page/image'
+import type { UploadedBlobRecord } from '@/lib/models/types'
 import {
   addBlobReference,
   ApiError,
@@ -552,6 +553,11 @@ export interface BlobQueueDrain {
    */
   fallbackBlob?: (blob: DocumentId) => Blob | undefined
   /**
+   * Invoked after a queued upload is confirmed by the server so the caller
+   * can mirror its metadata into `WorkspaceCore` (`FR-IMAGE-068`).
+   */
+  onUploaded?: (record: UploadedBlobRecord) => void | Promise<void>
+  /**
    * Send the queue again later, through the caller's own checks (online,
    * owner confirmed, no creation queued): after a growing wait when the
    * server failed (FR-IMAGE-032), and once another tab that was sending the
@@ -681,13 +687,13 @@ async function fallbackUploadToSurvivingReferrer(
   options: BlobQueueDrain,
 ): Promise<Outcome> {
   if (!record.bytes) return 'refused'
-  await cacheLocalBlob({
+  const cachedSha = await cacheLocalBlob({
     blob: record.blob,
     bytes: record.bytes,
     name: record.name,
     media_type: record.media_type,
-    owner: record.owner,
-  }).catch(() => undefined)
+    owner: record.owner ?? options.owner,
+  }).catch(() => null)
   const references = await readQueuedBlobReferences(record.blob).catch(() => [])
   const candidates = references.filter(
     (candidate) =>
@@ -732,6 +738,17 @@ async function fallbackUploadToSurvivingReferrer(
           priority: 'low',
         })
       }
+      await Promise.resolve(
+        options.onUploaded?.({
+          id: record.blob,
+          name: uploaded.name ?? (record.name || null),
+          media_type: uploaded.media_type || record.media_type,
+          size: Number.isFinite(uploaded.size) ? uploaded.size : record.size,
+          sha256: uploaded.sha256 ?? cachedSha ?? '',
+          created_at: new Date(record.queuedAt).toISOString(),
+          owner: record.owner ?? options.owner,
+        }),
+      ).catch(() => undefined)
       return 'sent'
     } catch (error) {
       if (error instanceof NetworkError) {
@@ -779,13 +796,26 @@ async function send(
       },
     )
     // FR-IMAGE-061: retain a SHA-256 deduplicated local copy after upload.
-    await cacheLocalBlob({
+    const cachedSha = await cacheLocalBlob({
       blob: record.blob,
       bytes: record.bytes,
       name: uploaded.name ?? record.name,
       media_type: uploaded.media_type || record.media_type,
       owner: record.owner,
-    }).catch(() => undefined)
+    }).catch(() => null)
+    // FR-IMAGE-068: let the caller mirror confirmed upload metadata into
+    // `WorkspaceCore` so it remains searchable offline after leaving the queue.
+    await Promise.resolve(
+      options.onUploaded?.({
+        id: record.blob,
+        name: uploaded.name ?? (record.name || null),
+        media_type: uploaded.media_type || record.media_type,
+        size: Number.isFinite(uploaded.size) ? uploaded.size : record.size,
+        sha256: uploaded.sha256 ?? cachedSha ?? '',
+        created_at: new Date(record.queuedAt).toISOString(),
+        owner: record.owner ?? options.owner,
+      }),
+    ).catch(() => undefined)
     return 'sent'
   } catch (error) {
     if (

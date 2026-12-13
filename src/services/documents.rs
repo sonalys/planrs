@@ -137,6 +137,7 @@ pub(crate) async fn create_document_with_id_service(
         properties,
         update: None,
         relations: vec![(principal.subject_id.clone(), "owner".to_string())],
+        uploaded_blob: None,
     };
     let document = state
         .dependencies
@@ -270,6 +271,7 @@ pub(crate) async fn clone_document_with_id_service(
         properties,
         update: None,
         relations: mirrored,
+        uploaded_blob: None,
     };
     let clone = state
         .dependencies

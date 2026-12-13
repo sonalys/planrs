@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+chrono.workspace = true
 gluesql.workspace = true
 juniper = { workspace = true, features = ["schema-language"] }
 planrs-api = { workspace = true, features = ["graphql"] }

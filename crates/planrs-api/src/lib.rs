@@ -8,9 +8,16 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub mod blobs;
 #[cfg(feature = "graphql")]
 pub mod graphql;
 mod ids;
+pub use blobs::{
+    BlobKindFilter, DEFAULT_UPLOADED_BLOBS_LIMIT, MAX_BLOB_SEARCH_CHARS, MAX_BLOB_SEARCH_TOKENS,
+    MAX_UPLOADED_BLOBS_LIMIT, UploadedBlobSummary, UploadedBlobsQuery, clamp_blob_limit,
+    format_blob_cursor, matches_blob_search, parse_blob_cursor, parse_blob_kind,
+    parse_blob_search_tokens,
+};
 pub use ids::{DocumentId, InvitationId, ObjectId, PageSectionId, SubjectId, UserId};
 
 pub const CONTRACT_VERSION: u32 = 1;
@@ -168,6 +175,12 @@ pub trait WorkspaceBackend: Send + Sync {
         &self,
         query: UserPageQuery,
     ) -> Result<Page<UserCommentEntry>, WorkspaceError>;
+    /// The caller's own stored uploaded blobs, newest first, with optional
+    /// kind filter, substring search, and keyset cursor (`FR-BLOB-050`–`052`).
+    async fn uploaded_blobs(
+        &self,
+        query: UploadedBlobsQuery,
+    ) -> Result<Page<UploadedBlobSummary>, WorkspaceError>;
     async fn set_relation(&self, input: SetRelationInput) -> Result<(), WorkspaceError>;
     async fn delete_relation(&self, input: DeleteRelationInput) -> Result<(), WorkspaceError>;
 }

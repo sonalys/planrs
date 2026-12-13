@@ -1,32 +1,41 @@
 # Blob Storage Specification
 
-Status: implemented (2026-12-10)
+Status: implemented (2026-12-13)
 
 Registry: [`docs/specs/README.md`](../../docs/specs/README.md).
 
-Scope: the HTTP endpoints that store and return binary files ("blobs") of up
-to 50 MiB, the document that holds each blob's metadata, who may read a blob
-(the documents that reference it), how identical bytes are stored once, and
-how blobs and bytes nobody refers to are removed.
+Scope: the HTTP endpoints that store, list/search, and return binary files
+("blobs") of up to 50 MiB, the document that holds each blob's metadata, the
+indexed uploaded-blob projection, who may read a blob (the documents that
+reference it), how identical bytes are stored once, and how blobs and bytes
+nobody refers to are removed.
 
 Implemented by: `src/controller/blobs.rs` (`src/controller/blobs/headers.rs`: endpoints, headers, retention),
+`src/controller/graphql.rs` (`uploadedBlobs` GraphQL resolver),
 `src/controller/router.rs` (routes), `src/controller/access.rs` (loading a
 blob's referrers for access checks), `src/services/documents.rs` (reserved
-content type), `crates/planrs-auth/src/lib.rs` (the `referrer` relation and
+content type), `src/services/workspace.rs` (`ServerWorkspaceBackend::uploaded_blobs`),
+`crates/planrs-api/src/blobs.rs` (`crates/planrs-api/src/graphql.rs`, `crates/planrs-api/src/lib.rs`: shared query/cursor/search contracts and DTOs),
+`crates/planrs-local-graphql/src/db.rs` (`crates/planrs-local-graphql/src/schema.rs`, `crates/planrs-local-graphql/src/lib.rs`: offline local GraphQL parity),
+`crates/planrs-auth/src/lib.rs` (the `referrer` relation and
 read-only blob documents), `src/ports/blob_store.rs` (storage port),
 `src/adapters/filesystem_blobs.rs` (filesystem storage),
-`src/ports/repository.rs` (`src/ports/repository/documents.rs`), `src/adapters/postgres.rs` (`src/adapters/postgres/documents.rs`), and
-`src/adapters/memory.rs` (`src/adapters/memory/documents.rs`: referrers, blob paths, unreferenced blobs),
-`src/telemetry.rs` (blob names kept out of traces), and `src/main.rs`
+`src/ports/repository.rs` (`src/ports/repository/documents.rs`, `src/ports/repository/batch.rs`),
+`src/adapters/postgres.rs` (`src/adapters/postgres/documents.rs`, `src/adapters/postgres/batch.rs`),
+`migrations/202612130001_uploaded_blobs_index.sql` (`uploaded_blobs` projection and indexes),
+and `src/adapters/memory.rs` (`src/adapters/memory/documents.rs`: referrers, blob paths, unreferenced blobs, uploaded blob search/pagination),
+`src/telemetry.rs` (blob names and search queries kept out of traces), and `src/main.rs`
 (configuration, maintenance).
 
 Related specs: [`product.spec.md`](../../docs/specs/product.spec.md)
 (`FR-DOC`, `FR-TRASH`, `FR-ACCESS`, `FR-API`),
 [`ImageBlock.spec.md`](../../web/src/lib/components/media/ImageBlock.spec.md)
-(`FR-IMAGE`, the first client),
+(`FR-IMAGE`, image blocks and upload picker),
+[`FileBlock.spec.md`](../../web/src/lib/components/media/FileBlock.spec.md)
+(`FR-FILE`, file card blocks and upload picker),
 [`link_previews.spec.md`](link_previews.spec.md) (`FR-UNFURL`, link preview
-thumbnails), DR-0042, DR-0045 (offline uploads), and DR-0092 (re-syncing
-cleaned-up blobs).
+thumbnails), DR-0042, DR-0045 (offline uploads), DR-0092 (re-syncing
+cleaned-up blobs), and DR-0110 (uploaded blob index and search API).
 
 ## Context
 
@@ -224,6 +233,37 @@ access rule are built this way is recorded in DR-0042.
   deduplicate by SHA-256, `FR-BLOB-009`) its bytes, regardless of who
   previously owned the deleted blob document.
 
+### Listing and searching uploads (GraphQL)
+
+- **FR-BLOB-050** When a signed-in member queries `uploadedBlobs` via
+  `POST /api/graphql` (or locally in `planrs-local-graphql`), it shall return
+  `{ items, nextCursor }` listing only stored blobs uploaded by that member,
+  ordered newest first (`createdAt DESC, id DESC`), where each item carries
+  `{ id, name, mediaType, size, sha256, createdAt }` (`name` is `null` when
+  the upload had no name). Without a session on the server, the GraphQL field
+  shall fail with `FORBIDDEN`.
+- **FR-BLOB-051** `uploadedBlobs` shall accept `kind` (`all` or omitted for
+  all uploaded blobs, `image` for blobs whose media type starts with `image/`;
+  any other value fails with `BAD_REQUEST`), `limit` (default `24`, clamped to
+  `1..=100`), and `before` (keyset cursor `<rfc3339>|<uuid>` from a prior
+  `nextCursor`; malformed cursor fails with `BAD_REQUEST`). When no further
+  items follow the returned page, `nextCursor` shall be `null`.
+- **FR-BLOB-052** `uploadedBlobs` shall accept an optional `q` search query
+  (trimmed; longer than 200 characters or containing control characters fails
+  with `BAD_REQUEST`). Non-empty whitespace-separated tokens (up to 5) shall
+  each match case-insensitively as a literal substring (with `LIKE` wildcards
+  escaped) against the blob's name or media type.
+- **FR-BLOB-053** The uploaded-blob index shall record only explicit member
+  uploads once their bytes are stored (`POST /api/blobs`, filled pending blobs
+  under `FR-BLOB-018`, and recreated uploads under `FR-BLOB-033`): it shall
+  exclude pending blob documents whose bytes have not arrived (`FR-BLOB-019`)
+  and link-preview thumbnails (`FR-UNFURL-031`).
+- **FR-BLOB-054** When maintenance permanently deletes an unreferenced blob
+  document (`FR-BLOB-031`), its entry shall be removed from the uploaded-blob
+  index atomically (via `ON DELETE CASCADE` in PostgreSQL and matching cleanup
+  in the in-memory repository) so purged blobs no longer appear in
+  `uploadedBlobs`.
+
 ### Configuration
 
 - **FR-BLOB-040** `PLANRS_BLOB_DIR` shall name the blob store directory,
@@ -235,10 +275,16 @@ access rule are built this way is recorded in DR-0042.
 
 - **NFR-BLOB-001** The server shall stream an upload into the blob store and a
   download out of it, holding at most a bounded buffer of a blob in memory.
-- **NFR-BLOB-002** Request traces shall name the route template, never a blob
-  id or name (`NFR-OBS-002`); audit events shall record an upload as a
-  document creation with content type `blob`, the bytes of a pending blob
+- **NFR-BLOB-002** Request traces shall name the route template or GraphQL
+  operation name, never a blob id, uploaded filename, or search query variable
+  (`q`) (`NFR-OBS-002`, `NFR-OBS-005`); audit events shall record an upload as
+  a document creation with content type `blob`, the bytes of a pending blob
   document as `blob.uploaded`, and a new reference as `blob.referenced`.
+- **NFR-BLOB-003** `Query.uploadedBlobs` on the server shall execute against a
+  dedicated `uploaded_blobs` table using keyset pagination (`limit + 1`,
+  without `OFFSET` or `COUNT(*)`), covering B-Tree indexes for unfiltered and
+  image-only owner listings, and a `pg_trgm` GIN index for substring search,
+  with matching local GraphQL execution in `planrs-local-graphql` (DR-0110).
 
 ## Out of scope
 
@@ -247,30 +293,35 @@ access rule are built this way is recorded in DR-0042.
 - Removing a referrer when a document stops showing a blob; referrers are
   only added, and leave with the referrer document itself.
 - Renaming or replacing a blob; a new upload makes a new blob document.
-- Listing blob documents: document listings decide access within the listed
-  page of documents, so they show a blob document only to its owner and to
-  principals with a grant on it, not to readers of its referrers.
+- Listing other members' blob documents through referrer access: `uploadedBlobs`
+  lists only the signed-in member's own uploads, and general document listings
+  continue to exclude referrer-only blobs.
 - Range requests, resumable uploads, upload progress, and quotas.
 - Storage other than one server's local filesystem.
 
 ## Acceptance criteria
 
 - `FR-BLOB-001`–`FR-BLOB-019`, `FR-BLOB-020`–`FR-BLOB-022`,
-  `FR-BLOB-024`, `FR-BLOB-030`–`FR-BLOB-033` — `src/controller/blobs_tests.rs` drives
-  the routes through the full HTTP stack against the in-memory repositories
-  and a temporary filesystem store.
+  `FR-BLOB-024`, `FR-BLOB-030`–`FR-BLOB-033`, `FR-BLOB-050`–`FR-BLOB-054` —
+  `src/controller/blobs_tests.rs` drives REST blob routes and GraphQL
+  `uploadedBlobs` through the full HTTP stack against the in-memory
+  repositories and a temporary filesystem store.
+- `FR-BLOB-050`–`FR-BLOB-052`, `NFR-BLOB-003` (shared parsing and local WASM
+  GraphQL parity) — `crates/planrs-api/src/blobs.rs` unit tests and
+  `crates/planrs-local-graphql/src/tests.rs`.
 - `FR-BLOB-022`, `FR-BLOB-023`, `FR-BLOB-020` (access level) —
   `crates/planrs-auth/tests/rebac.rs`.
 - `FR-BLOB-008`, `FR-BLOB-009`, `FR-BLOB-030`, `NFR-BLOB-001` —
   `src/adapters/filesystem_blobs.rs` unit tests write, deduplicate, limit,
   read, and sweep files in a temporary directory.
-- `FR-BLOB-007`, `FR-BLOB-015`, `FR-BLOB-016`, `FR-BLOB-030`, `FR-BLOB-031`
-  (storage) —
+- `FR-BLOB-007`, `FR-BLOB-015`, `FR-BLOB-016`, `FR-BLOB-030`, `FR-BLOB-031`,
+  `FR-BLOB-050`–`FR-BLOB-054`, `NFR-BLOB-003` (storage and indexes) —
   `tests/postgres_repository.rs` (`tests/postgres_repository/blobs_trash.rs`) when `PLANRS_TEST_DATABASE_URL` is set.
 - `FR-BLOB-040` — `src/main.rs` unit test for the directory setting.
 - `NFR-BLOB-002` — `src/telemetry.rs` unit test redacts the `name` query
-  parameter.
+  parameter; `src/controller/graphql.rs` (`graphql_operation_name_is_extracted_without_variables`)
+  verifies GraphQL variables are omitted from traces.
 - Running-app check: an image uploaded from a page is stored once under
-  `PLANRS_BLOB_DIR` by its digest, shown in the page, and answered `304` on
-  reload; another member who can read only a second page sees the image after
-  it is pasted there.
+  `PLANRS_BLOB_DIR` by its digest, listed by GraphQL `uploadedBlobs`, shown in
+  the page, and answered `304` on reload; another member who can read only a
+  second page sees the image after it is selected or pasted there.

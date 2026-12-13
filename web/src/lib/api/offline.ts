@@ -92,6 +92,7 @@ export {
 
 export {
   hasQueuedBlobReference,
+  listQueuedBlobUploads,
   putQueuedBlob,
   queuedBlobCount,
   readQueuedBlob,
@@ -101,6 +102,7 @@ export {
   readQueuedBlobUploadKey,
   removeQueuedBlob,
   type QueuedBlobRecord,
+  type QueuedBlobUploadSummary,
 } from './offlineBlobStore'
 
 export {

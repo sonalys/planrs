@@ -5,7 +5,10 @@ use juniper::{EmptySubscription, FieldResult, RootNode, Variables, graphql_objec
 use serde_json::json;
 
 use crate::db::{LocalDatabase, normalize_folder_key};
-use crate::{AccessRelation, Document, DocumentInput, DocumentPage, RelationInput};
+use crate::{
+    AccessRelation, Document, DocumentInput, DocumentPage, LocalUploadedBlobMeta, RelationInput,
+    UploadedBlobInput, UploadedBlobPage,
+};
 
 pub struct Context {
     database: Arc<Mutex<LocalDatabase>>,
@@ -95,6 +98,34 @@ impl Query {
             .map_err(field_error)
     }
 
+    fn uploaded_blobs(
+        context: &Context,
+        q: Option<String>,
+        kind: Option<String>,
+        before: Option<String>,
+        limit: Option<i32>,
+        owner_id: Option<String>,
+    ) -> FieldResult<UploadedBlobPage> {
+        let mut database = lock_database(context)?;
+        database
+            .uploaded_blobs(
+                owner_id.as_deref(),
+                q.as_deref(),
+                kind.as_deref(),
+                before.as_deref(),
+                limit,
+            )
+            .map_err(field_error)
+    }
+
+    fn uploaded_blob_meta(
+        context: &Context,
+        id: String,
+    ) -> FieldResult<Option<LocalUploadedBlobMeta>> {
+        let mut database = lock_database(context)?;
+        database.uploaded_blob_meta(&id).map_err(field_error)
+    }
+
     fn status() -> &'static str {
         "wasm-graphql-ok"
     }
@@ -155,6 +186,29 @@ impl Mutation {
     fn replace_relations(context: &Context, relations: Vec<RelationInput>) -> FieldResult<bool> {
         let mut database = lock_database(context)?;
         database.replace_relations(relations).map_err(field_error)?;
+        Ok(true)
+    }
+
+    fn upsert_uploaded_blobs(
+        context: &Context,
+        blobs: Vec<UploadedBlobInput>,
+    ) -> FieldResult<bool> {
+        let mut database = lock_database(context)?;
+        database.upsert_uploaded_blobs(blobs).map_err(field_error)?;
+        Ok(true)
+    }
+
+    fn reconcile_uploaded_blobs(
+        context: &Context,
+        owner_id: Option<String>,
+        kind: Option<String>,
+        blobs: Vec<UploadedBlobInput>,
+        has_more: bool,
+    ) -> FieldResult<bool> {
+        let mut database = lock_database(context)?;
+        database
+            .reconcile_uploaded_blobs(owner_id.as_deref(), kind.as_deref(), blobs, has_more)
+            .map_err(field_error)?;
         Ok(true)
     }
 

@@ -15,6 +15,8 @@ import type {
   DocumentSummary,
   HistoryEvent,
   Page,
+  UploadedBlobItem,
+  UploadedBlobsQueryOptions,
   UserActivityEntry,
   UserCommentEntry,
   UserMentionEntry,
@@ -75,6 +77,20 @@ interface GraphqlUserMentionEntry {
 interface GraphqlUserCommentEntry {
   document: GraphqlDocument
   commentedAt: string
+}
+
+interface GraphqlUploadedBlob {
+  id: string
+  name: string | null
+  mediaType: string
+  size: number
+  sha256: string
+  createdAt: string
+}
+
+interface GraphqlUploadedBlobPage {
+  items: GraphqlUploadedBlob[]
+  nextCursor: string | null
 }
 
 const DOCUMENT_FIELDS = `
@@ -631,6 +647,61 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
         commented_at: entry.commentedAt,
       })),
       next_cursor: data.userComments.nextCursor,
+    }
+  }
+
+  /**
+   * FR-BLOB-050–052, DR-0110: list, search, and cursor-paginate the signed-in
+   * member's own uploaded blobs via GraphQL `uploadedBlobs`.
+   */
+  async listUploadedBlobs(
+    options: UploadedBlobsQueryOptions = {},
+  ): Promise<Page<UploadedBlobItem>> {
+    const trimmed = options.q?.trim() ?? ''
+    const data = await graphqlRequest<{
+      uploadedBlobs: GraphqlUploadedBlobPage
+    }>(
+      `query UploadedBlobs(
+        $q: String
+        $kind: String
+        $before: String
+        $limit: Int
+      ) {
+        uploadedBlobs(q: $q, kind: $kind, before: $before, limit: $limit) {
+          items {
+            id
+            name
+            mediaType
+            size
+            sha256
+            createdAt
+          }
+          nextCursor
+        }
+      }`,
+      {
+        q: trimmed === '' ? null : trimmed,
+        kind: options.kind && options.kind !== 'all' ? options.kind : null,
+        before: options.before ?? null,
+        limit: options.limit ?? 24,
+      },
+      'UploadedBlobs',
+      {
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.priority ? { priority: options.priority } : {}),
+      },
+    )
+    return {
+      items: data.uploadedBlobs.items.map((item) => ({
+        id: documentId(item.id),
+        name: item.name && item.name !== '' ? item.name : null,
+        media_type: item.mediaType || 'application/octet-stream',
+        size: Number.isFinite(item.size) ? item.size : 0,
+        sha256: item.sha256 ?? '',
+        created_at: item.createdAt,
+        queued: false,
+      })),
+      next_cursor: data.uploadedBlobs.nextCursor,
     }
   }
 }

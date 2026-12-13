@@ -83,6 +83,19 @@ export const editorIcons = {
       { type: 'path', d: 'M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2' },
     ],
   },
+  upload: {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'path', d: 'M12 15V3' },
+      { type: 'path', d: 'm7 8 5-5 5 5' },
+      { type: 'path', d: 'M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2' },
+    ],
+  },
   more: {
     viewBox: '0 0 16 16',
     width: 16,

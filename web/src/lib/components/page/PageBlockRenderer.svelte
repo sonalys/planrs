@@ -204,6 +204,7 @@
     blobUrl: (id: DocumentId) => string
     hasQueuedUpload?: (id: DocumentId) => Promise<boolean>
     readQueuedImage?: (id: DocumentId) => Promise<Blob | null>
+    readOfflineOwnedBlob?: (id: DocumentId) => Promise<Blob | null>
     queuedImageStatus?: (id: DocumentId) => QueuedImageStatus | null
     watchBlobQueue?: (
       listener: (blob: DocumentId, event: BlobQueueEvent) => void,
@@ -391,6 +392,7 @@
     blobUrl,
     hasQueuedUpload,
     readQueuedImage,
+    readOfflineOwnedBlob,
     queuedImageStatus,
     watchBlobQueue,
     onBlobDownloaded,
@@ -892,6 +894,7 @@
           {networkOnline}
           {blobUrl}
           {readQueuedImage}
+          {readOfflineOwnedBlob}
           {queuedImageStatus}
           {watchBlobQueue}
           {onBlobDownloaded}
@@ -1177,6 +1180,7 @@
           {blobUrl}
           {hasQueuedUpload}
           {readQueuedImage}
+          {readOfflineOwnedBlob}
           {queuedImageStatus}
           {watchBlobQueue}
           {onBlobDownloaded}

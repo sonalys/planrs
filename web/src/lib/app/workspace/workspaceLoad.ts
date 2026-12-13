@@ -42,6 +42,10 @@ import {
   warmOfflineCache,
 } from '@/lib/app/core/offline.svelte'
 import {
+  closeBlobPicker,
+  warmUserBlobCatalog,
+} from '@/lib/app/page/blobPicker.svelte'
+import {
   closeSelectedPage,
   refreshCollaborationIdentity,
 } from '@/lib/app/page/pageDocument.svelte'
@@ -121,6 +125,7 @@ export async function loadWorkspace(): Promise<void> {
     void cleanupDanglingWorkspaceData()
     void cleanupExcludedOfflinePages()
     void warmOfflineCache()
+    if (authState.session) void warmUserBlobCatalog()
   } catch (error) {
     if (error instanceof WorkspaceIndexMissingError) {
       workspaceIndexState.indexMissing = true
@@ -247,6 +252,7 @@ function refreshLocalWorkspaceState(
 }
 
 function teardownActiveWorkspace(): void {
+  closeBlobPicker()
   closeSelectedPage()
   if (documentsState.pageMetaRefreshTimer) {
     clearTimeout(documentsState.pageMetaRefreshTimer)

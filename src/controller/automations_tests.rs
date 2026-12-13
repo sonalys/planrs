@@ -2363,6 +2363,7 @@ async fn cloning_strips_automation_traces_and_deleted_automation_rejects_orphan_
                 properties: json!({}),
                 update: None,
                 relations: Vec::new(),
+                uploaded_blob: None,
             }],
         )
         .await

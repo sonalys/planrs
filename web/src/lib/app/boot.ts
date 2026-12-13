@@ -64,6 +64,10 @@ import {
   offlineState,
   persistOfflineSet,
 } from '@/lib/app/core/offline.svelte'
+import {
+  closeBlobPicker,
+  warmUserBlobCatalog,
+} from '@/lib/app/page/blobPicker.svelte'
 import { checklistEntriesState } from '@/lib/app/page/checklistEntries.svelte'
 import { reportRejectedImages } from '@/lib/app/page/imageUpload.svelte'
 import {
@@ -177,6 +181,7 @@ export function registerAppLifecycle(): () => void {
     finishSignIn: (user, password) => finishSignIn(user, password),
     leavePublicModeWithoutReturn: () => leavePublicModeWithoutReturn(),
     onSessionClear: () => {
+      closeBlobPicker()
       clearTrashState()
       resetThemeStateForSignOut()
       resetThemesAdminState()
@@ -234,6 +239,7 @@ export function registerAppLifecycle(): () => void {
       tableCellsState.tableCellClipboardSnapshot = null
     },
     onBeforeSelectPage: () => {
+      closeBlobPicker()
       stopScrollTracking()
       canvasState.selectRequest = null
       checklistEntriesState.checklistDraft = null
@@ -400,11 +406,14 @@ export function startApp() {
     // goes once the transport is (back) up.
     if (opened) {
       if ((reconnected || !replayAllowed()) && authState.session) {
-        // FR-SESSION-018, FR-OIDC-036: the server ends live WebSockets when
-        // group memberships change, and an offline boot/login still needs its
-        // first server confirmation; refresh `me` so updated groups reach WASM
-        // `AccessControl` without reloading.
-        void confirmAccountAfterReconnect()
+        // FR-SESSION-018, FR-SESSION-020, FR-OIDC-036: the server ends live
+        // WebSockets when group memberships change, and an offline boot/login
+        // still needs its first server confirmation; refresh `me` first so
+        // updated groups reach WASM `AccessControl` and `warmUserBlobCatalog`
+        // only runs after the active account is confirmed.
+        void confirmAccountAfterReconnect().then((confirmed) => {
+          if (confirmed && reconnected) void warmUserBlobCatalog()
+        })
       }
       void replayDevicePendingUpdates()
       // FR-AUTO-134: the catalog may have changed while the device was away.

@@ -304,6 +304,7 @@
   {blobUrl}
   {hasQueuedUpload}
   {readQueuedImage}
+  readOfflineOwnedBlob={(id: DocumentId) => workspace.readOwnedCachedBlob(id)}
   {queuedImageStatus}
   {watchBlobQueue}
   onBlobDownloaded={(id: DocumentId, data: Blob) => {

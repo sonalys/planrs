@@ -1,6 +1,5 @@
 import { tick } from 'svelte'
 import type { NewPageBlock } from '@/lib/collab/pageBlocks'
-import { pickImageFiles } from '@/lib/editor/imageFiles'
 import { isRichTextEmpty } from '@/lib/editor/richText'
 import { createDraft } from '@/lib/utils/draft.svelte'
 import { newSectionId } from '@/lib/models/ids'
@@ -23,8 +22,7 @@ import {
 } from './checklistEntries.svelte'
 import { checklistPasteState, newChecklistBlock } from './checklistPaste'
 import { documentsState, touchSelectedDocument } from '@/lib/app/core/documents.svelte'
-import { pickAnyFiles, uploadFileBlocks } from './fileUpload.svelte'
-import { pasteImageFiles } from './imageUpload.svelte'
+import { openBlobPicker } from './blobPicker.svelte'
 import {
   addSectionAfter,
   findPageSection,
@@ -329,27 +327,14 @@ function builtInBlock(
 }
 
 /**
- * FR-IMAGE-001: open the file picker now, while the key press or click that
- * chose the command lets the page open it, and add the chosen images after
- * `afterKey` once they uploaded, all in one step to undo. This path has no
- * page editor to place them; an image not added is named in an error.
+ * FR-IMAGE-001, FR-FILE-001: open the uploaded-blob picker portal so the
+ * member can choose a previous upload or upload new files after `afterKey`.
  */
-function pickImagesAfter(afterKey: PageSectionKey): void {
-  if (!requirePageWrite()) return
-  pickImageFiles((files) => {
-    pasteImageFiles(afterKey, files, false, null)
-  })
-}
-
-/**
- * FR-FILE-001: open the file picker synchronously during the command's user
- * gesture and add the chosen file cards after `afterKey`.
- */
-function pickFilesAfter(afterKey: PageSectionKey): void {
-  if (!requirePageWrite()) return
-  pickAnyFiles((files) => {
-    uploadFileBlocks(afterKey, files, false, null)
-  })
+function openBlobPickerAfter(
+  mode: 'image' | 'file',
+  afterKey: PageSectionKey,
+): void {
+  openBlobPicker(mode, afterKey, false, null)
 }
 
 export function chooseNewSectionCommand(commandId: SectionCommandId): void {
@@ -357,11 +342,11 @@ export function chooseNewSectionCommand(commandId: SectionCommandId): void {
   cancelNewSection()
   if (!afterKey) return
   if (commandId === 'image') {
-    pickImagesAfter(afterKey)
+    openBlobPickerAfter('image', afterKey)
     return
   }
   if (commandId === 'file') {
-    pickFilesAfter(afterKey)
+    openBlobPickerAfter('file', afterKey)
     return
   }
   void insertBuiltInBlockAfter(commandId, afterKey)
@@ -386,30 +371,15 @@ export function applyTextSectionCommand(
   const command = SECTION_COMMANDS.find((entry) => entry.command === commandId)
   if (!command || command.type === 'text' || command.type === 'format') return
   if (command.type === 'image') {
-    // FR-IMAGE-001: the picker opens within the command's key press or
-    // click; the images go where the command was typed once they uploaded.
-    // Cancelling the picker adds nothing.
-    if (!insert) {
-      pickImagesAfter(sectionId)
-      return
-    }
-    const replaceEmpty = isRichTextEmpty(html)
-    pickImageFiles((files) => {
-      pasteImageFiles(sectionId, files, replaceEmpty, insert)
-    })
+    // FR-IMAGE-001: open the image picker portal; the chosen or newly uploaded
+    // images go where the command was typed, and cancelling adds nothing.
+    openBlobPicker('image', sectionId, isRichTextEmpty(html), insert ?? null)
     return
   }
   if (command.type === 'file') {
-    // FR-FILE-001: open the file picker synchronously during the user gesture;
-    // cancelling adds nothing.
-    if (!insert) {
-      pickFilesAfter(sectionId)
-      return
-    }
-    const replaceEmpty = isRichTextEmpty(html)
-    pickAnyFiles((files) => {
-      uploadFileBlocks(sectionId, files, replaceEmpty, insert)
-    })
+    // FR-FILE-001: open the file picker portal; the chosen or newly uploaded
+    // files go where the command was typed, and cancelling adds nothing.
+    openBlobPicker('file', sectionId, isRichTextEmpty(html), insert ?? null)
     return
   }
   if (insert) {

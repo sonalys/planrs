@@ -356,6 +356,7 @@ pub(crate) async fn apply_document_batch_service(
             // grants still come from the source.
             update: operation.update,
             relations: direct,
+            uploaded_blob: None,
         });
     }
 

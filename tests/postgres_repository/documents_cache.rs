@@ -1148,6 +1148,7 @@ async fn compaction_does_not_change_the_author() {
                     properties: json!({}),
                     update: None,
                     relations: Vec::new(),
+                    uploaded_blob: None,
                 }],
             )
             .await

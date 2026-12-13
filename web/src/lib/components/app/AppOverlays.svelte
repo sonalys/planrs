@@ -1,6 +1,7 @@
 <script lang="ts">
   import { lazyShareDialog } from './lazyRoutes'
   import AppContextMenu from './AppContextMenu.svelte'
+  import BlobPickerHost from './BlobPickerHost.svelte'
   import ConfirmDialog from '@/lib/components/common/ConfirmDialog.svelte'
   import { modalDialog } from '@/lib/components/common/modalDialog'
   import EmojiPickerHost from './EmojiPickerHost.svelte'
@@ -170,6 +171,8 @@
     onconfirm={() => void runConfirm()}
   />
 {/if}
+
+<BlobPickerHost />
 
 {#if shareState.shareTarget}
   {@const ShareDialog = lazyShareDialog.get()}

@@ -904,4 +904,45 @@ describe('re-syncing cleaned-up blobs', () => {
     expect(restoreWriter).toHaveBeenCalledTimes(1)
     expect(restoreWriter).toHaveBeenCalledWith(blob)
   })
+
+  // FR-IMAGE-069: offline display uses owner-verified local cached bytes with
+  // zero network calls, while online reads always revalidate against the server.
+  it('displays an owner-verified cached image offline without fetching, and still fetches online', async () => {
+    const readOfflineOwnedBlob = vi.fn(
+      async () => new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }),
+    )
+    const offlineView = render(ImageBlock, {
+      image: { blob, alt: 'Owned photo' },
+      eager: true,
+      networkOnline: false,
+      readOfflineOwnedBlob,
+    })
+    await until(() => expect(stateOf(offlineView.container)).toBe('shown'))
+    expect(readOfflineOwnedBlob).toHaveBeenCalledWith(blob)
+    expect(downloads()).toHaveLength(0)
+    offlineView.unmount()
+
+    // Non-owned (returns null) still shows offline placeholder.
+    const nonOwned = render(ImageBlock, {
+      image: { blob, alt: 'Shared photo' },
+      eager: true,
+      networkOnline: false,
+      readOfflineOwnedBlob: async () => null,
+    })
+    await until(() => expect(stateOf(nonOwned.container)).toBe('offline'))
+    expect(downloads()).toHaveLength(0)
+    nonOwned.unmount()
+
+    // Online still revalidates against the server instead of skipping fetch.
+    readOfflineOwnedBlob.mockClear()
+    const onlineView = render(ImageBlock, {
+      image: { blob, alt: 'Owned online' },
+      eager: true,
+      networkOnline: true,
+      readOfflineOwnedBlob,
+    })
+    await until(() => expect(stateOf(onlineView.container)).toBe('shown'))
+    expect(downloads()).toHaveLength(1)
+    expect(readOfflineOwnedBlob).not.toHaveBeenCalled()
+  })
 })

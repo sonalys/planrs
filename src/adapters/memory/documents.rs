@@ -13,12 +13,13 @@ use super::{InMemoryAccessRepository, rejected};
 use crate::{
     crdt::{CrdtDocument, PAGES_BY_ID},
     ports::repository::{
-        AutomationSchedule, ClientOwners, DocumentActivity, DocumentBatchEntry, DocumentBatchError,
-        DocumentBatchSource, DocumentBatchWriter, DocumentCommand, DocumentComment, DocumentId,
-        DocumentMention, DocumentRepository, DocumentSectionChange, DocumentSummary,
-        DocumentUpdate, DueAutomation, DuePollDeadline, LoadedDocument, PlannedDocument,
-        PollDeadlineCandidate, ProjectedPollDeadline, RepositoryError, RepositoryResult,
-        ScheduledRun, UpdateOutcome, UserDocumentActivity, UserId,
+        AutomationSchedule, BlobKindFilter, ClientOwners, DocumentActivity, DocumentBatchEntry,
+        DocumentBatchError, DocumentBatchSource, DocumentBatchWriter, DocumentCommand,
+        DocumentComment, DocumentId, DocumentMention, DocumentRepository, DocumentSectionChange,
+        DocumentSummary, DocumentUpdate, DueAutomation, DuePollDeadline, LoadedDocument,
+        PlannedDocument, PollDeadlineCandidate, ProjectedPollDeadline, RepositoryError,
+        RepositoryResult, ScheduledRun, UpdateOutcome, UploadedBlobIndex, UploadedBlobSummary,
+        UploadedBlobsQuery, UserDocumentActivity, UserId,
     },
     services::planning::{
         claim_clients, clone_properties, commented_members, learnt_schedule, next_scheduled_run,
@@ -61,6 +62,10 @@ pub(super) struct MemoryDocument {
     /// The scheduled automations by id, like `document_automations` in
     /// PostgreSQL (`FR-AUTO-021`).
     automations: BTreeMap<String, MemoryAutomation>,
+    /// Indexed uploaded-blob projection, like `uploaded_blobs` in PostgreSQL
+    /// (`FR-BLOB-050`, `FR-BLOB-053`). Removed automatically when the document
+    /// is purged (`FR-BLOB-054`).
+    uploaded_blob: Option<UploadedBlobIndex>,
 }
 
 /// One projected `#Poll.deadline` trigger in memory, mirroring
@@ -553,6 +558,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 mentions: BTreeMap::new(),
                 commenters: BTreeMap::new(),
                 automations: BTreeMap::new(),
+                uploaded_blob: None,
             },
         );
         refresh_memory_poll_deadlines_for_source(&mut documents, id, Some(properties), now);
@@ -662,6 +668,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 author_id: author,
                 live: None,
                 clients: ClientOwners::new(),
+                uploaded_blob: None,
             },
         );
         refresh_memory_poll_deadlines_for_source(&mut documents, id, Some(&merged), now);
@@ -1373,7 +1380,12 @@ impl DocumentRepository for InMemoryDocumentRepository {
         Ok(true)
     }
 
-    async fn fill_pending_blob(&self, id: DocumentId, stored: &Value) -> RepositoryResult<bool> {
+    async fn fill_pending_blob(
+        &self,
+        id: DocumentId,
+        owner_id: UserId,
+        stored: &Value,
+    ) -> RepositoryResult<bool> {
         let mut documents = self.documents.lock().await;
         let Some(document) = documents
             .get_mut(&id)
@@ -1389,7 +1401,80 @@ impl DocumentRepository for InMemoryDocumentRepository {
             }
         }
         document.updated_at = Utc::now();
+        document.uploaded_blob = Some(UploadedBlobIndex {
+            owner_id,
+            name: document
+                .properties
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            media_type: document
+                .properties
+                .get("media_type")
+                .and_then(Value::as_str)
+                .unwrap_or("application/octet-stream")
+                .to_string(),
+            size: document
+                .properties
+                .get("size")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            sha256: document
+                .properties
+                .get("sha256")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+        });
         Ok(true)
+    }
+
+    async fn list_uploaded_blobs(
+        &self,
+        query: &UploadedBlobsQuery,
+    ) -> RepositoryResult<Vec<UploadedBlobSummary>> {
+        let limit = row_limit(query.limit);
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let documents = self.documents.lock().await;
+        let mut items: Vec<UploadedBlobSummary> = documents
+            .iter()
+            .filter_map(|(&id, document)| {
+                let indexed = document.uploaded_blob.as_ref()?;
+                if indexed.owner_id != query.owner_id {
+                    return None;
+                }
+                if query.kind == BlobKindFilter::Image && !indexed.media_type.starts_with("image/")
+                {
+                    return None;
+                }
+                if let Some(before) = query.before
+                    && (document.created_at, id) >= before
+                {
+                    return None;
+                }
+                if !planrs_api::matches_blob_search(
+                    &indexed.name,
+                    &indexed.media_type,
+                    &query.search_tokens,
+                ) {
+                    return None;
+                }
+                Some(UploadedBlobSummary {
+                    id,
+                    name: (!indexed.name.is_empty()).then(|| indexed.name.clone()),
+                    media_type: indexed.media_type.clone(),
+                    size: indexed.size,
+                    sha256: indexed.sha256.clone(),
+                    created_at: document.created_at,
+                })
+            })
+            .collect();
+        items.sort_by_key(|item| std::cmp::Reverse((item.created_at, item.id)));
+        items.truncate(limit);
+        Ok(items)
     }
 
     async fn purge_pending_blobs(&self, before: DateTime<Utc>) -> RepositoryResult<u64> {
@@ -2141,6 +2226,7 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                         .map(|member| (*member, updated_at))
                         .collect(),
                     automations: batch_automations,
+                    uploaded_blob: entry.uploaded_blob.clone(),
                 },
             );
             refresh_memory_poll_deadlines_for_source(

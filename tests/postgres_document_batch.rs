@@ -143,6 +143,7 @@ fn entry(
             .iter()
             .map(|(subject, relation)| (subject.clone(), relation.to_string()))
             .collect(),
+        uploaded_blob: None,
     }
 }
 

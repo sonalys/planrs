@@ -709,4 +709,48 @@ describe('downloading files', () => {
     unmount()
     expect(revokedUrls).toEqual(['blob:file-card/1'])
   })
+
+  // FR-FILE-019: offline thumbnail and download work locally for owner-verified
+  // cached blobs with zero network calls.
+  it('shows cached image thumbnail and downloads locally offline when owner-verified', async () => {
+    const readOfflineOwnedBlob = vi.fn(
+      async () => new Blob([new Uint8Array([4, 5, 6])], { type: 'application/pdf' }),
+    )
+    const pdfView = render(FileBlock, {
+      file: {
+        blob: BLOB,
+        name: 'owned-report.pdf',
+        mediaType: 'application/pdf',
+        size: 3,
+      },
+      networkOnline: false,
+      readOfflineOwnedBlob,
+    })
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Download owned-report.pdf' }),
+    )
+    await until(() => expect(clickedAnchors).toHaveLength(1))
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(readOfflineOwnedBlob).toHaveBeenCalledWith(BLOB)
+    expect(clickedAnchors[0]?.download).toBe('owned-report.pdf')
+    pdfView.unmount()
+
+    const readOwnedImage = vi.fn(
+      async () => new Blob([new Uint8Array([7, 8, 9])], { type: 'image/png' }),
+    )
+    const imgView = render(FileBlock, {
+      file: {
+        blob: BLOB,
+        name: 'owned-diagram.png',
+        mediaType: 'image/png',
+        size: 3,
+      },
+      eager: true,
+      networkOnline: false,
+      readOfflineOwnedBlob: readOwnedImage,
+    })
+    await until(() => expect(cardOf(imgView.container).dataset.state).toBe('shown'))
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(readOwnedImage).toHaveBeenCalledWith(BLOB)
+  })
 })

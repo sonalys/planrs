@@ -290,6 +290,26 @@ impl Workspace {
         self.download_with(member, id, None).await
     }
 
+    async fn query_uploaded_blobs(&self, member: Option<&Member>, variables: Value) -> Value {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/api/graphql")
+            .header(CONTENT_TYPE, "application/json");
+        if let Some(member) = member {
+            request = request.header(COOKIE, format!("session={}", member.token));
+        }
+        let body = json!({
+            "operationName": "UploadedBlobs",
+            "query": "query UploadedBlobs($q: String, $kind: String, $before: String, $limit: Int) { uploadedBlobs(q: $q, kind: $kind, before: $before, limit: $limit) { items { id name mediaType size sha256 createdAt } nextCursor } }",
+            "variables": variables,
+        });
+        let response = self
+            .send(request.body(Body::from(body.to_string())).unwrap())
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        json_body(response).await
+    }
+
     async fn download_with(
         &self,
         member: Option<&Member>,
@@ -2101,4 +2121,488 @@ async fn a_purged_pending_blob_can_be_recreated_by_its_late_upload() {
     let downloaded = workspace.download(Some(&alice), &blob_id.to_string()).await;
     assert_eq!(downloaded.status(), StatusCode::OK);
     assert_eq!(body_bytes(downloaded).await, PNG);
+}
+
+// FR-BLOB-050: GraphQL `uploadedBlobs` requires authentication and returns only
+// the caller's own uploaded blobs newest-first, never another member's blobs
+// even when readable through a shared page.
+#[tokio::test]
+async fn uploaded_blobs_graphql_requires_auth_and_is_strictly_owner_scoped() {
+    let workspace = Workspace::new();
+    let alice = workspace.member("alice", "member").await;
+    let bob = workspace.member("bob", "member").await;
+    let alice_page = workspace.page(PROJECTS_FOLDER, &alice).await;
+    let bob_page = workspace.page(RESOURCES_FOLDER, &bob).await;
+
+    // Unauthenticated callers are refused with FORBIDDEN.
+    let unauth = workspace.query_uploaded_blobs(None, json!({})).await;
+    assert_eq!(
+        unauth["errors"][0]["extensions"]["code"],
+        json!("FORBIDDEN")
+    );
+
+    // Share Bob's page with Alice as a viewer so Alice can download Bob's blob,
+    // verifying `uploadedBlobs` still excludes blobs Alice did not upload.
+    workspace
+        .grant(
+            &SubjectId::user(alice.id),
+            "document",
+            &bob_page.to_string(),
+            "viewer",
+        )
+        .await;
+
+    let bob_blob = json_body(
+        workspace
+            .upload(
+                &bob,
+                bob_page,
+                Some("bob-photo.png"),
+                Some("image/png"),
+                PNG,
+            )
+            .await,
+    )
+    .await;
+    assert_eq!(
+        workspace
+            .download(Some(&alice), bob_blob["id"].as_str().unwrap())
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    // Alice uploads one unnamed and one named file.
+    let unnamed = json_body(
+        workspace
+            .upload(&alice, alice_page, None, Some("image/png"), PNG)
+            .await,
+    )
+    .await;
+    let named = json_body(
+        workspace
+            .upload(
+                &alice,
+                alice_page,
+                Some("Budget Q4.pdf"),
+                Some("application/pdf"),
+                b"%PDF-1.7",
+            )
+            .await,
+    )
+    .await;
+
+    let body = workspace
+        .query_uploaded_blobs(Some(&alice), json!({}))
+        .await;
+    assert!(
+        body["errors"].as_array().is_none_or(Vec::is_empty),
+        "{body}"
+    );
+    let page = &body["data"]["uploadedBlobs"];
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(page["nextCursor"], Value::Null);
+
+    let by_id: BTreeMap<&str, &Value> = items
+        .iter()
+        .map(|item| (item["id"].as_str().unwrap(), item))
+        .collect();
+    assert!(!by_id.contains_key(bob_blob["id"].as_str().unwrap()));
+    let unnamed_item = by_id[unnamed["id"].as_str().unwrap()];
+    assert_eq!(unnamed_item["name"], Value::Null);
+    assert_eq!(unnamed_item["mediaType"], json!("image/png"));
+    assert_eq!(unnamed_item["size"], json!(PNG.len()));
+    assert_eq!(unnamed_item["sha256"], json!(sha256(PNG)));
+    assert!(unnamed_item["createdAt"].as_str().is_some());
+
+    let named_item = by_id[named["id"].as_str().unwrap()];
+    assert_eq!(named_item["name"], json!("Budget Q4.pdf"));
+    assert_eq!(named_item["mediaType"], json!("application/pdf"));
+    assert_eq!(named_item["size"], json!(8));
+    assert_eq!(named_item["sha256"], json!(sha256(b"%PDF-1.7")));
+
+    // Bob sees only his own upload.
+    let bob_body = workspace.query_uploaded_blobs(Some(&bob), json!({})).await;
+    let bob_items = bob_body["data"]["uploadedBlobs"]["items"]
+        .as_array()
+        .unwrap();
+    assert_eq!(bob_items.len(), 1);
+    assert_eq!(bob_items[0]["id"], bob_blob["id"]);
+}
+
+// FR-BLOB-051: kind filter, limit clamping, keyset cursor pagination, and
+// BAD_REQUEST validation on invalid kind or cursor.
+#[tokio::test]
+async fn uploaded_blobs_graphql_filters_by_kind_and_paginates_with_keyset_cursors() {
+    let workspace = Workspace::new();
+    let alice = workspace.member("alice", "member").await;
+    let page = workspace.page(PROJECTS_FOLDER, &alice).await;
+
+    for (name, media_type, bytes) in [
+        ("one.png", "image/png", PNG),
+        ("two.pdf", "application/pdf", b"pdf-two".as_slice()),
+        ("three.jpg", "image/jpeg", b"jpg-three".as_slice()),
+        ("four.txt", "text/plain", b"txt-four".as_slice()),
+        ("five.webp", "image/webp", b"webp-five".as_slice()),
+    ] {
+        let response = workspace
+            .upload(&alice, page, Some(name), Some(media_type), bytes)
+            .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+    }
+
+    // Invalid `kind` or malformed `before` fails with BAD_REQUEST.
+    let bad_kind = workspace
+        .query_uploaded_blobs(Some(&alice), json!({ "kind": "video" }))
+        .await;
+    assert_eq!(
+        bad_kind["errors"][0]["extensions"]["code"],
+        json!("BAD_REQUEST")
+    );
+    for bad_cursor in [
+        "not-a-cursor",
+        "not-a-date|0190a000-0000-7000-8000-000000000001",
+        "2026-01-01T00:00:00Z|not-a-uuid",
+    ] {
+        let bad = workspace
+            .query_uploaded_blobs(Some(&alice), json!({ "before": bad_cursor }))
+            .await;
+        assert_eq!(
+            bad["errors"][0]["extensions"]["code"],
+            json!("BAD_REQUEST"),
+            "{bad_cursor}"
+        );
+    }
+
+    // `kind: "image"` returns only image/* uploads (3 items).
+    let images_body = workspace
+        .query_uploaded_blobs(Some(&alice), json!({ "kind": "image" }))
+        .await;
+    let image_items = images_body["data"]["uploadedBlobs"]["items"]
+        .as_array()
+        .unwrap();
+    assert_eq!(image_items.len(), 3);
+    assert!(
+        image_items
+            .iter()
+            .all(|item| item["mediaType"].as_str().unwrap().starts_with("image/"))
+    );
+
+    // Keyset pagination with `limit: 2` traverses all 5 blobs in descending
+    // `(createdAt, id)` order without duplicates.
+    let mut seen: Vec<(String, String)> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        let vars = match &cursor {
+            Some(before) => json!({ "limit": 2, "before": before }),
+            None => json!({ "limit": 2 }),
+        };
+        let body = workspace.query_uploaded_blobs(Some(&alice), vars).await;
+        assert!(
+            body["errors"].as_array().is_none_or(Vec::is_empty),
+            "{body}"
+        );
+        let result = &body["data"]["uploadedBlobs"];
+        let items = result["items"].as_array().unwrap();
+        assert!(!items.is_empty());
+        assert!(items.len() <= 2);
+        for item in items {
+            let created_at = item["createdAt"].as_str().unwrap().to_string();
+            assert!(
+                created_at.ends_with('Z'),
+                "createdAt should use canonical UTC Z format, got {created_at}"
+            );
+            seen.push((created_at, item["id"].as_str().unwrap().to_string()));
+        }
+        pages += 1;
+        cursor = result["nextCursor"].as_str().map(str::to_string);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(pages, 3);
+    assert_eq!(seen.len(), 5);
+    let unique: std::collections::BTreeSet<&str> = seen.iter().map(|(_, id)| id.as_str()).collect();
+    assert_eq!(unique.len(), 5);
+    for pair in seen.windows(2) {
+        let left_ts = chrono::DateTime::parse_from_rfc3339(&pair[0].0).unwrap();
+        let right_ts = chrono::DateTime::parse_from_rfc3339(&pair[1].0).unwrap();
+        assert!(
+            (left_ts, &pair[0].1) > (right_ts, &pair[1].1),
+            "expected strictly descending (createdAt, id) order: {pair:?}"
+        );
+    }
+
+    // Combined `kind` + `q` + `before` pagination over HTTP GraphQL.
+    let filtered_p1 = workspace
+        .query_uploaded_blobs(
+            Some(&alice),
+            json!({ "kind": "image", "q": "image/", "limit": 1 }),
+        )
+        .await;
+    assert_eq!(
+        filtered_p1["data"]["uploadedBlobs"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let filtered_cursor = filtered_p1["data"]["uploadedBlobs"]["nextCursor"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let filtered_p2 = workspace
+        .query_uploaded_blobs(
+            Some(&alice),
+            json!({ "kind": "image", "q": "image/", "before": filtered_cursor, "limit": 5 }),
+        )
+        .await;
+    assert_eq!(
+        filtered_p2["data"]["uploadedBlobs"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        filtered_p2["data"]["uploadedBlobs"]["nextCursor"],
+        Value::Null
+    );
+
+    // Exact page-size match (`limit: 5` on 5 items) returns `nextCursor: null`.
+    let exact = workspace
+        .query_uploaded_blobs(Some(&alice), json!({ "limit": 5 }))
+        .await;
+    assert_eq!(
+        exact["data"]["uploadedBlobs"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    assert_eq!(exact["data"]["uploadedBlobs"]["nextCursor"], Value::Null);
+
+    // `limit: 0` and negative `limit` clamp to 1; `limit: 500` clamps to 100.
+    for low_limit in [0, -5] {
+        let clamped_min = workspace
+            .query_uploaded_blobs(Some(&alice), json!({ "limit": low_limit }))
+            .await;
+        assert_eq!(
+            clamped_min["data"]["uploadedBlobs"]["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(clamped_min["data"]["uploadedBlobs"]["nextCursor"].is_string());
+    }
+    let clamped_max = workspace
+        .query_uploaded_blobs(Some(&alice), json!({ "limit": 500 }))
+        .await;
+    assert_eq!(
+        clamped_max["data"]["uploadedBlobs"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+}
+
+// FR-BLOB-052: case-insensitive multi-token substring search across name and
+// mediaType, literal LIKE wildcard matching, and BAD_REQUEST on overlong or
+// control-character queries.
+#[tokio::test]
+async fn uploaded_blobs_graphql_searches_tokens_and_escapes_wildcards() {
+    let workspace = Workspace::new();
+    let alice = workspace.member("alice", "member").await;
+    let page = workspace.page(PROJECTS_FOLDER, &alice).await;
+
+    for (name, media_type, bytes) in [
+        ("Q4 Roadmap.pdf", "application/pdf", b"roadmap".as_slice()),
+        ("100%_final_v2.png", "image/png", PNG),
+        ("1000-final-v2.png", "image/png", b"other-png".as_slice()),
+        (
+            "Architecture Diagram.webp",
+            "image/webp",
+            b"webp".as_slice(),
+        ),
+    ] {
+        let response = workspace
+            .upload(&alice, page, Some(name), Some(media_type), bytes)
+            .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+    }
+
+    let body = workspace
+        .query_uploaded_blobs(Some(&alice), json!({ "q": "roadmap PDF" }))
+        .await;
+    let items = body["data"]["uploadedBlobs"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["name"], json!("Q4 Roadmap.pdf"));
+
+    let wildcard = workspace
+        .query_uploaded_blobs(Some(&alice), json!({ "q": "100%_final" }))
+        .await;
+    let items = wildcard["data"]["uploadedBlobs"]["items"]
+        .as_array()
+        .unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["name"], json!("100%_final_v2.png"));
+
+    let too_long = "a".repeat(201);
+    let err_len = workspace
+        .query_uploaded_blobs(Some(&alice), json!({ "q": too_long }))
+        .await;
+    assert_eq!(
+        err_len["errors"][0]["extensions"]["code"],
+        json!("BAD_REQUEST")
+    );
+    let err_ctrl = workspace
+        .query_uploaded_blobs(Some(&alice), json!({ "q": "bad\nquery" }))
+        .await;
+    assert_eq!(
+        err_ctrl["errors"][0]["extensions"]["code"],
+        json!("BAD_REQUEST")
+    );
+}
+
+// FR-BLOB-053, FR-BLOB-054: excludes pending blobs until filled, excludes
+// link-preview thumbnails, includes re-synced blobs recreated under
+// FR-BLOB-033, and removes purged blobs from GraphQL `uploadedBlobs`.
+#[tokio::test]
+async fn uploaded_blobs_graphql_excludes_pending_and_link_previews_and_tracks_lifecycle() {
+    use crate::services::documents::create_document_with_id_service;
+
+    let workspace = Workspace::new();
+    let alice = workspace.member("alice", "member").await;
+    let page = workspace.page(PROJECTS_FOLDER, &alice).await;
+    let principal = alice.principal(&["member"]);
+
+    // Link-preview thumbnail created via `create_blob` is NOT listed.
+    let preview = super::blobs::create_blob(
+        &workspace.state,
+        &principal,
+        page,
+        "image/png",
+        None,
+        Box::pin(stream::once(async { Ok(Bytes::from_static(PNG)) })),
+        MAX_BLOB_BYTES,
+    )
+    .await
+    .ok()
+    .expect("create link-preview blob");
+    assert_eq!(
+        workspace
+            .download(Some(&alice), &preview.id.to_string())
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    // Pending blob document is NOT listed until filled.
+    let pending_id = DocumentId::new();
+    create_document_with_id_service(
+        &workspace.state,
+        &principal,
+        json!({
+            "content_type": "blob",
+            "referrers": [page],
+            "name": "Queued.png",
+            "media_type": "image/png",
+        }),
+        Some(pending_id),
+    )
+    .await
+    .unwrap();
+
+    let before_fill = workspace
+        .query_uploaded_blobs(Some(&alice), json!({}))
+        .await;
+    assert_eq!(
+        before_fill["data"]["uploadedBlobs"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // Filling the pending blob with an explicit `&name=...` override updates
+    // the indexed name, and replaying the same upload (`200 OK`) keeps one row.
+    let fill = workspace
+        .upload_with(
+            Some(&alice),
+            &format!("?document={page}&id={pending_id}&name=Filled+Override.png"),
+            Some("image/png"),
+            Body::from(PNG),
+        )
+        .await;
+    assert_eq!(fill.status(), StatusCode::CREATED);
+
+    let replay = workspace
+        .upload_with(
+            Some(&alice),
+            &format!("?document={page}&id={pending_id}"),
+            Some("image/png"),
+            Body::from(PNG),
+        )
+        .await;
+    assert_eq!(replay.status(), StatusCode::OK);
+
+    let after_fill = workspace
+        .query_uploaded_blobs(Some(&alice), json!({}))
+        .await;
+    let items = after_fill["data"]["uploadedBlobs"]["items"]
+        .as_array()
+        .unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], json!(pending_id));
+    assert_eq!(items[0]["name"], json!("Filled Override.png"));
+
+    // Deleting and purging the referencing page + running blob maintenance
+    // removes the blob from `uploadedBlobs` (FR-BLOB-054).
+    let documents = &workspace.state.dependencies.document_repository;
+    documents.delete_document(page, alice.id).await.unwrap();
+    documents
+        .purge_trashed_before(chrono::Utc::now() + chrono::Duration::days(1))
+        .await
+        .unwrap();
+    let later = SystemTime::now() + BLOB_GRACE_PERIOD + Duration::from_secs(60);
+    let maintained = workspace.maintain(later).await;
+    assert_eq!(maintained.documents, 2);
+
+    let after_purge = workspace
+        .query_uploaded_blobs(Some(&alice), json!({}))
+        .await;
+    assert_eq!(
+        after_purge["data"]["uploadedBlobs"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // Re-syncing the purged blob onto a new page under its original UUIDv7
+    // recreates the index entry (FR-BLOB-033, FR-BLOB-053).
+    let new_page = workspace.page(PROJECTS_FOLDER, &alice).await;
+    let recreated = workspace
+        .upload_with(
+            Some(&alice),
+            &format!("?document={new_page}&id={pending_id}&name=Resynced.png"),
+            Some("image/png"),
+            Body::from(PNG),
+        )
+        .await;
+    assert_eq!(recreated.status(), StatusCode::CREATED);
+
+    let after_resync = workspace
+        .query_uploaded_blobs(Some(&alice), json!({}))
+        .await;
+    let items = after_resync["data"]["uploadedBlobs"]["items"]
+        .as_array()
+        .unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], json!(pending_id));
+    assert_eq!(items[0]["name"], json!("Resynced.png"));
 }
