@@ -5,6 +5,7 @@
   import { refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
   import Chip from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import ViewLayout from '@/lib/components/common/ViewLayout.svelte'
   import {
     type Automation,
     type AutomationDraft,
@@ -309,261 +310,253 @@
     return () => clearTimeout(timer)
   })
 
-  let heading = $state<HTMLElement | null>(null)
-  // A new place: its heading takes the focus, so the keyboard and a screen
-  // reader start there; a writer's editor focuses its first field instead.
-  $effect(() => {
-    if (!flowOpen && (!open || !canEdit)) heading?.focus()
-  })
+  const headerTitle = $derived(
+    !open
+      ? 'Automations'
+      : creating
+        ? 'New automation'
+        : open.name.trim() || 'Unnamed automation',
+  )
+  const focusKey = $derived(
+    open ? (creating ? 'new' : (draft?.id ?? rules?.id ?? 'edit')) : 'list',
+  )
 </script>
 
-<!-- FR-AUTO-060: a page of its own in the page column, not a dialog. -->
-<section
-  class="settings-page automations-page"
-  class:flow-open={flowOpen}
-  aria-labelledby={`${uid}-title`}
+{#snippet listFooter()}
+  <span class="muted small">
+    {canEdit ? 'Automations are part of this page.' : 'You can view these automations.'}
+  </span>
+  {#if canEdit}
+    <button type="button" onclick={onnew}>
+      {unsaved?.('new') ? 'Continue the new automation' : 'New automation'}
+    </button>
+  {/if}
+{/snippet}
+
+<!-- FR-AUTO-060, FR-NAV-022: a page of its own in the page column, not a dialog. -->
+<ViewLayout
+  layout={flowOpen ? 'full-bleed' : 'standard'}
+  width="standard"
+  class="automations-page"
+  titleId={`${uid}-title`}
+  ariaLabelledBy={`${uid}-title`}
+  title={headerTitle}
+  focusHeading={!flowOpen && (!open || !canEdit)}
+  {focusKey}
+  back={flowOpen
+    ? null
+    : {
+        ariaLabel: open ? 'Back to the automations' : 'Back to the page',
+        title: open ? 'Back to the automations' : 'Back to the page',
+        action: open ? onlist : onclose,
+      }}
+  bodyClass="automations-page-content"
+  footer={!open ? listFooter : undefined}
 >
-  {#if !flowOpen}
-    <header class="settings-header">
-      <!-- One title: the list's, or the automation's being edited. -->
-      <div>
-        <h1 id={`${uid}-title`} tabindex="-1" bind:this={heading}>
-          {#if !open}
-            Automations
-          {:else if creating}
-            New automation
-          {:else}
-            {open.name.trim() || 'Unnamed automation'}
-          {/if}
-        </h1>
-        <p class="muted small">
-          {#if open}
-            An automation of “{pageTitle}”.
-          {:else}
-            Of “{pageTitle}”. When something happens, if every condition holds, then write. A
-            change runs the automations that watch it on the device that makes it, offline
-            too; schedules run on the server.
-          {/if}
-        </p>
-        {#if openLegacyRun}
-          <div class="automation-header-status">
-            {#if openLegacyRun.errored}
-              <Chip tone="bad" size="sm" icon="alert-circle">Failed</Chip>
-            {:else if openLegacyRun.status === 'skipped'}
-              <Chip tone="neutral" size="sm" icon="clock">Skipped</Chip>
-            {:else}
-              <Chip tone="good" size="sm" icon="check">Ran</Chip>
-            {/if}
-            <time
-              class="muted small tabular"
-              datetime={openLegacyRun.iso}
-              title={openLegacyRun.iso}
-            >
-              Last run {openLegacyRun.when}
-            </time>
-            {#if openLegacyRun.originLabel}
-              <span class="muted small">· {openLegacyRun.originLabel}</span>
-            {/if}
-            {#if openLegacyRun.durationLabel}
-              <span class="muted small tabular">· {openLegacyRun.durationLabel}</span>
-            {/if}
-          </div>
+  {#snippet subtitleContent()}
+    <p class="muted small automations-subtitle">
+      {#if open}
+        An automation of “{pageTitle}”.
+      {:else}
+        Of “{pageTitle}”. When something happens, if every condition holds, then write. A
+        change runs the automations that watch it on the device that makes it, offline
+        too; schedules run on the server.
+      {/if}
+    </p>
+    {#if openLegacyRun}
+      <div class="automation-header-status">
+        {#if openLegacyRun.errored}
+          <Chip tone="bad" size="sm" icon="alert-circle">Failed</Chip>
+        {:else if openLegacyRun.status === 'skipped'}
+          <Chip tone="neutral" size="sm" icon="clock">Skipped</Chip>
+        {:else}
+          <Chip tone="good" size="sm" icon="check">Ran</Chip>
+        {/if}
+        <time
+          class="muted small tabular"
+          datetime={openLegacyRun.iso}
+          title={openLegacyRun.iso}
+        >
+          Last run {openLegacyRun.when}
+        </time>
+        {#if openLegacyRun.originLabel}
+          <span class="muted small">· {openLegacyRun.originLabel}</span>
+        {/if}
+        {#if openLegacyRun.durationLabel}
+          <span class="muted small tabular">· {openLegacyRun.durationLabel}</span>
         {/if}
       </div>
-      <button
-        type="button"
-        class="settings-back"
-        aria-label={open ? 'Back to the automations' : 'Back to the page'}
-        title={open ? 'Back to the automations' : 'Back to the page'}
-        onclick={open ? onlist : onclose}
-      >
-        <Icon name="arrow-left" />
-        <span>Back</span>
-      </button>
-    </header>
-  {/if}
-  <div class="automations-page-content">
-    {#if rules && analyzeRules && rulesContext && onsaverules}
-      {#key rules.id}
-        <AutomationFlowEditor
-          draft={rules}
-          traceSummary={traceSummaryForEntry(rules.id)}
-          {mapPath}
-          {onmappathchange}
-          {onbreadcrumbtrail}
-          {page}
-          {pageTitle}
-          {creating}
-          {canEdit}
-          titleId={`${uid}-title`}
-          labelledby={`${uid}-title`}
-          analyze={analyzeRules}
-          context={rulesContext}
-          {preview}
-          onsave={onsaverules}
-          onchange={onchangerules}
-          restored={restoredRules}
-          {onlist}
-          {oncancel}
-        />
-      {/key}
-    {:else if draft}
-      {#key draft.id}
-        <AutomationEditor
-          {draft}
-          traceSummary={traceSummaryForEntry(draft.id)}
-          {restored}
-          labelledby={`${uid}-title`}
-          {variables}
-          {check}
-          {complete}
-          {preview}
-          {canEdit}
-          {analyze}
-          {ondirty}
-          {onchange}
-          {onsave}
-          {oncancel}
-        />
-      {/key}
-    {:else}
-      {#if automations.length === 0}
-        <p class="muted small">This page has no automations yet.</p>
-      {:else}
-        <ul class="access-list" aria-label="Automations">
-          {#each automations as entry (entry.id)}
-            {@const analysis = entry.report.analysis}
-            {@const status = serverStatus[entry.id]}
-            {@const next = nextRun(entry, status)}
-            {@const projected = projectedLastRun(entry)}
-            {@const fallback = showServerFallback(entry, status) ? serverLastRun(status) : null}
-            {@const showFailedChip = Boolean(projected?.errored || fallback?.failed)}
-            <!-- FR-AUTO-208, FR-AUTO-215: one this version does not read is
-                 kept as stored, never runs, and is only removed. -->
-            {@const unread = entry.report.unread}
-            <li class="access-row automation-entry">
-              <div class="automation-entry-text">
-                <div class="automation-entry-head">
-                  <strong>{entry.automation.name || 'Unnamed automation'}</strong>
-                  {#if showFailedChip}
-                    <Chip tone="bad" size="sm" icon="alert-circle">Failed</Chip>
-                  {/if}
-                </div>
-                {#if unsaved?.(entry.id)}
-                  <span class="small automation-entry-unsaved">Has changes you did not save</span>
-                {/if}
-                {#if unread}
-                  <span class="automation-problem" id={`${uid}-unread-${entry.id}`}>
-                    {unread === 'newer'
-                      ? 'Written by a newer version of the app'
-                      : 'Damaged'}: it is kept as it is stored and never runs.
-                  </span>
-                {/if}
-                <span class="muted small">
-                  {#if unread}
-                    {entry.report.problems[0]?.message ?? ''}
-                  {:else if !analysis}
-                    Cannot run: {entry.report.problems[0]?.message ??
-                      'this version does not understand it'}
-                  {:else if analysis.runs_offline}
-                    Runs offline · watches {locationLabels(entry.automation, analysis.watches, entry.values).join(', ')}
-                  {:else}
-                    Needs the server · {schedulesOf(entry.automation) ||
-                      (analysis.poll_deadlines?.length
-                        ? 'on poll deadline'
-                        : 'on a schedule')}{analysis
-                      .watches.length > 0
-                      ? ` · watches ${locationLabels(entry.automation, analysis.watches, entry.values).join(', ')}`
-                      : ''}
-                  {/if}
-                  {#if analysis && analysis.writes.length > 0}
-                    · writes {locationLabels(entry.automation, analysis.writes, entry.values).join(', ')}
-                  {/if}
-                </span>
-                {#if status?.schedule_error && status.last_run_at}
-                  <!-- It ran once and has no time left: no fault of it. -->
-                  <span class="muted small">No more runs: {status.schedule_error}</span>
-                {:else if status?.schedule_error}
-                  <!-- FR-AUTO-069: why the server does not run it. -->
-                  <span class="automation-problem">
-                    The server does not run it: {status.schedule_error}
-                  </span>
-                {:else if analysis?.needs_server && entry.automation.enabled !== false && next}
-                  <span class="muted small">{next}</span>
-                {/if}
-                {#if projected}
-                  <span class="muted small automation-last-run">
-                    Last run <time datetime={projected.iso} title={projected.iso}>{projected.when}</time>{#if projected.status === 'skipped'}
-                      {' · skipped'}{/if}{#if projected.originLabel}
-                      {` · ${projected.originLabel}`}{/if}{#if projected.durationLabel}
-                      {` · ${projected.durationLabel}`}{/if}
-                  </span>
-                  {#if projected.errored}
-                    <span class="automation-problem">
-                      {projected.error || 'Last run failed'}
-                    </span>
-                  {/if}
-                {/if}
-                {#if fallback}
-                  <span class={fallback.failed ? 'automation-problem' : 'muted small automation-last-run'}>
-                    {fallback.text}
-                  </span>
-                {/if}
-              </div>
-              <div class="automation-entry-actions">
-                <span class="automation-check">
-                  <input
-                    id={`${uid}-enabled-${entry.id}`}
-                    type="checkbox"
-                    checked={entry.automation.enabled !== false}
-                    disabled={!canEdit || !analysis}
-                    onchange={(event) => {
-                      const box = event.currentTarget
-                      // Refused: it shows what the page still holds.
-                      if (!ontoggle(entry.id, box.checked)) box.checked = !box.checked
-                    }}
-                  />
-                  <label for={`${uid}-enabled-${entry.id}`}>Enabled</label>
-                </span>
-                <!-- FR-AUTO-249: every readable automation (flow or legacy) can be opened;
-                     one not read by this version can only be removed. -->
-                {#if !unread}
-                  <button
-                    type="button"
-                    class="secondary small"
-                    onclick={() => onedit(entry.id)}
-                  >
-                    {canEdit ? 'Edit' : 'View'}
-                  </button>
-                {/if}
-                {#if canEdit}
-                  <button
-                    type="button"
-                    class="icon-button danger"
-                    aria-label={`Delete “${entry.automation.name}”`}
-                    aria-describedby={unread ? `${uid}-unread-${entry.id}` : undefined}
-                    onclick={() => onremove(entry.id)}
-                  >
-                    <Icon name="trash" size={14} />
-                  </button>
-                {/if}
-              </div>
-            </li>
-          {/each}
-        </ul>
-      {/if}
     {/if}
-  </div>
-  {#if !open}
-    <div class="automations-page-footer">
-      <span class="muted small">
-        {canEdit ? 'Automations are part of this page.' : 'You can view these automations.'}
-      </span>
-      {#if canEdit}
-        <button type="button" onclick={onnew}>
-          {unsaved?.('new') ? 'Continue the new automation' : 'New automation'}
-        </button>
-      {/if}
-    </div>
+  {/snippet}
+
+  {#if rules && analyzeRules && rulesContext && onsaverules}
+    {#key rules.id}
+      <AutomationFlowEditor
+        draft={rules}
+        traceSummary={traceSummaryForEntry(rules.id)}
+        {mapPath}
+        {onmappathchange}
+        {onbreadcrumbtrail}
+        {page}
+        {pageTitle}
+        {creating}
+        {canEdit}
+        titleId={`${uid}-title`}
+        labelledby={`${uid}-title`}
+        analyze={analyzeRules}
+        context={rulesContext}
+        {preview}
+        onsave={onsaverules}
+        onchange={onchangerules}
+        restored={restoredRules}
+        {onlist}
+        {oncancel}
+      />
+    {/key}
+  {:else if draft}
+    {#key draft.id}
+      <AutomationEditor
+        {draft}
+        traceSummary={traceSummaryForEntry(draft.id)}
+        {restored}
+        labelledby={`${uid}-title`}
+        {variables}
+        {check}
+        {complete}
+        {preview}
+        {canEdit}
+        {analyze}
+        {ondirty}
+        {onchange}
+        {onsave}
+        {oncancel}
+      />
+    {/key}
+  {:else}
+    {#if automations.length === 0}
+      <p class="muted small">This page has no automations yet.</p>
+    {:else}
+      <ul class="access-list" aria-label="Automations">
+        {#each automations as entry (entry.id)}
+          {@const analysis = entry.report.analysis}
+          {@const status = serverStatus[entry.id]}
+          {@const next = nextRun(entry, status)}
+          {@const projected = projectedLastRun(entry)}
+          {@const fallback = showServerFallback(entry, status) ? serverLastRun(status) : null}
+          {@const showFailedChip = Boolean(projected?.errored || fallback?.failed)}
+          <!-- FR-AUTO-208, FR-AUTO-215: one this version does not read is
+               kept as stored, never runs, and is only removed. -->
+          {@const unread = entry.report.unread}
+          <li class="access-row automation-entry">
+            <div class="automation-entry-text">
+              <div class="automation-entry-head">
+                <strong>{entry.automation.name || 'Unnamed automation'}</strong>
+                {#if showFailedChip}
+                  <Chip tone="bad" size="sm" icon="alert-circle">Failed</Chip>
+                {/if}
+              </div>
+              {#if unsaved?.(entry.id)}
+                <span class="small automation-entry-unsaved">Has changes you did not save</span>
+              {/if}
+              {#if unread}
+                <span class="automation-problem" id={`${uid}-unread-${entry.id}`}>
+                  {unread === 'newer'
+                    ? 'Written by a newer version of the app'
+                    : 'Damaged'}: it is kept as it is stored and never runs.
+                </span>
+              {/if}
+              <span class="muted small">
+                {#if unread}
+                  {entry.report.problems[0]?.message ?? ''}
+                {:else if !analysis}
+                  Cannot run: {entry.report.problems[0]?.message ??
+                    'this version does not understand it'}
+                {:else if analysis.runs_offline}
+                  Runs offline · watches {locationLabels(entry.automation, analysis.watches, entry.values).join(', ')}
+                {:else}
+                  Needs the server · {schedulesOf(entry.automation) ||
+                    (analysis.poll_deadlines?.length
+                      ? 'on poll deadline'
+                      : 'on a schedule')}{analysis
+                    .watches.length > 0
+                    ? ` · watches ${locationLabels(entry.automation, analysis.watches, entry.values).join(', ')}`
+                    : ''}
+                {/if}
+                {#if analysis && analysis.writes.length > 0}
+                  · writes {locationLabels(entry.automation, analysis.writes, entry.values).join(', ')}
+                {/if}
+              </span>
+              {#if status?.schedule_error && status.last_run_at}
+                <!-- It ran once and has no time left: no fault of it. -->
+                <span class="muted small">No more runs: {status.schedule_error}</span>
+              {:else if status?.schedule_error}
+                <!-- FR-AUTO-069: why the server does not run it. -->
+                <span class="automation-problem">
+                  The server does not run it: {status.schedule_error}
+                </span>
+              {:else if analysis?.needs_server && entry.automation.enabled !== false && next}
+                <span class="muted small">{next}</span>
+              {/if}
+              {#if projected}
+                <span class="muted small automation-last-run">
+                  Last run <time datetime={projected.iso} title={projected.iso}>{projected.when}</time>{#if projected.status === 'skipped'}
+                    {' · skipped'}{/if}{#if projected.originLabel}
+                    {` · ${projected.originLabel}`}{/if}{#if projected.durationLabel}
+                    {` · ${projected.durationLabel}`}{/if}
+                </span>
+                {#if projected.errored}
+                  <span class="automation-problem">
+                    {projected.error || 'Last run failed'}
+                  </span>
+                {/if}
+              {/if}
+              {#if fallback}
+                <span class={fallback.failed ? 'automation-problem' : 'muted small automation-last-run'}>
+                  {fallback.text}
+                </span>
+              {/if}
+            </div>
+            <div class="automation-entry-actions">
+              <span class="automation-check">
+                <input
+                  id={`${uid}-enabled-${entry.id}`}
+                  type="checkbox"
+                  checked={entry.automation.enabled !== false}
+                  disabled={!canEdit || !analysis}
+                  onchange={(event) => {
+                    const box = event.currentTarget
+                    // Refused: it shows what the page still holds.
+                    if (!ontoggle(entry.id, box.checked)) box.checked = !box.checked
+                  }}
+                />
+                <label for={`${uid}-enabled-${entry.id}`}>Enabled</label>
+              </span>
+              <!-- FR-AUTO-249: every readable automation (flow or legacy) can be opened;
+                   one not read by this version can only be removed. -->
+              {#if !unread}
+                <button
+                  type="button"
+                  class="secondary small"
+                  onclick={() => onedit(entry.id)}
+                >
+                  {canEdit ? 'Edit' : 'View'}
+                </button>
+              {/if}
+              {#if canEdit}
+                <button
+                  type="button"
+                  class="icon-button danger"
+                  aria-label={`Delete “${entry.automation.name}”`}
+                  aria-describedby={unread ? `${uid}-unread-${entry.id}` : undefined}
+                  onclick={() => onremove(entry.id)}
+                >
+                  <Icon name="trash" size={14} />
+                </button>
+              {/if}
+            </div>
+          </li>
+        {/each}
+      </ul>
+    {/if}
   {/if}
-</section>
+</ViewLayout>

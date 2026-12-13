@@ -20,6 +20,7 @@
    * `PluginApiExplorer` below.
    */
   import { onMount, tick } from 'svelte'
+  import BackButton from '@/lib/components/common/BackButton.svelte'
   import Chip, { type ChipTone } from '@/lib/components/common/Chip.svelte'
   import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
@@ -779,10 +780,7 @@
 <div class="plugin-detail">
   {#if showBackButton}
     <div class="detail-nav">
-      <button type="button" class="secondary small back-btn" onclick={() => void requestClose()}>
-        <Icon name="arrow-left" size={14} />
-        <span>{resolvedBackLabel}</span>
-      </button>
+      <BackButton label={resolvedBackLabel} onclick={() => void requestClose()} />
     </div>
   {/if}
 
@@ -1578,12 +1576,6 @@
   .detail-nav {
     display: flex;
     align-items: center;
-  }
-
-  .back-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
   }
 
   .detail-hero {

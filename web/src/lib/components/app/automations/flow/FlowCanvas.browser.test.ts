@@ -1072,7 +1072,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       container.querySelectorAll('button[aria-label="Tidy layout"]').length,
     ).toBe(1)
     const backBtn = container.querySelector<HTMLButtonElement>(
-      '.flow-topbar-back-row > button.settings-back',
+      '.flow-topbar-back-row > button.view-back',
     )
     const actionButtons = [
       ...container.querySelectorAll<HTMLButtonElement>(
@@ -2317,7 +2317,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         'input.flow-name-input',
       )
       const backBtn = container.querySelector<HTMLButtonElement>(
-        '.flow-topbar-back-row > button.settings-back',
+        '.flow-topbar-back-row > button.view-back',
       )
       const saveBtn = container.querySelector<HTMLButtonElement>(
         'button.flow-save-btn',

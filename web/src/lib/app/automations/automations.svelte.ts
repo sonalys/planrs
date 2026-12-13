@@ -43,6 +43,7 @@ import {
 import type { AutomationsRoute } from '@/lib/navigation/router'
 import { guardUnload } from '@/lib/utils/unloadGuard'
 import { accessState, requireLocalWrite } from '@/lib/app/core/access.svelte'
+import type { LifecycleBreadcrumb } from '@/lib/app/core/lifecycle'
 // FR-AUTO-044: automations that use other documents run beside the writes
 // that trigger them.
 import './automationRunner'
@@ -457,12 +458,9 @@ export function automationsRoute(): AutomationsRoute | null {
 
 /**
  * Extra topbar breadcrumb segments for the open automation editor and any
- * nested `Map List` scopes (`FR-NAV-011`). Empty when showing the list.
+ * nested `Map List` scopes (`FR-NAV-011`, `FR-NAV-023`). Empty when showing the list.
  */
-export function automationBreadcrumbs(): ReadonlyArray<{
-  id: string
-  label: string
-}> {
+export function automationBreadcrumbs(): ReadonlyArray<LifecycleBreadcrumb> {
   if (!automationsShown()) return []
   const active = automationsState.draft ?? automationsState.rules
   if (!active) return []
@@ -470,8 +468,12 @@ export function automationBreadcrumbs(): ReadonlyArray<{
   const rootLabel =
     rawTitle ||
     (automationsState.creating ? 'New automation' : 'Unnamed automation')
-  const items: Array<{ id: string; label: string }> = [
-    { id: 'automation:root', label: rootLabel },
+  const items: LifecycleBreadcrumb[] = [
+    {
+      id: 'automation:root',
+      label: rootLabel,
+      onSelect: () => navigateAutomationMapBreadcrumb(null),
+    },
   ]
   if (automationsState.rules && automationsState.mapPath.length > 0) {
     for (const nodeId of automationsState.mapPath) {
@@ -481,6 +483,7 @@ export function automationBreadcrumbs(): ReadonlyArray<{
       items.push({
         id: `automation:map:${nodeId}`,
         label: matched?.label.trim() || 'Map List',
+        onSelect: () => navigateAutomationMapBreadcrumb(nodeId),
       })
     }
   }

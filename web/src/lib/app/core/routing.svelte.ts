@@ -50,6 +50,11 @@ class RoutingState {
    * the sign-in screen after choosing Sign in from a public page or folder.
    */
   publicReturnHash = $state<string | null>(null)
+  /**
+   * FR-NAV-024: the prior non-profile hash route to return to when clicking
+   * Back on a member's profile view.
+   */
+  profileReturnHash = $state<string | null>(null)
   initialRouteDone = $state(false)
   lastAppliedHash = location.hash
   focusedSectionKey = $state<string | null>(
@@ -61,12 +66,14 @@ class RoutingState {
       label: string
       icon?: string
       documents?: Array<{ id: DocumentId; label: string }>
+      onSelect?: () => void
     }> = []
     if (coreLifecycle.isSettingsOpen()) {
       items.push({
         id: 'settings',
         label: 'Settings',
         icon: '⚙️',
+        onSelect: () => coreLifecycle.openSettings('user'),
       })
       for (const crumb of coreLifecycle.getSettingsBreadcrumbs()) {
         items.push(crumb)
@@ -74,12 +81,17 @@ class RoutingState {
       return items
     }
     if (this.profileUserId) {
-      // FR-NAV-021: show a Profile root breadcrumb matching Settings (`⚙️ Settings / ...`).
+      // FR-NAV-021, FR-NAV-023: show a Profile root breadcrumb matching Settings (`⚙️ Settings / ...`).
       items.push(
         {
           id: 'profile',
           label: 'Profile',
           icon: '👤',
+          onSelect: () => {
+            if (authState.session?.user_id) {
+              openUserProfile(authState.session.user_id)
+            }
+          },
         },
         {
           id: `profile:${this.profileUserId}`,
@@ -97,14 +109,26 @@ class RoutingState {
         id: `folder:${folder.id}`,
         label: folder.name,
         documents: coreLifecycle.getFolderDocuments(folder),
+        onSelect: () => coreLifecycle.openFolder(folder),
       })
     }
     if (pageId) {
-      items.push({ id: `page:${pageId}`, label: pageTitle(pageId) })
-      // FR-AUTO-060, FR-NAV-011: the automations page, open automation, and
-      // any nested Map List scopes appear in the topbar breadcrumb trail.
-      if (coreLifecycle.getAutomationsRoute()) {
-        items.push({ id: 'automations', label: 'Automations' })
+      const automationsOpen = Boolean(coreLifecycle.getAutomationsRoute())
+      items.push({
+        id: `page:${pageId}`,
+        label: pageTitle(pageId),
+        ...(automationsOpen
+          ? { onSelect: () => coreLifecycle.closeAutomations() }
+          : {}),
+      })
+      // FR-AUTO-060, FR-NAV-011, FR-NAV-023: the automations page, open automation,
+      // and any nested Map List scopes appear in the topbar breadcrumb trail.
+      if (automationsOpen) {
+        items.push({
+          id: 'automations',
+          label: 'Automations',
+          onSelect: () => coreLifecycle.showAutomationList(),
+        })
         for (const crumb of coreLifecycle.getAutomationBreadcrumbs()) {
           items.push(crumb)
         }
@@ -252,6 +276,7 @@ export function pushRoute(
 ): void {
   coreLifecycle.closeSettings()
   routingState.profileUserId = null
+  routingState.profileReturnHash = null
   coreLifecycle.showAutomations(null)
   const folder = findFolderById(coreLifecycle.getPageTree(), folderId)
   const hash = routeHash(folderRouteKey(folder), pageId, focus)
@@ -263,6 +288,9 @@ export function pushRoute(
 export function openUserProfile(userId: UserId | null | undefined): void {
   if (!userId || userId === '*') return
   if (authState.publicMode && !authState.session) return
+  if (!routingState.profileUserId) {
+    routingState.profileReturnHash = currentRouteHash()
+  }
   coreLifecycle.closeSettings()
   if (routingState.selectedId) closeOpenPage()
   routingState.profileUserId = userId
@@ -275,11 +303,52 @@ export function openUserProfile(userId: UserId | null | undefined): void {
   cacheRoute(hash)
 }
 
+/** Tooltip label for the member profile Back control (`FR-NAV-024`). */
+export function profileBackTitle(): string {
+  return routingState.profileReturnHash?.startsWith('#/settings')
+    ? 'Back to settings'
+    : 'Back to workspace'
+}
+
+/**
+ * FR-NAV-024: leave a member's profile and return to the prior in-app place,
+ * or to the default workspace folder when opened via a direct deep link.
+ */
+export async function closeUserProfile(): Promise<void> {
+  if (!routingState.profileUserId || routeApplying) return
+  const targetHash = routingState.profileReturnHash
+  routingState.profileReturnHash = null
+  if (targetHash) {
+    const targetRoute = parseRoute(targetHash)
+    if (targetRoute && !targetRoute.profileId) {
+      routeApplying = true
+      try {
+        const applied = await applyRoute(targetRoute)
+        if (applied) {
+          pushCurrentRoute()
+          return
+        }
+      } finally {
+        routeApplying = false
+      }
+    }
+  }
+  routingState.profileUserId = null
+  const fallbackFolder = coreLifecycle.getPageTree()[0] ?? null
+  if (fallbackFolder) {
+    coreLifecycle.openFolder(fallbackFolder)
+  } else {
+    pushRoute(null, null)
+  }
+}
+
 export async function applyRoute(route: AppRoute | null): Promise<boolean> {
   if (!route) return false
   coreLifecycle.onRouteApplyStart()
   if (route.settingsTab) {
     if (!authState.session) return false
+    routingState.profileUserId = null
+    routingState.profileReturnHash = null
     coreLifecycle.openSettings(
       route.settingsTab,
       route.plugins ?? null,
@@ -320,8 +389,9 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
     routingState.focusedSectionKey = null
     return true
   }
-  routingState.profileUserId = null
   if (!route.folderKey && !route.pageId) {
+    routingState.profileUserId = null
+    routingState.profileReturnHash = null
     if (routingState.selectedId) closeOpenPage()
     routingState.selectedFolderId = null
     routingState.focusedSectionKey = null
@@ -348,6 +418,8 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
   }
 
   if (!route.pageId) {
+    routingState.profileUserId = null
+    routingState.profileReturnHash = null
     if (routingState.selectedId) closeOpenPage()
     routingState.focusedSectionKey = null
     return folderId !== null
@@ -387,6 +459,8 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
     await selectPage(route.pageId)
   }
   if (!coreLifecycle.isPageInitialLoaded()) return false
+  routingState.profileUserId = null
+  routingState.profileReturnHash = null
   const pageFolderMap = coreLifecycle.getPageFolderMap()
   // FR-NAV-015: resolve the page's owning folder from the workspace page tree.
   if (pageFolderMap[route.pageId]) {

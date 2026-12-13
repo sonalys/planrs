@@ -1,8 +1,10 @@
 <script lang="ts">
   /*
-   * FR-SEED-009–FR-SEED-011, FR-SEED-013: the main area of a workspace with no
-   * pages. Only an administrator is offered the demo content.
+   * FR-SEED-009–FR-SEED-011, FR-SEED-013, FR-NAV-022: the main area of a
+   * workspace with no pages. Only an administrator is offered the demo content.
    */
+  import ViewLayout from '@/lib/components/common/ViewLayout.svelte'
+
   interface Props {
     canSeed: boolean
     seeding: boolean
@@ -13,9 +15,9 @@
   let { canSeed, seeding, error, onseed }: Props = $props()
 </script>
 
-<section class="empty-workspace workspace-empty" aria-labelledby="empty-workspace-title">
+<ViewLayout layout="centered" class="workspace-empty">
   <div class="empty-icon" aria-hidden="true">🗂️</div>
-  <h2 id="empty-workspace-title">This workspace is empty</h2>
+  <h1 id="empty-workspace-title">This workspace is empty</h1>
   {#if canSeed}
     <p class="muted">
       Add the demo content to explore pages, views, tables, checklists, a
@@ -38,4 +40,4 @@
       There are no pages here yet. An administrator can add the first ones.
     </p>
   {/if}
-</section>
+</ViewLayout>

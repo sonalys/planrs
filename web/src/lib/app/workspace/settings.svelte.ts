@@ -6,6 +6,7 @@ import {
 } from '@/lib/navigation/router'
 import { authState } from '@/lib/app/core/auth.svelte'
 import { layoutState } from '@/lib/app/core/layout.svelte'
+import type { LifecycleBreadcrumb } from '@/lib/app/core/lifecycle'
 import { loadMembers, membersState } from './members.svelte'
 import { loadOfflineStorage, offlineState } from '@/lib/app/core/offline.svelte'
 import { loadPluginsPage, pluginsState } from '@/lib/app/plugins/plugins.svelte'
@@ -143,22 +144,59 @@ export function setAppearanceRoute(
 }
 
 /**
- * Topbar breadcrumb segments below `Settings` for Plugins and Appearance deep
- * paths (FR-NAV-012, FR-NAV-013, FR-NAV-019, FR-NAV-004).
+ * Topbar breadcrumb segments below `Settings` for every Settings tab and
+ * Plugins / Appearance deep paths (FR-NAV-012, FR-NAV-013, FR-NAV-019,
+ * FR-NAV-023, FR-NAV-004).
  */
-export function getSettingsBreadcrumbs(): ReadonlyArray<{
-  id: string
-  label: string
-}> {
+export function getSettingsBreadcrumbs(): ReadonlyArray<LifecycleBreadcrumb> {
+  if (settingsState.settingsTab === 'user') {
+    return [
+      {
+        id: 'settings:user',
+        label: 'User',
+        onSelect: () => setSettingsTab('user'),
+      },
+    ]
+  }
+  if (settingsState.settingsTab === 'offline') {
+    return [
+      {
+        id: 'settings:offline',
+        label: 'Offline',
+        onSelect: () => setSettingsTab('offline'),
+      },
+    ]
+  }
+  if (settingsState.settingsTab === 'users') {
+    return [
+      {
+        id: 'settings:users',
+        label: 'Members',
+        onSelect: () => setSettingsTab('users'),
+      },
+    ]
+  }
   if (settingsState.settingsTab === 'appearance') {
-    const crumbs: Array<{ id: string; label: string }> = [
-      { id: 'settings:appearance', label: 'Appearance' },
+    const crumbs: LifecycleBreadcrumb[] = [
+      {
+        id: 'settings:appearance',
+        label: 'Appearance',
+        onSelect: () => setAppearanceRoute({ tab: 'themes' }),
+      },
     ]
     const route = settingsState.appearanceRoute
     if (route.tab === 'customize') {
-      crumbs.push({ id: 'settings:appearance:customize', label: 'Customize' })
+      crumbs.push({
+        id: 'settings:appearance:customize',
+        label: 'Customize',
+        onSelect: () => setAppearanceRoute({ tab: 'customize' }),
+      })
     } else if (route.tab === 'store') {
-      crumbs.push({ id: 'settings:appearance:store', label: 'Store' })
+      crumbs.push({
+        id: 'settings:appearance:store',
+        label: 'Store',
+        onSelect: () => setAppearanceRoute({ tab: 'store' }),
+      })
       if (route.install) {
         const storeIndex = themesAdminState.store?.find(
           (entry) => entry.id === route.install?.indexId,
@@ -172,15 +210,21 @@ export function getSettingsBreadcrumbs(): ReadonlyArray<{
         })
       }
     } else if (route.tab === 'sources') {
-      crumbs.push({ id: 'settings:appearance:sources', label: 'Sources' })
-    } else if (route.id) {
-      const match = themesAdminState.installations.find(
-        (entry) => entry.id === route.id,
-      )
-      const themeLabel = match?.name ?? route.id
       crumbs.push({
-        id: `settings:appearance:installed:${route.id}`,
+        id: 'settings:appearance:sources',
+        label: 'Sources',
+        onSelect: () => setAppearanceRoute({ tab: 'sources' }),
+      })
+    } else if (route.id) {
+      const themeId = route.id
+      const match = themesAdminState.installations.find(
+        (entry) => entry.id === themeId,
+      )
+      const themeLabel = match?.name ?? themeId
+      crumbs.push({
+        id: `settings:appearance:installed:${themeId}`,
         label: themeLabel,
+        onSelect: () => setAppearanceRoute({ tab: 'themes', id: themeId }),
       })
       if (route.update) {
         crumbs.push({
@@ -193,12 +237,20 @@ export function getSettingsBreadcrumbs(): ReadonlyArray<{
   }
 
   if (settingsState.settingsTab !== 'plugins') return []
-  const crumbs: Array<{ id: string; label: string }> = [
-    { id: 'settings:plugins', label: 'Plugins' },
+  const crumbs: LifecycleBreadcrumb[] = [
+    {
+      id: 'settings:plugins',
+      label: 'Plugins',
+      onSelect: () => setPluginsRoute({ tab: 'installed' }),
+    },
   ]
   const route = settingsState.pluginsRoute
   if (route.tab === 'store') {
-    crumbs.push({ id: 'settings:plugins:store', label: 'Store' })
+    crumbs.push({
+      id: 'settings:plugins:store',
+      label: 'Store',
+      onSelect: () => setPluginsRoute({ tab: 'store' }),
+    })
     if (route.install) {
       const storeIndex = pluginsState.store?.find(
         (entry) => entry.id === route.install?.indexId,
@@ -212,15 +264,22 @@ export function getSettingsBreadcrumbs(): ReadonlyArray<{
       })
     }
   } else if (route.tab === 'sources') {
-    crumbs.push({ id: 'settings:plugins:sources', label: 'Sources' })
-  } else if (route.id) {
-    const match = pluginsState.installations.find(
-      (entry) => entry.id === route.id,
-    )
-    const pluginLabel = match?.name ?? route.id
     crumbs.push({
-      id: `settings:plugins:installed:${route.id}`,
+      id: 'settings:plugins:sources',
+      label: 'Sources',
+      onSelect: () => setPluginsRoute({ tab: 'sources' }),
+    })
+  } else if (route.id) {
+    const installationId = route.id
+    const match = pluginsState.installations.find(
+      (entry) => entry.id === installationId,
+    )
+    const pluginLabel = match?.name ?? installationId
+    crumbs.push({
+      id: `settings:plugins:installed:${installationId}`,
       label: pluginLabel,
+      onSelect: () =>
+        setPluginsRoute({ tab: 'installed', id: installationId }),
     })
     if (route.update) {
       crumbs.push({

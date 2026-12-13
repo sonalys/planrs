@@ -42,6 +42,9 @@
     tableColumnsState,
   } from '@/lib/app/page/tableColumns.svelte'
   import { trashState } from '@/lib/app/workspace/trash.svelte'
+  import { getViewChrome } from '@/lib/components/navigation/viewChrome.svelte'
+
+  const viewChrome = getViewChrome()
 </script>
 
 <svelte:window
@@ -188,7 +191,7 @@
       void movePageSection(arrangeState.arrangeActiveSection, arrangeOffset)
       return
     }
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && !event.isComposing) {
       if (layoutState.mobileSidebarOpen) {
         layoutState.mobileSidebarOpen = false
         return
@@ -221,6 +224,11 @@
       // The share dialog handles its own dismissal; Escape inside it must not
       // also clear the selection or collapse panels behind it.
       if (shareState.shareTarget) return
+      // FR-NAV-024: unwind the topmost Escape-enabled back step (e.g. nested
+      // Settings sub-views and dirty-state guards) before closing Settings.
+      if (viewChrome?.handleEscape()) {
+        return
+      }
       if (settingsState.settingsOpen) {
         closeSettings()
         return

@@ -3,6 +3,7 @@
   import Chip from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import TabList, { type TabItem } from '@/lib/components/common/TabList.svelte'
+  import { getViewBackHost } from '@/lib/components/navigation/viewChrome.svelte'
   import SegmentedControl, {
     type SegmentedOption,
   } from '@/lib/components/forms/SegmentedControl.svelte'
@@ -53,7 +54,6 @@
       route: AppearanceRoute,
       options?: { replace?: boolean },
     ) => void
-    onDetailBack?: (back: { label: string; action: () => void } | null) => void
   }
 
   let {
@@ -61,10 +61,11 @@
     online = true,
     appearanceRoute,
     onSelectAppearanceRoute,
-    onDetailBack,
   }: Props = $props()
 
   const uid = $props.id()
+  const backHost = getViewBackHost()
+  const detailBackId = Symbol('appearance:detail-back')
 
   let localRoute = $state<AppearanceRoute>({ tab: 'themes' })
   const currentRoute = $derived<AppearanceRoute>(appearanceRoute ?? localRoute)
@@ -201,12 +202,13 @@
     }
   })
 
-  // Wire single Settings top-right Back button for detail/install views
+  // FR-NAV-019, FR-NAV-024: register nested detail/install Back action on the
+  // enclosing ViewLayout back host so Settings renders one Back control.
   $effect(() => {
-    if (!onDetailBack) return
+    if (!backHost) return
     if (installTarget) {
-      onDetailBack({
-        label:
+      return backHost.register(detailBackId, {
+        title:
           installTarget.kind === 'install'
             ? 'Back to Theme Store'
             : 'Back to theme details',
@@ -217,13 +219,12 @@
               : { tab: 'themes', id: installTarget.installation.id },
           ),
       })
-    } else if (selectedInstallation) {
-      onDetailBack({
-        label: 'Back to Themes',
+    }
+    if (isAdmin && selectedInstallation) {
+      return backHost.register(detailBackId, {
+        title: 'Back to Themes',
         action: () => navigate({ tab: 'themes' }),
       })
-    } else {
-      onDetailBack(null)
     }
   })
 
@@ -342,7 +343,6 @@
 
   onDestroy(() => {
     clearThemePreview()
-    onDetailBack?.(null)
   })
 </script>
 

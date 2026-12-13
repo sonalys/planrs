@@ -29,6 +29,14 @@ export interface OfflinePageInputs {
   viewTableConfigs: Record<string, TableSectionConfig>
 }
 
+/** Pure breadcrumb entry returned by domain hooks into `routing.svelte.ts` (DR-0109, FR-NAV-023). */
+export interface LifecycleBreadcrumb {
+  id: string
+  label: string
+  icon?: string
+  onSelect?: () => void
+}
+
 /**
  * Downward lifecycle and state-reader hooks registered by `lib/app/boot.ts`
  * so `lib/app/core/**` stays strictly acyclic with respect to feature domains
@@ -49,6 +57,7 @@ export interface CoreLifecycleHooks {
   getFolderDocuments: (
     folder: ResolvedFolder,
   ) => Array<{ id: DocumentId; label: string }>
+  openFolder: (folder: ResolvedFolder) => void
   resolvePageTree: (force?: boolean) => Promise<void>
 
   // Workspace session, auth, members, settings & trash
@@ -61,7 +70,7 @@ export interface CoreLifecycleHooks {
   getSettingsTab: () => SettingsTab
   getPluginsRoute: () => PluginsRoute | null
   getAppearanceRoute: () => AppearanceRoute | null
-  getSettingsBreadcrumbs: () => ReadonlyArray<{ id: string; label: string }>
+  getSettingsBreadcrumbs: () => ReadonlyArray<LifecycleBreadcrumb>
   openSettings: (
     tab: SettingsTab,
     plugins?: PluginsRoute | null,
@@ -102,8 +111,10 @@ export interface CoreLifecycleHooks {
 
   // Automations route state & breadcrumb trail (FR-NAV-007, FR-NAV-010, FR-NAV-011)
   getAutomationsRoute: () => AutomationsRoute | null
-  getAutomationBreadcrumbs: () => ReadonlyArray<{ id: string; label: string }>
+  getAutomationBreadcrumbs: () => ReadonlyArray<LifecycleBreadcrumb>
   showAutomations: (route: AutomationsRoute | null) => void
+  closeAutomations: () => void
+  showAutomationList: () => void
 }
 
 const DEFAULT_CORE_LIFECYCLE: CoreLifecycleHooks = {
@@ -115,6 +126,7 @@ const DEFAULT_CORE_LIFECYCLE: CoreLifecycleHooks = {
   getPageFolderMap: () => ({}),
   getSelectedFolder: () => null,
   getFolderDocuments: () => [],
+  openFolder: () => {},
   resolvePageTree: async () => {},
 
   loadWorkspace: async () => {},
@@ -156,6 +168,8 @@ const DEFAULT_CORE_LIFECYCLE: CoreLifecycleHooks = {
   getAutomationsRoute: () => null,
   getAutomationBreadcrumbs: () => [],
   showAutomations: () => {},
+  closeAutomations: () => {},
+  showAutomationList: () => {},
 }
 
 /** Active core lifecycle hook table, wired once by `lib/app/boot.ts`. */

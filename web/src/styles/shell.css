@@ -1278,6 +1278,12 @@
   box-shadow: var(--main-shadow);
 }
 
+/* FR-NAV-022, DR-0109: full-bleed views lock the main scroller generically. */
+.main:has(> [data-view-layout="full-bleed"]) {
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+
 .topbar {
   position: relative;
   z-index: var(--z-topbar);

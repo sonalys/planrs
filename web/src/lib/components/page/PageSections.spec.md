@@ -263,8 +263,8 @@ that cannot be drawn costs.
   shall commit plain `"Untitled"`; typing `:` at caret `0` shall open the emoji
   drawer for the leading emoji, and typing `:` after whitespace mid-title shall
   open the emoji drawer to insert the chosen emoji at the caret.
-- **FR-SECTION-156** (DR-0101) `FolderView` shall display the folder title as a
-  single unified `<h2>` without a separate `.folder-view-icon` box (and
+- **FR-SECTION-156** *(heading level amended to `<h1>` by `FR-NAV-022`, DR-0109)* (DR-0101) `FolderView` shall display the folder title as a
+  single unified `<h1>` without a separate `.folder-view-icon` box (and
   subfolder cards without `.folder-card-icon`), rendering any leading emoji as
   a clickable button that opens the emoji drawer for workspace admins and as
   static text for non-admins or titles without a leading emoji.

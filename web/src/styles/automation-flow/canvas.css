@@ -268,34 +268,7 @@
 }
 }
 
-/* Full-bleed AutomationsPage shell when the visual flow editor is open */
-.main:has(> .automations-page.flow-open) {
-  overflow: hidden;
-  scrollbar-gutter: auto;
-}
-
-.automations-page.flow-open {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  width: 100%;
-  max-width: none;
-  min-height: 0;
-  height: 100%;
-  margin: 0;
-  padding: 0;
-  overflow: hidden;
-}
-
-.automations-page.flow-open > .automations-page-content {
-  flex: 1 1 auto;
-  min-height: 0;
-  padding: 0;
-  gap: 0;
-  overflow: hidden;
-}
-
-/* Root flow editor container */
+/* Root flow editor container (framed by ViewLayout layout="full-bleed", FR-NAV-022) */
 .flow-editor-root {
   position: relative;
   display: flex;
@@ -402,11 +375,6 @@
   display: inline-flex;
   align-items: center;
   line-height: 1;
-}
-
-.flow-topbar .settings-back {
-  flex: none;
-  padding-inline: 8px;
 }
 
 .flow-topbar .flow-concurrency-control {

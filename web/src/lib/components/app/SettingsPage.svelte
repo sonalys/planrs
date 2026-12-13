@@ -1,6 +1,6 @@
 <script lang="ts">
-  import Icon from '@/lib/components/common/Icon.svelte'
   import TabList, { type TabItem } from '@/lib/components/common/TabList.svelte'
+  import ViewLayout from '@/lib/components/common/ViewLayout.svelte'
   import AppearanceTab from '@/lib/components/app/appearance/AppearanceTab.svelte'
   import PluginsTab from '@/lib/components/app/plugins/PluginsTab.svelte'
   import SettingsGeneralTab from '@/lib/components/app/settings/SettingsGeneralTab.svelte'
@@ -160,15 +160,6 @@
 
   const uid = $props.id()
 
-  /** Sub-view back handler registered by tabs with nested detail views (e.g. Plugins). */
-  let subviewBack = $state<{ label: string; action: () => void } | null>(null)
-
-  $effect(() => {
-    if (settingsTab !== 'plugins' && settingsTab !== 'appearance') {
-      subviewBack = null
-    }
-  })
-
   const activeTabId = $derived(
     settingsTab === 'user'
       ? `${uid}-tab-user`
@@ -181,6 +172,20 @@
             : isAdmin
               ? `${uid}-tab-users`
               : undefined,
+  )
+
+  const activeTabLabel = $derived(
+    settingsTab === 'user'
+      ? 'User'
+      : settingsTab === 'appearance'
+        ? 'Appearance'
+        : settingsTab === 'offline'
+          ? 'Offline'
+          : isAdmin && settingsTab === 'plugins'
+            ? 'Plugins'
+            : isAdmin
+              ? 'Members'
+              : 'User',
   )
 
   const tabItems = $derived.by<readonly TabItem<SettingsTab>[]>(() => {
@@ -227,117 +232,105 @@
   )
 </script>
 
-<section class="settings-page" aria-label="Settings">
-  <header class="settings-header">
-    <div>
-      <h2>Settings</h2>
-      <p class="muted small">
-        Manage your account, appearance, offline pages, and workspace access.
-      </p>
-    </div>
-    <button
-      type="button"
-      class="settings-back"
-      title={subviewBack ? subviewBack.label : 'Back to workspace'}
-      onclick={() => (subviewBack ? subviewBack.action() : onClose())}
-    >
-      <Icon name="arrow-left" />
-      <span>Back</span>
-    </button>
-  </header>
-  <TabList
-    value={settingsTab}
-    items={tabItems}
-    ariaLabel="Settings sections"
-    onchange={onSelectTab}
-  />
-  <div
-    class="settings-content settings-page-content"
-    role="tabpanel"
-    aria-labelledby={activeTabId}
-  >
-    {#if settingsTab === 'user' && session}
-      <SettingsGeneralTab
-        {session}
-        {isAdmin}
-        {networkOnline}
-        {displayUsername}
-        {signingOut}
-        {signOutError}
-        {onOpenUserProfile}
-        {onSelectTab}
-        {onSignOut}
-      />
-    {:else if settingsTab === 'appearance'}
-      <AppearanceTab
-        {isAdmin}
-        online={networkOnline}
-        {appearanceRoute}
-        {onSelectAppearanceRoute}
-        onDetailBack={(back) => (subviewBack = back)}
-      />
-    {:else if settingsTab === 'offline'}
-      <SettingsOfflineTab
-        {offlineStorageLoading}
-        {offlineStoragePageCount}
-        {offlineStorageBytes}
-        {offlinePolicies}
-        {offlineStorageQuota}
-        {offlineLimit}
-        {offlineStorageBusy}
-        {offlineStorageError}
-        {offlineStorageNotice}
-        {offlineStorageRows}
-        {onLoadOfflineStorage}
-        {onSetOfflineLimit}
-        {onSetOfflinePolicy}
-        {onRemoveOfflinePage}
-        {onPruneUnusedOfflinePages}
-        {onConfirmClearOfflinePages}
-      />
-    {:else if settingsTab === 'plugins' && isAdmin}
-      <PluginsTab
-        online={networkOnline}
-        {pluginsRoute}
-        {onSelectPluginsRoute}
-        onDetailBack={(back) => (subviewBack = back)}
-      />
-    {:else if isAdmin}
-      <SettingsInvitationsTab
-        {groupOptions}
-        bind:inviteGroupsDraft
-        bind:inviteUsernameDraft
-        bind:pinInviteUsername
-        {creatingInvitation}
-        {createdInvitation}
-        {createdInvitationLink}
-        {invitationsError}
-        {invitationNotice}
-        {invitations}
-        {activeInvitations}
-        {invitationsLoading}
-        {archivingInvitationId}
-        {onCreateInvitation}
-        {onCopyCreatedInvitation}
-        {onCancelInvitation}
-        {onArchiveInvitation}
-      />
-      <SettingsMembersTab
-        {session}
-        {networkOnline}
-        {groupOptions}
-        {invitedGroups}
-        {managedUsers}
-        {usersLoading}
-        {usersError}
-        bind:editingUser
-        {savingUser}
-        {onOpenUserProfile}
-        {onStartUserEdit}
-        {onCancelUserEdit}
-        {onSaveUserEdit}
-        {onRemoveUser}
-      />
-    {/if}
-  </div>
-</section>
+<ViewLayout
+  width="wide"
+  title="Settings"
+  subtitle="Manage your account, appearance, offline pages, and workspace access."
+  back={{ title: 'Back to workspace', action: onClose, escape: true }}
+  bodyClass="settings-content"
+  bodyRole="tabpanel"
+  bodyAriaLabelledBy={activeTabId}
+>
+  {#snippet tabs()}
+    <TabList
+      value={settingsTab}
+      items={tabItems}
+      ariaLabel="Settings sections"
+      onchange={onSelectTab}
+    />
+  {/snippet}
+
+  <h2 class="visually-hidden">{activeTabLabel} settings</h2>
+
+  {#if settingsTab === 'user' && session}
+    <SettingsGeneralTab
+      {session}
+      {isAdmin}
+      {networkOnline}
+      {displayUsername}
+      {signingOut}
+      {signOutError}
+      {onOpenUserProfile}
+      {onSelectTab}
+      {onSignOut}
+    />
+  {:else if settingsTab === 'appearance'}
+    <AppearanceTab
+      {isAdmin}
+      online={networkOnline}
+      {appearanceRoute}
+      {onSelectAppearanceRoute}
+    />
+  {:else if settingsTab === 'offline'}
+    <SettingsOfflineTab
+      {offlineStorageLoading}
+      {offlineStoragePageCount}
+      {offlineStorageBytes}
+      {offlinePolicies}
+      {offlineStorageQuota}
+      {offlineLimit}
+      {offlineStorageBusy}
+      {offlineStorageError}
+      {offlineStorageNotice}
+      {offlineStorageRows}
+      {onLoadOfflineStorage}
+      {onSetOfflineLimit}
+      {onSetOfflinePolicy}
+      {onRemoveOfflinePage}
+      {onPruneUnusedOfflinePages}
+      {onConfirmClearOfflinePages}
+    />
+  {:else if settingsTab === 'plugins' && isAdmin}
+    <PluginsTab
+      online={networkOnline}
+      {pluginsRoute}
+      {onSelectPluginsRoute}
+    />
+  {:else if isAdmin}
+    <SettingsInvitationsTab
+      {groupOptions}
+      bind:inviteGroupsDraft
+      bind:inviteUsernameDraft
+      bind:pinInviteUsername
+      {creatingInvitation}
+      {createdInvitation}
+      {createdInvitationLink}
+      {invitationsError}
+      {invitationNotice}
+      {invitations}
+      {activeInvitations}
+      {invitationsLoading}
+      {archivingInvitationId}
+      {onCreateInvitation}
+      {onCopyCreatedInvitation}
+      {onCancelInvitation}
+      {onArchiveInvitation}
+    />
+    <SettingsMembersTab
+      {session}
+      {networkOnline}
+      {groupOptions}
+      {invitedGroups}
+      {managedUsers}
+      {usersLoading}
+      {usersError}
+      bind:editingUser
+      {savingUser}
+      {onOpenUserProfile}
+      {onStartUserEdit}
+      {onCancelUserEdit}
+      {onSaveUserEdit}
+      {onRemoveUser}
+    />
+  {/if}
+</ViewLayout>

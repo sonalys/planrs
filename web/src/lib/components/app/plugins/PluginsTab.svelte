@@ -18,6 +18,7 @@
   import Chip from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import TabList, { type TabItem } from '@/lib/components/common/TabList.svelte'
+  import { getViewBackHost } from '@/lib/components/navigation/viewChrome.svelte'
   import SegmentedControl, {
     type SegmentedOption,
   } from '@/lib/components/forms/SegmentedControl.svelte'
@@ -55,15 +56,12 @@
     /** Controlled Plugins sub-route synced with `#/settings/plugins/...` (FR-NAV-012). */
     pluginsRoute?: PluginsRoute
     onSelectPluginsRoute?: (route: PluginsRoute, options?: { replace?: boolean }) => void
-    /**
-     * When hosted inside `SettingsPage`, registers the detail view's back
-     * action on the page's single top-right back button instead of rendering
-     * a duplicate inline back button.
-     */
-    onDetailBack?: (back: { label: string; action: () => void } | null) => void
   }
 
-  let { online = true, pluginsRoute, onSelectPluginsRoute, onDetailBack }: Props = $props()
+  let { online = true, pluginsRoute, onSelectPluginsRoute }: Props = $props()
+
+  const backHost = getViewBackHost()
+  const detailBackId = Symbol('plugins:detail-back')
 
   type SubTab = PluginsSubTab
   type InstalledStatusFilter = 'all' | 'updates' | 'on' | 'off' | 'failed'
@@ -209,34 +207,36 @@
     return 'Back to store'
   }
 
+  // FR-NAV-013, FR-NAV-024: register nested detail/install Back action on the
+  // enclosing ViewLayout back host so Settings renders one Back control and
+  // Escape unwinds one level (honoring PluginInstallView's unsaved guard).
   $effect(() => {
-    if (!onDetailBack) return
+    if (!backHost || pluginsState.off) return
     if (installRoute) {
-      onDetailBack({
-        label: returnBackLabel(),
+      return backHost.register(detailBackId, {
+        title: returnBackLabel(),
         action: () => {
           if (installView) void installView.requestClose()
           else leaveInstallView()
         },
       })
-    } else if (updatingInstallation && selectedInstallation) {
+    }
+    if (updatingInstallation && selectedInstallation) {
       const inst = selectedInstallation
-      onDetailBack({
-        label: `Back to ${inst.name}`,
+      return backHost.register(detailBackId, {
+        title: `Back to ${inst.name}`,
         action: () => {
           if (installView) void installView.requestClose()
           else navigatePlugins({ tab: 'installed', id: inst.id })
         },
       })
-    } else if (selectedId) {
-      onDetailBack({
-        label: 'Back to plugins',
+    }
+    if (selectedId) {
+      return backHost.register(detailBackId, {
+        title: 'Back to plugins',
         action: () => navigatePlugins({ tab: 'installed' }),
       })
-    } else {
-      onDetailBack(null)
     }
-    return () => onDetailBack(null)
   })
 
   // FR-PLUGIN-106, FR-PLUGIN-107: a store source is available once at least one configured or loaded index exists.
@@ -786,7 +786,7 @@
           target={installTarget}
           {online}
           secretKey={pluginsState.secretKey}
-          showBackButton={!onDetailBack}
+          showBackButton={!backHost}
           backLabel={installTarget.kind === 'update'
             ? `Back to ${installTarget.installation.name}`
             : returnBackLabel()}
@@ -823,7 +823,7 @@
         secretKey={pluginsState.secretKey}
         settingsOpen={detailSettingsOpen}
         storeEntry={selectedStoreEntry}
-        showBackButton={!onDetailBack}
+        showBackButton={!backHost}
         onBack={() => navigatePlugins({ tab: 'installed' })}
         onRename={(nextName) => renameInstallation(selectedInstallation.id, nextName)}
         onToggle={(input) => void toggle(selectedInstallation, input)}

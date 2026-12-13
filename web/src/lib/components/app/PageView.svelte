@@ -1,5 +1,8 @@
 <script lang="ts">
   import PageBody from './PageBody.svelte'
+  import Icon from '@/lib/components/common/Icon.svelte'
+  import PresenceAvatars from '@/lib/components/common/PresenceAvatars.svelte'
+  import { getViewChrome } from '@/lib/components/navigation/viewChrome.svelte'
   import PageMeta from '@/lib/components/page/PageMeta.svelte'
   import PageProperties from '@/lib/components/properties/PageProperties.svelte'
   import PageTitle from '@/lib/components/page/PageTitle.svelte'
@@ -30,6 +33,7 @@
     layoutState,
     noteContentsState,
     setContentsOpen,
+    toggleContents,
   } from '@/lib/app/core/layout.svelte'
   import { offlineState } from '@/lib/app/core/offline.svelte'
   import {
@@ -81,7 +85,50 @@
 
   // The page on screen. The shell renders this view only while one is open.
   let { pageId }: { pageId: DocumentId } = $props()
+
+  // FR-NAV-025: contribute page-scoped topbar TOC toggle and collaborator
+  // presence strictly while PageView is mounted.
+  const viewChrome = getViewChrome()
+  const topbarActionsId = Symbol('page-view:topbar-actions')
+  const topbarPresenceId = Symbol('page-view:topbar-presence')
+
+  $effect(() => {
+    if (!viewChrome) return
+    return viewChrome.registerTopbarActions(topbarActionsId, pageTopbarActions)
+  })
+
+  $effect(() => {
+    if (!viewChrome) return
+    return viewChrome.registerTopbarPresence(topbarPresenceId, pageTopbarPresence)
+  })
 </script>
+
+{#snippet pageTopbarPresence()}
+  {#if pageDocumentState.awarenessUsers.length > 0}
+    <PresenceAvatars
+      users={pageDocumentState.awarenessUsers}
+      onopenuser={openUserProfile}
+    />
+  {/if}
+{/snippet}
+
+{#snippet pageTopbarActions()}
+  {#if layoutState.tocAvailable}
+    <button
+      type="button"
+      class="icon-button borderless toc-toggle"
+      class:active={layoutState.tocOpen}
+      aria-expanded={layoutState.tocOpen}
+      aria-controls="page-toc-panel"
+      aria-label={layoutState.tocOpen ? 'Collapse contents' : 'Open contents'}
+      aria-keyshortcuts="Control+]"
+      title={`${layoutState.tocOpen ? 'Collapse contents' : 'Open contents'} (Ctrl+])`}
+      onclick={toggleContents}
+    >
+      <Icon name="list" />
+    </button>
+  {/if}
+{/snippet}
 
 {#key pageId}
 <div

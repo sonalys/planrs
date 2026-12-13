@@ -13,37 +13,13 @@
   white-space: nowrap !important;
 }
 
-/* The automations page (FR-AUTO-060): laid out as the settings page is. */
-.automations-page {
-  width: min(820px, 100%);
-}
-
-/* The headings take the focus when shown, for where the reader starts; a
-   keyboard's focus there is still drawn. */
-.automations-page :is(h1, h2):focus:not(:focus-visible) {
-  outline: none;
-}
-
-.automations-page .settings-header h1 {
+/* The automations page (FR-AUTO-060, FR-NAV-022): framed by ViewLayout. */
+.automations-subtitle {
   margin: 0;
-  font-size: var(--text-2xl);
-  line-height: 1.2;
 }
 
 .automations-page-content {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 24px 0 0;
-}
-
-.automations-page-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 18px 0 0;
+  --view-body-gap: 12px;
 }
 
 /* On the page the form scrolls with the page column. */

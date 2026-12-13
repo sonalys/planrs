@@ -10,7 +10,7 @@ describe('EmptyWorkspace', () => {
     render(EmptyWorkspace, { canSeed: true, seeding: false, error: '', onseed })
 
     expect(
-      screen.getByRole('heading', { name: 'This workspace is empty' }),
+      screen.getByRole('heading', { level: 1, name: 'This workspace is empty' }),
     ).toBeInTheDocument()
     await userEvent.click(
       screen.getByRole('button', { name: 'Add demo content' }),
@@ -28,7 +28,7 @@ describe('EmptyWorkspace', () => {
     })
 
     expect(
-      screen.getByRole('heading', { name: 'This workspace is empty' }),
+      screen.getByRole('heading', { level: 1, name: 'This workspace is empty' }),
     ).toBeInTheDocument()
     expect(screen.getByText(/An administrator can add/)).toBeInTheDocument()
     expect(screen.queryByRole('button')).not.toBeInTheDocument()

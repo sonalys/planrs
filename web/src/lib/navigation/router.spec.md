@@ -1,6 +1,6 @@
 # Router Specification
 
-Status: implemented (2026-12-11)
+Status: implemented (2026-12-13)
 
 Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
 
@@ -9,10 +9,12 @@ works in a page, the browser tab title, and where the top bar sits. Breadcrumb a
 the gap register); this spec covers the route itself.
 
 Implemented by: `router.ts`, `blockPath.ts`, `focusNavigation.ts`, `mainScrollbarSync.ts`, and the route-sync effect
-(`syncRouteHash` in `web/src/lib/app/core/routing.svelte.ts`); the top bar and
-below-bar native scrollbar proxy in the app shell are `App.svelte`,
-`MainScrollbarProxy.svelte`, and `.app-shell`, `.topbar`, `.main`, and
-`.main-scrollbar-proxy` in `web/src/styles/shell.css`.
+(`syncRouteHash` in `web/src/lib/app/core/routing.svelte.ts`); the top bar,
+shell chrome, generic view layout, and below-bar native scrollbar proxy in the
+app shell are `App.svelte`, `AppTopbar.svelte`, `Topbar.svelte`,
+`Breadcrumb.svelte`, `viewChrome.svelte.ts`, `ViewLayout.svelte`,
+`BackButton.svelte`, `MainScrollbarProxy.svelte`, and `.app-shell`, `.topbar`,
+`.main`, and `.main-scrollbar-proxy` in `web/src/styles/shell.css`.
 
 ## Actors
 
@@ -181,6 +183,40 @@ below-bar native scrollbar proxy in the app shell are `App.svelte`,
   display label (consistent with `Settings` `⚙️`), keeping the browser tab
   title on the member's label (`FR-NAV-004`), and activating the `Profile` root
   crumb shall open the signed-in member's own profile.
+- **FR-NAV-022** (DR-0109; amends `FR-SECTION-156`) Standard workspace views
+  (`SettingsPage`, `AutomationsPage`, `UserProfile`, `FolderView`, and
+  `EmptyWorkspace`) shall render through the shared `ViewLayout` container with
+  a single semantic `<h1>` heading per view (without skipped descendant heading
+  levels), container-responsive width and padding presets, a single horizontal
+  divider between the view header and content (omitting the header divider when
+  a `TabList` immediately follows), full-bleed viewport locking via
+  `[data-view-layout="full-bleed"]` for canvas views (`AutomationFlowEditor`),
+  and token-aware centered layout for empty states.
+- **FR-NAV-023** (DR-0109) Top bar breadcrumb items shall carry their own
+  navigation action (`onSelect`) when navigable rather than relying on
+  centralized string-ID prefix dispatch, and every Settings tab (`User`,
+  `Appearance`, `Offline`, `Members`, `Plugins`) shall append its tab crumb
+  after the `Settings` (`⚙️`) root crumb while feeding the browser tab title
+  (`FR-NAV-004`).
+- **FR-NAV-024** (DR-0109) Views with a parent destination (`SettingsPage` and
+  nested sub-views, `AutomationsPage`, `AutomationFlowEditor`, and
+  `UserProfile`) shall render the shared `BackButton` control with at least a
+  24×24 CSS pixel hit target (enlarged on coarse pointers); nested sub-views
+  (`PluginsTab`, `AppearanceTab`) shall register their contextual back action
+  on the enclosing `ViewLayout` back host so only one top-right Back control
+  renders (falling back to the shared `BackButton` only when rendered
+  standalone); `UserProfile` shall provide a Back action returning to the prior
+  workspace route (or the default workspace folder on a direct deep link); and
+  pressing `Escape` inside Settings shall unwind the topmost back-host entry
+  (honoring unsaved-changes confirmation before leaving) rather than closing
+  all of Settings at once.
+- **FR-NAV-025** (DR-0109) Live top bar right-side actions (such as the page
+  `Contents` toggle and folder actions) and collaborator `PresenceAvatars`
+  shall be contributed strictly by the currently mounted view via the shared
+  `ViewChrome` context so non-page views (`SettingsPage`, `AutomationsPage`,
+  `UserProfile`, `FolderView`) never display stale page presence or actions,
+  and switching top-level views without a pending block anchor shall reset
+  `.main` scroll position to the top.
 
 ## Implementation notes
 
@@ -340,3 +376,26 @@ non-maximized canvas viewport on the target canvas object (`FR-CANVAS-241`).
 - `FR-NAV-021` — `routing.svelte.test.ts` verifies that opening a user profile
   emits `👤 Profile` followed by the member's label in `breadcrumbItems` while
   keeping the browser tab title on the member's label.
+- `FR-NAV-022` — `ViewLayout.test.ts`, `ViewLayout.browser.test.ts`,
+  `SettingsPage.test.ts`, `FolderView.test.ts`, `UserProfile.test.ts`,
+  `EmptyWorkspace.test.ts`, and `AutomationsPage.test.ts` verify shared
+  `ViewLayout` rendering, single `<h1>` headings without skipped descendant
+  levels, single divider before `TabList` in real Chromium, container-query
+  narrow padding, full-bleed attribute emission, and centered empty layout.
+- `FR-NAV-023` — `Breadcrumb.test.ts` and `routing.svelte.test.ts` verify
+  per-item `onSelect` breadcrumb activation and Settings tab breadcrumbs
+  (`User`, `Appearance`, `Offline`, `Members`, `Plugins`) plus tab title
+  updates.
+- `FR-NAV-024` — `ViewLayout.test.ts`, `ViewLayout.browser.test.ts`,
+  `SettingsPage.test.ts`, `PluginsTab.test.ts`, `UserProfile.test.ts`,
+  `routing.svelte.test.ts`, and `FlowCanvas.browser.test.ts` verify shared
+  `BackButton` rendering (including WCAG 2.5.8 target sizing and contextual
+  accessible naming), scoped back-host registration without duplicate Back
+  controls, standalone fallback, `UserProfile` Back return (including async
+  page return without history overwrite or `FolderView` flash, plus direct
+  deep-link fallback), and real `WindowEvents` `Escape` unwinding of nested
+  Settings sub-views (ignoring IME composition).
+- `FR-NAV-025` — `Topbar.test.ts`, `ViewLayout.test.ts`, and `viewScroll.test.ts`
+  verify `ViewChrome` context-scoped topbar actions and presence isolation
+  (clearing automatically on unmount), plus scroll-to-top and focus restoration
+  behavior on top-level view switches.

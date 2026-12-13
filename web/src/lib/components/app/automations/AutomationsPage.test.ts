@@ -783,8 +783,8 @@ describe('AutomationsPage', () => {
     expect(oncancel).toHaveBeenCalledOnce()
   })
 
-  // FR-AUTO-229, FR-AUTO-234: opening a shape-2 rules automation mounts
-  // AutomationFlowEditor directly in full-bleed `.flow-open` layout.
+  // FR-AUTO-229, FR-AUTO-234, FR-NAV-022: opening a shape-2 rules automation mounts
+  // AutomationFlowEditor directly in full-bleed ViewLayout mode.
   it('mounts AutomationFlowEditor in full-bleed layout for shape-2 rules drafts', async () => {
     const rulesDraft = {
       id: 'r-flow',
@@ -802,7 +802,7 @@ describe('AutomationsPage', () => {
     })
 
     expect(
-      container.querySelector('.automations-page.flow-open'),
+      container.querySelector('.automations-page[data-view-layout="full-bleed"]'),
     ).not.toBeNull()
     expect(
       screen.getByRole('grid', { name: 'Automation flow canvas' }),
@@ -989,7 +989,7 @@ describe('AutomationsPage', () => {
       },
     ]
 
-    const { rerender } = setup({
+    const { container, rerender } = setup({
       automations: withTraces,
       serverStatus: {
         a2: {
@@ -1022,7 +1022,10 @@ describe('AutomationsPage', () => {
       automations: withTraces,
       draft: draftFromAutomation('a1', markDone),
     })
-    const legacyHeader = screen.getByRole('banner')
+    const legacyHeader = container.querySelector<HTMLElement>(
+      '.view-layout-header',
+    )
+    if (!legacyHeader) throw new Error('expected view-layout-header')
     expect(within(legacyHeader).getByText('Ran')).toBeInTheDocument()
     expect(within(legacyHeader).getByText(/Last run/)).toBeInTheDocument()
     const historySummary = screen.getByText('Recent runs (1)')

@@ -4,12 +4,6 @@ import {
   findFolderById,
   type ResolvedFolder,
 } from '@/lib/models/workspace/folders'
-import {
-  automationsShown,
-  closeAutomations,
-  navigateAutomationMapBreadcrumb,
-  showAutomationList,
-} from '@/lib/app/automations/automations.svelte'
 import type { DocumentId } from '@/lib/models/ids'
 import { fuzzyScore } from '@/lib/navigation/search'
 import {
@@ -29,16 +23,10 @@ import { pageCreateState } from './pageCreate.svelte'
 import { closeSelectedPage } from '@/lib/app/page/pageDocument.svelte'
 import {
   openDocumentReference,
-  openUserProfile,
   pushRoute,
   routingState,
   selectPage,
 } from '@/lib/app/core/routing.svelte'
-import {
-  setAppearanceRoute,
-  setPluginsRoute,
-  setSettingsTab,
-} from './settings.svelte'
 import { workspaceIndexState } from './workspaceIndex.svelte'
 import { workspaceTreeState } from './workspaceTree.svelte'
 
@@ -248,87 +236,6 @@ export function openFolder(folder: ResolvedFolder): void {
 
 export function openBreadcrumbPage(pageId: DocumentId): void {
   void openDocumentReference(pageId)
-}
-
-export function navigateBreadcrumb(item: { id: string }): void {
-  if (item.id === 'profile') {
-    if (authState.session?.user_id) {
-      openUserProfile(authState.session.user_id)
-    }
-    return
-  }
-  if (item.id === 'settings') {
-    setSettingsTab('user')
-    return
-  }
-  if (item.id === 'settings:appearance') {
-    setAppearanceRoute({ tab: 'themes' })
-    return
-  }
-  if (item.id === 'settings:appearance:customize') {
-    setAppearanceRoute({ tab: 'customize' })
-    return
-  }
-  if (item.id === 'settings:appearance:store') {
-    setAppearanceRoute({ tab: 'store' })
-    return
-  }
-  if (item.id === 'settings:appearance:sources') {
-    setAppearanceRoute({ tab: 'sources' })
-    return
-  }
-  if (item.id.startsWith('settings:appearance:installed:')) {
-    const id = item.id.slice('settings:appearance:installed:'.length)
-    if (id) setAppearanceRoute({ tab: 'themes', id })
-    return
-  }
-  if (item.id === 'settings:plugins') {
-    setPluginsRoute({ tab: 'installed' })
-    return
-  }
-  if (item.id === 'settings:plugins:store') {
-    setPluginsRoute({ tab: 'store' })
-    return
-  }
-  if (item.id === 'settings:plugins:sources') {
-    setPluginsRoute({ tab: 'sources' })
-    return
-  }
-  if (item.id.startsWith('settings:plugins:installed:')) {
-    const id = item.id.slice('settings:plugins:installed:'.length)
-    if (id) setPluginsRoute({ tab: 'installed', id })
-    return
-  }
-  if (item.id === 'workspace') {
-    const folder = workspaceIndexState.pageTree[0] ?? null
-    if (folder) openFolder(folder)
-    return
-  }
-  // FR-AUTO-060, FR-NAV-011: from its automations, the page's crumb leads back
-  // to the page, Automations returns to the list, and flow/map crumbs jump to
-  // the matching flow scope.
-  if (item.id.startsWith('page:') && automationsShown()) {
-    closeAutomations()
-    return
-  }
-  if (item.id === 'automations' && automationsShown()) {
-    showAutomationList()
-    return
-  }
-  if (item.id === 'automation:root' && automationsShown()) {
-    navigateAutomationMapBreadcrumb(null)
-    return
-  }
-  if (item.id.startsWith('automation:map:') && automationsShown()) {
-    navigateAutomationMapBreadcrumb(item.id.slice('automation:map:'.length))
-    return
-  }
-  if (!item.id.startsWith('folder:')) return
-  const folder = findFolderById(
-    workspaceIndexState.pageTree,
-    item.id.slice('folder:'.length),
-  )
-  if (folder) openFolder(folder)
 }
 
 export function handleFolderClick(
