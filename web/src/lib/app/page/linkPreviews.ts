@@ -1,5 +1,5 @@
 import { SvelteSet } from 'svelte/reactivity'
-import { addBlobReference, requestLinkPreview } from '@/lib/api/client'
+import { requestLinkPreview } from '@/lib/api/client'
 import type { DocumentId } from '@/lib/models/ids'
 import {
   type LinkPreview,
@@ -7,6 +7,7 @@ import {
   parseLinkValue,
 } from '@/lib/models/page/link'
 import { propertyEntry, urlPropertyLink } from '@/lib/models/page/properties'
+import { workspace } from '@/lib/app/core/connection.svelte'
 
 /**
  * Asking for link previews (DR-0047). The member who adds a link asks the
@@ -145,8 +146,8 @@ function release(key: string): void {
 
 /**
  * Let the readers of `document` read the thumbnails `blobs` of links copied
- * into it (FR-LINK-032, FR-PROP-070). Best effort: resolves to false when a
- * reference could not be added; the links stay either way.
+ * into it (FR-LINK-032, FR-PROP-070, FR-REL-047). Routes through
+ * `WorkspaceClient` so offline copies queue and replay automatically.
  */
 export async function shareLinkImagesWith(
   blobs: Iterable<DocumentId>,
@@ -155,7 +156,7 @@ export async function shareLinkImagesWith(
   const unique = [...new Set(blobs)]
   if (unique.length === 0) return true
   const results = await Promise.allSettled(
-    unique.map((blob) => addBlobReference(blob, document)),
+    unique.map((blob) => workspace.addBlobReference(blob, document)),
   )
   return results.every((result) => result.status === 'fulfilled')
 }

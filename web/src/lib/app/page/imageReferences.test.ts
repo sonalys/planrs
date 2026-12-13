@@ -57,20 +57,28 @@ const FILE_BLOB = documentId('0190a000-0000-7000-8000-0000000000e4')
 
 let fetchMock: ReturnType<typeof vi.fn>
 
-/** The reference requests sent, as `blob → page`. */
+/** The GraphQL `AddBlobReference` mutations sent, as `blob → page`. */
 function references(): string[] {
-  return fetchMock.mock.calls
-    .map(([url, init]) => [String(url), (init as RequestInit).method])
-    .filter(([url, method]) => method === 'PUT' && url?.includes('/references/'))
-    .map(([url]) => {
-      const [, blob, page] =
-        /^\/api\/blobs\/([^/]+)\/references\/([^/]+)$/.exec(url ?? '') ?? []
-      return `${blob} → ${page}`
-    })
+  return fetchMock.mock.calls.flatMap(([url, init]) => {
+    if (String(url) !== '/api/graphql') return []
+    const body = JSON.parse(String((init as RequestInit).body ?? '{}')) as {
+      query?: string
+      variables?: { blobId?: string; documentId?: string }
+    }
+    if (!body.query?.includes('AddBlobReference')) return []
+    return [`${body.variables?.blobId} → ${body.variables?.documentId}`]
+  })
+}
+
+function graphqlOk(): Response {
+  return new Response(JSON.stringify({ data: { addBlobReference: true } }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  })
 }
 
 beforeEach(() => {
-  fetchMock = vi.fn(async () => new Response(null, { status: 204 }))
+  fetchMock = vi.fn(async () => graphqlOk())
   vi.stubGlobal('fetch', fetchMock)
   clearNotices()
   routingState.selectedId = PAGE
@@ -112,7 +120,15 @@ describe('pasting image blocks', () => {
 
   // FR-IMAGE-022
   it('keeps the paste and warns once when a reference fails', async () => {
-    fetchMock.mockImplementation(async () => new Response('no', { status: 403 }))
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            errors: [{ message: 'Forbidden', extensions: { code: 'FORBIDDEN' } }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    )
     const insert = pasteImages()
     await vi.waitFor(() => expect(noticesState.noticeTone).toBe('warning'))
     expect(noticesState.editorNotice).toBe(
@@ -219,10 +235,15 @@ describe('duplicating a page with image blocks', () => {
   // FR-IMAGE-023: the warning comes with the success notice, not before it
   // where the notice would hide it.
   it('warns after the success notice when a reference fails', async () => {
-    fetchMock.mockImplementation(async (url: string) =>
-      String(url).includes(OTHER)
-        ? new Response('', { status: 409 })
-        : new Response(null, { status: 204 }),
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
+      String(init.body ?? '').includes(OTHER)
+        ? new Response(
+            JSON.stringify({
+              errors: [{ message: 'Conflict', extensions: { code: 'CONFLICT' } }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        : graphqlOk(),
     )
     await duplicatePages([source])
     expect(noticesState.noticeTone).toBe('warning')

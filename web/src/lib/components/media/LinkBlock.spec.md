@@ -87,10 +87,10 @@ the linked site (DR-0047).
 - **FR-LINK-002** When a writer pastes a lone link anywhere else (into text,
   a heading, a checklist entry, or a table or property editor), the link
   shall be added as it is today (`FR-EDITOR-018`, `FR-PROP`), not as a block.
-- **FR-LINK-003** To ask for a preview, the page shall send the link to
-  `POST /api/link-previews` with the page as `document` (`FR-UNFURL-001`).
-  When the answer arrives and the block still holds the same link, the page
-  shall store the preview in the block, so every reader sees it.
+- **FR-LINK-003** To ask for a preview, the page shall send the link through
+  GraphQL `Mutation.previewLink` with the page as `documentId` (`FR-UNFURL-001`,
+  `FR-GRAPHQL-063`). When the answer arrives and the block still holds the same
+  link, the page shall store the preview in the block, so every reader sees it.
 - **FR-LINK-004** When there is no connection, the server answers anything but
   `200`, or the page is left before the answer arrives, the block shall keep
   its link without a preview, and nothing shall be shown as an error.

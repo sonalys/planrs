@@ -13,10 +13,6 @@ mod invitations;
 mod link_previews;
 mod oidc;
 mod plugins;
-/// Compatibility re-export for untouched plugin controller modules.
-mod roles {
-    pub(super) use super::groups::administrator;
-}
 pub mod router;
 mod session;
 mod setup;

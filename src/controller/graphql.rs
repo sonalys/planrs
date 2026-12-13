@@ -1,11 +1,34 @@
 //! The GraphQL schema and its HTTP endpoint.
 
-use super::access::{AccessPrincipal, document_access_by_id};
-use super::error::{ServiceError, client_message};
+use super::access::{AccessPrincipal, can_manage_workspace, document_access_by_id};
+use super::automations::document_automations_for_principal;
+use super::blobs::{BlobReferenceError, add_blob_reference_for_principal, from_another_origin};
+use super::error::{ApiOpError, ServiceError, client_message};
+use super::groups::{create_group_op, delete_group_op};
+use super::invitations::{
+    CreatedInvitationResult, archive_invitation_op, create_invitation_op, list_invitations_op,
+    revoke_invitation_op,
+};
+use super::link_previews::{LinkPreviewImageResult, LinkPreviewResult, preview_link_op};
+use super::plugins::{
+    add_plugin_index_op, admin_plugin_indexes_op, admin_plugin_logs_op, admin_plugin_store_op,
+    admin_plugins_op, clear_plugin_storage_op, inspect_plugin_op, inspect_plugin_update_op,
+    install_plugin_op, plugin_error, remove_plugin_index_op, remove_plugin_op,
+    restart_plugin_background_op, update_plugin_op, upgrade_plugin_op,
+};
 use super::router::AppState;
-use super::session::AuthenticatedUser;
+use super::session::{AuthenticatedUser, SessionHash};
+use super::themes::{
+    add_theme_index_op, admin_theme_indexes_op, admin_theme_store_op, admin_themes_op,
+    inspect_theme_op, inspect_theme_update_op, install_theme_op, remove_theme_index_op,
+    remove_theme_op, theme_error, update_theme_op, upgrade_theme_op,
+};
+use super::users::{create_user_op, delete_user_op, update_user_op};
 use crate::{
-    ports::repository::{DocumentId, DocumentSummary, RepositoryError, SubjectId, UserId},
+    ports::repository::{
+        AutomationSchedule, DocumentId, DocumentSummary, Invitation, RepositoryError, SubjectId,
+        UserId, UserSummary,
+    },
     services::{
         documents::{
             DocumentBatchOperation, apply_document_batch_service, clone_document_with_id_service,
@@ -13,22 +36,29 @@ use crate::{
             update_document_properties_service, validate_document_batch_size,
         },
         seed::WORKSPACE_FOLDER,
+        themes::{UpdateAppearanceRequest, UserAppearanceView},
         workspace::{ActivityPerson, ServerWorkspaceBackend, page_size, resolve_activity_person},
     },
 };
 use axum::{
     Json,
-    extract::{Extension, State},
-    http::StatusCode,
+    extract::{Extension, State, rejection::JsonRejection},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use juniper::{EmptySubscription, FieldResult, GraphQLObject, RootNode, Variables, graphql_object};
 use opentelemetry::trace::Status as OtelStatus;
 use planrs_api::graphql::{
-    AccessRelation as GraphqlAccessRelation, Document as GraphqlDocument,
-    DocumentPage as GraphqlDocumentPage, UploadedBlob as GraphqlUploadedBlob,
-    UploadedBlobPage as GraphqlUploadedBlobPage,
+    AccessRelation as GraphqlAccessRelation, ActivityPerson as GraphqlActivityPerson,
+    DirectoryUser as GraphqlDirectoryUser, Document as GraphqlDocument,
+    DocumentActivity as GraphqlDocumentActivity,
+    DocumentAutomationStatus as GraphqlDocumentAutomationStatus,
+    DocumentPage as GraphqlDocumentPage, GroupSummary as GraphqlGroupSummary,
+    PluginCatalog as GraphqlPluginCatalog, ThemeCatalog as GraphqlThemeCatalog,
+    UploadedBlob as GraphqlUploadedBlob, UploadedBlobPage as GraphqlUploadedBlobPage,
+    UserActivityEntry as GraphqlUserActivityEntry, UserActivityPage as GraphqlUserActivityPage,
+    UserAppearance as GraphqlUserAppearance,
 };
 use planrs_api::{
     AccessRelation as ApiAccessRelation, DeleteRelationInput, DocumentFilter,
@@ -51,6 +81,9 @@ enum GraphqlErrorCode {
     BadRequest,
     Forbidden,
     NotFound,
+    Conflict,
+    UnprocessableEntity,
+    PluginsOff,
     /// The server could not do it; the same request may succeed later.
     Internal,
 }
@@ -61,8 +94,53 @@ impl GraphqlErrorCode {
             Self::BadRequest => "BAD_REQUEST",
             Self::Forbidden => "FORBIDDEN",
             Self::NotFound => "NOT_FOUND",
+            Self::Conflict => "CONFLICT",
+            Self::UnprocessableEntity => "UNPROCESSABLE_ENTITY",
+            Self::PluginsOff => "PLUGINS_OFF",
             Self::Internal => "INTERNAL",
         }
+    }
+}
+
+fn graphql_problems_error(
+    message: String,
+    code: GraphqlErrorCode,
+    problems: Vec<(String, String)>,
+) -> juniper::FieldError {
+    let problem_values = problems
+        .into_iter()
+        .map(|(field, message)| {
+            let mut entry = juniper::Object::with_capacity(2);
+            entry.add_field("field", juniper::Value::scalar(field));
+            entry.add_field("message", juniper::Value::scalar(message));
+            juniper::Value::Object(entry)
+        })
+        .collect::<Vec<_>>();
+    let mut extensions = juniper::Object::with_capacity(2);
+    extensions.add_field("code", juniper::Value::scalar(code.as_str().to_string()));
+    extensions.add_field("problems", juniper::Value::List(problem_values));
+    juniper::FieldError::new(message, juniper::Value::Object(extensions))
+}
+
+fn graphql_op_error(error: ApiOpError) -> juniper::FieldError {
+    match error {
+        ApiOpError::BadRequest(message) => {
+            graphql_field_error(message, GraphqlErrorCode::BadRequest)
+        }
+        ApiOpError::Forbidden(message) => graphql_field_error(message, GraphqlErrorCode::Forbidden),
+        ApiOpError::NotFound(message) => graphql_field_error(message, GraphqlErrorCode::NotFound),
+        ApiOpError::Conflict(message) => graphql_field_error(message, GraphqlErrorCode::Conflict),
+        ApiOpError::UnprocessableEntity(message) => {
+            graphql_field_error(message, GraphqlErrorCode::UnprocessableEntity)
+        }
+        ApiOpError::PluginsOff => graphql_field_error(
+            "Plugins are turned off on this server.",
+            GraphqlErrorCode::PluginsOff,
+        ),
+        ApiOpError::Problems { message, problems } => {
+            graphql_problems_error(message, GraphqlErrorCode::UnprocessableEntity, problems)
+        }
+        ApiOpError::Internal(message) => graphql_field_error(message, GraphqlErrorCode::Internal),
     }
 }
 
@@ -85,20 +163,37 @@ fn graphql_service_error(error: ServiceError) -> juniper::FieldError {
     graphql_field_error(error.message(), code)
 }
 
-#[derive(GraphQLObject)]
-struct GraphqlActivityPerson {
-    id: String,
-    username: Option<String>,
+fn graphql_appearance(view: UserAppearanceView) -> GraphqlUserAppearance {
+    GraphqlUserAppearance {
+        theme_selection: view.theme_selection.as_str().to_string(),
+        theme_installation_id: view.theme_installation_id.map(|id| id.to_string()),
+        theme_options_json: serde_json::to_string(&view.theme_options)
+            .unwrap_or_else(|_| "{}".to_string()),
+        custom_theme_json: view
+            .custom_theme
+            .and_then(|manifest| serde_json::to_string(&manifest).ok()),
+    }
 }
 
-#[derive(GraphQLObject)]
-struct GraphqlDocumentActivity {
-    author: Option<GraphqlActivityPerson>,
-    author_at: Option<String>,
-    last_editor: Option<GraphqlActivityPerson>,
-    last_editor_at: Option<String>,
-    deleted_by: Option<GraphqlActivityPerson>,
-    deleted_at: Option<String>,
+fn format_utc(value: chrono::DateTime<chrono::Utc>) -> String {
+    value.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
+}
+
+fn graphql_automation_status(schedule: AutomationSchedule) -> GraphqlDocumentAutomationStatus {
+    GraphqlDocumentAutomationStatus {
+        automation: schedule.automation,
+        every_minutes: schedule
+            .every_minutes
+            .map(|value| i32::try_from(value).unwrap_or(i32::MAX)),
+        next_run_at: schedule.next_run_at.map(format_utc),
+        schedule_error: schedule.schedule_error,
+        anchor_at: schedule.anchor_at.map(format_utc),
+        last_run_at: schedule.last_run_at.map(format_utc),
+        last_result_json: schedule
+            .last_result
+            .and_then(|value| serde_json::to_string(&value).ok()),
+        plugin_triggers: schedule.plugin_triggers,
+    }
 }
 
 #[derive(GraphQLObject)]
@@ -112,19 +207,6 @@ struct GraphqlDocumentEvent {
 #[derive(GraphQLObject)]
 struct GraphqlDocumentEventPage {
     items: Vec<GraphqlDocumentEvent>,
-    next_cursor: Option<String>,
-}
-
-#[derive(GraphQLObject)]
-struct GraphqlUserActivityEntry {
-    document: GraphqlDocument,
-    last_activity_at: String,
-    activity_count: i32,
-}
-
-#[derive(GraphQLObject)]
-struct GraphqlUserActivityPage {
-    items: Vec<GraphqlUserActivityEntry>,
     next_cursor: Option<String>,
 }
 
@@ -169,19 +251,103 @@ struct GraphqlUserInfo {
 }
 
 #[derive(GraphQLObject)]
-struct GraphqlDirectoryUser {
+struct GraphqlInvitation {
     id: String,
-    username: String,
     groups: Vec<String>,
-    first_name: Option<String>,
-    last_name: Option<String>,
-    avatar_url: Option<String>,
+    username: Option<String>,
+    username_pinned: bool,
+    created_by: String,
+    created_at: String,
+    expires_at: String,
+    used_at: Option<String>,
+    used_by: Option<String>,
+    revoked_at: Option<String>,
+    archived_at: Option<String>,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlCreatedInvitation {
+    invitation: GraphqlInvitation,
+    code: String,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlLinkPreviewImage {
+    id: String,
+    media_type: String,
+    size: i32,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlLinkPreview {
+    url: String,
+    title: String,
+    description: Option<String>,
+    site: String,
+    image: Option<GraphqlLinkPreviewImage>,
+}
+
+fn graphql_directory_user(user: UserSummary) -> GraphqlDirectoryUser {
+    GraphqlDirectoryUser {
+        id: user.id.to_string(),
+        username: user.username,
+        groups: user.groups,
+        first_name: user.profile.first_name,
+        last_name: user.profile.last_name,
+        avatar_url: user.profile.avatar_url,
+    }
+}
+
+fn graphql_invitation(invitation: Invitation) -> GraphqlInvitation {
+    GraphqlInvitation {
+        id: invitation.id.to_string(),
+        groups: invitation.groups,
+        username: invitation.username,
+        username_pinned: invitation.username_pinned,
+        created_by: invitation.created_by.to_string(),
+        created_at: invitation.created_at.to_rfc3339(),
+        expires_at: invitation.expires_at.to_rfc3339(),
+        used_at: invitation.used_at.map(|ts| ts.to_rfc3339()),
+        used_by: invitation.used_by.map(|id| id.to_string()),
+        revoked_at: invitation.revoked_at.map(|ts| ts.to_rfc3339()),
+        archived_at: invitation.archived_at.map(|ts| ts.to_rfc3339()),
+    }
+}
+
+fn graphql_created_invitation(created: CreatedInvitationResult) -> GraphqlCreatedInvitation {
+    GraphqlCreatedInvitation {
+        invitation: graphql_invitation(created.invitation),
+        code: created.code,
+    }
+}
+
+fn graphql_link_preview(preview: LinkPreviewResult) -> GraphqlLinkPreview {
+    GraphqlLinkPreview {
+        url: preview.url,
+        title: preview.title,
+        description: preview.description,
+        site: preview.site,
+        image: preview.image.map(
+            |LinkPreviewImageResult {
+                 id,
+                 media_type,
+                 size,
+             }| {
+                GraphqlLinkPreviewImage {
+                    id: id.to_string(),
+                    media_type,
+                    size: i32::try_from(size).unwrap_or(i32::MAX),
+                }
+            },
+        ),
+    }
 }
 
 pub(super) struct GraphqlContext {
     state: Arc<AppState>,
     principal: AccessPrincipal,
     user: Option<AuthenticatedUser>,
+    session_hash: Option<SessionHash>,
 }
 
 impl juniper::Context for GraphqlContext {}
@@ -312,6 +478,31 @@ impl GraphqlQuery {
                 GraphqlErrorCode::Forbidden,
             ));
         }
+        let is_admin = can_manage_workspace(&context.state, &context.principal)
+            .await
+            .map_err(graphql_repository_error)?;
+        if is_admin {
+            // FR-GRAPHQL-032 (DR-0111): workspace administrators see all live
+            // accounts (matching `GET /api/users`).
+            let users = context
+                .state
+                .dependencies
+                .user_repository
+                .list_users()
+                .await
+                .map_err(graphql_repository_error)?;
+            return Ok(users
+                .into_iter()
+                .map(|user| GraphqlDirectoryUser {
+                    id: user.id.to_string(),
+                    username: user.username,
+                    groups: user.groups,
+                    first_name: user.profile.first_name,
+                    last_name: user.profile.last_name,
+                    avatar_url: user.profile.avatar_url,
+                })
+                .collect());
+        }
         // Members of built-in `admin` reach the workspace (FR-ACCESS-005, DR-0094).
         let (users, member_ids) = tokio::try_join!(
             context.state.dependencies.user_repository.list_users(),
@@ -340,6 +531,180 @@ impl GraphqlQuery {
                 avatar_url: user.profile.avatar_url,
             })
             .collect())
+    }
+
+    /// Workspace groups visible to authenticated members (`FR-GRAPHQL-034`, DR-0111).
+    async fn groups(context: &GraphqlContext) -> FieldResult<Vec<GraphqlGroupSummary>> {
+        if context.user.is_none() {
+            return Err(graphql_field_error(
+                "Unauthorized",
+                GraphqlErrorCode::Forbidden,
+            ));
+        }
+        let groups = context
+            .state
+            .dependencies
+            .user_repository
+            .list_groups()
+            .await
+            .map_err(graphql_repository_error)?;
+        Ok(groups
+            .into_iter()
+            .map(|group| GraphqlGroupSummary {
+                name: group.name,
+                builtin: group.builtin,
+            })
+            .collect())
+    }
+
+    /// Enabled workspace themes (`FR-GRAPHQL-035`, `FR-THEME-020`, DR-0111).
+    /// Signed-in members receive all enabled themes; unauthenticated visitors
+    /// receive only the enabled workspace default theme (if any).
+    async fn theme_catalog(context: &GraphqlContext) -> FieldResult<GraphqlThemeCatalog> {
+        let Some(themes) = context.state.dependencies.themes.as_ref() else {
+            return Ok(GraphqlThemeCatalog {
+                workspace_default_id: None,
+                themes_json: "[]".to_string(),
+            });
+        };
+        let view = themes
+            .catalog(context.user.is_some())
+            .await
+            .map_err(|error| graphql_op_error(theme_error(error)))?;
+        Ok(GraphqlThemeCatalog {
+            workspace_default_id: view.workspace_default_id.map(|id| id.to_string()),
+            themes_json: serde_json::to_string(&view.themes).unwrap_or_else(|_| "[]".to_string()),
+        })
+    }
+
+    /// Signed-in member's synced appearance preferences (`FR-GRAPHQL-036`, `FR-THEME-021`, DR-0111).
+    async fn my_appearance(context: &GraphqlContext) -> FieldResult<GraphqlUserAppearance> {
+        let Some(user) = context.user.as_ref() else {
+            return Err(graphql_field_error(
+                "Unauthorized",
+                GraphqlErrorCode::Forbidden,
+            ));
+        };
+        let Some(themes) = context.state.dependencies.themes.as_ref() else {
+            return Err(graphql_not_found());
+        };
+        themes
+            .user_appearance(*user.user_id)
+            .await
+            .map(graphql_appearance)
+            .map_err(|error| graphql_op_error(theme_error(error)))
+    }
+
+    /// Enabled member plugin catalog (`FR-GRAPHQL-037`, `FR-PLUGIN-070`, `FR-PLUGIN-108`, DR-0111).
+    async fn plugin_catalog(context: &GraphqlContext) -> FieldResult<GraphqlPluginCatalog> {
+        if context.user.is_none() {
+            return Err(graphql_field_error(
+                "Unauthorized",
+                GraphqlErrorCode::Forbidden,
+            ));
+        }
+        let Some(plugins) = context.state.dependencies.plugins.as_ref() else {
+            return Ok(GraphqlPluginCatalog {
+                plugins_json: "[]".to_string(),
+            });
+        };
+        let catalog = plugins
+            .catalog_from_db()
+            .await
+            .map_err(|error| graphql_op_error(plugin_error(error)))?;
+        Ok(GraphqlPluginCatalog {
+            plugins_json: serde_json::to_string(&catalog.plugins)
+                .unwrap_or_else(|_| "[]".to_string()),
+        })
+    }
+
+    /// Scheduled automation statuses for a readable document (`FR-GRAPHQL-038`, `FR-AUTO-025`, `FR-AUTO-307`, `FR-AUTO-311`).
+    async fn document_automations(
+        context: &GraphqlContext,
+        id: String,
+    ) -> FieldResult<Vec<GraphqlDocumentAutomationStatus>> {
+        let document_id = graphql_document_id(&id)?;
+        document_automations_for_principal(&context.state, &context.principal, document_id)
+            .await
+            .map(|schedules| {
+                schedules
+                    .into_iter()
+                    .map(graphql_automation_status)
+                    .collect()
+            })
+            .map_err(graphql_service_error)
+    }
+
+    /// Workspace administrator invitation list (`FR-GRAPHQL-062`, `FR-MEMBER-002`, DR-0111).
+    async fn invitations(context: &GraphqlContext) -> FieldResult<Vec<GraphqlInvitation>> {
+        list_invitations_op(&context.state, context.user.as_ref())
+            .await
+            .map(|items| items.into_iter().map(graphql_invitation).collect())
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator plugin installations list (`FR-GRAPHQL-064`, `FR-PLUGIN-023`, DR-0111).
+    async fn admin_plugins(context: &GraphqlContext) -> FieldResult<String> {
+        admin_plugins_op(&context.state, context.user.as_ref())
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator plugin store indexes (`FR-GRAPHQL-064`, `FR-PLUGIN-002`, DR-0111).
+    async fn admin_plugin_indexes(context: &GraphqlContext) -> FieldResult<String> {
+        admin_plugin_indexes_op(&context.state, context.user.as_ref())
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator plugin store catalog and update check (`FR-GRAPHQL-064`, `FR-PLUGIN-004`, DR-0111).
+    async fn admin_plugin_store(context: &GraphqlContext) -> FieldResult<String> {
+        admin_plugin_store_op(&context.state, context.user.as_ref())
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator plugin log page (`FR-GRAPHQL-064`, `FR-PLUGIN-064`, DR-0111).
+    async fn admin_plugin_logs(
+        context: &GraphqlContext,
+        id: String,
+        after: Option<String>,
+        before: Option<String>,
+        level: Option<String>,
+        limit: Option<i32>,
+    ) -> FieldResult<String> {
+        admin_plugin_logs_op(
+            &context.state,
+            context.user.as_ref(),
+            &id,
+            after.as_deref(),
+            before.as_deref(),
+            level.as_deref(),
+            limit,
+        )
+        .await
+        .map_err(graphql_op_error)
+    }
+
+    /// Administrator workspace theme installations (`FR-GRAPHQL-065`, `FR-THEME-016`, DR-0111).
+    async fn admin_themes(context: &GraphqlContext) -> FieldResult<String> {
+        admin_themes_op(&context.state, context.user.as_ref())
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator theme store index sources (`FR-GRAPHQL-065`, `FR-THEME-011`, DR-0111).
+    async fn admin_theme_indexes(context: &GraphqlContext) -> FieldResult<String> {
+        admin_theme_indexes_op(&context.state, context.user.as_ref())
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator theme store listings and updates (`FR-GRAPHQL-065`, `FR-THEME-012`, DR-0111).
+    async fn admin_theme_store(context: &GraphqlContext) -> FieldResult<String> {
+        admin_theme_store_op(&context.state, context.user.as_ref())
+            .await
+            .map_err(graphql_op_error)
     }
 
     async fn documents(
@@ -944,6 +1309,324 @@ impl GraphqlMutation {
         }
         outcome
     }
+
+    /// Updates the signed-in member's synced appearance preferences (`FR-GRAPHQL-036`, `FR-THEME-021`, DR-0111).
+    async fn update_my_appearance(
+        context: &GraphqlContext,
+        patch_json: String,
+    ) -> FieldResult<GraphqlUserAppearance> {
+        let Some(user) = context.user.as_ref() else {
+            return Err(graphql_field_error(
+                "Unauthorized",
+                GraphqlErrorCode::Forbidden,
+            ));
+        };
+        let Some(themes) = context.state.dependencies.themes.as_ref() else {
+            return Err(graphql_not_found());
+        };
+        let request: UpdateAppearanceRequest = serde_json::from_str(&patch_json)
+            .map_err(|error| graphql_message(format!("Invalid appearance patch JSON: {error}")))?;
+        themes
+            .update_user_appearance(*user.user_id, request)
+            .await
+            .map(graphql_appearance)
+            .map_err(|error| graphql_op_error(theme_error(error)))
+    }
+
+    /// Registers `document_id` as a referrer of `blob_id` (`FR-GRAPHQL-057`, `FR-BLOB-015`, `FR-BLOB-016`, `FR-BLOB-041`).
+    async fn add_blob_reference(
+        context: &GraphqlContext,
+        blob_id: String,
+        document_id: String,
+    ) -> FieldResult<bool> {
+        if context.user.is_none() {
+            return Err(graphql_field_error(
+                "Unauthorized",
+                GraphqlErrorCode::Forbidden,
+            ));
+        }
+        match add_blob_reference_for_principal(
+            &context.state,
+            &context.principal,
+            &blob_id,
+            &document_id,
+        )
+        .await
+        {
+            Ok(()) => Ok(true),
+            Err(BlobReferenceError::Conflict(message)) => {
+                Err(graphql_field_error(message, GraphqlErrorCode::Conflict))
+            }
+            Err(BlobReferenceError::Service(error)) => Err(graphql_service_error(error)),
+        }
+    }
+
+    /// Administrator: create a user account (`FR-GRAPHQL-061`, DR-0111).
+    async fn create_user(
+        context: &GraphqlContext,
+        username: String,
+        password: String,
+        groups: Option<Vec<String>>,
+    ) -> FieldResult<GraphqlDirectoryUser> {
+        create_user_op(
+            &context.state,
+            context.user.as_ref(),
+            username,
+            password,
+            groups,
+        )
+        .await
+        .map(graphql_directory_user)
+        .map_err(graphql_op_error)
+    }
+
+    /// Self or administrator: update username, password, or groups (`FR-GRAPHQL-061`, `FR-MEMBER-012`, DR-0111).
+    async fn update_user(
+        context: &GraphqlContext,
+        id: String,
+        username: Option<String>,
+        password: Option<String>,
+        groups: Option<Vec<String>>,
+    ) -> FieldResult<GraphqlDirectoryUser> {
+        update_user_op(
+            &context.state,
+            context.user.as_ref(),
+            context.session_hash.as_ref(),
+            &id,
+            username,
+            password,
+            groups,
+        )
+        .await
+        .map(graphql_directory_user)
+        .map_err(graphql_op_error)
+    }
+
+    /// Administrator: soft-delete a user account (`FR-GRAPHQL-061`, `FR-MEMBER-005`–`007`, DR-0111).
+    async fn delete_user(context: &GraphqlContext, id: String) -> FieldResult<bool> {
+        delete_user_op(&context.state, context.user.as_ref(), &id)
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator: create a custom workspace group (`FR-GRAPHQL-061`, `FR-MEMBER-008`, DR-0111).
+    async fn create_group(
+        context: &GraphqlContext,
+        name: String,
+    ) -> FieldResult<GraphqlGroupSummary> {
+        create_group_op(&context.state, context.user.as_ref(), name)
+            .await
+            .map(|group| GraphqlGroupSummary {
+                name: group.name,
+                builtin: group.builtin,
+            })
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator: delete an unused custom workspace group (`FR-GRAPHQL-061`, `FR-MEMBER-010`, DR-0111).
+    async fn delete_group(context: &GraphqlContext, name: String) -> FieldResult<bool> {
+        delete_group_op(&context.state, context.user.as_ref(), name)
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator: create an invitation link (`FR-GRAPHQL-062`, `FR-MEMBER-002`, DR-0111).
+    async fn create_invitation(
+        context: &GraphqlContext,
+        groups: Option<Vec<String>>,
+        username: Option<String>,
+        pin_username: Option<bool>,
+    ) -> FieldResult<GraphqlCreatedInvitation> {
+        create_invitation_op(
+            &context.state,
+            context.user.as_ref(),
+            groups,
+            username,
+            pin_username.unwrap_or(false),
+        )
+        .await
+        .map(graphql_created_invitation)
+        .map_err(graphql_op_error)
+    }
+
+    /// Administrator: revoke an active invitation (`FR-GRAPHQL-062`, `FR-MEMBER-004`, DR-0111).
+    async fn revoke_invitation(context: &GraphqlContext, id: String) -> FieldResult<bool> {
+        revoke_invitation_op(&context.state, context.user.as_ref(), &id)
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator: archive an invitation (`FR-GRAPHQL-062`, `FR-MEMBER-004`, DR-0111).
+    async fn archive_invitation(context: &GraphqlContext, id: String) -> FieldResult<bool> {
+        archive_invitation_op(&context.state, context.user.as_ref(), &id)
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Member: fetch a link preview and store its thumbnail blob (`FR-GRAPHQL-063`, `FR-UNFURL-001`, DR-0111).
+    async fn preview_link(
+        context: &GraphqlContext,
+        document_id: String,
+        url: String,
+    ) -> FieldResult<GraphqlLinkPreview> {
+        preview_link_op(&context.state, context.user.as_ref(), &document_id, &url)
+            .await
+            .map(graphql_link_preview)
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator: add a plugin store index (`FR-GRAPHQL-064`, `FR-PLUGIN-002`, DR-0111).
+    async fn add_plugin_index(context: &GraphqlContext, input_json: String) -> FieldResult<String> {
+        add_plugin_index_op(&context.state, context.user.as_ref(), &input_json)
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator: remove a plugin store index (`FR-GRAPHQL-064`, `FR-PLUGIN-005`, DR-0111).
+    async fn remove_plugin_index(context: &GraphqlContext, id: String) -> FieldResult<bool> {
+        remove_plugin_index_op(&context.state, context.user.as_ref(), &id)
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator: inspect a candidate plugin version (`FR-GRAPHQL-064`, `FR-PLUGIN-010`, DR-0111).
+    async fn inspect_plugin(context: &GraphqlContext, input_json: String) -> FieldResult<String> {
+        inspect_plugin_op(&context.state, context.user.as_ref(), &input_json)
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator: install a plugin (`FR-GRAPHQL-064`, `FR-PLUGIN-015`, DR-0111).
+    async fn install_plugin(context: &GraphqlContext, input_json: String) -> FieldResult<String> {
+        install_plugin_op(&context.state, context.user.as_ref(), &input_json)
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator: update a plugin installation (`FR-GRAPHQL-064`, `FR-PLUGIN-018`, DR-0111).
+    async fn update_plugin(
+        context: &GraphqlContext,
+        id: String,
+        patch_json: String,
+    ) -> FieldResult<String> {
+        update_plugin_op(&context.state, context.user.as_ref(), &id, &patch_json)
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator: remove a plugin installation (`FR-GRAPHQL-064`, `FR-PLUGIN-017`, DR-0111).
+    async fn remove_plugin(context: &GraphqlContext, id: String) -> FieldResult<bool> {
+        remove_plugin_op(&context.state, context.user.as_ref(), &id)
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator: inspect a candidate plugin update (`FR-GRAPHQL-064`, `FR-PLUGIN-083`, DR-0111).
+    async fn inspect_plugin_update(
+        context: &GraphqlContext,
+        id: String,
+        input_json: String,
+    ) -> FieldResult<String> {
+        inspect_plugin_update_op(&context.state, context.user.as_ref(), &id, &input_json)
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator: upgrade a plugin installation (`FR-GRAPHQL-064`, `FR-PLUGIN-083`, DR-0111).
+    async fn upgrade_plugin(
+        context: &GraphqlContext,
+        id: String,
+        input_json: String,
+    ) -> FieldResult<String> {
+        upgrade_plugin_op(&context.state, context.user.as_ref(), &id, &input_json)
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator: restart a plugin's background activity (`FR-GRAPHQL-064`, `FR-PLUGIN-096`, DR-0111).
+    async fn restart_plugin_background(
+        context: &GraphqlContext,
+        id: String,
+    ) -> FieldResult<String> {
+        restart_plugin_background_op(&context.state, context.user.as_ref(), &id)
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator: clear a plugin's storage (`FR-GRAPHQL-064`, `FR-PLUGIN-058`, DR-0111).
+    async fn clear_plugin_storage(context: &GraphqlContext, id: String) -> FieldResult<bool> {
+        clear_plugin_storage_op(&context.state, context.user.as_ref(), &id)
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator: add a theme store index (`FR-GRAPHQL-065`, `FR-THEME-011`, DR-0111).
+    async fn add_theme_index(context: &GraphqlContext, url: String) -> FieldResult<String> {
+        add_theme_index_op(&context.state, context.user.as_ref(), url)
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator: remove a theme store index (`FR-GRAPHQL-065`, `FR-THEME-011`, DR-0111).
+    async fn remove_theme_index(context: &GraphqlContext, id: String) -> FieldResult<bool> {
+        remove_theme_index_op(&context.state, context.user.as_ref(), &id)
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator: inspect a candidate theme version (`FR-GRAPHQL-065`, `FR-THEME-013`, DR-0111).
+    async fn inspect_theme(context: &GraphqlContext, input_json: String) -> FieldResult<String> {
+        inspect_theme_op(&context.state, context.user.as_ref(), &input_json)
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator: install a workspace theme (`FR-GRAPHQL-065`, `FR-THEME-013`, `FR-THEME-014`, DR-0111).
+    async fn install_theme(context: &GraphqlContext, input_json: String) -> FieldResult<String> {
+        install_theme_op(&context.state, context.user.as_ref(), &input_json)
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator: update a workspace theme (`FR-GRAPHQL-065`, `FR-THEME-016`, DR-0111).
+    async fn update_theme(
+        context: &GraphqlContext,
+        id: String,
+        patch_json: String,
+    ) -> FieldResult<String> {
+        update_theme_op(&context.state, context.user.as_ref(), &id, &patch_json)
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator: remove a workspace theme (`FR-GRAPHQL-065`, `FR-THEME-016`, DR-0111).
+    async fn remove_theme(context: &GraphqlContext, id: String) -> FieldResult<bool> {
+        remove_theme_op(&context.state, context.user.as_ref(), &id)
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator: inspect a candidate theme update (`FR-GRAPHQL-065`, `FR-THEME-015`, DR-0111).
+    async fn inspect_theme_update(
+        context: &GraphqlContext,
+        id: String,
+        input_json: String,
+    ) -> FieldResult<String> {
+        inspect_theme_update_op(&context.state, context.user.as_ref(), &id, &input_json)
+            .await
+            .map_err(graphql_op_error)
+    }
+
+    /// Administrator: upgrade a workspace theme (`FR-GRAPHQL-065`, `FR-THEME-015`, DR-0111).
+    async fn upgrade_theme(
+        context: &GraphqlContext,
+        id: String,
+        input_json: String,
+    ) -> FieldResult<String> {
+        upgrade_theme_op(&context.state, context.user.as_ref(), &id, &input_json)
+            .await
+            .map_err(graphql_op_error)
+    }
 }
 
 type GraphqlSchema = RootNode<GraphqlQuery, GraphqlMutation, EmptySubscription<GraphqlContext>>;
@@ -1053,9 +1736,38 @@ fn first_selection_name(input: &str) -> Option<&str> {
         graphql.errors.count = tracing::field::Empty,
     )
 )]
-pub(super) async fn execute_graphql(
+pub(super) async fn execute_graphql_http(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<AuthenticatedUser>>,
+    session_hash: Option<Extension<SessionHash>>,
+    headers: HeaderMap,
+    payload: Result<Json<GraphqlRequest>, JsonRejection>,
+) -> Response {
+    // FR-GRAPHQL-066, FR-BLOB-017, FR-UNFURL-004: refuse cross-origin browser
+    // requests before inspecting the body or executing any GraphQL resolver.
+    if from_another_origin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let request = match payload {
+        Ok(request) => request,
+        Err(rejection) => return rejection.into_response(),
+    };
+    execute_graphql_with_session(State(state), user, session_hash, request).await
+}
+
+#[cfg(test)]
+pub(super) async fn execute_graphql(
+    state: State<Arc<AppState>>,
+    user: Option<Extension<AuthenticatedUser>>,
+    request: Json<GraphqlRequest>,
+) -> Response {
+    execute_graphql_with_session(state, user, None, request).await
+}
+
+pub(super) async fn execute_graphql_with_session(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<AuthenticatedUser>>,
+    session_hash: Option<Extension<SessionHash>>,
     Json(request): Json<GraphqlRequest>,
 ) -> Response {
     let span = tracing::Span::current();
@@ -1064,10 +1776,12 @@ pub(super) async fn execute_graphql(
 
     let principal = AccessPrincipal::from_extension(user.as_ref()).with_relations_memo();
     let user = user.map(|Extension(user)| user);
+    let session_hash = session_hash.map(|Extension(hash)| hash);
     let context = GraphqlContext {
         state,
         principal,
         user,
+        session_hash,
     };
     let variables: Variables = match request.variables {
         Some(value) => match serde_json::from_value(value) {

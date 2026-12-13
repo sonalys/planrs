@@ -127,25 +127,266 @@ impl Workspace {
         token: Option<&str>,
         body: Option<Value>,
     ) -> Answer {
-        let mut request = Request::builder().method(method).uri(uri);
+        let (path, query_str) = uri.split_once('?').unwrap_or((uri, ""));
+        let body_json = body.unwrap_or_else(|| json!({})).to_string();
+        let (gql_query, variables, field, ok_status, is_catalog) = match (method, path) {
+            (Method::GET, "/api/plugins/catalog") => (
+                "query { pluginCatalog { pluginsJson } }".to_string(),
+                json!({}),
+                "pluginCatalog",
+                StatusCode::OK,
+                true,
+            ),
+            (Method::GET, "/api/admin/plugins") => (
+                "query { adminPlugins }".to_string(),
+                json!({}),
+                "adminPlugins",
+                StatusCode::OK,
+                false,
+            ),
+            (Method::POST, "/api/admin/plugins") => (
+                "mutation($inputJson: String!) { installPlugin(inputJson: $inputJson) }"
+                    .to_string(),
+                json!({ "inputJson": body_json }),
+                "installPlugin",
+                StatusCode::CREATED,
+                false,
+            ),
+            (Method::GET, "/api/admin/plugins/indexes") => (
+                "query { adminPluginIndexes }".to_string(),
+                json!({}),
+                "adminPluginIndexes",
+                StatusCode::OK,
+                false,
+            ),
+            (Method::POST, "/api/admin/plugins/indexes") => (
+                "mutation($inputJson: String!) { addPluginIndex(inputJson: $inputJson) }"
+                    .to_string(),
+                json!({ "inputJson": body_json }),
+                "addPluginIndex",
+                StatusCode::CREATED,
+                false,
+            ),
+            (Method::GET, "/api/admin/plugins/store") => (
+                "query { adminPluginStore }".to_string(),
+                json!({}),
+                "adminPluginStore",
+                StatusCode::OK,
+                false,
+            ),
+            (Method::POST, "/api/admin/plugins/inspect") => (
+                "mutation($inputJson: String!) { inspectPlugin(inputJson: $inputJson) }"
+                    .to_string(),
+                json!({ "inputJson": body_json }),
+                "inspectPlugin",
+                StatusCode::OK,
+                false,
+            ),
+            (Method::DELETE, p) if p.starts_with("/api/admin/plugins/indexes/") => {
+                let id = p.trim_start_matches("/api/admin/plugins/indexes/");
+                (
+                    "mutation($id: String!) { removePluginIndex(id: $id) }".to_string(),
+                    json!({ "id": id }),
+                    "removePluginIndex",
+                    StatusCode::NO_CONTENT,
+                    false,
+                )
+            }
+            (Method::GET, p) if p.starts_with("/api/admin/plugins/") && p.ends_with("/logs") => {
+                let id = p
+                    .trim_start_matches("/api/admin/plugins/")
+                    .trim_end_matches("/logs");
+                let mut vars = serde_json::Map::from_iter([("id".to_string(), json!(id))]);
+                for pair in query_str.split('&').filter(|s| !s.is_empty()) {
+                    if let Some((k, v)) = pair.split_once('=') {
+                        match k {
+                            "after" | "before" | "level" => {
+                                vars.insert(k.to_string(), json!(v));
+                            }
+                            "limit" => {
+                                if let Ok(n) = v.parse::<i32>() {
+                                    vars.insert("limit".to_string(), json!(n));
+                                } else {
+                                    vars.insert("limit".to_string(), json!(-1));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                (
+                    "query($id: String!, $after: String, $before: String, $level: String, $limit: Int) { adminPluginLogs(id: $id, after: $after, before: $before, level: $level, limit: $limit) }".to_string(),
+                    Value::Object(vars),
+                    "adminPluginLogs",
+                    StatusCode::OK,
+                    false,
+                )
+            }
+            (Method::POST, p)
+                if p.starts_with("/api/admin/plugins/") && p.ends_with("/inspect-update") =>
+            {
+                let id = p
+                    .trim_start_matches("/api/admin/plugins/")
+                    .trim_end_matches("/inspect-update");
+                (
+                    "mutation($id: String!, $inputJson: String!) { inspectPluginUpdate(id: $id, inputJson: $inputJson) }".to_string(),
+                    json!({ "id": id, "inputJson": body_json }),
+                    "inspectPluginUpdate",
+                    StatusCode::OK,
+                    false,
+                )
+            }
+            (Method::POST, p)
+                if p.starts_with("/api/admin/plugins/") && p.ends_with("/upgrade") =>
+            {
+                let id = p
+                    .trim_start_matches("/api/admin/plugins/")
+                    .trim_end_matches("/upgrade");
+                (
+                    "mutation($id: String!, $inputJson: String!) { upgradePlugin(id: $id, inputJson: $inputJson) }".to_string(),
+                    json!({ "id": id, "inputJson": body_json }),
+                    "upgradePlugin",
+                    StatusCode::OK,
+                    false,
+                )
+            }
+            (Method::POST, p)
+                if p.starts_with("/api/admin/plugins/") && p.ends_with("/background/restart") =>
+            {
+                let id = p
+                    .trim_start_matches("/api/admin/plugins/")
+                    .trim_end_matches("/background/restart");
+                (
+                    "mutation($id: String!) { restartPluginBackground(id: $id) }".to_string(),
+                    json!({ "id": id }),
+                    "restartPluginBackground",
+                    StatusCode::OK,
+                    false,
+                )
+            }
+            (Method::DELETE, p)
+                if p.starts_with("/api/admin/plugins/") && p.ends_with("/storage") =>
+            {
+                let id = p
+                    .trim_start_matches("/api/admin/plugins/")
+                    .trim_end_matches("/storage");
+                (
+                    "mutation($id: String!) { clearPluginStorage(id: $id) }".to_string(),
+                    json!({ "id": id }),
+                    "clearPluginStorage",
+                    StatusCode::NO_CONTENT,
+                    false,
+                )
+            }
+            (Method::PATCH, p) if p.starts_with("/api/admin/plugins/") => {
+                let id = p.trim_start_matches("/api/admin/plugins/");
+                (
+                    "mutation($id: String!, $patchJson: String!) { updatePlugin(id: $id, patchJson: $patchJson) }".to_string(),
+                    json!({ "id": id, "patchJson": body_json }),
+                    "updatePlugin",
+                    StatusCode::OK,
+                    false,
+                )
+            }
+            (Method::DELETE, p) if p.starts_with("/api/admin/plugins/") => {
+                let id = p.trim_start_matches("/api/admin/plugins/");
+                (
+                    "mutation($id: String!) { removePlugin(id: $id) }".to_string(),
+                    json!({ "id": id }),
+                    "removePlugin",
+                    StatusCode::NO_CONTENT,
+                    false,
+                )
+            }
+            (method, other) => panic!("unmapped plugin test route: {method} {other}"),
+        };
+        let payload = json!({ "query": gql_query, "variables": variables });
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/graphql")
+            .header(CONTENT_TYPE, "application/json");
         if let Some(token) = token {
             request = request.header(COOKIE, format!("session={token}"));
         }
-        let body = match body {
-            Some(body) => {
-                request = request.header(CONTENT_TYPE, "application/json");
-                Body::from(body.to_string())
-            }
-            None => Body::empty(),
-        };
-        let response = tower::ServiceExt::oneshot(self.app.clone(), request.body(body).unwrap())
-            .await
-            .unwrap();
-        let status = response.status();
+        let response = tower::ServiceExt::oneshot(
+            self.app.clone(),
+            request.body(Body::from(payload.to_string())).unwrap(),
+        )
+        .await
+        .unwrap();
+        let http_status = response.status();
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let text = String::from_utf8(bytes.to_vec()).unwrap();
-        self.bodies.lock().unwrap().push(text.clone());
-        Answer { status, text }
+        let raw_text = String::from_utf8(bytes.to_vec()).unwrap();
+        self.bodies.lock().unwrap().push(raw_text.clone());
+        if http_status != StatusCode::OK {
+            return Answer {
+                status: http_status,
+                text: raw_text,
+            };
+        }
+        let parsed: Value = serde_json::from_str(&raw_text).unwrap();
+        if let Some(errors) = parsed["errors"].as_array()
+            && !errors.is_empty()
+        {
+            let err = &errors[0];
+            let msg = err["message"].as_str().unwrap_or_default();
+            let code = err["extensions"]["code"].as_str();
+            if code == Some("PLUGINS_OFF") {
+                return Answer {
+                    status: StatusCode::NOT_FOUND,
+                    text: String::new(),
+                };
+            }
+            if let Some(problems) = err["extensions"].get("problems") {
+                return Answer {
+                    status: StatusCode::UNPROCESSABLE_ENTITY,
+                    text: json!({ "problems": problems }).to_string(),
+                };
+            }
+            let status = match code {
+                Some("BAD_REQUEST") => StatusCode::BAD_REQUEST,
+                Some("FORBIDDEN") => {
+                    if msg == "Unauthorized" {
+                        StatusCode::UNAUTHORIZED
+                    } else {
+                        StatusCode::FORBIDDEN
+                    }
+                }
+                Some("NOT_FOUND") => StatusCode::NOT_FOUND,
+                Some("UNPROCESSABLE_ENTITY") => StatusCode::UNPROCESSABLE_ENTITY,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            return Answer {
+                status,
+                text: json!({ "error": msg }).to_string(),
+            };
+        }
+        if ok_status == StatusCode::NO_CONTENT {
+            return Answer {
+                status: StatusCode::NO_CONTENT,
+                text: String::new(),
+            };
+        }
+        if is_catalog {
+            let plugins: Value = serde_json::from_str(
+                parsed["data"][field]["pluginsJson"]
+                    .as_str()
+                    .unwrap_or("[]"),
+            )
+            .unwrap();
+            return Answer {
+                status: ok_status,
+                text: json!({ "plugins": plugins }).to_string(),
+            };
+        }
+        let text = parsed["data"][field]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        Answer {
+            status: ok_status,
+            text,
+        }
     }
 
     async fn admin(&self, method: Method, uri: &str, body: Option<Value>) -> Answer {

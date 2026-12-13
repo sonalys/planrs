@@ -39,7 +39,7 @@ const PAGE = documentId('0190a000-0000-7000-8000-0000000000e1')
 const HREF = 'https://example.com/a'
 
 let blocks: PageSectionEntry[] = []
-let requests: Array<{ url: URL; body: unknown }> = []
+let requests: Array<{ url: URL; body: { query?: string; variables?: { documentId?: string; url?: string } } }> = []
 let held: Array<() => void> = []
 let holding = false
 const fetchFromNetwork = globalThis.fetch
@@ -47,10 +47,15 @@ const fetchFromNetwork = globalThis.fetch
 function answer(): Response {
   return new Response(
     JSON.stringify({
-      url: HREF,
-      title: 'Example article',
-      description: 'What the page says.',
-      site: 'Example',
+      data: {
+        previewLink: {
+          url: HREF,
+          title: 'Example article',
+          description: 'What the page says.',
+          site: 'Example',
+          image: null,
+        },
+      },
     }),
     { status: 200, headers: { 'Content-Type': 'application/json' } },
   )
@@ -72,10 +77,17 @@ beforeEach(() => {
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), location.href)
-      if (url.pathname !== '/api/link-previews') {
+      if (url.pathname !== '/api/graphql') {
         return fetchFromNetwork(input, init)
       }
-      requests.push({ url, body: JSON.parse(String(init?.body)) })
+      const parsed = JSON.parse(String(init?.body)) as {
+        query?: string
+        variables?: { documentId?: string; url?: string }
+      }
+      if (!parsed.query?.includes('previewLink')) {
+        return fetchFromNetwork(input, init)
+      }
+      requests.push({ url, body: parsed })
       if (holding) await new Promise<void>((resolve) => held.push(resolve))
       return answer()
     }),
@@ -242,8 +254,7 @@ describe('pasting a link', () => {
     })
     await waitFor(() => expect(card.getAttribute('aria-busy')).toBe('true'))
     expect(requests).toHaveLength(1)
-    expect(requests[0]?.url.searchParams.get('document')).toBe(PAGE)
-    expect(requests[0]?.body).toEqual({ url: HREF })
+    expect(requests[0]?.body.variables).toEqual({ documentId: PAGE, url: HREF })
     // Nothing follows the block: the caret stops right after it.
     await waitFor(() =>
       expect(document.activeElement?.getAttribute('data-block-end')).toBe(id),

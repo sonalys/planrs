@@ -16,11 +16,9 @@
     hasQueuedUpload,
     queuedImageStatus,
     readQueuedImage,
-    restoreMissingBlob as restoreMissingBlobForDocument,
     watchBlobQueue,
   } from '@/lib/api/blobQueue'
   import { blobUrl } from '@/lib/api/client'
-  import { shownImage } from '@/lib/editor/shownImages'
   import type { DocumentId } from '@/lib/models/ids'
   import { showError } from '@/lib/app/core/notices.svelte'
   import type {
@@ -312,14 +310,7 @@
   }}
   restoreMissingBlob={(id: DocumentId) => {
     const page = routingState.selectedId
-    return page
-      ? restoreMissingBlobForDocument(
-          id,
-          page,
-          workspace.deviceOwner(),
-          shownImage,
-        )
-      : Promise.resolve(false)
+    return page ? workspace.restoreMissingBlob(id, page) : Promise.resolve(false)
   }}
   onError={showError}
   {requestLinkBlockPreview}

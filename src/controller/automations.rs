@@ -13,26 +13,19 @@
 //! it lacks (`FR-AUTO-135`, `FR-AUTO-136`).
 
 use super::access::{AccessPrincipal, document_access_by_id};
-use super::blobs::service_error;
-use super::error::{INTERNAL_ERROR_MESSAGE, client_message, service_backend};
+use super::error::{INTERNAL_ERROR_MESSAGE, ServiceError, client_message, service_backend};
 use super::router::AppState;
-use super::session::AuthenticatedUser;
 use super::ws_session::{Persisted, publish_outcome};
 use crate::{
     crdt::{AutomationResult, AutomationRun},
     ports::repository::{
-        DocumentId, DueAutomation, RepositoryError, RepositoryResult, ScheduledRun, SubjectId,
+        AutomationSchedule, DocumentId, DueAutomation, RepositoryError, RepositoryResult,
+        ScheduledRun, SubjectId,
     },
     services::plugins::{
         CallContext, PluginBackgroundHandle, PluginBackgroundSupervisor, SupervisorConfig,
         TriggerDispatcher,
     },
-};
-use axum::{
-    Json,
-    extract::{Extension, Path, State},
-    http::StatusCode,
-    response::{IntoResponse, Response},
 };
 use chrono::{DateTime, Utc};
 use futures_util::{FutureExt as _, StreamExt as _, stream};
@@ -1283,33 +1276,25 @@ pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> Automatio
     }
 }
 
-/// `GET /api/documents/{id}/automations`: the scheduled automations the
-/// server runs for the document, with how their last run went, for whoever
-/// may read it (`FR-AUTO-025`). A document they cannot read looks missing.
-#[tracing::instrument(name = "http.list_automations", skip_all)]
-pub(super) async fn list_automations(
-    State(state): State<Arc<AppState>>,
-    user: Option<Extension<AuthenticatedUser>>,
-    Path(id): Path<String>,
-) -> Response {
-    let Ok(id) = DocumentId::parse(&id) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let principal = AccessPrincipal::from_extension(user.as_ref());
-    match document_access_by_id(&state, &principal, id).await {
+/// Scheduled-automation status query used by GraphQL
+/// `Query.documentAutomations` (`FR-AUTO-025`, `FR-AUTO-307`, `FR-AUTO-311`,
+/// `FR-GRAPHQL-038`).
+pub(super) async fn document_automations_for_principal(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    id: DocumentId,
+) -> Result<Vec<AutomationSchedule>, ServiceError> {
+    match document_access_by_id(state, principal, id).await {
         Ok(Some(access)) if access.can_read() => {}
-        Ok(_) => return StatusCode::NOT_FOUND.into_response(),
-        Err(error) => return service_error(service_backend(error)),
+        Ok(_) => return Err(ServiceError::NotFound),
+        Err(error) => return Err(service_backend(error)),
     }
-    let mut automations = match state
+    let mut automations = state
         .dependencies
         .document_repository
         .list_document_automations(id)
         .await
-    {
-        Ok(automations) => automations,
-        Err(error) => return service_error(service_backend(error)),
-    };
+        .map_err(service_backend)?;
     // FR-AUTO-307: fold unfired poll deadlines into `next_run_at` only when
     // the requester can read the referenced deadline source document.
     let mut readable_sources: HashMap<DocumentId, bool> = HashMap::from([(id, true)]);
@@ -1322,7 +1307,7 @@ pub(super) async fn list_automations(
                         cached
                     } else {
                         let ok = matches!(
-                            document_access_by_id(&state, &principal, src_id).await,
+                            document_access_by_id(state, principal, src_id).await,
                             Ok(Some(access)) if access.can_read()
                         );
                         readable_sources.insert(src_id, ok);
@@ -1339,5 +1324,5 @@ pub(super) async fn list_automations(
             }
         }
     }
-    Json(automations).into_response()
+    Ok(automations)
 }

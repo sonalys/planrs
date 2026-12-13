@@ -107,7 +107,9 @@ impl WorkspaceCore {
             Some(groups) => Principal::authenticated(groups),
             None => Principal::Public,
         };
-        let filtered = filter_documents(&documents, &offline_set);
+        let is_public = principal.is_public();
+        let was_authenticated = !self.principal.is_public();
+        let filtered = filter_documents(&documents, &offline_set, !is_public);
         // Drop local CRDT state for documents that disappeared from the
         // server projection (for example after the 30-day trash purge) or that
         // are no longer part of the offline set. Pending edits are stored
@@ -117,6 +119,21 @@ impl WorkspaceCore {
             .map(|document| document.id.to_string())
             .collect::<HashSet<_>>();
         self.documents.retain(|id, _| live_documents.contains(id));
+
+        if is_public {
+            // FR-THEME-020, FR-GRAPHQL-030, FR-GRAPHQL-034, FR-PLUGIN-070,
+            // FR-AUTO-025: public mode must never serve a prior authenticated
+            // principal's directories, preferences, plugin catalog, or private
+            // document metadata.
+            self.graphql
+                .clear_private_caches(was_authenticated, &live_documents)?;
+        } else {
+            let all_document_ids = documents
+                .iter()
+                .map(|document| document.id.to_string())
+                .collect::<HashSet<_>>();
+            self.graphql.prune_document_caches(&all_document_ids)?;
+        }
 
         let document_inputs = filtered
             .iter()
@@ -154,7 +171,6 @@ impl WorkspaceCore {
         self.graphql.replace_relations(relation_inputs)?;
 
         self.relations = relations;
-        let is_public = principal.is_public();
         self.principal = principal;
         self.offline_set = offline_set;
         let mut metas = Vec::with_capacity(filtered.len());
@@ -175,6 +191,7 @@ impl WorkspaceCore {
             ));
         }
         self.rebuild_access_from_metas(metas, trashed);
+        let _ = self.graphql.take_access_dirty();
         Ok(())
     }
 
@@ -204,8 +221,37 @@ impl WorkspaceCore {
         Ok(())
     }
 
-    pub fn execute(&self, query: &str, variables_json: &str) -> String {
-        self.graphql.execute(query, variables_json, None)
+    pub fn execute(&mut self, query: &str, variables_json: &str) -> String {
+        let output = self.graphql.execute(query, variables_json, None);
+        let (access_dirty, relations_dirty) = self.graphql.take_access_dirty();
+        if relations_dirty && let Ok(rows) = self.graphql.all_relations() {
+            // Keep any non-projected future relation kinds from `import_workspace`,
+            // while replacing projected rows with the mutated GraphQL table.
+            let unprojected: Vec<ApiAccessRelation> = self
+                .relations
+                .iter()
+                .filter(|relation| !projection_accepts(relation))
+                .cloned()
+                .collect();
+            let mut next = rows
+                .into_iter()
+                .filter_map(|row| {
+                    let subject_id = planrs_api::SubjectId::parse(&row.subject_id).ok()?;
+                    Some(ApiAccessRelation {
+                        subject_id,
+                        object_type: row.object_type,
+                        object_id: planrs_api::ObjectId::from(row.object_id),
+                        relation: row.relation,
+                    })
+                })
+                .collect::<Vec<_>>();
+            next.extend(unprojected);
+            self.relations = next;
+        }
+        if access_dirty {
+            let _ = self.rebuild_access();
+        }
+        output
     }
 
     pub fn apply_update(&mut self, document_id: &str, update: &[u8]) -> Result<bool, String> {
@@ -383,6 +429,7 @@ impl WorkspaceCore {
             metas.push(DocumentMeta::from_properties(id, &properties));
         }
         self.rebuild_access_from_metas(metas, trashed);
+        let _ = self.graphql.take_access_dirty();
         Ok(())
     }
 
@@ -463,9 +510,14 @@ fn projection_accepts(relation: &ApiAccessRelation) -> bool {
 fn filter_documents(
     documents: &[ApiDocumentSummary],
     offline_set: &[String],
+    keep_trashed: bool,
 ) -> Vec<ApiDocumentSummary> {
     if offline_set.is_empty() {
-        return documents.to_vec();
+        return documents
+            .iter()
+            .filter(|document| keep_trashed || document.deleted_at.is_none())
+            .cloned()
+            .collect();
     }
     let by_id = documents
         .iter()
@@ -475,6 +527,16 @@ fn filter_documents(
         .iter()
         .filter_map(|id| DocumentId::parse(id).ok())
         .collect::<HashSet<_>>();
+    // FR-SYNC-020, FR-REL-050 (DR-0111): keep trashed rows for authenticated
+    // principals regardless of the active rotating offline set so offline
+    // `documents(trashed: true)` queries paginate through `WorkspaceCore`.
+    if keep_trashed {
+        for document in documents {
+            if document.deleted_at.is_some() {
+                keep.insert(document.id);
+            }
+        }
+    }
     for id in offline_set {
         let Some(id) = DocumentId::parse(id).ok() else {
             continue;
@@ -502,7 +564,9 @@ fn filter_documents(
     }
     documents
         .iter()
-        .filter(|document| keep.contains(&document.id))
+        .filter(|document| {
+            keep.contains(&document.id) && (keep_trashed || document.deleted_at.is_none())
+        })
         .cloned()
         .collect()
 }
@@ -552,7 +616,7 @@ pub mod wasm {
         }
 
         #[wasm_bindgen(js_name = execute)]
-        pub fn execute(&self, query: &str, variables_json: &str) -> String {
+        pub fn execute(&mut self, query: &str, variables_json: &str) -> String {
             self.inner.execute(query, variables_json)
         }
 

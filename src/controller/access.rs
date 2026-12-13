@@ -9,11 +9,7 @@ use crate::{
         DocumentId, DocumentSummary, RepositoryError, RepositoryResult, SubjectId,
     },
 };
-use axum::{
-    extract::Extension,
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
+use axum::extract::Extension;
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex, PoisonError},
@@ -176,22 +172,6 @@ pub(crate) async fn can_manage_workspace(
             crate::auth::relation::ADMIN,
         )
         .await
-}
-
-pub(super) async fn workspace_admin_capability(
-    state: &AppState,
-    user: &AuthenticatedUser,
-) -> Result<bool, Box<Response>> {
-    let principal = AccessPrincipal::from_user(user);
-    can_manage_workspace(state, &principal)
-        .await
-        .map_err(|error| {
-            tracing::error!(
-                error = &error as &dyn std::error::Error,
-                "Failed to evaluate workspace capability"
-            );
-            Box::new(StatusCode::INTERNAL_SERVER_ERROR.into_response())
-        })
 }
 
 /// Evaluates `principal`'s access to a single `summary` by fetching only the

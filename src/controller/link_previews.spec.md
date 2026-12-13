@@ -60,27 +60,25 @@ anything but the public web.
 
 ### Request
 
-- **FR-UNFURL-001** When a member sends `POST /api/link-previews` with a
-  `document` query parameter and the JSON body `{ "url": <string> }`, the
-  server shall fetch the link and answer `200` with the preview as JSON:
-  `{ "url", "title", "description", "site", "image" }`, where `image` is
-  `null` or `{ "id", "media_type", "size" }` of the thumbnail's blob
-  document.
-- **FR-UNFURL-002** The server shall answer `401` to a request without a
-  session and fetch nothing.
-- **FR-UNFURL-003** The `document` shall be one the member can write: a
-  missing or malformed `document` gets `400`, a document the member can only
-  read gets `403`, and one that does not exist or that they cannot read gets
-  `404`. The server shall decide this before it fetches anything, and check it
-  again before it creates the thumbnail's blob document.
+- **FR-UNFURL-001** *(amended by DR-0111)* When a member calls GraphQL
+  `Mutation.previewLink(documentId, url)`, the server shall fetch the link and
+  return `{ url, title, description, site, image }`, where `image` is `null` or
+  `{ id, mediaType, size }` of the thumbnail's blob document (retiring legacy
+  `POST /api/link-previews`).
+- **FR-UNFURL-002** *(amended by DR-0111)* The server shall refuse requests
+  without a session (`FORBIDDEN`) and fetch nothing.
+- **FR-UNFURL-003** *(amended by DR-0111)* The `documentId` shall be one the
+  member can write: a missing or malformed `documentId` gets `BAD_REQUEST`, a
+  document the member can only read gets `FORBIDDEN`, and one that does not
+  exist or that they cannot read gets `NOT_FOUND`. The server shall decide this
+  before it fetches anything, and check it again before it creates the
+  thumbnail's blob document.
 - **FR-UNFURL-004** When the request carries a `Sec-Fetch-Site` header other
   than `same-origin` or `none`, the server shall answer `403` and fetch
   nothing.
-- **FR-UNFURL-005** When the body is not JSON of that shape sent as
-  `application/json`, or `url` is not a
-  previewable link, the server shall answer `400` and fetch nothing. The
-  link's fragment shall be dropped before it is fetched and in the answered
-  `url`.
+- **FR-UNFURL-005** *(amended by DR-0111)* When `url` is not a previewable
+  link, the server shall return `BAD_REQUEST` and fetch nothing. The link's
+  fragment shall be dropped before it is fetched and in the answered `url`.
 
 ### Where the server may connect
 
@@ -138,10 +136,10 @@ anything but the public web.
 
 ### Configuration
 
-- **FR-UNFURL-040** `PLANRS_LINK_PREVIEWS` shall turn the endpoint on (`on`,
-  the default) or off (`off`). While it is off, `POST /api/link-previews`
-  shall answer `404` and fetch nothing. Any other value shall stop the server
-  at startup (`FR-API-006`).
+- **FR-UNFURL-040** *(amended by DR-0111)* `PLANRS_LINK_PREVIEWS` shall turn
+  link previews on (`on`, the default) or off (`off`). While it is off,
+  `Mutation.previewLink` shall return `NOT_FOUND` and fetch nothing. Any other
+  value shall stop the server at startup (`FR-API-006`).
 
 ## Non-functional requirements
 

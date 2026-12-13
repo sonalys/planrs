@@ -6,7 +6,7 @@ vi.mock('@/lib/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api/client')>()
   return {
     ...actual,
-    api: { ...actual.api, listGroups: vi.fn(), createGroup: vi.fn() },
+    api: { ...actual.api, createGroup: vi.fn() },
   }
 })
 
@@ -14,7 +14,7 @@ import SettingsPage from './SettingsPage.svelte'
 import SettingsEscapeHarness from '@/test/SettingsEscapeHarness.svelte'
 import { ApiError, api } from '@/lib/api/client'
 import { authState } from '@/lib/app/core/auth.svelte'
-import { connectionState } from '@/lib/app/core/connection.svelte'
+import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import { membersState } from '@/lib/app/workspace/members.svelte'
 import { pluginsState } from '@/lib/app/plugins/plugins.svelte'
 import { STORAGE_KEY, syncThemeFromStorage } from '@/lib/app/core/theme.svelte'
@@ -27,9 +27,8 @@ const bob = userId('0190a000-0000-7000-8000-000000000302')
 const carol = userId('0190a000-0000-7000-8000-000000000303')
 
 beforeEach(() => {
-  vi.mocked(api.listGroups).mockReset()
   vi.mocked(api.createGroup).mockReset()
-  vi.mocked(api.listGroups).mockImplementation(async () => membersState.groups)
+  vi.spyOn(workspace, 'listGroups').mockImplementation(async () => membersState.groups)
   connectionState.networkOnline = true
   membersState.groups = []
   membersState.groupsError = ''

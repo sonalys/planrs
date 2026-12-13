@@ -31,9 +31,8 @@ validation, online upload, local caching, and offline queueing),
 and owner-cached offline reading, and restore hooks), `blobQueue.ts` and
 `offline.ts` (offline `blobs` queue, `hasQueuedUpload`, `reconcileDocumentBlobs`,
 and SHA-256 deduplicated local blob cache), `workspaceCore.ts` and
-`workspaceClient.ts` (GraphQL `uploadedBlobs` online/offline routing and local
-WASM `uploaded_blobs` catalog), and `client.ts` (`uploadBlob`, `blobUrl`,
-`addBlobReference`).
+`workspaceClient.ts` (GraphQL `uploadedBlobs` and `addBlobReference` online/offline routing, `uploadBlob` fallback, and local
+WASM `uploaded_blobs` catalog), and `client.ts` (`uploadBlob`, `blobUrl`).
 
 Related specs: [`blobs.spec.md`](../../../../../src/controller/blobs.spec.md)
 (`FR-BLOB`, blob upload, list/search, download, and reference endpoints),

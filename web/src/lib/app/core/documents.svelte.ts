@@ -1,9 +1,4 @@
-import {
-  cacheJson,
-  isNetworkError,
-  readJson,
-  readJsonArray,
-} from '@/lib/api/offline'
+import { cacheJson, readJson, readJsonArray } from '@/lib/api/offline'
 import { knowContentTypes } from '@/lib/api/pageDeclaration'
 import { type DocumentEventMessage, DocumentSocket } from '@/lib/api/socket'
 import { PAGE_CONTENT_TYPE } from '@/lib/models/documentShapes'
@@ -21,21 +16,12 @@ import type {
 } from '@/lib/models/types'
 import { memberDisplayName } from '@/lib/models/workspace/users'
 import { formatTime } from '@/lib/utils/format'
-import {
-  accessState,
-  filterReadableDocuments,
-  rebuildAccessControl,
-} from './access.svelte'
+import { accessState, rebuildAccessControl } from './access.svelte'
 import { handleUnauthorized } from './auth.svelte'
 import { connectionState, workspace } from './connection.svelte'
 import { coreLifecycle } from './lifecycle'
 import { noticesState } from './notices.svelte'
-import {
-  applyOfflineAccessContext,
-  offlineFilteredDocuments,
-  offlineState,
-  persistOfflineAccess,
-} from './offline.svelte'
+import { offlineState, persistOfflineAccess } from './offline.svelte'
 import { routingState } from './routing.svelte'
 
 export { PAGE_CONTENT_TYPE }
@@ -220,43 +206,25 @@ export async function fetchAllPages(
 }
 
 async function loadAllPagesIntoState(): Promise<DocumentSummary[]> {
-  try {
-    const all = await fetchAllPages({ content_type: PAGE_CONTENT_TYPE })
-    documentsState.documents = all
-    documentsSyncedAt = Date.now()
-    // WorkspaceClient switches to the local adapter (and flips
-    // `networkOnline`) when the remote list fails, so only a still-online
-    // result is a complete server snapshot.
-    documentsState.documentsComplete = connectionState.networkOnline
-    // A local fallback may have returned only the offline subset; never
-    // overwrite the full cache with it.
-    if (documentsState.documentsComplete) cacheJson('documents', all)
-    if (documentsState.documentsComplete) syncPageTitles(all)
-    rebuildAccessControl()
-    if (
-      offlineState.offlineCacheConfigured ||
-      offlineState.offlineDocumentIds.length > 0
-    ) {
-      persistOfflineAccess()
-    }
-    return all
-  } catch (error) {
-    if (!isNetworkError(error)) throw error
-    const cached = readJsonArray<DocumentSummary>('documents')
-    if (cached.length === 0) {
-      throw new Error('The workspace has not been cached for offline use yet.')
-    }
-    // Restore the saved authorization snapshot first so filtering uses the
-    // relations and metadata captured for the offline set.
-    applyOfflineAccessContext()
-    documentsState.documents = filterReadableDocuments(
-      offlineFilteredDocuments(cached),
-    )
-    documentsSyncedAt = Date.now()
-    documentsState.documentsComplete = false
-    rebuildAccessControl()
-    return documentsState.documents
+  const all = await fetchAllPages({ content_type: PAGE_CONTENT_TYPE })
+  documentsState.documents = all
+  documentsSyncedAt = Date.now()
+  // WorkspaceClient switches to the local adapter (and flips
+  // `networkOnline`) when the remote list fails, so only a still-online
+  // result is a complete server snapshot.
+  documentsState.documentsComplete = connectionState.networkOnline
+  // A local fallback may have returned only the offline subset; never
+  // overwrite the full cache with it.
+  if (documentsState.documentsComplete) cacheJson('documents', all)
+  if (documentsState.documentsComplete) syncPageTitles(all)
+  rebuildAccessControl()
+  if (
+    offlineState.offlineCacheConfigured ||
+    offlineState.offlineDocumentIds.length > 0
+  ) {
+    persistOfflineAccess()
   }
+  return all
 }
 
 /**

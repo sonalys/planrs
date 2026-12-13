@@ -327,15 +327,43 @@ impl Workspace {
     }
 
     async fn reference(&self, member: Option<&Member>, blob: &str, document: &str) -> StatusCode {
+        let payload = json!({
+            "query": "mutation($blobId: String!, $documentId: String!) { addBlobReference(blobId: $blobId, documentId: $documentId) }",
+            "variables": { "blobId": blob, "documentId": document },
+        });
         let mut request = Request::builder()
-            .method("PUT")
-            .uri(format!("/api/blobs/{blob}/references/{document}"));
+            .method("POST")
+            .uri("/api/graphql")
+            .header(CONTENT_TYPE, "application/json");
         if let Some(member) = member {
             request = request.header(COOKIE, format!("session={}", member.token));
         }
-        self.send(request.body(Body::empty()).unwrap())
-            .await
-            .status()
+        let response = self
+            .send(request.body(Body::from(payload.to_string())).unwrap())
+            .await;
+        if response.status() != StatusCode::OK {
+            return response.status();
+        }
+        let body: Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+        if body["data"]["addBlobReference"] == json!(true)
+            && body["errors"].as_array().is_none_or(Vec::is_empty)
+        {
+            return StatusCode::NO_CONTENT;
+        }
+        let err = &body["errors"][0];
+        match err["extensions"]["code"].as_str() {
+            Some("BAD_REQUEST") => StatusCode::BAD_REQUEST,
+            Some("FORBIDDEN") => {
+                if err["message"].as_str() == Some("Unauthorized") {
+                    StatusCode::UNAUTHORIZED
+                } else {
+                    StatusCode::FORBIDDEN
+                }
+            }
+            Some("NOT_FOUND") => StatusCode::NOT_FOUND,
+            Some("CONFLICT") => StatusCode::CONFLICT,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        }
     }
 
     async fn maintain(&self, now: SystemTime) -> BlobMaintenance {
@@ -1003,18 +1031,26 @@ async fn uploads_and_references_from_another_origin_are_refused() {
             .body(Body::from(PNG))
             .unwrap()
     };
+    let graphql_reference = |site: &str| {
+        let payload = json!({
+            "query": "mutation($blobId: String!, $documentId: String!) { addBlobReference(blobId: $blobId, documentId: $documentId) }",
+            "variables": { "blobId": id, "documentId": other.to_string() },
+        });
+        Request::builder()
+            .method("POST")
+            .uri("/api/graphql")
+            .header(COOKIE, format!("session={}", alice.token))
+            .header(CONTENT_TYPE, "application/json")
+            .header("sec-fetch-site", site)
+            .body(Body::from(payload.to_string()))
+            .unwrap()
+    };
     for site in ["same-site", "cross-site"] {
         let upload = workspace
             .send(request("POST", format!("/api/blobs?document={page}"), site))
             .await;
         assert_eq!(upload.status(), StatusCode::FORBIDDEN, "{site}");
-        let reference = workspace
-            .send(request(
-                "PUT",
-                format!("/api/blobs/{id}/references/{other}"),
-                site,
-            ))
-            .await;
+        let reference = workspace.send(graphql_reference(site)).await;
         assert_eq!(reference.status(), StatusCode::FORBIDDEN, "{site}");
     }
     assert_eq!(workspace.blob_documents().await.len(), 1);
@@ -1033,14 +1069,10 @@ async fn uploads_and_references_from_another_origin_are_refused() {
         ))
         .await;
     assert_eq!(upload.status(), StatusCode::CREATED);
-    let reference = workspace
-        .send(request(
-            "PUT",
-            format!("/api/blobs/{id}/references/{other}"),
-            "same-origin",
-        ))
-        .await;
-    assert_eq!(reference.status(), StatusCode::NO_CONTENT);
+    let reference = workspace.send(graphql_reference("same-origin")).await;
+    assert_eq!(reference.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(&body_bytes(reference).await).unwrap();
+    assert_eq!(body["data"]["addBlobReference"], json!(true), "{body}");
 }
 
 // FR-BLOB-005

@@ -1,21 +1,30 @@
-//! Invitation links.
+//! Invitation links (`FR-MEMBER-002`–`004`, `FR-GRAPHQL-062`, DR-0111).
+//!
+//! Administrator management (`list`, `create`, `revoke`, `archive`) runs over
+//! `/api/graphql`; signed-out redemption (`GET /api/invitations/code/{code}` and
+//! `POST /api/invitations/code/{code}/accept`) stays on HTTP/REST because
+//! accepting sets the `HttpOnly` session cookie and ignores stale cookies
+//! (`FR-AUTH-016`).
 
-use super::access::workspace_admin_capability;
+use super::error::{ApiOpError, INTERNAL_ERROR_MESSAGE};
+use super::groups::require_admin;
 use super::router::AppState;
 use super::session::{AuthenticatedUser, issue_session_cookie};
 use super::users::{USERNAME_RULE, hash_new_password, valid_username, workspace_groups_exist};
 use crate::{
     auth::MEMBER_GROUP,
-    ports::repository::{InvitationId, RepositoryError, SubjectId, normalize_groups},
     ports::{
         self,
-        repository::{UserProfile, UserSummary},
+        repository::{
+            Invitation, InvitationId, RepositoryError, SubjectId, UserProfile, UserSummary,
+            normalize_groups,
+        },
     },
     services::seed::WORKSPACE_FOLDER,
 };
 use axum::{
     Json,
-    extract::{Extension, Path, State},
+    extract::{Path, State},
     http::{StatusCode, header::SET_COOKIE},
     response::{IntoResponse, Response},
 };
@@ -24,39 +33,24 @@ use std::sync::Arc;
 
 const INVITATION_LIFETIME_DAYS: i64 = 7;
 
-#[derive(serde::Deserialize)]
-pub(super) struct CreateInvitationRequest {
-    #[serde(default)]
-    pub(super) groups: Option<Vec<String>>,
-    #[serde(default)]
-    pub(super) username: Option<String>,
-    #[serde(default)]
-    pub(super) pin_username: bool,
+pub(super) struct CreatedInvitationResult {
+    pub(super) invitation: Invitation,
+    pub(super) code: String,
 }
 
-#[derive(serde::Serialize)]
-struct CreatedInvitation {
-    invitation: ports::repository::Invitation,
-    code: String,
-}
-
-#[tracing::instrument(name = "http.create_invitation", skip_all)]
-pub(super) async fn create_invitation(
-    State(state): State<Arc<AppState>>,
-    user: Option<Extension<AuthenticatedUser>>,
-    Json(payload): Json<CreateInvitationRequest>,
-) -> Response {
-    let Some(Extension(user)) = user else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
-    match workspace_admin_capability(&state, &user).await {
-        Ok(true) => {}
-        Ok(false) => return StatusCode::FORBIDDEN.into_response(),
-        Err(response) => return *response,
-    }
+pub(super) async fn create_invitation_op(
+    state: &AppState,
+    user: Option<&AuthenticatedUser>,
+    groups: Option<Vec<String>>,
+    username: Option<String>,
+    pin_username: bool,
+) -> Result<CreatedInvitationResult, ApiOpError> {
+    let user = require_admin(state, user).await?;
     // FR-OIDC-061: nobody could accept it.
-    if super::oidc::password_login_disabled(&state) {
-        return (StatusCode::FORBIDDEN, super::oidc::PASSWORD_LOGIN_DISABLED).into_response();
+    if super::oidc::password_login_disabled(state) {
+        return Err(ApiOpError::Forbidden(
+            super::oidc::PASSWORD_LOGIN_DISABLED.to_string(),
+        ));
     }
     if let Err(error) =
         crate::services::seed::seed_groups(state.dependencies.user_repository.as_ref()).await
@@ -65,41 +59,44 @@ pub(super) async fn create_invitation(
             error = &error as &dyn std::error::Error,
             "Failed to seed groups before creating an invitation"
         );
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        return Err(ApiOpError::Internal(INTERNAL_ERROR_MESSAGE.to_string()));
     }
-    let groups = match payload.groups {
+    let groups = match groups {
         Some(raw) => {
             let groups = normalize_groups(raw);
             if groups.is_empty() {
-                return (StatusCode::BAD_REQUEST, "At least one group is required").into_response();
+                return Err(ApiOpError::BadRequest(
+                    "At least one group is required".to_string(),
+                ));
             }
             groups
         }
         None => vec![MEMBER_GROUP.to_string()],
     };
-    match workspace_groups_exist(&state, &groups).await {
+    match workspace_groups_exist(state, &groups).await {
         Ok(true) => {}
-        Ok(false) => return (StatusCode::BAD_REQUEST, "Unknown group").into_response(),
+        Ok(false) => return Err(ApiOpError::BadRequest("Unknown group".to_string())),
         Err(error) => {
             tracing::error!(
                 error = &error as &dyn std::error::Error,
                 "Failed to validate invitation groups"
             );
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            return Err(ApiOpError::Internal(INTERNAL_ERROR_MESSAGE.to_string()));
         }
     }
 
-    let username = payload
-        .username
+    let username = username
         .map(|username| username.trim().to_string())
         .filter(|username| !username.is_empty());
-    if payload.pin_username && username.is_none() {
-        return (StatusCode::BAD_REQUEST, "A pinned username is required").into_response();
+    if pin_username && username.is_none() {
+        return Err(ApiOpError::BadRequest(
+            "A pinned username is required".to_string(),
+        ));
     }
     if let Some(username) = username.as_deref()
         && !valid_username(username)
     {
-        return (StatusCode::BAD_REQUEST, USERNAME_RULE).into_response();
+        return Err(ApiOpError::BadRequest(USERNAME_RULE.to_string()));
     }
 
     let code = Alphanumeric.sample_string(&mut rand::rng(), 32);
@@ -112,7 +109,7 @@ pub(super) async fn create_invitation(
             &hash_invitation_code(&code),
             &groups,
             username.as_deref(),
-            payload.pin_username,
+            pin_username,
             user.user_id,
             expires_at,
         )
@@ -124,7 +121,7 @@ pub(super) async fn create_invitation(
                 error = &error as &dyn std::error::Error,
                 "Failed to create invitation"
             );
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            return Err(ApiOpError::Internal(INTERNAL_ERROR_MESSAGE.to_string()));
         }
     };
     tracing::info!(
@@ -138,57 +135,36 @@ pub(super) async fn create_invitation(
         expires_at = %invitation.expires_at,
         "Created invitation"
     );
-    (
-        StatusCode::CREATED,
-        Json(CreatedInvitation { invitation, code }),
-    )
-        .into_response()
+    Ok(CreatedInvitationResult { invitation, code })
 }
 
-#[tracing::instrument(name = "http.list_invitations", skip_all)]
-pub(super) async fn list_invitations(
-    State(state): State<Arc<AppState>>,
-    user: Option<Extension<AuthenticatedUser>>,
-) -> Response {
-    let Some(Extension(user)) = user else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
-    match workspace_admin_capability(&state, &user).await {
-        Ok(true) => {}
-        Ok(false) => return StatusCode::FORBIDDEN.into_response(),
-        Err(response) => return *response,
-    }
-    match state
+pub(super) async fn list_invitations_op(
+    state: &AppState,
+    user: Option<&AuthenticatedUser>,
+) -> Result<Vec<Invitation>, ApiOpError> {
+    let _ = require_admin(state, user).await?;
+    state
         .dependencies
         .invitation_repository
         .list_invitations()
         .await
-    {
-        Ok(invitations) => Json(invitations).into_response(),
-        Err(error) => {
+        .map_err(|error| {
             tracing::error!(
                 error = &error as &dyn std::error::Error,
                 "Failed to list invitations"
             );
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
-    }
+            ApiOpError::Internal(INTERNAL_ERROR_MESSAGE.to_string())
+        })
 }
 
-#[tracing::instrument(name = "http.revoke_invitation", skip_all)]
-pub(super) async fn revoke_invitation(
-    State(state): State<Arc<AppState>>,
-    user: Option<Extension<AuthenticatedUser>>,
-    Path(invitation_id): Path<InvitationId>,
-) -> Response {
-    let Some(Extension(user)) = user else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
-    match workspace_admin_capability(&state, &user).await {
-        Ok(true) => {}
-        Ok(false) => return StatusCode::FORBIDDEN.into_response(),
-        Err(response) => return *response,
-    }
+pub(super) async fn revoke_invitation_op(
+    state: &AppState,
+    user: Option<&AuthenticatedUser>,
+    invitation_id_raw: &str,
+) -> Result<bool, ApiOpError> {
+    let user = require_admin(state, user).await?;
+    let invitation_id = InvitationId::parse(invitation_id_raw)
+        .map_err(|_| ApiOpError::BadRequest("Invalid invitation id".to_string()))?;
     match state
         .dependencies
         .invitation_repository
@@ -203,33 +179,29 @@ pub(super) async fn revoke_invitation(
                 invitation_id = %invitation_id,
                 "Cancelled invitation"
             );
-            StatusCode::NO_CONTENT.into_response()
+            Ok(true)
         }
-        Ok(false) => (StatusCode::CONFLICT, "Invitation is no longer active").into_response(),
+        Ok(false) => Err(ApiOpError::Conflict(
+            "Invitation is no longer active".to_string(),
+        )),
         Err(error) => {
             tracing::error!(
                 error = &error as &dyn std::error::Error,
                 "Failed to cancel invitation"
             );
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            Err(ApiOpError::Internal(INTERNAL_ERROR_MESSAGE.to_string()))
         }
     }
 }
 
-#[tracing::instrument(name = "http.archive_invitation", skip_all)]
-pub(super) async fn archive_invitation(
-    State(state): State<Arc<AppState>>,
-    user: Option<Extension<AuthenticatedUser>>,
-    Path(invitation_id): Path<InvitationId>,
-) -> Response {
-    let Some(Extension(user)) = user else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
-    match workspace_admin_capability(&state, &user).await {
-        Ok(true) => {}
-        Ok(false) => return StatusCode::FORBIDDEN.into_response(),
-        Err(response) => return *response,
-    }
+pub(super) async fn archive_invitation_op(
+    state: &AppState,
+    user: Option<&AuthenticatedUser>,
+    invitation_id_raw: &str,
+) -> Result<bool, ApiOpError> {
+    let user = require_admin(state, user).await?;
+    let invitation_id = InvitationId::parse(invitation_id_raw)
+        .map_err(|_| ApiOpError::BadRequest("Invalid invitation id".to_string()))?;
     match state
         .dependencies
         .invitation_repository
@@ -244,15 +216,15 @@ pub(super) async fn archive_invitation(
                 invitation_id = %invitation_id,
                 "Archived invitation"
             );
-            StatusCode::NO_CONTENT.into_response()
+            Ok(true)
         }
-        Ok(false) => StatusCode::NOT_FOUND.into_response(),
+        Ok(false) => Err(ApiOpError::NotFound("Invitation not found".to_string())),
         Err(error) => {
             tracing::error!(
                 error = &error as &dyn std::error::Error,
                 "Failed to archive invitation"
             );
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            Err(ApiOpError::Internal(INTERNAL_ERROR_MESSAGE.to_string()))
         }
     }
 }

@@ -50,8 +50,21 @@ const server = vi.hoisted(() => ({
 vi.mock('@/lib/api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/client')>()),
   requestLinkPreview: server.requestLinkPreview,
-  addBlobReference: server.addBlobReference,
 }))
+
+vi.mock('@/lib/app/core/connection.svelte', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@/lib/app/core/connection.svelte')>()
+  return {
+    ...actual,
+    workspace: new Proxy(actual.workspace, {
+      get(target, prop, receiver) {
+        if (prop === 'addBlobReference') return server.addBlobReference
+        return Reflect.get(target, prop, receiver)
+      },
+    }),
+  }
+})
 
 vi.mock('@/lib/utils/clipboard', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/utils/clipboard')>()),

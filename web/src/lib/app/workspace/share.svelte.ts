@@ -170,7 +170,7 @@ async function openShare(target: {
   shareState.shareOwnerId = null
   shareState.shareInherited = []
   shareState.shareDraft.publish({})
-  if (connectionState.networkOnline) void loadShareUsers()
+  void loadShareUsers()
   if (!shareState.shareTarget || shareState.shareTarget.id !== target.id) return
   try {
     const [relations, inherited] = await Promise.all([

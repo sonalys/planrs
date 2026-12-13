@@ -40,7 +40,6 @@ import {
 } from './pagePropertyStore'
 
 export {
-  flushQueuedProperties,
   removeOpenPageProperty,
   savePageProperties,
   savePropertyValue,

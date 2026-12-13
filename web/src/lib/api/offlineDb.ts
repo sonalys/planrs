@@ -465,6 +465,7 @@ export async function resetLegacyWorkspaceCaches(): Promise<void> {
 const WORKSPACE_RESET_KEYS = [
   ...LEGACY_WORKSPACE_KEYS,
   'propertyPatches',
+  'appearancePatch',
   'userSummaries',
   'session',
   'localAuth',
@@ -485,12 +486,16 @@ export async function resetWorkspaceCaches(): Promise<void> {
     for (const prefix of [
       'profileActivity:',
       'profileDocuments:',
+      'pluginCatalog:',
       'tableColumnWidths:',
     ]) {
       for (const key of listJsonKeys(prefix)) {
         localStorage.removeItem(`${JSON_PREFIX}${key}`)
       }
     }
+    localStorage.removeItem('planrs:theme-boot')
+    localStorage.removeItem('planrs:theme-catalog')
+    localStorage.removeItem('planrs:theme-appearance')
     localStorage.removeItem('planrs:route')
   }
   await deleteOfflineDatabase()

@@ -6,8 +6,9 @@
 use std::sync::Arc;
 
 use axum::{
+    Json,
     body::to_bytes,
-    extract::{Extension, Path, State},
+    extract::{Extension, State},
     http::StatusCode,
 };
 use chrono::{DateTime, Duration, Timelike as _, Utc};
@@ -15,9 +16,10 @@ use serde_json::{Value, json};
 
 use super::automations::{
     ABORTED_BY_NEWER_RUN, PAGE_CHANGED, PLUGINS_OFF, STOPPED_UNEXPECTEDLY, Ticked,
-    dispatch_plugin_trigger_now, list_automations, run_due_automations, run_one, spawn_scheduler,
+    dispatch_plugin_trigger_now, run_due_automations, run_one, spawn_scheduler,
 };
 use super::events::subscribe_updates;
+use super::graphql::{GraphqlRequest, execute_graphql};
 use super::router::AppState;
 use super::session::AuthenticatedUser;
 use super::tests::test_state_with_plugins;
@@ -189,8 +191,8 @@ impl Workspace {
         run_due_automations(&self.state, now).await
     }
 
-    /// `GET /api/documents/{id}/automations` as `member`, or anonymously.
-    async fn status(&self, member: Option<UserId>) -> (StatusCode, Value) {
+    /// GraphQL `Query.documentAutomations(id)` as `member`, or anonymously (`FR-AUTO-311`).
+    async fn status_for(&self, member: Option<UserId>, document_id: &str) -> (StatusCode, Value) {
         let user = member.map(|user_id| {
             Extension(AuthenticatedUser {
                 user_id,
@@ -198,15 +200,56 @@ impl Workspace {
                 groups: vec!["member".to_string()],
             })
         });
-        let response = list_automations(
+        let response = execute_graphql(
             State(self.state.clone()),
             user,
-            Path(self.document.to_string()),
+            Json(GraphqlRequest {
+                query: "query($id: String!) { documentAutomations(id: $id) { automation everyMinutes nextRunAt scheduleError anchorAt lastRunAt lastResultJson pluginTriggers } }".to_string(),
+                variables: Some(json!({ "id": document_id })),
+                operation_name: None,
+            }),
         )
         .await;
-        let status = response.status();
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        if let Some(errors) = body["errors"].as_array()
+            && !errors.is_empty()
+        {
+            let status = match errors[0]["extensions"]["code"].as_str() {
+                Some("BAD_REQUEST") => StatusCode::BAD_REQUEST,
+                Some("FORBIDDEN") => StatusCode::FORBIDDEN,
+                Some("NOT_FOUND") => StatusCode::NOT_FOUND,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            return (status, body);
+        }
+        let items: Vec<Value> = body["data"]["documentAutomations"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| {
+                let last_result = entry["lastResultJson"]
+                    .as_str()
+                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                    .unwrap_or(Value::Null);
+                json!({
+                    "automation": entry["automation"],
+                    "every_minutes": entry["everyMinutes"],
+                    "next_run_at": entry["nextRunAt"],
+                    "schedule_error": entry["scheduleError"],
+                    "anchor_at": entry["anchorAt"],
+                    "last_run_at": entry["lastRunAt"],
+                    "last_result": last_result,
+                    "plugin_triggers": entry["pluginTriggers"],
+                })
+            })
+            .collect();
+        (StatusCode::OK, Value::Array(items))
+    }
+
+    async fn status(&self, member: Option<UserId>) -> (StatusCode, Value) {
+        self.status_for(member, &self.document.to_string()).await
     }
 }
 
@@ -722,13 +765,8 @@ async fn the_status_of_scheduled_automations_needs_read_access() {
         let (status, _) = workspace.status(member).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{member:?}");
     }
-    let response = list_automations(
-        State(workspace.state.clone()),
-        None,
-        Path("not-a-document".to_string()),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let (status, _) = workspace.status_for(None, "not-a-document").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 /// An automation that stamps `Stamp` with the time of each run, on

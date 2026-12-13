@@ -9,7 +9,6 @@ import {
   type OfflineStorageProblem,
   pendingDocumentUpdateCount,
   queuedBlobCount,
-  readPropertyPatches,
 } from '@/lib/api/offline'
 import { setCreationFlush } from '@/lib/api/replicas'
 import {
@@ -34,7 +33,7 @@ import {
 import { authState } from './auth.svelte'
 import { documentsState } from './documents.svelte'
 import { coreLifecycle } from './lifecycle'
-import { showError, showWarning } from './notices.svelte'
+import { noticesState, showError, showWarning } from './notices.svelte'
 import {
   cleanupExcludedOfflinePages,
   offlineFilteredDocuments,
@@ -47,6 +46,10 @@ import {
   replayAllowed,
 } from './session.svelte'
 import { SyncProgress } from './syncProgress.svelte'
+import {
+  applySyncedAppearance,
+  handleAppearanceSyncRejected,
+} from './theme.svelte'
 
 class ConnectionState {
   #networkOnline = $state(typeof navigator === 'undefined' || navigator.onLine)
@@ -133,8 +136,11 @@ onOfflineStorageProblem((problem) => {
 
 // Feature code uses this socket; it never branches on connectivity itself.
 export const workspace = new WorkspaceClient({
-  isOnline: () => connectionState.networkOnline,
+  isOnline: () =>
+    connectionState.networkOnline &&
+    (typeof navigator === 'undefined' || navigator.onLine !== false),
   canReplay: () => replayAllowed(),
+  isDeviceDataOnHold: () => deviceDataOnHold(),
   onOffline: () => {
     connectionState.networkOnline = false
   },
@@ -147,6 +153,24 @@ export const workspace = new WorkspaceClient({
   onDocumentSynced: (id) => {
     void syncPendingUpdates(id).catch(() => undefined)
   },
+  // FR-REL-049: mirror a replayed structural property patch into reactive state.
+  onDocumentUpdated: (updated) => {
+    documentsState.documents = documentsState.documents.map((document) =>
+      document.id === updated.id ? updated : document,
+    )
+    if (documentsState.documentMetadata[updated.id]) {
+      documentsState.documentMetadata = {
+        ...documentsState.documentMetadata,
+        [updated.id]: updated,
+      }
+    }
+  },
+  onPropertyPatchRejected: (_id, error) => {
+    noticesState.editorError = errorText(error)
+  },
+  // FR-REL-044, FR-THEME-023: mirror replayed appearance changes into theme state.
+  onAppearanceSynced: (saved) => applySyncedAppearance(saved),
+  onAppearanceRejected: (error) => handleAppearanceSyncRejected(error),
   onTrashRejected: (_id, action, error) => {
     // Already in that state or gone: nothing the user needs to act on.
     if (/not found/i.test(errorText(error))) return
@@ -271,11 +295,11 @@ export function requireOnline(action: string): boolean {
 /**
  * Count every local operation that still needs to reach the server: CRDT
  * updates, queued page creations and trash changes, queued property patches,
- * relation mutations, and queued image uploads and references
- * (FR-SESSION-003, FR-SESSION-010, FR-IMAGE-034). Offline storage that
- * cannot be read counts nothing from it, unless `strict` asks for the
- * failure instead: deleting the device data needs a count it can trust
- * (FR-SESSION-021).
+ * relation mutations, queued appearance updates, and queued image uploads and
+ * references (FR-SESSION-003, FR-SESSION-010, FR-IMAGE-034, FR-REL-044).
+ * Offline storage that cannot be read counts nothing from it, unless `strict`
+ * asks for the failure instead: deleting the device data needs a count it can
+ * trust (FR-SESSION-021).
  */
 export async function countUnsentChanges({
   strict = false,
@@ -289,8 +313,24 @@ export async function countUnsentChanges({
     stored +
     workspace.pendingDocuments() +
     workspace.pendingMutations() +
-    readPropertyPatches().length
+    workspace.pendingPropertyPatches() +
+    workspace.pendingAppearance()
   )
+}
+
+/**
+ * DR-0022, DR-0111: replay all queued workspace mutations (creations,
+ * structural property patches, trash changes, held CRDT updates, blobs, and
+ * synced appearance updates) through `WorkspaceClient` once online and
+ * owner-confirmed.
+ */
+export async function flushWorkspaceQueues(
+  refreshTree = true,
+): Promise<boolean> {
+  if (!connectionState.networkOnline || !replayAllowed()) return false
+  const changed = await workspace.flushAllQueues()
+  if (changed && refreshTree) await coreLifecycle.resolvePageTree(true)
+  return changed
 }
 
 /** FR-SIDEBAR-066–FR-SIDEBAR-072: the sync indicator's dot or ring. */
@@ -471,7 +511,7 @@ export function handleBrowserOnline(): void {
     // ended, cleared, or other account's session replays nothing.
     if (!(await confirmAccountAfterReconnect())) return
     await refreshAccessRelations(true)
-    await coreLifecycle.flushQueuedProperties()
+    await flushWorkspaceQueues(false)
     await coreLifecycle.resolvePageTree(true)
     await cleanupExcludedOfflinePages()
     await warmOfflineCache()

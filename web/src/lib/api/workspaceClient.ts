@@ -6,10 +6,16 @@ import {
   type UserId,
 } from '@/lib/models/ids'
 import type {
+  AutomationServerStatus,
+  PluginCatalog,
+} from '@/lib/models/automations/automations'
+import type { ThemeCatalog, UserAppearance } from '@/lib/models/theme/schema'
+import type {
   AccessGrant,
   AccessRelation,
   DocumentActivity,
   DocumentSummary,
+  GroupSummary,
   HistoryEvent,
   Page,
   UploadedBlobItem,
@@ -18,23 +24,39 @@ import type {
   UserActivityEntry,
   UserCommentEntry,
   UserMentionEntry,
+  UserSummary,
 } from '@/lib/models/types'
 import {
+  cacheBlobData,
   drainBlobQueue,
+  hasQueuedUpload,
   pendingBlobProperties,
   queueBlobReference,
   queueBlobUpload,
   reconcileDocumentBlobs,
+  restoreMissingBlob,
   type RejectedBlob,
 } from './blobQueue'
 import {
+  ApiError,
+  blobName,
+  NetworkError,
+  uploadBlob as uploadBlobRest,
+} from './client'
+import {
+  clearAppearancePatch,
+  hasQueuedAppearancePatch,
   hasQueuedCreations,
   isNetworkError,
   isUnsyncedDocument,
   listQueuedBlobUploads,
+  mergeAppearancePayloads,
+  readAppearancePatch,
   readDocumentMutations,
+  readPropertyPatches,
   readTrashMutations,
   removeDocumentMutation,
+  removePropertyPatch,
   removeTrashMutation,
   type DocumentMutation,
 } from './offline'
@@ -45,6 +67,7 @@ import {
   replayPendingContent,
   subscribeAccess as subscribeAccessTransport,
 } from './socket'
+import type { UpdateAppearancePayload } from './themes'
 import {
   filterMatchingQueuedBlobs,
   fromBase64,
@@ -56,6 +79,9 @@ import {
 import {
   readOwnedCachedBlob,
   workspaceCoreReconcileUploadedBlobs,
+  workspaceCoreReplaceGroups,
+  workspaceCoreReplaceUsers,
+  workspaceCoreSetMyAppearance,
   workspaceCoreUploadedBlobMeta,
   workspaceCoreUpsertUploadedBlobs,
 } from './workspaceCore'
@@ -100,6 +126,17 @@ const CREATION_RETRY_MAX_MS = 60_000
 /** After this many failures in a row the member is told, once. */
 const CREATION_FAILURES_TO_REPORT = 3
 
+/** Result of `WorkspaceClient.uploadBlob` (FR-REL-047, DR-0111). */
+export interface StoredBlob {
+  id: DocumentId
+  name: string | null
+  media_type: string
+  size: number
+  sha256: string | null
+  /** True when the bytes were queued on this device to upload later. */
+  queued: boolean
+}
+
 export interface WorkspaceClientOptions {
   isOnline: () => boolean
   /**
@@ -107,10 +144,24 @@ export interface WorkspaceClientOptions {
    * to the device owner and wait until that account is confirmed.
    */
   canReplay?: () => boolean
+  /**
+   * FR-SESSION-012, FR-SESSION-014: whether the device holds a previous
+   * owner's data on hold; public refreshes must not overwrite `WorkspaceCore`
+   * caches while true.
+   */
+  isDeviceDataOnHold?: () => boolean
   onOffline?: () => void
   onMutationRejected?: (error: unknown) => void
   /** The server accepted a document that was made on this device. */
   onDocumentSynced?: (id: DocumentId) => void
+  /** The server accepted a queued structural property patch (FR-REL-049). */
+  onDocumentUpdated?: (document: DocumentSummary) => void
+  /** The server permanently refused a queued structural property patch (FR-REL-049). */
+  onPropertyPatchRejected?: (id: DocumentId, error: unknown) => void
+  /** The server accepted a queued appearance update on replay (FR-REL-044). */
+  onAppearanceSynced?: (appearance: UserAppearance) => void
+  /** The server permanently refused a queued appearance update on replay (FR-REL-044). */
+  onAppearanceRejected?: (error: unknown) => void
   /** The server did not apply a trash change that was made offline. */
   onTrashRejected?: (
     id: DocumentId,
@@ -157,9 +208,12 @@ export interface WorkspaceClientOptions {
  */
 export class WorkspaceClient implements WorkspaceSocket {
   private readonly remote = new RemoteWorkspaceSocket()
-  private readonly local = new LocalWorkspaceSocket()
+  private readonly local: LocalWorkspaceSocket
   private flushing = false
   private documentFlush: Promise<boolean> | null = null
+  private postFlush: Promise<void> = Promise.resolve()
+  private appearanceFlush: Promise<boolean> | null = null
+  private appearanceEpoch = 0
   /** A flush was asked for while one ran: its queue may have grown since. */
   private documentFlushAgain = false
   /** The last flush stopped on a failure, not on an empty queue. */
@@ -180,7 +234,9 @@ export class WorkspaceClient implements WorkspaceSocket {
    */
   private readonly syncedDocumentsForBlobs: DocumentId[] = []
 
-  constructor(private readonly options: WorkspaceClientOptions) {}
+  constructor(private readonly options: WorkspaceClientOptions) {
+    this.local = new LocalWorkspaceSocket(() => this.deviceOwner())
+  }
 
   get kind(): 'remote' | 'local' {
     return this.options.isOnline() ? 'remote' : 'local'
@@ -366,11 +422,20 @@ export class WorkspaceClient implements WorkspaceSocket {
     return readDocumentMutations().length + readTrashMutations().length
   }
 
+  /** Structural document property patches waiting for the server (FR-REL-049). */
+  pendingPropertyPatches(): number {
+    return readPropertyPatches().length
+  }
+
+  /** Queued appearance preference patch waiting for the server (FR-REL-044). */
+  pendingAppearance(): number {
+    return hasQueuedAppearancePatch() ? 1 : 0
+  }
+
   /**
-   * DR-0022: tell the server about the documents made on this device, oldest
-   * first so a parent exists before its children. A creation the server
-   * refuses is dropped and reported; a network failure or an ended session
-   * keeps it and the rest queued.
+   * DR-0022, DR-0111: tell the server about queued document creations,
+   * structural property patches, and trash changes in order, then release held
+   * CRDT updates, drain queued blobs, and flush any queued appearance patch.
    */
   flushDocumentMutations(): Promise<boolean> {
     // A second caller waits for the flush under way: what it does next (list
@@ -386,7 +451,12 @@ export class WorkspaceClient implements WorkspaceSocket {
       this.documentFlush = null
       if (this.documentFlushAgain) {
         this.documentFlushAgain = false
-        if (!this.documentFlushStopped && hasQueuedCreations()) {
+        if (
+          !this.documentFlushStopped &&
+          (hasQueuedCreations() ||
+            readPropertyPatches().length > 0 ||
+            readTrashMutations().length > 0)
+        ) {
           void this.flushDocumentMutations()
           return
         }
@@ -396,14 +466,38 @@ export class WorkspaceClient implements WorkspaceSocket {
       const content = hasQueuedCreations()
         ? Promise.resolve()
         : this.releaseHeldContent()
-      // FR-IMAGE-032, FR-IMAGE-063: reconcile blobs referenced by newly synced
-      // offline documents, then send queued uploads, references, and any
-      // resyncs of server-cleaned blobs. Not awaited: uploads may be large.
-      void content
-        .then(() => this.reconcileSyncedCreations())
-        .then(() => this.flushBlobQueue())
+      // FR-IMAGE-032, FR-IMAGE-063, FR-REL-044: reconcile blobs referenced by
+      // newly synced offline documents, drain queued uploads/references, and
+      // replay any queued appearance update unless this flush was cut short.
+      if (!this.documentFlushStopped) {
+        this.postFlush = content
+          .then(() => this.reconcileSyncedCreations())
+          .then(() => this.flushBlobQueue())
+          .catch(() => undefined)
+        void this.postFlush.then(() => this.flushAppearancePatch())
+      }
     })
     return this.documentFlush
+  }
+
+  /**
+   * DR-0022, DR-0111: replay all queued workspace mutations sequentially
+   * (creations -> property patches -> trash -> held CRDT updates -> blob
+   * reconciliation/uploads -> appearance patch), returning whether anything
+   * synced.
+   */
+  async flushAllQueues(): Promise<boolean> {
+    if (!this.canReplay()) return false
+    const documentChanged = await this.flushDocumentMutations()
+    if (this.documentFlushStopped || !this.canReplay()) {
+      return documentChanged
+    }
+    await this.postFlush
+    if (this.documentFlushStopped || !this.canReplay()) {
+      return documentChanged
+    }
+    const appearanceChanged = await this.flushAppearancePatch()
+    return documentChanged || appearanceChanged
   }
 
   /** FR-SYNC-011: send the content held while creations were queued. */
@@ -471,9 +565,9 @@ export class WorkspaceClient implements WorkspaceSocket {
   }
 
   /**
-   * FR-IMAGE-032–FR-IMAGE-034: send the queued images and references once
-   * the owner is confirmed and every document made on this device before
-   * them is on the server.
+   * FR-IMAGE-032–FR-IMAGE-034, FR-REL-047: send the queued images and GraphQL
+   * references once the owner is confirmed and every document made on this
+   * device before them is on the server.
    */
   flushBlobQueue(): Promise<void> {
     if (!this.canReplay() || hasQueuedCreations()) {
@@ -483,6 +577,8 @@ export class WorkspaceClient implements WorkspaceSocket {
       owner: this.options.deviceOwner?.() ?? null,
       fallbackBlob: this.options.fallbackBlob,
       onUploaded: (record) => this.rememberUploadedBlob(record),
+      addReference: (blob, document) =>
+        this.remote.addBlobReference(blob, document),
       onOffline: () => this.options.onOffline?.(),
       onRejected: (rejected) => this.options.onBlobsRejected?.(rejected),
       // After a server error, or another tab's drain: through these checks
@@ -492,6 +588,73 @@ export class WorkspaceClient implements WorkspaceSocket {
         void this.flushBlobQueue()
       },
     })
+  }
+
+  /**
+   * FR-REL-044, FR-THEME-023: replay a queued appearance patch once online and
+   * owner-confirmed. Preserves the patch across network errors, ended sessions,
+   * and transient server failures; drops and reverts on permanent refusal.
+   */
+  flushAppearancePatch(): Promise<boolean> {
+    if (this.appearanceFlush) return this.appearanceFlush
+    if (!this.canReplay()) return Promise.resolve(false)
+    const queued = readAppearancePatch()
+    if (!queued) return Promise.resolve(false)
+    const epoch = this.appearanceEpoch
+    this.appearanceFlush = (async () => {
+      try {
+        const saved = await this.remote.updateMyAppearance(queued.patch, false)
+        const stillCurrent =
+          this.appearanceEpoch === epoch &&
+          readAppearancePatch()?.revision === queued.revision
+        if (stillCurrent) {
+          clearAppearancePatch()
+          await workspaceCoreSetMyAppearance(saved).catch(() => undefined)
+          this.options.onAppearanceSynced?.(saved)
+        }
+        return true
+      } catch (error) {
+        if (isNetworkError(error)) {
+          this.options.onOffline?.()
+          return false
+        }
+        if (isSessionEndedError(error)) {
+          reportSessionEnded()
+          return false
+        }
+        if (isServerFailure(error)) return false
+        const stillCurrent =
+          this.appearanceEpoch === epoch &&
+          readAppearancePatch()?.revision === queued.revision
+        if (stillCurrent) {
+          clearAppearancePatch()
+          const serverState = await this.remote
+            .myAppearance(false)
+            .catch(() => null)
+          if (
+            serverState &&
+            this.appearanceEpoch === epoch &&
+            !hasQueuedAppearancePatch()
+          ) {
+            await workspaceCoreSetMyAppearance(serverState).catch(
+              () => undefined,
+            )
+            this.options.onAppearanceSynced?.(serverState)
+          }
+          this.options.onAppearanceRejected?.(error)
+        }
+        return false
+      }
+    })().finally(() => {
+      this.appearanceFlush = null
+      if (hasQueuedAppearancePatch() && this.canReplay()) {
+        const latest = readAppearancePatch()
+        if (latest && latest.revision !== queued.revision) {
+          void this.flushAppearancePatch()
+        }
+      }
+    })
+    return this.appearanceFlush
   }
 
   /** FR-SYNC-038: flush the creation queue again after a wait that doubles. */
@@ -603,6 +766,45 @@ export class WorkspaceClient implements WorkspaceSocket {
         this.creationFailures = 0
         applied = true
       }
+      // Structural property patches made offline, in order, once every
+      // created document exists (FR-REL-049, DR-0111).
+      for (const patch of readPropertyPatches()) {
+        if (
+          isUnsyncedDocument(patch.id) ||
+          this.dependsOnUnsynced(patch.properties)
+        ) {
+          continue
+        }
+        try {
+          const updated = await this.remote.updateDocumentProperties(
+            patch.id,
+            patch.properties,
+          )
+          removePropertyPatch(patch)
+          this.options.onDocumentUpdated?.(updated)
+          applied = true
+        } catch (error) {
+          if (isNetworkError(error)) {
+            this.documentFlushStopped = true
+            this.options.onOffline?.()
+            return applied
+          }
+          if (isSessionEndedError(error)) {
+            this.documentFlushStopped = true
+            reportSessionEnded()
+            return applied
+          }
+          if (isServerFailure(error)) {
+            this.documentFlushStopped = true
+            this.scheduleCreationRetry()
+            return applied
+          }
+          // Permanently refused (e.g. target trashed or access revoked): drop
+          // the patch and report so later queued changes continue.
+          removePropertyPatch(patch)
+          this.options.onPropertyPatchRejected?.(patch.id, error)
+        }
+      }
       // Trash changes made offline, in order, once every document exists.
       for (const entry of readTrashMutations()) {
         try {
@@ -613,10 +815,12 @@ export class WorkspaceClient implements WorkspaceSocket {
           }
         } catch (error) {
           if (isNetworkError(error)) {
+            this.documentFlushStopped = true
             this.options.onOffline?.()
             return applied
           }
           if (isSessionEndedError(error)) {
+            this.documentFlushStopped = true
             reportSessionEnded()
             return applied
           }
@@ -633,14 +837,35 @@ export class WorkspaceClient implements WorkspaceSocket {
     return applied
   }
 
-  updateDocumentProperties(
+  async updateDocumentProperties(
     id: DocumentId,
     properties: Record<string, unknown>,
   ): Promise<DocumentSummary> {
-    return this.call(
-      () => this.remote.updateDocumentProperties(id, properties),
-      () => this.local.updateDocumentProperties(),
-    )
+    const queuedPatches = readPropertyPatches()
+    if (
+      !this.options.isOnline() ||
+      isUnsyncedDocument(id) ||
+      this.dependsOnUnsynced(properties) ||
+      queuedPatches.some((patch) => patch.id === id) ||
+      (queuedPatches.length > 0 && !this.canReplay())
+    ) {
+      return this.local.updateDocumentProperties(id, properties)
+    }
+    try {
+      return await this.remote.updateDocumentProperties(id, properties)
+    } catch (error) {
+      if (isSessionEndedError(error)) {
+        const optimistic = await this.local.updateDocumentProperties(
+          id,
+          properties,
+        )
+        reportSessionEnded()
+        return optimistic
+      }
+      if (!isNetworkError(error)) throw error
+      this.options.onOffline?.()
+      return this.local.updateDocumentProperties(id, properties)
+    }
   }
 
   deleteDocument(id: DocumentId): Promise<void> {
@@ -1042,6 +1267,227 @@ export class WorkspaceClient implements WorkspaceSocket {
       )
     } catch {
       // Best-effort offline catalog warm-up.
+    }
+  }
+
+  listUsers(): Promise<UserSummary[]> {
+    return this.call(
+      () => this.remote.listUsers(),
+      () => this.local.listUsers(),
+    )
+  }
+
+  listGroups(): Promise<GroupSummary[]> {
+    return this.call(
+      () => this.remote.listGroups(),
+      () => this.local.listGroups(),
+    )
+  }
+
+  /** Keep the cached directory aligned after online-only admin GraphQL edits. */
+  async syncCachedUsers(users: readonly UserSummary[]): Promise<void> {
+    await workspaceCoreReplaceUsers(users).catch(() => undefined)
+  }
+
+  /** Keep the cached groups aligned after online-only admin GraphQL edits. */
+  async syncCachedGroups(groups: readonly GroupSummary[]): Promise<void> {
+    await workspaceCoreReplaceGroups(groups).catch(() => undefined)
+  }
+
+  themeCatalog(): Promise<ThemeCatalog> {
+    const persist = !(this.options.isDeviceDataOnHold?.() ?? false)
+    return this.call(
+      () => this.remote.themeCatalog(persist),
+      () => this.local.themeCatalog(),
+    )
+  }
+
+  /**
+   * FR-REL-044, FR-THEME-023: never let stale server state overwrite pending
+   * offline appearance edits; flush queued changes first when replay is
+   * allowed, and return the optimistic local appearance while anything remains
+   * queued or raced in flight.
+   */
+  async myAppearance(): Promise<UserAppearance> {
+    if (hasQueuedAppearancePatch()) {
+      if (this.canReplay()) {
+        await this.flushAppearancePatch()
+      }
+      if (hasQueuedAppearancePatch()) {
+        return this.local.myAppearance()
+      }
+    }
+    const epoch = this.appearanceEpoch
+    const { value, fromServer } = await this.callFrom(
+      () => this.remote.myAppearance(false),
+      () => this.local.myAppearance(),
+    )
+    if (fromServer) {
+      if (this.appearanceEpoch !== epoch || hasQueuedAppearancePatch()) {
+        return this.local.myAppearance()
+      }
+      await workspaceCoreSetMyAppearance(value).catch(() => undefined)
+    }
+    return value
+  }
+
+  async updateMyAppearance(
+    patch: UpdateAppearancePayload,
+  ): Promise<UserAppearance> {
+    const epoch = ++this.appearanceEpoch
+    const queued = readAppearancePatch()
+    if (!this.options.isOnline() || (queued !== null && !this.canReplay())) {
+      return this.local.updateMyAppearance(patch)
+    }
+    const beforeRevision = queued?.revision ?? null
+    const effective = mergeAppearancePayloads(queued?.patch, patch)
+    try {
+      const saved = await this.remote.updateMyAppearance(effective, false)
+      const stillCurrent =
+        this.appearanceEpoch === epoch &&
+        (readAppearancePatch()?.revision ?? null) === beforeRevision
+      if (!stillCurrent) {
+        return this.local.myAppearance()
+      }
+      clearAppearancePatch()
+      await workspaceCoreSetMyAppearance(saved).catch(() => undefined)
+      return saved
+    } catch (error) {
+      if (isSessionEndedError(error)) {
+        const current =
+          this.appearanceEpoch === epoch
+            ? await this.local.updateMyAppearance(effective)
+            : await this.local.myAppearance()
+        reportSessionEnded()
+        return current
+      }
+      if (!isNetworkError(error)) throw error
+      this.options.onOffline?.()
+      return this.appearanceEpoch === epoch
+        ? this.local.updateMyAppearance(effective)
+        : this.local.myAppearance()
+    }
+  }
+
+  pluginCatalog(): Promise<PluginCatalog> {
+    return this.call(
+      () => this.remote.pluginCatalog(),
+      () => this.local.pluginCatalog(),
+    )
+  }
+
+  documentAutomations(id: DocumentId): Promise<AutomationServerStatus[]> {
+    return this.call(
+      () => this.remote.documentAutomations(id),
+      () => this.local.documentAutomations(id),
+    )
+  }
+
+  /**
+   * FR-REL-047, FR-IMAGE-033, FR-IMAGE-062: register `documentId` as a
+   * referrer of `blobId` over GraphQL, queueing automatically when offline,
+   * when `documentId` is unsynced, when `blobId` still has a queued upload, or
+   * when the session ended; attempts local-cache resync on `NOT_FOUND`.
+   */
+  async addBlobReference(
+    blobId: DocumentId,
+    documentId: DocumentId,
+  ): Promise<void> {
+    if (
+      !this.options.isOnline() ||
+      isUnsyncedDocument(documentId) ||
+      (await hasQueuedUpload(blobId))
+    ) {
+      await this.local.addBlobReference(blobId, documentId)
+      return
+    }
+    try {
+      await this.remote.addBlobReference(blobId, documentId)
+    } catch (error) {
+      if (isSessionEndedError(error)) {
+        await this.local.addBlobReference(blobId, documentId)
+        reportSessionEnded()
+        return
+      }
+      if (isNetworkError(error)) {
+        this.options.onOffline?.()
+        await this.local.addBlobReference(blobId, documentId)
+        return
+      }
+      if (
+        error instanceof ApiError &&
+        (error.status === 404 || error.code === 'NOT_FOUND')
+      ) {
+        const restored = await restoreMissingBlob(
+          blobId,
+          documentId,
+          this.deviceOwner(),
+          this.options.fallbackBlob,
+          (blob, document) => this.remote.addBlobReference(blob, document),
+        )
+        if (restored) return
+      }
+      throw error
+    }
+  }
+
+  /**
+   * FR-IMAGE-065, FR-REL-047: one-shot restore attempt for a missing blob using
+   * local cached bytes and GraphQL `Mutation.addBlobReference`.
+   */
+  restoreMissingBlob(
+    blobId: DocumentId,
+    documentId: DocumentId,
+  ): Promise<boolean> {
+    return restoreMissingBlob(
+      blobId,
+      documentId,
+      this.deviceOwner(),
+      this.options.fallbackBlob,
+      (blob, document) => this.remote.addBlobReference(blob, document),
+    )
+  }
+
+  /**
+   * FR-REL-047, FR-IMAGE-005, FR-IMAGE-030, FR-FILE-002, FR-FILE-005: upload
+   * binary bytes over REST `POST /api/blobs` while online (caching locally for
+   * 404 resync), falling back to `queueBlobUpload` when offline, when `page`
+   * is unsynced, or when the upload receives no answer (`NetworkError`).
+   */
+  async uploadBlob(
+    file: Blob & { name?: string },
+    page: DocumentId,
+  ): Promise<StoredBlob> {
+    if (this.options.isOnline() && !isUnsyncedDocument(page)) {
+      try {
+        const uploaded = await uploadBlobRest(file, { document: page })
+        // FR-IMAGE-061: keep a local hash-deduplicated copy for offline resync.
+        void cacheBlobData(uploaded.id, file, {
+          name: uploaded.name ?? file.name ?? '',
+          mediaType: uploaded.media_type,
+          owner: this.deviceOwner(),
+        })
+        return {
+          id: uploaded.id,
+          name: uploaded.name,
+          media_type: uploaded.media_type,
+          size: uploaded.size,
+          sha256: uploaded.sha256,
+          queued: false,
+        }
+      } catch (error) {
+        // FR-IMAGE-007: only an upload that got no answer is queued.
+        if (!(error instanceof NetworkError)) throw error
+      }
+    }
+    const id = await this.queueBlobUpload(file, page)
+    return {
+      id,
+      name: blobName(file.name ?? '') || null,
+      media_type: file.type || 'application/octet-stream',
+      size: file.size,
+      sha256: null,
+      queued: true,
     }
   }
 }

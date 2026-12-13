@@ -38,37 +38,46 @@ const fake = vi.hoisted(() => ({
   dropped: [] as string[],
 }))
 
-// The real queue, except that forgetting an upload is recorded.
+// The real queue, except that forgetting an upload and queueing references are recorded.
 vi.mock('@/lib/api/blobQueue', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/blobQueue')>()),
   dropQueuedUpload: async (blob: string) => {
     fake.dropped.push(blob)
   },
+  queueBlobReference: async (target: { blob: string; document: string }) => {
+    if (fake.queueFails) throw fake.queueFails
+    fake.references.push({ blob: target.blob, document: target.document })
+  },
 }))
 
-vi.mock('@/lib/app/core/connection.svelte', () => ({
-  connectionState: {
-    get networkOnline() {
-      return fake.online
+vi.mock('@/lib/app/core/connection.svelte', async () => {
+  const { WorkspaceClient } = await import('@/lib/api/workspaceSocket')
+  const isOnline = () =>
+    fake.online && (typeof navigator === 'undefined' || navigator.onLine !== false)
+  const client = new WorkspaceClient({ isOnline })
+  client.queueBlobUpload = async (file: Blob & { name?: string }, page) => {
+    if (fake.queueFails) throw fake.queueFails
+    const blob = documentId(
+      `0190a000-0000-7000-8000-${String(fake.queued.length + 1).padStart(12, '0')}`,
+    )
+    fake.queued.push({ file: file as File, page, blob })
+    return blob
+  }
+  client.flushDocumentMutations = async () => {
+    if (!isOnline()) return false
+    fake.flushes += 1
+    return false
+  }
+  client.rememberUploadedBlob = async () => {}
+  return {
+    connectionState: {
+      get networkOnline() {
+        return fake.online
+      },
     },
-  },
-  workspace: {
-    queueBlobUpload: async (file: File, page: string) => {
-      if (fake.queueFails) throw fake.queueFails
-      const blob = `0190a000-0000-7000-8000-${String(fake.queued.length + 1).padStart(12, '0')}`
-      fake.queued.push({ file, page, blob })
-      return blob
-    },
-    queueBlobReference: async (blob: string, document: string) => {
-      if (fake.queueFails) throw fake.queueFails
-      fake.references.push({ blob, document })
-    },
-    flushDocumentMutations: async () => {
-      fake.flushes += 1
-      return false
-    },
-  },
-}))
+    workspace: client,
+  }
+})
 
 vi.mock('@/lib/app/core/access.svelte', () => ({
   requirePageWrite: () => fake.writable,
@@ -653,21 +662,38 @@ describe('sharing images with a page', () => {
     { id: 'd' as PageSectionEntry['id'], type: 'image', image: { blob: other } },
   ]
 
-  // FR-IMAGE-022, FR-IMAGE-023
+  function graphqlRefOk(): Response {
+    return new Response(JSON.stringify({ data: { addBlobReference: true } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }
+
+  function sentGraphqlRefs(mock: ReturnType<typeof vi.fn>): Array<[string, string]> {
+    return mock.mock.calls.flatMap(([url, init]) => {
+      if (String(url) !== '/api/graphql') return []
+      const body = JSON.parse(String((init as RequestInit).body ?? '{}')) as {
+        query?: string
+        variables?: { blobId?: string; documentId?: string }
+      }
+      if (!body.query?.includes('AddBlobReference')) return []
+      return [[String(body.variables?.blobId), String(body.variables?.documentId)]]
+    })
+  }
+
+  // FR-IMAGE-022, FR-IMAGE-023, FR-REL-047
   it('adds the page as a referrer of each blob once', async () => {
-    fetchMock.mockResolvedValue(new Response(null, { status: 204 }))
+    fetchMock.mockImplementation(async () => graphqlRefOk())
     await expect(shareImagesWith(blocks, PAGE)).resolves.toBe(true)
-    expect(
-      fetchMock.mock.calls.map(([url, init]) => [url, (init as RequestInit).method]),
-    ).toEqual([
-      [`/api/blobs/${blob}/references/${PAGE}`, 'PUT'],
-      [`/api/blobs/${other}/references/${PAGE}`, 'PUT'],
+    expect(sentGraphqlRefs(fetchMock)).toEqual([
+      [blob, PAGE],
+      [other, PAGE],
     ])
   })
 
   // FR-IMAGE-023: a stored page is not trusted to hold valid blob ids.
   it('never sends a blob id that is not a UUID', async () => {
-    fetchMock.mockResolvedValue(new Response(null, { status: 204 }))
+    fetchMock.mockImplementation(async () => graphqlRefOk())
     const odd = [
       { id: 'e', type: 'image', image: { blob: '..' } },
       { id: 'f', type: 'image', image: { blob: '../../users' } },
@@ -676,23 +702,28 @@ describe('sharing images with a page', () => {
     ] as unknown as PageSectionEntry[]
     await expect(shareImagesWith([...odd, blocks[0] as PageSectionEntry], PAGE))
       .resolves.toBe(true)
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      `/api/blobs/${blob}/references/${PAGE}`,
-    ])
+    expect(sentGraphqlRefs(fetchMock)).toEqual([[blob, PAGE]])
   })
 
   // FR-IMAGE-022, FR-IMAGE-023: the caller warns; nothing is shown here.
   it('resolves to false when a reference could not be added', async () => {
-    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
-    fetchMock.mockResolvedValueOnce(new Response('no', { status: 403 }))
+    fetchMock.mockResolvedValueOnce(graphqlRefOk())
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          errors: [{ message: 'Forbidden', extensions: { code: 'FORBIDDEN' } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    )
     await expect(shareImagesWith(blocks, PAGE)).resolves.toBe(false)
     expect(fake.references).toEqual([])
     expect(noticesState.editorNotice).toBe('')
   })
 
-  // FR-IMAGE-033: a reference without an answer waits on the device.
+  // FR-IMAGE-033, FR-REL-047: a reference without an answer waits on the device.
   it('queues a reference that cannot reach the server instead of failing', async () => {
-    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    fetchMock.mockResolvedValueOnce(graphqlRefOk())
     fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
     await expect(shareImagesWith(blocks, PAGE)).resolves.toBe(true)
     expect(fake.references).toEqual([{ blob: other, document: PAGE }])
@@ -725,7 +756,7 @@ describe('sharing images with a page', () => {
 
   // FR-LINK-032: a link block's thumbnail is shared like an image, once.
   it('adds the page as a referrer of each link thumbnail once', async () => {
-    fetchMock.mockResolvedValue(new Response(null, { status: 204 }))
+    fetchMock.mockImplementation(async () => graphqlRefOk())
     const thumbnail = newDocumentId()
     const links = [
       {
@@ -765,9 +796,9 @@ describe('sharing images with a page', () => {
     await expect(
       shareImagesWith([...links, blocks[0] as PageSectionEntry], PAGE),
     ).resolves.toBe(true)
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      `/api/blobs/${thumbnail}/references/${PAGE}`,
-      `/api/blobs/${blob}/references/${PAGE}`,
+    expect(sentGraphqlRefs(fetchMock)).toEqual([
+      [thumbnail, PAGE],
+      [blob, PAGE],
     ])
   })
 
@@ -775,8 +806,8 @@ describe('sharing images with a page', () => {
   // blob reference once and ignore malformed blob ids.
   it('registers blob references for file blocks', async () => {
     const fileBlob = documentId('0190a000-0000-7000-8000-0000000000f1')
-    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
-    vi.stubGlobal('fetch', fetchMock)
+    const localFetch = vi.fn().mockImplementation(async () => graphqlRefOk())
+    vi.stubGlobal('fetch', localFetch)
     const fileBlocks = [
       {
         id: 'f1',
@@ -810,8 +841,6 @@ describe('sharing images with a page', () => {
       },
     ] as unknown as PageSectionEntry[]
     await expect(shareImagesWith(fileBlocks, PAGE)).resolves.toBe(true)
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      `/api/blobs/${fileBlob}/references/${PAGE}`,
-    ])
+    expect(sentGraphqlRefs(localFetch)).toEqual([[fileBlob, PAGE]])
   })
 })

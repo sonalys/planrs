@@ -1,7 +1,7 @@
 import { forgetUserLocalData } from '@/lib/api/cleanup'
 import { api } from '@/lib/api/client'
-import { graphqlMe, graphqlShareUsers } from '@/lib/api/graphql'
-import { cacheJson, isNetworkError, readJsonArray } from '@/lib/api/offline'
+import { graphqlMe } from '@/lib/api/graphql'
+import { cacheJson, isNetworkError } from '@/lib/api/offline'
 import { errorText } from '@/lib/api/wasm'
 import type {
   ActivityPerson,
@@ -35,7 +35,11 @@ import {
   updateLocalAuthIdentity,
   USERNAME_RULE,
 } from '@/lib/app/core/auth.svelte'
-import { connectionState, requireOnline } from '@/lib/app/core/connection.svelte'
+import {
+  connectionState,
+  requireOnline,
+  workspace,
+} from '@/lib/app/core/connection.svelte'
 import { requestConfirm } from '@/lib/app/core/dialogs.svelte'
 import { showNotice } from '@/lib/app/core/notices.svelte'
 import { refreshCollaborationIdentity } from '@/lib/app/page/pageDocument.svelte'
@@ -45,16 +49,9 @@ import { closeShare } from './share.svelte'
 import { refreshUserDirectory } from './workspaceLoad'
 
 class MembersState {
-  // Cached local storage may come from an older build or another browser
-  // profile. Treat a non-array value as empty rather than letting a component
-  // crash while rendering the share dialog.
-  // Keep the last member list so the share dialog still lists people offline.
-  managedUsers = $state<UserSummary[]>(
-    readJsonArray<UserSummary>('userSummaries'),
-  )
-  userDirectory = $state<UserDirectoryEntry[]>(
-    readJsonArray<UserDirectoryEntry>('users'),
-  )
+  // Hydrated through `WorkspaceClient` (`WorkspaceCore` offline, GraphQL online).
+  managedUsers = $state<UserSummary[]>([])
+  userDirectory = $state<UserDirectoryEntry[]>([])
   usersLoading = $state(false)
   usersError = $state('')
   groups = $state<GroupSummary[]>([])
@@ -106,11 +103,12 @@ export function mergeKnownActivityPeople(
 }
 
 /**
- * FR-AUTH-019: drop guest-resolved activity identities when leaving public mode
- * while restoring any cached workspace directory held for offline sign-in.
+ * FR-AUTH-019: drop guest-resolved activity identities when leaving public mode.
  */
 export function resetGuestUserDirectory(): void {
-  membersState.userDirectory = readJsonArray<UserDirectoryEntry>('users')
+  membersState.userDirectory = []
+  membersState.managedUsers = []
+  membersState.groups = []
 }
 
 const SIGNED_OUT_REASON = 'You are signed out. Sign in and try again.'
@@ -161,20 +159,25 @@ export async function saveProfilePassword(
   return null
 }
 
-function setManagedUsers(next: UserSummary[]): void {
+function setManagedUsers(next: UserSummary[], persist = false): void {
   membersState.managedUsers = next
-  cacheJson('userSummaries', next)
+  membersState.userDirectory = next
+  if (persist) void workspace.syncCachedUsers(next)
 }
 
 /// Keep every cached representation of the user in sync after a rename so the
 /// profile route, mentions, and management list update without a reload.
 function applyUserSummary(updated: UserSummary): void {
-  setManagedUsers(replaceManagedUser(membersState.managedUsers, updated))
+  const hadManaged = membersState.managedUsers.length > 0
+  const nextManaged = replaceManagedUser(membersState.managedUsers, updated)
+  membersState.managedUsers = nextManaged
   membersState.userDirectory = replaceDirectoryUser(
     membersState.userDirectory,
     updated,
   )
-  cacheJson('users', membersState.userDirectory)
+  if (hadManaged && nextManaged.length > 0) {
+    void workspace.syncCachedUsers(nextManaged)
+  }
   if (authState.session?.user_id === updated.id) {
     const groupsChanged = !sameGroupSet(
       authState.session.groups ?? [],
@@ -196,15 +199,12 @@ function applyUserSummary(updated: UserSummary): void {
 }
 
 async function loadUsers(): Promise<void> {
-  if (!connectionState.networkOnline) {
-    membersState.usersError = 'User management needs a connection.'
-    return
-  }
   membersState.usersLoading = true
   membersState.usersError = ''
   try {
-    setManagedUsers(await api.listUsers())
+    setManagedUsers(await workspace.listUsers())
     if (
+      workspace.kind === 'remote' &&
       !membersState.managedUsers.some(
         (user) => user.id === authState.session?.user_id,
       )
@@ -223,49 +223,29 @@ async function loadUsers(): Promise<void> {
       closeSettings()
       return
     }
-    membersState.usersError = isNetworkError(error)
-      ? 'User management needs a connection.'
-      : errorText(error)
+    membersState.usersError = errorText(error)
   } finally {
     membersState.usersLoading = false
   }
 }
 
 /**
- * Share dialogs are available to document owners as well as admins. The REST
- * user list is admin-only, so owners use the authenticated GraphQL directory,
- * which also carries the workspace role the dialog displays.
+ * Share dialogs are available to document owners as well as admins. Both users
+ * and groups are served through `WorkspaceClient` (GraphQL online,
+ * `WorkspaceCore` offline; FR-REL-042, FR-REL-046, FR-GRAPHQL-034).
  */
 export async function loadShareUsers(): Promise<void> {
-  if (!connectionState.networkOnline) {
-    membersState.usersError = 'Sharing needs a connection.'
-    return
-  }
   membersState.usersLoading = true
   membersState.usersError = ''
-  if (
-    membersState.managedUsers.length === 0 &&
-    membersState.userDirectory.length > 0
-  ) {
-    // The boot directory has names even before the share-specific request
-    // finishes, so the dialog never opens with an apparently empty list.
-    setManagedUsers(
-      membersState.userDirectory.map((user) => ({
-        id: user.id,
-        username: user.username,
-        groups: [],
-        first_name: user.first_name ?? null,
-        last_name: user.last_name ?? null,
-        avatar_url: user.avatar_url ?? null,
-      })),
-    )
-  }
   try {
-    // Use the authenticated GraphQL directory for everyone. It works for
-    // document owners and admins alike, and avoids the admin-only REST list
-    // that can be unavailable behind a deployment's route policy.
-    setManagedUsers(await graphqlShareUsers())
+    const [users, groups] = await Promise.all([
+      workspace.listUsers(),
+      workspace.listGroups(),
+    ])
+    setManagedUsers(users)
+    setGroups(groups)
     if (
+      workspace.kind === 'remote' &&
       !membersState.managedUsers.some(
         (user) => user.id === authState.session?.user_id,
       )
@@ -279,41 +259,21 @@ export async function loadShareUsers(): Promise<void> {
         refreshCollaborationIdentity()
       }
     }
-    if (authState.isAdmin) {
-      // Admins may share with accounts or custom groups that are not yet
-      // reflected in the member directory; refresh both in the background.
-      void api
-        .listUsers()
-        .then((users) => setManagedUsers(users))
-        .catch(() => {
-          // The GraphQL directory already rendered; keep it.
-        })
-      void loadGroups()
-    }
   } catch (error) {
-    if (authState.isAdmin) {
-      try {
-        setManagedUsers(await api.listUsers())
-        return
-      } catch {
-        // Fall through to the original error.
-      }
-    }
     if (handleUnauthorized(error)) {
       closeShare()
       return
     }
-    membersState.usersError = isNetworkError(error)
-      ? 'Sharing needs a connection.'
-      : errorText(error)
+    membersState.usersError = errorText(error)
   } finally {
     membersState.usersLoading = false
   }
 }
 
 /// Show a group list and keep the invitation form on groups that still exist.
-function setGroups(next: GroupSummary[]): void {
+function setGroups(next: GroupSummary[], persist = false): void {
   membersState.groups = next
+  if (persist) void workspace.syncCachedGroups(next)
   const available = new Set([
     ADMIN_GROUP,
     MEMBER_GROUP,
@@ -326,9 +286,8 @@ function setGroups(next: GroupSummary[]): void {
 }
 
 export async function loadGroups(): Promise<void> {
-  if (!connectionState.networkOnline) return
   try {
-    setGroups(await api.listGroups())
+    setGroups(await workspace.listGroups())
   } catch (error) {
     if (handleUnauthorized(error)) {
       closeSettings()
@@ -445,10 +404,13 @@ export async function createGroup(rawName: string): Promise<boolean> {
     'Creating a group',
     async () => {
       const created = await api.createGroup(name)
-      setGroups([
-        ...membersState.groups.filter((group) => group.name !== created.name),
-        created,
-      ])
+      setGroups(
+        [
+          ...membersState.groups.filter((group) => group.name !== created.name),
+          created,
+        ],
+        true,
+      )
       membersState.groupNotice = `Created the ${created.name} group.`
     },
   )
@@ -473,6 +435,7 @@ export function deleteGroup(group: GroupSummary): void {
           await api.deleteGroup(group.name)
           setGroups(
             membersState.groups.filter((entry) => entry.name !== group.name),
+            true,
           )
           membersState.groupNotice = `Deleted the ${group.name} group.`
         },
@@ -699,6 +662,7 @@ export function removeUser(user: UserSummary): void {
         forgetUserLocalData(user.id)
         setManagedUsers(
           membersState.managedUsers.filter((entry) => entry.id !== user.id),
+          true,
         )
         if (membersState.editingUser?.id === user.id)
           membersState.editingUser = null

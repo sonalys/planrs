@@ -105,7 +105,7 @@ export {
   automationOtherPages,
   /**
    * FR-AUTO-130, FR-AUTO-134 (DR-0073): the plugins' catalog every check,
-   * completion, and analysis reads, as `GET /api/plugins/catalog` gives it.
+   * completion, and analysis reads, as GraphQL `Query.pluginCatalog` gives it.
    */
   setPluginCatalog,
   /**

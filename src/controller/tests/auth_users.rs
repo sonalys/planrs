@@ -19,21 +19,45 @@ use super::*;
 use crate::{
     controller::{
         events::{AccessEvent, access_subject_key, subscribe_access_events},
+        graphql::{GraphqlRequest, execute_graphql},
         invitations::{
-            AcceptInvitationRequest, CreateInvitationRequest, accept_invitation,
-            archive_invitation, create_invitation, get_invitation, hash_invitation_code,
-            list_invitations, revoke_invitation,
+            AcceptInvitationRequest, accept_invitation, get_invitation, hash_invitation_code,
         },
         router::app_with_state,
-        session::{LoginRequest, LogoutParams, SessionHash, login, logout},
+        session::{LoginRequest, LogoutParams, login, logout},
         setup::{SetupRequest, create_initial_admin, setup_status},
-        users::{
-            CreateUserRequest, UpdateUserRequest, create_user, delete_user, list_users, update_user,
-        },
     },
     ports::repository::InvitationId,
     services::documents::create_document_service,
 };
+
+async fn gql(
+    state: &Arc<AppState>,
+    caller: Option<Extension<AuthenticatedUser>>,
+    query: &str,
+    variables: Option<Value>,
+) -> Value {
+    let response = execute_graphql(
+        State(state.clone()),
+        caller,
+        Json(GraphqlRequest {
+            query: query.to_string(),
+            variables,
+            operation_name: None,
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+fn gql_code(body: &Value) -> Option<&str> {
+    body["errors"]
+        .as_array()
+        .and_then(|errors| errors.first())
+        .and_then(|error| error["extensions"]["code"].as_str())
+}
 
 // Requirement: log in with `POST /api/login` and JSON `{username,
 // password}`. The returned session cookie is required for GraphQL and
@@ -287,26 +311,44 @@ async fn invitations_create_members_and_can_be_cancelled() {
         .unwrap();
     let caller = authenticated(admin_id, "admin", "admin");
 
-    let response = create_invitation(
-        State(state.clone()),
+    let create_inv = async |caller: Option<Extension<AuthenticatedUser>>,
+                            groups: Option<Vec<&str>>,
+                            username: Option<&str>,
+                            pin_username: bool| {
+        gql(
+            &state,
+            caller,
+            r"mutation($groups: [String!], $username: String, $pinUsername: Boolean) {
+                createInvitation(groups: $groups, username: $username, pinUsername: $pinUsername) {
+                    code
+                    invitation { id groups username usernamePinned expiresAt }
+                }
+            }",
+            Some(json!({
+                "groups": groups,
+                "username": username,
+                "pinUsername": pin_username,
+            })),
+        )
+        .await
+    };
+
+    let body = create_inv(
         caller.clone(),
-        Json(CreateInvitationRequest {
-            groups: Some(vec!["member".to_string(), "engineering".to_string()]),
-            username: None,
-            pin_username: false,
-        }),
+        Some(vec!["member", "engineering"]),
+        None,
+        false,
     )
     .await;
-    assert_eq!(response.status(), StatusCode::CREATED);
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let created: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(gql_code(&body), None, "{body}");
+    let created = &body["data"]["createInvitation"];
     let code = created["code"].as_str().unwrap().to_string();
     let invitation_id = InvitationId::parse(created["invitation"]["id"].as_str().unwrap()).unwrap();
     assert_eq!(
         created["invitation"]["groups"],
         json!(["engineering", "member"])
     );
-    assert!(created["invitation"]["expires_at"].is_string());
+    assert!(created["invitation"]["expiresAt"].is_string());
 
     let response = get_invitation(State(state.clone()), Path(code.clone())).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -349,23 +391,18 @@ async fn invitations_create_members_and_can_be_cancelled() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
     // A second invitation can be cancelled before it is used.
-    let response = create_invitation(
-        State(state.clone()),
-        caller.clone(),
-        Json(CreateInvitationRequest {
-            groups: Some(vec!["admin".to_string()]),
-            username: None,
-            pin_username: false,
-        }),
-    )
-    .await;
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let created: Value = serde_json::from_slice(&bytes).unwrap();
+    let body = create_inv(caller.clone(), Some(vec!["admin"]), None, false).await;
+    let created = &body["data"]["createInvitation"];
     let cancelled_id = InvitationId::parse(created["invitation"]["id"].as_str().unwrap()).unwrap();
     let cancelled_code = created["code"].as_str().unwrap().to_string();
-    let response =
-        revoke_invitation(State(state.clone()), caller.clone(), Path(cancelled_id)).await;
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let body = gql(
+        &state,
+        caller.clone(),
+        "mutation($id: String!) { revokeInvitation(id: $id) }",
+        Some(json!({ "id": cancelled_id.to_string() })),
+    )
+    .await;
+    assert_eq!(body["data"]["revokeInvitation"], json!(true), "{body}");
     let response = accept_invitation(
         State(state.clone()),
         Path(cancelled_code),
@@ -408,19 +445,11 @@ async fn invitations_create_members_and_can_be_cancelled() {
 
     // A duplicate username does not burn the invitation; the visitor can
     // retry with a different username while the link is still active.
-    let response = create_invitation(
-        State(state.clone()),
-        caller.clone(),
-        Json(CreateInvitationRequest {
-            groups: Some(vec!["member".to_string()]),
-            username: None,
-            pin_username: false,
-        }),
-    )
-    .await;
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let created: Value = serde_json::from_slice(&bytes).unwrap();
-    let retry_code = created["code"].as_str().unwrap().to_string();
+    let body = create_inv(caller.clone(), Some(vec!["member"]), None, false).await;
+    let retry_code = body["data"]["createInvitation"]["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let response = accept_invitation(
         State(state.clone()),
         Path(retry_code.clone()),
@@ -444,21 +473,11 @@ async fn invitations_create_members_and_can_be_cancelled() {
 
     // A pinned username is carried by the invitation and wins over any
     // username submitted by the visitor.
-    let response = create_invitation(
-        State(state.clone()),
-        caller.clone(),
-        Json(CreateInvitationRequest {
-            groups: None,
-            username: Some("pinned_user".to_string()),
-            pin_username: true,
-        }),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::CREATED);
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let created: Value = serde_json::from_slice(&bytes).unwrap();
+    let body = create_inv(caller.clone(), None, Some("pinned_user"), true).await;
+    assert_eq!(gql_code(&body), None, "{body}");
+    let created = &body["data"]["createInvitation"];
     assert_eq!(created["invitation"]["username"], "pinned_user");
-    assert_eq!(created["invitation"]["username_pinned"], true);
+    assert_eq!(created["invitation"]["usernamePinned"], true);
     assert_eq!(created["invitation"]["groups"], json!(["member"]));
     let pinned_code = created["code"].as_str().unwrap().to_string();
     let response = get_invitation(State(state.clone()), Path(pinned_code.clone())).await;
@@ -480,19 +499,21 @@ async fn invitations_create_members_and_can_be_cancelled() {
     let created_user: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(created_user["username"], "pinned_user");
 
-    let response =
-        archive_invitation(State(state.clone()), caller.clone(), Path(invitation_id)).await;
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let body = gql(
+        &state,
+        caller.clone(),
+        "mutation($id: String!) { archiveInvitation(id: $id) }",
+        Some(json!({ "id": invitation_id.to_string() })),
+    )
+    .await;
+    assert_eq!(body["data"]["archiveInvitation"], json!(true), "{body}");
 
-    let response = list_invitations(State(state.clone()), caller).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let invitations: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(invitations.as_array().unwrap().len(), 4);
+    let body = gql(&state, caller, "{ invitations { id } }", None).await;
+    assert_eq!(gql_code(&body), None, "{body}");
+    let invitations = body["data"]["invitations"].as_array().unwrap();
+    assert_eq!(invitations.len(), 4);
     assert!(
         !invitations
-            .as_array()
-            .unwrap()
             .iter()
             .any(|invitation| { invitation["id"] == json!(invitation_id.to_string()) })
     );
@@ -506,24 +527,22 @@ async fn invitations_create_members_and_can_be_cancelled() {
         .create_user(&member)
         .await
         .unwrap();
-    let response = create_invitation(
-        State(state.clone()),
+    let body = create_inv(
         authenticated(member_id, "member", "member"),
-        Json(CreateInvitationRequest {
-            groups: Some(vec!["admin".to_string()]),
-            username: None,
-            pin_username: false,
-        }),
+        Some(vec!["admin"]),
+        None,
+        false,
     )
     .await;
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(gql_code(&body), Some("FORBIDDEN"), "{body}");
 }
 
 // Requirement: administrators can list, create, rename, reset, update groups,
-// or remove workspace users through `GET/POST/PATCH/DELETE /api/users`.
-// Passwords are bcrypt-hashed and never returned; ids are UUIDv7. New
-// user-management endpoints require admin, while a user may still update
-// their own username/password from Settings.
+// or remove workspace users through GraphQL (`Query.users`,
+// `Mutation.{createUser,updateUser,deleteUser}`). Passwords are bcrypt-hashed
+// and never returned; ids are UUIDv7. User-management mutations require admin,
+// while a user may still update their own username/password from Settings.
+// FR-MEMBER-008, FR-GRAPHQL-061
 #[tokio::test]
 async fn users_can_be_managed() {
     let state = test_state();
@@ -543,49 +562,67 @@ async fn users_can_be_managed() {
         groups: vec!["admin".to_string()],
     }));
 
-    let response = create_user(
-        State(state.clone()),
+    let body = gql(
+        &state,
         caller.clone(),
-        Json(CreateUserRequest {
-            username: "bob".to_string(),
-            password: "password".to_string(),
-            groups: None,
-        }),
+        r"mutation($username: String!, $password: String!, $groups: [String!]) {
+            createUser(username: $username, password: $password, groups: $groups) {
+                id username groups
+            }
+        }",
+        Some(json!({ "username": "bob", "password": "password", "groups": null })),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::CREATED);
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let created: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(gql_code(&body), None, "{body}");
+    let created = &body["data"]["createUser"];
     let bob_id = UserId::parse(created["id"].as_str().unwrap()).unwrap();
     assert_eq!(bob_id.as_uuid().get_version_num(), 7);
     assert_eq!(created["username"], "bob");
     assert_eq!(created["groups"], json!(["member"]));
 
-    let response = list_users(State(state.clone()), caller.clone()).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let users: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(users.as_array().unwrap().len(), 2);
-
-    let response = update_user(
-        State(state.clone()),
+    let body = gql(
+        &state,
         caller.clone(),
+        "{ users { id username groups } }",
         None,
-        Path(bob_id),
-        Json(UpdateUserRequest {
-            username: Some("robert".to_string()),
-            password: Some("new-password".to_string()),
-            groups: None,
-        }),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(gql_code(&body), None, "{body}");
+    assert_eq!(body["data"]["users"].as_array().unwrap().len(), 2);
 
-    let response = delete_user(State(state.clone()), caller.clone(), Path(bob_id)).await;
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let body = gql(
+        &state,
+        caller.clone(),
+        r"mutation($id: String!, $username: String, $password: String) {
+            updateUser(id: $id, username: $username, password: $password) { id username }
+        }",
+        Some(json!({
+            "id": bob_id.to_string(),
+            "username": "robert",
+            "password": "new-password",
+        })),
+    )
+    .await;
+    assert_eq!(gql_code(&body), None, "{body}");
+    assert_eq!(body["data"]["updateUser"]["username"], "robert");
 
-    let response = delete_user(State(state.clone()), caller, Path(alice_id)).await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = gql(
+        &state,
+        caller.clone(),
+        "mutation($id: String!) { deleteUser(id: $id) }",
+        Some(json!({ "id": bob_id.to_string() })),
+    )
+    .await;
+    assert_eq!(body["data"]["deleteUser"], json!(true), "{body}");
+
+    let body = gql(
+        &state,
+        caller,
+        "mutation($id: String!) { deleteUser(id: $id) }",
+        Some(json!({ "id": alice_id.to_string() })),
+    )
+    .await;
+    assert_eq!(gql_code(&body), Some("BAD_REQUEST"), "{body}");
 }
 
 // FR-AUTH-012, FR-AUTH-015
@@ -751,9 +788,15 @@ async fn an_ended_session_is_refused_rather_than_served_as_the_public_user() {
     let me = json!({ "query": "{ me { id } }" });
 
     // Data routes refuse the cookie of an ended session, and keep it.
-    for uri in ["/api/graphql", "/api/users"] {
-        let method = if uri == "/api/graphql" { "POST" } else { "GET" };
-        let response = send(method, uri, Some("ended"), me.clone()).await;
+    for (method, uri, body) in [
+        ("POST", "/api/graphql", me.clone()),
+        (
+            "GET",
+            "/api/blobs/00000000-0000-0000-0000-000000000000",
+            Value::Null,
+        ),
+    ] {
+        let response = send(method, uri, Some("ended"), body).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
         assert!(response.headers().get(SET_COOKIE).is_none(), "{uri}");
     }
@@ -839,37 +882,42 @@ async fn the_last_administrator_keeps_the_admin_group_and_the_account() {
             groups: carol.groups.clone(),
         }))
     };
-    let set_groups = async |target: UserId, groups: &[&str]| {
-        update_user(
-            State(state.clone()),
-            carol_session(),
-            None,
-            Path(target),
-            Json(UpdateUserRequest {
-                username: None,
-                password: None,
-                groups: Some(groups.iter().map(|group| (*group).to_string()).collect()),
-            }),
+    let set_groups = async |caller: Option<Extension<AuthenticatedUser>>,
+                            target: UserId,
+                            groups: &[&str]| {
+        gql(
+            &state,
+            caller,
+            "mutation($id: String!, $groups: [String!]) { updateUser(id: $id, groups: $groups) { id groups } }",
+            Some(json!({ "id": target.to_string(), "groups": groups })),
         )
         .await
-        .status()
     };
     let groups_of = async |id: UserId| users.get_user_by_id(id).await.unwrap().unwrap().groups;
 
     // While another administrator remains, one may leave `admin`.
-    assert_eq!(set_groups(bob.id, &["member"]).await, StatusCode::OK);
+    assert_eq!(
+        gql_code(&set_groups(carol_session(), bob.id, &["member"]).await),
+        None
+    );
 
     // Alice is the last administrator: she cannot leave `admin` or be deleted.
     assert_eq!(
-        set_groups(alice.id, &["member", "engineering"]).await,
-        StatusCode::BAD_REQUEST
+        gql_code(&set_groups(carol_session(), alice.id, &["member", "engineering"]).await),
+        Some("BAD_REQUEST")
     );
     assert_eq!(
         groups_of(alice.id).await,
         vec!["admin".to_string(), "engineering".to_string()]
     );
-    let response = delete_user(State(state.clone()), carol_session(), Path(alice.id)).await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = gql(
+        &state,
+        carol_session(),
+        "mutation($id: String!) { deleteUser(id: $id) }",
+        Some(json!({ "id": alice.id.to_string() })),
+    )
+    .await;
+    assert_eq!(gql_code(&body), Some("BAD_REQUEST"), "{body}");
 
     // Editing her non-admin groups while keeping `admin` succeeds, including
     // when she edits herself.
@@ -878,19 +926,8 @@ async fn the_last_administrator_keeps_the_admin_group_and_the_account() {
         username: alice.username.clone(),
         groups: vec!["admin".to_string(), "engineering".to_string()],
     }));
-    let response = update_user(
-        State(state.clone()),
-        alice_session.clone(),
-        None,
-        Path(alice.id),
-        Json(UpdateUserRequest {
-            username: None,
-            password: None,
-            groups: Some(vec!["admin".to_string(), "member".to_string()]),
-        }),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
+    let body = set_groups(alice_session.clone(), alice.id, &["admin", "member"]).await;
+    assert_eq!(gql_code(&body), None, "{body}");
     assert_eq!(
         groups_of(alice.id).await,
         vec!["admin".to_string(), "member".to_string()]
@@ -898,22 +935,11 @@ async fn the_last_administrator_keeps_the_admin_group_and_the_account() {
 
     // Even with a second admin, an admin cannot remove `admin` from themselves.
     assert_eq!(
-        set_groups(bob.id, &["admin", "member"]).await,
-        StatusCode::OK
+        gql_code(&set_groups(carol_session(), bob.id, &["admin", "member"]).await),
+        None
     );
-    let response = update_user(
-        State(state.clone()),
-        alice_session,
-        None,
-        Path(alice.id),
-        Json(UpdateUserRequest {
-            username: None,
-            password: None,
-            groups: Some(vec!["member".to_string()]),
-        }),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = set_groups(alice_session, alice.id, &["member"]).await;
+    assert_eq!(gql_code(&body), Some("BAD_REQUEST"), "{body}");
 }
 
 /// Whether the server ends the connection within a few seconds.
@@ -962,23 +988,26 @@ async fn changing_your_own_password_keeps_this_session_and_ends_the_others() {
         access_subject_key(&SubjectId::user(alice_id)),
     );
 
-    let response = update_user(
-        State(server.state.clone()),
-        Some(Extension(AuthenticatedUser {
-            user_id: alice_id,
-            username: "alice".to_string(),
-            groups: vec!["member".to_string()],
-        })),
-        Some(Extension(SessionHash(hash_session_token(&this_device)))),
-        Path(alice_id),
-        Json(UpdateUserRequest {
-            username: None,
-            password: Some("a-new-password".to_string()),
-            groups: None,
-        }),
-    )
-    .await;
+    let app = app_with_state(server.state.clone());
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri("/api/graphql")
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .header(COOKIE, format!("session={this_device}"))
+        .body(axum::body::Body::from(
+            json!({
+                "query": "mutation($id: String!, $password: String) { updateUser(id: $id, password: $password) { id } }",
+                "variables": { "id": alice_id.to_string(), "password": "a-new-password" }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let response = tower::ServiceExt::oneshot(app, request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    let has_set_cookie = response.headers().get(SET_COOKIE).is_some();
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(gql_code(&body), None, "{body}");
     assert!(
         matches!(
             access_events.try_recv(),
@@ -989,7 +1018,7 @@ async fn changing_your_own_password_keeps_this_session_and_ends_the_others() {
         "password-only update preserves the caller's session rather than revoking all"
     );
     assert!(
-        response.headers().get(SET_COOKIE).is_none(),
+        !has_set_cookie,
         "the session stays; no new cookie is needed"
     );
 
@@ -1036,19 +1065,14 @@ async fn open_connections_end_when_the_account_behind_them_changes() {
     let (bob_id, bob_token) = server.session("bob", "member").await;
     let mut bob = server.connect(&bob_token).await;
     consume_initial_access(&mut bob).await;
-    let response = update_user(
-        State(server.state.clone()),
+    let body = gql(
+        &server.state,
         admin(),
-        None,
-        Path(bob_id),
-        Json(UpdateUserRequest {
-            username: None,
-            password: None,
-            groups: Some(vec!["admin".to_string()]),
-        }),
+        "mutation($id: String!, $groups: [String!]) { updateUser(id: $id, groups: $groups) { id } }",
+        Some(json!({ "id": bob_id.to_string(), "groups": ["admin"] })),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(gql_code(&body), None, "{body}");
     assert!(
         closes(&mut bob).await,
         "a group membership change ends the connection"
@@ -1060,19 +1084,14 @@ async fn open_connections_end_when_the_account_behind_them_changes() {
     consume_initial_access(&mut carol).await;
     let mut bystander = server.connect(&bob_token).await;
     consume_initial_access(&mut bystander).await;
-    let response = update_user(
-        State(server.state.clone()),
+    let body = gql(
+        &server.state,
         admin(),
-        None,
-        Path(carol_id),
-        Json(UpdateUserRequest {
-            username: None,
-            password: Some("a-new-password".to_string()),
-            groups: None,
-        }),
+        "mutation($id: String!, $password: String) { updateUser(id: $id, password: $password) { id } }",
+        Some(json!({ "id": carol_id.to_string(), "password": "a-new-password" })),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(gql_code(&body), None, "{body}");
     assert!(
         closes(&mut carol).await,
         "a new password ends the connection"
@@ -1089,8 +1108,14 @@ async fn open_connections_end_when_the_account_behind_them_changes() {
         "a new password ends the stored sessions too"
     );
 
-    let response = delete_user(State(server.state.clone()), admin(), Path(bob_id)).await;
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let body = gql(
+        &server.state,
+        admin(),
+        "mutation($id: String!) { deleteUser(id: $id) }",
+        Some(json!({ "id": bob_id.to_string() })),
+    )
+    .await;
+    assert_eq!(body["data"]["deleteUser"], json!(true), "{body}");
     assert!(
         closes(&mut bystander).await,
         "a removed account is disconnected"
@@ -1153,8 +1178,14 @@ async fn soft_deleting_a_user_keeps_their_data_and_blocks_login() {
         groups: vec!["admin".to_string()],
     }));
 
-    let response = delete_user(State(state.clone()), caller, Path(bob_id)).await;
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let body = gql(
+        &state,
+        caller,
+        "mutation($id: String!) { deleteUser(id: $id) }",
+        Some(json!({ "id": bob_id.to_string() })),
+    )
+    .await;
+    assert_eq!(body["data"]["deleteUser"], json!(true), "{body}");
 
     // The account row and its data remain, but it is invisible to lookups,
     // listings, and new logins.

@@ -9,19 +9,38 @@ import {
 } from 'vitest'
 import { documentId, isDocumentId, type DocumentId } from '@/lib/models/ids'
 
-vi.mock('./graphql', () => ({ graphqlRequest: vi.fn() }))
-vi.mock('./workspaceCore', () => ({
-  readOwnedCachedBlob: vi.fn(async () => null),
-  seedWorkspaceCore: vi.fn(async () => {}),
-  workspaceCoreDocument: vi.fn(),
-  workspaceCoreDocuments: vi.fn(),
-  workspaceCoreFolderRelations: vi.fn(async () => []),
-  workspaceCoreReconcileUploadedBlobs: vi.fn(async () => {}),
-  workspaceCoreRelations: vi.fn(async () => []),
-  workspaceCoreUploadedBlobMeta: vi.fn(async () => null),
-  workspaceCoreUploadedBlobs: vi.fn(async () => ({ items: [], next_cursor: null })),
-  workspaceCoreUpsertUploadedBlobs: vi.fn(async () => {}),
+const actualGraphql = await vi.hoisted(async () => ({
+  graphqlRequest: null as
+    | typeof import('./graphql').graphqlRequest
+    | null,
 }))
+
+vi.mock('./graphql', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./graphql')>()
+  actualGraphql.graphqlRequest = actual.graphqlRequest
+  return {
+    ...actual,
+    graphqlRequest: vi.fn((...args: Parameters<typeof actual.graphqlRequest>) =>
+      actual.graphqlRequest(...args),
+    ),
+  }
+})
+vi.mock('./workspaceCore', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./workspaceCore')>()
+  return {
+    ...actual,
+    seedWorkspaceCore: vi.fn(async () => {}),
+    workspaceCoreDocument: vi.fn(),
+    workspaceCoreDocuments: vi.fn(),
+    workspaceCoreFolderRelations: vi.fn(async () => []),
+    workspaceCoreReconcileUploadedBlobs: vi.fn(async () => {}),
+    workspaceCoreRelations: vi.fn(async () => []),
+    workspaceCoreUploadedBlobMeta: vi.fn(async () => null),
+    workspaceCoreUploadedBlobs: vi.fn(async () => ({ items: [], next_cursor: null })),
+    workspaceCoreUpsertUploadedBlobs: vi.fn(async () => {}),
+    workspaceCoreAddBlobReference: vi.fn(async () => {}),
+  }
+})
 // The real store, with a way to make the device refuse a write.
 vi.mock('./offline', async (importOriginal) => {
   const original = await importOriginal<typeof import('./offline')>()
@@ -90,6 +109,13 @@ function png(name: string, bytes = [1, 2, 3]): File {
   return new File([new Uint8Array(bytes)], name, { type: 'image/png' })
 }
 
+function gqlRefOk(): Response {
+  return new Response(
+    JSON.stringify({ data: { addBlobReference: true }, errors: [] }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } },
+  )
+}
+
 function stored(id: string, name = 'x'): Response {
   return new Response(
     JSON.stringify({ id, name, media_type: 'image/png', size: 3, sha256: 'ab' }),
@@ -97,17 +123,21 @@ function stored(id: string, name = 'x'): Response {
   )
 }
 
-/** What was sent: `POST <id>` for an upload, `PUT <blob> → <document>`. */
+/** What was sent: `POST <id>` for an upload, `GQL <blob> → <document>` for a GraphQL reference. */
 function requests(): string[] {
   return fetchMock.mock.calls.map(([url, init]) => {
     const method = (init as RequestInit).method
     const path = String(url)
+    if (path === '/api/graphql') {
+      const body = JSON.parse(String((init as RequestInit).body)) as {
+        variables?: { blobId?: string; documentId?: string }
+      }
+      return `GQL ${body.variables?.blobId} → ${body.variables?.documentId}`
+    }
     if (method === 'POST') {
       return `POST ${new URL(path, 'http://localhost').searchParams.get('id')}`
     }
-    const [, blob, document] =
-      /^\/api\/blobs\/([^/]+)\/references\/([^/]+)$/.exec(path) ?? []
-    return `PUT ${blob} → ${document}`
+    return `${method} ${path}`
   })
 }
 
@@ -115,10 +145,15 @@ function requests(): string[] {
 function answer(byBlob: Record<string, () => Response | Promise<Response>>): void {
   fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
     const path = String(url)
-    const blob =
-      init.method === 'POST'
-        ? new URL(path, 'http://localhost').searchParams.get('id')
-        : /^\/api\/blobs\/([^/]+)\//.exec(path)?.[1]
+    let blob: string | null | undefined
+    if (path === '/api/graphql') {
+      const body = JSON.parse(String(init.body)) as {
+        variables?: { blobId?: string }
+      }
+      blob = body.variables?.blobId
+    } else if (init.method === 'POST') {
+      blob = new URL(path, 'http://localhost').searchParams.get('id')
+    }
     const respond = byBlob[blob ?? '']
     if (!respond) throw new Error(`unexpected request ${path}`)
     return respond()
@@ -155,7 +190,14 @@ beforeEach(async () => {
   localStorage.clear()
   resetUnsyncedDocuments()
   for (const key of await readQueuedBlobKeys()) await removeQueuedBlob(key)
-  vi.mocked(graphqlRequest).mockReset()
+  vi.mocked(graphqlRequest)
+    .mockReset()
+    .mockImplementation((...args) => {
+      if (!actualGraphql.graphqlRequest) {
+        throw new Error('graphqlRequest not initialized')
+      }
+      return actualGraphql.graphqlRequest(...args)
+    })
   vi.mocked(putQueuedBlob).mockClear()
   fetchMock = vi.fn()
   vi.stubGlobal('fetch', fetchMock)
@@ -359,9 +401,9 @@ describe('queueing an image', () => {
 })
 
 describe('sending the queue', () => {
-  // FR-IMAGE-032, FR-IMAGE-033, FR-SYNC-011: the documents first, then each
-  // upload into its pending document under the same id, then the reference
-  // queued after it; each copy is deleted once the server confirms.
+  // FR-IMAGE-032, FR-IMAGE-033, FR-SYNC-011, FR-REL-047: the documents first,
+  // then each upload into its pending document under the same id, then the
+  // GraphQL reference queued after it; each copy is deleted once confirmed.
   it('sends uploads and references in order, after the documents', async () => {
     let online = false
     const client = new WorkspaceClient({ isOnline: () => online })
@@ -369,14 +411,16 @@ describe('sending the queue', () => {
     const second = await client.queueBlobUpload(png('second.png'), PAGE)
     await client.queueBlobReference(first, OTHER_PAGE)
     online = true
-    vi.mocked(graphqlRequest).mockImplementation(async (_query, variables) => ({
-      createDocument: serverDocument(String(variables?.id)),
-    }))
+    vi.mocked(graphqlRequest).mockImplementation(async (query, variables) => {
+      if (query.includes('AddBlobReference')) {
+        return { addBlobReference: true }
+      }
+      return {
+        createDocument: serverDocument(String(variables?.id)),
+      }
+    })
     answer({
-      [first]: () =>
-        fetchMock.mock.calls.length === 1
-          ? stored(first)
-          : new Response(null, { status: 204 }),
+      [first]: () => stored(first),
       [second]: () => stored(second),
     })
 
@@ -384,16 +428,28 @@ describe('sending the queue', () => {
     await client.flushBlobQueue()
 
     expect(readDocumentMutations()).toEqual([])
-    expect(requests()).toEqual([
-      `POST ${first}`,
-      `POST ${second}`,
-      `PUT ${first} → ${OTHER_PAGE}`,
-    ])
-    const lastCreation = Math.max(
-      ...vi.mocked(graphqlRequest).mock.invocationCallOrder,
+    expect(requests()).toEqual([`POST ${first}`, `POST ${second}`])
+    const gqlCalls = vi.mocked(graphqlRequest).mock.calls
+    const gqlOrders = vi.mocked(graphqlRequest).mock.invocationCallOrder
+    const creationOrders = gqlCalls.flatMap(([query], index) => {
+      const order = gqlOrders[index]
+      return query.includes('CreateDocument') && order !== undefined
+        ? [order]
+        : []
+    })
+    const refIndex = gqlCalls.findIndex(([query]) =>
+      query.includes('AddBlobReference'),
     )
+    expect(refIndex).toBeGreaterThanOrEqual(0)
+    expect(gqlCalls[refIndex]?.[1]).toEqual({
+      blobId: first,
+      documentId: OTHER_PAGE,
+    })
     expect(Math.min(...fetchMock.mock.invocationCallOrder)).toBeGreaterThan(
-      lastCreation,
+      Math.max(...creationOrders),
+    )
+    expect(gqlOrders[refIndex] ?? -1).toBeGreaterThan(
+      Math.max(...fetchMock.mock.invocationCallOrder),
     )
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
     const query = new URL(url, 'http://localhost').searchParams
@@ -450,14 +506,14 @@ describe('sending the queue', () => {
       [blob]: () =>
         fetchMock.mock.calls.length === 1
           ? stored(blob)
-          : new Response(null, { status: 204 }),
+          : gqlRefOk(),
     })
     await drainBlobQueue({ owner: 'u-bob' })
     expect(fetchMock).not.toHaveBeenCalled()
     expect(await queuedBlobCount()).toBe(2)
 
     await drainBlobQueue({ owner: 'u-ada' })
-    expect(requests()).toEqual([`POST ${blob}`, `PUT ${blob} → ${OTHER_PAGE}`])
+    expect(requests()).toEqual([`POST ${blob}`, `GQL ${blob} → ${OTHER_PAGE}`])
     expect(await queuedBlobCount()).toBe(0)
   })
 
@@ -907,7 +963,7 @@ describe('re-syncing cleaned-up blobs', () => {
     expect(onRejected).not.toHaveBeenCalled()
     expect(await queuedBlobCount()).toBe(0)
     expect(requests()).toEqual([
-      `PUT ${blob} → ${OTHER_PAGE}`,
+      `GQL ${blob} → ${OTHER_PAGE}`,
       `POST ${blob}`,
     ])
     const [postUrl, postInit] = fetchMock.mock.calls[1] as [
@@ -959,13 +1015,13 @@ describe('re-syncing cleaned-up blobs', () => {
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           )
         }
-        return new Response(null, { status: 204 })
+        return gqlRefOk()
       },
       [otherUser]: () => {
         otherCalls += 1
         if (otherCalls === 1) return new Response('', { status: 404 })
         if (otherCalls === 2) return new Response('forbidden', { status: 403 })
-        return new Response(null, { status: 204 })
+        return gqlRefOk()
       },
     })
     const onRejected = vi.fn()
@@ -973,12 +1029,12 @@ describe('re-syncing cleaned-up blobs', () => {
     expect(onRejected).not.toHaveBeenCalled()
     expect(await queuedBlobCount()).toBe(0)
     expect(requests()).toEqual([
-      `PUT ${sameUser} → ${OTHER_PAGE}`,
+      `GQL ${sameUser} → ${OTHER_PAGE}`,
       `POST ${sameUser}`,
-      `PUT ${sameUser} → ${OTHER_PAGE}`,
-      `PUT ${otherUser} → ${OTHER_PAGE}`,
+      `GQL ${sameUser} → ${OTHER_PAGE}`,
+      `GQL ${otherUser} → ${OTHER_PAGE}`,
       `POST ${otherUser}`,
-      `PUT ${otherUser} → ${OTHER_PAGE}`,
+      `GQL ${otherUser} → ${OTHER_PAGE}`,
     ])
   })
 
@@ -996,7 +1052,7 @@ describe('re-syncing cleaned-up blobs', () => {
     answer({ [blob]: () => new Response('', { status: 404 }) })
     const onRejected = vi.fn()
     await drainBlobQueue({ owner: 'u-bob', onRejected })
-    expect(requests()).toEqual([`PUT ${blob} → ${OTHER_PAGE}`])
+    expect(requests()).toEqual([`GQL ${blob} → ${OTHER_PAGE}`])
     expect(onRejected).toHaveBeenCalledTimes(1)
   })
 
@@ -1025,6 +1081,16 @@ describe('re-syncing cleaned-up blobs', () => {
         calls.push(`POST ${id} doc=${doc}`)
         return doc === PAGE ? new Response('not a referrer', { status: 400 }) : stored(id)
       }
+      if (parsed.pathname === '/api/graphql') {
+        const body = JSON.parse(String(init.body)) as {
+          variables?: { blobId?: string; documentId?: string }
+        }
+        calls.push(`GQL ${body.variables?.blobId} → ${body.variables?.documentId}`)
+        return new Response(
+          JSON.stringify({ data: { addBlobReference: true }, errors: [] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
       calls.push(`${method} ${parsed.pathname}`)
       return new Response(null, { status: 204 })
     })
@@ -1036,11 +1102,11 @@ describe('re-syncing cleaned-up blobs', () => {
     expect(calls).toEqual([
       `POST ${purgedBoth} doc=${PAGE}`,
       `POST ${purgedBoth} doc=${OTHER_PAGE}`,
-      `PUT /api/blobs/${purgedBoth}/references/${OTHER_PAGE}`,
+      `GQL ${purgedBoth} → ${OTHER_PAGE}`,
       `POST ${strippedPending} doc=${PAGE}`,
-      `PUT /api/blobs/${strippedPending}/references/${OTHER_PAGE}`,
+      `GQL ${strippedPending} → ${OTHER_PAGE}`,
       `POST ${strippedPending} doc=${OTHER_PAGE}`,
-      `PUT /api/blobs/${strippedPending}/references/${OTHER_PAGE}`,
+      `GQL ${strippedPending} → ${OTHER_PAGE}`,
     ])
   })
 
@@ -1101,7 +1167,7 @@ describe('re-syncing cleaned-up blobs', () => {
           ? new Response('', { status: 404 })
           : stored(cleaned)
       },
-      [alive]: () => new Response(null, { status: 204 }),
+      [alive]: () => gqlRefOk(),
       [cleanedFile]: () => {
         cleanedFileCalls += 1
         return cleanedFileCalls === 1
@@ -1113,10 +1179,10 @@ describe('re-syncing cleaned-up blobs', () => {
     await drainBlobQueue({ owner: 'u-ada', onRejected })
     expect(onRejected).not.toHaveBeenCalled()
     expect(requests()).toEqual([
-      `PUT ${cleaned} → ${syncedPage}`,
+      `GQL ${cleaned} → ${syncedPage}`,
       `POST ${cleaned}`,
-      `PUT ${alive} → ${syncedPage}`,
-      `PUT ${cleanedFile} → ${syncedPage}`,
+      `GQL ${alive} → ${syncedPage}`,
+      `GQL ${cleanedFile} → ${syncedPage}`,
       `POST ${cleanedFile}`,
     ])
   })
@@ -1180,5 +1246,29 @@ describe('re-syncing cleaned-up blobs', () => {
     expect(fetchMock.mock.calls.length).toBe(callsAfterFirst)
 
     expect(await restoreMissingBlob(restoredBlob, PAGE, 'u-ada')).toBe(true)
+  })
+
+  // FR-SESSION-011, FR-GRAPHQL-057: HTTP 200 GraphQL FORBIDDEN/"Unauthorized"
+  // (absent/expired cookie) preserves queued blob references and reports session end.
+  it('preserves queued blob references on HTTP 200 GraphQL Unauthorized errors', async () => {
+    const blob = documentId('0190a000-0000-7000-8000-00000000f099')
+    await queueBlobReference({ blob, document: OTHER_PAGE, owner: 'u-ada' })
+    answer({
+      [blob]: () =>
+        new Response(
+          JSON.stringify({
+            data: null,
+            errors: [
+              { message: 'Unauthorized', extensions: { code: 'FORBIDDEN' } },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    })
+    const onRejected = vi.fn()
+    await drainBlobQueue({ owner: 'u-ada', onRejected })
+    expect(onRejected).not.toHaveBeenCalled()
+    expect(sessionEnded).toHaveBeenCalledTimes(1)
+    expect(await queuedBlobCount()).toBe(1)
   })
 })

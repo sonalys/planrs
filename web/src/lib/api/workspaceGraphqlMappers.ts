@@ -9,10 +9,23 @@ import {
   type UserId,
 } from '@/lib/models/ids'
 import type {
+  AutomationServerStatus,
+  PluginCatalog,
+} from '@/lib/models/automations/automations'
+import type {
+  CatalogTheme,
+  ThemeCatalog,
+  ThemeManifest,
+  ThemeOptionValues,
+  ThemeSelection,
+  UserAppearance,
+} from '@/lib/models/theme/schema'
+import type {
   AccessGrant,
   AccessRelation,
   DocumentActivity,
   DocumentSummary,
+  GroupSummary,
   HistoryEvent,
   Page,
   UploadedBlobItem,
@@ -20,9 +33,12 @@ import type {
   UserActivityEntry,
   UserCommentEntry,
   UserMentionEntry,
+  UserSummary,
 } from '@/lib/models/types'
+import { ApiError } from './client'
 import { graphqlRequest } from './graphql'
-import { cacheJson } from './offline'
+import { cacheJson, readJsonArray } from './offline'
+import { ThemeProblemsError, type UpdateAppearancePayload } from './themes'
 import {
   compactFilter,
   toBase64,
@@ -31,6 +47,19 @@ import {
   type DocumentFilter,
   type WorkspaceSocket,
 } from './workspaceCache'
+import {
+  workspaceCoreAddBlobReference,
+  workspaceCoreReplaceGroups,
+  workspaceCoreReplaceUsers,
+  workspaceCoreSetDocumentActivity,
+  workspaceCoreSetDocumentAutomations,
+  workspaceCoreSetMyAppearance,
+  workspaceCoreSetPluginCatalog,
+  workspaceCoreSetThemeCatalog,
+  workspaceCoreSetUserActivityPage,
+  workspaceCoreSetUserDocumentsPage,
+  workspaceCoreUpdateDocumentProperties,
+} from './workspaceCore'
 import {
   cacheInheritedRelations,
   cacheObjectRelations,
@@ -91,6 +120,103 @@ interface GraphqlUploadedBlob {
 interface GraphqlUploadedBlobPage {
   items: GraphqlUploadedBlob[]
   nextCursor: string | null
+}
+
+interface GraphqlDirectoryUser {
+  id: string
+  username: string
+  groups: string[]
+  firstName?: string | null
+  lastName?: string | null
+  avatarUrl?: string | null
+}
+
+interface GraphqlGroupSummary {
+  name: string
+  builtin: boolean
+}
+
+interface GraphqlThemeCatalog {
+  workspaceDefaultId: string | null
+  themesJson: string
+}
+
+interface GraphqlUserAppearance {
+  themeSelection: string
+  themeInstallationId: string | null
+  themeOptionsJson: string
+  customThemeJson: string | null
+}
+
+interface GraphqlPluginCatalog {
+  pluginsJson: string
+}
+
+interface GraphqlDocumentAutomationStatus {
+  automation: string
+  everyMinutes: number | null
+  nextRunAt: string | null
+  scheduleError: string | null
+  anchorAt: string | null
+  lastRunAt: string | null
+  lastResultJson: string | null
+  pluginTriggers: string[]
+}
+
+function parseGraphqlUserAppearance(raw: GraphqlUserAppearance): UserAppearance {
+  let options: Record<string, ThemeOptionValues> = {}
+  try {
+    const parsed = JSON.parse(raw.themeOptionsJson)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      options = parsed as Record<string, ThemeOptionValues>
+    }
+  } catch {
+    options = {}
+  }
+  let customTheme: ThemeManifest | null = null
+  if (raw.customThemeJson) {
+    try {
+      const parsed = JSON.parse(raw.customThemeJson)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        customTheme = parsed as ThemeManifest
+      }
+    } catch {
+      customTheme = null
+    }
+  }
+  const selection: ThemeSelection =
+    raw.themeSelection === 'installed' || raw.themeSelection === 'custom'
+      ? raw.themeSelection
+      : 'default'
+  return {
+    theme_selection: selection,
+    theme_installation_id: raw.themeInstallationId,
+    theme_options: options,
+    custom_theme: customTheme,
+  }
+}
+
+function parseGraphqlAutomationStatus(
+  raw: GraphqlDocumentAutomationStatus,
+): AutomationServerStatus {
+  let lastResult: unknown = null
+  if (raw.lastResultJson) {
+    try {
+      lastResult = JSON.parse(raw.lastResultJson)
+    } catch {
+      lastResult = null
+    }
+  }
+  return {
+    automation: raw.automation,
+    every_minutes: raw.everyMinutes,
+    next_run_at: raw.nextRunAt,
+    schedule_error: raw.scheduleError,
+    anchor_at: raw.anchorAt,
+    last_run_at: raw.lastRunAt,
+    last_result: lastResult,
+    plugin_triggers: raw.pluginTriggers,
+  }
 }
 
 const DOCUMENT_FIELDS = `
@@ -190,8 +316,23 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
     )
     const page = fromGraphqlPage(data.documents)
     // Kept so the trash can be shown, and a page restored, without a
-    // connection (DR-0022).
-    if (trashed && before === null) cacheJson(TRASH_CACHE_KEY, page.items)
+    // connection (DR-0022, FR-REL-050). Merge subsequent pages and filtered
+    // fetches by id so loading page 2 or filtering never wipes earlier pages.
+    if (trashed) {
+      const hasFilter = Object.keys(compactFilter(filter)).length > 0
+      if (before === null && !hasFilter) {
+        cacheJson(TRASH_CACHE_KEY, page.items)
+      } else if (page.items.length > 0) {
+        const merged = new Map(
+          readJsonArray<DocumentSummary>(TRASH_CACHE_KEY).map((document) => [
+            document.id,
+            document,
+          ]),
+        )
+        for (const document of page.items) merged.set(document.id, document)
+        cacheJson(TRASH_CACHE_KEY, [...merged.values()])
+      }
+    }
     return page
   }
 
@@ -304,7 +445,18 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
       }`,
       { id, propertiesJson: JSON.stringify(properties) },
     )
-    return fromGraphqlDocument(data.updateDocumentProperties)
+    const updated = fromGraphqlDocument(data.updateDocumentProperties)
+    const cached = readJsonArray<DocumentSummary>('documents')
+    if (cached.some((document) => document.id === id)) {
+      cacheJson(
+        'documents',
+        cached.map((document) => (document.id === id ? updated : document)),
+      )
+    }
+    await workspaceCoreUpdateDocumentProperties(id, updated.properties).catch(
+      () => undefined,
+    )
+    return updated
   }
 
   async deleteDocument(id: DocumentId): Promise<void> {
@@ -347,7 +499,7 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
       }`,
       { id },
     )
-    return {
+    const activity: DocumentActivity = {
       author: parseActivityPerson(data.documentActivity.author),
       author_at: data.documentActivity.authorAt,
       last_editor: parseActivityPerson(data.documentActivity.lastEditor),
@@ -355,6 +507,8 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
       deleted_by: parseActivityPerson(data.documentActivity.deletedBy),
       deleted_at: data.documentActivity.deletedAt,
     }
+    await workspaceCoreSetDocumentActivity(id, activity).catch(() => undefined)
+    return activity
   }
 
   async documentEvents(
@@ -555,7 +709,9 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
       })),
       next_cursor: data.userActivity.nextCursor,
     }
-    if (before === null) cacheJson(`profileActivity:${userId}`, page)
+    await workspaceCoreSetUserActivityPage(userId, before, page).catch(
+      () => undefined,
+    )
     return page
   }
 
@@ -576,7 +732,9 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
       { userId, before, limit },
     )
     const page = fromGraphqlPage(data.userDocuments)
-    if (before === null) cacheJson(`profileDocuments:${userId}`, page)
+    await workspaceCoreSetUserDocumentsPage(userId, before, page).catch(
+      () => undefined,
+    )
     return page
   }
 
@@ -703,5 +861,166 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
       })),
       next_cursor: data.uploadedBlobs.nextCursor,
     }
+  }
+
+  async listUsers(): Promise<UserSummary[]> {
+    const data = await graphqlRequest<{ users: GraphqlDirectoryUser[] }>(
+      `query Users {
+        users { id username groups firstName lastName avatarUrl }
+      }`,
+    )
+    const users: UserSummary[] = data.users.map((entry) => ({
+      id: userId(entry.id),
+      username: entry.username,
+      groups: entry.groups,
+      first_name: entry.firstName ?? null,
+      last_name: entry.lastName ?? null,
+      avatar_url: entry.avatarUrl ?? null,
+    }))
+    await workspaceCoreReplaceUsers(users).catch(() => undefined)
+    return users
+  }
+
+  async listGroups(): Promise<GroupSummary[]> {
+    const data = await graphqlRequest<{ groups: GraphqlGroupSummary[] }>(
+      `query Groups { groups { name builtin } }`,
+    )
+    const groups: GroupSummary[] = data.groups.map((entry) => ({
+      name: entry.name,
+      builtin: entry.builtin,
+    }))
+    await workspaceCoreReplaceGroups(groups).catch(() => undefined)
+    return groups
+  }
+
+  async themeCatalog(persist = true): Promise<ThemeCatalog> {
+    const data = await graphqlRequest<{ themeCatalog: GraphqlThemeCatalog }>(
+      `query ThemeCatalog {
+        themeCatalog { workspaceDefaultId themesJson }
+      }`,
+    )
+    let themes: CatalogTheme[] = []
+    try {
+      const parsed = JSON.parse(data.themeCatalog.themesJson)
+      if (Array.isArray(parsed)) themes = parsed as CatalogTheme[]
+    } catch {
+      themes = []
+    }
+    const catalog: ThemeCatalog = {
+      workspace_default_id: data.themeCatalog.workspaceDefaultId,
+      themes,
+    }
+    if (persist) {
+      await workspaceCoreSetThemeCatalog(catalog).catch(() => undefined)
+    }
+    return catalog
+  }
+
+  async myAppearance(persist = true): Promise<UserAppearance> {
+    const data = await graphqlRequest<{ myAppearance: GraphqlUserAppearance }>(
+      `query MyAppearance {
+        myAppearance {
+          themeSelection
+          themeInstallationId
+          themeOptionsJson
+          customThemeJson
+        }
+      }`,
+    )
+    const appearance = parseGraphqlUserAppearance(data.myAppearance)
+    if (persist) {
+      await workspaceCoreSetMyAppearance(appearance).catch(() => undefined)
+    }
+    return appearance
+  }
+
+  async updateMyAppearance(
+    patch: UpdateAppearancePayload,
+    persist = true,
+  ): Promise<UserAppearance> {
+    try {
+      const data = await graphqlRequest<{
+        updateMyAppearance: GraphqlUserAppearance
+      }>(
+        `mutation UpdateMyAppearance($patchJson: String!) {
+          updateMyAppearance(patchJson: $patchJson) {
+            themeSelection
+            themeInstallationId
+            themeOptionsJson
+            customThemeJson
+          }
+        }`,
+        { patchJson: JSON.stringify(patch) },
+      )
+      const saved = parseGraphqlUserAppearance(data.updateMyAppearance)
+      if (persist) {
+        await workspaceCoreSetMyAppearance(saved).catch(() => undefined)
+      }
+      return saved
+    } catch (error) {
+      if (error instanceof ApiError && error.problems?.length) {
+        throw new ThemeProblemsError(
+          [...error.problems],
+          error.status >= 400 ? error.status : 422,
+        )
+      }
+      throw error
+    }
+  }
+
+  async pluginCatalog(): Promise<PluginCatalog> {
+    const data = await graphqlRequest<{ pluginCatalog: GraphqlPluginCatalog }>(
+      `query PluginCatalog { pluginCatalog { pluginsJson } }`,
+    )
+    let plugins: PluginCatalog['plugins'] = []
+    try {
+      const parsed = JSON.parse(data.pluginCatalog.pluginsJson)
+      if (Array.isArray(parsed)) plugins = parsed
+    } catch {
+      plugins = []
+    }
+    const catalog: PluginCatalog = { plugins }
+    await workspaceCoreSetPluginCatalog(catalog).catch(() => undefined)
+    return catalog
+  }
+
+  async documentAutomations(id: DocumentId): Promise<AutomationServerStatus[]> {
+    const data = await graphqlRequest<{
+      documentAutomations: GraphqlDocumentAutomationStatus[]
+    }>(
+      `query DocumentAutomations($id: String!) {
+        documentAutomations(id: $id) {
+          automation
+          everyMinutes
+          nextRunAt
+          scheduleError
+          anchorAt
+          lastRunAt
+          lastResultJson
+          pluginTriggers
+        }
+      }`,
+      { id },
+    )
+    const statuses = data.documentAutomations.map(parseGraphqlAutomationStatus)
+    await workspaceCoreSetDocumentAutomations(id, statuses).catch(
+      () => undefined,
+    )
+    return statuses
+  }
+
+  async addBlobReference(
+    blobId: DocumentId,
+    documentId: DocumentId,
+  ): Promise<void> {
+    await graphqlRequest<{ addBlobReference: boolean }>(
+      `mutation AddBlobReference($blobId: String!, $documentId: String!) {
+        addBlobReference(blobId: $blobId, documentId: $documentId)
+      }`,
+      { blobId, documentId },
+    )
+    await workspaceCoreAddBlobReference(blobId, documentId).catch(
+      () => undefined,
+    )
   }
 }

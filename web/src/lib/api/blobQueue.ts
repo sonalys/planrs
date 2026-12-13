@@ -1,18 +1,15 @@
 import { type DocumentId, isDocumentId } from '@/lib/models/ids'
 import type { BlobQueueEvent, QueuedImageStatus } from '@/lib/models/page/image'
 import type { UploadedBlobRecord } from '@/lib/models/types'
-import {
-  addBlobReference,
-  ApiError,
-  blobName,
-  NetworkError,
-  uploadBlob,
-} from './client'
+import { ApiError, blobName, NetworkError, uploadBlob } from './client'
+import { graphqlErrorStatus } from './errors'
+import { graphqlRequest } from './graphql'
 import { snapshotBlobIds } from './documentBlobs'
 import {
   cacheLocalBlob,
   hasAnyCachedBlobs,
   hasQueuedBlobReference,
+  isNetworkError,
   newUpdateKey,
   onDeviceDataClear,
   putQueuedBlob,
@@ -481,6 +478,55 @@ async function readLocalBlobContent(
   }
 }
 
+function isOfflineError(error: unknown): boolean {
+  return (
+    error instanceof NetworkError ||
+    (!(error instanceof ApiError) && isNetworkError(error))
+  )
+}
+
+function isNotFoundError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.status === 404 || error.code === 'NOT_FOUND')
+  )
+}
+
+function isForbiddenError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    graphqlErrorStatus(error.code, error.message, error.status) === 403
+  )
+}
+
+function isServerError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.status >= 500 || error.code === 'INTERNAL')
+  )
+}
+
+/**
+ * FR-GRAPHQL-057, FR-REL-047: default GraphQL `addBlobReference` sender used
+ * when a caller does not inject a custom transport.
+ */
+async function sendGraphqlBlobReference(
+  blob: DocumentId,
+  document: DocumentId,
+): Promise<void> {
+  try {
+    await graphqlRequest<{ addBlobReference: boolean }>(
+      `mutation AddBlobReference($blobId: String!, $documentId: String!) {
+        addBlobReference(blobId: $blobId, documentId: $documentId)
+      }`,
+      { blobId: blob, documentId: document },
+    )
+  } catch (error) {
+    if (error instanceof ApiError) throw error
+    throw new NetworkError(error)
+  }
+}
+
 /**
  * FR-IMAGE-065: one-shot restore attempt for a writable online image block
  * that received `404` while this device holds the blob's bytes for `owner`.
@@ -491,6 +537,10 @@ export async function restoreMissingBlob(
   document: DocumentId,
   owner: string | null,
   fallbackBlob?: (blob: DocumentId) => Blob | undefined,
+  addReference: (
+    blob: DocumentId,
+    document: DocumentId,
+  ) => Promise<void> = sendGraphqlBlobReference,
 ): Promise<boolean> {
   const attemptKey = `${blob}\0${document}`
   if (attemptedBlockRestores.has(attemptKey)) return false
@@ -508,22 +558,22 @@ export async function restoreMissingBlob(
     )
     if (!uploaded.created) {
       // 200 OK replay: ensure `document` is listed as a referrer.
-      await addBlobReference(blob, document)
+      await addReference(blob, document)
     }
     emit(blob, 'sent')
     return true
   } catch (error) {
-    if (error instanceof ApiError && error.status === 403) {
+    if (isForbiddenError(error)) {
       // Another collaborator may have concurrently restored `blob`.
       try {
-        await addBlobReference(blob, document)
+        await addReference(blob, document)
         emit(blob, 'sent')
         return true
       } catch {
         return false
       }
     }
-    if (error instanceof NetworkError) {
+    if (isOfflineError(error)) {
       // Allow trying again once connectivity returns.
       attemptedBlockRestores.delete(attemptKey)
     }
@@ -557,6 +607,15 @@ export interface BlobQueueDrain {
    * can mirror its metadata into `WorkspaceCore` (`FR-IMAGE-068`).
    */
   onUploaded?: (record: UploadedBlobRecord) => void | Promise<void>
+  /**
+   * Optional override for sending a blob reference (`WorkspaceClient` supplies
+   * GraphQL `Mutation.addBlobReference`, FR-REL-047, DR-0111).
+   */
+  addReference?: (
+    blob: DocumentId,
+    document: DocumentId,
+    options?: { priority?: 'low' },
+  ) => Promise<void>
   /**
    * Send the queue again later, through the caller's own checks (online,
    * owner confirmed, no creation queued): after a growing wait when the
@@ -592,7 +651,7 @@ function outcomeOf(
   record: QueuedBlobRecord,
   options: BlobQueueDrain,
 ): Outcome {
-  if (error instanceof NetworkError) {
+  if (isOfflineError(error)) {
     options.onOffline?.()
     return 'stop'
   }
@@ -604,12 +663,12 @@ function outcomeOf(
   if (error instanceof ApiError) {
     // FR-IMAGE-032: the server has not got the blob document or the page
     // only while the device still has it queued; once both were sent, the
-    // server's `404` is its answer, and the record is refused.
-    if (error.status === 404) {
+    // server's `404` / `NOT_FOUND` is its answer, and the record is refused.
+    if (isNotFoundError(error)) {
       return waitsForCreation(record) ? 'later' : 'refused'
     }
     // A failing server, not a refusal: sent again after a wait.
-    if (error.status >= 500) return 'retry'
+    if (isServerError(error)) return 'retry'
     return 'refused'
   }
   // An answer the page cannot read, or an error of no known kind.
@@ -619,7 +678,7 @@ function outcomeOf(
 }
 
 /**
- * FR-IMAGE-062: when `PUT /api/blobs/{blob}/references/{document}` gets `404`
+ * FR-IMAGE-062: when adding a blob reference gets `404` / `NOT_FOUND`
  * after neither document is still queued for creation, re-upload the blob
  * under its original id if the device holds its content for `options.owner`.
  */
@@ -627,6 +686,7 @@ async function resyncMissingReference(
   record: QueuedBlobRecord,
   options: BlobQueueDrain,
 ): Promise<Outcome> {
+  const sendReference = options.addReference ?? sendGraphqlBlobReference
   const local = await readLocalBlobContent(
     record.blob,
     options.owner,
@@ -648,22 +708,22 @@ async function resyncMissingReference(
     if (!uploaded.created) {
       // 200 OK replay (same account recreated it concurrently): ensure this
       // document is also added as a referrer.
-      await addBlobReference(record.blob, record.document, { priority: 'low' })
+      await sendReference(record.blob, record.document, { priority: 'low' })
     }
     emit(record.blob, 'sent')
     return 'sent'
   } catch (error) {
-    if (error instanceof ApiError && error.status === 403) {
+    if (isForbiddenError(error)) {
       // Another collaborator may have concurrently restored `blob` on a
       // shared document: retry adding the reference once.
       try {
-        await addBlobReference(record.blob, record.document, {
+        await sendReference(record.blob, record.document, {
           priority: 'low',
         })
         emit(record.blob, 'sent')
         return 'sent'
       } catch (retryError) {
-        if (retryError instanceof ApiError && retryError.status === 404) {
+        if (isNotFoundError(retryError)) {
           return 'refused'
         }
         return outcomeOf(retryError, record, options)
@@ -687,6 +747,7 @@ async function fallbackUploadToSurvivingReferrer(
   options: BlobQueueDrain,
 ): Promise<Outcome> {
   if (!record.bytes) return 'refused'
+  const sendReference = options.addReference ?? sendGraphqlBlobReference
   const cachedSha = await cacheLocalBlob({
     blob: record.blob,
     bytes: record.bytes,
@@ -706,11 +767,11 @@ async function fallbackUploadToSurvivingReferrer(
       // Pending blob still exists with its deleted original referrer stripped:
       // attach the surviving referrer first so `POST /api/blobs?id=...` accepts it.
       try {
-        await addBlobReference(record.blob, candidate.document, {
+        await sendReference(record.blob, candidate.document, {
           priority: 'low',
         })
       } catch (error) {
-        if (error instanceof NetworkError) {
+        if (isOfflineError(error)) {
           options.onOffline?.()
           return 'stop'
         }
@@ -718,9 +779,9 @@ async function fallbackUploadToSurvivingReferrer(
           reportSessionEnded()
           return 'stop'
         }
-        if (error instanceof ApiError && error.status >= 500) return 'retry'
-        // `404` means the pending blob itself was purged too; proceed to POST.
-        if (!(error instanceof ApiError && error.status === 404)) continue
+        if (isServerError(error)) return 'retry'
+        // `404` / `NOT_FOUND` means the pending blob itself was purged too; proceed to POST.
+        if (!isNotFoundError(error)) continue
       }
     }
     try {
@@ -734,7 +795,7 @@ async function fallbackUploadToSurvivingReferrer(
         },
       )
       if (!uploaded.created) {
-        await addBlobReference(record.blob, candidate.document, {
+        await sendReference(record.blob, candidate.document, {
           priority: 'low',
         })
       }
@@ -751,7 +812,7 @@ async function fallbackUploadToSurvivingReferrer(
       ).catch(() => undefined)
       return 'sent'
     } catch (error) {
-      if (error instanceof NetworkError) {
+      if (isOfflineError(error)) {
         options.onOffline?.()
         return 'stop'
       }
@@ -759,7 +820,7 @@ async function fallbackUploadToSurvivingReferrer(
         reportSessionEnded()
         return 'stop'
       }
-      if (error instanceof ApiError && error.status >= 500) return 'retry'
+      if (isServerError(error)) return 'retry'
     }
   }
   return 'refused'
@@ -769,12 +830,13 @@ async function send(
   record: QueuedBlobRecord,
   options: BlobQueueDrain,
 ): Promise<Outcome> {
+  const sendReference = options.addReference ?? sendGraphqlBlobReference
   if (record.kind === 'reference') {
     try {
-      await addBlobReference(record.blob, record.document, { priority: 'low' })
+      await sendReference(record.blob, record.document, { priority: 'low' })
       return 'sent'
     } catch (error) {
-      if (error instanceof ApiError && error.status === 404) {
+      if (isNotFoundError(error)) {
         if (waitsForCreation(record)) return 'later'
         return resyncMissingReference(record, options)
       }

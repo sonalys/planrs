@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use juniper::{EmptySubscription, FieldResult, RootNode, Variables, graphql_object};
@@ -6,8 +6,10 @@ use serde_json::json;
 
 use crate::db::{LocalDatabase, normalize_folder_key};
 use crate::{
-    AccessRelation, Document, DocumentInput, DocumentPage, LocalUploadedBlobMeta, RelationInput,
-    UploadedBlobInput, UploadedBlobPage,
+    AccessRelation, DirectoryUser, DirectoryUserInput, Document, DocumentActivity,
+    DocumentAutomationStatus, DocumentInput, DocumentPage, GroupSummary, GroupSummaryInput,
+    LocalUploadedBlobMeta, PluginCatalog, RelationInput, ThemeCatalog, UploadedBlobInput,
+    UploadedBlobPage, UserActivityPage, UserAppearance,
 };
 
 pub struct Context {
@@ -126,6 +128,70 @@ impl Query {
         database.uploaded_blob_meta(&id).map_err(field_error)
     }
 
+    fn users(context: &Context) -> FieldResult<Vec<DirectoryUser>> {
+        let mut database = lock_database(context)?;
+        database.users().map_err(field_error)
+    }
+
+    fn groups(context: &Context) -> FieldResult<Vec<GroupSummary>> {
+        let mut database = lock_database(context)?;
+        database.groups().map_err(field_error)
+    }
+
+    fn theme_catalog(context: &Context) -> FieldResult<ThemeCatalog> {
+        let mut database = lock_database(context)?;
+        database.theme_catalog().map_err(field_error)
+    }
+
+    fn my_appearance(context: &Context) -> FieldResult<UserAppearance> {
+        let mut database = lock_database(context)?;
+        database.my_appearance().map_err(field_error)
+    }
+
+    fn plugin_catalog(context: &Context) -> FieldResult<PluginCatalog> {
+        let mut database = lock_database(context)?;
+        database.plugin_catalog().map_err(field_error)
+    }
+
+    fn document_automations(
+        context: &Context,
+        id: String,
+    ) -> FieldResult<Vec<DocumentAutomationStatus>> {
+        let mut database = lock_database(context)?;
+        database.document_automations(&id).map_err(field_error)
+    }
+
+    fn document_activity(context: &Context, id: String) -> FieldResult<DocumentActivity> {
+        let mut database = lock_database(context)?;
+        database.document_activity(&id).map_err(field_error)
+    }
+
+    fn user_activity(
+        context: &Context,
+        user_id: String,
+        before: Option<String>,
+        limit: Option<i32>,
+    ) -> FieldResult<UserActivityPage> {
+        let limit = usize::try_from(limit.unwrap_or(20).clamp(1, 1000)).unwrap_or(20);
+        let mut database = lock_database(context)?;
+        database
+            .user_activity(&user_id, before.as_deref(), limit)
+            .map_err(field_error)
+    }
+
+    fn user_documents(
+        context: &Context,
+        user_id: String,
+        before: Option<String>,
+        limit: Option<i32>,
+    ) -> FieldResult<DocumentPage> {
+        let limit = usize::try_from(limit.unwrap_or(20).clamp(1, 1000)).unwrap_or(20);
+        let mut database = lock_database(context)?;
+        database
+            .user_documents(&user_id, before.as_deref(), limit)
+            .map_err(field_error)
+    }
+
     fn status() -> &'static str {
         "wasm-graphql-ok"
     }
@@ -212,9 +278,158 @@ impl Mutation {
         Ok(true)
     }
 
+    fn update_document_properties(
+        context: &Context,
+        id: String,
+        properties_json: String,
+    ) -> FieldResult<Document> {
+        let mut database = lock_database(context)?;
+        database
+            .update_document_properties(&id, &properties_json)
+            .map_err(field_error)
+    }
+
+    fn add_blob_reference(
+        context: &Context,
+        blob_id: String,
+        document_id: String,
+    ) -> FieldResult<bool> {
+        let mut database = lock_database(context)?;
+        database
+            .add_blob_reference(&blob_id, &document_id)
+            .map_err(field_error)?;
+        Ok(true)
+    }
+
+    fn replace_users(context: &Context, users: Vec<DirectoryUserInput>) -> FieldResult<bool> {
+        let mut database = lock_database(context)?;
+        database.replace_users(users).map_err(field_error)?;
+        Ok(true)
+    }
+
+    fn replace_groups(context: &Context, groups: Vec<GroupSummaryInput>) -> FieldResult<bool> {
+        let mut database = lock_database(context)?;
+        database.replace_groups(groups).map_err(field_error)?;
+        Ok(true)
+    }
+
+    fn set_theme_catalog(
+        context: &Context,
+        workspace_default_id: Option<String>,
+        themes_json: String,
+    ) -> FieldResult<bool> {
+        let mut database = lock_database(context)?;
+        database
+            .set_theme_catalog(workspace_default_id, themes_json)
+            .map_err(field_error)?;
+        Ok(true)
+    }
+
+    fn set_my_appearance(
+        context: &Context,
+        theme_selection: String,
+        theme_installation_id: Option<String>,
+        theme_options_json: String,
+        custom_theme_json: Option<String>,
+    ) -> FieldResult<bool> {
+        let mut database = lock_database(context)?;
+        database
+            .set_my_appearance(&UserAppearance {
+                theme_selection,
+                theme_installation_id,
+                theme_options_json,
+                custom_theme_json,
+            })
+            .map_err(field_error)?;
+        Ok(true)
+    }
+
+    fn update_my_appearance(context: &Context, patch_json: String) -> FieldResult<UserAppearance> {
+        let mut database = lock_database(context)?;
+        database
+            .update_my_appearance(&patch_json)
+            .map_err(field_error)
+    }
+
+    fn set_plugin_catalog(context: &Context, plugins_json: String) -> FieldResult<bool> {
+        let mut database = lock_database(context)?;
+        database
+            .set_plugin_catalog(plugins_json)
+            .map_err(field_error)?;
+        Ok(true)
+    }
+
+    fn set_document_automations(
+        context: &Context,
+        id: String,
+        statuses_json: String,
+    ) -> FieldResult<bool> {
+        let mut database = lock_database(context)?;
+        database
+            .set_document_automations(&id, &statuses_json)
+            .map_err(field_error)?;
+        Ok(true)
+    }
+
+    fn set_document_activity(
+        context: &Context,
+        id: String,
+        activity_json: String,
+    ) -> FieldResult<bool> {
+        let mut database = lock_database(context)?;
+        database
+            .set_document_activity(&id, &activity_json)
+            .map_err(field_error)?;
+        Ok(true)
+    }
+
+    fn set_user_activity_page(
+        context: &Context,
+        user_id: String,
+        before: Option<String>,
+        page_json: String,
+    ) -> FieldResult<bool> {
+        let mut database = lock_database(context)?;
+        database
+            .set_user_activity_page(&user_id, before.as_deref(), &page_json)
+            .map_err(field_error)?;
+        Ok(true)
+    }
+
+    fn set_user_documents_page(
+        context: &Context,
+        user_id: String,
+        before: Option<String>,
+        page_json: String,
+    ) -> FieldResult<bool> {
+        let mut database = lock_database(context)?;
+        database
+            .set_user_documents_page(&user_id, before.as_deref(), &page_json)
+            .map_err(field_error)?;
+        Ok(true)
+    }
+
+    fn prune_caches(
+        context: &Context,
+        keep_document_ids: Option<Vec<String>>,
+        deleted_user_ids: Option<Vec<String>>,
+    ) -> FieldResult<bool> {
+        let keep = keep_document_ids.map(|ids| ids.into_iter().collect::<HashSet<_>>());
+        let deleted = deleted_user_ids
+            .unwrap_or_default()
+            .into_iter()
+            .collect::<HashSet<_>>();
+        let mut database = lock_database(context)?;
+        database
+            .prune_caches(keep.as_ref(), &deleted)
+            .map_err(field_error)?;
+        Ok(true)
+    }
+
     fn reset(context: &Context) -> FieldResult<bool> {
         let mut database = lock_database(context)?;
         *database = LocalDatabase::new();
+        database.mark_reset_dirty();
         Ok(true)
     }
 }

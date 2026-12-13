@@ -2,9 +2,10 @@
 //! browser's local GraphQL engine.
 
 use juniper::GraphQLObject;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 
-#[derive(Clone, Debug, GraphQLObject)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
 pub struct Document {
     pub id: String,
     pub created_at: String,
@@ -52,13 +53,13 @@ impl Document {
     }
 }
 
-#[derive(Clone, Debug, GraphQLObject)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
 pub struct DocumentPage {
     pub items: Vec<Document>,
     pub next_cursor: Option<String>,
 }
 
-#[derive(Clone, Debug, GraphQLObject)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
 pub struct AccessRelation {
     pub subject_id: String,
     pub object_type: String,
@@ -81,6 +82,93 @@ pub struct UploadedBlob {
 #[derive(Clone, Debug, GraphQLObject)]
 pub struct UploadedBlobPage {
     pub items: Vec<UploadedBlob>,
+    pub next_cursor: Option<String>,
+}
+
+/// Workspace member directory entry (`FR-GRAPHQL-030`–`033`, DR-0094, DR-0111).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
+pub struct DirectoryUser {
+    pub id: String,
+    pub username: String,
+    pub groups: Vec<String>,
+    pub first_name: Option<String>,
+    pub last_name: Option<String>,
+    pub avatar_url: Option<String>,
+}
+
+/// Workspace group summary (`FR-GRAPHQL-034`, DR-0111).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
+pub struct GroupSummary {
+    pub name: String,
+    pub builtin: bool,
+}
+
+/// Enabled workspace theme catalog (`FR-GRAPHQL-035`, `FR-THEME-020`, DR-0111).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
+pub struct ThemeCatalog {
+    pub workspace_default_id: Option<String>,
+    /// JSON array of `CatalogThemeView` entries.
+    pub themes_json: String,
+}
+
+/// Signed-in member's synced appearance preferences (`FR-GRAPHQL-036`, `FR-THEME-021`, DR-0111).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
+pub struct UserAppearance {
+    pub theme_selection: String,
+    pub theme_installation_id: Option<String>,
+    /// JSON object mapping theme key -> declarative option values.
+    pub theme_options_json: String,
+    /// JSON `planrs:theme@1` manifest or `None`.
+    pub custom_theme_json: Option<String>,
+}
+
+/// Enabled member plugin catalog (`FR-GRAPHQL-037`, `FR-PLUGIN-070`, DR-0111).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
+pub struct PluginCatalog {
+    /// JSON array of catalog plugin entries.
+    pub plugins_json: String,
+}
+
+/// Scheduled automation status for one document (`FR-GRAPHQL-038`, `FR-AUTO-025`, DR-0111).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
+pub struct DocumentAutomationStatus {
+    pub automation: String,
+    pub every_minutes: Option<i32>,
+    pub next_run_at: Option<String>,
+    pub schedule_error: Option<String>,
+    pub anchor_at: Option<String>,
+    pub last_run_at: Option<String>,
+    /// JSON serialization of the last `AutomationRun`, or `None`.
+    pub last_result_json: Option<String>,
+    pub plugin_triggers: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
+pub struct ActivityPerson {
+    pub id: String,
+    pub username: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
+pub struct DocumentActivity {
+    pub author: Option<ActivityPerson>,
+    pub author_at: Option<String>,
+    pub last_editor: Option<ActivityPerson>,
+    pub last_editor_at: Option<String>,
+    pub deleted_by: Option<ActivityPerson>,
+    pub deleted_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
+pub struct UserActivityEntry {
+    pub document: Document,
+    pub last_activity_at: String,
+    pub activity_count: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
+pub struct UserActivityPage {
+    pub items: Vec<UserActivityEntry>,
     pub next_cursor: Option<String>,
 }
 

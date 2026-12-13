@@ -1,11 +1,5 @@
 import { withDocumentSocket } from '@/lib/api/documentSockets'
 import {
-  isNetworkError,
-  queuePropertyPatch,
-  readPropertyPatches,
-  removePropertyPatch,
-} from '@/lib/api/offline'
-import {
   removePageProperty,
   writePageProperty,
 } from '@/lib/api/pagePropertyWrites'
@@ -27,16 +21,13 @@ import {
 import type { DocumentSummary } from '@/lib/models/types'
 import { sameValue } from '@/lib/utils/equality'
 import { requireLocalWrite } from '@/lib/app/core/access.svelte'
-import { handleUnauthorized } from '@/lib/app/core/auth.svelte'
-import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
+import { workspace } from '@/lib/app/core/connection.svelte'
 import {
   documentsState,
   touchSelectedDocument,
 } from '@/lib/app/core/documents.svelte'
 import { noticesState } from '@/lib/app/core/notices.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
-import { replayAllowed } from '@/lib/app/core/session.svelte'
-import { resolvePageTree } from '@/lib/app/workspace/workspaceIndex.svelte'
 import { linkPreviewKey, newLinkHref, storeLinkPreview } from './linkPreviews'
 import {
   pageDocumentState,
@@ -44,8 +35,6 @@ import {
   sendPageUpdate,
 } from './pageDocument.svelte'
 import { pagePropertiesState } from './pageProperties.svelte'
-
-let flushingProperties = false
 
 /** What a refused create or rename tells the writer (FR-PROP-100). */
 export function propertyWriteError(error: unknown): string {
@@ -84,75 +73,17 @@ export async function updateDocumentProperties(
   properties: Record<string, unknown>,
 ): Promise<DocumentSummary | null> {
   if (!requireLocalWrite(id)) return null
-  if (!connectionState.networkOnline) {
-    applyLocalProperties(id, properties)
-    queuePropertyPatch(id, properties)
-    return (
-      documentsState.documents.find((document) => document.id === id) ?? null
-    )
-  }
-  try {
-    const updated = await workspace.updateDocumentProperties(id, properties)
-    documentsState.documents = documentsState.documents.map((document) =>
-      document.id === id ? updated : document,
-    )
-    if (documentsState.documentMetadata[id]) {
-      documentsState.documentMetadata = {
-        ...documentsState.documentMetadata,
-        [id]: updated,
-      }
+  const updated = await workspace.updateDocumentProperties(id, properties)
+  documentsState.documents = documentsState.documents.map((document) =>
+    document.id === id ? updated : document,
+  )
+  if (documentsState.documentMetadata[id]) {
+    documentsState.documentMetadata = {
+      ...documentsState.documentMetadata,
+      [id]: updated,
     }
-    return updated
-  } catch (error) {
-    if (!isNetworkError(error)) throw error
-    applyLocalProperties(id, properties)
-    queuePropertyPatch(id, properties)
-    connectionState.networkOnline = false
-    return (
-      documentsState.documents.find((document) => document.id === id) ?? null
-    )
   }
-}
-
-export async function flushQueuedProperties(): Promise<boolean> {
-  // FR-SESSION-020: the queues are the device owner's; they wait until the
-  // server confirmed the signed-in account owns them.
-  if (flushingProperties || !connectionState.networkOnline || !replayAllowed())
-    return false
-  // DR-0022: documents made offline go first; property patches and content
-  // updates may be addressed to them.
-  let changed = await workspace.flushDocumentMutations()
-  const patches = readPropertyPatches()
-  if (patches.length === 0) {
-    // The page list was read before these reached the server.
-    if (changed) await resolvePageTree(true)
-    return changed
-  }
-  flushingProperties = true
-  try {
-    for (const patch of patches) {
-      try {
-        const updated = await workspace.updateDocumentProperties(
-          patch.id,
-          patch.properties,
-        )
-        documentsState.documents = documentsState.documents.map((document) =>
-          document.id === patch.id ? updated : document,
-        )
-        removePropertyPatch(patch)
-        changed = true
-      } catch (error) {
-        if (handleUnauthorized(error) || isNetworkError(error)) break
-        // A permanently invalid patch must not block later user changes.
-        removePropertyPatch(patch)
-        noticesState.editorError = errorText(error)
-      }
-    }
-  } finally {
-    flushingProperties = false
-  }
-  if (changed) await resolvePageTree(true)
-  return changed
+  return updated
 }
 
 /**
@@ -427,7 +358,7 @@ export async function savePageProperties(
   properties: Record<string, unknown>,
   replace = false,
 ): Promise<boolean> {
-  // Fundamental properties are REST-authoritative and must never enter the
+  // Fundamental properties are GraphQL-authoritative and must never enter the
   // CRDT. Every other property is applied through the WASM property map.
   const structural: Record<string, unknown> = {}
   for (const key of STRUCTURAL_PROPERTY_KEYS) {

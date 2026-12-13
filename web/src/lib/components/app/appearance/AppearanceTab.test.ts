@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/api/themes', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api/themes')>()
@@ -30,6 +30,7 @@ import ThemeCustomizerView from './ThemeCustomizerView.svelte'
 import ThemeDetailView from './ThemeDetailView.svelte'
 import ThemeInstallView from './ThemeInstallView.svelte'
 import { themesApi } from '@/lib/api/themes'
+import { workspace } from '@/lib/app/core/connection.svelte'
 import {
   loadThemes,
   resetThemeStateForSignOut,
@@ -102,6 +103,8 @@ const SAMPLE_THEME: CatalogTheme = {
   contrast: { passed: true, issues: [] },
 }
 
+let updateAppearanceSpy: ReturnType<typeof vi.spyOn>
+
 beforeEach(async () => {
   localStorage.clear()
   resetThemeStateForSignOut()
@@ -111,29 +114,36 @@ beforeEach(async () => {
   themesAdminState.updates = []
   themesAdminState.error = ''
   themesAdminState.notice = ''
-  vi.mocked(themesApi.catalog).mockResolvedValue({
+  vi.spyOn(workspace, 'themeCatalog').mockResolvedValue({
     workspace_default_id: null,
     themes: [SAMPLE_THEME],
   })
-  vi.mocked(themesApi.getMyAppearance).mockResolvedValue({
+  vi.spyOn(workspace, 'myAppearance').mockResolvedValue({
     theme_selection: 'default',
     theme_installation_id: null,
     theme_options: {},
     custom_theme: null,
   })
-  vi.mocked(themesApi.updateMyAppearance).mockImplementation(async (patch) => ({
-    theme_selection: patch.theme_selection ?? themeState.appearance.theme_selection,
-    theme_installation_id:
-      patch.theme_installation_id !== undefined
-        ? patch.theme_installation_id
-        : themeState.appearance.theme_installation_id,
-    theme_options: patch.theme_options ?? themeState.appearance.theme_options,
-    custom_theme:
-      patch.custom_theme !== undefined
-        ? patch.custom_theme
-        : themeState.appearance.custom_theme,
-  }))
+  updateAppearanceSpy = vi
+    .spyOn(workspace, 'updateMyAppearance')
+    .mockImplementation(async (patch) => ({
+      theme_selection:
+        patch.theme_selection ?? themeState.appearance.theme_selection,
+      theme_installation_id:
+        patch.theme_installation_id !== undefined
+          ? patch.theme_installation_id
+          : themeState.appearance.theme_installation_id,
+      theme_options: patch.theme_options ?? themeState.appearance.theme_options,
+      custom_theme:
+        patch.custom_theme !== undefined
+          ? patch.custom_theme
+          : themeState.appearance.custom_theme,
+    }))
   await loadThemes({ signedIn: true })
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
 })
 
 describe('AppearanceTab (FR-THEME-030–033)', () => {
@@ -160,7 +170,7 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
     expect(themeState.previewing).toBe(false)
 
     await user.click(screen.getByRole('button', { name: /Apply Apple Glass/i }))
-    expect(themesApi.updateMyAppearance).toHaveBeenCalledWith({
+    expect(updateAppearanceSpy).toHaveBeenCalledWith({
       theme_selection: 'installed',
       theme_installation_id: SAMPLE_THEME.id,
     })
@@ -168,7 +178,7 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
     // Declarative options appear once Apple Glass is active
     expect(screen.getByText('Glass frost')).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Subtle' }))
-    expect(themesApi.updateMyAppearance).toHaveBeenLastCalledWith({
+    expect(updateAppearanceSpy).toHaveBeenLastCalledWith({
       theme_options: { [SAMPLE_THEME.id]: { frost: 'subtle' } },
     })
   })
@@ -214,7 +224,7 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
     expect(screen.getByText('WCAG AA Contrast Pass')).toBeVisible()
 
     await user.click(screen.getByRole('button', { name: /Save & Apply/i }))
-    expect(themesApi.updateMyAppearance).toHaveBeenCalledWith(
+    expect(updateAppearanceSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         theme_selection: 'custom',
         custom_theme: expect.objectContaining({
@@ -411,7 +421,7 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
   // FR-THEME-031, FR-THEME-034
   it('allows configuring the allowlisted Map basemap preset in Theme Studio', async () => {
     const user = userEvent.setup()
-    vi.mocked(themesApi.updateMyAppearance).mockResolvedValue({
+    updateAppearanceSpy.mockResolvedValue({
       theme_selection: 'custom',
       theme_installation_id: null,
       theme_options: {},
@@ -433,7 +443,7 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
     const saveBtn = screen.getByRole('button', { name: /Save & apply/i })
     await user.click(saveBtn)
 
-    expect(themesApi.updateMyAppearance).toHaveBeenCalledWith(
+    expect(updateAppearanceSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         theme_selection: 'custom',
         custom_theme: expect.objectContaining({
@@ -463,7 +473,7 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
 
     // Picking an accent preset persists under theme_options.default and compiles CSS.
     await user.click(screen.getByRole('button', { name: 'Emerald' }))
-    expect(themesApi.updateMyAppearance).toHaveBeenLastCalledWith({
+    expect(updateAppearanceSpy).toHaveBeenLastCalledWith({
       theme_options: { default: { accent: 'emerald' } },
     })
 
@@ -475,7 +485,7 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
     expect(screen.queryByText(/Live preview is active/i)).toBeNull()
     await fireEvent.change(hueSlider, { target: { value: '285' } })
     expect(themeState.previewing).toBe(false)
-    expect(themesApi.updateMyAppearance).toHaveBeenLastCalledWith({
+    expect(updateAppearanceSpy).toHaveBeenLastCalledWith({
       theme_options: { default: { accent: 'hue:285' } },
     })
 
@@ -489,7 +499,7 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
 
     // Picking a surface tint and floating layout updates Default options.
     await user.click(screen.getByRole('button', { name: 'Subtle tint' }))
-    expect(themesApi.updateMyAppearance).toHaveBeenLastCalledWith({
+    expect(updateAppearanceSpy).toHaveBeenLastCalledWith({
       theme_options: {
         default: { accent: 'hue:285', surface_tint: 'subtle' },
       },
@@ -499,7 +509,7 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
     await user.click(
       screen.getByRole('button', { name: 'Reset theme options' }),
     )
-    expect(themesApi.updateMyAppearance).toHaveBeenLastCalledWith({
+    expect(updateAppearanceSpy).toHaveBeenLastCalledWith({
       theme_options: {},
     })
   })

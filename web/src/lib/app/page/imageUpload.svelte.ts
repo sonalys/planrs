@@ -1,21 +1,14 @@
 import {
-  cacheBlobData,
   dropQueuedUpload,
-  hasQueuedUpload,
   QueueStorageError,
   type RejectedBlob,
-  restoreMissingBlob,
 } from '@/lib/api/blobQueue'
 import {
-  addBlobReference,
   ApiError,
   NetworkError,
   UnexpectedResponseError,
-  uploadBlob,
 } from '@/lib/api/client'
-import { isUnsyncedDocument } from '@/lib/api/offline'
 import { imageFilesOf } from '@/lib/editor/imageFiles'
-import { shownImage } from '@/lib/editor/shownImages'
 import {
   CANVAS_BLOCK_PROPERTY,
   readCanvasBlock,
@@ -29,7 +22,7 @@ import type {
   PageSectionEntry,
 } from '@/lib/models/types'
 import { requirePageWrite } from '@/lib/app/core/access.svelte'
-import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
+import { workspace } from '@/lib/app/core/connection.svelte'
 import { touchSelectedDocument } from '@/lib/app/core/documents.svelte'
 import { showError, showWarning } from '@/lib/app/core/notices.svelte'
 import {
@@ -99,14 +92,6 @@ function fileLabels(files: readonly File[]): string {
   return nameLabels(files.map((file) => file.name))
 }
 
-/** The server cannot be reached: images and references wait on the device. */
-function offline(): boolean {
-  return (
-    !connectionState.networkOnline ||
-    (typeof navigator !== 'undefined' && navigator.onLine === false)
-  )
-}
-
 function tooLarge(file: File): string {
   return sentence(`${fileLabel(file)} is larger than the 50 MiB limit for images.`)
 }
@@ -154,7 +139,7 @@ function queueFailure(file: File, error: unknown): string {
 /**
  * The image's blob: uploaded now (FR-IMAGE-005), or, when the server cannot
  * be reached, kept on this device with its pending blob document made first
- * (FR-IMAGE-030). A string says why there is none.
+ * (FR-IMAGE-030, FR-REL-047). A string says why there is none.
  */
 async function storeImage(
   file: File,
@@ -172,32 +157,21 @@ async function storeImage(
     }
   | string
 > {
-  if (!offline()) {
-    try {
-      const uploaded = await uploadBlob(file, { document: page })
-      // FR-IMAGE-061: keep a local hash-deduplicated copy for offline resync.
-      void cacheBlobData(uploaded.id, file, {
-        name: uploaded.name ?? file.name,
-        mediaType: uploaded.media_type,
-        owner: workspace.deviceOwner?.() ?? null,
-      })
+  try {
+    const stored = await workspace.uploadBlob(file, page)
+    if (!stored.queued) {
       return {
-        blob: uploaded.id,
+        blob: stored.id,
         queued: false,
         uploaded: {
-          name: uploaded.name ?? file.name,
-          mediaType: uploaded.media_type,
-          size: uploaded.size,
-          sha256: uploaded.sha256 ?? '',
+          name: stored.name ?? file.name,
+          mediaType: stored.media_type,
+          size: stored.size,
+          sha256: stored.sha256 ?? '',
         },
       }
-    } catch (error) {
-      // FR-IMAGE-007: only an upload that got no answer is queued.
-      if (!(error instanceof NetworkError)) return uploadFailure(file, error)
     }
-  }
-  try {
-    return { blob: await workspace.queueBlobUpload(file, page), queued: true }
+    return { blob: stored.id, queued: true }
   } catch (error) {
     return queueFailure(file, error)
   }
@@ -442,8 +416,9 @@ export function pasteImageFiles(
         )
         queued = queued.filter((image) => !dropped.includes(image))
       }
-      if (queued.length > 0 && !offline()) {
-        // Only the upload failed: send it as soon as the documents allow.
+      if (queued.length > 0) {
+        // Only the upload failed while online: send it as soon as the documents
+        // allow (`flushDocumentMutations` is a no-op when offline).
         void workspace.flushDocumentMutations()
       }
     }
@@ -451,50 +426,18 @@ export function pasteImageFiles(
   })()
 }
 
-async function queueReference(
-  blob: DocumentId,
-  document: DocumentId,
-): Promise<boolean> {
-  try {
-    await workspace.queueBlobReference(blob, document)
-    return true
-  } catch {
-    return false
-  }
-}
-
 /**
- * Add `document` as a referrer of `blob`. FR-IMAGE-033: the reference waits
- * on the device while the server cannot be reached, when the image's own
- * upload is still queued here, or when the server does not have `document`
- * yet; it is then sent after them.
+ * Add `document` as a referrer of `blob` through `WorkspaceClient`
+ * (FR-IMAGE-033, FR-IMAGE-062, FR-REL-047).
  */
 async function shareImage(
   blob: DocumentId,
   document: DocumentId,
 ): Promise<boolean> {
-  if (
-    offline() ||
-    isUnsyncedDocument(document) ||
-    (await hasQueuedUpload(blob))
-  ) {
-    return queueReference(blob, document)
-  }
   try {
-    await addBlobReference(blob, document)
+    await workspace.addBlobReference(blob, document)
     return true
-  } catch (error) {
-    if (error instanceof NetworkError) return queueReference(blob, document)
-    if (error instanceof ApiError && error.status === 404) {
-      // FR-IMAGE-062: if the blob was cleaned up on the server, re-upload it
-      // under its original id when this device still has its bytes.
-      return restoreMissingBlob(
-        blob,
-        document,
-        workspace.deviceOwner?.() ?? null,
-        shownImage,
-      )
-    }
+  } catch {
     return false
   }
 }

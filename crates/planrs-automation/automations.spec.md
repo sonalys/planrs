@@ -2736,6 +2736,12 @@ by their installation's immutable UUID (`DR-0095`).
   keycaps (**Fit**, **Tidy**, **Add**, and block-add controls `1`–`6`) shall
   omit redundant shortcut suffixes from their `title` tooltips while exposing
   matching `aria-keyshortcuts` for assistive technology.
+- **FR-AUTO-311** *(DR-0111)* Document scheduled automation statuses
+  (`FR-AUTO-025`, `FR-AUTO-307`) shall be served exclusively via GraphQL
+  `Query.documentAutomations(id)` and `WorkspaceClient` backed by
+  `WorkspaceCore` (retiring legacy `GET /api/documents/{id}/automations`),
+  caching the last-known statuses per document so scheduled run status remains
+  visible offline.
 
 ## Non-functional requirements
 
@@ -4431,7 +4437,10 @@ by their installation's immutable UUID (`DR-0095`).
   `run_scheduled_automation`), relays the outcome like a command's, and
   records the result; a panicking run is recorded as failed and the tick
   goes on, and the scheduler is stopped before the shutdown flush.
-  `GET /api/documents/{id}/automations` answers `404`
+  `Query.documentAutomations(id)` (`FR-AUTO-311`, verified in
+  `src/controller/automations_tests.rs`, `src/controller/tests/graphql_relations.rs`,
+  `crates/planrs-local-graphql/src/tests.rs`, `web/src/lib/api/workspaceCore.test.ts`,
+  and `web/src/lib/api/workspaceSocket.test.ts`) answers `NOT_FOUND`
   to a caller who may not read the document. `PLANRS_AUTOMATION_TICK_SECS`
   takes 1 to 86,400.
 - A run compiles each expression through `dsl::to_run`

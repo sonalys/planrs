@@ -1,17 +1,12 @@
-import {
-  cacheBlobData,
-  dropQueuedUpload,
-  QueueStorageError,
-} from '@/lib/api/blobQueue'
+import { dropQueuedUpload, QueueStorageError } from '@/lib/api/blobQueue'
 import {
   ApiError,
   blobName,
   NetworkError,
   UnexpectedResponseError,
-  uploadBlob,
 } from '@/lib/api/client'
 import { requirePageWrite } from '@/lib/app/core/access.svelte'
-import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
+import { workspace } from '@/lib/app/core/connection.svelte'
 import { touchSelectedDocument } from '@/lib/app/core/documents.svelte'
 import { showError } from '@/lib/app/core/notices.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
@@ -77,13 +72,6 @@ function fileLabels(files: readonly File[]): string {
   return labels.length === 0 ? last : `${labels.join(', ')} and ${last}`
 }
 
-function offline(): boolean {
-  return (
-    !connectionState.networkOnline ||
-    (typeof navigator !== 'undefined' && navigator.onLine === false)
-  )
-}
-
 function tooLarge(file: File): string {
   return sentence(
     `${fileLabel(file)} is larger than the 50 MiB limit for files.`,
@@ -136,50 +124,28 @@ interface StoredFileBlob {
 }
 
 /**
- * FR-FILE-002, FR-FILE-005: upload the file online (and populate the SHA-256
- * local blob cache), or fall back to queueing a pending blob document and
- * local bytes when offline or unreachable (`NetworkError`).
+ * FR-FILE-002, FR-FILE-005, FR-REL-047: upload the file online (and populate
+ * the SHA-256 local blob cache), or fall back to queueing a pending blob
+ * document and local bytes when offline or unreachable via `WorkspaceClient`.
  */
 async function storeFile(
   file: File,
   page: DocumentId,
 ): Promise<StoredFileBlob | string> {
-  if (!offline()) {
-    try {
-      const uploaded = await uploadBlob(file, { document: page })
-      void cacheBlobData(uploaded.id, file, {
-        name: uploaded.name ?? file.name,
-        mediaType: uploaded.media_type,
-        owner: workspace.deviceOwner?.() ?? null,
-      })
-      const rawName = blobName(uploaded.name ?? file.name) || null
-      return {
-        blob: uploaded.id,
-        name: rawName ?? DEFAULT_FILE_NAME,
-        rawName,
-        mediaType: uploaded.media_type || file.type || DEFAULT_MEDIA_TYPE,
-        size:
-          Number.isFinite(uploaded.size) && uploaded.size >= 0
-            ? uploaded.size
-            : file.size,
-        sha256: uploaded.sha256 ?? '',
-        queued: false,
-      }
-    } catch (error) {
-      if (!(error instanceof NetworkError)) return uploadFailure(file, error)
-    }
-  }
   try {
-    const blob = await workspace.queueBlobUpload(file, page)
-    const rawName = blobName(file.name) || null
+    const stored = await workspace.uploadBlob(file, page)
+    const rawName = blobName(stored.name ?? file.name) || null
     return {
-      blob,
+      blob: stored.id,
       name: rawName ?? DEFAULT_FILE_NAME,
       rawName,
-      mediaType: file.type || DEFAULT_MEDIA_TYPE,
-      size: file.size,
-      sha256: '',
-      queued: true,
+      mediaType: stored.media_type || file.type || DEFAULT_MEDIA_TYPE,
+      size:
+        Number.isFinite(stored.size) && stored.size >= 0
+          ? stored.size
+          : file.size,
+      sha256: stored.sha256 ?? '',
+      queued: stored.queued,
     }
   } catch (error) {
     return queueFailure(file, error)
@@ -371,7 +337,7 @@ export function uploadFileBlocks(
         await Promise.all(dropped.map((entry) => dropQueuedUpload(entry.blob)))
         queued = queued.filter((entry) => !dropped.includes(entry))
       }
-      if (queued.length > 0 && !offline()) {
+      if (queued.length > 0) {
         void workspace.flushDocumentMutations()
       }
     }

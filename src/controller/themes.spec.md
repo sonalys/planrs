@@ -1,6 +1,6 @@
 # Themes and Theme Store Specification
 
-Status: implemented (2026-12-12)
+Status: implemented (2026-12-13)
 
 Registry: [`docs/specs/README.md`](../../docs/specs/README.md).
 
@@ -105,61 +105,68 @@ Related specs: [`accessibility.spec.md`](../../web/src/lib/components/common/acc
   whenever the server runs without requiring `PLANRS_PLUGINS=on`; `file:`
   theme indexes shall be read only when `PLANRS_THEME_FILE_INDEXES=on` and
   refused otherwise.
-- **FR-THEME-011** When an administrator adds a theme store source by its URL
-  (`POST /api/admin/themes/indexes`), the system shall fetch and validate the
-  format-v1 index JSON through SSRF-guarded public-address networking (or
-  `file:` when enabled), reject invalid or oversized (`> 2 MiB`) indexes with
-  a clear reason, and keep installed themes intact when a source is later
-  removed.
-- **FR-THEME-012** When an administrator opens Theme Store views
-  (`GET /api/admin/themes/store`), the system shall automatically fetch all
-  configured store sources, list each theme's metadata, bundled icon (with
-  generic fallback), supported schemes, preview swatches, developer key
-  fingerprint, versions, and installed status, and check installed store themes
-  for newer SemVer versions without downloading theme artifacts upfront.
-- **FR-THEME-013** When an administrator inspects or installs a theme version
-  from a store (`POST /api/admin/themes/inspect`, `POST /api/admin/themes`),
-  the system shall download the artifact on the server (`<= 512 KiB`), verify
-  its byte length, SHA-256 digest, ed25519 signature against the developer
-  `public_key` declared in both index and manifest (plus optional
-  `expected_public_key`), validate all tokens and WCAG contrast, pin the
-  developer `public_key` on the installation, and assign an immutable UUID `id`
-  with an editable display `name` (`1..=80` chars, no control characters).
-- **FR-THEME-014** When an administrator imports a local `.planrstheme.json`
-  package directly (`POST /api/admin/themes`), the system shall validate its
-  `planrs:theme@1` schema, tokens, and contrast, store its content-addressed
-  artifact by SHA-256, and install it without requiring a store source.
-- **FR-THEME-015** Before upgrading an installed store theme
-  (`POST /api/admin/themes/{id}/inspect-update`,
-  `POST /api/admin/themes/{id}/upgrade`), the system shall verify the candidate
-  artifact against the installation's pinned developer `public_key` (refusing
-  any mismatch), compute a compatibility diff (flagging dropped color schemes,
-  removed or incompatibly changed option keys, schema changes, or new contrast
-  failures as breaking), require explicit `acknowledge_breaking: true` on both
-  UI and server for breaking updates, update the installation in place
-  preserving its UUID `id`, display `name`, default status, and pinned key, and
-  prune unreferenced artifacts.
-- **FR-THEME-016** When an administrator updates or removes a workspace theme
-  (`PATCH /api/admin/themes/{id}`, `DELETE /api/admin/themes/{id}`), the system
-  shall allow renaming, enabling/disabling, and designating at most one enabled
-  theme as the workspace default (`is_workspace_default`, cleared automatically
-  if disabled or removed), and shall return `401` signed out and `403` to
-  non-administrators on all `/api/admin/themes*` endpoints.
+- **FR-THEME-011** *(amended by DR-0111)* When an administrator adds a theme
+  store source by its URL (`Mutation.addThemeIndex`, `FR-GRAPHQL-065`), the
+  system shall fetch and validate the format-v1 index JSON through SSRF-guarded
+  public-address networking (or `file:` when enabled), reject invalid or
+  oversized (`> 2 MiB`) indexes with a clear reason, and keep installed themes
+  intact when a source is later removed (`Mutation.removeThemeIndex`).
+- **FR-THEME-012** *(amended by DR-0111)* When an administrator opens Theme
+  Store views (`Query.adminThemeStore`, `FR-GRAPHQL-065`), the system shall
+  automatically fetch all configured store sources, list each theme's metadata,
+  bundled icon (with generic fallback), supported schemes, preview swatches,
+  developer key fingerprint, versions, and installed status, and check installed
+  store themes for newer SemVer versions without downloading theme artifacts
+  upfront.
+- **FR-THEME-013** *(amended by DR-0111)* When an administrator inspects or
+  installs a theme version from a store (`Mutation.inspectTheme`,
+  `Mutation.installTheme`, `FR-GRAPHQL-065`), the system shall download the
+  artifact on the server (`<= 512 KiB`), verify its byte length, SHA-256 digest,
+  ed25519 signature against the developer `public_key` declared in both index
+  and manifest (plus optional `expected_public_key`), validate all tokens and
+  WCAG contrast, pin the developer `public_key` on the installation, and assign
+  an immutable UUID `id` with an editable display `name` (`1..=80` chars, no
+  control characters).
+- **FR-THEME-014** *(amended by DR-0111)* When an administrator imports a local
+  `.planrstheme.json` package directly (`Mutation.installTheme`,
+  `FR-GRAPHQL-065`), the system shall validate its `planrs:theme@1` schema,
+  tokens, and contrast, store its content-addressed artifact by SHA-256, and
+  install it without requiring a store source.
+- **FR-THEME-015** *(amended by DR-0111)* Before upgrading an installed store
+  theme (`Mutation.inspectThemeUpdate`, `Mutation.upgradeTheme`,
+  `FR-GRAPHQL-065`), the system shall verify the candidate artifact against the
+  installation's pinned developer `public_key` (refusing any mismatch), compute
+  a compatibility diff (flagging dropped color schemes, removed or incompatibly
+  changed option keys, schema changes, or new contrast failures as breaking),
+  require explicit `acknowledge_breaking: true` on both UI and server for
+  breaking updates, update the installation in place preserving its UUID `id`,
+  display `name`, default status, and pinned key, and prune unreferenced
+  artifacts.
+- **FR-THEME-016** *(amended by DR-0111)* When an administrator updates or
+  removes a workspace theme (`Mutation.updateTheme`, `Mutation.removeTheme`,
+  `FR-GRAPHQL-065`), the system shall allow renaming, enabling/disabling, and
+  designating at most one enabled theme as the workspace default
+  (`is_workspace_default`, cleared automatically if disabled or removed), and
+  shall refuse signed-out callers and non-administrators with `FORBIDDEN` on all
+  administrator theme GraphQL operations (`Query.adminThemes`,
+  `Query.adminThemeIndexes`, `Query.adminThemeStore`, and mutations).
 
 ### Catalog, public fallback, synced user preferences, and zero-FOUC offline boot
 
-- **FR-THEME-020** `GET /api/themes/catalog` shall return all enabled workspace
-  themes (including their validated manifests and workspace-default marker) to
-  signed-in members, and shall return only the enabled workspace default theme
-  (or an empty list when none is set) to unauthenticated public visitors
-  without leaking other installed workspace themes.
-- **FR-THEME-021** `GET /api/me/appearance` and `PATCH /api/me/appearance`
-  shall persist each signed-in user's selected theme (`default`, an enabled
-  workspace installation UUID, or their personal `custom` theme), per-theme
-  declarative option values, and optional validated personal `custom_theme`
-  manifest (`planrs:theme@1`), rejecting invalid manifests or option values
-  with `422` field problems and falling back gracefully to workspace default or
-  `Default` if a previously chosen installation is disabled or deleted.
+- **FR-THEME-020** *(amended by DR-0111)* `Query.themeCatalog` shall return all
+  enabled workspace themes (including their validated manifests and
+  workspace-default marker) to signed-in members, and shall return only the
+  enabled workspace default theme (or an empty list when none is set) to
+  unauthenticated public visitors without leaking other installed workspace
+  themes.
+- **FR-THEME-021** *(amended by DR-0111)* `Query.myAppearance` and
+  `Mutation.updateMyAppearance` shall persist each signed-in user's selected
+  theme (`default`, an enabled workspace installation UUID, or their personal
+  `custom` theme), per-theme declarative option values, and optional validated
+  personal `custom_theme` manifest (`planrs:theme@1`), rejecting invalid
+  manifests or option values with structured field `problems` and falling back
+  gracefully to workspace default or `Default` if a previously chosen
+  installation is disabled or deleted.
 - **FR-THEME-022** When the user activates a theme or changes options, the web
   app shall compile and apply the `@layer theme` stylesheet immediately without
   reloading, cache the catalog and compiled pre-paint CSS locally for offline
@@ -167,6 +174,15 @@ Related specs: [`accessibility.spec.md`](../../web/src/lib/components/common/acc
   name="theme-color">` to match the active chrome surface, and clear workspace
   and account theme caches on explicit sign-out (`FR-SESSION-004`,
   `FR-SESSION-009`).
+- **FR-THEME-023** *(DR-0111)* The web app shall read the theme catalog and read
+  or update synced user appearance preferences exclusively through the unified
+  GraphQL transport (`themeCatalog`, `myAppearance`, `updateMyAppearance`)
+  backed by `WorkspaceCore` and `WorkspaceClient` (retiring legacy REST theme
+  and appearance routes), coalescing offline appearance edits last-writer-wins
+  in the offline outbox counted as unsent changes and replaying them on
+  reconnect without overwriting local offline edits; `planrs:theme-boot` shall
+  remain strictly a derived synchronous pre-paint CSS artifact for
+  `web/index.html`.
 
 ### Appearance UI, easy customization, and Apple Glass reference theme
 
@@ -268,13 +284,17 @@ Related specs: [`accessibility.spec.md`](../../web/src/lib/components/common/acc
   diffing, and verification of `themes/apple-glass/theme.json` (including
   wallpaper/accent/frost hover-menu tinting and translucency),
   `themes/index/index.json`, and `themes/published/index.json`.
-- `FR-THEME-010`–`016`, `FR-THEME-020`, `FR-THEME-021`, `NFR-THEME-003` —
-  `src/controller/themes_tests.rs`, `src/main.rs` (`plugins_and_file_indexes_are_off_unless_turned_on`),
+- `FR-THEME-010`–`016`, `FR-THEME-020`, `FR-THEME-021`, `FR-THEME-023`, `NFR-THEME-003` —
+  `src/controller/themes_tests.rs`, `src/controller/tests/graphql_relations.rs`,
+  `crates/planrs-local-graphql/src/tests.rs`,
+  `web/src/lib/api/workspaceSocket.test.ts`, `web/src/lib/api/workspaceCore.test.ts`,
+  `src/main.rs` (`plugins_and_file_indexes_are_off_unless_turned_on`),
   and `tests/postgres_repository/themes.rs` covering always-on themes, `file:`
   index switch, URL-only index add, SSRF rules, ed25519 key pinning, breaking
   upgrade acknowledgement, direct JSON import, workspace default uniqueness,
-  admin-only 401/403 gating, member vs public catalog isolation, and synced
-  `user_preferences` validation and fallback.
+  admin-only GraphQL gating, member vs public catalog isolation, synced
+  `user_preferences` validation and fallback, and offline appearance outbox
+  coalescing and replay.
 - `FR-THEME-001`, `FR-THEME-002`, `FR-THEME-005`, `FR-THEME-022`,
   `FR-THEME-030`–`037`, `NFR-THEME-001`, `NFR-THEME-002` —
   `web/src/lib/components/common/designTokens.test.ts`,

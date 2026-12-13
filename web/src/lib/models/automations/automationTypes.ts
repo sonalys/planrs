@@ -379,6 +379,8 @@ export interface AutomationServerStatus {
   schedule_error?: string | null
   /** When the server learnt it: its intervals count from it (FR-AUTO-068). */
   anchor_at?: string | null
+  /** Plugin trigger event names registered for this automation. */
+  plugin_triggers?: string[]
 }
 
 /**

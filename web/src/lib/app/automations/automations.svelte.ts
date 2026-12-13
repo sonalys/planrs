@@ -48,7 +48,7 @@ import type { LifecycleBreadcrumb } from '@/lib/app/core/lifecycle'
 // that trigger them.
 import './automationRunner'
 import { automationValuesFor, tellAutomationValues } from './automationHandles'
-import { connectionState } from '@/lib/app/core/connection.svelte'
+import { workspace } from '@/lib/app/core/connection.svelte'
 import { noticesState } from '@/lib/app/core/notices.svelte'
 import { pluginCatalogState } from '@/lib/app/plugins/pluginCatalog.svelte'
 import {
@@ -912,26 +912,21 @@ export function nextRunAfter(
 }
 
 /**
- * Asks the server how the page's scheduled automations last ran
- * (FR-AUTO-025). Offline, or on any failure, nothing is shown.
+ * Asks `WorkspaceClient` how the page's scheduled automations last ran
+ * (FR-AUTO-025, FR-AUTO-311, FR-REL-048). Offline, returns the last cached
+ * status from `WorkspaceCore`.
  */
 export async function loadServerStatus(): Promise<void> {
   const pageId = routingState.selectedId
-  if (!pageId || !connectionState.connectionOnline) return
+  if (!pageId) return
   try {
-    const response = await fetch(
-      `/api/documents/${encodeURIComponent(pageId)}/automations`,
-      {
-        credentials: 'include',
-      },
-    )
-    if (!response.ok) return
-    const statuses = (await response.json()) as unknown
-    if (!Array.isArray(statuses) || routingState.selectedId !== pageId) return
+    const statuses = await workspace.documentAutomations(pageId)
+    if (routingState.selectedId !== pageId) return
     const byId: Record<string, AutomationServerStatus> = {}
-    for (const status of statuses as AutomationServerStatus[]) {
-      if (status && typeof status.automation === 'string')
+    for (const status of statuses) {
+      if (status && typeof status.automation === 'string') {
         byId[status.automation] = status
+      }
     }
     automationsState.serverStatus = byId
   } catch {

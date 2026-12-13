@@ -10,6 +10,7 @@ import {
   writeOfflinePagePolicies,
 } from './offline'
 import { isDocumentId } from '@/lib/models/ids'
+import { workspaceCorePruneCaches } from './workspaceCore'
 import { pruneRelationCaches } from './workspaceQueue'
 
 /**
@@ -275,6 +276,10 @@ export async function pruneWorkspaceCaches(
   // FR-SESSION-011: a document with edits still to send keeps them.
   await pruneSyncedOfflineDocuments(options.keepDocumentIds)
   pruneRelationAndDocumentCaches(options)
+  await workspaceCorePruneCaches({
+    keepDocumentIds: options.keepDocumentIds,
+    deletedUserIds: options.deletedSubjects,
+  }).catch(() => undefined)
 }
 
 /** Remove all locally cached data tied to a deleted user. */
@@ -282,4 +287,7 @@ export function forgetUserLocalData(userId: string): void {
   removeJson(`profileActivity:${userId}`)
   removeJson(`profileDocuments:${userId}`)
   pruneRelationCaches({ deletedSubjects: new Set([userId]) })
+  void workspaceCorePruneCaches({ deletedUserIds: [userId] }).catch(
+    () => undefined,
+  )
 }

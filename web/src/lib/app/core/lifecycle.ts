@@ -92,7 +92,6 @@ export interface CoreLifecycleHooks {
   flushCollabUpdates: () => void
   refreshCollaborationIdentity: () => void
   syncReferenceTargets: () => void
-  flushQueuedProperties: () => Promise<boolean>
   syncPageTitleDraft: (title: string) => void
   reportRejectedImages: (rejected: readonly RejectedBlob[]) => void
   getOfflinePageInputs: () => OfflinePageInputs | null
@@ -153,7 +152,6 @@ const DEFAULT_CORE_LIFECYCLE: CoreLifecycleHooks = {
   flushCollabUpdates: () => {},
   refreshCollaborationIdentity: () => {},
   syncReferenceTargets: () => {},
-  flushQueuedProperties: async () => true,
   syncPageTitleDraft: () => {},
   reportRejectedImages: () => {},
   getOfflinePageInputs: () => null,
