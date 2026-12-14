@@ -1,7 +1,8 @@
 import { render, screen } from '@testing-library/svelte'
 import type { ComponentProps } from 'svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { page } from 'vitest/browser'
+import { page, userEvent } from 'vitest/browser'
+import ContextMenu from '@/lib/components/common/ContextMenu.svelte'
 import Sidebar from './Sidebar.svelte'
 import { installTouchDrag } from '@/lib/drag/touchDrag'
 import type { ResolvedFolder, SidebarRow } from '@/lib/models/workspace/folders'
@@ -107,8 +108,6 @@ function props(
     moveSidebarResize: handler,
     openContextMenu: handler,
     openFolderContextMenu: handler,
-    openFolderIconPicker: handler,
-    openPageIconPicker: handler,
     openPageContextMenu: handler,
     openSettings: handler,
     onSignOut: handler,
@@ -301,7 +300,7 @@ describe('naming a new folder in the sidebar', () => {
       eightCharacters(field) - 0.5,
     )
   })
-  it('gives sibling folder and page emoji buttons at least 24x24px pointer targets without nested buttons', () => {
+  it('renders emojis inline in sidebar rows with at least 24x24px toggle targets and no nested buttons', () => {
     const projects = folder({
       id: 'projects',
       blockId: 'projects',
@@ -325,20 +324,21 @@ describe('naming a new folder in the sidebar', () => {
       ],
     })
     expect(container.querySelector('button button')).toBeNull()
+    expect(container.querySelector('.sidebar-emoji-btn')).toBeNull()
     const folderToggle = screen.getByRole('button', {
       name: 'Collapse 🚀 Projects',
     })
-    const folderEmoji = screen.getByRole('button', {
-      name: 'Change emoji for 🚀 Projects',
-    })
-    const pageEmoji = screen.getByRole('button', {
-      name: 'Change emoji for 📄 Launch plan',
-    })
-    for (const control of [folderToggle, folderEmoji, pageEmoji]) {
-      const rect = control.getBoundingClientRect()
-      expect(rect.width).toBeGreaterThanOrEqual(24)
-      expect(rect.height).toBeGreaterThanOrEqual(24)
-    }
+    const rect = folderToggle.getBoundingClientRect()
+    expect(rect.width).toBeGreaterThanOrEqual(24)
+    expect(rect.height).toBeGreaterThanOrEqual(24)
+
+    const parentToggle = folderToggle.getBoundingClientRect()
+    const childPageTitle = container.querySelector('.page-row .page-list-title')
+    expect(childPageTitle).not.toBeNull()
+    const parentCenter = parentToggle.left + parentToggle.width / 2
+    const childLeft = (childPageTitle as HTMLElement).getBoundingClientRect().left
+    expect(childLeft - parentCenter).toBeGreaterThanOrEqual(8)
+    expect(childLeft - parentCenter).toBeLessThanOrEqual(20)
   })
   it('keeps emoji-only sidebar rows at least 24px tall and preserves touch long-press dragging on row buttons only', () => {
     vi.useFakeTimers()
@@ -373,12 +373,6 @@ describe('naming a new folder in the sidebar', () => {
 
       const folderMain = screen.getByRole('button', { name: 'Folder 🎯' })
       const pageMain = screen.getByRole('button', { name: '🎉' })
-      const folderEmoji = screen.getByRole('button', {
-        name: 'Change emoji for 🎯',
-      })
-      const pageEmoji = screen.getByRole('button', {
-        name: 'Change emoji for 🎉',
-      })
       expect(folderMain.getBoundingClientRect().height).toBeGreaterThanOrEqual(
         24,
       )
@@ -429,10 +423,6 @@ describe('naming a new folder in the sidebar', () => {
           }),
         )
       }
-      longPressDrag(folderEmoji)
-      longPressDrag(pageEmoji)
-      expect(beginFolderDrag).not.toHaveBeenCalled()
-      expect(beginPageDrag).not.toHaveBeenCalled()
       longPressDrag(folderMain)
       expect(beginFolderDrag).toHaveBeenCalledOnce()
 
@@ -541,8 +531,22 @@ describe('sidebar footer icon and avatar alignment', () => {
     const trigger = container.querySelector<HTMLButtonElement>(
       '.connection-trigger',
     )
+    const brand = container.querySelector<HTMLElement>('.workspace-brand')
+    const mark = container.querySelector<HTMLElement>('.workspace-mark')
     const popover = document.querySelector<HTMLElement>('.connection-popover')
     expect(trigger).not.toBeNull()
+    expect(brand).not.toBeNull()
+    expect(mark).not.toBeNull()
+    expect(brand?.contains(trigger)).toBe(true)
+    const triggerRect = (trigger as HTMLButtonElement).getBoundingClientRect()
+    const markRect = (mark as HTMLElement).getBoundingClientRect()
+    expect(
+      Math.abs(
+        triggerRect.top +
+          triggerRect.height / 2 -
+          (markRect.top + markRect.height / 2),
+      ),
+    ).toBeLessThanOrEqual(2)
     expect(popover).not.toBeNull()
     const rect = (popover as HTMLElement).getBoundingClientRect()
     expect(rect.left).toBeGreaterThanOrEqual(0)
@@ -570,5 +574,117 @@ describe('sidebar footer icon and avatar alignment', () => {
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
     )
     await vi.waitFor(() => expect(onToggle).toHaveBeenCalledWith(false))
+  })
+})
+
+describe('sidebar favorite row context menu anchoring', () => {
+  it('keeps the favorite menu button visible and prevents menu displacement when focus leaves or the button disappears', async () => {
+    let menuAnchor: HTMLElement | null = null
+    const mounted: { current: { unmount: () => void } | null } = {
+      current: null,
+    }
+    const favItem = {
+      key: `document:${PAGE}`,
+      targetType: 'document' as const,
+      targetId: PAGE,
+      label: 'Roadmap',
+      documentId: PAGE,
+    }
+    const { container } = show({
+      mobileSidebarOpen: true,
+      sidebarRows: [pageRow(PAGE, 0)],
+      favorites: [favItem],
+      favoritesCollapsed: false,
+      onToggleFavoritesCollapsed: vi.fn(),
+      onOpenFavoriteDocument: vi.fn(),
+      onOpenFavoriteFolder: vi.fn(),
+      onReorderFavorites: vi.fn(),
+      onOpenFavoriteContextMenu: (event) => {
+        menuAnchor = event.currentTarget as HTMLElement
+        const rect = menuAnchor.getBoundingClientRect()
+        mounted.current?.unmount()
+        mounted.current = render(ContextMenu, {
+          props: {
+            x: Math.round(rect.left),
+            y: Math.round(rect.bottom + 6),
+            anchor: menuAnchor,
+            anchorFallbackRect: {
+              left: rect.left,
+              right: rect.right,
+              top: rect.top,
+              bottom: rect.bottom,
+              width: rect.width,
+              height: rect.height,
+            },
+            title: 'Roadmap',
+            onclose: () => {
+              mounted.current?.unmount()
+              mounted.current = null
+            },
+            children: (() => {}) as unknown as ComponentProps<
+              typeof ContextMenu
+            >['children'],
+          },
+        })
+      },
+    })
+
+    try {
+      const favRow = container.querySelector<HTMLElement>('.favorite-row')
+      const trigger = container.querySelector<HTMLButtonElement>(
+        '.favorite-row .page-list-menu',
+      )
+      expect(favRow).not.toBeNull()
+      expect(trigger).not.toBeNull()
+      expect(getComputedStyle(trigger as HTMLButtonElement).display).toBe(
+        'none',
+      )
+
+      await page.viewport(800, 900)
+      await vi.waitFor(() => {
+        expect(getComputedStyle(trigger as HTMLButtonElement).display).toBe(
+          'grid',
+        )
+        const rect = (trigger as HTMLButtonElement).getBoundingClientRect()
+        expect(rect.left).toBeGreaterThanOrEqual(0)
+        expect(rect.right).toBeLessThanOrEqual(800)
+        expect(rect.bottom).toBeLessThanOrEqual(900)
+      })
+
+      await userEvent.click(trigger as HTMLButtonElement)
+
+      const menu = await vi.waitFor(() => {
+        const el = document.querySelector<HTMLElement>(
+          '[data-floating-menu-root]',
+        )
+        if (!el?.matches(':popover-open')) throw new Error('menu not open')
+        return el
+      })
+      expect(
+        (trigger as HTMLButtonElement).hasAttribute('data-floating-anchor-open'),
+      ).toBe(true)
+      const triggerRect = (
+        trigger as HTMLButtonElement
+      ).getBoundingClientRect()
+      const openedRect = menu.getBoundingClientRect()
+      expect(
+        Math.abs(openedRect.left - triggerRect.left),
+      ).toBeLessThanOrEqual(8)
+      expect(openedRect.top).toBeGreaterThanOrEqual(triggerRect.bottom - 2)
+
+      ;(trigger as HTMLButtonElement).style.display = 'none'
+      await vi.waitFor(() => {
+        expect(menu.dataset.floatingAnchored).toBe('js')
+      })
+      const afterHideRect = menu.getBoundingClientRect()
+      expect(
+        Math.abs(afterHideRect.left - openedRect.left),
+      ).toBeLessThanOrEqual(4)
+      expect(
+        Math.abs(afterHideRect.top - openedRect.top),
+      ).toBeLessThanOrEqual(4)
+    } finally {
+      mounted.current?.unmount()
+    }
   })
 })

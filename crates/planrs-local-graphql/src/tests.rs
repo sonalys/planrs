@@ -1680,3 +1680,353 @@ fn restore_adopts_pre_migration_v5_snapshot_without_losing_data() {
     let restored_again = LocalGraphql::restore(&re_snapshotted).unwrap();
     assert!(restored_again.document("doc-legacy").unwrap().is_some());
 }
+
+#[test]
+fn local_graphql_query_documents_favorites_and_view_preferences() {
+    let local = LocalGraphql::new();
+    let execute = |query: &str, variables: serde_json::Value| -> serde_json::Value {
+        serde_json::from_str(&local.execute(query, &variables.to_string(), None)).unwrap()
+    };
+
+    let folder_a = "0190a000-0000-7000-8000-000000000001";
+    let folder_b = "0190a000-0000-7000-8000-000000000002";
+
+    let docs = vec![
+        json!({
+            "id": "0190a000-0000-7000-8000-000000000101",
+            "createdAt": "2026-12-01T10:00:00Z",
+            "updatedAt": "2026-12-03T10:00:00Z",
+            "properties": json!({
+                "content_type": "page",
+                "folder": folder_a,
+                "title": "Beta Spec",
+                "Status": "Active",
+                "Priority": 2,
+                "Done": false,
+                "Tags": ["backend", "urgent"],
+                "Due": "2026-12-20"
+            }).to_string()
+        }),
+        json!({
+            "id": "0190a000-0000-7000-8000-000000000102",
+            "createdAt": "2026-12-02T10:00:00Z",
+            "updatedAt": "2026-12-05T10:00:00Z",
+            "properties": json!({
+                "content_type": "page",
+                "folder": folder_a,
+                "title": "  alpha Plan",
+                "Status": "Done",
+                "Priority": 5,
+                "Done": true,
+                "Tags": ["frontend"],
+                "Due": "2026-12-10"
+            }).to_string()
+        }),
+        json!({
+            "id": "0190a000-0000-7000-8000-000000000103",
+            "createdAt": "2026-12-03T10:00:00Z",
+            "updatedAt": "2026-12-04T10:00:00Z",
+            "properties": json!({
+                "content_type": "page",
+                "folder": folder_b,
+                "title": "123 Launch",
+                "Status": "Active",
+                "Priority": 1,
+                "Done": false,
+                "Tags": ["backend", "release"]
+            }).to_string()
+        }),
+        json!({
+            "id": "0190a000-0000-7000-8000-000000000104",
+            "createdAt": "2026-12-04T10:00:00Z",
+            "updatedAt": "2026-12-06T10:00:00Z",
+            "properties": json!({
+                "content_type": "page",
+                "folder": folder_a,
+                "parent": "0190a000-0000-7000-8000-000000000101",
+                "source": "block-1",
+                "title": "Row page",
+                "Status": "Active"
+            }).to_string()
+        }),
+        json!({
+            "id": "0190a000-0000-7000-8000-000000000105",
+            "createdAt": "2026-12-04T10:00:00Z",
+            "updatedAt": "2026-12-06T10:00:00Z",
+            "deletedAt": "2026-12-07T00:00:00Z",
+            "deletedBy": "admin",
+            "properties": json!({
+                "content_type": "page",
+                "folder": folder_a,
+                "title": "Trashed Active",
+                "Status": "Active"
+            }).to_string()
+        }),
+    ];
+    let seeded = execute(
+        "mutation($documents: [DocumentInput!]!) { replaceDocuments(documents: $documents) }",
+        json!({ "documents": docs }),
+    );
+    assert_eq!(seeded["data"]["replaceDocuments"], json!(true), "{seeded}");
+
+    let by_name = execute(
+        "query($folder: String, $sortBy: String, $sortDir: String) {
+            queryDocuments(folder: $folder, sortBy: $sortBy, sortDir: $sortDir) {
+                items { id title }
+                nextCursor
+            }
+        }",
+        json!({ "folder": folder_a, "sortBy": "name", "sortDir": "asc" }),
+    );
+    let ids: Vec<&str> = by_name["data"]["queryDocuments"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        vec![
+            "0190a000-0000-7000-8000-000000000102",
+            "0190a000-0000-7000-8000-000000000101"
+        ],
+        "{by_name}"
+    );
+    assert!(by_name["data"]["queryDocuments"]["nextCursor"].is_null());
+
+    let page1 = execute(
+        "query($groupBy: String, $sortBy: String, $sortDir: String, $limit: Int) {
+            queryDocuments(groupBy: $groupBy, sortBy: $sortBy, sortDir: $sortDir, limit: $limit) {
+                items { id title }
+                nextCursor
+            }
+        }",
+        json!({ "groupBy": "name", "sortBy": "updated_at", "sortDir": "desc", "limit": 2 }),
+    );
+    let page1_ids: Vec<&str> = page1["data"]["queryDocuments"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        page1_ids,
+        vec![
+            "0190a000-0000-7000-8000-000000000103",
+            "0190a000-0000-7000-8000-000000000102"
+        ],
+        "{page1}"
+    );
+    let cursor = page1["data"]["queryDocuments"]["nextCursor"]
+        .as_str()
+        .expect("nextCursor");
+    let page2 = execute(
+        "query($groupBy: String, $sortBy: String, $sortDir: String, $cursor: String, $limit: Int) {
+            queryDocuments(groupBy: $groupBy, sortBy: $sortBy, sortDir: $sortDir, cursor: $cursor, limit: $limit) {
+                items { id title }
+                nextCursor
+            }
+        }",
+        json!({ "groupBy": "name", "sortBy": "updated_at", "sortDir": "desc", "cursor": cursor, "limit": 2 }),
+    );
+    let page2_ids: Vec<&str> = page2["data"]["queryDocuments"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        page2_ids,
+        vec!["0190a000-0000-7000-8000-000000000101"],
+        "{page2}"
+    );
+    assert!(page2["data"]["queryDocuments"]["nextCursor"].is_null());
+
+    let active_backend = execute(
+        "query($filterRulesJson: String) {
+            queryDocuments(filterRulesJson: $filterRulesJson, sortBy: \"created_at\", sortDir: \"asc\") {
+                items { id }
+            }
+        }",
+        json!({
+            "filterRulesJson": json!({
+                "match": "all",
+                "rules": [
+                    { "property": "Status", "operator": "equals", "value": "active" },
+                    { "property": "Tags", "operator": "includes", "value": "backend" }
+                ]
+            }).to_string()
+        }),
+    );
+    let active_ids: Vec<&str> = active_backend["data"]["queryDocuments"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        active_ids,
+        vec![
+            "0190a000-0000-7000-8000-000000000101",
+            "0190a000-0000-7000-8000-000000000103"
+        ],
+        "{active_backend}"
+    );
+
+    let empty_rules = execute(
+        "query($filterRulesJson: String) { queryDocuments(filterRulesJson: $filterRulesJson) { items { id } } }",
+        json!({ "filterRulesJson": json!({ "match": "all", "rules": [] }).to_string() }),
+    );
+    assert_eq!(
+        empty_rules["data"]["queryDocuments"]["items"],
+        json!([]),
+        "{empty_rules}"
+    );
+
+    let set_favs = execute(
+        "mutation($items: [UserFavoriteInput!]!) {
+            setMyFavorites(items: $items) { targetType targetId position }
+        }",
+        json!({
+            "items": [
+                { "targetType": "folder", "targetId": folder_a },
+                { "targetType": "document", "targetId": "0190a000-0000-7000-8000-000000000101" },
+                { "targetType": "folder", "targetId": folder_a },
+                { "targetType": "collection", "targetId": "col-1" }
+            ]
+        }),
+    );
+    assert_eq!(
+        set_favs["data"]["setMyFavorites"],
+        json!([
+            { "targetType": "folder", "targetId": folder_a, "position": 0 },
+            { "targetType": "document", "targetId": "0190a000-0000-7000-8000-000000000101", "position": 1 },
+            { "targetType": "collection", "targetId": "col-1", "position": 2 }
+        ]),
+        "{set_favs}"
+    );
+
+    let set_pref = execute(
+        "mutation($input: UserViewPreferenceInput!) {
+            setMyViewPreference(input: $input) { scopeKey viewMode sortBy sortDir groupBy }
+        }",
+        json!({
+            "input": {
+                "scopeKey": format!("folder:{folder_a}"),
+                "viewMode": "card",
+                "sortBy": "name",
+                "sortDir": "asc",
+                "groupBy": "name"
+            }
+        }),
+    );
+    assert_eq!(
+        set_pref["data"]["setMyViewPreference"],
+        json!({
+            "scopeKey": format!("folder:{folder_a}"),
+            "viewMode": "card",
+            "sortBy": "name",
+            "sortDir": "asc",
+            "groupBy": "name"
+        }),
+        "{set_pref}"
+    );
+
+    let replaced = execute(
+        "mutation ReplaceMyViewPreferences($items: [UserViewPreferenceInput!]!) {
+            replaceMyViewPreferences(items: $items)
+        }",
+        json!({
+            "items": [
+                {
+                    "scopeKey": format!("folder:{folder_a}"),
+                    "viewMode": "grid",
+                    "sortBy": "updated_at",
+                    "sortDir": "desc",
+                    "groupBy": "none"
+                },
+                {
+                    "scopeKey": format!("folder:{folder_a}"),
+                    "viewMode": "card",
+                    "sortBy": "name",
+                    "sortDir": "asc",
+                    "groupBy": "name"
+                },
+                {
+                    "scopeKey": "collection:col-1",
+                    "viewMode": "table",
+                    "sortBy": "created_at",
+                    "sortDir": "desc",
+                    "groupBy": "created_at"
+                }
+            ]
+        }),
+    );
+    assert_eq!(
+        replaced["data"]["replaceMyViewPreferences"],
+        json!(true),
+        "{replaced}"
+    );
+    let listed_after_replace = execute(
+        "{ myViewPreferences { scopeKey viewMode sortBy sortDir groupBy } }",
+        json!({}),
+    );
+    assert_eq!(
+        listed_after_replace["data"]["myViewPreferences"],
+        json!([
+            {
+                "scopeKey": "collection:col-1",
+                "viewMode": "table",
+                "sortBy": "created_at",
+                "sortDir": "desc",
+                "groupBy": "created_at"
+            },
+            {
+                "scopeKey": format!("folder:{folder_a}"),
+                "viewMode": "card",
+                "sortBy": "name",
+                "sortDir": "asc",
+                "groupBy": "name"
+            }
+        ]),
+        "{listed_after_replace}"
+    );
+
+    let snap = local.snapshot().unwrap();
+    assert_eq!(snap[0], 5);
+    let restored = LocalGraphql::restore(&snap).unwrap();
+    let restored_check: serde_json::Value = serde_json::from_str(&restored.execute(
+        "{ myFavorites { targetType targetId position } myViewPreferences { scopeKey viewMode sortBy sortDir groupBy } }",
+        "",
+        None,
+    ))
+    .unwrap();
+    assert_eq!(
+        restored_check["data"]["myFavorites"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        restored_check["data"]["myViewPreferences"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        restored_check["data"]["myViewPreferences"][1]["viewMode"],
+        json!("card")
+    );
+
+    local
+        .clear_private_caches(true, &std::collections::HashSet::new())
+        .unwrap();
+    let after_clear = execute(
+        "{ myFavorites { targetId } myViewPreferences { scopeKey } }",
+        json!({}),
+    );
+    assert_eq!(after_clear["data"]["myFavorites"], json!([]));
+    assert_eq!(after_clear["data"]["myViewPreferences"], json!([]));
+}

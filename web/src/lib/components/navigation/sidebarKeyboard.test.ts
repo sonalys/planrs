@@ -141,4 +141,35 @@ describe('sidebarKeyboard', () => {
     controller.handleSidebarFocusOut(toOutside)
     expect(clearSelection).toHaveBeenCalledOnce()
   })
+
+  it('traverses seamlessly between Favorites rows and Pages rows with ArrowDown/ArrowUp', () => {
+    const { sidebar, rows } = buildSidebarDom()
+    const favNav = document.createElement('nav')
+    favNav.className = 'favorites-list'
+    const favBtn = document.createElement('button')
+    favBtn.type = 'button'
+    favBtn.className = 'page-list-item favorite-main'
+    favBtn.textContent = 'Pinned Roadmap'
+    favNav.append(favBtn)
+    sidebar.prepend(favNav)
+
+    favBtn.focus()
+    const down = new KeyboardEvent('keydown', {
+      key: 'ArrowDown',
+      bubbles: true,
+      cancelable: true,
+    })
+    Object.defineProperty(down, 'target', { value: favBtn })
+    expect(handleSidebarRowsKeydown(down, sidebar)).toBe(true)
+    expect(document.activeElement).toBe(rows[0])
+
+    const up = new KeyboardEvent('keydown', {
+      key: 'ArrowUp',
+      bubbles: true,
+      cancelable: true,
+    })
+    Object.defineProperty(up, 'target', { value: rows[0] })
+    expect(handleSidebarRowsKeydown(up, sidebar)).toBe(true)
+    expect(document.activeElement).toBe(favBtn)
+  })
 })

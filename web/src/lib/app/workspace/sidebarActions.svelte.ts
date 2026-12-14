@@ -10,12 +10,20 @@ import {
 } from '@/lib/collab/indexDocument'
 import {
   findFolderById,
+  findWorkspaceRootFolder,
   flattenFolders,
   type ResolvedFolder,
   topLevelFolderIds,
 } from '@/lib/models/workspace/folders'
-import type { DocumentId, FolderKey } from '@/lib/models/ids'
-import { removedFolderKeys } from '@/lib/models/workspace/indexTree'
+import {
+  WORKSPACE_FOLDER_KEY,
+  type DocumentId,
+  type FolderKey,
+} from '@/lib/models/ids'
+import {
+  isCollectionNode,
+  removedFolderKeys,
+} from '@/lib/models/workspace/indexTree'
 import { authState } from '@/lib/app/core/auth.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import { requestConfirm } from '@/lib/app/core/dialogs.svelte'
@@ -62,10 +70,36 @@ export function confirmTrashPages(ids: DocumentId[]): void {
   })
 }
 
+function isWorkspaceRoot(folder: ResolvedFolder): boolean {
+  return (
+    !isCollectionNode(folder) && folder.filter.folder === WORKSPACE_FOLDER_KEY
+  )
+}
+
+function remainingTopLevelFoldersAfter(
+  removingRootPaths: readonly string[],
+): number {
+  const removing = new Set(removingRootPaths)
+  return workspaceIndexState.pageTree.filter(
+    (node) => !isCollectionNode(node) && !removing.has(node.id),
+  ).length
+}
+
 export function confirmDeleteFolder(folder: ResolvedFolder): void {
+  if (isCollectionNode(folder)) {
+    requestConfirm({
+      title: `Delete collection "${folder.name}"?`,
+      message:
+        'This only removes the collection and its filter rules. Matching pages will remain in their folders.',
+      confirmLabel: 'Delete collection',
+      action: () => deleteFolder(folder),
+    })
+    return
+  }
   if (
-    !folder.id.includes('.') &&
-    workspaceIndexState.indexTree.nodes.length === 1
+    isWorkspaceRoot(folder) ||
+    (!folder.id.includes('.') &&
+      remainingTopLevelFoldersAfter([folder.id]) === 0)
   ) {
     noticesState.editorError = 'At least one folder is required'
     return
@@ -82,16 +116,25 @@ export function confirmDeleteFolder(folder: ResolvedFolder): void {
 export function confirmDeleteFolders(folderIds: string[]): void {
   const ids = topLevelFolderIds(folderIds)
   if (ids.length === 0) return
+  const targets = shownFoldersAt(ids)
   const roots = ids.filter((id) => !id.includes('.'))
-  if (roots.length === workspaceIndexState.indexTree.nodes.length) {
+  if (
+    targets.some(isWorkspaceRoot) ||
+    (roots.length > 0 && remainingTopLevelFoldersAfter(roots) === 0)
+  ) {
     noticesState.editorError = 'At least one folder is required'
     return
   }
+  const allCollections =
+    targets.length > 0 && targets.every((node) => isCollectionNode(node))
   requestConfirm({
-    title: `Delete ${ids.length} folder${ids.length === 1 ? '' : 's'}?`,
-    message:
-      'Their sub-folders will be removed too. Pages that no longer match any folder will be moved to Trash.',
-    confirmLabel: 'Delete folders',
+    title: allCollections
+      ? `Delete ${ids.length} collection${ids.length === 1 ? '' : 's'}?`
+      : `Delete ${ids.length} folder${ids.length === 1 ? '' : 's'}?`,
+    message: allCollections
+      ? 'This only removes the collections and their filter rules. Matching pages will remain in their folders.'
+      : 'Their sub-folders will be removed too. Pages that no longer match any folder will be moved to Trash.',
+    confirmLabel: allCollections ? 'Delete collections' : 'Delete folders',
     action: () => deleteFolders(ids),
   })
 }
@@ -102,8 +145,8 @@ export function confirmDeleteSelection(): void {
   if (pages.length === 0 && folders.length === 0) return
   const roots = folders.filter((id) => !id.includes('.'))
   if (
-    folders.length > 0 &&
-    roots.length === workspaceIndexState.indexTree.nodes.length
+    shownFoldersAt(folders).some(isWorkspaceRoot) ||
+    (roots.length > 0 && remainingTopLevelFoldersAfter(roots) === 0)
   ) {
     noticesState.editorError = 'At least one folder is required'
     return
@@ -159,18 +202,24 @@ async function cleanupRemovedFolderRelations(keys: FolderKey[]): Promise<void> {
       for (const relation of relations) {
         try {
           await workspace.deleteRelation(relation.subject_id, 'folder', key)
-        } catch {}
+        } catch {
+        }
       }
-    } catch {}
+    } catch {
+    }
     forgetObjectRelationsCache('folder', key)
     forgetInheritedRelationsCache('folder', key)
   }
 }
 
 async function deleteFolder(folder: ResolvedFolder): Promise<void> {
-  const isOnlyRoot =
-    !folder.id.includes('.') && workspaceIndexState.indexTree.nodes.length === 1
-  if (isOnlyRoot) {
+  const collection = isCollectionNode(folder)
+  if (
+    isWorkspaceRoot(folder) ||
+    (!collection &&
+      !folder.id.includes('.') &&
+      remainingTopLevelFoldersAfter([folder.id]) === 0)
+  ) {
     noticesState.editorError = 'At least one folder is required'
     return
   }
@@ -180,6 +229,10 @@ async function deleteFolder(folder: ResolvedFolder): Promise<void> {
     removeFolders(document, [blockId]),
   )
   if (saved) {
+    if (collection) {
+      showNotice(`Collection "${folder.name}" deleted.`)
+      return
+    }
     const removedKeys = removedFolderKeys(
       [folder],
       workspaceIndexState.indexTree,
@@ -194,6 +247,7 @@ async function deleteFolders(folderIds: string[]): Promise<void> {
   const ids = topLevelFolderIds(folderIds)
   if (ids.length === 0) return
   const removed = shownFoldersAt(ids)
+  const hasRealFolders = removed.some((node) => !isCollectionNode(node))
   sidebarSelectionState.selectedFolderIds = []
   sidebarSelectionState.folderSelectionAnchorId = null
   const saved = await writeIndex((document) =>
@@ -203,6 +257,12 @@ async function deleteFolders(folderIds: string[]): Promise<void> {
     ),
   )
   if (saved) {
+    if (!hasRealFolders) {
+      showNotice(
+        `Deleted ${ids.length} collection${ids.length === 1 ? '' : 's'}.`,
+      )
+      return
+    }
     const removedKeys = removedFolderKeys(
       removed,
       workspaceIndexState.indexTree,
@@ -221,7 +281,13 @@ export async function movePagesToFolder(
   pageIds: DocumentId[],
   target: ResolvedFolder,
 ): Promise<void> {
-  if (pageIds.length === 0 || Object.keys(target.filter).length === 0) return
+  if (
+    pageIds.length === 0 ||
+    isCollectionNode(target) ||
+    Object.keys(target.filter).length === 0
+  ) {
+    return
+  }
   sidebarActionsState.bulkBusy = true
   noticesState.editorError = ''
   const leaving = pageIds.filter(
@@ -270,7 +336,7 @@ export async function moveFoldersToFolder(
     return
   }
   const target = findFolderById(workspaceIndexState.pageTree, targetId)
-  if (!target?.blockId) return
+  if (!target?.blockId || isCollectionNode(target)) return
   const targetBlockId = target.blockId
   const moving = shownFoldersAt(ids).map((folder) => folder.blockId)
   sidebarSelectionState.selectedFolderIds = []
@@ -286,6 +352,33 @@ export async function moveFoldersToFolder(
 export async function moveFoldersToRoot(folderIds: string[]): Promise<void> {
   const ids = topLevelFolderIds(folderIds)
   if (ids.length === 0) return
+  const workspaceRoot = findWorkspaceRootFolder(workspaceIndexState.pageTree)
+  if (workspaceRoot?.blockId) {
+    const directChildIds = new Set(
+      workspaceRoot.children.map((child) => child.id),
+    )
+    const moving = shownFoldersAt(
+      ids.filter(
+        (id) =>
+          id !== workspaceRoot.id &&
+          !workspaceRoot.id.startsWith(`${id}.`) &&
+          !directChildIds.has(id),
+      ),
+    ).map((folder) => folder.blockId)
+    const moved = moving.length
+    if (moved === 0) return
+    sidebarSelectionState.selectedFolderIds = []
+    sidebarSelectionState.folderSelectionAnchorId = null
+    const saved = await writeIndex((document) =>
+      moveFolders(document, moving, workspaceRoot.blockId, null),
+    )
+    if (saved) {
+      showNotice(
+        `Moved ${moved} folder${moved === 1 ? '' : 's'} to ${workspaceRoot.name}.`,
+      )
+    }
+    return
+  }
   const moving = shownFoldersAt(ids.filter((id) => id.includes('.'))).map(
     (folder) => folder.blockId,
   )

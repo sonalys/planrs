@@ -147,6 +147,15 @@ import {
 } from '@/lib/app/core/sso'
 import { clearTrashState } from '@/lib/app/workspace/trash.svelte'
 import {
+  applySyncedFavorites,
+  clearFavoritesState,
+} from '@/lib/app/workspace/favorites.svelte'
+import { resetFolderQuery } from '@/lib/app/workspace/folderQuery.svelte'
+import {
+  applySyncedViewPreference,
+  clearViewPreferencesState,
+} from '@/lib/app/workspace/viewPreferences.svelte'
+import {
   resolvePageTree,
   workspaceIndexState,
 } from '@/lib/app/workspace/workspaceIndex.svelte'
@@ -181,6 +190,8 @@ export function registerAppLifecycle(): () => void {
     getFolderDocuments: (folder) => folderDocuments(folder),
     openFolder: (folder) => openFolder(folder),
     resolvePageTree: (force) => resolvePageTree(force),
+    onFavoritesSynced: (items) => applySyncedFavorites(items),
+    onViewPreferenceSynced: (pref) => applySyncedViewPreference(pref),
 
     loadWorkspace: () => loadWorkspace(),
     loadPublicWorkspace: () => loadPublicWorkspace(),
@@ -189,6 +200,9 @@ export function registerAppLifecycle(): () => void {
     onSessionClear: () => {
       closeBlobPicker()
       clearTrashState()
+      clearFavoritesState()
+      clearViewPreferencesState()
+      resetFolderQuery()
       resetThemeStateForSignOut()
       resetThemesAdminState()
     },

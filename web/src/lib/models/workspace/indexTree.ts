@@ -8,29 +8,37 @@ import {
   WORKSPACE_FOLDER_KEY,
 } from '@/lib/models/ids'
 import { stripLeadingEmoji } from '@/lib/models/page/pageModel'
-import type { DocumentSummary } from '@/lib/models/types'
+import type { CollectionFilterGroup, DocumentSummary } from '@/lib/models/types'
+import {
+  defaultCollectionFilter,
+  parseCollectionFilterGroup,
+} from './collectionRules'
+
+type IndexNodeKind = 'folder' | 'collection'
 
 export interface ResolvedFolder {
   id: string
-
   blockId: string
+  kind?: IndexNodeKind
   name: string
   depth: number
   filter: Record<string, string>
+  collectionFilter?: CollectionFilterGroup
   pages: DocumentSummary[]
   children: ResolvedFolder[]
 }
 
 export interface IndexNode {
   id: string
+  kind?: IndexNodeKind
   name: string
   filter: Record<string, string>
+  collectionFilter?: CollectionFilterGroup
   children?: IndexNode[]
 }
 
 export interface IndexTree {
   nodes: IndexNode[]
-
   pageOrder: DocumentId[]
 }
 
@@ -41,6 +49,25 @@ export interface FolderBlock {
   filter: Record<string, string>
 }
 
+export interface CollectionBlock {
+  id: string
+  type: 'collection'
+  name: string
+  collectionFilter: CollectionFilterGroup
+}
+
+export type IndexBlock = FolderBlock | CollectionBlock
+
+export function isCollectionNode(
+  node:
+    | Pick<IndexNode, 'kind'>
+    | Pick<ResolvedFolder, 'kind'>
+    | null
+    | undefined,
+): boolean {
+  return node?.kind === 'collection'
+}
+
 export function treeStructureKey(tree: IndexTree | IndexNode[]): string {
   const nodes = Array.isArray(tree) ? tree : tree.nodes
   const pageOrder = Array.isArray(tree) ? [] : tree.pageOrder
@@ -48,11 +75,20 @@ export function treeStructureKey(tree: IndexTree | IndexNode[]): string {
 }
 
 function nodesStructure(nodes: IndexNode[]): unknown[] {
-  return nodes.map((node) => ({
-    id: node.id,
-    filter: node.filter,
-    children: nodesStructure(node.children ?? []),
-  }))
+  return nodes.map((node) =>
+    node.kind === 'collection'
+      ? {
+          id: node.id,
+          kind: 'collection',
+          collectionFilter: node.collectionFilter ?? defaultCollectionFilter(),
+          children: [],
+        }
+      : {
+          id: node.id,
+          filter: node.filter,
+          children: nodesStructure(node.children ?? []),
+        },
+  )
 }
 
 export function renameResolvedFolders(
@@ -65,6 +101,12 @@ export function renameResolvedFolders(
     return {
       ...folder,
       name: node.name,
+      ...(node.kind === 'collection'
+        ? {
+            kind: 'collection' as const,
+            collectionFilter: node.collectionFilter,
+          }
+        : {}),
       children: renameResolvedFolders(node.children ?? [], folder.children),
     }
   })
@@ -108,6 +150,18 @@ export function newFolderBlock(
   }
 }
 
+export function newCollectionBlock(
+  name: string,
+  collectionFilter: CollectionFilterGroup = defaultCollectionFilter(),
+): CollectionBlock {
+  return {
+    id: uuidv7(),
+    type: 'collection',
+    name,
+    collectionFilter,
+  }
+}
+
 function parseFolderFilter(
   rawFilter: unknown,
   path: string,
@@ -148,26 +202,44 @@ export function removedFolderKeys(
     .filter((key): key is FolderKey => key !== null)
 }
 
-interface ReadFolder {
+interface ReadIndexBlock {
   id: string
+  kind?: IndexNodeKind
   name: string
   filter: Record<string, string>
+  collectionFilter?: CollectionFilterGroup
 }
 
-function readFolderBlock(value: unknown): ReadFolder | null {
+function readIndexBlock(value: unknown): ReadIndexBlock | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const block = value as Record<string, unknown>
-  if (block.type !== 'folder') return null
   const id = typeof block.id === 'string' ? block.id : ''
   const name = typeof block.name === 'string' ? block.name.trim() : ''
   if (id === '' || name === '') return null
-  let filter: Record<string, string>
-  try {
-    filter = parseFolderFilter(block.filter, id)
-  } catch {
-    return null
+
+  if (block.type === 'folder') {
+    let filter: Record<string, string>
+    try {
+      filter = parseFolderFilter(block.filter, id)
+    } catch {
+      return null
+    }
+    return { id, name, filter }
   }
-  return { id, name, filter }
+
+  if (block.type === 'collection') {
+    const collectionFilter = parseCollectionFilterGroup(block.collectionFilter)
+    if (!collectionFilter) return null
+    return {
+      id,
+      kind: 'collection',
+      name,
+      filter: {},
+      collectionFilter,
+    }
+  }
+
+  return null
 }
 
 export function readIndexTree(
@@ -175,15 +247,22 @@ export function readIndexTree(
   parents: Readonly<Record<string, unknown>> | null | undefined,
   pageOrder: readonly unknown[],
 ): IndexTree {
-  const folders = new Map<string, ReadFolder>()
+  const entries = new Map<string, ReadIndexBlock>()
   for (const value of blocks ?? []) {
-    const folder = readFolderBlock(value)
-    if (folder && !folders.has(folder.id)) folders.set(folder.id, folder)
+    const entry = readIndexBlock(value)
+    if (entry && !entries.has(entry.id)) entries.set(entry.id, entry)
   }
   const parentOf = new Map<string, string>()
-  for (const id of folders.keys()) {
+  for (const id of entries.keys()) {
     const parent = parents?.[id]
-    if (typeof parent === 'string' && parent !== id && folders.has(parent)) {
+    const parentEntry =
+      typeof parent === 'string' ? entries.get(parent) : undefined
+    if (
+      typeof parent === 'string' &&
+      parent !== id &&
+      parentEntry &&
+      parentEntry.kind !== 'collection'
+    ) {
       parentOf.set(id, parent)
     }
   }
@@ -198,17 +277,17 @@ export function readIndexTree(
     }
     if (at === start) parentOf.delete(start)
   }
-  const childrenOf = new Map<string | null, ReadFolder[]>()
-  for (const folder of folders.values()) {
-    const parent = parentOf.get(folder.id) ?? null
+  const childrenOf = new Map<string | null, ReadIndexBlock[]>()
+  for (const entry of entries.values()) {
+    const parent = parentOf.get(entry.id) ?? null
     const siblings = childrenOf.get(parent)
-    if (siblings) siblings.push(folder)
-    else childrenOf.set(parent, [folder])
+    if (siblings) siblings.push(entry)
+    else childrenOf.set(parent, [entry])
   }
   const build = (parent: string | null): IndexNode[] =>
-    (childrenOf.get(parent) ?? []).map((folder) => ({
-      ...folder,
-      children: build(folder.id),
+    (childrenOf.get(parent) ?? []).map((entry) => ({
+      ...entry,
+      children: entry.kind === 'collection' ? [] : build(entry.id),
     }))
   return { nodes: build(null), pageOrder: uniqueDocumentIds(pageOrder) }
 }
@@ -241,8 +320,9 @@ export function workspaceChildKey(
   const wanted = stripLeadingEmoji(name)
   const child = workspaceFolderOf(tree.nodes)?.children?.find(
     (node) =>
-      node.name === name ||
-      (wanted !== '' && stripLeadingEmoji(node.name) === wanted),
+      node.kind !== 'collection' &&
+      (node.name === name ||
+        (wanted !== '' && stripLeadingEmoji(node.name) === wanted)),
   )
   return child ? tryFolderKey(child.filter.folder) : null
 }

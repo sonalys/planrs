@@ -9,7 +9,8 @@ use crate::{
     AccessRelation, DirectoryUser, DirectoryUserInput, Document, DocumentActivity,
     DocumentAutomationStatus, DocumentInput, DocumentPage, GroupSummary, GroupSummaryInput,
     LocalUploadedBlobMeta, PluginCatalog, RelationInput, ThemeCatalog, UploadedBlobInput,
-    UploadedBlobPage, UserActivityPage, UserAppearance,
+    UploadedBlobPage, UserActivityPage, UserAppearance, UserFavorite, UserFavoriteInput,
+    UserViewPreference, UserViewPreferenceInput,
 };
 
 pub struct Context {
@@ -39,6 +40,41 @@ impl Query {
         database
             .documents(&filter, before.as_deref(), limit, trashed.unwrap_or(false))
             .map_err(field_error)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn query_documents(
+        context: &Context,
+        folder: Option<String>,
+        filter_rules_json: Option<String>,
+        sort_by: Option<String>,
+        sort_dir: Option<String>,
+        group_by: Option<String>,
+        cursor: Option<String>,
+        limit: Option<i32>,
+    ) -> FieldResult<DocumentPage> {
+        let mut database = lock_database(context)?;
+        database
+            .query_documents(
+                folder.as_deref(),
+                filter_rules_json.as_deref(),
+                sort_by.as_deref(),
+                sort_dir.as_deref(),
+                group_by.as_deref(),
+                cursor.as_deref(),
+                limit,
+            )
+            .map_err(field_error)
+    }
+
+    fn my_favorites(context: &Context) -> FieldResult<Vec<UserFavorite>> {
+        let mut database = lock_database(context)?;
+        database.my_favorites().map_err(field_error)
+    }
+
+    fn my_view_preferences(context: &Context) -> FieldResult<Vec<UserViewPreference>> {
+        let mut database = lock_database(context)?;
+        database.my_view_preferences().map_err(field_error)
     }
 
     fn document(context: &Context, id: String) -> FieldResult<Option<Document>> {
@@ -348,6 +384,33 @@ impl Mutation {
         database
             .update_my_appearance(&patch_json)
             .map_err(field_error)
+    }
+
+    fn set_my_favorites(
+        context: &Context,
+        items: Vec<UserFavoriteInput>,
+    ) -> FieldResult<Vec<UserFavorite>> {
+        let mut database = lock_database(context)?;
+        database.set_my_favorites(items).map_err(field_error)
+    }
+
+    fn set_my_view_preference(
+        context: &Context,
+        input: UserViewPreferenceInput,
+    ) -> FieldResult<UserViewPreference> {
+        let mut database = lock_database(context)?;
+        database.set_my_view_preference(&input).map_err(field_error)
+    }
+
+    fn replace_my_view_preferences(
+        context: &Context,
+        items: Vec<UserViewPreferenceInput>,
+    ) -> FieldResult<bool> {
+        let mut database = lock_database(context)?;
+        database
+            .replace_my_view_preferences(items)
+            .map_err(field_error)?;
+        Ok(true)
     }
 
     fn set_plugin_catalog(context: &Context, plugins_json: String) -> FieldResult<bool> {

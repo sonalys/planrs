@@ -1,7 +1,10 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { computeFloatingCoords } from '@/lib/utils/floatingPanel'
+import {
+  computeFloatingCoords,
+  positionFloatingPanel,
+} from '@/lib/utils/floatingPanel'
 import FloatingMenuHarness from '@/test/FloatingMenuHarness.svelte'
 
 describe('computeFloatingCoords', () => {
@@ -40,6 +43,62 @@ describe('computeFloatingCoords', () => {
     expect(rightEdge.left).toBe(180)
     expect(rightEdge.flippedInline).toBe(true)
     expect(rightEdge.top).toBe(52)
+  })
+
+  it('keeps last valid anchor coordinates when the anchor hides or disconnects', () => {
+    const anchor = document.createElement('button')
+    const panel = document.createElement('div')
+    document.body.append(anchor, panel)
+    let hidden = false
+    vi.spyOn(anchor, 'getBoundingClientRect').mockImplementation(() =>
+      hidden || !anchor.isConnected
+        ? ({
+            left: 0,
+            right: 0,
+            top: 0,
+            bottom: 0,
+            width: 0,
+            height: 0,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          } as DOMRect)
+        : ({
+            left: 220,
+            right: 248,
+            top: 140,
+            bottom: 168,
+            width: 28,
+            height: 28,
+            x: 220,
+            y: 140,
+            toJSON: () => ({}),
+          } as DOMRect),
+    )
+
+    const handle = positionFloatingPanel(panel, () => anchor, {
+      width: 'auto',
+      gap: 4,
+      margin: 8,
+      avoidTopbar: false,
+      sync: true,
+    })
+    expect(panel.style.left).toBe('220px')
+    expect(panel.style.top).toBe('172px')
+
+    hidden = true
+    anchor.style.display = 'none'
+    handle.refresh()
+    expect(panel.style.left).toBe('220px')
+    expect(panel.style.top).toBe('172px')
+
+    anchor.remove()
+    handle.refresh()
+    expect(panel.style.left).toBe('220px')
+    expect(panel.style.top).toBe('172px')
+
+    handle.destroy()
+    panel.remove()
   })
 })
 

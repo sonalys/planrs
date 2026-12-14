@@ -1,11 +1,11 @@
-import { render, screen, waitFor } from '@testing-library/svelte'
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'svelte'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import Sidebar from './Sidebar.svelte'
 import type { ResolvedFolder } from '@/lib/models/workspace/folders'
 import type { DocumentSummary } from '@/lib/models/types'
-import { tryDocumentId, userId } from '@/lib/models/ids'
+import { documentId, tryDocumentId, userId } from '@/lib/models/ids'
 import {
   STORAGE_KEY as THEME_STORAGE_KEY,
   setThemePreference,
@@ -95,8 +95,6 @@ function props(
     moveSidebarResize: handler,
     openContextMenu: handler,
     openFolderContextMenu: handler,
-    openFolderIconPicker: handler,
-    openPageIconPicker: handler,
     openPageContextMenu: handler,
     openSettings: handler,
     onSignOut: handler,
@@ -383,21 +381,15 @@ describe('Sidebar', () => {
       setThemePreference('system')
     }
   })
-  it('renders sibling clickable emoji buttons for writable pages and admin folders with no nested buttons', async () => {
+  it('renders leading emojis inline without clickable emoji buttons in the sidebar', () => {
     const writablePage = tryDocumentId('0190a000-0000-7000-8000-000000000041')
     const plainPage = tryDocumentId('0190a000-0000-7000-8000-000000000042')
-    const readOnlyPage = tryDocumentId('0190a000-0000-7000-8000-000000000043')
-    if (!writablePage || !plainPage || !readOnlyPage) {
+    if (!writablePage || !plainPage) {
       throw new Error('invalid test ids')
     }
-    const openFolderIconPicker = vi.fn()
-    const openPageIconPicker = vi.fn()
-    const handleFolderClick = vi.fn()
-    const handlePageClick = vi.fn()
     const titles: Record<string, string> = {
       [writablePage]: '🚀 Launch checklist',
       [plainPage]: 'Plain notes',
-      [readOnlyPage]: '🔒 Read-only notes',
     }
     const projectsFolder = folder({
       id: 'projects',
@@ -405,12 +397,7 @@ describe('Sidebar', () => {
       pages: [
         { id: writablePage } as DocumentSummary,
         { id: plainPage } as DocumentSummary,
-        { id: readOnlyPage } as DocumentSummary,
       ],
-    })
-    const plainFolder = folder({
-      id: 'plain',
-      name: 'Plain folder',
     })
     const rows = [
       {
@@ -433,95 +420,78 @@ describe('Sidebar', () => {
         folderId: 'projects',
         page: { id: plainPage, deleted_at: null } as DocumentSummary,
       },
-      {
-        kind: 'page' as const,
-        id: readOnlyPage,
-        depth: 1,
-        folderId: 'projects',
-        page: { id: readOnlyPage, deleted_at: null } as DocumentSummary,
-      },
-      { kind: 'folder' as const, id: 'plain', depth: 0, folder: plainFolder },
     ]
 
-    const { container, unmount } = render(
+    const { container } = render(
       Sidebar,
       props({
         isAdmin: true,
         sidebarRows: rows,
-        canWriteReference: (id) => id !== readOnlyPage,
+        canWriteReference: () => true,
         pageTitle: (id) => titles[id] ?? 'Page',
-        openFolderIconPicker,
-        openPageIconPicker,
-        handleFolderClick,
-        handlePageClick,
       }),
     )
-    expect(container.querySelector('button button')).toBeNull()
-    expect(container.querySelector('[role="button"] button')).toBeNull()
-    const folderEmoji = screen.getByRole('button', {
-      name: 'Change emoji for 🚀 Projects',
-    })
-    expect(folderEmoji).toHaveTextContent('🚀')
-    await userEvent.click(folderEmoji)
-    expect(openFolderIconPicker).toHaveBeenCalledOnce()
-    expect(handleFolderClick).not.toHaveBeenCalled()
-    expect(
-      screen.queryByRole('button', { name: 'Change emoji for Plain folder' }),
-    ).toBeNull()
-    const pageEmoji = screen.getByRole('button', {
-      name: 'Change emoji for 🚀 Launch checklist',
-    })
-    expect(pageEmoji).toHaveTextContent('🚀')
-    await userEvent.click(pageEmoji)
-    expect(openPageIconPicker).toHaveBeenCalledOnce()
-    expect(handlePageClick).not.toHaveBeenCalled()
-    expect(
-      screen.queryByRole('button', { name: 'Change emoji for Plain notes' }),
-    ).toBeNull()
-    unmount()
-    const member = render(
-      Sidebar,
-      props({
-        isAdmin: false,
-        sidebarRows: rows,
-        canWriteReference: (id) => id === writablePage,
-        pageTitle: (id) => titles[id] ?? 'Page',
-        openFolderIconPicker,
-        openPageIconPicker,
-      }),
-    )
-    expect(
-      screen.queryByRole('button', { name: 'Change emoji for 🚀 Projects' }),
-    ).toBeNull()
-    expect(
-      screen.queryByRole('button', {
-        name: 'Change emoji for 🔒 Read-only notes',
-      }),
-    ).toBeNull()
-    expect(
-      screen.getByRole('button', {
-        name: 'Change emoji for 🚀 Launch checklist',
-      }),
-    ).toBeVisible()
-    member.unmount()
-    render(
-      Sidebar,
-      props({
-        session: null,
-        publicMode: true,
-        isAdmin: false,
-        sidebarRows: rows,
-        canWriteReference: () => false,
-        pageTitle: (id) => titles[id] ?? 'Page',
-        openFolderIconPicker,
-        openPageIconPicker,
-      }),
-    )
+    expect(container.querySelector('.sidebar-emoji-btn')).toBeNull()
     expect(
       screen.queryByRole('button', { name: /^Change emoji for/ }),
     ).toBeNull()
+    expect(
+      screen.getByRole('button', { name: 'Folder 🚀 Projects' }),
+    ).toHaveTextContent('🚀 Projects')
+    expect(
+      screen.getByRole('button', { name: '🚀 Launch checklist' }),
+    ).toHaveTextContent('🚀 Launch checklist')
   })
-  it('pre-fills new folder creation with editable "📁 " text and no separate icon element', () => {
+
+  it('exposes the workspace sort menu with manual, type, name, and activity options', async () => {
+    const onChangeWorkspaceSort = vi.fn()
+    render(
+      Sidebar,
+      props({
+        isAdmin: false,
+        workspaceSortBy: 'type',
+        workspaceSortDir: 'asc',
+        onChangeWorkspaceSort,
+      }),
+    )
+
+    const sortBtn = screen.getByRole('button', {
+      name: 'Sort workspace (Type)',
+    })
+    expect(sortBtn).toHaveClass('active')
+    await userEvent.click(sortBtn)
+
+    expect(
+      screen.getByRole('menuitemradio', { name: 'Manual' }),
+    ).toHaveAttribute('aria-checked', 'false')
+    expect(
+      screen.getByRole('menuitemradio', { name: 'Type' }),
+    ).toHaveAttribute('aria-checked', 'true')
+    expect(
+      screen.getByRole('menuitemradio', { name: 'Name' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('menuitemradio', { name: 'Activity' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('menuitemradio', {
+        name: 'Collections, folders, docs',
+      }),
+    ).toHaveAttribute('aria-checked', 'true')
+
+    await userEvent.click(
+      screen.getByRole('menuitemradio', { name: 'Activity' }),
+    )
+    expect(onChangeWorkspaceSort).toHaveBeenCalledWith('activity')
+
+    await userEvent.click(
+      screen.getByRole('menuitemradio', {
+        name: 'Docs, folders, collections',
+      }),
+    )
+    expect(onChangeWorkspaceSort).toHaveBeenCalledWith('type', 'desc')
+  })
+  it('starts new folder creation with an empty input and no separate icon element', () => {
     const { container } = render(
       Sidebar,
       props({
@@ -535,8 +505,8 @@ describe('Sidebar', () => {
     const input = screen.getByRole('textbox', {
       name: 'New folder name',
     }) as HTMLInputElement
-    expect(input.value).toBe('📁 ')
-    expect(input.selectionStart).toBe('📁 '.length)
+    expect(input.value).toBe('')
+    expect(input.placeholder).toBe('Folder name')
   })
 })
 
@@ -720,5 +690,487 @@ describe('Sidebar keyboard', () => {
       alpha,
       'projects',
     )
+  })
+
+  it('renders collapsible Favorites above Pages for signed-in members and opens a + create menu for document, folder, and collection', async () => {
+    const onToggleFavoritesCollapsed = vi.fn()
+    const onOpenFavoriteDocument = vi.fn()
+    const onOpenFavoriteFolder = vi.fn()
+    const onReorderFavorites = vi.fn()
+    const onOpenFavoriteContextMenu = vi.fn()
+    const startCreateCollection = vi.fn()
+    const startCreateFolder = vi.fn()
+    const onNewPage = vi.fn()
+    const col: ResolvedFolder = {
+      id: 'col',
+      blockId: '0190a000-0000-7000-8000-00000000c009',
+      kind: 'collection',
+      name: '✨ Urgent',
+      depth: 0,
+      filter: {},
+      collectionFilter: { match: 'all', rules: [] },
+      pages: [],
+      children: [],
+    }
+
+    const { container } = render(
+      Sidebar,
+      keyboardProps({
+        isAdmin: true,
+        canCreatePage: true,
+        onNewPage,
+        startCreateFolder,
+        startCreateCollection,
+        favorites: [
+          {
+            key: `document:${alpha}`,
+            targetType: 'document',
+            targetId: alpha,
+            label: 'Alpha',
+            documentId: alpha,
+          },
+          {
+            key: `collection:${col.blockId}`,
+            targetType: 'collection',
+            targetId: col.blockId,
+            label: col.name,
+            folder: col,
+          },
+        ],
+        favoritesCollapsed: false,
+        onToggleFavoritesCollapsed,
+        onOpenFavoriteDocument,
+        onOpenFavoriteFolder,
+        onReorderFavorites,
+        onOpenFavoriteContextMenu,
+      }),
+    )
+
+    const favEl = container.querySelector('.sidebar-favorites')
+    const pagesNav = container.querySelector('.page-list')
+    expect(favEl).not.toBeNull()
+    expect(pagesNav).not.toBeNull()
+    expect(
+      favEl!.compareDocumentPosition(pagesNav!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Collapse Favorites' }),
+    )
+    expect(onToggleFavoritesCollapsed).toHaveBeenCalledOnce()
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Create new' }),
+    )
+    await userEvent.click(
+      screen.getByRole('menuitem', { name: 'New collection' }),
+    )
+    expect(startCreateCollection).toHaveBeenCalledWith('root')
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Create new' }),
+    )
+    await userEvent.click(
+      screen.getByRole('menuitem', { name: 'New folder' }),
+    )
+    expect(startCreateFolder).toHaveBeenCalledWith('root')
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Create new' }),
+    )
+    await userEvent.click(
+      screen.getByRole('menuitem', { name: 'New document' }),
+    )
+    expect(onNewPage).toHaveBeenCalledOnce()
+  })
+
+  it('reveals a Favorites drop zone while dragging a page and forwards drops to onDropIntoFavorites', async () => {
+    const onDropIntoFavorites = vi.fn()
+    const onDragOverFavorites = vi.fn()
+    const { container, rerender } = render(
+      Sidebar,
+      keyboardProps({
+        dragging: { kind: 'pages', ids: [alpha] },
+        favorites: [],
+        favoritesCollapsed: false,
+        onToggleFavoritesCollapsed: vi.fn(),
+        onOpenFavoriteDocument: vi.fn(),
+        onOpenFavoriteFolder: vi.fn(),
+        onReorderFavorites: vi.fn(),
+        onOpenFavoriteContextMenu: vi.fn(),
+        onDragOverFavorites,
+        onDropIntoFavorites,
+      }),
+    )
+
+    const favSection = container.querySelector('.sidebar-favorites')
+    expect(favSection).not.toBeNull()
+    expect(screen.getByText('Drop here to add to Favorites')).toBeInTheDocument()
+
+    await fireEvent.dragOver(favSection as Element)
+    expect(onDragOverFavorites).toHaveBeenCalledOnce()
+    await fireEvent.drop(favSection as Element)
+    expect(onDropIntoFavorites).toHaveBeenCalledWith()
+
+    onDropIntoFavorites.mockClear()
+    await rerender(
+      keyboardProps({
+        dragging: { kind: 'pages', ids: [beta] },
+        favorites: [
+          {
+            key: `document:${alpha}`,
+            targetType: 'document',
+            targetId: alpha,
+            label: 'Alpha',
+            documentId: alpha,
+          },
+        ],
+        favoritesCollapsed: false,
+        onToggleFavoritesCollapsed: vi.fn(),
+        onOpenFavoriteDocument: vi.fn(),
+        onOpenFavoriteFolder: vi.fn(),
+        onReorderFavorites: vi.fn(),
+        onOpenFavoriteContextMenu: vi.fn(),
+        onDragOverFavorites,
+        onDropIntoFavorites,
+      }),
+    )
+
+    const favRow = container.querySelector('.favorite-row')
+    expect(favRow).not.toBeNull()
+    await fireEvent.dragOver(favRow as Element)
+    await fireEvent.drop(favRow as Element)
+    expect(onDropIntoFavorites).toHaveBeenCalledWith({
+      targetKey: `document:${alpha}`,
+      after: false,
+    })
+  })
+
+  it('renders a Show more row for truncated entries and invokes onShowMoreFolder', async () => {
+    const targetFolder = folder({
+      id: '0',
+      blockId: 'large-folder',
+      name: '📚 Library',
+    })
+    const onShowMoreFolder = vi.fn()
+    render(
+      Sidebar,
+      props({
+        sidebarRows: [
+          { kind: 'folder', id: '0', depth: 0, folder: targetFolder },
+          {
+            kind: 'show-more',
+            id: 'show-more:large-folder',
+            depth: 1,
+            folder: targetFolder,
+            remaining: 25,
+          },
+        ],
+        onShowMoreFolder,
+      }),
+    )
+
+    const showMoreButton = screen.getByRole('button', {
+      name: 'Show more in 📚 Library (25 more)',
+    })
+    expect(showMoreButton).toHaveTextContent('Show more')
+    expect(showMoreButton).toHaveTextContent('+25')
+
+    await userEvent.click(showMoreButton)
+    expect(onShowMoreFolder).toHaveBeenCalledExactlyOnceWith(targetFolder)
+  })
+
+  it('expands favorited folders and collections to show sub-entries and Show more when over 10', async () => {
+    const pages: DocumentSummary[] = Array.from({ length: 12 }, (_, i) => ({
+      id: documentId(
+        `0190a000-0000-7000-8000-000000003${String(i).padStart(3, '0')}`,
+      ),
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-02T00:00:00Z',
+      deleted_at: null,
+      properties: { title: `Fav Doc ${i + 1}` },
+    }))
+    const subFolder = folder({
+      id: '0.0',
+      blockId: 'sub-folder',
+      name: '📁 Nested',
+      depth: 1,
+      pages: [pages[11]],
+    })
+    const favFolder = folder({
+      id: '0',
+      blockId: 'fav-folder',
+      name: '🚀 Projects',
+      depth: 0,
+      pages: pages.slice(0, 11),
+      children: [subFolder],
+    })
+    const onOpenFavoriteDocument = vi.fn()
+    const onOpenFavoriteFolder = vi.fn()
+    const onShowMoreFolder = vi.fn()
+
+    render(
+      Sidebar,
+      props({
+        workspaceSortBy: 'name',
+        workspaceSortDir: 'desc',
+        folderViewSort: (target) =>
+          target.blockId === 'fav-folder'
+            ? { sortBy: 'manual', sortDir: 'asc' }
+            : { sortBy: 'manual', sortDir: 'asc' },
+        favorites: [
+          {
+            key: 'folder:fav-folder',
+            targetType: 'folder',
+            targetId: 'fav-folder',
+            label: '🚀 Projects',
+            folder: favFolder,
+          },
+        ],
+        favoritesCollapsed: false,
+        onToggleFavoritesCollapsed: vi.fn(),
+        onOpenFavoriteDocument,
+        onOpenFavoriteFolder,
+        onReorderFavorites: vi.fn(),
+        onOpenFavoriteContextMenu: vi.fn(),
+        onShowMoreFolder,
+        pageTitle: (id) => {
+          const match = pages.find((p) => p.id === id)
+          return typeof match?.properties?.title === 'string'
+            ? match.properties.title
+            : 'Page'
+        },
+      }),
+    )
+
+    expect(screen.queryByRole('button', { name: 'Fav Doc 1' })).toBeNull()
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Expand 🚀 Projects' }),
+    )
+
+    expect(screen.getByRole('button', { name: 'Fav Doc 1' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Fav Doc 10' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Fav Doc 11' })).toBeNull()
+    expect(screen.getByRole('button', { name: '📁 Nested' })).toBeVisible()
+    const subDocButtons = screen
+      .getAllByRole('button', { name: /^Fav Doc \d+$/ })
+      .map((el) => el.textContent?.trim())
+    expect(subDocButtons).toEqual(
+      Array.from({ length: 10 }, (_, i) => `Fav Doc ${i + 1}`),
+    )
+
+    const showMore = screen.getByRole('button', {
+      name: 'Show more in 🚀 Projects (1 more)',
+    })
+    await userEvent.click(showMore)
+    expect(onShowMoreFolder).toHaveBeenCalledExactlyOnceWith(favFolder)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Fav Doc 1' }))
+    expect(onOpenFavoriteDocument).toHaveBeenCalledWith(pages[0].id)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Expand 📁 Nested' }))
+    expect(screen.getByRole('button', { name: 'Fav Doc 12' })).toBeVisible()
+  })
+
+  it('promotes Workspace into the section header and highlights both the current document and its containing folder', async () => {
+    const docId = documentId('0190a000-0000-7000-8000-000000009001')
+    const wsRoot = folder({
+      id: '0',
+      blockId: 'ws-root',
+      name: '🏠 Workspace',
+    })
+    const resources = folder({
+      id: '0.0',
+      blockId: 'res',
+      name: '🌐 Resources',
+      depth: 0,
+      pages: [
+        {
+          id: docId,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+          deleted_at: null,
+          properties: { title: 'Shared doc' },
+        },
+      ],
+    })
+    const handleFolderClick = vi.fn()
+    const { container, rerender } = render(
+      Sidebar,
+      props({
+        workspaceRootFolder: wsRoot,
+        selectedFolderId: '0.0',
+        selectedId: docId,
+        handleFolderClick,
+        pageTitle: () => 'Shared doc',
+        sidebarRows: [
+          {
+            kind: 'folder',
+            id: '0.0',
+            depth: 0,
+            folder: resources,
+            ancestors: [],
+          },
+          {
+            kind: 'page',
+            id: docId,
+            depth: 1,
+            folderId: '0.0',
+            page: resources.pages[0],
+            ancestors: ['folder'],
+          },
+        ],
+      }),
+    )
+
+    const wsBtn = screen.getByRole('button', { name: '🏠 Workspace' })
+    await userEvent.click(wsBtn)
+    expect(handleFolderClick).toHaveBeenCalledWith(expect.anything(), wsRoot)
+
+    const folderRow = container.querySelector('.folder-row')
+    const pageRow = container.querySelector('.page-row')
+    expect(folderRow).toHaveClass('selected-folder')
+    expect(folderRow).not.toHaveClass('current-folder')
+    expect(pageRow).toHaveClass('selected')
+    const folderCollapse = folderRow?.closest('.sidebar-row-collapse')
+    expect(folderCollapse?.getAttribute('style')).toContain(
+      '--sidebar-folder-color',
+    )
+
+    await rerender(
+      props({
+        workspaceRootFolder: wsRoot,
+        selectedFolderId: '0',
+        selectedId: docId,
+        handleFolderClick,
+        pageTitle: () => 'Shared doc',
+        sidebarRows: [
+          {
+            kind: 'page',
+            id: docId,
+            depth: 0,
+            folderId: '0',
+            page: resources.pages[0],
+            ancestors: [],
+          },
+        ],
+      }),
+    )
+    expect(
+      container.querySelector('.sidebar-workspace-header'),
+    ).toHaveClass('active-folder')
+    expect(container.querySelector('.page-row')).toHaveClass('selected')
+  })
+
+  it('exposes collapse-all and level-by-level expand controls with accurate disabled states and tooltips', async () => {
+    const docId = documentId('0190a000-0000-7000-8000-000000009002')
+    const nested = folder({
+      id: '0.0.0',
+      blockId: 'nested',
+      name: 'Nested',
+      depth: 1,
+      pages: [
+        {
+          id: docId,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+          deleted_at: null,
+          properties: { title: 'Deep doc' },
+        },
+      ],
+    })
+    const top = folder({
+      id: '0.0',
+      blockId: 'top',
+      name: 'Projects',
+      depth: 0,
+      children: [nested],
+    })
+    const onCollapseAllFolders = vi.fn()
+    const onExpandNextFolderLevel = vi.fn()
+    const rows = [
+      { kind: 'folder' as const, id: '0.0', depth: 0, folder: top },
+      { kind: 'folder' as const, id: '0.0.0', depth: 1, folder: nested },
+      {
+        kind: 'page' as const,
+        id: docId,
+        depth: 2,
+        folderId: '0.0.0',
+        page: nested.pages[0],
+      },
+    ]
+
+    const { rerender } = render(
+      Sidebar,
+      props({
+        sidebarRows: rows,
+        collapsedFolderIds: [],
+        onCollapseAllFolders,
+        onExpandNextFolderLevel,
+      }),
+    )
+
+    const expandBtn = screen.getByRole('button', { name: 'Expand next level' })
+    const collapseBtn = screen.getByRole('button', { name: 'Collapse all' })
+    expect(expandBtn).toBeDisabled()
+    expect(collapseBtn).toBeEnabled()
+    await userEvent.click(collapseBtn)
+    expect(onCollapseAllFolders).toHaveBeenCalledOnce()
+
+    await rerender(
+      props({
+        sidebarRows: rows,
+        collapsedFolderIds: ['0.0', '0.0.0'],
+        onCollapseAllFolders,
+        onExpandNextFolderLevel,
+      }),
+    )
+    expect(collapseBtn).toBeDisabled()
+    expect(expandBtn).toBeEnabled()
+    expect(expandBtn).toHaveAttribute('title', 'Expand level 1')
+    await userEvent.click(expandBtn)
+    expect(onExpandNextFolderLevel).toHaveBeenCalledOnce()
+
+    await rerender(
+      props({
+        sidebarRows: rows,
+        collapsedFolderIds: ['0.0.0'],
+        onCollapseAllFolders,
+        onExpandNextFolderLevel,
+      }),
+    )
+    expect(collapseBtn).toBeEnabled()
+    expect(expandBtn).toBeEnabled()
+    expect(expandBtn).toHaveAttribute('title', 'Expand level 2')
+
+    await rerender(
+      props({
+        sidebarRows: rows,
+        collapsedFolderIds: ['0.0.0'],
+        searchActive: true,
+        favorites: [
+          {
+            key: `document:${docId}`,
+            targetType: 'document',
+            targetId: docId,
+            label: 'Deep doc',
+            documentId: docId,
+          },
+        ],
+        favoritesCollapsed: false,
+        onToggleFavoritesCollapsed: vi.fn(),
+        onOpenFavoriteDocument: vi.fn(),
+        onOpenFavoriteFolder: vi.fn(),
+        onReorderFavorites: vi.fn(),
+        onOpenFavoriteContextMenu: vi.fn(),
+        onCollapseAllFolders,
+        onExpandNextFolderLevel,
+      }),
+    )
+    expect(screen.getByRole('region', { name: 'Favorites' })).toBeVisible()
+    expect(expandBtn).toBeDisabled()
+    expect(collapseBtn).toBeDisabled()
   })
 })

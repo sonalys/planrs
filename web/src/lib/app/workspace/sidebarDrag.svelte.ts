@@ -2,13 +2,19 @@ import { moveFolders, placePages } from '@/lib/collab/indexDocument'
 import { endInternalDrag } from '@/lib/drag/internalDrag'
 import {
   findFolderById,
+  findWorkspaceRootFolder,
   type ResolvedFolder,
   topLevelFolderIds,
 } from '@/lib/models/workspace/folders'
 import type { DocumentId } from '@/lib/models/ids'
-import { pageOrderPlacement } from '@/lib/models/workspace/indexTree'
+import type { UserFavoriteInput } from '@/lib/models/types'
+import {
+  isCollectionNode,
+  pageOrderPlacement,
+} from '@/lib/models/workspace/indexTree'
 import { sidebarDragIds } from '@/lib/drag/sidebarDrag'
 import { authState } from '@/lib/app/core/auth.svelte'
+import { addFavorites } from './favorites.svelte'
 import {
   moveFoldersToFolder,
   moveFoldersToRoot,
@@ -17,6 +23,8 @@ import {
 } from './sidebarActions.svelte'
 import { folderOrder, sidebarSelectionState } from './sidebarSelection.svelte'
 import { workspaceIndexState, writeIndex } from './workspaceIndex.svelte'
+import { folderViewSort } from './viewPreferences.svelte'
+import { workspaceSortState } from './workspaceSort.svelte'
 
 class SidebarDragState {
   dragging = $state<
@@ -78,18 +86,46 @@ function dropEdgeAt(event: DragEvent): 'before' | 'inside' | 'after' {
 
 export function dragOverFolder(event: DragEvent, folderId: string): void {
   if (!sidebarDragState.dragging) return
+  const target = findFolderById(workspaceIndexState.pageTree, folderId)
+  const collection = isCollectionNode(target)
+  const manualSort = workspaceSortState.current.sortBy === 'manual'
+  if (collection && (sidebarDragState.dragging.kind === 'pages' || !manualSort)) {
+    sidebarDragState.dropTargetId = null
+    return
+  }
   event.preventDefault()
   sidebarDragState.dropTargetId = folderId
-  sidebarDragState.dropPosition =
-    sidebarDragState.dragging.kind === 'folders' ? dropEdgeAt(event) : 'inside'
+  if (collection) {
+    const element = event.currentTarget as HTMLElement | null
+    const rect = element?.getBoundingClientRect()
+    const after =
+      rect && rect.height > 0
+        ? (event.clientY - rect.top) / rect.height >= 0.5
+        : false
+    sidebarDragState.dropPosition = after ? 'after' : 'before'
+  } else {
+    sidebarDragState.dropPosition =
+      manualSort && sidebarDragState.dragging.kind === 'folders'
+        ? dropEdgeAt(event)
+        : 'inside'
+  }
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
 }
 
 export function dropOnFolder(event: DragEvent, folder: ResolvedFolder): void {
   if (!sidebarDragState.dragging) return
-  event.preventDefault()
+  const collection = isCollectionNode(folder)
   const current = sidebarDragState.dragging
   const position = sidebarDragState.dropPosition
+  const manualSort = workspaceSortState.current.sortBy === 'manual'
+  if (
+    collection &&
+    (current.kind === 'pages' || position === 'inside' || !manualSort)
+  ) {
+    endDrag()
+    return
+  }
+  event.preventDefault()
   endDrag()
   if (position === 'inside') {
     if (current.kind === 'pages') {
@@ -99,13 +135,26 @@ export function dropOnFolder(event: DragEvent, folder: ResolvedFolder): void {
     }
     return
   }
-  if (current.kind === 'folders') {
+  if (manualSort && current.kind === 'folders') {
     void reorderFolders(current.ids, folder.id, position === 'after')
   }
 }
 
+function pageFolderUsesManualOrder(folderId: string | undefined): boolean {
+  if (!folderId) return true
+  const folder = findFolderById(workspaceIndexState.pageTree, folderId)
+  if (!folder) return true
+  return folderViewSort(folder).sortBy === 'manual'
+}
+
 export function dragOverPage(event: DragEvent, pageId: DocumentId): void {
-  if (sidebarDragState.dragging?.kind !== 'pages') return
+  if (
+    sidebarDragState.dragging?.kind !== 'pages' ||
+    workspaceSortState.current.sortBy !== 'manual' ||
+    !pageFolderUsesManualOrder(workspaceIndexState.pageFolderMap[pageId])
+  ) {
+    return
+  }
   event.preventDefault()
   sidebarDragState.dropTargetId = pageId
   sidebarDragState.dropPosition =
@@ -118,7 +167,13 @@ export function dropOnPage(
   pageId: DocumentId,
   folderId: string,
 ): void {
-  if (sidebarDragState.dragging?.kind !== 'pages') return
+  if (
+    sidebarDragState.dragging?.kind !== 'pages' ||
+    workspaceSortState.current.sortBy !== 'manual' ||
+    !pageFolderUsesManualOrder(folderId)
+  ) {
+    return
+  }
   event.preventDefault()
   const current = sidebarDragState.dragging
   const after = sidebarDragState.dropPosition === 'after'
@@ -127,7 +182,14 @@ export function dropOnPage(
 }
 
 export function dragOverRoot(event: DragEvent): void {
-  if (sidebarDragState.dragging?.kind !== 'folders') return
+  const dragging = sidebarDragState.dragging
+  if (!dragging) return
+  if (
+    dragging.kind === 'pages' &&
+    !findWorkspaceRootFolder(workspaceIndexState.pageTree)
+  ) {
+    return
+  }
   event.preventDefault()
   sidebarDragState.dropTargetId = 'root'
   sidebarDragState.dropPosition = 'inside'
@@ -135,11 +197,55 @@ export function dragOverRoot(event: DragEvent): void {
 }
 
 export function dropOnRoot(event: DragEvent): void {
-  if (sidebarDragState.dragging?.kind !== 'folders') return
+  const dragging = sidebarDragState.dragging
+  if (!dragging) return
+  if (dragging.kind === 'pages') {
+    const workspaceRoot = findWorkspaceRootFolder(workspaceIndexState.pageTree)
+    if (!workspaceRoot) return
+    event.preventDefault()
+    const ids = [...dragging.ids]
+    endDrag()
+    void movePagesToFolder(ids, workspaceRoot)
+    return
+  }
   event.preventDefault()
-  const ids = [...sidebarDragState.dragging.ids]
+  const ids = [...dragging.ids]
   endDrag()
   void moveFoldersToRoot(ids)
+}
+
+export function clearSidebarDropTarget(): void {
+  sidebarDragState.dropTargetId = null
+  sidebarDragState.dropPosition = 'inside'
+}
+
+export function dropDraggingIntoFavorites(insertAt?: {
+  targetKey: string
+  after: boolean
+}): void {
+  const current = sidebarDragState.dragging
+  if (!current) return
+  endDrag()
+  if (current.kind === 'pages') {
+    const entries: UserFavoriteInput[] = current.ids.map((id) => ({
+      target_type: 'document',
+      target_id: id,
+    }))
+    void addFavorites(entries, insertAt)
+    return
+  }
+  const entries: UserFavoriteInput[] = []
+  for (const folderId of current.ids) {
+    const node = findFolderById(workspaceIndexState.pageTree, folderId)
+    if (!node) continue
+    entries.push({
+      target_type: isCollectionNode(node) ? 'collection' : 'folder',
+      target_id: node.blockId,
+    })
+  }
+  if (entries.length > 0) {
+    void addFavorites(entries, insertAt)
+  }
 }
 
 async function reorderFolders(
@@ -170,6 +276,21 @@ async function reorderFolders(
     ? findFolderById(workspaceIndexState.pageTree, parentPath)
     : null
   if (parentPath !== null && !parent?.blockId) return
+  const workspaceRoot = findWorkspaceRootFolder(workspaceIndexState.pageTree)
+  if (
+    parent === null &&
+    workspaceRoot?.blockId &&
+    target.id !== workspaceRoot.id
+  ) {
+    const movingWithoutTarget = moving.filter((id) => id !== target.blockId)
+    const orderedIntoWorkspace = after
+      ? [target.blockId, ...movingWithoutTarget]
+      : [...movingWithoutTarget, target.blockId]
+    await writeIndex((document) =>
+      moveFolders(document, orderedIntoWorkspace, workspaceRoot.blockId, null),
+    )
+    return
+  }
   const siblings = parent?.children ?? workspaceIndexState.pageTree
   const movingPaths = new Set(ordered)
   const before = after
@@ -190,7 +311,7 @@ async function reorderPages(
   after: boolean,
 ): Promise<void> {
   const folder = findFolderById(workspaceIndexState.pageTree, folderId)
-  if (!folder) return
+  if (!folder || isCollectionNode(folder)) return
   const moved = pageIds.filter(
     (id) => workspaceIndexState.pageFolderMap[id] !== folderId,
   )

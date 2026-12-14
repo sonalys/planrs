@@ -14,8 +14,10 @@ import {
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import {
   firstFolderWithFilter,
+  flattenFolders,
   type ResolvedFolder,
 } from '@/lib/models/workspace/folders'
+import { isCollectionNode } from '@/lib/models/workspace/indexTree'
 import { newSectionId } from '@/lib/models/ids'
 import type {
   DocumentSummary,
@@ -23,6 +25,7 @@ import type {
   PageTemplateOptions,
 } from '@/lib/models/types'
 import { canCreateFolderKey } from '@/lib/app/core/access.svelte'
+import { authState } from '@/lib/app/core/auth.svelte'
 import { workspace } from '@/lib/app/core/connection.svelte'
 import {
   documentsState,
@@ -114,11 +117,41 @@ async function createTemplatePage(
   return page
 }
 
+export function resolveDefaultWritableFolder(): ResolvedFolder | null {
+  const selected = workspaceTreeState.selectedFolder
+  if (
+    selected &&
+    !isCollectionNode(selected) &&
+    Object.keys(selected.filter).length > 0 &&
+    canCreateFolderKey(selected.filter.folder)
+  ) {
+    return selected
+  }
+  for (const folder of flattenFolders(workspaceIndexState.pageTree)) {
+    if (
+      !isCollectionNode(folder) &&
+      Object.keys(folder.filter).length > 0 &&
+      canCreateFolderKey(folder.filter.folder)
+    ) {
+      return folder
+    }
+  }
+  return null
+}
+
+export function canCreateWorkspacePage(): boolean {
+  return (
+    authState.session !== null &&
+    !pageCreateState.creatingPage &&
+    resolveDefaultWritableFolder() !== null
+  )
+}
+
 export async function newPage(targetFolder?: ResolvedFolder): Promise<void> {
   if (pageCreateState.creatingPage) return
   const folder =
     targetFolder ??
-    workspaceTreeState.selectedFolder ??
+    resolveDefaultWritableFolder() ??
     firstFolderWithFilter(workspaceIndexState.pageTree)
   if (!folder) {
     noticesState.editorError = 'The page index has no folder with a filter'

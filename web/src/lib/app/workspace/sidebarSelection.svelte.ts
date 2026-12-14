@@ -2,8 +2,12 @@ import {
   buildSidebarRows,
   filterFoldersForSearch,
   findFolderById,
+  findWorkspaceRootFolder,
+  SIDEBAR_ENTRY_LIMIT,
   type ResolvedFolder,
+  type SidebarRow,
 } from '@/lib/models/workspace/folders'
+import { isCollectionNode } from '@/lib/models/workspace/indexTree'
 import type { DocumentId } from '@/lib/models/ids'
 import { fuzzyScore } from '@/lib/navigation/search'
 import {
@@ -19,6 +23,7 @@ import { authState } from '@/lib/app/core/auth.svelte'
 import { openContextMenu } from '@/lib/app/core/dialogs.svelte'
 import { pageTitle } from '@/lib/app/core/documents.svelte'
 import { layoutState } from '@/lib/app/core/layout.svelte'
+import { requestFolderSearchFocus } from './folderQuery.svelte'
 import { pageCreateState } from './pageCreate.svelte'
 import { closeSelectedPage } from '@/lib/app/page/pageDocument.svelte'
 import {
@@ -28,6 +33,8 @@ import {
   selectPage,
 } from '@/lib/app/core/routing.svelte'
 import { workspaceIndexState } from './workspaceIndex.svelte'
+import { folderViewSort } from './viewPreferences.svelte'
+import { workspaceSortState } from './workspaceSort.svelte'
 import { workspaceTreeState } from './workspaceTree.svelte'
 
 const collapsedFolderIdSet = $derived(
@@ -41,6 +48,9 @@ class SidebarSelectionState {
   folderSelectionAnchorId = $state<string | null>(null)
   documentSearchQuery = $state('')
   searchActive = $derived(this.documentSearchQuery.trim() !== '')
+  workspaceRootFolder = $derived(
+    findWorkspaceRootFolder(workspaceIndexState.pageTree),
+  )
   sidebarRenderRows = $derived(
     buildSidebarRows(
       this.searchActive
@@ -52,6 +62,15 @@ class SidebarSelectionState {
       workspaceTreeState.creatingFolderParentId,
       !this.searchActive,
       this.searchActive ? undefined : collapsedFolderIdSet,
+      true,
+      workspaceTreeState.creatingCollectionParentId,
+      {
+        sortBy: workspaceSortState.current.sortBy,
+        sortDir: workspaceSortState.current.sortDir,
+        titleOf: pageTitle,
+        viewSortOf: folderViewSort,
+      },
+      SIDEBAR_ENTRY_LIMIT,
       true,
     ),
   )
@@ -114,9 +133,15 @@ export function selectionCountLabel(): string {
   return parts.join(', ')
 }
 
+function isOwnedPageRow(
+  row: SidebarRow,
+): row is Extract<SidebarRow, { kind: 'page' }> {
+  return row.kind === 'page' && !row.fromCollection
+}
+
 function pageOrder(): DocumentId[] {
   return sidebarSelectionState.sidebarRows
-    .filter((row) => row.kind === 'page')
+    .filter(isOwnedPageRow)
     .map((row) => row.page.id)
 }
 
@@ -175,13 +200,13 @@ function selectFolderRange(targetId: string): void {
 export function selectAllItems(): void {
   const rows = sidebarSelectionState.sidebarRows
   sidebarSelectionState.selectedPageIds = rows
-    .filter((row) => row.kind === 'page')
+    .filter(isOwnedPageRow)
     .map((row) => row.page.id)
   sidebarSelectionState.selectedFolderIds = rows
     .filter((row) => row.kind === 'folder')
     .map((row) => row.folder.id)
   sidebarSelectionState.selectionAnchorId =
-    rows.find((row) => row.kind === 'page')?.page.id ?? null
+    rows.find(isOwnedPageRow)?.page.id ?? null
   sidebarSelectionState.folderSelectionAnchorId =
     rows.find((row) => row.kind === 'folder')?.folder.id ?? null
 }
@@ -206,7 +231,14 @@ export function handlePageClick(
   event: MouseEvent,
   pageId: DocumentId,
   folderId: string,
+  fromCollection = false,
 ): void {
+  if (fromCollection) {
+    clearSelection()
+    layoutState.mobileSidebarOpen = false
+    void openDocumentReference(pageId)
+    return
+  }
   if (event.metaKey || event.ctrlKey) {
     event.preventDefault()
     togglePageSelection(pageId)
@@ -234,6 +266,12 @@ export function openFolder(folder: ResolvedFolder): void {
   layoutState.mobileSidebarOpen = false
 }
 
+export function openFolderShowMore(folder: ResolvedFolder): void {
+  const initialQuery = sidebarSelectionState.documentSearchQuery.trim()
+  requestFolderSearchFocus(folder.blockId, initialQuery)
+  openFolder(folder)
+}
+
 export function openBreadcrumbPage(pageId: DocumentId): void {
   void openDocumentReference(pageId)
 }
@@ -242,15 +280,17 @@ export function handleFolderClick(
   event: MouseEvent | KeyboardEvent,
   folder: ResolvedFolder,
 ): void {
-  if (event.metaKey || event.ctrlKey) {
-    event.preventDefault()
-    toggleFolderSelection(folder.id)
-    return
-  }
-  if (event.shiftKey) {
-    event.preventDefault()
-    selectFolderRange(folder.id)
-    return
+  if (folder.id !== sidebarSelectionState.workspaceRootFolder?.id) {
+    if (event.metaKey || event.ctrlKey) {
+      event.preventDefault()
+      toggleFolderSelection(folder.id)
+      return
+    }
+    if (event.shiftKey) {
+      event.preventDefault()
+      selectFolderRange(folder.id)
+      return
+    }
   }
   openFolder(folder)
 }
@@ -280,8 +320,10 @@ export function pageMenuVisible(pageId: DocumentId, folderId: string): boolean {
     writable: authState.isAdmin || canWriteReference(pageId),
     canCreatePage:
       !!folder &&
+      !isCollectionNode(folder) &&
       canCreateFolderKey(folder.filter.folder) &&
       !pageCreateState.creatingPage,
+    canFavorite: Boolean(authState.session),
   })
 }
 
@@ -289,7 +331,10 @@ export function folderMenuVisible(folder: ResolvedFolder): boolean {
   return folderMenuAvailable({
     admin: authState.isAdmin,
     canCreatePage:
-      canCreateFolderKey(folder.filter.folder) && !pageCreateState.creatingPage,
+      !isCollectionNode(folder) &&
+      canCreateFolderKey(folder.filter.folder) &&
+      !pageCreateState.creatingPage,
+    canFavorite: Boolean(authState.session),
   })
 }
 

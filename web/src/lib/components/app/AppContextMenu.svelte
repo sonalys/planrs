@@ -2,15 +2,26 @@
   import ContextMenu from '@/lib/components/common/ContextMenu.svelte'
   import {
     getContextMenuAnchor,
+    getContextMenuAnchorRect,
     getContextMenuEnter,
   } from '@/lib/app/core/dialogs.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import type { ContextTarget } from '@/lib/models/workspace/contextTarget'
-  import type { EmojiTarget } from '@/lib/app/core/emojiDrawer.svelte'
-  import { leadingEmoji } from '@/lib/models/page/pageModel'
-  import { findFolderById, type ResolvedFolder } from '@/lib/models/workspace/folders'
-  import type { DocumentId } from '@/lib/models/ids'
-  import type { IndexTree } from '@/lib/models/workspace/indexTree'
+  import {
+    findFolderById,
+    findNodeByBlockId,
+    type ResolvedFolder,
+  } from '@/lib/models/workspace/folders'
+  import {
+  isDocumentId,
+  WORKSPACE_FOLDER_KEY,
+  type DocumentId,
+} from '@/lib/models/ids'
+  import {
+    isCollectionNode,
+    type IndexTree,
+  } from '@/lib/models/workspace/indexTree'
+  import type { UserFavoriteTargetType } from '@/lib/models/types'
   import type { OfflinePagePolicy } from '@/lib/storage/jsonCache'
   import type { SettingsTab } from '@/lib/navigation/router'
 
@@ -25,23 +36,23 @@
     sidebarRowCount: number
     treeResolving: boolean
     isAdmin: boolean
+    signedIn?: boolean
     creatingPage: boolean
     renamingPageId: DocumentId | null
     renamingFolderId: string | null
     creatingFolderParentId: string | null
+    creatingCollectionParentId?: string | null
     canCreateFolderKey: (key: string | null | undefined) => boolean
     canCreateInPageFolder: (pageId: DocumentId) => boolean
     canWriteReference: (id: DocumentId | null | undefined) => boolean
     canSharePage: (id: DocumentId) => boolean
+    isFavorited?: (
+      targetType: UserFavoriteTargetType,
+      targetId: string,
+    ) => boolean
     offlinePolicyFor: (id: DocumentId) => OfflinePagePolicy
-    pageTitle: (id: DocumentId) => string
     onClose: () => void
     onStartPageRename: (id: DocumentId) => void
-    onOpenIconPicker: (
-      x: number,
-      y: number,
-      target: EmojiTarget,
-    ) => void
     onNewPageInFolder: (folderId: string) => void
     onOpenSettings: (tab: SettingsTab) => void
     onSetOfflinePolicy: (pageId: string, value: string) => void
@@ -54,8 +65,15 @@
     onConfirmDeleteFolders: (ids: string[]) => void
     onStartFolderRename: (folder: ResolvedFolder) => void
     onStartCreateFolder: (parentId: string) => void
+    onStartCreateCollection?: (parentId: string) => void
     onShareFolder: (folder: ResolvedFolder) => void
     onConfirmDeleteFolder: (folder: ResolvedFolder) => void
+    onToggleFavorite?: (
+      targetType: UserFavoriteTargetType,
+      targetId: string,
+    ) => void
+    onOpenFavoriteDocument?: (id: DocumentId) => void
+    onOpenFavoriteFolder?: (folder: ResolvedFolder) => void
     onNewPage: () => void
     onSelectAllItems: () => void
     onRefreshWorkspace: () => void
@@ -72,19 +90,20 @@
     sidebarRowCount,
     treeResolving,
     isAdmin,
+    signedIn = false,
     creatingPage,
     renamingPageId,
     renamingFolderId,
     creatingFolderParentId,
+    creatingCollectionParentId = null,
     canCreateFolderKey,
     canCreateInPageFolder,
     canWriteReference,
     canSharePage,
+    isFavorited,
     offlinePolicyFor,
-    pageTitle,
     onClose,
     onStartPageRename,
-    onOpenIconPicker,
     onNewPageInFolder,
     onOpenSettings,
     onSetOfflinePolicy,
@@ -97,8 +116,12 @@
     onConfirmDeleteFolders,
     onStartFolderRename,
     onStartCreateFolder,
+    onStartCreateCollection,
     onShareFolder,
     onConfirmDeleteFolder,
+    onToggleFavorite,
+    onOpenFavoriteDocument,
+    onOpenFavoriteFolder,
     onNewPage,
     onSelectAllItems,
     onRefreshWorkspace,
@@ -163,6 +186,7 @@
   y={menu.y}
   right={menu.right}
   anchor={getContextMenuAnchor()}
+  anchorFallbackRect={getContextMenuAnchorRect()}
   enter={getContextMenuEnter()}
   title={title}
   onclose={onClose}
@@ -176,8 +200,23 @@
       pageWritable && renamingPageId !== target.pageId}
     {@const canCreatePageHere =
       !!pageFolder &&
+      !isCollectionNode(pageFolder) &&
       canCreateFolderKey(pageFolder.filter.folder) &&
       !creatingPage}
+    {@const pageFavorited = isFavorited?.('document', target.pageId) ?? false}
+    {#if signedIn && onToggleFavorite}
+      <button
+        role="menuitem"
+        onclick={() => {
+          const pageId = target.pageId
+          onClose()
+          onToggleFavorite('document', pageId)
+        }}
+      >
+        <Icon name={pageFavorited ? 'star-filled' : 'star'} />
+        {pageFavorited ? 'Remove from Favorites' : 'Add to Favorites'}
+      </button>
+    {/if}
     {#if canRenamePage}
       <button
         role="menuitem"
@@ -189,22 +228,6 @@
       >
         <Icon name="pencil" />
         Rename page
-      </button>
-    {/if}
-    {#if pageWritable}
-      {@const hasPageEmoji = leadingEmoji(pageTitle(target.pageId)) !== null}
-      <button
-        role="menuitem"
-        onclick={() => {
-          const pageId = target.pageId
-          const x = menu.x
-          const y = menu.y
-          onClose()
-          onOpenIconPicker(x, y, { kind: 'page', pageId })
-        }}
-      >
-        <Icon name="palette" />
-        {hasPageEmoji ? 'Change emoji' : 'Add emoji'}
       </button>
     {/if}
     {#if canCreatePageHere}
@@ -317,6 +340,20 @@
       kind: 'folders'
       folderIds: string[]
     }}
+    {@const resolvedTargets = target.folderIds
+      .map((id) => findFolderById(pageTree, id))
+      .filter((node): node is ResolvedFolder => node !== null)}
+    {@const allCollections =
+      resolvedTargets.length > 0 &&
+      resolvedTargets.every((node) => isCollectionNode(node))}
+    {@const anyCollections = resolvedTargets.some((node) =>
+      isCollectionNode(node),
+    )}
+    {@const pluralLabel = allCollections
+      ? 'collections'
+      : anyCollections
+        ? 'items'
+        : 'folders'}
     {#if isAdmin}
       <button
         role="menuitem"
@@ -327,7 +364,7 @@
         }}
       >
         <Icon name="copy" />
-        Duplicate {target.folderIds.length} folders
+        Duplicate {target.folderIds.length} {pluralLabel}
       </button>
     {/if}
     <button
@@ -351,28 +388,106 @@
       }}
     >
       <Icon name="trash" />
-      Delete {target.folderIds.length} folders
+      Delete {target.folderIds.length} {pluralLabel}
     </button>
+  {:else if menu.target.kind === 'favorite'}
+    {@const target = menu.target}
+    {@const targetNode =
+      target.targetType === 'document'
+        ? null
+        : findNodeByBlockId(pageTree, target.targetId)}
+    <button
+      role="menuitem"
+      onclick={() => {
+        const { targetType, targetId } = target
+        const node = targetNode
+        onClose()
+        if (targetType === 'document' && isDocumentId(targetId)) {
+          onOpenFavoriteDocument?.(targetId)
+        } else if (node) {
+          onOpenFavoriteFolder?.(node)
+        }
+      }}
+    >
+      <Icon
+        name={target.targetType === 'collection'
+          ? 'collection'
+          : target.targetType === 'folder'
+            ? 'folder'
+            : 'page'}
+      />
+      Open
+    </button>
+    {#if onToggleFavorite}
+      <button
+        role="menuitem"
+        onclick={() => {
+          const { targetType, targetId } = target
+          onClose()
+          onToggleFavorite(targetType, targetId)
+        }}
+      >
+        <Icon name="star-filled" />
+        Remove from Favorites
+      </button>
+    {/if}
   {:else if menu.target.kind === 'folder'}
     {@const target = menu.target as {
       kind: 'folder'
       folderId: string
     }}
     {@const folder = findFolderById(pageTree, target.folderId)}
+    {@const isCollection = isCollectionNode(folder)}
+    {@const isWorkspaceRoot =
+      !!folder &&
+      !isCollection &&
+      folder.filter.folder === WORKSPACE_FOLDER_KEY}
+    {@const itemKindLabel = isCollection ? 'collection' : 'folder'}
+    {@const favoriteType = isCollection ? 'collection' : 'folder'}
+    {@const folderFavorited = folder
+      ? (isFavorited?.(favoriteType, folder.blockId) ?? false)
+      : false}
+    {@const topLevelFolderCount = indexTree.nodes.filter(
+      (n) => !isCollectionNode(n),
+    ).length}
     {@const canNewPage =
       !!folder &&
+      !isCollection &&
       canCreateFolderKey(folder.filter.folder) &&
       !creatingPage}
     {@const canNewSubfolder =
-      isAdmin && !!folder &&
+      isAdmin &&
+      !!folder &&
+      !isCollection &&
       creatingFolderParentId !== target.folderId}
+    {@const canNewChildCollection =
+      isAdmin &&
+      !!folder &&
+      !isCollection &&
+      Boolean(onStartCreateCollection) &&
+      creatingCollectionParentId !== target.folderId}
     {@const canRenameFolder =
       isAdmin && !!folder && renamingFolderId !== target.folderId}
     {@const canDeleteFolder =
       isAdmin &&
       !!folder &&
+      !isWorkspaceRoot &&
       !creatingPage &&
-      (target.folderId.includes('.') || indexTree.nodes.length > 1)}
+      (isCollection || target.folderId.includes('.') || topLevelFolderCount > 1)}
+    {#if signedIn && folder && onToggleFavorite}
+      <button
+        role="menuitem"
+        onclick={() => {
+          const type = favoriteType
+          const blockId = folder.blockId
+          onClose()
+          onToggleFavorite(type, blockId)
+        }}
+      >
+        <Icon name={folderFavorited ? 'star-filled' : 'star'} />
+        {folderFavorited ? 'Remove from Favorites' : 'Add to Favorites'}
+      </button>
+    {/if}
     {#if canRenameFolder}
       <button
         role="menuitem"
@@ -384,23 +499,7 @@
         }}
       >
         <Icon name="pencil" />
-        Rename folder
-      </button>
-    {/if}
-    {#if isAdmin}
-      {@const hasFolderEmoji = leadingEmoji(folder?.name ?? '') !== null}
-      <button
-        role="menuitem"
-        onclick={() => {
-          const folderId = target.folderId
-          const x = menu.x
-          const y = menu.y
-          onClose()
-          onOpenIconPicker(x, y, { kind: 'folder', folderId })
-        }}
-      >
-        <Icon name="palette" />
-        {hasFolderEmoji ? 'Change emoji' : 'Add emoji'}
+        Rename {itemKindLabel}
       </button>
     {/if}
     {#if canNewPage}
@@ -426,13 +525,26 @@
         }}
       >
         <Icon name="folder-plus" />
-        New subfolder
+        {isWorkspaceRoot ? 'New folder' : 'New subfolder'}
       </button>
     {/if}
-    {#if isAdmin || canDeleteFolder}
+    {#if canNewChildCollection && onStartCreateCollection}
+      <button
+        role="menuitem"
+        onclick={() => {
+          const folderId = target.folderId
+          onClose()
+          onStartCreateCollection(folderId)
+        }}
+      >
+        <Icon name="collection" />
+        New collection
+      </button>
+    {/if}
+    {#if (isAdmin && !isCollection) || canDeleteFolder}
       <hr />
     {/if}
-    {#if isAdmin}
+    {#if isAdmin && !isCollection}
       <button
         role="menuitem"
         onclick={() => {
@@ -458,12 +570,13 @@
         }}
       >
         <Icon name="trash" />
-        Delete folder
+        Delete {itemKindLabel}
       </button>
     {/if}
   {:else}
     {@const canNewPage =
       !!selectedFolder &&
+      !isCollectionNode(selectedFolder) &&
       canCreateFolderKey(selectedFolder.filter.folder) &&
       !creatingPage}
     {@const canNewFolder = isAdmin && indexReady}
@@ -492,6 +605,18 @@
         <Icon name="folder-plus" />
         New folder
       </button>
+      {#if onStartCreateCollection}
+        <button
+          role="menuitem"
+          onclick={() => {
+            onClose()
+            onStartCreateCollection('root')
+          }}
+        >
+          <Icon name="collection" />
+          New collection
+        </button>
+      {/if}
     {/if}
     {#if canSelectAll}
       <button

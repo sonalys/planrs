@@ -15,19 +15,24 @@ use crate::{
     },
     ports::repository::{
         DeleteRelationOutcome, DocumentComment, DocumentId, DocumentMention, DocumentSummary,
-        SubjectId, UploadedBlobsQuery as RepoUploadedBlobsQuery, UserId,
+        RepoDocumentQuery, SubjectId, UploadedBlobsQuery as RepoUploadedBlobsQuery, UserId,
     },
 };
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL;
 use planrs_api::{
     AccessRelation as ApiAccessRelation, DEFAULT_UPLOADED_BLOBS_LIMIT, DeleteRelationInput,
-    DocumentSummary as ApiDocumentSummary, DocumentsQuery, MAX_UPLOADED_BLOBS_LIMIT,
-    Page as ApiPage, SetRelationInput, UploadedBlobSummary as ApiUploadedBlobSummary,
-    UploadedBlobsQuery, UserActivityEntry as ApiUserActivityEntry,
-    UserCommentEntry as ApiUserCommentEntry, UserMentionEntry as ApiUserMentionEntry,
-    UserPageQuery, WorkspaceBackend, WorkspaceError, format_blob_cursor, parse_blob_cursor,
-    parse_blob_kind, parse_blob_search_tokens,
+    DocumentQuery, DocumentQueryCursor, DocumentSummary as ApiDocumentSummary, DocumentsQuery,
+    MAX_UPLOADED_BLOBS_LIMIT, Page as ApiPage, QueryOrdering, SetRelationInput,
+    UploadedBlobSummary as ApiUploadedBlobSummary, UploadedBlobsQuery,
+    UserActivityEntry as ApiUserActivityEntry, UserCommentEntry as ApiUserCommentEntry,
+    UserMentionEntry as ApiUserMentionEntry, UserPageQuery, WorkspaceBackend, WorkspaceError,
+    cursor_for_document, format_blob_cursor, parse_blob_cursor, parse_blob_kind,
+    parse_blob_search_tokens,
 };
+use planrs_plugins::secrets::Sealed;
 use serde::Serialize;
+use sha2::{Digest as _, Sha256};
 use std::collections::HashSet;
 
 const DEFAULT_PAGE_SIZE: u32 = 50;
@@ -78,6 +83,7 @@ fn api_relation(relation: crate::auth::AccessRelation) -> ApiAccessRelation {
         relation: relation.relation,
     }
 }
+
 fn workspace_backend_error(error: impl Into<HandlerError>) -> WorkspaceError {
     match error.into() {
         HandlerError::Repository(error) if !error.is_caller_error() => WorkspaceError::Backend {
@@ -94,7 +100,90 @@ fn workspace_invalid(message: &str) -> WorkspaceError {
         message: message.to_string(),
     }
 }
+
+const SEALED_CURSOR_PREFIX: &str = "v1.";
+const SEALED_CURSOR_MAX_LEN: usize = 4096;
+const SEALED_CURSOR_NONCE_LEN: usize = 24;
+
+fn query_cursor_scope_aad(
+    ordering: QueryOrdering,
+    folder: Option<&str>,
+    filter: Option<&planrs_api::CollectionFilterGroup>,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(format!("{ordering:?}").as_bytes());
+    hasher.update(b"\0");
+    if let Some(folder) = folder {
+        hasher.update(folder.as_bytes());
+    }
+    hasher.update(b"\0");
+    if let Some(filter) = filter
+        && let Ok(serialized) = serde_json::to_vec(filter)
+    {
+        hasher.update(&serialized);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn seal_query_cursor(
+    key: &planrs_plugins::SecretKey,
+    principal_aad: &str,
+    scope_aad: &str,
+    cursor: &DocumentQueryCursor,
+) -> Result<String, WorkspaceError> {
+    let plain = cursor.format();
+    let sealed =
+        key.encrypt(principal_aad, scope_aad, &plain)
+            .map_err(|_| WorkspaceError::Backend {
+                message: "Failed to encode query cursor".to_string(),
+            })?;
+    let mut raw = Vec::with_capacity(sealed.nonce.len() + sealed.ciphertext.len());
+    raw.extend_from_slice(&sealed.nonce);
+    raw.extend_from_slice(&sealed.ciphertext);
+    Ok(format!("{SEALED_CURSOR_PREFIX}{}", BASE64_URL.encode(raw)))
+}
+
+fn open_query_cursor(
+    key: &planrs_plugins::SecretKey,
+    principal_aad: &str,
+    scope_aad: &str,
+    raw: &str,
+    ordering: QueryOrdering,
+) -> Result<DocumentQueryCursor, WorkspaceError> {
+    if raw.len() > SEALED_CURSOR_MAX_LEN {
+        return Err(workspace_invalid("Invalid document query cursor"));
+    }
+    let payload = raw
+        .strip_prefix(SEALED_CURSOR_PREFIX)
+        .ok_or_else(|| workspace_invalid("Invalid document query cursor"))?;
+    let decoded = BASE64_URL
+        .decode(payload)
+        .map_err(|_| workspace_invalid("Invalid document query cursor"))?;
+    if decoded.len() <= SEALED_CURSOR_NONCE_LEN {
+        return Err(workspace_invalid("Invalid document query cursor"));
+    }
+    let (nonce, ciphertext) = decoded.split_at(SEALED_CURSOR_NONCE_LEN);
+    let plain = key
+        .decrypt(
+            principal_aad,
+            scope_aad,
+            &Sealed {
+                nonce: nonce.to_vec(),
+                ciphertext: ciphertext.to_vec(),
+            },
+        )
+        .map_err(|_| workspace_invalid("Invalid document query cursor"))?;
+    DocumentQueryCursor::parse(&plain, ordering).map_err(workspace_invalid)
+}
+
 pub(crate) const MAX_PAGE_SCANS: usize = 16;
+
 pub(crate) struct PageScan<T, C> {
     pub(crate) limit: usize,
     pub(crate) batch: u32,
@@ -106,21 +195,28 @@ pub(crate) struct PageScan<T, C> {
 
 impl<T, C: Clone> PageScan<T, C> {
     pub(crate) fn new(limit: u32, before: Option<C>) -> Self {
+        Self::new_with_min_batch(limit, before, 0)
+    }
+
+    pub(crate) fn new_with_min_batch(limit: u32, before: Option<C>, min_batch: u32) -> Self {
         Self {
             limit: usize::try_from(limit).unwrap_or(usize::MAX),
-            batch: limit.saturating_mul(4).saturating_add(1),
+            batch: limit.saturating_mul(4).max(min_batch).saturating_add(1),
             page: Vec::new(),
             before,
             next: None,
             scans: 0,
         }
     }
+
     pub(crate) fn batch(&self) -> i64 {
         i64::from(self.batch)
     }
+
     pub(crate) fn before(&self) -> Option<C> {
         self.before.clone()
     }
+
     pub(crate) fn absorb(
         &mut self,
         fetched: usize,
@@ -154,10 +250,12 @@ impl<T, C: Clone> PageScan<T, C> {
         (self.page, self.next)
     }
 }
+
 pub(crate) struct ServerWorkspaceBackend<'a> {
     pub(crate) state: &'a AppState,
     pub(crate) principal: &'a AccessPrincipal,
 }
+
 pub(crate) struct RelationChangeEffect {
     pub(crate) subjects: Vec<SubjectId>,
     pub(crate) inheritance_changed: bool,
@@ -325,6 +423,7 @@ impl ServerWorkspaceBackend<'_> {
             affected_document,
         })
     }
+
     pub(crate) async fn delete_relation_quiet(
         &self,
         input: DeleteRelationInput,
@@ -452,6 +551,114 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         Ok(ApiPage {
             items: documents.into_iter().map(api_document_summary).collect(),
             next_cursor: next.map(|id| id.to_string()),
+        })
+    }
+
+    async fn query_documents(
+        &self,
+        query: DocumentQuery,
+    ) -> Result<ApiPage<ApiDocumentSummary>, WorkspaceError> {
+        let folder = query
+            .folder
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| {
+                normalize_folder_key(value).ok_or_else(|| workspace_invalid("Invalid folder key"))
+            })
+            .transpose()?;
+        if let Some(filter) = &query.filter {
+            filter.validate().map_err(|msg| workspace_invalid(&msg))?;
+        }
+        let ordering = QueryOrdering::resolve(query.group_by, query.sort_by, query.sort_dir);
+        let cursor_aad_scope =
+            query_cursor_scope_aad(ordering, folder.as_deref(), query.filter.as_ref());
+        let cursor_aad_principal = format!("query-cursor:{}", self.principal.subject_id);
+        let cursor = query
+            .cursor
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .map(|raw| {
+                open_query_cursor(
+                    &self.state.cursor_key,
+                    &cursor_aad_principal,
+                    &cursor_aad_scope,
+                    raw,
+                    ordering,
+                )
+            })
+            .transpose()?;
+        let relations = effective_relations(self.state, self.principal)
+            .await
+            .map_err(workspace_backend_error)?;
+        let has_positive_read = relations.iter().any(|rel| {
+            AccessControl::relation_access(&rel.relation).can_read()
+                || rel.relation == crate::auth::relation::ADMIN
+        });
+        if !has_positive_read {
+            return Ok(ApiPage {
+                items: Vec::new(),
+                next_cursor: None,
+            });
+        }
+        let limit = query.limit.unwrap_or(DEFAULT_PAGE_SIZE).clamp(1, 200);
+        let mut scan = PageScan::new_with_min_batch(limit, cursor, 100);
+        let repo_query = |before: Option<DocumentQueryCursor>, batch: i64| RepoDocumentQuery {
+            folder: folder.clone(),
+            filter: query.filter.clone(),
+            ordering,
+            cursor: before,
+            limit: batch,
+        };
+        let position = |document: &DocumentSummary| {
+            let title = document
+                .properties
+                .get("title")
+                .and_then(serde_json::Value::as_str);
+            cursor_for_document(
+                ordering,
+                document.id,
+                document.created_at,
+                document.updated_at,
+                title,
+            )
+        };
+        loop {
+            let rows = self
+                .state
+                .dependencies
+                .document_repository
+                .query_documents(&repo_query(scan.before(), scan.batch()))
+                .await
+                .map_err(workspace_backend_error)?;
+            let fetched = rows.len();
+            let scanned_to = rows.last().map(position);
+            let readable = filter_readable_documents_with_relations(
+                self.state,
+                self.principal,
+                &relations,
+                rows,
+            )
+            .await
+            .map_err(workspace_backend_error)?;
+            if scan.absorb(fetched, scanned_to, readable, position) {
+                break;
+            }
+        }
+        let (documents, next) = scan.finish();
+        let next_cursor = next
+            .map(|cursor| {
+                seal_query_cursor(
+                    &self.state.cursor_key,
+                    &cursor_aad_principal,
+                    &cursor_aad_scope,
+                    &cursor,
+                )
+            })
+            .transpose()?;
+        Ok(ApiPage {
+            items: documents.into_iter().map(api_document_summary).collect(),
+            next_cursor,
         })
     }
 
@@ -932,6 +1139,7 @@ pub(crate) fn page_size(requested: Option<u32>) -> u32 {
         .unwrap_or(DEFAULT_PAGE_SIZE)
         .clamp(1, MAX_PAGE_SIZE)
 }
+
 fn parse_document_time_cursor(
     cursor: Option<&str>,
 ) -> Result<Option<(chrono::DateTime<chrono::Utc>, DocumentId)>, ()> {

@@ -1,6 +1,6 @@
 import { parseSnapshot, type WasmCrdtDocument } from '@/lib/api/wasm'
 import { type DocumentId, uuidv7, WORKSPACE_FOLDER_KEY } from '@/lib/models/ids'
-import type { Snapshot } from '@/lib/models/types'
+import type { CollectionFilterGroup, Snapshot } from '@/lib/models/types'
 import {
   newFolderBlock,
   readIndexTree,
@@ -8,6 +8,7 @@ import {
   workspaceChildKey,
   workspaceFolderOf,
   type FolderBlock,
+  type IndexBlock,
   type IndexTree,
 } from '@/lib/models/workspace/indexTree'
 
@@ -15,13 +16,14 @@ const PAGE_ORDER_LIST = 'page-order'
 const INDEX_TITLE = 'planrs'
 
 export interface NewFolder {
-  block: FolderBlock
+  block: IndexBlock
   parent: string | null
-
   before?: string | null
 }
 
-export type FolderChange = Partial<Pick<FolderBlock, 'name'>>
+export type FolderChange = Partial<Pick<FolderBlock, 'name'>> & {
+  collectionFilter?: CollectionFilterGroup
+}
 
 function written(update: Uint8Array): Uint8Array[] {
   const nothing =

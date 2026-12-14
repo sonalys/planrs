@@ -1,6 +1,8 @@
 use chrono::{DateTime, Utc};
 
 use super::{InvitationId, RepositoryResult, UserId};
+pub use planrs_api::{UserFavoriteRecord, UserViewPreferenceRecord};
+
 pub fn normalize_groups<I, S>(groups: I) -> Vec<String>
 where
     I: IntoIterator<Item = S>,
@@ -15,9 +17,11 @@ where
     normalized.dedup();
     normalized
 }
+
 pub fn is_builtin_group(name: &str) -> bool {
     matches!(name, crate::auth::ADMIN_GROUP | crate::auth::MEMBER_GROUP)
 }
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct GroupSummary {
     pub name: String,
@@ -31,6 +35,7 @@ impl GroupSummary {
         Self { name, builtin }
     }
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupDeletion {
     Deleted,
@@ -63,6 +68,24 @@ pub trait UserRepository: Sync + Send {
         issuer: &str,
         subject: &str,
     ) -> RepositoryResult<()>;
+    async fn list_user_favorites(
+        &self,
+        user_id: UserId,
+    ) -> RepositoryResult<Vec<UserFavoriteRecord>>;
+    async fn replace_user_favorites(
+        &self,
+        user_id: UserId,
+        favorites: &[UserFavoriteRecord],
+    ) -> RepositoryResult<Vec<UserFavoriteRecord>>;
+    async fn list_user_view_preferences(
+        &self,
+        user_id: UserId,
+    ) -> RepositoryResult<Vec<UserViewPreferenceRecord>>;
+    async fn set_user_view_preference(
+        &self,
+        user_id: UserId,
+        preference: &UserViewPreferenceRecord,
+    ) -> RepositoryResult<UserViewPreferenceRecord>;
 }
 
 #[async_trait::async_trait]
@@ -153,6 +176,7 @@ pub struct User {
     pub groups: Vec<String>,
     pub profile: UserProfile,
 }
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct UserProfile {
     pub first_name: Option<String>,
@@ -179,6 +203,7 @@ impl User {
             profile: UserProfile::default(),
         }
     }
+
     pub fn summary(&self) -> UserSummary {
         UserSummary {
             id: self.id,
@@ -197,6 +222,7 @@ impl User {
         self.groups = normalize_groups(groups);
         self
     }
+
     #[cfg(test)]
     #[must_use]
     pub fn with_role(self, role: &str) -> Self {

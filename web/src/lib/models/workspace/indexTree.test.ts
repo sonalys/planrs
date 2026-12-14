@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   type IndexNode,
+  newCollectionBlock,
   newFolderBlock,
   nextFolderKey,
   pageOrderPlacement,
@@ -284,5 +285,64 @@ describe('placing pages in the page order', () => {
     expect(pageOrderPlacement(pages, [], [p(1)], p(1), true)).toBeNull()
     expect(pageOrderPlacement(pages, [], [], p(1), true)).toBeNull()
     expect(pageOrderPlacement(pages, [], [p(1)], p(9), true)).toBeNull()
+  })
+})
+
+describe('dynamic collections in the workspace index', () => {
+  it('parses collection blocks alongside folders, lifts children of collections to top level, and tracks rule changes in treeStructureKey', () => {
+    const folderA = newFolderBlock({}, '🏠 Workspace')
+    const colValid = newCollectionBlock('✨ Active Work', {
+      match: 'all',
+      rules: [{ property: 'Status', operator: 'equals', value: 'Active' }],
+    })
+    const nestedUnderCollection = newFolderBlock(folderA.filter, 'Escaped')
+    const malformedCollection = {
+      id: 'bad-col',
+      type: 'collection',
+      name: 'Broken',
+      collectionFilter: { match: 'invalid', rules: [] },
+    }
+
+    const tree = readIndexTree(
+      [folderA, colValid, nestedUnderCollection, malformedCollection],
+      {
+        [colValid.id]: folderA.id,
+        [nestedUnderCollection.id]: colValid.id,
+      },
+      [],
+    )
+
+    expect(tree.nodes.map((n) => n.id)).toEqual([
+      folderA.id,
+      nestedUnderCollection.id,
+    ])
+    expect(tree.nodes[0].children?.map((n) => [n.id, n.kind])).toEqual([
+      [colValid.id, 'collection'],
+    ])
+    expect(tree.nodes[0].children?.[0].children).toEqual([])
+
+    const renamed = readIndexTree(
+      [folderA, { ...colValid, name: '✨ Renamed' }, nestedUnderCollection],
+      { [colValid.id]: folderA.id, [nestedUnderCollection.id]: colValid.id },
+      [],
+    )
+    expect(treeStructureKey(renamed)).toBe(treeStructureKey(tree))
+
+    const rulesEdited = readIndexTree(
+      [
+        folderA,
+        {
+          ...colValid,
+          collectionFilter: {
+            match: 'any',
+            rules: [{ property: 'Status', operator: 'equals', value: 'Done' }],
+          },
+        },
+        nestedUnderCollection,
+      ],
+      { [colValid.id]: folderA.id, [nestedUnderCollection.id]: colValid.id },
+      [],
+    )
+    expect(treeStructureKey(rulesEdited)).not.toBe(treeStructureKey(tree))
   })
 })

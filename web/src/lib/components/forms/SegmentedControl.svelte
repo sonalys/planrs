@@ -118,11 +118,14 @@
   }
 
   .segmented-btn[aria-pressed="true"] {
-    background: var(--pill-active-bg, var(--page));
-    border-color: transparent;
+    background: var(
+      --pill-active-bg,
+      color-mix(in oklab, var(--accent) 18%, var(--page))
+    );
+    border-color: color-mix(in oklab, var(--accent) 42%, var(--border-strong));
     color: var(--text);
     font-weight: 600;
-    box-shadow: var(--pill-active-shadow, none);
+    box-shadow: var(--pill-active-shadow, var(--shadow-xs));
   }
 
   .segmented-btn[aria-pressed="true"]:hover:not(:disabled) {

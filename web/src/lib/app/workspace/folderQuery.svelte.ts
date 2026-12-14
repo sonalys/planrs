@@ -1,0 +1,310 @@
+import { errorText } from '@/lib/api/wasm'
+import type {
+  CollectionFilterGroup,
+  CollectionFilterRule,
+  DocumentSummary,
+  UserViewPreference,
+} from '@/lib/models/types'
+import {
+  isCompleteFilterRule,
+  MAX_COLLECTION_RULES,
+} from '@/lib/models/workspace/collectionRules'
+import type { ResolvedFolder } from '@/lib/models/workspace/folders'
+import { isCollectionNode } from '@/lib/models/workspace/indexTree'
+import { workspace } from '@/lib/app/core/connection.svelte'
+
+const PAGE_LIMIT = 100
+
+class FolderQueryState {
+  items = $state<DocumentSummary[]>([])
+  nextCursor = $state<string | null>(null)
+  loading = $state(false)
+  loadingMore = $state(false)
+  error = $state('')
+  usingIndexedQuery = $state(false)
+  searchScopeBlockId = $state<string | null>(null)
+  searchQuery = $state('')
+  filterRules = $state<CollectionFilterRule[]>([])
+  filterPanelOpen = $state(false)
+  focusSearchTargetBlockId = $state<string | null>(null)
+  focusSearchNonce = $state(0)
+}
+
+export const folderQueryState = new FolderQueryState()
+
+let querySeq = 0
+let activeController: AbortController | null = null
+let lastQuerySignature = ''
+
+export function syncFolderSearchScope(blockId: string | null): void {
+  if (folderQueryState.searchScopeBlockId === blockId) return
+  folderQueryState.searchScopeBlockId = blockId
+  folderQueryState.searchQuery = ''
+  folderQueryState.filterRules = []
+  folderQueryState.filterPanelOpen = false
+  if (folderQueryState.focusSearchTargetBlockId !== blockId) {
+    folderQueryState.focusSearchTargetBlockId = null
+  }
+}
+
+export function requestFolderSearchFocus(
+  blockId: string,
+  initialQuery = '',
+): void {
+  const scopeChanged = folderQueryState.searchScopeBlockId !== blockId
+  folderQueryState.searchScopeBlockId = blockId
+  if (scopeChanged) {
+    folderQueryState.filterRules = []
+    folderQueryState.filterPanelOpen = false
+  }
+  folderQueryState.searchQuery = initialQuery
+  folderQueryState.focusSearchTargetBlockId = blockId
+  folderQueryState.focusSearchNonce += 1
+}
+
+export function consumeFolderSearchFocus(blockId: string): void {
+  if (folderQueryState.focusSearchTargetBlockId === blockId) {
+    folderQueryState.focusSearchTargetBlockId = null
+  }
+}
+
+export function setFolderSearchQuery(query: string): void {
+  folderQueryState.searchQuery = query
+}
+
+export function setFolderFilterRules(rules: CollectionFilterRule[]): void {
+  folderQueryState.filterRules = rules
+}
+
+export function setFolderFilterPanelOpen(open: boolean): void {
+  folderQueryState.filterPanelOpen = open
+}
+
+export function clearFolderSearchAndFilters(): void {
+  folderQueryState.searchQuery = ''
+  folderQueryState.filterRules = []
+}
+
+export function activeTransientRules(
+  searchQuery: string,
+  filterRules: readonly CollectionFilterRule[],
+): CollectionFilterRule[] {
+  const out: CollectionFilterRule[] = []
+  const trimmedSearch = searchQuery.trim()
+  if (trimmedSearch !== '') {
+    out.push({
+      property: 'title',
+      operator: 'contains',
+      value: trimmedSearch,
+    })
+  }
+  for (const rule of filterRules) {
+    if (isCompleteFilterRule(rule)) {
+      out.push(rule)
+    }
+  }
+  return out
+}
+
+export function buildEffectiveQueryFilter(
+  folder: ResolvedFolder,
+  searchQuery = '',
+  filterRules: readonly CollectionFilterRule[] = [],
+): CollectionFilterGroup | null {
+  const transient = activeTransientRules(searchQuery, filterRules)
+  if (isCollectionNode(folder)) {
+    const base = folder.collectionFilter ?? { match: 'all', rules: [] }
+    if (base.rules.length === 0) return base
+    if (transient.length === 0) return base
+    const remainingBudget = Math.max(0, MAX_COLLECTION_RULES - base.rules.length)
+    const refine = transient.slice(0, remainingBudget)
+    return refine.length > 0 ? { ...base, refine } : base
+  }
+  if (transient.length === 0) return null
+  return {
+    match: 'all',
+    rules: transient.slice(0, MAX_COLLECTION_RULES),
+  }
+}
+
+export function resetFolderQuery(): void {
+  querySeq += 1
+  activeController?.abort()
+  activeController = null
+  lastQuerySignature = ''
+  folderQueryState.items = []
+  folderQueryState.nextCursor = null
+  folderQueryState.loading = false
+  folderQueryState.loadingMore = false
+  folderQueryState.error = ''
+  folderQueryState.usingIndexedQuery = false
+  folderQueryState.searchScopeBlockId = null
+  folderQueryState.searchQuery = ''
+  folderQueryState.filterRules = []
+  folderQueryState.filterPanelOpen = false
+  folderQueryState.focusSearchTargetBlockId = null
+  folderQueryState.focusSearchNonce = 0
+}
+
+export function abortFolderQuery(): void {
+  if (!activeController) return
+  querySeq += 1
+  activeController.abort()
+  activeController = null
+  folderQueryState.loading = false
+  folderQueryState.loadingMore = false
+}
+
+export function needsIndexedQuery(
+  folder: ResolvedFolder | null,
+  pref: UserViewPreference,
+  searchQuery = '',
+  filterRules: readonly CollectionFilterRule[] = [],
+): boolean {
+  if (!folder) return false
+  if (isCollectionNode(folder)) return true
+  if (Object.keys(folder.filter).length === 0) return false
+  if (activeTransientRules(searchQuery, filterRules).length > 0) return true
+  return pref.sort_by !== 'manual' || pref.group_by !== 'none'
+}
+
+export async function runFolderQuery(
+  folder: ResolvedFolder | null,
+  pref: UserViewPreference,
+  searchQuery = '',
+  filterRules: readonly CollectionFilterRule[] = [],
+): Promise<void> {
+  const seq = ++querySeq
+  activeController?.abort()
+  activeController = null
+
+  if (!folder) {
+    lastQuerySignature = ''
+    folderQueryState.items = []
+    folderQueryState.nextCursor = null
+    folderQueryState.loading = false
+    folderQueryState.loadingMore = false
+    folderQueryState.error = ''
+    folderQueryState.usingIndexedQuery = false
+    return
+  }
+
+  const isCollection = isCollectionNode(folder)
+  if (!needsIndexedQuery(folder, pref, searchQuery, filterRules)) {
+    lastQuerySignature = ''
+    folderQueryState.items = folder.pages
+    folderQueryState.nextCursor = null
+    folderQueryState.loading = false
+    folderQueryState.loadingMore = false
+    folderQueryState.error = ''
+    folderQueryState.usingIndexedQuery = false
+    return
+  }
+
+  if (isCollection && (folder.collectionFilter?.rules.length ?? 0) === 0) {
+    lastQuerySignature = ''
+    folderQueryState.items = []
+    folderQueryState.nextCursor = null
+    folderQueryState.loading = false
+    folderQueryState.loadingMore = false
+    folderQueryState.error = ''
+    folderQueryState.usingIndexedQuery = true
+    return
+  }
+
+  const effectiveFilter = buildEffectiveQueryFilter(
+    folder,
+    searchQuery,
+    filterRules,
+  )
+
+  const signature = JSON.stringify([
+    folder.blockId,
+    isCollection ? null : (folder.filter.folder ?? null),
+    effectiveFilter,
+    pref.sort_by,
+    pref.sort_dir,
+    pref.group_by,
+  ])
+  if (signature !== lastQuerySignature) {
+    folderQueryState.items = []
+    folderQueryState.nextCursor = null
+    lastQuerySignature = signature
+  }
+
+  const controller = new AbortController()
+  activeController = controller
+  folderQueryState.loading = true
+  folderQueryState.loadingMore = false
+  folderQueryState.error = ''
+  folderQueryState.usingIndexedQuery = true
+
+  try {
+    const page = await workspace.queryDocuments({
+      folder: isCollection ? null : (folder.filter.folder ?? null),
+      filter: effectiveFilter,
+      sortBy: pref.sort_by,
+      sortDir: pref.sort_dir,
+      groupBy: pref.group_by,
+      limit: PAGE_LIMIT,
+      signal: controller.signal,
+    })
+    if (seq !== querySeq) return
+    folderQueryState.items = page.items
+    folderQueryState.nextCursor = page.next_cursor
+    folderQueryState.loading = false
+  } catch (error) {
+    if (seq !== querySeq || controller.signal.aborted) return
+    folderQueryState.items = []
+    folderQueryState.nextCursor = null
+    folderQueryState.error = errorText(error)
+    folderQueryState.loading = false
+  }
+}
+
+export async function loadMoreFolderQuery(
+  folder: ResolvedFolder | null,
+  pref: UserViewPreference,
+  searchQuery = '',
+  filterRules: readonly CollectionFilterRule[] = [],
+): Promise<void> {
+  const cursor = folderQueryState.nextCursor
+  if (
+    !folder ||
+    !cursor ||
+    folderQueryState.loading ||
+    folderQueryState.loadingMore
+  ) {
+    return
+  }
+  const seq = querySeq
+  const isCollection = isCollectionNode(folder)
+  const effectiveFilter = buildEffectiveQueryFilter(
+    folder,
+    searchQuery,
+    filterRules,
+  )
+  folderQueryState.loadingMore = true
+  folderQueryState.error = ''
+  try {
+    const page = await workspace.queryDocuments({
+      folder: isCollection ? null : (folder.filter.folder ?? null),
+      filter: effectiveFilter,
+      sortBy: pref.sort_by,
+      sortDir: pref.sort_dir,
+      groupBy: pref.group_by,
+      cursor,
+      limit: PAGE_LIMIT,
+    })
+    if (seq !== querySeq) return
+    const existing = new Set(folderQueryState.items.map((doc) => doc.id))
+    const appended = page.items.filter((doc) => !existing.has(doc.id))
+    folderQueryState.items = [...folderQueryState.items, ...appended]
+    folderQueryState.nextCursor = page.next_cursor
+    folderQueryState.loadingMore = false
+  } catch (error) {
+    if (seq !== querySeq) return
+    folderQueryState.error = errorText(error)
+    folderQueryState.loadingMore = false
+  }
+}

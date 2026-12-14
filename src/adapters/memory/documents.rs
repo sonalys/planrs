@@ -630,6 +630,69 @@ impl DocumentRepository for InMemoryDocumentRepository {
         Ok(results)
     }
 
+    async fn query_documents(
+        &self,
+        query: &crate::ports::repository::RepoDocumentQuery,
+    ) -> RepositoryResult<Vec<DocumentSummary>> {
+        if let Some(filter) = &query.filter
+            && filter.rules.is_empty()
+        {
+            return Ok(Vec::new());
+        }
+        let documents = self.documents.lock().await;
+        let mut results: Vec<DocumentSummary> = documents
+            .iter()
+            .filter(|(_, document)| document.deleted_at.is_none())
+            .filter(|(_, document)| planrs_api::is_standalone_workspace_page(&document.properties))
+            .filter(|(_, document)| {
+                query.folder.as_deref().is_none_or(|folder| {
+                    document.properties.get("folder").and_then(Value::as_str) == Some(folder)
+                })
+            })
+            .filter(|(_, document)| {
+                query.filter.as_ref().is_none_or(|filter| {
+                    planrs_api::matches_collection_filter(
+                        &document.properties,
+                        document.created_at,
+                        document.updated_at,
+                        filter,
+                    )
+                })
+            })
+            .filter(|(id, document)| {
+                query.cursor.as_ref().is_none_or(|cursor| {
+                    let title = document.properties.get("title").and_then(Value::as_str);
+                    planrs_api::is_after_cursor(
+                        query.ordering,
+                        cursor,
+                        **id,
+                        document.created_at,
+                        document.updated_at,
+                        title,
+                    )
+                })
+            })
+            .map(|(id, document)| document.summary(*id))
+            .collect();
+        results.sort_by(|left, right| {
+            let left_title = left.properties.get("title").and_then(Value::as_str);
+            let right_title = right.properties.get("title").and_then(Value::as_str);
+            planrs_api::compare_documents(
+                query.ordering,
+                left.id,
+                left.created_at,
+                left.updated_at,
+                left_title,
+                right.id,
+                right.created_at,
+                right.updated_at,
+                right_title,
+            )
+        });
+        results.truncate(row_limit(query.limit));
+        Ok(results)
+    }
+
     async fn load_document(&self, id: DocumentId) -> RepositoryResult<Option<LoadedDocument>> {
         self.reads.document_loads.fetch_add(1, Ordering::Relaxed);
         let documents = self.documents.lock().await;

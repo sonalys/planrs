@@ -6,8 +6,12 @@ import {
 } from '@/lib/api/documentAccess'
 import {
   buildSidebarRows,
+  buildTreeBackdropGradient,
+  collapsedIdsForCollapseAll,
+  collapsedIdsForExpandNextLevel,
   resolveFolderTree,
   flattenFolders,
+  SIDEBAR_ENTRY_LIMIT,
   type ResolvedFolder,
 } from './folders'
 import {
@@ -474,7 +478,9 @@ describe('collapsible sidebar folders', () => {
         ? `folder:${row.folder.name}`
         : row.kind === 'page'
           ? `page:${row.page.properties?.title}`
-          : `new:${row.parentId}`,
+          : row.kind === 'show-more'
+            ? `show-more:${row.folder.name}:${row.remaining}`
+            : `new:${row.parentId}`,
     )
 
   it('shows every folder and page when nothing is collapsed', () => {
@@ -509,5 +515,694 @@ describe('collapsible sidebar folders', () => {
     expect(
       rows.map((row) => `${row.kind}:${row.hidden ? 'hidden' : 'shown'}`),
     ).toEqual(['folder:shown', 'page:hidden', 'folder:hidden', 'page:hidden'])
+  })
+
+  it('resolves collections dynamically without claiming folder ownership and emits unique composite sidebar keys', () => {
+    const page1: DocumentSummary = {
+      id: documentId('0190a000-0000-7000-8000-000000000801'),
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-10T00:00:00Z',
+      deleted_at: null,
+      properties: {
+        content_type: 'page',
+        folder: '0190a000-0000-7000-8000-000000000000',
+        title: 'Sprint Plan',
+        Status: 'Active',
+      },
+    }
+    const page2: DocumentSummary = {
+      id: documentId('0190a000-0000-7000-8000-000000000802'),
+      created_at: '2026-12-02T00:00:00Z',
+      updated_at: '2026-12-09T00:00:00Z',
+      deleted_at: null,
+      properties: {
+        content_type: 'page',
+        folder: '0190a000-0000-7000-8000-000000000000',
+        title: 'Done Spec',
+        Status: 'Archived',
+      },
+    }
+
+    const { folders, folderMap, resolvedPageIds } = resolveFolderTree(
+      [
+        {
+          id: 'col-1',
+          kind: 'collection',
+          name: '✨ Active',
+          filter: {},
+          collectionFilter: {
+            match: 'all',
+            rules: [
+              { property: 'Status', operator: 'equals', value: 'Active' },
+            ],
+          },
+          children: [],
+        },
+        {
+          id: 'folder-1',
+          name: '🏠 Workspace',
+          filter: { folder: '0190a000-0000-7000-8000-000000000000' },
+          children: [],
+        },
+      ],
+      [page1, page2],
+    )
+
+    expect(folders[0].kind).toBe('collection')
+    expect(folders[0].pages.map((p) => p.id)).toEqual([page1.id])
+    expect(folders[1].pages.map((p) => p.id)).toEqual([page1.id, page2.id])
+    expect(folderMap[page1.id]).toBe('1')
+    expect(resolvedPageIds).toEqual([page1.id, page2.id])
+
+    const rows = buildSidebarRows(folders, null)
+    const ids = rows.map((r) => r.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    const collectionPageRow = rows.find(
+      (r) => r.kind === 'page' && r.fromCollection,
+    )
+    expect(collectionPageRow).toMatchObject({
+      kind: 'page',
+      id: `collection:col-1:${page1.id}`,
+      fromCollection: true,
+    })
+  })
+
+  it('sorts workspace sidebar rows by manual, type, name, and activity without mutating remembered manual order', () => {
+    const docZ = documentId('0190a000-0000-7000-8000-000000000901')
+    const docA = documentId('0190a000-0000-7000-8000-000000000902')
+    const docSub = documentId('0190a000-0000-7000-8000-000000000903')
+    const pages: DocumentSummary[] = [
+      {
+        id: docZ,
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-05T00:00:00Z',
+        deleted_at: null,
+        properties: {
+          content_type: 'page',
+          folder: '0190a000-0000-7000-8000-000000000000',
+          title: '🚀 Zebra notes',
+          Status: 'Active',
+        },
+      },
+      {
+        id: docA,
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-12T00:00:00Z',
+        deleted_at: null,
+        properties: {
+          content_type: 'page',
+          folder: '0190a000-0000-7000-8000-000000000000',
+          title: '📄 Alpha brief',
+          Status: 'Draft',
+        },
+      },
+      {
+        id: docSub,
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-14T00:00:00Z',
+        deleted_at: null,
+        properties: {
+          content_type: 'page',
+          folder: '0190a000-0000-7000-8000-000000000001',
+          title: 'Subfolder hot doc',
+          Status: 'Draft',
+        },
+      },
+    ]
+
+    const { folders } = resolveFolderTree(
+      [
+        {
+          id: 'ws',
+          name: '🏠 Workspace',
+          filter: { folder: '0190a000-0000-7000-8000-000000000000' },
+          children: [
+            {
+              id: 'sub-folder',
+              name: '📁 Beta folder',
+              filter: { folder: '0190a000-0000-7000-8000-000000000001' },
+              children: [],
+            },
+            {
+              id: 'sub-col',
+              kind: 'collection',
+              name: '✨ Active items',
+              filter: {},
+              collectionFilter: {
+                match: 'all',
+                rules: [
+                  { property: 'Status', operator: 'equals', value: 'Active' },
+                ],
+              },
+              children: [],
+            },
+          ],
+        },
+        {
+          id: 'root-col',
+          kind: 'collection',
+          name: '✨ All active',
+          filter: {},
+          collectionFilter: {
+            match: 'all',
+            rules: [
+              { property: 'Status', operator: 'equals', value: 'Active' },
+            ],
+          },
+          children: [],
+        },
+      ],
+      pages,
+      [docZ, docA],
+    )
+
+    const labelsOf = (rows: ReturnType<typeof buildSidebarRows>) =>
+      rows.map((row) =>
+        row.kind === 'folder'
+          ? row.folder.blockId
+          : row.kind === 'page'
+            ? row.id
+            : row.id,
+      )
+
+    const manualBefore = labelsOf(
+      buildSidebarRows(folders, null, true, new Set(), false, null, {
+        sortBy: 'manual',
+        sortDir: 'asc',
+      }),
+    )
+    expect(manualBefore).toEqual([
+      'ws',
+      docZ,
+      docA,
+      'sub-folder',
+      docSub,
+      'sub-col',
+      `collection:sub-col:${docZ}`,
+      'root-col',
+      `collection:root-col:${docZ}`,
+    ])
+
+    const byTypeAsc = labelsOf(
+      buildSidebarRows(folders, null, true, new Set(), false, null, {
+        sortBy: 'type',
+        sortDir: 'asc',
+      }),
+    )
+    expect(byTypeAsc).toEqual([
+      'root-col',
+      `collection:root-col:${docZ}`,
+      'ws',
+      'sub-col',
+      `collection:sub-col:${docZ}`,
+      'sub-folder',
+      docSub,
+      docA,
+      docZ,
+    ])
+
+    const byTypeDesc = labelsOf(
+      buildSidebarRows(folders, null, true, new Set(), false, null, {
+        sortBy: 'type',
+        sortDir: 'desc',
+      }),
+    )
+    expect(byTypeDesc).toEqual([
+      'ws',
+      docA,
+      docZ,
+      'sub-folder',
+      docSub,
+      'sub-col',
+      `collection:sub-col:${docZ}`,
+      'root-col',
+      `collection:root-col:${docZ}`,
+    ])
+
+    const byNameAsc = labelsOf(
+      buildSidebarRows(folders, null, true, new Set(), false, null, {
+        sortBy: 'name',
+        sortDir: 'asc',
+      }),
+    )
+    expect(byNameAsc).toEqual([
+      'root-col',
+      `collection:root-col:${docZ}`,
+      'ws',
+      'sub-col',
+      `collection:sub-col:${docZ}`,
+      docA,
+      'sub-folder',
+      docSub,
+      docZ,
+    ])
+
+    const byActivityDesc = labelsOf(
+      buildSidebarRows(folders, null, true, new Set(), false, null, {
+        sortBy: 'activity',
+        sortDir: 'desc',
+      }),
+    )
+    expect(byActivityDesc).toEqual([
+      'ws',
+      'sub-folder',
+      docSub,
+      docA,
+      'sub-col',
+      `collection:sub-col:${docZ}`,
+      docZ,
+      'root-col',
+      `collection:root-col:${docZ}`,
+    ])
+
+    const manualAfter = labelsOf(
+      buildSidebarRows(folders, null, true, new Set(), false, null, {
+        sortBy: 'manual',
+        sortDir: 'asc',
+      }),
+    )
+    expect(manualAfter).toEqual(manualBefore)
+  })
+
+  it('caps folders and collections at 10 entries in the sidebar and emits a show-more row', () => {
+    const makeDoc = (index: number) =>
+      page(
+        documentId(
+          `0190a000-0000-7000-8000-000000001${String(index).padStart(3, '0')}`,
+        ),
+        `Doc ${String(index).padStart(2, '0')}`,
+        ROOT_FOLDER,
+      )
+
+    const tenDocs = Array.from({ length: SIDEBAR_ENTRY_LIMIT }, (_, i) =>
+      makeDoc(i + 1),
+    )
+    const exactFolder: ResolvedFolder = {
+      id: '0',
+      blockId: 'exact-folder',
+      name: 'Exact',
+      depth: 0,
+      filter: { folder: ROOT_FOLDER },
+      pages: tenDocs,
+      children: [],
+    }
+    const exactRows = buildSidebarRows([exactFolder], null)
+    expect(exactRows.filter((r) => r.kind === 'page')).toHaveLength(10)
+    expect(exactRows.filter((r) => r.kind === 'show-more')).toHaveLength(0)
+
+    const fifteenDocs = Array.from({ length: 15 }, (_, i) => makeDoc(i + 1))
+    const largeFolder: ResolvedFolder = {
+      id: '0',
+      blockId: 'large-folder',
+      name: 'Large',
+      depth: 0,
+      filter: { folder: ROOT_FOLDER },
+      pages: fifteenDocs,
+      children: [child],
+    }
+    const manualRows = buildSidebarRows([largeFolder], null)
+    const directPages = manualRows.filter(
+      (r) => r.kind === 'page' && r.folderId === '0',
+    )
+    expect(directPages).toHaveLength(10)
+    const showMore = manualRows.find((r) => r.kind === 'show-more')
+    expect(showMore).toMatchObject({
+      kind: 'show-more',
+      id: 'show-more:large-folder',
+      depth: 1,
+      remaining: 5,
+    })
+    expect(
+      manualRows.some((r) => r.kind === 'folder' && r.folder.id === child.id),
+    ).toBe(true)
+
+    const largeCollection: ResolvedFolder = {
+      id: '1',
+      blockId: 'large-collection',
+      kind: 'collection',
+      name: 'Active',
+      depth: 0,
+      filter: {},
+      collectionFilter: {
+        match: 'all',
+        rules: [{ property: 'title', operator: 'is_not_empty' }],
+      },
+      pages: fifteenDocs,
+      children: [],
+    }
+    const colRows = buildSidebarRows(
+      [largeCollection],
+      null,
+      true,
+      new Set(['1']),
+      true,
+    )
+    expect(colRows.filter((r) => r.kind === 'page')).toHaveLength(10)
+    expect(colRows.find((r) => r.kind === 'show-more')).toMatchObject({
+      kind: 'show-more',
+      id: 'show-more:large-collection',
+      remaining: 5,
+      hidden: true,
+    })
+
+    const sortedRows = buildSidebarRows(
+      [largeFolder],
+      null,
+      true,
+      new Set(),
+      false,
+      null,
+      { sortBy: 'name', sortDir: 'asc' },
+    )
+    expect(
+      sortedRows.filter((r) => r.kind === 'page' && r.folderId === '0'),
+    ).toHaveLength(10)
+    expect(sortedRows.find((r) => r.kind === 'show-more')).toMatchObject({
+      kind: 'show-more',
+      remaining: 5,
+    })
+  })
+
+  it('respects each folder and collection view sort preference for children in manual workspace order', () => {
+    const docZ = {
+      ...page(
+        documentId('0190a000-0000-7000-8000-000000004001'),
+        'Zebra',
+        ROOT_FOLDER,
+      ),
+      created_at: '2026-01-03T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    }
+    const docA = {
+      ...page(
+        documentId('0190a000-0000-7000-8000-000000004002'),
+        'Alpha',
+        ROOT_FOLDER,
+      ),
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-03T00:00:00Z',
+    }
+    const docM = {
+      ...page(
+        documentId('0190a000-0000-7000-8000-000000004003'),
+        'Middle',
+        ROOT_FOLDER,
+      ),
+      created_at: '2026-01-02T00:00:00Z',
+      updated_at: '2026-01-02T00:00:00Z',
+    }
+
+    const folderNode: ResolvedFolder = {
+      id: '0',
+      blockId: 'folder-view-sort',
+      name: 'Docs',
+      depth: 0,
+      filter: { folder: ROOT_FOLDER },
+      pages: [docZ, docA, docM],
+      children: [],
+    }
+    const collectionNode: ResolvedFolder = {
+      id: '1',
+      blockId: 'collection-view-sort',
+      kind: 'collection',
+      name: 'All',
+      depth: 0,
+      filter: {},
+      collectionFilter: {
+        match: 'all',
+        rules: [{ property: 'title', operator: 'is_not_empty' }],
+      },
+      pages: [docA, docM, docZ],
+      children: [],
+    }
+
+    const rows = buildSidebarRows(
+      [folderNode, collectionNode],
+      null,
+      true,
+      new Set(),
+      false,
+      null,
+      {
+        sortBy: 'manual',
+        sortDir: 'asc',
+        viewSortOf: (node) =>
+          node.blockId === 'folder-view-sort'
+            ? { sortBy: 'name', sortDir: 'asc' }
+            : { sortBy: 'created_at', sortDir: 'desc' },
+      },
+    )
+
+    expect(
+      rows
+        .filter((r) => r.kind === 'page' && !r.fromCollection)
+        .map((r) => (r.kind === 'page' ? r.page.properties?.title : '')),
+    ).toEqual(['Alpha', 'Middle', 'Zebra'])
+
+    expect(
+      rows
+        .filter((r) => r.kind === 'page' && r.fromCollection)
+        .map((r) => (r.kind === 'page' ? r.page.properties?.title : '')),
+    ).toEqual(['Zebra', 'Middle', 'Alpha'])
+
+    expect(rows[0].ancestors).toEqual([])
+    expect(rows[1].ancestors).toEqual(['folder'])
+    expect(rows[4].ancestors).toEqual([])
+    expect(rows[5].ancestors).toEqual(['collection'])
+
+    expect(buildTreeBackdropGradient([])).toBe('')
+    const selfFolderBg = buildTreeBackdropGradient([], 'folder')
+    expect(selfFolderBg).toContain('--sidebar-folder-color')
+    expect(selfFolderBg).toContain('18%')
+    expect(selfFolderBg).not.toContain('--sidebar-collection-color')
+    const selfCollectionBg = buildTreeBackdropGradient([], 'collection')
+    expect(selfCollectionBg).toContain('--sidebar-collection-color')
+    expect(selfCollectionBg).toContain('19%')
+    const folderBg = buildTreeBackdropGradient(['folder'])
+    expect(folderBg).toContain('--sidebar-folder-color')
+    expect(folderBg).toContain('6%')
+    expect(folderBg).not.toContain('--sidebar-collection-color')
+    const nestedChildBg = buildTreeBackdropGradient(['folder', 'folder'])
+    expect(nestedChildBg).toContain('6%')
+    expect(nestedChildBg).not.toContain('9%')
+    expect(nestedChildBg).not.toContain('12%')
+    const nestedHeaderBg = buildTreeBackdropGradient(
+      ['folder', 'folder'],
+      'folder',
+    )
+    expect(nestedHeaderBg).toContain('6%')
+    expect(nestedHeaderBg).toContain('18%')
+    expect(nestedHeaderBg).not.toContain('9%')
+    const overrideBg = buildTreeBackdropGradient(['folder'], 'collection')
+    expect(overrideBg).toContain('--sidebar-folder-color')
+    expect(overrideBg).toContain('--sidebar-collection-color')
+    expect(overrideBg).toContain('19%')
+    const nestedBg = buildTreeBackdropGradient(['folder', 'collection'])
+    expect(nestedBg).toContain('--sidebar-folder-color')
+    expect(nestedBg).toContain('--sidebar-collection-color')
+    expect(nestedBg).toContain('7%')
+  })
+
+  it('unwraps the workspace root by one level and merges stray top-level siblings inside workspace', () => {
+    const rootDoc = page(
+      documentId('0190a000-0000-7000-8000-000000005001'),
+      'Welcome',
+      ROOT_FOLDER,
+    )
+    const nestedDoc = page(
+      documentId('0190a000-0000-7000-8000-000000005002'),
+      'Guide',
+      PUBLIC_FOLDER,
+    )
+    const { folders } = resolveFolderTree(
+      [
+        {
+          id: 'ws',
+          name: '🏠 Workspace',
+          filter: { folder: ROOT_FOLDER },
+          children: [
+            {
+              id: 'res',
+              name: '🌐 Resources',
+              filter: { folder: PUBLIC_FOLDER },
+              children: [],
+            },
+          ],
+        },
+        {
+          id: 'stray-col',
+          kind: 'collection',
+          name: '✨ All Pages',
+          filter: {},
+          collectionFilter: {
+            match: 'all',
+            rules: [{ property: 'title', operator: 'is_not_empty' }],
+          },
+          children: [],
+        },
+      ],
+      [rootDoc, nestedDoc],
+    )
+
+    const rows = buildSidebarRows(
+      folders,
+      'root',
+      true,
+      new Set(['0']),
+      false,
+      null,
+      { sortBy: 'manual', sortDir: 'asc' },
+      SIDEBAR_ENTRY_LIMIT,
+      true,
+    )
+
+    expect(rows.some((r) => r.kind === 'folder' && r.folder.blockId === 'ws')).toBe(
+      false,
+    )
+    expect(rows[0]).toMatchObject({
+      kind: 'new-folder',
+      depth: 0,
+      parentId: 'root',
+      ancestors: [],
+    })
+    expect(rows[1]).toMatchObject({
+      kind: 'page',
+      id: rootDoc.id,
+      depth: 0,
+      folderId: '0',
+      ancestors: [],
+    })
+    expect(rows[2]).toMatchObject({
+      kind: 'folder',
+      id: '0.0',
+      depth: 0,
+      ancestors: [],
+    })
+    expect(rows[3]).toMatchObject({
+      kind: 'page',
+      id: nestedDoc.id,
+      depth: 1,
+      folderId: '0.0',
+      ancestors: ['folder'],
+    })
+    expect(rows[4]).toMatchObject({
+      kind: 'folder',
+      id: '1',
+      depth: 0,
+      ancestors: [],
+    })
+    expect(rows[5]).toMatchObject({
+      kind: 'page',
+      depth: 1,
+      fromCollection: true,
+      ancestors: ['collection'],
+    })
+
+    const byType = buildSidebarRows(
+      folders,
+      null,
+      true,
+      new Set(),
+      false,
+      null,
+      { sortBy: 'type', sortDir: 'asc' },
+      SIDEBAR_ENTRY_LIMIT,
+      true,
+    )
+    const depthZeroKinds = byType
+      .filter((r) => r.depth === 0)
+      .map((r) => (r.kind === 'folder' ? r.folder.blockId : r.id))
+    expect(depthZeroKinds).toEqual(['stray-col', 'res', rootDoc.id])
+  })
+
+  it('collapses all expandable folders and expands one depth level at a time', () => {
+    const d0 = page(
+      documentId('0190a000-0000-7000-8000-000000006001'),
+      'Doc 0',
+      PUBLIC_FOLDER,
+    )
+    const d1 = page(
+      documentId('0190a000-0000-7000-8000-000000006002'),
+      'Doc 1',
+      PUBLIC_ARCHIVE_FOLDER,
+    )
+    const d2 = page(
+      documentId('0190a000-0000-7000-8000-000000006003'),
+      'Doc 2',
+      RESTRICTED_CHILD_FOLDER,
+    )
+    const { folders } = resolveFolderTree(
+      [
+        {
+          id: 'ws',
+          name: '🏠 Workspace',
+          filter: { folder: ROOT_FOLDER },
+          children: [
+            {
+              id: 'lvl0-a',
+              name: 'Projects',
+              filter: { folder: PUBLIC_FOLDER },
+              children: [
+                {
+                  id: 'lvl1-a',
+                  name: 'Backend',
+                  filter: { folder: PUBLIC_ARCHIVE_FOLDER },
+                  children: [
+                    {
+                      id: 'lvl2-a',
+                      name: 'API',
+                      filter: { folder: RESTRICTED_CHILD_FOLDER },
+                      children: [],
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              id: 'lvl0-empty',
+              name: 'Empty',
+              filter: { folder: RESTRICTED_FOLDER },
+              children: [],
+            },
+          ],
+        },
+        {
+          id: 'stray-col',
+          kind: 'collection',
+          name: 'All',
+          filter: {},
+          collectionFilter: {
+            match: 'all',
+            rules: [{ property: 'title', operator: 'is_not_empty' }],
+          },
+          children: [],
+        },
+      ],
+      [d0, d1, d2],
+    )
+
+    const allCollapsed = collapsedIdsForCollapseAll(folders, true)
+    expect(allCollapsed).toEqual(['0.0', '0.0.0', '0.0.0.0', '1'])
+
+    const afterLevel1 = collapsedIdsForExpandNextLevel(
+      folders,
+      allCollapsed,
+      true,
+    )
+    expect(afterLevel1).toEqual(['0.0.0', '0.0.0.0'])
+
+    const afterLevel2 = collapsedIdsForExpandNextLevel(
+      folders,
+      afterLevel1,
+      true,
+    )
+    expect(afterLevel2).toEqual(['0.0.0.0'])
+
+    const afterLevel3 = collapsedIdsForExpandNextLevel(
+      folders,
+      afterLevel2,
+      true,
+    )
+    expect(afterLevel3).toEqual([])
   })
 })

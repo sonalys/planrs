@@ -166,6 +166,7 @@ pub(crate) struct AppState {
     pub(super) awareness_owners: AwarenessOwners,
     pub(super) access: Topics<String, AccessEvent>,
     pub(super) automation_runs: super::automations::AutomationRunCoordinator,
+    pub(crate) cursor_key: planrs_plugins::SecretKey,
 }
 
 impl AppState {
@@ -177,6 +178,7 @@ impl AppState {
             awareness_owners: AwarenessOwners::default(),
             access: Topics::new(64),
             automation_runs: super::automations::AutomationRunCoordinator::default(),
+            cursor_key: planrs_plugins::SecretKey::generate(),
         }
     }
 }

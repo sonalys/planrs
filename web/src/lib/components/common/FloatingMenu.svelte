@@ -159,6 +159,11 @@
       "left" | "right" | "top" | "bottom" | "width" | "height"
     > | null;
 
+    anchorFallbackRect?: Pick<
+      DOMRect,
+      "left" | "right" | "top" | "bottom" | "width" | "height"
+    > | null;
+
     point?: FloatingPoint | null;
 
     placement?: FloatingPlacement;
@@ -213,6 +218,7 @@
     anchor = null,
     anchorSelector,
     anchorRect = null,
+    anchorFallbackRect = null,
     point = null,
     placement = "bottom-start",
     mode = "menu",
@@ -255,9 +261,17 @@
   let isActive = false;
   let openedByNativeToggle = false;
   let readyForFocusClose = false;
+  type AnchorBox = Pick<
+    DOMRect,
+    "left" | "right" | "top" | "bottom" | "width" | "height"
+  >;
+
   let jsPlacement: FloatingPanelHandle | null = null;
   let anchoredElement: HTMLElement | null = null;
+  let markedAnchorElement: HTMLElement | null = null;
   let prevAnchorCssName: string | null = null;
+  let lastAnchorRect: AnchorBox | null = null;
+  let frozenAnchorRect: AnchorBox | null = null;
 
   const isControlled = $derived(open !== undefined);
   const isOpen = $derived(open ?? true);
@@ -298,10 +312,85 @@
     return false;
   }
 
+  function snapshotBox(
+    rect: AnchorBox | null | undefined,
+  ): AnchorBox | null {
+    if (!rect || (rect.width <= 0 && rect.height <= 0)) return null;
+    return {
+      left: rect.left,
+      right: rect.right,
+      top: rect.top,
+      bottom: rect.bottom,
+      width: rect.width,
+      height: rect.height,
+    };
+  }
+
+  function readVisibleAnchorBox(el: HTMLElement | null): AnchorBox | null {
+    if (!el || !el.isConnected) return null;
+    if (
+      typeof getComputedStyle === "function" &&
+      getComputedStyle(el).display === "none"
+    ) {
+      return null;
+    }
+    return snapshotBox(el.getBoundingClientRect());
+  }
+
+  function isAnchorMissingOrHidden(
+    el: HTMLElement | null,
+    hadVisibleBox: boolean,
+  ): boolean {
+    if (!el || !el.isConnected) return true;
+    if (
+      typeof getComputedStyle === "function" &&
+      getComputedStyle(el).display === "none"
+    ) {
+      return true;
+    }
+    if (hadVisibleBox) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 && rect.height <= 0) return true;
+    }
+    return false;
+  }
+
+  function markAnchorOpen(el: HTMLElement | null): void {
+    if (markedAnchorElement === el) return;
+    if (markedAnchorElement) {
+      delete markedAnchorElement.dataset.floatingAnchorOpen;
+      markedAnchorElement = null;
+    }
+    if (el && el.isConnected) {
+      el.dataset.floatingAnchorOpen = "";
+      markedAnchorElement = el;
+    }
+  }
+
+  function releaseMarkedAnchor(): void {
+    if (markedAnchorElement) {
+      delete markedAnchorElement.dataset.floatingAnchorOpen;
+      markedAnchorElement = null;
+    }
+  }
+
   function isCssAnchored(): boolean {
-    if (!usePopover || !supportsAnchor() || bounds || anchorRect) return false;
+    if (
+      !usePopover ||
+      !supportsAnchor() ||
+      bounds ||
+      anchorRect ||
+      frozenAnchorRect
+    ) {
+      return false;
+    }
     const anchorEl = resolveAnchorElement();
-    if (anchorEl) return !hasTransformAncestor(anchorEl);
+    if (anchorEl) {
+      if (isAnchorMissingOrHidden(anchorEl, lastAnchorRect !== null)) {
+        return false;
+      }
+      return !hasTransformAncestor(anchorEl);
+    }
     if (point) return !hasTransformAncestor(pointAnchorEl);
     return false;
   }
@@ -367,7 +456,9 @@
 
   function showNativePopover(): void {
     if (!usePopover || !menuEl || isNativePopoverOpen()) return;
-    const source = resolveAnchorElement() ?? pointAnchorEl ?? undefined;
+    const source = frozenAnchorRect
+      ? undefined
+      : (resolveAnchorElement() ?? pointAnchorEl ?? undefined);
     try {
       (
         menuEl as HTMLDivElement & {
@@ -473,6 +564,21 @@
     jsPlacement = null;
     if (!menuEl) return;
 
+    if (frozenAnchorRect) {
+      const pinned = frozenAnchorRect;
+      jsPlacement = positionFloatingRect(menuEl, () => pinned, {
+        width,
+        minWidth,
+        placement,
+        gap,
+        margin,
+        avoidTopbar,
+        bounds,
+        sync: true,
+      });
+      return;
+    }
+
     const anchorEl = resolveAnchorElement();
     if (anchorEl) {
       jsPlacement = positionFloatingPanel(menuEl, resolveAnchorElement, {
@@ -508,6 +614,17 @@
         sync: true,
       });
     }
+  }
+
+  function pinToLastAnchorRect(): void {
+    if (!menuEl || frozenAnchorRect || !lastAnchorRect) return;
+    frozenAnchorRect = { ...lastAnchorRect };
+    releaseAnchorName();
+    releaseMarkedAnchor();
+    menuEl.dataset.floatingAnchored = "js";
+    delete menuEl.dataset.floatingWidth;
+    menuEl.style.removeProperty("position-anchor");
+    setupJsPositioning();
   }
 
   $effect(() => {
@@ -552,22 +669,87 @@
       isActive = false;
       openedByNativeToggle = false;
       readyForFocusClose = false;
+      lastAnchorRect = null;
+      frozenAnchorRect = null;
       popFromStack();
       jsPlacement?.destroy();
       jsPlacement = null;
       releaseAnchorName();
+      releaseMarkedAnchor();
       hideNativePopover();
       return;
     }
 
     isActive = true;
     readyForFocusClose = false;
+    frozenAnchorRect = null;
+    const initialAnchorEl = untrack(() => resolveAnchorElement());
+    markAnchorOpen(initialAnchorEl);
+    lastAnchorRect =
+      readVisibleAnchorBox(initialAnchorEl) ?? snapshotBox(anchorFallbackRect);
+    if (
+      initialAnchorEl &&
+      isAnchorMissingOrHidden(initialAnchorEl, lastAnchorRect !== null) &&
+      lastAnchorRect
+    ) {
+      frozenAnchorRect = { ...lastAnchorRect };
+    }
     if (!openMenuStack.includes(stackToken)) {
       openMenuStack.push(stackToken);
     }
     let cancelled = false;
     let pendingSecondaryOpen: (() => void) | null = null;
     const cssAnchored = untrack(() => prepareCssAnchor());
+
+    const syncAnchorAvailability = () => {
+      if (!isActive || frozenAnchorRect || !initialAnchorEl) return;
+      if (isAnchorMissingOrHidden(initialAnchorEl, lastAnchorRect !== null)) {
+        pinToLastAnchorRect();
+        return;
+      }
+      const nextBox = readVisibleAnchorBox(initialAnchorEl);
+      if (nextBox) {
+        lastAnchorRect = nextBox;
+      }
+    };
+
+    const anchorResizeObserver =
+      initialAnchorEl && typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(syncAnchorAvailability)
+        : null;
+    if (anchorResizeObserver && initialAnchorEl) {
+      anchorResizeObserver.observe(initialAnchorEl);
+    }
+
+    const anchorMutationObserver =
+      initialAnchorEl && typeof MutationObserver !== "undefined"
+        ? new MutationObserver(syncAnchorAvailability)
+        : null;
+    if (anchorMutationObserver && initialAnchorEl) {
+      const rootNode = initialAnchorEl.ownerDocument?.body;
+      if (rootNode) {
+        anchorMutationObserver.observe(rootNode, {
+          childList: true,
+          subtree: true,
+        });
+      }
+      let cursor: HTMLElement | null = initialAnchorEl;
+      while (cursor && cursor !== initialAnchorEl.ownerDocument?.documentElement) {
+        anchorMutationObserver.observe(cursor, {
+          attributes: true,
+          attributeFilter: ["style", "class", "hidden"],
+        });
+        cursor = cursor.parentElement;
+      }
+    }
+
+    const onViewportChange = () => {
+      syncAnchorAvailability();
+    };
+    if (initialAnchorEl) {
+      window.addEventListener("scroll", onViewportChange, true);
+      window.addEventListener("resize", onViewportChange);
+    }
 
     const finishOpen = () => {
       if (cancelled || !isActive) return;
@@ -674,7 +856,15 @@
       }
       isActive = false;
       readyForFocusClose = false;
+      lastAnchorRect = null;
+      frozenAnchorRect = null;
       popFromStack();
+      anchorResizeObserver?.disconnect();
+      anchorMutationObserver?.disconnect();
+      if (initialAnchorEl) {
+        window.removeEventListener("scroll", onViewportChange, true);
+        window.removeEventListener("resize", onViewportChange);
+      }
       window.removeEventListener("pointerdown", onPointerDown, true);
       el.removeEventListener("keydown", handleKeydown);
       window.removeEventListener("keydown", onWindowKeydown, true);
@@ -682,16 +872,20 @@
       jsPlacement?.destroy();
       jsPlacement = null;
       releaseAnchorName();
+      releaseMarkedAnchor();
       hideNativePopover();
     };
   });
 
   onDestroy(() => {
     isActive = false;
+    lastAnchorRect = null;
+    frozenAnchorRect = null;
     popFromStack();
     jsPlacement?.destroy();
     jsPlacement = null;
     releaseAnchorName();
+    releaseMarkedAnchor();
     hideNativePopover();
   });
 

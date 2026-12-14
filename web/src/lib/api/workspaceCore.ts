@@ -34,13 +34,22 @@ import type {
   AccessRelation,
   BlobKindFilter,
   DocumentActivity,
+  DocumentGroupBy,
+  DocumentQueryOptions,
+  DocumentSortBy,
   DocumentSummary,
   GroupSummary,
   Page,
+  SortDirection,
   UploadedBlobItem,
   UploadedBlobRecord,
   UserActivityEntry,
+  UserFavorite,
+  UserFavoriteInput,
+  UserFavoriteTargetType,
   UserSummary,
+  UserViewPreference,
+  ViewMode,
 } from '@/lib/models/types'
 import { MEMBER_GROUP, sortGroups } from '@/lib/models/workspace/users'
 import type { UpdateAppearancePayload } from './themes'
@@ -1247,6 +1256,186 @@ export async function workspaceCorePruneCaches(options: {
       deletedUserIds: options.deletedUserIds
         ? [...options.deletedUserIds]
         : null,
+    },
+    true,
+  )
+  throwIfErrors(result)
+}
+
+interface LocalUserFavorite {
+  targetType: string
+  targetId: string
+  position: number
+}
+
+interface LocalUserViewPreference {
+  scopeKey: string
+  viewMode: string
+  sortBy: string
+  sortDir: string
+  groupBy: string
+}
+
+function fromLocalFavorite(entry: LocalUserFavorite): UserFavorite {
+  return {
+    target_type: entry.targetType as UserFavoriteTargetType,
+    target_id: entry.targetId,
+    position: entry.position,
+  }
+}
+
+function fromLocalViewPreference(
+  entry: LocalUserViewPreference,
+): UserViewPreference {
+  return {
+    scope_key: entry.scopeKey,
+    view_mode: entry.viewMode as ViewMode,
+    sort_by: entry.sortBy as DocumentSortBy,
+    sort_dir: entry.sortDir as SortDirection,
+    group_by: entry.groupBy as DocumentGroupBy,
+  }
+}
+
+export async function workspaceCoreQueryDocuments(
+  options: DocumentQueryOptions,
+): Promise<Page<DocumentSummary>> {
+  const result = await executeWorkspaceCore<{
+    queryDocuments: LocalDocumentPage
+  }>(
+    `query QueryDocuments(
+      $folder: String
+      $filterRulesJson: String
+      $sortBy: String
+      $sortDir: String
+      $groupBy: String
+      $cursor: String
+      $limit: Int
+    ) {
+      queryDocuments(
+        folder: $folder
+        filterRulesJson: $filterRulesJson
+        sortBy: $sortBy
+        sortDir: $sortDir
+        groupBy: $groupBy
+        cursor: $cursor
+        limit: $limit
+      ) {
+        items { ${LOCAL_DOCUMENT_FIELDS} }
+        nextCursor
+      }
+    }`,
+    {
+      folder: options.folder ?? null,
+      filterRulesJson: options.filter ? JSON.stringify(options.filter) : null,
+      sortBy: options.sortBy ?? null,
+      sortDir: options.sortDir ?? null,
+      groupBy: options.groupBy ?? null,
+      cursor: options.cursor ?? null,
+      limit: options.limit ?? null,
+    },
+  )
+  throwIfErrors(result)
+  const page = result.data?.queryDocuments
+  return {
+    items: (page?.items ?? []).map(fromLocalDocument),
+    next_cursor: page?.nextCursor ?? null,
+  }
+}
+
+export async function workspaceCoreMyFavorites(): Promise<UserFavorite[]> {
+  const result = await executeWorkspaceCore<{
+    myFavorites: LocalUserFavorite[]
+  }>(`query MyFavorites { myFavorites { targetType targetId position } }`)
+  throwIfErrors(result)
+  return (result.data?.myFavorites ?? []).map(fromLocalFavorite)
+}
+
+export async function workspaceCoreSetMyFavorites(
+  items: readonly UserFavoriteInput[],
+): Promise<UserFavorite[]> {
+  const result = await executeWorkspaceCore<{
+    setMyFavorites: LocalUserFavorite[]
+  }>(
+    `mutation SetMyFavorites($items: [UserFavoriteInput!]!) {
+      setMyFavorites(items: $items) { targetType targetId position }
+    }`,
+    {
+      items: items.map((item) => ({
+        targetType: item.target_type,
+        targetId: item.target_id,
+      })),
+    },
+    true,
+  )
+  throwIfErrors(result)
+  return (result.data?.setMyFavorites ?? []).map(fromLocalFavorite)
+}
+
+export async function workspaceCoreMyViewPreferences(): Promise<
+  UserViewPreference[]
+> {
+  const result = await executeWorkspaceCore<{
+    myViewPreferences: LocalUserViewPreference[]
+  }>(
+    `query MyViewPreferences {
+      myViewPreferences { scopeKey viewMode sortBy sortDir groupBy }
+    }`,
+  )
+  throwIfErrors(result)
+  return (result.data?.myViewPreferences ?? []).map(fromLocalViewPreference)
+}
+
+export async function workspaceCoreSetMyViewPreference(
+  input: UserViewPreference,
+): Promise<UserViewPreference> {
+  const result = await executeWorkspaceCore<{
+    setMyViewPreference: LocalUserViewPreference
+  }>(
+    `mutation SetMyViewPreference($input: UserViewPreferenceInput!) {
+      setMyViewPreference(input: $input) {
+        scopeKey
+        viewMode
+        sortBy
+        sortDir
+        groupBy
+      }
+    }`,
+    {
+      input: {
+        scopeKey: input.scope_key,
+        viewMode: input.view_mode,
+        sortBy: input.sort_by,
+        sortDir: input.sort_dir,
+        groupBy: input.group_by,
+      },
+    },
+    true,
+  )
+  throwIfErrors(result)
+  const saved = result.data?.setMyViewPreference
+  if (!saved) {
+    throw new Error('The workspace core returned no view preference.')
+  }
+  return fromLocalViewPreference(saved)
+}
+
+export async function workspaceCoreReplaceMyViewPreferences(
+  items: readonly UserViewPreference[],
+): Promise<void> {
+  const result = await executeWorkspaceCore<{
+    replaceMyViewPreferences: boolean
+  }>(
+    `mutation ReplaceMyViewPreferences($items: [UserViewPreferenceInput!]!) {
+      replaceMyViewPreferences(items: $items)
+    }`,
+    {
+      items: items.map((item) => ({
+        scopeKey: item.scope_key,
+        viewMode: item.view_mode,
+        sortBy: item.sort_by,
+        sortDir: item.sort_dir,
+        groupBy: item.group_by,
+      })),
     },
     true,
   )

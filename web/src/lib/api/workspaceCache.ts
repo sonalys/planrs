@@ -15,6 +15,7 @@ import type {
   AccessGrant,
   AccessRelation,
   DocumentActivity,
+  DocumentQueryOptions,
   DocumentSummary,
   GroupSummary,
   HistoryEvent,
@@ -23,8 +24,11 @@ import type {
   UploadedBlobsQueryOptions,
   UserActivityEntry,
   UserCommentEntry,
+  UserFavorite,
+  UserFavoriteInput,
   UserMentionEntry,
   UserSummary,
+  UserViewPreference,
 } from '@/lib/models/types'
 import { queueBlobReference } from './blobQueue'
 import { MAX_ANCESTORS } from './documentAccess'
@@ -35,8 +39,10 @@ import {
   listQueuedBlobUploads,
   queueAppearancePatch,
   queueDocumentMutation,
+  queueFavorites,
   queuePropertyPatch,
   queueTrashMutation,
+  queueViewPreference,
   readCachedState,
   readCommentedDocuments,
   readJson,
@@ -65,8 +71,13 @@ import {
   workspaceCoreFolderRelations,
   workspaceCoreGroups,
   workspaceCoreMyAppearance,
+  workspaceCoreMyFavorites,
+  workspaceCoreMyViewPreferences,
   workspaceCorePluginCatalog,
+  workspaceCoreQueryDocuments,
   workspaceCoreRelations,
+  workspaceCoreSetMyFavorites,
+  workspaceCoreSetMyViewPreference,
   workspaceCoreThemeCatalog,
   workspaceCoreUpdateDocumentProperties,
   workspaceCoreUpdateMyAppearance,
@@ -213,6 +224,11 @@ export interface WorkspaceSocket {
   documentAutomations(id: DocumentId): Promise<AutomationServerStatus[]>
 
   addBlobReference(blobId: DocumentId, documentId: DocumentId): Promise<void>
+  queryDocuments(options: DocumentQueryOptions): Promise<Page<DocumentSummary>>
+  myFavorites(): Promise<UserFavorite[]>
+  setMyFavorites(items: readonly UserFavoriteInput[]): Promise<UserFavorite[]>
+  myViewPreferences(): Promise<UserViewPreference[]>
+  setMyViewPreference(input: UserViewPreference): Promise<UserViewPreference>
 }
 
 export function compactFilter(filter: DocumentFilter): Record<string, string> {
@@ -1094,6 +1110,55 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     await workspaceCoreAddBlobReference(blobId, documentId).catch(
       () => undefined,
     )
+  }
+
+  async queryDocuments(
+    options: DocumentQueryOptions,
+  ): Promise<Page<DocumentSummary>> {
+    await seedWorkspaceCore(cachedDocuments(), cachedRelations())
+    return workspaceCoreQueryDocuments(options)
+  }
+
+  async myFavorites(): Promise<UserFavorite[]> {
+    try {
+      return await workspaceCoreMyFavorites()
+    } catch {
+      return []
+    }
+  }
+
+  async setMyFavorites(
+    items: readonly UserFavoriteInput[],
+  ): Promise<UserFavorite[]> {
+    queueFavorites(items)
+    try {
+      return await workspaceCoreSetMyFavorites(items)
+    } catch {
+      return items.map((item, position) => ({
+        target_type: item.target_type,
+        target_id: item.target_id,
+        position,
+      }))
+    }
+  }
+
+  async myViewPreferences(): Promise<UserViewPreference[]> {
+    try {
+      return await workspaceCoreMyViewPreferences()
+    } catch {
+      return []
+    }
+  }
+
+  async setMyViewPreference(
+    input: UserViewPreference,
+  ): Promise<UserViewPreference> {
+    queueViewPreference(input)
+    try {
+      return await workspaceCoreSetMyViewPreference(input)
+    } catch {
+      return { ...input }
+    }
   }
 }
 

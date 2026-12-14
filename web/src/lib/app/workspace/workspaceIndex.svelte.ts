@@ -16,11 +16,13 @@ import { readIndex, seedIndex } from '@/lib/collab/indexDocument'
 import { INDEX_CONTENT_TYPE } from '@/lib/models/documentShapes'
 import {
   findFolderById,
+  findNodeByBlockId,
   firstFolderWithFilter,
   firstPageInTree,
   type ResolvedFolder,
   resolveFolderTree,
 } from '@/lib/models/workspace/folders'
+import { parseCollectionFilterGroup } from '@/lib/models/workspace/collectionRules'
 import {
   type DocumentId,
   isDocumentId,
@@ -72,28 +74,51 @@ function cachedNodesUsable(value: unknown): value is IndexNode[] {
     Array.isArray(value) &&
     value.every((node: unknown) => {
       if (!node || typeof node !== 'object') return false
-      const { id, name, filter, children } = node as Record<string, unknown>
-      return (
-        typeof id === 'string' &&
-        id !== '' &&
-        typeof name === 'string' &&
-        name.trim() !== '' &&
-        Boolean(filter) &&
-        typeof filter === 'object' &&
-        !Array.isArray(filter) &&
-        (children === undefined || cachedNodesUsable(children))
-      )
+      const { id, name, filter, children, kind, collectionFilter } =
+        node as Record<string, unknown>
+      if (
+        typeof id !== 'string' ||
+        id === '' ||
+        typeof name !== 'string' ||
+        name.trim() === '' ||
+        !filter ||
+        typeof filter !== 'object' ||
+        Array.isArray(filter)
+      ) {
+        return false
+      }
+      if (kind !== undefined && kind !== 'folder' && kind !== 'collection') {
+        return false
+      }
+      if (kind === 'collection') {
+        return parseCollectionFilterGroup(collectionFilter) !== null
+      }
+      return children === undefined || cachedNodesUsable(children)
     })
   )
 }
 
 function normalizeCachedNodes(nodes: IndexNode[]): IndexNode[] {
-  return nodes.map((node) => ({
-    id: node.id,
-    name: node.name,
-    filter: node.filter,
-    ...(node.children ? { children: normalizeCachedNodes(node.children) } : {}),
-  }))
+  return nodes.map((node) => {
+    if (node.kind === 'collection') {
+      const parsed = parseCollectionFilterGroup(node.collectionFilter)
+      return {
+        id: node.id,
+        name: node.name,
+        kind: 'collection' as const,
+        filter: {},
+        collectionFilter: parsed ?? { match: 'all', rules: [] },
+      }
+    }
+    return {
+      id: node.id,
+      name: node.name,
+      filter: node.filter,
+      ...(node.children
+        ? { children: normalizeCachedNodes(node.children) }
+        : {}),
+    }
+  })
 }
 
 function cachedIndexTree(): IndexTree | null {
@@ -112,7 +137,6 @@ class WorkspaceIndexState {
   indexTitle = $state('planrs')
   indexError = $state('')
   indexReady = $state(false)
-
   indexMissing = $state(false)
   indexTree = $state<IndexTree>(cachedIndexTree() ?? emptyIndexTree())
   indexSocket: DocumentSocket | null = null
@@ -189,6 +213,7 @@ async function ensureIndexDocumentOnline(): Promise<{
     }
     return { id: primary.id, created: false, pageCount: 0 }
   }
+
   const cachedIndex = readJson<string | null>('indexId', null)
   if (cachedIndex && !connectionState.networkOnline) {
     documentsState.pageTitles = {
@@ -406,7 +431,8 @@ export async function cleanupOrphanedPages(
       try {
         await workspace.deleteDocument(page.id)
         deleted.push(page.id)
-      } catch {}
+      } catch {
+      }
     }
     if (deleted.length === 0) return
     const deletedSet = new Set(deleted)
@@ -447,6 +473,11 @@ export async function resolvePageTree(refetch = false): Promise<void> {
   workspaceIndexState.treeResolving = true
   workspaceIndexState.treeError = ''
   try {
+    const prevSelectedFolder = findFolderById(
+      workspaceIndexState.pageTree,
+      routingState.selectedFolderId,
+    )
+    const prevBlockId = prevSelectedFolder?.blockId ?? null
     const all = await syncDocuments(refetch)
     if (token !== treeResolveToken) return
     const {
@@ -476,13 +507,28 @@ export async function resolvePageTree(refetch = false): Promise<void> {
         return
       }
     }
-    if (
-      !routingState.profileUserId &&
-      !findFolderById(folders, routingState.selectedFolderId)
-    ) {
+    const keptFolder = prevBlockId
+      ? findNodeByBlockId(folders, prevBlockId)
+      : findFolderById(folders, routingState.selectedFolderId)
+    if (keptFolder) {
+      routingState.selectedFolderId = keptFolder.id
+    } else if (!routingState.profileUserId) {
       routingState.selectedFolderId = firstFolderWithFilter(folders)?.id ?? null
+      if (prevBlockId && !routingState.selectedId) {
+        const hash = currentRouteHash()
+        if (location.hash !== hash) {
+          window.history.replaceState(null, '', hash)
+        }
+        routingState.lastAppliedHash = hash
+        if (!settingsState.settingsOpen) cacheRoute(hash)
+      }
     }
-    if (!routingState.selectedId && !routingState.profileUserId) {
+    if (
+      !routingState.selectedId &&
+      !routingState.profileUserId &&
+      !keptFolder &&
+      !prevBlockId
+    ) {
       const first = firstPageInTree(folders)
       if (first) {
         routingState.selectedFolderId =

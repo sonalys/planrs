@@ -6,6 +6,7 @@ pub mod blobs;
 #[cfg(feature = "graphql")]
 pub mod graphql;
 mod ids;
+pub mod query;
 pub use blobs::{
     BlobKindFilter, DEFAULT_UPLOADED_BLOBS_LIMIT, MAX_BLOB_SEARCH_CHARS, MAX_BLOB_SEARCH_TOKENS,
     MAX_UPLOADED_BLOBS_LIMIT, UploadedBlobSummary, UploadedBlobsQuery, clamp_blob_limit,
@@ -13,6 +14,16 @@ pub use blobs::{
     parse_blob_search_tokens,
 };
 pub use ids::{DocumentId, InvitationId, ObjectId, PageSectionId, SubjectId, UserId};
+pub use query::{
+    CollectionFilterGroup, CollectionFilterOperator, CollectionFilterRule, CollectionMatchMode,
+    DocumentGroupBy, DocumentQuery, DocumentQueryCursor, DocumentSortBy,
+    INTERNAL_NON_CUSTOM_PROPERTY_KEYS, MAX_COLLECTION_RULES, MAX_FILTER_PROPERTY_LEN,
+    MAX_FILTER_VALUE_LEN, MAX_USER_FAVORITES, MAX_USER_PREF_KEY_LEN, MAX_USER_VIEW_PREFERENCES,
+    ProjectedProperty, QueryOrdering, SortDirection, TimestampRuleTarget, UserFavoriteRecord,
+    UserViewPreferenceRecord, ViewMode, clamp_query_limit, compare_documents, cursor_for_document,
+    document_name_group, is_after_cursor, is_standalone_workspace_page, matches_collection_filter,
+    normalize_sort_name, parse_timestamp_rule_bounds, project_property_value, validate_favorites,
+};
 
 pub const CONTRACT_VERSION: u32 = 1;
 
@@ -117,6 +128,10 @@ pub trait WorkspaceBackend: Send + Sync {
     async fn documents(
         &self,
         query: DocumentsQuery,
+    ) -> Result<Page<DocumentSummary>, WorkspaceError>;
+    async fn query_documents(
+        &self,
+        query: DocumentQuery,
     ) -> Result<Page<DocumentSummary>, WorkspaceError>;
     async fn document(&self, id: DocumentId) -> Result<Option<DocumentSummary>, WorkspaceError>;
     async fn relations(&self) -> Result<Vec<AccessRelation>, WorkspaceError>;

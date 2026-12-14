@@ -16,8 +16,10 @@ pub use planrs_api::graphql::{
     AccessRelation, ActivityPerson, DirectoryUser, Document, DocumentActivity,
     DocumentAutomationStatus, DocumentPage, GroupSummary, PluginCatalog, ThemeCatalog,
     UploadedBlob, UploadedBlobPage, UserActivityEntry, UserActivityPage, UserAppearance,
+    UserFavorite, UserFavoriteInput, UserViewPreference, UserViewPreferenceInput,
 };
 pub use schema::{Context, Mutation, Query, schema_sdl};
+
 pub(crate) const SNAPSHOT_VERSION: u32 = 5;
 
 #[derive(Clone, Debug, GraphQLInputObject, Serialize, Deserialize)]
@@ -39,6 +41,7 @@ pub struct RelationInput {
     pub object_id: String,
     pub relation: String,
 }
+
 #[derive(Clone, Debug, GraphQLInputObject, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UploadedBlobInput {
@@ -52,6 +55,7 @@ pub struct UploadedBlobInput {
     pub width: Option<i32>,
     pub height: Option<i32>,
 }
+
 #[derive(Clone, Debug, GraphQLObject)]
 pub struct LocalUploadedBlobMeta {
     pub id: String,
@@ -77,6 +81,7 @@ pub struct GroupSummaryInput {
     pub name: String,
     pub builtin: bool,
 }
+
 pub struct LocalGraphql {
     database: Arc<Mutex<LocalDatabase>>,
 }

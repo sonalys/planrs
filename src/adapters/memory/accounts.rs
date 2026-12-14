@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use tokio::sync::Mutex;
@@ -9,7 +9,8 @@ use crate::{
     ports::repository::{
         GroupDeletion, GroupSummary, Invitation, InvitationId, InvitationRepository,
         OnboardingRepository, RepositoryError, RepositoryResult, SessionRepository, SubjectId,
-        User, UserId, UserProfile, UserRepository, UserSummary, normalize_groups,
+        User, UserFavoriteRecord, UserId, UserProfile, UserRepository, UserSummary,
+        UserViewPreferenceRecord, normalize_groups,
     },
 };
 
@@ -18,6 +19,8 @@ pub struct InMemoryUserRepository {
     groups: std::sync::Mutex<BTreeSet<String>>,
     deleted: std::sync::Mutex<HashSet<UserId>>,
     identities: std::sync::Mutex<HashMap<(String, String), UserId>>,
+    favorites: std::sync::Mutex<HashMap<UserId, Vec<UserFavoriteRecord>>>,
+    view_preferences: std::sync::Mutex<HashMap<UserId, BTreeMap<String, UserViewPreferenceRecord>>>,
     pub(super) relations: RelationStore,
 }
 
@@ -28,9 +31,12 @@ impl InMemoryUserRepository {
             groups: std::sync::Mutex::new(BTreeSet::new()),
             deleted: std::sync::Mutex::new(HashSet::new()),
             identities: std::sync::Mutex::new(HashMap::new()),
+            favorites: std::sync::Mutex::new(HashMap::new()),
+            view_preferences: std::sync::Mutex::new(HashMap::new()),
             relations: RelationStore::default(),
         }
     }
+
     pub fn set_password_hash(&self, id: UserId, password_hash: &str) {
         if let Some(user) = self
             .users
@@ -49,6 +55,7 @@ impl Default for InMemoryUserRepository {
         Self::new()
     }
 }
+
 fn admin_grant_key() -> (String, String, String) {
     (
         SubjectId::group(ADMIN_GROUP).to_string(),
@@ -60,6 +67,7 @@ fn admin_grant_key() -> (String, String, String) {
 fn has_admin(groups: &[String]) -> bool {
     groups.iter().any(|group| group == ADMIN_GROUP)
 }
+
 fn another_administrator_remains(users: &[User], deleted: &HashSet<UserId>, id: UserId) -> bool {
     users
         .iter()
@@ -298,6 +306,60 @@ impl UserRepository for InMemoryUserRepository {
         identities.insert(key, user.id);
         Ok(())
     }
+
+    async fn list_user_favorites(
+        &self,
+        user_id: UserId,
+    ) -> RepositoryResult<Vec<UserFavoriteRecord>> {
+        Ok(self
+            .favorites
+            .lock()
+            .unwrap()
+            .get(&user_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn replace_user_favorites(
+        &self,
+        user_id: UserId,
+        favorites: &[UserFavoriteRecord],
+    ) -> RepositoryResult<Vec<UserFavoriteRecord>> {
+        let next = favorites.to_vec();
+        self.favorites.lock().unwrap().insert(user_id, next.clone());
+        Ok(next)
+    }
+
+    async fn list_user_view_preferences(
+        &self,
+        user_id: UserId,
+    ) -> RepositoryResult<Vec<UserViewPreferenceRecord>> {
+        Ok(self
+            .view_preferences
+            .lock()
+            .unwrap()
+            .get(&user_id)
+            .map_or_default(|map| map.values().cloned().collect()))
+    }
+
+    async fn set_user_view_preference(
+        &self,
+        user_id: UserId,
+        preference: &UserViewPreferenceRecord,
+    ) -> RepositoryResult<UserViewPreferenceRecord> {
+        let mut guard = self.view_preferences.lock().unwrap();
+        let map = guard.entry(user_id).or_default();
+        if !map.contains_key(&preference.scope_key)
+            && map.len() >= planrs_api::MAX_USER_VIEW_PREFERENCES
+        {
+            return Err(RepositoryError::InvalidCommand(format!(
+                "At most {} view preferences may be saved",
+                planrs_api::MAX_USER_VIEW_PREFERENCES
+            )));
+        }
+        map.insert(preference.scope_key.clone(), preference.clone());
+        Ok(preference.clone())
+    }
 }
 
 pub struct InMemoryOnboardingRepository {
@@ -310,6 +372,7 @@ impl InMemoryOnboardingRepository {
     pub fn new() -> Self {
         Self::with_users(std::sync::Arc::new(InMemoryUserRepository::new()))
     }
+
     pub fn with_users(users: std::sync::Arc<dyn UserRepository>) -> Self {
         Self {
             users,
@@ -500,6 +563,7 @@ impl InMemorySessionRepository {
             users: Some(users),
         }
     }
+
     pub async fn set_session_expiry(&self, token_hash: &str, expires_at: DateTime<Utc>) -> bool {
         match self.sessions.lock().await.get_mut(token_hash) {
             Some(session) => {
@@ -509,6 +573,7 @@ impl InMemorySessionRepository {
             None => false,
         }
     }
+
     fn users(&self) -> RepositoryResult<&InMemoryUserRepository> {
         self.users.as_deref().ok_or_else(|| {
             rejected("InMemorySessionRepository needs `with_users` to resolve a session's user")

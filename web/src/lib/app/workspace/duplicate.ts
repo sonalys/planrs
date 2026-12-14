@@ -6,11 +6,17 @@ import { planDeepClone } from '@/lib/collab/deepClone'
 import {
   copyFolderFilter,
   findFolderById,
+  findWorkspaceRootFolder,
   type ResolvedFolder,
   topLevelFolderIds,
 } from '@/lib/models/workspace/folders'
 import { type DocumentId, newDocumentId } from '@/lib/models/ids'
-import { newFolderBlock } from '@/lib/models/workspace/indexTree'
+import { defaultCollectionFilter } from '@/lib/models/workspace/collectionRules'
+import {
+  isCollectionNode,
+  newCollectionBlock,
+  newFolderBlock,
+} from '@/lib/models/workspace/indexTree'
 import { tableInsideCellValues } from '@/lib/models/page/tableView'
 import {
   canCreateFolderKey,
@@ -162,6 +168,16 @@ async function cloneFolderSubtree(
   name: string,
   added: NewFolder[],
 ): Promise<boolean> {
+  if (isCollectionNode(source)) {
+    const filter = structuredClone(
+      source.collectionFilter ?? defaultCollectionFilter(),
+    )
+    added.push({
+      block: newCollectionBlock(name, filter),
+      parent: parent.blockId,
+    })
+    return true
+  }
   const block = newFolderBlock(parent.filter, name)
   added.push({ block, parent: parent.blockId })
   let imagesShared = true
@@ -201,7 +217,7 @@ export async function duplicateFolders(folderIds: string[]): Promise<void> {
         : ''
       const parentFolder = parentPath
         ? findFolderById(workspaceIndexState.pageTree, parentPath)
-        : null
+        : findWorkspaceRootFolder(workspaceIndexState.pageTree)
       const parent = parentFolder?.blockId
         ? { blockId: parentFolder.blockId, filter: parentFolder.filter }
         : { blockId: null, filter: {} }

@@ -334,13 +334,43 @@ export function positionFloatingPanel(
     width: options.width ?? 'panel',
     ...options,
   }
+  let lastValidRect: Pick<
+    DOMRect,
+    'left' | 'right' | 'top' | 'bottom' | 'width' | 'height'
+  > | null = null
   return createPositionedTracker(
     node,
     () => {
       const anchor = getAnchor()
-      if (!anchor) return null
+      if (!anchor || !anchor.isConnected) {
+        return lastValidRect ? { rect: lastValidRect, element: null } : null
+      }
+      if (
+        typeof getComputedStyle === 'function' &&
+        getComputedStyle(anchor).display === 'none'
+      ) {
+        return lastValidRect ? { rect: lastValidRect, element: null } : null
+      }
+      const rect = anchor.getBoundingClientRect()
+      if (rect.width > 0 || rect.height > 0) {
+        lastValidRect = {
+          left: rect.left,
+          right: rect.right,
+          top: rect.top,
+          bottom: rect.bottom,
+          width: rect.width,
+          height: rect.height,
+        }
+        return {
+          rect: lastValidRect,
+          element: anchor,
+        }
+      }
+      if (lastValidRect) {
+        return { rect: lastValidRect, element: null }
+      }
       return {
-        rect: anchor.getBoundingClientRect(),
+        rect,
         element: anchor,
       }
     },

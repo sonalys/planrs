@@ -63,6 +63,7 @@ describe('settings routes', () => {
     expect(parseRoute('#/settings/members')?.settingsTab).toBe('users')
     expect(parseRoute('#/settings/unknown')).toBeNull()
   })
+
   it('round-trips Plugins sub-tabs, installed plugin detail by UUID, inline settings, and rejects malformed subpaths', () => {
     const hcId = '0190a000-0000-7000-8000-000000000010'
     expect(settingsRouteHash('plugins', { tab: 'installed' })).toBe(
@@ -136,6 +137,7 @@ describe('settings routes', () => {
     expect(parseRoute(`#/settings/plugins/installed/${hcId}/other`)).toBeNull()
     expect(parseRoute('#/settings/user/extra')).toBeNull()
   })
+
   it('round-trips plugin install and update review screens and rejects malformed paths', () => {
     const weatherId = '0190a000-0000-7000-8000-000000000020'
     expect(
@@ -214,9 +216,11 @@ describe('settings routes', () => {
     ).toBeNull()
   })
 })
+
 describe('page routes', () => {
   const pageId = documentId('0190a000-0000-7000-8000-000000000001')
   const blockId = '01a227b5-461d-77a3-b84a-5dd3e2d44f24'
+
   it('emits flat page and explicit /b/<block-id> routes without a folder prefix', () => {
     const pageOnly = routeHash(WORKSPACE_FOLDER_KEY, pageId)
     expect(pageOnly).toBe(`#/p/${pageId}`)
@@ -233,6 +237,7 @@ describe('page routes', () => {
       pageId,
       focus: blockId,
     })
+
     expect(routeHash(WORKSPACE_FOLDER_KEY, pageId, 'title')).toBe(
       `#/p/${pageId}`,
     )
@@ -240,19 +245,23 @@ describe('page routes', () => {
     cacheRoute(withBlock)
     expect(readCachedRoute()).toBe(`#/p/${pageId}/b/${blockId}`)
   })
+
   it('rejects malformed block segments and all legacy URL formats without fallback', () => {
     const obj1 = '0190a000-0000-7000-8000-00000000c002'
     const obj2 = '0190a000-0000-7000-8000-00000000c001'
     const row = newRowId()
     const col = newColumnId()
+
     expect(parseRoute(`#/p/${pageId}/b/not-a-uuid`)).toBeNull()
     expect(parseRoute(`#/p/${pageId}/b/`)).toBeNull()
     expect(parseRoute(`#/p/${pageId}/b`)).toBeNull()
     expect(parseRoute(`#/p/${pageId}/b/${blockId}/extra`)).toBeNull()
     expect(parseRoute(`#/p/${pageId}/not-a-uuid`)).toBeNull()
     expect(parseRoute(`#/p/${pageId}/`)).toBeNull()
+
     expect(parseRoute(`#/p/${pageId}/${blockId}`)).toBeNull()
     expect(parseRoute(`#/p/${pageId}/${blockId}/extra`)).toBeNull()
+
     expect(parseRoute(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}`)).toBeNull()
     expect(
       parseRoute(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/s/${blockId}`),
@@ -279,6 +288,7 @@ describe('page routes', () => {
       parseRoute(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/automations`),
     ).toBeNull()
   })
+
   it('keeps folder-only routes and omits a focus key without a page', () => {
     expect(routeHash(WORKSPACE_FOLDER_KEY, null, blockId)).toBe(
       `#/w/${WORKSPACE_FOLDER_KEY}`,
@@ -294,6 +304,7 @@ describe('page routes', () => {
 
 describe('automations routes', () => {
   const pageId = documentId('0190a000-0000-7000-8000-00000000a001')
+
   it("round-trips the page's automations, a new one, and one of them on flat page routes", () => {
     const list = routeHash(WORKSPACE_FOLDER_KEY, pageId, null, { view: 'list' })
     expect(list).toBe(`#/p/${pageId}/automations`)
@@ -346,6 +357,7 @@ describe('automations routes', () => {
     expect(parseRoute('#/p/automations')).toBeNull()
     expect(parseRoute(`#/p/${pageId}`)?.automations).toBeUndefined()
   })
+
   it('round-trips nested Map List deep paths, strips them in cacheRoute, and rejects malformed map routes', () => {
     const id = '0190a000-0000-7000-8000-0000000000f1'
     const single = routeHash(WORKSPACE_FOLDER_KEY, pageId, null, {
@@ -382,9 +394,11 @@ describe('automations routes', () => {
       view: 'new',
       mapPath: ['n3', 'n9'],
     })
+
     expect(
       routeHash(null, pageId, null, { view: 'edit', id, mapPath: [] }),
     ).toBe(`#/p/${pageId}/automations/${id}`)
+
     cacheRoute(single)
     expect(readCachedRoute()).toBe(`#/p/${pageId}`)
     cacheRoute(createdNested)
@@ -392,6 +406,7 @@ describe('automations routes', () => {
     const blockFocus = routeHash(null, pageId, id)
     cacheRoute(blockFocus)
     expect(readCachedRoute()).toBe(blockFocus)
+
     expect(parseRoute(`#/p/${pageId}/automations/${id}/map`)).toBeNull()
     expect(parseRoute(`#/p/${pageId}/automations/${id}/map/`)).toBeNull()
     expect(parseRoute(`#/p/${pageId}/automations/${id}/map/n5/`)).toBeNull()
@@ -477,5 +492,20 @@ describe('Settings -> Appearance routes (FR-NAV-019)', () => {
     expect(parseRoute('#/settings/appearance/unknown')).toBeNull()
     expect(parseRoute('#/settings/appearance/installed/id/extra')).toBeNull()
     expect(parseRoute('#/settings/appearance/themes/theme-123')).toBeNull()
+  })
+
+  it('round-trips canonical dynamic collection routes and rejects malformed collection ids', () => {
+    const colId = '0190a000-0000-7000-8000-00000000c001'
+    const hash = routeHash(null, null, null, null, colId)
+    expect(hash).toBe(`#/c/${colId}`)
+    expect(parseRoute(hash)).toEqual({
+      folderKey: null,
+      collectionId: colId,
+      pageId: null,
+      focus: null,
+    })
+    expect(parseRoute('#/c/not-a-uuid')).toBeNull()
+    expect(parseRoute('#/c/')).toBeNull()
+    expect(parseRoute(`#/c/${colId}/extra`)).toBeNull()
   })
 })

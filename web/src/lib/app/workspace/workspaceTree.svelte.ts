@@ -4,13 +4,22 @@ import { cacheJson, readJson } from '@/lib/api/offline'
 import { errorText } from '@/lib/api/wasm'
 import { addFolders, updateFolder } from '@/lib/collab/indexDocument'
 import {
+  collapsedIdsForCollapseAll,
+  collapsedIdsForExpandNextLevel,
   findFolderById,
+  findWorkspaceRootFolder,
   firstFolderWithFilter,
   folderTrail,
   type ResolvedFolder,
 } from '@/lib/models/workspace/folders'
 import type { DocumentId } from '@/lib/models/ids'
-import { newFolderBlock, pathOfFolder } from '@/lib/models/workspace/indexTree'
+import type { CollectionFilterGroup } from '@/lib/models/types'
+import {
+  isCollectionNode,
+  newCollectionBlock,
+  newFolderBlock,
+  pathOfFolder,
+} from '@/lib/models/workspace/indexTree'
 import { requireLocalWrite } from '@/lib/app/core/access.svelte'
 import { dialogsState } from '@/lib/app/core/dialogs.svelte'
 import {
@@ -20,6 +29,7 @@ import {
 } from '@/lib/app/core/documents.svelte'
 import { noticesState, showNotice } from '@/lib/app/core/notices.svelte'
 import { newPage } from './pageCreate.svelte'
+import { closeSelectedPage } from '@/lib/app/page/pageDocument.svelte'
 import { pageTitleState } from '@/lib/app/page/pageTitle.svelte'
 import { pushRoute, routingState } from '@/lib/app/core/routing.svelte'
 import { workspaceIndexState, writeIndex } from './workspaceIndex.svelte'
@@ -38,6 +48,7 @@ class WorkspaceTreeState {
       : [],
   )
   creatingFolderParentId = $state<string | null>(null)
+  creatingCollectionParentId = $state<string | null>(null)
   renamingFolderId = $state<string | null>(null)
   renamingPageId = $state<DocumentId | null>(null)
   selectedFolder = $derived(
@@ -96,6 +107,29 @@ export function toggleSidebarFolder(folderId: string): void {
   )
 }
 
+export function collapseAllSidebarFolders(): void {
+  workspaceTreeState.sidebarCollapsedFolders = collapsedIdsForCollapseAll(
+    workspaceIndexState.pageTree,
+    true,
+  )
+  cacheJson(
+    'sidebarCollapsedFolders',
+    workspaceTreeState.sidebarCollapsedFolders,
+  )
+}
+
+export function expandNextSidebarFolderLevel(): void {
+  workspaceTreeState.sidebarCollapsedFolders = collapsedIdsForExpandNextLevel(
+    workspaceIndexState.pageTree,
+    workspaceTreeState.sidebarCollapsedFolders,
+    true,
+  )
+  cacheJson(
+    'sidebarCollapsedFolders',
+    workspaceTreeState.sidebarCollapsedFolders,
+  )
+}
+
 export function expandSidebarFolderPath(
   folderId: string | null | undefined,
 ): void {
@@ -121,6 +155,16 @@ export function expandSidebarFolderPath(
 export function startCreateFolder(parentId: string): void {
   expandSidebarFolderPath(parentId === 'root' ? null : parentId)
   workspaceTreeState.creatingFolderParentId = parentId
+  workspaceTreeState.creatingCollectionParentId = null
+  workspaceTreeState.renamingFolderId = null
+  workspaceTreeState.renamingPageId = null
+  dialogsState.contextMenu = null
+}
+
+export function startCreateCollection(parentId = 'root'): void {
+  expandSidebarFolderPath(parentId === 'root' ? null : parentId)
+  workspaceTreeState.creatingCollectionParentId = parentId
+  workspaceTreeState.creatingFolderParentId = null
   workspaceTreeState.renamingFolderId = null
   workspaceTreeState.renamingPageId = null
   dialogsState.contextMenu = null
@@ -128,6 +172,7 @@ export function startCreateFolder(parentId: string): void {
 
 export function cancelFolderEdit(): void {
   workspaceTreeState.creatingFolderParentId = null
+  workspaceTreeState.creatingCollectionParentId = null
   workspaceTreeState.renamingFolderId = null
 }
 
@@ -137,10 +182,12 @@ export async function createFolder(
 ): Promise<void> {
   const name = draftName.trim()
   if (name === '') return
-  let parent: ResolvedFolder | null = null
-  if (parentId !== 'root') {
-    parent = findFolderById(workspaceIndexState.pageTree, parentId)
-    if (!parent?.blockId) return
+  const parent =
+    parentId === 'root'
+      ? findWorkspaceRootFolder(workspaceIndexState.pageTree)
+      : findFolderById(workspaceIndexState.pageTree, parentId)
+  if (parentId !== 'root' && (!parent?.blockId || isCollectionNode(parent))) {
+    return
   }
   const block = newFolderBlock(parent?.filter ?? {}, name)
   const parentBlockId = parent?.blockId ?? null
@@ -157,9 +204,49 @@ export async function createFolder(
   showNotice(`Folder "${name}" created.`)
 }
 
+export async function createCollection(
+  parentId: string,
+  draftName: string,
+): Promise<void> {
+  const name = draftName.trim()
+  if (name === '') return
+  const parent =
+    parentId === 'root'
+      ? findWorkspaceRootFolder(workspaceIndexState.pageTree)
+      : findFolderById(workspaceIndexState.pageTree, parentId)
+  if (parentId !== 'root' && (!parent?.blockId || isCollectionNode(parent))) {
+    return
+  }
+  const block = newCollectionBlock(name)
+  const parentBlockId = parent?.blockId ?? null
+  workspaceTreeState.creatingCollectionParentId = null
+  const saved = await writeIndex((document) =>
+    addFolders(document, [{ block, parent: parentBlockId }]),
+  )
+  if (!saved) return
+  const newPath = pathOfFolder(workspaceIndexState.indexTree.nodes, block.id)
+  if (newPath !== null) {
+    if (routingState.selectedId) closeSelectedPage()
+    routingState.selectedFolderId = newPath
+    pushRoute(null, newPath)
+  }
+  showNotice(`Collection "${name}" created.`)
+}
+
+export async function saveCollectionFilter(
+  collection: ResolvedFolder,
+  collectionFilter: CollectionFilterGroup,
+): Promise<boolean> {
+  if (!collection.blockId || !isCollectionNode(collection)) return false
+  return writeIndex((document) =>
+    updateFolder(document, collection.blockId, { collectionFilter }),
+  )
+}
+
 export function startFolderRename(folder: ResolvedFolder): void {
   workspaceTreeState.renamingFolderId = folder.id
   workspaceTreeState.creatingFolderParentId = null
+  workspaceTreeState.creatingCollectionParentId = null
   workspaceTreeState.renamingPageId = null
   dialogsState.contextMenu = null
 }
@@ -175,16 +262,18 @@ export async function saveFolderRename(draftName: string): Promise<void> {
   workspaceTreeState.renamingFolderId = null
   if (!folder?.blockId || folder.name === name) return
   const blockId = folder.blockId
+  const label = isCollectionNode(folder) ? 'Collection' : 'Folder'
   const saved = await writeIndex((document) =>
     updateFolder(document, blockId, { name }),
   )
-  if (saved) showNotice(`Folder renamed to "${name}".`)
+  if (saved) showNotice(`${label} renamed to "${name}".`)
 }
 
 export function startPageRename(id: DocumentId): void {
   workspaceTreeState.renamingPageId = id
   workspaceTreeState.renamingFolderId = null
   workspaceTreeState.creatingFolderParentId = null
+  workspaceTreeState.creatingCollectionParentId = null
   dialogsState.contextMenu = null
 }
 

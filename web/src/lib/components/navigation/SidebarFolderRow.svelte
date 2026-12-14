@@ -3,8 +3,8 @@
   import InlineForm from '@/lib/components/forms/InlineForm.svelte'
   import SidebarMenuButton from './SidebarMenuButton.svelte'
   import { handleFolderArrowKey } from './sidebarKeyboard'
-  import { splitTitleEmoji } from '@/lib/models/page/pageModel'
   import type { ResolvedFolder } from '@/lib/models/workspace/folders'
+  import { isCollectionNode } from '@/lib/models/workspace/indexTree'
 
   interface Props {
     folder: ResolvedFolder
@@ -12,6 +12,7 @@
     expanded: boolean
     renaming: boolean
     selected: boolean
+    current?: boolean
     checked: boolean
     dragging: boolean
     dropPosition: 'inside' | 'before' | 'after' | null
@@ -25,11 +26,6 @@
     onSaveRename: (draftName: string) => Promise<void>
     onCancelEdit: () => void
     onToggleCollapsed: (folderId: string) => void
-    onOpenIconPicker: (
-      event: Event,
-      folderId: string,
-      fallbackOpener?: HTMLElement | null,
-    ) => void
     onOpenContextMenu: (event: MouseEvent, folderId: string) => void
   }
 
@@ -39,6 +35,7 @@
     expanded,
     renaming,
     selected,
+    current = false,
     checked,
     dragging,
     dropPosition,
@@ -52,20 +49,19 @@
     onSaveRename,
     onCancelEdit,
     onToggleCollapsed,
-    onOpenIconPicker,
     onOpenContextMenu,
   }: Props = $props()
 
+  const isCollection = $derived(isCollectionNode(folder))
+  const kindLabel = $derived(isCollection ? 'Collection' : 'Folder')
+  const kindLower = $derived(isCollection ? 'collection' : 'folder')
   const hasRows = $derived(folder.pages.length > 0 || folder.children.length > 0)
-  const parts = $derived(splitTitleEmoji(folder.name))
-  const canPickEmoji = $derived(isAdmin && parts.emoji !== null)
-  let mainButton = $state<HTMLButtonElement | null>(null)
 </script>
 
 {#if renaming}
   <InlineForm
     initialValue={folder.name}
-    ariaLabel="Folder name"
+    ariaLabel={`${kindLabel} name`}
     confirmLabel="Save rename"
     cancelLabel="Cancel rename"
     onsubmit={(name) => void onSaveRename(name)}
@@ -74,17 +70,18 @@
 {:else}
   <div
     class="folder-row"
-    class:has-emoji-trigger={canPickEmoji}
+    class:collection-row={isCollection}
     class:drop-target={dropPosition === 'inside'}
     class:drop-before={dropPosition === 'before'}
     class:drop-after={dropPosition === 'after'}
     class:selected-folder={selected}
+    class:current-folder={current}
     class:checked
     class:dragging
     class:collapsed={!expanded}
     style={indentStyle}
     role="group"
-    aria-label={`Folder ${folder.name}`}
+    aria-label={`${kindLabel} ${folder.name}`}
     ondragover={(event) => onDragOver(event, folder.id)}
     ondrop={(event) => onDrop(event, folder)}
     oncontextmenu={(event) => onOpenContextMenu(event, folder.id)}
@@ -93,7 +90,7 @@
       <button
         type="button"
         class="folder-toggle"
-        title={expanded ? 'Collapse folder' : 'Expand folder'}
+        title={expanded ? `Collapse ${kindLower}` : `Expand ${kindLower}`}
         aria-label={`${expanded ? 'Collapse' : 'Expand'} ${folder.name}`}
         aria-expanded={expanded}
         onclick={(event) => {
@@ -111,31 +108,12 @@
     {:else}
       <span class="folder-toggle-spacer" aria-hidden="true"></span>
     {/if}
-    {#if canPickEmoji && parts.emoji}
-      <button
-        type="button"
-        class="sidebar-emoji-btn"
-        title="Change folder emoji"
-        aria-label={`Change emoji for ${folder.name}`}
-        onclick={(event) => {
-          event.preventDefault()
-          event.stopPropagation()
-          onOpenIconPicker(event, folder.id, mainButton)
-        }}
-        ondblclick={(event) => {
-          event.preventDefault()
-          event.stopPropagation()
-        }}
-      >
-        {parts.emoji}
-      </button>
-    {/if}
     <button
-      bind:this={mainButton}
       type="button"
       class="page-list-item folder-main"
       data-sidebar-folder-id={folder.id}
-      aria-label={`Folder ${folder.name}`}
+      aria-label={`${kindLabel} ${folder.name}`}
+      aria-current={current ? 'page' : undefined}
       draggable={isAdmin}
       ondragstart={(event) => onDragStart(event, folder.id)}
       onclick={(event) => onClick(event, folder)}
@@ -146,8 +124,11 @@
         handleFolderArrowKey(event, folder, expanded, onToggleCollapsed)
       }}
     >
+      <span class="sidebar-kind-icon" aria-hidden="true">
+        <Icon name={isCollection ? 'collection' : 'folder'} size={13} />
+      </span>
       <span class="page-list-title">
-        {canPickEmoji ? parts.text : folder.name}
+        {folder.name}
       </span>
       {#if checked}
         <span class="selection-check" aria-hidden="true">✓</span>
@@ -155,8 +136,8 @@
     </button>
     {#if menuVisible}
       <SidebarMenuButton
-        label={`Folder menu for ${folder.name}`}
-        title="Folder menu"
+        label={`${kindLabel} menu for ${folder.name}`}
+        title={`${kindLabel} menu`}
         onopen={(event) => onOpenContextMenu(event, folder.id)}
       />
     {/if}

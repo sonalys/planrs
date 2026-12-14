@@ -12,8 +12,13 @@ use planrs::{
     crdt::{CrdtDocument, derived_property_id},
     ports::repository::{
         DocumentBatchEntry, DocumentBatchWriter, DocumentId, DocumentRepository, LoadedDocument,
-        RepositoryError, UserId,
+        RepoDocumentQuery, RepositoryError, User, UserId, UserRepository,
     },
+};
+use planrs_api::{
+    CollectionFilterGroup, CollectionFilterOperator, CollectionFilterRule, CollectionMatchMode,
+    DocumentGroupBy, DocumentSortBy, QueryOrdering, SortDirection, UserFavoriteRecord,
+    UserViewPreferenceRecord, ViewMode, cursor_for_document,
 };
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -1320,6 +1325,415 @@ async fn the_reset_leaves_a_pages_listing_only_its_system_keys() {
                 json!({"content_type": "page", "title": "Odd", "source": "", "path": "a/b"}),
                 json!({"content_type": "note", "title": "Note", "Status": "Open"}),
             ]
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn postgres_indexed_query_documents_triggers_favorites_and_view_preferences() {
+    with_database(|database| async move {
+        let repo = &database.repository;
+        let folder_a = "0190a000-0000-7000-8000-000000000011";
+        let folder_b = "0190a000-0000-7000-8000-000000000022";
+
+        let d1 = repo
+            .create_document(&json!({
+                "content_type": "page",
+                "folder": folder_a,
+                "title": "Beta Spec",
+                "Status": "Active",
+                "Priority": 2,
+                "Done": false,
+                "Tags": ["Backend", "Urgent"],
+                "Due": "2026-12-20"
+            }))
+            .await
+            .unwrap();
+        let d2 = repo
+            .create_document(&json!({
+                "content_type": "page",
+                "folder": folder_a,
+                "title": "  alpha plan",
+                "Status": "Done",
+                "Priority": 5,
+                "Done": true,
+                "Tags": ["Frontend"],
+                "Due": "2026-12-10"
+            }))
+            .await
+            .unwrap();
+        let d3 = repo
+            .create_document(&json!({
+                "content_type": "page",
+                "folder": folder_b,
+                "title": "123 Launch",
+                "Status": "Active",
+                "Priority": 1,
+                "Done": false,
+                "Tags": ["Backend", "Release"]
+            }))
+            .await
+            .unwrap();
+
+        let prop_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM document_property_values WHERE document_id = $1",
+        )
+        .bind(d1.id.as_uuid())
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+        assert_eq!(prop_count, 5);
+
+        repo.delete_document(d1.id, UserId::new()).await.unwrap();
+        let trashed_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM document_property_values WHERE document_id = $1",
+        )
+        .bind(d1.id.as_uuid())
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+        assert_eq!(trashed_count, 0);
+        repo.restore_document(d1.id).await.unwrap();
+        let restored_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM document_property_values WHERE document_id = $1",
+        )
+        .bind(d1.id.as_uuid())
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+        assert_eq!(restored_count, 5);
+
+        let folder_sorted = repo
+            .query_documents(&RepoDocumentQuery {
+                folder: Some(folder_a.to_string()),
+                filter: None,
+                ordering: QueryOrdering::resolve(
+                    DocumentGroupBy::None,
+                    DocumentSortBy::Name,
+                    SortDirection::Asc,
+                ),
+                cursor: None,
+                limit: 10,
+            })
+            .await
+            .unwrap();
+        let folder_ids: Vec<DocumentId> = folder_sorted.iter().map(|d| d.id).collect();
+        assert_eq!(folder_ids, vec![d2.id, d1.id]);
+
+        let group_ordering = QueryOrdering::resolve(
+            DocumentGroupBy::Name,
+            DocumentSortBy::Name,
+            SortDirection::Asc,
+        );
+        let first_page = repo
+            .query_documents(&RepoDocumentQuery {
+                folder: None,
+                filter: None,
+                ordering: group_ordering,
+                cursor: None,
+                limit: 2,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            first_page.iter().map(|d| d.id).collect::<Vec<_>>(),
+            vec![d3.id, d2.id]
+        );
+        let last = first_page.last().unwrap();
+        let cur = cursor_for_document(
+            group_ordering,
+            last.id,
+            last.created_at,
+            last.updated_at,
+            last.properties.get("title").and_then(Value::as_str),
+        );
+        let second_page = repo
+            .query_documents(&RepoDocumentQuery {
+                folder: None,
+                filter: None,
+                ordering: group_ordering,
+                cursor: Some(cur),
+                limit: 2,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            second_page.iter().map(|d| d.id).collect::<Vec<_>>(),
+            vec![d1.id]
+        );
+
+        let filtered = repo
+            .query_documents(&RepoDocumentQuery {
+                folder: None,
+                filter: Some(CollectionFilterGroup {
+                    match_mode: CollectionMatchMode::All,
+                    rules: vec![
+                        CollectionFilterRule {
+                            id: "r1".to_string(),
+                            property: "Status".to_string(),
+                            property_type: None,
+                            operator: CollectionFilterOperator::Equals,
+                            value: Some("active".to_string()),
+                        },
+                        CollectionFilterRule {
+                            id: "r2".to_string(),
+                            property: "Priority".to_string(),
+                            property_type: None,
+                            operator: CollectionFilterOperator::Lte,
+                            value: Some("2".to_string()),
+                        },
+                        CollectionFilterRule {
+                            id: "r3".to_string(),
+                            property: "Tags".to_string(),
+                            property_type: None,
+                            operator: CollectionFilterOperator::Includes,
+                            value: Some("backend".to_string()),
+                        },
+                    ],
+                    refine: Vec::new(),
+                }),
+                ordering: QueryOrdering::resolve(
+                    DocumentGroupBy::None,
+                    DocumentSortBy::Name,
+                    SortDirection::Asc,
+                ),
+                cursor: None,
+                limit: 10,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            filtered.iter().map(|d| d.id).collect::<Vec<_>>(),
+            vec![d3.id, d1.id]
+        );
+
+        let d_edge = repo
+            .create_document(&json!({
+                "content_type": "page",
+                "folder": folder_b,
+                "title": "\t🚀 Alpha Edge",
+                "Status": { "type": "string", "value": "" },
+                "status": { "type": "string", "value": "Special" },
+                "Huge": { "type": "float", "value": "1e400" },
+                "Tiny": { "type": "float", "value": "1e-400" },
+                "BadCoords": { "type": "coordinates", "value": { "lat": null, "lng": null } },
+                "EmptyUser": { "type": "user", "value": {} }
+            }))
+            .await
+            .unwrap();
+        let d_empty_folder = repo
+            .create_document(&json!({
+                "content_type": "page",
+                "folder": "",
+                "title": "Orphan Empty Folder",
+                "Status": { "type": "string", "value": "Special" }
+            }))
+            .await
+            .unwrap();
+        let exact_created = d_edge.created_at.to_rfc3339();
+        let edge_hits = repo
+            .query_documents(&RepoDocumentQuery {
+                folder: None,
+                filter: Some(CollectionFilterGroup {
+                    match_mode: CollectionMatchMode::All,
+                    rules: vec![
+                        CollectionFilterRule {
+                            id: "e1".to_string(),
+                            property: "Status".to_string(),
+                            property_type: None,
+                            operator: CollectionFilterOperator::Equals,
+                            value: Some("special".to_string()),
+                        },
+                        CollectionFilterRule {
+                            id: "e2".to_string(),
+                            property: "created_at".to_string(),
+                            property_type: None,
+                            operator: CollectionFilterOperator::Equals,
+                            value: Some(exact_created),
+                        },
+                        CollectionFilterRule {
+                            id: "e3".to_string(),
+                            property: "Huge".to_string(),
+                            property_type: None,
+                            operator: CollectionFilterOperator::IsEmpty,
+                            value: None,
+                        },
+                        CollectionFilterRule {
+                            id: "e4".to_string(),
+                            property: "BadCoords".to_string(),
+                            property_type: None,
+                            operator: CollectionFilterOperator::IsEmpty,
+                            value: None,
+                        },
+                        CollectionFilterRule {
+                            id: "e5".to_string(),
+                            property: "EmptyUser".to_string(),
+                            property_type: None,
+                            operator: CollectionFilterOperator::NotEquals,
+                            value: Some(String::new()),
+                        },
+                    ],
+                    refine: Vec::new(),
+                }),
+                ordering: QueryOrdering::resolve(
+                    DocumentGroupBy::None,
+                    DocumentSortBy::Name,
+                    SortDirection::Asc,
+                ),
+                cursor: None,
+                limit: 10,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            edge_hits.iter().map(|d| d.id).collect::<Vec<_>>(),
+            vec![d_edge.id]
+        );
+        assert!(!edge_hits.iter().any(|d| d.id == d_empty_folder.id));
+
+        let refined_any = repo
+            .query_documents(&RepoDocumentQuery {
+                folder: None,
+                filter: Some(CollectionFilterGroup {
+                    match_mode: CollectionMatchMode::Any,
+                    rules: vec![
+                        CollectionFilterRule {
+                            id: "ra1".to_string(),
+                            property: "Status".to_string(),
+                            property_type: None,
+                            operator: CollectionFilterOperator::Equals,
+                            value: Some("active".to_string()),
+                        },
+                        CollectionFilterRule {
+                            id: "ra2".to_string(),
+                            property: "Status".to_string(),
+                            property_type: None,
+                            operator: CollectionFilterOperator::Equals,
+                            value: Some("special".to_string()),
+                        },
+                    ],
+                    refine: vec![CollectionFilterRule {
+                        id: "rf1".to_string(),
+                        property: "title".to_string(),
+                        property_type: None,
+                        operator: CollectionFilterOperator::Contains,
+                        value: Some("edge".to_string()),
+                    }],
+                }),
+                ordering: QueryOrdering::resolve(
+                    DocumentGroupBy::None,
+                    DocumentSortBy::Name,
+                    SortDirection::Asc,
+                ),
+                cursor: None,
+                limit: 10,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            refined_any.iter().map(|d| d.id).collect::<Vec<_>>(),
+            vec![d_edge.id]
+        );
+
+        let mut explain_tx = database.pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL enable_seqscan = off")
+            .execute(&mut *explain_tx)
+            .await
+            .unwrap();
+        let explain_rows: Vec<(String,)> = sqlx::query_as(
+            "EXPLAIN SELECT d.id FROM documents d \
+             WHERE d.deleted_at IS NULL \
+               AND d.properties->>'content_type' = 'page' \
+               AND NULLIF(d.properties->>'parent', '') IS NULL \
+               AND d.properties->>'folder' = $1 \
+             ORDER BY d.sort_name COLLATE \"C\" ASC, d.id ASC LIMIT 10",
+        )
+        .bind(folder_a)
+        .fetch_all(&mut *explain_tx)
+        .await
+        .unwrap();
+        let plan_text = explain_rows
+            .into_iter()
+            .map(|(line,)| line)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            plan_text.contains("documents_folder_name_idx"),
+            "expected documents_folder_name_idx in EXPLAIN:\n{plan_text}"
+        );
+        let dpv_explain: Vec<(String,)> = sqlx::query_as(
+            "EXPLAIN SELECT 1 FROM document_property_values p \
+             WHERE p.prop_name_lower COLLATE \"C\" = 'status' \
+               AND p.text_val_lower IS NOT NULL \
+               AND p.text_val_lower COLLATE \"C\" = 'active'",
+        )
+        .fetch_all(&mut *explain_tx)
+        .await
+        .unwrap();
+        let dpv_plan = dpv_explain
+            .into_iter()
+            .map(|(line,)| line)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            dpv_plan.contains("dpv_name_text_idx"),
+            "expected dpv_name_text_idx in EXPLAIN:\n{dpv_plan}"
+        );
+        explain_tx.rollback().await.unwrap();
+
+        let mut user = User::new("fav_user".to_owned(), "hash".to_owned());
+        user.groups.clear();
+        repo.create_user(&user).await.unwrap();
+        let favs_a = [
+            UserFavoriteRecord {
+                target_type: "folder".to_string(),
+                target_id: folder_a.to_string(),
+                position: 0,
+            },
+            UserFavoriteRecord {
+                target_type: "document".to_string(),
+                target_id: d1.id.to_string(),
+                position: 1,
+            },
+        ];
+        let favs_b = [
+            UserFavoriteRecord {
+                target_type: "folder".to_string(),
+                target_id: folder_a.to_string(),
+                position: 0,
+            },
+            UserFavoriteRecord {
+                target_type: "document".to_string(),
+                target_id: d2.id.to_string(),
+                position: 1,
+            },
+        ];
+        let (r1, r2) = tokio::join!(
+            repo.replace_user_favorites(user.id, &favs_a),
+            repo.replace_user_favorites(user.id, &favs_b),
+        );
+        assert!(r1.is_ok(), "concurrent favorites tx 1 failed: {r1:?}");
+        assert!(r2.is_ok(), "concurrent favorites tx 2 failed: {r2:?}");
+        let final_favs = repo.list_user_favorites(user.id).await.unwrap();
+        assert_eq!(final_favs.len(), 2);
+
+        let pref = repo
+            .set_user_view_preference(
+                user.id,
+                &UserViewPreferenceRecord {
+                    scope_key: format!("folder:{folder_a}"),
+                    view_mode: ViewMode::Grid,
+                    sort_by: DocumentSortBy::UpdatedAt,
+                    sort_dir: SortDirection::Desc,
+                    group_by: DocumentGroupBy::UpdatedAt,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.list_user_view_preferences(user.id).await.unwrap(),
+            vec![pref]
         );
     })
     .await;

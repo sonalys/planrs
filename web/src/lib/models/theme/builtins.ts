@@ -335,6 +335,9 @@ export const DEFAULT_THEME_MANIFEST: ThemeManifest = {
             '--canvas-paper': 'color-mix(in oklab, var(--accent) 2%, #ffffff)',
             '--flow-canvas-bg':
               'color-mix(in oklab, var(--accent) 4%, #f7f7f5)',
+            '--scrollbar-thumb':
+              'color-mix(in oklab, var(--accent) 24%, #76746f)',
+            '--scrollbar-track': 'transparent',
           },
           dark_tokens: {
             '--bg': 'color-mix(in oklab, var(--accent) 6%, #171717)',
@@ -360,6 +363,9 @@ export const DEFAULT_THEME_MANIFEST: ThemeManifest = {
             '--canvas-paper': 'color-mix(in oklab, var(--accent) 4%, #1e1e1e)',
             '--flow-canvas-bg':
               'color-mix(in oklab, var(--accent) 5%, #1d1d1d)',
+            '--scrollbar-thumb':
+              'color-mix(in oklab, var(--accent) 24%, #82827f)',
+            '--scrollbar-track': 'transparent',
           },
         },
         {
@@ -402,6 +408,9 @@ export const DEFAULT_THEME_MANIFEST: ThemeManifest = {
             '--canvas-paper': 'color-mix(in oklab, var(--accent) 4%, #ffffff)',
             '--flow-canvas-bg':
               'color-mix(in oklab, var(--accent) 8%, #f7f7f5)',
+            '--scrollbar-thumb':
+              'color-mix(in oklab, var(--accent) 32%, #6d6b66)',
+            '--scrollbar-track': 'transparent',
           },
           dark_tokens: {
             '--bg': 'color-mix(in oklab, var(--accent) 13%, #171717)',
@@ -440,6 +449,9 @@ export const DEFAULT_THEME_MANIFEST: ThemeManifest = {
             '--canvas-paper': 'color-mix(in oklab, var(--accent) 8%, #1e1e1e)',
             '--flow-canvas-bg':
               'color-mix(in oklab, var(--accent) 10%, #1d1d1d)',
+            '--scrollbar-thumb':
+              'color-mix(in oklab, var(--accent) 32%, #878683)',
+            '--scrollbar-track': 'transparent',
           },
         },
         {
@@ -471,6 +483,8 @@ export const DEFAULT_THEME_MANIFEST: ThemeManifest = {
             '--dialog-border': '#e6dfd2',
             '--canvas-paper': '#fffdf9',
             '--flow-canvas-bg': '#f7f3eb',
+            '--scrollbar-thumb': '#7f7263',
+            '--scrollbar-track': 'transparent',
           },
           dark_tokens: {
             '--bg': '#1a1714',
@@ -498,6 +512,8 @@ export const DEFAULT_THEME_MANIFEST: ThemeManifest = {
             '--dialog-border': '#3d362f',
             '--canvas-paper': '#221e1a',
             '--flow-canvas-bg': '#211d19',
+            '--scrollbar-thumb': '#8c8175',
+            '--scrollbar-track': 'transparent',
           },
         },
         {
@@ -529,6 +545,8 @@ export const DEFAULT_THEME_MANIFEST: ThemeManifest = {
             '--dialog-border': '#dbe2ec',
             '--canvas-paper': '#fcfdff',
             '--flow-canvas-bg': '#f3f6fb',
+            '--scrollbar-thumb': '#6d7a8c',
+            '--scrollbar-track': 'transparent',
           },
           dark_tokens: {
             '--bg': '#13171f',
@@ -556,6 +574,8 @@ export const DEFAULT_THEME_MANIFEST: ThemeManifest = {
             '--dialog-border': '#323b4b',
             '--canvas-paper': '#191f2a',
             '--flow-canvas-bg': '#181d27',
+            '--scrollbar-thumb': '#7a879b',
+            '--scrollbar-track': 'transparent',
           },
         },
       ],

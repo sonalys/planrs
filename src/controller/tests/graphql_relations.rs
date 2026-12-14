@@ -3014,3 +3014,316 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{method} {uri}");
     }
 }
+
+#[tokio::test]
+async fn graphql_query_documents_favorites_and_view_preferences_enforce_auth_and_rebac() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let admin_id = UserId::new();
+    let member_id = UserId::new();
+    let other_member_id = UserId::new();
+    let admin_ext = Some(Extension(AuthenticatedUser {
+        user_id: admin_id,
+        username: "admin".to_string(),
+        groups: vec!["admin".to_string()],
+    }));
+    let member_ext = Some(Extension(AuthenticatedUser {
+        user_id: member_id,
+        username: "member".to_string(),
+        groups: vec!["member".to_string()],
+    }));
+    let other_ext = Some(Extension(AuthenticatedUser {
+        user_id: other_member_id,
+        username: "other".to_string(),
+        groups: vec!["member".to_string()],
+    }));
+
+    let folder_a = format!("{WORKSPACE_FOLDER}/0190a000-0000-7000-8000-0000000000a1");
+    let folder_b = format!("{WORKSPACE_FOLDER}/0190a000-0000-7000-8000-0000000000b2");
+
+    let doc_alpha = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": folder_a,
+            "title": "Alpha Doc",
+            "Status": "Active",
+            "Score": 10
+        }))
+        .await
+        .unwrap();
+    let doc_secret = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": folder_a,
+            "title": "Beta Secret",
+            "Status": "Active",
+            "Score": 20
+        }))
+        .await
+        .unwrap();
+    let doc_gamma = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": folder_b,
+            "title": "Gamma Doc",
+            "Status": "Active",
+            "Score": 30
+        }))
+        .await
+        .unwrap();
+    let doc_inactive = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": folder_b,
+            "title": "Delta Archived",
+            "Status": "Archived",
+            "Score": 5
+        }))
+        .await
+        .unwrap();
+
+    for doc_id in [doc_alpha.id, doc_gamma.id] {
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(member_id),
+                "document",
+                &doc_id.to_string(),
+                "viewer",
+            )
+            .await
+            .unwrap();
+    }
+
+    let filter_str = json!({
+        "match": "all",
+        "rules": [
+            { "property": "Status", "operator": "equals", "value": "Active" },
+            { "property": "Score", "operator": "gte", "value": "10" }
+        ]
+    })
+    .to_string();
+    let query_filter = serde_json::to_string(&filter_str).unwrap();
+
+    let member_page1 = graphql_call(
+        &state,
+        member_ext.clone(),
+        format!(
+            "{{ queryDocuments(filterRulesJson: {query_filter}, sortBy: \"name\", sortDir: \"asc\", limit: 1) {{ items {{ id title }} nextCursor }} }}"
+        ),
+    )
+    .await;
+    assert_eq!(
+        member_page1["data"]["queryDocuments"]["items"],
+        json!([{ "id": doc_alpha.id.to_string(), "title": "Alpha Doc" }]),
+        "{member_page1}"
+    );
+    let cursor = member_page1["data"]["queryDocuments"]["nextCursor"]
+        .as_str()
+        .expect("member cursor");
+    let member_page2 = graphql_call(
+        &state,
+        member_ext.clone(),
+        format!(
+            "{{ queryDocuments(filterRulesJson: {query_filter}, sortBy: \"name\", sortDir: \"asc\", cursor: {}, limit: 1) {{ items {{ id title }} nextCursor }} }}",
+            serde_json::to_string(cursor).unwrap()
+        ),
+    )
+    .await;
+    assert_eq!(
+        member_page2["data"]["queryDocuments"]["items"],
+        json!([{ "id": doc_gamma.id.to_string(), "title": "Gamma Doc" }]),
+        "{member_page2}"
+    );
+    assert!(
+        member_page2["data"]["queryDocuments"]["nextCursor"].is_null(),
+        "no unreadable doc leaked via trailing cursor: {member_page2}"
+    );
+
+    let admin_all = graphql_call(
+        &state,
+        admin_ext.clone(),
+        format!(
+            "{{ queryDocuments(filterRulesJson: {query_filter}, sortBy: \"name\", sortDir: \"asc\", limit: 10) {{ items {{ id }} nextCursor }} }}"
+        ),
+    )
+    .await;
+    let admin_ids: Vec<&str> = admin_all["data"]["queryDocuments"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        admin_ids,
+        vec![
+            doc_alpha.id.to_string(),
+            doc_secret.id.to_string(),
+            doc_gamma.id.to_string()
+        ],
+        "{admin_all}"
+    );
+    assert!(!admin_ids.contains(&doc_inactive.id.to_string().as_str()));
+
+    let empty_filter =
+        serde_json::to_string(&json!({ "match": "all", "rules": [] }).to_string()).unwrap();
+    let empty_res = graphql_call(
+        &state,
+        admin_ext.clone(),
+        format!("{{ queryDocuments(filterRulesJson: {empty_filter}) {{ items {{ id }} }} }}"),
+    )
+    .await;
+    assert_eq!(empty_res["data"]["queryDocuments"]["items"], json!([]));
+
+    for guest_query in [
+        "{ myFavorites { targetType targetId position } }",
+        "mutation { setMyFavorites(items: []) { targetId } }",
+        "{ myViewPreferences { scopeKey viewMode } }",
+        "mutation { setMyViewPreference(input: { scopeKey: \"folder:f1\", viewMode: \"grid\", sortBy: \"name\", sortDir: \"asc\", groupBy: \"none\" }) { scopeKey } }",
+    ] {
+        let resp = graphql_call(&state, None, guest_query.to_string()).await;
+        assert_eq!(
+            resp["errors"][0]["extensions"]["code"], "FORBIDDEN",
+            "{guest_query}: {resp}"
+        );
+    }
+
+    let saved_favs = graphql_call(
+        &state,
+        member_ext.clone(),
+        format!(
+            "mutation {{ setMyFavorites(items: [{{ targetType: \"folder\", targetId: \"{folder_a}\" }}, {{ targetType: \"document\", targetId: \"{}\" }}, {{ targetType: \"folder\", targetId: \"{folder_a}\" }}]) {{ targetType targetId position }} }}",
+            doc_alpha.id
+        ),
+    )
+    .await;
+    assert_eq!(
+        saved_favs["data"]["setMyFavorites"],
+        json!([
+            { "targetType": "folder", "targetId": folder_a, "position": 0 },
+            { "targetType": "document", "targetId": doc_alpha.id.to_string(), "position": 1 }
+        ]),
+        "{saved_favs}"
+    );
+    let other_favs = graphql_call(
+        &state,
+        other_ext.clone(),
+        "{ myFavorites { targetId } }".to_string(),
+    )
+    .await;
+    assert_eq!(other_favs["data"]["myFavorites"], json!([]));
+
+    let saved_pref = graphql_call(
+        &state,
+        member_ext.clone(),
+        format!(
+            "mutation {{ setMyViewPreference(input: {{ scopeKey: \"folder:{folder_a}\", viewMode: \"card\", sortBy: \"created_at\", sortDir: \"desc\", groupBy: \"created_at\" }}) {{ scopeKey viewMode sortBy sortDir groupBy }} }}"
+        ),
+    )
+    .await;
+    assert_eq!(
+        saved_pref["data"]["setMyViewPreference"],
+        json!({
+            "scopeKey": format!("folder:{folder_a}"),
+            "viewMode": "card",
+            "sortBy": "created_at",
+            "sortDir": "desc",
+            "groupBy": "created_at"
+        }),
+        "{saved_pref}"
+    );
+    let listed_prefs = graphql_call(
+        &state,
+        member_ext.clone(),
+        "{ myViewPreferences { scopeKey viewMode sortBy sortDir groupBy } }".to_string(),
+    )
+    .await;
+    assert_eq!(
+        listed_prefs["data"]["myViewPreferences"],
+        json!([{
+            "scopeKey": format!("folder:{folder_a}"),
+            "viewMode": "card",
+            "sortBy": "created_at",
+            "sortDir": "desc",
+            "groupBy": "created_at"
+        }])
+    );
+    let other_prefs = graphql_call(
+        &state,
+        other_ext,
+        "{ myViewPreferences { scopeKey } }".to_string(),
+    )
+    .await;
+    assert_eq!(other_prefs["data"]["myViewPreferences"], json!([]));
+
+    let bad_pref = graphql_call(
+        &state,
+        member_ext.clone(),
+        "mutation { setMyViewPreference(input: { scopeKey: \"folder:a\", viewMode: \"kanban\", sortBy: \"name\", sortDir: \"asc\", groupBy: \"none\" }) { scopeKey } }".to_string(),
+    )
+    .await;
+    assert_eq!(bad_pref["errors"][0]["extensions"]["code"], "BAD_REQUEST");
+
+    let bad_fav = graphql_call(
+        &state,
+        member_ext.clone(),
+        "mutation { setMyFavorites(items: [{ targetType: \"workspace\", targetId: \"x\" }]) { targetId } }".to_string(),
+    )
+    .await;
+    assert_eq!(bad_fav["errors"][0]["extensions"]["code"], "BAD_REQUEST");
+
+    assert!(
+        cursor.starts_with("v1."),
+        "server cursor must be sealed: {cursor}"
+    );
+    assert!(
+        !cursor.contains(&doc_alpha.id.to_string()) && !cursor.contains("alpha"),
+        "sealed cursor must not expose plaintext id or title: {cursor}"
+    );
+    let wrong_principal = graphql_call(
+        &state,
+        admin_ext.clone(),
+        format!(
+            "{{ queryDocuments(filterRulesJson: {query_filter}, sortBy: \"name\", sortDir: \"asc\", limit: 1, cursor: {}) {{ items {{ id }} }} }}",
+            serde_json::to_string(cursor).unwrap()
+        ),
+    )
+    .await;
+    assert_eq!(
+        wrong_principal["errors"][0]["extensions"]["code"],
+        "BAD_REQUEST"
+    );
+    let forged_plain = graphql_call(
+        &state,
+        member_ext.clone(),
+        format!(
+            "{{ queryDocuments(sortBy: \"name\", sortDir: \"asc\", cursor: \"nm|616c706861|{}\") {{ items {{ id }} }} }}",
+            doc_secret.id
+        ),
+    )
+    .await;
+    assert_eq!(
+        forged_plain["errors"][0]["extensions"]["code"],
+        "BAD_REQUEST"
+    );
+    let guest_docs = graphql_call(
+        &state,
+        None,
+        "{ queryDocuments(sortBy: \"name\", sortDir: \"asc\", limit: 10) { items { id } nextCursor } }".to_string(),
+    )
+    .await;
+    assert_eq!(
+        guest_docs["data"]["queryDocuments"],
+        json!({ "items": [], "nextCursor": null }),
+        "{guest_docs}"
+    );
+}

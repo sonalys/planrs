@@ -1,4 +1,4 @@
-use juniper::GraphQLObject;
+use juniper::{GraphQLInputObject, GraphQLObject};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 
@@ -60,6 +60,7 @@ pub struct AccessRelation {
     pub object_id: String,
     pub relation: String,
 }
+
 #[derive(Clone, Debug, GraphQLObject)]
 pub struct UploadedBlob {
     pub id: String,
@@ -69,11 +70,13 @@ pub struct UploadedBlob {
     pub sha256: String,
     pub created_at: String,
 }
+
 #[derive(Clone, Debug, GraphQLObject)]
 pub struct UploadedBlobPage {
     pub items: Vec<UploadedBlob>,
     pub next_cursor: Option<String>,
 }
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
 pub struct DirectoryUser {
     pub id: String,
@@ -83,16 +86,19 @@ pub struct DirectoryUser {
     pub last_name: Option<String>,
     pub avatar_url: Option<String>,
 }
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
 pub struct GroupSummary {
     pub name: String,
     pub builtin: bool,
 }
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
 pub struct ThemeCatalog {
     pub workspace_default_id: Option<String>,
     pub themes_json: String,
 }
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
 pub struct UserAppearance {
     pub theme_selection: String,
@@ -100,10 +106,12 @@ pub struct UserAppearance {
     pub theme_options_json: String,
     pub custom_theme_json: Option<String>,
 }
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
 pub struct PluginCatalog {
     pub plugins_json: String,
 }
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
 pub struct DocumentAutomationStatus {
     pub automation: String,
@@ -143,6 +151,39 @@ pub struct UserActivityEntry {
 pub struct UserActivityPage {
     pub items: Vec<UserActivityEntry>,
     pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
+pub struct UserFavorite {
+    pub target_type: String,
+    pub target_id: String,
+    pub position: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLInputObject)]
+#[serde(rename_all = "camelCase")]
+pub struct UserFavoriteInput {
+    pub target_type: String,
+    pub target_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
+pub struct UserViewPreference {
+    pub scope_key: String,
+    pub view_mode: String,
+    pub sort_by: String,
+    pub sort_dir: String,
+    pub group_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLInputObject)]
+#[serde(rename_all = "camelCase")]
+pub struct UserViewPreferenceInput {
+    pub scope_key: String,
+    pub view_mode: String,
+    pub sort_by: String,
+    pub sort_dir: String,
+    pub group_by: String,
 }
 
 #[cfg(test)]
