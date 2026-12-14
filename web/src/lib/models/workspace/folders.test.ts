@@ -6,6 +6,7 @@ import {
 } from '@/lib/api/documentAccess'
 import {
   buildSidebarRows,
+  buildTreeBackdropGradient,
   resolveFolderTree,
   flattenFolders,
   SIDEBAR_ENTRY_LIMIT,
@@ -961,5 +962,154 @@ describe('collapsible sidebar folders', () => {
         .filter((r) => r.kind === 'page' && r.fromCollection)
         .map((r) => (r.kind === 'page' ? r.page.properties?.title : '')),
     ).toEqual(['Zebra', 'Middle', 'Alpha'])
+
+    expect(rows[0].ancestors).toEqual([])
+    expect(rows[1].ancestors).toEqual(['folder'])
+    expect(rows[4].ancestors).toEqual([])
+    expect(rows[5].ancestors).toEqual(['collection'])
+
+    expect(buildTreeBackdropGradient([])).toBe('')
+    const selfFolderBg = buildTreeBackdropGradient([], 'folder')
+    expect(selfFolderBg).toContain('--sidebar-folder-color')
+    expect(selfFolderBg).toContain('18%')
+    expect(selfFolderBg).not.toContain('--sidebar-collection-color')
+    const selfCollectionBg = buildTreeBackdropGradient([], 'collection')
+    expect(selfCollectionBg).toContain('--sidebar-collection-color')
+    expect(selfCollectionBg).toContain('19%')
+    const folderBg = buildTreeBackdropGradient(['folder'])
+    expect(folderBg).toContain('--sidebar-folder-color')
+    expect(folderBg).toContain('6%')
+    expect(folderBg).not.toContain('--sidebar-collection-color')
+    const nestedChildBg = buildTreeBackdropGradient(['folder', 'folder'])
+    expect(nestedChildBg).toContain('6%')
+    expect(nestedChildBg).not.toContain('9%')
+    expect(nestedChildBg).not.toContain('12%')
+    const nestedHeaderBg = buildTreeBackdropGradient(
+      ['folder', 'folder'],
+      'folder',
+    )
+    expect(nestedHeaderBg).toContain('6%')
+    expect(nestedHeaderBg).toContain('18%')
+    expect(nestedHeaderBg).not.toContain('9%')
+    const overrideBg = buildTreeBackdropGradient(['folder'], 'collection')
+    expect(overrideBg).toContain('--sidebar-folder-color')
+    expect(overrideBg).toContain('--sidebar-collection-color')
+    expect(overrideBg).toContain('19%')
+    const nestedBg = buildTreeBackdropGradient(['folder', 'collection'])
+    expect(nestedBg).toContain('--sidebar-folder-color')
+    expect(nestedBg).toContain('--sidebar-collection-color')
+    expect(nestedBg).toContain('7%')
+  })
+
+  it('unwraps the workspace root by one level and merges stray top-level siblings inside workspace', () => {
+    const rootDoc = page(
+      documentId('0190a000-0000-7000-8000-000000005001'),
+      'Welcome',
+      ROOT_FOLDER,
+    )
+    const nestedDoc = page(
+      documentId('0190a000-0000-7000-8000-000000005002'),
+      'Guide',
+      PUBLIC_FOLDER,
+    )
+    const { folders } = resolveFolderTree(
+      [
+        {
+          id: 'ws',
+          name: '🏠 Workspace',
+          filter: { folder: ROOT_FOLDER },
+          children: [
+            {
+              id: 'res',
+              name: '🌐 Resources',
+              filter: { folder: PUBLIC_FOLDER },
+              children: [],
+            },
+          ],
+        },
+        {
+          id: 'stray-col',
+          kind: 'collection',
+          name: '✨ All Pages',
+          filter: {},
+          collectionFilter: {
+            match: 'all',
+            rules: [{ property: 'title', operator: 'is_not_empty' }],
+          },
+          children: [],
+        },
+      ],
+      [rootDoc, nestedDoc],
+    )
+
+    const rows = buildSidebarRows(
+      folders,
+      'root',
+      true,
+      new Set(['0']),
+      false,
+      null,
+      { sortBy: 'manual', sortDir: 'asc' },
+      SIDEBAR_ENTRY_LIMIT,
+      true,
+    )
+
+    expect(rows.some((r) => r.kind === 'folder' && r.folder.blockId === 'ws')).toBe(
+      false,
+    )
+    expect(rows[0]).toMatchObject({
+      kind: 'new-folder',
+      depth: 0,
+      parentId: 'root',
+      ancestors: [],
+    })
+    expect(rows[1]).toMatchObject({
+      kind: 'page',
+      id: rootDoc.id,
+      depth: 0,
+      folderId: '0',
+      ancestors: [],
+    })
+    expect(rows[2]).toMatchObject({
+      kind: 'folder',
+      id: '0.0',
+      depth: 0,
+      ancestors: [],
+    })
+    expect(rows[3]).toMatchObject({
+      kind: 'page',
+      id: nestedDoc.id,
+      depth: 1,
+      folderId: '0.0',
+      ancestors: ['folder'],
+    })
+    expect(rows[4]).toMatchObject({
+      kind: 'folder',
+      id: '1',
+      depth: 0,
+      ancestors: [],
+    })
+    expect(rows[5]).toMatchObject({
+      kind: 'page',
+      depth: 1,
+      fromCollection: true,
+      ancestors: ['collection'],
+    })
+
+    const byType = buildSidebarRows(
+      folders,
+      null,
+      true,
+      new Set(),
+      false,
+      null,
+      { sortBy: 'type', sortDir: 'asc' },
+      SIDEBAR_ENTRY_LIMIT,
+      true,
+    )
+    const depthZeroKinds = byType
+      .filter((r) => r.depth === 0)
+      .map((r) => (r.kind === 'folder' ? r.folder.blockId : r.id))
+    expect(depthZeroKinds).toEqual(['stray-col', 'res', rootDoc.id])
   })
 })

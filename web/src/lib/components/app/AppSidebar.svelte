@@ -154,6 +154,7 @@
   trashLoading={trashState.trashLoading}
   trashOpen={trashState.trashOpen}
   treeResolving={workspaceIndexState.treeResolving}
+  workspaceRootFolder={sidebarSelectionState.workspaceRootFolder}
   workspaceTitle={workspaceIndexState.workspaceTitle}
   {beginFolderDrag}
   {beginPageDrag}

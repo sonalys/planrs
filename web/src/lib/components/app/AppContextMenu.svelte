@@ -12,7 +12,11 @@
     findNodeByBlockId,
     type ResolvedFolder,
   } from '@/lib/models/workspace/folders'
-  import { isDocumentId, type DocumentId } from '@/lib/models/ids'
+  import {
+  isDocumentId,
+  WORKSPACE_FOLDER_KEY,
+  type DocumentId,
+} from '@/lib/models/ids'
   import {
     isCollectionNode,
     type IndexTree,
@@ -434,6 +438,10 @@
     }}
     {@const folder = findFolderById(pageTree, target.folderId)}
     {@const isCollection = isCollectionNode(folder)}
+    {@const isWorkspaceRoot =
+      !!folder &&
+      !isCollection &&
+      folder.filter.folder === WORKSPACE_FOLDER_KEY}
     {@const itemKindLabel = isCollection ? 'collection' : 'folder'}
     {@const favoriteType = isCollection ? 'collection' : 'folder'}
     {@const folderFavorited = folder
@@ -463,6 +471,7 @@
     {@const canDeleteFolder =
       isAdmin &&
       !!folder &&
+      !isWorkspaceRoot &&
       !creatingPage &&
       (isCollection || target.folderId.includes('.') || topLevelFolderCount > 1)}
     {#if signedIn && folder && onToggleFavorite}
@@ -516,7 +525,7 @@
         }}
       >
         <Icon name="folder-plus" />
-        New subfolder
+        {isWorkspaceRoot ? 'New folder' : 'New subfolder'}
       </button>
     {/if}
     {#if canNewChildCollection && onStartCreateCollection}

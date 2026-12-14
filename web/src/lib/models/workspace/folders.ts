@@ -1,6 +1,7 @@
 import {
   isDocumentId,
   tryFolderKey,
+  WORKSPACE_FOLDER_KEY,
   type DocumentId,
   type FolderKey,
 } from '@/lib/models/ids'
@@ -250,7 +251,34 @@ export function findFolderByFilterKey(
   return null
 }
 
+export function findWorkspaceRootFolder(
+  folders: readonly ResolvedFolder[],
+): ResolvedFolder | null {
+  for (const folder of folders) {
+    if (
+      !isCollectionNode(folder) &&
+      folder.filter.folder === WORKSPACE_FOLDER_KEY
+    ) {
+      return folder
+    }
+  }
+  return null
+}
+
+function shiftFolderDepth(
+  folder: ResolvedFolder,
+  delta: number,
+): ResolvedFolder {
+  return {
+    ...folder,
+    depth: Math.max(0, folder.depth + delta),
+    children: folder.children.map((child) => shiftFolderDepth(child, delta)),
+  }
+}
+
 export const SIDEBAR_ENTRY_LIMIT = 10
+
+export type TreeContainerKind = 'folder' | 'collection'
 
 export type SidebarRow =
   | {
@@ -258,6 +286,7 @@ export type SidebarRow =
       id: string
       depth: number
       folder: ResolvedFolder
+      ancestors?: readonly TreeContainerKind[]
       hidden?: boolean
     }
   | {
@@ -267,6 +296,7 @@ export type SidebarRow =
       folderId: string
       page: DocumentSummary
       fromCollection?: boolean
+      ancestors?: readonly TreeContainerKind[]
       hidden?: boolean
     }
   | {
@@ -275,6 +305,7 @@ export type SidebarRow =
       depth: number
       folder: ResolvedFolder
       remaining: number
+      ancestors?: readonly TreeContainerKind[]
       hidden?: boolean
     }
   | {
@@ -282,6 +313,7 @@ export type SidebarRow =
       id: string
       depth: number
       parentId: string
+      ancestors?: readonly TreeContainerKind[]
       hidden?: boolean
     }
   | {
@@ -289,8 +321,60 @@ export type SidebarRow =
       id: string
       depth: number
       parentId: string
+      ancestors?: readonly TreeContainerKind[]
       hidden?: boolean
     }
+
+export function buildTreeBackdropGradient(
+  ancestors: readonly TreeContainerKind[],
+  selfKind?: TreeContainerKind,
+): string {
+  const depth = ancestors.length
+  if (depth === 0 && !selfKind) return ''
+  const varFor = (kind: TreeContainerKind) =>
+    kind === 'collection'
+      ? 'var(--sidebar-collection-color)'
+      : 'var(--sidebar-folder-color)'
+  const childTintFor = (kind: TreeContainerKind) => {
+    const pct = kind === 'collection' ? 7 : 6
+    return `color-mix(in oklab, ${varFor(kind)} ${pct}%, transparent)`
+  }
+  const headerTintFor = (kind: TreeContainerKind) => {
+    const pct = kind === 'collection' ? 19 : 18
+    return `color-mix(in oklab, ${varFor(kind)} ${pct}%, transparent)`
+  }
+  const guideFor = (kind: TreeContainerKind) => {
+    const pct = kind === 'collection' ? 36 : 32
+    return `color-mix(in oklab, ${varFor(kind)} ${pct}%, transparent)`
+  }
+
+  if (depth === 0 && selfKind) {
+    const tint = headerTintFor(selfKind)
+    return `linear-gradient(to right, ${tint} 0%, ${tint} 100%)`
+  }
+
+  const rootTint = childTintFor(ancestors[0])
+  const stops: string[] = [`${rootTint} 0px`, `${rootTint} 13px`]
+  for (let i = 0; i < depth; i += 1) {
+    const start = 13 + i * 20
+    const end = 13 + (i + 1) * 20
+    const kind = ancestors[i]
+    const guide = guideFor(kind)
+    const isLast = i === depth - 1
+    const fill = isLast
+      ? selfKind
+        ? headerTintFor(selfKind)
+        : childTintFor(kind)
+      : childTintFor(ancestors[i + 1])
+    stops.push(`${guide} ${start}px`, `${guide} ${start + 1}px`)
+    if (isLast) {
+      stops.push(`${fill} ${start + 1}px`, `${fill} 100%`)
+    } else {
+      stops.push(`${fill} ${start + 1}px`, `${fill} ${end}px`)
+    }
+  }
+  return `linear-gradient(to right, ${stops.join(', ')})`
+}
 
 export type WorkspaceSortBy = 'manual' | 'type' | 'name' | 'activity'
 
@@ -484,9 +568,64 @@ export function buildSidebarRows(
   creatingCollectionParentId: string | null = null,
   sort: WorkspaceSortOptions = { sortBy: 'manual', sortDir: 'asc' },
   maxItemsPerFolder = SIDEBAR_ENTRY_LIMIT,
+  unwrapWorkspaceRoot = false,
 ): SidebarRow[] {
   const activityMap =
     sort.sortBy === 'activity' ? computeFolderActivityMap(folders) : null
+  const workspaceRoot = unwrapWorkspaceRoot
+    ? findWorkspaceRootFolder(folders)
+    : null
+  if (workspaceRoot) {
+    const rows: SidebarRow[] = []
+    if (
+      (topLevel && creatingFolderParentId === 'root') ||
+      creatingFolderParentId === workspaceRoot.id
+    ) {
+      const parentId = creatingFolderParentId
+      rows.push({
+        kind: 'new-folder',
+        id: `new-folder:${parentId}`,
+        depth: 0,
+        parentId,
+        ancestors: [],
+      })
+    }
+    if (
+      (topLevel && creatingCollectionParentId === 'root') ||
+      creatingCollectionParentId === workspaceRoot.id
+    ) {
+      const parentId = creatingCollectionParentId
+      rows.push({
+        kind: 'new-collection',
+        id: `new-collection:${parentId}`,
+        depth: 0,
+        parentId,
+        ancestors: [],
+      })
+    }
+    const straySiblings = folders.filter((folder) => folder !== workspaceRoot)
+    const directChildren = [
+      ...workspaceRoot.children.map((child) => shiftFolderDepth(child, -1)),
+      ...straySiblings,
+    ]
+    rows.push(
+      ...buildFolderChildRows(
+        workspaceRoot,
+        directChildren,
+        0,
+        [],
+        creatingFolderParentId,
+        creatingCollectionParentId,
+        collapsedFolderIds,
+        includeHidden,
+        false,
+        sort,
+        activityMap,
+        maxItemsPerFolder,
+      ),
+    )
+    return rows
+  }
   return buildSidebarRowsFrom(
     sortFoldersForDisplay(folders, sort, activityMap),
     creatingFolderParentId,
@@ -498,7 +637,133 @@ export function buildSidebarRows(
     sort,
     activityMap,
     maxItemsPerFolder,
+    [],
   )
+}
+
+function buildFolderChildRows(
+  folder: ResolvedFolder,
+  children: readonly ResolvedFolder[],
+  childDepth: number,
+  childAncestors: readonly TreeContainerKind[],
+  creatingFolderParentId: string | null,
+  creatingCollectionParentId: string | null,
+  collapsedFolderIds: ReadonlySet<string>,
+  includeHidden: boolean,
+  hidden: boolean,
+  sort: WorkspaceSortOptions,
+  activityMap: ReadonlyMap<string, number> | null,
+  maxItemsPerFolder: number,
+): SidebarRow[] {
+  const rows: SidebarRow[] = []
+  const pushShowMore = (remaining: number): void => {
+    if (remaining <= 0) return
+    rows.push({
+      kind: 'show-more',
+      id: `show-more:${folder.blockId}`,
+      depth: childDepth,
+      folder,
+      remaining,
+      ancestors: childAncestors,
+      hidden: hidden || undefined,
+    })
+  }
+  if (sort.sortBy === 'manual') {
+    const orderedPages = sortPagesByViewPreference(
+      folder.pages,
+      sort.viewSortOf?.(folder),
+      sort.titleOf,
+    )
+    const visiblePages =
+      maxItemsPerFolder > 0
+        ? orderedPages.slice(0, maxItemsPerFolder)
+        : orderedPages
+    const hiddenPages = orderedPages.length - visiblePages.length
+    const visibleChildren =
+      maxItemsPerFolder > 0 ? children.slice(0, maxItemsPerFolder) : [...children]
+    const hiddenChildren = children.length - visibleChildren.length
+    for (const page of visiblePages) {
+      rows.push({
+        kind: 'page',
+        id: page.id,
+        depth: childDepth,
+        folderId: folder.id,
+        page,
+        ancestors: childAncestors,
+        hidden: hidden || undefined,
+      })
+    }
+    if (hiddenPages > 0 && hiddenChildren === 0) {
+      pushShowMore(hiddenPages)
+    }
+    rows.push(
+      ...buildSidebarRowsFrom(
+        visibleChildren,
+        creatingFolderParentId,
+        creatingCollectionParentId,
+        false,
+        collapsedFolderIds,
+        includeHidden,
+        hidden,
+        sort,
+        activityMap,
+        maxItemsPerFolder,
+        childAncestors,
+      ),
+    )
+    if (hiddenChildren > 0) {
+      pushShowMore(hiddenPages + hiddenChildren)
+    }
+    return rows
+  }
+  const sortedPages = sortPagesForDisplay(folder.pages, sort)
+  const visiblePages =
+    maxItemsPerFolder > 0
+      ? sortedPages.slice(0, maxItemsPerFolder)
+      : sortedPages
+  const hiddenPages = sortedPages.length - visiblePages.length
+  const sortedChildren = sortFoldersForDisplay(children, sort, activityMap)
+  const visibleChildren =
+    maxItemsPerFolder > 0
+      ? sortedChildren.slice(0, maxItemsPerFolder)
+      : sortedChildren
+  const hiddenChildren = sortedChildren.length - visibleChildren.length
+  const siblings = sortFolderSiblings(
+    { ...folder, pages: visiblePages, children: visibleChildren },
+    sort,
+    activityMap,
+  )
+  for (const entry of siblings) {
+    if (entry.kind === 'page') {
+      rows.push({
+        kind: 'page',
+        id: entry.page.id,
+        depth: childDepth,
+        folderId: folder.id,
+        page: entry.page,
+        ancestors: childAncestors,
+        hidden: hidden || undefined,
+      })
+    } else {
+      rows.push(
+        ...buildSidebarRowsFrom(
+          [entry.folder],
+          creatingFolderParentId,
+          creatingCollectionParentId,
+          false,
+          collapsedFolderIds,
+          includeHidden,
+          hidden,
+          sort,
+          activityMap,
+          maxItemsPerFolder,
+          childAncestors,
+        ),
+      )
+    }
+  }
+  pushShowMore(hiddenPages + hiddenChildren)
+  return rows
 }
 
 function buildSidebarRowsFrom(
@@ -512,6 +777,7 @@ function buildSidebarRowsFrom(
   sort: WorkspaceSortOptions,
   activityMap: ReadonlyMap<string, number> | null,
   maxItemsPerFolder: number,
+  ancestors: readonly TreeContainerKind[],
 ): SidebarRow[] {
   const rows: SidebarRow[] = []
   if (topLevel && creatingFolderParentId === 'root') {
@@ -520,6 +786,7 @@ function buildSidebarRowsFrom(
       id: 'new-folder:root',
       depth: 0,
       parentId: 'root',
+      ancestors: [],
     })
   }
   if (topLevel && creatingCollectionParentId === 'root') {
@@ -528,30 +795,22 @@ function buildSidebarRowsFrom(
       id: 'new-collection:root',
       depth: 0,
       parentId: 'root',
-    })
-  }
-  const pushShowMore = (
-    folder: ResolvedFolder,
-    remaining: number,
-    hidden: boolean,
-  ): void => {
-    if (remaining <= 0) return
-    rows.push({
-      kind: 'show-more',
-      id: `show-more:${folder.blockId}`,
-      depth: folder.depth + 1,
-      folder,
-      remaining,
-      hidden: hidden || undefined,
+      ancestors: [],
     })
   }
   for (const folder of folders) {
     const collection = isCollectionNode(folder)
+    const selfKind: TreeContainerKind = collection ? 'collection' : 'folder'
+    const childAncestors: readonly TreeContainerKind[] = [
+      ...ancestors,
+      selfKind,
+    ]
     rows.push({
       kind: 'folder',
       id: folder.id,
       depth: folder.depth,
       folder,
+      ancestors,
       hidden: parentHidden || undefined,
     })
     if (!collection && creatingFolderParentId === folder.id) {
@@ -560,6 +819,7 @@ function buildSidebarRowsFrom(
         id: `new-folder:${folder.id}`,
         depth: folder.depth + 1,
         parentId: folder.id,
+        ancestors: childAncestors,
         hidden: parentHidden || undefined,
       })
     }
@@ -569,6 +829,7 @@ function buildSidebarRowsFrom(
         id: `new-collection:${folder.id}`,
         depth: folder.depth + 1,
         parentId: folder.id,
+        ancestors: childAncestors,
         hidden: parentHidden || undefined,
       })
     }
@@ -596,109 +857,39 @@ function buildSidebarRowsFrom(
           folderId: folder.id,
           page,
           fromCollection: true,
+          ancestors: childAncestors,
           hidden: hidden || undefined,
         })
       }
-      pushShowMore(folder, remaining, hidden)
-      continue
-    }
-    if (sort.sortBy === 'manual') {
-      const orderedPages = sortPagesByViewPreference(
-        folder.pages,
-        sort.viewSortOf?.(folder),
-        sort.titleOf,
-      )
-      const visiblePages =
-        maxItemsPerFolder > 0
-          ? orderedPages.slice(0, maxItemsPerFolder)
-          : orderedPages
-      const hiddenPages = orderedPages.length - visiblePages.length
-      const visibleChildren =
-        maxItemsPerFolder > 0
-          ? folder.children.slice(0, maxItemsPerFolder)
-          : folder.children
-      const hiddenChildren = folder.children.length - visibleChildren.length
-      for (const page of visiblePages) {
+      if (remaining > 0) {
         rows.push({
-          kind: 'page',
-          id: page.id,
+          kind: 'show-more',
+          id: `show-more:${folder.blockId}`,
           depth: folder.depth + 1,
-          folderId: folder.id,
-          page,
+          folder,
+          remaining,
+          ancestors: childAncestors,
           hidden: hidden || undefined,
         })
-      }
-      if (hiddenPages > 0 && hiddenChildren === 0) {
-        pushShowMore(folder, hiddenPages, hidden)
-      }
-      rows.push(
-        ...buildSidebarRowsFrom(
-          visibleChildren,
-          creatingFolderParentId,
-          creatingCollectionParentId,
-          false,
-          collapsedFolderIds,
-          includeHidden,
-          hidden,
-          sort,
-          activityMap,
-          maxItemsPerFolder,
-        ),
-      )
-      if (hiddenChildren > 0) {
-        pushShowMore(folder, hiddenPages + hiddenChildren, hidden)
       }
       continue
     }
-    const sortedPages = sortPagesForDisplay(folder.pages, sort)
-    const visiblePages =
-      maxItemsPerFolder > 0
-        ? sortedPages.slice(0, maxItemsPerFolder)
-        : sortedPages
-    const hiddenPages = sortedPages.length - visiblePages.length
-    const sortedChildren = sortFoldersForDisplay(
-      folder.children,
-      sort,
-      activityMap,
+    rows.push(
+      ...buildFolderChildRows(
+        folder,
+        folder.children,
+        folder.depth + 1,
+        childAncestors,
+        creatingFolderParentId,
+        creatingCollectionParentId,
+        collapsedFolderIds,
+        includeHidden,
+        hidden,
+        sort,
+        activityMap,
+        maxItemsPerFolder,
+      ),
     )
-    const visibleChildren =
-      maxItemsPerFolder > 0
-        ? sortedChildren.slice(0, maxItemsPerFolder)
-        : sortedChildren
-    const hiddenChildren = sortedChildren.length - visibleChildren.length
-    const siblings = sortFolderSiblings(
-      { ...folder, pages: visiblePages, children: visibleChildren },
-      sort,
-      activityMap,
-    )
-    for (const entry of siblings) {
-      if (entry.kind === 'page') {
-        rows.push({
-          kind: 'page',
-          id: entry.page.id,
-          depth: folder.depth + 1,
-          folderId: folder.id,
-          page: entry.page,
-          hidden: hidden || undefined,
-        })
-      } else {
-        rows.push(
-          ...buildSidebarRowsFrom(
-            [entry.folder],
-            creatingFolderParentId,
-            creatingCollectionParentId,
-            false,
-            collapsedFolderIds,
-            includeHidden,
-            hidden,
-            sort,
-            activityMap,
-            maxItemsPerFolder,
-          ),
-        )
-      }
-    }
-    pushShowMore(folder, hiddenPages + hiddenChildren, hidden)
   }
   return rows
 }

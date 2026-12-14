@@ -10,11 +10,16 @@ import {
 } from '@/lib/collab/indexDocument'
 import {
   findFolderById,
+  findWorkspaceRootFolder,
   flattenFolders,
   type ResolvedFolder,
   topLevelFolderIds,
 } from '@/lib/models/workspace/folders'
-import type { DocumentId, FolderKey } from '@/lib/models/ids'
+import {
+  WORKSPACE_FOLDER_KEY,
+  type DocumentId,
+  type FolderKey,
+} from '@/lib/models/ids'
 import {
   isCollectionNode,
   removedFolderKeys,
@@ -65,6 +70,12 @@ export function confirmTrashPages(ids: DocumentId[]): void {
   })
 }
 
+function isWorkspaceRoot(folder: ResolvedFolder): boolean {
+  return (
+    !isCollectionNode(folder) && folder.filter.folder === WORKSPACE_FOLDER_KEY
+  )
+}
+
 function remainingTopLevelFoldersAfter(
   removingRootPaths: readonly string[],
 ): number {
@@ -86,8 +97,9 @@ export function confirmDeleteFolder(folder: ResolvedFolder): void {
     return
   }
   if (
-    !folder.id.includes('.') &&
-    remainingTopLevelFoldersAfter([folder.id]) === 0
+    isWorkspaceRoot(folder) ||
+    (!folder.id.includes('.') &&
+      remainingTopLevelFoldersAfter([folder.id]) === 0)
   ) {
     noticesState.editorError = 'At least one folder is required'
     return
@@ -104,12 +116,15 @@ export function confirmDeleteFolder(folder: ResolvedFolder): void {
 export function confirmDeleteFolders(folderIds: string[]): void {
   const ids = topLevelFolderIds(folderIds)
   if (ids.length === 0) return
+  const targets = shownFoldersAt(ids)
   const roots = ids.filter((id) => !id.includes('.'))
-  if (roots.length > 0 && remainingTopLevelFoldersAfter(roots) === 0) {
+  if (
+    targets.some(isWorkspaceRoot) ||
+    (roots.length > 0 && remainingTopLevelFoldersAfter(roots) === 0)
+  ) {
     noticesState.editorError = 'At least one folder is required'
     return
   }
-  const targets = shownFoldersAt(ids)
   const allCollections =
     targets.length > 0 && targets.every((node) => isCollectionNode(node))
   requestConfirm({
@@ -129,7 +144,10 @@ export function confirmDeleteSelection(): void {
   const folders = topLevelFolderIds(sidebarSelectionState.selectedFolderIds)
   if (pages.length === 0 && folders.length === 0) return
   const roots = folders.filter((id) => !id.includes('.'))
-  if (roots.length > 0 && remainingTopLevelFoldersAfter(roots) === 0) {
+  if (
+    shownFoldersAt(folders).some(isWorkspaceRoot) ||
+    (roots.length > 0 && remainingTopLevelFoldersAfter(roots) === 0)
+  ) {
     noticesState.editorError = 'At least one folder is required'
     return
   }
@@ -197,9 +215,10 @@ async function cleanupRemovedFolderRelations(keys: FolderKey[]): Promise<void> {
 async function deleteFolder(folder: ResolvedFolder): Promise<void> {
   const collection = isCollectionNode(folder)
   if (
-    !collection &&
-    !folder.id.includes('.') &&
-    remainingTopLevelFoldersAfter([folder.id]) === 0
+    isWorkspaceRoot(folder) ||
+    (!collection &&
+      !folder.id.includes('.') &&
+      remainingTopLevelFoldersAfter([folder.id]) === 0)
   ) {
     noticesState.editorError = 'At least one folder is required'
     return
@@ -333,6 +352,33 @@ export async function moveFoldersToFolder(
 export async function moveFoldersToRoot(folderIds: string[]): Promise<void> {
   const ids = topLevelFolderIds(folderIds)
   if (ids.length === 0) return
+  const workspaceRoot = findWorkspaceRootFolder(workspaceIndexState.pageTree)
+  if (workspaceRoot?.blockId) {
+    const directChildIds = new Set(
+      workspaceRoot.children.map((child) => child.id),
+    )
+    const moving = shownFoldersAt(
+      ids.filter(
+        (id) =>
+          id !== workspaceRoot.id &&
+          !workspaceRoot.id.startsWith(`${id}.`) &&
+          !directChildIds.has(id),
+      ),
+    ).map((folder) => folder.blockId)
+    const moved = moving.length
+    if (moved === 0) return
+    sidebarSelectionState.selectedFolderIds = []
+    sidebarSelectionState.folderSelectionAnchorId = null
+    const saved = await writeIndex((document) =>
+      moveFolders(document, moving, workspaceRoot.blockId, null),
+    )
+    if (saved) {
+      showNotice(
+        `Moved ${moved} folder${moved === 1 ? '' : 's'} to ${workspaceRoot.name}.`,
+      )
+    }
+    return
+  }
   const moving = shownFoldersAt(ids.filter((id) => id.includes('.'))).map(
     (folder) => folder.blockId,
   )

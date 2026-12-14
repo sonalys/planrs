@@ -491,7 +491,7 @@ describe('Sidebar', () => {
     )
     expect(onChangeWorkspaceSort).toHaveBeenCalledWith('type', 'desc')
   })
-  it('pre-fills new folder creation with editable "📁 " text and no separate icon element', () => {
+  it('starts new folder creation with an empty input and no separate icon element', () => {
     const { container } = render(
       Sidebar,
       props({
@@ -505,8 +505,8 @@ describe('Sidebar', () => {
     const input = screen.getByRole('textbox', {
       name: 'New folder name',
     }) as HTMLInputElement
-    expect(input.value).toBe('📁 ')
-    expect(input.selectionStart).toBe('📁 '.length)
+    expect(input.value).toBe('')
+    expect(input.placeholder).toBe('Folder name')
   })
 })
 
@@ -972,5 +972,95 @@ describe('Sidebar keyboard', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Expand 📁 Nested' }))
     expect(screen.getByRole('button', { name: 'Fav Doc 12' })).toBeVisible()
+  })
+
+  it('promotes Workspace into the section header and highlights both the current document and its containing folder', async () => {
+    const docId = documentId('0190a000-0000-7000-8000-000000009001')
+    const wsRoot = folder({
+      id: '0',
+      blockId: 'ws-root',
+      name: '🏠 Workspace',
+    })
+    const resources = folder({
+      id: '0.0',
+      blockId: 'res',
+      name: '🌐 Resources',
+      depth: 0,
+      pages: [
+        {
+          id: docId,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+          deleted_at: null,
+          properties: { title: 'Shared doc' },
+        },
+      ],
+    })
+    const handleFolderClick = vi.fn()
+    const { container, rerender } = render(
+      Sidebar,
+      props({
+        workspaceRootFolder: wsRoot,
+        selectedFolderId: '0.0',
+        selectedId: docId,
+        handleFolderClick,
+        pageTitle: () => 'Shared doc',
+        sidebarRows: [
+          {
+            kind: 'folder',
+            id: '0.0',
+            depth: 0,
+            folder: resources,
+            ancestors: [],
+          },
+          {
+            kind: 'page',
+            id: docId,
+            depth: 1,
+            folderId: '0.0',
+            page: resources.pages[0],
+            ancestors: ['folder'],
+          },
+        ],
+      }),
+    )
+
+    const wsBtn = screen.getByRole('button', { name: '🏠 Workspace' })
+    await userEvent.click(wsBtn)
+    expect(handleFolderClick).toHaveBeenCalledWith(expect.anything(), wsRoot)
+
+    const folderRow = container.querySelector('.folder-row')
+    const pageRow = container.querySelector('.page-row')
+    expect(folderRow).toHaveClass('selected-folder')
+    expect(folderRow).not.toHaveClass('current-folder')
+    expect(pageRow).toHaveClass('selected')
+    const folderCollapse = folderRow?.closest('.sidebar-row-collapse')
+    expect(folderCollapse?.getAttribute('style')).toContain(
+      '--sidebar-folder-color',
+    )
+
+    await rerender(
+      props({
+        workspaceRootFolder: wsRoot,
+        selectedFolderId: '0',
+        selectedId: docId,
+        handleFolderClick,
+        pageTitle: () => 'Shared doc',
+        sidebarRows: [
+          {
+            kind: 'page',
+            id: docId,
+            depth: 0,
+            folderId: '0',
+            page: resources.pages[0],
+            ancestors: [],
+          },
+        ],
+      }),
+    )
+    expect(
+      container.querySelector('.sidebar-workspace-header'),
+    ).toHaveClass('active-folder')
+    expect(container.querySelector('.page-row')).toHaveClass('selected')
   })
 })

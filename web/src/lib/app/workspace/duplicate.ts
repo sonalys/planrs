@@ -6,6 +6,7 @@ import { planDeepClone } from '@/lib/collab/deepClone'
 import {
   copyFolderFilter,
   findFolderById,
+  findWorkspaceRootFolder,
   type ResolvedFolder,
   topLevelFolderIds,
 } from '@/lib/models/workspace/folders'
@@ -216,7 +217,7 @@ export async function duplicateFolders(folderIds: string[]): Promise<void> {
         : ''
       const parentFolder = parentPath
         ? findFolderById(workspaceIndexState.pageTree, parentPath)
-        : null
+        : findWorkspaceRootFolder(workspaceIndexState.pageTree)
       const parent = parentFolder?.blockId
         ? { blockId: parentFolder.blockId, filter: parentFolder.filter }
         : { blockId: null, filter: {} }

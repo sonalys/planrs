@@ -5,6 +5,7 @@ import { errorText } from '@/lib/api/wasm'
 import { addFolders, updateFolder } from '@/lib/collab/indexDocument'
 import {
   findFolderById,
+  findWorkspaceRootFolder,
   firstFolderWithFilter,
   folderTrail,
   type ResolvedFolder,
@@ -156,10 +157,12 @@ export async function createFolder(
 ): Promise<void> {
   const name = draftName.trim()
   if (name === '') return
-  let parent: ResolvedFolder | null = null
-  if (parentId !== 'root') {
-    parent = findFolderById(workspaceIndexState.pageTree, parentId)
-    if (!parent?.blockId || isCollectionNode(parent)) return
+  const parent =
+    parentId === 'root'
+      ? findWorkspaceRootFolder(workspaceIndexState.pageTree)
+      : findFolderById(workspaceIndexState.pageTree, parentId)
+  if (parentId !== 'root' && (!parent?.blockId || isCollectionNode(parent))) {
+    return
   }
   const block = newFolderBlock(parent?.filter ?? {}, name)
   const parentBlockId = parent?.blockId ?? null
@@ -182,10 +185,12 @@ export async function createCollection(
 ): Promise<void> {
   const name = draftName.trim()
   if (name === '') return
-  let parent: ResolvedFolder | null = null
-  if (parentId !== 'root') {
-    parent = findFolderById(workspaceIndexState.pageTree, parentId)
-    if (!parent?.blockId || isCollectionNode(parent)) return
+  const parent =
+    parentId === 'root'
+      ? findWorkspaceRootFolder(workspaceIndexState.pageTree)
+      : findFolderById(workspaceIndexState.pageTree, parentId)
+  if (parentId !== 'root' && (!parent?.blockId || isCollectionNode(parent))) {
+    return
   }
   const block = newCollectionBlock(name)
   const parentBlockId = parent?.blockId ?? null

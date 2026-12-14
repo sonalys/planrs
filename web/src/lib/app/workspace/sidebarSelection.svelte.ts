@@ -2,6 +2,8 @@ import {
   buildSidebarRows,
   filterFoldersForSearch,
   findFolderById,
+  findWorkspaceRootFolder,
+  SIDEBAR_ENTRY_LIMIT,
   type ResolvedFolder,
   type SidebarRow,
 } from '@/lib/models/workspace/folders'
@@ -46,6 +48,9 @@ class SidebarSelectionState {
   folderSelectionAnchorId = $state<string | null>(null)
   documentSearchQuery = $state('')
   searchActive = $derived(this.documentSearchQuery.trim() !== '')
+  workspaceRootFolder = $derived(
+    findWorkspaceRootFolder(workspaceIndexState.pageTree),
+  )
   sidebarRenderRows = $derived(
     buildSidebarRows(
       this.searchActive
@@ -65,6 +70,8 @@ class SidebarSelectionState {
         titleOf: pageTitle,
         viewSortOf: folderViewSort,
       },
+      SIDEBAR_ENTRY_LIMIT,
+      true,
     ),
   )
   sidebarRows = $derived(this.sidebarRenderRows.filter((row) => !row.hidden))
@@ -273,15 +280,17 @@ export function handleFolderClick(
   event: MouseEvent | KeyboardEvent,
   folder: ResolvedFolder,
 ): void {
-  if (event.metaKey || event.ctrlKey) {
-    event.preventDefault()
-    toggleFolderSelection(folder.id)
-    return
-  }
-  if (event.shiftKey) {
-    event.preventDefault()
-    selectFolderRange(folder.id)
-    return
+  if (folder.id !== sidebarSelectionState.workspaceRootFolder?.id) {
+    if (event.metaKey || event.ctrlKey) {
+      event.preventDefault()
+      toggleFolderSelection(folder.id)
+      return
+    }
+    if (event.shiftKey) {
+      event.preventDefault()
+      selectFolderRange(folder.id)
+      return
+    }
   }
   openFolder(folder)
 }

@@ -12,6 +12,7 @@
     expanded: boolean
     renaming: boolean
     selected: boolean
+    current?: boolean
     checked: boolean
     dragging: boolean
     dropPosition: 'inside' | 'before' | 'after' | null
@@ -34,6 +35,7 @@
     expanded,
     renaming,
     selected,
+    current = false,
     checked,
     dragging,
     dropPosition,
@@ -73,6 +75,7 @@
     class:drop-before={dropPosition === 'before'}
     class:drop-after={dropPosition === 'after'}
     class:selected-folder={selected}
+    class:current-folder={current}
     class:checked
     class:dragging
     class:collapsed={!expanded}
@@ -110,6 +113,7 @@
       class="page-list-item folder-main"
       data-sidebar-folder-id={folder.id}
       aria-label={`${kindLabel} ${folder.name}`}
+      aria-current={current ? 'page' : undefined}
       draggable={isAdmin}
       ondragstart={(event) => onDragStart(event, folder.id)}
       onclick={(event) => onClick(event, folder)}

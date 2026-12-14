@@ -5,10 +5,12 @@
   import type { UserFavoriteTargetType } from '@/lib/models/types'
   import {
     buildSidebarRows,
+    buildTreeBackdropGradient,
     SIDEBAR_ENTRY_LIMIT,
     type FolderViewSort,
     type ResolvedFolder,
     type SidebarRow,
+    type TreeContainerKind,
   } from '@/lib/models/workspace/folders'
   import { isCollectionNode } from '@/lib/models/workspace/indexTree'
 
@@ -147,14 +149,51 @@
     return rows.slice(1)
   }
 
-  function subFolderIndent(rootDepth: number, depth: number): string {
-    const relativeDepth = Math.max(1, depth - rootDepth)
-    return `padding-left: ${6 + relativeDepth * 20}px; --tree-depth: ${relativeDepth}`
+  function favoriteRowBackdropStyle(
+    item: SidebarFavoriteItem,
+  ): string | undefined {
+    if (item.targetType === 'document') return undefined
+    const selfKind: TreeContainerKind =
+      item.targetType === 'collection' ? 'collection' : 'folder'
+    const bg = buildTreeBackdropGradient([], selfKind)
+    return bg ? `--tree-backdrop: ${bg}` : undefined
   }
 
-  function subLeafIndent(rootDepth: number, depth: number): string {
-    const relativeDepth = Math.max(1, depth - rootDepth)
-    return `padding-left: ${5 + relativeDepth * 20}px; --tree-depth: ${relativeDepth}`
+  function subBackdrop(
+    row: SidebarRow,
+    rootKind: TreeContainerKind,
+    relativeDepth: number,
+    selfKind?: TreeContainerKind,
+  ): string {
+    const ancestors =
+      row.ancestors && row.ancestors.length > 0
+        ? row.ancestors
+        : Array.from<TreeContainerKind>({ length: relativeDepth }).fill(
+            rootKind,
+          )
+    const bg = buildTreeBackdropGradient(ancestors, selfKind)
+    return bg ? `; --tree-backdrop: ${bg}` : ''
+  }
+
+  function subFolderStyle(
+    rootDepth: number,
+    rootKind: TreeContainerKind,
+    row: Extract<SidebarRow, { kind: 'folder' }>,
+  ): string {
+    const relativeDepth = Math.max(1, row.depth - rootDepth)
+    const selfKind: TreeContainerKind = isCollectionNode(row.folder)
+      ? 'collection'
+      : 'folder'
+    return `padding-left: ${6 + relativeDepth * 20}px${subBackdrop(row, rootKind, relativeDepth, selfKind)}`
+  }
+
+  function subLeafStyle(
+    rootDepth: number,
+    rootKind: TreeContainerKind,
+    row: SidebarRow,
+  ): string {
+    const relativeDepth = Math.max(1, row.depth - rootDepth)
+    return `padding-left: ${5 + relativeDepth * 20}px${subBackdrop(row, rootKind, relativeDepth)}`
   }
 
   function subPageTitle(row: Extract<SidebarRow, { kind: 'page' }>): string {
@@ -176,6 +215,15 @@
     }
     return (
       selectedId === null &&
+      item.folder !== undefined &&
+      item.folder.id === selectedFolderId
+    )
+  }
+
+  function isActiveFolder(item: SidebarFavoriteItem): boolean {
+    return (
+      selectedId !== null &&
+      item.targetType !== 'document' &&
       item.folder !== undefined &&
       item.folder.id === selectedFolderId
     )
@@ -327,20 +375,24 @@
       >
         {#each items as item (item.key)}
           {@const active = isSelected(item)}
+          {@const activeFolder = isActiveFolder(item)}
           {@const canExpand = folderHasSubEntries(item.folder)}
           {@const expanded = canExpand && expandedKeySet.has(item.key)}
           {@const subRows = expanded ? subRowsFor(item) : []}
           {@const rootDepth = item.folder?.depth ?? 0}
+          {@const rootKind = item.targetType === 'collection' ? 'collection' : 'folder'}
           <div
             class="favorite-row"
             class:kind-document={item.targetType === 'document'}
             class:kind-folder={item.targetType === 'folder'}
             class:kind-collection={item.targetType === 'collection'}
             class:selected={active}
+            class:active-folder={activeFolder}
             class:collapsed={!expanded}
             class:dragging={draggingKey === item.key}
             class:drop-before={dropTargetKey === item.key && !dropAfter}
             class:drop-after={dropTargetKey === item.key && dropAfter}
+            style={favoriteRowBackdropStyle(item)}
             role="group"
             aria-label={item.label}
             ondragover={(event) => handleDragOver(event, item.key)}
@@ -403,15 +455,17 @@
               {@const subCanExpand = folderHasSubEntries(row.folder)}
               {@const subKey = nestedExpandKey(item.key, row.folder.id)}
               {@const subExpanded = subCanExpand && expandedKeySet.has(subKey)}
-              {@const subSelected =
+              {@const subCurrent =
                 selectedId === null && row.folder.id === selectedFolderId}
+              {@const subSelectedFolder = row.folder.id === selectedFolderId}
               <div
-                class="favorite-sub-row sidebar-tree-guides"
+                class="favorite-sub-row"
                 class:kind-folder={!subCollection}
                 class:kind-collection={subCollection}
                 class:collapsed={!subExpanded}
-                class:selected-folder={subSelected}
-                style={subFolderIndent(rootDepth, row.depth)}
+                class:selected-folder={subSelectedFolder}
+                class:current-folder={subCurrent}
+                style={subFolderStyle(rootDepth, rootKind, row)}
                 role="group"
                 aria-label={row.folder.name}
                 oncontextmenu={(event) =>
@@ -440,7 +494,7 @@
                 <button
                   type="button"
                   class="page-list-item folder-main"
-                  aria-current={subSelected ? 'page' : undefined}
+                  aria-current={subCurrent ? 'page' : undefined}
                   onkeydown={(event) => {
                     if (
                       handleExpandArrowKey(
@@ -467,8 +521,8 @@
               </div>
             {:else if row.kind === 'show-more'}
               <div
-                class="sidebar-show-more-row sidebar-tree-guides"
-                style={subLeafIndent(rootDepth, row.depth)}
+                class="sidebar-show-more-row"
+                style={subLeafStyle(rootDepth, rootKind, row)}
               >
                 <button
                   type="button"
@@ -488,9 +542,9 @@
               {@const title = subPageTitle(row)}
               {@const pageSelected = row.page.id === selectedId}
               <div
-                class="favorite-sub-row sidebar-tree-guides kind-document"
+                class="favorite-sub-row kind-document"
                 class:selected={pageSelected}
-                style={subLeafIndent(rootDepth, row.depth)}
+                style={subLeafStyle(rootDepth, rootKind, row)}
                 role="group"
                 aria-label={title}
                 oncontextmenu={(event) =>

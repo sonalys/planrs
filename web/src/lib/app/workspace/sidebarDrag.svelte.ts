@@ -2,6 +2,7 @@ import { moveFolders, placePages } from '@/lib/collab/indexDocument'
 import { endInternalDrag } from '@/lib/drag/internalDrag'
 import {
   findFolderById,
+  findWorkspaceRootFolder,
   type ResolvedFolder,
   topLevelFolderIds,
 } from '@/lib/models/workspace/folders'
@@ -181,7 +182,14 @@ export function dropOnPage(
 }
 
 export function dragOverRoot(event: DragEvent): void {
-  if (sidebarDragState.dragging?.kind !== 'folders') return
+  const dragging = sidebarDragState.dragging
+  if (!dragging) return
+  if (
+    dragging.kind === 'pages' &&
+    !findWorkspaceRootFolder(workspaceIndexState.pageTree)
+  ) {
+    return
+  }
   event.preventDefault()
   sidebarDragState.dropTargetId = 'root'
   sidebarDragState.dropPosition = 'inside'
@@ -189,9 +197,19 @@ export function dragOverRoot(event: DragEvent): void {
 }
 
 export function dropOnRoot(event: DragEvent): void {
-  if (sidebarDragState.dragging?.kind !== 'folders') return
+  const dragging = sidebarDragState.dragging
+  if (!dragging) return
+  if (dragging.kind === 'pages') {
+    const workspaceRoot = findWorkspaceRootFolder(workspaceIndexState.pageTree)
+    if (!workspaceRoot) return
+    event.preventDefault()
+    const ids = [...dragging.ids]
+    endDrag()
+    void movePagesToFolder(ids, workspaceRoot)
+    return
+  }
   event.preventDefault()
-  const ids = [...sidebarDragState.dragging.ids]
+  const ids = [...dragging.ids]
   endDrag()
   void moveFoldersToRoot(ids)
 }
@@ -258,6 +276,21 @@ async function reorderFolders(
     ? findFolderById(workspaceIndexState.pageTree, parentPath)
     : null
   if (parentPath !== null && !parent?.blockId) return
+  const workspaceRoot = findWorkspaceRootFolder(workspaceIndexState.pageTree)
+  if (
+    parent === null &&
+    workspaceRoot?.blockId &&
+    target.id !== workspaceRoot.id
+  ) {
+    const movingWithoutTarget = moving.filter((id) => id !== target.blockId)
+    const orderedIntoWorkspace = after
+      ? [target.blockId, ...movingWithoutTarget]
+      : [...movingWithoutTarget, target.blockId]
+    await writeIndex((document) =>
+      moveFolders(document, orderedIntoWorkspace, workspaceRoot.blockId, null),
+    )
+    return
+  }
   const siblings = parent?.children ?? workspaceIndexState.pageTree
   const movingPaths = new Set(ordered)
   const before = after

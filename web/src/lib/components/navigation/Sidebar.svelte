@@ -16,12 +16,15 @@
   } from './sidebarKeyboard'
   import type { ContextTarget } from '@/lib/models/workspace/contextTarget'
   import { formatTime } from '@/lib/utils/format'
-  import type {
-    FolderViewSort,
-    ResolvedFolder,
-    SidebarRow,
-    WorkspaceSortBy,
+  import {
+    buildTreeBackdropGradient,
+    type FolderViewSort,
+    type ResolvedFolder,
+    type SidebarRow,
+    type TreeContainerKind,
+    type WorkspaceSortBy,
   } from '@/lib/models/workspace/folders'
+  import { isCollectionNode } from '@/lib/models/workspace/indexTree'
   import type { DocumentId, UserId } from '@/lib/models/ids'
   import type { SettingsTab } from '@/lib/navigation/router'
   import type {
@@ -86,6 +89,7 @@
     trashLoading: boolean
     trashOpen: boolean
     treeResolving: boolean
+    workspaceRootFolder?: ResolvedFolder | null
     workspaceTitle: string
     beginFolderDrag: (event: DragEvent, folderId: string) => void
     beginPageDrag: (event: DragEvent, pageId: DocumentId) => void
@@ -227,6 +231,7 @@
     trashLoading,
     trashOpen,
     treeResolving,
+    workspaceRootFolder = null,
     workspaceTitle,
     beginFolderDrag,
     beginPageDrag,
@@ -300,7 +305,7 @@
   }
 
   function leafIndent(depth: number): string {
-    return `padding-left: ${depth === 0 ? 6 : 5 + depth * 20}px`
+    return `padding-left: ${depth === 0 ? 10 : 5 + depth * 20}px`
   }
 
   function isRenamingRow(row: SidebarRow): boolean {
@@ -309,6 +314,32 @@
       return !row.fromCollection && renamingPageId === row.page.id
     }
     return false
+  }
+
+  function rowBackdropStyle(row: SidebarRow): string | undefined {
+    if (isRenamingRow(row)) return undefined
+    const ancestors =
+      row.ancestors && row.ancestors.length > 0
+        ? row.ancestors
+        : row.depth > 0
+          ? Array.from<TreeContainerKind>({ length: row.depth }).fill(
+              row.kind === 'page' && row.fromCollection
+                ? 'collection'
+                : 'folder',
+            )
+          : []
+    const selfKind: TreeContainerKind | undefined =
+      row.kind === 'folder'
+        ? isCollectionNode(row.folder)
+          ? 'collection'
+          : 'folder'
+        : row.kind === 'new-folder'
+          ? 'folder'
+          : row.kind === 'new-collection'
+            ? 'collection'
+            : undefined
+    const bg = buildTreeBackdropGradient(ancestors, selfKind)
+    return bg ? `background-image: ${bg}` : undefined
   }
 
   function folderExpanded(folderId: string): boolean {
@@ -327,6 +358,24 @@
 
   const canShowCreateDocument = $derived(canCreatePage && Boolean(onNewPage))
   const showCreateButton = $derived(isAdmin || canShowCreateDocument)
+  const workspaceRootName = $derived(workspaceRootFolder?.name ?? 'Workspace')
+  const workspaceRootSelected = $derived(
+    selectedId === null &&
+      Boolean(workspaceRootFolder) &&
+      selectedFolderId === workspaceRootFolder?.id,
+  )
+  const workspaceRootActiveFolder = $derived(
+    selectedId !== null &&
+      Boolean(workspaceRootFolder) &&
+      selectedFolderId === workspaceRootFolder?.id,
+  )
+  const workspaceRootRenaming = $derived(
+    Boolean(workspaceRootFolder) && renamingFolderId === workspaceRootFolder?.id,
+  )
+  const canDropOnWorkspaceRoot = $derived(
+    dragging?.kind === 'folders' ||
+      (dragging?.kind === 'pages' && Boolean(workspaceRootFolder)),
+  )
 
   function toggleConnectionMenu(): void {
     handleConnectionToggle(!connectionMenuOpen)
@@ -527,22 +576,63 @@
     {/if}
 
     <div
-      class="sidebar-section-header"
+      class="sidebar-section-header sidebar-workspace-header"
+      class:selected={workspaceRootSelected}
+      class:active-folder={workspaceRootActiveFolder}
       class:drop-target-root={dropTargetId === 'root'}
       role="group"
-      aria-label="Pages"
-      title={dragging?.kind === 'folders'
-        ? 'Drop here to move the folders to the top level'
+      aria-label={workspaceRootName}
+      title={canDropOnWorkspaceRoot
+        ? `Drop here to move into ${workspaceRootName}`
         : undefined}
       ondragover={dragOverRoot}
       ondrop={dropOnRoot}
-      oncontextmenu={(event) =>
-        openContextMenu(event, { kind: 'root' })}
+      oncontextmenu={(event) => {
+        if (workspaceRootFolder) {
+          openFolderContextMenu(event, workspaceRootFolder.id)
+        } else {
+          openContextMenu(event, { kind: 'root' })
+        }
+      }}
     >
-      <span class="sidebar-section-label">
-        {dragging?.kind === 'folders' ? 'Drop for top level' : 'Pages'}
-      </span>
-      <div class="sidebar-section-actions">
+      {#if workspaceRootRenaming && workspaceRootFolder}
+        <InlineForm
+          initialValue={workspaceRootFolder.name}
+          ariaLabel="Folder name"
+          confirmLabel="Save rename"
+          cancelLabel="Cancel rename"
+          onsubmit={(name) => void saveFolderRename(name)}
+          oncancel={cancelFolderEdit}
+        />
+      {:else}
+        {#if workspaceRootFolder}
+          <button
+            type="button"
+            class="sidebar-workspace-trigger"
+            class:selected={workspaceRootSelected}
+            aria-current={workspaceRootSelected ? 'page' : undefined}
+            title={canDropOnWorkspaceRoot
+              ? `Drop here to move into ${workspaceRootName}`
+              : `Open ${workspaceRootName}`}
+            onclick={(event) => handleFolderClick(event, workspaceRootFolder)}
+            ondblclick={() => {
+              if (isAdmin) startFolderRename(workspaceRootFolder)
+            }}
+          >
+            <span class="sidebar-section-label">
+              {canDropOnWorkspaceRoot
+                ? `Drop into ${workspaceRootName}`
+                : workspaceRootName}
+            </span>
+          </button>
+        {:else}
+          <span class="sidebar-section-label">
+            {canDropOnWorkspaceRoot
+              ? `Drop into ${workspaceRootName}`
+              : workspaceRootName}
+          </span>
+        {/if}
+        <div class="sidebar-section-actions">
         {#if onChangeWorkspaceSort}
           <button
             bind:this={sortTrigger}
@@ -678,10 +768,11 @@
           {/if}
         {/if}
       </div>
+      {/if}
     </div>
     <nav
       class="page-list"
-      aria-label="Pages"
+      aria-label={workspaceRootName}
       onkeydown={(event) => handleSidebarRowsKeydown(event, sidebar)}
       onscroll={closeContextMenu}
       oncontextmenu={(event) =>
@@ -695,16 +786,16 @@
         <div class="sidebar-placeholder">
           {searchActive
             ? 'No readable pages match.'
-            : 'The page index has no folders.'}
+            : workspaceRootFolder
+              ? 'No pages or folders yet.'
+              : 'The page index has no folders.'}
         </div>
       {:else}
         {#each sidebarRows as row (row.id)}
-          {@const guideDepth = isRenamingRow(row) ? 0 : row.depth}
           <div
             class="sidebar-row-collapse"
-            class:sidebar-tree-guides={guideDepth > 0}
             class:hidden={row.hidden}
-            style={guideDepth > 0 ? `--tree-depth: ${guideDepth}` : undefined}
+            style={rowBackdropStyle(row)}
             inert={row.hidden}
           >
             {#if row.kind === 'folder'}
@@ -714,6 +805,8 @@
                 expanded={folderExpanded(row.folder.id)}
                 renaming={renamingFolderId === row.folder.id}
                 selected={row.folder.id === selectedFolderId}
+                current={selectedId === null &&
+                  row.folder.id === selectedFolderId}
                 checked={selectedFolderIds.includes(row.folder.id)}
                 dragging={dragging?.kind === 'folders' &&
                   dragging.ids.includes(row.folder.id)}
@@ -734,7 +827,7 @@
               />
             {:else if row.kind === 'new-folder'}
               <InlineForm
-                initialValue="📁 "
+                initialValue=""
                 ariaLabel="New folder name"
                 placeholder="Folder name"
                 confirmLabel="Create folder"
