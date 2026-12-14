@@ -2,15 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { documentId, newDocumentId } from '@/lib/models/ids'
 import type { DocumentSummary, PageSectionEntry } from '@/lib/models/types'
 
-/*
- * Requirements: a page that pasted image blocks (FR-IMAGE-022), or a page
- * made by duplicating one (FR-IMAGE-023), is added as a referrer of each of
- * their blobs once; when that fails the blocks stay and one warning says
- * some images may not be visible to the page's other readers. These run the
- * app's own paste and duplication code, stubbed at `fetch` and at the page
- * documents.
- */
-
 const fake = vi.hoisted(() => ({
   sourceBlocks: [] as unknown[],
   copyId: '',
@@ -38,16 +29,23 @@ vi.mock('@/lib/api/wasm', async (importOriginal) => ({
 vi.mock('@/lib/collab/deepClone', () => ({
   planDeepClone: async () => ({ rootId: fake.copyId, operations: [] }),
 }))
-vi.mock('@/lib/app/workspace/workspaceIndex.svelte', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/app/workspace/workspaceIndex.svelte')>()),
-  resolvePageTree: async () => {},
-}))
+vi.mock(
+  '@/lib/app/workspace/workspaceIndex.svelte',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@/lib/app/workspace/workspaceIndex.svelte')
+    >()),
+    resolvePageTree: async () => {},
+  }),
+)
 
 const { pastePageBlocks } = await import('./pageSections.svelte')
 const { duplicatePages } = await import('@/lib/app/workspace/duplicate')
 const { workspace } = await import('@/lib/app/core/connection.svelte')
 const { documentsState } = await import('@/lib/app/core/documents.svelte')
-const { clearNotices, noticesState } = await import('@/lib/app/core/notices.svelte')
+const { clearNotices, noticesState } = await import(
+  '@/lib/app/core/notices.svelte'
+)
 const { routingState } = await import('@/lib/app/core/routing.svelte')
 
 const PAGE = documentId('0190a000-0000-7000-8000-0000000000e1')
@@ -57,7 +55,6 @@ const FILE_BLOB = documentId('0190a000-0000-7000-8000-0000000000e4')
 
 let fetchMock: ReturnType<typeof vi.fn>
 
-/** The GraphQL `AddBlobReference` mutations sent, as `blob → page`. */
 function references(): string[] {
   return fetchMock.mock.calls.flatMap(([url, init]) => {
     if (String(url) !== '/api/graphql') return []
@@ -107,8 +104,6 @@ describe('pasting image blocks', () => {
     )
     return insert
   }
-
-  // FR-IMAGE-022
   it('adds the page as a referrer of each pasted blob once', async () => {
     const insert = pasteImages()
     await vi.waitFor(() => expect(references()).toHaveLength(2))
@@ -117,14 +112,14 @@ describe('pasting image blocks', () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(noticesState.editorNotice).toBe('')
   })
-
-  // FR-IMAGE-022
   it('keeps the paste and warns once when a reference fails', async () => {
     fetchMock.mockImplementation(
       async () =>
         new Response(
           JSON.stringify({
-            errors: [{ message: 'Forbidden', extensions: { code: 'FORBIDDEN' } }],
+            errors: [
+              { message: 'Forbidden', extensions: { code: 'FORBIDDEN' } },
+            ],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         ),
@@ -142,9 +137,6 @@ describe('pasting image blocks', () => {
     ).toHaveLength(3)
     expect(noticesState.editorError).toBe('')
   })
-
-  // FR-CANVAS-237: pasting a canvas with image and link-thumbnail block objects
-  // shares those blobs with the destination page.
   it('shares canvas image and link preview blobs with the destination page on canvas paste', async () => {
     const insert = vi.fn(() => ({ replaced: false }))
     pastePageBlocks(
@@ -159,7 +151,10 @@ describe('pasting image blocks', () => {
                 type: 'canvas_object',
                 fields: {
                   shape: { type: 'string', value: 'block' },
-                  block: { type: 'image', image: { blob: BLOB, alt: 'Canvas pic' } },
+                  block: {
+                    type: 'image',
+                    image: { blob: BLOB, alt: 'Canvas pic' },
+                  },
                 },
               },
               {
@@ -195,7 +190,6 @@ describe('duplicating a page with image blocks', () => {
     fake.copyId = newDocumentId()
     fake.sourceBlocks = [
       { id: 'a', type: 'image', image: { blob: BLOB } },
-      // A stored page is not trusted to hold valid blob ids.
       { id: 'b', type: 'image', image: { blob: '..' } },
       { id: 'c', type: 'image', image: { blob: '../users' } },
       { id: 'd', type: 'text', value: '<p>x</p>' },
@@ -219,8 +213,6 @@ describe('duplicating a page with image blocks', () => {
     ]
     vi.spyOn(workspace, 'applyDocumentBatch').mockResolvedValue([])
   })
-
-  // FR-IMAGE-023, FR-FILE-015
   it('adds the copy as a referrer of each valid blob it holds', async () => {
     await duplicatePages([source])
     expect(references()).toEqual([
@@ -231,15 +223,14 @@ describe('duplicating a page with image blocks', () => {
     expect(noticesState.noticeTone).toBe('success')
     expect(noticesState.editorNotice).toBe('Duplicated 1 page.')
   })
-
-  // FR-IMAGE-023: the warning comes with the success notice, not before it
-  // where the notice would hide it.
   it('warns after the success notice when a reference fails', async () => {
     fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
       String(init.body ?? '').includes(OTHER)
         ? new Response(
             JSON.stringify({
-              errors: [{ message: 'Conflict', extensions: { code: 'CONFLICT' } }],
+              errors: [
+                { message: 'Conflict', extensions: { code: 'CONFLICT' } },
+              ],
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           )

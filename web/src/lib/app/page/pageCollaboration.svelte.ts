@@ -51,12 +51,6 @@ let collabUser = $state<AwarenessUser | null>(null)
 
 const collabUpdateBatchers = new Map<DocumentSocket, UpdateBatcher>()
 
-/**
- * FR-COLLAB-032: how long after the last local change the open page's
- * register of the members it tags is brought in line with its mentions.
- * Typing is not scanned keystroke by keystroke; closing the page does it at
- * once.
- */
 export const MENTION_RECONCILE_DELAY = 300
 
 let mentionReconcile: {
@@ -64,7 +58,6 @@ let mentionReconcile: {
   token: number
 } | null = null
 
-/** The reconcile is writing: its own update schedules no other. */
 let reconcilingMentions = false
 
 export function scheduleMentionReconcile(token: number): void {
@@ -79,14 +72,12 @@ export function scheduleMentionReconcile(token: number): void {
   }
 }
 
-/** Forget a reconcile still waiting: the edits it was for are gone. */
 export function cancelMentionReconcile(): void {
   if (!mentionReconcile) return
   clearTimeout(mentionReconcile.timer)
   mentionReconcile = null
 }
 
-/** Run a reconcile still waiting now, while the page is still open. */
 export function flushMentionReconcile(): void {
   const pending = mentionReconcile
   if (!pending) return
@@ -94,12 +85,6 @@ export function flushMentionReconcile(): void {
   reconcilePageMentions(pending.token)
 }
 
-/**
- * FR-COLLAB-032, FR-COLLAB-090: register the members the open page mentions
- * and the members with active comments, taking out any no longer present,
- * through the core, and send that like any other write of the page; nothing
- * is written when both registers are already in line.
- */
 function reconcilePageMentions(token: number): void {
   if (!isCurrentConnectToken(token) || !accessState.pageCanWrite) return
   const crdt = pageDocumentState.crdt
@@ -125,11 +110,6 @@ function reconcilePageMentions(token: number): void {
   }
 }
 
-/**
- * What this client publishes as its awareness `user`: the member's id and
- * shown name (FR-PROFILE-060). Others find the picture in their member
- * directory (FR-PRESENCE-018).
- */
 function collaborationIdentity(): AwarenessUser {
   const session = authState.session
   const id = session?.user_id ?? 'public'
@@ -143,7 +123,6 @@ function collaborationIdentity(): AwarenessUser {
   }
 }
 
-/** The signed-in member's shown name, or `Guest` for a public visitor. */
 export function displayUsername(): string {
   return collaborationIdentity().name
 }
@@ -156,8 +135,6 @@ function refreshAwarenessUsers(awareness: Awareness): void {
     (clientId) => meta.get(clientId)?.lastUpdated ?? 0,
     (id) => directoryUser(id)?.avatar_url,
   )
-  // A pointer inside a canvas updates awareness many times a second; what
-  // did not change keeps its identity, so nothing that reads it runs again.
   if (!sameValue(pageDocumentState.awarenessUsers, presence.users))
     pageDocumentState.awarenessUsers = presence.users
   if (!sameValue(pageDocumentState.focusedSections, presence.focused))
@@ -187,10 +164,6 @@ function refreshAwarenessUsers(awareness: Awareness): void {
     pageDocumentState.remoteSelections = presence.selections
 }
 
-/**
- * FR-CANVAS-060: tell the others on the page where this client's pointer is
- * inside a canvas, in the canvas's coordinates; null when it has left.
- */
 export function reportCanvasPointer(
   pointer: { block: string; x: number; y: number } | null,
 ): void {
@@ -200,11 +173,6 @@ export function reportCanvasPointer(
   awareness.setLocalStateField(POINTER_FIELD, pointer)
 }
 
-/**
- * FR-CANVAS-062: tell the others on the page which objects of a canvas this
- * client has selected. An empty list clears what that canvas published, and
- * never what another canvas of the page published since.
- */
 export function reportCanvasSelection(
   block: string,
   ids: readonly string[],
@@ -226,11 +194,6 @@ export function reportCanvasSelection(
   })
 }
 
-/**
- * FR-CANVAS-064: tell the others on the page where this client is looking
- * inside a canvas. Null clears what that canvas published, and never what
- * another canvas of the page published since.
- */
 export function reportCanvasView(
   block: string,
   view: { x: number; y: number; zoom: number } | null,
@@ -273,11 +236,6 @@ export function collaborationFor(section: string) {
   }
 }
 
-/**
- * FR-EDITOR-048: an editor of the open page found rich text this build
- * cannot represent. The whole page turns read-only: a block removed, moved,
- * or saved from here would take content this build does not see with it.
- */
 function blockPageWrites(): void {
   accessState.pageSchemaBlocked = true
   accessState.pageCanWrite = false
@@ -366,14 +324,8 @@ export function sendLocalAwareness(
 
 export function republishCollaborationAwareness(token: number): void {
   if (!isCurrentConnectToken(token)) return
-  // The server has now registered the subscription, so document-scoped
-  // commands and awareness are safe to send.
   const awareness = pageDocumentState.collabAwareness
   if (awareness) {
-    // DR-0036: the server removed this client's state when the previous
-    // connection ended, and the others ignore a state that comes back
-    // with the clock they removed. Publishing it again moves the clock on
-    // and sends it through the awareness update handler.
     const local = awareness.getLocalState()
     if (local) awareness.setLocalState(local)
     else sendLocalAwareness(token)
@@ -389,16 +341,9 @@ export function applyRemoteAwarenessUpdate(
     return
   try {
     applyAwarenessUpdate(pageDocumentState.collabAwareness, update, 'remote')
-  } catch {
-    // A malformed awareness update only affects presence; ignore it.
-  }
+  } catch {}
 }
 
-/**
- * Whether `transaction` changed the page's blocks: the blocks, their order,
- * where each lies, or their fields (DR-0060), such as a checklist's entries
- * the editor added or its undo took back.
- */
 function changesPageBlocks(doc: Y.Doc, transaction: Y.Transaction): boolean {
   const { blocks, order, parents, fields } = pageBlockRoots(doc)
   const changed: ReadonlyMap<unknown, unknown> = transaction.changed
@@ -450,11 +395,6 @@ export function createCollaboration(
       if (origin === REMOTE_ORIGIN) return
       let written: Uint8Array | undefined
       try {
-        // The editor's document holds this update already; the copy beside
-        // it has to hold the same, so nothing is checked or kept to undo.
-        // It is this device's own change, its undo and redo too: the
-        // automations it fires run, and what they wrote follows it
-        // (FR-AUTO-087).
         written = pageDocumentState.crdt?.mergeLocalUpdate(update)
       } catch (error) {
         noticesState.editorError = errorText(error)
@@ -463,8 +403,6 @@ export function createCollaboration(
       if (written && !addsNothing(written)) sendPageUpdate(written)
       else reportPageAutomations()
       scheduleMentionReconcile(token)
-      // The block list changed along with the text (an action recorded in the
-      // editor's history, or its undo or redo): show it, and send it at once.
       if (
         origin !== PAGE_STRUCTURE_ORIGIN &&
         changesPageBlocks(doc, transaction)
@@ -490,10 +428,6 @@ export function createCollaboration(
         pageDocumentState.collabAwareness !== awareness
       )
         return
-      // Only remote updates, and others' states timing out, change the
-      // visible presence and remote selections. Rebuilding them on every
-      // local caret move made the page re-render during a drag and disturbed
-      // the native selection.
       const plan = awarenessChangePlan(changes, origin, awareness.clientID)
       if (plan.refresh) refreshAwarenessUsers(awareness)
       if (plan.send.length === 0) return

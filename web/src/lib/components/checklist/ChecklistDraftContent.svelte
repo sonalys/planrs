@@ -1,17 +1,17 @@
 <script lang="ts">
-  import { loadedRichTextEditor } from '@/lib/components/editor/lazyRichTextEditor.svelte'
-  import type { ChecklistDraft } from '@/lib/models/page/checklist'
-  import type { ChecklistRowConfig } from './checklistRowState.svelte'
+  import { loadedRichTextEditor } from "@/lib/components/editor/lazyRichTextEditor.svelte";
+  import type { ChecklistDraft } from "@/lib/models/page/checklist";
+  import type { ChecklistRowConfig } from "./checklistRowState.svelte";
 
   interface Props {
-    draft: ChecklistDraft
-    config: ChecklistRowConfig
-    referenceValues: Record<string, string>
-    onDraftEnter: (html: string) => 'clear' | undefined
-    onDraftLabel: (html: string, key: string) => void
-    onDraftBlur: (html: string, key: string) => void
-    onDraftNavigate: (direction: -1 | 1) => void
-    onDraftBackspace?: () => void
+    draft: ChecklistDraft;
+    config: ChecklistRowConfig;
+    referenceValues: Record<string, string>;
+    onDraftEnter: (html: string) => "clear" | undefined;
+    onDraftLabel: (html: string, key: string) => void;
+    onDraftBlur: (html: string, key: string) => void;
+    onDraftNavigate: (direction: -1 | 1) => void;
+    onDraftBackspace?: () => void;
   }
 
   let {
@@ -23,14 +23,10 @@
     onDraftBlur,
     onDraftNavigate,
     onDraftBackspace,
-  }: Props = $props()
+  }: Props = $props();
 
-  const RichTextEditor = $derived(loadedRichTextEditor())
-
-  // A row that is being replaced still reports its last edit and its blur.
-  // Naming the draft lets the owner ignore reports from a row it has retired.
-  // svelte-ignore state_referenced_locally
-  const key = draft.key
+  const RichTextEditor = $derived(loadedRichTextEditor());
+  const key = draft.key;
 </script>
 
 {#if RichTextEditor}
@@ -55,11 +51,11 @@
     onEnter={onDraftEnter}
     onblur={(html) => onDraftBlur(html, key)}
     onNavigateSection={(direction) =>
-      onDraftNavigate(direction === 'previous' ? -1 : 1)}
+      onDraftNavigate(direction === "previous" ? -1 : 1)}
     onBackspaceEmpty={() => {
-      if (!onDraftBackspace) return false
-      onDraftBackspace()
-      return true
+      if (!onDraftBackspace) return false;
+      onDraftBackspace();
+      return true;
     }}
   />
 {:else}

@@ -20,7 +20,9 @@ describe('SegmentedControl', () => {
 
     const group = screen.getByRole('group', { name: 'Filter items' })
     const allBtn = within(group).getByRole('button', { name: /All\s*5/ })
-    const triggersBtn = within(group).getByRole('button', { name: /Triggers\s*3/ })
+    const triggersBtn = within(group).getByRole('button', {
+      name: /Triggers\s*3/,
+    })
 
     expect(allBtn).toHaveAttribute('aria-pressed', 'true')
     expect(triggersBtn).toHaveAttribute('aria-pressed', 'false')

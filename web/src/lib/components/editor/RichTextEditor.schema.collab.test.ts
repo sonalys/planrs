@@ -11,19 +11,12 @@ import {
 import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
 import RichTextEditor from './RichTextEditor.svelte'
 
-/*
- * FR-EDITOR-048: when a document holds rich text the editor's schema cannot
- * represent, the editor leaves the document unchanged, stops accepting edits
- * to that text, and tells the member to reload to update the app.
- */
-
 const SECTION = '0190a000-0000-7000-8000-000000000401'
 const NOTICE =
   'This page was edited with a newer version of the app. Reload to update.'
 const NOTE =
   'Read only: edited with a newer version of the app. Reload to update.'
 
-/** The page body as a newer build could have written it. */
 function seedPage(doc: Y.Doc, unknown: boolean): Y.XmlFragment {
   const fragment = doc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT))
   doc.transact(() => {
@@ -37,8 +30,6 @@ function seedPage(doc: Y.Doc, unknown: boolean): Y.XmlFragment {
     paragraph.insert(0, [text])
     text.insert(0, 'Known text ')
     if (!unknown) return
-    // (2) a text with a mark this schema does not know. The binding cannot
-    // show any of that text, so it is a paragraph of its own here.
     const marked = new Y.XmlElement('p')
     const markedText = new Y.XmlText()
     section.insert(1, [marked])
@@ -47,7 +38,6 @@ function seedPage(doc: Y.Doc, unknown: boolean): Y.XmlFragment {
     markedText.insert(markedText.length, 'in a future mark', {
       futureMark: { tone: 'gold' },
     })
-    // (1) an element whose name this schema does not know
     const block = new Y.XmlElement('futureBlock')
     fragment.insert(1, [block])
     block.setAttribute('id', '0190a000-0000-7000-8000-000000000402')
@@ -58,7 +48,6 @@ function seedPage(doc: Y.Doc, unknown: boolean): Y.XmlFragment {
   return fragment
 }
 
-/** What the editor reported to its owner. */
 const reported = { blocked: 0, blurs: 0, changes: 0 }
 
 function mountPage(doc: Y.Doc) {
@@ -87,7 +76,6 @@ function mountPage(doc: Y.Doc) {
   })
 }
 
-/** Past the 350 ms the editor waits before it fills an empty fragment. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 500))
 
 function raisedNotices() {
@@ -99,8 +87,6 @@ describe('RichTextEditor with text from a newer schema', () => {
     clearNotices()
     Object.assign(reported, { blocked: 0, blurs: 0, changes: 0 })
   })
-
-  // FR-EDITOR-048
   it('leaves an unknown node and mark in place and accepts no edit', async () => {
     const doc = new Y.Doc()
     const fragment = seedPage(doc, true)
@@ -115,7 +101,6 @@ describe('RichTextEditor with text from a newer schema', () => {
       expect(body).toHaveTextContent('Known text')
       expect(body).toHaveAttribute('contenteditable', 'false')
     })
-    // The lasting note, tied to the editor: the notice closes by itself.
     expect(screen.getByText(NOTE)).toBeInTheDocument()
     expect(body).toHaveAccessibleDescription(NOTE)
 
@@ -126,9 +111,6 @@ describe('RichTextEditor with text from a newer schema', () => {
     expect(body).toHaveAttribute('contenteditable', 'false')
     await userEvent.click(body)
     await userEvent.keyboard('x')
-    // Leaving the editor reports nothing: its owner would save or remove
-    // blocks from the part of the text this build shows. Nor does undo
-    // write past the editor.
     body.focus()
     body.blur()
     await userEvent.keyboard('{Control>}z{/Control}')
@@ -143,8 +125,6 @@ describe('RichTextEditor with text from a newer schema', () => {
     expect(raisedNotices()).toHaveLength(1)
     expect(raisedNotices()[0]?.count).toBe(1)
   })
-
-  // FR-EDITOR-048
   it('blocks when a later update brings what the schema cannot represent', async () => {
     const doc = new Y.Doc()
     const fragment = seedPage(doc, false)
@@ -157,8 +137,6 @@ describe('RichTextEditor with text from a newer schema', () => {
     doc.on('update', (update: Uint8Array, origin: unknown) => {
       if (origin !== 'remote') local.push(update)
     })
-    // A newer build adds an attribute this schema does not know to a known
-    // paragraph: ProseMirror would drop it without a word.
     const remote = new Y.Doc()
     Y.applyUpdate(remote, Y.encodeStateAsUpdate(doc))
     const remoteFragment = remote.getXmlFragment(richTextRoot(PAGE_BODY_ROOT))
@@ -186,8 +164,6 @@ describe('RichTextEditor with text from a newer schema', () => {
     expect(fragment.toString()).toContain('futureIndent="2"')
     expect(raisedNotices()).toHaveLength(1)
   })
-
-  // FR-EDITOR-048: the control case.
   it('mounts editable without a notice when the schema knows the text', async () => {
     const doc = new Y.Doc()
     seedPage(doc, false)

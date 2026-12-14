@@ -1,26 +1,23 @@
 <script lang="ts">
   interface Props {
-    loginUsername: string
-    loginPassword: string
-    loginError: string
-    loggingIn: boolean
-    offlineLoginAvailable: boolean
-    localAuth: { username: string } | null
-    /** The single sign-on provider's name, or `null` without single sign-on. */
-    ssoName: string | null
-    /** Whether the server accepts password sign-in (FR-OIDC-063). */
-    passwordSignIn: boolean
-    /** Why the last single sign-on failed (FR-OIDC-042). */
-    ssoError: string
-    /** Why the sign-in screen shows after a session ended (FR-SESSION-010). */
-    endedNotice?: string
-    /**
-     * FR-NAV-009: returns to the public page or folder when a guest opened
-     * sign-in from public mode; omitted when there is no public route to return to.
-     */
-    oncancel?: (() => void) | null
-    onsubmit: () => void
-    onsso: () => void
+    loginUsername: string;
+    loginPassword: string;
+    loginError: string;
+    loggingIn: boolean;
+    offlineLoginAvailable: boolean;
+    localAuth: { username: string } | null;
+
+    ssoName: string | null;
+
+    passwordSignIn: boolean;
+
+    ssoError: string;
+
+    endedNotice?: string;
+
+    oncancel?: (() => void) | null;
+    onsubmit: () => void;
+    onsso: () => void;
   }
 
   let {
@@ -33,11 +30,11 @@
     ssoName,
     passwordSignIn,
     ssoError,
-    endedNotice = '',
+    endedNotice = "",
     oncancel = null,
     onsubmit,
     onsso,
-  }: Props = $props()
+  }: Props = $props();
 </script>
 
 <section class="login-card">
@@ -57,8 +54,7 @@
     <p class="error" role="alert">{ssoError}</p>
   {/if}
   {#if ssoName}
-    <!-- FR-OIDC-040: single sign-on returns to the current route. -->
-    <button type="button" class="sso-button" onclick={onsso}>
+        <button type="button" class="sso-button" onclick={onsso}>
       Sign in with {ssoName}
     </button>
   {/if}
@@ -69,14 +65,14 @@
     {#if offlineLoginAvailable && localAuth}
       <p class="offline-login-note">
         Offline sign-in for <strong>{localAuth.username}</strong> uses the password
-        last verified on this device. The API revalidates the session when the
-        connection returns.
+        last verified on this device. The API revalidates the session when the connection
+        returns.
       </p>
     {/if}
     <form
       onsubmit={(event) => {
-        event.preventDefault()
-        onsubmit()
+        event.preventDefault();
+        onsubmit();
       }}
     >
       <label>
@@ -100,7 +96,7 @@
         />
       </label>
       <button type="submit" disabled={loggingIn}>
-        {loggingIn ? 'Signing in…' : 'Continue'}
+        {loggingIn ? "Signing in…" : "Continue"}
       </button>
     </form>
   {/if}
@@ -108,8 +104,7 @@
     <p class="error">{loginError}</p>
   {/if}
   {#if oncancel}
-    <!-- FR-NAV-009: lets guests return to the public page without being trapped. -->
-    <button
+        <button
       type="button"
       class="secondary"
       disabled={loggingIn}
@@ -143,7 +138,7 @@
 
   .sso-divider::before,
   .sso-divider::after {
-    content: '';
+    content: "";
     flex: 1;
     border-top: 1px solid var(--border);
   }

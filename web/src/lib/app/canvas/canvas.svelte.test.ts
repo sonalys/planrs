@@ -1,4 +1,12 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 import type { DocumentSocket } from '@/lib/api/socket'
 import {
   initWasm,
@@ -28,28 +36,15 @@ import {
 import { newTableBlocks, tableFromBlocks } from '@/lib/models/page/tableView'
 import type { CoreBlock, DocumentSummary } from '@/lib/models/types'
 
-/*
- * Requirements (DR-0060 stage 4): every canvas object is a CRDT block inside
- * its page's `canvas` block (`canvas_object`, or `checklist`/`table` for
- * container block objects) with zero object documents created, subscribed, or
- * trashed (FR-CANVAS-234). Canvas height lives in `map:fields` without history
- * (FR-COLLAB-085, FR-CANVAS-037); multi-field and multi-object edits commit in
- * one atomic page update and one history step (FR-CANVAS-157, FR-CANVAS-238);
- * arrows store plain sibling block IDs (FR-CANVAS-236); only external linked
- * property targets are subscribed (FR-CANVAS-235); and duplication, removal,
- * clipboard copy/paste, and undo/redo preserve shapes, arrows, groups, and
- * checklist/table children atomically (FR-CANVAS-030–034, FR-CANVAS-173–220,
- * FR-CANVAS-239).
- */
-
-// External linked-property documents (NOT canvas objects, FR-CANVAS-235).
 const external = vi.hoisted(() => ({
   documents: new Map<string, WasmCrdtDocument>(),
   sent: [] as Array<{ id: string; update: Uint8Array }>,
 }))
 
 vi.mock('@/lib/models/page/referenceAccess', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/models/page/referenceAccess')>()),
+  ...(await importOriginal<
+    typeof import('@/lib/models/page/referenceAccess')
+  >()),
   referenceVisibility: () => ({ visible: true, request: false }),
 }))
 
@@ -99,13 +94,10 @@ vi.mock('@/lib/app/core/access.svelte', async (importOriginal) => {
   return {
     ...actual,
     canReadReference: (id: string | null | undefined) => Boolean(id),
-    canWriteReference: (
-      ...args: Parameters<typeof actual.canWriteReference>
-    ) => !readOnly.ids.has(args[0] ?? '') && actual.canWriteReference(...args),
+    canWriteReference: (...args: Parameters<typeof actual.canWriteReference>) =>
+      !readOnly.ids.has(args[0] ?? '') && actual.canWriteReference(...args),
   }
 })
-
-// FR-CANVAS-167: a style this device remembered before the app opened.
 localStorage.setItem(
   'planrs:offline:canvasStyle',
   JSON.stringify({ corner: 'sharp', stroke_style: 'wavy' }),
@@ -151,7 +143,6 @@ interface OpenCanvas {
   sent: Uint8Array[]
 }
 
-/** Open a page holding one empty `canvas` block on a real CRDT replica. */
 function openCanvasPage(): OpenCanvas {
   const pageId = newDocumentId()
   const sectionId = newSectionId()
@@ -283,7 +274,6 @@ afterEach(() => {
 })
 
 describe('storing canvas object blocks and updates', () => {
-  // FR-CANVAS-157, FR-CANVAS-234, FR-CANVAS-238
   it('commits multi-field and multi-object moves in one atomic page CRDT update and one history step', async () => {
     const page = openCanvasPage()
     const first = placeShape(page, 40, 60)
@@ -294,8 +284,6 @@ describe('storing canvas object blocks and updates', () => {
       { id: first, values: { x: 80, y: 130 } },
       { id: second, values: { x: 140, y: 190 } },
     ])
-
-    // One atomic page update, zero external document writes or batch creates.
     expect(page.sent).toHaveLength(1)
     expect(external.sent).toEqual([])
     expect(batchSpy).not.toHaveBeenCalled()
@@ -309,8 +297,6 @@ describe('storing canvas object blocks and updates', () => {
       x: canvasStoredValue('x', 140),
       y: canvasStoredValue('y', 190),
     })
-
-    // Undo restores both blocks in one atomic page update.
     page.sent.splice(0)
     await history.steps[0]?.undo()
     expect(page.sent).toHaveLength(1)
@@ -323,8 +309,6 @@ describe('storing canvas object blocks and updates', () => {
       y: canvasStoredValue('y', 120),
     })
   })
-
-  // FR-COLLAB-085, FR-CANVAS-037
   it('stores canvas height directly on the canvas block with clamping and no history step', async () => {
     const page = openCanvasPage()
     page.sent.splice(0)
@@ -338,8 +322,6 @@ describe('storing canvas object blocks and updates', () => {
     expect(readBlock(page.crdt, page.sectionId)?.height).toBe(1600)
     expect(history.steps).toEqual([])
   })
-
-  // FR-CANVAS-235, FR-CANVAS-236
   it('subscribes only to external linked property targets, never canvas object IDs or arrow endpoints', () => {
     const page = openCanvasPage()
     const linkedPage = newDocumentId()
@@ -359,12 +341,10 @@ describe('storing canvas object blocks and updates', () => {
 })
 
 describe('the style of the next object', () => {
-  // FR-CANVAS-167, FR-CANVAS-172
   it('starts from the style the device remembers and stores a new one locally', () => {
     const page = openCanvasPage()
     page.sent.splice(0)
     const snapshot = pageDocumentState.snapshot
-    // Remembered corner is kept; a border the panel does not offer is not.
     expect(canvasState.nextStyle).toMatchObject({
       corner: 'sharp',
       stroke_style: 'solid',
@@ -376,14 +356,12 @@ describe('the style of the next object', () => {
     expect(
       JSON.parse(localStorage.getItem('planrs:offline:canvasStyle') ?? 'null'),
     ).toEqual(chosen)
-    // Kept on the device only: no CRDT update is written, snapshot untouched.
     expect(page.sent).toEqual([])
     expect(pageDocumentState.snapshot).toBe(snapshot)
   })
 })
 
 describe('creating, layering, removing, and duplicating shapes and arrows', () => {
-  // FR-CANVAS-030, FR-CANVAS-234
   it('creates a shape block inside the canvas with zero document creation and supports undo/redo', async () => {
     const page = openCanvasPage()
     page.sent.splice(0)
@@ -424,8 +402,6 @@ describe('creating, layering, removing, and duplicating shapes and arrows', () =
     })
     expect(restoreSpy).not.toHaveBeenCalled()
   })
-
-  // FR-CANVAS-034, FR-CANVAS-234
   it('reorders canvas object stacking via moveBlocks and reverses across undo and redo', async () => {
     const page = openCanvasPage()
     const a = placeShape(page, 0, 0)
@@ -443,8 +419,6 @@ describe('creating, layering, removing, and duplicating shapes and arrows', () =
     await history.steps[0]?.redo()
     expect(canvasObjectIds(page.sectionId)).toEqual([b, c, a])
   })
-
-  // FR-CANVAS-031, FR-CANVAS-032, FR-CANVAS-093, FR-CANVAS-234, FR-CANVAS-236
   it('removes a shape and attached arrows in one step without trashing documents and restores order on undo', async () => {
     const page = openCanvasPage()
     const a = placeShape(page, 0, 0)
@@ -471,8 +445,6 @@ describe('creating, layering, removing, and duplicating shapes and arrows', () =
     expect(canvasObjectIds(page.sectionId)).toEqual([a, b, arrow, top])
     expect(readObjectRef(readBlock(page.crdt, arrow)?.start)).toBe(a)
     expect(readObjectRef(readBlock(page.crdt, arrow)?.end)).toBe(b)
-
-    // If a new arrow is attached to `a` after undo, redo removes it too.
     const lateArrow = addCanvasBlock(page, {
       type: 'canvas_object',
       shape: canvasStoredValue('shape', 'arrow'),
@@ -484,8 +456,6 @@ describe('creating, layering, removing, and duplicating shapes and arrows', () =
     expect(readBlock(page.crdt, arrow)).toBeNull()
     expect(readBlock(page.crdt, lateArrow)).toBeNull()
   })
-
-  // FR-CANVAS-033, FR-CANVAS-110, FR-CANVAS-234, FR-CANVAS-236
   it('duplicates grouped shapes and their connecting arrow with fresh sibling IDs and group ID in one atomic update', async () => {
     const page = openCanvasPage()
     const a = placeShape(page, 10, 20, {
@@ -528,7 +498,6 @@ describe('creating, layering, removing, and duplicating shapes and arrows', () =
 })
 
 describe('adding an object from a page', () => {
-  // FR-CANVAS-054, FR-CANVAS-166, FR-CANVAS-168, FR-CANVAS-234
   it('creates a linked canvas_object block inside the canvas with the chosen looks and zero document creation', async () => {
     const page = openCanvasPage()
     openCanvasLinkEditor(
@@ -565,7 +534,6 @@ describe('adding an object from a page', () => {
 })
 
 describe('block objects', () => {
-  // FR-CANVAS-173, FR-CANVAS-174, FR-CANVAS-177, FR-CANVAS-234
   it('creates one block inside the canvas, enforces min size, selects it, and creates zero documents', async () => {
     const page = openCanvasPage()
     const text = { type: 'list', item_type: 'string', value: [] }
@@ -590,7 +558,6 @@ describe('block objects', () => {
       text,
       x: canvasStoredValue('x', 10),
       y: canvasStoredValue('y', 20),
-      // Never smaller than a block object may be.
       width: canvasStoredValue('width', 120),
       height: canvasStoredValue('height', 400),
     })
@@ -601,8 +568,6 @@ describe('block objects', () => {
       ids: [id],
     })
   })
-
-  // FR-CANVAS-174, FR-CANVAS-234
   it('stores a new block value in one page write and one step that undo reverses', async () => {
     const page = openCanvasPage()
     const before = { type: 'link', link: null }
@@ -617,8 +582,6 @@ describe('block objects', () => {
     expect(page.sent).toHaveLength(1)
     expect(readBlock(page.crdt, id)?.block).toEqual(next)
     expect(history.steps).toHaveLength(1)
-
-    // The same value again changes nothing, and is not refused.
     expect(await saveCanvasBlock(id, next)).toBe(true)
     expect(page.sent).toHaveLength(1)
     expect(history.steps).toHaveLength(1)
@@ -628,8 +591,6 @@ describe('block objects', () => {
     await history.steps[0]?.redo()
     expect(readBlock(page.crdt, id)?.block).toEqual(next)
   })
-
-  // FR-CANVAS-200, FR-CANVAS-157, FR-CANVAS-234
   it('stores a scale with the box in one write and one step, and a copy keeps it', async () => {
     const page = openCanvasPage()
     const id = placeBlockObject(page, { type: 'list' })
@@ -648,7 +609,6 @@ describe('block objects', () => {
       height: canvasStoredValue('height', 170),
       scale: { type: 'float', value: 0.85 },
     })
-    // Never past 400%.
     await applyCanvasChanges([{ id, values: { scale: 9 } }])
     expect(readBlock(page.crdt, id)?.scale).toEqual({
       type: 'float',
@@ -663,8 +623,6 @@ describe('block objects', () => {
       value: 4,
     })
   })
-
-  // FR-CANVAS-188
   it('refuses a block value from a reader, for an unknown object, or for an unreadable block', async () => {
     const page = openCanvasPage()
     const next = { type: 'link' as const, link: { href: 'https://x.y' } }
@@ -680,8 +638,6 @@ describe('block objects', () => {
     expect(page.sent).toEqual([])
     expect(history.steps).toEqual([])
   })
-
-  // FR-CANVAS-191
   it('stores a name in one write and one step that undo reverses without touching text', async () => {
     const page = openCanvasPage()
     const own = { type: 'list', item_type: 'string', value: ['a'] }
@@ -693,8 +649,6 @@ describe('block objects', () => {
     expect(readBlock(page.crdt, id)?.title).toBe('Tags')
     expect(readBlock(page.crdt, id)?.text).toEqual(own)
     expect(history.steps).toHaveLength(1)
-
-    // The same name again changes nothing.
     expect(await renameCanvasObject(id, 'Tags')).toBe(true)
     expect(page.sent).toHaveLength(1)
     expect(history.steps).toHaveLength(1)
@@ -704,8 +658,6 @@ describe('block objects', () => {
     await history.steps[0]?.redo()
     expect(readBlock(page.crdt, id)?.title).toBe('Tags')
   })
-
-  // FR-CANVAS-191
   it('refuses a name from a reader, or for an object that is not a readable block', async () => {
     const page = openCanvasPage()
     const id = placeBlockObject(page, { type: 'list' })
@@ -720,8 +672,6 @@ describe('block objects', () => {
     expect(page.sent).toEqual([])
     expect(history.steps).toEqual([])
   })
-
-  // FR-CANVAS-173
   it('creates the object with the id chosen for it', async () => {
     const page = openCanvasPage()
     const chosen = newCanvasObjectId()
@@ -737,8 +687,6 @@ describe('block objects', () => {
     expect(batchSpy).not.toHaveBeenCalled()
     expect(readBlock(page.crdt, chosen)?.parent).toBe(page.sectionId)
   })
-
-  // FR-CANVAS-188
   it('changes nothing for an object not on any canvas of the open page', async () => {
     const page = openCanvasPage()
     const foreignId = newCanvasObjectId()
@@ -752,8 +700,6 @@ describe('block objects', () => {
     expect(page.sent).toEqual([])
     expect(history.steps).toEqual([])
   })
-
-  // FR-CANVAS-188
   it('changes nothing in a linked property on an external page the viewer cannot write', async () => {
     const page = openCanvasPage()
     const source = newDocumentId()
@@ -774,8 +720,6 @@ describe('block objects', () => {
     expect(page.sent).toEqual([])
     expect(history.steps).toEqual([])
   })
-
-  // FR-CANVAS-191
   it.each(['list', 'dict'] as const)(
     'copies the name of a duplicated %s object',
     async (type) => {
@@ -793,8 +737,6 @@ describe('block objects', () => {
       })
     },
   )
-
-  // FR-CANVAS-184
   it('stores a list of its own in the object block and reverses on undo', async () => {
     const page = openCanvasPage()
     const own = { type: 'list', item_type: 'string', value: ['a'] }
@@ -810,8 +752,6 @@ describe('block objects', () => {
     await history.steps[0]?.undo()
     expect(readBlock(page.crdt, id)?.text).toEqual(own)
   })
-
-  // FR-CANVAS-185
   it('stores a linked list in the external property it is linked to', async () => {
     const page = openCanvasPage()
     const source = newDocumentId()
@@ -833,8 +773,6 @@ describe('block objects', () => {
     expect(page.sent).toEqual([])
     expect(history.steps).toHaveLength(1)
   })
-
-  // FR-CANVAS-185
   it.each(['list', 'dict'] as const)(
     'adds a %s property from a page as a block object linked to it',
     async (type) => {
@@ -870,8 +808,6 @@ describe('block objects', () => {
       })
     },
   )
-
-  // FR-CANVAS-174, FR-CANVAS-187, FR-CANVAS-234
   it.each([
     { type: 'image', image: { blob: newDocumentId(), alt: 'Plan' } },
     { type: 'link', link: { href: 'https://example.com' } },
@@ -894,14 +830,19 @@ describe('block objects', () => {
       })
     },
   )
-
-  // FR-CANVAS-187, FR-CANVAS-219, FR-CANVAS-220, FR-CANVAS-234
   it('gives the copy of a table object copies of its column and row blocks with zero documents, undone in one step', async () => {
     const page = openCanvasPage()
     const column = newColumnId()
     const row = newRowId()
     const id = placeBlockObject(page, { type: 'table' }, undefined, {}, [
-      { block: { id: column, type: 'column', name: 'Name', columnType: 'string' } },
+      {
+        block: {
+          id: column,
+          type: 'column',
+          name: 'Name',
+          columnType: 'string',
+        },
+      },
       {
         block: {
           id: row,
@@ -941,18 +882,28 @@ describe('block objects', () => {
       copied.rows,
     )
   })
-
-  // FR-CANVAS-204, FR-CANVAS-203, FR-CANVAS-234
   it('gives the copy of a checklist object copies of its entries and rich labels, which undo removes', async () => {
     const page = openCanvasPage()
     const rich = '<rich-text v="1"><p><b>One</b></p></rich-text>'
     const id = placeBlockObject(page, { type: 'checklist' }, undefined, {}, [
       {
-        block: { id: 'e1', type: 'entry', label: 'One', checked: true, indent: 0 },
+        block: {
+          id: 'e1',
+          type: 'entry',
+          label: 'One',
+          checked: true,
+          indent: 0,
+        },
         label: rich,
       },
       {
-        block: { id: 'e2', type: 'entry', label: 'Two', checked: false, indent: 1 },
+        block: {
+          id: 'e2',
+          type: 'entry',
+          label: 'Two',
+          checked: false,
+          indent: 1,
+        },
       },
     ])
 
@@ -980,7 +931,9 @@ describe('block objects', () => {
     await history.steps[0]?.undo()
     expect(deleteSpy).not.toHaveBeenCalled()
     expect(readBlock(page.crdt, copy)).toBeNull()
-    expect(readLabelRichText(page.crdt, copyEntries[0]?.id ?? '')).toBeUndefined()
+    expect(
+      readLabelRichText(page.crdt, copyEntries[0]?.id ?? ''),
+    ).toBeUndefined()
     expect(entriesOf(page.crdt, id)).toEqual([
       ['One', true, 0],
       ['Two', false, 1],
@@ -990,15 +943,20 @@ describe('block objects', () => {
     expect(entriesOf(page.crdt, copy)).toEqual(entriesOf(page.crdt, id))
     expect(readLabelRichText(page.crdt, copyEntries[0]?.id ?? '')).toBe(rich)
   })
-
-  // FR-CANVAS-187, FR-CANVAS-204, FR-CANVAS-220, FR-CANVAS-239
   it('copies a whole canvas via canvasClipboardConfig and pastes fresh blocks, table/checklist children, and remapped arrows with zero documents', async () => {
     const page = openCanvasPage()
     const column = newColumnId()
     const row = newRowId()
     const imageBlob = newDocumentId()
     const tableId = placeBlockObject(page, { type: 'table' }, undefined, {}, [
-      { block: { id: column, type: 'column', name: 'Name', columnType: 'string' } },
+      {
+        block: {
+          id: column,
+          type: 'column',
+          name: 'Name',
+          columnType: 'string',
+        },
+      },
       {
         block: {
           id: row,
@@ -1014,11 +972,23 @@ describe('block objects', () => {
       {},
       [
         {
-          block: { id: 'e1', type: 'entry', label: 'One', checked: true, indent: 0 },
+          block: {
+            id: 'e1',
+            type: 'entry',
+            label: 'One',
+            checked: true,
+            indent: 0,
+          },
           label: '<rich-text v="1"><p><b>One</b></p></rich-text>',
         },
         {
-          block: { id: 'e-empty', type: 'entry', label: '', checked: false, indent: 0 },
+          block: {
+            id: 'e-empty',
+            type: 'entry',
+            label: '',
+            checked: false,
+            indent: 0,
+          },
         },
       ],
     )
@@ -1035,8 +1005,6 @@ describe('block objects', () => {
 
     const clipboardCanvas = canvasClipboardConfig(page.sectionId)
     expect(clipboardCanvas.objects).toHaveLength(4)
-
-    // Paste onto a second page.
     const destPage = newDocumentId()
     routingState.selectedId = destPage
     const insert = vi.fn(
@@ -1057,7 +1025,9 @@ describe('block objects', () => {
 
     expect(batchSpy).not.toHaveBeenCalled()
     const pastedCanvas = (
-      insert.mock.calls[0]?.[0] as Array<{ id: string; type: string }> | undefined
+      insert.mock.calls[0]?.[0] as
+        | Array<{ id: string; type: string }>
+        | undefined
     )?.[0]
     expect(pastedCanvas?.type).toBe('canvas')
     const pastedInside = (insert.mock.calls[0]?.[2] ?? []) as Array<{
@@ -1113,7 +1083,10 @@ describe('block objects', () => {
     expect(pastedTable.columns).toHaveLength(1)
     expect(pastedTable.columns[0]?.id).not.toBe(column)
     expect(pastedTable.rows[0]?.cells).toEqual({
-      [pastedTable.columns[0]?.id as string]: { type: 'string', value: 'First' },
+      [pastedTable.columns[0]?.id as string]: {
+        type: 'string',
+        value: 'First',
+      },
     })
 
     const pastedEntries = pastedInside.filter(
@@ -1124,14 +1097,19 @@ describe('block objects', () => {
     expect(pastedEntries[0]?.block.checked).toBe(true)
     expect(pastedEntries[0]?.label).toContain('<b>One</b>')
   })
-
-  // FR-CANVAS-186, FR-CANVAS-219, FR-CANVAS-234
   it('removes a table object and its child blocks in one step with zero document deletes, and undo puts them back', async () => {
     const page = openCanvasPage()
     const column = newColumnId()
     const row = newRowId()
     const id = placeBlockObject(page, { type: 'table' }, undefined, {}, [
-      { block: { id: column, type: 'column', name: 'Name', columnType: 'string' } },
+      {
+        block: {
+          id: column,
+          type: 'column',
+          name: 'Name',
+          columnType: 'string',
+        },
+      },
       {
         block: {
           id: row,
@@ -1164,18 +1142,28 @@ describe('block objects', () => {
     expect(restoreSpy).not.toHaveBeenCalled()
     expect(readBlocksInside(page.crdt, id)).toEqual(before)
   })
-
-  // FR-CANVAS-203, FR-CHECK-080, FR-CANVAS-234
   it("removes a checklist object's entries and rich labels in one step, and undo puts them back as they were", async () => {
     const page = openCanvasPage()
     const rich = '<rich-text v="1"><p>One <b>bold</b></p></rich-text>'
     const id = placeBlockObject(page, { type: 'checklist' }, undefined, {}, [
       {
-        block: { id: 'e1', type: 'entry', label: 'One', checked: true, indent: 0 },
+        block: {
+          id: 'e1',
+          type: 'entry',
+          label: 'One',
+          checked: true,
+          indent: 0,
+        },
         label: rich,
       },
       {
-        block: { id: 'e2', type: 'entry', label: 'Two', checked: false, indent: 1 },
+        block: {
+          id: 'e2',
+          type: 'entry',
+          label: 'Two',
+          checked: false,
+          indent: 1,
+        },
       },
     ])
     const before = readBlocksInside(page.crdt, id)
@@ -1202,8 +1190,6 @@ describe('block objects', () => {
     await history.steps[0]?.undo()
     expect(readBlocksInside(page.crdt, id)).toEqual(before)
   })
-
-  // FR-CANVAS-181, FR-CANVAS-219, FR-CANVAS-234
   it('creates a table object with initial column and row blocks and restores them across undo and redo', async () => {
     const page = openCanvasPage()
     const tableId = newCanvasObjectId()
@@ -1231,8 +1217,6 @@ describe('block objects', () => {
     expect(restoreSpy).not.toHaveBeenCalled()
     expect(readBlocksInside(page.crdt, tableId)).toEqual(createdInside)
   })
-
-  // FR-CANVAS-211, FR-CANVAS-232
   it('filters link candidate properties by type compatibility with the canvas property', async () => {
     const page = openCanvasPage()
     const id = placeShape(page, 0, 0)
@@ -1241,8 +1225,14 @@ describe('block objects', () => {
     doc.setProperty('title', JSON.stringify('📄 Roadmap'))
     doc.setProperty('Points', JSON.stringify({ type: 'integer', value: 12 }))
     doc.setProperty('Ratio', JSON.stringify({ type: 'float', value: 2.5 }))
-    doc.setProperty('Status', JSON.stringify({ type: 'string', value: 'Active' }))
-    doc.setProperty('Accent', JSON.stringify({ type: 'color', value: '#3b82f6' }))
+    doc.setProperty(
+      'Status',
+      JSON.stringify({ type: 'string', value: 'Active' }),
+    )
+    doc.setProperty(
+      'Accent',
+      JSON.stringify({ type: 'color', value: '#3b82f6' }),
+    )
     doc.setProperty('Done', JSON.stringify({ type: 'boolean', value: true }))
     doc.setProperty(
       'Tags',
@@ -1265,8 +1255,6 @@ describe('block objects', () => {
       deleted_at: null,
       properties: { title: '📄 Roadmap' },
     })
-
-    // FR-CANVAS-232: Position/size properties cannot be linked to page properties.
     closeCanvasLinkEditor()
     for (const disallowed of [
       'x',
@@ -1284,8 +1272,6 @@ describe('block objects', () => {
       )
       expect(canvasState.linkEditor).toBeNull()
     }
-
-    // Ink canvas properties offer only string and color fields.
     for (const inkProp of ['fill', 'stroke', 'text_color'] as const) {
       openCanvasLinkEditor(
         page.sectionId,
@@ -1294,23 +1280,26 @@ describe('block objects', () => {
         `[data-canvas-link="${inkProp}"]`,
       )
       chooseCanvasLinkDocument(source)
-      await vi.waitFor(() => expect(canvasState.linkEditor?.loading).toBe(false))
+      await vi.waitFor(() =>
+        expect(canvasState.linkEditor?.loading).toBe(false),
+      )
       expect(
         canvasState.linkFieldOptions.map((option) => option.value).sort(),
       ).toEqual(['Accent', 'Status', 'title'])
       closeCanvasLinkEditor()
     }
-
-    // `text` accepts all property types.
-    openCanvasLinkEditor(page.sectionId, id, 'text', '[data-canvas-link="text"]')
+    openCanvasLinkEditor(
+      page.sectionId,
+      id,
+      'text',
+      '[data-canvas-link="text"]',
+    )
     chooseCanvasLinkDocument(source)
     await vi.waitFor(() => expect(canvasState.linkEditor?.loading).toBe(false))
     expect(
       canvasState.linkFieldOptions.map((option) => option.value).sort(),
     ).toEqual(['Accent', 'Done', 'Points', 'Ratio', 'Status', 'Tags', 'title'])
     closeCanvasLinkEditor()
-
-    // A page with only numeric properties leaves ink options with title only.
     const numOnly = newDocumentId()
     const numDoc = new WasmCrdtDocument()
     numDoc.setProperty('Points', JSON.stringify({ type: 'integer', value: 7 }))
@@ -1343,8 +1332,6 @@ describe('block objects', () => {
     expect(canvasState.linkFieldOptions.map((o) => o.value)).toEqual(['title'])
     closeCanvasLinkEditor()
   })
-
-  // FR-CANVAS-218
   it('requests selection of a newly created linked object from Tool 7', async () => {
     const page = openCanvasPage()
     const source = newDocumentId()
@@ -1372,8 +1359,6 @@ describe('block objects', () => {
       key: expect.any(Number),
     })
   })
-
-  // FR-CANVAS-234, FR-CANVAS-052: reading canvasObjects resolves linked text live
   it('resolves canvasObjects from snapshot.inside and live linked properties', () => {
     const page = openCanvasPage()
     const source = newDocumentId()

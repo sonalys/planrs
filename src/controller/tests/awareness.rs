@@ -1,5 +1,3 @@
-//! WebSocket awareness and presence relay tests.
-
 use std::collections::BTreeMap;
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
@@ -48,7 +46,6 @@ async fn websocket_awareness_updates_are_relayed() {
     let AwarenessEvent::Update(frame) = event else {
         panic!("expected an awareness update");
     };
-    // FR-WS-006: relayed as the raw bytes it arrived as.
     assert_eq!(
         decode_server_frame(&frame).unwrap(),
         [WsServerMessage::Awareness {
@@ -117,9 +114,6 @@ async fn read_only_subscribers_share_awareness_without_write_access() {
     let mut editor = server.connect(&editor_token).await;
     consume_initial_access(&mut editor).await;
     let _initial_update = subscribe_stream(&mut editor, page.id).await;
-
-    // The editor's selection reaches the read-only viewer even though the
-    // viewer only has a section subscription.
     send_json(
         &mut editor,
         json!({
@@ -132,8 +126,6 @@ async fn read_only_subscribers_share_awareness_without_write_access() {
     let awareness = next_text_of_type(&mut viewer, "awareness").await;
     assert_eq!(awareness["document_id"], json!(page.id));
     assert_eq!(awareness["update"], json!("AQIDBA=="));
-
-    // A read-only viewer can ask for and publish its own awareness.
     send_json(
         &mut viewer,
         json!({"type": "awareness_request", "document_id": page.id}),
@@ -154,8 +146,6 @@ async fn read_only_subscribers_share_awareness_without_write_access() {
     let awareness = next_text_of_type(&mut editor, "awareness").await;
     assert_eq!(awareness["document_id"], json!(page.id));
     assert_eq!(awareness["update"], json!("BQYHCA=="));
-
-    // Sharing presence must not accidentally grant content writes.
     send_json(
         &mut viewer,
         json!({
@@ -169,17 +159,11 @@ async fn read_only_subscribers_share_awareness_without_write_access() {
         expect_error(&mut viewer).await["message"],
         json!("Forbidden")
     );
-
-    // FR-COLLAB-018: without a stream or document subscription the update
-    // is refused, and may be sent again once the client subscribes.
     send_binary_frame(&mut viewer, page.id, &[1, 2, 3]).await;
     let rejected = expect_update_rejected(&mut viewer).await;
     assert_eq!(rejected["message"], json!("No writable subscription"));
     assert_eq!(rejected["retry"], json!(true));
 }
-
-/// A base64 Yjs awareness update with `(client id, clock, JSON state)`
-/// entries, as a browser sends it.
 fn awareness_update(entries: &[(u64, u32, &str)]) -> String {
     let clients = entries
         .iter()
@@ -195,8 +179,6 @@ fn awareness_update(entries: &[(u64, u32, &str)]) -> String {
         .collect();
     BASE64.encode(AwarenessUpdate { clients }.encode_v1())
 }
-
-/// The entries of a relayed awareness message, by client id.
 fn awareness_entries(message: &Value) -> BTreeMap<u64, (u32, String)> {
     let bytes = BASE64.decode(message["update"].as_str().unwrap()).unwrap();
     AwarenessUpdate::decode_v1(&bytes)
@@ -214,9 +196,6 @@ async fn send_awareness(socket: &mut ClientSocket, document_id: DocumentId, upda
     )
     .await;
 }
-
-/// A page and two connections subscribed to it: the one that will leave and
-/// the one that watches.
 async fn awareness_pair(server: &TestServer) -> (DocumentId, String, ClientSocket, ClientSocket) {
     let (_editor_id, token) = server.session("editor", "admin").await;
     let page = server
@@ -236,8 +215,6 @@ async fn awareness_pair(server: &TestServer) -> (DocumentId, String, ClientSocke
 }
 
 const ADA: &str = r#"{"user":{"name":"Ada"}}"#;
-
-// FR-PRESENCE-016
 #[tokio::test]
 async fn closing_a_connection_removes_its_awareness_clients() {
     let server = TestServer::start().await;
@@ -259,8 +236,6 @@ async fn closing_a_connection_removes_its_awareness_clients() {
     );
     assert_eq!(server.state.awareness_owners.len(), 0);
 }
-
-// FR-PRESENCE-016
 #[tokio::test]
 async fn unsubscribing_removes_the_connections_awareness_clients() {
     let server = TestServer::start().await;
@@ -281,14 +256,10 @@ async fn unsubscribing_removes_the_connections_awareness_clients() {
         BTreeMap::from([(42, (3, "null".to_string()))])
     );
 }
-
-// FR-PRESENCE-016
 #[tokio::test]
 async fn a_client_that_moved_to_another_connection_keeps_its_presence() {
     let server = TestServer::start().await;
     let (page_id, token, mut leaving, mut watching) = awareness_pair(&server).await;
-
-    // The old connection publishes client 42 and client 7.
     send_awareness(
         &mut leaving,
         page_id,
@@ -296,8 +267,6 @@ async fn a_client_that_moved_to_another_connection_keeps_its_presence() {
     )
     .await;
     next_text_of_type(&mut watching, "awareness").await;
-
-    // The tab behind client 42 reconnects and publishes it again.
     let mut reconnected = server.connect(&token).await;
     consume_initial_access(&mut reconnected).await;
     let _initial = subscribe_stream(&mut reconnected, page_id).await;
@@ -307,16 +276,12 @@ async fn a_client_that_moved_to_another_connection_keeps_its_presence() {
         awareness_entries(&moved),
         BTreeMap::from([(42, (4, ADA.to_string()))])
     );
-
-    // The old connection's close removes only the client it still owns.
     leaving.close(None).await.unwrap();
     let removal = next_text_of_type(&mut watching, "awareness").await;
     assert_eq!(
         awareness_entries(&removal),
         BTreeMap::from([(7, (1, "null".to_string()))])
     );
-
-    // And nothing removes client 42 after that.
     send_awareness(
         &mut reconnected,
         page_id,

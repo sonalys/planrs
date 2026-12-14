@@ -1,8 +1,3 @@
-/**
- * Small shared draft primitive for forms that edit a local copy before saving.
- * Components can bind to `draft.value`, read `draft.dirty`, and call
- * `draft.publish()` after a successful save.
- */
 export interface Draft<T> {
   value: T
   readonly published: T
@@ -42,7 +37,6 @@ export function createDraft<T>(
   }
 }
 
-/** Value equality for draft records keyed by strings. */
 export function sameRecord(
   left: Record<string, string>,
   right: Record<string, string>,

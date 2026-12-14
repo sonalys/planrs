@@ -4,14 +4,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import PresenceAvatars from './PresenceAvatars.svelte'
 import { userId } from '@/lib/models/ids'
 
-/*
- * Requirements: the page byline shows who created the page and who last
- * updated it from the document update history. Active collaborators report
- * awareness and appear as round avatars in the top bar; their states expire
- * automatically when they disconnect. Clicking an avatar opens user info and
- * navigates to that member's profile; overflow collapses into a counter.
- */
-
 const users = [
   {
     clientId: 1,
@@ -38,16 +30,19 @@ afterEach(() => {
 })
 
 describe('PresenceAvatars', () => {
-  // FR-CANVAS-065
   it('picks a person instead of opening their card when asked to', async () => {
     const onpick = vi.fn()
     const view = render(PresenceAvatars, {
       props: { users, onpick, picked: 2 },
     })
-    await userEvent.click(screen.getByRole('button', { name: 'Follow Ada Lovelace' }))
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Follow Ada Lovelace' }),
+    )
     expect(onpick).toHaveBeenCalledWith(users[0])
     expect(screen.queryByRole('dialog')).toBeNull()
-    const picked = screen.getByRole('button', { name: 'Stop following Grace Hopper' })
+    const picked = screen.getByRole('button', {
+      name: 'Stop following Grace Hopper',
+    })
     expect(picked.getAttribute('aria-pressed')).toBe('true')
     expect(picked.classList.contains('picked')).toBe(true)
     view.unmount()
@@ -119,8 +114,6 @@ describe('PresenceAvatars', () => {
     expect(list).toHaveTextContent('Grace Hopper')
     expect(list).toHaveTextContent('Alan Turing')
   })
-
-  // FR-PRESENCE-018
   it('shows a person picture in the bubble, the card, and the list', async () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
       width: 50,
@@ -156,15 +149,15 @@ describe('PresenceAvatars', () => {
     await userEvent.keyboard('{Escape}')
 
     await userEvent.click(
-      screen.getByRole('button', { name: 'Show 2 more people viewing this page' }),
+      screen.getByRole('button', {
+        name: 'Show 2 more people viewing this page',
+      }),
     )
     const avatars = container.querySelectorAll('.presence-person-avatar')
     expect(avatars[0]?.querySelector('img')).toHaveAttribute('src', picture)
     expect(avatars[1]?.querySelector('img')).toBeNull()
     expect(avatars[1]?.textContent?.trim()).toBe('G')
   })
-
-  // FR-PRESENCE-018, FR-PROFILE-061
   it('falls back to the initial when the picture fails to load', async () => {
     render(PresenceAvatars, {
       users: users.slice(0, 1).map((user) => ({

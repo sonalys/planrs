@@ -36,9 +36,6 @@
 
   const uid = $props.id()
   const switchAttr: Record<string, string> = { switch: '' }
-
-  // Local slider drag state so scrubbing the hue bar previews smoothly without
-  // firing a server PATCH on every pixel move.
   let hueDrafts = $state<Record<string, number>>({})
 
   const PRESET_HUE_DEGREES: Readonly<Record<string, number>> = {
@@ -117,9 +114,6 @@
   }
 
   function handleHueRelease(opt: ThemeOption): void {
-    // If the user dragged the slider away and returned to its initial angle,
-    // native <input type="range"> skips `change`; cancel the transient preview
-    // so the swatch and live tokens don't stay stuck in a silent override.
     if (!(opt.key in hueDrafts)) return
     const draftDeg = hueDrafts[opt.key]
     clearHueDraft(opt.key)

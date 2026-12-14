@@ -1,7 +1,7 @@
-//! The test plugin of `crates/planrs-plugins` (DR-0072). Each function
-//! exercises one thing the runtime must do: carry every type, read
-//! settings, stop a loop, stop a memory hog, send requests through the
-//! guard, keep storage, and capture logs and output.
+
+
+
+
 
 wit_bindgen::generate!({
     world: "plugin",
@@ -97,8 +97,6 @@ impl queries::Guest for Fixture {
         CALLS.fetch_add(1, Ordering::Relaxed) + 1
     }
 }
-
-/// Calls this instance has had: always 1 when each call has a new one.
 static CALLS: AtomicU32 = AtomicU32::new(0);
 
 impl commands::Guest for Fixture {
@@ -129,8 +127,6 @@ impl commands::Guest for Fixture {
 }
 
 export!(Fixture);
-
-/// Sends a GET to `url` with headers the host must drop beside one it keeps.
 fn send(url: &str) -> Result<u16, http::Error> {
     let header = |name: &str, value: &str| http::Header {
         name: name.to_owned(),

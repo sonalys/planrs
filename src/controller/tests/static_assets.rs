@@ -1,11 +1,7 @@
-//! Built frontend serving, cache-control headers, and asset compression tests.
-
 use axum::{body::to_bytes, http::StatusCode};
 
 use super::*;
 use crate::controller::router::{app_with_state, with_web_dir};
-
-// FR-API-008
 #[tokio::test]
 async fn api_responses_are_never_stored_by_the_browser() {
     let app = app_with_state(test_state());
@@ -80,8 +76,6 @@ async fn serves_built_frontend_beside_the_api() {
             .get(axum::http::header::CONTENT_TYPE)
             .is_some_and(|value| value.to_str().unwrap().contains("javascript"))
     );
-
-    // Unknown API paths stay 404 instead of returning the SPA shell.
     let response = tower::ServiceExt::oneshot(app, request("/api/missing"))
         .await
         .unwrap();
@@ -89,8 +83,6 @@ async fn serves_built_frontend_beside_the_api() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
-
-// FR-API-008, FR-API-009
 #[tokio::test]
 async fn static_assets_and_shell_carry_the_expected_cache_control() {
     let dir = std::env::temp_dir().join(format!("planrs-web-cache-{}", Uuid::now_v7()));
@@ -133,8 +125,6 @@ async fn static_assets_and_shell_carry_the_expected_cache_control() {
             .body(axum::body::Body::empty())
             .unwrap()
     };
-
-    // Fingerprinted assets under /assets/ are cached immutably for one year.
     let asset = tower::ServiceExt::oneshot(app.clone(), get("/assets/app-abc.js"))
         .await
         .unwrap();
@@ -150,8 +140,6 @@ async fn static_assets_and_shell_carry_the_expected_cache_control() {
         .get(axum::http::header::ETAG)
         .cloned()
         .unwrap();
-
-    // Conditional 304 revalidation preserves the same cache policy.
     let asset_304 = tower::ServiceExt::oneshot(
         app.clone(),
         axum::http::Request::builder()
@@ -169,10 +157,6 @@ async fn static_assets_and_shell_carry_the_expected_cache_control() {
             .unwrap(),
         "public, max-age=31536000, immutable"
     );
-
-    // HTML shell, SPA fallbacks (including missing /assets/* paths), and
-    // service worker files use `no-cache` so deploys revalidate without
-    // disabling bfcache.
     for uri in [
         "/",
         "/index.html",
@@ -217,8 +201,6 @@ async fn static_assets_and_shell_carry_the_expected_cache_control() {
             );
         }
     }
-
-    // API routes retain FR-API-008 (`no-store`) when the frontend is served.
     for (uri, expected_status) in [
         ("/api/setup", StatusCode::OK),
         ("/api/missing", StatusCode::NOT_FOUND),
@@ -238,8 +220,6 @@ async fn static_assets_and_shell_carry_the_expected_cache_control() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
-
-// FR-API-009, FR-API-010
 #[tokio::test]
 async fn precompressed_frontend_assets_are_negotiated_by_accept_encoding() {
     let dir = std::env::temp_dir().join(format!("planrs-web-precomp-{}", Uuid::now_v7()));
@@ -289,8 +269,6 @@ async fn precompressed_frontend_assets_are_negotiated_by_accept_encoding() {
         let req = builder.body(axum::body::Body::empty()).unwrap();
         tower::ServiceExt::oneshot(app.clone(), req)
     };
-
-    // Brotli is preferred over Gzip regardless of header order.
     for accept in ["br, gzip", "gzip, br"] {
         let response = send("/assets/app-abc.js", Some(accept)).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
@@ -323,8 +301,6 @@ async fn precompressed_frontend_assets_are_negotiated_by_accept_encoding() {
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         assert_eq!(body.as_ref(), asset_br);
     }
-
-    // Gzip is served when only gzip is accepted.
     let response = send("/assets/app-abc.js", Some("gzip")).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
@@ -341,8 +317,6 @@ async fn precompressed_frontend_assets_are_negotiated_by_accept_encoding() {
     );
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert_eq!(body.as_ref(), asset_gz);
-
-    // Without Accept-Encoding, the uncompressed asset is returned.
     let response = send("/assets/app-abc.js", None).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert!(
@@ -359,8 +333,6 @@ async fn precompressed_frontend_assets_are_negotiated_by_accept_encoding() {
     );
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert_eq!(body.as_ref(), asset_plain);
-
-    // An asset without sidecars falls back to the uncompressed file cleanly.
     let response = send("/assets/plain-only.js", Some("br, gzip"))
         .await
         .unwrap();
@@ -379,8 +351,6 @@ async fn precompressed_frontend_assets_are_negotiated_by_accept_encoding() {
     );
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert_eq!(body.as_ref(), plain_only);
-
-    // Both `/` and SPA fallbacks negotiate precompressed index.html sidecars.
     for uri in ["/", "/deep/spa/fallback"] {
         let br_res = send(uri, Some("br, gzip")).await.unwrap();
         assert_eq!(br_res.status(), StatusCode::OK, "{uri}");

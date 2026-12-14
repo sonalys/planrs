@@ -1,4 +1,12 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 import type { DocumentSocket } from '@/lib/api/socket'
 import {
   initWasm,
@@ -21,23 +29,15 @@ import {
 } from '@/lib/models/map/map'
 import type { DocumentSummary, PageSectionEntry } from '@/lib/models/types'
 
-/*
- * Requirements (DR-0104): map blocks hold child `map_object` blocks in
- * `map:fields` (`FR-COLLAB-091`, `FR-COLLAB-092`), write multi-object edits in
- * one atomic update and single undo step (`FR-MAP-033`), cascade pin deletion
- * to attached links (`FR-MAP-029`), link pin & link properties bidirectionally
- * to same-page and cross-page properties (`FR-MAP-030`, `FR-MAP-031`),
- * duplicate and copy/paste with endpoint remapping (`FR-MAP-034`), persist
- * height without undo (`FR-MAP-026`), and unbind trashed targets.
- */
-
 const external = vi.hoisted(() => ({
   documents: new Map<string, WasmCrdtDocument>(),
   sent: [] as Array<{ id: string; update: Uint8Array }>,
 }))
 
 vi.mock('@/lib/models/page/referenceAccess', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/models/page/referenceAccess')>()),
+  ...(await importOriginal<
+    typeof import('@/lib/models/page/referenceAccess')
+  >()),
   referenceVisibility: () => ({ visible: true, request: false }),
 }))
 
@@ -207,8 +207,6 @@ describe('map app store (FR-MAP-026–FR-MAP-035, DR-0104)', () => {
     pageDocumentState.crdt = null
     pageDocumentState.socket = null
   })
-
-  // FR-MAP-026, FR-COLLAB-091
   it('stores map height in map:fields without pushing an undo step', () => {
     const page = openMapPage()
     setMapHeight(page.sectionId, 520)
@@ -220,8 +218,6 @@ describe('map app store (FR-MAP-026–FR-MAP-035, DR-0104)', () => {
       height: 520,
     })
   })
-
-  // FR-MAP-028, FR-MAP-029, FR-MAP-033, FR-COLLAB-092
   it('creates pins and links, edits fields atomically with single-step undo/redo, and cascades link removal when a pin is deleted', async () => {
     const page = openMapPage()
 
@@ -250,8 +246,6 @@ describe('map app store (FR-MAP-026–FR-MAP-035, DR-0104)', () => {
     })
     expect(linkId).not.toBeNull()
     expect(mapObjects(page.section)).toHaveLength(3)
-
-    // Multi-object edit commits in ONE CRDT update and ONE history step.
     const updatesBefore = page.sent.length
     const historyBefore = history.steps.length
     await applyMapChanges([
@@ -278,22 +272,16 @@ describe('map app store (FR-MAP-026–FR-MAP-035, DR-0104)', () => {
     expect(updatedLink?.kind === 'link' && updatedLink.stroke_style).toBe(
       'dotted',
     )
-
-    // Undo restores both pinA and linkId atomically.
     await history.steps.at(-1)?.undo()
     const undonePinA = mapObjects(page.section).find((o) => o.id === pinA)
     expect(undonePinA?.kind === 'pin' && undonePinA.name).toBe('Amsterdam')
     expect(undonePinA?.kind === 'pin' && undonePinA.icon).toBe('star')
-
-    // Deleting pinA cascades to the attached linkId in one step, and undo restores both.
     await removeMapObjects(page.sectionId, [pinA as MapObjectId])
     expect(mapObjects(page.section).map((o) => o.id)).toEqual([pinB])
 
     await history.steps.at(-1)?.undo()
     expect(mapObjects(page.section)).toHaveLength(3)
   })
-
-  // FR-MAP-030, FR-MAP-031, FR-MAP-035
   it('links pin properties to same-page and external page properties with live bidirectional sync, unlink, and trashed-target unbinding', async () => {
     const page = openMapPage({
       hq: { type: 'coordinates', value: { lat: 52.3702, lng: 4.8952 } },
@@ -306,8 +294,6 @@ describe('map app store (FR-MAP-026–FR-MAP-035, DR-0104)', () => {
       },
       'Paris Trip',
     )
-
-    // Seed two pins linked to same-page and external properties.
     const selfPin = await createMapPin(page.sectionId, {
       coordinates: { lat: 0, lng: 0 },
       name: 'Self',
@@ -319,7 +305,10 @@ describe('map app store (FR-MAP-026–FR-MAP-035, DR-0104)', () => {
     page.crdt.setBlockFields(
       selfPin as string,
       JSON.stringify({
-        coordinates: mapPropertyLinkValue({ $ref: page.pageId, property: 'hq' }),
+        coordinates: mapPropertyLinkValue({
+          $ref: page.pageId,
+          property: 'hq',
+        }),
         icon: mapPropertyLinkValue({ $ref: page.pageId, property: 'badge' }),
       }),
     )
@@ -331,8 +320,6 @@ describe('map app store (FR-MAP-026–FR-MAP-035, DR-0104)', () => {
       }),
     )
     refreshSnapshot()
-
-    // mapDocumentIds subscribes ONLY external linked documents (never current page).
     expect(mapDocumentIds()).toEqual([extId, extId])
 
     const resolved = mapObjects(page.section)
@@ -348,8 +335,6 @@ describe('map app store (FR-MAP-026–FR-MAP-035, DR-0104)', () => {
       lng: 2.3522,
     })
     expect(rExt?.kind === 'pin' && rExt.color).toBe('#2f9e44')
-
-    // Editing a linked property writes back to the source page property (same-page & external)!
     await applyMapChanges([
       {
         id: selfPin as MapObjectId,
@@ -368,21 +353,20 @@ describe('map app store (FR-MAP-026–FR-MAP-035, DR-0104)', () => {
 
     const extDoc = external.documents.get(extId)
     const extSnap = extDoc ? parseSnapshot(extDoc) : null
-    // Named ink `red` converted to `#e03131` for the external `color` property.
     expect(extSnap?.properties.accent).toEqual({
       type: 'color',
       value: '#e03131',
     })
-
-    // Unlinking preserves the resolved coordinates locally on the pin.
-    await unlinkMapProperty(page.sectionId, selfPin as MapObjectId, 'coordinates')
+    await unlinkMapProperty(
+      page.sectionId,
+      selfPin as MapObjectId,
+      'coordinates',
+    )
     const unlinkedBlock = readBlock(page.crdt, selfPin as string)
     expect(readMapCoordinates(unlinkedBlock?.coordinates)).toEqual({
       lat: 52.0907,
       lng: 5.1214,
     })
-
-    // Trashing the external document unbinds the linked property while keeping its last value.
     const getDocSpy = vi.spyOn(workspace, 'getDocument').mockResolvedValue({
       id: extId,
       deleted_at: '2026-12-12T12:00:00Z',
@@ -401,8 +385,6 @@ describe('map app store (FR-MAP-026–FR-MAP-035, DR-0104)', () => {
     })
     getDocSpy.mockRestore()
   })
-
-  // FR-MAP-034
   it('duplicates selected pins and links with coordinate offset and endpoint remapping, and exports clipboard config', async () => {
     const page = openMapPage()
     setMapHeight(page.sectionId, 480)
@@ -428,8 +410,6 @@ describe('map app store (FR-MAP-026–FR-MAP-035, DR-0104)', () => {
     ])
     expect(copies).toHaveLength(3)
     expect(readBlocksInside(page.crdt, page.sectionId)).toHaveLength(6)
-
-    // FR-MAP-034: duplicating only one endpoint pin + link omits the link.
     const partial = await duplicateMapObjects(page.sectionId, [pinA, linkId])
     expect(partial).toHaveLength(1)
     expect(readBlocksInside(page.crdt, page.sectionId)).toHaveLength(7)
@@ -459,13 +439,10 @@ describe('map app store (FR-MAP-026–FR-MAP-035, DR-0104)', () => {
     })
     expect(mapState.nextStyle.pinIcon).toBe('flag')
   })
-
-  // FR-MAP-010, FR-MAP-030, FR-MAP-031, FR-MAP-035
   it('saves Add-pin-from-page links, writes plain string titles cleanly, keeps unplaced unlinks null, and denies writes when read-only', async () => {
     const page = openMapPage({
       hq: { type: 'coordinates', value: { lat: 52.3702, lng: 4.8952 } },
     })
-    // Pass `null` title to verify writing back an unset external `title` stores a plain string.
     const extId = makeExternalPage(
       {
         venue: { type: 'coordinates', value: { lat: 48.8566, lng: 2.3522 } },
@@ -473,21 +450,27 @@ describe('map app store (FR-MAP-026–FR-MAP-035, DR-0104)', () => {
       null,
     )
     const extDoc = external.documents.get(extId)
-
-    // Add pin from page via link editor flow (coordinates + title linked automatically).
-    openMapLinkEditor(page.sectionId, null, 'coordinates', '[data-map-add-page]')
+    openMapLinkEditor(
+      page.sectionId,
+      null,
+      'coordinates',
+      '[data-map-add-page]',
+    )
     chooseMapLinkDocument(page.pageId)
     chooseMapLinkProperty('hq')
     const selfAddedId = await saveMapLink()
     expect(selfAddedId).not.toBeNull()
 
-    openMapLinkEditor(page.sectionId, null, 'coordinates', '[data-map-add-page]')
+    openMapLinkEditor(
+      page.sectionId,
+      null,
+      'coordinates',
+      '[data-map-add-page]',
+    )
     chooseMapLinkDocument(extId)
     chooseMapLinkProperty('venue')
     const extAddedId = await saveMapLink()
     expect(extAddedId).not.toBeNull()
-
-    // Writing `name` back to `title` on both current page and unset external page stores plain strings (never `[object Object]`).
     await applyMapChanges([
       { id: selfAddedId as MapObjectId, values: { name: 'Current Page Name' } },
       { id: extAddedId as MapObjectId, values: { name: 'External Page Name' } },
@@ -496,8 +479,6 @@ describe('map app store (FR-MAP-026–FR-MAP-035, DR-0104)', () => {
     expect(extDoc ? parseSnapshot(extDoc).properties.title : null).toBe(
       'External Page Name',
     )
-
-    // Unlinking an unplaced (redacted) pin stores `null` coordinates instead of plotting at (0, 0).
     const redactedId = newDocumentId()
     tableDataState.tableDocRedacted = { [redactedId]: true }
     const unplacedId = (await createMapPin(page.sectionId, {
@@ -518,8 +499,6 @@ describe('map app store (FR-MAP-026–FR-MAP-035, DR-0104)', () => {
       (entry) => entry.id === unplacedId,
     )
     expect(unlinkedPin?.kind === 'pin' && unlinkedPin.coordinates).toBeNull()
-
-    // Read-only page denies mutations cleanly without adding blocks or history entries.
     const countBefore = mapObjects(page.section).length
     const historyBefore = history.steps.length
     accessState.pageCanWrite = false

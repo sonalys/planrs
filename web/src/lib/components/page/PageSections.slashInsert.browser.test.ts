@@ -13,13 +13,6 @@ import type { PageSectionEntry } from '@/lib/models/types'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import PageStructureHarness from '@/test/PageStructureHarness.svelte'
 
-/*
- * Requirements: FR-EMBED-005, FR-COMMENT-008. Inserting an `embed` or
- * `comments` block via the slash menu (`/` + Enter) in the collaborative page
- * flow editor or via the `+` new-section draft input must focus its input
- * cleanly without triggering a premature red validation error.
- */
-
 function text(value: string): PageSectionEntry {
   return { id: newSectionId(), type: 'text', value }
 }
@@ -43,7 +36,6 @@ afterEach(() => {
 })
 
 describe('PageSections slash-menu insert for /embed and /comments', () => {
-  // FR-EMBED-005
   it('inserts /embed via real Y.Doc flow editor slash menu + Enter with zero premature validation error', async () => {
     let blocks: PageSectionEntry[] = []
     const { container } = render(PageStructureHarness, {
@@ -97,8 +89,6 @@ describe('PageSections slash-menu insert for /embed and /comments', () => {
     )
     expect(errorEl?.textContent?.trim() ?? '').toBe('')
   })
-
-  // FR-COMMENT-008
   it('inserts /comments via real Y.Doc flow editor slash menu + Enter with zero premature validation error', async () => {
     let blocks: PageSectionEntry[] = []
     const { container } = render(PageStructureHarness, {
@@ -146,14 +136,14 @@ describe('PageSections slash-menu insert for /embed and /comments', () => {
 
     await new Promise((resolve) => setTimeout(resolve, 150))
 
-    expect(container.textContent).not.toContain('Enter a comment before posting.')
+    expect(container.textContent).not.toContain(
+      'Enter a comment before posting.',
+    )
     const errorEl = container.querySelector<HTMLElement>(
       `[data-page-section="${commentsSection.id}"] .comments-field-error`,
     )
     expect(errorEl).toBeNull()
   })
-
-  // FR-EMBED-005, FR-COMMENT-008: rapid key typing `/embed{Enter}` and `/comments{Enter}`
   it('handles rapid /embed{Enter} and /comments{Enter} without waiting for picker settle', async () => {
     let blocks: PageSectionEntry[] = []
     const { container } = render(PageStructureHarness, {
@@ -171,7 +161,8 @@ describe('PageSections slash-menu insert for /embed and /comments', () => {
       const paragraphs = container.querySelectorAll<HTMLElement>(
         '[data-flow-editor] [data-section-id] p',
       )
-      if (paragraphs.length < 2) throw new Error('flow editor paragraphs missing')
+      if (paragraphs.length < 2)
+        throw new Error('flow editor paragraphs missing')
       return paragraphs[1]
     })
     await userEvent.click(emptyParagraph)
@@ -191,10 +182,6 @@ describe('PageSections slash-menu insert for /embed and /comments', () => {
       return el
     })
     await waitFor(() => expect(document.activeElement).toBe(urlInput))
-
-    // Even a trailing Enter or Chromium implicit SubmitEvent (which sets
-    // `submitter` to the default submit button) on the untouched empty embed
-    // input stays quiet, while explicitly clicking Embed validates cleanly.
     const embedForm = container.querySelector<HTMLFormElement>(
       `[data-page-section="${embedSection.id}"] form.embed-form`,
     )
@@ -221,10 +208,10 @@ describe('PageSections slash-menu insert for /embed and /comments', () => {
     ).toBe('')
 
     await userEvent.click(submitBtn)
-    await waitFor(() => expect(urlInput.getAttribute('aria-invalid')).toBe('true'))
+    await waitFor(() =>
+      expect(urlInput.getAttribute('aria-invalid')).toBe('true'),
+    )
   })
-
-  // FR-EMBED-005, FR-COMMENT-008: test `+` new-section draft input path too
   it('inserts /embed and /comments via new-section draft input + Enter with zero premature validation errors', async () => {
     const anchorId = newSectionId()
     const embedId = newSectionId()
@@ -320,8 +307,6 @@ describe('PageSections slash-menu insert for /embed and /comments', () => {
         )
         ?.textContent?.trim() ?? '',
     ).toBe('')
-
-    // Re-open `+` draft input and insert /comments.
     draftAfter = embedId
     draftText = '/comments'
     await rerender({
@@ -377,10 +362,10 @@ describe('PageSections slash-menu insert for /embed and /comments', () => {
     await new Promise((resolve) => setTimeout(resolve, 150))
 
     expect(onAddComment).not.toHaveBeenCalled()
-    expect(container.textContent).not.toContain('Enter a comment before posting.')
+    expect(container.textContent).not.toContain(
+      'Enter a comment before posting.',
+    )
   })
-
-  // Guard against synthetic trailing Enter on an untouched newly mounted block
   it('suppresses a trailing Enter on a newly inserted untouched /comments composer while keeping explicit Post click validation', async () => {
     const onAddComment = vi.fn()
     const textId = newSectionId()
@@ -434,21 +419,20 @@ describe('PageSections slash-menu insert for /embed and /comments', () => {
       return el
     })
     await waitFor(() => expect(document.activeElement).toBe(composer))
-
-    // Even if a trailing/repeated Enter lands immediately on the empty untouched
-    // composer, it must not flash a red validation error.
     await userEvent.keyboard('{Enter}')
     expect(onAddComment).not.toHaveBeenCalled()
-    expect(container.textContent).not.toContain('Enter a comment before posting.')
-
-    // Explicit click on Post still validates an empty composer.
+    expect(container.textContent).not.toContain(
+      'Enter a comment before posting.',
+    )
     const postBtn = container.querySelector<HTMLButtonElement>(
       `[data-page-section="${commentsId}"] .comments-composer button[type="submit"]`,
     )
     if (!postBtn) throw new Error('Post button missing')
     await userEvent.click(postBtn)
     await waitFor(() =>
-      expect(container.textContent).toContain('Enter a comment before posting.'),
+      expect(container.textContent).toContain(
+        'Enter a comment before posting.',
+      ),
     )
   })
 })

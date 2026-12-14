@@ -9,22 +9,17 @@ import {
 } from '@/lib/models/ids'
 import type { CoreBlock } from '@/lib/models/types'
 
-/** Child block type for an option inside a `poll` block (DR-0099). */
 export const POLL_OPTION_BLOCK_TYPE = 'poll_option' as const
 
-/** Prefix for per-member vote keys stored in `map:fields` (FR-POLL-005). */
 export const POLL_VOTE_FIELD_PREFIX = 'vote:' as const
 
-/** Default labels seeded for a newly created poll (FR-POLL-002). */
 export const DEFAULT_POLL_OPTION_LABELS = ['Option 1', 'Option 2'] as const
 
-/** Live property reference binding a poll's deadline to a page property (FR-POLL-016). */
 export interface PollDeadlineReference {
   $ref: DocumentId
   property: string
 }
 
-/** Poll metadata stored under the `poll` key of a `poll` block (DR-0099). */
 export interface PollBlockConfig {
   question: string
   multiple?: boolean
@@ -33,26 +28,22 @@ export interface PollBlockConfig {
   closed?: boolean
 }
 
-/** Parsed representation of a poll deadline string (FR-POLL-012, FR-POLL-018). */
 export interface ParsedPollDeadline {
-  /** Exact UTC epoch milliseconds when the poll closes (`ms <= now`). */
   ms: number
-  /** True when parsed from a date-only `YYYY-MM-DD` value. */
+
   dateOnly: boolean
-  /** Calendar date parts when `dateOnly` is true (formatted in UTC without local-zone drift). */
+
   calendarDate?: { year: number; month: number; day: number }
-  /** Canonical UTC ISO-8601 timestamp string for `ms`. */
+
   iso: string
 }
 
-/** Normalized view of one `poll_option` child block (FR-POLL-005, FR-POLL-015). */
 export interface PollOptionState {
   id: SectionId
   label: string
   voters: UserId[]
 }
 
-/** Clipboard representation for copying and pasting a poll block (DR-0099). */
 export interface PollClipboardConfig {
   poll: PollBlockConfig
   options: Array<{ label: string }>
@@ -107,10 +98,6 @@ function utcEpochMs(
   return date.getTime()
 }
 
-/**
- * FR-POLL-015, FR-POLL-016: tolerantly validate a `PollDeadlineReference`
- * (`{ $ref: DocumentId, property: string }`), matching `MapLocationReference`.
- */
 export function parsePollDeadlineReference(
   raw: unknown,
 ): PollDeadlineReference | undefined {
@@ -128,16 +115,6 @@ export function parsePollDeadlineReference(
   return { $ref: id, property }
 }
 
-/**
- * Parse a poll deadline string deterministically in UTC (DR-0067, FR-POLL-015,
- * FR-POLL-018), rejecting malformed strings and impossible calendar dates:
- * - Date-only `YYYY-MM-DD` expires at the end of that UTC calendar day, i.e.
- *   `(YYYY-MM-DD + 1 day)T00:00:00.000Z`.
- * - Timezone-aware ISO-8601 / RFC 3339 date-time expires at its exact UTC
- *   millisecond instant.
- * - Timezone-naive ISO-8601 date-time (`T` or space separator) is interpreted
- *   deterministically as UTC.
- */
 export function parsePollDeadline(value: unknown): ParsedPollDeadline | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
@@ -200,20 +177,10 @@ export function parsePollDeadline(value: unknown): ParsedPollDeadline | null {
   }
 }
 
-/**
- * Parse a valid date or ISO-8601 date-time deadline string into UTC epoch
- * milliseconds (DR-0067, FR-POLL-015, FR-POLL-018).
- */
 export function parsePollDeadlineMs(value: unknown): number | null {
   return parsePollDeadline(value)?.ms ?? null
 }
 
-/**
- * DR-0067, FR-POLL-015, FR-POLL-018: tolerantly normalize a poll block's `poll`
- * record. Never throws; accepts an empty question string, gives valid
- * `deadlineRef` strict precedence over static `deadline`, and drops invalid
- * optional fields without mutating the stored record.
- */
 export function parsePollConfig(raw: unknown): PollBlockConfig | undefined {
   if (!isRecord(raw)) return undefined
   const question = typeof raw.question === 'string' ? raw.question : ''
@@ -233,20 +200,14 @@ export function parsePollConfig(raw: unknown): PollBlockConfig | undefined {
   }
 }
 
-/** Field key in `map:fields` for `userId`'s vote on a `poll_option` block. */
 export function pollVoteFieldKey(userId: UserId): string {
   return `${POLL_VOTE_FIELD_PREFIX}${userId}`
 }
 
-/** Whether `block`, a child block inside a poll, is a `poll_option` block. */
 export function isPollOptionBlock(block: CoreBlock): boolean {
   return block.type === POLL_OPTION_BLOCK_TYPE
 }
 
-/**
- * DR-0067, FR-POLL-005, FR-POLL-015: read one `poll_option` child block's
- * label and sorted list of voters from its `map:fields` entries.
- */
 export function normalizePollOption(block: CoreBlock): PollOptionState {
   const voters: UserId[] = []
   for (const [key, value] of Object.entries(block)) {
@@ -262,10 +223,6 @@ export function normalizePollOption(block: CoreBlock): PollOptionState {
   }
 }
 
-/**
- * Extract normalized `poll_option` states in display order, ignoring foreign
- * child blocks without crashing or mutating stored data (DR-0067).
- */
 export function pollOptionsFromBlocks(
   blocks: readonly CoreBlock[],
 ): PollOptionState[] {
@@ -278,12 +235,6 @@ export function pollOptionsFromBlocks(
   return options
 }
 
-/**
- * FR-POLL-018: resolve the effective deadline string for `poll`. When
- * `poll.deadlineRef` is present it is the authoritative source (never falling
- * back to any static `deadline`), returning `resolvedDeadline` only when it
- * parses as a valid date or date-time.
- */
 export function effectivePollDeadline(
   poll: PollBlockConfig,
   resolvedDeadline?: string | null,
@@ -297,13 +248,6 @@ export function effectivePollDeadline(
   return poll.deadline
 }
 
-/**
- * FR-POLL-012, FR-POLL-013, FR-POLL-018: whether voting is locked on `poll` at
- * `now`, either because it was manually closed or because its effective
- * deadline (linked or static) has passed. Missing, invalid, redacted, or
- * offline-unavailable linked deadlines leave voting open unless `closed` is
- * `true`.
- */
 export function isPollClosed(
   poll: PollBlockConfig,
   now: number = Date.now(),
@@ -318,10 +262,6 @@ export function isPollClosed(
   return false
 }
 
-/**
- * FR-POLL-006: compute total votes, unique voters, and per-option vote counts
- * and rounded share percentages.
- */
 export function pollTotals(options: readonly PollOptionState[]): PollTotals {
   let totalVotes = 0
   const unique = new Set<UserId>()
@@ -376,11 +316,7 @@ function formatUtcCalendarDate(calendarDate: {
   month: number
   day: number
 }): string {
-  const ms = utcEpochMs(
-    calendarDate.year,
-    calendarDate.month,
-    calendarDate.day,
-  )
+  const ms = utcEpochMs(calendarDate.year, calendarDate.month, calendarDate.day)
   try {
     return new Intl.DateTimeFormat(undefined, {
       dateStyle: 'medium',
@@ -396,9 +332,7 @@ function formatRemainingDuration(parts: DurationParts): string {
   if (typeof DurationFormatCtor === 'function') {
     try {
       return new DurationFormatCtor(undefined, { style: 'short' }).format(parts)
-    } catch {
-      // Fall through to compact unit fallback.
-    }
+    } catch {}
   }
   const tokens: string[] = []
   if (parts.days) tokens.push(`${parts.days}d`)
@@ -424,12 +358,6 @@ function formatCountdown(remainingMs: number): string {
   return formatRemainingDuration(parts)
 }
 
-/**
- * FR-POLL-012, FR-POLL-018: format a poll deadline relative to `now` using
- * `Intl.DateTimeFormat` and `Intl.DurationFormat` (with a compact fallback).
- * Date-only deadlines format their calendar date in UTC to prevent local
- * timezone date drift.
- */
 export function formatPollDeadline(
   deadline: string,
   now: number = Date.now(),
@@ -457,10 +385,6 @@ export function formatPollDeadline(
   }
 }
 
-/**
- * FR-POLL-002: initial child `poll_option` blocks for a newly inserted `poll`
- * block (two default options when `labels` is omitted or empty).
- */
 export function newPollChildBlocks(
   pollId: SectionId,
   labels?: readonly string[],
@@ -481,10 +405,6 @@ function pad2(value: number): string {
   return String(value).padStart(2, '0')
 }
 
-/**
- * Format an ISO-8601 deadline string as a local `YYYY-MM-DDTHH:mm` value for
- * `<input type="datetime-local">`, or `''` when absent/invalid.
- */
 export function pollDeadlineToLocalInput(deadline: string | undefined): string {
   if (!deadline) return ''
   const ms = parsePollDeadlineMs(deadline)
@@ -493,12 +413,6 @@ export function pollDeadlineToLocalInput(deadline: string | undefined): string {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}`
 }
 
-/**
- * Convert a `<input type="datetime-local">` value (`YYYY-MM-DDTHH:mm` or
- * `YYYY-MM-DDTHH:mm:ss`) interpreted in the browser's local wall-clock time
- * zone to a canonical UTC ISO-8601 timestamp string, or `undefined` when
- * empty/invalid. Explicit-offset ISO timestamps are also accepted unchanged.
- */
 export function localInputToPollDeadline(value: string): string | undefined {
   const trimmed = value.trim()
   if (trimmed === '') return undefined

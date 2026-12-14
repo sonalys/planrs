@@ -11,15 +11,8 @@ import { PARAGRAPH_NODE } from '@/lib/editor/storedNames'
 import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import type { DocumentId } from '@/lib/models/ids'
 
-/*
- * DR-0068 5d-1: a page document holding entries' labels in `text:labels`,
- * and checklist rows reading it, for the label editor's tests. Labels are
- * written in the format's names, as the editor writes them (5d-2).
- */
-
 const user = { name: 'Alice', color: '#ff0000' }
 
-/** `<label id="<id>"><doc><p>text</p></doc></label>`. */
 function labelElement(id: string, text: string): Y.XmlElement {
   const run = new Y.XmlText()
   run.insert(0, text)
@@ -33,44 +26,36 @@ function labelElement(id: string, text: string): Y.XmlElement {
   return label
 }
 
-/**
- * A page's document holding `labels`, as another replica made it, so no
- * history holds them; `before` writes anything else first.
- */
 export function labelsPage(
   labels: Array<[string, string]>,
   before: (source: Y.Doc) => void = () => {},
 ): Y.Doc {
   const source = new Y.Doc()
   before(source)
-  source
-    .getXmlFragment(LABELS_ROOT)
-    .insert(0, labels.map(([id, text]) => labelElement(id, text)))
+  source.getXmlFragment(LABELS_ROOT).insert(
+    0,
+    labels.map(([id, text]) => labelElement(id, text)),
+  )
   const doc = new Y.Doc()
   Y.applyUpdate(doc, Y.encodeStateAsUpdate(source), REMOTE_ORIGIN)
   return doc
 }
 
-/** A label editor's schema: inline text, references, mentions, marks. */
 const labelExtensions = editorSchemaExtensions()
 const labelSchema = getSchema(labelExtensions)
 
-/**
- * Fills a label's `doc` with what an item's label holds: its HTML read by
- * the editor's schema, as its editor would have written it, so formatting
- * and references are kept.
- */
 function fillLabel(doc: Y.XmlElement, label: string): void {
-  const json = generateJSON(label.trim() === '' ? '<p></p>' : label, labelExtensions)
+  const json = generateJSON(
+    label.trim() === '' ? '<p></p>' : label,
+    labelExtensions,
+  )
   prosemirrorJSONToYXmlFragment(labelSchema, json, doc)
 }
 
-/**
- * DR-0068 5d-2: gives each of `more` that `doc` holds no label for its label
- * in `text:labels` (its HTML as the editor reads it), as another replica
- * made it, so no history holds it.
- */
-export function labelItems(doc: Y.Doc, more: readonly ChecklistItemState[]): void {
+export function labelItems(
+  doc: Y.Doc,
+  more: readonly ChecklistItemState[],
+): void {
   const root = doc.getXmlFragment(LABELS_ROOT)
   const known = new Set(
     root
@@ -81,7 +66,6 @@ export function labelItems(doc: Y.Doc, more: readonly ChecklistItemState[]): voi
   )
   const added = more.filter((item) => !known.has(item.targetId))
   if (added.length === 0) return
-  // An item whose label cannot be read (a resilience test's) gets none.
   const text = (item: ChecklistItemState): string => {
     try {
       return item.label
@@ -101,14 +85,6 @@ export function labelItems(doc: Y.Doc, more: readonly ChecklistItemState[]): voi
   }, REMOTE_ORIGIN)
 }
 
-/**
- * DR-0068 5d-2: the open page's document for a checklist's component tests,
- * holding a label in `text:labels` for each item (its HTML as the editor
- * reads it), so each row binds its label and is editable, as on a page. A row with no
- * page document is read-only; a test of that passes `collaborationFor`
- * returning null itself. `label` adds the labels of items a test shows
- * later, before it shows them.
- */
 export function checklistDocument(items: readonly ChecklistItemState[] = []) {
   const doc = new Y.Doc()
   const awareness = new Awareness(doc)
@@ -122,7 +98,6 @@ export function checklistDocument(items: readonly ChecklistItemState[] = []) {
   }
 }
 
-/** Apply what `change` does to a peer of `doc`, as another person. */
 export function fromPeer(doc: Y.Doc, change: (peer: Y.Doc) => void): void {
   const peer = new Y.Doc()
   Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc))
@@ -131,7 +106,6 @@ export function fromPeer(doc: Y.Doc, change: (peer: Y.Doc) => void): void {
   Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer, before), REMOTE_ORIGIN)
 }
 
-/** The updates `doc` makes from now on itself (not another replica's). */
 export function ownUpdates(doc: Y.Doc): Uint8Array[] {
   const updates: Uint8Array[] = []
   doc.on('update', (update: Uint8Array, origin: unknown) => {
@@ -140,12 +114,10 @@ export function ownUpdates(doc: Y.Doc): Uint8Array[] {
   return updates
 }
 
-/** The labels root as XML. */
 export function labelsXml(doc: Y.Doc): string {
   return doc.getXmlFragment(LABELS_ROOT).toString()
 }
 
-/** The row of entry `id` showing `label`, its root's text as the core reads it. */
 export function entryRow(id: DocumentId, label: string): ChecklistItemState {
   return {
     key: `block:list:${id}`,
@@ -162,7 +134,6 @@ export function entryRow(id: DocumentId, label: string): ChecklistItemState {
   }
 }
 
-/** `ChecklistBlock`'s props for `items` of the page whose document is `doc`. */
 export function checklistLabelProps(
   doc: Y.Doc,
   items: ChecklistItemState[],

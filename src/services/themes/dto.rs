@@ -1,5 +1,3 @@
-//! Request and response DTOs for the Themes service and HTTP API (DR-0105).
-
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
@@ -26,9 +24,6 @@ pub struct InspectThemeRequest {
     #[serde(default)]
     pub expected_public_key: Option<String>,
 }
-
-/// Installs either a signed store theme (`index_id` + `theme_id` + `version`)
-/// or a directly uploaded/imported `.planrstheme.json` manifest (`manifest`).
 #[derive(Debug, Clone, Deserialize)]
 pub struct InstallThemeRequest {
     #[serde(default)]
@@ -76,9 +71,6 @@ pub struct UpgradeThemeRequest {
     #[serde(default)]
     pub acknowledge_breaking: bool,
 }
-
-/// Three-state JSON patch field distinguishing omitted, explicit `null`, and a
-/// concrete value.
 #[derive(Debug, Clone, Default)]
 pub enum PatchOption<T> {
     #[default]
@@ -106,7 +98,6 @@ pub struct UpdateAppearanceRequest {
     pub theme_installation_id: Option<Uuid>,
     #[serde(default)]
     pub theme_options: Option<BTreeMap<String, BTreeMap<String, Value>>>,
-    /// Distinguishes omitted (keep), explicit `null` (clear), and a manifest.
     #[serde(default, deserialize_with = "deserialize_patch_option")]
     pub custom_theme: PatchOption<Value>,
 }

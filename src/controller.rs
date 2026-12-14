@@ -1,5 +1,3 @@
-//! The HTTP, GraphQL, and WebSocket surface of the server.
-
 pub(crate) mod access;
 mod automations;
 mod awareness;

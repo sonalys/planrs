@@ -21,11 +21,7 @@ function rect(
 }
 
 describe('selectionLineBounds', () => {
-  // FR-EDITOR-006
   it('ignores boxes above the caret and centers on its line', () => {
-    // A real multi-entry checklist selection reports a sidebar box at the page
-    // edge, the row container and action buttons, the selected lines, and a
-    // zero-height box.
     const bounds = selectionLineBounds(
       [
         rect(13, 8, 9, 16),
@@ -47,8 +43,6 @@ describe('selectionLineBounds', () => {
       bottom: 722,
     })
   })
-
-  // FR-EDITOR-006
   it('returns null when every box sits above the caret', () => {
     expect(
       selectionLineBounds(
@@ -57,8 +51,6 @@ describe('selectionLineBounds', () => {
       ),
     ).toBeNull()
   })
-
-  // FR-EDITOR-006
   it('keeps the first line when no box is out of range', () => {
     const bounds = selectionLineBounds(
       [rect(100, 200, 80, 20), rect(100, 224, 60, 20)],

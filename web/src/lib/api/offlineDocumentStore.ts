@@ -56,12 +56,6 @@ import { WasmCrdtDocument, initWasm, normalizeSnapshot } from './wasm'
 const PROPERTY_PATCHES_KEY = 'propertyPatches'
 const APPEARANCE_PATCH_KEY = 'appearancePatch'
 
-/**
- * Pages opened on this device rotate through a fixed-size offline cache.
- * `offlineRecent` keeps the access order used to evict the oldest pages;
- * `offlineDocuments` mirrors the ids for the local workspace and core, which
- * only need the current set.
- */
 const OFFLINE_RECENT_KEY = 'offlineRecent'
 const OFFLINE_DOCUMENTS_KEY = 'offlineDocuments'
 const OFFLINE_POLICIES_KEY = 'offlinePolicies'
@@ -78,11 +72,7 @@ export interface PendingUpdate {
   id: string
   update: Uint8Array
   createdAt: number
-  /**
-   * DR-0051, FR-SYNC-038: documents made on this device that the update
-   * names. When the server finally refuses the creation of one, the update
-   * is discarded with it.
-   */
+
   requires?: string[]
 }
 
@@ -90,7 +80,7 @@ export interface PropertyPatch {
   id: DocumentId
   properties: Record<string, unknown>
   queuedAt: number
-  /** Monotonic per-device sequence number so same-millisecond patches are distinct. */
+
   seq?: number
 }
 
@@ -98,12 +88,7 @@ interface DocumentRecord {
   id: string
   state: Uint8Array
   updatedAt: number
-  /**
-   * DR-0051, FR-SYNC-037: the key of an update the server refused finally.
-   * The device then holds no copy of the document (`state` is empty) until
-   * the server's state is installed again, so no session shows, or merges
-   * the server's state into, the edits that were discarded.
-   */
+
   rolledBackFrom?: string
 }
 
@@ -127,16 +112,10 @@ function readPendingRaw(id: string): Promise<PendingUpdate[]> {
 
 async function readStateRaw(id: string): Promise<Uint8Array | null> {
   const record = await readRecord<DocumentRecord>(DOCUMENTS, id)
-  // Rolled back: the device keeps no copy until the server's state comes.
   if (record?.rolledBackFrom !== undefined) return null
   return record?.state ?? null
 }
 
-/**
- * Replace the device's copy, and in the same transaction whom it tags
- * (FR-SYNC-044) and who commented on it (FR-SYNC-046); `null`, unknown,
- * removes the projection rather than keep the replaced copy's.
- */
 function writeStateRaw(
   id: string,
   state: Uint8Array,
@@ -163,12 +142,6 @@ function writeStateRaw(
   )
 }
 
-/**
- * CRDT updates arrive once per keystroke. Re-reading, re-merging, and
- * re-writing the whole document state for each one makes IndexedDB the
- * bottleneck and stalls collaborative rendering. Keep the merged state in
- * memory and coalesce the durable write instead.
- */
 const STATE_WRITE_DELAY = 600
 const stateCache = new Map<string, Uint8Array>()
 const stateWriteTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -181,7 +154,6 @@ async function loadState(id: string): Promise<Uint8Array | null> {
   return stored
 }
 
-/** Forget the state held in memory, and its write still waiting. */
 function dropStateMemory(id: string): void {
   stateCache.delete(id)
   deleteMentionsCache(id)
@@ -193,11 +165,6 @@ function dropStateMemory(id: string): void {
   }
 }
 
-/**
- * Hold a merged copy, whom it tags, and who commented on it, and write all
- * three a short while after the last change. `null`: they could not be read,
- * and the projection is left as it is.
- */
 function publishState(
   id: string,
   state: Uint8Array,
@@ -218,13 +185,6 @@ function publishState(
   )
 }
 
-/**
- * Write a coalesced copy, unless a rollback marked the document meanwhile,
- * maybe in another tab whose word has not arrived yet (FR-SYNC-037): the
- * copy then holds discarded edits, and goes. One transaction, so the check
- * and the write see the same record; whom the copy tags (FR-SYNC-044) and
- * who commented on it (FR-SYNC-046) are written in it too. True when written.
- */
 async function writeUnlessMarked(
   id: string,
   state: Uint8Array,
@@ -270,17 +230,13 @@ async function flushState(id: string): Promise<void> {
       if (!(await writeUnlessMarked(id, state, tagged, commented))) {
         dropStateMemory(id)
       } else {
-        // Written: the stores now answer whom this copy tags and who commented.
         if (tagged) clearMentionsCacheEntry(id, tagged)
         if (commented) clearCommentersCacheEntry(id, commented)
       }
     })
-  } catch {
-    // Offline storage is best-effort; pending updates remain authoritative.
-  }
+  } catch {}
 }
 
-/** Flush every buffered document state, for page hide/unload. */
 async function flushCachedStates(): Promise<void> {
   if (areDeviceWritesStopped()) return
   await Promise.all([...stateCache.keys()].map((id) => flushState(id)))
@@ -301,15 +257,9 @@ if (typeof window !== 'undefined') {
 
 interface MergedState {
   state: Uint8Array
-  /**
-   * FR-SYNC-044: the members the merged copy's register tags; null when
-   * they could not be read.
-   */
+
   members: string[] | null
-  /**
-   * FR-SYNC-046: the members with an active comment in the merged copy's
-   * register; null when they could not be read.
-   */
+
   commenters: string[] | null
 }
 
@@ -339,50 +289,28 @@ export function readCachedState(id: string): Promise<Uint8Array | null> {
 export interface CachedInitial {
   state: Uint8Array
   pending: PendingUpdate[]
-  /**
-   * FR-SYNC-037: the document was rolled back and had no copy on the
-   * device: `state` replaces what a subscriber holds instead of merging.
-   */
+
   reset: boolean
 }
 
-/**
- * The rollback marker of a document, read inside its lock. The database is
- * the only record of it: every tab of the device reads the same answer, and
- * a marker cleared by any tab is cleared for all (FR-SYNC-037). A copy held
- * in memory is never one of a marked document, since marking drops it.
- */
 async function rollbackMarker(id: string): Promise<string | null> {
   if (stateCache.has(id)) return null
   const record = await readRecord<DocumentRecord>(DOCUMENTS, id)
   return record?.rolledBackFrom ?? null
 }
 
-/** A rollback floor that discards every update of the document. */
 export const ROLLBACK_ALL = '0'
 
-/**
- * FR-SYNC-037: another tab rolled the document back. Its marker is in the
- * database; this page's copy in memory goes, so the next read finds it.
- */
 export function noteRollback(id: string): Promise<void> {
   return withLock(id, async () => {
     dropStateMemory(id)
   })
 }
 
-/** FR-SYNC-037: whether a rollback of the document waits for its state. */
 export function readRollbackMarker(id: string): Promise<string | null> {
   return withLock(id, () => rollbackMarker(id))
 }
 
-/**
- * Install the server's state as the device's copy, merged with every update
- * still pending. With `marked`, it replaces a copy a rollback dropped: it is
- * written at once, and only then is the marker cleared. Nothing is discarded
- * here: the refused update and those after it went when it was refused, and
- * an update stored since is an edit made after the rollback (FR-SYNC-037).
- */
 async function installServerState(
   id: string,
   serverState: Uint8Array,
@@ -403,12 +331,6 @@ async function installServerState(
   return { state, kept }
 }
 
-/**
- * Merge a full server state with any local updates that have not reached the
- * server yet, then store the merged result and return the pending queue so the
- * caller can replay it. For a document a rollback left without a copy
- * (FR-SYNC-037), this is the state it is rebuilt from: `reset` is set.
- */
 export function cacheDocumentInitial(
   id: string,
   serverState: Uint8Array,
@@ -420,16 +342,10 @@ export function cacheDocumentInitial(
   })
 }
 
-/**
- * FR-SYNC-037: a final refusal of the update `floor`. In one database
- * transaction: remove it and every later update of the document, and
- * replace the device's copy of the document with a durable marker, so that
- * no session shows the discarded edits or merges the server's state into
- * them, and a tab closing midway leaves either all of it or none. Whom the
- * dropped copy tagged goes with it (FR-SYNC-044). Resolves with the keys
- * removed.
- */
-export function discardForRollback(id: string, floor: string): Promise<string[]> {
+export function discardForRollback(
+  id: string,
+  floor: string,
+): Promise<string[]> {
   return withLock(id, async () => {
     const db = await openDatabase()
     const removed = await new Promise<string[]>((resolve, reject) => {
@@ -481,22 +397,12 @@ export function discardForRollback(id: string, floor: string): Promise<string[]>
   })
 }
 
-/**
- * FR-SYNC-037: a final refusal of the update `floor` of a document whose
- * confirmed state the tab holds. In one database transaction: remove it
- * and every later update of the document, and store as the device's copy
- * the confirmed state plus the updates that remain, so a tab closing
- * afterwards already has the right copy and no marker is needed; whom that
- * copy tags is projected in the same transaction (FR-SYNC-044). Resolves
- * with the copy stored and the keys removed.
- */
 export function rollbackToConfirmed(
   id: string,
   floor: string,
   confirmed: Uint8Array,
 ): Promise<{ state: Uint8Array; removed: string[] }> {
   return withLock(id, async () => {
-    // Loaded first: the copy's members are read inside the transaction.
     await initWasm()
     const db = await openDatabase()
     const result = await new Promise<{ state: Uint8Array; removed: string[] }>(
@@ -513,8 +419,6 @@ export function rollbackToConfirmed(
           const entries = (records.result as PendingUpdate[]).toSorted(
             (left, right) => left.key.localeCompare(right.key),
           )
-          // Merged here, synchronously, so the transaction is still open
-          // for the write below.
           const document = new Y.Doc()
           Y.applyUpdate(document, confirmed)
           for (const entry of entries) {
@@ -554,11 +458,6 @@ export function rollbackToConfirmed(
   })
 }
 
-/**
- * FR-SYNC-037: the device's copy rebuilt after a final refusal: the
- * server's state plus the updates that remain replaces it, and the marker
- * is cleared.
- */
 export function rebuildDocumentState(
   id: string,
   serverState: Uint8Array,
@@ -569,10 +468,6 @@ export function rebuildDocumentState(
   })
 }
 
-/**
- * Merge a server update into the device's copy. Null, storing nothing,
- * while a rolled-back document has no copy (FR-SYNC-037).
- */
 export function cacheDocumentUpdate(
   id: string,
   update: Uint8Array,
@@ -586,22 +481,12 @@ export function cacheDocumentUpdate(
   })
 }
 
-/** Local edits on their way into the pending queue (FR-SESSION-015). */
 const pendingWrites = new Set<Promise<unknown>>()
 
-/**
- * Resolves once every local edit handed to `cacheLocalUpdate` so far is
- * stored, or failed to be, so a navigation away does not drop it.
- */
 export function pendingWritesSettled(): Promise<void> {
   return Promise.allSettled([...pendingWrites]).then(() => undefined)
 }
 
-/**
- * Store a local update in the pending queue and merge it into the device's
- * copy. Resolves with the merged copy, or null while a rolled-back document
- * has none (FR-SYNC-037).
- */
 export function cacheLocalUpdate(
   id: string,
   key: string,
@@ -624,8 +509,6 @@ export function cacheLocalUpdate(
       createdAt: Date.now(),
       ...(requires && requires.length > 0 ? { requires: [...requires] } : {}),
     }
-    // The pending record is the durable copy of an unsynced edit, so write it
-    // eagerly while the merged snapshot is coalesced.
     await putRecord(PENDING, pending)
     return state
   })
@@ -641,7 +524,6 @@ export function readPendingUpdates(id: string): Promise<PendingUpdate[]> {
   return withLock(id, () => readPendingRaw(id))
 }
 
-/** Number of document updates waiting for a server acknowledgement. */
 export function pendingDocumentUpdateCount(): Promise<number> {
   return openDatabase().then(
     (db) =>
@@ -650,9 +532,7 @@ export function pendingDocumentUpdateCount(): Promise<number> {
         const request = transaction.objectStore(PENDING).count()
         request.onsuccess = () => resolve(request.result)
         request.onerror = () =>
-          reject(
-            request.error ?? new Error('Offline pending count failed'),
-          )
+          reject(request.error ?? new Error('Offline pending count failed'))
       }),
   )
 }
@@ -664,11 +544,6 @@ export function removePendingUpdates(
   return withLock(id, () => deleteRecords(PENDING, keys))
 }
 
-/**
- * FR-SYNC-037: remove the update `key` of a document and every later one of
- * the same document, since a later edit may build on it. Resolves with the
- * keys removed, oldest first.
- */
 export function discardPendingFrom(id: string, key: string): Promise<string[]> {
   return withLock(id, async () => {
     const removed = (await readPendingRaw(id))
@@ -679,10 +554,6 @@ export function discardPendingFrom(id: string, key: string): Promise<string[]> {
   })
 }
 
-/**
- * FR-SYNC-038: the pending updates, of any document, that name `id` among
- * the documents they require; oldest first.
- */
 export function findPendingRequiring(id: string): Promise<PendingUpdate[]> {
   return openDatabase().then(
     (db) =>
@@ -702,7 +573,6 @@ export function findPendingRequiring(id: string): Promise<PendingUpdate[]> {
   )
 }
 
-/** FR-SYNC-035: the documents that have updates waiting on this device. */
 export function pendingDocumentIds(): Promise<string[]> {
   return openDatabase().then(
     (db) =>
@@ -728,11 +598,6 @@ export function pendingDocumentIds(): Promise<string[]> {
   )
 }
 
-/**
- * The snapshot of the document `id` held in `state`, read from a copy
- * declared from its row (DR-0068 6a-3c), so a page's `properties` are the
- * projection by name the server sends.
- */
 export async function snapshotFromState(
   state: Uint8Array,
   id: string,
@@ -748,11 +613,6 @@ export async function snapshotFromState(
   }
 }
 
-/**
- * Per-page overrides for the rotation. Only non-default policies are stored:
- * `auto` follows the rotation, `pinned` is always kept, and `excluded` is
- * never kept.
- */
 export function readOfflinePagePolicies(): Record<string, OfflinePagePolicy> {
   const stored = readJson<unknown>(OFFLINE_POLICIES_KEY, null)
   if (!stored || typeof stored !== 'object' || Array.isArray(stored)) {
@@ -773,7 +633,6 @@ export function writeOfflinePagePolicies(
   cacheJson(OFFLINE_POLICIES_KEY, policies)
 }
 
-/** The effective offline set implied by the rotation and page rules. */
 export function effectiveOfflineDocumentIds(
   recent: readonly RecentOfflineDocument[],
   policies: Readonly<Record<string, OfflinePagePolicy>>,
@@ -788,20 +647,12 @@ export function effectiveOfflineDocumentIds(
   return [...ids]
 }
 
-/**
- * Effective offline set for the local workspace. `null` means no set has been
- * established yet, so legacy callers may fall back to every cached page. An
- * empty array means the cache was cleared or every page is excluded.
- */
 export function readOfflineDocumentIds(): DocumentId[] | null {
   const stored = readJson<unknown>(OFFLINE_DOCUMENTS_KEY, null)
   const recentRaw = readJson<unknown>(OFFLINE_RECENT_KEY, null)
   const policies = readOfflinePagePolicies()
   const hasRotation = Array.isArray(recentRaw)
   const hasPolicies = Object.keys(policies).length > 0
-  // An empty legacy pin list (written before the rotation existed) still means
-  // "every cached page". A rotation or policy written by the new cache makes
-  // the empty set intentional.
   if (!hasRotation && !hasPolicies) {
     if (!Array.isArray(stored)) return null
     const legacy = stored.filter(isDocumentId)
@@ -816,15 +667,9 @@ export function readOfflineDocumentIds(): DocumentId[] | null {
 }
 
 export function writeOfflineDocumentIds(ids: readonly string[]): void {
-  // The local workspace and WASM core read this id-only list.
   cacheJson(OFFLINE_DOCUMENTS_KEY, ids)
 }
 
-/**
- * Documents linked from cached pages (references, views, checklist items, and
- * table cells). They are not part of the sidebar rotation, but their cached
- * state and authorization metadata must survive so links resolve offline.
- */
 export function readOfflineDependencyIds(): DocumentId[] {
   const stored = readJson<unknown>(OFFLINE_DEPENDENCIES_KEY, null)
   if (!Array.isArray(stored)) return []
@@ -846,10 +691,7 @@ export function writeOfflineDependencyIds(ids: readonly string[]): void {
     seen.add(value)
     unique.push(value)
   }
-  cacheJson(
-    OFFLINE_DEPENDENCIES_KEY,
-    unique.slice(-OFFLINE_DEPENDENCY_LIMIT),
-  )
+  cacheJson(OFFLINE_DEPENDENCIES_KEY, unique.slice(-OFFLINE_DEPENDENCY_LIMIT))
 }
 
 function recentDocumentEntry(value: unknown): RecentOfflineDocument | null {
@@ -863,11 +705,6 @@ function recentDocumentEntry(value: unknown): RecentOfflineDocument | null {
   return { id: record.id, accessedAt }
 }
 
-/**
- * Load the rotating offline set. Older releases stored an explicit pin list in
- * `offlineDocuments`; migrate it in access order on first read so previously
- * pinned pages are not lost.
- */
 export function readRecentOfflineDocuments(): RecentOfflineDocument[] {
   const stored = readJson<unknown>(OFFLINE_RECENT_KEY, null)
   if (Array.isArray(stored)) {
@@ -902,7 +739,6 @@ export function writeRecentOfflineDocuments(
   cacheJson(OFFLINE_RECENT_KEY, entries)
 }
 
-/** Move a page to the most-recent end of the rotation. */
 export function touchRecentDocument(
   entries: readonly RecentOfflineDocument[],
   id: DocumentId,
@@ -911,7 +747,6 @@ export function touchRecentDocument(
   return [...entries.filter((entry) => entry.id !== id), { id, accessedAt }]
 }
 
-/** Size of each page's CRDT state and unsynced update queue. */
 export async function readOfflineDocumentUsage(): Promise<
   OfflineDocumentUsage[]
 > {
@@ -953,7 +788,6 @@ export async function readOfflineDocumentUsage(): Promise<
   })
 }
 
-/** Ids of documents whose CRDT state is persisted in IndexedDB. */
 export async function listCachedDocumentIds(): Promise<string[]> {
   if (typeof indexedDB === 'undefined') return []
   try {
@@ -971,10 +805,6 @@ export async function listCachedDocumentIds(): Promise<string[]> {
   }
 }
 
-/**
- * Delete a document's copy, whom it tags (FR-SYNC-044), and who commented on
- * it (FR-SYNC-046) in one transaction.
- */
 function deleteCopy(id: string): Promise<void> {
   return openDatabase().then(
     (db) =>
@@ -995,10 +825,6 @@ function deleteCopy(id: string): Promise<void> {
   )
 }
 
-/**
- * Remove a document's cached state and pending updates. With `keepPending`,
- * abort before deleting anything when unsynced updates still exist.
- */
 async function removeCachedDocument(
   id: string,
   keepPending: boolean,
@@ -1013,8 +839,6 @@ async function removeCachedDocument(
   try {
     return await withLock(id, async () => {
       const pending = await readPendingRaw(id)
-      // Rotation eviction must never discard an unsynced local edit. Check
-      // inside the document lock so a concurrent edit cannot slip in between.
       if (keepPending && pending.length > 0) return false
       clearMemory()
       await deleteRecords(
@@ -1025,29 +849,18 @@ async function removeCachedDocument(
       return true
     })
   } catch {
-    // Offline storage is best-effort; a failed delete is retried next cleanup.
     return false
   }
 }
 
-/**
- * Drop every trace of a document that no longer exists on the server. Pending
- * local updates are discarded too: replaying them would only resurrect writes
- * for a document the user can no longer read.
- */
 export async function forgetDocument(id: string): Promise<void> {
   await removeCachedDocument(id, false)
 }
 
-/**
- * Drop a cached document only when it has no unsynced updates. Returns false
- * when the document was kept because local edits still need to sync.
- */
 export function forgetSyncedDocument(id: string): Promise<boolean> {
   return removeCachedDocument(id, true)
 }
 
-/** Remove cached documents absent from `keep` and return the removed ids. */
 export async function pruneOfflineDocuments(
   keep: ReadonlySet<string>,
 ): Promise<string[]> {
@@ -1057,11 +870,6 @@ export async function pruneOfflineDocuments(
   return removed
 }
 
-/**
- * Prune like `pruneOfflineDocuments`, but keep any document that still has
- * unsynced updates. Used by the offline storage UI so pruning never loses
- * local work.
- */
 export async function pruneSyncedOfflineDocuments(
   keep: ReadonlySet<string>,
 ): Promise<string[]> {
@@ -1074,23 +882,15 @@ export async function pruneSyncedOfflineDocuments(
   return removed
 }
 
-/**
- * A document created or cloned on this device that the server has not been
- * told about yet (DR-0022). The id was chosen here and is the one the server
- * will use, so everything written against it meanwhile stays valid.
- */
 export interface DocumentMutation {
   kind: 'create' | 'clone'
   id: DocumentId
-  /** The document a clone copies. */
+
   sourceId?: DocumentId
   properties: Record<string, unknown>
-  /**
-   * Entries queued by one bulk operation share this, and are replayed as one
-   * all-or-nothing request.
-   */
+
   batch?: string
-  /** Base64 content update the bulk operation applies to the new document. */
+
   update?: string
   queuedAt: number
 }
@@ -1107,7 +907,6 @@ function unsyncedDocumentSet(): Set<string> {
   return unsyncedDocuments
 }
 
-/** Queued in creation order, so a parent is always replayed before a child. */
 export function queueDocumentMutation(
   mutation: Omit<DocumentMutation, 'queuedAt'>,
 ): void {
@@ -1123,16 +922,10 @@ export function readDocumentMutations(): DocumentMutation[] {
   return readJsonArray<DocumentMutation>(DOCUMENT_MUTATIONS_KEY)
 }
 
-/** The local-storage key of the queued creations, which every tab shares. */
 export const DOCUMENT_MUTATIONS_STORAGE_KEY = jsonStorageKey(
   DOCUMENT_MUTATIONS_KEY,
 )
 
-/**
- * FR-SYNC-011: whether any creation still waits to be replayed, by any tab
- * of this device. Read from the shared queue rather than this tab's view of
- * it, and cheap while the queue is empty, as every local edit asks.
- */
 export function hasQueuedCreations(): boolean {
   let raw: string | null
   try {
@@ -1144,10 +937,6 @@ export function hasQueuedCreations(): boolean {
   return readDocumentMutations().length > 0
 }
 
-/**
- * Give a queued creation its first content after it was queued. False when
- * it is no longer queued: it was replayed meanwhile.
- */
 export function setDocumentMutationContent(
   id: string,
   update: string,
@@ -1169,7 +958,6 @@ export function removeDocumentMutation(id: string): void {
   notifyUnsentChange()
 }
 
-/** Whether the server does not know this document yet. */
 export function isUnsyncedDocument(id: string): boolean {
   return unsyncedDocumentSet().has(id)
 }
@@ -1178,15 +966,10 @@ export function unsyncedDocumentIds(): string[] {
   return [...unsyncedDocumentSet()]
 }
 
-/** For tests and for a workspace reset: forget the in-memory view. */
 export function resetUnsyncedDocuments(): void {
   unsyncedDocuments = null
 }
 
-/**
- * A document moved to the trash, or taken out of it, on this device and not
- * yet on the server (DR-0022). Replayed in order after queued creations.
- */
 export interface TrashMutation {
   id: DocumentId
   action: 'delete' | 'restore'
@@ -1199,10 +982,6 @@ export function readTrashMutations(): TrashMutation[] {
   return readJsonArray<TrashMutation>(TRASH_MUTATIONS_KEY)
 }
 
-/**
- * Queue a trash change. The opposite change still waiting for the same
- * document is cancelled instead: the server never needs to see either.
- */
 export function queueTrashMutation(
   id: DocumentId,
   action: TrashMutation['action'],
@@ -1270,17 +1049,10 @@ export function removePropertyPatch(patch: PropertyPatch): void {
   notifyUnsentChange()
 }
 
-/**
- * FR-REL-044, FR-THEME-023 (DR-0111): last-writer-wins offline outbox for the
- * signed-in member's synced appearance preferences. Explicit `null` values
- * (such as `custom_theme: null` or `theme_installation_id: null`) are kept
- * verbatim so clearing a custom theme or switching back to Default replays
- * identically on reconnect.
- */
 export interface QueuedAppearancePatch {
   patch: UpdateAppearancePayload
   queuedAt: number
-  /** Strictly monotonic revision so same-millisecond concurrent edits never collide. */
+
   revision: number
 }
 
@@ -1337,10 +1109,8 @@ export function queueAppearancePatch(
   patch: UpdateAppearancePayload,
 ): QueuedAppearancePatch {
   const existing = readAppearancePatch()
-  appearanceRevisionCounter = Math.max(
-    appearanceRevisionCounter,
-    existing?.revision ?? 0,
-  ) + 1
+  appearanceRevisionCounter =
+    Math.max(appearanceRevisionCounter, existing?.revision ?? 0) + 1
   const next: QueuedAppearancePatch = {
     patch: mergeAppearancePayloads(existing?.patch, patch),
     queuedAt: Date.now(),

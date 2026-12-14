@@ -21,7 +21,10 @@ import { graphqlRequest } from './graphql'
 
 export { ApiError, NetworkError, UnexpectedResponseError }
 
-async function jsonRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function jsonRequest<T>(
+  path: string,
+  init: RequestInit = {},
+): Promise<T> {
   const headers = new Headers(init.headers)
   if (init.body !== undefined && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
@@ -38,11 +41,6 @@ async function jsonRequest<T>(path: string, init: RequestInit = {}): Promise<T> 
   return (text ? JSON.parse(text) : null) as T
 }
 
-/**
- * Maps HTTP 200 GraphQL error codes onto HTTP-equivalent statuses so callers
- * checking `error.status` (e.g. `handleUnauthorized`, conflict notices) work
- * identically across auth REST and GraphQL operations (DR-0111).
- */
 async function graphqlOp<T>(
   query: string,
   variables: Record<string, unknown> = {},
@@ -52,11 +50,7 @@ async function graphqlOp<T>(
     return await graphqlRequest<T>(query, variables, undefined, options)
   } catch (error) {
     if (error instanceof ApiError) {
-      const status = graphqlErrorStatus(
-        error.code,
-        error.message,
-        error.status,
-      )
+      const status = graphqlErrorStatus(error.code, error.message, error.status)
       if (status !== error.status) {
         throw new ApiError(status, error.message, error.code, error.problems)
       }
@@ -159,14 +153,13 @@ function parseGroup(value: GroupPayload): GroupSummary {
   }
 }
 
-/** A stored blob as the upload answers it (FR-BLOB-001). */
 export interface UploadedBlob {
   id: DocumentId
   name: string | null
   media_type: string
   size: number
   sha256: string | null
-  /** True on `201 Created`, false on `200 OK` idempotent replay (FR-BLOB-018). */
+
   created: boolean
 }
 
@@ -178,8 +171,10 @@ async function failure(response: Response): Promise<ApiError> {
   return new ApiError(response.status, httpErrorMessage(response, text))
 }
 
-/** `fetch`, with a request that got no answer as a `NetworkError`. */
-async function send(input: string, init: PriorityRequestInit): Promise<Response> {
+async function send(
+  input: string,
+  init: PriorityRequestInit,
+): Promise<Response> {
   try {
     return await fetch(input, init)
   } catch (error) {
@@ -189,29 +184,15 @@ async function send(input: string, init: PriorityRequestInit): Promise<Response>
 
 const BLOB_NAME_LIMIT = 255
 
-/**
- * A file name the server records as it is (FR-BLOB-006): no control or
- * format characters (such as bidirectional overrides) and at most 255
- * characters, so a long or odd name does not refuse the whole upload.
- */
 export function blobName(name: string): string {
   const clean = name.replace(/[\p{Cc}\p{Cf}]/gu, '').trim()
   return Array.from(clean).slice(0, BLOB_NAME_LIMIT).join('').trim()
 }
 
-/** Where a blob's bytes are read from (FR-BLOB-010). */
 export function blobUrl(id: string): string {
   return `/api/blobs/${encodeURIComponent(id)}`
 }
 
-/**
- * Upload a file as a blob for the document `document`, which the member must
- * be able to write; the document's readers can then read it (FR-BLOB). The
- * body is the raw file and its media type the `Content-Type` header, so this
- * does not go through GraphQL. `id` names the blob document, for an image
- * queued on this device: its pending document is filled, and a replay changes
- * nothing (FR-BLOB-018). `name` replaces the file's own name.
- */
 export async function uploadBlob(
   file: Blob & { name?: string },
   options: {
@@ -254,17 +235,8 @@ export async function uploadBlob(
   }
 }
 
-/** How long the app waits for a preview, in milliseconds. */
 const LINK_PREVIEW_TIMEOUT_MS = 20_000
 
-/**
- * Ask the server over GraphQL (`Mutation.previewLink`, FR-GRAPHQL-063) for the
- * preview of `href`, with `document` as the document the link is added to; its
- * thumbnail becomes a blob that document refers to (FR-UNFURL-001). Answers
- * `null` for every failure: no connection, previews turned off, a link the
- * server will not fetch, or a page without a preview. A failed preview is
- * never an error to show (FR-LINK-004, FR-PROP-068).
- */
 export async function requestLinkPreview(
   href: string,
   options: { document: DocumentId; signal?: AbortSignal },
@@ -291,8 +263,6 @@ export async function requestLinkPreview(
       { documentId: options.document, url: href },
       undefined,
       {
-        // The server answers within ten seconds (NFR-UNFURL-001); a request
-        // that hangs longer ends, so a loading state never sticks.
         signal: options.signal ?? AbortSignal.timeout(LINK_PREVIEW_TIMEOUT_MS),
       },
     )
@@ -315,17 +285,11 @@ export async function requestLinkPreview(
   }
 }
 
-/**
- * Auth bootstrap routes stay on REST (HTTP cookie / Clear-Site-Data /
- * works_signed_out). All user, group, and invitation administration operations
- * go through `/api/graphql` (FR-GRAPHQL-061, FR-GRAPHQL-062, DR-0111).
- */
 export const api = {
   async setupStatus(): Promise<{ required: boolean }> {
     return jsonRequest<{ required: boolean }>('/api/setup')
   },
 
-  /** What the signed-out screens may offer (FR-OIDC-040, FR-OIDC-063). */
   async authMethods(): Promise<AuthMethods> {
     const methods = await jsonRequest<Partial<AuthMethods> | null>(
       '/api/auth/methods',
@@ -340,8 +304,10 @@ export const api = {
     }
   },
 
-  /** Creates the first administrator; the server responds with a session. */
-  async completeSetup(username: string, password: string): Promise<UserSummary> {
+  async completeSetup(
+    username: string,
+    password: string,
+  ): Promise<UserSummary> {
     const user = await jsonRequest<Omit<UserSummary, 'id'> & { id: string }>(
       '/api/setup',
       {
@@ -365,11 +331,6 @@ export const api = {
     return response.text()
   },
 
-  /**
-   * Ends the session on the server (FR-AUTH-012). With `forgetDevice`, the
-   * server also asks the browser to clear the site's storage and cache
-   * (FR-AUTH-018, FR-SESSION-004).
-   */
   async logout(options: { forgetDevice?: boolean } = {}): Promise<void> {
     const path = options.forgetDevice
       ? '/api/logout?forget_device=true'
@@ -383,7 +344,6 @@ export const api = {
     }
   },
 
-  /** Creates a custom group (`FR-GRAPHQL-061`, `FR-MEMBER-008`). */
   async createGroup(name: string): Promise<GroupSummary> {
     const data = await graphqlOp<{ createGroup: GroupPayload }>(
       `mutation CreateGroup($name: String!) {
@@ -394,7 +354,6 @@ export const api = {
     return parseGroup(data.createGroup)
   },
 
-  /** Deletes a custom group nobody holds (`FR-GRAPHQL-061`, `FR-MEMBER-010`). */
   async deleteGroup(name: string): Promise<void> {
     await graphqlOp<{ deleteGroup: boolean }>(
       `mutation DeleteGroup($name: String!) { deleteGroup(name: $name) }`,
@@ -402,7 +361,6 @@ export const api = {
     )
   },
 
-  /** Creates a workspace user (`FR-GRAPHQL-061`). */
   async createUser(
     username: string,
     password: string,
@@ -419,7 +377,6 @@ export const api = {
     return parseGraphqlUser(data.createUser)
   },
 
-  /** Updates a user's username, password, or groups (`FR-GRAPHQL-061`). */
   async updateUser(
     id: UserId,
     updates: { username?: string; password?: string; groups?: string[] },
@@ -440,7 +397,6 @@ export const api = {
     return parseGraphqlUser(data.updateUser)
   },
 
-  /** Soft-deletes a workspace user (`FR-GRAPHQL-061`). */
   async deleteUser(id: UserId): Promise<void> {
     await graphqlOp<{ deleteUser: boolean }>(
       `mutation DeleteUser($id: String!) { deleteUser(id: $id) }`,
@@ -448,7 +404,6 @@ export const api = {
     )
   },
 
-  /** Lists active/archived workspace invitations (`FR-GRAPHQL-062`). */
   async listInvitations(): Promise<InvitationSummary[]> {
     const data = await graphqlOp<{ invitations: GraphqlInvitation[] }>(
       `query Invitations { invitations { ${INVITATION_FIELDS} } }`,
@@ -456,7 +411,6 @@ export const api = {
     return data.invitations.map(parseGraphqlInvitation)
   },
 
-  /** Creates a single-use invitation link (`FR-GRAPHQL-062`). */
   async createInvitation(
     groups: string[],
     username: string | null = null,
@@ -483,7 +437,6 @@ export const api = {
     }
   },
 
-  /** Revokes an active invitation (`FR-GRAPHQL-062`). */
   async revokeInvitation(id: string): Promise<void> {
     await graphqlOp<{ revokeInvitation: boolean }>(
       `mutation RevokeInvitation($id: String!) { revokeInvitation(id: $id) }`,
@@ -491,7 +444,6 @@ export const api = {
     )
   },
 
-  /** Archives an invitation (`FR-GRAPHQL-062`). */
   async archiveInvitation(id: string): Promise<void> {
     await graphqlOp<{ archiveInvitation: boolean }>(
       `mutation ArchiveInvitation($id: String!) { archiveInvitation(id: $id) }`,

@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-/**
- * Local storage is untrusted at runtime: it may contain data from an older
- * build or another browser profile. `readJson<T>` is only a cast, so an array
- * cache must go through `readJsonArray` to survive a non-array value. This
- * check keeps that boundary from regressing.
- */
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 

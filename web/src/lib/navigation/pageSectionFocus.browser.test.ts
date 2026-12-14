@@ -9,14 +9,6 @@ import {
   moveFromPageHeader,
 } from './pageSectionFocus'
 
-/*
- * Requirements: arrow navigation between page sections keeps the caret's
- * horizontal position, whether the neighbor is a checklist label, a heading
- * field, or a virtual section inside the shared flow editor. Crossing a
- * boundary must also never leave the flow editor's gap cursor (the black
- * horizontal line) behind.
- */
-
 const checklistId = '0190a000-0000-7000-8000-000000000701'
 const headingId = '0190a000-0000-7000-8000-000000000702'
 const textId = '0190a000-0000-7000-8000-000000000703'
@@ -220,10 +212,6 @@ describe('page section caret navigation', () => {
   })
 })
 
-/**
- * A table block as a writer (with header controls) or a reader sees it,
- * with `rows` rows of two cells.
- */
 function tableSection(id: string, rows: number, headers = true) {
   const wrapper = document.createElement('div')
   wrapper.dataset.pageSection = id
@@ -254,8 +242,6 @@ function tableSection(id: string, rows: number, headers = true) {
 
 describe('arrow keys into a table block', () => {
   const tableId = '0190a000-0000-7000-8000-000000000704'
-
-  // FR-TABLE-091
   it('enters on the first header from above and the last cell from below', () => {
     const above = plainSection(textId, { text: 'above' })
     const { headers, cells } = tableSection(tableId, 2)
@@ -270,8 +256,6 @@ describe('arrow keys into a table block', () => {
     expect(focusAdjacentPageSection(sections, checklistId, -1)).toBe(true)
     expect(document.activeElement).toBe(cells.at(-1))
   })
-
-  // FR-TABLE-091
   it('enters on the first cell for a reader, and on the last header of a table without rows', () => {
     const above = plainSection(textId, { text: 'above' })
     const reader = tableSection(tableId, 1, false)
@@ -289,7 +273,6 @@ describe('arrow keys into a table block', () => {
   })
 })
 
-/** The page title field, as `PageTitle.svelte` renders it. */
 function pageTitle(text: string): HTMLInputElement {
   const input = document.createElement('input')
   input.className = 'page-title-input'
@@ -299,7 +282,6 @@ function pageTitle(text: string): HTMLInputElement {
   return input
 }
 
-/** An expanded page properties table, as `PageProperties.svelte` renders it. */
 function propertiesTable(names: string[], newName = true) {
   const table = document.createElement('table')
   table.id = 'page-properties-table'
@@ -332,7 +314,6 @@ function propertiesTable(names: string[], newName = true) {
 }
 
 describe('arrow keys above the page blocks', () => {
-  // FR-SECTION-109
   it('goes up from the first block into the page title, keeping the column', () => {
     const title = pageTitle('A page title with words')
     const first = plainSection(textId, { text: 'the first block text' })
@@ -349,8 +330,6 @@ describe('arrow keys above the page blocks', () => {
     expect(offset).toBeGreaterThan(2)
     expect(Math.abs((fieldCaretX(title, offset) ?? 0) - before)).toBeLessThan(7)
   })
-
-  // FR-SECTION-109
   it('goes up from the first block into the last row of an expanded properties table', () => {
     pageTitle('Title')
     const { input } = propertiesTable(['status', 'owner'])
@@ -359,8 +338,6 @@ describe('arrow keys above the page blocks', () => {
 
     expect(focusAdjacentPageSection([section(textId)], textId, -1)).toBe(true)
     expect(document.activeElement).toBe(input)
-
-    // A reader's table has no new-property row: its last property row is it.
     document.body.replaceChildren()
     pageTitle('Title')
     const { rows } = propertiesTable(['status', 'owner'], false)
@@ -370,8 +347,6 @@ describe('arrow keys above the page blocks', () => {
     expect(focusAdjacentPageSection([section(textId)], textId, -1)).toBe(true)
     expect(document.activeElement).toBe(rows[1])
   })
-
-  // FR-SECTION-109
   it('goes up only from the first block', () => {
     const title = pageTitle('Title')
     plainSection(headingId, { text: 'A heading', heading: true })
@@ -390,8 +365,6 @@ describe('arrow keys above the page blocks', () => {
       document.querySelector('.heading-input'),
     )
   })
-
-  // FR-SECTION-110
   it('never lands above the blocks for a block that is being removed', () => {
     const title = pageTitle('Title')
     propertiesTable(['status'])
@@ -407,8 +380,6 @@ describe('arrow keys above the page blocks', () => {
     expect(document.activeElement).toBe(editor)
     expect(document.activeElement).not.toBe(title)
   })
-
-  // FR-SECTION-108
   it('goes down from the title into the first block while the table is collapsed, keeping the column', () => {
     const title = pageTitle('A page title with words')
     const first = plainSection(textId, { text: 'the first block text' })
@@ -422,8 +393,6 @@ describe('arrow keys above the page blocks', () => {
     expect(document.activeElement).toBe(editor)
     expect(Math.abs(caretX() - before)).toBeLessThan(7)
   })
-
-  // FR-SECTION-108, FR-PROP-072, FR-PROP-073
   it('walks from the title through the expanded table into the first block and back', () => {
     const title = pageTitle('Title')
     const { rows, input } = propertiesTable(['status', 'owner'])
@@ -456,7 +425,6 @@ describe('arrow keys above the page blocks', () => {
     expect(document.activeElement).toBe(rows[0])
     expect(up()).toBe(true)
     expect(document.activeElement).toBe(title)
-    // Nothing is above the title: the key is left to it.
     expect(up()).toBe(false)
     expect(document.activeElement).toBe(title)
   })

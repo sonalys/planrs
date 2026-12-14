@@ -5,22 +5,23 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
 import type { CanvasObject } from '@/lib/models/canvas/canvas'
 import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
-import { canvasObjectId, documentId, type CanvasObjectId } from '@/lib/models/ids'
+import {
+  canvasObjectId,
+  documentId,
+  type CanvasObjectId,
+} from '@/lib/models/ids'
 import CanvasBlock from './CanvasBlock.svelte'
 import CanvasLinkPanel from './CanvasLinkPanel.svelte'
 import CanvasLinkEmbed from '@/lib/components/app/canvas/CanvasLinkEmbed.svelte'
-
-/**
- * Real input in Chromium: a press on a dot captures the pointer to the
- * canvas, so the clicks that follow reach the canvas, not the dot. jsdom
- * cannot capture a pointer, so only a real browser shows that.
- */
 
 const first = canvasObjectId('0190a000-0000-7000-8000-00000000e001')
 const second = canvasObjectId('0190a000-0000-7000-8000-00000000e002')
 const arrow = canvasObjectId('0190a000-0000-7000-8000-00000000e003')
 
-function shape(id: CanvasObjectId, values: Partial<CanvasObject> = {}): CanvasObject {
+function shape(
+  id: CanvasObjectId,
+  values: Partial<CanvasObject> = {},
+): CanvasObject {
   return {
     id,
     shape: 'rectangle',
@@ -54,7 +55,6 @@ function shape(id: CanvasObjectId, values: Partial<CanvasObject> = {}): CanvasOb
 
 let block = 0
 
-/** A canvas with two boxes joined by an arrow bent through two dots. */
 async function bentArrow() {
   const onchange = vi.fn()
   block += 1
@@ -93,13 +93,11 @@ async function bentArrow() {
       onvalue: vi.fn(),
     },
   })
-  // Select the arrow by pressing its line.
   const line = view.container.querySelector<HTMLElement>(
     `[data-canvas-object="${arrow}"] .canvas-line`,
   )
   const surface = view.container.querySelector<HTMLElement>('.canvas-surface')
   if (!line || !surface) throw new Error('the arrow is not drawn')
-  // The line is a border with no height of its own: press the canvas on it.
   const along = line.getBoundingClientRect()
   const box = surface.getBoundingClientRect()
   await userEvent.click(surface, {
@@ -122,7 +120,6 @@ async function bentArrow() {
 }
 
 describe('CanvasBlock dots with real input', () => {
-  // FR-CANVAS-092, FR-CANVAS-150
   it('removes a dot that is double-clicked, and nothing else', async () => {
     const { dot, onchange } = await bentArrow()
     await userEvent.dblClick(dot(0))
@@ -131,25 +128,22 @@ describe('CanvasBlock dots with real input', () => {
       { id: arrow, values: { points: [{ x: 220, y: 200 }] } },
     ])
   })
-
-  // FR-CANVAS-092
   it('removes a dot double-clicked at the corner of where it can be hit', async () => {
     const { dot, onchange, container } = await bentArrow()
     const box = dot(0).getBoundingClientRect()
-    // Past the dot's own circle, inside the reach around it, off the line.
     const reach = box.width / 2 + 5
     await userEvent.dblClick(dot(0), {
-      position: { x: box.width / 2 + reach * 0.9, y: box.height / 2 - reach * 0.9 },
+      position: {
+        x: box.width / 2 + reach * 0.9,
+        y: box.height / 2 - reach * 0.9,
+      },
     })
     await expect.poll(() => onchange.mock.calls.length).toBe(1)
     expect(onchange).toHaveBeenCalledWith([
       { id: arrow, values: { points: [{ x: 220, y: 200 }] } },
     ])
-    // No text was started there.
     expect(container.querySelector('.canvas-text-editor')).toBeNull()
   })
-
-  // FR-CANVAS-148
   it('offers Remove dot first when a dot is right-clicked', async () => {
     const { dot, onchange } = await bentArrow()
     await userEvent.click(dot(1), { button: 'right' })
@@ -161,8 +155,6 @@ describe('CanvasBlock dots with real input', () => {
     ])
     expect(screen.queryByRole('menu')).toBeNull()
   })
-
-  // FR-CANVAS-154
   it('draws dots that stand out from the sheet and grow under the pointer', async () => {
     const { container, dot } = await bentArrow()
     const sheet = getComputedStyle(
@@ -178,13 +170,9 @@ describe('CanvasBlock dots with real input', () => {
         element.className,
       ).toBeGreaterThanOrEqual(3)
     }
-    // This suite is a touch screen: a dot hovered by the last tap keeps no
-    // hover look.
     await userEvent.hover(dot(0))
     expect(dot(0).matches(':hover')).toBe(true)
     expect(getComputedStyle(dot(0)).scale).toBe('none')
-    // Where a pointer hovers, the dot under it grows and fills. Emulated
-    // media does not reach this frame, so read the rule the page has.
     const hoverRule = [...document.styleSheets]
       .flatMap((sheet) => [...sheet.cssRules])
       .filter(
@@ -204,7 +192,6 @@ describe('CanvasBlock dots with real input', () => {
 })
 
 describe('CanvasBlock style choices as Chromium draws them', () => {
-  // FR-CANVAS-160
   it('draws each border and corner choice as what it does', async () => {
     block += 1
     render(CanvasBlock, {
@@ -228,7 +215,6 @@ describe('CanvasBlock style choices as Chromium draws them', () => {
         onvalue: vi.fn(),
       },
     })
-    // FR-CANVAS-246, FR-CANVAS-250: focus canvas to reveal toolbar, then 2nd click opens style panel.
     const surface = document.querySelector<HTMLElement>('.canvas-surface')
     surface?.focus()
     const rectBtn = screen.getByRole('button', { name: 'Rectangle' })
@@ -243,11 +229,9 @@ describe('CanvasBlock style choices as Chromium draws them', () => {
     }
     const across = (image: ImageData, unit: number) =>
       marks(image, Math.round((image.height * unit) / 20))
-    // Along the middle: one line, three dashes, five dots.
     expect(across(await icon('Solid border'), 10)).toBe(1)
     expect(across(await icon('Dashed border'), 10)).toBe(3)
     expect(across(await icon('Dotted border'), 10)).toBe(5)
-    // A corner is an outline: its top edge is drawn and its inside is not.
     for (const name of ['Rounded corners', 'Straight corners']) {
       const image = await icon(name)
       expect(across(image, 5), name).toBeGreaterThan(0)
@@ -259,7 +243,6 @@ describe('CanvasBlock style choices as Chromium draws them', () => {
   })
 })
 
-/** What the page shows of an element, read back from a screenshot at 4×. */
 async function shown(element: Element): Promise<ImageData> {
   const rect = element.getBoundingClientRect()
   const start = framePoint(rect.left, rect.top)
@@ -289,7 +272,6 @@ async function shown(element: Element): Promise<ImageData> {
   return context.getImageData(0, 0, canvas.width, canvas.height)
 }
 
-/** Whether a pixel plainly differs from the top left one, the ground. */
 function inked(image: ImageData, x: number, y: number): boolean {
   const at = (px: number, py: number) => {
     const index = (py * image.width + px) * 4
@@ -303,7 +285,6 @@ function inked(image: ImageData, x: number, y: number): boolean {
   return difference > 150
 }
 
-/** How many separate marks one row of the image crosses. */
 function marks(image: ImageData, row: number): number {
   let count = 0
   let inside = false
@@ -315,7 +296,6 @@ function marks(image: ImageData, row: number): number {
   return count
 }
 
-/** The WCAG contrast of two `rgb()` colours. */
 function contrast(a: string, b: string): number {
   const luminance = (color: string) => {
     const [r, g, bl] = (color.match(/[\d.]+/g) ?? []).map(Number)
@@ -329,7 +309,6 @@ function contrast(a: string, b: string): number {
   return ((high ?? 0) + 0.05) / ((low ?? 0) + 0.05)
 }
 
-/** Top-level viewport coordinates of a point in this test frame. */
 function framePoint(x: number, y: number): { x: number; y: number } {
   const frame = window.frameElement?.getBoundingClientRect()
   const scale =
@@ -340,22 +319,22 @@ function framePoint(x: number, y: number): { x: number; y: number } {
   }
 }
 
-/** Real touches: each finger is a point in this frame, or none to lift all. */
 async function touch(
   type: 'touchStart' | 'touchMove' | 'touchEnd',
   fingers: Array<{ x: number; y: number }>,
 ): Promise<void> {
-  // The provider's session type is only declared for its own test context.
   const session = cdp() as unknown as {
     send: (method: string, params: object) => Promise<unknown>
   }
   await session.send('Input.dispatchTouchEvent', {
     type,
-    touchPoints: fingers.map((finger, id) => ({ ...framePoint(finger.x, finger.y), id })),
+    touchPoints: fingers.map((finger, id) => ({
+      ...framePoint(finger.x, finger.y),
+      id,
+    })),
   })
 }
 
-/** A real mouse button at a point in this frame. */
 async function mouse(
   type: 'mousePressed' | 'mouseMoved' | 'mouseReleased',
   at: { x: number; y: number },
@@ -376,11 +355,6 @@ describe('CanvasBlock block objects with real input', () => {
   const lower = canvasObjectId('0190a000-0000-7000-8000-00000000e004')
   const upper = canvasObjectId('0190a000-0000-7000-8000-00000000e005')
 
-  /**
-   * Block objects whose content is a button over a layer of its own, raised
-   * above everything else in the content, as a sticky header or an open
-   * editor is.
-   */
   function blocks(objects: CanvasObject[]) {
     const onchange = vi.fn()
     block += 1
@@ -418,13 +392,18 @@ describe('CanvasBlock block objects with real input', () => {
       return element
     }
     const selected = () =>
-      [...view.container.querySelectorAll<HTMLElement>('.canvas-object.selected')].map(
-        (element) => element.dataset.canvasObject,
-      )
+      [
+        ...view.container.querySelectorAll<HTMLElement>(
+          '.canvas-object.selected',
+        ),
+      ].map((element) => element.dataset.canvasObject)
     return { ...view, onchange, bar, selected }
   }
 
-  const blockObject = (id: CanvasObjectId, values: Partial<CanvasObject> = {}) =>
+  const blockObject = (
+    id: CanvasObjectId,
+    values: Partial<CanvasObject> = {},
+  ) =>
     shape(id, {
       shape: 'block',
       width: 300,
@@ -432,8 +411,6 @@ describe('CanvasBlock block objects with real input', () => {
       block: { type: 'checklist' },
       ...values,
     })
-
-  // FR-CANVAS-176, NFR-CANVAS-001
   it('leaves a press in the content to the block and moves it by its top bar', async () => {
     const { container, onchange, bar, selected } = blocks([blockObject(upper)])
     const button = container.querySelector<HTMLButtonElement>(
@@ -445,31 +422,36 @@ describe('CanvasBlock block objects with real input', () => {
     expect(document.activeElement).toBe(button)
     expect(onchange).not.toHaveBeenCalled()
     const world = container.querySelector<HTMLElement>('.canvas-world')
-    const zoom = Number(world?.style.transform.match(/scale\(([\d.]+)\)/)?.[1] ?? 1)
+    const zoom = Number(
+      world?.style.transform.match(/scale\(([\d.]+)\)/)?.[1] ?? 1,
+    )
     const box = bar(upper).getBoundingClientRect()
     const start = { x: box.left + 60, y: box.top + box.height / 2 }
     await mouse('mousePressed', start)
     for (let step = 1; step <= 4; step += 1) {
-      await mouse('mouseMoved', { x: start.x + step * 10, y: start.y + step * 6 })
+      await mouse('mouseMoved', {
+        x: start.x + step * 10,
+        y: start.y + step * 6,
+      })
     }
     await mouse('mouseReleased', { x: start.x + 40, y: start.y + 24 })
     await expect.poll(() => onchange.mock.calls.length).toBe(1)
     expect(onchange).toHaveBeenCalledWith([
       {
         id: upper,
-        values: { x: 20 + Math.round(40 / zoom), y: 40 + Math.round(24 / zoom) },
+        values: {
+          x: 20 + Math.round(40 / zoom),
+          y: 40 + Math.round(24 / zoom),
+        },
       },
     ])
     expect(selected()).toEqual([upper])
   })
-
-  // FR-CANVAS-175, FR-CANVAS-176
   it('keeps the raised layers of a block object beneath the objects above it', () => {
     const { bar } = blocks([
       blockObject(lower, { x: 20, y: 40 }),
       blockObject(upper, { x: 100, y: 100 }),
     ])
-    // The lower object's content lies under the upper object's top bar.
     const box = bar(upper).getBoundingClientRect()
     const hit = document.elementFromPoint(
       box.left + box.width / 2,
@@ -480,12 +462,10 @@ describe('CanvasBlock block objects with real input', () => {
 })
 
 describe('CanvasBlock with real fingers', () => {
-  // A failed case must not leave fingers down for the next one.
   afterEach(async () => {
     await touch('touchEnd', []).catch(() => undefined)
   })
 
-  /** The view's zoom and where it starts, from the drawn transform. */
   function view(container: HTMLElement) {
     const world = container.querySelector<HTMLElement>('.canvas-world')
     const [x, y, zoom] = (world?.style.transform.match(/-?[\d.]+/g) ?? []).map(
@@ -494,16 +474,19 @@ describe('CanvasBlock with real fingers', () => {
     return { x: x ?? 0, y: y ?? 0, zoom: zoom ?? 1 }
   }
 
-  /** Every touch move the page saw, and whether the canvas kept it. */
   function watchMoves() {
     const moves: Array<{ fingers: number; kept: boolean }> = []
     const listener = (event: TouchEvent) =>
-      moves.push({ fingers: event.touches.length, kept: event.defaultPrevented })
+      moves.push({
+        fingers: event.touches.length,
+        kept: event.defaultPrevented,
+      })
     window.addEventListener('touchmove', listener)
-    return { moves, stop: () => window.removeEventListener('touchmove', listener) }
+    return {
+      moves,
+      stop: () => window.removeEventListener('touchmove', listener),
+    }
   }
-
-  // FR-CANVAS-151, FR-CANVAS-153
   it('scrolls and zooms with two fingers and keeps them from the page', async () => {
     const { container, onchange } = await bentArrow()
     const surface = container.querySelector<HTMLElement>('.canvas-surface')
@@ -512,7 +495,6 @@ describe('CanvasBlock with real fingers', () => {
     const at = (x: number, y: number) => ({ x: box.left + x, y: box.top + y })
     const before = view(container)
     const watch = watchMoves()
-    // Two fingers 60 pixels apart, moved down together, then spread to 120.
     let fingers = [at(100, 200), at(160, 200)]
     await touch('touchStart', [fingers[0] as { x: number; y: number }])
     await touch('touchStart', fingers)
@@ -531,7 +513,6 @@ describe('CanvasBlock with real fingers', () => {
     await touch('touchEnd', [])
     const zoomed = view(container)
     expect(zoomed.zoom).toBeCloseTo(before.zoom * 2, 1)
-    // The canvas point first between the fingers is between them still.
     const first = {
       x: (130 - before.x) / before.zoom,
       y: (200 - before.y) / before.zoom,
@@ -544,8 +525,6 @@ describe('CanvasBlock with real fingers', () => {
     expect(twoFinger.every((move) => move.kept)).toBe(true)
     expect(onchange).not.toHaveBeenCalled()
   })
-
-  // FR-CANVAS-153
   it('keeps two fingers from the page when one lands on a dot of a canvas not in use', async () => {
     const { container, dot } = await bentArrow()
     const surface = container.querySelector<HTMLElement>('.canvas-surface')
@@ -555,7 +534,10 @@ describe('CanvasBlock with real fingers', () => {
     const box = surface.getBoundingClientRect()
     const before = view(container)
     const watch = watchMoves()
-    const a = { x: onDot.left + onDot.width / 2, y: onDot.top + onDot.height / 2 }
+    const a = {
+      x: onDot.left + onDot.width / 2,
+      y: onDot.top + onDot.height / 2,
+    }
     const b = { x: box.left + 40, y: box.top + 120 }
     await touch('touchStart', [a])
     await touch('touchStart', [a, b])
@@ -572,8 +554,6 @@ describe('CanvasBlock with real fingers', () => {
     expect(twoFinger.every((move) => move.kept)).toBe(true)
     expect(view(container).y - before.y).toBeCloseTo(40, 0)
   })
-
-  // FR-CANVAS-153
   it('leaves one finger to the page over a canvas not in use', async () => {
     const { container } = await bentArrow()
     const surface = container.querySelector<HTMLElement>('.canvas-surface')
@@ -583,7 +563,9 @@ describe('CanvasBlock with real fingers', () => {
     const watch = watchMoves()
     await touch('touchStart', [{ x: box.left + 30, y: box.top + 300 }])
     for (let step = 1; step <= 4; step += 1) {
-      await touch('touchMove', [{ x: box.left + 30, y: box.top + 300 - step * 15 }])
+      await touch('touchMove', [
+        { x: box.left + 30, y: box.top + 300 - step * 15 },
+      ])
     }
     await touch('touchEnd', [])
     watch.stop()
@@ -596,8 +578,6 @@ describe('CanvasBlock usability in Chromium', () => {
   afterEach(async () => {
     await page.viewport(1024, 768)
   })
-
-  // FR-CANVAS-189
   it('returns focus and selection to the canvas when Escape is pressed inside an embedded ProseMirror checklist editor', async () => {
     await page.viewport(1024, 768)
     const checklistId = canvasObjectId('0190a000-0000-7000-8000-00000000e011')
@@ -677,8 +657,6 @@ describe('CanvasBlock usability in Chromium', () => {
     ].map((el) => el.dataset.canvasObject)
     expect(selected).toEqual([checklistId])
   })
-
-  // FR-CANVAS-213
   it('stacks the Link embed Edit link form cleanly inside narrow frames without clipping', async () => {
     await page.viewport(1024, 768)
     for (const width of [126, 200]) {
@@ -729,7 +707,6 @@ describe('CanvasBlock usability in Chromium', () => {
         const inputRect = input.getBoundingClientRect()
         const saveRect = saveBtn.getBoundingClientRect()
         const cancelRect = cancelBtn.getBoundingClientRect()
-        // Input spans usable width above the actions row.
         expect(inputRect.width, `width=${width}`).toBeGreaterThanOrEqual(90)
         expect(inputRect.right, `width=${width}`).toBeLessThanOrEqual(
           hostRect.right + 1,
@@ -752,8 +729,6 @@ describe('CanvasBlock usability in Chromium', () => {
       }
     }
   })
-
-  // FR-CANVAS-216
   it('keeps mobile toolbar buttons >= 36px, clear of Expand, fits overflowing diagrams, and emits no derived_inert warnings', async () => {
     await page.viewport(390, 844)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -809,16 +784,15 @@ describe('CanvasBlock usability in Chromium', () => {
       expect(toolbarRect.right).toBeLessThanOrEqual(expandRect.left + 1)
       for (const tool of tools) {
         const rect = tool.getBoundingClientRect()
-        expect(rect.width, tool.getAttribute('aria-label') ?? '').toBeGreaterThanOrEqual(
-          36,
-        )
+        expect(
+          rect.width,
+          tool.getAttribute('aria-label') ?? '',
+        ).toBeGreaterThanOrEqual(36)
         expect(
           rect.height,
           tool.getAttribute('aria-label') ?? '',
         ).toBeGreaterThanOrEqual(36)
       }
-
-      // FR-CANVAS-246: 2nd click opens anchored Next object panel; close and unmount cleanly without derived_inert.
       const rectBtn = screen.getByRole('button', { name: 'Rectangle' })
       await userEvent.click(rectBtn)
       await userEvent.click(rectBtn)
@@ -834,8 +808,6 @@ describe('CanvasBlock usability in Chromium', () => {
       warn.mockRestore()
     }
   })
-
-  // NFR-CANVAS-002, NFR-CANVAS-003
   it('isolates drawing surface containment without clipping controls and commits fast drags accurately', async () => {
     const onchange = vi.fn()
     block += 1
@@ -870,35 +842,27 @@ describe('CanvasBlock usability in Chromium', () => {
     })
     const surface = container.querySelector<HTMLElement>('.canvas-surface')
     if (!surface) throw new Error('no canvas surface')
-    // Chromium serializes `contain: layout style paint` as `content`.
     expect(getComputedStyle(surface).contain).toMatch(
       /^(content|layout style paint)$/,
     )
-
-    // FR-CANVAS-250: toolbar, Undo/Redo, and Fit hide when unfocused while Zoom remains visible.
     const toolbarEl = container.querySelector<HTMLElement>('.canvas-toolbar')
     const historyGroup = screen.getByRole('group', { name: 'History' })
     const zoomGroup = screen.getByRole('group', { name: 'Zoom' })
     const fitReveal = container.querySelector<HTMLElement>('.canvas-fit-reveal')
-    if (!toolbarEl || !fitReveal) throw new Error('missing toolbar or fit reveal')
+    if (!toolbarEl || !fitReveal)
+      throw new Error('missing toolbar or fit reveal')
     expect(getComputedStyle(toolbarEl).pointerEvents).toBe('none')
     expect(getComputedStyle(historyGroup).pointerEvents).toBe('none')
     expect(fitReveal.getBoundingClientRect().width).toBeLessThanOrEqual(1)
     expect(zoomGroup.getBoundingClientRect().width).toBeGreaterThan(40)
-
-    // Focusing canvas reveals toolbar, Undo/Redo, and Fit.
     surface.focus()
     await expect
       .poll(() => fitReveal.getBoundingClientRect().width)
       .toBeGreaterThan(20)
-
-    // FR-CANVAS-233: shared Undo/Redo island sits directly above Zoom at bottom-left.
     const historyRect = historyGroup.getBoundingClientRect()
     const zoomRect = zoomGroup.getBoundingClientRect()
     expect(historyRect.bottom).toBeLessThanOrEqual(zoomRect.top + 1)
     expect(Math.abs(historyRect.left - zoomRect.left)).toBeLessThanOrEqual(5)
-
-    // Floating toolbar, anchored Next object panel (2nd click), and Insert menu remain unclipped.
     const rectBtn = screen.getByRole('button', { name: 'Rectangle' })
     await userEvent.click(rectBtn)
     expect(container.querySelector('.canvas-panel')).toBeNull()
@@ -908,11 +872,11 @@ describe('CanvasBlock usability in Chromium', () => {
     expect(panel?.getBoundingClientRect().height).toBeGreaterThan(0)
     expect(toolbar?.getBoundingClientRect().height).toBeGreaterThan(0)
     await userEvent.click(screen.getByRole('button', { name: 'Insert' }))
-    const insertMenu = container.querySelector<HTMLElement>('.canvas-insert-menu')
+    const insertMenu = container.querySelector<HTMLElement>(
+      '.canvas-insert-menu',
+    )
     expect(insertMenu?.getBoundingClientRect().height).toBeGreaterThan(0)
     await userEvent.click(screen.getByRole('button', { name: 'Selection' }))
-
-    // Fast multi-step drag flushes final coordinates synchronously on release.
     const box = surface.getBoundingClientRect()
     const start = { x: box.left + 110, y: box.top + 150 }
     await mouse('mousePressed', start)
@@ -924,8 +888,6 @@ describe('CanvasBlock usability in Chromium', () => {
       { id: first, values: { x: 115, y: 155 } },
     ])
   })
-
-  // FR-CANVAS-246, FR-CANVAS-247, FR-CANVAS-256
   it('anchors the tool preset popup below the active toolbar button, closes on 3rd press keeping settings, and dismisses popups and resets tool on outside click', async () => {
     const outside = document.createElement('p')
     outside.textContent = 'Outside canvas paragraph'
@@ -960,16 +922,16 @@ describe('CanvasBlock usability in Chromium', () => {
 
       const canvasRoot = container.querySelector<HTMLElement>('.canvas-root')
       const surface = container.querySelector<HTMLElement>('.canvas-surface')
-      if (!canvasRoot || !surface) throw new Error('missing canvas root or surface')
+      if (!canvasRoot || !surface)
+        throw new Error('missing canvas root or surface')
       surface.focus()
       const arrowBtn = screen.getByRole('button', { name: 'Arrow' })
-      // 1st click selects Arrow with last preset; popup remains closed.
       await userEvent.click(arrowBtn)
       expect(arrowBtn.getAttribute('aria-pressed')).toBe('true')
       expect(arrowBtn.getAttribute('aria-expanded')).toBe('false')
-      expect(container.querySelector('.canvas-panel.tool-preset-panel')).toBeNull()
-
-      // 2nd click opens the anchored preset popup directly below the Arrow toolbar button.
+      expect(
+        container.querySelector('.canvas-panel.tool-preset-panel'),
+      ).toBeNull()
       await userEvent.click(arrowBtn)
       const panel = container.querySelector<HTMLElement>(
         '.canvas-panel.tool-preset-panel',
@@ -977,7 +939,6 @@ describe('CanvasBlock usability in Chromium', () => {
       if (!panel) throw new Error('expected anchored canvas preset panel')
       const panelStyle = getComputedStyle(panel)
       expect(panelStyle.position).toBe('fixed')
-      // Inline preset popup stays below the sticky topbar (--z-topbar: 5).
       expect(Number(panelStyle.zIndex)).toBeLessThan(5)
 
       const btnRect = arrowBtn.getBoundingClientRect()
@@ -986,33 +947,32 @@ describe('CanvasBlock usability in Chromium', () => {
       expect(panelRect.top - btnRect.bottom).toBeLessThanOrEqual(24)
       expect(panelRect.left).toBeGreaterThanOrEqual(0)
       expect(panelRect.right).toBeLessThanOrEqual(window.innerWidth + 1)
-      // Horizontally anchored near the Arrow button center (not stuck at left: 10px).
       const btnCenter = btnRect.left + btnRect.width / 2
       const panelCenter = panelRect.left + panelRect.width / 2
       expect(Math.abs(panelCenter - btnCenter)).toBeLessThanOrEqual(
         panelRect.width / 2 + 12,
       )
-
-      // Pick Curved arrow and click Arrow a 3rd time to close keeping settings.
       await userEvent.click(
         screen.getByRole('button', { name: 'Curved arrow' }),
       )
       await userEvent.click(arrowBtn)
       expect(arrowBtn.getAttribute('aria-pressed')).toBe('true')
       expect(arrowBtn.getAttribute('aria-expanded')).toBe('false')
-      expect(container.querySelector('.canvas-panel.tool-preset-panel')).toBeNull()
-
-      // Reopen popup to confirm Curved stayed selected, then click outside card to dismiss.
+      expect(
+        container.querySelector('.canvas-panel.tool-preset-panel'),
+      ).toBeNull()
       await userEvent.click(arrowBtn)
       expect(
         screen.getByRole('button', { name: 'Curved arrow', pressed: true }),
       ).toBeTruthy()
       await userEvent.click(outside)
-      expect(container.querySelector('.canvas-panel.tool-preset-panel')).toBeNull()
-      // FR-CANVAS-256: leaving the inline canvas resets the active tool to Select so
-      // clicking back into the surface does not create an object inadvertently.
       expect(
-        screen.getByRole('button', { name: 'Selection' }).getAttribute('aria-pressed'),
+        container.querySelector('.canvas-panel.tool-preset-panel'),
+      ).toBeNull()
+      expect(
+        screen
+          .getByRole('button', { name: 'Selection' })
+          .getAttribute('aria-pressed'),
       ).toBe('true')
       expect(arrowBtn.getAttribute('aria-pressed')).toBe('false')
       const rectBtn = screen.getByRole('button', { name: 'Rectangle' })
@@ -1022,14 +982,19 @@ describe('CanvasBlock usability in Chromium', () => {
       await userEvent.click(outside)
       expect(rectBtn.getAttribute('aria-pressed')).toBe('false')
       const returnBox = surface.getBoundingClientRect()
-      await mouse('mousePressed', { x: returnBox.left + 260, y: returnBox.top + 180 })
-      await mouse('mouseReleased', { x: returnBox.left + 260, y: returnBox.top + 180 })
+      await mouse('mousePressed', {
+        x: returnBox.left + 260,
+        y: returnBox.top + 180,
+      })
+      await mouse('mouseReleased', {
+        x: returnBox.left + 260,
+        y: returnBox.top + 180,
+      })
       expect(oncreate).not.toHaveBeenCalled()
-
-      // FR-CANVAS-248, FR-CANVAS-249: floating Properties popup escapes canvas above
-      // bottom controls with theme backdrop blur, and Fit (button / F) frames objects
-      // and closes floating menus.
-      canvasRoot.style.setProperty('--popover-backdrop', 'blur(28px) saturate(190%)')
+      canvasRoot.style.setProperty(
+        '--popover-backdrop',
+        'blur(28px) saturate(190%)',
+      )
       surface.focus()
       await userEvent.click(screen.getByRole('button', { name: 'Selection' }))
       const box = surface.getBoundingClientRect()
@@ -1041,8 +1006,12 @@ describe('CanvasBlock usability in Chromium', () => {
       await userEvent.click(
         await screen.findByRole('menuitem', { name: 'Properties…' }),
       )
-      const propsPanel = container.querySelector<HTMLElement>('.canvas-panel.floating')
-      const bottomControls = container.querySelector<HTMLElement>('.canvas-bottom-controls')
+      const propsPanel = container.querySelector<HTMLElement>(
+        '.canvas-panel.floating',
+      )
+      const bottomControls = container.querySelector<HTMLElement>(
+        '.canvas-bottom-controls',
+      )
       if (!propsPanel || !bottomControls) {
         throw new Error('missing floating properties panel or bottom controls')
       }
@@ -1053,8 +1022,6 @@ describe('CanvasBlock usability in Chromium', () => {
       )
       expect(Number(propsStyle.zIndex)).toBeLessThan(5)
       expect(propsStyle.backdropFilter).toContain('blur(28px)')
-
-      // Clicking Fit frames the canvas and closes the open Properties popup.
       const fitBtn = screen.getByRole('button', { name: 'Fit canvas to view' })
       expect(fitBtn.getAttribute('aria-keyshortcuts')).toBe('f')
       await userEvent.click(fitBtn)
@@ -1064,8 +1031,6 @@ describe('CanvasBlock usability in Chromium', () => {
       outside.remove()
     }
   })
-
-  // FR-CANVAS-252, FR-CANVAS-253, FR-CANVAS-254
   it('keeps right-click canvas menu open past pointerup, flips cleanly near viewport bottom, tracks live object bounds and topbar clearance, and opens CanvasLinkPanel SearchPicker downward', async () => {
     await page.viewport(900, 680)
     const topbar = document.createElement('header')
@@ -1109,10 +1074,6 @@ describe('CanvasBlock usability in Chromium', () => {
       const box = surface.getBoundingClientRect()
       const rightX = Math.round(box.left + 130)
       const rightY = Math.round(box.top + 270)
-
-      // FR-CANVAS-252: Real CDP right-button press + release on an object near
-      // the viewport bottom keeps `.canvas-menu` open (`:popover-open`) and
-      // flipped completely inside the viewport (not squished to ~65px).
       const session = cdp() as unknown as {
         send: (method: string, params: object) => Promise<unknown>
       }
@@ -1145,14 +1106,10 @@ describe('CanvasBlock usability in Chromium', () => {
       expect(ctxRect.height).toBeGreaterThanOrEqual(180)
       expect(ctxRect.top).toBeGreaterThanOrEqual(0)
       expect(ctxRect.bottom).toBeLessThanOrEqual(680)
-
-      // Pressing Escape on the open `.canvas-menu` dismisses and unmounts it.
       await userEvent.keyboard('{Escape}')
       await vi.waitFor(() => {
         expect(container.querySelector('.canvas-menu')).toBeNull()
       })
-
-      // Reopen via right-click and open Properties… from the persisted menu.
       await session.send('Input.dispatchMouseEvent', {
         type: 'mousePressed',
         ...clickPt,
@@ -1173,19 +1130,18 @@ describe('CanvasBlock usability in Chromium', () => {
           throw new Error('canvas context menu did not reopen')
         }
       })
-
-      // Click Properties… from the persisted right-click menu.
-      await userEvent.click(screen.getByRole('menuitem', { name: 'Properties…' }))
+      await userEvent.click(
+        screen.getByRole('menuitem', { name: 'Properties…' }),
+      )
       const propsPanel = await vi.waitFor(() => {
-        const el = container.querySelector<HTMLElement>('.canvas-panel.floating')
+        const el = container.querySelector<HTMLElement>(
+          '.canvas-panel.floating',
+        )
         if (!el) throw new Error('missing properties panel')
         return el
       })
       const initialRect = propsPanel.getBoundingClientRect()
-      // FR-CANVAS-253: stays below the live 56px Apple-Glass-like topbar (12 + 44 + 4 = 60).
       expect(initialRect.top).toBeGreaterThanOrEqual(60)
-
-      // FR-ASSISTIVE-026: horizontal canvas toolbar rounds only first/last outer ends.
       const tools = [
         ...container.querySelectorAll<HTMLButtonElement>(
           '.canvas-toolbar > .canvas-tool',
@@ -1195,9 +1151,13 @@ describe('CanvasBlock usability in Chromium', () => {
       expect(
         parseFloat(getComputedStyle(tools[0]).borderTopLeftRadius),
       ).toBeGreaterThan(0)
-      expect(parseFloat(getComputedStyle(tools[0]).borderTopRightRadius)).toBe(0)
+      expect(parseFloat(getComputedStyle(tools[0]).borderTopRightRadius)).toBe(
+        0,
+      )
       expect(parseFloat(getComputedStyle(tools[1]).borderTopLeftRadius)).toBe(0)
-      expect(parseFloat(getComputedStyle(tools[1]).borderTopRightRadius)).toBe(0)
+      expect(parseFloat(getComputedStyle(tools[1]).borderTopRightRadius)).toBe(
+        0,
+      )
       expect(
         parseFloat(
           getComputedStyle(tools[tools.length - 1]).borderTopLeftRadius,
@@ -1208,10 +1168,6 @@ describe('CanvasBlock usability in Chromium', () => {
           getComputedStyle(tools[tools.length - 1]).borderTopRightRadius,
         ),
       ).toBeGreaterThan(0)
-
-      // Scroll the canvas up so the selected object sits near y = 0 behind the
-      // floating topbar (top: 12px, bottom: 56px) and verify Object Properties
-      // clamps below the topbar (top >= 60).
       spacer.style.height = '0px'
       currentObjects = [shape(first, { x: 80, y: 4, width: 120, height: 50 })]
       await rerender({
@@ -1235,12 +1191,14 @@ describe('CanvasBlock usability in Chromium', () => {
         oninsert: vi.fn(),
       })
       await vi.waitFor(() => {
-        expect(propsPanel.getBoundingClientRect().top).toBeGreaterThanOrEqual(60)
+        expect(propsPanel.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+          60,
+        )
       })
       spacer.style.height = '320px'
-
-      // Moving the object updates Object Properties anchor live.
-      currentObjects = [shape(first, { x: 260, y: 240, width: 120, height: 60 })]
+      currentObjects = [
+        shape(first, { x: 260, y: 240, width: 120, height: 60 }),
+      ]
       await rerender({
         sectionId: `canvas-browser-${block}`,
         objects: currentObjects,
@@ -1265,10 +1223,6 @@ describe('CanvasBlock usability in Chromium', () => {
         const movedRect = propsPanel.getBoundingClientRect()
         expect(Math.abs(movedRect.left - initialRect.left)).toBeGreaterThan(80)
       })
-
-      // FR-CANVAS-253: wide object where neither horizontal side fits places
-      // Object Properties above/below (clamping max-height when 160 <= room < height)
-      // instead of overlapping the object.
       await page.viewport(560, 520)
       spacer.style.height = '100px'
       currentObjects = [shape(first, { x: 20, y: 120, width: 480, height: 80 })]
@@ -1304,16 +1258,12 @@ describe('CanvasBlock usability in Chromium', () => {
         expect(panelRect.top).toBeGreaterThanOrEqual(60)
         expect(panelRect.bottom).toBeLessThanOrEqual(520)
       })
-
-      // FR-CANVAS-254: CanvasLinkPanel positions synchronously so auto-opened
-      // SearchPicker opens downward when room exists below.
       await page.viewport(900, 680)
       const anchorBtn = document.createElement('button')
       anchorBtn.type = 'button'
       anchorBtn.setAttribute('data-canvas-link', 'stroke')
-      // Place anchor in the lower half (~175px room below input) to verify
-      // SearchPicker still opens downward cleanly without covering the title.
-      anchorBtn.style.cssText = 'position: fixed; left: 160px; top: 410px; width: 24px; height: 24px;'
+      anchorBtn.style.cssText =
+        'position: fixed; left: 160px; top: 410px; width: 24px; height: 24px;'
       document.body.append(anchorBtn)
       const pageA = documentId('0190a000-0000-7000-8000-00000000a101')
       const pageB = documentId('0190a000-0000-7000-8000-00000000a102')
@@ -1356,10 +1306,11 @@ describe('CanvasBlock usability in Chromium', () => {
             (input?.getBoundingClientRect().bottom ?? 0) - 1,
           )
         })
-        // 1st Escape closes SearchPicker keeping focus inside form; 2nd Escape closes CanvasLinkPanel.
         await userEvent.keyboard('{Escape}')
         await vi.waitFor(() => {
-          expect(linkView.container.querySelector('.search-picker-menu')).toBeNull()
+          expect(
+            linkView.container.querySelector('.search-picker-menu'),
+          ).toBeNull()
         })
         expect(onLinkClose).not.toHaveBeenCalled()
         await userEvent.keyboard('{Escape}')
@@ -1376,8 +1327,6 @@ describe('CanvasBlock usability in Chromium', () => {
       spacer.remove()
     }
   })
-
-  // FR-CANVAS-255
   it('anchors Insert menu and Next object directly below their toolbar triggers, omits redundant shortcut tooltips, and renders Card/Text tabs without an underline', async () => {
     await page.viewport(1280, 800)
     block += 1
@@ -1406,11 +1355,10 @@ describe('CanvasBlock usability in Chromium', () => {
 
     const surface = container.querySelector<HTMLElement>('.canvas-surface')
     const toolbar = container.querySelector<HTMLElement>('.canvas-toolbar')
-    if (!surface || !toolbar) throw new Error('missing canvas surface or toolbar')
+    if (!surface || !toolbar)
+      throw new Error('missing canvas surface or toolbar')
     surface.focus()
     await expect.poll(() => getComputedStyle(toolbar).transform).toBe('none')
-
-    // All keycap-bearing canvas buttons omit redundant shortcut suffixes from title tooltips.
     const insertBtn = screen.getByRole('button', { name: 'Insert' })
     const addPageBtn = screen.getByRole('button', {
       name: 'Add an object from a page',
@@ -1422,11 +1370,11 @@ describe('CanvasBlock usability in Chromium', () => {
     expect(addPageBtn.getAttribute('title')).toBe('Add an object from a page')
     expect(rectBtn.getAttribute('title')).toBe('Rectangle')
     expect(fitBtn.getAttribute('title')).toBe('Fit to view')
-    for (const btn of toolbar.querySelectorAll<HTMLButtonElement>('.canvas-tool')) {
+    for (const btn of toolbar.querySelectorAll<HTMLButtonElement>(
+      '.canvas-tool',
+    )) {
       expect(btn.getAttribute('title') ?? '').not.toContain('—')
     }
-
-    // Insert menu anchors directly under the Insert button (not shifted right toward Expand).
     await userEvent.click(insertBtn)
     const insertMenu = await vi.waitFor(() => {
       const el = container.querySelector<HTMLElement>('.canvas-insert-menu')
@@ -1441,12 +1389,12 @@ describe('CanvasBlock usability in Chromium', () => {
       insertMenu.closest<HTMLElement>('[data-floating-menu-root]')?.dataset
         .floatingAnchored,
     ).toBe('css')
-    expect(Math.abs(insertMenuRect.left - insertBtnRect.left)).toBeLessThanOrEqual(4)
+    expect(
+      Math.abs(insertMenuRect.left - insertBtnRect.left),
+    ).toBeLessThanOrEqual(4)
     expect(insertMenuRect.top).toBeGreaterThanOrEqual(insertBtnRect.bottom - 1)
     expect(insertMenuRect.top - insertBtnRect.bottom).toBeLessThanOrEqual(16)
     await userEvent.keyboard('{Escape}')
-
-    // Next object preset popup anchors directly under Rectangle, and Card tab has no underline ::after.
     await userEvent.click(rectBtn)
     await userEvent.click(rectBtn)
     const presetPanel = await vi.waitFor(() => {
@@ -1469,9 +1417,6 @@ describe('CanvasBlock usability in Chromium', () => {
     )
     if (!selectedTab) throw new Error('missing selected canvas tab')
     expect(getComputedStyle(selectedTab, '::after').content).toBe('none')
-
-    // Forced-colors active tab opts out of UA text backplate (`forced-color-adjust: none`)
-    // and keeps a distinct outward :focus-visible outline when keyboard focused.
     const session = cdp() as unknown as {
       send: (method: string, params?: object) => Promise<unknown>
     }

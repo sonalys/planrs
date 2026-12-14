@@ -1,7 +1,3 @@
-/* Uploaded-blob picker portal for `/image` and `/file` (DR-0110, FR-IMAGE-066–070,
-   FR-FILE-016–018). Uses native `<dialog>` with container queries, logical
-   properties, and theme surface tokens. */
-
 .blob-picker-dialog {
   container: blob-picker / inline-size;
   flex-direction: column;
@@ -168,8 +164,6 @@
   line-height: 1.45;
 }
 
-/* `/image` mode: responsive visual thumbnail grid */
-
 .blob-picker-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
@@ -293,8 +287,6 @@
   font-size: var(--text-xs);
   line-height: 1.3;
 }
-
-/* `/file` mode: structured rows matching `FileBlock.svelte` category accents */
 
 .blob-picker-list {
   display: flex;

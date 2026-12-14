@@ -56,7 +56,6 @@ export function setSettingsTab(
   if (prevTab === 'appearance' && tab !== 'appearance') {
     clearThemePreview()
   }
-  // The Members and Plugins tabs are an administrator's (FR-PLUGIN-063).
   settingsState.settingsTab =
     (tab === 'users' || tab === 'plugins') && !authState.isAdmin ? 'user' : tab
   offlineState.offlineStorageError = ''
@@ -95,10 +94,6 @@ export function setSettingsTab(
   routingState.lastAppliedHash = hash
 }
 
-/**
- * Updates the active Plugins sub-route and syncs the browser hash (FR-NAV-012).
- * Pass `{ replace: true }` when canonicalizing an invalid or removed installation ID.
- */
 export function setPluginsRoute(
   route: PluginsRoute,
   options?: { replace?: boolean },
@@ -118,9 +113,6 @@ export function setPluginsRoute(
   routingState.lastAppliedHash = hash
 }
 
-/**
- * Updates the active Appearance sub-route and syncs the browser hash (FR-NAV-019).
- */
 export function setAppearanceRoute(
   route: AppearanceRoute,
   options?: { replace?: boolean },
@@ -144,11 +136,6 @@ export function setAppearanceRoute(
   routingState.lastAppliedHash = hash
 }
 
-/**
- * Topbar breadcrumb segments below `Settings` for every Settings tab and
- * Plugins / Appearance deep paths (FR-NAV-012, FR-NAV-013, FR-NAV-019,
- * FR-NAV-023, FR-NAV-004).
- */
 export function getSettingsBreadcrumbs(): ReadonlyArray<LifecycleBreadcrumb> {
   const effectiveTab: SettingsTab =
     accessState.accessControl !== null &&
@@ -286,8 +273,7 @@ export function getSettingsBreadcrumbs(): ReadonlyArray<LifecycleBreadcrumb> {
     crumbs.push({
       id: `settings:plugins:installed:${installationId}`,
       label: pluginLabel,
-      onSelect: () =>
-        setPluginsRoute({ tab: 'installed', id: installationId }),
+      onSelect: () => setPluginsRoute({ tab: 'installed', id: installationId }),
     })
     if (route.update) {
       crumbs.push({

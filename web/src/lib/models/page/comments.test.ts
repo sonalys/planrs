@@ -27,7 +27,6 @@ const ALICE = userId('0190a000-0000-7000-8000-0000000000a1')
 const BOB = userId('0190a000-0000-7000-8000-0000000000b2')
 
 describe('comments model', () => {
-  // FR-COMMENT-014
   describe('parseCommentsConfig', () => {
     it('accepts an empty object or a trimmed title and drops invalid shapes', () => {
       expect(parseCommentsConfig({})).toEqual({})
@@ -49,8 +48,6 @@ describe('comments model', () => {
       expect(raw.title).toHaveLength(MAX_COMMENTS_TITLE_LENGTH + 40)
     })
   })
-
-  // FR-COMMENT-002
   describe('normalizeCommentsConfigForWrite', () => {
     it('omits blank titles and rejects titles exceeding MAX_COMMENTS_TITLE_LENGTH', () => {
       expect(normalizeCommentsConfigForWrite({})).toEqual({})
@@ -70,8 +67,6 @@ describe('comments model', () => {
       ).toBeNull()
     })
   })
-
-  // FR-COMMENT-008, FR-COMMENT-010
   describe('normalizeCommentBody', () => {
     it('trims valid bodies and rejects blank or over-limit bodies', () => {
       expect(normalizeCommentBody('  Hello\nworld  ')).toBe('Hello\nworld')
@@ -84,8 +79,6 @@ describe('comments model', () => {
         normalizeCommentBody('c'.repeat(MAX_COMMENT_LENGTH + 1)),
       ).toBeNull()
     })
-
-    // FR-COMMENT-015
     it('validates rich-text HTML bodies by plain-text length and HTML size bound', () => {
       expect(
         normalizeCommentBody('  <p>Hello <strong>world</strong></p>  '),
@@ -100,13 +93,11 @@ describe('comments model', () => {
           `<p>${'<span>a</span>'.repeat(Math.ceil(MAX_COMMENT_HTML_LENGTH / 10))}</p>`,
         ),
       ).toBeNull()
-      expect(
-        commentBodyPlainText('<p>Hello <strong>team</strong></p>'),
-      ).toBe('Hello team')
+      expect(commentBodyPlainText('<p>Hello <strong>team</strong></p>')).toBe(
+        'Hello team',
+      )
     })
   })
-
-  // FR-COMMENT-017
   describe('extractCommentMentionIds', () => {
     it('extracts sorted unique valid user IDs via inert HTML parsing without executing scripts', () => {
       const html =
@@ -122,8 +113,6 @@ describe('comments model', () => {
       ).toBeUndefined()
     })
   })
-
-  // FR-COMMENT-019
   describe('normalizeReactionEmoji', () => {
     it('accepts single grapheme emoji clusters and rejects invalid or delimiter strings', () => {
       expect(normalizeReactionEmoji('👍')).toBe('👍')
@@ -139,8 +128,6 @@ describe('comments model', () => {
       expect(normalizeReactionEmoji('x'.repeat(33))).toBeNull()
     })
   })
-
-  // FR-COMMENT-004, FR-COMMENT-007, FR-COMMENT-014
   describe('isCommentBlock & normalizeComment', () => {
     it('normalizes valid comment blocks and ignores unknown fields', () => {
       const id = newSectionId()
@@ -167,8 +154,6 @@ describe('comments model', () => {
         reactions: [],
       })
     })
-
-    // FR-COMMENT-016, FR-COMMENT-018, FR-COMMENT-019
     it('extracts replyTo, sorted likes/dislikes, and stably ordered emoji reactions while ignoring malformed keys', () => {
       const id = newSectionId()
       const parentId = newSectionId()
@@ -204,8 +189,6 @@ describe('comments model', () => {
           { emoji: '🚀', users: [BOB] },
         ],
       })
-
-      // Self-reply is stripped safely.
       expect(
         normalizeComment({
           id,
@@ -286,8 +269,6 @@ describe('comments model', () => {
       ).toBeNull()
     })
   })
-
-  // FR-COMMENT-005, FR-COMMENT-014
   describe('commentsFromBlocks', () => {
     it('sorts valid comments chronologically with stable CRDT-order tie-breaker and skips foreign blocks', () => {
       const firstId = newSectionId()
@@ -342,8 +323,6 @@ describe('comments model', () => {
       ])
     })
   })
-
-  // FR-COMMENT-016
   describe('commentThreads', () => {
     it('groups 1-level replies chronologically, flattens chained replies to root, and promotes orphans', () => {
       const rootId = newSectionId()
@@ -404,8 +383,6 @@ describe('comments model', () => {
       expect(threads[1]?.replies).toEqual([])
     })
   })
-
-  // FR-COMMENT-005
   describe('formatCommentTime & formatCommentFullTime', () => {
     const now = Date.parse('2026-12-11T12:00:00.000Z')
 

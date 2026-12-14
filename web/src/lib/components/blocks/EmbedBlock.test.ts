@@ -13,7 +13,6 @@ const YOUTUBE_EMBED: EmbedBlockConfig = {
 }
 
 describe('EmbedBlock', () => {
-  // FR-EMBED-005: setup form, validation error, aria-describedby, IME-safe Enter
   describe('setup form (FR-EMBED-005)', () => {
     it('shows labeled setup form for writers when unconfigured and submits normalized URL', async () => {
       const onChange = vi.fn()
@@ -119,11 +118,6 @@ describe('EmbedBlock', () => {
       const urlInput = screen.getByLabelText(/embed url or iframe snippet/i)
       const submitBtn = screen.getByRole('button', { name: 'Embed' })
       expect(form).not.toBeNull()
-
-      // Trailing or repeated Enter / implicit form submit on an untouched
-      // empty setup form stays quiet (zero premature validation error), even
-      // when the browser populates `event.submitter` with the default submit
-      // button without that button ever being clicked.
       if (form) {
         await fireEvent.submit(form)
         const implicitSubmit = new Event('submit', {
@@ -137,15 +131,10 @@ describe('EmbedBlock', () => {
       expect(urlInput.getAttribute('aria-invalid')).toBe('false')
       expect(screen.getByRole('alert').textContent?.trim()).toBe('')
       expect(onChange).not.toHaveBeenCalled()
-
-      // Explicit click on the Embed submit button validates immediately even
-      // when untouched and empty.
       await fireEvent.click(submitBtn)
       expect(urlInput.getAttribute('aria-invalid')).toBe('true')
       expect(screen.getByRole('alert').textContent?.trim()).toBeTruthy()
       expect(onChange).not.toHaveBeenCalled()
-
-      // Once the user has interacted (typed then cleared), Enter validates too.
       await fireEvent.input(urlInput, { target: { value: 'a' } })
       await fireEvent.input(urlInput, { target: { value: '' } })
       await fireEvent.keyDown(urlInput, { key: 'Enter' })
@@ -164,14 +153,10 @@ describe('EmbedBlock', () => {
         })
 
         const urlInput = screen.getByLabelText(/embed url or iframe snippet/i)
-
-        // Explicit click on Embed validates immediately even at 0ms.
         await fireEvent.click(screen.getByRole('button', { name: 'Embed' }))
         expect(urlInput.getAttribute('aria-invalid')).toBe('true')
         expect(screen.getByRole('alert').textContent?.trim()).toBeTruthy()
         expect(onChange).not.toHaveBeenCalled()
-
-        // Typing a valid URL and pressing Enter submits immediately even during grace window.
         await fireEvent.input(urlInput, {
           target: { value: 'https://vimeo.com/987654321' },
         })
@@ -215,8 +200,6 @@ describe('EmbedBlock', () => {
       })
     })
   })
-
-  // FR-EMBED-006, FR-EMBED-007: online sandboxed iframe and compact header
   describe('online rendering and security attributes (FR-EMBED-006, FR-EMBED-007)', () => {
     it('renders a strictly sandboxed iframe and compact header with Open original link', () => {
       const { container } = render(EmbedBlock, {
@@ -326,8 +309,6 @@ describe('EmbedBlock', () => {
       expect(screen.getByText('Embed unavailable')).toBeTruthy()
     })
   })
-
-  // FR-EMBED-013: same-origin embed rejection on submit and render
   describe('same-origin protection (FR-EMBED-013)', () => {
     afterEach(() => {
       vi.unstubAllGlobals()
@@ -376,11 +357,11 @@ describe('EmbedBlock', () => {
       const openLink = screen.getByRole('link', {
         name: /open original: internal page/i,
       })
-      expect(openLink.getAttribute('href')).toBe('https://planrs.example/doc/42')
+      expect(openLink.getAttribute('href')).toBe(
+        'https://planrs.example/doc/42',
+      )
     })
   })
-
-  // FR-EMBED-008: aspect ratio selector and custom height
   describe('aspect ratio and height controls (FR-EMBED-008)', () => {
     it('lets writers switch aspect ratios and configure custom height for auto', async () => {
       const onChange = vi.fn()
@@ -397,8 +378,6 @@ describe('EmbedBlock', () => {
 
       expect(ratio16x9.getAttribute('aria-pressed')).toBe('true')
       expect(ratio4x3.getAttribute('aria-pressed')).toBe('false')
-
-      // Selecting already active ratio emits nothing.
       await fireEvent.click(ratio16x9)
       expect(onChange).not.toHaveBeenCalled()
 
@@ -433,8 +412,6 @@ describe('EmbedBlock', () => {
         aspectRatio: 'auto',
         height: 600,
       })
-
-      // Out-of-range height clamps to 160..900.
       await fireEvent.change(heightInput, { target: { value: '1200' } })
       expect(onChange).toHaveBeenLastCalledWith({
         ...YOUTUBE_EMBED,
@@ -443,8 +420,6 @@ describe('EmbedBlock', () => {
       })
     })
   })
-
-  // FR-EMBED-009: inline edit and cancel flow
   describe('inline edit mode (FR-EMBED-009)', () => {
     it('prefills current URL and title, preserves aspect ratio on save, and cancels cleanly', async () => {
       const onChange = vi.fn()
@@ -473,8 +448,6 @@ describe('EmbedBlock', () => {
       const titleInput = screen.getByLabelText(/title/i) as HTMLInputElement
       expect(urlInput.value).toBe(configured.url)
       expect(titleInput.value).toBe(configured.title)
-
-      // Cancel leaves block untouched and restores focus to Edit button.
       await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
       expect(onChange).not.toHaveBeenCalled()
       expect(screen.getByText('Architecture Walkthrough')).toBeTruthy()
@@ -483,8 +456,6 @@ describe('EmbedBlock', () => {
           name: /edit embed: architecture walkthrough/i,
         }),
       )
-
-      // IME-composing Escape is ignored; normal Escape cancels, stops propagation, and restores focus.
       await fireEvent.click(
         screen.getByRole('button', {
           name: /edit embed: architecture walkthrough/i,
@@ -514,8 +485,6 @@ describe('EmbedBlock', () => {
           name: /edit embed: architecture walkthrough/i,
         }),
       )
-
-      // Re-open and save an updated Figma embed while keeping aspectRatio/height.
       await fireEvent.click(
         screen.getByRole('button', {
           name: /edit embed: architecture walkthrough/i,
@@ -547,8 +516,6 @@ describe('EmbedBlock', () => {
       )
     })
   })
-
-  // FR-EMBED-010: offline fallback with zero iframes in DOM
   describe('offline fallback (FR-EMBED-010)', () => {
     it('renders zero iframes, deduplicated offline notice, and header metadata with Open original link', () => {
       const { container } = render(EmbedBlock, {
@@ -580,8 +547,6 @@ describe('EmbedBlock', () => {
       expect(openLink.textContent?.trim()).toBe('')
     })
   })
-
-  // FR-EMBED-011: read-only viewer behavior
   describe('read-only viewer behavior (FR-EMBED-011)', () => {
     it('hides all aspect-ratio, height, and edit controls for readers', () => {
       render(EmbedBlock, {
@@ -612,8 +577,6 @@ describe('EmbedBlock', () => {
       expect(screen.queryByRole('button')).toBeNull()
     })
   })
-
-  // FR-EMBED-014: shared borderless neutral `.icon-button` chrome and shared icons
   describe('neutral shared header actions (FR-EMBED-014)', () => {
     it('reuses shared .icon-button.borderless and shared pencil/external-link icons with zero-specificity prose link defaults', () => {
       render(EmbedBlock, {

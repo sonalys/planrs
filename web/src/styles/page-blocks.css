@@ -99,9 +99,6 @@
   position: relative;
 }
 
-/* FR-SECTION-143, DR-0086: uniform translucent Highlight tint across every
-   opaque block wholly covered by a page selection, matching ImageBlock
-   (FR-IMAGE-042) and strictly distinct from focus outlines/borders. */
 .page-block-content[data-in-selection] {
   isolation: isolate;
 }
@@ -140,34 +137,37 @@
   border-radius: var(--radius-lg);
 }
 
-/* FR-SECTION-143, DR-0086, DR-0099: rich opaque cards use subtle border
-   emphasis when focused (matching Table and Link, without a double outer ring
-   around focused inner controls) and never show focus outlines when wholly
-   covered by a page selection. */
 .page-block-content:not([data-in-selection])
-  :is(.poll-card, .map-card, .file-card, .embed-card, .comments-card):focus-within {
+  :is(
+    .poll-card,
+    .map-card,
+    .file-card,
+    .embed-card,
+    .comments-card
+  ):focus-within {
   border-color: var(--border-strong);
 }
 
 .page-block-content[data-in-selection]
-  :is(.poll-card, .map-card, .file-card, .math-card, .embed-card, .comments-card),
+  :is(
+    .poll-card,
+    .map-card,
+    .file-card,
+    .math-card,
+    .embed-card,
+    .comments-card
+  ),
 .page-block-content[data-in-selection] :is(:focus, :focus-visible) {
   outline: none;
 }
 
-/* FR-SECTION-143: focused checklist block draws its focus outline on the
-   block container so individual checklist rows keep outline: none
-   (FR-CHECK-009) while remaining clearly distinct from selection tinting. */
-.checklist-block > .page-block-content:not([data-in-selection]):has(.checklist:focus-within) {
+.checklist-block
+  > .page-block-content:not([data-in-selection]):has(.checklist:focus-within) {
   border-radius: 6px;
   outline: 2px solid var(--accent);
   outline-offset: 4px;
 }
 
-/* FR-SECTION-128, FR-SECTION-151: inline live-view source banner shown above
-   every live view's content. For writers, the leading chain icon acts as the
-   remap button (no separate left-gutter control); the adjacent source page
-   title opens the source page. */
 .view-block-source {
   display: flex;
   align-items: center;
@@ -199,7 +199,10 @@
   border-radius: 4px;
   background: transparent;
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease, transform 120ms ease;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    transform 120ms ease;
 }
 
 @media (hover: hover) {
@@ -267,7 +270,9 @@
 
 .view-open-source {
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
 }
 
 @media (hover: hover) {
@@ -298,7 +303,6 @@
   opacity: 0.7;
 }
 
-/* FR-SECTION-129: suppress editing cues inside read-only live views. */
 .view-block .table-column-resizer {
   display: none;
 }
@@ -307,12 +311,6 @@
   background: transparent;
 }
 
-/* The caret position after a block: Backspace there removes the block. It
-   stands just past the block's content, as tall as the block. The caret
-   before a block (FR-SECTION-089) is the same on the other side, where Delete
-   removes the block. Each is an empty editing host, so with focus it shows
-   the browser's own caret (FR-SECTION-097), which blinks as the caret in text
-   does; blockCaret.ts sizes its font so that caret is the block's height. */
 .block-end-caret,
 .block-start-caret {
   position: absolute;
@@ -325,16 +323,12 @@
   padding: 0;
   border: 0;
   border-radius: 1px;
-  /* A browser that widens a tall caret (Firefox on Linux, in proportion to
-     its height) shows no more of it than the 2px the bar has always had.
-     Firefox paints the caret where an element's own overflow clip does not
-     reach, so the clip path, which cuts everything the element paints,
-     does it. */
+
   overflow: clip;
   clip-path: inset(0);
   white-space: pre;
   background: transparent;
-  /* The caret takes this color, as the caret in the page's text does. */
+
   color: var(--text);
   cursor: text;
   outline: none;
@@ -345,14 +339,11 @@
   left: auto;
 }
 
-/* Hovering shows where a press puts the caret. */
 .block-end-caret:hover:not(:focus),
 .block-start-caret:hover:not(:focus) {
   background: var(--text);
 }
 
-/* FR-SECTION-050: forced colors repaint the background, so the hover bar is
-   drawn as a border in the system text color instead, as wide as before. */
 @media (forced-colors: active) {
   .block-end-caret:hover:not(:focus),
   .block-start-caret:hover:not(:focus) {
@@ -361,13 +352,8 @@
   }
 }
 
-/* FR-SECTION-140, FR-CHECK-102: a read-only field (a view's text or a
-   read-only checklist label) draws its own caret bar at the collapsed
-   selection because browsers paint no caret in non-editable text. Stays solid
-   under prefers-reduced-motion: reduce and opts into blinking only when motion
-   is not reduced. */
 [data-read-only-caret]::after {
-  content: '';
+  content: "";
   position: fixed;
   top: var(--read-only-caret-y);
   left: var(--read-only-caret-x);
@@ -384,6 +370,7 @@
   49% {
     opacity: 1;
   }
+
   50%,
   100% {
     opacity: 0;
@@ -403,7 +390,6 @@
   }
 }
 
-/* Reorder mode reserves matching grip and action lanes on both sides. */
 .page.reordering {
   padding-left: 52px;
   padding-right: 52px;
@@ -414,8 +400,6 @@
   --rail-gap: 8px;
 }
 
-/* Arrange mode reorders whole sections, so the inner checklist and table
-   grips do not need their reserved gutters. */
 .page.reordering .checklist,
 .page.reordering .data-table-wrap {
   width: 100%;
@@ -434,8 +418,7 @@
   top: 50%;
   right: calc(-1 * (var(--rail-size) + var(--rail-gap)));
   left: calc(-1 * (var(--rail-size) + var(--rail-gap)));
-  /* Grow past the section so the delete action sits inside the card, but keep
-     short sections large enough for that action. */
+
   height: max(calc(100% + 16px), 48px);
   transform: translateY(-50%);
   z-index: 1;
@@ -492,10 +475,6 @@
   border-radius: 2px;
 }
 
-/* Match the shape of the rich-text blockquote bar: rounded, inset from the
-   block edges, with padding between the bar and the view content. The bar is
-   a neutral grey so it marks the block as a view without reading as a link or
-   a selection, and stands out more than the blockquote bar so the two differ. */
 .page-block.view-block::before {
   content: "";
   position: absolute;
@@ -535,15 +514,12 @@
   outline-offset: 2px;
 }
 
-/* FR-SECTION-081: why a view has nothing to show. */
 .view-block-message {
   margin: 0;
   padding: 4px 0;
   color: var(--muted);
 }
 
-/* FR-SECTION-118, FR-SECTION-119, FR-CHECK-074, FR-CHECK-075: what stands in
-   for a block or a row the page cannot draw. */
 .block-placeholder {
   display: flex;
   flex-wrap: wrap;
@@ -576,8 +552,10 @@
 }
 
 @media (forced-colors: active) {
-  .checklist-block > .page-block-content:not([data-in-selection]):has(.checklist:focus-within),
-  .page-block-content:not([data-in-selection]) > .block-placeholder:focus-within,
+  .checklist-block
+    > .page-block-content:not([data-in-selection]):has(.checklist:focus-within),
+  .page-block-content:not([data-in-selection])
+    > .block-placeholder:focus-within,
   .block-placeholder-remove:focus-visible,
   .view-source-draft:focus-visible,
   .view-source-link:focus-visible,
@@ -595,7 +573,6 @@
   padding-block: 2px;
 }
 
-/* FR-CHECK-075: a row that could not be drawn has no tick to offer. */
 .check-row:has(> .check-row-content > .block-placeholder) > label {
   visibility: hidden;
 }

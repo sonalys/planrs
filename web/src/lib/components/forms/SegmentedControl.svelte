@@ -1,33 +1,27 @@
 <script lang="ts" module>
-  import type { IconName } from '@/lib/components/common/icons'
+  import type { IconName } from "@/lib/components/common/icons";
 
   export interface SegmentedOption<V extends string = string> {
-    value: V
-    label: string
-    count?: number
-    icon?: IconName
-    /** Highlight inactive option label with accent color (e.g. pending updates). */
-    accent?: boolean
-    disabled?: boolean
+    value: V;
+    label: string;
+    count?: number;
+    icon?: IconName;
+
+    accent?: boolean;
+    disabled?: boolean;
   }
 </script>
 
 <script lang="ts" generics="T extends string = string">
-  /*
-   * Shared segmented toggle control for exclusive choices across Settings,
-   * Plugins, Roles, and Automation Flow Inspector (`forms` & `color` guides):
-   * recessed `--sidebar` track with crisp `--page` active pill and full
-   * keyboard, touch, reduced-motion, and forced-colors support.
-   */
-  import Icon from '@/lib/components/common/Icon.svelte'
+  import Icon from "@/lib/components/common/Icon.svelte";
 
   interface Props {
-    value: T
-    options: readonly SegmentedOption<T>[]
-    ariaLabel: string
-    disabled?: boolean
-    fullWidth?: boolean
-    onchange: (value: T) => void
+    value: T;
+    options: readonly SegmentedOption<T>[];
+    ariaLabel: string;
+    disabled?: boolean;
+    fullWidth?: boolean;
+    onchange: (value: T) => void;
   }
 
   let {
@@ -37,17 +31,22 @@
     disabled = false,
     fullWidth = false,
     onchange,
-  }: Props = $props()
+  }: Props = $props();
 </script>
 
-<div class="segmented-control" class:full-width={fullWidth} role="group" aria-label={ariaLabel}>
+<div
+  class="segmented-control"
+  class:full-width={fullWidth}
+  role="group"
+  aria-label={ariaLabel}
+>
   {#each options as option (option.value)}
     {@const active = value === option.value}
     <button
       type="button"
       class="segmented-btn"
       class:accent-opt={Boolean(option.accent && !active)}
-      aria-pressed={active ? 'true' : 'false'}
+      aria-pressed={active ? "true" : "false"}
       disabled={disabled || Boolean(option.disabled)}
       onclick={() => onchange(option.value)}
     >
@@ -108,7 +107,7 @@
     flex: 1 1 auto;
   }
 
-  .segmented-btn:hover:not(:disabled):not([aria-pressed='true']) {
+  .segmented-btn:hover:not(:disabled):not([aria-pressed="true"]) {
     color: var(--text);
     background: var(--hover);
     filter: none;
@@ -118,7 +117,7 @@
     color: var(--accent);
   }
 
-  .segmented-btn[aria-pressed='true'] {
+  .segmented-btn[aria-pressed="true"] {
     background: var(--pill-active-bg, var(--page));
     border-color: transparent;
     color: var(--text);
@@ -126,7 +125,7 @@
     box-shadow: var(--pill-active-shadow, none);
   }
 
-  .segmented-btn[aria-pressed='true']:hover:not(:disabled) {
+  .segmented-btn[aria-pressed="true"]:hover:not(:disabled) {
     filter: none;
   }
 
@@ -158,7 +157,7 @@
   }
 
   @media (forced-colors: active) {
-    .segmented-btn[aria-pressed='true'] {
+    .segmented-btn[aria-pressed="true"] {
       background: SelectedItem;
       border-color: Highlight;
       color: SelectedItemText;

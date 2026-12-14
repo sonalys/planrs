@@ -420,10 +420,6 @@ export function cardOutputTypeLabel(
     }
     return null
   }
-  // FR-AUTO-252: multi-port cards (Transforms, Plugin Queries, Record/Template Value
-  // blocks, and writable reference blocks with write-gate ports) already display
-  // output types on their right-hand ports; keep compact type badges only on
-  // compact single-row Value cards.
   if (
     node.kind === 'value_source' &&
     cardVariant(node, values, graph.mode) === 'value'
@@ -507,7 +503,13 @@ export function cardValueTypeName(
     return resolveValueSourceType(node, graph, values, catalog).type
   }
   if (node.kind === 'map_input') {
-    return resolveMapInputType(node.parentLoopId, node.inputId, graph, values, catalog).type
+    return resolveMapInputType(
+      node.parentLoopId,
+      node.inputId,
+      graph,
+      values,
+      catalog,
+    ).type
   }
   return null
 }

@@ -1,6 +1,5 @@
 const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'] as const
 
-/** Human-readable byte size. Negative and non-finite values render as `0 B`. */
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
   const exponent = Math.min(

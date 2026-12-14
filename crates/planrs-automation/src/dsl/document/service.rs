@@ -1,6 +1,3 @@
-//! Checking, completing, and running expression documents (DR-0074
-//! decisions 7 and 9).
-
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -19,10 +16,6 @@ use super::{
 use crate::dsl::{Completion, CompletionKind, Diagnostic, Env, Severity, Type};
 use crate::engine::{self, Bindings, Placed};
 use crate::plugins::PluginCatalog;
-
-/// The values a document reads (DR-0074 decision 9, `FR-AUTO-218`): its
-/// `value` nodes, each once, in the order they first appear, a value read
-/// as the change's (`of`) counted as the value it is of.
 #[must_use]
 pub fn values(document: &Expression) -> Vec<ValueNode> {
     let mut seen = HashSet::new();
@@ -57,36 +50,16 @@ pub fn values(document: &Expression) -> Vec<ValueNode> {
     }
     values
 }
-
-/// What checking a document found (DR-0074 decision 9), every place a
-/// range of its positions (decision 3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentCheck {
-    /// The type the document gives; anything when not known.
     pub ty: Type,
-    /// Whether the checker read all of its Rhai.
     pub understood: bool,
-    /// The limits', the two-way check's, and the checker's problems, in
-    /// positions, in order.
     pub diagnostics: Vec<Diagnostic>,
-    /// The values it reads ([`values`]).
     pub values: Vec<ValueNode>,
 }
-
-/// Whether two ranges of positions share a position, or are one place.
 fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
     a.start < b.end && b.start < a.end || a == b
 }
-
-/// Checks a document (DR-0074 decision 9): its limits first, counted on
-/// it, then its Rhai, generated in the For each whose item is named
-/// `item` or outside one, by the two-way check of its nodes and by the
-/// checker against `env` (each value by its generated name, as DR-0070
-/// names it) and the type it must give, with the plugins of `catalog`.
-/// Each problem is told in positions; a missing value at its node
-/// (`FR-AUTO-123`). Where the two-way check finds a problem, what the
-/// checker says of the same place is left out: it would tell the same
-/// fault twice.
 #[must_use]
 pub fn check_document(
     document: &Expression,
@@ -101,14 +74,6 @@ pub fn check_document(
     };
     check_in(document, item, env, expected, plugins, false, None)
 }
-
-/// [`check_document`] for an expression of a rule (DR-0071 decision 4,
-/// package T1), its body read in `rule` ([`Rule`], from its header,
-/// [`crate::dsl::header::Header::rule`], or [`crate::dsl::scope::FORMULA`]): the
-/// change's functions by its scope (`FR-AUTO-162`–`FR-AUTO-168`), on the
-/// checker's tree and, where the checker does not read the Rhai, on the
-/// document's nodes; a schedule refused (`FR-AUTO-157`); the time
-/// warnings (`FR-AUTO-200`, `FR-AUTO-201`). Every problem in positions.
 #[must_use]
 pub fn check_rule_document(
     document: &Expression,
@@ -124,9 +89,6 @@ pub fn check_rule_document(
     };
     check_in(document, item, env, expected, plugins, false, Some(rule))
 }
-
-/// [`check_rule_document`] with explicit `plugins` leniency and Call-action
-/// flag (`FR-AUTO-131`, `FR-AUTO-021`).
 pub(crate) fn check_rule_document_in(
     document: &Expression,
     item: Option<&str>,
@@ -138,10 +100,6 @@ pub(crate) fn check_rule_document_in(
 ) -> DocumentCheck {
     check_in(document, item, env, expected, plugins, call, Some(rule))
 }
-
-/// [`check_rule_document`], each message of its final problems naming
-/// values and columns as the writer knows them (`labels`, DR-0074
-/// decision 9, decision 7 of its delivery plan).
 #[must_use]
 pub fn check_rule_document_with(
     document: &Expression,
@@ -157,9 +115,6 @@ pub fn check_rule_document_with(
         ..checked
     }
 }
-
-/// [`check_rule_document_with`] for a Call action's value (`FR-AUTO-131`):
-/// one call of a plugin's command, in `rule`'s scope.
 #[must_use]
 pub fn check_rule_call_document_with(
     document: &Expression,
@@ -179,8 +134,6 @@ pub fn check_rule_call_document_with(
         ..checked
     }
 }
-
-/// [`check_document`], in `rule` when given.
 fn check_in(
     document: &Expression,
     item: Option<&str>,
@@ -191,7 +144,6 @@ fn check_in(
     rule: Option<&Rule>,
 ) -> DocumentCheck {
     if let Err(limit) = within_limits(document) {
-        // Nothing past the limits is read, its values included.
         return DocumentCheck {
             ty: Type::Any,
             understood: false,
@@ -220,8 +172,6 @@ fn check_in(
         None => check_with(&generated.rhai, env, expected, plugins.catalog),
         Some(rule) => {
             let checked = read_rule(&generated.rhai, env, expected, plugins, call, rule, item);
-            // What the scope rule says where the checker does not read the
-            // Rhai, and a schedule wherever it is called.
             let mut found = called(&generated.rhai);
             if !checked.understood {
                 found.extend(unread(&generated, env, rule));
@@ -254,23 +204,14 @@ fn check_in(
         values,
     }
 }
-
-/// Where a caret is in a document (DR-0074 decision 7): what a `#` or an
-/// `@` typed there can pick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaretPlace {
-    /// In code: a value, a column, a user, or an item's field can be
-    /// picked, and names are completed.
     Code,
-    /// In a text value's text: a value or an item's field can be picked.
     Template,
-    /// In a string, a template's text, or a comment of code: nothing is
-    /// read there (`FR-AUTO-212`), so nothing is picked.
     Text,
 }
 
 impl CaretPlace {
-    /// Its name in the field's JSON.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -280,21 +221,11 @@ impl CaretPlace {
         }
     }
 }
-
-/// What can be written at a caret of a document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentCompletions {
     pub place: CaretPlace,
-    /// Each replacing its `from..to`, in positions.
     pub completions: Vec<Completion>,
 }
-
-/// What can be written at `position` of a document (DR-0074 decision 7),
-/// read in the For each whose item is named `item` or outside one: where
-/// the caret is, and, in code, the completer's offers for the Rhai there
-/// against `env` and the type expected, each range in positions. Its
-/// limits are counted first: past them nothing is read, and nothing is
-/// offered or picked (the place is [`CaretPlace::Text`]).
 #[must_use]
 pub fn complete_document(
     document: &Expression,
@@ -315,9 +246,6 @@ pub fn complete_document(
         &Labels::new(),
     )
 }
-
-/// [`complete_document`] with display labels (`FR-AUTO-228`), so dot-completion
-/// after `#Table.` offers labelled table columns.
 #[must_use]
 pub fn complete_document_with(
     document: &Expression,
@@ -332,15 +260,6 @@ pub fn complete_document_with(
         document, item, position, env, expected, catalog, None, labels,
     )
 }
-
-/// What can be written at `position` of a rule's header (DR-0071, DR-0074
-/// package P3, `FR-AUTO-226`): after a value and a `.`, the events its kind has
-/// (`FR-AUTO-156`): `changed`; `added` and `removed` of a list, a table, or
-/// a dictionary; a checklist entry's or a table row's field, to name its
-/// `.changed`; after such a field, its `changed`; each matched against
-/// what is typed as the writer reads it (`labels`: a column by its name).
-/// Anywhere else, what [`complete_document`] offers. Each range in
-/// positions.
 #[must_use]
 pub fn complete_header_document(
     document: &Expression,
@@ -357,19 +276,13 @@ pub fn complete_header_document(
     let units: Vec<u16> = generated.rhai.encode_utf16().collect();
     let before = String::from_utf16_lossy(units.get(..generated.rhai_at(position)).unwrap_or(&[]));
     let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    // The word being typed, after a `.`.
     let word_start = before.trim_end_matches(is_name).len();
     let (head, word) = before.split_at(word_start);
     let Some(head) = head.strip_suffix('.') else {
         return plain;
     };
-    // What stands before the `.`: a value chip, or a value chip's field/column
-    // (FR-AUTO-226: check `value_chip(last)` so `v_col_<id>` is recognized as a
-    // column field rather than a top-level value chip).
     let last_start = head.trim_end_matches(is_name).len();
     let (rest, last) = head.split_at(last_start);
-    // FR-AUTO-275 (DR-0095): after `<plugin id="..."/>.`, offer that plugin's
-    // declared triggers.
     if !rest.ends_with('.')
         && let Some(installation_id) = plugin_chip(last)
         && let Some(plugin) = catalog.plugin(&installation_id)
@@ -509,7 +422,6 @@ pub fn complete_header_document(
         place: CaretPlace::Code,
         completions: offers
             .into_iter()
-            // Matched as the writer reads it: a table's column by its name.
             .map(|(name, kind, detail, info)| (labelled(&name, labels), name, kind, detail, info))
             .filter(|(label, ..)| label.to_lowercase().starts_with(&word.to_lowercase()))
             .map(|(label, name, kind, detail, info)| {
@@ -527,10 +439,6 @@ pub fn complete_header_document(
             .collect(),
     }
 }
-
-/// [`complete_document`] for an expression of a rule (DR-0071,
-/// `FR-AUTO-170`): `old(`, `added(`, `removed(`, and `edited(` offered only
-/// where `rule`'s scope holds them, each only for a value with that part.
 #[must_use]
 pub fn complete_rule_document(
     document: &Expression,
@@ -552,8 +460,6 @@ pub fn complete_rule_document(
         &Labels::new(),
     )
 }
-
-/// [`complete_rule_document`] with display labels (`FR-AUTO-228`).
 #[must_use]
 #[expect(
     clippy::too_many_arguments,
@@ -580,8 +486,6 @@ pub fn complete_rule_document_with(
         labels,
     )
 }
-
-/// [`complete_document`], in `rule` when given.
 #[expect(
     clippy::too_many_arguments,
     reason = "shared document completion core taking rule and labels"
@@ -642,10 +546,6 @@ fn complete_in(
     };
     DocumentCompletions { place, completions }
 }
-
-/// A run's failure, at its place in the document (DR-0074 decision 9,
-/// `FR-AUTO-174`): Rhai's message without its place, and the positions it
-/// comes from; none when Rhai gives no place.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunError {
     pub message: String,
@@ -653,14 +553,6 @@ pub struct RunError {
 }
 
 impl Generated {
-    /// The positions a place Rhai gives in `ran` (the text a run compiled
-    /// for this Rhai: `to_run`'s rewrite of it) comes from, in decision
-    /// 9's four steps, each its own unit: Rhai's line and column to a
-    /// character of the text compiled, as Rhai's tokenizer counts them
-    /// ([`rhai_index`]); `to_run`'s edits back to a character of the
-    /// generated Rhai (`Rewrite::written_at`), which counts characters, so
-    /// it comes before the next step; that character to UTF-16 units
-    /// (`Chars`); and the span map to positions ([`Self::positions`]).
     pub(crate) fn run_positions(&self, ran: &Rewrite, line: usize, column: usize) -> Range<usize> {
         let index = rhai_index(&ran.text, line, column);
         let written = ran.written_at(index);
@@ -668,20 +560,6 @@ impl Generated {
         self.positions(chars.offset(written)..chars.offset(written + 1))
     }
 }
-
-/// Runs a document as a run runs an expression (DR-0074 decision 9), in
-/// the For each whose item is named `item` or outside one: each of
-/// `values` bound by its generated name (DR-0070's, as [`super::value_name`]
-/// gives it) to its value read as its type, `now` (milliseconds since the
-/// Unix epoch) as `now` and `today`, `trigger` as the change that fired
-/// it, with the plugins of `catalog` and the run's budget. A document past
-/// its limits, or whose nodes and Rhai disagree, is not run: half of it
-/// would be read (`FR-AUTO-002`).
-///
-/// # Errors
-///
-/// [`RunError`], with its positions: the first limit or problem of a
-/// document not run, Rhai's refusal, or the run's error.
 pub fn run_document(
     document: &Expression,
     item: Option<&str>,
@@ -722,14 +600,6 @@ pub fn run_document(
     })?;
     engine::run_budget(|| run_generated(&generated, &env, catalog, &mut bindings))
 }
-
-/// Runs a document's Rhai as a run does (DR-0074 decision 9): `to_run`'s
-/// rewrite of it against `env` and `catalog` compiled and evaluated with
-/// `bindings`, a refusal or an error placed on the document.
-///
-/// # Errors
-///
-/// [`RunError`]: Rhai's refusal or the run's error, with its positions.
 fn run_generated(
     generated: &Generated,
     env: &Env,

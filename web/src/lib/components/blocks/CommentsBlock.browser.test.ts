@@ -6,18 +6,6 @@ import type { CommentEntryState } from '@/lib/models/page/comments'
 import type { UserDirectoryEntry } from '@/lib/models/types'
 import CommentsBlock from './CommentsBlock.svelte'
 
-/*
- * Requirements: FR-COMMENT-020, FR-COMMENT-021, FR-COMMENT-022, FR-EDITOR-072.
- * Comment @mentions render inline without a background pill; reaction icons and
- * emojis are crisp and prominent inside accessible target chips; liked/disliked
- * thumbs-up/down icons render strokeless filled shapes matching the inactive
- * outline geometry with clean cuff/hand separation; the `#` reference picker
- * works smoothly via mouse and keyboard inside comment composer/edit/reply
- * forms without submitting enclosing forms prematurely; and Escape inside
- * rich-text Edit/Reply closes an open picker before cancelling the form and
- * restoring focus.
- */
-
 const ALICE_ID = userId('0190a000-0000-7000-8000-0000000000a1')
 const BOB_ID = userId('0190a000-0000-7000-8000-0000000000b2')
 const DOC_SHARED_ID = documentId('0190a000-0000-7000-8000-000000000701')
@@ -57,7 +45,6 @@ function makeComment(
 }
 
 describe('CommentsBlock browser UX and #references', () => {
-  // FR-COMMENT-020
   it('renders comment @mentions without a background pill and renders prominent reaction icons and emojis', async () => {
     const comment = makeComment()
     const { container, rerender } = render(CommentsBlock, {
@@ -96,9 +83,9 @@ describe('CommentsBlock browser UX and #references', () => {
     expect(likeBtn.getBoundingClientRect().height).toBeGreaterThanOrEqual(28)
     expect(likeSvg?.getBoundingClientRect().width).toBeGreaterThanOrEqual(15.5)
     expect(likeSvg?.getBoundingClientRect().height).toBeGreaterThanOrEqual(15.5)
-    expect(parseFloat(getComputedStyle(emojiSpan).fontSize)).toBeGreaterThanOrEqual(16)
-
-    // Read-only static reaction pills keep the same prominent icon & emoji sizing.
+    expect(
+      parseFloat(getComputedStyle(emojiSpan).fontSize),
+    ).toBeGreaterThanOrEqual(16)
     await rerender({
       commentsConfig: {},
       comments: [comment],
@@ -114,13 +101,13 @@ describe('CommentsBlock browser UX and #references', () => {
       '.comments-reaction-pill .comments-reaction-emoji',
     )
     if (!staticEmoji) throw new Error('static reaction emoji missing')
-    expect(staticLikeSvg?.getBoundingClientRect().width).toBeGreaterThanOrEqual(15.5)
+    expect(staticLikeSvg?.getBoundingClientRect().width).toBeGreaterThanOrEqual(
+      15.5,
+    )
     expect(
       parseFloat(getComputedStyle(staticEmoji).fontSize),
     ).toBeGreaterThanOrEqual(16)
   })
-
-  // FR-COMMENT-022
   it('renders strokeless filled thumb icons with cuff separation and zero size shift on toggle', async () => {
     const comment = makeComment({ likes: [ALICE_ID], dislikes: [BOB_ID] })
     const { container, rerender } = render(CommentsBlock, {
@@ -143,8 +130,6 @@ describe('CommentsBlock browser UX and #references', () => {
     if (!likeBtn || !dislikeBtn || !likeSvg || !dislikeSvg) {
       throw new Error('like/dislike buttons missing')
     }
-
-    // Active like icon is filled without stroke lines; inactive dislike icon is stroked outline only.
     const likePath = likeSvg.querySelector('path')
     const likeCuff = likeSvg.querySelector('rect')
     const dislikePaths = [...dislikeSvg.querySelectorAll('path')]
@@ -161,16 +146,12 @@ describe('CommentsBlock browser UX and #references', () => {
       expect(getComputedStyle(outlinePath).fill).toBe('none')
       expect(getComputedStyle(outlinePath).stroke).toBe(inactiveColor)
     }
-
-    // Cuff and hand stay cleanly separated at 16px without merging.
     const likeCuffRect = likeCuff.getBoundingClientRect()
     const likeHandRect = likePath.getBoundingClientRect()
     expect(likeCuffRect.right).toBeLessThan(likeHandRect.left)
 
     const beforeLikeBox = likeSvg.getBoundingClientRect()
     const beforeDislikeBox = dislikeSvg.getBoundingClientRect()
-
-    // Toggle to disliked: icons swap outline <-> strokeless filled without shifting 16x16 framing.
     await rerender({
       commentsConfig: {},
       comments: [{ ...comment, likes: [BOB_ID], dislikes: [ALICE_ID] }],
@@ -189,7 +170,9 @@ describe('CommentsBlock browser UX and #references', () => {
     )
     const toggledLikeSvg = toggledLikeBtn?.querySelector('svg')
     const toggledDislikeSvg = toggledDislikeBtn?.querySelector('svg')
-    const toggledLikePaths = [...(toggledLikeSvg?.querySelectorAll('path') ?? [])]
+    const toggledLikePaths = [
+      ...(toggledLikeSvg?.querySelectorAll('path') ?? []),
+    ]
     const toggledDislikePath = toggledDislikeSvg?.querySelector('path')
     const toggledDislikeCuff = toggledDislikeSvg?.querySelector('rect')
     if (
@@ -238,8 +221,6 @@ describe('CommentsBlock browser UX and #references', () => {
     expect(
       Math.abs(afterDislikeBox.height - beforeDislikeBox.height),
     ).toBeLessThan(0.5)
-
-    // Read-only viewer pills render direct-child strokeless filled icons centered with the count.
     await rerender({
       commentsConfig: {},
       comments: [comment],
@@ -276,8 +257,6 @@ describe('CommentsBlock browser UX and #references', () => {
       expect(Math.abs(svgMidY - countMidY)).toBeLessThan(1.5)
     }
   })
-
-  // FR-COMMENT-021, FR-EDITOR-072
   it('supports search-input keyboard selection of #references inside the comment composer without premature form submission', async () => {
     const onAddComment = vi.fn()
     const openDocumentReference = vi.fn()
@@ -302,9 +281,8 @@ describe('CommentsBlock browser UX and #references', () => {
     const resolveReferenceValue = vi.fn(
       async () => 'Views, tags, tables, and checklists',
     )
-    const resolveReferencePropertyValue = vi.fn(
-      async (id: string) =>
-        id === DOC_SHARED_ID ? 'Shared resources' : 'Feature tour',
+    const resolveReferencePropertyValue = vi.fn(async (id: string) =>
+      id === DOC_SHARED_ID ? 'Shared resources' : 'Feature tour',
     )
 
     const { container } = render(CommentsBlock, {
@@ -348,13 +326,8 @@ describe('CommentsBlock browser UX and #references', () => {
       if (!el) throw new Error('reference picker search missing')
       return el
     })
-
-    // Clicking the search input keeps the picker open and focused.
     await userEvent.click(search)
     expect(document.activeElement).toBe(search)
-
-    // Typing a filter and pressing Enter transitions to Stage 2 keeping focus
-    // inside the picker without submitting the comment form.
     await userEvent.type(search, 'Shared')
     await userEvent.keyboard('{Enter}')
 
@@ -368,9 +341,6 @@ describe('CommentsBlock browser UX and #references', () => {
     })
     expect(picker.contains(document.activeElement)).toBe(true)
     expect(onAddComment).not.toHaveBeenCalled()
-
-    // Pressing Enter in Stage 2 inserts the selected section reference without
-    // submitting the enclosing comment form.
     await userEvent.keyboard('{Enter}')
     await waitFor(() =>
       expect(
@@ -380,9 +350,6 @@ describe('CommentsBlock browser UX and #references', () => {
       ).not.toBeNull(),
     )
     expect(onAddComment).not.toHaveBeenCalled()
-
-    // Submitting posts the HTML carrying the reference, and clicking an existing
-    // rendered reference invokes openDocumentReference.
     const postBtn = container.querySelector<HTMLButtonElement>(
       'form.comments-composer button[type="submit"]',
     )
@@ -407,8 +374,6 @@ describe('CommentsBlock browser UX and #references', () => {
       'title',
     )
   })
-
-  // FR-COMMENT-021
   it('supports two-step Escape in rich-text inline Edit and Reply forms', async () => {
     const comment = makeComment()
     const { container } = render(CommentsBlock, {
@@ -422,8 +387,6 @@ describe('CommentsBlock browser UX and #references', () => {
       onAddComment: vi.fn(),
       onEditComment: vi.fn(),
     })
-
-    // Inline Edit two-step Escape: first Escape closes # picker, second cancels edit.
     const editBtn = container.querySelector<HTMLButtonElement>(
       'button[title="Edit comment"]',
     )
@@ -446,9 +409,7 @@ describe('CommentsBlock browser UX and #references', () => {
     await waitFor(() =>
       expect(document.querySelector('.reference-picker')).toBeNull(),
     )
-    expect(
-      container.querySelector('form.comments-edit-form'),
-    ).not.toBeNull()
+    expect(container.querySelector('form.comments-edit-form')).not.toBeNull()
 
     await userEvent.keyboard('{Escape}')
     await waitFor(() => {
@@ -457,8 +418,6 @@ describe('CommentsBlock browser UX and #references', () => {
         container.querySelector('button[title="Edit comment"]'),
       )
     })
-
-    // Reply two-step Escape: first Escape closes # picker, second cancels reply.
     const replyBtn = container.querySelector<HTMLButtonElement>(
       'button.comments-reply-trigger',
     )
@@ -481,9 +440,7 @@ describe('CommentsBlock browser UX and #references', () => {
     await waitFor(() =>
       expect(document.querySelector('.reference-picker')).toBeNull(),
     )
-    expect(
-      container.querySelector('form.comments-reply-form'),
-    ).not.toBeNull()
+    expect(container.querySelector('form.comments-reply-form')).not.toBeNull()
 
     await userEvent.keyboard('{Escape}')
     await waitFor(() => {
@@ -493,8 +450,6 @@ describe('CommentsBlock browser UX and #references', () => {
       )
     })
   })
-
-  // FR-COMMENT-019, FR-ASSISTIVE-025
   it('opens a visibly :popover-open portaled EmojiPicker anchored to Add reaction, toggles closed on 2nd click, and records picked emoji', async () => {
     const comment = makeComment()
     const onToggleReaction = vi.fn()
@@ -532,16 +487,11 @@ describe('CommentsBlock browser UX and #references', () => {
     const popRect = popover.getBoundingClientRect()
     expect(popRect.width).toBeGreaterThan(200)
     expect(popRect.height).toBeGreaterThan(200)
-    // Anchored near the Add reaction button (below or above within viewport).
     expect(Math.abs(popRect.left - btnRect.left)).toBeLessThan(260)
-
-    // Clicking Add reaction a second time toggles closed instead of reopening.
     await userEvent.click(addReactionBtn)
     await waitFor(() => {
       expect(document.querySelector('.emoji-picker-popover')).toBeNull()
     })
-
-    // Reopen and pick an emoji via emoji-click event.
     await userEvent.click(addReactionBtn)
     const pickerEl = await waitFor(
       () => {

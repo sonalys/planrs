@@ -41,8 +41,6 @@ class ArrangeState {
 export const arrangeState = new ArrangeState()
 
 export function keepArrangeModeValid() {
-  // Leave layout mode when the page can no longer be edited or has no
-  // sections left to arrange, and keep the active target valid.
   if (!arrangeState.pageReorderMode) return
   if (
     !accessState.pageCanWrite ||
@@ -69,8 +67,6 @@ export function togglePageReorderMode(): void {
     exitArrangeMode()
     return
   }
-  // Arrange mode makes section content inert; close any open inline editor
-  // first so it does not stay half-active underneath the layout mode.
   if (tableColumnsState.tableColumnEditor) closeTableColumnEditor()
   tableColumnsState.tableColumnMenu = null
   if (tableCellsState.tableCellEdit) finishTableCellEdit(true)
@@ -83,7 +79,7 @@ export function togglePageReorderMode(): void {
     routingState.focusedSectionKey,
   )?.sectionId
   arrangeState.arrangeActiveSection =
-    activeSectionId ?? (pageSectionsState.pageSections[0]?.id ?? null)
+    activeSectionId ?? pageSectionsState.pageSections[0]?.id ?? null
   arrangeState.arrangeSelection = arrangeState.arrangeActiveSection
     ? [arrangeState.arrangeActiveSection]
     : []
@@ -191,9 +187,6 @@ export function handleArrangePointerDown(event: PointerEvent): void {
     arrangeClickStart = null
     extendArrangeSelection(key)
   } else {
-    // A plain press keeps an existing multi-selection intact so the whole
-    // group can be dragged. If the pointer comes up without moving, treat it
-    // as a normal click and select just this section.
     const wasSelected = arrangeState.arrangeSelection.includes(key)
     arrangeClickStart = {
       key,

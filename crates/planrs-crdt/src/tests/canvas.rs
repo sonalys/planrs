@@ -1,7 +1,5 @@
 use super::*;
 use crate::blocks::CANVAS_OBJECT_FIELDS;
-
-/// Builds a canvas object block JSON value for testing.
 fn canvas_shape(id: &str, shape: &str, x: i64, y: i64, text: &str) -> Value {
     json!({
         "id": id,
@@ -16,26 +14,15 @@ fn canvas_shape(id: &str, shape: &str, x: i64, y: i64, text: &str) -> Value {
         "stroke": { "type": "string", "value": "ink" },
     })
 }
-
-/// Builds a synced pair of pages each holding one `canvas` block (`cv1`).
 fn canvas_pair() -> (CrdtDocument, CrdtDocument) {
     synced_pair(&json!([{ "id": "cv1", "type": "canvas" }]))
 }
-
-// FR-COLLAB-085, FR-CANVAS-235: a `canvas` block stores `height` solely in
-// `map:fields` (absent when unset, ignoring any `height` written into
-// `map:blocks`) and drops `height` when retyped.
 #[test]
 fn canvas_block_height_lives_solely_in_fields_and_drops_on_retype() {
     let (mut left, mut right) = canvas_pair();
-
-    // Unset height is omitted (not synthesized as 0).
     let initial = left.block("cv1").unwrap().unwrap();
     assert_eq!(initial, json!({ "id": "cv1", "type": "canvas" }));
     assert!(initial.get("height").is_none());
-
-    // Writing height via set_page_blocks routes it to `map:fields` and keeps
-    // `map:blocks` free of `height`.
     left.set_page_blocks(&json!([{ "id": "cv1", "type": "canvas", "height": 540 }]))
         .unwrap();
     {
@@ -47,8 +34,6 @@ fn canvas_block_height_lives_solely_in_fields_and_drops_on_retype() {
         assert!(left.fields.get(&txn, "cv1|height").is_some());
     }
     assert_eq!(field_of(&left, "cv1", "height"), Some(json!(540)));
-
-    // A peer writing `height` into `map:blocks` is ignored; `map:fields` wins.
     let stale_record = peer_writes(
         &left,
         PAGE_BLOCKS_ROOT,
@@ -59,8 +44,6 @@ fn canvas_block_height_lives_solely_in_fields_and_drops_on_retype() {
     );
     left.apply_update(&stale_record).unwrap();
     assert_eq!(field_of(&left, "cv1", "height"), Some(json!(540)));
-
-    // Concurrent height update on right converges with left via `map:fields`.
     right
         .set_block_fields("cv1", &json!({ "height": 620 }))
         .unwrap();
@@ -71,9 +54,6 @@ fn canvas_block_height_lives_solely_in_fields_and_drops_on_retype() {
         converged == Some(json!(540)) || converged == Some(json!(620)),
         "unexpected converged height: {converged:?}"
     );
-
-    // Retyping a clean canvas block to text via `patch_block` drops `height`
-    // in `map:fields` in the same write.
     let mut clean = CrdtDocument::new();
     clean
         .add_blocks(&[NewBlock {
@@ -96,8 +76,6 @@ fn canvas_block_height_lives_solely_in_fields_and_drops_on_retype() {
         clean.block("cv1").unwrap(),
         Some(json!({ "id": "cv1", "type": "text", "value": "hi" }))
     );
-
-    // Retyping via `set_block` also drops `height`.
     let mut doc = CrdtDocument::new();
     doc.add_blocks(&[NewBlock {
         block: json!({ "id": "cv2", "type": "canvas", "height": 480 }),
@@ -111,11 +89,6 @@ fn canvas_block_height_lives_solely_in_fields_and_drops_on_retype() {
         .unwrap();
     assert!(doc.fields.get(&doc.doc.transact(), "cv2|height").is_none());
 }
-
-// FR-COLLAB-086, FR-CANVAS-120, FR-CANVAS-234: `canvas_object` blocks keep all
-// non-identity fields solely in `map:fields`, ignore extra keys in
-// `map:blocks`, and merge concurrent moves, recolouring, additions, and
-// restacks across replicas.
 #[test]
 fn canvas_object_blocks_keep_all_fields_in_map_fields_and_merge_concurrently() {
     let (mut left, mut right) = canvas_pair();
@@ -135,8 +108,6 @@ fn canvas_object_blocks_keep_all_fields_in_map_fields_and_merge_concurrently() {
     ])
     .unwrap();
     sync(&mut left, &mut right);
-
-    // `map:blocks` stores only `id` and `type`; fields live in `map:fields`.
     {
         let txn = left.doc.transact();
         let Some(yrs::Out::Any(Any::Map(record))) = left.page_blocks.get(&txn, "o1") else {
@@ -148,8 +119,6 @@ fn canvas_object_blocks_keep_all_fields_in_map_fields_and_merge_concurrently() {
         assert!(left.fields.get(&txn, "o1|shape").is_some());
         assert!(left.fields.get(&txn, "o1|x").is_some());
     }
-
-    // Extra keys written by a peer into `map:blocks` are ignored on read.
     let rogue = peer_writes(
         &left,
         PAGE_BLOCKS_ROOT,
@@ -167,9 +136,6 @@ fn canvas_object_blocks_keep_all_fields_in_map_fields_and_merge_concurrently() {
     let whole = left.block("o1").unwrap().unwrap();
     assert_eq!(whole["x"], json!({ "type": "integer", "value": 20 }));
     assert!(whole.get("rogue").is_none());
-
-    // Concurrent edits: left moves `o1` and adds `o3`; right recolours `o1`
-    // and moves `o2` before `o1`.
     left.set_blocks_fields(&[(
         "o1".into(),
         BTreeMap::from([
@@ -213,9 +179,6 @@ fn canvas_object_blocks_keep_all_fields_in_map_fields_and_merge_concurrently() {
     assert_eq!(inside_ids(&left, "cv1"), vec!["o2", "o1", "o3"]);
     assert_eq!(inside_ids(&right, "cv1"), vec!["o2", "o1", "o3"]);
 }
-
-// FR-COLLAB-086: retyping a `canvas_object` block drops every existing field
-// in `map:fields` in the same transaction.
 #[test]
 fn retyping_a_canvas_object_block_drops_all_existing_fields() {
     let (mut doc, _) = canvas_pair();
@@ -251,11 +214,6 @@ fn retyping_a_canvas_object_block_drops_all_existing_fields() {
         }))
     );
 }
-
-// FR-COLLAB-087, FR-CANVAS-181, FR-CANVAS-182, FR-CANVAS-234: canvas-hosted
-// `checklist` and `table` blocks route all 25 `CANVAS_OBJECT_FIELDS` through
-// `map:fields`, keep top-level checklists/tables free of extra keys, preserve
-// nested entries/columns/rows, and drop canvas fields when retyped to text.
 #[test]
 fn canvas_checklist_and_table_blocks_route_canvas_fields_through_map_fields_and_preserve_descendants()
  {
@@ -266,8 +224,6 @@ fn canvas_checklist_and_table_blocks_route_canvas_fields_through_map_fields_and_
         { "id": "cv1", "type": "canvas", "height": 420 },
     ]))
     .unwrap();
-
-    // Top-level checklist and table emit zero extra canvas keys.
     assert_eq!(
         doc.block("top-list").unwrap(),
         Some(json!({ "id": "top-list", "type": "checklist" }))
@@ -276,8 +232,6 @@ fn canvas_checklist_and_table_blocks_route_canvas_fields_through_map_fields_and_
         doc.block("top-table").unwrap(),
         Some(json!({ "id": "top-table", "type": "table" }))
     );
-
-    // Add a canvas checklist object and table object with their child trees.
     doc.add_blocks(&[
         NewBlock {
             block: json!({
@@ -335,8 +289,6 @@ fn canvas_checklist_and_table_blocks_route_canvas_fields_through_map_fields_and_
         },
     ])
     .unwrap();
-
-    // Verify all canvas fields live in `map:fields`, NOT `map:blocks`.
     {
         let txn = doc.doc.transact();
         for id in ["co-check", "co-table"] {
@@ -353,8 +305,6 @@ fn canvas_checklist_and_table_blocks_route_canvas_fields_through_map_fields_and_
             assert!(doc.fields.get(&txn, &field_key(id, "block")).is_some());
         }
     }
-
-    // Whole reads return canvas fields and nested children remain intact.
     assert_eq!(inside_ids(&doc, "cv1"), vec!["co-check", "co-table"]);
     assert_eq!(inside_ids(&doc, "co-check"), vec!["e1"]);
     assert_eq!(inside_ids(&doc, "co-table"), vec!["col1", "row1"]);
@@ -366,8 +316,6 @@ fn canvas_checklist_and_table_blocks_route_canvas_fields_through_map_fields_and_
         field_of(&doc, "co-table", "title"),
         Some(json!({ "type": "string", "value": "Metrics" }))
     );
-
-    // Peer-written copy in `map:blocks` is ignored in favor of `map:fields`.
     let rogue = peer_writes(
         &doc,
         PAGE_BLOCKS_ROOT,
@@ -385,8 +333,6 @@ fn canvas_checklist_and_table_blocks_route_canvas_fields_through_map_fields_and_
         field_of(&doc, "co-table", "x"),
         Some(json!({ "type": "integer", "value": 360 }))
     );
-
-    // Retyping `co-check` to `text` drops all canvas fields in the same write.
     assert!(
         doc.patch_block("co-check", &json!({ "type": "text", "value": "plain" }))
             .unwrap()
@@ -403,10 +349,6 @@ fn canvas_checklist_and_table_blocks_route_canvas_fields_through_map_fields_and_
         }
     }
 }
-
-// FR-CANVAS-234, FR-CANVAS-236, FR-CANVAS-186, FR-CANVAS-203, FR-CANVAS-219:
-// removing objects + arrows (or the whole canvas) removes all fields, nested
-// checklist entries/labels, and table columns/rows in one atomic update.
 #[test]
 fn removing_canvas_and_object_trees_cleans_fields_and_descendants_atomically() {
     let mut doc = CrdtDocument::new();
@@ -458,9 +400,6 @@ fn removing_canvas_and_object_trees_cleans_fields_and_descendants_atomically() {
 
     doc.enable_update_recording();
     let before_updates = recorded(&doc);
-
-    // Removing the checklist object together with its attached arrow cleans
-    // the checklist, its entry + rich label, and the arrow in one update.
     let removed = doc
         .remove_block_trees(&["co-check".into(), "arr1".into()])
         .unwrap();
@@ -477,16 +416,11 @@ fn removing_canvas_and_object_trees_cleans_fields_and_descendants_atomically() {
             );
         }
     }
-
-    // Removing the canvas cleans `cv1|height` and remaining object `o1`.
     let removed_canvas = doc.remove_block_trees(&["cv1".into()]).unwrap();
     assert_eq!(removed_canvas, 2);
     assert!(doc.get_page_blocks().unwrap().is_empty());
     assert!(doc.fields.keys(&doc.doc.transact()).next().is_none());
 }
-
-// FR-CANVAS-234, FR-COLLAB-086: moving one object on a 100-object canvas
-// emits an update proportional to that object's fields, not the whole canvas.
 #[test]
 fn canvas_object_updates_stay_proportional_to_the_edited_object() {
     let mut doc = CrdtDocument::new();
@@ -527,10 +461,6 @@ fn canvas_object_updates_stay_proportional_to_the_edited_object() {
         move_delta.len()
     );
 }
-
-// FR-COLLAB-086, FR-COLLAB-082: patching a `canvas_object` carrying a `label`
-// field to `entry` removes `<id>|label` from `map:fields` whether or not the
-// patch supplies a new `label`, writing the label solely into `text:labels`.
 #[test]
 fn patch_block_retyping_canvas_object_with_label_to_entry_drops_map_label_field() {
     let mut doc = CrdtDocument::new();
@@ -561,10 +491,7 @@ fn patch_block_retyping_canvas_object_with_label_to_entry_drops_map_label_field(
         },
     ])
     .unwrap();
-
-    // Case 1: retype without `label` in patch.
     assert!(doc.patch_block("o1", &json!({ "type": "entry" })).unwrap());
-    // Case 2: retype with `label` in patch.
     assert!(
         doc.patch_block("o2", &json!({ "type": "entry", "label": "Task" }))
             .unwrap()
@@ -588,11 +515,6 @@ fn patch_block_retyping_canvas_object_with_label_to_entry_drops_map_label_field(
         Some("<rich-text v=\"1\"><p>Task</p></rich-text>")
     );
 }
-
-// FR-COLLAB-085, FR-COLLAB-087: retyping a canvas-hosted `checklist` <-> `table`
-// <-> `canvas_object` preserves `CANVAS_OBJECT_FIELDS`, while retyping to
-// `canvas` drops all 25 canvas-object fields (including old canvas-object
-// `height`) unless explicitly replaced.
 #[test]
 fn retyping_canvas_hosted_containers_preserves_or_drops_canvas_fields() {
     let mut doc = CrdtDocument::new();
@@ -612,8 +534,6 @@ fn retyping_canvas_hosted_containers_preserves_or_drops_canvas_fields() {
         label: None,
     }])
     .unwrap();
-
-    // checklist -> table keeps canvas fields.
     assert!(doc.patch_block("c1", &json!({ "type": "table" })).unwrap());
     assert_eq!(
         field_of(&doc, "c1", "x"),
@@ -623,8 +543,6 @@ fn retyping_canvas_hosted_containers_preserves_or_drops_canvas_fields() {
         field_of(&doc, "c1", "height"),
         Some(json!({ "type": "integer", "value": 180 }))
     );
-
-    // table -> canvas_object keeps canvas fields (FR-COLLAB-087).
     assert!(
         doc.patch_block("c1", &json!({ "type": "canvas_object" }))
             .unwrap()
@@ -633,16 +551,9 @@ fn retyping_canvas_hosted_containers_preserves_or_drops_canvas_fields() {
         field_of(&doc, "c1", "x"),
         Some(json!({ "type": "integer", "value": 40 }))
     );
-
-    // canvas_object -> table without re-supplying fields drops all old
-    // `canvas_object` fields in `map:fields` (FR-COLLAB-086).
     assert!(doc.patch_block("c1", &json!({ "type": "table" })).unwrap());
     assert!(field_of(&doc, "c1", "x").is_none());
     assert!(field_of(&doc, "c1", "height").is_none());
-
-    // Re-populate canvas fields on `table`, then retype `table -> canvas`:
-    // all 25 canvas-object fields (including old canvas-object `height`) drop
-    // unless replaced (FR-COLLAB-085, FR-COLLAB-087).
     doc.set_block_fields(
         "c1",
         &json!({
@@ -661,10 +572,6 @@ fn retyping_canvas_hosted_containers_preserves_or_drops_canvas_fields() {
         );
     }
 }
-
-// FR-CANVAS-120, FR-CANVAS-140: two canvases on one page keep their child
-// object blocks apart, and concurrent remove vs add/move/restyle/height resize
-// converges cleanly across replicas.
 #[test]
 fn two_canvases_stay_isolated_and_concurrent_remove_converges() {
     let (mut left, mut right) = synced_pair(&json!([
@@ -693,9 +600,6 @@ fn two_canvases_stay_isolated_and_concurrent_remove_converges() {
     ])
     .unwrap();
     sync(&mut left, &mut right);
-
-    // Left removes a1 from cv1 and resizes cv2; right adds a3 to cv1, edits a2,
-    // and resizes cv1.
     assert_eq!(left.remove_block_trees(&["a1".into()]).unwrap(), 1);
     left.set_block_fields("cv2", &json!({ "height": 640 }))
         .unwrap();
@@ -732,10 +636,6 @@ fn two_canvases_stay_isolated_and_concurrent_remove_converges() {
         assert!(replica.block("a1").unwrap().is_none());
     }
 }
-
-// FR-CANVAS-181, FR-CANVAS-182, FR-CANVAS-234: automations targeting a
-// canvas-hosted `table` or `checklist` trigger and write cleanly while
-// preserving the container block's `parent` and canvas fields in `map:fields`.
 #[test]
 fn canvas_hosted_checklist_runs_automations_preserving_parent_and_canvas_fields() {
     const PAGE: &str = "0190a000-0000-7000-8000-00000000a501";
@@ -837,12 +737,8 @@ fn canvas_hosted_checklist_runs_automations_preserving_parent_and_canvas_fields(
         doc.get_properties().unwrap()["Hits"],
         json!({ "type": "integer", "value": 1 })
     );
-
-    // Canvas-hosted checklist is also visible to `read_entries_view`.
     let view = doc.read_entries_view();
     assert_eq!(view.get(CHECKLIST).map(Vec::len), Some(1));
-
-    // Parent and canvas fields on both canvas-hosted containers stay intact.
     let table = doc.block(TABLE).unwrap().unwrap();
     assert_eq!(table["parent"], json!(CANVAS));
     assert_eq!(table["x"], json!({ "type": "integer", "value": 90 }));

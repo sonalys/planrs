@@ -68,14 +68,6 @@ import { sameValue } from '@/lib/utils/equality'
 import { type MapLinkEditor, mapLinkState } from './mapLinks.svelte'
 import { requestMapSelection } from './mapViewport'
 
-/**
- * Canvas-style map block store (`FR-MAP`, DR-0104).
- *
- * Each pin or pin-to-pin link lives as a child `map_object` block inside its
- * owning `map` block, with all fields stored individually in `map:fields`
- * (`FR-COLLAB-092`) and optional `height` on the `map` block (`FR-COLLAB-091`).
- */
-
 export const MAP_STYLE_KEY = 'mapStyle'
 
 class MapState {
@@ -114,13 +106,11 @@ function hasMapSection(sectionId: string): boolean {
   return findPageSection(sectionId)?.type === 'map'
 }
 
-/** Child `map_object` blocks inside `sectionId`, in `list:display-order`. */
 export function mapBlocks(sectionId: string): CoreBlock[] {
   const children = pageDocumentState.snapshot.inside?.[sectionId] ?? []
   return children.filter(isMapObjectBlock)
 }
 
-/** Locate a `map_object` block belonging to any `map` block on the open page. */
 export function findOpenMapObject(
   objectId: MapObjectId,
 ): { sectionId: string; block: CoreBlock } | null {
@@ -134,11 +124,6 @@ export function findOpenMapObject(
   return null
 }
 
-/**
- * FR-MAP-031: external documents (excluding the currently open page, which
- * reads directly from `pagePropertiesState`) referenced by any `map_object`
- * property link on the open page. Wired into `syncTableData()`.
- */
 export function mapDocumentIds(): DocumentId[] {
   const pageId = routingState.selectedId
   const ids: DocumentId[] = []
@@ -180,9 +165,6 @@ function linkTargetFor(
     : undefined
 }
 
-/**
- * FR-MAP-003, FR-MAP-031: resolve all pins and links inside `section`.
- */
 export function mapObjects(
   section: PageSectionEntry,
   canWrite = accessState.pageCanWrite,
@@ -192,10 +174,6 @@ export function mapObjects(
   )
 }
 
-/**
- * FR-MAP-034: snapshot a `map` block's height and ordered `map_object` child
- * blocks for clipboard copy/paste.
- */
 export function mapClipboardConfig(sectionId: string): MapClipboardConfig {
   const section = findPageSection(sectionId)
   const objects: MapClipboardObject[] = mapBlocks(sectionId).map((block) => {
@@ -241,7 +219,9 @@ export function writeMapBlockFields(
       ]),
     ),
   }))
-  return writePageBlocks((page, made) => made(setBlocksFields(page, normalized)))
+  return writePageBlocks((page, made) =>
+    made(setBlocksFields(page, normalized)),
+  )
 }
 
 async function writeCurrentPageProperty(
@@ -389,10 +369,7 @@ function detachMapObjects(
     ),
   )
   if (!removed) return []
-  if (
-    mapLinkState.editor?.objectId &&
-    gone.has(mapLinkState.editor.objectId)
-  ) {
+  if (mapLinkState.editor?.objectId && gone.has(mapLinkState.editor.objectId)) {
     mapLinkState.editor = null
   }
   return entries
@@ -422,10 +399,6 @@ function attachMapObjects(
   })
 }
 
-/**
- * FR-MAP-027, FR-MAP-029, FR-MAP-033: add `map_object` blocks inside `sectionId`
- * in one atomic page CRDT update with single-step undo/redo.
- */
 export async function createMapObjectBlocks(
   sectionId: string,
   list: ReadonlyArray<Record<string, unknown>>,
@@ -496,11 +469,6 @@ export async function createMapLink(
   return id ?? null
 }
 
-/**
- * FR-MAP-005, FR-MAP-028, FR-MAP-029, FR-MAP-031, FR-MAP-033: apply edits to
- * one or more map objects atomically. Own fields go into `map:fields` in one
- * update; linked writable properties write through to their target document.
- */
 export async function applyMapChanges(
   changes: readonly MapChange[],
 ): Promise<void> {
@@ -577,7 +545,12 @@ export async function applyMapChanges(
       if (value === undefined) continue
       const link = mapPropertyLink(own[property])
       if (!link) {
-        putOwn(change.id, property, mapStoredValue(property, value), own[property])
+        putOwn(
+          change.id,
+          property,
+          mapStoredValue(property, value),
+          own[property],
+        )
         continue
       }
       const target = linkTargetFor(link.$ref, true)
@@ -603,7 +576,9 @@ export async function applyMapChanges(
   if (ownForwardUpdates.length === 0 && extForward.size === 0) return
 
   const wroteOwn =
-    ownForwardUpdates.length > 0 ? writeMapBlockFields(ownForwardUpdates) : false
+    ownForwardUpdates.length > 0
+      ? writeMapBlockFields(ownForwardUpdates)
+      : false
   const wroteExt =
     extForward.size > 0 ? await writeTargetProperties(extForward) : false
   if (!wroteOwn && !wroteExt) return
@@ -621,10 +596,6 @@ export async function applyMapChanges(
   })
 }
 
-/**
- * FR-MAP-029, FR-MAP-033: remove selected pins (and any links attached to
- * them) or links in one atomic update and single undo step.
- */
 export async function removeMapObjects(
   sectionId: string,
   ids: readonly MapObjectId[],
@@ -645,11 +616,6 @@ export async function removeMapObjects(
   })
 }
 
-/**
- * FR-MAP-034: duplicate selected pins (with slight offset when coordinates are
- * not linked) and any links whose both endpoints are also duplicated, remapping
- * `start`/`end` to the copies.
- */
 export async function duplicateMapObjects(
   sectionId: string,
   ids: readonly MapObjectId[],

@@ -3,17 +3,8 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { CANVAS_INKS } from './canvas'
 
-/**
- * The ink colours live in `src/styles/canvas.css` (DR-0044). These tests read
- * them from there: every named ink must have both variants in both schemes,
- * the variants must read on the sheets (FR-CANVAS-143, FR-CANVAS-147), and
- * explicit `<meta name="color-scheme">` overrides must stay in sync with them.
- */
-
-// Tests run from `web/`, as `src/test/setup.ts` assumes.
 const css = readFileSync(resolve('src/styles/canvas.css'), 'utf8')
 
-/** The `--ink-*` declarations of the first block matching `selector` after `from`. */
 function inkBlock(from: number, selector = ':root {'): Map<string, string> {
   const open = css.indexOf(selector, from)
   const close = css.indexOf('}', open)
@@ -46,7 +37,6 @@ function contrast(a: string, b: string): number {
 }
 
 describe('canvas inks', () => {
-  // FR-CANVAS-143, FR-CANVAS-144
   it('gives every ink a stroke and a background colour in both schemes, and nothing else', () => {
     const expected = CANVAS_INKS.flatMap(({ name }) => [
       `--ink-${name}-stroke`,
@@ -58,8 +48,6 @@ describe('canvas inks', () => {
       expect(dark.get(name), name).not.toBe(light.get(name))
     }
   })
-
-  // FR-CANVAS-147
   it('draws every stroke at least 3:1 against its sheet', () => {
     for (const [scheme, colours] of [
       ['light', light],
@@ -74,8 +62,6 @@ describe('canvas inks', () => {
       }
     }
   })
-
-  // FR-CANVAS-147
   it('draws the Ink stroke at least 4.5:1 against every background', () => {
     for (const [scheme, colours] of [
       ['light', light],
@@ -91,8 +77,6 @@ describe('canvas inks', () => {
       }
     }
   })
-
-  // FR-ASSISTIVE-016
   it('keeps light-dark() and meta color-scheme overrides in sync with both ink palettes', () => {
     const supportsStart = css.indexOf(
       '@supports (color: light-dark(white, black))',

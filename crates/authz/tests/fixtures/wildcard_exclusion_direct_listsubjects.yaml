@@ -1,7 +1,3 @@
-# The direct list_subjects strategy's version of
-# wildcard_exclusion_concrete_listsubjects: a wildcard grant narrowed by an
-# exclusion must still list the users it covers. Found by
-# TestOpenFGA_GeneratedNested.
 tests:
   - name: wildcard_exclusion_direct_listsubjects
     stages:

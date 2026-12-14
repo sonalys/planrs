@@ -1,20 +1,3 @@
-# Regression: an excluded relation reached through an alias or union must
-# keep its exclusion on every grant path it owns: direct tuples, usersets,
-# wildcards, tuple-to-userset, mixed unions, parent-side exclusions, userset
-# subjects whose source relation has an exclusion, and intersections.
-#
-# Check: relation closure flattened past r_mixed and folder.freader, so
-# blocked writers/viewers were allowed a_mixed, u_mixed and a_via_parent.
-# Lists: closure userset/TTU patterns were inherited from excluded closure
-# relations without their exclusion, so list_objects returned document:1 to
-# mallory via group#member, and list_subjects returned mallory.
-#
-# mallory holds every grant alice holds but is blocked on each path, so every
-# a_*/u_* relation must allow alice and deny mallory for check, listObjects
-# and listUsers.
-#
-# Test names are prefixed with "authz/" by the loader.
-
 tests:
   - name: exclusion_boundary_grant_paths
     stages:
@@ -131,25 +114,29 @@ tests:
             tuple: { user: user:alice, relation: a_direct, object: document:1 }
             expectation: true
           - name: mallory_a_direct
-            tuple: { user: user:mallory, relation: a_direct, object: document:1 }
+            tuple:
+              { user: user:mallory, relation: a_direct, object: document:1 }
             expectation: false
           - name: alice_u_direct
             tuple: { user: user:alice, relation: u_direct, object: document:1 }
             expectation: true
           - name: mallory_u_direct
-            tuple: { user: user:mallory, relation: u_direct, object: document:1 }
+            tuple:
+              { user: user:mallory, relation: u_direct, object: document:1 }
             expectation: false
           - name: alice_a_userset
             tuple: { user: user:alice, relation: a_userset, object: document:1 }
             expectation: true
           - name: mallory_a_userset
-            tuple: { user: user:mallory, relation: a_userset, object: document:1 }
+            tuple:
+              { user: user:mallory, relation: a_userset, object: document:1 }
             expectation: false
           - name: alice_u_userset
             tuple: { user: user:alice, relation: u_userset, object: document:1 }
             expectation: true
           - name: mallory_u_userset
-            tuple: { user: user:mallory, relation: u_userset, object: document:1 }
+            tuple:
+              { user: user:mallory, relation: u_userset, object: document:1 }
             expectation: false
           - name: alice_a_ttu
             tuple: { user: user:alice, relation: a_ttu, object: document:1 }
@@ -176,10 +163,12 @@ tests:
             tuple: { user: user:mallory, relation: u_mixed, object: document:1 }
             expectation: false
           - name: alice_a_via_parent
-            tuple: { user: user:alice, relation: a_via_parent, object: document:1 }
+            tuple:
+              { user: user:alice, relation: a_via_parent, object: document:1 }
             expectation: true
           - name: mallory_a_via_parent
-            tuple: { user: user:mallory, relation: a_via_parent, object: document:1 }
+            tuple:
+              { user: user:mallory, relation: a_via_parent, object: document:1 }
             expectation: false
           - name: alice_a_ug
             tuple: { user: user:alice, relation: a_ug, object: document:1 }
@@ -255,10 +244,12 @@ tests:
             request: { user: user:mallory, type: document, relation: u_mixed }
             expectation: []
           - name: alice_lists_a_via_parent
-            request: { user: user:alice, type: document, relation: a_via_parent }
+            request:
+              { user: user:alice, type: document, relation: a_via_parent }
             expectation: [document:1]
           - name: mallory_lists_a_via_parent
-            request: { user: user:mallory, type: document, relation: a_via_parent }
+            request:
+              { user: user:mallory, type: document, relation: a_via_parent }
             expectation: []
           - name: alice_lists_a_ug
             request: { user: user:alice, type: document, relation: a_ug }

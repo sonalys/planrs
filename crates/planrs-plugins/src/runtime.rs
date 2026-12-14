@@ -1,15 +1,3 @@
-//! The sandbox (DR-0072, DR-0093, FR-PLUGIN-021, FR-PLUGIN-050–057,
-//! FR-PLUGIN-061, FR-PLUGIN-090–095, NFR-PLUGIN-001, NFR-PLUGIN-003).
-//!
-//! One [`Runtime`] per server: a Wasmtime engine with epoch interruption,
-//! a thread that advances its epoch, and a limit on how many on-demand calls
-//! run at once. [`Runtime::load`] turns an installation into a [`Loaded`]
-//! plugin, step by step, naming the step that failed. [`Loaded::call`] runs
-//! one function in a fresh instance, and [`Loaded::run_background`] runs the
-//! installation's single persistent `background.run` activity in a dedicated
-//! long-lived sandboxed instance. Nothing a plugin does fails more than its
-//! own call or background activity.
-
 mod host;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,60 +30,32 @@ use crate::manifest::{
 use crate::shape::Signature;
 use crate::transport::{NoNetwork, Transport};
 use crate::value;
-
-/// How often the engine's epoch advances; a call's or background turn's time
-/// is checked this often while it runs.
 const EPOCH_TICK: Duration = Duration::from_millis(10);
-/// The most on-demand plugin calls run at once on a server (FR-PLUGIN-055).
 pub const MAX_CONCURRENT_CALLS: usize = 8;
-/// Maximum time a plugin's `validation.validate-settings` hook may take
-/// (`FR-PLUGIN-035`).
 pub const VALIDATION_TIMEOUT: Duration = Duration::from_secs(5);
-/// The longest loading an installation may take (FR-PLUGIN-021).
 pub const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
-/// Why a load that panicked failed (FR-PLUGIN-021).
 pub const STOPPED_WHILE_LOADING: &str = "The plugin stopped unexpectedly while loading.";
-/// The most bytes a plugin may hand the server at once (NFR-PLUGIN-001):
-/// the arguments of one host call (`http.send`'s headers and body, a
-/// `storage.set`, or a trigger payload) or the answer of the function called.
 pub const HOSTCALL_FUEL: usize = 4 * 1024 * 1024;
-/// Default per-request HTTP timeout in milliseconds (`FR-PLUGIN-103`).
 pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 5_000;
-/// Default rolling HTTP request limit per minute for a background activity
-/// (`FR-PLUGIN-092`).
 pub const DEFAULT_BACKGROUND_REQUESTS_PER_MINUTE: u32 = 30;
-/// Default rolling trigger event limit per minute for a background activity
-/// (`FR-PLUGIN-092`).
 pub const DEFAULT_BACKGROUND_EVENTS_PER_MINUTE: u32 = 30;
-/// Maximum rolling HTTP request limit per minute for a background activity
-/// (`FR-PLUGIN-092`, `FR-PLUGIN-103`).
 pub const MAX_BACKGROUND_REQUESTS_PER_MINUTE: u32 = 300;
-/// Maximum rolling trigger event limit per minute for a background activity
-/// (`FR-PLUGIN-092`, `FR-PLUGIN-103`).
 pub const MAX_BACKGROUND_EVENTS_PER_MINUTE: u32 = 300;
-/// Default minimum cooperative sleep interval in production (`NFR-PLUGIN-003`).
 pub const DEFAULT_MIN_BACKGROUND_SLEEP: Duration = Duration::from_millis(100);
 
 fn default_request_timeout_ms() -> u64 {
     DEFAULT_REQUEST_TIMEOUT_MS
 }
-
-/// An installation's sandbox limits (FR-PLUGIN-052–056, FR-PLUGIN-092, FR-PLUGIN-103).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
     pub memory_mib: u32,
     pub call_timeout_ms: u64,
-    /// Per-request outbound HTTP timeout in milliseconds (`FR-PLUGIN-103`).
     #[serde(default = "default_request_timeout_ms")]
     pub request_timeout_ms: u64,
     pub requests_per_call: u32,
     pub storage_bytes: u64,
-    /// Whether the administrator allows this installation to run its declared
-    /// persistent background activity (`FR-PLUGIN-092`).
     pub background_allowed: bool,
-    /// Rolling HTTP requests per minute allowed inside the background activity.
     pub background_requests_per_minute: u32,
-    /// Rolling trigger events per minute allowed from the background activity.
     pub background_events_per_minute: u32,
 }
 
@@ -115,7 +75,6 @@ impl Default for Limits {
 }
 
 impl Limits {
-    /// The least an administrator may set (`FR-PLUGIN-103`).
     pub const MIN: Self = Self {
         memory_mib: 1,
         call_timeout_ms: 100,
@@ -126,8 +85,6 @@ impl Limits {
         background_requests_per_minute: 0,
         background_events_per_minute: 0,
     };
-
-    /// The most an administrator may set (`FR-PLUGIN-103`).
     pub const MAX: Self = Self {
         memory_mib: 256,
         call_timeout_ms: 60_000,
@@ -138,8 +95,6 @@ impl Limits {
         background_requests_per_minute: MAX_BACKGROUND_REQUESTS_PER_MINUTE,
         background_events_per_minute: MAX_BACKGROUND_EVENTS_PER_MINUTE,
     };
-
-    /// Each limit within what the server allows (`Limits::MIN`..=`Limits::MAX`).
     #[must_use]
     pub fn clamped(self) -> Self {
         Self {
@@ -169,9 +124,6 @@ impl Limits {
             ),
         }
     }
-
-    /// The limits a manifest asks for, the defaults where it asks for none,
-    /// clamped.
     pub fn from_request(request: &SandboxRequest) -> Self {
         let defaults = Self::default();
         let bg = request.background.as_ref();
@@ -204,30 +156,17 @@ impl Limits {
         Duration::from_millis(self.request_timeout_ms)
     }
 }
-
-/// The step of loading that failed (FR-PLUGIN-021).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LoadStep {
-    /// The file is missing, or its SHA-256 is not the installation's.
     File,
-    /// The manifest is missing or unreadable, or needs another host.
     Manifest,
-    /// A function's or trigger's types do not map, or the exports are not a
-    /// plugin's.
     Types,
-    /// The settings do not fit the manifest.
     Settings,
-    /// A secret cannot be decrypted (the server decrypts before loading),
-    /// or is not one of the manifest's.
     Secrets,
-    /// Wasmtime cannot compile the component.
     Compile,
-    /// The component imports something the host does not provide.
     Link,
-    /// Instantiating it failed.
     Start,
-    /// Loading took longer than [`LOAD_TIMEOUT`].
     Timeout,
 }
 
@@ -252,17 +191,12 @@ impl fmt::Display for LoadStep {
         formatter.write_str(self.as_str())
     }
 }
-
-/// Why an installation did not load: the step and the reason, with its
-/// secrets replaced.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{step}: {message}")]
 pub struct LoadError {
     pub step: LoadStep,
     pub message: String,
 }
-
-/// Why the runtime could not start.
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
     #[error("the WebAssembly engine cannot start: {0}")]
@@ -270,44 +204,28 @@ pub enum RuntimeError {
     #[error("the epoch thread cannot start: {0}")]
     Thread(#[from] std::io::Error),
 }
-
-/// An installation to load.
 #[derive(Debug, Clone)]
 pub struct LoadSpec {
     pub installation_id: String,
     pub revision: i64,
-    /// The plugin file.
     pub bytes: Arc<[u8]>,
-    /// The SHA-256 the installation recorded, checked when given.
     pub sha256: Option<String>,
-    /// The settings (not the secrets), as saved; defaults are applied.
     pub settings: Map<String, Value>,
-    /// The secrets, decrypted, by key.
     pub secrets: BTreeMap<String, String>,
     pub grants: Vec<Grant>,
     pub limits: Limits,
 }
-
-/// What a call is given besides its arguments.
 #[derive(Clone)]
 pub struct CallContext {
-    /// The installation's store as it is now.
     pub storage: BTreeMap<String, Vec<u8>>,
-    /// Where its web requests go.
     pub transport: Arc<dyn Transport>,
 }
-
-/// Who wrote a log line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LogSource {
-    /// The plugin: `log`, standard output and error.
     Plugin,
-    /// The server, about the plugin.
     Host,
 }
-
-/// How much a log line matters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LogLevel {
@@ -316,57 +234,31 @@ pub enum LogLevel {
     Warn,
     Error,
 }
-
-/// One line of an installation's log, its secrets already replaced.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogLine {
     pub level: LogLevel,
     pub source: LogSource,
     pub message: String,
 }
-
-/// How a call ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallOutcome {
-    /// Its value as JSON, or why it failed (secrets replaced).
     pub answer: Result<Value, String>,
-    /// Its log lines, capped (FR-PLUGIN-061).
     pub logs: Vec<LogLine>,
-    /// The whole new store, when the call succeeded and changed it
-    /// (FR-PLUGIN-057).
     pub storage: Option<BTreeMap<String, Vec<u8>>>,
     pub duration: Duration,
-    /// The web requests it tried to send.
     pub requests: u32,
 }
-
-/// One deduplicated active trigger subscription given to a plugin's persistent
-/// background activity via `planrs:plugin/background.subscriptions`
-/// (`DR-0093`, `FR-PLUGIN-099`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TriggerSubscription {
-    /// Automation trigger name (`snake_case`, e.g. `health_changed`).
     pub trigger: String,
-    /// Canonical JSON object mapping each trigger input parameter (`snake_case`)
-    /// to its evaluated value (e.g. `{"target":"https://example.com"}`).
     pub inputs_json: String,
 }
-
-/// One typed trigger event emitted by a plugin's persistent background
-/// activity (`DR-0093`, `FR-PLUGIN-090`, `FR-PLUGIN-095`, `FR-PLUGIN-099`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmittedTrigger {
-    /// Automation trigger name (`snake_case`, e.g. `health_changed`).
     pub trigger: String,
-    /// Canonical JSON object of the trigger's declared input parameters
-    /// (`"{}"` for 0-input triggers).
     pub inputs_json: String,
-    /// Typed record payload as JSON (`snake_case` keys).
     pub payload: Value,
 }
-
-/// Live async host bridge given to a running persistent background activity
-/// (`FR-PLUGIN-095`, `FR-PLUGIN-099`).
 #[async_trait::async_trait]
 pub trait BackgroundHost: Send + Sync {
     async fn storage_get(&self, key: &str) -> Option<Vec<u8>>;
@@ -375,26 +267,16 @@ pub trait BackgroundHost: Send + Sync {
     async fn storage_keys(&self) -> Vec<String>;
     async fn log_line(&self, line: LogLine);
     async fn emit_trigger(&self, event: EmittedTrigger);
-    /// Returns the deduplicated active trigger subscriptions for this
-    /// installation across enabled automations (`FR-PLUGIN-099`).
     async fn subscriptions(&self) -> Vec<TriggerSubscription> {
         Vec::new()
     }
 }
-
-/// How a persistent background activity run ended (`FR-PLUGIN-096`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackgroundExit {
-    /// Exited cleanly after the host requested shutdown.
     Stopped,
-    /// Returned `Ok(())` on its own before shutdown was requested.
     Completed,
-    /// Returned `Err(msg)` or trapped (memory, CPU turn timeout, panic);
-    /// secrets already redacted.
     Failed(String),
 }
-
-/// The server's plugin runtime.
 pub struct Runtime {
     engine: Engine,
     permits: Arc<Semaphore>,
@@ -407,16 +289,12 @@ impl fmt::Debug for Runtime {
 }
 
 impl Runtime {
-    /// Starts the engine and its epoch thread.
     pub fn new() -> Result<Self, RuntimeError> {
         let mut config = Config::new();
         config.epoch_interruption(true);
         config.wasm_component_model(true);
         let engine =
             Engine::new(&config).map_err(|error| RuntimeError::Engine(error.to_string()))?;
-
-        // The thread ends once the engine and everything compiled with it
-        // are dropped.
         let weak = engine.weak();
         std::thread::Builder::new()
             .name("planrs-plugin-epoch".to_owned())
@@ -447,11 +325,6 @@ impl Runtime {
         add_triggers_to_linker(&mut linker, &inspected.trigger_signatures).map_err(fail)?;
         Ok(linker)
     }
-
-    /// Loads an installation (FR-PLUGIN-021): checks the file, reads its
-    /// manifest and types, checks its settings and secrets, compiles,
-    /// links, and instantiates it once without calling anything, all within
-    /// [`LOAD_TIMEOUT`].
     pub async fn load(&self, spec: LoadSpec) -> Result<Loaded, LoadError> {
         let secrets = secret_values(&spec.secrets);
         let steps = AssertUnwindSafe(self.load_steps(spec))
@@ -621,11 +494,6 @@ impl Runtime {
         }
         Ok(loaded)
     }
-
-    /// Validates candidate settings and secrets against a component's optional
-    /// `planrs:plugin/validation@0.1.0` export in a pure, offline, read-only
-    /// sandbox (`FR-PLUGIN-035`). Returns an empty list immediately without
-    /// compiling when the component does not export `validation`.
     pub async fn validate_settings(
         &self,
         bytes: Vec<u8>,
@@ -684,8 +552,6 @@ impl Runtime {
         .await
     }
 }
-
-/// A load that panicked at `step`.
 fn stopped(step: LoadStep) -> LoadError {
     LoadError {
         step,
@@ -710,9 +576,6 @@ fn join_problems(problems: &[SettingProblem]) -> String {
 fn secret_values(secrets: &BTreeMap<String, String>) -> Arc<[String]> {
     secrets.values().cloned().collect()
 }
-
-/// What `config.get` gives for each setting, defaults included; a secret
-/// reads as text.
 fn config_values(
     manifest: &Manifest,
     settings: &Map<String, Value>,
@@ -756,20 +619,13 @@ fn config_values(
     }
     values
 }
-
-/// An installation ready to be called (and optionally run its single
-/// persistent background activity).
 pub struct Loaded {
     installation_id: String,
     revision: i64,
     inspected: Inspected,
     pre: InstancePre<CallState>,
-    /// The functions by automation name.
     exports: BTreeMap<String, (Signature, ComponentExportIndex)>,
-    /// The single exported `background.run` entrypoint, if declared.
     background_export: Option<ComponentExportIndex>,
-    /// The optional exported `planrs:plugin/validation.validate-settings`
-    /// entrypoint (`FR-PLUGIN-035`).
     validation_export: Option<ComponentExportIndex>,
     config: Arc<ConfigValues>,
     secrets: Arc<[String]>,
@@ -790,8 +646,6 @@ impl fmt::Debug for Loaded {
             .finish_non_exhaustive()
     }
 }
-
-/// How a run in a store ended, before its answer is read.
 enum Ended {
     Returned(Vec<Val>),
     Failed(wasmtime::Error),
@@ -805,25 +659,15 @@ impl Loaded {
     pub fn revision(&self) -> i64 {
         self.revision
     }
-
-    /// The file's SHA-256, manifest, typed functions, and typed triggers.
     pub fn inspected(&self) -> &Inspected {
         &self.inspected
     }
-
-    /// Whether this loaded plugin exports a persistent background activity.
     pub const fn has_background(&self) -> bool {
         self.background_export.is_some()
     }
-
-    /// Whether this loaded plugin exports `planrs:plugin/validation@0.1.0`.
     pub const fn has_validation(&self) -> bool {
         self.validation_export.is_some()
     }
-
-    /// Validates candidate settings and secrets using this installation's
-    /// already-compiled component in a pure, offline, read-only sandbox
-    /// (`FR-PLUGIN-035`).
     pub async fn validate_settings(
         &self,
         settings: &Map<String, Value>,
@@ -852,8 +696,6 @@ impl Loaded {
     pub fn grants(&self) -> &[Grant] {
         &self.grants
     }
-
-    /// A store for one ephemeral call.
     fn store(
         &self,
         storage: BTreeMap<String, Vec<u8>>,
@@ -895,9 +737,6 @@ impl Loaded {
         });
         store
     }
-
-    /// A store for the single persistent background activity (`FR-PLUGIN-095`,
-    /// `NFR-PLUGIN-003`).
     fn background_store(
         &self,
         transport: Arc<dyn Transport>,
@@ -968,9 +807,6 @@ impl Loaded {
         });
         store
     }
-
-    /// Instantiates the plugin once without calling anything (the load's
-    /// `start` step).
     async fn start(&self) -> Result<(), String> {
         let deadline = Instant::now() + self.limits.call_timeout();
         let record = Arc::new(Mutex::new(CallRecord {
@@ -997,10 +833,6 @@ impl Loaded {
             Err(_) => Err(self.timed_out()),
         }
     }
-
-    /// Runs the plugin's single persistent background activity (`background.run`)
-    /// until `stop` becomes `true`, the plugin returns, or it traps
-    /// (`FR-PLUGIN-094`, `FR-PLUGIN-095`, `NFR-PLUGIN-001`, `NFR-PLUGIN-003`).
     pub async fn run_background(
         &self,
         transport: Arc<dyn Transport>,
@@ -1052,7 +884,6 @@ impl Loaded {
                     return;
                 }
             }
-            // Sender dropped: stop the activity cleanly.
             stop_flag_watch.store(true, Ordering::Relaxed);
         });
 
@@ -1114,10 +945,6 @@ impl Loaded {
             }
         }
     }
-
-    /// Calls the function `function` (its automation name) with `args`
-    /// (FR-PLUGIN-050–057). Never panics and never fails the server: every
-    /// trap, limit, or timeout is the call's error (NFR-PLUGIN-001).
     pub async fn call(&self, function: &str, args: Vec<Value>, ctx: CallContext) -> CallOutcome {
         let started = Instant::now();
         let deadline = started + self.limits.call_timeout();
@@ -1224,8 +1051,6 @@ impl Loaded {
             self.limits.call_timeout_ms
         )
     }
-
-    /// Why a run failed, as a writer reads it.
     fn failure(&self, error: &wasmtime::Error, memory_exceeded: bool) -> String {
         if memory_exceeded {
             return format!(
@@ -1243,8 +1068,6 @@ impl Loaded {
             None => format!("The plugin failed: {error}."),
         }
     }
-
-    /// Why a background activity run failed.
     fn background_failure(&self, error: &wasmtime::Error, memory_exceeded: bool) -> String {
         if memory_exceeded {
             return format!(
@@ -1266,11 +1089,6 @@ impl Loaded {
         }
     }
 }
-
-/// Executes `planrs:plugin/validation.validate-settings` in an offline,
-/// read-only sandbox (`FR-PLUGIN-035`, `FR-PLUGIN-034`, `NFR-PLUGIN-001`):
-/// no network grants, no persisted storage writes, no background/trigger
-/// hostcalls, bounded memory and timeout, and secret-redacted messages.
 async fn run_validation_call(
     pre: &InstancePre<CallState>,
     index: ComponentExportIndex,
@@ -1399,9 +1217,6 @@ async fn run_validation_call(
         )),
     }
 }
-
-/// Builds a locked-down WASI context (no args, env, directories, or sockets;
-/// empty stdin; stdout/stderr captured; `FR-PLUGIN-051`).
 fn locked_wasi(stdout: &Captured, stderr: &Captured) -> WasiCtx {
     WasiCtx::builder()
         .stdout(stdout.clone())

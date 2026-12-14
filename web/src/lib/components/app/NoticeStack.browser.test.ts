@@ -14,12 +14,6 @@ import {
 } from '@/lib/app/core/notices.svelte'
 import NoticeStackHarness from '@/test/NoticeStackHarness.svelte'
 
-/*
- * Requirements: FR-NOTICE in NoticeStack.spec.md, the parts only a real
- * browser can show: the popover surface, the tone colours, wrapping on a
- * narrow window, the top layer, the motion, and the countdown ring.
- */
-
 function devtools(): {
   send: (method: string, params?: object) => Promise<unknown>
 } {
@@ -34,7 +28,6 @@ async function noticeItems(count: number): Promise<HTMLElement[]> {
   return within(region).getAllByRole('listitem')
 }
 
-/** The notices on screen now, without the ones leaving. */
 function noticeItemsNow(): HTMLElement[] {
   return [
     ...document.querySelectorAll<HTMLElement>(
@@ -43,7 +36,6 @@ function noticeItemsNow(): HTMLElement[] {
   ]
 }
 
-/** The notices once their entry transitions have finished. */
 async function settledItems(count: number): Promise<HTMLElement[]> {
   const items = await noticeItems(count)
   await Promise.all(
@@ -57,7 +49,6 @@ async function settledItems(count: number): Promise<HTMLElement[]> {
   return items
 }
 
-/** An element styled like the app's menus and popovers. */
 function popoverProbe(): HTMLElement {
   const probe = document.createElement('div')
   probe.className = 'context-menu'
@@ -75,7 +66,6 @@ afterEach(async () => {
 })
 
 describe('NoticeStack in a browser', () => {
-  // FR-NOTICE-004, FR-NOTICE-005, FR-NOTICE-007
   it('draws notices on the popover surface above the page', async () => {
     await page.viewport(1024, 768)
     render(NoticeStackHarness)
@@ -108,19 +98,15 @@ describe('NoticeStack in a browser', () => {
 
     const stack = screen.getByRole('region', { name: 'Notifications' })
     expect(stack.matches(':popover-open')).toBe(true)
-    // The bottom right corner.
     const box = stack.getBoundingClientRect()
     expect(document.documentElement.clientWidth - box.right).toBe(20)
     expect(window.innerHeight - box.bottom).toBe(20)
     expect(box.width).toBe(380)
-    // Newest at the bottom.
     expect(error.getBoundingClientRect().top).toBeGreaterThan(
       success.getBoundingClientRect().top,
     )
     probe.remove()
   })
-
-  // FR-NOTICE-006
   it('wraps a long message on a narrow window', async () => {
     await page.viewport(320, 640)
     render(NoticeStackHarness)
@@ -134,8 +120,6 @@ describe('NoticeStack in a browser', () => {
     expect(message.scrollWidth).toBeLessThanOrEqual(message.clientWidth)
     expect(message.getBoundingClientRect().height).toBeGreaterThan(40)
   })
-
-  // FR-NOTICE-008
   it('pops in and out, and the stack opens and closes its room', async () => {
     await page.viewport(1024, 768)
     render(NoticeStackHarness)
@@ -163,8 +147,6 @@ describe('NoticeStack in a browser', () => {
     )
     await waitFor(() => expect(entering.isConnected).toBe(false))
   })
-
-  // FR-NOTICE-008
   it('only fades with reduced motion', async () => {
     await page.viewport(1024, 768)
     await devtools().send('Emulation.setEmulatedMedia', {
@@ -180,8 +162,6 @@ describe('NoticeStack in a browser', () => {
         .map((animation) => (animation as CSSTransition).transitionProperty),
     ).toEqual(['opacity'])
   })
-
-  // FR-NOTICE-013
   it('empties the ring as time runs out and stops it while held', async () => {
     await page.viewport(1024, 768)
     render(NoticeStackHarness)
@@ -205,8 +185,6 @@ describe('NoticeStack in a browser', () => {
     releaseNotices()
     await waitFor(() => expect(countdown.playState).toBe('running'))
   })
-
-  // FR-NOTICE-018
   it('keeps focus on a notice a repeat moves to the bottom', async () => {
     await page.viewport(1024, 768)
     render(NoticeStackHarness)
@@ -222,8 +200,6 @@ describe('NoticeStack in a browser', () => {
     expect(moved).toBe(warning)
     await waitFor(() => expect(document.activeElement).toBe(button))
   })
-
-  // FR-NOTICE-011
   it('lets the timers run after a click on Dismiss once the pointer leaves', async () => {
     await page.viewport(1024, 768)
     render(NoticeStackHarness)

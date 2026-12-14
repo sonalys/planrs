@@ -7,13 +7,6 @@ import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import { canvasObjectId, documentId, trySectionId } from '@/lib/models/ids'
 import type { PageSectionEntry, ViewTarget } from '@/lib/models/types'
 
-/*
- * Requirements: arrow keys move through the page one section at a time, in
- * both directions, across every section boundary. The caret column follows the
- * move instead of snapping to the start of the next entry, and crossing a flow
- * boundary never leaves the editor's gap cursor (the black horizontal line).
- */
-
 const textA = '0190a000-0000-7000-8000-000000000801'
 const headingB = '0190a000-0000-7000-8000-000000000802'
 const checklist = '0190a000-0000-7000-8000-000000000803'
@@ -99,7 +92,6 @@ function caretPosition(): CaretPosition {
 }
 
 describe('PageSections arrow navigation', () => {
-  // FR-EDITOR-007, FR-EDITOR-009
   it('moves one section per arrow press and keeps the caret column', async () => {
     render(PageSectionsHarness, {
       sections,
@@ -107,8 +99,6 @@ describe('PageSections arrow navigation', () => {
       checklistItems: items,
       checklistSupported: true,
     })
-
-    // One page root holds every section; the checklist is an opaque widget.
     const flows = await waitFor(() => {
       const editors = [
         ...document.querySelectorAll<HTMLElement>('[data-flow-editor]'),
@@ -245,8 +235,6 @@ describe('PageSections arrow navigation', () => {
     expect(checklistRect.top).toBeGreaterThan(lastRect.bottom)
 
     const x = lastRect.left + 40
-    // Blank space below the last heading but still inside the flow editor.
-    // The gap cursor used to appear on mousedown, before the mouse came up.
     await userEvent.pointer([
       {
         target: document.body,
@@ -259,10 +247,6 @@ describe('PageSections arrow navigation', () => {
     )
     await userEvent.pointer([{ keys: '[/MouseLeft]' }])
     expect(caretPosition().sectionId).toBe(headingB)
-
-    // The visible gap between the flow run and the checklist. A click here
-    // belongs to the nearest flow edge; it must not fall into the widget's
-    // first entry or the next section.
     await userEvent.pointer([
       {
         target: document.body,
@@ -288,12 +272,14 @@ describe('PageSections caret after a canvas or an image', () => {
   const image = '0190a000-0000-7000-8000-000000000c04'
   const afterImage = '0190a000-0000-7000-8000-000000000c05'
 
-  /** A text block after a canvas and one after an image. */
   function setup(after: { canvas: string; image: string }) {
     const onRemoveEmptyTextSection = vi.fn()
     const { container } = render(PageSectionsHarness, {
       sections: [
-        section(textBefore, { type: 'text', value: '<p>before the blocks</p>' }),
+        section(textBefore, {
+          type: 'text',
+          value: '<p>before the blocks</p>',
+        }),
         section(canvas, { type: 'canvas' }),
         section(afterCanvas, { type: 'text', value: after.canvas }),
         section(image, {
@@ -333,8 +319,6 @@ describe('PageSections caret after a canvas or an image', () => {
     if (!found) throw new Error(`caret after ${id} missing`)
     return found
   }
-
-  // FR-SECTION-026
   it('steps from the start of the text after a canvas or an image to the caret after it', async () => {
     const { container } = setup({
       canvas: '<p>after the canvas</p>',
@@ -354,13 +338,10 @@ describe('PageSections caret after a canvas or an image', () => {
             caretAfter(block),
           ),
         )
-        // The key moved the caret and changed no text.
         expect(line.textContent).toBe(words)
       }
     }
   })
-
-  // FR-SECTION-027
   it('removes an empty text block after a canvas or an image and puts the caret after the block', async () => {
     const { container, onRemoveEmptyTextSection } = setup({
       canvas: '',
@@ -416,7 +397,6 @@ describe('PageSections caret moves around a real canvas', () => {
     group: null,
   }
 
-  /** A real canvas (or canvas view) between two paragraphs, or the page's last block. */
   async function setup(
     options: {
       last?: boolean
@@ -442,7 +422,12 @@ describe('PageSections caret moves around a real canvas', () => {
         middle,
         ...(options.last
           ? []
-          : [section(after, { type: 'text', value: '<p>after the canvas</p>' })]),
+          : [
+              section(after, {
+                type: 'text',
+                value: '<p>after the canvas</p>',
+              }),
+            ]),
       ],
       newSectionAfterKey: null,
       pageCanWrite: options.pageCanWrite ?? true,
@@ -458,7 +443,6 @@ describe('PageSections caret moves around a real canvas', () => {
         : undefined,
       onAddSectionAfter,
     })
-    // Margins beside the text column, as the app's page has.
     container.style.padding = '40px 30px'
     const surface = await waitFor(() => {
       const found = container.querySelector<HTMLElement>(
@@ -472,10 +456,19 @@ describe('PageSections caret moves around a real canvas', () => {
     if (!root || !world) throw new Error('canvas root/world missing')
     await waitFor(() =>
       expect(
-        container.querySelector(`[data-flow-editor] [data-page-section="${before}"] p`),
+        container.querySelector(
+          `[data-flow-editor] [data-page-section="${before}"] p`,
+        ),
       ).not.toBeNull(),
     )
-    return { container, surface, root, world, onAddSectionAfter, onCanvasChange }
+    return {
+      container,
+      surface,
+      root,
+      world,
+      onAddSectionAfter,
+      onCanvasChange,
+    }
   }
 
   function parseTranslate(world: HTMLElement): { x: number; y: number } {
@@ -492,7 +485,6 @@ describe('PageSections caret moves around a real canvas', () => {
     return document.querySelector<HTMLElement>(`[data-block-end="${canvas}"]`)
   }
 
-  /** The text of the section before the caret, inside that section. */
   function textBeforeCaret(id: string): string | null {
     const selection = window.getSelection()
     const paragraph = document.querySelector(
@@ -506,65 +498,46 @@ describe('PageSections caret moves around a real canvas', () => {
     range.setEnd(selection.anchorNode, selection.anchorOffset)
     return range.toString()
   }
-
-  // FR-CANVAS-155, FR-SECTION-028, FR-SECTION-029
   it('moves the caret right of a canvas, back into it, to the block above, and adds a line from block-end', async () => {
     const { surface, onAddSectionAfter } = await setup()
 
     surface.focus()
     await userEvent.keyboard('{ArrowRight}')
-    await waitFor(() =>
-      expect(document.activeElement).toBe(caretAfterCanvas()),
-    )
-    // Enter at the block-end caret still starts a new line below the canvas.
+    await waitFor(() => expect(document.activeElement).toBe(caretAfterCanvas()))
     await userEvent.keyboard('{Enter}')
     expect(onAddSectionAfter).toHaveBeenCalledTimes(1)
     expect(onAddSectionAfter).toHaveBeenLastCalledWith(canvas)
-
-    // From the caret after it, left and up give the canvas outer focus again.
     for (const key of ['{ArrowLeft}', '{ArrowUp}']) {
       caretAfterCanvas()?.focus()
       await userEvent.keyboard(key)
       await waitFor(() => expect(document.activeElement, key).toBe(surface))
     }
-
-    // Left is the end of the block above.
     await userEvent.keyboard('{ArrowLeft}')
     await waitFor(() =>
       expect(textBeforeCaret(before)).toBe('before the canvas'),
     )
     expect(document.activeElement).not.toBe(surface)
-
-    // Down from a canvas that is not the last block is the next block.
     surface.focus()
     await userEvent.keyboard('{ArrowDown}')
     await waitFor(() => expect(textBeforeCaret(after)).not.toBeNull())
   })
-
-  // FR-CANVAS-155, FR-SECTION-029
   it('stops after a canvas that is the last block of the page', async () => {
     const { surface } = await setup({ last: true })
     surface.focus()
     await userEvent.keyboard('{ArrowDown}')
-    await waitFor(() =>
-      expect(document.activeElement).toBe(caretAfterCanvas()),
-    )
+    await waitFor(() => expect(document.activeElement).toBe(caretAfterCanvas()))
     await userEvent.keyboard('{ArrowUp}')
     await waitFor(() => expect(document.activeElement).toBe(surface))
   })
-
-  // FR-CANVAS-155, FR-CANVAS-224, FR-CANVAS-225, FR-CANVAS-226
   it('lets a reader enter the canvas with Enter, pan with arrows, and exit with Escape', async () => {
     const { surface, root, world, onAddSectionAfter } = await setup({
       pageCanWrite: false,
     })
     expect(caretAfterCanvas()).toBeNull()
     surface.focus()
-    // A reader has no caret after the block: the canvas keeps the focus.
     await userEvent.keyboard('{ArrowRight}')
     expect(document.activeElement).toBe(surface)
     expect(root.hasAttribute('data-canvas-entered')).toBe(false)
-    // Enter enters the canvas without adding a page block.
     await userEvent.keyboard('{Enter}')
     expect(onAddSectionAfter).not.toHaveBeenCalled()
     expect(document.activeElement).toBe(surface)
@@ -576,12 +549,9 @@ describe('PageSections caret moves around a real canvas', () => {
     await userEvent.keyboard('{Escape}')
     expect(root.hasAttribute('data-canvas-entered')).toBe(false)
     expect(document.activeElement).toBe(surface)
-    // Once exited, ArrowDown leaves the canvas for the next block.
     await userEvent.keyboard('{ArrowDown}')
     await waitFor(() => expect(document.activeElement).not.toBe(surface))
   })
-
-  // FR-CANVAS-224, FR-CANVAS-225, FR-CANVAS-226, FR-SECTION-143, FR-SECTION-144
   it('enters and exits a canvas using only the keyboard without escaping while entered', async () => {
     const { container, surface, root, world, onCanvasChange } = await setup({
       objects: [sampleObject],
@@ -590,34 +560,24 @@ describe('PageSections caret moves around a real canvas', () => {
       `[data-flow-editor] [data-page-section="${before}"] p`,
     )
     if (!beforeParagraph) throw new Error('before paragraph missing')
-
-    // Start in text above and move onto the canvas with ArrowDown (outer level).
     await userEvent.click(beforeParagraph)
     await userEvent.keyboard('{ArrowDown}')
     await waitFor(() => expect(document.activeElement).toBe(surface))
     expect(root.hasAttribute('data-canvas-entered')).toBe(false)
-    // Outer focus shows a solid focus outline and no selection tint.
     expect(getComputedStyle(root).outlineStyle).toBe('solid')
     expect(
       root.closest('.page-block-content')?.hasAttribute('data-in-selection'),
     ).toBe(false)
-
-    // ArrowUp from outer level returns to text above; ArrowDown returns to outer canvas.
     await userEvent.keyboard('{ArrowUp}')
     await waitFor(() => expect(textBeforeCaret(before)).not.toBeNull())
     await userEvent.keyboard('{ArrowDown}')
     await waitFor(() => expect(document.activeElement).toBe(surface))
     expect(root.hasAttribute('data-canvas-entered')).toBe(false)
-
-    // Enter enters the canvas: switches from outer outline to entered frame.
     await userEvent.keyboard('{Enter}')
     await waitFor(() =>
       expect(root.hasAttribute('data-canvas-entered')).toBe(true),
     )
     expect(getComputedStyle(root).outlineStyle).toBe('none')
-
-    // Pan with all four arrows and Shift+Arrow: viewport moves, focus never escapes,
-    // and arrowTrail never hijacks opposite directions.
     const start = parseTranslate(world)
     await userEvent.keyboard('{ArrowRight}')
     expect(parseTranslate(world)).toEqual({ x: start.x - 40, y: start.y })
@@ -638,38 +598,29 @@ describe('PageSections caret moves around a real canvas', () => {
     await userEvent.keyboard('{Shift>}{ArrowRight}{/Shift}')
     expect(parseTranslate(world)).toEqual({ x: start.x - 120, y: start.y })
     expect(document.activeElement).toBe(surface)
-
-    // Select object with Ctrl+A, nudge with ArrowRight, then unwind with two Escapes.
     const beforeNudge = parseTranslate(world)
     await userEvent.keyboard('{Control>}a{/Control}')
     await userEvent.keyboard('{ArrowRight}')
     expect(parseTranslate(world)).toEqual(beforeNudge)
     expect(document.activeElement).toBe(surface)
-
-    // First Escape clears object selection and flushes the nudge, staying entered.
     await userEvent.keyboard('{Escape}')
     expect(onCanvasChange).toHaveBeenCalledWith([
       { id: shapeId, values: { x: 81, y: 60 } },
     ])
     expect(root.hasAttribute('data-canvas-entered')).toBe(true)
     expect(document.activeElement).toBe(surface)
-    // Arrows still pan rather than escaping.
     await userEvent.keyboard('{ArrowDown}')
     expect(parseTranslate(world)).toEqual({
       x: beforeNudge.x,
       y: beforeNudge.y - 40,
     })
     expect(document.activeElement).toBe(surface)
-
-    // Second Escape exits back to outer block focus.
     await userEvent.keyboard('{Escape}')
     await waitFor(() =>
       expect(root.hasAttribute('data-canvas-entered')).toBe(false),
     )
     expect(document.activeElement).toBe(surface)
     expect(getComputedStyle(root).outlineStyle).toBe('solid')
-
-    // Outer arrow navigation resumes cleanly to blocks above and below.
     await userEvent.keyboard('{ArrowUp}')
     await waitFor(() => expect(textBeforeCaret(before)).not.toBeNull())
     await userEvent.keyboard('{ArrowDown}')
@@ -677,8 +628,6 @@ describe('PageSections caret moves around a real canvas', () => {
     await userEvent.keyboard('{ArrowDown}')
     await waitFor(() => expect(textBeforeCaret(after)).not.toBeNull())
   })
-
-  // FR-CANVAS-224, FR-CANVAS-225, FR-CANVAS-226, FR-SECTION-144
   it('enters and exits a read-only canvas view using only the keyboard', async () => {
     const { container, surface, root, world } = await setup({
       asView: true,
@@ -716,8 +665,6 @@ describe('PageSections caret moves around a real canvas', () => {
     await userEvent.keyboard('{ArrowUp}')
     await waitFor(() => expect(textBeforeCaret(before)).not.toBeNull())
   })
-
-  // FR-CANVAS-224, FR-CANVAS-225, FR-CANVAS-226
   it('clicking inside a canvas enters it so arrow keys stay captured until Escape', async () => {
     const { surface, root, world } = await setup()
     await userEvent.click(surface, { position: { x: 40, y: 80 } })
@@ -736,8 +683,6 @@ describe('PageSections caret moves around a real canvas', () => {
     await userEvent.keyboard('{ArrowUp}')
     await waitFor(() => expect(textBeforeCaret(before)).not.toBeNull())
   })
-
-  // FR-CANVAS-155, FR-SECTION-083
   it('puts the caret after a real canvas from a press in the right margin', async () => {
     const { container } = await setup()
     const block = container.querySelector<HTMLElement>(
@@ -759,13 +704,9 @@ describe('PageSections caret moves around a real canvas', () => {
         keys: '[MouseLeft]',
       },
     ])
-    await waitFor(() =>
-      expect(document.activeElement).toBe(caretAfterCanvas()),
-    )
+    await waitFor(() => expect(document.activeElement).toBe(caretAfterCanvas()))
     const widget = block.closest('[data-section-widget-frame]')
     expect(widget).not.toBeNull()
-    // FR-SECTION-097: no text caret is left in the canvas; the only
-    // selection is the browser's caret inside the caret position.
     const selection = window.getSelection()
     expect(selection?.isCollapsed).toBe(true)
     expect(caretAfterCanvas()?.contains(selection?.anchorNode ?? null)).toBe(

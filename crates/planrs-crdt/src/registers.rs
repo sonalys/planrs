@@ -1,5 +1,3 @@
-//! Reference, mention, and commenter registers (`map:references`, `map:mentions`, `map:commenters`).
-
 use std::collections::{BTreeSet, HashSet};
 
 use serde_json::Value;
@@ -9,35 +7,13 @@ use crate::blocks::{FIELD_KEY_SEPARATOR, FIELDS_ROOT, field_key, page_block_id, 
 use crate::{
     BODY_ROOT, CrdtDocument, CrdtError, LABELS_ROOT, MENTION_NODE, MENTION_USER_ATTR, update_skim,
 };
-
-/// The documents a document depends on (DR-0060): the target's id to how
-/// much of it a reader needs. The key is the target's id, so two people
-/// registering one target leave one entry. A subscription that follows the
-/// document is given what this names.
 pub const REFERENCES_ROOT: &str = "map:references";
-
-/// The members a document tags (DR-0060): the member's id, as the register
-/// of references holds a target's. Whoever writes a mention of a member
-/// writes the member here too, so who is tagged is known without reading
-/// the document's text.
 pub const MENTIONS_ROOT: &str = "map:mentions";
-
-/// The members who have commented on a document (DR-0100, `FR-COLLAB-088`):
-/// keyed by the member's id (`true`). Reconciled from active `comment` child
-/// blocks under top-level `comments` blocks so where a member has commented
-/// is projected without reading block payloads.
 pub const COMMENTERS_ROOT: &str = "map:commenters";
-
-/// The key of a plain value that names a member by id: a `user` property's
-/// value is `{ "$user": "<id>" }` (FR-COLLAB-032).
 const USER_VALUE_KEY: &str = "$user";
-
-/// How much of a document it depends on a reader needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ReferenceNeed {
-    /// Its properties.
     Properties,
-    /// The whole document, and what that one depends on.
     All,
 }
 
@@ -59,15 +35,9 @@ impl ReferenceNeed {
         }
     }
 }
-
-/// How many entries of a document's register are read: a document that
-/// names more is followed for these, the smallest ids.
 pub const MAX_REFERENCES: usize = 10_000;
 
 impl CrdtDocument {
-    /// The documents this one depends on, by id, and how much of each a
-    /// reader needs: the register as stored, in ascending order of id, at
-    /// most [`MAX_REFERENCES`]. An entry whose value is no need is skipped.
     #[must_use]
     pub fn references(&self) -> Vec<(String, ReferenceNeed)> {
         let txn = self.doc.transact();
@@ -85,9 +55,6 @@ impl CrdtDocument {
         references.truncate(MAX_REFERENCES);
         references
     }
-
-    /// Registers a document this one depends on, or changes how much of it
-    /// a reader needs. The need it already has writes nothing.
     pub fn set_reference(&mut self, id: &str, need: ReferenceNeed) -> Result<(), CrdtError> {
         if id.is_empty() {
             return Err(CrdtError::EmptyName("reference"));
@@ -99,17 +66,11 @@ impl CrdtDocument {
         );
         Ok(())
     }
-
-    /// Takes a document out of the register. `false` when it was not there.
     pub fn remove_reference(&mut self, id: &str) -> bool {
         self.references
             .remove(&mut self.doc.transact_mut(), id)
             .is_some()
     }
-
-    /// The members this document tags, by id: the register as stored, in
-    /// ascending order, at most [`MAX_REFERENCES`]. An entry whose value is
-    /// not `true` is skipped.
     #[must_use]
     pub fn mentions(&self) -> Vec<String> {
         let txn = self.doc.transact();
@@ -123,9 +84,6 @@ impl CrdtDocument {
         mentions.truncate(MAX_REFERENCES);
         mentions
     }
-
-    /// Registers a member this document tags. A member it already tags
-    /// writes nothing.
     pub fn set_mention(&mut self, id: &str) -> Result<(), CrdtError> {
         if id.is_empty() {
             return Err(CrdtError::EmptyName("mention"));
@@ -134,18 +92,11 @@ impl CrdtDocument {
             .try_update(&mut self.doc.transact_mut(), id, Any::Bool(true));
         Ok(())
     }
-
-    /// Takes a member out of the register. `false` when the member was not
-    /// there.
     pub fn remove_mention(&mut self, id: &str) -> bool {
         self.mentions
             .remove(&mut self.doc.transact_mut(), id)
             .is_some()
     }
-
-    /// The members who have commented on this document, by id: the register as
-    /// stored, in ascending order, at most [`MAX_REFERENCES`]. An entry whose
-    /// value is not `true` is skipped (`FR-COLLAB-088`, DR-0100).
     #[must_use]
     pub fn commenters(&self) -> Vec<String> {
         let txn = self.doc.transact();
@@ -159,9 +110,6 @@ impl CrdtDocument {
         commenters.truncate(MAX_REFERENCES);
         commenters
     }
-
-    /// Registers a member as having commented on this document. A member
-    /// already registered writes nothing (`FR-COLLAB-088`).
     pub fn set_commenter(&mut self, id: &str) -> Result<(), CrdtError> {
         if id.is_empty() {
             return Err(CrdtError::EmptyName("commenter"));
@@ -170,28 +118,14 @@ impl CrdtDocument {
             .try_update(&mut self.doc.transact_mut(), id, Any::Bool(true));
         Ok(())
     }
-
-    /// Takes a member out of the commenter register. `false` when the member
-    /// was not there (`FR-COLLAB-088`).
     pub fn remove_commenter(&mut self, id: &str) -> bool {
         self.commenters
             .remove(&mut self.doc.transact_mut(), id)
             .is_some()
     }
-
-    /// The members who have at least one active comment on this document, by
-    /// id, read from its shown blocks and fields rather than from its register
-    /// (`FR-COLLAB-090`, DR-0100): every shown `comment` block whose shown
-    /// parent in `map:parents` is a top-level shown `comments` block and whose
-    /// `map:fields` hold a non-empty `author`, non-empty `body`, and valid
-    /// RFC 3339 `createdAt` timestamp (matching DR-0099 and `FR-COMMENT-014`).
-    /// Deleted, retyped, orphaned, and malformed comments are excluded.
     #[must_use]
     pub fn commented_members(&self) -> BTreeSet<String> {
         let txn = self.doc.transact();
-        // Fast path: pages without any `comments` block cannot have active
-        // commenters; scanning `page_blocks` directly avoids serializing
-        // every block and field on hot block-write paths (DR-0100).
         if !self
             .page_blocks
             .iter(&txn)
@@ -256,12 +190,6 @@ impl CrdtDocument {
         }
         members
     }
-
-    /// Brings `map:commenters` in line with [`Self::commented_members`]
-    /// (`FR-COLLAB-090`, DR-0100): registers each active commenter and takes
-    /// out each member who no longer has an active comment, in one
-    /// transaction, keeping at most [`MAX_REFERENCES`]. A register already in
-    /// line writes nothing. Returns whether it changed.
     pub fn reconcile_commenters(&mut self) -> bool {
         let active: BTreeSet<String> = self
             .commented_members()
@@ -287,16 +215,6 @@ impl CrdtDocument {
         }
         changed
     }
-
-    /// The members this document mentions, by id, read from what it holds
-    /// rather than from its register (FR-COLLAB-032): a `mention` element
-    /// of rich text names one by its `user` attribute, a plain value of a
-    /// map root by an object's `$user` string, however deep in the value (a
-    /// property, a block, a field, or a section). Of the rich-text roots
-    /// only the body ([`BODY_ROOT`]) and the labels ([`LABELS_ROOT`], an
-    /// entry's label, FR-COLLAB-039) are read: a root stored before package 5 (`text:page-body`,
-    /// `text:checklist:<id>`) holds the editor's old names and is read by
-    /// nothing (DR-0068 (h)).
     #[must_use]
     pub fn mentioned_members(&self) -> BTreeSet<String> {
         use yrs::{Xml as _, XmlFragment as _};
@@ -326,8 +244,6 @@ impl CrdtDocument {
                     }
                 }
             } else if name == FIELDS_ROOT {
-                // A field of a block the document holds; an entry's label,
-                // and so its mentions, lie in the labels root (FR-COLLAB-039).
                 let txn = self.doc.transact();
                 for (key, value) in self.fields.iter(&txn) {
                     let yrs::Out::Any(value) = value else {
@@ -355,12 +271,6 @@ impl CrdtDocument {
         }
         members
     }
-
-    /// Brings the register in line with the members the document mentions
-    /// (FR-COLLAB-032): registers each member it mentions and takes out each
-    /// it no longer does, in one transaction, keeping at most
-    /// [`MAX_REFERENCES`]. A register already in line writes nothing.
-    /// Returns whether it changed.
     pub fn reconcile_mentions(&mut self) -> bool {
         let mentioned: BTreeSet<String> = self
             .mentioned_members()
@@ -368,7 +278,6 @@ impl CrdtDocument {
             .take(MAX_REFERENCES)
             .collect();
         let mut txn = self.doc.transact_mut();
-        // An entry whose value is not `true` tags nobody (`mentions`).
         let registered: BTreeSet<String> = self
             .mentions
             .iter(&txn)
@@ -387,10 +296,6 @@ impl CrdtDocument {
         changed
     }
 }
-
-/// Adds to `members` every member a plain value names: an object's `$user`
-/// string, at any depth. Walked with a stack, so a deep value cannot
-/// exhaust the call stack.
 fn mentioned_in_value(value: &Any, members: &mut BTreeSet<String>) {
     let mut pending = vec![value];
     while let Some(value) = pending.pop() {

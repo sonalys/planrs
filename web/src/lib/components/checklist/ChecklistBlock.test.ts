@@ -8,7 +8,10 @@ import {
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { AwarenessBlockSelection } from '@/lib/collab/awareness'
-import type { ChecklistDraft, ChecklistItemState } from '@/lib/models/page/checklist'
+import type {
+  ChecklistDraft,
+  ChecklistItemState,
+} from '@/lib/models/page/checklist'
 import { newDocumentId } from '@/lib/models/ids'
 import {
   REDACTED_REASON,
@@ -18,24 +21,6 @@ import ChecklistBlock from './ChecklistBlock.svelte'
 import { checklistDocument } from '@/test/checklistLabels'
 
 const EDITOR_LOAD = { timeout: 10_000 }
-
-/*
- * Requirements: a checklist entry is a page reference with its own label and
- * checked property mapping, for example
- * `{"$ref":"<page-uuid>","properties":{"label":"title","done":"done"}}`.
- * Property paths resolve in the referenced page's `properties` map first,
- * then in its shaped sections for legacy checklist-item documents. **+ Add**
- * shows an inline draft row and creates the page only when the draft label is
- * non-empty; leaving it empty discards it without creating a page. The pencil
- * opens the entry editor; the `#` action opens it for a new entry. Removing an
- * entry added from an existing page does not delete that page. Drag a row by
- * its gutter grip or by holding it on touch, or press Alt+↑/↓ with the row
- * focused to reorder. Drop slots only appear in the source checklist, never on
- * the entry text. Only the page's reference array is written. Checklist
- * checkboxes are disabled when the item is not writable.
- * A View can source another page's checklist or table and route add/remove/
- * reorder back to the source section, using each entry's own mapping.
- */
 
 function item(overrides: Partial<ChecklistItemState> = {}): ChecklistItemState {
   const targetId = newDocumentId()
@@ -67,7 +52,6 @@ function setup(
   } = {},
 ) {
   const items = options.items ?? [item()]
-  // DR-0068 5d-2: the open page's document, holding each item's label.
   const page = checklistDocument(items)
   const onToggle = vi.fn()
   const onIndent = vi.fn()
@@ -129,7 +113,6 @@ function setup(
 
   return {
     items,
-    // Items shown later get their labels first, as a page's would have.
     rerender: (props: Parameters<typeof result.rerender>[0]) => {
       if (props.items) page.label(props.items)
       return result.rerender(props)
@@ -183,8 +166,6 @@ describe('ChecklistBlock', () => {
       document.querySelector('.check-label-editor .remote-selection-rects'),
     ).toBeInTheDocument()
   })
-
-  // FR-PRESENCE-014
   it('draws a non-topmost block range without its name tag', () => {
     const linked = item({ labelIsProperty: true })
     setup({
@@ -217,9 +198,7 @@ describe('ChecklistBlock', () => {
       document.querySelector('.check-label-editor .remote-selection-rects'),
     ).toBeInTheDocument()
     expect(
-      document.querySelector(
-        '.check-label-editor .remote-selection-label',
-      ),
+      document.querySelector('.check-label-editor .remote-selection-label'),
     ).toBeNull()
   })
 
@@ -237,10 +216,10 @@ describe('ChecklistBlock', () => {
       screen.getByRole('checkbox', { name: 'Mark Second task complete' }),
     ).toBeChecked()
   })
-
-  // FR-CHECK-014
   it('renders a native Tiptap task list with one task item per entry', () => {
-    setup({ items: [item({ loaded: true }), item({ loaded: true, done: true })] })
+    setup({
+      items: [item({ loaded: true }), item({ loaded: true, done: true })],
+    })
 
     const list = document.querySelector('.checklist-list')
     expect(list).toHaveAttribute('data-type', 'taskList')
@@ -250,8 +229,6 @@ describe('ChecklistBlock', () => {
     expect(rows[0]).toHaveAttribute('data-checked', 'false')
     expect(rows[1]).toHaveAttribute('data-checked', 'true')
   })
-
-  // The draft row belongs after the entry whose "+"/Enter created it.
   it('places the draft after the entry it follows', () => {
     const items = [
       item({ loaded: true, label: 'First task' }),
@@ -278,9 +255,6 @@ describe('ChecklistBlock', () => {
     expect(children[1]).toHaveClass('checklist-draft')
     expect(children[2]).not.toHaveClass('checklist-draft')
   })
-
-  // FR-CHECK-027: an entry made from the row joins the list first; the row
-  // then moves on to it and is drawn after it, never above it.
   it('moves the draft after the entry it just made', async () => {
     const first = item({ loaded: true, label: 'First task' })
     const second = item({ loaded: true, label: 'Second task' })
@@ -302,12 +276,8 @@ describe('ChecklistBlock', () => {
             : ((child as HTMLElement).dataset.checklistKey ?? ''),
         )
     expect(rows()).toEqual([first.key, 'draft'])
-
-    // The new entry is in the list while the row still follows the first.
     await rerender({ items: [first, second], draft })
     expect(rows()).toEqual([first.key, 'draft', second.key])
-
-    // The same row moves on to the new entry.
     await rerender({
       items: [first, second],
       draft: { ...draft, afterTargetId: second.targetId },
@@ -366,10 +336,9 @@ describe('ChecklistBlock', () => {
     )
     expect(children.at(-1)).toHaveClass('checklist-draft')
   })
-
-  // The label editors load lazily; under the full suite's load the first
-  // mount can take longer than vi.waitFor's default second.
-  it('keeps mounted label editors when another entry is added or removed', { timeout: 20_000 }, async () => {
+  it('keeps mounted label editors when another entry is added or removed', {
+    timeout: 20_000,
+  }, async () => {
     const first = item({ loaded: true, label: 'First task' })
     const second = item({ loaded: true, label: 'Second task', index: 1 })
     const { rerender } = setup({ items: [first, second] })
@@ -420,8 +389,6 @@ describe('ChecklistBlock', () => {
       ).toBeInTheDocument()
     })
   })
-
-  // FR-CHECK-017
   it('indents the draft row before it is committed', async () => {
     const first = item({ loaded: true, label: 'First task' })
     const { onDraftIndent } = setup({
@@ -464,8 +431,6 @@ describe('ChecklistBlock', () => {
     await fireEvent.keyDown(draftRow, { key: 'Tab' })
     expect(onDraftIndent).not.toHaveBeenCalled()
   })
-
-  // FR-CHECK-017
   it('indents the focused row with Tab', async () => {
     const first = item({ loaded: true, label: 'First task' })
     const second = item({ loaded: true, label: 'Second task', index: 1 })
@@ -484,8 +449,6 @@ describe('ChecklistBlock', () => {
     await fireEvent.keyDown(secondLabel, { key: 'Tab' })
     expect(onIndent).toHaveBeenCalledWith(second, 1)
   })
-
-  // FR-CHECK-036
   it('does not indent a row when Tab is pressed on its checkbox', async () => {
     const first = item({ loaded: true, label: 'First task' })
     const second = item({ loaded: true, label: 'Second task', index: 1 })
@@ -503,8 +466,6 @@ describe('ChecklistBlock', () => {
     expect(onIndent).not.toHaveBeenCalled()
     expect(event.defaultPrevented).toBe(false)
   })
-
-  // FR-CHECK-038
   it('keeps the reorder grip out of the Tab order', () => {
     setup({ items: [item({ loaded: true })] })
 
@@ -512,8 +473,6 @@ describe('ChecklistBlock', () => {
       screen.getByRole('button', { name: 'Reorder checklist item' }),
     ).toHaveAttribute('tabindex', '-1')
   })
-
-  // FR-CHECK-035
   it('reports Backspace in an entry that holds no text', async () => {
     const empty = item({ loaded: true, label: '' })
     const { onBackspaceEmptyItem } = setup({ items: [empty] })
@@ -528,8 +487,6 @@ describe('ChecklistBlock', () => {
       expect(onBackspaceEmptyItem).toHaveBeenCalledWith(empty),
     )
   })
-
-  // FR-CHECK-035
   it('leaves Backspace to the editor while an entry still has text', async () => {
     const { onBackspaceEmptyItem } = setup({
       items: [item({ loaded: true, label: 'ab' })],
@@ -543,8 +500,6 @@ describe('ChecklistBlock', () => {
 
     expect(onBackspaceEmptyItem).not.toHaveBeenCalled()
   })
-
-  // FR-CHECK-037
   it('reports Backspace in the empty new-entry row', async () => {
     const { onDraftBackspace } = setup({
       items: [],
@@ -593,8 +548,6 @@ describe('ChecklistBlock', () => {
     })
     expect(onIndent).toHaveBeenCalledWith(indented, -1)
   })
-
-  // FR-CHECK-017
   it('renders the stored indent on the native task item', () => {
     setup({
       items: [
@@ -607,9 +560,6 @@ describe('ChecklistBlock', () => {
     expect(rows[0]).toHaveAttribute('data-indent', '0')
     expect(rows[1]).toHaveAttribute('data-indent', '2')
   })
-
-  // FR-LOADING-001
-  // FR-CHECK-001: a read-only target disables the checkbox and the label.
   it('keeps both the checkbox and the label read-only without item write access', async () => {
     setup({ items: [item({ loaded: true })], itemCanWrite: false })
 
@@ -633,8 +583,6 @@ describe('ChecklistBlock', () => {
     expect(onToggle).toHaveBeenCalledOnce()
     expect(onToggle).toHaveBeenCalledWith(items[0])
   })
-
-  // FR-CHECK-091: a row offers Remove and no Edit.
   it('removes a row, and offers no entry editor', async () => {
     const { items, onRemove } = setup()
 
@@ -705,7 +653,6 @@ describe('ChecklistBlock', () => {
         sectionId: 'section-one',
       },
     })
-    // The draft row's editor, after the entries' own.
     const editor = (
       await screen.findAllByRole('textbox', { name: 'Checklist item' })
     ).at(-1) as HTMLElement
@@ -717,8 +664,6 @@ describe('ChecklistBlock', () => {
     expect(onDraftEnter).toHaveBeenCalledWith(expect.any(String))
     expect(onDraftBlur).toHaveBeenCalled()
   })
-
-  // FR-CHECK-027
   it('keeps the caret in an emptied draft row when Enter queues the entry', async () => {
     const { onDraftEnter, onDraftBlur } = setup({
       items: [item()],
@@ -732,7 +677,6 @@ describe('ChecklistBlock', () => {
       },
     })
     onDraftEnter.mockReturnValue('clear')
-    // The draft row's editor, after the entries' own.
     const editor = (
       await screen.findAllByRole('textbox', { name: 'Checklist item' })
     ).at(-1) as HTMLElement
@@ -746,8 +690,6 @@ describe('ChecklistBlock', () => {
     expect(editor).toHaveFocus()
     expect(onDraftBlur).not.toHaveBeenCalled()
   })
-
-  // FR-CHECK-028
   it('leaves an entry label focused when Enter opens the next entry', async () => {
     const { items, onEnterItem } = setup({
       items: [item({ loaded: true })],
@@ -760,13 +702,9 @@ describe('ChecklistBlock', () => {
     await userEvent.click(editor)
     await userEvent.keyboard('{Enter}')
 
-    await vi.waitFor(() =>
-      expect(onEnterItem).toHaveBeenCalledWith(items[0]),
-    )
+    await vi.waitFor(() => expect(onEnterItem).toHaveBeenCalledWith(items[0]))
     expect(editor).toHaveFocus()
   })
-
-  // FR-CHECK-029
   it('reports a draft blur and edit with the key of the row that made it', async () => {
     const { onDraftBlur } = setup({
       items: [],
@@ -804,7 +742,6 @@ describe('ChecklistBlock', () => {
         sectionId: 'section-one',
       },
     })
-    // The draft row's editor, after the entries' own.
     const editor = (
       await screen.findAllByRole('textbox', { name: 'Checklist item' })
     ).at(-1) as HTMLElement
@@ -814,8 +751,6 @@ describe('ChecklistBlock', () => {
 
     await vi.waitFor(() => expect(onDraftNavigate).toHaveBeenCalledWith(1))
   })
-
-  // FR-CHECK-008
   it('only starts a reorder drag from the grip or the touch row', async () => {
     const { items, onDragStart } = setup({
       items: [item({ loaded: true })],
@@ -835,21 +770,13 @@ describe('ChecklistBlock', () => {
     const gripDrag = await fireEvent.dragStart(handle)
     expect(gripDrag).toBe(true)
     expect(onDragStart).toHaveBeenCalledOnce()
-    expect(onDragStart).toHaveBeenCalledWith(
-      expect.anything(),
-      items[0].key,
-    )
+    expect(onDragStart).toHaveBeenCalledWith(expect.anything(), items[0].key)
 
     onDragStart.mockClear()
     const rowDrag = await fireEvent.dragStart(row)
     expect(rowDrag).toBe(true)
-    expect(onDragStart).toHaveBeenCalledWith(
-      expect.anything(),
-      items[0].key,
-    )
+    expect(onDragStart).toHaveBeenCalledWith(expect.anything(), items[0].key)
   })
-
-  // FR-CHECK-010
   it('routes a click in the hidden action area to the action under it', async () => {
     const { onRemove } = setup({
       items: [item({ loaded: true })],
@@ -878,14 +805,10 @@ describe('ChecklistBlock', () => {
     vi.spyOn(remove, 'getBoundingClientRect').mockReturnValue(
       rect(122, 144, 0, 22),
     )
-
-    // Beside the action, nothing runs.
     await fireEvent.click(row, { clientX: 110, clientY: 10, detail: 1 })
     expect(onRemove).not.toHaveBeenCalled()
     await fireEvent.click(row, { clientX: 130, clientY: 10, detail: 1 })
     expect(onRemove).toHaveBeenCalledOnce()
-
-    // A drag that starts on the action area must not run the action on release.
     await fireEvent.pointerDown(row, {
       button: 0,
       pointerId: 1,
@@ -906,7 +829,6 @@ describe('ChecklistBlock', () => {
     expect(row).toHaveAttribute('data-touch-drag', 'hold')
     expect(handle).toHaveAttribute('data-touch-drag', 'immediate')
     expect(handle).toHaveAttribute('data-checklist-handle', items[0].targetId)
-    // FR-CHECK-104: drag handle keeps its aria-label with no native title tooltip.
     expect(handle).not.toHaveAttribute('title')
 
     await fireEvent.keyDown(handle, { key: 'ArrowDown', altKey: true })
@@ -961,8 +883,6 @@ describe('ChecklistBlock', () => {
 
     expect(onReorderKeydown).not.toHaveBeenCalled()
   })
-
-  // FR-CHECK-001
   it('disables row controls when an item is read-only', () => {
     setup({ items: [item({ loaded: true })], itemCanWrite: false })
 
@@ -979,8 +899,6 @@ describe('ChecklistBlock', () => {
       screen.queryByRole('button', { name: 'Reorder checklist item' }),
     ).not.toBeInTheDocument()
   })
-
-  // FR-CHECK-001
   it('disables checkboxes when the checklist source is read-only', async () => {
     setup({
       items: [item({ loaded: true })],
@@ -1019,9 +937,6 @@ describe('ChecklistBlock', () => {
       expect(editor).toHaveAttribute('contenteditable', 'false')
     })
   })
-
-  // FR-CHECK-093: an entry is read with its page and never redacted on its
-  // own; a label that reads like the redaction mark is just its text.
   it('never marks an entry redacted, whatever its label reads', () => {
     setup({ items: [item({ label: REDACTED_REFERENCE })] })
 
@@ -1039,8 +954,6 @@ describe('ChecklistBlock', () => {
     ).toBeInTheDocument()
     expect(screen.queryByRole('listitem')).not.toBeInTheDocument()
   })
-
-  // FR-CHECK-020
   it('renders a view without reorder slots or drag grips', () => {
     setup({ reorderable: false })
 
@@ -1052,8 +965,6 @@ describe('ChecklistBlock', () => {
       document.querySelector<HTMLElement>('.check-row')?.dataset.touchDrag,
     ).toBeUndefined()
   })
-
-  // FR-CHECK-020
   it('does not reorder a view with Alt+Arrow', async () => {
     const { onReorderKeydown } = setup({ reorderable: false })
 
@@ -1064,8 +975,6 @@ describe('ChecklistBlock', () => {
 
     expect(onReorderKeydown).not.toHaveBeenCalled()
   })
-
-  // FR-CHECK-046
   it('offers no edit or remove action on a read-only view entry', () => {
     setup({
       reorderable: false,
@@ -1083,14 +992,9 @@ describe('ChecklistBlock', () => {
       expect(checkbox).toBeDisabled()
     }
   })
-
-  // FR-CHECK-091: an entry points at no page, so no row offers Edit.
   it('offers no edit for any entry', () => {
     setup({
-      items: [
-        item({ label: 'Own' }),
-        item({ label: 'Listed', index: 1 }),
-      ],
+      items: [item({ label: 'Own' }), item({ label: 'Listed', index: 1 })],
     })
 
     expect(screen.queryByRole('button', { name: 'Edit entry' })).toBeNull()
@@ -1098,8 +1002,6 @@ describe('ChecklistBlock', () => {
       screen.getAllByRole('button', { name: 'Remove checklist item' }),
     ).toHaveLength(2)
   })
-
-  // FR-CHECK-094
   it('fires onIndent for every valid rapid Shift+Tab press before items refresh', async () => {
     const parent = item({ label: 'Parent', index: 0, indent: 0 })
     const child = item({ label: 'Child', index: 1, indent: 1 })
@@ -1112,12 +1014,9 @@ describe('ChecklistBlock', () => {
     })
     const deepLabel = labels[3]
     if (!deepLabel) throw new Error('deep label missing')
-
-    // Three rapid Shift+Tab presses while props have not refreshed yet.
     await fireEvent.keyDown(deepLabel, { key: 'Tab', shiftKey: true })
     await fireEvent.keyDown(deepLabel, { key: 'Tab', shiftKey: true })
     await fireEvent.keyDown(deepLabel, { key: 'Tab', shiftKey: true })
-    // A 4th press at effective indent 0 does not fire another outdent.
     await fireEvent.keyDown(deepLabel, { key: 'Tab', shiftKey: true })
 
     expect(onIndent).toHaveBeenCalledTimes(3)
@@ -1125,8 +1024,6 @@ describe('ChecklistBlock', () => {
     expect(onIndent).toHaveBeenNthCalledWith(2, deep, -1)
     expect(onIndent).toHaveBeenNthCalledWith(3, deep, -1)
   })
-
-  // FR-CHECK-096
   it('shows + Add item on a writable populated checklist when no draft is open', async () => {
     const first = item({ label: 'First', index: 0, indent: 0 })
     const nested = item({ label: 'Nested', index: 1, indent: 2 })
@@ -1136,8 +1033,6 @@ describe('ChecklistBlock', () => {
     await fireEvent.click(addButton)
     expect(onEnterItem).toHaveBeenCalledWith({ ...nested, indent: 0 })
   })
-
-  // FR-CHECK-096
   it('hides + Add item when read-only, non-reorderable, or a draft is open', () => {
     const only = item({ label: 'Only' })
     setup({ items: [only], canWriteSource: false })
@@ -1161,8 +1056,6 @@ describe('ChecklistBlock', () => {
     })
     expect(screen.queryByRole('button', { name: 'Add item' })).toBeNull()
   })
-
-  // FR-EDITOR-067, FR-EDITOR-068
   it('avoids mounting idle toolbars across a 30-item writable or read-only checklist', async () => {
     const thirty = Array.from({ length: 30 }, (_, index) =>
       item({ label: `Item ${index + 1}`, index }),
@@ -1224,8 +1117,6 @@ describe('ChecklistBlock', () => {
     expect(afterReadOnly.elements).toBeLessThan(400)
     expect(afterReadOnly.nodes).toBeLessThan(1200)
   })
-
-  // FR-CHECK-098
   it('marks only checklist entries beyond the fortieth as deferred below the fold', async () => {
     const fortyFive = Array.from({ length: 45 }, (_, index) =>
       item({ label: `Task ${index + 1}`, index }),
@@ -1283,10 +1174,13 @@ describe('ChecklistBlock', () => {
     })
     expect(document.querySelector('.checklist')).toHaveClass('is-dragging')
   })
-
-  // FR-CHECK-103
   it('indents and outdents writable rows with Alt+ArrowRight and Alt+ArrowLeft from label, checkbox, or action button', async () => {
-    const first = item({ loaded: true, label: 'Parent task', index: 0, indent: 0 })
+    const first = item({
+      loaded: true,
+      label: 'Parent task',
+      index: 0,
+      indent: 0,
+    })
     const second = item({
       loaded: true,
       label: 'Child task',
@@ -1312,8 +1206,6 @@ describe('ChecklistBlock', () => {
     if (!secondLabel || !secondCheckbox || !secondRemove) {
       throw new Error('expected second row controls')
     }
-
-    // Outdent from the label editor.
     const outdent = new KeyboardEvent('keydown', {
       key: 'ArrowLeft',
       altKey: true,
@@ -1323,8 +1215,6 @@ describe('ChecklistBlock', () => {
     secondLabel.dispatchEvent(outdent)
     expect(outdent.defaultPrevented).toBe(true)
     expect(onIndent).toHaveBeenLastCalledWith(second, -1)
-
-    // Re-indent from the checkbox (unlike Tab which skips checkboxes, FR-CHECK-036).
     const indentFromCheckbox = new KeyboardEvent('keydown', {
       key: 'ArrowRight',
       altKey: true,
@@ -1334,8 +1224,6 @@ describe('ChecklistBlock', () => {
     secondCheckbox.dispatchEvent(indentFromCheckbox)
     expect(indentFromCheckbox.defaultPrevented).toBe(true)
     expect(onIndent).toHaveBeenLastCalledWith(second, 1)
-
-    // Outdent from a row action button.
     const outdentFromButton = new KeyboardEvent('keydown', {
       key: 'ArrowLeft',
       altKey: true,
@@ -1346,8 +1234,6 @@ describe('ChecklistBlock', () => {
     expect(outdentFromButton.defaultPrevented).toBe(true)
     expect(onIndent).toHaveBeenLastCalledWith(second, -1)
     expect(onIndent).toHaveBeenCalledTimes(3)
-
-    // Extra modifiers (Shift/Ctrl/Meta) do not trigger checklist indent.
     for (const extra of [
       { shiftKey: true },
       { ctrlKey: true },
@@ -1365,8 +1251,6 @@ describe('ChecklistBlock', () => {
     }
     expect(onIndent).toHaveBeenCalledTimes(3)
   })
-
-  // FR-CHECK-103
   it('suppresses default browser navigation at indent boundaries and handles rapid Alt+Arrow presses', async () => {
     const first = item({ loaded: true, label: 'First', index: 0, indent: 0 })
     const second = item({ loaded: true, label: 'Second', index: 1, indent: 1 })
@@ -1383,9 +1267,6 @@ describe('ChecklistBlock', () => {
     const firstLabel = labels[0]
     const thirdLabel = labels[2]
     if (!firstLabel || !thirdLabel) throw new Error('expected labels')
-
-    // At indent 0 and first item: neither outdent nor indent applies, but both
-    // still preventDefault() so Alt+Left/Right never triggers browser Back/Forward.
     const clampLeft = new KeyboardEvent('keydown', {
       key: 'ArrowLeft',
       altKey: true,
@@ -1404,8 +1285,6 @@ describe('ChecklistBlock', () => {
     firstLabel.dispatchEvent(clampRight)
     expect(clampRight.defaultPrevented).toBe(true)
     expect(onIndent).not.toHaveBeenCalled()
-
-    // Rapid consecutive Alt+ArrowLeft before props refresh outdents twice, then clamps.
     for (let press = 0; press < 3; press += 1) {
       const ev = new KeyboardEvent('keydown', {
         key: 'ArrowLeft',
@@ -1420,8 +1299,6 @@ describe('ChecklistBlock', () => {
     expect(onIndent).toHaveBeenNthCalledWith(1, third, -1)
     expect(onIndent).toHaveBeenNthCalledWith(2, third, -1)
   })
-
-  // FR-CHECK-103
   it('indents and outdents a new-entry draft with Alt+ArrowRight and Alt+ArrowLeft', async () => {
     const first = item({ loaded: true, label: 'Anchor', index: 0, indent: 0 })
     const { onDraftIndent } = setup({
@@ -1442,8 +1319,6 @@ describe('ChecklistBlock', () => {
       if (!el) throw new Error('draft editor missing')
       return el
     })
-
-    // Clamped at indent 0: still prevents default browser Back.
     const clamped = new KeyboardEvent('keydown', {
       key: 'ArrowLeft',
       altKey: true,
@@ -1464,10 +1339,7 @@ describe('ChecklistBlock', () => {
     expect(indent.defaultPrevented).toBe(true)
     expect(onDraftIndent).toHaveBeenCalledWith(1)
   })
-
-  // FR-CHECK-103, FR-CHECK-046, FR-CHECK-074
   it('ignores Alt+ArrowLeft/Right on read-only rows, views, and foreign placeholder rows', async () => {
-    // Non-reorderable view
     const view = setup({
       items: [
         item({ loaded: true, label: 'One', index: 0, indent: 0 }),
@@ -1486,8 +1358,6 @@ describe('ChecklistBlock', () => {
     expect(view.onIndent).not.toHaveBeenCalled()
     expect(viewEvent.defaultPrevented).toBe(false)
     cleanup()
-
-    // Read-only item
     const ro = setup({
       items: [
         item({ loaded: true, label: 'One', index: 0, indent: 0 }),
@@ -1506,8 +1376,6 @@ describe('ChecklistBlock', () => {
     )
     expect(ro.onIndent).not.toHaveBeenCalled()
     cleanup()
-
-    // Foreign placeholder row
     const foreign = setup({
       items: [
         item({ loaded: true, label: 'One', index: 0, indent: 0 }),
@@ -1534,8 +1402,6 @@ describe('ChecklistBlock', () => {
     )
     expect(foreign.onIndent).not.toHaveBeenCalled()
   })
-
-  // FR-CHECK-103
   it('indents and outdents a parent with its indented subtree via Alt+ArrowRight and Alt+ArrowLeft', async () => {
     const anchor = item({ loaded: true, label: 'Anchor', index: 0, indent: 0 })
     const parent = item({ loaded: true, label: 'Parent', index: 1, indent: 0 })
@@ -1560,8 +1426,6 @@ describe('ChecklistBlock', () => {
     parentLabel.dispatchEvent(indentEv)
     expect(indentEv.defaultPrevented).toBe(true)
     expect(onIndent).toHaveBeenNthCalledWith(1, parent, 1)
-
-    // Rapid Alt+ArrowLeft outdents the parent back to 0 using pendingIndents for the subtree.
     const outdentEv = new KeyboardEvent('keydown', {
       key: 'ArrowLeft',
       altKey: true,
@@ -1573,8 +1437,6 @@ describe('ChecklistBlock', () => {
     expect(onIndent).toHaveBeenNthCalledWith(2, parent, -1)
     expect(onIndent).toHaveBeenCalledTimes(2)
   })
-
-  // FR-CHECK-103
   it('ignores Alt+ArrowLeft/Right during IME composition and inside inline mention or reference pickers', async () => {
     const first = item({ loaded: true, label: 'First', index: 0, indent: 0 })
     const second = item({ loaded: true, label: 'Second', index: 1, indent: 1 })
@@ -1585,12 +1447,9 @@ describe('ChecklistBlock', () => {
       ).toHaveLength(2)
     })
     const secondRow = document.querySelectorAll<HTMLElement>('.check-row')[1]
-    const secondLabel = secondRow?.querySelector<HTMLElement>(
-      '.rich-text-content',
-    )
+    const secondLabel =
+      secondRow?.querySelector<HTMLElement>('.rich-text-content')
     if (!secondRow || !secondLabel) throw new Error('expected second row')
-
-    // IME composition via isComposing
     const composingEv = new KeyboardEvent('keydown', {
       key: 'ArrowLeft',
       altKey: true,
@@ -1600,8 +1459,6 @@ describe('ChecklistBlock', () => {
     })
     secondLabel.dispatchEvent(composingEv)
     expect(composingEv.defaultPrevented).toBe(false)
-
-    // Safari IME composition via keyCode 229
     const keyCode229Ev = new KeyboardEvent('keydown', {
       key: 'ArrowLeft',
       altKey: true,
@@ -1611,8 +1468,6 @@ describe('ChecklistBlock', () => {
     })
     secondLabel.dispatchEvent(keyCode229Ev)
     expect(keyCode229Ev.defaultPrevented).toBe(false)
-
-    // Inline mention/reference picker mounted inside the checklist row
     const picker = document.createElement('div')
     picker.className = 'mention-picker'
     picker.setAttribute('role', 'dialog')
@@ -1628,8 +1483,6 @@ describe('ChecklistBlock', () => {
       })
       search.dispatchEvent(pickerInputEv)
       expect(pickerInputEv.defaultPrevented).toBe(false)
-
-      // Even if focus stays in the row label while an inline picker is open inside the row
       const labelWhilePickerOpenEv = new KeyboardEvent('keydown', {
         key: 'ArrowLeft',
         altKey: true,

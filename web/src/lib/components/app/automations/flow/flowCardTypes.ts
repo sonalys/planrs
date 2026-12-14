@@ -1,8 +1,3 @@
-/**
- * Shared leaf types for automation flow node cards, loop containers, and ports.
- * Kept in a leaf module to prevent `FlowNodeCard.svelte <-> FlowPort.svelte` cycles.
- */
-
 export interface FlowRemoteSelector {
   clientId: number
   name: string

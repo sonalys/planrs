@@ -1,19 +1,9 @@
-/**
- * Ephemeral local OTLP/HTTP JSON receiver and token-efficient progressive-
- * disclosure query CLI for `scripts/agent-env.sh` (DR-0088).
- *
- * Subcommands:
- *   serve   --db <file> --host 127.0.0.1 --port <n> [--forward <url>] [--max-rows <n>]
- *   mark    --db <file>
- *   footer  --db <file> [--since <seq|dur>] [--vite-log ...] ...
- *   inspect --db <file> [digest|errors|http|sql|auth|ws|crdt|cache|automation|
- *                        plugins|audit|frontend|traces|logs|metrics|
- *                        trace <id>|span <id>|baseline save <name>|diff <name>|
- *                        query "<SELECT ...>"] [flags]
- */
-
 import { existsSync } from 'node:fs'
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from 'node:http'
 import {
   ASPECT_NAMES,
   type AspectQuery,
@@ -80,9 +70,7 @@ function forwardAsync(
     body: new Uint8Array(rawBody),
     signal: controller.signal,
   })
-    .catch(() => {
-      // Best-effort tee to an optional human viewer; never block preview.
-    })
+    .catch(() => {})
     .finally(() => clearTimeout(timer))
 }
 
@@ -180,9 +168,7 @@ export function startOtlpServer(config: ServeConfig): Promise<{
             server.close(() => {
               try {
                 db.exec('PRAGMA wal_checkpoint(TRUNCATE);')
-              } catch {
-                // Ignore checkpoint error during exit.
-              }
+              } catch {}
               db.close()
               done()
             })
@@ -342,7 +328,10 @@ async function main(): Promise<void> {
   }
 
   const parsed = parseFlags(argv.slice(1))
-  if (parsed.positionals.includes('--help') || parsed.positionals[0] === 'help') {
+  if (
+    parsed.positionals.includes('--help') ||
+    parsed.positionals[0] === 'help'
+  ) {
     console.log(usage())
     return
   }

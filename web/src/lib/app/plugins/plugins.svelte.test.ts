@@ -19,7 +19,9 @@ vi.mock('@/lib/api/plugins', async (importOriginal) => {
     },
   }
 })
-vi.mock('./pluginCatalog.svelte', () => ({ refreshPluginCatalog: vi.fn(async () => {}) }))
+vi.mock('./pluginCatalog.svelte', () => ({
+  refreshPluginCatalog: vi.fn(async () => {}),
+}))
 
 import {
   type Installation,
@@ -57,19 +59,16 @@ import {
   validatePluginName,
 } from './plugins.svelte'
 
-/*
- * Requirements: an installation's state reads as on, turned off by an
- * administrator, or failed to load with its step, reason, and time
- * (FR-PLUGIN-023); its log shows the newest page, earlier pages on request,
- * and new lines every 3 seconds while it is open and the document visible
- * (FR-PLUGIN-064); the install form starts from the manifest's request,
- * capped at the server's maxima (FR-PLUGIN-016).
- */
-
 const logs = vi.mocked(pluginsApi.logs)
 
 function line(id: number, level = 'info'): LogLine {
-  return { id, at: '2026-12-04T10:00:00Z', level, source: 'plugin', message: `line ${id}` }
+  return {
+    id,
+    at: '2026-12-04T10:00:00Z',
+    level,
+    source: 'plugin',
+    message: `line ${id}`,
+  }
 }
 
 function lines(from: number, to: number): LogLine[] {
@@ -77,7 +76,10 @@ function lines(from: number, to: number): LogLine[] {
 }
 
 function setVisibility(state: 'visible' | 'hidden'): void {
-  Object.defineProperty(document, 'visibilityState', { configurable: true, value: state })
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    value: state,
+  })
   document.dispatchEvent(new Event('visibilitychange'))
 }
 
@@ -91,8 +93,6 @@ describe('the log feed', () => {
   afterEach(() => {
     vi.useRealTimers()
   })
-
-  // FR-PLUGIN-064
   it('shows the newest page, then asks for the lines after the last one every 3 s', async () => {
     logs.mockResolvedValueOnce(lines(1, 3))
     const feed = new PluginLogFeed('inst')
@@ -112,8 +112,6 @@ describe('the log feed', () => {
     expect(logs).toHaveBeenLastCalledWith('inst', { after: 5, limit: 200 })
     feed.stop()
   })
-
-  // FR-PLUGIN-064
   it('loads earlier lines before the first one shown', async () => {
     logs.mockResolvedValueOnce(lines(201, 400))
     const feed = new PluginLogFeed('inst')
@@ -127,20 +125,19 @@ describe('the log feed', () => {
     expect(feed.hasEarlier).toBe(false)
     feed.stop()
   })
-
-  // FR-PLUGIN-064
   it('filters by level, reading the newest page again', async () => {
     logs.mockResolvedValue([])
     const feed = new PluginLogFeed('inst')
     await feed.start()
     logs.mockResolvedValueOnce([line(9, 'error')])
     await feed.setLevel('error')
-    expect(logs).toHaveBeenLastCalledWith('inst', { limit: 200, level: 'error' })
+    expect(logs).toHaveBeenLastCalledWith('inst', {
+      limit: 200,
+      level: 'error',
+    })
     expect(feed.lines.map((entry) => entry.id)).toEqual([9])
     feed.stop()
   })
-
-  // efficient-background-processing: nothing is asked of a hidden document.
   it('does not poll while the document is hidden, and catches up when it is shown', async () => {
     logs.mockResolvedValue([])
     const feed = new PluginLogFeed('inst')
@@ -177,11 +174,11 @@ describe('installation state and the install form', () => {
     disabled_reason: null,
     load_error: null,
   } as unknown as Installation
-
-  // FR-PLUGIN-023
   it('reads on, turned off by an administrator, and failed to load', () => {
     expect(installationStatus(base)).toEqual({ kind: 'on' })
-    expect(installationStatus({ ...base, enabled: false, disabled_reason: 'admin' })).toEqual({
+    expect(
+      installationStatus({ ...base, enabled: false, disabled_reason: 'admin' }),
+    ).toEqual({
       kind: 'off',
     })
     expect(
@@ -189,12 +186,19 @@ describe('installation state and the install form', () => {
         ...base,
         enabled: false,
         disabled_reason: 'load_failed',
-        load_error: { step: 'compile', message: 'bad magic', at: '2026-12-04T10:00:00Z' },
+        load_error: {
+          step: 'compile',
+          message: 'bad magic',
+          at: '2026-12-04T10:00:00Z',
+        },
       }),
-    ).toEqual({ kind: 'failed', step: 'compile', message: 'bad magic', at: '2026-12-04T10:00:00Z' })
+    ).toEqual({
+      kind: 'failed',
+      step: 'compile',
+      message: 'bad magic',
+      at: '2026-12-04T10:00:00Z',
+    })
   })
-
-  // FR-PLUGIN-016, FR-PLUGIN-092, FR-PLUGIN-103
   it('starts the limits from the request, capped at the maxima', () => {
     expect(
       requestedLimits({
@@ -232,30 +236,38 @@ describe('installation state and the install form', () => {
       background_events_per_minute: 12,
     })
   })
-
-  // FR-PLUGIN-016
   it('reads each requested destination, a link setting by its value', () => {
     const manifest = {
       plugin: { id: 'x', name: 'X', version: '1', host: 'h' },
       config: [{ key: 'server', kind: 'link' as const, label: 'Server' }],
-      sandbox: { network: [{ url: 'https://api.example.com:8443' }, { from_config: 'server' }] },
+      sandbox: {
+        network: [
+          { url: 'https://api.example.com:8443' },
+          { from_config: 'server' },
+        ],
+      },
     }
     expect(requestedDestinations(manifest, {})).toEqual([
       {
         source: 'https://api.example.com:8443',
-        grant: { scheme: 'https', host: 'api.example.com', port: 8443, allow_private: false },
+        grant: {
+          scheme: 'https',
+          host: 'api.example.com',
+          port: 8443,
+          allow_private: false,
+        },
       },
       { source: 'the origin of “Server”', grant: null },
     ])
-    expect(requestedDestinations(manifest, { server: 'http://10.0.0.2/x' })[1].grant).toEqual({
+    expect(
+      requestedDestinations(manifest, { server: 'http://10.0.0.2/x' })[1].grant,
+    ).toEqual({
       scheme: 'http',
       host: '10.0.0.2',
       port: null,
       allow_private: false,
     })
   })
-
-  // FR-PLUGIN-048
   it('parses wildcard domain and subdomain URLs as network grants', () => {
     const manifest = {
       plugin: { id: 'x', name: 'X', version: '1', host: 'h' },
@@ -275,25 +287,33 @@ describe('installation state and the install form', () => {
       },
       {
         source: 'https://*.example.com',
-        grant: { scheme: 'https', host: '*.example.com', port: null, allow_private: false },
+        grant: {
+          scheme: 'https',
+          host: '*.example.com',
+          port: null,
+          allow_private: false,
+        },
       },
       {
         source: 'http://*.internal.example:8080',
-        grant: { scheme: 'http', host: '*.internal.example', port: 8080, allow_private: false },
+        grant: {
+          scheme: 'http',
+          host: '*.internal.example',
+          port: 8080,
+          allow_private: false,
+        },
       },
     ])
   })
-
-  // FR-PLUGIN-101, FR-PLUGIN-102
   it('validates human-readable installation display names', () => {
     expect(validatePluginName('Weather')).toBeNull()
     expect(validatePluginName('Office Weather (HQ) — Floor 3')).toBeNull()
     expect(validatePluginName('   ')).toMatch(/display name/i)
-    expect(validatePluginName('a'.repeat(MAX_PLUGIN_NAME_CHARS + 1))).toMatch(/at most 80/i)
+    expect(validatePluginName('a'.repeat(MAX_PLUGIN_NAME_CHARS + 1))).toMatch(
+      /at most 80/i,
+    )
     expect(validatePluginName('Bad\nName')).toMatch(/control characters/i)
   })
-
-  // FR-PLUGIN-030, FR-PLUGIN-031
   it('sends numbers as numbers, drops empty optional values, and never a secret', () => {
     const settings = [
       { key: 'units', kind: 'choice' as const, label: 'Units' },
@@ -343,8 +363,6 @@ describe("the members' catalog after an administrator's change", () => {
     vi.mocked(pluginsApi.update).mockReset()
     vi.mocked(pluginsApi.remove).mockReset()
   })
-
-  // FR-AUTO-134, FR-PLUGIN-070, FR-PLUGIN-102: this tab's catalog follows what was done in it.
   it('reads the catalog again once an install, a rename, a save, a switch, or a removal succeeds', async () => {
     vi.mocked(pluginsApi.install).mockResolvedValueOnce(installation)
     expect((await installPlugin(request)).ok).toBe(true)
@@ -354,18 +372,28 @@ describe("the members' catalog after an administrator's change", () => {
       ...installation,
       name: 'Office Weather',
     })
-    const renamed = await renameInstallation(installation.id, '  Office Weather  ')
+    const renamed = await renameInstallation(
+      installation.id,
+      '  Office Weather  ',
+    )
     expect(renamed.ok).toBe(true)
-    expect(pluginsApi.update).toHaveBeenCalledWith(installation.id, { name: 'Office Weather' })
+    expect(pluginsApi.update).toHaveBeenCalledWith(installation.id, {
+      name: 'Office Weather',
+    })
     expect(pluginsState.installations[0]?.name).toBe('Office Weather')
     expect(pluginsState.notice).toBe('Renamed plugin to Office Weather.')
     expect(refresh).toHaveBeenCalledTimes(2)
 
     vi.mocked(pluginsApi.update).mockResolvedValueOnce(installation)
-    expect((await saveInstallation(installation.id, { settings: {} })).ok).toBe(true)
+    expect((await saveInstallation(installation.id, { settings: {} })).ok).toBe(
+      true,
+    )
     expect(refresh).toHaveBeenCalledTimes(3)
 
-    vi.mocked(pluginsApi.update).mockResolvedValueOnce({ ...installation, enabled: false })
+    vi.mocked(pluginsApi.update).mockResolvedValueOnce({
+      ...installation,
+      enabled: false,
+    })
     await setEnabled(installation, false)
     expect(refresh).toHaveBeenCalledTimes(4)
 
@@ -376,8 +404,6 @@ describe("the members' catalog after an administrator's change", () => {
     expect(pluginsApi.remove).toHaveBeenCalledWith(installation.id)
     expect(refresh).toHaveBeenCalledTimes(5)
   })
-
-  // FR-AUTO-134
   it('keeps the catalog when the server refuses the change', async () => {
     vi.mocked(pluginsApi.install).mockRejectedValueOnce(
       new PluginProblemsError([{ field: 'name', message: 'cannot be blank' }]),
@@ -388,16 +414,15 @@ describe("the members' catalog after an administrator's change", () => {
 })
 
 describe('bundled icons and capabilities', () => {
-  // FR-PLUGIN-081
   it('accepts only bundled base64 image data URIs and rejects external URLs', () => {
-    expect(isSafeBundledIcon('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=')).toBe(true)
+    expect(
+      isSafeBundledIcon('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4='),
+    ).toBe(true)
     expect(isSafeBundledIcon('data:image/png;base64,iVBORw0KGgo=')).toBe(true)
     expect(isSafeBundledIcon('https://example.com/icon.png')).toBe(false)
     expect(isSafeBundledIcon('javascript:alert(1)')).toBe(false)
     expect(isSafeBundledIcon(null)).toBe(false)
   })
-
-  // FR-PLUGIN-085, FR-PLUGIN-097
   it('formats known, background, trigger, and future capability labels cleanly', () => {
     expect(capabilityLabel('automations')).toBe('Automations')
     expect(capabilityLabel('background')).toBe('Background activity')
@@ -410,8 +435,6 @@ describe('bundled icons and capabilities', () => {
     expect(backgroundStatusLabel('not_granted')).toBe('Not granted')
     expect(backgroundStatusLabel('failed')).toBe('Failed')
   })
-
-  // FR-PLUGIN-097
   it('calls restartBackground and updates the installation in state', async () => {
     const inst = {
       id: 'hc-1',
@@ -426,8 +449,6 @@ describe('bundled icons and capabilities', () => {
     await restartBackground(inst)
     expect(pluginsApi.restartBackground).toHaveBeenCalledWith('hc-1')
   })
-
-  // FR-PLUGIN-105
   it('skips plugin and store fetches while offline and reports a plain connection message', async () => {
     vi.mocked(pluginsApi.installations).mockReset()
     vi.mocked(pluginsApi.indexes).mockReset()
@@ -450,13 +471,18 @@ describe('bundled icons and capabilities', () => {
       pluginsState.storeError = ''
     }
   })
-
-  // FR-PLUGIN-005, FR-PLUGIN-106
   it('prunes removed store source from indexes, store, and updates immediately on removeIndex', async () => {
     vi.mocked(pluginsApi.removeIndex).mockResolvedValueOnce(undefined)
-    vi.mocked(pluginsApi.store).mockImplementationOnce(() => new Promise(() => {}))
+    vi.mocked(pluginsApi.store).mockImplementationOnce(
+      () => new Promise(() => {}),
+    )
     pluginsState.indexes = [
-      { id: 'idx-1', url: 'https://plugins.example.com/index.json', name: 'Examples', last_error: null },
+      {
+        id: 'idx-1',
+        url: 'https://plugins.example.com/index.json',
+        name: 'Examples',
+        last_error: null,
+      },
     ]
     pluginsState.store = [
       {
@@ -498,11 +524,13 @@ describe('bundled icons and capabilities', () => {
       pluginsState.storeLoading = false
     }
   })
-
-  // FR-PLUGIN-005, FR-PLUGIN-106: an earlier slow loadStore() resolving after removeIndex() or addIndex() must not overwrite newer state.
   it('ignores stale out-of-order loadStore responses after removing or adding a store source', async () => {
-    const staleBeforeRemove: { resolve: (value: StoreResponse) => void } = { resolve: () => {} }
-    const freshAfterRemove: { resolve: (value: StoreResponse) => void } = { resolve: () => {} }
+    const staleBeforeRemove: { resolve: (value: StoreResponse) => void } = {
+      resolve: () => {},
+    }
+    const freshAfterRemove: { resolve: (value: StoreResponse) => void } = {
+      resolve: () => {},
+    }
     vi.mocked(pluginsApi.store)
       .mockReset()
       .mockImplementationOnce(
@@ -527,7 +555,13 @@ describe('bundled icons and capabilities', () => {
     }
     pluginsState.indexes = [removedIdx]
     pluginsState.store = [
-      { id: 'idx-1', url: removedIdx.url, name: 'Examples', error: null, plugins: [] },
+      {
+        id: 'idx-1',
+        url: removedIdx.url,
+        name: 'Examples',
+        error: null,
+        plugins: [],
+      },
     ]
     pluginsState.updates = []
 
@@ -539,16 +573,21 @@ describe('bundled icons and capabilities', () => {
       await runConfirm()
       expect(pluginsState.indexes).toEqual([])
       expect(pluginsState.store).toEqual([])
-
-      // Even if the newer empty refresh resolves first and the older slow load finishes last,
-      // the removed source never reappears and storeLoading stays accurate.
       freshAfterRemove.resolve({ indexes: [], updates: [] })
       await Promise.resolve()
       await Promise.resolve()
       expect(pluginsState.storeLoading).toBe(false)
 
       staleBeforeRemove.resolve({
-        indexes: [{ id: 'idx-1', url: removedIdx.url, name: 'Examples', error: null, plugins: [] }],
+        indexes: [
+          {
+            id: 'idx-1',
+            url: removedIdx.url,
+            name: 'Examples',
+            error: null,
+            plugins: [],
+          },
+        ],
         updates: [
           {
             installation_id: 'a',
@@ -569,9 +608,9 @@ describe('bundled icons and capabilities', () => {
       expect(pluginsState.store).toEqual([])
       expect(pluginsState.updates).toEqual([])
       expect(pluginsState.storeLoading).toBe(false)
-
-      // Adding the first source from an empty store resets stale `[]` to `null` until the fresh load finishes.
-      const freshAfterAdd: { resolve: (value: StoreResponse) => void } = { resolve: () => {} }
+      const freshAfterAdd: { resolve: (value: StoreResponse) => void } = {
+        resolve: () => {},
+      }
       vi.mocked(pluginsApi.addIndex).mockResolvedValueOnce(removedIdx)
       vi.mocked(pluginsApi.store).mockImplementationOnce(
         () =>
@@ -585,7 +624,15 @@ describe('bundled icons and capabilities', () => {
       expect(pluginsState.storeLoading).toBe(true)
 
       freshAfterAdd.resolve({
-        indexes: [{ id: 'idx-1', url: removedIdx.url, name: 'Examples', error: null, plugins: [] }],
+        indexes: [
+          {
+            id: 'idx-1',
+            url: removedIdx.url,
+            name: 'Examples',
+            error: null,
+            plugins: [],
+          },
+        ],
         updates: [],
       })
       await Promise.resolve()
@@ -599,8 +646,6 @@ describe('bundled icons and capabilities', () => {
       pluginsState.storeLoading = false
     }
   })
-
-  // FR-PLUGIN-107: removeIndex invokes onRemoved only when deletion succeeds.
   it('invokes onRemoved callback on removeIndex success and skips it on failure', async () => {
     const idx = {
       id: 'idx-cb',
@@ -609,19 +654,32 @@ describe('bundled icons and capabilities', () => {
       last_error: null,
     }
     pluginsState.indexes = [idx]
-    pluginsState.store = [{ id: 'idx-cb', url: idx.url, name: 'Examples', error: null, plugins: [] }]
+    pluginsState.store = [
+      {
+        id: 'idx-cb',
+        url: idx.url,
+        name: 'Examples',
+        error: null,
+        plugins: [],
+      },
+    ]
     pluginsState.error = ''
     const onRemoved = vi.fn()
 
     try {
-      vi.mocked(pluginsApi.removeIndex).mockRejectedValueOnce(new Error('server error'))
+      vi.mocked(pluginsApi.removeIndex).mockRejectedValueOnce(
+        new Error('server error'),
+      )
       removeIndex(idx, onRemoved)
       await runConfirm()
       expect(onRemoved).not.toHaveBeenCalled()
       expect(pluginsState.indexes).toEqual([idx])
 
       vi.mocked(pluginsApi.removeIndex).mockResolvedValueOnce(undefined)
-      vi.mocked(pluginsApi.store).mockResolvedValueOnce({ indexes: [], updates: [] })
+      vi.mocked(pluginsApi.store).mockResolvedValueOnce({
+        indexes: [],
+        updates: [],
+      })
       removeIndex(idx, onRemoved)
       await runConfirm()
       expect(onRemoved).toHaveBeenCalledTimes(1)

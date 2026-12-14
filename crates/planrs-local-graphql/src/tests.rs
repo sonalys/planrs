@@ -200,8 +200,6 @@ fn graphql_round_trips_documents_relations_and_pagination() {
     );
     assert!(pages.contains("doc-a"), "{pages}");
 }
-
-// FR-GRAPHQL-006
 #[test]
 fn public_link_grants_are_read_only() {
     let local = LocalGraphql::new();
@@ -227,9 +225,6 @@ fn public_link_grants_are_read_only() {
         None,
     );
     assert!(viewer.contains("\"setRelation\":true"), "{viewer}");
-
-    // Snapshot imports keep working when the server still has a legacy
-    // public editor grant; it is stored as a read-only viewer grant.
     let replace = execute(
         "mutation { replaceRelations(relations: [{subjectId: \"*\", objectType: \"document\", objectId: \"doc-a\", relation: \"editor\"}]) }",
         "",
@@ -244,8 +239,6 @@ fn public_link_grants_are_read_only() {
     assert!(!stored.contains("\"relation\":\"editor\""), "{stored}");
     assert!(stored.contains("\"relation\":\"viewer\""), "{stored}");
 }
-
-// FR-ACCESS-003, FR-GRAPHQL-004
 #[test]
 fn owner_cannot_be_demoted_to_viewer_or_editor() {
     let local = LocalGraphql::new();
@@ -267,8 +260,6 @@ fn owner_cannot_be_demoted_to_viewer_or_editor() {
             "expected demotion to '{demotion}' to be rejected: {response}"
         );
     }
-
-    // Re-setting the existing owner stays idempotent, and ownership transfer works.
     let same_owner = execute(
         "mutation { setRelation(subjectId: \"user-1\", objectType: \"document\", objectId: \"doc-a\", relation: \"owner\") }",
         "",
@@ -282,8 +273,6 @@ fn owner_cannot_be_demoted_to_viewer_or_editor() {
     assert!(stored.contains("\"subjectId\":\"user-1\""), "{stored}");
     assert!(stored.contains("\"relation\":\"owner\""), "{stored}");
 }
-
-// FR-GRAPHQL-005
 #[test]
 fn folder_relations_and_mutations_validate_uuid_folder_keys() {
     let local = LocalGraphql::new();
@@ -320,8 +309,6 @@ fn folder_relations_and_mutations_validate_uuid_folder_keys() {
         invalid_mutation.contains("Invalid folder key"),
         "{invalid_mutation}"
     );
-
-    // Trimmed leading/trailing slashes normalize cleanly on valid UUID keys.
     let padded_mutation = execute(
         &format!(
             "mutation {{ setRelation(subjectId: \"user-1\", objectType: \"folder\", objectId: \"/{root}/\", relation: \"editor\") }}"
@@ -342,8 +329,6 @@ fn folder_relations_and_mutations_validate_uuid_folder_keys() {
         "{stored}"
     );
 }
-
-// FR-ACCESS-016
 #[test]
 fn replace_relations_preserves_system_workspace_grants_while_set_relation_rejects_them() {
     let local = LocalGraphql::new();
@@ -383,16 +368,10 @@ fn replace_relations_preserves_system_workspace_grants_while_set_relation_reject
     );
     assert!(!folders.contains("\"system\""), "{folders}");
 }
-
-// FR-ACCESS-003, FR-ACCESS-016: bulk snapshot replacement supersedes earlier
-// owner duplicates (e.g. merged offline caches after an owner transfer) and
-// validates every row before wiping existing grants on failure.
 #[test]
 fn replace_relations_handles_post_transfer_duplicates_and_validates_atomically() {
     let local = LocalGraphql::new();
     let execute = |query: &str, variables: &str| local.execute(query, variables, None);
-
-    // Seed an initial valid snapshot including system:workspace#admin.
     let initial = execute(
         "mutation { replaceRelations(relations: [\
             {subjectId: \"group:admin\", objectType: \"system\", objectId: \"workspace\", relation: \"admin\"},\
@@ -401,8 +380,6 @@ fn replace_relations_handles_post_transfer_duplicates_and_validates_atomically()
         "",
     );
     assert!(initial.contains("\"replaceRelations\":true"), "{initial}");
-
-    // A failing replaceRelations must NOT wipe the previously stored rows.
     let invalid = execute(
         "mutation { replaceRelations(relations: [\
             {subjectId: \"user-b\", objectType: \"document\", objectId: \"doc-1\", relation: \"viewer\"},\
@@ -427,9 +404,6 @@ fn replace_relations_handles_post_transfer_duplicates_and_validates_atomically()
         !after_failed.contains("\"subjectId\":\"user-b\""),
         "{after_failed}"
     );
-
-    // Merged snapshot after an ownership transfer (`[user-a:owner, user-a:editor, user-b:owner]`)
-    // succeeds with user-a as editor and user-b as the sole owner.
     let transferred = execute(
         "mutation { replaceRelations(relations: [\
             {subjectId: \"group:admin\", objectType: \"system\", objectId: \"workspace\", relation: \"admin\"},\
@@ -457,8 +431,6 @@ fn replace_relations_handles_post_transfer_duplicates_and_validates_atomically()
         "{stored}"
     );
 }
-
-// FR-GRAPHQL-006, FR-GRAPHQL-007, FR-GRAPHQL-028, FR-REL-043
 #[test]
 fn local_graphql_supports_none_inherit_and_inherited_relations() {
     let local = LocalGraphql::new();
@@ -469,8 +441,6 @@ fn local_graphql_supports_none_inherit_and_inherited_relations() {
     let alice = "0190a000-0000-7000-8000-000000000101";
     let bob = "0190a000-0000-7000-8000-000000000102";
     let page = "0190a000-0000-7000-8000-000000000201";
-
-    // Reject invalid `inherit` relations and root-folder `inherit = none`.
     let bad_inherit_rel = execute(
         &format!(
             "mutation {{ setRelation(subjectId: \"inherit\", objectType: \"document\", objectId: \"{page}\", relation: \"viewer\") }}"
@@ -491,8 +461,6 @@ fn local_graphql_supports_none_inherit_and_inherited_relations() {
         root_inherit.contains("workspace root folder"),
         "{root_inherit}"
     );
-
-    // Owner cannot be set to `none`.
     assert!(
         execute(
             &format!(
@@ -512,8 +480,6 @@ fn local_graphql_supports_none_inherit_and_inherited_relations() {
         demote_owner.contains("Transfer ownership"),
         "{demote_owner}"
     );
-
-    // Public `*` accepts `none` as well as `viewer`, never `editor`.
     assert!(
         execute(
             &format!(
@@ -532,8 +498,6 @@ fn local_graphql_supports_none_inherit_and_inherited_relations() {
         )
         .contains("Public link access is read-only")
     );
-
-    // Upsert a page in `sub` and relations along `root -> projects -> sub`.
     let upsert_doc = execute(
         "mutation($doc: DocumentInput!) { upsertDocument(document: $doc) }",
         &json!({
@@ -586,8 +550,6 @@ fn local_graphql_supports_none_inherit_and_inherited_relations() {
         row["subjectId"] == "*" && row["objectId"] == sub && row["relation"] == "viewer"
     }));
     assert!(!rows.iter().any(|row| row["subjectId"] == bob));
-
-    // Breaking inheritance on `projects` stops `group:admin` from reaching `sub` and `page`.
     assert!(
         execute(
             &format!(
@@ -617,8 +579,6 @@ fn local_graphql_supports_none_inherit_and_inherited_relations() {
         "{after_break}"
     );
 }
-
-// FR-BLOB-050, FR-BLOB-051, FR-BLOB-052, FR-IMAGE-068, FR-IMAGE-069, DR-0110
 #[test]
 fn uploaded_blobs_query_reconcile_and_snapshot_match_server_contract() {
     let local = LocalGraphql::new();
@@ -681,8 +641,6 @@ fn uploaded_blobs_query_reconcile_and_snapshot_match_server_contract() {
         json!(true),
         "{upsert}"
     );
-
-    // Upserting server metadata without dimensions preserves previously saved width/height.
     let preserve = execute(
         "mutation($blobs: [UploadedBlobInput!]!) { upsertUploadedBlobs(blobs: $blobs) }",
         json!({
@@ -707,8 +665,6 @@ fn uploaded_blobs_query_reconcile_and_snapshot_match_server_contract() {
         meta["data"]["uploadedBlobMeta"],
         json!({ "id": b1, "ownerId": "u-ada", "width": 800, "height": 600 })
     );
-
-    // Query with ownerId + keyset pagination matches newest-first order.
     let list_query = "query($q: String, $kind: String, $before: String, $limit: Int, $ownerId: String) { \
         uploadedBlobs(q: $q, kind: $kind, before: $before, limit: $limit, ownerId: $ownerId) { \
             items { id name mediaType size sha256 createdAt } \
@@ -733,8 +689,6 @@ fn uploaded_blobs_query_reconcile_and_snapshot_match_server_contract() {
     assert_eq!(items2.len(), 1);
     assert_eq!(items2[0]["id"], json!(b1));
     assert_eq!(page2["data"]["uploadedBlobs"]["nextCursor"], json!(null));
-
-    // Kind filter + multi-token case-insensitive substring search.
     let imgs = execute(
         list_query,
         json!({ "ownerId": "u-ada", "kind": "image", "q": "100%_final WEBP" }),
@@ -742,8 +696,6 @@ fn uploaded_blobs_query_reconcile_and_snapshot_match_server_contract() {
     let img_items = imgs["data"]["uploadedBlobs"]["items"].as_array().unwrap();
     assert_eq!(img_items.len(), 1);
     assert_eq!(img_items[0]["id"], json!(b3));
-
-    // Snapshot & restore preserves `uploaded_blobs` rows and cached dimensions.
     let bytes = local.snapshot().unwrap();
     let restored = LocalGraphql::restore(&bytes).unwrap();
     let restored_meta: serde_json::Value = serde_json::from_str(&restored.execute(
@@ -756,9 +708,6 @@ fn uploaded_blobs_query_reconcile_and_snapshot_match_server_contract() {
         restored_meta["data"]["uploadedBlobMeta"],
         json!({ "id": b1, "ownerId": "u-ada", "width": 800, "height": 600 })
     );
-
-    // Authoritative reconciliation prunes missing rows within head window while
-    // leaving another owner's rows untouched.
     let reconcile = execute(
         "mutation($ownerId: String, $kind: String, $blobs: [UploadedBlobInput!]!, $hasMore: Boolean!) { \
             reconcileUploadedBlobs(ownerId: $ownerId, kind: $kind, blobs: $blobs, hasMore: $hasMore) \
@@ -796,9 +745,6 @@ fn uploaded_blobs_query_reconcile_and_snapshot_match_server_contract() {
             .len(),
         1
     );
-
-    // Missing/empty ownerId returns empty without leaking any owner's rows,
-    // and rows without an ownerId never leak to a concrete owner.
     let ownerless_id = "0190a000-0000-7000-8000-000000000909";
     let upsert_ownerless = execute(
         "mutation($blobs: [UploadedBlobInput!]!) { upsertUploadedBlobs(blobs: $blobs) }",
@@ -837,7 +783,6 @@ fn uploaded_blobs_query_reconcile_and_snapshot_match_server_contract() {
             .iter()
             .all(|item| item["id"] != json!(ownerless_id))
     );
-    // Reconcile with null ownerId is a no-op and never deletes concrete owners' rows.
     let noop_reconcile = execute(
         "mutation($ownerId: String, $kind: String, $blobs: [UploadedBlobInput!]!, $hasMore: Boolean!) { \
             reconcileUploadedBlobs(ownerId: $ownerId, kind: $kind, blobs: $blobs, hasMore: $hasMore) \
@@ -855,9 +800,6 @@ fn uploaded_blobs_query_reconcile_and_snapshot_match_server_contract() {
             .len(),
         1
     );
-
-    // Same-timestamp keyset tie-breaking (`id DESC`), duplicate batch upsert
-    // dimension preservation, and `hasMore: true` + `kind: "image"` reconcile.
     let tie_a = "0190a000-0000-7000-8000-000000000910";
     let tie_b = "0190a000-0000-7000-8000-000000000911";
     let older_pdf = "0190a000-0000-7000-8000-000000000912";
@@ -943,10 +885,6 @@ fn uploaded_blobs_query_reconcile_and_snapshot_match_server_contract() {
         tie_page2["data"]["uploadedBlobs"]["items"][0]["id"],
         json!(tie_a)
     );
-
-    // `reconcileUploadedBlobs` with `kind: "image"` and `hasMore: true` prunes
-    // `tie_b` inside the head window (`>= oldest`) while keeping `older_img`
-    // below `oldest` and keeping non-image `older_pdf`.
     let head_reconcile = execute(
         "mutation($ownerId: String, $kind: String, $blobs: [UploadedBlobInput!]!, $hasMore: Boolean!) { \
             reconcileUploadedBlobs(ownerId: $ownerId, kind: $kind, blobs: $blobs, hasMore: $hasMore) \
@@ -981,8 +919,6 @@ fn uploaded_blobs_query_reconcile_and_snapshot_match_server_contract() {
     assert!(!ids_after_head.contains(&tie_b.to_string()));
     assert!(ids_after_head.contains(&older_pdf.to_string()));
     assert!(ids_after_head.contains(&older_img.to_string()));
-
-    // Input validation parity (`kind`, `before`, `q` length, control chars).
     for invalid_vars in [
         json!({ "ownerId": "u-ada", "kind": "video" }),
         json!({ "ownerId": "u-ada", "before": "not-a-cursor" }),
@@ -992,21 +928,13 @@ fn uploaded_blobs_query_reconcile_and_snapshot_match_server_contract() {
         let err = execute(list_query, invalid_vars);
         assert!(!err["errors"].as_array().unwrap().is_empty(), "{err}");
     }
-
-    // Prior SNAPSHOT_VERSION (v3/v4) snapshots are rejected cleanly.
     let old_snapshot = postcard::to_allocvec(&(3_u32, Vec::<u8>::new())).unwrap();
     assert!(LocalGraphql::restore(&old_snapshot).is_err());
 }
-
-// FR-REL-044, FR-REL-045, FR-REL-046, FR-REL-047, FR-REL-048, FR-REL-049,
-// FR-REL-050, FR-REL-051: local GraphQL caches, optimistic mutations,
-// snapshot/restore, and cache pruning round-trip cleanly.
 #[test]
 fn local_graphql_parity_caches_mutations_snapshot_and_prune() {
     let local = LocalGraphql::new();
     let execute = |query: &str, variables: &str| local.execute(query, variables, None);
-
-    // Users & groups directory (FR-REL-046, FR-GRAPHQL-034)
     assert!(
         execute(
             "mutation($users: [DirectoryUserInput!]!) { replaceUsers(users: $users) }",
@@ -1047,8 +975,6 @@ fn local_graphql_parity_caches_mutations_snapshot_and_prune() {
             .iter()
             .any(|g| g["name"] == "empty-team" && g["builtin"] == false)
     );
-
-    // Theme catalog & appearance with 3-state custom_theme (FR-REL-044, FR-THEME-023)
     assert!(
         execute(
             "mutation($defaultId: String, $themesJson: String!) { setThemeCatalog(workspaceDefaultId: $defaultId, themesJson: $themesJson) }",
@@ -1081,7 +1007,6 @@ fn local_graphql_parity_caches_mutations_snapshot_and_prune() {
             .unwrap()
             .contains("\"Mine\"")
     );
-    // Omitting custom_theme keeps it; explicit null clears it.
     let kept_app: serde_json::Value = serde_json::from_str(&execute(
         "mutation($patch: String!) { updateMyAppearance(patchJson: $patch) { themeSelection themeOptionsJson customThemeJson } }",
         &json!({
@@ -1100,8 +1025,6 @@ fn local_graphql_parity_caches_mutations_snapshot_and_prune() {
     ))
     .unwrap();
     assert!(cleared_app["data"]["updateMyAppearance"]["customThemeJson"].is_null());
-
-    // Plugin catalog (FR-REL-045)
     assert!(
         execute(
             "mutation($pluginsJson: String!) { setPluginCatalog(pluginsJson: $pluginsJson) }",
@@ -1110,8 +1033,6 @@ fn local_graphql_parity_caches_mutations_snapshot_and_prune() {
         )
         .contains("\"setPluginCatalog\":true")
     );
-
-    // Document properties optimistic merge + trashed refusal + blob reference (FR-REL-047, FR-REL-049)
     let root = "0190a000-0000-7000-8000-000000000001";
     let dest = "0190a000-0000-7000-8000-000000000002";
     let doc_id = "0190a000-0000-7000-8000-0000000000aa";
@@ -1187,8 +1108,6 @@ fn local_graphql_parity_caches_mutations_snapshot_and_prune() {
             .unwrap()
             .contains(doc_id)
     );
-
-    // Automations, documentActivity, and multi-page profile caches (FR-REL-048, FR-REL-051)
     assert!(
         execute(
             "mutation($id: String!, $statuses: String!) { setDocumentAutomations(id: $id, statusesJson: $statuses) }",
@@ -1269,8 +1188,6 @@ fn local_graphql_parity_caches_mutations_snapshot_and_prune() {
         )
         .contains("\"setUserActivityPage\":true")
     );
-
-    // Snapshot & restore preserves every new table.
     let bytes = local.snapshot().unwrap();
     let restored = LocalGraphql::restore(&bytes).unwrap();
     let snapshot_read: serde_json::Value = serde_json::from_str(&restored.execute(
@@ -1303,8 +1220,6 @@ fn local_graphql_parity_caches_mutations_snapshot_and_prune() {
         snapshot_read["data"]["page2"]["items"][0]["activityCount"],
         1
     );
-
-    // Prune caches drops deleted documents and deleted users.
     assert!(
         restored
             .execute(
@@ -1335,16 +1250,10 @@ fn local_graphql_parity_caches_mutations_snapshot_and_prune() {
     );
     assert!(pruned_activity.contains("not cached"), "{pruned_activity}");
 }
-
-// FR-REL-044, FR-REL-046, FR-REL-047, FR-REL-051, FR-MEMBER-005: edge-case parity
-// for appearance null/clear semantics, group ordering, userDocuments pagination &
-// truncation, 64-referrer cap/idempotency, deleted-user scrubbing, and snapshot versioning.
 #[test]
 fn local_graphql_parity_edge_cases_and_snapshot_version() {
     let local = LocalGraphql::new();
     let execute = |query: &str, variables: &str| local.execute(query, variables, None);
-
-    // Groups return built-ins first (`admin`, `member`), then custom alphabetically.
     assert!(
         execute(
             "mutation($groups: [GroupSummaryInput!]!) { replaceGroups(groups: $groups) }",
@@ -1369,9 +1278,6 @@ fn local_graphql_parity_edge_cases_and_snapshot_version() {
         .map(|g| g["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, vec!["admin", "member", "alpha", "zeta"]);
-
-    // Appearance: JSON `null` on theme_selection/theme_installation_id/theme_options keeps
-    // existing values, and switching away from `installed` clears `theme_installation_id`.
     let set_installed: serde_json::Value = serde_json::from_str(&execute(
         "mutation($patch: String!) { updateMyAppearance(patchJson: $patch) { themeSelection themeInstallationId themeOptionsJson } }",
         &json!({
@@ -1428,9 +1334,6 @@ fn local_graphql_parity_edge_cases_and_snapshot_version() {
         "default"
     );
     assert!(clear_on_default["data"]["updateMyAppearance"]["themeInstallationId"].is_null());
-
-    // Multi-page `userDocuments` caching, truncation clearing `next_cursor`, and page-1 refresh
-    // invalidating stale page 2.
     let doc_a = json!({
         "id": "0190a000-0000-7000-8000-000000000001",
         "created_at": "2026-12-01T00:00:00Z",
@@ -1479,7 +1382,6 @@ fn local_graphql_parity_edge_cases_and_snapshot_version() {
         )
         .contains("\"setUserDocumentsPage\":true")
     );
-    // Truncating with limit=1 clears `nextCursor` so callers don't skip truncated rows.
     let truncated: serde_json::Value = serde_json::from_str(&execute(
         "{ userDocuments(userId: \"u-1\", limit: 1) { items { id } nextCursor } }",
         "",
@@ -1493,8 +1395,6 @@ fn local_graphql_parity_edge_cases_and_snapshot_version() {
         1
     );
     assert!(truncated["data"]["userDocuments"]["nextCursor"].is_null());
-
-    // Refreshing page 1 invalidates cached page 2.
     assert!(
         execute(
             "mutation($uid: String!, $before: String, $page: String!) { setUserDocumentsPage(userId: $uid, before: $before, pageJson: $page) }",
@@ -1512,8 +1412,6 @@ fn local_graphql_parity_edge_cases_and_snapshot_version() {
         "",
     );
     assert!(stale_page2.contains("not cached"), "{stale_page2}");
-
-    // 64-referrer cap & idempotency in local `addBlobReference`.
     let blob_id = "0190a000-0000-7000-8000-0000000000bb";
     let existing_ref = "0190a000-0000-7000-8000-000000000001";
     let refs_64: Vec<String> = (1..=64)
@@ -1536,7 +1434,6 @@ fn local_graphql_parity_edge_cases_and_snapshot_version() {
         )
         .contains("\"replaceDocuments\":true")
     );
-    // Re-adding existing referrer succeeds idempotently.
     assert!(
         execute(
             "mutation($b: String!, $d: String!) { addBlobReference(blobId: $b, documentId: $d) }",
@@ -1544,15 +1441,11 @@ fn local_graphql_parity_edge_cases_and_snapshot_version() {
         )
         .contains("\"addBlobReference\":true")
     );
-    // Adding a 65th distinct referrer fails with CONFLICT.
     let overflow = execute(
         "mutation($b: String!, $d: String!) { addBlobReference(blobId: $b, documentId: $d) }",
         &json!({ "b": blob_id, "d": "0190a000-0000-7000-8000-0000000000ff" }).to_string(),
     );
     assert!(overflow.contains("64"), "{overflow}");
-
-    // `pruneCaches` removes deleted user's relations and scrubs username in `documentActivity`
-    // while keeping non-deleted user's activity intact (FR-MEMBER-005).
     assert!(
         execute(
             "mutation($rels: [RelationInput!]!) { replaceRelations(relations: $rels) }",
@@ -1607,8 +1500,6 @@ fn local_graphql_parity_edge_cases_and_snapshot_version() {
         scrubbed["data"]["documentActivity"]["lastEditor"]["username"],
         "still-here"
     );
-
-    // Reject older snapshot format versions cleanly.
     let mut snapshot = local.snapshot().unwrap();
     snapshot[0] = 4;
     assert!(LocalGraphql::restore(&snapshot).is_err());

@@ -1,129 +1,123 @@
 <script lang="ts">
-  import type { ComponentProps } from 'svelte'
-  import type { AwarenessBlockSelection } from '@/lib/collab/awareness'
+  import type { ComponentProps } from "svelte";
+  import type { AwarenessBlockSelection } from "@/lib/collab/awareness";
   import type {
     ChecklistDraft,
     ChecklistItemState,
-  } from '@/lib/models/page/checklist'
+  } from "@/lib/models/page/checklist";
   import {
     type ChecklistClipboardEntry,
     PAGE_COVERS_EVENT,
     PAGE_CUT_EVENT,
-  } from '@/lib/editor/checklistClipboard'
-  import { registerClipboardOwner } from '@/lib/editor/clipboardCommands'
-  import { PAGE_COPY_EVENT } from '@/lib/editor/pageClipboard'
-  import { PLACE_CARET_EVENT } from '@/lib/editor/richTextSelection'
-  import type { ArrowAxis } from '@/lib/navigation/pageSectionFocus'
-  import type RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
-  import type { ChecklistRowConfig } from './checklistRowState.svelte'
-  import { createChecklistDomPool } from './checklistDomPool'
-  import { createChecklistSelectionClipboard } from './checklistSelectionClipboard'
+  } from "@/lib/editor/checklistClipboard";
+  import { registerClipboardOwner } from "@/lib/editor/clipboardCommands";
+  import { PAGE_COPY_EVENT } from "@/lib/editor/pageClipboard";
+  import { PLACE_CARET_EVENT } from "@/lib/editor/richTextSelection";
+  import type { ArrowAxis } from "@/lib/navigation/pageSectionFocus";
+  import type RichTextEditor from "@/lib/components/editor/RichTextEditor.svelte";
+  import type { ChecklistRowConfig } from "./checklistRowState.svelte";
+  import { createChecklistDomPool } from "./checklistDomPool";
+  import { createChecklistSelectionClipboard } from "./checklistSelectionClipboard";
 
-  type RichTextEditorProps = ComponentProps<typeof RichTextEditor>
+  type RichTextEditorProps = ComponentProps<typeof RichTextEditor>;
 
   interface Props {
-    items: ChecklistItemState[]
-    draft: ChecklistDraft | null
-    supported: boolean
-    labelName: string
-    dragKey: string | null
-    drop: { index: number } | null
-    dropActive: boolean
-    /** A view mirrors its source; it owns no reorder slots or grips. */
-    reorderable?: boolean
-    canWriteSource: () => boolean
-    itemCanWrite: (item: ChecklistItemState) => boolean
-    collaborationFor: (key: string) => RichTextEditorProps['collaboration']
-    remoteSelections: Record<string, AwarenessBlockSelection[]>
-    linkOptions: RichTextEditorProps['referenceOptions']
-    currentUser: RichTextEditorProps['currentUser']
-    users: RichTextEditorProps['users']
-    referenceValues: RichTextEditorProps['referenceValues']
+    items: ChecklistItemState[];
+    draft: ChecklistDraft | null;
+    supported: boolean;
+    labelName: string;
+    dragKey: string | null;
+    drop: { index: number } | null;
+    dropActive: boolean;
+
+    reorderable?: boolean;
+    canWriteSource: () => boolean;
+    itemCanWrite: (item: ChecklistItemState) => boolean;
+    collaborationFor: (key: string) => RichTextEditorProps["collaboration"];
+    remoteSelections: Record<string, AwarenessBlockSelection[]>;
+    linkOptions: RichTextEditorProps["referenceOptions"];
+    currentUser: RichTextEditorProps["currentUser"];
+    users: RichTextEditorProps["users"];
+    referenceValues: RichTextEditorProps["referenceValues"];
     resolveReferenceValue: NonNullable<
-      RichTextEditorProps['referenceValueResolver']
-    >
+      RichTextEditorProps["referenceValueResolver"]
+    >;
     resolveReferencePropertyValue: NonNullable<
-      RichTextEditorProps['referencePropertyValueResolver']
-    >
-    openDocumentReference: NonNullable<RichTextEditorProps['onOpenReference']>
-    openUser: NonNullable<RichTextEditorProps['onOpenUser']>
+      RichTextEditorProps["referencePropertyValueResolver"]
+    >;
+    openDocumentReference: NonNullable<RichTextEditorProps["onOpenReference"]>;
+    openUser: NonNullable<RichTextEditorProps["onOpenUser"]>;
     loadReferenceTarget: NonNullable<
-      RichTextEditorProps['loadReferenceTarget']
-    >
-    onError?: RichTextEditorProps['onError']
-    onToggle: (item: ChecklistItemState) => void
-    onIndent: (item: ChecklistItemState, direction: -1 | 1) => void
-    onRemove: (item: ChecklistItemState) => void
-    /**
-     * A cut removed whole entries and trimmed other labels. The page applies
-     * both as one step so one undo restores the cut.
-     */
+      RichTextEditorProps["loadReferenceTarget"]
+    >;
+    onError?: RichTextEditorProps["onError"];
+    onToggle: (item: ChecklistItemState) => void;
+    onIndent: (item: ChecklistItemState, direction: -1 | 1) => void;
+    onRemove: (item: ChecklistItemState) => void;
+
     onCutSelection?: (
       removed: ChecklistItemState[],
       trimmed: Array<{ item: ChecklistItemState; html: string }>,
-    ) => void
-    onEnterItem: (item: ChecklistItemState) => 'keep' | undefined
-    onDraftEnter: (html: string) => 'clear' | undefined
-    onDraftLabel: (html: string, key: string) => void
-    onDraftBlur: (html: string, key: string) => void
-    onDraftNavigate: (direction: -1 | 1) => void
-    /** Backspace in an entry that holds no text. */
-    onBackspaceEmptyItem?: (item: ChecklistItemState) => void
-    /** Backspace in the new-entry row while it holds no text. */
-    onDraftBackspace?: () => void
-    onDraftIndent: (direction: -1 | 1) => void
+    ) => void;
+    onEnterItem: (item: ChecklistItemState) => "keep" | undefined;
+    onDraftEnter: (html: string) => "clear" | undefined;
+    onDraftLabel: (html: string, key: string) => void;
+    onDraftBlur: (html: string, key: string) => void;
+    onDraftNavigate: (direction: -1 | 1) => void;
+
+    onBackspaceEmptyItem?: (item: ChecklistItemState) => void;
+
+    onDraftBackspace?: () => void;
+    onDraftIndent: (direction: -1 | 1) => void;
     onReferencesChange: (
       item: ChecklistItemState,
       references: Parameters<
-        NonNullable<RichTextEditorProps['onreferenceschange']>
+        NonNullable<RichTextEditorProps["onreferenceschange"]>
       >[0],
-    ) => void
+    ) => void;
     onPasteEntries: (
       item: ChecklistItemState,
       entries: ChecklistClipboardEntry[],
-    ) => void
+    ) => void;
     onFocusAdjacent: (
       item: ChecklistItemState,
       direction: -1 | 1,
       axis?: ArrowAxis,
-    ) => void
-    onDragStart: (event: DragEvent, key: string) => void
-    onDragEnd: () => void
-    onSlotDragOver: (event: DragEvent, index: number) => void
-    onSlotDrop: (event: DragEvent, index: number) => void
-    onReorderKeydown: (event: KeyboardEvent, key: string) => void
+    ) => void;
+    onDragStart: (event: DragEvent, key: string) => void;
+    onDragEnd: () => void;
+    onSlotDragOver: (event: DragEvent, index: number) => void;
+    onSlotDrop: (event: DragEvent, index: number) => void;
+    onReorderKeydown: (event: KeyboardEvent, key: string) => void;
   }
 
-  let props: Props = $props()
+  let props: Props = $props();
 
-  const reorderable = $derived(props.reorderable ?? true)
+  const reorderable = $derived(props.reorderable ?? true);
 
-  let checklistElement = $state<HTMLDivElement | null>(null)
-  let listRoot = $state<HTMLDivElement | null>(null)
-  let selectionBridgeActive = $state(false)
+  let checklistElement = $state<HTMLDivElement | null>(null);
+  let listRoot = $state<HTMLDivElement | null>(null);
+  let selectionBridgeActive = $state(false);
   let selectionBridgeAvailable = $derived(
-    props.canWriteSource() && props.items.some((item) => props.itemCanWrite(item)),
-  )
+    props.canWriteSource() &&
+      props.items.some((item) => props.itemCanWrite(item)),
+  );
   let selectionBridge = $derived(
     selectionBridgeActive && selectionBridgeAvailable,
-  )
-
-  // Rows are mounted by hand, so pass one reactive config object instead of
-  // frozen props; a later user directory or collaboration factory then reaches
-  // every editor without remounting it.
+  );
   const rowConfig = $state<ChecklistRowConfig>({
-    labelName: '',
+    labelName: "",
     collaborationFor: () => null,
     linkOptions: [],
     currentUser: null,
     users: [],
-    resolveReferenceValue: async () => '',
-    resolveReferencePropertyValue: async () => '',
+    resolveReferenceValue: async () => "",
+    resolveReferencePropertyValue: async () => "",
     openDocumentReference: async () => {},
     openUser: () => {},
     loadReferenceTarget: async () => ({ properties: [], sections: [] }),
     onError: undefined,
-  })
+  });
 
   const selectionClipboard = createChecklistSelectionClipboard({
     getChecklistElement: () => checklistElement,
@@ -133,14 +127,14 @@
     itemCanWrite: (item) => props.itemCanWrite(item),
     isBridgeActive: () => selectionBridgeActive,
     setBridgeActive: (active) => {
-      selectionBridgeActive = active
+      selectionBridgeActive = active;
     },
     isBridgeAvailable: () => selectionBridgeAvailable,
     onRemove: (item) => props.onRemove(item),
     get onCutSelection() {
-      return props.onCutSelection
+      return props.onCutSelection;
     },
-  })
+  });
 
   const domPool = createChecklistDomPool({
     rowConfig,
@@ -155,10 +149,10 @@
     onDraftNavigate: (direction) => props.onDraftNavigate(direction),
     onDraftIndent: (direction) => props.onDraftIndent(direction),
     get onBackspaceEmptyItem() {
-      return props.onBackspaceEmptyItem
+      return props.onBackspaceEmptyItem;
     },
     get onDraftBackspace() {
-      return props.onDraftBackspace
+      return props.onDraftBackspace;
     },
     onReferencesChange: (item, references) =>
       props.onReferencesChange(item, references),
@@ -174,24 +168,22 @@
     onReorderKeydown: (event, key) => props.onReorderKeydown(event, key),
     onRegisterSelectionHandle: (key, handle) =>
       selectionClipboard.registerSelectionHandle(key, handle),
-  })
+  });
 
   $effect.pre(() => {
-    // Fill the shared editor config before rows mount and update it in place
-    // so mounted rows see later user-directory, reference, or collaboration
-    // changes.
-    rowConfig.labelName = props.labelName
-    rowConfig.collaborationFor = props.collaborationFor
-    rowConfig.linkOptions = props.linkOptions
-    rowConfig.currentUser = props.currentUser
-    rowConfig.users = props.users
-    rowConfig.resolveReferenceValue = props.resolveReferenceValue
-    rowConfig.resolveReferencePropertyValue = props.resolveReferencePropertyValue
-    rowConfig.openDocumentReference = props.openDocumentReference
-    rowConfig.openUser = props.openUser
-    rowConfig.loadReferenceTarget = props.loadReferenceTarget
-    rowConfig.onError = props.onError
-  })
+    rowConfig.labelName = props.labelName;
+    rowConfig.collaborationFor = props.collaborationFor;
+    rowConfig.linkOptions = props.linkOptions;
+    rowConfig.currentUser = props.currentUser;
+    rowConfig.users = props.users;
+    rowConfig.resolveReferenceValue = props.resolveReferenceValue;
+    rowConfig.resolveReferencePropertyValue =
+      props.resolveReferencePropertyValue;
+    rowConfig.openDocumentReference = props.openDocumentReference;
+    rowConfig.openUser = props.openUser;
+    rowConfig.loadReferenceTarget = props.loadReferenceTarget;
+    rowConfig.onError = props.onError;
+  });
 
   $effect(() => {
     domPool.reconcile(listRoot, {
@@ -206,122 +198,106 @@
       drop: props.drop,
       dropActive: props.dropActive,
       reorderable,
-    })
-  })
-
-  // Clipboard commands for selections inside this checklist reach it before
-  // the label editors do.
+    });
+  });
   $effect(() => {
-    if (!checklistElement) return
+    if (!checklistElement) return;
     return registerClipboardOwner(checklistElement, {
-      order: 'outer',
+      order: "outer",
       copy: ({ cut, data }) =>
         cut
           ? selectionClipboard.cutChecklistSelection(data)
           : selectionClipboard.copyChecklistSelection(data),
       paste: ({ target }) => selectionClipboard.shouldDropPaste(target),
-    })
-  })
+    });
+  });
 
   $effect(() => {
-    if (!selectionBridgeActive) return
+    if (!selectionBridgeActive) return;
     document.addEventListener(
-      'selectionchange',
+      "selectionchange",
       selectionClipboard.handleDocumentSelectionChange,
-    )
+    );
     return () =>
       document.removeEventListener(
-        'selectionchange',
+        "selectionchange",
         selectionClipboard.handleDocumentSelectionChange,
-      )
-  })
+      );
+  });
 
-  /**
-   * FR-CHECK-060: the page puts a caret in one of the labels
-   * (`PLACE_CARET_EVENT`), as for a press beside the content
-   * (FR-SECTION-070), while a selection across entries still holds the
-   * bridge open. The open bridge makes the whole checklist one editing host,
-   * so the label could not take focus or the caret and the old selection
-   * stayed. Close the bridge first; the label then takes the caret itself.
-   */
   $effect(() => {
-    const element = checklistElement
-    if (!element) return
+    const element = checklistElement;
+    if (!element) return;
     const handler = (): void =>
-      selectionClipboard.deactivateSelectionBridge(true)
-    element.addEventListener(PLACE_CARET_EVENT, handler, true)
-    return () => element.removeEventListener(PLACE_CARET_EVENT, handler, true)
-  })
+      selectionClipboard.deactivateSelectionBridge(true);
+    element.addEventListener(PLACE_CARET_EVENT, handler, true);
+    return () => element.removeEventListener(PLACE_CARET_EVENT, handler, true);
+  });
 
   $effect(() => {
-    const element = checklistElement
-    if (!element) return
+    const element = checklistElement;
+    if (!element) return;
     const handler = (event: KeyboardEvent) =>
-      domPool.handleChecklistKeydown(event)
-    element.addEventListener('keydown', handler, true)
-    return () => element.removeEventListener('keydown', handler, true)
-  })
+      domPool.handleChecklistKeydown(event);
+    element.addEventListener("keydown", handler, true);
+    return () => element.removeEventListener("keydown", handler, true);
+  });
 
-  /**
-   * FR-CHECK-053: a press on a checkbox, or on the label around it that is
-   * as tall as the row, ticks it and does nothing to the selection. Left to
-   * the browser, a press that moves a little before it lifts is no click and
-   * leaves the selection in that label, in front of the checkbox, where no
-   * editor holds it.
-   */
   $effect(() => {
-    const element = checklistElement
-    if (!element) return
+    const element = checklistElement;
+    if (!element) return;
     const handler = (event: MouseEvent): void => {
-      const target = event.target
-      if (target instanceof Element && target.closest('.check-row > label')) {
-        event.preventDefault()
+      const target = event.target;
+      if (target instanceof Element && target.closest(".check-row > label")) {
+        event.preventDefault();
       }
-    }
-    element.addEventListener('mousedown', handler)
-    return () => element.removeEventListener('mousedown', handler)
-  })
+    };
+    element.addEventListener("mousedown", handler);
+    return () => element.removeEventListener("mousedown", handler);
+  });
 
   $effect(() => {
-    const element = checklistElement
-    if (!element) return
-    element.addEventListener(PAGE_CUT_EVENT, selectionClipboard.handlePageCut)
+    const element = checklistElement;
+    if (!element) return;
+    element.addEventListener(PAGE_CUT_EVENT, selectionClipboard.handlePageCut);
     element.addEventListener(
       PAGE_COVERS_EVENT,
       selectionClipboard.handlePageCovers,
-    )
-    element.addEventListener(PAGE_COPY_EVENT, selectionClipboard.handlePageCopy)
+    );
+    element.addEventListener(
+      PAGE_COPY_EVENT,
+      selectionClipboard.handlePageCopy,
+    );
     return () => {
       element.removeEventListener(
         PAGE_CUT_EVENT,
         selectionClipboard.handlePageCut,
-      )
+      );
       element.removeEventListener(
         PAGE_COVERS_EVENT,
         selectionClipboard.handlePageCovers,
-      )
+      );
       element.removeEventListener(
         PAGE_COPY_EVENT,
         selectionClipboard.handlePageCopy,
-      )
-    }
-  })
+      );
+    };
+  });
 
   $effect(() => {
     if (props.draft) {
-      domPool.syncDraftIndent(props.draft.indent)
+      domPool.syncDraftIndent(props.draft.indent);
     }
-  })
+  });
 
   $effect(() => {
-    // Keep the list alive across route changes and drop mounted editors.
-    return () => domPool.destroyRows()
-  })
+    return () => domPool.destroyRows();
+  });
 
   function handleAddItem(): void {
-    const last = props.items.findLast((entry) => !entry.foreign)
-    if (!last) return
-    props.onEnterItem({ ...last, indent: 0 })
+    const last = props.items.findLast((entry) => !entry.foreign);
+    if (!last) return;
+    props.onEnterItem({ ...last, indent: 0 });
   }
 </script>
 
@@ -335,7 +311,7 @@
     class="checklist"
     class:is-dragging={props.dropActive || props.dragKey !== null}
     bind:this={checklistElement}
-    contenteditable={selectionBridge ? 'true' : undefined}
+    contenteditable={selectionBridge ? "true" : undefined}
     onpointerdowncapture={selectionClipboard.activateSelectionBridge}
     onpointermovecapture={selectionClipboard.extendChecklistSelection}
     onmousedowncapture={selectionClipboard.activateSelectionBridge}

@@ -76,18 +76,8 @@ import type {
   TableSectionConfig,
 } from '@/lib/models/types'
 
-/**
- * Clipboard flavour for a selection that spans page blocks. It keeps the
- * block boundaries of the selection, so a paste rebuilds the same sequence of
- * text, checklists, tables, and views instead of flattening it into text.
- */
 export const PAGE_CLIPBOARD_MIME = 'application/x-planrs-page+json'
 
-/**
- * Dispatched on a checklist with `detail.range` when the page copies or cuts a
- * selection that reaches beyond that checklist; the checklist answers with the
- * entries inside the range in `detail.entries`.
- */
 export const PAGE_COPY_EVENT = 'planrs-copy-range'
 
 export interface PageCopyDetail {
@@ -99,10 +89,6 @@ const PAGE_CLIPBOARD_VERSION = 1
 
 type ViewLink = NonNullable<PageSectionEntry['view']>
 
-/**
- * FR-CANVAS-239 (DR-0060 stage 4): one copied canvas object block with its
- * stored fields and any nested checklist entries or table configuration.
- */
 export interface CanvasClipboardObject {
   id: CanvasObjectId
   type: 'canvas_object' | 'checklist' | 'table'
@@ -111,33 +97,21 @@ export interface CanvasClipboardObject {
   table?: TableSectionConfig
 }
 
-/**
- * FR-CANVAS-041, FR-CANVAS-239 (DR-0060 stage 4): a copied canvas block with
- * its persisted height and ordered child object blocks.
- */
 export interface CanvasClipboardConfig {
   height?: number
   objects: CanvasClipboardObject[]
 }
 
-/**
- * FR-MAP-034 (DR-0104): one copied map object block (`map_object`: pin or link).
- */
 export interface MapClipboardObject {
   id: MapObjectId
   fields: Record<string, unknown>
 }
 
-/**
- * FR-MAP-034 (DR-0104): a copied map block with its persisted height and
- * ordered child `map_object` blocks.
- */
 export interface MapClipboardConfig extends MapDisplayFields {
   height?: number
   objects: MapClipboardObject[]
 }
 
-/** One copied comment entry inside a `comments` block (DR-0099). */
 interface CommentClipboardEntry {
   id?: SectionId
   author: UserId
@@ -151,51 +125,26 @@ interface CommentClipboardEntry {
   reactions?: CommentReaction[]
 }
 
-/**
- * Cap total pasted per-comment vote/reaction keys safely below CRDT
- * `MAX_BLOCK_FIELDS` (1000) so untrusted clipboard payloads never exceed the
- * block field limit on paste.
- */
 const MAX_PASTED_COMMENT_VOTE_FIELDS = 900
 
-/** Clipboard representation of a `comments` block and its child entries. */
 interface CommentsClipboardConfig {
   config: CommentsBlockConfig
   entries: CommentClipboardEntry[]
 }
 
 export type PageClipboardBlock =
-  /** The selected part of a text block, as rich-text HTML. */
   | { type: 'text'; html: string }
-  /**
-   * Checklist entries, also of a whole checklist block; a paste makes them a
-   * checklist block of the page holding new entries (FR-CHECK-054).
-   */
   | { type: 'checklist'; entries: ChecklistClipboardEntry[] }
-  /** A table the page owns, with its columns, rows, and cell links. */
   | { type: 'table'; table: TableSectionConfig }
-  /** A view; a paste shows the same source again. */
   | { type: 'view'; view: ViewLink }
-  /** A canvas with its child object blocks; a paste gives each object a fresh block id. */
   | { type: 'canvas'; canvas: CanvasClipboardConfig }
-  /** An image; a paste shows the same blob again (FR-IMAGE-021). */
   | { type: 'image'; image: ImageBlockConfig }
-  /**
-   * A link and its stored preview; a paste shows the same card without
-   * asking for the preview again (FR-LINK-031).
-   */
   | { type: 'link'; link: LinkBlockConfig }
-  /** A poll and its option labels; a paste creates fresh unvoted option blocks (DR-0099). */
   | { type: 'poll'; poll: PollClipboardConfig }
-  /** A canvas-style map with its child `map_object` pins and links (DR-0104). */
   | { type: 'map'; map: MapClipboardConfig }
-  /** A file card block; a paste references the same blob (FR-FILE-015). */
   | { type: 'file'; file: FileBlockConfig }
-  /** A math formula block (DR-0099). */
   | { type: 'math'; math: MathBlockConfig }
-  /** A sandboxed HTTPS embed block (DR-0099). */
   | { type: 'embed'; embed: EmbedBlockConfig }
-  /** A comments block and its child comments (DR-0099). */
   | { type: 'comments'; comments: CommentsClipboardConfig }
 
 interface PageClipboardPayload {
@@ -275,9 +224,6 @@ function parseCanvas(value: unknown): CanvasClipboardConfig | null {
             raw.entries as unknown as ChecklistClipboardEntry[],
           ),
         )
-        // `parseChecklistClipboard` returns null when every entry is empty;
-        // normalize all-empty valid entry records to an empty list rather than
-        // failing the whole canvas paste.
         entries = parsed ?? []
       } else {
         entries = []
@@ -342,10 +288,7 @@ function parseMapClipboard(value: unknown): MapClipboardConfig | null {
   }
 }
 
-function remapGroupField(
-  raw: unknown,
-  groups: Map<string, string>,
-): unknown {
+function remapGroupField(raw: unknown, groups: Map<string, string>): unknown {
   if (typeof raw === 'string' && raw !== '') {
     let next = groups.get(raw)
     if (!next) {
@@ -410,7 +353,8 @@ function parseCommentsClipboard(
     }
     const entryId = trySectionId(raw.id) ?? undefined
     const rawReplyTo = trySectionId(raw.replyTo) ?? undefined
-    const replyTo = rawReplyTo && rawReplyTo !== entryId ? rawReplyTo : undefined
+    const replyTo =
+      rawReplyTo && rawReplyTo !== entryId ? rawReplyTo : undefined
     let voteFieldCount = 0
     let likes: UserId[] | undefined
     if (Array.isArray(raw.likes)) {
@@ -441,7 +385,11 @@ function parseCommentsClipboard(
       const reactionMap = new Map<string, Set<UserId>>()
       for (const item of raw.reactions) {
         if (voteFieldCount >= MAX_PASTED_COMMENT_VOTE_FIELDS) break
-        if (!isRecord(item) || typeof item.emoji !== 'string' || !Array.isArray(item.users)) {
+        if (
+          !isRecord(item) ||
+          typeof item.emoji !== 'string' ||
+          !Array.isArray(item.users)
+        ) {
           continue
         }
         const emoji = normalizeReactionEmoji(item.emoji)
@@ -489,7 +437,6 @@ function parseCommentsClipboard(
   return { config, entries }
 }
 
-/** A block of a known kind that is left out, not the whole payload. */
 const DROPPED = Symbol('dropped')
 
 function parseBlock(
@@ -503,7 +450,6 @@ function parseBlock(
   }
   if (value.type === 'checklist') {
     if (!Array.isArray(value.entries)) return null
-    // Reuse the checklist flavour's own validation of each entry.
     const entries = parseChecklistClipboard(
       serializeChecklistClipboard(value.entries as ChecklistClipboardEntry[]),
     )
@@ -519,21 +465,16 @@ function parseBlock(
   }
   if (value.type === 'view') {
     if (!isRecord(value.view)) return null
-    // DR-0037: a view names one block of its page by the block's id.
     const ref = tryDocumentId(value.view.$ref)
     const block = trySectionId(value.view.block)
     if (!ref || !block) return null
     return { type: 'view', view: { $ref: ref, block } }
   }
   if (value.type === 'image') {
-    // FR-IMAGE-021: an image that names no blob by id is left out; the
-    // rest of the copy still pastes.
     const image = parseImageConfig(value.image)
     return image ? { type: 'image', image } : DROPPED
   }
   if (value.type === 'link') {
-    // FR-LINK-031: a link that is not `http` or `https` is left out, an
-    // invalid preview is dropped from it, and a block never keeps `display`.
     const link = linkBlockConfig(value.link)
     return link ? { type: 'link', link } : DROPPED
   }
@@ -546,7 +487,6 @@ function parseBlock(
     return map ? { type: 'map', map } : DROPPED
   }
   if (value.type === 'file') {
-    // FR-FILE-015, FR-SECTION-063: a file naming no UUID blob is left out.
     const file = parseFileConfig(value.file)
     return file && tryDocumentId(file.blob) ? { type: 'file', file } : DROPPED
   }
@@ -565,28 +505,18 @@ function parseBlock(
   return null
 }
 
-/** A link block's value read from untrusted input, or null (FR-LINK-031). */
 function linkBlockConfig(value: unknown): LinkBlockConfig | null {
   const link = parseLinkValue(value)
   if (!link) return null
   const config: LinkBlockConfig = link.preview
     ? { href: link.href, preview: link.preview }
     : { href: link.href }
-  // FR-LINK-041, FR-LINK-045: the layout comes along; anything but
-  // stacked is side.
   if (linkBlockLayout(value) === 'stacked') config.layout = 'stacked'
-  // FR-LINK-059: so does the alignment; anything but centre or right is
-  // left, which is no `align`.
   const align = linkBlockAlign(value)
   if (align !== 'left') config.align = align
   return config
 }
 
-/**
- * Read the page flavour. Clipboard content is untrusted: a payload with any
- * block this version does not understand is rejected as a whole, so a paste
- * falls back to the other flavours instead of rebuilding half a structure.
- */
 export function parsePageClipboard(raw: string): PageClipboardBlock[] | null {
   if (raw === '') return null
   try {
@@ -609,10 +539,6 @@ export function parsePageClipboard(raw: string): PageClipboardBlock[] | null {
   }
 }
 
-/**
- * Whether the blocks need the page flavour at all. One run of text pastes
- * through the rich-text flavours, which can place it inside a paragraph.
- */
 export function pageClipboardHasStructure(
   blocks: readonly PageClipboardBlock[],
 ): boolean {
@@ -630,10 +556,6 @@ function htmlToText(html: string): string {
   return (host.textContent ?? '').trim()
 }
 
-/**
- * Plain text for destinations that understand nothing else. `rendered` gives
- * the visible text of a table or view, which the page does not hold itself.
- */
 export function pageClipboardText(
   blocks: readonly PageClipboardBlock[],
   rendered: (index: number) => string = () => '',
@@ -644,7 +566,6 @@ export function pageClipboardText(
       if (block.type === 'checklist') {
         return block.entries.map((entry) => entry.text).join('\n')
       }
-      // A link block's text is its link, not the card's words.
       if (block.type === 'link') return block.link.href
       if (block.type === 'poll') {
         return [
@@ -701,43 +622,33 @@ function escapeAttribute(text: string): string {
     .replaceAll('>', '&gt;')
 }
 
-/**
- * FR-IMAGE-025: the HTML of one copied image block for other applications,
- * as a browser copies an image: the image at its address, with its text
- * alternative.
- */
-export function imageClipboardHtml(image: ImageBlockConfig, src: string): string {
+export function imageClipboardHtml(
+  image: ImageBlockConfig,
+  src: string,
+): string {
   const alt = image.alt?.trim() ? image.alt : 'Image'
   return `<img src="${escapeAttribute(src)}" alt="${escapeAttribute(alt)}">`
 }
 
-/** How a pasted block becomes a block of the page it lands on. */
 export interface PageBlockPasteTools {
   newSectionId: () => SectionId
-  /** Whether the page can hold a checklist; if not, one is left out. */
+
   checklists: boolean
-  /** Optional id generators for pasted table column/row blocks (FR-TABLE-109). */
+
   newColumnId?: () => ColumnId
   newRowId?: () => TableRowKey
-  /** Optional id generator for pasted canvas object blocks (FR-CANVAS-239). */
+
   newCanvasObjectId?: () => CanvasObjectId
-  /** Optional id generator for pasted map object blocks (FR-MAP-034). */
+
   newMapObjectId?: () => MapObjectId
 }
 
-/** What a paste of page blocks adds to the page. */
 export interface PastedPageBlocks {
-  /** The page blocks, in order. */
   sections: PageSectionEntry[]
-  /** The blocks inside them (a pasted checklist's entries, DR-0060). */
+
   inside: NewPageBlock[]
 }
 
-/**
- * Turn clipboard blocks into the page blocks a paste inserts, in order, and
- * the blocks inside them. A block that cannot be rebuilt is left out; the
- * others still paste.
- */
 export async function pageSectionsFromClipboard(
   blocks: readonly PageClipboardBlock[],
   tools: PageBlockPasteTools,
@@ -762,8 +673,6 @@ export async function pageSectionsFromClipboard(
       continue
     }
     if (block.type === 'table') {
-      // FR-TABLE-109: a pasted table creates fresh `column` and plain `row`
-      // blocks inside the new `table` block with zero row documents.
       const id = tools.newSectionId()
       sections.push({ id, type: 'table' })
       inside.push(
@@ -783,7 +692,6 @@ export async function pageSectionsFromClipboard(
       continue
     }
     if (block.type === 'link') {
-      // FR-LINK-031: the same link and preview; no preview is asked for.
       sections.push({
         id: tools.newSectionId(),
         type: 'link',
@@ -816,8 +724,6 @@ export async function pageSectionsFromClipboard(
       continue
     }
     if (block.type === 'map') {
-      // FR-MAP-034 (DR-0104): a pasted map creates fresh `map_object` child
-      // blocks with remapped link endpoints and preserved height.
       const id = tools.newSectionId()
       const makeObjectId = tools.newMapObjectId ?? newMapObjectId
       const idMap = new Map<MapObjectId, MapObjectId>()
@@ -830,9 +736,7 @@ export async function pageSectionsFromClipboard(
       sections.push({
         id,
         type: 'map',
-        ...(block.map.height !== undefined
-          ? { height: block.map.height }
-          : {}),
+        ...(block.map.height !== undefined ? { height: block.map.height } : {}),
         ...display,
       })
       for (const object of block.map.objects) {
@@ -930,10 +834,6 @@ export async function pageSectionsFromClipboard(
       continue
     }
     if (block.type === 'canvas') {
-      // FR-CANVAS-041, FR-CANVAS-095, FR-CANVAS-239: a pasted canvas creates
-      // fresh object blocks inside the new `canvas` block, remaps arrow ends
-      // and groups, and creates fresh child blocks for checklist/table objects
-      // with zero object documents.
       const id = tools.newSectionId()
       const makeObjectId = tools.newCanvasObjectId ?? newCanvasObjectId
       const idMap = new Map<CanvasObjectId, CanvasObjectId>()
@@ -992,9 +892,6 @@ export async function pageSectionsFromClipboard(
       continue
     }
     if (!tools.checklists) continue
-    // FR-CHECK-041, FR-CHECK-054, DR-0060: a pasted checklist is a checklist
-    // block of the page holding new entry blocks of its own, never the copied
-    // block or its entries; it makes no document.
     const id = tools.newSectionId()
     const entries = clipboardEntryNewBlocks(block.entries, tools.newSectionId, {
       normalize: true,

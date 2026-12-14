@@ -12,13 +12,6 @@ import {
 } from '@/lib/models/ids'
 import CanvasTableEmbed from './CanvasTableEmbed.svelte'
 
-/*
- * Requirements (DR-0060 stage 3): a table object is the page's table whose
- * `column` and `row` blocks live inside the canvas in the page CRDT, edited in
- * place by a writer (FR-CANVAS-181), and read only for a viewer who cannot
- * change it or in a view of the canvas (FR-CANVAS-188, FR-CANVAS-221).
- */
-
 const OBJECT = newCanvasObjectId()
 const CANVAS_ID = newSectionId()
 const COLUMN = newColumnId()
@@ -67,7 +60,12 @@ function seedCanvasTable(): void {
         parent: CANVAS_ID,
       },
       {
-        block: { id: COLUMN, type: 'column', name: 'Name', columnType: 'string' },
+        block: {
+          id: COLUMN,
+          type: 'column',
+          name: 'Name',
+          columnType: 'string',
+        },
         parent: OBJECT,
       },
       { block: { id: ROW, type: 'row' }, parent: OBJECT },
@@ -104,15 +102,12 @@ describe('table object', () => {
     crdt = null
     pageDocumentState.crdt = null
   })
-
-  // FR-CANVAS-181
   it('offers a writer the table block controls, scoped to the object', () => {
     seedCanvasTable()
     const { container } = render(CanvasTableEmbed, {
       props: { ctx: context() },
     })
     const region = screen.getByRole('region', { name: 'Tasks' })
-    // The table modules find the table by the object's id (DR-0057).
     expect(region.dataset.pageSection).toBe(OBJECT)
     expect(screen.getByRole('button', { name: 'Add row' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Add column' })).toBeTruthy()
@@ -121,8 +116,6 @@ describe('table object', () => {
     ).not.toBeNull()
     expect(container.querySelector('.table-cell')).not.toBeNull()
   })
-
-  // FR-CANVAS-188
   it('shows a viewer who cannot change it the read-only table', () => {
     seedCanvasTable()
     const { container } = render(CanvasTableEmbed, {

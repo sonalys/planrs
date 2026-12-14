@@ -27,10 +27,6 @@ fn value_pm() -> Value {
 fn paragraph(content: &Value) -> String {
     json!({ "type": "doc", "content": [{ "type": "paragraph", "content": content }] }).to_string()
 }
-
-// DR-0074 decision 7 (E2): the field's JSON reads as the stored XML,
-// its canonical JSON handed back only when it differs; stored XML
-// reads as the field's JSON, or as newer or damaged.
 #[test]
 fn the_fields_json_and_the_stored_xml_go_both_ways() {
     let held = paragraph(&json!([value_pm(), { "type": "text", "text": " == 1" }]));
@@ -40,7 +36,6 @@ fn the_fields_json_and_the_stored_xml_go_both_ways() {
     );
     assert_eq!(read, json!({ "xml": xml, "canonical": null }));
     assert_eq!(to_pm(&xml)["doc"].to_string(), held);
-    // Two texts merge: the canonical JSON comes back.
     let split = paragraph(&json!([
         { "type": "text", "text": "a" },
         { "type": "text", "text": "b" },
@@ -58,9 +53,6 @@ fn the_fields_json_and_the_stored_xml_go_both_ways() {
     assert_eq!(to_pm("1 + 1")["error"], "damaged");
     assert_eq!(to_pm(&long)["error"], "tooLarge");
 }
-
-// DR-0074 decision 9 (E2): a check's problems are positions of the
-// document, and it names the values it reads.
 #[test]
 fn a_check_and_a_completion_answer_in_positions() {
     let env = json!({ status_name(): { "type": "string" } }).to_string();
@@ -95,9 +87,6 @@ fn a_check_and_a_completion_answer_in_positions() {
         (Some(3), Some(5))
     );
 }
-
-// DR-0074 decision 7 (E3): copying writes the document's Rhai, which
-// imports as the document again.
 #[test]
 fn a_document_gives_its_rhai() {
     let held = paragraph(&json!([value_pm(), { "type": "text", "text": " == 1" }]));
@@ -108,9 +97,6 @@ fn a_document_gives_its_rhai() {
     assert_eq!(rhai(&held, Some("t t")), json!({ "error": "itemName" }));
     assert_eq!(rhai("{", None), json!({ "error": "malformed" }));
 }
-
-// DR-0074 decision 6 (E2): a paste imports as a document, or is
-// refused before anything is read.
 #[test]
 fn a_paste_imports_or_is_refused() {
     let pasted = format!("{} == 1", status_name());
@@ -138,11 +124,6 @@ fn a_paste_imports_or_is_refused() {
     assert_eq!(forbidden["character"], "U+0001");
     assert_eq!(forbidden["at"], 1);
 }
-
-// DR-0074 decision 9 (E3): messages name values as the writer knows
-// them, by the labels the app hands, never by a generated name; a word
-// of the message that is a key but no generated name stays as it is
-// (the P1 review, package P2).
 #[test]
 fn messages_name_values_by_their_labels() {
     let held = paragraph(&json!([
@@ -161,11 +142,6 @@ fn messages_name_values_by_their_labels() {
 fn header_xml() -> String {
     format!("<expression v=\"1\"><value doc=\"{DOC}\" property=\"{STATUS}\"/>.changed</expression>")
 }
-
-// DR-0074 package P3 (FR-AUTO-153, FR-AUTO-162): a rule's field is
-// checked as its rule reads it: a header as one, anything else in the
-// scope its header gives, where the header's value as it was holds and
-// outside it does not.
 #[test]
 fn a_rules_field_is_checked_as_its_rule_reads_it() {
     let env = json!({ status_name(): { "type": "string" } }).to_string();
@@ -195,9 +171,6 @@ fn a_rules_field_is_checked_as_its_rule_reads_it() {
     let huge = format!("\"{}\"", "x".repeat(MAX_ENV_BYTES));
     assert!(check_rule(&body, (&env, "null"), None, "", &huge).is_err());
 }
-
-// FR-AUTO-170 (P3): a rule's completion offers `old(` only where its
-// rule's scope holds it.
 #[test]
 fn a_rules_completion_offers_the_change_only_in_scope() {
     let env = json!({ status_name(): { "type": "string" } }).to_string();
@@ -217,9 +190,6 @@ fn a_rules_completion_offers_the_change_only_in_scope() {
     assert!(offers(&in_scope));
     assert!(!offers("{}"));
 }
-
-// FR-AUTO-156 (P3): in a header, a value's `.` offers the events its
-// kind has, and a list's entries' fields; a single value only changes.
 #[test]
 fn a_headers_dot_offers_the_events_its_value_has() {
     let tasks = "0190a000-0000-7000-8000-00000000b0b1";
@@ -258,10 +228,6 @@ fn a_headers_dot_offers_the_events_its_value_has() {
     let single = paragraph(&json!([value_pm(), { "type": "text", "text": "." }]));
     assert_eq!(offered(&single, 3), ["changed"]);
 }
-
-// FR-AUTO-222 (P2d): the other pages an automation's rules name values
-// of, each with those values' generated names, once each; the page's
-// own are none of them.
 #[test]
 fn an_automations_other_pages_are_listed_with_their_values() {
     let other = "0190a000-0000-7000-8000-00000000f001";
@@ -287,8 +253,6 @@ fn an_automations_other_pages_are_listed_with_their_values() {
         theirs.replace('-', "_")
     );
     assert_eq!(listed, json!({ other: [name] }));
-    // Non-property nodes on another page (block, field, row, cell) are
-    // never listed, and an empty page id lists none.
     let other_block =
         format!("<value block=\"0190a000-0000-7000-8000-00000000b001\" doc=\"{other}\"/>");
     let other_field = format!(
@@ -311,14 +275,10 @@ fn an_automations_other_pages_are_listed_with_their_values() {
         json!({})
     );
     assert_eq!(other_pages(&automation.to_string(), "").unwrap(), json!({}));
-    // One stored with WHEN, IF, and THEN names none.
     let shape_1 = json!({ "name": "Old", "when": [], "if": [], "then": [] });
     assert_eq!(other_pages(&shape_1.to_string(), DOC).unwrap(), json!({}));
     assert!(other_pages("{", DOC).is_err());
 }
-
-// DR-0074 decisions 5 and 7 (E3): a completion counts the limits
-// before it reads the types, and hands the canonical document back.
 #[test]
 fn a_completion_counts_the_limits_and_gives_the_canonical() {
     let values: Vec<Value> = (0..65)
@@ -339,10 +299,6 @@ fn a_completion_counts_the_limits_and_gives_the_canonical() {
         "ab"
     );
 }
-
-// FR-AUTO-226: in a header, `#Table.` offers events and table columns
-// (inserting `.v_col_<id>` from the dot so `import` lifts them into
-// `<column/>` chips), and `#Table.#Col.` offers `changed`.
 #[test]
 fn header_dot_completion_offers_columns_and_column_changed() {
     let table = "0190a000-0000-7000-8000-00000000b0b2";
@@ -382,10 +338,6 @@ fn header_dot_completion_offers_columns_and_column_changed() {
     } });
     let col_node = json!({ "type": "column", "attrs": { "id": col_amount } });
     let header = json!({ "header": true, "page": DOC }).to_string();
-
-    // `#Table.` offers events + columns by display label, with `from` at `.`
-    // and `insert` as `.v_col_<id>` so `import` produces `[Text("."), Column]`,
-    // while skipping unlabelled columns (never offering `"a missing column"`).
     let after_table = paragraph(&json!([table_node, { "type": "text", "text": "." }]));
     let offered = complete_rule(&after_table, 3, (&env, "null"), None, &labels, &header)
         .unwrap()["completions"]
@@ -412,8 +364,6 @@ fn header_dot_completion_offers_columns_and_column_changed() {
         lifted["doc"]["content"][0]["content"],
         json!([{ "type": "text", "text": "." }, col_node])
     );
-
-    // `#Table.#Amount.` offers `changed` (fixing `last.starts_with("v_")`).
     let after_col = paragraph(&json!([
         table_node,
         { "type": "text", "text": "." },
@@ -436,11 +386,6 @@ fn header_dot_completion_offers_columns_and_column_changed() {
             .contains("entry or row")
     );
 }
-
-// FR-AUTO-228: in expressions, `#Table.` offers labelled table columns
-// (inserting `.v_col_<id>` from the dot), and `#Table.#Col.` offers
-// type-matched aggregations (`sum`/`avg`/`median`/`percentile` for numbers,
-// `join`/`unique` for text, `min`/`max` for dates).
 #[test]
 fn expression_dot_completion_offers_table_columns_and_type_matched_aggregations() {
     let table = "0190a000-0000-7000-8000-00000000b0b2";
@@ -480,8 +425,6 @@ fn expression_dot_completion_offers_table_columns_and_type_matched_aggregations(
         "property": null, "field": null, "row": null, "column": null,
     } });
     let formula = json!({ "formula": true, "page": DOC }).to_string();
-
-    // `#Table.am` filters to `Amount` with `from` covering `.` and `insert = ".v_col_<id>"`.
     let typing_col = paragraph(&json!([table_node, { "type": "text", "text": ".am" }]));
     let col_offers = complete_rule(&typing_col, 5, (&env, "null"), None, &labels, &formula)
         .unwrap()["completions"]

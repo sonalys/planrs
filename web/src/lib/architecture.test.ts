@@ -2,27 +2,6 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, relative, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
-/*
- * Automated frontend architectural boundary gate (DR-0028, DR-0083).
- *
- * Statically scans production source files under `web/src/` and enforces:
- * 1. Strict DR-0028 Option A component boundary (`components/*` outside
- *    `components/app/**` never imports `@/lib/app/` or `@/lib/components/app/`).
- * 2. Pure library layers (`utils`, `storage`, `models`, `api`, `collab`,
- *    `drag`, `editor`, `navigation`, `table`) never import `@/lib/app/` or
- *    `@/lib/components/` (single documented allowlist for `virtualSections.ts`).
- * 3. Leaf layers (`utils`, `storage`) never import `@/lib/models/`, `@/lib/api/`,
- *    or higher layers.
- * 4. Domain models (`lib/models/**`) never import `@/lib/api/` or `@/wasm/`.
- * 5. App core (`lib/app/core/**`) never imports downward into feature domains
- *    (`workspace/`, `page/`, `canvas/`, `automations/`, `plugins/`).
- * 6. App state modules (`lib/app/**`) register zero `$effect(` / `$effect.root(`
- *    calls directly (effects belong exclusively in `App.svelte` and components).
- * 7. Import convention (`AGENTS.md`): zero cross-directory relative imports
- *    (`../`, `./sub/`) and zero same-directory `@/` alias imports.
- * 8. App state modules (`lib/app/**`) never import `@/lib/components/**`.
- */
-
 const SRC_ROOT = resolve(import.meta.dirname, '..')
 const EXCLUDED_TOP_DIRS = new Set(['wasm', 'test', 'stories'])
 const PURE_LIB_LAYERS = [
@@ -52,13 +31,12 @@ const CORE_FORBIDDEN_DOMAIN_PATTERN =
 const EFFECT_CALL_PATTERN = /\$effect(?:\s*\.\s*(?:root|pre))?\s*\(/
 
 interface SourceFile {
-  /** Posix path relative to `web/src/` (e.g. `lib/app/core/auth.svelte.ts`). */
   rel: string
-  /** Directory relative to `web/src/` (empty string for root files). */
+
   dir: string
-  /** Comment-stripped script source(s). */
+
   scriptCode: string
-  /** Extracted module specifiers (static, re-export, side-effect, dynamic). */
+
   imports: string[]
 }
 
@@ -86,10 +64,6 @@ function walkProdFiles(dir: string, out: string[] = []): string[] {
   return out
 }
 
-/**
- * Strip `//` and `/* ... *\/` comments from JS/TS source while leaving string
- * literals intact so comments cannot cause false positives.
- */
 function stripJsComments(source: string): string {
   let out = ''
   let i = 0
@@ -135,17 +109,14 @@ function stripJsComments(source: string): string {
 
 function extractScriptImports(cleanJs: string): string[] {
   const specs: string[] = []
-  // Static `import ... from '...'` and `export ... from '...'`
   for (const match of cleanJs.matchAll(/(?:^|\s)from\s+['"]([^'"]+)['"]/g)) {
     if (match[1]) specs.push(match[1])
   }
-  // Side-effect `import '...'`
   for (const match of cleanJs.matchAll(
     /(?:^|[;\n])\s*import\s+['"]([^'"]+)['"]/g,
   )) {
     if (match[1]) specs.push(match[1])
   }
-  // Dynamic `import('...')` (excluding `import.meta...`)
   for (const match of cleanJs.matchAll(
     /(?<!\.)\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
   )) {
@@ -184,7 +155,6 @@ function parseSourceFile(fullPath: string): SourceFile {
 
   const scriptCode = scriptBlocks.join('\n')
   const imports = extractScriptImports(scriptCode)
-  // Svelte templates may contain `{#await import('...')}` dynamic imports.
   for (const match of templateWithoutStyleAndComments.matchAll(
     /(?<!\.)\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
   )) {

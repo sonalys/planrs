@@ -23,28 +23,17 @@ import {
   trySectionId,
   type ColumnId,
 } from '@/lib/models/ids'
-import type {
-  PageSectionEntry,
-  TableSectionConfig,
-} from '@/lib/models/types'
-
-/*
- * Requirements: a selection of the whole page keeps the page's block
- * structure. Cutting it and pasting it back, or deleting it and undoing,
- * gives the same sequence of text, checklist view, table view, table,
- * checklist, and image blocks with the same content.
- *
- * The page is the seeded "All features" gallery: headings and paragraphs
- * around a checklist view, a table view, a table the page owns, a checklist
- * the page owns, and an image.
- */
+import type { PageSectionEntry, TableSectionConfig } from '@/lib/models/types'
 
 const SOURCE = documentId('0190a000-0000-7000-8000-000000000c01')
-// DR-0037: the list of the source page's checklist block.
 const SOURCE_LIST = documentId('0190a000-0000-7000-8000-000000000c02')
-// The blob the page's image block shows (FR-IMAGE-021).
 const IMAGE_BLOB = documentId('0190a000-0000-7000-8000-000000000c03')
-const IMAGE = { blob: IMAGE_BLOB, width: 480, height: 270, alt: 'Sunset gradient' }
+const IMAGE = {
+  blob: IMAGE_BLOB,
+  width: 480,
+  height: 270,
+  alt: 'Sunset gradient',
+}
 
 function sectionId(suffix: string): PageSectionEntry['id'] {
   return trySectionId(
@@ -77,7 +66,6 @@ const tableView = sectionId('08')
 const localTable = sectionId('11')
 const localChecklist = sectionId('14')
 const image = sectionId('16')
-// The blocks of the source page the two views show.
 const sourceChecklist = sectionId('a1')
 const sourceTable = sectionId('a2')
 const sourceText = sectionId('a3')
@@ -106,7 +94,10 @@ function allFeatures(): PageSectionEntry[] {
     text('07', "<p>This block is a view of the source page's table.</p>"),
     { id: tableView, type: 'view', view: { $ref: SOURCE, block: sourceTable } },
     text('09', '<h2>Local table</h2>'),
-    text('10', "<p>The local table links each cell to the row page's property.</p>"),
+    text(
+      '10',
+      "<p>The local table links each cell to the row page's property.</p>",
+    ),
     { id: localTable, type: 'table' },
     text('12', '<h2>Local checklist</h2>'),
     text('13', '<p>This checklist belongs to the gallery itself.</p>'),
@@ -176,7 +167,6 @@ function flowEditor(container: HTMLElement): HTMLElement {
 
 const clean = (value: string): string => value.replace(/\s+/g, ' ').trim()
 
-/** The page's blocks as rendered: kind, order, and content. */
 function structure(container: HTMLElement): string[] {
   return [...flowEditor(container).children].map((node) => {
     if (!node.matches('[data-section-widget-frame]')) {
@@ -191,7 +181,6 @@ function structure(container: HTMLElement): string[] {
     const block = node.querySelector('.page-block')
     if (!block) return 'widget: not rendered'
     if (block.classList.contains('image-section')) {
-      // The blob and text alternative, whether or not the image loaded.
       const figure = block.querySelector<HTMLElement>('.image-block')
       return `image: ${figure?.dataset.blob ?? 'none'} "${figure?.dataset.alt ?? ''}"`
     }
@@ -212,7 +201,6 @@ function structure(container: HTMLElement): string[] {
   })
 }
 
-/** Wait until every block is rendered, then read the structure. */
 async function settled(container: HTMLElement): Promise<string[]> {
   return waitFor(
     () => {
@@ -242,8 +230,6 @@ function clipboardEvent(
   data: DataTransfer,
 ): ClipboardEvent {
   const event = new ClipboardEvent(type, { bubbles: true, cancelable: true })
-  // A synthetic clipboard event has no OS clipboard; the handlers only read
-  // and write the event's own data.
   Object.defineProperty(event, 'clipboardData', { value: data })
   return event
 }
@@ -252,8 +238,6 @@ describe('PageSections whole-page structure', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
   })
-
-  // FR-SECTION-057
   it('copies the whole page with its block boundaries', async () => {
     const container = setup()
     const before = await settled(container)
@@ -262,7 +246,9 @@ describe('PageSections whole-page structure', () => {
     const data = new DataTransfer()
     flowEditor(container).dispatchEvent(clipboardEvent('copy', data))
 
-    const blocks = parsePageClipboard(copiedContent(data).getData(PAGE_CLIPBOARD_MIME))
+    const blocks = parsePageClipboard(
+      copiedContent(data).getData(PAGE_CLIPBOARD_MIME),
+    )
     expect(blocks?.map((block) => block.type)).toEqual([
       'text',
       'text',
@@ -281,7 +267,6 @@ describe('PageSections whole-page structure', () => {
       'text',
       'image',
     ])
-    // FR-IMAGE-021: the image goes as its block, naming the same blob.
     expect(blocks?.[15]).toEqual({ type: 'image', image: IMAGE })
     const checklist = blocks?.[13]
     expect(
@@ -297,20 +282,17 @@ describe('PageSections whole-page structure', () => {
     expect(data.getData('text/plain')).toContain(
       'Confirm the checklist is read-only',
     )
-    // A copy changes nothing on the page.
     expect(structure(container)).toEqual(before)
   })
-
-  // FR-SECTION-057, FR-SECTION-058, FR-SECTION-059, FR-IMAGE-020, FR-IMAGE-021, FR-IMAGE-022
   it('gives the same structure after select all, cut, and paste', async () => {
-    // Every request to the blob API, to see that nothing is uploaded again.
     const requests: string[] = []
     const fromNetwork = globalThis.fetch
     vi.stubGlobal(
       'fetch',
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(String(input), location.href)
-        if (!url.pathname.startsWith('/api/blobs')) return fromNetwork(input, init)
+        if (!url.pathname.startsWith('/api/blobs'))
+          return fromNetwork(input, init)
         requests.push(`${init?.method ?? 'GET'} ${url.pathname}`)
         return Promise.resolve(new Response(null, { status: 204 }))
       }),
@@ -321,38 +303,28 @@ describe('PageSections whole-page structure', () => {
 
     const data = new DataTransfer()
     flowEditor(container).dispatchEvent(clipboardEvent('cut', data))
-
-    // Everything is gone: one empty paragraph is left to type into.
-    await waitFor(() =>
-      expect(structure(container)).toEqual(['text: p()']),
-    )
-    expect(parsePageClipboard(copiedContent(data).getData(PAGE_CLIPBOARD_MIME))).toHaveLength(
-      16,
-    )
+    await waitFor(() => expect(structure(container)).toEqual(['text: p()']))
+    expect(
+      parsePageClipboard(copiedContent(data).getData(PAGE_CLIPBOARD_MIME)),
+    ).toHaveLength(16)
 
     flowEditor(container).dispatchEvent(clipboardEvent('paste', data))
 
     await waitFor(() => expect(structure(container)).toEqual(before), {
       timeout: 5000,
     })
-    // No checklist turned into a quotation or a plain list.
     const flow = flowEditor(container)
     expect(flow.querySelector('blockquote')).toBeNull()
     expect(flow.querySelector('ul:not(.checklist-list), ol')).toBeNull()
-    // The pasted checklist belongs to the page; the views are still views.
     const checklists = [...container.querySelectorAll('.checklist-block')]
     expect(
       checklists.map((block) => block.classList.contains('view-block')),
     ).toEqual([true, false])
-    expect(container.querySelectorAll('.table-block.view-block')).toHaveLength(1)
-    // FR-IMAGE-021: the pasted image shows the same blob, not an upload. The
-    // harness has no current page and its paste adds no blob references;
-    // those of the app's paste (FR-IMAGE-022) are covered by
-    // `imageReferences.test.ts`.
+    expect(container.querySelectorAll('.table-block.view-block')).toHaveLength(
+      1,
+    )
     expect(requests.filter((request) => request.startsWith('POST'))).toEqual([])
   })
-
-  // FR-SECTION-058, FR-IMAGE-020
   it('gives the same structure after select all, cut, and undo', async () => {
     const container = setup()
     const before = await settled(container)
@@ -361,28 +333,19 @@ describe('PageSections whole-page structure', () => {
     flowEditor(container).dispatchEvent(
       clipboardEvent('cut', new DataTransfer()),
     )
-    await waitFor(() =>
-      expect(structure(container)).toEqual(['text: p()']),
-    )
-
-    // A checklist the cut wholly covered went as one block, entries included:
-    // the one undo brings it back with every entry it had.
+    await waitFor(() => expect(structure(container)).toEqual(['text: p()']))
     await userEvent.keyboard('{Control>}z{/Control}')
     await waitFor(() => expect(structure(container)).toEqual(before), {
       timeout: 5000,
     })
   })
-
-  // FR-SECTION-058, FR-IMAGE-020
   it('gives the same structure after select all, Backspace, and undo', async () => {
     const container = setup()
     const before = await settled(container)
     await selectAll(container)
 
     await userEvent.keyboard('{Backspace}')
-    await waitFor(() =>
-      expect(structure(container)).toEqual(['text: p()']),
-    )
+    await waitFor(() => expect(structure(container)).toEqual(['text: p()']))
 
     await userEvent.keyboard('{Control>}z{/Control}')
     await waitFor(() => expect(structure(container)).toEqual(before), {
@@ -391,15 +354,6 @@ describe('PageSections whole-page structure', () => {
   })
 })
 
-/*
- * DR-0026: an action that changes text and blocks is one step of the page
- * editor's history. Undo and redo walk those steps; nothing else is involved.
- */
-/*
- * FR-SECTION-075: pasted blocks go where the caret is. Inside the text of a
- * block they stand between its two parts; at its start they go before it,
- * and at its end after it.
- */
 describe('PageSections paste at the caret', () => {
   const TEXT = 'This checklist belongs to the gallery itself.'
 
@@ -428,7 +382,6 @@ describe('PageSections paste at the caret', () => {
     return data
   }
 
-  /** Put the caret after `before` in the paragraph and paste. */
   async function pasteAt(
     container: HTMLElement,
     before: string,
@@ -446,18 +399,11 @@ describe('PageSections paste at the caret', () => {
     await new Promise((resolve) => requestAnimationFrame(resolve))
     flowEditor(container).dispatchEvent(clipboardEvent('paste', data))
   }
-
-  // Two entries, the second ticked: the pasted checklist, whatever the
-  // harness shows for its labels.
   const pasted = /^checklist( view)?: \[ \][^|]*\| \[x\][^|]*$/
-
-  // FR-SECTION-075
   it('puts a pasted checklist between the two parts of the text', async () => {
     const container = setup()
     const before = await settled(container)
     await pasteAt(container, 'This checklist belongs')
-
-    // The pasted checklist's rows are drawn once its entries are shown.
     await waitFor(
       () => {
         expect(structure(container)).toHaveLength(18)
@@ -471,15 +417,11 @@ describe('PageSections paste at the caret', () => {
     expect(after[13]).toMatch(pasted)
     expect(after[14]).toBe('text: p(to the gallery itself.)')
     expect(after[15]).toBe(before[13])
-
-    // One undo takes the checklist away and joins the text again.
     await userEvent.keyboard('{Control>}z{/Control}')
     await waitFor(() => expect(structure(container)).toEqual(before), {
       timeout: 5000,
     })
   })
-
-  // FR-SECTION-075
   it('puts a pasted checklist before the text for a caret at its start', async () => {
     const container = setup()
     const before = await settled(container)
@@ -497,8 +439,6 @@ describe('PageSections paste at the caret', () => {
     expect(after[13]).toBe(before[12])
     expect(after[14]).toBe(before[13])
   })
-
-  // FR-SECTION-075
   it('puts a pasted table between the two parts of the text', async () => {
     const container = setup()
     const before = await settled(container)
@@ -522,8 +462,6 @@ describe('PageSections paste at the caret', () => {
       timeout: 5000,
     })
   })
-
-  // FR-SECTION-075
   it('puts a pasted view between the two parts of the text', async () => {
     const container = setup()
     const before = await settled(container)
@@ -546,8 +484,6 @@ describe('PageSections paste at the caret', () => {
       timeout: 5000,
     })
   })
-
-  // FR-SECTION-059
   it('puts a pasted checklist after the text for a caret at its end', async () => {
     const container = setup()
     const before = await settled(container)
@@ -580,8 +516,6 @@ describe('PageSections whole-page undo and redo', () => {
       timeout: 5000,
     })
   }
-
-  // FR-SECTION-065
   it('redoes and undoes again a removal of the whole page', async () => {
     const container = setup()
     const before = await settled(container)
@@ -596,8 +530,6 @@ describe('PageSections whole-page undo and redo', () => {
     await undo()
     await becomes(container, before)
   })
-
-  // FR-SECTION-058
   it('restores the page after the writer typed into the emptied block', async () => {
     const container = setup()
     const before = await settled(container)
@@ -613,16 +545,12 @@ describe('PageSections whole-page undo and redo', () => {
     await undo()
     await becomes(container, before)
   })
-
-  // FR-SECTION-066
   it('undoes and redoes when the browser itself asks to', async () => {
     const container = setup()
     const before = await settled(container)
     await selectAll(container)
     await userEvent.keyboard('{Backspace}')
     await becomes(container, emptyPage)
-
-    // What the browser's Edit menu sends: no key is pressed.
     const ask = (inputType: string): InputEvent => {
       const event = new InputEvent('beforeinput', {
         inputType,
@@ -637,8 +565,6 @@ describe('PageSections whole-page undo and redo', () => {
     expect(ask('historyRedo').defaultPrevented).toBe(true)
     await becomes(container, emptyPage)
   })
-
-  // FR-SECTION-058, FR-SECTION-060, FR-SECTION-065
   it('walks a cut and a paste back and forward, one step each', async () => {
     const container = setup()
     const before = await settled(container)
@@ -649,14 +575,11 @@ describe('PageSections whole-page undo and redo', () => {
     await becomes(container, emptyPage)
     flowEditor(container).dispatchEvent(clipboardEvent('paste', data))
     await becomes(container, before)
-
-    // The paste, then the cut.
     await userEvent.click(flowEditor(container).querySelector('h2') as Element)
     await undo()
     await becomes(container, emptyPage)
     await undo()
     await becomes(container, before)
-    // And forward again: the cut, then the paste.
     await redo()
     await becomes(container, emptyPage)
     await redo()
@@ -664,12 +587,6 @@ describe('PageSections whole-page undo and redo', () => {
   })
 })
 
-/*
- * FR-SECTION-064: copy, cut, and paste do not depend on the browser's
- * clipboard events. The shortcuts are answered directly, and a browser that
- * withholds the events (Firefox with `dom.event.clipboardevents.enabled` off)
- * still announces its own cut and paste of editable text with `beforeinput`.
- */
 describe('PageSections clipboard commands', () => {
   let clipboard: ReturnType<typeof useTestClipboard>
 
@@ -696,36 +613,25 @@ describe('PageSections clipboard commands', () => {
     if (!paragraph) throw new Error('paragraph missing')
     return paragraph
   }
-
-  // FR-SECTION-064
   it('cuts the whole page with the shortcut and pastes it back', async () => {
     const container = setup()
     const before = await settled(container)
     await selectAll(container)
 
     await userEvent.keyboard('{Control>}x{/Control}')
-    await waitFor(() =>
-      expect(structure(container)).toEqual(['text: p()']),
-    )
-    // The blocks are on the clipboard without any clipboard event.
+    await waitFor(() => expect(structure(container)).toEqual(['text: p()']))
     expect(
       parsePageClipboard(
         clipboard.written()?.getData(PAGE_CLIPBOARD_MIME) ?? '',
       ),
     ).toHaveLength(16)
-    // FR-IMAGE-025: a copy of more than one block carries no image.
     expect(clipboard.writtenImage()).toBeNull()
-
-    // The browser pastes on its own; no paste event comes before it. The
-    // paste lands in the page's catcher, not in the text, and the page takes
-    // the blocks from there.
     const written = clipboard.written()
     if (!written) throw new Error('nothing was written')
     const paragraph = caretParagraph(container)
     await userEvent.click(paragraph)
     const { announced, caught } = browserPastes(paragraph, written)
     expect(caught).toBe(true)
-    // The browser's paste is not called off: it is what fills the catcher.
     expect(announced.defaultPrevented).toBe(false)
 
     await waitFor(() => expect(structure(container)).toEqual(before), {
@@ -733,11 +639,8 @@ describe('PageSections clipboard commands', () => {
     })
     expect(flowEditor(container).querySelector('blockquote')).toBeNull()
     expect(document.querySelector('[data-planrs-paste-catcher]')).toBeNull()
-    // The caret is back in the page text, ready for typing.
     expect(document.activeElement).toBe(flowEditor(container))
   })
-
-  // FR-SECTION-067
   it('pastes text another program copied through the editor', async () => {
     const container = setup()
     await settled(container)
@@ -754,8 +657,6 @@ describe('PageSections clipboard commands', () => {
     )
     expect(document.querySelector('[data-planrs-paste-catcher]')).toBeNull()
   })
-
-  // FR-SECTION-067
   it('gives the caret back when the browser pastes nothing', async () => {
     const container = setup()
     const before = await settled(container)
@@ -775,8 +676,6 @@ describe('PageSections clipboard commands', () => {
     expect(document.activeElement).toBe(flowEditor(container))
     expect(structure(container)).toEqual(before)
   })
-
-  // FR-SECTION-068
   it('removes a checklist a cut from the text above took every entry of', async () => {
     const container = setup()
     const before = await settled(container)
@@ -789,9 +688,6 @@ describe('PageSections clipboard commands', () => {
     const last = labels[labels.length - 1]
     if (!paragraph || !last) throw new Error('blocks missing')
     last.scrollIntoView({ block: 'center' })
-
-    // From inside the paragraph to the end of the last entry: the selection
-    // ends inside the checklist, yet holds all of it.
     const end = { x: last.getBoundingClientRect().width - 4, y: 8 }
     await userEvent.pointer([
       { target: paragraph, coords: { x: 60, y: 8 }, keys: '[MouseLeft>]' },
@@ -804,27 +700,20 @@ describe('PageSections clipboard commands', () => {
       ),
     )
     await userEvent.keyboard('{Control>}x{/Control}')
-
-    // The checklist is gone with its entries, not left empty.
     await waitFor(() => expect(structure(container)).toHaveLength(15))
     const after = structure(container)
     expect(after.slice(0, 12)).toEqual(before.slice(0, 12))
     expect(after[12]).toMatch(/^text: p\(This/)
     expect(after[12]).not.toBe(before[12])
-    // What was cut still has its three entries.
     const cut = parsePageClipboard(
       clipboard.written()?.getData(PAGE_CLIPBOARD_MIME) ?? '',
     )?.at(-1)
     expect(cut?.type === 'checklist' ? cut.entries : null).toHaveLength(3)
-
-    // One undo brings the block and the text back.
     await userEvent.keyboard('{Control>}z{/Control}')
     await waitFor(() => expect(structure(container)).toEqual(before), {
       timeout: 5000,
     })
   })
-
-  // FR-SECTION-068
   it('keeps a checklist a cut from the text above left an entry of', async () => {
     const container = setup()
     const before = await settled(container)
@@ -850,20 +739,15 @@ describe('PageSections clipboard commands', () => {
       ),
     )
     await userEvent.keyboard('{Control>}x{/Control}')
-
-    // Two entries went; the block stays with the third.
     await waitFor(() =>
       expect(structure(container)[13]).toBe(
         'checklist: [ ] Check the redacted private reference',
       ),
     )
-    // The blocks above it are as they were, but for the cut paragraph.
     const after = structure(container)
     expect(after).toHaveLength(16)
     expect(after.slice(0, 12)).toEqual(before.slice(0, 12))
   })
-
-  // FR-SECTION-064
   it('copies the whole page with the shortcut without changing it', async () => {
     const container = setup()
     const before = await settled(container)
@@ -878,25 +762,18 @@ describe('PageSections clipboard commands', () => {
     ).toHaveLength(16)
     expect(structure(container)).toEqual(before)
   })
-
-  // FR-SECTION-064
   it('takes over a cut the browser announces without a cut event', async () => {
     const container = setup()
     await settled(container)
     await selectAll(container)
 
     const announced = announce(flowEditor(container), 'deleteByCut')
-    // The page removes its blocks itself; the browser's deletion is called off.
     expect(announced.defaultPrevented).toBe(true)
-    await waitFor(() =>
-      expect(structure(container)).toEqual(['text: p()']),
-    )
+    await waitFor(() => expect(structure(container)).toEqual(['text: p()']))
     expect(clipboard.written()?.getData('text/plain')).toContain(
       'Local checklist',
     )
   })
-
-  // FR-SECTION-064
   it('leaves the announced paste alone once a paste event was delivered', async () => {
     const container = setup()
     const before = await settled(container)
@@ -906,11 +783,8 @@ describe('PageSections clipboard commands', () => {
 
     const paragraph = caretParagraph(container)
     await userEvent.click(paragraph)
-    // An empty paste event: nothing is inserted, but the browser delivers them.
     paragraph.dispatchEvent(clipboardEvent('paste', new DataTransfer()))
     announce(paragraph, 'insertFromPaste')
-
-    // The page does not catch it: this browser delivers paste events.
     expect(document.querySelector('[data-planrs-paste-catcher]')).toBeNull()
     expect(structure(container)).toEqual(before)
   })
@@ -936,8 +810,17 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
 
   function compactPage(): PageSectionEntry[] {
     return [
-      { id: sectionId('21'), type: 'heading', level: 2, value: 'Alpha heading' },
-      { id: sectionId('22'), type: 'text', value: '<p>Beta paragraph text</p>' },
+      {
+        id: sectionId('21'),
+        type: 'heading',
+        level: 2,
+        value: 'Alpha heading',
+      },
+      {
+        id: sectionId('22'),
+        type: 'text',
+        value: '<p>Beta paragraph text</p>',
+      },
       { id: localChecklist, type: 'checklist' },
       { id: localTable, type: 'table' },
       {
@@ -1037,11 +920,7 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
       { timeout: 5000 },
     )
   }
-
-  // FR-SECTION-153
   it('moves text and heading blocks across adjacent and opaque blocks, keeps caret offset, clamps at edges, and undoes/redoes in one step', async () => {
-    // Mirror the live app's always-open top-layer NoticeStack manual popover:
-    // it must never suspend Alt+ArrowUp/Down block movement.
     const noticeStack = document.createElement('section')
     noticeStack.className = 'notice-stack'
     noticeStack.setAttribute('popover', 'manual')
@@ -1055,8 +934,6 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
         },
       })
       const initial = await waitCompact(container)
-
-      // Click inside "Beta paragraph text" and place caret after "Beta".
       const paragraph = flowEditor(container).querySelector<HTMLElement>(
         `[data-page-section="${sectionId('22')}"] p`,
       )
@@ -1066,8 +943,6 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
       window.getSelection()?.collapse(textNode, 4)
       document.dispatchEvent(new Event('selectionchange'))
       await new Promise((resolve) => requestAnimationFrame(resolve))
-
-      // Move Beta up above Alpha heading.
       await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
       const betaFirst = [sectionId('22'), sectionId('21'), ...initial.slice(2)]
       await waitFor(() => {
@@ -1076,8 +951,6 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
       })
       expect(document.activeElement).toBe(flowEditor(container))
       expect(window.getSelection()?.anchorOffset).toBe(4)
-
-      // Clamping at the top edge prevents default, changes nothing, and pushes no undo step.
       const topEvent = new KeyboardEvent('keydown', {
         key: 'ArrowUp',
         altKey: true,
@@ -1087,8 +960,6 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
       flowEditor(container).dispatchEvent(topEvent)
       expect(topEvent.defaultPrevented).toBe(true)
       expect(blockIds(container)).toEqual(betaFirst)
-
-      // Move Beta down twice: past Alpha heading and across the local checklist widget.
       await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}')
       await waitFor(() => expect(blockIds(container)).toEqual(initial))
       await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}')
@@ -1104,16 +975,12 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
       })
       expect(document.activeElement).toBe(flowEditor(container))
       expect(window.getSelection()?.anchorOffset).toBe(4)
-
-      // Single-step undo walks back through each move (clamped press added no step).
       await undo()
       await waitFor(() => expect(blockIds(container)).toEqual(initial))
       await undo()
       await waitFor(() => expect(blockIds(container)).toEqual(betaFirst))
       await undo()
       await waitFor(() => expect(blockIds(container)).toEqual(initial))
-
-      // Redo replays the first move cleanly.
       await redo()
       await waitFor(() => {
         expect(blockIds(container)).toEqual(betaFirst)
@@ -1123,8 +990,6 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
       noticeStack.remove()
     }
   })
-
-  // FR-SECTION-153
   it('moves a contiguous multi-block selection as one unit and undoes it in one step', async () => {
     let latestOrder: string[] = []
     const container = mountCompact({
@@ -1164,7 +1029,6 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
       expect(blockIds(container)).toEqual(movedGroup)
       expect(latestOrder).toEqual(movedGroup)
     })
-    // Selection range stays anchored across both moved blocks.
     expect(window.getSelection()?.toString()).toContain('lpha heading')
     expect(window.getSelection()?.toString()).toContain('Beta')
 
@@ -1174,8 +1038,6 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
       expect(latestOrder).toEqual(initial)
     })
   })
-
-  // FR-SECTION-153, FR-SECTION-154
   it('moves opaque blocks (image, block caret, checklist chrome, view, outer canvas, link) and keeps focus while excluding entered canvas', async () => {
     let latestOrder: string[] = []
     const container = mountCompact({
@@ -1186,11 +1048,8 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
     const initial = await waitCompact(container)
     const canvasId = sectionId('26')
     const linkId = sectionId('27')
-
-    // 1. Focused image moves up and back down, keeping focus and whole-block
-    // selection (`data-selected` present, `data-in-selection` absent) on
-    // `figure.image-block`; Alt+ArrowDown at the bottom edge clamps cleanly.
-    const imageFocus = container.querySelector<HTMLElement>('.image-block-focus')
+    const imageFocus =
+      container.querySelector<HTMLElement>('.image-block-focus')
     if (!imageFocus) throw new Error('image focus target missing')
     imageFocus.focus()
     expect(document.activeElement).toBe(imageFocus)
@@ -1215,8 +1074,6 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
     const upFigure = imageFocus.closest<HTMLElement>('figure.image-block')
     expect(upFigure?.hasAttribute('data-selected')).toBe(true)
     expect(upFigure?.hasAttribute('data-in-selection')).toBe(false)
-
-    // Move focused image back down (NodeView remounts; focus & selection stay intact).
     await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}')
     await waitFor(() => {
       expect(blockIds(container)).toEqual(initial)
@@ -1224,14 +1081,11 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
         `[data-page-section="${image}"] .image-block-focus`,
       )
       expect(document.activeElement).toBe(nextImageFocus)
-      const downFigure = nextImageFocus?.closest<HTMLElement>(
-        'figure.image-block',
-      )
+      const downFigure =
+        nextImageFocus?.closest<HTMLElement>('figure.image-block')
       expect(downFigure?.hasAttribute('data-selected')).toBe(true)
       expect(downFigure?.hasAttribute('data-in-selection')).toBe(false)
     })
-
-    // 2. Link block moves up above canvas and back down, keeping focus.
     const linkFocus = container.querySelector<HTMLElement>(
       `[data-page-section="${linkId}"] a, [data-page-section="${linkId}"] button`,
     )
@@ -1241,8 +1095,6 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
     const linkUp = [...initial.slice(0, 6), linkId, canvasId, image]
     await waitFor(() => expect(blockIds(container)).toEqual(linkUp))
     expect(document.activeElement).toBe(linkFocus)
-
-    // Undo/redo restores and replays an opaque block move in one step.
     const firstParagraph = flowEditor(container).querySelector<HTMLElement>(
       `[data-page-section="${sectionId('22')}"] p`,
     )
@@ -1254,8 +1106,6 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
     await waitFor(() => expect(blockIds(container)).toEqual(linkUp))
     await undo()
     await waitFor(() => expect(blockIds(container)).toEqual(initial))
-
-    // 3. Block-start caret on local checklist moves the checklist block down.
     const checklistStart = container.querySelector<HTMLElement>(
       `[data-section-widget-frame="${localChecklist}"] [data-block-start]`,
     )
@@ -1281,8 +1131,6 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
         ),
       )
     })
-
-    // 4. Non-row checklist control (.checklist-add-item) moves the checklist back up.
     const addItemButton = container.querySelector<HTMLElement>(
       `[data-page-section="${localChecklist}"] .checklist-add-item`,
     )
@@ -1291,9 +1139,6 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
     await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
     await waitFor(() => expect(blockIds(container)).toEqual(initial))
     expect(document.activeElement).toBe(addItemButton)
-
-    // 5. Checklist view entry moves up and back down, preserving focus and
-    // read-only caret across the downward NodeView remount.
     const viewEntryEditor = container.querySelector<HTMLElement>(
       `[data-page-section="${checklistView}"] .check-row .rich-text-content`,
     )
@@ -1328,9 +1173,6 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
       expect(document.activeElement).toBe(nextViewEntry)
       expect(nextViewEntry?.hasAttribute('data-read-only-caret')).toBe(true)
     })
-
-    // 6. Viewed text block (`ViewTextContent`) moves up and back down,
-    // preserving focus and the read-only caret offset after downward remount.
     const viewTextEditor = container.querySelector<HTMLElement>(
       `[data-page-section="${textView}"] .view-text-content .rich-text-content`,
     )
@@ -1366,15 +1208,11 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
       expect(window.getSelection()?.focusOffset).toBe(6)
       expect(nextViewText?.hasAttribute('data-read-only-caret')).toBe(true)
     })
-
-    // 7. Outer-focused canvas moves up and down and stays focused;
-    // once entered, Alt+ArrowUp/Down does NOT move the canvas block.
     const canvasRoot = container.querySelector<HTMLElement>(
       `[data-page-section="${canvasId}"] .canvas-root`,
     )
-    const canvasSurface = canvasRoot?.querySelector<HTMLElement>(
-      '.canvas-surface',
-    )
+    const canvasSurface =
+      canvasRoot?.querySelector<HTMLElement>('.canvas-surface')
     if (!canvasRoot || !canvasSurface) throw new Error('canvas missing')
     canvasSurface.focus()
     expect(canvasRoot.hasAttribute('data-canvas-entered')).toBe(false)
@@ -1394,8 +1232,6 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
     await waitFor(() => expect(blockIds(container)).toEqual(canvasUp))
     expect(document.activeElement).toBe(canvasSurface)
     expect(canvasRoot.hasAttribute('data-canvas-entered')).toBe(false)
-
-    // Move outer-focused canvas back down (NodeView remounts; focus stays on canvas surface).
     await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}')
     await waitFor(() => {
       expect(blockIds(container)).toEqual(initial)
@@ -1408,18 +1244,17 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
     const remountedCanvasRoot = container.querySelector<HTMLElement>(
       `[data-page-section="${canvasId}"] .canvas-root`,
     )
-    const remountedCanvasSurface = remountedCanvasRoot?.querySelector<HTMLElement>(
-      '.canvas-surface',
-    )
+    const remountedCanvasSurface =
+      remountedCanvasRoot?.querySelector<HTMLElement>('.canvas-surface')
     if (!remountedCanvasRoot || !remountedCanvasSurface) {
       throw new Error('remounted canvas missing')
     }
     expect(remountedCanvasRoot.hasAttribute('data-canvas-entered')).toBe(false)
-
-    // Enter canvas: Alt+ArrowUp/Down must NOT move the page block (FR-SECTION-154).
     await userEvent.keyboard('{Enter}')
     await waitFor(() =>
-      expect(remountedCanvasRoot.hasAttribute('data-canvas-entered')).toBe(true),
+      expect(remountedCanvasRoot.hasAttribute('data-canvas-entered')).toBe(
+        true,
+      ),
     )
     await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
     await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}')
@@ -1427,13 +1262,9 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
     expect(remountedCanvasRoot.hasAttribute('data-canvas-entered')).toBe(true)
     expect(document.activeElement).toBe(remountedCanvasSurface)
   })
-
-  // FR-SECTION-154
   it('does not move the enclosing page block from excluded inner controls, open panels, or a read-only page', async () => {
     const container = mountCompact()
     const initial = await waitCompact(container)
-
-    // Writable local checklist row: Alt+ArrowUp/Down stays inside checklist (no page block move).
     const localRowEditor = container.querySelector<HTMLElement>(
       `[data-page-section="${localChecklist}"] .check-row .rich-text-content`,
     )
@@ -1442,8 +1273,6 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
     await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
     await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}')
     expect(blockIds(container)).toEqual(initial)
-
-    // Writable local table cell: Alt+ArrowUp/Down stays inside table (no page block move).
     const tableCell = container.querySelector<HTMLElement>(
       `[data-page-section="${localTable}"] [data-table-cell]`,
     )
@@ -1452,9 +1281,6 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
     await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
     await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}')
     expect(blockIds(container)).toEqual(initial)
-
-    // Excluded controls inside page blocks: checklist draft, table row grip,
-    // inline table cell editor, canvas-embedded block, and open image layout panel.
     const checklistBlock = container.querySelector<HTMLElement>(
       `[data-page-section="${localChecklist}"]`,
     )
@@ -1506,9 +1332,6 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
       cellEditor.remove()
       canvasEmbed.remove()
     }
-
-    // Open image layout panel (.image-block-layout:not([hidden])) suspends moves
-    // both inside the panel and from its toggle button.
     const layoutToggle = container.querySelector<HTMLElement>(
       `[data-page-section="${image}"] .image-block-layout-toggle`,
     )
@@ -1530,13 +1353,11 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
       layoutToggle.click()
       await waitFor(() => expect(layoutPanel.hidden).toBe(true))
     }
-
-    // Read-only page: Alt+ArrowUp/Down moves nothing.
     const readOnlyContainer = mountCompact({ pageCanWrite: false })
     await waitCompact(readOnlyContainer)
-    const roParagraph = flowEditor(readOnlyContainer).querySelector<HTMLElement>(
-      `[data-page-section="${sectionId('22')}"] p`,
-    )
+    const roParagraph = flowEditor(
+      readOnlyContainer,
+    ).querySelector<HTMLElement>(`[data-page-section="${sectionId('22')}"] p`)
     if (!roParagraph) throw new Error('read-only paragraph missing')
     await userEvent.click(roParagraph)
     await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')

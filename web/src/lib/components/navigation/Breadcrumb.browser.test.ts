@@ -4,11 +4,6 @@ import { describe, expect, it, vi } from 'vitest'
 import Breadcrumb from './Breadcrumb.svelte'
 import { documentId } from '@/lib/models/ids'
 
-/*
- * Requirements: crumb menus render above the page and are reachable with real
- * hit testing; deep paths collapse their middle only when space is tight.
- */
-
 const documents = [
   {
     id: documentId('0190a000-0000-7000-8000-000000000201'),
@@ -30,7 +25,6 @@ function topElementAt(element: Element): Element | null {
 
 describe('Breadcrumb document menu in a real browser', () => {
   it('opens the portal menu above the page and selects an option', async () => {
-    // Widen the viewport so the folder crumb and its menu trigger stay visible.
     await page.viewport(1024, 896)
     const onopenpage = vi.fn()
     render(Breadcrumb, {
@@ -41,7 +35,10 @@ describe('Breadcrumb document menu in a real browser', () => {
           icon: '🚀',
           documents,
         },
-        { id: '0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000002/0190a000-0000-7000-8000-000000000003', label: 'Roadmap' },
+        {
+          id: '0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000002/0190a000-0000-7000-8000-000000000003',
+          label: 'Roadmap',
+        },
       ],
       onopenpage,
     })
@@ -57,9 +54,6 @@ describe('Breadcrumb document menu in a real browser', () => {
     })
     const tracker = screen.getByRole('menuitem', { name: 'Release tracker' })
     expect(menu).toContainElement(tracker)
-
-    // The menu is portalled to the body. Verify it wins hit testing at the
-    // option centre instead of the trigger, topbar, or any backdrop.
     expect(topElementAt(tracker)?.closest('[role="menuitem"]')).toBe(tracker)
 
     await userEvent.click(tracker)
@@ -94,7 +88,6 @@ describe('Breadcrumb collapsing in a real browser', () => {
     expect(
       screen.queryByRole('button', { name: /Show full path/ }),
     ).not.toBeInTheDocument()
-    // FR-NAV-014: ancestor breadcrumb parts render in normal body text color rather than muted grey.
     const ancestor = within(list).getByText('Workspace')
     const current = within(list).getByText('Private notes')
     expect(getComputedStyle(ancestor).color).toBe(
@@ -123,7 +116,6 @@ describe('Breadcrumb collapsing in a real browser', () => {
     ).toEqual(['Workspace', 'Team', 'Resources', 'Private notes'])
 
     const team = within(menu).getByRole('menuitem', { name: 'Team' })
-    // The portalled menu wins hit testing over the collapsed breadcrumb.
     expect(topElementAt(team)?.closest('[role="menuitem"]')).toBe(team)
     await userEvent.click(team)
     expect(onselect).toHaveBeenCalledWith(path[1])

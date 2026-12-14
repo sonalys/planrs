@@ -1,5 +1,3 @@
--- Declarative themes, signed Theme Store indexes, workspace theme
--- installations, and per-user appearance preferences (DR-0105, FR-THEME).
 
 CREATE TABLE theme_indexes (
     id UUID PRIMARY KEY,

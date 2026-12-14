@@ -1,8 +1,3 @@
-//! The field primitives of the WebSocket wire format (FR-WS, DR-0052):
-//! little-endian integers, 16-byte ids, length-prefixed text and bytes.
-//! The messages built from them are generated into `ws_messages.rs` from
-//! `websocket.protocol`.
-
 use bytes::Bytes;
 use std::ops::Range;
 use uuid::Uuid;
@@ -10,8 +5,6 @@ use uuid::Uuid;
 fn length(len: usize) -> Result<u32, String> {
     u32::try_from(len).map_err(|_| format!("A field of {len} bytes does not fit a frame"))
 }
-
-/// Writes the fields of messages into one frame.
 pub(super) struct Writer {
     buf: Vec<u8>,
 }
@@ -58,8 +51,6 @@ impl Writer {
     pub(super) fn uuid(&mut self, value: &Uuid) {
         self.buf.extend_from_slice(value.as_bytes());
     }
-
-    /// The count of a list.
     pub(super) fn count(&mut self, count: usize) -> Result<(), String> {
         self.u32(length(count)?);
         Ok(())
@@ -74,8 +65,6 @@ impl Writer {
     pub(super) fn str(&mut self, value: &str) -> Result<(), String> {
         self.bytes(value.as_bytes())
     }
-
-    /// JSON text written in place, its length filled in after.
     pub(super) fn json(&mut self, value: &impl serde::Serialize) -> Result<(), String> {
         let start = self.buf.len();
         self.u32(0);
@@ -85,10 +74,6 @@ impl Writer {
         Ok(())
     }
 }
-
-/// Reads the fields of the messages of one frame. The generated code calls
-/// only the primitives its messages need; the rest serve the other
-/// direction, which tests read.
 pub(super) struct Reader<'a> {
     frame: &'a Bytes,
     at: usize,
@@ -113,8 +98,6 @@ impl<'a> Reader<'a> {
     pub(super) fn done(&self) -> bool {
         self.at >= self.frame.len()
     }
-
-    /// How far into the frame it has read.
     pub(super) fn offset(&self) -> usize {
         self.at
     }
@@ -149,8 +132,6 @@ impl<'a> Reader<'a> {
             other => Err(format!("{other} is not a boolean")),
         }
     }
-
-    /// Whether an optional field follows.
     pub(super) fn present(&mut self) -> Result<bool, String> {
         match self.u8()? {
             0 => Ok(false),
@@ -170,14 +151,9 @@ impl<'a> Reader<'a> {
     pub(super) fn uuid(&mut self) -> Result<Uuid, String> {
         self.array().map(Uuid::from_bytes)
     }
-
-    /// The count of a list. It comes from the peer: callers grow with what
-    /// they actually read, never reserve it.
     pub(super) fn count(&mut self) -> Result<usize, String> {
         usize::try_from(self.u32()?).map_err(|error| error.to_string())
     }
-
-    /// A view of the frame, not a copy.
     pub(super) fn bytes(&mut self) -> Result<Bytes, String> {
         let len = self.count()?;
         let range = self.take(len)?;
@@ -199,9 +175,6 @@ impl<'a> Reader<'a> {
         serde_json::from_str(self.str()?).map_err(|error| error.to_string())
     }
 }
-
-/// Bytes as base64 in the serde shape of a message: the shape tests write
-/// and read messages in.
 pub(super) mod base64_bytes {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use bytes::Bytes;

@@ -1,63 +1,65 @@
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte'
-  import { fuzzyScore } from '@/lib/navigation/search'
-  import Icon from './Icon.svelte'
+  import { onDestroy, tick } from "svelte";
+  import { fuzzyScore } from "@/lib/navigation/search";
+  import Icon from "./Icon.svelte";
 
   export interface SearchOption {
-    id: string
-    title: string
-    description?: string
-    /** Further text a query may match, such as a member's username. */
-    keywords?: string
+    id: string;
+    title: string;
+    description?: string;
+
+    keywords?: string;
   }
 
   interface Props {
-    value: string | null
-    options: SearchOption[]
-    placeholder?: string
-    searchPlaceholder?: string
-    ariaLabel?: string
-    emptyLabel?: string
-    disabled?: boolean
-    autoOpen?: boolean
-    onchange: (id: string) => void
+    value: string | null;
+    options: SearchOption[];
+    placeholder?: string;
+    searchPlaceholder?: string;
+    ariaLabel?: string;
+    emptyLabel?: string;
+    disabled?: boolean;
+    autoOpen?: boolean;
+    onchange: (id: string) => void;
   }
 
   let {
     value,
     options,
-    placeholder = 'Search…',
-    searchPlaceholder = 'Search…',
-    ariaLabel = 'Search',
-    emptyLabel = 'No matches found.',
+    placeholder = "Search…",
+    searchPlaceholder = "Search…",
+    ariaLabel = "Search",
+    emptyLabel = "No matches found.",
     disabled = false,
     autoOpen = false,
     onchange,
-  }: Props = $props()
+  }: Props = $props();
 
-  const menuId = $props.id()
+  const menuId = $props.id();
 
-  let open = $state(false)
-  let query = $state('')
-  let dropUp = $state(false)
-  let menuMaxHeight = $state(240)
-  let input = $state<HTMLInputElement | null>(null)
-  let trigger = $state<HTMLButtonElement | null>(null)
-  let root = $state<HTMLDivElement | null>(null)
-  let focusTimer: ReturnType<typeof setTimeout> | null = null
-  let focusFrame = 0
-  let focusAttempts = 0
+  let open = $state(false);
+  let query = $state("");
+  let dropUp = $state(false);
+  let menuMaxHeight = $state(240);
+  let input = $state<HTMLInputElement | null>(null);
+  let trigger = $state<HTMLButtonElement | null>(null);
+  let root = $state<HTMLDivElement | null>(null);
+  let focusTimer: ReturnType<typeof setTimeout> | null = null;
+  let focusFrame = 0;
+  let focusAttempts = 0;
 
   function bestScore(left: number | null, right: number | null): number | null {
-    if (left === null) return right
-    if (right === null) return left
-    return Math.max(left, right)
+    if (left === null) return right;
+    if (right === null) return left;
+    return Math.max(left, right);
   }
 
-  let selected = $derived(options.find((option) => option.id === value) ?? null)
+  let selected = $derived(
+    options.find((option) => option.id === value) ?? null,
+  );
   let filtered = $derived.by(() => {
-    const text = query.trim()
-    if (text === '') return options.slice(0, 12)
+    const text = query.trim();
+    if (text === "") return options.slice(0, 12);
     return options
       .map((option) => ({
         ...option,
@@ -73,170 +75,151 @@
           left.title.localeCompare(right.title),
       )
       .slice(0, 12)
-      .map(({ id, title, description }) => ({ id, title, description }))
-  })
+      .map(({ id, title, description }) => ({ id, title, description }));
+  });
 
-  /**
-   * The nearest scrolling container bounds the menu. Dialogs scroll
-   * internally, so the viewport alone is not enough to decide whether the
-   * menu fits below the trigger.
-   */
   function scrollBoundary(element: HTMLElement): HTMLElement | null {
-    let node = element.parentElement
+    let node = element.parentElement;
     while (node) {
-      const style = getComputedStyle(node)
+      const style = getComputedStyle(node);
       if (
-        (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+        (style.overflowY === "auto" || style.overflowY === "scroll") &&
         node.clientHeight > 0
       ) {
-        return node
+        return node;
       }
-      node = node.parentElement
+      node = node.parentElement;
     }
-    return null
+    return null;
   }
 
   function updateDirection(): void {
-    if (!open || !input) return
-    const rect = input.getBoundingClientRect()
+    if (!open || !input) return;
+    const rect = input.getBoundingClientRect();
     const menu = input
-      .closest('.search-picker')
-      ?.querySelector<HTMLElement>('.search-picker-menu')
-    const contentHeight = Math.min(240, menu?.scrollHeight ?? 240)
-    const boundary = scrollBoundary(input)
-    const boundaryRect = boundary?.getBoundingClientRect()
-    const top = boundaryRect?.top ?? 0
-    const bottom = boundaryRect?.bottom ?? window.innerHeight
-    const below = bottom - rect.bottom - 10
-    const above = rect.top - top - 10
-    // FR-CANVAS-254: keep the listbox opening downward whenever comfortable
-    // vertical room exists (>= 140px) so it scrolls below the input instead of
-    // covering an enclosing popup form's title and description.
-    const minComfortableDown = Math.min(contentHeight, 140)
-    dropUp = below < minComfortableDown && above > below
-    const available = dropUp ? above : below
-    menuMaxHeight = Math.min(240, Math.max(0, available))
+      .closest(".search-picker")
+      ?.querySelector<HTMLElement>(".search-picker-menu");
+    const contentHeight = Math.min(240, menu?.scrollHeight ?? 240);
+    const boundary = scrollBoundary(input);
+    const boundaryRect = boundary?.getBoundingClientRect();
+    const top = boundaryRect?.top ?? 0;
+    const bottom = boundaryRect?.bottom ?? window.innerHeight;
+    const below = bottom - rect.bottom - 10;
+    const above = rect.top - top - 10;
+    const minComfortableDown = Math.min(contentHeight, 140);
+    dropUp = below < minComfortableDown && above > below;
+    const available = dropUp ? above : below;
+    menuMaxHeight = Math.min(240, Math.max(0, available));
   }
 
   function cancelFocusRetry(): void {
-    if (focusFrame !== 0) cancelAnimationFrame(focusFrame)
-    focusFrame = 0
-    focusAttempts = 0
+    if (focusFrame !== 0) cancelAnimationFrame(focusFrame);
+    focusFrame = 0;
+    focusAttempts = 0;
   }
 
-  /**
-   * A floating panel starts hidden until it is positioned, and a hidden input
-   * cannot take focus. Retry on the next frame instead of leaving the keyboard
-   * on the page behind the picker.
-   */
   function focusInput(): void {
-    if (!open || !input) return
-    input.focus()
+    if (!open || !input) return;
+    input.focus();
     if (document.activeElement === input) {
-      cancelFocusRetry()
-      return
+      cancelFocusRetry();
+      return;
     }
-    const active = document.activeElement
+    const active = document.activeElement;
     if (active && active !== document.body) {
-      cancelFocusRetry()
-      return
+      cancelFocusRetry();
+      return;
     }
     if (focusAttempts >= 20) {
-      cancelFocusRetry()
-      return
+      cancelFocusRetry();
+      return;
     }
-    focusAttempts += 1
-    focusFrame = requestAnimationFrame(focusInput)
+    focusAttempts += 1;
+    focusFrame = requestAnimationFrame(focusInput);
   }
 
   async function openPicker(): Promise<void> {
-    if (disabled || open) return
-    open = true
-    query = ''
-    focusAttempts = 0
-    await tick()
-    focusInput()
-    updateDirection()
+    if (disabled || open) return;
+    open = true;
+    query = "";
+    focusAttempts = 0;
+    await tick();
+    focusInput();
+    updateDirection();
   }
 
   function closePicker(): void {
-    open = false
-    query = ''
-    dropUp = false
-    cancelFocusRetry()
+    open = false;
+    query = "";
+    dropUp = false;
+    cancelFocusRetry();
     if (focusTimer !== null) {
-      clearTimeout(focusTimer)
-      focusTimer = null
+      clearTimeout(focusTimer);
+      focusTimer = null;
     }
   }
 
   function closeIfFocusLeft(): void {
-    focusTimer = null
-    if (!open) return
-    const active = document.activeElement
-    if (active instanceof Node && root?.contains(active)) return
-    closePicker()
+    focusTimer = null;
+    if (!open) return;
+    const active = document.activeElement;
+    if (active instanceof Node && root?.contains(active)) return;
+    closePicker();
   }
 
   function handleFocusOut(event: FocusEvent): void {
-    if (!open) return
-    const next = event.relatedTarget
-    if (next instanceof Node && root?.contains(next)) return
+    if (!open) return;
+    const next = event.relatedTarget;
+    if (next instanceof Node && root?.contains(next)) return;
     if (next === null) {
-      // Replacing the trigger with the search input briefly moves focus to the
-      // document. Let the input claim focus before deciding to close.
-      if (focusTimer !== null) clearTimeout(focusTimer)
-      focusTimer = setTimeout(closeIfFocusLeft, 0)
-      return
+      if (focusTimer !== null) clearTimeout(focusTimer);
+      focusTimer = setTimeout(closeIfFocusLeft, 0);
+      return;
     }
-    closePicker()
+    closePicker();
   }
 
   function handleWindowPointerDown(event: PointerEvent): void {
-    if (!open) return
-    const target = event.target
-    if (target instanceof Node && root?.contains(target)) return
-    closePicker()
+    if (!open) return;
+    const target = event.target;
+    if (target instanceof Node && root?.contains(target)) return;
+    closePicker();
   }
 
   onDestroy(() => {
-    cancelFocusRetry()
-    if (focusTimer !== null) clearTimeout(focusTimer)
-  })
+    cancelFocusRetry();
+    if (focusTimer !== null) clearTimeout(focusTimer);
+  });
 
   async function choose(id: string): Promise<void> {
-    onchange(id)
-    closePicker()
-    // Keep focus inside the owning popup: the input disappears, so hand focus
-    // to the trigger instead of dropping it on the document.
-    await tick()
-    trigger?.focus()
+    onchange(id);
+    closePicker();
+    await tick();
+    trigger?.focus();
   }
 
-  let autoOpened = false
+  let autoOpened = false;
   $effect(() => {
-    if (!autoOpen || autoOpened) return
-    autoOpened = true
-    void openPicker()
-  })
+    if (!autoOpen || autoOpened) return;
+    autoOpened = true;
+    void openPicker();
+  });
 
   $effect(() => {
-    if (!open) return
-    query
-    filtered.length
-    const update = () => updateDirection()
-    window.addEventListener('scroll', update, true)
-    window.addEventListener('resize', update)
-    void tick().then(update)
-    // FR-CANVAS-254: re-evaluate after the next frame in case an enclosing
-    // floating panel finishes measuring/moving after mount.
-    const frame = requestAnimationFrame(update)
+    if (!open) return;
+    query;
+    filtered.length;
+    const update = () => updateDirection();
+    window.addEventListener("scroll", update, true);
+    window.addEventListener("resize", update);
+    void tick().then(update);
+    const frame = requestAnimationFrame(update);
     return () => {
-      cancelAnimationFrame(frame)
-      window.removeEventListener('scroll', update, true)
-      window.removeEventListener('resize', update)
-    }
-  })
+      cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", update, true);
+      window.removeEventListener("resize", update);
+    };
+  });
 </script>
 
 <svelte:window onpointerdown={handleWindowPointerDown} />
@@ -261,18 +244,16 @@
         aria-expanded={open}
         autocomplete="off"
         onkeydown={(event) => {
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            event.stopPropagation()
-            closePicker()
-            // Keep focus inside the owning popup so a second Escape dismisses
-            // the popup instead of dropping focus on document.body.
-            void tick().then(() => trigger?.focus())
-          } else if (event.key === 'Enter') {
-            const option = filtered[0]
-            if (!option) return
-            event.preventDefault()
-            choose(option.id)
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            closePicker();
+            void tick().then(() => trigger?.focus());
+          } else if (event.key === "Enter") {
+            const option = filtered[0];
+            if (!option) return;
+            event.preventDefault();
+            choose(option.id);
           }
         }}
       />

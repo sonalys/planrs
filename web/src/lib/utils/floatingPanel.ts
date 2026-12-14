@@ -15,29 +15,16 @@ export interface FloatingPoint {
 }
 
 export interface FloatingPanelOptions {
-  /**
-   * `anchor` keeps the panel as wide as its anchor; `panel` keeps at least the
-   * panel's natural width (`minWidth`); `auto` leaves intrinsic CSS width alone
-   * (only clamping `maxWidth` to viewport bounds).
-   */
   width?: 'anchor' | 'panel' | 'auto'
   minWidth?: number
   placement?: FloatingPlacement
   gap?: number
   margin?: number
-  /**
-   * Keep the panel below any sticky `.topbar` unless the anchor itself sits
-   * inside `.topbar`. Defaults to `true`.
-   */
+
   avoidTopbar?: boolean
-  /**
-   * Optional container rect to clamp inside (defaults to viewport).
-   */
+
   bounds?: () => DOMRect | null
-  /**
-   * Place synchronously on mount before the first animation frame (useful when
-   * focus moves immediately into a newly opened menu).
-   */
+
   sync?: boolean
 }
 
@@ -67,11 +54,6 @@ export interface FloatingCoords {
 const DEFAULT_MARGIN = 10
 const DEFAULT_GAP = 6
 
-/**
- * Minimum viewport top coordinate that stays clear of a visible topbar
- * (including floating-shell themes such as Apple Glass where `.topbar` sits
- * inset below `--shell-padding`, FR-CANVAS-253).
- */
 export function topbarMinTop(
   viewportTop = 0,
   margin = DEFAULT_MARGIN,
@@ -104,7 +86,8 @@ function readFloatingViewport(
   const vv = typeof window !== 'undefined' ? window.visualViewport : null
   let left = vv?.offsetLeft ?? 0
   let top = vv?.offsetTop ?? 0
-  let width = vv?.width ?? (typeof window !== 'undefined' ? window.innerWidth : 1024)
+  let width =
+    vv?.width ?? (typeof window !== 'undefined' ? window.innerWidth : 1024)
   let height =
     vv?.height ?? (typeof window !== 'undefined' ? window.innerHeight : 768)
 
@@ -122,10 +105,6 @@ function readFloatingViewport(
   return { left, top, width, height, minTop }
 }
 
-/**
- * Pure viewport-aware placement and edge-flip calculation shared by anchored
- * menus, point-anchored context menus, and floating panels (DR-0106).
- */
 export function computeFloatingCoords(
   anchorRect: Pick<
     DOMRect,
@@ -249,7 +228,9 @@ export function computeFloatingCoords(
     top: Math.round(top),
     maxHeight: Math.max(80, Math.floor(availableHeight)),
     maxWidth: Math.max(120, Math.floor(availableWidth)),
-    ...(explicitWidth !== undefined ? { width: Math.round(explicitWidth) } : {}),
+    ...(explicitWidth !== undefined
+      ? { width: Math.round(explicitWidth) }
+      : {}),
     flippedBlock,
     flippedInline,
   }
@@ -258,7 +239,10 @@ export function computeFloatingCoords(
 function createPositionedTracker(
   node: HTMLElement,
   resolveAnchor: () => {
-    rect: Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom' | 'width' | 'height'>
+    rect: Pick<
+      DOMRect,
+      'left' | 'right' | 'top' | 'bottom' | 'width' | 'height'
+    >
     element: HTMLElement | null
     placementOverride?: FloatingPlacement
   } | null,
@@ -315,7 +299,6 @@ function createPositionedTracker(
   observer?.observe(node)
   if (sync) {
     update()
-    // Re-measure once on the next frame in case fonts/content expand after mount.
     schedule()
   } else {
     schedule()

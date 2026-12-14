@@ -36,8 +36,6 @@ describe('touch drag', () => {
     for (const cleanup of cleanups.splice(0)) cleanup()
     document.body.replaceChildren()
   })
-
-  // FR-DRAG-008
   it('replays touch pointers as real drag events', () => {
     const handle = document.createElement('button')
     handle.draggable = true
@@ -70,8 +68,6 @@ describe('touch drag', () => {
     expect(events).toEqual(['start:true', 'over', 'drop', 'end'])
     expect(document.querySelector('.drag-preview')).toBeNull()
   })
-
-  // FR-TABLE-001, FR-DRAG-008
   it('takes over a mouse drag for a table row handle in a scroll gutter', () => {
     const wrap = document.createElement('div')
     wrap.className = 'data-table-wrap'
@@ -117,8 +113,6 @@ describe('touch drag', () => {
 
     expect(events).toEqual(['start', 'over', 'drop', 'end'])
   })
-
-  // FR-DRAG-018
   it('cancels a mouse drag on Escape without a drop', () => {
     const handle = document.createElement('button')
     handle.draggable = true
@@ -152,20 +146,14 @@ describe('touch drag', () => {
       cancelable: true,
     })
     target.dispatchEvent(press)
-
-    // The drag is over: no preview, and the key went no further.
     expect(press.defaultPrevented).toBe(true)
     expect(keys).toEqual([])
     expect(document.querySelector('.drag-preview')).toBeNull()
     expect(document.body.classList.contains('touch-dragging')).toBe(false)
     expect(events).toEqual(['start', 'over', 'end'])
-
-    // Moving and lifting the button afterwards drops nothing.
     document.dispatchEvent(pointer('pointermove', 10, 30, 'mouse'))
     document.dispatchEvent(pointer('pointerup', 10, 30, 'mouse'))
     expect(events).toEqual(['start', 'over', 'end'])
-
-    // With no drag, Escape is left to the page.
     const later = new KeyboardEvent('keydown', {
       key: 'Escape',
       bubbles: true,
@@ -175,8 +163,6 @@ describe('touch drag', () => {
     expect(later.defaultPrevented).toBe(false)
     expect(keys).toEqual(['Escape'])
   })
-
-  // FR-DRAG-008
   it('starts an explicit grip inside the editable page flow', () => {
     const editor = document.createElement('div')
     editor.contentEditable = 'true'

@@ -16,12 +16,6 @@ export function normalizeRichText(value: string): string {
     .join('')
 }
 
-/**
- * Parse stored HTML to read it, never to show it. A stored value is not
- * trusted (another writer, an import, or a paste may have put it there), and
- * an element of the live document would load its media and run its handlers
- * even while detached. A parsed document does neither.
- */
 export function inertHtml(value: string): HTMLElement {
   return new DOMParser().parseFromString(value, 'text/html').body
 }
@@ -38,11 +32,6 @@ export function richTextToPlainText(value: string): string {
   return (inertHtml(value).textContent ?? '').trim()
 }
 
-/**
- * Enter without Shift/Ctrl/Meta/Alt is a submit/advance key. Shift+Enter must
- * keep falling through to the editor so it inserts a hard break instead of
- * submitting.
- */
 export function isPlainEnter(
   event: Pick<
     KeyboardEvent,

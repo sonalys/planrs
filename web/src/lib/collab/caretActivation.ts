@@ -1,12 +1,3 @@
-/**
- * Touch scrolling shares the same focus and selection events as a tap. A swipe
- * that starts on a text editor can make the browser focus the editor and place
- * a caret, which would publish presence and a remote caret without the reader
- * asking to edit. Until a touch or pen gesture proves to be a tap, or expands a
- * text selection, keep local caret awareness unpublished.
- */
-
-/** Dispatched when a touch or pen gesture deliberately activates a text caret. */
 export const CARET_ACTIVATED_EVENT = 'planrs-caret-activated'
 
 const TAP_SLOP_PX = 8
@@ -69,7 +60,6 @@ function sameSelection(
   )
 }
 
-/** True once the gesture changed a collapsed state into a real text selection. */
 function expandedSelection(snapshot: SelectionSnapshot): boolean {
   const selection = window.getSelection()
   if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
@@ -94,18 +84,10 @@ function isTextEntryTarget(target: EventTarget | null): boolean {
   )
 }
 
-/**
- * Whether caret, selection, and focus awareness may be published right now.
- * Mouse, keyboard, and non-guarded environments are never suppressed.
- */
 export function caretPublishingAllowed(): boolean {
   return !publishingSuppressed
 }
 
-/**
- * Install the document-level gesture guard once. Returns a function that
- * removes the listeners and restores the default publishing state.
- */
 export function installCaretActivationGuard(): () => void {
   if (guardInstalled) return () => {}
   guardInstalled = true
@@ -115,15 +97,12 @@ export function installCaretActivationGuard(): () => void {
 
   const onPointerDown = (event: PointerEvent): void => {
     if (event.pointerType === 'mouse') {
-      // A mouse press is always deliberate, even right after a touch scroll.
       publishingSuppressed = false
       gesture = null
       suppressedSelection = null
       return
     }
     if (!isTouchLike(event.pointerType)) return
-    // Suppress from the first contact: mobile browsers may focus an editor and
-    // place the caret before the gesture can be recognized as a swipe.
     const selection = snapshotSelection()
     publishingSuppressed = true
     suppressedSelection = selection
@@ -148,25 +127,17 @@ export function installCaretActivationGuard(): () => void {
     const current = gesture
     if (!current || event.pointerId !== current.pointerId) return
     gesture = null
-    // A press that never moved is a tap, even when it lands on already focused
-    // text, so it re-enables publishing for the caret it just placed.
     if (!current.moved) activateCaret()
   }
 
   const onPointerCancel = (event: PointerEvent): void => {
     if (!gesture || event.pointerId !== gesture.pointerId) return
-    // The browser took the gesture over, usually to scroll or to hand control
-    // to the native selection handles. Stay suppressed, but keep the starting
-    // selection so a later non-collapsed range can still prove intent.
     suppressedSelection = gesture.selection
     gesture = null
   }
 
   const onSelectionChange = (): void => {
     if (!publishingSuppressed || !suppressedSelection) return
-    // A native long press or handle drag expands the selection even though the
-    // pointer moved, and it may arrive after the pointer was cancelled; that is
-    // an intentional text selection, not a scroll.
     if (expandedSelection(suppressedSelection)) activateCaret()
   }
 
@@ -185,8 +156,6 @@ export function installCaretActivationGuard(): () => void {
     ) {
       return
     }
-    // Keyboard interaction with a text target is deliberate and never part of
-    // a touch scroll.
     activateCaret()
   }
 

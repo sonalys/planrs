@@ -33,8 +33,6 @@
     (entry) => entry.id === tableColumnsState.tableColumnMenu?.columnId,
   )}
   {#if menuIndex !== -1}
-    <!-- The values fall back instead of failing: a prop can still be read
-         while the menu is being taken down, after its state is cleared. -->
     <TableColumnMenu
       anchor={tableColumnsState.tableColumnMenu?.anchor ?? ''}
       name={tableDataState.tableConfig.columns[menuIndex]?.name ?? ''}

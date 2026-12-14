@@ -1,8 +1,3 @@
-/* Poll block (DR-0099, FR-POLL-001–FR-POLL-019).
-   Size-container card with native choice-card voting controls, proportional
-   progress fill, voter avatars + expandable breakdown, linked deadline
-   property references, and writer editor. */
-
 .poll-card {
   container-type: inline-size;
   display: flex;
@@ -142,7 +137,6 @@
   font-style: italic;
 }
 
-/* Native radio/checkbox choice cards (no list wrapper, zero layout shift on selection). */
 .poll-options {
   display: flex;
   flex-direction: column;
@@ -197,8 +191,6 @@
   }
 }
 
-/* Emphasis uses border-color and background tint only — never border-width,
-   padding, or font-weight — so rows never jump when toggled. */
 .poll-option-label:has(> .poll-option-input:checked) {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent-soft) 55%, var(--page));
@@ -275,7 +267,6 @@
   font-weight: 600;
 }
 
-/* Inline voter avatars per option. */
 .poll-option-voters {
   display: flex;
   flex-wrap: wrap;
@@ -318,10 +309,6 @@ button.poll-voter-avatar:focus-visible,
   color: var(--muted);
 }
 
-/* Icon action buttons inherit shared `.icon-button.borderless`/`.danger` chrome
-   from `shell.css`. */
-
-/* Footer summary and secondary actions. */
 .poll-footer {
   display: flex;
   flex-wrap: wrap;
@@ -369,7 +356,6 @@ button.poll-voter-avatar:focus-visible,
   outline-offset: 2px;
 }
 
-/* Expandable Voters breakdown panel. */
 .poll-voters-panel {
   display: flex;
   flex-direction: column;
@@ -477,7 +463,6 @@ button.poll-voter-avatar:focus-visible,
   color: inherit;
 }
 
-/* Writer settings & option editor. */
 .poll-editor {
   display: flex;
   flex-direction: column;
@@ -627,7 +612,6 @@ button.poll-voter-avatar:focus-visible,
   flex: 1 1 11rem;
 }
 
-/* Container query adaptations for wider vs narrow cards. */
 @container (min-width: 28rem) {
   .poll-option {
     gap: 5px;
@@ -657,7 +641,6 @@ button.poll-voter-avatar:focus-visible,
   }
 }
 
-/* Motion strictly opt-in when user has not requested reduced motion. */
 @media (prefers-reduced-motion: no-preference) {
   .poll-option-fill {
     transition: width 180ms ease;
@@ -670,7 +653,6 @@ button.poll-voter-avatar:focus-visible,
   }
 }
 
-/* Coarse pointer touch target bump (WCAG 2.5.5). */
 @media (pointer: coarse) {
   .poll-icon-btn {
     inline-size: 44px;
@@ -694,7 +676,6 @@ button.poll-voter-avatar:focus-visible,
   }
 }
 
-/* High Contrast / Forced Colors Mode support. */
 @media (forced-colors: active) {
   .poll-option-label:has(> .poll-option-input:checked) {
     border-color: Highlight;

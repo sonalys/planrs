@@ -9,8 +9,6 @@ import {
   parsePlanrsClipboard,
   serializePlanrsClipboard,
 } from './richTextClipboard'
-
-// The editor's own schema, under the format's names (DR-0068 5d-2).
 const schema = getSchema(editorSchemaExtensions())
 
 function paragraph(...children: ProseMirrorNode[]) {

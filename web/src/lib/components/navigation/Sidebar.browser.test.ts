@@ -7,17 +7,6 @@ import { installTouchDrag } from '@/lib/drag/touchDrag'
 import type { ResolvedFolder, SidebarRow } from '@/lib/models/workspace/folders'
 import { type DocumentId, documentId, userId } from '@/lib/models/ids'
 
-/*
- * Requirements: the field that renames a page or folder spans the page list
- * without the row's indent, at any depth, and never scrolls it sideways
- * (FR-SIDEBAR-079). The field that names a new folder keeps its indent,
- * takes its row's free width, and never scrolls the list by its own width
- * (FR-SIDEBAR-080); a new folder nested deeper than the sidebar is wide
- * still scrolls it, with room for eight characters in the field
- * (FR-SIDEBAR-081). A list scrolled sideways returns there once the naming
- * ends (FR-SIDEBAR-082). Measured with the app's styles in a real browser.
- */
-
 const PAGE = documentId('0190a000-0000-7000-8000-0000000000a1')
 const OTHER = documentId('0190a000-0000-7000-8000-0000000000a2')
 
@@ -143,11 +132,8 @@ function props(
 let host: HTMLElement
 
 beforeEach(async () => {
-  // A wide window, so the sidebar is the app shell's column, not a drawer,
-  // as wide as the app makes it by default.
   await page.viewport(1024, 768)
   host = document.createElement('div')
-  // A fixed column, as the shell's, which its content does not widen.
   host.style.display = 'grid'
   host.style.gridTemplateColumns = '254px'
   host.style.height = '600px'
@@ -156,7 +142,6 @@ beforeEach(async () => {
 
 afterEach(async () => {
   host.remove()
-  // The suite's phone-sized window, for the files that run after this one.
   await page.viewport(414, 896)
 })
 
@@ -172,7 +157,6 @@ function pageList(): HTMLElement {
   return list
 }
 
-/** The width of the field's text, inside its padding and border. */
 function textWidth(field: HTMLElement): number {
   const style = getComputedStyle(field)
   return (
@@ -183,7 +167,6 @@ function textWidth(field: HTMLElement): number {
   )
 }
 
-/** How wide eight characters are in the field's font. */
 function eightCharacters(field: HTMLElement): number {
   const probe = document.createElement('span')
   probe.style.display = 'inline-block'
@@ -195,14 +178,12 @@ function eightCharacters(field: HTMLElement): number {
   return width
 }
 
-/** The left padding of the row that holds `field`. */
 function rowIndentOf(field: HTMLElement): number {
   const row = field.closest<HTMLElement>('.folder-edit-row')
   if (!row) throw new Error('row missing')
   return Number.parseFloat(getComputedStyle(row).paddingLeft)
 }
 
-/** The row that holds `field` is as wide as the page list's content. */
 function spansList(field: HTMLElement): boolean {
   const row = field.closest('.folder-edit-row')
   const list = pageList()
@@ -214,7 +195,6 @@ function spansList(field: HTMLElement): boolean {
   return !!row && Math.abs(row.getBoundingClientRect().width - content) < 1
 }
 
-/** The field and its two buttons take the row's width up to its padding. */
 function fillsRow(field: HTMLElement): boolean {
   const row = field.closest('.folder-edit-row')
   const buttons = row?.querySelectorAll('button')
@@ -223,7 +203,6 @@ function fillsRow(field: HTMLElement): boolean {
 }
 
 describe('renaming a page or folder in the sidebar', () => {
-  // FR-SIDEBAR-079
   it('shows the field across the list, without the indent or sideways scrolling', () => {
     show({
       sidebarRows: [pageRow(OTHER, 0), pageRow(PAGE, 2)],
@@ -236,8 +215,6 @@ describe('renaming a page or folder in the sidebar', () => {
     expect(spansList(field)).toBe(true)
     expect(fillsRow(field)).toBe(true)
   })
-
-  // FR-SIDEBAR-079
   it('does not scroll for a page nested deeper than the sidebar', () => {
     show({ sidebarRows: [pageRow(PAGE, 15)], renamingPageId: PAGE })
     const list = pageList()
@@ -247,12 +224,17 @@ describe('renaming a page or folder in the sidebar', () => {
     expect(spansList(field)).toBe(true)
     expect(fillsRow(field)).toBe(true)
   })
-
-  // FR-SIDEBAR-079
   it('does not scroll for a folder nested deeper than the sidebar', () => {
-    const nested = folder({ id: 'nested', blockId: 'nested', name: 'Deep', depth: 14 })
+    const nested = folder({
+      id: 'nested',
+      blockId: 'nested',
+      name: 'Deep',
+      depth: 14,
+    })
     show({
-      sidebarRows: [{ kind: 'folder', id: 'nested', depth: 14, folder: nested }],
+      sidebarRows: [
+        { kind: 'folder', id: 'nested', depth: 14, folder: nested },
+      ],
       renamingFolderId: 'nested',
     })
     const list = pageList()
@@ -262,10 +244,13 @@ describe('renaming a page or folder in the sidebar', () => {
     expect(spansList(field)).toBe(true)
     expect(fillsRow(field)).toBe(true)
   })
-
-  // FR-SIDEBAR-082
   it('scrolls the list back to a deep row once its rename ends', async () => {
-    const nested = folder({ id: 'nested', blockId: 'nested', name: 'Deep', depth: 14 })
+    const nested = folder({
+      id: 'nested',
+      blockId: 'nested',
+      name: 'Deep',
+      depth: 14,
+    })
     const rows: SidebarRow[] = [
       { kind: 'folder', id: 'nested', depth: 14, folder: nested },
       pageRow(PAGE, 15),
@@ -278,7 +263,6 @@ describe('renaming a page or folder in the sidebar', () => {
 
     await rerender(props({ sidebarRows: rows, renamingPageId: PAGE }))
     const field = screen.getByRole('textbox', { name: 'Page title' })
-    // Focus brings the field, at the list's left edge, into view.
     expect(document.activeElement).toBe(field)
     list.scrollLeft = 0
 
@@ -289,7 +273,6 @@ describe('renaming a page or folder in the sidebar', () => {
 })
 
 describe('naming a new folder in the sidebar', () => {
-  // FR-SIDEBAR-080
   it('keeps the indent and fills the row without sideways scrolling', () => {
     show({
       sidebarRows: [
@@ -305,8 +288,6 @@ describe('naming a new folder in the sidebar', () => {
       eightCharacters(field),
     )
   })
-
-  // FR-SIDEBAR-081
   it('scrolls for a new folder nested deeper than the sidebar, keeping the field usable', () => {
     show({
       sidebarRows: [
@@ -316,10 +297,10 @@ describe('naming a new folder in the sidebar', () => {
     const list = pageList()
     const field = screen.getByRole('textbox', { name: 'New folder name' })
     expect(list.scrollWidth).toBeGreaterThan(list.clientWidth)
-    expect(textWidth(field)).toBeGreaterThanOrEqual(eightCharacters(field) - 0.5)
+    expect(textWidth(field)).toBeGreaterThanOrEqual(
+      eightCharacters(field) - 0.5,
+    )
   })
-
-  // FR-SIDEBAR-065, FR-SIDEBAR-089
   it('gives sibling folder and page emoji buttons at least 24x24px pointer targets without nested buttons', () => {
     const projects = folder({
       id: 'projects',
@@ -359,8 +340,6 @@ describe('naming a new folder in the sidebar', () => {
       expect(rect.height).toBeGreaterThanOrEqual(24)
     }
   })
-
-  // FR-SIDEBAR-065, FR-SIDEBAR-089
   it('keeps emoji-only sidebar rows at least 24px tall and preserves touch long-press dragging on row buttons only', () => {
     vi.useFakeTimers()
     const uninstall = installTouchDrag()
@@ -400,18 +379,18 @@ describe('naming a new folder in the sidebar', () => {
       const pageEmoji = screen.getByRole('button', {
         name: 'Change emoji for 🎉',
       })
-
-      // Emoji-only rows keep >= 24px tall clickable row buttons.
       expect(folderMain.getBoundingClientRect().height).toBeGreaterThanOrEqual(
         24,
       )
       expect(pageMain.getBoundingClientRect().height).toBeGreaterThanOrEqual(24)
-
-      // Draggable attribute lives on the row buttons, not on outer wrappers or emoji buttons.
       expect(folderMain.getAttribute('draggable')).toBe('true')
       expect(pageMain.getAttribute('draggable')).toBe('true')
-      expect(folderMain.closest('.folder-row')?.getAttribute('draggable')).toBeNull()
-      expect(pageMain.closest('.page-row')?.getAttribute('draggable')).toBeNull()
+      expect(
+        folderMain.closest('.folder-row')?.getAttribute('draggable'),
+      ).toBeNull()
+      expect(
+        pageMain.closest('.page-row')?.getAttribute('draggable'),
+      ).toBeNull()
 
       const longPressDrag = (el: HTMLElement) => {
         const rect = el.getBoundingClientRect()
@@ -450,14 +429,10 @@ describe('naming a new folder in the sidebar', () => {
           }),
         )
       }
-
-      // Long-pressing emoji buttons does NOT start a drag.
       longPressDrag(folderEmoji)
       longPressDrag(pageEmoji)
       expect(beginFolderDrag).not.toHaveBeenCalled()
       expect(beginPageDrag).not.toHaveBeenCalled()
-
-      // Long-pressing writable folder & page main buttons starts touch drags.
       longPressDrag(folderMain)
       expect(beginFolderDrag).toHaveBeenCalledOnce()
 
@@ -475,8 +450,6 @@ describe('sidebar footer icon and avatar alignment', () => {
     const rect = element.getBoundingClientRect()
     return rect.left + rect.width / 2
   }
-
-  // FR-SIDEBAR-086
   it('aligns the user avatar with the trash and footer menu icons and labels', () => {
     const { container } = show({ sidebarRows: [pageRow(PAGE, 0)] })
     const avatar = container.querySelector('.sidebar-user .avatar')
@@ -493,7 +466,8 @@ describe('sidebar footer icon and avatar alignment', () => {
     expect(actions.length).toBeGreaterThanOrEqual(2)
 
     const expectedCenter = centerX(avatar as Element)
-    const expectedLabelLeft = (userLabel as Element).getBoundingClientRect().left
+    const expectedLabelLeft = (userLabel as Element).getBoundingClientRect()
+      .left
 
     expect(
       Math.abs(centerX(trashIcon as Element) - expectedCenter),
@@ -520,8 +494,6 @@ describe('sidebar footer icon and avatar alignment', () => {
       ).toBeLessThanOrEqual(0.5)
     }
   })
-
-  // FR-SIDEBAR-086
   it('aligns guest avatar with the theme toggle and sign-in icons and labels', () => {
     const { container } = show({
       session: null,
@@ -536,7 +508,8 @@ describe('sidebar footer icon and avatar alignment', () => {
     expect(actions).toHaveLength(2)
 
     const expectedCenter = centerX(avatar as Element)
-    const expectedLabelLeft = (userLabel as Element).getBoundingClientRect().left
+    const expectedLabelLeft = (userLabel as Element).getBoundingClientRect()
+      .left
     for (const action of actions) {
       const icon = action.querySelector('svg')
       const label = action.querySelector('span')
@@ -552,8 +525,6 @@ describe('sidebar footer icon and avatar alignment', () => {
       ).toBeLessThanOrEqual(0.5)
     }
   })
-
-  // FR-SIDEBAR-088, FR-ASSISTIVE-023
   it('clamps the footer connection popover within the sidebar and viewport at narrow widths and dismisses on blur or outside click', async () => {
     host.style.gridTemplateColumns = '180px'
     const onToggle = vi.fn()
@@ -567,15 +538,15 @@ describe('sidebar footer icon and avatar alignment', () => {
       handleConnectionToggle: onToggle,
       sidebarRows: [pageRow(PAGE, 0)],
     })
-    const trigger = container.querySelector<HTMLButtonElement>('.connection-trigger')
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '.connection-trigger',
+    )
     const popover = document.querySelector<HTMLElement>('.connection-popover')
     expect(trigger).not.toBeNull()
     expect(popover).not.toBeNull()
     const rect = (popover as HTMLElement).getBoundingClientRect()
     expect(rect.left).toBeGreaterThanOrEqual(0)
     expect(rect.right).toBeLessThanOrEqual(window.innerWidth)
-
-    // Moving focus outside the trigger/popover dismisses via blur.
     const external = document.createElement('button')
     external.textContent = 'Outside'
     document.body.append(external)
@@ -583,21 +554,21 @@ describe('sidebar footer icon and avatar alignment', () => {
     external.focus()
     await vi.waitFor(() => expect(onToggle).toHaveBeenCalledWith(false))
     external.remove()
-
-    // Pressing outside while open also dismisses the popover.
     onToggle.mockClear()
     await rerender({ connectionMenuOpen: false })
     await rerender({ connectionMenuOpen: true })
-    document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    document.body.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true }),
+    )
     document.body.click()
     await vi.waitFor(() => expect(onToggle).toHaveBeenCalledWith(false))
-
-    // Pressing Escape while open also dismisses the popover and returns focus.
     onToggle.mockClear()
     await rerender({ connectionMenuOpen: false })
     await rerender({ connectionMenuOpen: true })
     ;(trigger as HTMLButtonElement).focus()
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    )
     await vi.waitFor(() => expect(onToggle).toHaveBeenCalledWith(false))
   })
 })

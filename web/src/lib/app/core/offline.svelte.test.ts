@@ -3,18 +3,8 @@ import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import { canvasStoredValue } from '@/lib/models/canvas/canvas'
 import { type DocumentId, newDocumentId, newSectionId } from '@/lib/models/ids'
 
-/*
- * Requirements: FR-SYNC-042, NFR-WS-004. The documents an open page links
- * to are downloaded for offline use a link level at a time: every document
- * of a level is requested in one step and released in one step, and the
- * documents they link to are requested only once the whole level arrived.
- * So a page with many checklist entries and table rows costs a request per
- * level, not one per document.
- */
-
-/** What the downloads did, in order. */
 const log: string[] = []
-/** Each document's state, as the server would send it. */
+
 const states = new Map<string, Uint8Array>()
 
 vi.mock('@/lib/api/socket', async (importOriginal) => {
@@ -25,7 +15,6 @@ vi.mock('@/lib/api/socket', async (importOriginal) => {
       log.push(`connect ${this.documentId}`)
     }
     async waitForInitial(): Promise<Uint8Array> {
-      // The server answers once the step that subscribed has ended.
       await new Promise((resolve) => setTimeout(resolve, 0))
       log.push(`state ${this.documentId}`)
       const state = states.get(this.documentId)
@@ -59,8 +48,10 @@ function stateOf(write: (document: WasmCrdtDocument) => void): Uint8Array {
   }
 }
 
-/** The step each logged action happened in: actions between two states. */
-function kinds(entries: readonly string[], ids: readonly DocumentId[]): string[] {
+function kinds(
+  entries: readonly string[],
+  ids: readonly DocumentId[],
+): string[] {
   return entries
     .filter((entry) => ids.some((id) => entry.endsWith(id)))
     .map((entry) => entry.split(' ')[0])
@@ -120,7 +111,6 @@ describe('offline download of a page and what it links to', () => {
     })
 
     const level = [list, ...rows]
-    // The page alone, then its list and rows together, then the entries.
     expect(kinds(log, [page])).toEqual(['connect', 'state', 'close'])
     expect(kinds(log, level)).toEqual([
       ...level.map(() => 'connect'),
@@ -132,7 +122,6 @@ describe('offline download of a page and what it links to', () => {
       ...entries.map(() => 'state'),
       ...entries.map(() => 'close'),
     ])
-    // A level is requested only once the one before it is released.
     const lastOf = (ids: readonly DocumentId[], kind: string) =>
       Math.max(...ids.map((id) => log.indexOf(`${kind} ${id}`)))
     const firstOf = (ids: readonly DocumentId[], kind: string) =>
@@ -140,8 +129,6 @@ describe('offline download of a page and what it links to', () => {
     expect(lastOf([page], 'close')).toBeLessThan(firstOf(level, 'connect'))
     expect(lastOf(level, 'close')).toBeLessThan(firstOf(entries, 'connect'))
   })
-
-  // FR-SYNC-042: a level larger than a server batch goes 256 at a time.
   it('requests a large level a server batch at a time', async () => {
     const page = newDocumentId()
     const list = newDocumentId()
@@ -150,7 +137,9 @@ describe('offline download of a page and what it links to', () => {
       page,
       stateOf((document) => {
         document.setPageBlocks(
-          JSON.stringify([{ id: 'v', type: 'view', view: { $ref: list, block: 'b' } }]),
+          JSON.stringify([
+            { id: 'v', type: 'view', view: { $ref: list, block: 'b' } },
+          ]),
         )
       }),
     )
@@ -158,17 +147,21 @@ describe('offline download of a page and what it links to', () => {
       list,
       stateOf((document) => {
         document.defineShape('page', JSON.stringify({ checklist: 'array' }))
-        document.setSection('checklist', JSON.stringify(entries.map(($ref) => ({ $ref }))))
+        document.setSection(
+          'checklist',
+          JSON.stringify(entries.map(($ref) => ({ $ref }))),
+        )
       }),
     )
     for (const id of entries) {
-      states.set(id, stateOf((document) => document.setProperty('title', '"Entry"')))
+      states.set(
+        id,
+        stateOf((document) => document.setProperty('title', '"Entry"')),
+      )
     }
     const from = log.length
 
     setOfflinePolicy(page, 'pinned')
-    // About a third of a second alone; the whole suite on a busy machine
-    // can take longer than the default second to build 300 documents.
     await vi.waitFor(
       () => {
         for (const id of entries) expect(log).toContain(`close ${id}`)
@@ -176,7 +169,9 @@ describe('offline download of a page and what it links to', () => {
       { timeout: 5_000 },
     )
 
-    const steps = log.slice(from).filter((entry) => entries.some((id) => entry.endsWith(id)))
+    const steps = log
+      .slice(from)
+      .filter((entry) => entries.some((id) => entry.endsWith(id)))
     const first = entries.slice(0, 256)
     const rest = entries.slice(256)
     expect(steps.map((entry) => entry.split(' ')[0])).toEqual([
@@ -188,9 +183,6 @@ describe('offline download of a page and what it links to', () => {
       ...rest.map(() => 'close'),
     ])
   })
-
-  // FR-SYNC-042, NFR-WS-004: large prefetch processing yields once the 50ms
-  // main-thread budget elapses without splitting single-frame subscribe/close steps.
   it('yields to the main thread when prefetch processing exceeds the 50ms budget', async () => {
     const yieldSpy = vi.fn(() => Promise.resolve())
     const originalDescriptor = Object.getOwnPropertyDescriptor(
@@ -265,18 +257,17 @@ describe('offline download of a page and what it links to', () => {
 })
 
 describe('the documents the canvases of a page name', () => {
-  // DR-0057, FR-CANVAS-187: the list of a checklist object and the source
-  // of a view object stay available offline, as those of page blocks do.
   it('keeps what the block objects of its canvases name', () => {
     vi.useFakeTimers()
     const restoreLifecycle = registerCoreLifecycle({
       getOfflinePageInputs: () => ({
         snapshot: pageDocumentState.snapshot,
         richTextReferences: Object.values(referencesState.richTextReferences),
-        blockLinks: pageSectionsState.pageAndCanvasSections.flatMap((section) =>
-          section.type === 'view' && section.view
-            ? [{ $ref: section.view.$ref }]
-            : [],
+        blockLinks: pageSectionsState.pageAndCanvasSections.flatMap(
+          (section) =>
+            section.type === 'view' && section.view
+              ? [{ $ref: section.view.$ref }]
+              : [],
         ),
         tableConfigs: tableDataState.tableConfigs,
         viewTableConfigs: tableDataState.viewTableConfigs,
@@ -322,17 +313,12 @@ describe('the documents the canvases of a page name', () => {
       expect(offlineState.offlineDependencyIds).toEqual(
         expect.arrayContaining([viewed]),
       )
-      // FR-CHECK-090: a list document an old checklist object names is
-      // not read.
       expect(offlineState.offlineDependencyIds).not.toContain(list)
     } finally {
       restoreLifecycle()
       vi.useRealTimers()
     }
   })
-
-  // FR-SYNC-045: Settings -> Offline hides default Rotate (`auto`) documents
-  // while keeping explicitly pinned/excluded rules visible and preserving storage totals.
   it('filters default Rotate rows from offlineStorageRows while keeping pinned/excluded rules', () => {
     const pinnedId = newDocumentId()
     const excludedId = newDocumentId()

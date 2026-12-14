@@ -1,12 +1,3 @@
-<!--
-  @component
-  Wire-only data-input port field for Flow Inspector forms (`FR-AUTO-294`):
-  - When connected, shows the wired source pill (clickable to select the source
-    card) and a Disconnect button.
-  - When unconnected, shows the expected type badge (if known) and a
-    `+ Connect a value` button that opens the canvas value picker to connect an
-    existing block or spawn a new visible block.
--->
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
   import type { DslType } from '@/lib/models/automations/automations'

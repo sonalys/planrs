@@ -1,23 +1,3 @@
-/**
- * A signed-in session on this checkout's agent preview, over the API only.
- * It reuses the session in the cookie jar, or runs first-run setup or signs
- * in and writes a jar `curl -b` reads. With --demo it adds the demo
- * workspace the way an administrator's client does (DR-0035): the app's own
- * seed code plans the documents and the WASM core writes their content, and
- * GraphQL stores them. Run by `scripts/agent-env.sh` (`up` and `wait`) and
- * `scripts/agent-session.sh`, which pass:
- *
- *   --url <web-url> --credentials <file> --cookies <jar> --log <file>
- *   [--cookie-name NAME] [--write-pages FILE] [--demo] [--page TITLE]
- *   [--user NAME] [--page-only]
- *   --pages-file <file> --page-only [--page TITLE]
- *
- * It prints `signed in as …` (unless --page-only) and `page: <url>`, the
- * target URL for the welcome page or the page --page names. On failure it
- * prints `failed: <step>` and the end of the log, and adds the `failed:` line
- * to the log.
- */
-
 import {
   appendFileSync,
   existsSync,
@@ -46,7 +26,6 @@ import {
   isValidCookieName,
 } from './devSessionCookie'
 
-/** A failure to report as `failed: <message>`, with the log when it helps. */
 class Failure extends Error {
   constructor(
     message: string,
@@ -62,15 +41,15 @@ interface Options {
   cookies: string
   log: string
   cookieName: string
-  /** Optional path to persist the page list for sandbox-safe offline `wait`. */
+
   writePages: string | null
-  /** Optional path to read a cached page list offline without HTTP. */
+
   pagesFile: string | null
   demo: boolean
   pageOnly: boolean
-  /** Print the page's blocks instead of the target URL line. */
+
   blocks: boolean
-  /** Print the target as JSON for scripts/agent-shot.mjs instead. */
+
   targetJson: boolean
   page: string | null
   user: string | null
@@ -163,14 +142,11 @@ function log(line: string): void {
   appendFileSync(options.log, `${line}\n`)
 }
 
-/** Replace a file in one step, readable only by this user. */
 function writePrivate(path: string, text: string): void {
   const temporary = `${path}.tmp.${process.pid}`
   writeFileSync(temporary, text, { mode: 0o600 })
   renameSync(temporary, path)
 }
-
-// --- HTTP through the preview's Vite proxy ------------------------------------
 
 interface Answer {
   status: number
@@ -195,7 +171,6 @@ async function request(
       signal: AbortSignal.timeout(30_000),
     })
     const text = await response.text()
-    // Request bodies carry the password, so only answers are logged.
     log(`${method} ${path} -> ${response.status} ${text.slice(0, 300)}`)
     return { status: response.status, text, headers: response.headers }
   } catch (error) {
@@ -222,8 +197,6 @@ async function graphql<T>(
   return payload.data
 }
 
-// --- Signing in ------------------------------------------------------------------
-
 interface Credentials {
   username: string
   password: string
@@ -246,7 +219,6 @@ function readCredentials(): Credentials | null {
 const PASSWORD_ALPHABET =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
 
-/** Letters and digits only, well under the 71-byte limit (FR-AUTH-008). */
 function newPassword(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(24))
   return Array.from(
@@ -255,10 +227,6 @@ function newPassword(): string {
   ).join('')
 }
 
-/**
- * Keep the session cookie of a setup or login answer, and write it as a
- * Netscape cookie jar for `curl -b`.
- */
 function keepSession(answer: Answer): void {
   const prefix = `${options.cookieName}=`
   const cookie = answer.headers
@@ -326,7 +294,6 @@ async function signIn(): Promise<Credentials> {
   return stored
 }
 
-/** The session token in the cookie jar, if there is one. */
 function readJarToken(): string | null {
   if (!existsSync(options.cookies)) return null
   for (const line of readFileSync(options.cookies, 'utf8').split('\n')) {
@@ -341,7 +308,6 @@ interface SignedInUser {
   username: string
 }
 
-/** Who the session cookie signs in, or null when it signs in nobody. */
 async function currentUser(): Promise<SignedInUser | null> {
   try {
     return (
@@ -354,10 +320,6 @@ async function currentUser(): Promise<SignedInUser | null> {
   }
 }
 
-/**
- * The session in the cookie jar while it still signs in this preview's
- * administrator; otherwise a new one from setup or sign-in.
- */
 async function ensureSession(): Promise<Credentials> {
   const stored = readCredentials()
   sessionCookie = stored ? readJarToken() : null
@@ -375,14 +337,11 @@ async function ensureSession(): Promise<Credentials> {
   return signIn()
 }
 
-// --- Documents -------------------------------------------------------------------
-
 interface ListedDocument {
   id: string
   properties: string
 }
 
-/** Every live document matching `filter`, page by page. */
 async function listDocuments(
   filter: Record<string, string>,
 ): Promise<ListedDocument[]> {
@@ -409,7 +368,6 @@ async function listDocuments(
 
 let wasmLoaded = false
 
-/** Load the WASM core once, from the bytes `bun run build:wasm` made. */
 async function loadWasm(): Promise<void> {
   if (wasmLoaded) return
   const wasm = new URL('../src/wasm/planrs_bg.wasm', import.meta.url)
@@ -424,7 +382,6 @@ async function loadWasm(): Promise<void> {
   wasmLoaded = true
 }
 
-/** A document's content, from its stored updates; the caller frees it. */
 async function loadDocument(id: string): Promise<WasmCrdtDocument> {
   await loadWasm()
   const { WasmCrdtDocument: CrdtDocument } = await import('@/lib/api/wasm')
@@ -450,7 +407,6 @@ async function loadDocument(id: string): Promise<WasmCrdtDocument> {
   } while (before)
   const document = new CrdtDocument()
   try {
-    // The events come newest first.
     for (const update of updates.reverse()) {
       document.applyUpdate(Buffer.from(update, 'base64'))
     }
@@ -461,7 +417,6 @@ async function loadDocument(id: string): Promise<WasmCrdtDocument> {
   return document
 }
 
-/** The index's folder tree, from the document's stored updates. */
 async function readIndexTree(id: string): Promise<IndexTree> {
   const { readIndex } = await import('@/lib/collab/indexDocument')
   const document = await loadDocument(id)
@@ -474,7 +429,6 @@ async function readIndexTree(id: string): Promise<IndexTree> {
 
 const blocksByPage = new Map<string, PageSectionEntry[]>()
 
-/** A page's blocks, in order, from its stored updates. */
 async function pageBlocks(pageId: string): Promise<PageSectionEntry[]> {
   const known = blocksByPage.get(pageId)
   if (known) return known
@@ -489,12 +443,10 @@ async function pageBlocks(pageId: string): Promise<PageSectionEntry[]> {
   }
 }
 
-/** The id of a page's last block, which the app renders last. */
 async function lastBlockId(pageId: string): Promise<string | null> {
   return (await pageBlocks(pageId)).at(-1)?.id ?? null
 }
 
-/** A block's kind; a view names the kind of the block it shows. */
 async function blockKind(block: PageSectionEntry): Promise<string> {
   if (block.type !== 'view') return block.type
   if (!block.view) return 'view(unlinked)'
@@ -504,7 +456,6 @@ async function blockKind(block: PageSectionEntry): Promise<string> {
   return `view(${source?.type ?? 'unreadable'})`
 }
 
-/** A page's blocks by kind, in order of first appearance: `text×10, …`. */
 async function describeBlocks(pageId: string | null): Promise<string> {
   const counts = new Map<string, number>()
   for (const block of pageId ? await pageBlocks(pageId) : []) {
@@ -558,14 +509,6 @@ async function applyRelationChanges(
   )
 }
 
-/**
- * The demo folders of the workspace index, by key (`findDemoFolders`). On a
- * fresh workspace no index exists until an administrator's client makes
- * one; this makes it holding its folders as blocks and the title as a
- * property (FR-INDEX-018, FR-INDEX-020) in the write that creates it. An
- * index without the demo folders would need them added live, which only
- * the socket does.
- */
 async function ensureFolders(): Promise<DemoFolders> {
   const { findDemoFolders } = await import('@/lib/app/workspace/demoWorkspace')
   const [index] = await listDocuments({ content_type: INDEX_CONTENT_TYPE })
@@ -604,15 +547,12 @@ async function ensureFolders(): Promise<DemoFolders> {
   return folders
 }
 
-/** Add the demo when the workspace has no pages; the welcome page's id. */
 async function seedDemo(): Promise<string | null> {
   const me = await currentUser()
   const ownerId = tryUserId(me?.id ?? '')
   if (!me || !ownerId) throw new Failure('demo: no signed-in user')
   await loadWasm()
   const { addDemoContent } = await import('@/lib/app/workspace/demoWorkspace')
-  // The planner writes the shared page's public link from the app's origin
-  // (FR-PROP-064), which in a browser is `location`.
   Object.defineProperty(globalThis, 'location', {
     value: new URL(options.url),
     configurable: true,
@@ -643,13 +583,11 @@ async function seedDemo(): Promise<string | null> {
   return outcome.welcomeId
 }
 
-// --- Pages -----------------------------------------------------------------------
-
 interface Page {
   id: string
-  /** The title without its leading icon, as `--page` names it. */
+
   title: string
-  /** Placed in a folder, not an entry of another page's checklist or table. */
+
   topLevel: boolean
 }
 
@@ -661,9 +599,7 @@ function describePages(documents: readonly ListedDocument[]): Page[] {
       if (parsed && typeof parsed === 'object') {
         properties = parsed as Record<string, unknown>
       }
-    } catch {
-      // A page without readable properties has no title to match.
-    }
+    } catch {}
     const name = typeof properties.title === 'string' ? properties.title : ''
     return {
       id: document.id,
@@ -673,7 +609,6 @@ function describePages(documents: readonly ListedDocument[]): Page[] {
   })
 }
 
-/** The page titled `wanted`, ignoring case and a leading icon. */
 function findPage(pages: readonly Page[], wanted: string): Page | null {
   const key = stripLeadingEmoji(wanted).toLowerCase()
   const matches = pages.filter((page) => page.title.toLowerCase() === key)
@@ -682,11 +617,11 @@ function findPage(pages: readonly Page[], wanted: string): Page | null {
 
 interface Target {
   url: string
-  /** The page to open; null opens the app without one. */
+
   pageId: string | null
-  /** The page's last block, shown once its content has arrived. */
+
   blockId: string | null
-  /** The page's title without its icon; null for the app. */
+
   title: string | null
 }
 
@@ -779,7 +714,6 @@ function resolveOfflinePage(pagesFile: string): string {
   return page ? `${snapshot.url}#/p/${page.id}` : snapshot.url
 }
 
-/** What scripts/agent-shot.mjs needs to open the target signed in. */
 function targetJson(target: Target): string {
   const slug =
     (target.title ?? 'workspace')
@@ -794,8 +728,6 @@ function targetJson(target: Target): string {
     cookieName: options.cookieName,
   })
 }
-
-// --- Output ----------------------------------------------------------------------
 
 async function main(): Promise<void> {
   if (options.pagesFile) {

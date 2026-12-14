@@ -5,7 +5,6 @@ vi.mock('@/lib/api/graphql', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/graphql')>()),
   graphqlRequest: vi.fn(),
 }))
-// The device owner is confirmed: queued creations may be sent.
 vi.mock('./session.svelte', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./session.svelte')>()),
   replayAllowed: () => true,
@@ -30,13 +29,6 @@ import { workspace } from './connection.svelte'
 import { documentsState } from './documents.svelte'
 import { clearNotices, noticesState } from './notices.svelte'
 
-/*
- * Requirements (FR-SYNC-037, DR-0051): when the server finally refuses
- * changes, the member is told what could not be saved, once. A writer that
- * tells the member itself claims its refusal, and the generic notice stays
- * away.
- */
-/** A transport the test answers for the server. */
 class FakeWebSocket {
   static readonly CONNECTING = 0
   static readonly OPEN = 1
@@ -61,7 +53,6 @@ class FakeWebSocket {
     })
   }
 
-  /** A copy, as `WebSocket.send` takes one: the view it gets is reused. */
   send(data: unknown): void {
     this.sent.push(data instanceof Uint8Array ? data.slice() : data)
   }
@@ -70,7 +61,9 @@ class FakeWebSocket {
     this.readyState = FakeWebSocket.CLOSED
   }
 
-  receive(message: ArrayBuffer | ({ type: string } & Record<string, unknown>)): void {
+  receive(
+    message: ArrayBuffer | ({ type: string } & Record<string, unknown>),
+  ): void {
     this.onmessage?.(
       message instanceof ArrayBuffer
         ? updateFrameEvent(message)
@@ -89,10 +82,6 @@ function frame(id: string, update: Uint8Array): ArrayBuffer {
   return bytes.buffer
 }
 
-/**
- * A write to a document the fake server holds, sent and awaiting its
- * answer; `refuse` answers it with a final refusal.
- */
 async function writeOnServer(id: ReturnType<typeof documentId>) {
   FakeWebSocket.instances = []
   vi.stubGlobal('WebSocket', FakeWebSocket)
@@ -107,7 +96,12 @@ async function writeOnServer(id: ReturnType<typeof documentId>) {
   )
   const transport = FakeWebSocket.instances.at(-1) as FakeWebSocket
   await vi.waitFor(() => expect(transport.sent.length).toBeGreaterThan(0))
-  transport.receive({ type: 'subscribed', document_id: id, scope: 'stream', last_event_id: 0 })
+  transport.receive({
+    type: 'subscribed',
+    document_id: id,
+    scope: 'stream',
+    last_event_id: 0,
+  })
   transport.receive(frame(id, document.encodeState()))
   await vi.waitFor(() => expect(socket.hasInitialState()).toBe(true))
   const update = document.setProperty('done', 'true')
@@ -119,7 +113,6 @@ async function writeOnServer(id: ReturnType<typeof documentId>) {
       transport.receive({
         type: 'update_rejected',
         document_id: id,
-        // FR-COLLAB-018: the answer names the update by its id.
         update_id: updateId(update),
         message: 'Forbidden',
         retry: false,
@@ -132,7 +125,6 @@ async function writeOnServer(id: ReturnType<typeof documentId>) {
 }
 
 describe('changes the server refused', () => {
-  /** A pending write to `list` that names `entry`, a document made here. */
   async function writeNaming(
     list: ReturnType<typeof documentId>,
     entry: ReturnType<typeof documentId>,
@@ -142,11 +134,12 @@ describe('changes the server refused', () => {
     await cacheLocalUpdate(list, key, update, [entry])
     return key
   }
-
-  // FR-SYNC-037
   it('names the document whose changes could not be saved', async () => {
     const id = documentId('0190a000-0000-7000-8000-000000000b01')
-    documentsState.pageTitles = { ...documentsState.pageTitles, [id]: 'Groceries' }
+    documentsState.pageTitles = {
+      ...documentsState.pageTitles,
+      [id]: 'Groceries',
+    }
     const write = await writeOnServer(id)
     clearNotices()
     try {
@@ -160,8 +153,6 @@ describe('changes the server refused', () => {
       write.close()
     }
   })
-
-  // FR-SYNC-037
   it('leaves the notice to a writer that claimed the refusal', async () => {
     const id = documentId('0190a000-0000-7000-8000-000000000b03')
     const write = await writeOnServer(id)
@@ -180,19 +171,19 @@ describe('changes the server refused', () => {
     }
   })
 
-  /** The server refuses the creation queued on this device. */
   async function refuseCreation(): Promise<void> {
     vi.mocked(graphqlRequest).mockRejectedValueOnce(
       new ApiError(200, 'Forbidden', 'FORBIDDEN'),
     )
     await workspace.flushDocumentMutations()
   }
-
-  // FR-SYNC-038
   it('tells once what a refused creation took with it, naming it', async () => {
     const entry = documentId('0190a000-0000-7000-8000-000000000b05')
     const list = documentId('0190a000-0000-7000-8000-000000000b06')
-    documentsState.pageTitles = { ...documentsState.pageTitles, [entry]: 'Milk' }
+    documentsState.pageTitles = {
+      ...documentsState.pageTitles,
+      [entry]: 'Milk',
+    }
     queueLocalCreation({ id: entry, properties: { content_type: 'page' } })
     await writeNaming(list, entry)
     const heard: UpdatesRefused[] = []
@@ -206,14 +197,11 @@ describe('changes the server refused', () => {
         .toBe(
           '“Milk” could not be saved to the server and was removed, with the changes that named it: Forbidden',
         )
-      // Not once more for the list the refusal rolled back.
       expect(heard).toEqual([])
     } finally {
       stop()
     }
   })
-
-  // FR-SYNC-038
   it('leaves a refused creation to the writer that claimed the write naming it', async () => {
     const entry = documentId('0190a000-0000-7000-8000-000000000b07')
     const list = documentId('0190a000-0000-7000-8000-000000000b08')

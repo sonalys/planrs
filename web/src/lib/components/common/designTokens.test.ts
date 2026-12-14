@@ -3,11 +3,6 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { COLLAB_COLORS } from '@/lib/utils/avatar'
 
-/**
- * Design tokens and contrast invariants for light and dark schemes
- * (FR-ASSISTIVE-011, FR-ASSISTIVE-013, FR-ASSISTIVE-014, FR-ASSISTIVE-016).
- */
-
 const appCss = readFileSync(resolve('src/app.css'), 'utf8')
 const tokensCss = readFileSync(resolve('src/styles/tokens.css'), 'utf8')
 const canvasCss = readFileSync(resolve('src/styles/canvas.css'), 'utf8')
@@ -90,7 +85,6 @@ const canvasDarkMedia = canvasCss.indexOf(
 const canvasDarkTokens = hexTokens(canvasCss, canvasDarkMedia, '.canvas-root {')
 
 describe('design tokens and color contrast', () => {
-  // FR-ASSISTIVE-011
   it('keeps default and destructive button labels at least 4.5:1 in both schemes', () => {
     for (const [scheme, tokens] of [
       ['light', lightTokens],
@@ -112,8 +106,6 @@ describe('design tokens and color contrast', () => {
       ).toBeGreaterThanOrEqual(4.5)
     }
   })
-
-  // FR-ASSISTIVE-013
   it('keeps muted, semantic, and canvas muted text at least 4.5:1 across surfaces', () => {
     for (const [scheme, tokens] of [
       ['light', lightTokens],
@@ -170,8 +162,6 @@ describe('design tokens and color contrast', () => {
       'dark --canvas-muted on --canvas-paper',
     ).toBeGreaterThanOrEqual(4.5)
   })
-
-  // FR-ASSISTIVE-013
   it('keeps generated avatar colors at least 4.5:1 against white initials', () => {
     for (const color of COLLAB_COLORS) {
       expect(
@@ -180,8 +170,6 @@ describe('design tokens and color contrast', () => {
       ).toBeGreaterThanOrEqual(4.5)
     }
   })
-
-  // FR-ASSISTIVE-013
   it('avoids undefined tokens and light-only hex overrides in stylesheets, plugins, and redacted links', () => {
     expect(appCss).not.toContain('#2563eb')
     expect(styleFiles.length).toBeGreaterThan(0)
@@ -224,8 +212,6 @@ describe('design tokens and color contrast', () => {
       )
     }
   })
-
-  // FR-ASSISTIVE-014
   it('declares light and dark color schemes and global accent-color without forcing dark dropdowns', () => {
     expect(indexHtml).toMatch(
       /<meta\s+name="color-scheme"\s+content="light dark"\s*\/?>/,
@@ -235,8 +221,6 @@ describe('design tokens and color contrast', () => {
     expect(rootBlock).toContain('accent-color: var(--accent);')
     expect(fieldDropdown).not.toContain('color-scheme: dark')
   })
-
-  // FR-ASSISTIVE-016
   it('reflects explicit meta color-scheme overrides in tokens.css and canvas.css and defines semantic scales', () => {
     expect(tokensCss).toContain(
       ':root:has(> head > meta[name="color-scheme"][content="dark"])',
@@ -258,8 +242,6 @@ describe('design tokens and color contrast', () => {
     expect(canvasCss).toContain(
       ':root:has(> head > meta[name="color-scheme"][content="light"]) .canvas-root',
     )
-
-    // Verify semantic rem typography & z-index tokens exist on :root.
     const rootBlock = tokensCss.slice(0, tokensCss.indexOf('}'))
     for (const token of [
       '--text-2xs',
@@ -289,8 +271,6 @@ describe('design tokens and color contrast', () => {
       expect(rootBlock, `missing ${token} on :root`).toContain(`${token}:`)
     }
   })
-
-  // FR-THEME-002, FR-ASSISTIVE-022
   it('declares cascade layers, decoupled surface tokens, and reduced-transparency / forced-colors safety fallbacks', () => {
     expect(tokensCss).toContain('@layer tokens, theme;')
     expect(tokensCss).toContain('@layer tokens {')
@@ -299,8 +279,6 @@ describe('design tokens and color contrast', () => {
     expect(tokensCss).toMatch(
       /@media\s*\(prefers-contrast:\s*more\)\s*\{[^}]*--scrollbar-thumb:\s*var\(--text\);[^}]*--scrollbar-track:\s*var\(--page\);/,
     )
-
-    // WCAG 1.4.11 Non-text Contrast (>= 3:1) for default themed scrollbar thumb tokens
     const blendRgbaOverHex = (rgba: string, bgHex: string): string => {
       const m = rgba.match(
         /rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([0-9.]+)\s*\)/i,
@@ -384,8 +362,6 @@ describe('design tokens and color contrast', () => {
       expect(rootBlock, `missing ${token} on :root`).toContain(`${token}:`)
     }
   })
-
-  // FR-THEME-036, FR-ASSISTIVE-025
   it('uses shared --popover-* material on hover action bars, floating table editors, and EmojiPicker without opaque --page overrides', () => {
     const linkBlockCss = readFileSync(
       resolve('src/styles/link-block.css'),
@@ -408,8 +384,6 @@ describe('design tokens and color contrast', () => {
     )
     expect(canvasCss).not.toMatch(/^\.canvas-menu\s*\{/m)
   })
-
-  // FR-ASSISTIVE-026
   it('defines concentric menu and toolbar end-radius tokens and applies inset focus rings on shared menus', () => {
     const dialogsMenusCss = readFileSync(
       resolve('src/styles/dialogs-menus.css'),
@@ -428,8 +402,6 @@ describe('design tokens and color contrast', () => {
       'outline-offset: calc(-1 * var(--focus-ring-width));',
     )
   })
-
-  // FR-THEME-037
   it('never places trailing -webkit-backdrop-filter after backdrop-filter so production LightningCSS preserves standard blur', () => {
     const walk = (dir: string): string[] => {
       const files: string[] = []
@@ -437,7 +409,10 @@ describe('design tokens and color contrast', () => {
         const full = resolve(dir, entry.name)
         if (entry.isDirectory()) {
           files.push(...walk(full))
-        } else if (entry.name.endsWith('.css') || entry.name.endsWith('.svelte')) {
+        } else if (
+          entry.name.endsWith('.css') ||
+          entry.name.endsWith('.svelte')
+        ) {
           files.push(full)
         }
       }
@@ -453,10 +428,11 @@ describe('design tokens and color contrast', () => {
     }
     expect(violations).toEqual([])
   })
-
-  // FR-CANVAS-255, FR-MAP-047
   it('centers canvas and map toolbars in layout without translateX(-50%) and omits the canvas tab underline', () => {
-    const mapBlockCss = readFileSync(resolve('src/styles/map-block.css'), 'utf8')
+    const mapBlockCss = readFileSync(
+      resolve('src/styles/map-block.css'),
+      'utf8',
+    )
     const canvasToolbarMatch = canvasCss.match(/\.canvas-toolbar\s*\{([^}]*)\}/)
     expect(canvasToolbarMatch?.[1]).toContain('inset-inline: 0;')
     expect(canvasToolbarMatch?.[1]).toContain('margin-inline: auto;')

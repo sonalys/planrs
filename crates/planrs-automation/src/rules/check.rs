@@ -1,7 +1,3 @@
-//! Static checking for automations stored with rules (`DR-0071`, `DR-0074`,
-//! `DR-0078`): rule headers, helper function DAG and cycle/depth checks,
-//! transitive scopes, formula constraints, and cross-rule write conflicts.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use planrs_richtext::expression::{Expression, ItemField, ValueNode};
@@ -24,16 +20,8 @@ use crate::model::{
 };
 
 use super::{action_documents, documents, env_of, targets, trigger};
-
-/// The most rules an automation holds (`FR-AUTO-152`).
 pub const MAX_RULES: usize = 16;
-
-/// The most distinct schedules over an automation's headers until
-/// DR-0071's package T3 runs several (question 12, `FR-AUTO-152`).
 const MAX_SCHEDULES_UNTIL_T3: usize = 1;
-
-/// Who owns a checked action list: either a top-level rule or a named helper
-/// function (DR-0078).
 #[derive(Clone, Copy)]
 enum CheckOwner<'a> {
     Rule(usize),
@@ -55,8 +43,6 @@ impl CheckOwner<'_> {
         }
     }
 }
-
-/// Where a rule's checks report: the rule, and the plugin calls found.
 struct Checking<'a> {
     automation: &'a Automation,
     env: Env,
@@ -64,12 +50,6 @@ struct Checking<'a> {
     problems: Vec<Problem>,
     calls: Vec<PluginUse>,
 }
-
-/// One write of a rule or helper function: where, whether it sets (rather than
-/// adds), whether its target resolved to a known property name (rather than an
-/// unloaded other-page placeholder id), the top-level action index, and the
-/// helper function that owns the write site when invoked via `Invoke`
-/// (`FR-AUTO-242`).
 #[derive(Clone)]
 struct Written {
     action: usize,
@@ -79,8 +59,6 @@ struct Written {
     name: String,
     origin_fn: Option<String>,
 }
-
-/// Whether `name` is a valid helper function identifier (`FR-AUTO-241`).
 fn is_valid_function_name(name: &str) -> bool {
     is_identifier(name)
         && !RESERVED_NAMES.contains(&name)
@@ -88,9 +66,6 @@ fn is_valid_function_name(name: &str) -> bool {
         && !name.starts_with("__")
         && engine::usable_name(name)
 }
-
-/// Collects every `Invoke` call in `actions`, tagging each with its top-level
-/// action index.
 fn action_invokes(actions: &[RuleAction], outer: Option<usize>, out: &mut Vec<(usize, String)>) {
     for (index, action) in actions.iter().enumerate() {
         let at = outer.unwrap_or(index);
@@ -110,8 +85,6 @@ fn action_invokes(actions: &[RuleAction], outer: Option<usize>, out: &mut Vec<(u
         }
     }
 }
-
-/// Maximum syntactic nesting depth of `actions` (bounded by `MAX_ACTION_DEPTH`).
 fn max_action_depth(actions: &[RuleAction]) -> usize {
     actions
         .iter()
@@ -129,9 +102,6 @@ fn max_action_depth(actions: &[RuleAction]) -> usize {
         .max()
         .unwrap_or(0)
 }
-
-/// Collects every helper function transitively reachable from `actions`.
-/// Terminates even on cyclic call graphs via `visited`.
 fn collect_reachable_functions<'a>(
     actions: &[RuleAction],
     fn_map: &BTreeMap<&'a str, &'a RuleFunction>,
@@ -147,9 +117,6 @@ fn collect_reachable_functions<'a>(
         }
     }
 }
-
-/// Derives each helper function's effective trigger scope as the intersection
-/// of all rules that transitively invoke it (`FR-AUTO-242`).
 pub(super) fn derive_function_scopes(
     automation: &Automation,
     rule_scopes: &[Option<ScopeRule>],
@@ -226,9 +193,6 @@ pub(super) fn derive_function_scopes(
     }
     out
 }
-
-/// Computes static expanded action count and call-chain depth of `actions`
-/// against already-computed acyclic function costs (`FR-AUTO-241`).
 fn expanded_stats(
     actions: &[RuleAction],
     fn_stats: &BTreeMap<&str, (usize, usize)>,
@@ -265,9 +229,6 @@ fn expanded_stats(
     }
     (total_cost, max_depth)
 }
-
-/// Collects every `ValueNode` referenced by `rule` and every helper function
-/// transitively invoked by `rule` (for `FR-AUTO-042` own-page schedule checks).
 fn rule_and_invoked_values(rule: &Rule, fn_map: &BTreeMap<&str, &RuleFunction>) -> Vec<ValueNode> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
@@ -296,9 +257,6 @@ fn rule_and_invoked_values(rule: &Rule, fn_map: &BTreeMap<&str, &RuleFunction>) 
 }
 
 impl Checking<'_> {
-    /// The errors of a document of `owner`'s `part`, read in `scope`,
-    /// in the For each whose item is `item`, giving `expected`; its plugin
-    /// calls noted. Returns the inferred [`Type`].
     fn document(
         &mut self,
         (owner, part): (CheckOwner<'_>, Part),
@@ -334,8 +292,6 @@ impl Checking<'_> {
         }
         ty
     }
-
-    /// Checks every leaf expression of `condition` in `scope`.
     fn condition_expr(
         &mut self,
         (owner, part): (CheckOwner<'_>, Part),
@@ -348,10 +304,6 @@ impl Checking<'_> {
             self.document((owner, part), doc, (scope, item, env), None, false);
         }
     }
-
-    /// The single value a target names, and whether it resolved to a known
-    /// handle (rather than an unloaded other-page property, `FR-AUTO-222`),
-    /// or why it names none.
     fn target(&self, value: &ValueNode) -> Result<(String, Slot, bool), String> {
         let name = value_name(value);
         match self.automation.context.get(&name) {
@@ -381,10 +333,6 @@ impl Checking<'_> {
             )),
         }
     }
-
-    /// Checks the actions `then` of `owner` (rule or helper function), in
-    /// `scope`, in the For each over `list`'s items named `item` when given;
-    /// notes their writes.
     #[expect(
         clippy::too_many_lines,
         reason = "each kind of action and target, as analysis.rs checks shape 1's"
@@ -442,8 +390,6 @@ impl Checking<'_> {
                                 && list.is_checklist_in_page()
                                 && let Some(members_loc) = list.members_location()
                             {
-                                // FR-AUTO-238 (append) and FR-AUTO-248 (whole-checklist set):
-                                // setting a checklist writes every entry field and membership.
                                 let locations = if append {
                                     vec![members_loc]
                                 } else {
@@ -457,8 +403,6 @@ impl Checking<'_> {
                                 && list.is_table_in_page()
                                 && let Some(members_loc) = list.members_location()
                             {
-                                // FR-AUTO-264 (DR-0087): whole-table Set writes every column
-                                // cell location and table row membership.
                                 let mut locs = list.list_locations(None).unwrap_or_default();
                                 locs.push(members_loc);
                                 (target_name, locs, list.ty(), false, true)
@@ -466,8 +410,6 @@ impl Checking<'_> {
                                 && list.is_comments_in_page()
                                 && let Some(members_loc) = list.members_location()
                             {
-                                // FR-AUTO-300 (DR-0102): Comments blocks support Append
-                                // (string body or `{ body, reply_to? }`) and refuse whole Set.
                                 if !append {
                                     self.problems.push(owner.problem(
                                         part,
@@ -557,8 +499,6 @@ impl Checking<'_> {
                             } else if let Some(handle) = self.automation.context.get(&target_name)
                                 && handle.is_poll_field_in_page()
                             {
-                                // FR-AUTO-303 (DR-0102): only `Poll › Closed` is writable
-                                // via `Set` (never `Append`); all other poll fields are read-only.
                                 if !handle.is_writable_poll_closed() {
                                     self.problems.push(owner.problem(
                                         part,
@@ -630,8 +570,6 @@ impl Checking<'_> {
                                 ));
                                 continue;
                             }
-                            // FR-AUTO-300 (DR-0102): on a `comments` list, only `resolved`
-                            // is writable via `Set`; all other comment fields are read-only.
                             if list.is_comments_in_page()
                                 && !COMMENT_WRITABLE_FIELDS.contains(&key.as_str())
                             {
@@ -873,8 +811,6 @@ impl Checking<'_> {
         }
     }
 }
-
-/// Collects identifier tokens referenced in `rhai` (excluding member access after `.`).
 fn referenced_identifiers(rhai: &str) -> BTreeSet<&str> {
     let bytes = rhai.as_bytes();
     let mut out = BTreeSet::new();
@@ -911,11 +847,6 @@ fn referenced_identifiers(rhai: &str) -> BTreeSet<&str> {
     }
     out
 }
-
-/// The page values a formula's assignment reads that another assignment
-/// writes (DR-0071 question 11, `FR-AUTO-182`, `DR-0096`): each refused at
-/// the assignment that reads it, expanding intermediate `Let` bindings
-/// transitively so formula cycles through `Let` are caught identically.
 fn formula_reads(rule: &Rule, problems: &mut Vec<Problem>) {
     let mut let_reads: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     let expand_reads = |expr: &Expression, let_reads: &BTreeMap<&str, BTreeSet<String>>| {
@@ -969,8 +900,6 @@ fn formula_reads(rule: &Rule, problems: &mut Vec<Problem>) {
         }
     }
 }
-
-/// DFS cycle detection and callee-first topological sort over helper functions (`FR-AUTO-241`).
 fn dfs_fn<'a>(
     name: &'a str,
     fn_map: &BTreeMap<&'a str, &'a RuleFunction>,
@@ -1011,14 +940,6 @@ fn dfs_fn<'a>(
     visit_state.insert(name, 2);
     topo_order.push(name);
 }
-
-/// Checks an automation stored with rules (DR-0071, DR-0074 package
-/// E4a), into `analysis` and `problems`: its mode (`FR-AUTO-151`), its
-/// limits (`FR-AUTO-152`, one schedule until T3, question 12), each
-/// rule's header, conditions, and actions read in its scope, the values
-/// they write, two rules setting one value (question 3, `FR-AUTO-198`),
-/// a formula's refusals (`FR-AUTO-182`), and a table's value with no
-/// stored handle.
 #[expect(
     clippy::too_many_lines,
     reason = "checks rules, helper function DAG invariants, transitive scopes, and FR-AUTO-198 conflicts"
@@ -1071,8 +992,6 @@ pub(crate) fn check_rules(
         }
     }
     let mut env = env_of(&automation.context);
-    // Another page's property this caller has not loaded is of a type not
-    // known here (FR-AUTO-222): the device that reads it checks it.
     for name in automation.other_page_values.keys() {
         env.entry(name.clone()).or_insert(Type::Any);
     }
@@ -1083,8 +1002,6 @@ pub(crate) fn check_rules(
         problems: Vec::new(),
         calls: Vec::new(),
     };
-
-    // Pass 1: validate helper function names and uniqueness, and build lookup map.
     let mut fn_map: BTreeMap<&str, &RuleFunction> = BTreeMap::new();
     for func in functions {
         if !is_valid_function_name(&func.name) {
@@ -1124,9 +1041,7 @@ pub(crate) fn check_rules(
             ));
         }
     }
-
-    // Pass 2: DFS cycle detection over helper functions + callee-first topological order (`FR-AUTO-241`).
-    let mut visit_state: BTreeMap<&str, u8> = BTreeMap::new(); // 1 = visiting, 2 = visited
+    let mut visit_state: BTreeMap<&str, u8> = BTreeMap::new();
     let mut topo_order: Vec<&str> = Vec::new();
     let mut has_cycle = false;
     for func in functions {
@@ -1146,8 +1061,6 @@ pub(crate) fn check_rules(
             );
         }
     }
-
-    // Pass 3: static call-chain depth & expanded action cap (`FR-AUTO-241`, `NFR-AUTO-002`).
     if !has_cycle {
         let mut fn_stats: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
         for &name in &topo_order {
@@ -1195,8 +1108,6 @@ pub(crate) fn check_rules(
             ));
         }
     }
-
-    // Pass 4: check every rule header to derive scopes & schedules.
     let mut schedules: Vec<Trigger> = Vec::new();
     let mut rule_scopes: Vec<Option<ScopeRule>> = Vec::with_capacity(rules.len());
     for (index, rule) in rules.iter().enumerate() {
@@ -1257,8 +1168,6 @@ pub(crate) fn check_rules(
         };
         rule_scopes.push(scope);
     }
-
-    // Pass 5: derive transitive scopes for helper functions and check them callee-first (`FR-AUTO-242`).
     let fn_scopes = derive_function_scopes(automation, &rule_scopes);
     let mut fn_writes: BTreeMap<String, Vec<Written>> = BTreeMap::new();
     for &name in &topo_order {
@@ -1285,8 +1194,6 @@ pub(crate) fn check_rules(
         );
         fn_writes.insert(name.to_owned(), written);
     }
-
-    // Pass 6: check every rule's conditions, actions, formula constraints, and schedule own-page rule.
     let mut writes: Vec<(usize, Vec<Written>)> = Vec::new();
     for (index, rule) in rules.iter().enumerate() {
         let Some(scope) = rule_scopes[index].as_ref() else {
@@ -1327,9 +1234,6 @@ pub(crate) fn check_rules(
         if scope.formula {
             formula_reads(rule, &mut checking.problems);
         }
-        // FR-AUTO-042, FR-AUTO-242 & FR-AUTO-275: a rule the server runs on a
-        // schedule or plugin trigger reads and writes this page's values only,
-        // including inside invoked functions.
         if scope.is_server()
             && rule_and_invoked_values(rule, &fn_map).iter().any(|value| {
                 let name = value_name(value);
@@ -1366,10 +1270,6 @@ pub(crate) fn check_rules(
         analysis.rule_writes.push(rule_written);
         writes.push((index, written));
     }
-
-    // Question 3 (FR-AUTO-198) & FR-AUTO-242: with one snapshot, a later set
-    // would replace an earlier rule's write — except when both rules invoke the
-    // exact same helper function (which executes at most once per snapshot).
     for (pos, (later, theirs)) in writes.iter().enumerate() {
         for (earlier, ours) in writes.iter().take(pos) {
             if let Some(write) = theirs.iter().find(|write| {
@@ -1402,9 +1302,6 @@ pub(crate) fn check_rules(
     );
     problems.extend(checking.problems);
 }
-
-/// The rule a problem of `part` about the derived WHEN's trigger
-/// `trigger` is in: the first whose header holds it, its header the part.
 pub(crate) fn trigger_problem(automation: &Automation, problem: Problem) -> Problem {
     if automation.rules.is_empty() && automation.functions.is_empty() {
         return problem;
@@ -1421,7 +1318,6 @@ pub(crate) fn trigger_problem(automation: &Automation, problem: Problem) -> Prob
                 },
                 |rule| Problem::in_rule(rule, Part::Header, problem.message.clone()),
             ),
-        // A derived value is no part of what is stored.
         Part::Context(_) => Problem {
             part: Part::Definition,
             ..problem

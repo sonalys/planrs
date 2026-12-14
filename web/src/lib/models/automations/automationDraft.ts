@@ -1,8 +1,3 @@
-/**
- * Automation draft builders, variable renaming in expressions, draft/loop
- * type environments, and draft-to-stored conversions (DR-0062, DR-0065).
- */
-
 import {
   type ScheduleBlock,
   scheduleFromTrigger,
@@ -29,24 +24,22 @@ type TriggerBlock = { kind: ChangeKind; target: string } | ScheduleBlock
 
 interface WriteBlock {
   kind: 'set' | 'append'
-  /** The path of the value it writes: `status`, `task.checked`. */
+
   target: string
-  /** An expression of the DSL. */
+
   value: string
 }
 
-/** A For each as the editor holds it (FR-AUTO-083). */
 export interface ForEachBlock {
   kind: 'for_each'
-  /** The list it goes through: a list variable, or what `filter` keeps. */
+
   list: string
-  /** The name its writes call the item by. */
+
   item: string
-  /** What it writes in each item; stored as its `then`. */
+
   writes: WriteBlock[]
 }
 
-/** A Call action as the editor holds it (FR-AUTO-131); `as` empty for none. */
 interface CallBlock {
   kind: 'call'
   value: string
@@ -60,15 +53,14 @@ interface DraftVariable {
   handle: AutomationHandle
 }
 
-/** An automation as the editor holds it while it is changed. */
 export interface AutomationDraft {
   id: string
   name: string
   enabled: boolean
-  /** Its knowledge base: the variables its expressions may read. */
+
   variables: DraftVariable[]
   when: TriggerBlock[]
-  /** Expressions of the DSL that must all be true. */
+
   conditions: string[]
   actions: ActionBlock[]
 }
@@ -85,10 +77,6 @@ export function newAutomationDraft(id: string): AutomationDraft {
   }
 }
 
-/**
- * Adds a page variable to the draft, unless it is there, and returns the
- * name the draft calls it by.
- */
 export function addVariable(
   draft: AutomationDraft,
   variable: PageVariable,
@@ -107,12 +95,6 @@ export function addVariable(
 
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/
 
-/**
- * `expression` with the variable `from` called `to` (FR-AUTO-052). Only the
- * name itself is changed: not text in a string, a comment, a field after a
- * `.`, or a function called by that name; inside a template string, only
- * what is in `${…}`.
- */
 export function renameInExpression(
   expression: string,
   from: string,
@@ -121,7 +103,7 @@ export function renameInExpression(
   let out = ''
   let index = 0
   const length = expression.length
-  /** Copies a quoted literal that ends at `quote`, escapes included. */
+
   const quoted = (quote: string): void => {
     out += expression[index]
     index += 1
@@ -146,7 +128,6 @@ export function renameInExpression(
         if (expression[index] === '`') {
           out += '`'
           index += 1
-          // A doubled backtick is one inside the text.
           if (expression[index] !== '`') break
           out += '`'
           index += 1
@@ -195,11 +176,6 @@ export function renameInExpression(
   return out
 }
 
-/**
- * Calls the draft's variable at `index` by `next`, in its triggers,
- * conditions, and actions too (FR-AUTO-052). A name that cannot be used
- * changes nothing and is answered with why.
- */
 export function renameVariable(
   draft: AutomationDraft,
   index: number,
@@ -235,7 +211,6 @@ export function renameVariable(
   for (const action of draft.actions) {
     if (action.kind === 'for_each') {
       action.list = renameInExpression(action.list, old, name)
-      // The item's own fields keep its name.
       for (const write of action.writes) {
         if (
           write.target !== action.item &&
@@ -256,21 +231,15 @@ export function renameVariable(
   return null
 }
 
-/** The list variable a For each's list starts from, when it names one. */
 function eachList(
   draft: AutomationDraft,
   each: ForEachBlock,
 ): Extract<AutomationHandle, { kind: 'list' }> | null {
-  // As the core reads it: the name a `filter` chain starts from.
   const root = /^[\s(]*([A-Za-z_][A-Za-z0-9_]*)/.exec(each.list)?.[1]
   const handle = root ? draftContext(draft)[root] : undefined
   return handle?.kind === 'list' ? handle : null
 }
 
-/**
- * The names a For each's writes may use (FR-AUTO-083): the draft's, and
- * the item, an object of the list's fields.
- */
 export function forEachEnv(
   draft: AutomationDraft,
   each: ForEachBlock,
@@ -285,10 +254,6 @@ export function forEachEnv(
   return env
 }
 
-/**
- * What a For each's writes may write (FR-AUTO-083): the item's fields,
- * then each single value of the draft.
- */
 export function forEachPaths(
   draft: AutomationDraft,
   each: ForEachBlock,
@@ -307,7 +272,6 @@ export function forEachPaths(
   return [...fields, ...draftPaths(draft).filter((entry) => entry.single)]
 }
 
-/** The context a draft's variables make, by name; a later name wins. */
 function draftContext(
   draft: AutomationDraft,
 ): Record<string, AutomationHandle> {
@@ -316,27 +280,22 @@ function draftContext(
   return context
 }
 
-/** The names a draft's expressions may use, with their types. */
 export function draftEnv(draft: AutomationDraft): Record<string, DslType> {
   const env: Record<string, DslType> = {}
   for (const [name, handle] of Object.entries(draftContext(draft)))
     env[name] = handleType(handle)
-  // FR-AUTO-053: each value as it was before the change that runs it.
   env.old = { type: 'record', fields: { ...env } }
   return env
 }
-
-/** One value a trigger or an action may name, by its path. */
 
 interface PathOption {
   path: string
   label: string
   type: DslType
-  /** Whether it is one value (an action writes one value). */
+
   single: boolean
 }
 
-/** Every path a draft's variables offer: each variable, and each field. */
 export function draftPaths(draft: AutomationDraft): PathOption[] {
   const paths: PathOption[] = []
   for (const { name, handle } of draft.variables) {
@@ -348,8 +307,6 @@ export function draftPaths(draft: AutomationDraft): PathOption[] {
       single: handle.kind === 'property',
     })
     if (handle.kind === 'property') continue
-    // A list's field is its field in every member: watched, never written
-    // whole (DR-0065).
     for (const [field, slot] of Object.entries(handle.fields)) {
       paths.push({
         path: `${name}.${field}`,
@@ -362,10 +319,6 @@ export function draftPaths(draft: AutomationDraft): PathOption[] {
   return paths
 }
 
-/**
- * The ways a change to the value at `path` can fire (FR-AUTO-056): any
- * change, and for a list or a dictionary, getting or losing an item or key.
- */
 export function changeKinds(
   draft: AutomationDraft,
   path: string,
@@ -389,14 +342,11 @@ export function changeKinds(
   return kinds
 }
 
-/** The type an action's value must give: the target's, or a list's items'. */
 export function actionExpectedType(
   draft: AutomationDraft,
   action: ActionBlock,
   each?: ForEachBlock,
 ): DslType | null {
-  // A For each writes nothing itself: its writes have their types; a Call's
-  // value is a command's call, whatever it gives (FR-AUTO-131).
   if (action.kind === 'for_each' || action.kind === 'call') return null
   const paths = each ? forEachPaths(draft, each) : draftPaths(draft)
   const target = paths.find(
@@ -404,8 +354,6 @@ export function actionExpectedType(
   )
   if (!target || target.type.type === 'any') return null
   if (action.kind === 'set') {
-    // Links, colours, pages, members, places, and dictionaries are written
-    // as text or objects: the write decides whether the value fits.
     const loose = ['url', 'color', 'reference', 'user', 'coordinates', 'dict']
     return loose.includes(target.type.type) ? null : target.type
   }
@@ -418,7 +366,6 @@ export function actionExpectedType(
   return null
 }
 
-/** The draft of a stored automation. */
 export function draftFromAutomation(
   id: string,
   automation: Automation,
@@ -456,7 +403,6 @@ export function draftFromAutomation(
   }
 }
 
-/** The automation a draft stands for, as the core stores it. */
 export function automationFromDraft(draft: AutomationDraft): Automation {
   return {
     name: draft.name.trim(),
@@ -468,7 +414,6 @@ export function automationFromDraft(draft: AutomationDraft): Automation {
         : { kind: trigger.kind, handle: trigger.target },
     ),
     if: draft.conditions.map((condition) => condition.trim()),
-    // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
     then: draft.actions.map(
       (action): AutomationAction =>
         action.kind === 'call'
@@ -482,7 +427,6 @@ export function automationFromDraft(draft: AutomationDraft): Automation {
                 kind: 'for_each',
                 list: action.list.trim(),
                 item: action.item.trim(),
-                // biome-ignore lint/suspicious/noThenProperty: a For each's stored THEN list (DR-0065); an array is no thenable.
                 then: action.writes.map((write) => ({
                   kind: write.kind,
                   handle: write.target,
@@ -498,12 +442,6 @@ export function automationFromDraft(draft: AutomationDraft): Automation {
   }
 }
 
-/**
- * The core's report of a draft, as the editor shows it. The core counts
- * variables in name order; the editor names a variable's problem by its
- * row. A name two variables share is a problem of the second (the stored
- * automation keeps one variable a name).
- */
 export function draftReport(
   draft: AutomationDraft,
   report: AutomationReport,

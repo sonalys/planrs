@@ -47,7 +47,6 @@ export const miscIcons = {
     strokeLinejoin: 'round',
     shapes: [{ type: 'path', d: 'm3 8.5 3 3 7-7' }],
   },
-  // Warning tone of a notice (FR-NOTICE-005).
   'alert-triangle': {
     viewBox: '0 0 16 16',
     width: 16,
@@ -64,7 +63,6 @@ export const miscIcons = {
       { type: 'path', d: 'M8 11.25h.01' },
     ],
   },
-  // Error tone of a notice (FR-NOTICE-005).
   'alert-circle': {
     viewBox: '0 0 16 16',
     width: 16,
@@ -78,8 +76,6 @@ export const miscIcons = {
       { type: 'path', d: 'M8 11h.01' },
     ],
   },
-  // A notice's time left around its Dismiss button (FR-NOTICE-013). The
-  // circumference, 2π × 10.5 ≈ 66, is the stroke dash length in app.css.
   ring: {
     viewBox: '0 0 24 24',
     width: 24,
@@ -88,7 +84,7 @@ export const miscIcons = {
     strokeLinecap: 'butt',
     shapes: [{ type: 'circle', cx: 12, cy: 12, r: 10.5 }],
   },
-  /** A lightning bolt: the page's automations (FR-AUTO-030). */
+
   bolt: {
     viewBox: '0 0 16 16',
     width: 16,
@@ -139,7 +135,6 @@ export const miscIcons = {
       { type: 'path', d: 'm2.5 2.5 11 11' },
     ],
   },
-  // Generic theme icon when a theme bundles no icon (DR-0105, FR-THEME-012).
   palette: {
     viewBox: '0 0 24 24',
     width: 24,
@@ -152,13 +147,40 @@ export const miscIcons = {
         type: 'path',
         d: 'M12 2.75a9.25 9.25 0 0 0 0 18.5h1.25a2.25 2.25 0 0 0 1.6-3.85 1.8 1.8 0 0 1 1.28-3.05h1.87a3.25 3.25 0 0 0 3.25-3.25A8.35 8.35 0 0 0 12 2.75Z',
       },
-      { type: 'circle', cx: 7.5, cy: 10, r: 1, fill: 'currentColor', stroke: 'none' },
-      { type: 'circle', cx: 10.5, cy: 7, r: 1, fill: 'currentColor', stroke: 'none' },
-      { type: 'circle', cx: 14.5, cy: 7.5, r: 1, fill: 'currentColor', stroke: 'none' },
-      { type: 'circle', cx: 17, cy: 10.5, r: 1, fill: 'currentColor', stroke: 'none' },
+      {
+        type: 'circle',
+        cx: 7.5,
+        cy: 10,
+        r: 1,
+        fill: 'currentColor',
+        stroke: 'none',
+      },
+      {
+        type: 'circle',
+        cx: 10.5,
+        cy: 7,
+        r: 1,
+        fill: 'currentColor',
+        stroke: 'none',
+      },
+      {
+        type: 'circle',
+        cx: 14.5,
+        cy: 7.5,
+        r: 1,
+        fill: 'currentColor',
+        stroke: 'none',
+      },
+      {
+        type: 'circle',
+        cx: 17,
+        cy: 10.5,
+        r: 1,
+        fill: 'currentColor',
+        stroke: 'none',
+      },
     ],
   },
-  // Default generic plugin icon when a plugin bundles no icon (DR-0084, FR-PLUGIN-081).
   plugin: {
     viewBox: '0 0 24 24',
     width: 24,
@@ -173,7 +195,6 @@ export const miscIcons = {
       },
     ],
   },
-  // Update-available indicator in the plugin store (DR-0084, FR-PLUGIN-082).
   'arrow-up-circle': {
     viewBox: '0 0 16 16',
     width: 16,
@@ -187,7 +208,6 @@ export const miscIcons = {
       { type: 'path', d: 'M5.5 7.5 8 5l2.5 2.5' },
     ],
   },
-  // Rich opaque blocks (DR-0099).
   poll: {
     viewBox: '0 0 16 16',
     width: 16,
@@ -312,7 +332,6 @@ export const miscIcons = {
       },
     ],
   },
-  // FR-COMMENT-022: strokeless filled twin matching `thumbs-up` silhouette and cuff/hand separation.
   'thumbs-up-filled': {
     viewBox: '0 0 16 16',
     width: 16,
@@ -342,7 +361,6 @@ export const miscIcons = {
       },
     ],
   },
-  // FR-COMMENT-022: strokeless filled twin matching `thumbs-down` silhouette and cuff/hand separation.
   'thumbs-down-filled': {
     viewBox: '0 0 16 16',
     width: 16,

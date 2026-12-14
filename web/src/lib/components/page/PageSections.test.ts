@@ -7,17 +7,14 @@ import {
 } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
-import { documentId, newColumnId, newRowId, trySectionId } from '@/lib/models/ids'
+import {
+  documentId,
+  newColumnId,
+  newRowId,
+  trySectionId,
+} from '@/lib/models/ids'
 import { SECTION_COMMANDS } from '@/lib/models/page/sectionCommands'
 import type { PageSectionEntry, TableSectionConfig } from '@/lib/models/types'
-
-/*
- * Requirements: the slash-command menu highlight lives in App state because the
- * keyboard handler that picks the command also lives there. The page sections
- * component must therefore write its hover/typing updates back through the
- * two-way binding, otherwise Enter can submit a different command than the one
- * shown as active.
- */
 
 const heading: PageSectionEntry = {
   id: trySectionId(
@@ -28,7 +25,6 @@ const heading: PageSectionEntry = {
   value: 'Hello',
 }
 
-/** An opaque block: it has a caret position after it (FR-SECTION-010). */
 const tableBlock: PageSectionEntry = {
   id: trySectionId(
     '0190a000-0000-7000-8000-000000000502',
@@ -87,8 +83,6 @@ describe('PageSections command menu binding', () => {
     await fireEvent.keyDown(caret, { key: 'Backspace' })
     expect(onRemoveBlockEnd).toHaveBeenCalledWith(tableBlock.id)
   })
-
-  // FR-SECTION-028
   it('treats arrow keys on the trailing block caret as caret moves', async () => {
     const onRemoveBlockEnd = vi.fn()
     renderHarness(0, {
@@ -114,8 +108,6 @@ describe('PageSections command menu binding', () => {
     }
     expect(onRemoveBlockEnd).not.toHaveBeenCalled()
   })
-
-  // FR-SECTION-029
   it('adds a block below when Enter is pressed on the trailing block caret', async () => {
     const onAddSectionAfter = vi.fn()
     const onRemoveBlockEnd = vi.fn()
@@ -137,8 +129,6 @@ describe('PageSections command menu binding', () => {
     expect(onAddSectionAfter).toHaveBeenCalledWith(tableBlock.id)
     expect(onRemoveBlockEnd).not.toHaveBeenCalled()
   })
-
-  // FR-SECTION-025
   it('keeps the trailing block caret out of the Tab order', async () => {
     renderHarness(0, { sections: [tableBlock], newSectionAfterKey: null })
     await waitFor(() =>
@@ -148,8 +138,6 @@ describe('PageSections command menu binding', () => {
       expect(caret).toHaveAttribute('tabindex', '-1')
     }
   })
-
-  // FR-SECTION-098
   it('gives only an opaque block a caret position after it', async () => {
     const text: PageSectionEntry = {
       id: trySectionId(
@@ -171,8 +159,6 @@ describe('PageSections command menu binding', () => {
     expect(document.querySelector(`[data-block-end="${text.id}"]`)).toBeNull()
     expect(document.querySelectorAll('.block-end-caret')).toHaveLength(1)
   })
-
-  // FR-SECTION-015
   it('renders no drag handle beside a page block', async () => {
     renderHarness(0)
     await waitFor(() =>
@@ -202,8 +188,6 @@ describe('PageSections command menu binding', () => {
     )
     expect(document.querySelector('.checklist')).toBeNull()
   })
-
-  // FR-SECTION-081, FR-SECTION-020
   it('says in place that a view’s block is gone and keeps its source control', async () => {
     renderHarness(0, {
       sections: [
@@ -303,8 +287,6 @@ describe('PageSections command menu binding', () => {
 
     expect(onActivateTable).toHaveBeenCalledWith(second)
   })
-
-  // FR-TABLE-002
   it('shows row drag feedback only in the table that owns the drag', async () => {
     const first = trySectionId(
       '0190a000-0000-7000-8000-000000000613',
@@ -339,7 +321,9 @@ describe('PageSections command menu binding', () => {
           'section[data-page-section]',
         )
         expect(found).toHaveLength(2)
-        expect(found[0]?.querySelector('.table-drop-placeholder')).not.toBeNull()
+        expect(
+          found[0]?.querySelector('.table-drop-placeholder'),
+        ).not.toBeNull()
         return found
       },
       { timeout: 5_000 },
@@ -348,9 +332,6 @@ describe('PageSections command menu binding', () => {
     expect(sections[1]?.querySelector('.table-drop-placeholder')).toBeNull()
     expect(sections[1]?.querySelector('tr.dragging')).toBeNull()
   })
-
-  // FR-SECTION-077: a view of a table shows the table its block id names,
-  // read by the view's own id.
   it('renders a linked table view from its own source', async () => {
     const id = trySectionId(
       '0190a000-0000-7000-8000-000000000602',
@@ -384,13 +365,11 @@ describe('PageSections command menu binding', () => {
       { timeout: 5_000 },
     )
     expect(
-      document.querySelector(`[data-page-section="${id}"]`)?.classList.contains(
-        'table-block',
-      ),
+      document
+        .querySelector(`[data-page-section="${id}"]`)
+        ?.classList.contains('table-block'),
     ).toBe(true)
   })
-
-  // FR-SECTION-128, FR-SECTION-151
   it('does not apply table-block class to non-table live views', async () => {
     const id = trySectionId(
       '0190a000-0000-7000-8000-000000000620',
@@ -431,8 +410,6 @@ describe('PageSections command menu binding', () => {
     )
     expect(openSource.querySelector('svg')).toBeNull()
   })
-
-  // FR-SECTION-132
   it('shows inline status feedback when manual Load preview fails', async () => {
     const linkSectionId = trySectionId(
       '0190a000-0000-7000-8000-000000000623',

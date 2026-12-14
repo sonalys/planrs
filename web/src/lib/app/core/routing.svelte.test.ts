@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/lib/api/client'
 import { LINK_UNAVAILABLE } from '@/lib/models/page/references'
-import { documentId, newSectionId, userId, WORKSPACE_FOLDER_KEY } from '@/lib/models/ids'
+import {
+  documentId,
+  newSectionId,
+  userId,
+  WORKSPACE_FOLDER_KEY,
+} from '@/lib/models/ids'
 import type { DocumentSummary } from '@/lib/models/types'
 import type { ResolvedFolder } from '@/lib/models/workspace/folders'
 import * as accessModule from './access.svelte'
@@ -30,13 +35,6 @@ import {
 import { trashState } from '@/lib/app/workspace/trash.svelte'
 import { workspaceIndexState } from '@/lib/app/workspace/workspaceIndex.svelte'
 import { leavePublicMode } from '@/lib/app/workspace/workspaceLoad'
-
-/*
- * Requirements: hash-only navigation from the sign-in screen opens public
- * pages, folders, and invitations without a page reload (FR-NAV-008); leaving
- * public mode for sign-in tears down active page state, preserves the address,
- * and allows returning to the public route via Back (FR-NAV-009).
- */
 
 const PUBLIC_PAGE = documentId('0190a000-0000-7000-8000-000000002001')
 const PRIVATE_PAGE = documentId('0190a000-0000-7000-8000-000000002002')
@@ -81,7 +79,6 @@ afterEach(() => {
 })
 
 describe('signed-out hash navigation (FR-NAV-008)', () => {
-  // FR-NAV-008
   it('enters public mode on hash change from sign-in before initialRouteDone', async () => {
     routingState.lastAppliedHash = '#/'
     const enterPublic = vi
@@ -101,12 +98,9 @@ describe('signed-out hash navigation (FR-NAV-008)', () => {
     expect(routingState.selectedId).toBe(PUBLIC_PAGE)
     expect(routingState.lastAppliedHash).toBe(`#/p/${PUBLIC_PAGE}`)
   })
-
-  // FR-NAV-008
   it('stays on sign-in with unavailable notice and no stray selection for private links', async () => {
     routingState.lastAppliedHash = '#/'
     vi.spyOn(accessModule, 'enterPublicMode').mockImplementation(async () => {
-      // Simulate a failed enterPublicMode where a fallback page briefly opened.
       routingState.selectedId = PUBLIC_PAGE
       authState.publicMode = false
       authState.loginError = LINK_UNAVAILABLE
@@ -121,8 +115,6 @@ describe('signed-out hash navigation (FR-NAV-008)', () => {
     expect(routingState.selectedId).toBeNull()
     expect(routingState.initialRouteDone).toBe(false)
   })
-
-  // FR-NAV-008
   it('loads invitation routes on hash change while initialRouteDone is false', async () => {
     routingState.lastAppliedHash = '#/'
     const getInvitation = vi.spyOn(api, 'getInvitation').mockResolvedValue({
@@ -138,8 +130,6 @@ describe('signed-out hash navigation (FR-NAV-008)', () => {
     expect(authState.invitationCode).toBe('test-code')
     expect(getInvitation).toHaveBeenCalledWith('test-code')
   })
-
-  // FR-NAV-008, FR-SESSION-014
   it('keeps the sign-in screen up when ended-session unsent changes wait', async () => {
     routingState.lastAppliedHash = '#/'
     sessionState.ended = true
@@ -155,7 +145,6 @@ describe('signed-out hash navigation (FR-NAV-008)', () => {
 })
 
 describe('guest sign-in teardown and Back return (FR-NAV-009)', () => {
-  // FR-NAV-009
   it('tears down active page state, keeps the address, and returns via Back', async () => {
     authState.publicMode = true
     routingState.selectedId = PUBLIC_PAGE
@@ -198,8 +187,6 @@ describe('guest sign-in teardown and Back return (FR-NAV-009)', () => {
     expect(membersState.userDirectory).toEqual([])
     expect(routingState.publicReturnHash).toBe(`#/p/${PUBLIC_PAGE}`)
     expect(location.hash).toBe(`#/p/${PUBLIC_PAGE}`)
-
-    // syncRouteHash must not clobber the address while on SignInScreen.
     syncRouteHash()
     expect(location.hash).toBe(`#/p/${PUBLIC_PAGE}`)
 
@@ -221,7 +208,6 @@ describe('guest sign-in teardown and Back return (FR-NAV-009)', () => {
 })
 
 describe('automation flow and nested Map List topbar breadcrumbs (FR-NAV-011)', () => {
-  // FR-NAV-011, FR-NAV-004
   it('appends the open automation name and nested Map List scopes to breadcrumbItems and document title', () => {
     authState.session = {
       user_id: AUTHOR_ID,
@@ -292,7 +278,6 @@ describe('automation flow and nested Map List topbar breadcrumbs (FR-NAV-011)', 
 })
 
 describe('settings Plugins deep-path breadcrumbs and tab titles (FR-NAV-012)', () => {
-  // FR-NAV-012, FR-NAV-004
   it('appends Plugins sub-tabs and open extension name to breadcrumbItems and document title', () => {
     authState.session = {
       user_id: AUTHOR_ID,
@@ -326,7 +311,10 @@ describe('settings Plugins deep-path breadcrumbs and tab titles (FR-NAV-012)', (
 
       crumbs = [
         { id: 'settings:plugins', label: 'Plugins' },
-        { id: 'settings:plugins:installed:healthcheck', label: 'Healthcheck Monitor' },
+        {
+          id: 'settings:plugins:installed:healthcheck',
+          label: 'Healthcheck Monitor',
+        },
       ]
       expect(
         routingState.breadcrumbItems.map((item) => ({
@@ -336,12 +324,13 @@ describe('settings Plugins deep-path breadcrumbs and tab titles (FR-NAV-012)', (
       ).toEqual([
         { id: 'settings', label: 'Settings' },
         { id: 'settings:plugins', label: 'Plugins' },
-        { id: 'settings:plugins:installed:healthcheck', label: 'Healthcheck Monitor' },
+        {
+          id: 'settings:plugins:installed:healthcheck',
+          label: 'Healthcheck Monitor',
+        },
       ])
       syncTabTitle()
       expect(document.title).toBe('Healthcheck Monitor · planrs')
-
-      // FR-NAV-013: install and update screens extend breadcrumbs and tab title.
       crumbs = [
         { id: 'settings:plugins', label: 'Plugins' },
         { id: 'settings:plugins:store', label: 'Store' },
@@ -387,7 +376,6 @@ describe('settings Plugins deep-path breadcrumbs and tab titles (FR-NAV-012)', (
 })
 
 describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-015, FR-NAV-018)', () => {
-  // FR-NAV-015, FR-NAV-018
   it('resolves the owning folder from pageFolderMap on #/p/<page-id>/b/<block-id> and ignores legacy route shapes', async () => {
     const folderId = '0190a000-0000-7000-8000-00000000f001'
     const blockId = newSectionId()
@@ -455,8 +443,6 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
         { id: `page:${PUBLIC_PAGE}`, label: 'All features' },
       ])
       expect(routingState.breadcrumbItems[0]?.icon).toBeUndefined()
-
-      // Legacy `/w/.../p/.../s/...` and bare `/p/<page>/<block>` hashes are ignored.
       restoreFocus.mockClear()
       window.history.replaceState(
         null,
@@ -473,9 +459,6 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
       dispose()
     }
   })
-
-  // FR-NAV-016: cross-page reference navigation holds the target block URL
-  // while loading and drops stale focus restoration if superseded mid-load.
   it('preserves block focus during cross-page openDocumentReference and ignores superseded loads', async () => {
     const blockId = newSectionId()
     authState.session = {
@@ -491,7 +474,6 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
     const restoreFocus = vi.fn()
     const dispose = registerCoreLifecycle({
       connectDocument: async (id) => {
-        // Mirror `connectDocument` clearing focusedSectionKey before settling.
         routingState.focusedSectionKey = null
         routingState.selectedId = id
         await new Promise<void>((resolve) => {
@@ -506,20 +488,14 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
     try {
       const pending = openDocumentReference(PRIVATE_PAGE, blockId)
       expect(location.hash).toBe(`#/p/${PRIVATE_PAGE}/b/${blockId}`)
-
-      // While `connectDocument` is in flight, `syncRouteHash` must not strip `/b/<blockId>`.
       syncRouteHash()
       expect(location.hash).toBe(`#/p/${PRIVATE_PAGE}/b/${blockId}`)
-
-      // Supersede with another page before the first load completes.
       routingState.selectedId = PUBLIC_PAGE
       resolveConnect()
       await pending
 
       expect(restoreFocus).not.toHaveBeenCalled()
       expect(routingState.focusedSectionKey).toBeNull()
-
-      // Normal completion restores focus on the target page.
       const second = openDocumentReference(PRIVATE_PAGE, blockId)
       resolveConnect()
       await second
@@ -530,9 +506,6 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
       dispose()
     }
   })
-
-  // FR-EDITOR-072: title references navigate without expanding Page Properties,
-  // while non-title property references still open Page Properties.
   it('skips openPageProperties for title references and opens it for non-title properties', async () => {
     authState.session = {
       user_id: AUTHOR_ID,
@@ -561,8 +534,6 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
       dispose()
     }
   })
-
-  // FR-NAV-021, FR-NAV-004
   it('renders a Profile root breadcrumb consistent with Settings while keeping the member label in the tab title', () => {
     const dispose = registerCoreLifecycle({
       getUserDirectory: () => [
@@ -593,9 +564,6 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
       ])
       syncTabTitle()
       expect(document.title).toBe('Alice Admin · planrs')
-
-      // Activating the Profile root crumb while viewing another member navigates
-      // back to the signed-in member's own profile (FR-NAV-021, FR-NAV-023).
       const OTHER_USER_ID = userId('0190a000-0000-7000-8000-00000000a099')
       routingState.profileUserId = OTHER_USER_ID
       routingState.breadcrumbItems[0]?.onSelect?.()
@@ -604,8 +572,6 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
       dispose()
     }
   })
-
-  // FR-NAV-023, FR-NAV-004: every Settings tab appends its tab crumb with an onSelect action.
   it('emits Settings tab breadcrumbs with self-contained onSelect handlers for all tabs', () => {
     authState.session = {
       user_id: AUTHOR_ID,
@@ -643,8 +609,6 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
         syncTabTitle()
         expect(document.title).toBe(`${expectedLabel} · planrs`)
       }
-
-      // Clicking the Settings root crumb returns to the User tab directly via onSelect.
       settingsState.settingsTab = 'offline'
       routingState.breadcrumbItems[0]?.onSelect?.()
       expect(settingsState.settingsTab).toBe('user')
@@ -654,8 +618,6 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
       dispose()
     }
   })
-
-  // FR-NAV-024: Profile Back returns to the prior workspace place or default folder on deep link.
   it('returns from UserProfile to the prior Settings/workspace route or falls back to the first folder', async () => {
     const folderId = '0190a000-0000-7000-8000-00000000f002'
     const folder: ResolvedFolder = {
@@ -689,7 +651,6 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
       },
     })
     try {
-      // Opening profile from Settings -> Members remembers `#/settings/users`.
       openUserProfile(AUTHOR_ID)
       expect(routingState.profileUserId).toBe(AUTHOR_ID)
       expect(profileBackTitle()).toBe('Back to settings')
@@ -697,8 +658,6 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
       await closeUserProfile()
       expect(routingState.profileUserId).toBeNull()
       expect(openSettingsSpy).toHaveBeenCalledWith('users', null, null)
-
-      // Direct deep link into a profile with no prior return route falls back to the first folder.
       settingsOpen = false
       routingState.profileReturnHash = null
       routingState.profileUserId = AUTHOR_ID
@@ -713,9 +672,6 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
       dispose()
     }
   })
-
-  // FR-NAV-024: returning from UserProfile to a page guards against
-  // syncRouteHash overwriting history and holds profileUserId until ready.
   it('preserves history and avoids flashing FolderView while returning from UserProfile to a page', async () => {
     const pageId = documentId('0190a000-0000-7000-8000-00000000a099')
     const blockId = '0190a000-0000-7000-8000-00000000b099'
@@ -766,9 +722,6 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
 
       const pending = closeUserProfile()
       await Promise.resolve()
-
-      // Mid-await: profile stays mounted (no FolderView flash) and syncRouteHash
-      // does not overwrite `#/u/<id>` with `#/`.
       expect(routingState.profileUserId).toBe(AUTHOR_ID)
       syncRouteHash()
       expect(replaceSpy).not.toHaveBeenCalled()

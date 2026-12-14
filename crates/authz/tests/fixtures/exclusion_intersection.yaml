@@ -1,16 +1,4 @@
-# authz-specific tests: Exclusion & Intersection patterns
-# These cover complex exclusion and intersection combinations not fully
-# covered by the upstream consolidated_1_1_tests.yaml.
-#
-# Test names are prefixed with "authz/" by the loader to avoid collisions
-# with official test names.
-
 tests:
-  # ---------------------------------------------------------------------------
-  # subtract_difference_exclusion
-  # Pattern: writer but not (editor but not owner)
-  # A "difference inside a difference" — the excluded set is itself an exclusion.
-  # ---------------------------------------------------------------------------
   - name: subtract_difference_exclusion
     stages:
       - model: |
@@ -26,7 +14,6 @@ tests:
               define owner: [user]
               define viewer: writer but not (editor but not owner)
         tuples:
-          # aardvark: writer + editor + owner on doc:1
           - user: user:aardvark
             relation: writer
             object: document:1
@@ -36,14 +23,12 @@ tests:
           - user: user:aardvark
             relation: owner
             object: document:1
-          # badger: writer + editor (no owner) on doc:2
           - user: user:badger
             relation: writer
             object: document:2
           - user: user:badger
             relation: editor
             object: document:2
-          # cheetah: writer + owner (no editor) on doc:3
           - user: user:cheetah
             relation: writer
             object: document:3
@@ -69,12 +54,6 @@ tests:
               relation: viewer
               object: document:3
             expectation: true
-
-  # ---------------------------------------------------------------------------
-  # basic_intersection
-  # Pattern: writer and editor
-  # Both relations must be satisfied.
-  # ---------------------------------------------------------------------------
   - name: basic_intersection
     stages:
       - model: |
@@ -120,12 +99,6 @@ tests:
               relation: viewer
               object: document:3
             expectation: false
-
-  # ---------------------------------------------------------------------------
-  # intersection_exclusion_in_subtract
-  # Pattern: writer but not (editor and owner)
-  # The excluded set is an intersection.
-  # ---------------------------------------------------------------------------
   - name: intersection_exclusion_in_subtract
     stages:
       - model: |
@@ -141,7 +114,6 @@ tests:
               define owner: [user]
               define viewer: writer but not (editor and owner)
         tuples:
-          # aardvark: writer + editor + owner on doc:1
           - user: user:aardvark
             relation: writer
             object: document:1
@@ -151,21 +123,18 @@ tests:
           - user: user:aardvark
             relation: owner
             object: document:1
-          # badger: writer + editor (no owner) on doc:2
           - user: user:badger
             relation: writer
             object: document:2
           - user: user:badger
             relation: editor
             object: document:2
-          # cheetah: writer + owner (no editor) on doc:3
           - user: user:cheetah
             relation: writer
             object: document:3
           - user: user:cheetah
             relation: owner
             object: document:3
-          # duck: writer only on doc:4
           - user: user:duck
             relation: writer
             object: document:4
@@ -194,12 +163,6 @@ tests:
               relation: viewer
               object: document:4
             expectation: true
-
-  # ---------------------------------------------------------------------------
-  # intersection_wildcard_in_computed
-  # Pattern: [user:*] and allowed, then can_view: viewer (computed)
-  # Wildcard in an intersection, accessed through a computed relation.
-  # ---------------------------------------------------------------------------
   - name: intersection_wildcard_in_computed
     stages:
       - model: |
@@ -250,12 +213,6 @@ tests:
                 - user
             expectation:
               - user:jon
-
-  # ---------------------------------------------------------------------------
-  # this_and_intersection
-  # Pattern: [user] and writer
-  # Direct tuple assignment combined with intersection.
-  # ---------------------------------------------------------------------------
   - name: this_and_intersection
     stages:
       - model: |
@@ -269,18 +226,15 @@ tests:
               define writer: [user]
               define viewer: [user] and writer
         tuples:
-          # aardvark: both viewer tuple and writer
           - user: user:aardvark
             relation: viewer
             object: document:1
           - user: user:aardvark
             relation: writer
             object: document:1
-          # badger: only viewer tuple (no writer)
           - user: user:badger
             relation: viewer
             object: document:2
-          # cheetah: only writer (no viewer tuple)
           - user: user:cheetah
             relation: writer
             object: document:3
@@ -303,12 +257,6 @@ tests:
               relation: viewer
               object: document:3
             expectation: false
-
-  # ---------------------------------------------------------------------------
-  # intersection_with_ttu_union
-  # Pattern: viewer and (member from group or owner from group)
-  # Intersection where one operand is a union of TTU patterns.
-  # ---------------------------------------------------------------------------
   - name: intersection_with_ttu_union
     stages:
       - model: |
@@ -328,18 +276,15 @@ tests:
               define viewer: [user]
               define can_view: viewer and (member from group or owner from group)
         tuples:
-          # Group membership
           - user: user:alice
             relation: member
             object: group:engineering
           - user: user:bob
             relation: owner
             object: group:engineering
-          # Folder -> Group link
           - user: group:engineering
             relation: group
             object: folder:docs
-          # Viewer relations on folder
           - user: user:alice
             relation: viewer
             object: folder:docs
@@ -349,7 +294,6 @@ tests:
           - user: user:charlie
             relation: viewer
             object: folder:docs
-          # Diana is member of group but NOT viewer of folder
           - user: user:diana
             relation: member
             object: group:engineering
@@ -384,12 +328,6 @@ tests:
               relation: can_view
               object: folder:docs
             expectation: false
-
-  # ---------------------------------------------------------------------------
-  # intersection_with_mixed_union
-  # Pattern: editor and (admin or owner from org)
-  # Intersection where one operand mixes a direct relation and a TTU.
-  # ---------------------------------------------------------------------------
   - name: intersection_with_mixed_union
     stages:
       - model: |
@@ -409,15 +347,12 @@ tests:
               define admin: [user]
               define can_edit: editor and (admin or owner from org)
         tuples:
-          # Org ownership
           - user: user:ceo
             relation: owner
             object: org:acme
-          # Document -> Org link
           - user: org:acme
             relation: org
             object: document:report
-          # Editor relations
           - user: user:alice
             relation: editor
             object: document:report
@@ -430,7 +365,6 @@ tests:
           - user: user:charlie
             relation: editor
             object: document:report
-          # Admin relation (direct)
           - user: user:alice
             relation: admin
             object: document:report

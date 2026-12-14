@@ -1,32 +1,3 @@
-/**
- * Hash routes keep deep links on the static app shell, so a refresh works
- * without server-side rewrites and without a network connection.
- *
- * Canonical shapes (DR-0097, DR-0098, FR-NAV-015, FR-NAV-016, FR-NAV-018):
- *   #/                                  no folder or page selected
- *   #/w/<folder-key>                    folder selected (no open page)
- *   #/p/<page-id>                       page selected (folder resolved from tree)
- *   #/p/<page-id>/b/<block-id>          single deepest block UUID on the page
- *   #/join/<invitation-code>            redeem an invitation link
- *   #/p/<page-id>/automations                     the page's automations
- *   #/p/<page-id>/automations/new                 a new automation of the page
- *   #/p/<page-id>/automations/new/map/<n1>[/…]    nested Map List in a new automation
- *   #/p/<page-id>/automations/<id>                one automation of the page
- *   #/p/<page-id>/automations/<id>/map/<n1>[/…]   nested Map List in an automation
- *   #/settings/<tab>                                              settings page (user|appearance|users|offline|plugins)
- *   #/settings/appearance/customize                               appearance customizer & Theme Studio (FR-NAV-019)
- *   #/settings/appearance/store                                   admin theme Store tab (FR-NAV-019)
- *   #/settings/appearance/store/install/<index-id>/<theme-id>/<ver> theme install screen (FR-NAV-019)
- *   #/settings/appearance/sources                                 admin theme Sources tab (FR-NAV-019)
- *   #/settings/appearance/installed/<id>                          installed theme detail view (FR-NAV-019)
- *   #/settings/appearance/installed/<id>/update                   installed theme update review screen (FR-NAV-019)
- *   #/settings/plugins/store                                      plugins Store tab (FR-NAV-012)
- *   #/settings/plugins/store/install/<index-id>/<plugin-id>/<ver> plugin install screen (FR-NAV-013)
- *   #/settings/plugins/sources                                    plugins Sources tab (FR-NAV-012)
- *   #/settings/plugins/installed/<id>                             installed plugin detail view (FR-NAV-012, DR-0095)
- *   #/settings/plugins/installed/<id>/settings                    installed plugin detail with settings open (FR-NAV-012)
- *   #/settings/plugins/installed/<id>/update                      installed plugin update review screen (FR-NAV-013)
- */
 import {
   tryDocumentId,
   tryFolderKey,
@@ -52,14 +23,12 @@ export const SETTINGS_TABS: readonly SettingsTab[] = [
 
 export type AppearanceSubTab = 'themes' | 'customize' | 'store' | 'sources'
 
-/** Target for the full-page theme install screen (FR-NAV-019). */
 interface ThemeInstallRoute {
   indexId: string
   themeId: string
   version: string
 }
 
-/** Sub-route inside Settings -> Appearance (FR-NAV-019, DR-0105). */
 export type AppearanceRoute =
   | { tab: 'themes'; id?: string; update?: boolean }
   | { tab: 'customize' }
@@ -68,14 +37,12 @@ export type AppearanceRoute =
 
 export type PluginsSubTab = 'installed' | 'store' | 'sources'
 
-/** Target for the full-page plugin install screen (FR-NAV-013). */
 interface PluginInstallRoute {
   indexId: string
   pluginId: string
   version: string
 }
 
-/** Sub-route inside Settings -> Plugins (FR-NAV-012, FR-NAV-013, DR-0095). */
 export type PluginsRoute =
   | { tab: 'installed'; id?: string; settings?: boolean; update?: boolean }
   | { tab: 'store'; install?: PluginInstallRoute }
@@ -85,10 +52,8 @@ function isSettingsTab(value: string): value is SettingsTab {
   return (SETTINGS_TABS as readonly string[]).includes(value)
 }
 
-/** Maximum nested `Map List` segments in an automation deep path (FR-NAV-010). */
 const MAX_MAP_ROUTE_DEPTH = 6
 
-/** What the automations page of a page shows (FR-NAV-007, FR-NAV-010). */
 export type AutomationsRoute =
   | { view: 'list' }
   | { view: 'new'; mapPath?: readonly string[] }
@@ -153,7 +118,6 @@ export function parseRoute(hash: string): AppRoute | null {
         settingsTab: 'user',
       }
     }
-    // Split before decoding so an encoded `/` in a plugin segment stays one segment.
     const segments = rest.split('/')
     const first = safeDecode(segments[0])
     const normalized = first === 'members' ? 'users' : first
@@ -242,9 +206,14 @@ export function parseRoute(hash: string): AppRoute | null {
       }
       return null
     }
-    if (sub === 'store' && segments.length === 6 && safeDecode(segments[2]) === 'install') {
+    if (
+      sub === 'store' &&
+      segments.length === 6 &&
+      safeDecode(segments[2]) === 'install'
+    ) {
       const [, , , rawIndexId, rawPluginId, rawVersion] = segments
-      if (rawIndexId === '' || rawPluginId === '' || rawVersion === '') return null
+      if (rawIndexId === '' || rawPluginId === '' || rawVersion === '')
+        return null
       const indexId = safeDecode(rawIndexId)
       const pluginId = safeDecode(rawPluginId)
       const version = safeDecode(rawVersion)
@@ -260,7 +229,8 @@ export function parseRoute(hash: string): AppRoute | null {
     const fourth = segments.length === 4 ? safeDecode(segments[3]) : null
     if (
       (segments.length === 3 ||
-        (segments.length === 4 && (fourth === 'settings' || fourth === 'update'))) &&
+        (segments.length === 4 &&
+          (fourth === 'settings' || fourth === 'update'))) &&
       sub === 'installed'
     ) {
       const rawId = segments[2]
@@ -291,16 +261,19 @@ export function parseRoute(hash: string): AppRoute | null {
   if (raw.startsWith('/p/')) {
     const page = parsePageAndFocus(raw.slice(3))
     return page.pageId
-      ? { folderKey: null, pageId: page.pageId, focus: page.focus, ...page.extra }
+      ? {
+          folderKey: null,
+          pageId: page.pageId,
+          focus: page.focus,
+          ...page.extra,
+        }
       : null
   }
   if (!raw.startsWith('/w/')) return null
   const rest = raw.slice(3)
   if (rest === '' || rest.includes('/p/')) return null
   const folderKey = decodeFolderKey(rest)
-  return folderKey
-    ? { folderKey, pageId: null, focus: null }
-    : null
+  return folderKey ? { folderKey, pageId: null, focus: null } : null
 }
 
 const AUTOMATIONS = '/automations'
@@ -311,8 +284,6 @@ function parsePageAndFocus(value: string): {
   focus: string | null
   extra?: { automations: AutomationsRoute }
 } {
-  // FR-NAV-007, FR-NAV-010: the page's automations, one of them, a new one,
-  // or a nested Map List scope (`/map/<nodeId>[/<childId>…]`).
   const marker = value.indexOf(AUTOMATIONS)
   if (marker >= 0) {
     const rest = value.slice(marker + AUTOMATIONS.length)
@@ -322,7 +293,6 @@ function parsePageAndFocus(value: string): {
       if (raw === '') {
         return { pageId, focus: null, extra: { automations: { view: 'list' } } }
       }
-      // Split before decoding: an id holding an encoded `/` (`%2F`) stays one segment.
       const segments = raw.split('/')
       if (segments.length === 1) {
         const id = safeDecode(segments[0])
@@ -367,7 +337,6 @@ function parsePageAndFocus(value: string): {
   }
   const blockMarker = value.indexOf(BLOCK_SEGMENT)
   if (blockMarker >= 0) {
-    // FR-NAV-018: canonical `#/p/<page-id>/b/<block-id>` holds a single UUID.
     const pageId = tryDocumentId(safeDecode(value.slice(0, blockMarker)))
     const tail = value.slice(blockMarker + BLOCK_SEGMENT.length)
     if (!pageId || tail.includes('/')) return { pageId: null, focus: null }
@@ -415,7 +384,6 @@ export function settingsRouteHash(
   return `#/settings/${tab}`
 }
 
-/** Invitation codes travel URL-encoded so links survive copy/paste intact. */
 export function invitationRouteHash(code: string): string {
   return `#/join/${encodeURIComponent(code)}`
 }
@@ -430,9 +398,6 @@ export function routeHash(
   focus: string | null = null,
   automations: AutomationsRoute | null = null,
 ): string {
-  // FR-NAV-015, FR-NAV-016, FR-NAV-018: page routes omit `/w/<folder-key>` and
-  // encode at most a single block UUID (`#/p/<page-id>/b/<block-id>`) or
-  // automations path.
   if (pageId) {
     if (automations) {
       return `#/p/${encodeURIComponent(pageId)}${automationsSuffix(automations)}`
@@ -462,11 +427,6 @@ function automationsSuffix(route: AutomationsRoute): string {
   return base
 }
 
-/**
- * Keeps the route the app opens at next time. A page's automations (and any
- * nested Map List deep path) are not a place to start: their page is kept
- * instead, as Settings is not kept (`FR-NAV-007`, `FR-NAV-010`).
- */
 export function cacheRoute(hash: string): void {
   try {
     const parsed = parseRoute(hash)
@@ -479,9 +439,7 @@ export function cacheRoute(hash: string): void {
             ? hash
             : hash.replace(/\/automations(\/.*)?$/, '')
     localStorage.setItem(STORAGE_KEY, stored)
-  } catch {
-    // Private browsing or a full quota should not break navigation.
-  }
+  } catch {}
 }
 
 export function readCachedRoute(): string | null {
@@ -492,7 +450,6 @@ export function readCachedRoute(): string | null {
   }
 }
 
-/** Browser tab title for the place the app is showing. */
 export function tabTitle(place: string | null | undefined): string {
   const label = place?.trim()
   return label ? `${label} · planrs` : 'planrs'

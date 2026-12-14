@@ -46,10 +46,6 @@ import { routingState } from './routing.svelte'
 import { replayAllowed } from './session.svelte'
 
 class OfflineState {
-  // Pages rotate through the offline cache by access time. Per-page policies
-  // can pin a page into the set or exclude it entirely. `offlineDocuments` is
-  // still written from the effective set for the local workspace and WASM
-  // core.
   offlineRecent = $state<RecentOfflineDocument[]>(readRecentOfflineDocuments())
   offlinePolicies = $state<Record<string, OfflinePagePolicy>>(
     readOfflinePagePolicies(),
@@ -61,8 +57,6 @@ class OfflineState {
   offlineDocumentIds = $derived(
     effectiveOfflineDocumentIds(this.offlineRecent, this.offlinePolicies),
   )
-  // Linked pages (reference targets, view sources, checklist items, table
-  // cells) kept cached and authorized alongside the rotation.
   offlineDependencyIds = $state<DocumentId[]>(readOfflineDependencyIds())
   offlineLimit = $state(readOfflineDocumentLimit())
   offlineAccessMetas = $state<DocumentMetaJson[]>(
@@ -118,7 +112,6 @@ class OfflineState {
     const usage = new Map<string, OfflineDocumentUsage>(
       offlineStorage.map((entry) => [entry.id, entry]),
     )
-    // Page rules must stay visible even when the page has no cached state yet.
     for (const [id, policy] of Object.entries(this.offlinePolicies)) {
       if (policy === 'auto' || !isDocumentId(id) || usage.has(id)) continue
       usage.set(id, {
@@ -144,7 +137,6 @@ class OfflineState {
               ? pageTitle(entry.id)
               : entry.id,
       }))
-      // FR-SYNC-045: omit default Rotate (`auto`) documents and internal index from Settings > Offline list.
       .filter(
         (entry) =>
           !entry.isIndex &&
@@ -211,12 +203,6 @@ function addAncestorIds(id: DocumentId, keep: Set<DocumentId>): void {
   }
 }
 
-/**
- * Persist the exact authorization context used for offline reads: the
- * authoritative relation list plus the document/ancestor metadata needed by
- * the WASM model. The effective offline set narrows this snapshot; until a
- * set is configured we keep every page that has already been cached.
- */
 export function persistOfflineAccess(
   relations: AccessRelation[] = accessState.accessRelations,
 ): void {
@@ -260,7 +246,6 @@ export function persistOfflineAccess(
   offlineState.offlineAccessMetas = metas
 }
 
-/** Load the saved offline authorization snapshot after a reload. */
 export function applyOfflineAccessContext(): void {
   const snapshot = readJson<OfflineAccessSnapshot | null>('offlineAccess', null)
   if (!snapshot) return
@@ -297,18 +282,12 @@ export function offlinePolicyFor(id: DocumentId): OfflinePagePolicy {
   return offlineState.offlinePolicies[id] ?? 'auto'
 }
 
-/** Persist the access order and the effective id-only offline set. */
 export function persistOfflineSet(): void {
   writeRecentOfflineDocuments(offlineState.offlineRecent)
   writeOfflineDocumentIds(offlineState.offlineDocumentIds)
   offlineState.offlineCacheConfigured = true
 }
 
-/**
- * While disconnected, expose only the effective offline set (and the
- * ancestors needed to resolve inheritance). Until a set has been configured
- * for the first time, legacy behavior exposes everything already cached.
- */
 export function offlineFilteredDocuments(
   cached: DocumentSummary[],
 ): DocumentSummary[] {
@@ -324,10 +303,6 @@ export function offlineFilteredDocuments(
   return cached.filter((document) => keep.has(document.id))
 }
 
-/**
- * Remember the documents linked from the open page so their cached state
- * and authorization metadata survive for offline use.
- */
 function rememberOfflineDependencies(
   ids: readonly DocumentId[],
   prefetch = true,
@@ -369,7 +344,6 @@ function currentPageDependencies(): DocumentId[] {
 let offlineDependencyTimer: ReturnType<typeof setTimeout> | null = null
 
 export function trackOfflineDependencies() {
-  // Track every input that can reveal a new linked document.
   void coreLifecycle.getOfflinePageInputs()
   void routingState.selectedId
   if (offlineDependencyTimer) clearTimeout(offlineDependencyTimer)
@@ -385,11 +359,6 @@ export function trackOfflineDependencies() {
   }
 }
 
-/**
- * Keep the last opened pages available offline. Opening a page moves it to
- * the newest end of the rotation; the oldest auto pages are evicted once the
- * configured limit is exceeded. Pinned and excluded pages are not counted.
- */
 export function recordOfflineAccess(id: DocumentId): void {
   if (offlinePolicyFor(id) === 'excluded') return
   offlineState.offlineRecent = touchRecentDocument(
@@ -467,7 +436,6 @@ export function setOfflinePolicy(pageId: string, value: string): void {
   }
 }
 
-/** Remove cached copies of pages the user excluded, once they are closed. */
 export async function cleanupExcludedOfflinePages(): Promise<void> {
   let removed = false
   const keptDependencies = offlineState.offlineDependencyIds.filter(
@@ -520,21 +488,15 @@ async function trimOfflineRotation(): Promise<void> {
         entry.id === coreLifecycle.getIndexId()
       )
         continue
-      // A page referenced by a kept page must stay cached for offline links.
       if (offlineState.offlineDependencyIds.includes(entry.id)) continue
       const current = offlineState.offlineRecent.find(
         (item) => item.id === entry.id,
       )
-      // A page may have been pinned, excluded, or removed while this pass
-      // was running; it no longer counts toward the auto-page limit.
       if (offlinePolicyFor(entry.id) !== 'auto' || !current) {
         remaining -= 1
         continue
       }
-      // Skip pages that were touched again while older candidates were
-      // being evicted.
       if (current.accessedAt !== entry.accessedAt) continue
-      // Never drop a page with local edits that have not reached the server.
       if (await forgetSyncedDocument(entry.id)) {
         evictedIds.add(entry.id)
         remaining -= 1
@@ -563,22 +525,14 @@ export function setOfflineLimit(value: unknown): void {
   offlineState.offlineLimit = next
   cacheJson('offlineLimit', next)
   void (async () => {
-    // If a pass was already running it used the old limit; run again once it
-    // settles so lowering the limit always converges.
     await trimOfflineRotation()
     await trimOfflineRotation()
   })()
 }
 
-/**
- * Re-download recently opened pages that are missing from IndexedDB, for
- * example after the browser reclaimed storage or the user cleared site data.
- */
 export async function warmOfflineCache(): Promise<void> {
   if (
     !connectionState.networkOnline ||
-    // FR-SESSION-020: prefetch sockets would replay the owner's pending
-    // updates; they wait until the server confirmed the account.
     !replayAllowed() ||
     (offlineState.offlineDocumentIds.length === 0 &&
       offlineState.offlineDependencyIds.length === 0)
@@ -586,9 +540,6 @@ export async function warmOfflineCache(): Promise<void> {
     return
   }
   const cached = new Set(await listCachedDocumentIds())
-  // Pinned pages are in the set without necessarily appearing in the
-  // rotation, and linked pages are needed by references, views, and
-  // checklists even though they are not sidebar entries.
   const missing = [
     ...offlineState.offlineDocumentIds,
     ...offlineState.offlineDependencyIds,
@@ -596,22 +547,14 @@ export async function warmOfflineCache(): Promise<void> {
   if (missing.length > 0) await prefetchOfflineDocuments(missing)
 }
 
-/**
- * Download pages into IndexedDB. Calls are serialized so a burst of full
- * state downloads cannot compete with the editor's own socket.
- */
 function prefetchOfflineDocuments(ids: DocumentId[]): Promise<void> {
   const next = offlinePrefetchQueue.then(() => prefetchOfflineDocumentsNow(ids))
   offlinePrefetchQueue = next.catch(() => undefined)
   return next
 }
 
-/** At most this many documents are downloaded for one prefetch. */
 const OFFLINE_PREFETCH_LIMIT = 500
-/**
- * FR-SYNC-042: the most documents requested together, the number the
- * server answers as one batch (`MAX_SUBSCRIBE_BATCH`).
- */
+
 const OFFLINE_PREFETCH_BATCH = 256
 
 async function prefetchOfflineDocumentsNow(ids: DocumentId[]): Promise<void> {
@@ -619,11 +562,6 @@ async function prefetchOfflineDocumentsNow(ids: DocumentId[]): Promise<void> {
   const budget = createYieldBudget()
   const seen = new Set<DocumentId>()
   let level = [...ids]
-  // Follow the link graph so a pinned or recently opened page also brings
-  // its references, linked checklist items, view source, and table cells.
-  // FR-SYNC-042: a level at a time, every document of a level at once, so a
-  // page with many entries and rows costs a request per level, not per
-  // document.
   while (level.length > 0 && seen.size < OFFLINE_PREFETCH_LIMIT) {
     const batch: DocumentId[] = []
     for (const id of level) {
@@ -634,9 +572,6 @@ async function prefetchOfflineDocumentsNow(ids: DocumentId[]): Promise<void> {
       batch.push(id)
     }
     const next: DocumentId[] = []
-    // At most a server batch at a time, so a level of hundreds of large
-    // pages does not hold them all in memory, or wait for all of them
-    // against one timeout.
     for (let start = 0; start < batch.length; start += OFFLINE_PREFETCH_BATCH) {
       const part = batch.slice(start, start + OFFLINE_PREFETCH_BATCH)
       for (const linked of await prefetchOfflineLevel(part, budget)) {
@@ -651,11 +586,6 @@ async function prefetchOfflineDocumentsNow(ids: DocumentId[]): Promise<void> {
   persistOfflineAccess()
 }
 
-/**
- * FR-SYNC-042: download every document of `ids` together and return the
- * documents each one links to. The subscriptions open in one step and close
- * in one step, so each travels in one frame (FR-WS-013).
- */
 async function prefetchOfflineLevel(
   ids: readonly DocumentId[],
   budget: YieldBudget,
@@ -724,8 +654,6 @@ async function prefetchOfflineLevel(
     }
   }
   flushStatus()
-  // A page excluded while it was downloading is deleted only now that its
-  // socket is closed, so a late update cannot recreate the copy.
   for (const id of excluded) {
     if (budget.shouldYield()) await budget.yield()
     await forgetSyncedDocument(id)
@@ -733,7 +661,6 @@ async function prefetchOfflineLevel(
     delete nextStatus[id]
     offlineStatus = nextStatus
   }
-  // One record of the level's links, in order, instead of one per document.
   rememberOfflineDependencies(links.flat(), false)
   return links
 }
@@ -795,7 +722,6 @@ export async function removeOfflinePage(id: string): Promise<void> {
   }
 }
 
-/** Drop cached documents that are no longer part of the rotation. */
 export async function pruneUnusedOfflinePages(): Promise<void> {
   offlineState.offlineStorageBusy = 'prune'
   offlineState.offlineStorageNotice = ''
@@ -826,10 +752,8 @@ async function clearOfflinePages(): Promise<void> {
   offlineState.offlineStorageNotice = ''
   try {
     const keep = new Set<string>()
-    // The workspace index is not a page; keep its state for offline boot.
     const indexId = coreLifecycle.getIndexId()
     if (indexId) keep.add(indexId)
-    // Unsynced documents are retained by the safe prune.
     await pruneSyncedOfflineDocuments(keep)
     const cached = new Set(await listCachedDocumentIds())
     offlineState.offlineRecent = offlineState.offlineRecent.filter((entry) =>

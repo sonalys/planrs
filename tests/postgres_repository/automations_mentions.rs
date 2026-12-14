@@ -1,5 +1,3 @@
-//! Scheduled automations and member mention projection tests.
-
 use chrono::Utc;
 use planrs::{
     adapters::postgres::PostgresRepository,
@@ -12,9 +10,6 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::harness::{edit_as, edit_of, with_database};
-
-/// An update, as CRDT client `client`, that registers `member` among the
-/// members the document tags, or with `tagged` false takes them out.
 fn mention_as(client: u64, state: &[u8], member: UserId, tagged: bool) -> Vec<u8> {
     use yrs::{Map as _, ReadTxn as _, Transact as _, updates::decoder::Decode as _};
     let peer = yrs::Doc::with_client_id(client);
@@ -30,8 +25,6 @@ fn mention_as(client: u64, state: &[u8], member: UserId, tagged: bool) -> Vec<u8
     }
     peer.transact().encode_state_as_update_v1(&before)
 }
-
-/// The documents that tag `member`, newest first, with when they did.
 async fn tagging(
     repository: &PostgresRepository,
     member: UserId,
@@ -44,11 +37,6 @@ async fn tagging(
         .map(|entry| (entry.document.id, entry.mentioned_at))
         .collect()
 }
-
-// FR-COLLAB-031: whom a document tags is stored with the update that
-// changes it and survives a restart; a member still tagged keeps when they
-// were first tagged; a copy and a batch document tag whom their state
-// does; a document in trash is not listed.
 #[tokio::test]
 async fn who_a_document_tags_is_stored_with_the_update_that_changes_it() {
     with_database(|database| async move {
@@ -68,8 +56,6 @@ async fn who_a_document_tags_is_stored_with_the_update_that_changes_it() {
             tagged_ann.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
             [id]
         );
-
-        // Tagging Bob keeps when Ann was tagged.
         database
             .repository
             .append_update(id, author, &tag(database.state(id).await, bob, true))
@@ -78,8 +64,6 @@ async fn who_a_document_tags_is_stored_with_the_update_that_changes_it() {
             .unwrap();
         assert_eq!(tagging(&database.repository, ann).await, tagged_ann);
         assert_eq!(tagging(&database.repository, bob).await.len(), 1);
-
-        // Untagging Ann takes her out; a property change leaves Bob.
         database
             .repository
             .append_update(id, author, &tag(database.state(id).await, ann, false))
@@ -98,9 +82,6 @@ async fn who_a_document_tags_is_stored_with_the_update_that_changes_it() {
             .unwrap();
         assert!(tagging(&database.repository, ann).await.is_empty());
         assert_eq!(tagging(&database.repository, bob).await.len(), 1);
-
-        // A copy tags whom its source does, and so does a batch document
-        // whose update tags someone.
         let copy = DocumentId::new();
         database
             .repository
@@ -147,8 +128,6 @@ async fn who_a_document_tags_is_stored_with_the_update_that_changes_it() {
                 .collect::<Vec<_>>(),
             [batched]
         );
-
-        // In trash, the copy is not listed.
         assert!(restarted.delete_document(copy, author).await.unwrap());
         assert_eq!(
             tagging(&restarted, bob)
@@ -161,10 +140,6 @@ async fn who_a_document_tags_is_stored_with_the_update_that_changes_it() {
     })
     .await;
 }
-
-/// An update, as CRDT client `client`, that registers `member` among the
-/// members who commented on the document, or with `commented` false takes
-/// them out.
 fn commenter_as(client: u64, state: &[u8], member: UserId, commented: bool) -> Vec<u8> {
     use yrs::{Map as _, ReadTxn as _, Transact as _, updates::decoder::Decode as _};
     let peer = yrs::Doc::with_client_id(client);
@@ -180,8 +155,6 @@ fn commenter_as(client: u64, state: &[u8], member: UserId, commented: bool) -> V
     }
     peer.transact().encode_state_as_update_v1(&before)
 }
-
-/// The documents where `member` has commented, newest first, with when they did.
 async fn commented_by(
     repository: &PostgresRepository,
     member: UserId,
@@ -194,11 +167,6 @@ async fn commented_by(
         .map(|entry| (entry.document.id, entry.commented_at))
         .collect()
 }
-
-// FR-COLLAB-089: who commented on a document is stored with the update that
-// changes it and survives a restart; a member still recorded keeps when they
-// were first recorded; a copy and a batch document carry whom their state
-// records; a document in trash is not listed.
 #[tokio::test]
 async fn who_commented_on_a_document_is_stored_with_the_update_that_changes_it() {
     with_database(|database| async move {
@@ -218,8 +186,6 @@ async fn who_commented_on_a_document_is_stored_with_the_update_that_changes_it()
             ann_first.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
             [id]
         );
-
-        // Recording Bob keeps when Ann was first recorded.
         database
             .repository
             .append_update(id, author, &mark(database.state(id).await, bob, true))
@@ -228,8 +194,6 @@ async fn who_commented_on_a_document_is_stored_with_the_update_that_changes_it()
             .unwrap();
         assert_eq!(commented_by(&database.repository, ann).await, ann_first);
         assert_eq!(commented_by(&database.repository, bob).await.len(), 1);
-
-        // Removing Ann takes her out; an unrelated property change leaves Bob.
         database
             .repository
             .append_update(id, author, &mark(database.state(id).await, ann, false))
@@ -248,9 +212,6 @@ async fn who_commented_on_a_document_is_stored_with_the_update_that_changes_it()
             .unwrap();
         assert!(commented_by(&database.repository, ann).await.is_empty());
         assert_eq!(commented_by(&database.repository, bob).await.len(), 1);
-
-        // A copy carries whom its source records, and so do both a new batch
-        // document with an update and a batch-cloned document (`source: Some`).
         let copy = DocumentId::new();
         database
             .repository
@@ -305,9 +266,6 @@ async fn who_commented_on_a_document_is_stored_with_the_update_that_changes_it()
                 .collect::<Vec<_>>(),
             [batched]
         );
-
-        // Keyset cursor pagination directly against Postgres returns every row
-        // in deterministic `(commented_at DESC, document_id DESC)` order.
         let page1 = restarted
             .list_documents_commented_by(bob, None, 1)
             .await
@@ -338,8 +296,6 @@ async fn who_commented_on_a_document_is_stored_with_the_update_that_changes_it()
         ];
         let full_ids: Vec<DocumentId> = bob_entries.iter().map(|(doc_id, _)| *doc_id).collect();
         assert_eq!(paged_ids.as_slice(), full_ids.as_slice());
-
-        // In trash, the copy is not listed; restoring it brings it back.
         assert!(restarted.delete_document(copy, author).await.unwrap());
         let mut bob_after_trash = commented_by(&restarted, bob)
             .await
@@ -359,9 +315,6 @@ async fn who_commented_on_a_document_is_stored_with_the_update_that_changes_it()
             .collect::<Vec<_>>();
         bob_after_restore.sort();
         assert_eq!(bob_after_restore, expected);
-
-        // Removing the *last* commenter (`$10 = '{}'::uuid[]`) empties the
-        // document's rows, and re-commenting afterwards records a newer time.
         restarted
             .append_update(id, author, &mark(database.state(id).await, bob, false))
             .await
@@ -387,8 +340,6 @@ async fn who_commented_on_a_document_is_stored_with_the_update_that_changes_it()
     })
     .await;
 }
-
-/// An automation that stamps `Stamp` with `"done"`, every `every_minutes`.
 fn stamp(every_minutes: u32) -> Value {
     json!({
         "name": "Stamp",
@@ -397,10 +348,6 @@ fn stamp(every_minutes: u32) -> Value {
         "then": [{ "kind": "set", "handle": "stamp", "value": "\"done\"" }]
     })
 }
-
-// FR-AUTO-065, DR-0064: a cron schedule is projected with its next time
-// computed in Rust, and a claim moves it to the pattern's next time after
-// now, once however many were missed.
 #[tokio::test]
 async fn cron_schedules_are_projected_and_claimed_from_their_pattern() {
     with_database(|database| async move {
@@ -428,8 +375,6 @@ async fn cron_schedules_are_projected_and_claimed_from_their_pattern() {
             (listed[0].every_minutes, &listed[0].schedule_error),
             (None, &None)
         );
-
-        // Claimed three days late: run once, next at 06:15 after now.
         let late = due + chrono::Duration::days(3) + chrono::Duration::hours(1);
         let claimed = repository.claim_due_automations(late, 64).await.unwrap();
         assert_eq!(claimed.len(), 1);
@@ -443,9 +388,6 @@ async fn cron_schedules_are_projected_and_claimed_from_their_pattern() {
                 .unwrap()
                 .is_empty()
         );
-
-        // FR-AUTO-069: a row an older version could not schedule is read
-        // again and runs.
         sqlx::query(
             "UPDATE document_automations SET next_run_at = NULL, schedule_error = 'unknown zone' \
              WHERE document_id = $1",
@@ -468,9 +410,6 @@ async fn cron_schedules_are_projected_and_claimed_from_their_pattern() {
     })
     .await;
 }
-
-/// The update a client sends after saving the automation `id` on a copy of
-/// `state`, or removing it for `None`.
 fn automation_of(state: &[u8], id: &str, definition: Option<&Value>) -> Vec<u8> {
     let mut document = CrdtDocument::restore(state, &[]).unwrap();
     let before = document.state_vector();
@@ -480,9 +419,6 @@ fn automation_of(state: &[u8], id: &str, definition: Option<&Value>) -> Vec<u8> 
     }
     document.encode_state_since(&before)
 }
-
-/// `(automation_id, author_id, every_minutes, next_run_at)` of a document's
-/// projected automations, read from the table.
 async fn projected(
     pool: &PgPool,
     id: DocumentId,
@@ -496,10 +432,6 @@ async fn projected(
     .await
     .unwrap()
 }
-
-// DR-0074 package E4a (FR-AUTO-021, FR-AUTO-152): an automation stored
-// with rules whose header holds a schedule is projected from the stored
-// document, whose page the load declares, its interval as `every` names it.
 #[tokio::test]
 async fn a_rule_on_a_schedule_is_projected() {
     with_database(|database| async move {
@@ -539,18 +471,6 @@ async fn a_rule_on_a_schedule_is_projected() {
     })
     .await;
 }
-
-// FR-AUTO-021: what a document schedules is stored with the update that
-// changes its automations: the author is whoever last changed a
-// definition, and an update that leaves it keeps its author and its next
-// run; a removed automation is no longer stored. A copy and a batch
-// document schedule what their state does.
-// FR-AUTO-023, FR-AUTO-024: a due automation is claimed once, a row
-// another claim holds is skipped rather than waited for, a claim moves the
-// next run one interval past the claim however many were missed, and a
-// document in trash has none claimed.
-// FR-AUTO-020, FR-AUTO-025: a run stores the author's update and its
-// result is listed.
 #[tokio::test]
 async fn scheduled_automations_are_projected_and_claimed_once() {
     with_database(|database| async move {
@@ -573,8 +493,6 @@ async fn scheduled_automations_are_projected_and_claimed_once() {
             ("stamp", ann.as_uuid(), 60)
         );
         let first_run = saved[0].3;
-
-        // Bob's property change leaves Ann's automation as it was.
         repository
             .append_update(
                 id,
@@ -585,10 +503,6 @@ async fn scheduled_automations_are_projected_and_claimed_once() {
             .unwrap()
             .unwrap();
         assert_eq!(projected(&database.pool, id).await, saved);
-
-        // Bob saving another automation changes the register but not Ann's
-        // definition: hers keeps its author and next run. So does Bob
-        // removing his again.
         repository
             .append_update(
                 id,
@@ -612,8 +526,6 @@ async fn scheduled_automations_are_projected_and_claimed_once() {
             .unwrap()
             .unwrap();
         assert_eq!(projected(&database.pool, id).await, saved);
-
-        // Bob changes the definition: his, one interval after his update.
         repository
             .append_update(
                 id,
@@ -627,8 +539,6 @@ async fn scheduled_automations_are_projected_and_claimed_once() {
         assert_eq!((changed[0].1, changed[0].2), (bob.as_uuid(), 30));
         assert!(changed[0].3 < first_run);
         let due = changed[0].3;
-
-        // Not due yet.
         assert!(
             repository
                 .claim_due_automations(due - chrono::Duration::seconds(1), 64)
@@ -636,7 +546,6 @@ async fn scheduled_automations_are_projected_and_claimed_once() {
                 .unwrap()
                 .is_empty()
         );
-        // A row another claim holds is skipped, not waited for.
         let mut holder = database.pool.begin().await.unwrap();
         sqlx::query("SELECT 1 FROM document_automations WHERE document_id = $1 FOR UPDATE")
             .bind(id.as_uuid())
@@ -652,8 +561,6 @@ async fn scheduled_automations_are_projected_and_claimed_once() {
                 .is_empty()
         );
         holder.rollback().await.unwrap();
-
-        // Two claims at once: one of them has it.
         let restarted = database.restarted().await;
         let (first, second) = tokio::join!(
             repository.claim_due_automations(back, 64),
@@ -666,7 +573,6 @@ async fn scheduled_automations_are_projected_and_claimed_once() {
         assert_eq!(claimed[0].automation_id, "stamp");
         assert_eq!(claimed[0].author_id, bob);
         assert_eq!(claimed[0].name, "Stamp");
-        // Missed hours run once: the next run is one interval on.
         assert!(
             repository
                 .claim_due_automations(back, 64)
@@ -678,8 +584,6 @@ async fn scheduled_automations_are_projected_and_claimed_once() {
             projected(&database.pool, id).await[0].3,
             back + chrono::Duration::minutes(30)
         );
-
-        // The run stores Bob's update, and its result is listed.
         let run = repository
             .run_scheduled_automation(id, "stamp", bob, back)
             .await
@@ -701,8 +605,6 @@ async fn scheduled_automations_are_projected_and_claimed_once() {
             database.loaded_properties(id).await["Stamp"]["value"],
             json!("done")
         );
-
-        // A copy and a batch document schedule what their state does.
         let copy = DocumentId::new();
         repository
             .clone_document_with_id(id, copy, &json!({}))
@@ -734,8 +636,6 @@ async fn scheduled_automations_are_projected_and_claimed_once() {
             (nightly[0].0.as_str(), nightly[0].1, nightly[0].2),
             ("nightly", ann.as_uuid(), 1440)
         );
-
-        // In trash, nothing of the document is claimed.
         assert!(repository.delete_document(batched, ann).await.unwrap());
         let later = back + chrono::Duration::days(3);
         let mut claimed: Vec<DocumentId> = repository
@@ -749,8 +649,6 @@ async fn scheduled_automations_are_projected_and_claimed_once() {
         let mut expected = vec![id, copy];
         expected.sort();
         assert_eq!(claimed, expected);
-
-        // Removed, it is no longer stored.
         repository
             .append_update(
                 id,
@@ -771,11 +669,6 @@ async fn scheduled_automations_are_projected_and_claimed_once() {
     })
     .await;
 }
-
-// FR-AUTO-277, FR-AUTO-280: plugin-triggered automations project
-// `plugin_triggers` and parameterized `plugin_trigger_subscriptions` into
-// `document_automations` (with NULL next_run_at/schedule_error), survive
-// cloning, and are found via the GIN-indexed lookup while excluding trashed docs.
 #[tokio::test]
 async fn plugin_triggered_automations_project_clone_and_query_on_postgres() {
     struct ResetCatalog;
@@ -859,8 +752,6 @@ async fn plugin_triggered_automations_project_clone_and_query_on_postgres() {
         );
         assert_eq!(listed[0].next_run_at, None);
         assert_eq!(listed[0].schedule_error, None);
-
-        // Clone copies plugin_triggers and plugin_trigger_subscriptions too.
         let copy = repository
             .clone_document(doc.id, &json!({}))
             .await
@@ -882,8 +773,6 @@ async fn plugin_triggered_automations_project_clone_and_query_on_postgres() {
                 inputs_json: expected_inputs.to_owned(),
             }]
         );
-
-        // Trashing the original excludes it from trigger dispatch lookup.
         repository.delete_document(doc.id, ann).await.unwrap();
         let live_matches = repository
             .list_plugin_triggered_automations(&hc_id_str, "health_changed", expected_inputs, 64)
@@ -894,12 +783,6 @@ async fn plugin_triggered_automations_project_clone_and_query_on_postgres() {
     })
     .await;
 }
-
-// FR-AUTO-285, FR-AUTO-287, NFR-AUTO-004: server execution traces persist in
-// `map:automation-traces` without re-projecting `document_automations` (keeping
-// author_id, next_run_at, and anchor_at) or populating `document_mentions`;
-// cloning via `clone_document_with_id` or `apply_document_batch` strips traces;
-// removing an automation clears its traces and blocks orphan server writes.
 #[tokio::test]
 async fn automation_traces_preserve_projections_and_strip_on_clone() {
     use planrs::ports::repository::UpdateOutcome;
@@ -927,8 +810,6 @@ async fn automation_traces_preserve_projections_and_strip_on_clone() {
         assert_eq!(before_rows.len(), 1);
         assert_eq!(before_rows[0].1, ann.as_uuid());
         let before_anchor = before_listed[0].anchor_at;
-
-        // 1. First scheduled run writes `Stamp` and records a Server Ran trace.
         let due = before_rows[0].3;
         let first_run = repository
             .run_scheduled_automation(id, "stamp", ann, due)
@@ -941,8 +822,6 @@ async fn automation_traces_preserve_projections_and_strip_on_clone() {
             repository.list_document_automations(id).await.unwrap()[0].anchor_at,
             before_anchor
         );
-
-        // 2. Second scheduled run is a no-op on properties yet still persists a trace.
         let second_run = repository
             .run_scheduled_automation(id, "stamp", ann, due + chrono::Duration::seconds(1))
             .await
@@ -950,9 +829,6 @@ async fn automation_traces_preserve_projections_and_strip_on_clone() {
             .unwrap();
         assert!(second_run.outcome.stored().is_some());
         assert_eq!(projected(&database.pool, id).await, before_rows);
-
-        // 3. Explicit `record_automation_trace` (even under another actor and with a
-        //    `$user` payload) never alters `document_automations` or `document_mentions`.
         let failure_trace = AutomationTrace {
             v: TRACE_SCHEMA_VERSION,
             run_id: String::new(),
@@ -1008,8 +884,6 @@ async fn automation_traces_preserve_projections_and_strip_on_clone() {
         assert_eq!(summary.traces.len(), 3);
         assert!(summary.last_run_errored);
         assert_eq!(summary.traces[0].status, TraceStatus::Failed);
-
-        // 4. `clone_document_with_id` starts with an empty trace ledger (FR-AUTO-285).
         let copy = DocumentId::new();
         repository
             .clone_document_with_id(id, copy, &json!({}))
@@ -1024,8 +898,6 @@ async fn automation_traces_preserve_projections_and_strip_on_clone() {
             .into_document();
         assert!(copy_doc.automation_traces().is_empty());
         assert_eq!(copy_doc.automations().len(), 1);
-
-        // 5. Batch cloning (`apply_document_batch` with `source: Some(id)`) strips traces too.
         let batch_copy = DocumentId::new();
         repository
             .apply_document_batch(
@@ -1049,8 +921,6 @@ async fn automation_traces_preserve_projections_and_strip_on_clone() {
             .into_document();
         assert!(batch_copy_doc.automation_traces().is_empty());
         assert_eq!(batch_copy_doc.automations().len(), 1);
-
-        // 6. Removing the automation clears traces and blocks late orphan trace writes.
         repository
             .append_update(
                 id,
@@ -1089,11 +959,6 @@ async fn automation_traces_preserve_projections_and_strip_on_clone() {
     })
     .await;
 }
-
-// FR-AUTO-306: PostgreSQL projection of `#Poll.deadline` into
-// `document_automation_poll_deadlines`, atomic single-claim via
-// `claim_due_poll_deadlines`, cross-page `deadlineRef` refresh on property
-// update / trash / restore, and clone/batch persistence.
 #[tokio::test]
 async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
     const POLL: &str = "22222222-2222-4222-8222-222222222299";
@@ -1165,8 +1030,6 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
             .await
             .unwrap()
             .unwrap();
-
-        // Projected into `document_automation_poll_deadlines` with 2030-07-11T00:00:00Z.
         let list = database
             .repository
             .list_document_automations(poll_doc_id)
@@ -1182,8 +1045,6 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
             list[0].poll_deadlines[0].source_document_id,
             Some(source_id)
         );
-
-        // Updating source property updates projected deadline.
         database
             .repository
             .update_document_properties(
@@ -1201,8 +1062,6 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
             list2[0].poll_deadlines[0].deadline_at.to_rfc3339(),
             "2030-07-16T00:00:00+00:00"
         );
-
-        // Trashing source clears projection; restoring re-arms it.
         database
             .repository
             .delete_document_returning_ids(source_id, ann)
@@ -1232,8 +1091,6 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
                 .len(),
             1
         );
-
-        // Clone preserves poll deadline projection.
         let clone_id = DocumentId::new();
         database
             .repository
@@ -1251,8 +1108,6 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
                 .len(),
             1
         );
-
-        // Claiming at due time returns each once and marks `fired_deadline_at`.
         let due_at = chrono::DateTime::parse_from_rfc3339("2030-07-16T00:00:00Z")
             .unwrap()
             .with_timezone(&Utc);
@@ -1271,8 +1126,6 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
             second.is_empty(),
             "claimed poll deadlines must not double-fire"
         );
-
-        // Moving an already-fired deadline to another past date must NOT re-claim.
         database
             .repository
             .update_document_properties(
@@ -1290,8 +1143,6 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
                 .is_empty(),
             "moving an already-fired deadline to another past date must not re-fire"
         );
-
-        // Extending to a future date re-arms; shortening an armed unfired deadline to <= now fires once.
         database
             .repository
             .update_document_properties(
@@ -1318,8 +1169,6 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
             2,
             "shortening an armed unfired cross-page deadline to <= now must claim both poll docs"
         );
-
-        // Batch creation of a pre-referenced source document propagates to existing poll deadlines.
         let batch_poll = "22222222-2222-4222-8222-222222222299";
         let batch_src_id = DocumentId::new();
         let poll_doc_2 = database.seed(ann, json!({ "content_type": "page" })).await;
@@ -1404,9 +1253,6 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
             after_batch[0].poll_deadlines[0].deadline_at.to_rfc3339(),
             "2033-04-11T00:00:00+00:00"
         );
-
-        // CRDT `append_update` property rename/removal on referenced source document
-        // propagates immediately into `document_automation_poll_deadlines` (`FR-AUTO-306`).
         let mut src_doc_2 = CrdtDocument::restore(&database.state(source_id).await, &[]).unwrap();
         let src_sv_2 = src_doc_2.state_vector();
         src_doc_2
@@ -1449,9 +1295,6 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
                 .poll_deadlines
                 .is_empty()
         );
-
-        // Trashing and restoring a poll's own document suppresses retroactive firing of
-        // past unfired static deadlines (`FR-AUTO-066`, `FR-AUTO-306`).
         let static_doc_id = database.seed(ann, json!({ "content_type": "page" })).await;
         let static_page = static_doc_id.to_string();
         let static_poll = "22222222-2222-4222-8222-222222222297";
@@ -1500,7 +1343,6 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
             .await
             .unwrap()
             .unwrap();
-        // Shorten armed deadline to past without ticking, then trash + restore the poll's own document:
         let s_sv2 = sdoc.state_vector();
         sdoc.patch_block(
             static_poll,

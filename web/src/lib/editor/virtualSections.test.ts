@@ -20,12 +20,6 @@ import {
 } from './virtualSections'
 import { editorSchemaExtensions } from './editorSchema'
 
-/*
- * Requirements: a flow run is one editor document whose top-level nodes are
- * virtual sections. Text sections round-trip HTML, heading sections round-trip
- * plain text and level, and ProseMirror positions map back to section ids.
- */
-
 const contentExtensions = editorSchemaExtensions({ heading: true })
 const schema = getSchema(
   editorSchemaExtensions({ flow: true, sectionWidgets: true }),
@@ -71,8 +65,6 @@ describe('flowDocumentJSON', () => {
 })
 
 describe('stored values of another type', () => {
-  // FR-SECTION-120: another writer may store any value in a block; a text or
-  // heading block shows it as no text, and a level of another type as 2.
   it('reads a value or level of another type as its zero value', () => {
     const odd = [42, { html: '<p>x</p>' }, ['a'], null, true]
     for (const value of odd) {
@@ -87,7 +79,6 @@ describe('stored values of another type', () => {
       ])
       expect(page.child(0).textContent).toBe('')
       expect(page.child(1).textContent).toBe('')
-      // The section holds no level; its `h` holds the record's, 2 by default.
       expect(page.child(1).attrs.level).toBeUndefined()
       expect(page.child(1).firstChild?.attrs.level).toBe(2)
     }
@@ -168,8 +159,6 @@ describe('opaque section widgets', () => {
     { id: 's3', type: 'widget', widget: 'table' },
     { id: 's4', type: 'text', value: '<p>After</p>' },
   ])
-
-  // FR-CANVAS-001
   it('keeps a canvas as a canvas in the page document', () => {
     const page = documentFrom([
       { id: 'c1', type: 'widget', widget: 'canvas' },
@@ -183,8 +172,6 @@ describe('opaque section widgets', () => {
       widget: 'canvas',
     })
   })
-
-  // FR-EDITOR-008
   it('stores identity and kind only and keeps page order', () => {
     const widget = doc.child(1)
     expect(widget.type.name).toBe('widget')
@@ -199,16 +186,12 @@ describe('opaque section widgets', () => {
       { id: 's4', type: 'text', value: '<p>After</p>' },
     ])
   })
-
-  // FR-EDITOR-009
   it('reports widget sections as atoms with no text range', () => {
     const widgetRange = sectionRange(doc, 's2')
     expect(widgetRange?.atom).toBe(true)
     expect(sectionAt(doc, widgetRange?.from ?? 0)?.kind).toBe('widget')
     expect(sectionAt(doc, doc.content.size - 1)?.id).toBe('s4')
   })
-
-  // FR-EDITOR-008
   it('parses a widget section without mistaking it for a text section', () => {
     const container = document.createElement('div')
     const element = document.createElement('section')
@@ -223,8 +206,6 @@ describe('opaque section widgets', () => {
       kind: 'checklist',
     })
   })
-
-  // FR-SECTION-118
   it('keeps a block of an unknown type apart, never as a checklist', () => {
     const page = documentFrom([
       { id: 'u1', type: 'widget', widget: 'future' },
@@ -237,7 +218,6 @@ describe('opaque section widgets', () => {
       { id: 'u1', type: 'widget', value: '', widget: 'future' },
       { id: 'u2', type: 'widget', value: '', widget: 'entry' },
     ])
-    // A type that is no text or is empty is still a widget, never text.
     expect(widgetKind(undefined)).toBe('unknown')
     expect(widgetKind('')).toBe('unknown')
     expect(widgetKind(7)).toBe('unknown')
@@ -250,12 +230,11 @@ describe('opaque section widgets', () => {
       DOMParser.fromSchema(schema).parse(container).firstChild?.attrs,
     ).toEqual({ id: 'u3', kind: 'future' })
   })
-
-  // FR-EDITOR-017
   it('lets a remote Yjs structure change through the section guard', () => {
     const plugin = (
-      FlowSectionNode.config
-        .addProseMirrorPlugins as unknown as (this: unknown) => Plugin[]
+      FlowSectionNode.config.addProseMirrorPlugins as unknown as (
+        this: unknown,
+      ) => Plugin[]
     )
       .call({ options: { context: {} } })
       .find((entry) => entry.spec.filterTransaction)
@@ -280,7 +259,6 @@ describe('replaceAcrossSections', () => {
   ]
   const doc = documentFrom(sections)
 
-  /** Position of `needle` in the document's text, optionally past its end. */
   function at(needle: string, after = false): number {
     let found = -1
     doc.descendants((node, position) => {
@@ -294,8 +272,9 @@ describe('replaceAcrossSections', () => {
 
   function guard(): Plugin | undefined {
     return (
-      FlowSectionNode.config
-        .addProseMirrorPlugins as unknown as (this: unknown) => Plugin[]
+      FlowSectionNode.config.addProseMirrorPlugins as unknown as (
+        this: unknown,
+      ) => Plugin[]
     )
       .call({ options: { context: {} } })
       .find((entry) => entry.spec.filterTransaction)
@@ -306,8 +285,6 @@ describe('replaceAcrossSections', () => {
       (section) => `${section.id}:${section.value}`,
     )
   }
-
-  // FR-EDITOR-023, FR-EDITOR-026, FR-EDITOR-029
   it('trims both sections, keeps their ids, and collapses at the start', () => {
     const state = EditorState.create({ schema, doc })
     const from = at('Heading', true)
@@ -325,8 +302,6 @@ describe('replaceAcrossSections', () => {
     expect(transaction.selection.from).toBe(from)
     expect(guard()?.spec.filterTransaction?.(transaction, state)).toBe(true)
   })
-
-  // FR-EDITOR-024, FR-EDITOR-029
   it('puts typed text at the start of the range in the first section', () => {
     const state = EditorState.create({ schema, doc })
     const from = at('one')
@@ -339,8 +314,6 @@ describe('replaceAcrossSections', () => {
     expect(transaction.selection.from).toBe(from + 1)
     expect(transaction.selection.empty).toBe(true)
   })
-
-  // FR-EDITOR-025
   it('reports wholly covered sections and leaves them for the app', () => {
     const state = EditorState.create({ schema, doc })
     const transaction = state.tr
@@ -357,8 +330,6 @@ describe('replaceAcrossSections', () => {
     ])
     expect(guard()?.spec.filterTransaction?.(transaction, state)).toBe(true)
   })
-
-  // FR-EDITOR-028
   it('undoes as one step back to the original document', () => {
     const state = EditorState.create({ schema, doc })
     const transaction = state.tr
@@ -370,8 +341,6 @@ describe('replaceAcrossSections', () => {
     }
     expect(undone.eq(doc)).toBe(true)
   })
-
-  // FR-EDITOR-027
   it('declines a range that covers an opaque widget section', () => {
     const state = EditorState.create({ schema, doc })
     const transaction = state.tr
@@ -387,9 +356,7 @@ describe('replaceAcrossSections', () => {
     expect(
       replaceAcrossSections(transaction, at('Beta'), at('seven')),
     ).toBeNull()
-    expect(
-      replaceAcrossSections(transaction, 0, doc.content.size),
-    ).toBeNull()
+    expect(replaceAcrossSections(transaction, 0, doc.content.size)).toBeNull()
     expect(transaction.docChanged).toBe(false)
   })
 })
@@ -423,21 +390,18 @@ describe('deleteTextAcrossSections', () => {
 
   function guard(): Plugin | undefined {
     return (
-      FlowSectionNode.config
-        .addProseMirrorPlugins as unknown as (this: unknown) => Plugin[]
+      FlowSectionNode.config.addProseMirrorPlugins as unknown as (
+        this: unknown,
+      ) => Plugin[]
     )
       .call({ options: { context: {} } })
       .find((entry) => entry.spec.filterTransaction)
   }
-
-  // FR-SECTION-030, FR-SECTION-032, FR-SECTION-058
   it('trims the end sections and reports the covered text and widgets', () => {
     const state = EditorState.create({ schema, doc })
     const from = at('two')
     const transaction = state.tr
     const result = deleteTextAcrossSections(transaction, from, at('six', true))
-    // The transaction never changes a widget; the app removes the reported
-    // ones through its own section path.
     expect(result).toEqual({ covered: ['h'], widgets: ['w', 'v'] })
     expect(values(transaction.doc)).toEqual([
       'a:text:<p>Alpha one </p>',
@@ -450,8 +414,6 @@ describe('deleteTextAcrossSections', () => {
     expect(transaction.selection.from).toBe(from)
     expect(guard()?.spec.filterTransaction?.(transaction, state)).toBe(true)
   })
-
-  // FR-SECTION-030
   it('trims only page text when the range starts at a widget edge', () => {
     const state = EditorState.create({ schema, doc })
     const table = sectionRange(doc, 'w')
@@ -464,39 +426,24 @@ describe('deleteTextAcrossSections', () => {
     expect(result).toEqual({ covered: [], widgets: [] })
     expect(values(transaction.doc)[2]).toBe('h:heading: here')
   })
-
-  // FR-SECTION-058
   it('reports a widget the range covers without changing the document', () => {
     const state = EditorState.create({ schema, doc })
     const table = sectionRange(doc, 'w')
     const transaction = state.tr
     expect(
-      deleteTextAcrossSections(
-        transaction,
-        table?.from ?? 0,
-        table?.to ?? 0,
-      ),
+      deleteTextAcrossSections(transaction, table?.from ?? 0, table?.to ?? 0),
     ).toEqual({ covered: [], widgets: ['w'] })
     expect(transaction.docChanged).toBe(false)
   })
-
-  // FR-SECTION-032
   it('declines a range that only reaches into a widget', () => {
     const state = EditorState.create({ schema, doc })
     const table = sectionRange(doc, 'w')
     const transaction = state.tr
-    // The page maps an end inside a widget to the edge that leaves it out.
     expect(
-      deleteTextAcrossSections(
-        transaction,
-        table?.to ?? 0,
-        table?.to ?? 0,
-      ),
+      deleteTextAcrossSections(transaction, table?.to ?? 0, table?.to ?? 0),
     ).toBeNull()
     expect(transaction.docChanged).toBe(false)
   })
-
-  // FR-SECTION-058
   it('puts one empty text section in place of a wholly covered page', () => {
     const state = EditorState.create({ schema, doc })
     const transaction = state.tr
@@ -506,8 +453,6 @@ describe('deleteTextAcrossSections', () => {
       doc.content.size,
       () => 'new',
     )
-    // Every original block is reported, so the app restores each with its
-    // own content; the transaction only adds the block that takes their place.
     expect(result).toEqual({
       covered: ['a', 'h', 'b'],
       widgets: ['w', 'v'],
@@ -521,12 +466,9 @@ describe('deleteTextAcrossSections', () => {
       'v:widget:',
       'b:text:<p>Beta five</p><p>six seven</p>',
     ])
-    // The caret is in the new section.
     expect(transaction.selection.empty).toBe(true)
     expect(sectionIdAt(transaction.doc, transaction.selection.from)).toBe('new')
   })
-
-  // FR-SECTION-058
   it('does the same for a page that has no text', () => {
     const widgetsOnly = documentFrom([
       { id: 'w', type: 'widget', widget: 'table' },
@@ -572,50 +514,36 @@ describe('sliceWithinSection', () => {
     return found
   }
 
-  /** What a selection holds, as `Selection.content()` gives it. */
   const selected = (from: number, to: number) => doc.slice(from, to, true)
 
   const copied = (from: number, to: number): string => {
     const slice = sliceWithinSection(selected(from, to))
     return `${slice.content.toString()} ${slice.openStart}/${slice.openEnd}`
   }
-
-  // FR-EDITOR-043
   it('copies a heading, and a part of one, as a heading of its own', () => {
     expect(copied(at('Heading'), at('here', true))).toBe(
       '<h("Heading here")> 0/0',
     )
     expect(copied(at('here'), at('here', true))).toBe('<h("here")> 0/0')
   })
-
-  // FR-EDITOR-043
   it('copies a heading reached from the end of the block above', () => {
     expect(copied(at('one', true), at('here', true))).toBe(
       '<h("Heading here")> 0/0',
     )
-    // And one the selection leaves at the start of the block below.
-    expect(copied(at('Heading'), at('Item'))).toBe(
-      '<h("Heading here")> 0/0',
-    )
+    expect(copied(at('Heading'), at('Item'))).toBe('<h("Heading here")> 0/0')
   })
 
   it('copies part of a paragraph or a list as content of its block', () => {
     expect(copied(at('one'), at('one', true))).toBe('<p("one")> 1/1')
-    expect(copied(at('Item'), at('Item', true))).toBe(
-      '<ul(li(p("Item")))> 3/3',
-    )
+    expect(copied(at('Item'), at('Item', true))).toBe('<ul(li(p("Item")))> 3/3')
   })
 
   it('leaves a selection that holds content of two blocks as it is', () => {
     const slice = selected(at('one'), at('here', true))
     expect(sliceWithinSection(slice)).toBe(slice)
   })
-
-  // FR-EDITOR-043
   it('gives a heading where it is pasted', () => {
-    const heading = sliceWithinSection(
-      selected(at('here'), at('here', true)),
-    )
+    const heading = sliceWithinSection(selected(at('here'), at('here', true)))
     const pasted = (position: number): string => {
       const state = EditorState.create({ doc })
       const transaction = state.tr
@@ -623,14 +551,10 @@ describe('sliceWithinSection', () => {
         .replaceSelection(sliceAt(heading, doc.resolve(position)))
       return transaction.doc.toString()
     }
-    // Inside a paragraph: a heading between its two parts.
     expect(pasted(at('one'))).toContain(
       'section(p("Alpha "), h("here"), p("one"))',
     )
-    // Inside a heading: more text of that heading.
-    expect(pasted(at('here', true))).toContain(
-      'section(h("Heading herehere"))',
-    )
+    expect(pasted(at('here', true))).toContain('section(h("Heading herehere"))')
   })
 })
 
@@ -655,8 +579,6 @@ describe('pageRangeSections', () => {
     if (found < 0) throw new Error(`missing ${needle}`)
     return found
   }
-
-  // FR-SECTION-057
   it('lists every block of a whole-page range with its content', () => {
     expect(pageRangeSections(doc, 0, doc.content.size)).toEqual([
       { id: 'a', html: '<p>Alpha one two</p>' },
@@ -667,8 +589,6 @@ describe('pageRangeSections', () => {
       { id: 'b', html: '<p>Beta five</p><p>six seven</p>' },
     ])
   })
-
-  // FR-SECTION-057
   it('gives the selected part of the text sections at the ends', () => {
     expect(
       pageRangeSections(doc, at('two'), at('six', true)).map(
@@ -683,17 +603,13 @@ describe('pageRangeSections', () => {
       'b:<p>Beta five</p><p>six</p>',
     ])
   })
-
-  // FR-SECTION-057
   it('leaves out a widget the range only reaches and an untouched section', () => {
     const table = sectionRange(doc, 'w')
-    expect(
-      pageRangeSections(doc, table?.to ?? 0, at('Heading', true)),
-    ).toEqual([{ id: 'h', html: '<h2>Heading</h2>' }])
+    expect(pageRangeSections(doc, table?.to ?? 0, at('Heading', true))).toEqual(
+      [{ id: 'h', html: '<h2>Heading</h2>' }],
+    )
     expect(pageRangeSections(doc, at('one'), at('one'))).toEqual([])
   })
-
-  // FR-SECTION-057
   it('keeps a section the range holds only a rule or a line break of', () => {
     const ruled = documentFrom([
       { id: 'r', type: 'text', value: '<p>Before</p><hr>' },
@@ -709,24 +625,20 @@ describe('pageRangeSections', () => {
       })
       return found
     }
-    // From after "Before" to the start of "After": the rule and the break
-    // are the only content of the two sections in between the ends.
     expect(
-      pageRangeSections(ruled, end('Before'), end('After') - 'After'.length)
-        .map((section) => section.id),
+      pageRangeSections(
+        ruled,
+        end('Before'),
+        end('After') - 'After'.length,
+      ).map((section) => section.id),
     ).toEqual(['r', 'k'])
-    // From after "Line": only its break is selected, and it is kept.
     expect(
       pageRangeSections(ruled, end('Line'), end('After') - 'After'.length).map(
         (section) => section.id,
       ),
     ).toEqual(['k'])
   })
-
-  // FR-SECTION-057
   it('leaves out a section the range holds no character of', () => {
-    // From the end of the heading's text to the start of the last
-    // paragraph's: neither holds anything selected.
     expect(
       pageRangeSections(doc, at('here', true), at('Beta')).map(
         (section) => `${section.id}:${section.widget ?? section.html}`,

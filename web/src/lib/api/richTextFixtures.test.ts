@@ -20,35 +20,6 @@ import {
 import { editorSchemaExtensions } from '@/lib/editor/editorSchema'
 import { strictAttributes } from '@/lib/editor/formatConstraints'
 
-/*
- * DR-0068 package 3, web parity: every frozen fixture of the rich-text
- * format (`fixtures/rich-text/v1/`, written by the native crate in
- * `crates/planrs-richtext/tests/fixtures.rs`) goes through the core's WASM
- * build and gives the native goldens, and the ProseMirror JSON it gives
- * passes a schema built from `names.json`. Each fixture's `.meta.json`
- * says how it is checked, never its name.
- *
- * JSON is compared by its parsed value, never by its bytes: the fixtures
- * spell a whole double with `.0` (DR-0068 (i)), which JavaScript does not.
- * The canonical XML form is compared byte for byte.
- *
- * The ProseMirror JSON is checked against the editor's own schema
- * (`editorSchemaExtensions`, DR-0068 package 5 step 5d-2), which carries the
- * format's constraints (`formatConstraints.ts`: `oneOf`, `min`, `max`,
- * `integer`, `nonEmpty`, `emptyIsAbsent`, `pattern`, and no character XML
- * forbids) and `code`'s `excludes`, enforced under `strictAttributes`, as
- * the editor's write check and its misfit check enforce them. What it
- * cannot check, the core's validator and the fixtures' other checks hold:
- * the depth limits, which ProseMirror has none of; a value's completeness
- * (ProseMirror fills a missing attribute with its default, so the JSON is
- * also written back and compared); the order of marks (ProseMirror sorts
- * them as it reads, hence the same comparison); and a `ref`'s `path`
- * past `maxSegments`, which names no value yet is stored as written. An
- * empty value is no editor's document (an editor holds a block), so only
- * its JSON is compared.
- */
-
-// Tests run from `web/`, as `src/test/setup.ts` assumes.
 const DIR = resolve('../fixtures/rich-text/v1')
 
 type Meta = {
@@ -62,9 +33,9 @@ type Meta = {
 type Fixture = {
   name: string
   meta: Meta
-  /** The input's text: `.xml` or `.input.json`, as the metadata names. */
+
   input: string
-  /** `.tree.json`, `.stored.json`, and `.canonical.xml`, as written. */
+
   tree: string
   stored: string
   canonical: string
@@ -91,7 +62,6 @@ const fixtures: Fixture[] = readdirSync(DIR)
 
 const values = fixtures.filter((fixture) => fixture.meta.scope === 'value')
 
-/** Every fixture's name, by its `.tree.json`, whatever its metadata. */
 const named = readdirSync(DIR)
   .filter((file) => file.endsWith('.tree.json'))
   .map((file) => file.slice(0, -'.tree.json'.length))
@@ -100,22 +70,18 @@ function tree(json: string): RichTextNode[] {
   return JSON.parse(json) as RichTextNode[]
 }
 
-/** What a tree reads as, or a failure naming what was not read. */
 function conformed(name: string, json: string): RichTextNode[] {
   const read = conformRichText(json)
   if (!('tree' in read)) throw new Error(`${name}: conform: ${read.error}`)
   return read.tree
 }
 
-/** The XML a tree spells, or a failure naming what was not read. */
 function spelled(name: string, json: string): string {
   const read = serializeRichText(json)
   if (!('xml' in read)) throw new Error(`${name}: serialize: ${read.error}`)
   return read.xml
 }
 
-
-/** The editor's schema of a value: blocks, headings, and every mark. */
 const editorSchema = getSchema(editorSchemaExtensions({ heading: true }))
 
 type Names = ReturnType<typeof richTextNames>
@@ -143,7 +109,6 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
         )
         expect('tree' in read && read.tree, name).toEqual(tree(golden))
       } else {
-        // A stored input reads as what its spelling reads as.
         const read = parseRichText(spelled(name, input), meta.limits)
         expect(read, name).toEqual({ kind: 'richText', tree: tree(golden) })
       }
@@ -154,7 +119,6 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
     for (const { name, meta, tree: golden, stored, canonical } of fixtures) {
       expect(spelled(name, golden), `${name}.tree.json`).toBe(canonical)
       expect(spelled(name, stored), `${name}.stored.json`).toBe(canonical)
-      // As the browser hands a tree: parsed by JavaScript and spelled again.
       const handed = JSON.stringify(JSON.parse(stored))
       expect(spelled(name, handed), `${name}: as JavaScript spells it`).toBe(
         canonical,
@@ -189,8 +153,6 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
       if (node.childCount > 0) {
         expect(() => strictAttributes(() => node.check()), name).not.toThrow()
       }
-      // ProseMirror writes it back as given: marks in its order, every
-      // attribute declared, no text node to join.
       expect(node.toJSON(), name).toEqual(pm.doc)
       expect(richTextFromPm(JSON.stringify(pm.doc), meta.limits), name).toEqual(
         { tree: conformed(name, golden) },
@@ -200,8 +162,6 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
 
   it("refuses through the editor's schema a value outside an attribute's or a mark key's constraints", () => {
     const schema = editorSchema
-    // A list holds at least one item in the editor, as ProseMirror's lists
-    // do; the format reads an empty one too (`li*`), which no writer stores.
     const marked = (marks: unknown[]) => ({
       type: 'p',
       attrs: { align: null },
@@ -212,8 +172,6 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
       attrs: { align: null },
       content: [{ type: 'mention', attrs: { user, label } }],
     })
-    // Each pair differs only in one value: the first is held, the second
-    // breaks the constraint named.
     const pairs: [string, unknown, unknown][] = [
       [
         'max',
@@ -227,13 +185,37 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
       ],
       [
         'min',
-        { type: 'ol', attrs: { start: 0, type: null }, content: [{ type: 'li', content: [{ type: 'p', attrs: { align: null } }] }] },
-        { type: 'ol', attrs: { start: -1, type: null }, content: [{ type: 'li', content: [{ type: 'p', attrs: { align: null } }] }] },
+        {
+          type: 'ol',
+          attrs: { start: 0, type: null },
+          content: [
+            { type: 'li', content: [{ type: 'p', attrs: { align: null } }] },
+          ],
+        },
+        {
+          type: 'ol',
+          attrs: { start: -1, type: null },
+          content: [
+            { type: 'li', content: [{ type: 'p', attrs: { align: null } }] },
+          ],
+        },
       ],
       [
         'oneOf',
-        { type: 'ol', attrs: { start: 1, type: 'a' }, content: [{ type: 'li', content: [{ type: 'p', attrs: { align: null } }] }] },
-        { type: 'ol', attrs: { start: 1, type: 'b' }, content: [{ type: 'li', content: [{ type: 'p', attrs: { align: null } }] }] },
+        {
+          type: 'ol',
+          attrs: { start: 1, type: 'a' },
+          content: [
+            { type: 'li', content: [{ type: 'p', attrs: { align: null } }] },
+          ],
+        },
+        {
+          type: 'ol',
+          attrs: { start: 1, type: 'b' },
+          content: [
+            { type: 'li', content: [{ type: 'p', attrs: { align: null } }] },
+          ],
+        },
       ],
       [
         'emptyIsAbsent',
@@ -305,10 +287,8 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
     }
   })
 
-  it("carries every element, attribute, and mark of names.json, each attribute with its constraint", () => {
+  it('carries every element, attribute, and mark of names.json, each attribute with its constraint', () => {
     const names = JSON.parse(read('names.json')) as Names
-    // Containers bind as units or are the page's (a label's and its `doc`,
-    // a section and a widget); a value's editor holds the rest.
     const units = new Set(['doc', 'label', 'section', 'widget'])
     for (const [name, element] of Object.entries(names.elements)) {
       if (units.has(name)) continue
@@ -319,7 +299,6 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
         expect(spec, `${name}.${attribute}`).toBeDefined()
         expect(typeof spec?.validate, `${name}.${attribute}`).toBe('function')
       }
-      // No attribute of the editor's own beside the format's.
       expect(Object.keys(type?.spec.attrs ?? {}).sort(), name).toEqual(
         Object.keys(element.attributes).sort(),
       )
@@ -338,19 +317,12 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
     expect(richTextNames()).toEqual(JSON.parse(read('names.json')))
   })
 
-  /** `depth` arrays, each holding the next. */
   function nestedArrays(depth: number): unknown {
     let value: unknown = []
     for (let level = 1; level < depth; level++) value = [value]
     return value
   }
 
-  /**
-   * The deepest tree the root may hold: 98 quotes around a `p` whose text
-   * lies at depth 100, its run carrying an `x-mark` whose value nests
-   * `markNesting` arrays. At 127 its JSON nests 330 levels, as deep as a
-   * tree's JSON may (`MAX_JSON_NESTING`); at 128, 331.
-   */
   function deepestTree(markNesting: number): string {
     let node = {
       element: 'p',
@@ -371,7 +343,6 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
     return JSON.stringify([node])
   }
 
-  /** `quotes` quotes around a paragraph: canonical while it fits. */
   function canonicalTree(quotes: number): string {
     let node = {
       element: 'p',
@@ -383,7 +354,6 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
     return JSON.stringify([node])
   }
 
-  /** The same tree as ProseMirror JSON, its mark's attributes nesting. */
   function deepestPm(attrsNesting: number): string {
     let node: unknown = {
       type: 'p',
@@ -402,7 +372,6 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
   }
 
   it('holds the deepest tree through every export, and refuses one level more', () => {
-    // The WASM's stack holds JSON nested 330 levels (DR-0068 package 3).
     const deepest = deepestTree(127)
     const xml = spelled('deepest', deepest)
     expect(parseRichText(xml, 'root')).toEqual({
@@ -410,8 +379,6 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
       tree: tree(deepest),
     })
     expect('tree' in conformRichText(deepest)).toBe(true)
-    // The validator reads the deepest tree a value holds, and not one
-    // level more.
     expect(isCanonicalV1(canonicalTree(98), 'value')).toBe(true)
     expect(richTextPlain(deepest)).toEqual({ text: 'deep' })
     expect('doc' in richTextToPm(deepest)).toBe(true)
@@ -437,8 +404,6 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
       },
     ]
     expect(isCanonicalV1(JSON.stringify(embed), 'value')).toBe(false)
-    // A value nested past 127 levels refuses the strict read rather than
-    // being left out: the paragraph is canonical only without it.
     const plain = { element: 'p', children: [{ text: [{ insert: 'a' }] }] }
     expect(isCanonicalV1(JSON.stringify([plain]), 'value')).toBe(true)
     const deepAlign = { ...plain, attrs: { align: nestedArrays(128) } }
@@ -450,8 +415,6 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
     expect(parseRichText('x'.repeat(limit + 1), 'body')).toEqual({
       kind: 'refused',
     })
-    // A lone surrogate crosses into the core as U+FFFD; escaped in a
-    // tree's JSON, it is not JSON the core reads.
     expect(parseRichText('a\uD800b', 'body')).toMatchObject({
       kind: 'literal',
       text: 'a\uFFFDb',

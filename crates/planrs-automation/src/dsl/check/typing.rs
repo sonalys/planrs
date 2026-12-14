@@ -1,6 +1,3 @@
-//! Type representation, compatibility, parameter matching, and catalog result
-//! typing for the automation DSL checker.
-
 use std::collections::BTreeMap;
 
 use super::super::catalog::{
@@ -9,10 +6,6 @@ use super::super::catalog::{
 use crate::dsl::Type;
 use crate::engine;
 use crate::plugins::CatalogPlugin;
-
-/// A type, and what else the checker knows of the value: whether it is a
-/// string literal (which a time may be compared with), one that reads as a
-/// time (which fits where a time is taken), or the `time` package.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::dsl) struct Typed {
     pub(in crate::dsl) ty: Type,
@@ -21,16 +14,10 @@ pub(in crate::dsl) struct Typed {
     pub(in crate::dsl) url: bool,
     pub(in crate::dsl) of: Of,
 }
-
-/// What a typed expression is besides its type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::dsl) enum Of {
-    /// A value.
     Value,
-    /// The `time` package, whose members are read after it.
     Package,
-    /// A lambda written as an argument, typed once the call is known
-    /// (DR-0065).
     Function,
 }
 
@@ -65,11 +52,6 @@ impl Typed {
         }
     }
 }
-
-/// Whether an argument of type `arg` fits a plugin's parameter of type
-/// `ty`: as a value fits where it is written (FR-AUTO-130), a value held as
-/// text where text is taken, and an object of `lat` and `lng` numbers
-/// where a place is.
 pub(super) fn fits_plugin(arg: &Typed, ty: &Type) -> bool {
     if arg.of != Of::Value {
         return false;
@@ -89,8 +71,6 @@ pub(super) fn fits_plugin(arg: &Typed, ty: &Type) -> bool {
         _ => fits(arg, ty),
     }
 }
-
-/// "The plugin ‘Weather’ has no ‘x’; it has current, forecast".
 pub(super) fn no_function(plugin: &CatalogPlugin, name: &str) -> String {
     let names: Vec<&str> = plugin
         .functions
@@ -110,10 +90,6 @@ pub(super) fn no_function(plugin: &CatalogPlugin, name: &str) -> String {
         )
     }
 }
-
-/// Whether a value of `actual` fits where `expected` is needed. An object
-/// fits an object type when every field it has is one of the type's and
-/// fits it (it need not have them all), and fits a dictionary.
 pub(in crate::dsl) fn fits(actual: &Typed, expected: &Type) -> bool {
     match (&actual.ty, expected) {
         (Type::Any | Type::Nothing, _)
@@ -135,25 +111,18 @@ pub(in crate::dsl) fn fits(actual: &Typed, expected: &Type) -> bool {
         (actual, expected) => actual == expected,
     }
 }
-
-/// Whether a value of `ty` is held as text: text, a link, a colour, a
-/// page, a user (an expression reads the last three as their text).
 const fn is_text(ty: &Type) -> bool {
     matches!(
         ty,
         Type::String | Type::Url | Type::Color | Type::Reference | Type::User
     )
 }
-
-/// Whether `arg` fits a parameter of `class`, `first` and `previous` being
-/// the first argument of the call and the one before `arg`.
 pub(in crate::dsl) fn fits_param(
     class: Class,
     arg: &Typed,
     first: &Typed,
     previous: &Typed,
 ) -> bool {
-    // A lambda is what a lambda parameter takes, and only that (DR-0065).
     let wants_function = class.is_function();
     let function = arg.of == Of::Function;
     if function || wants_function {
@@ -163,8 +132,6 @@ pub(in crate::dsl) fn fits_param(
         return true;
     }
     match class {
-        // FR-AUTO-189 (DR-0071): a condition is any value, read as true or
-        // false.
         Class::Any | Class::Condition => true,
         Class::Text => is_text(&arg.ty),
         Class::Number => matches!(arg.ty, Type::Integer | Type::Float),
@@ -177,8 +144,6 @@ pub(in crate::dsl) fn fits_param(
             Type::List { item: Some(item) } => alike(&Typed::plain((**item).clone()), arg),
             _ => true,
         },
-        // FR-AUTO-139, FR-AUTO-140: what the list can hold with it, as the
-        // call is typed (`appended`).
         Class::Items => match &first.ty {
             Type::List { item: Some(item) } => appended_item(item, arg).is_some(),
             _ => true,
@@ -197,8 +162,6 @@ pub(in crate::dsl) fn fits_param(
                     Type::Integer | Type::Float | Type::Boolean | Type::Time | Type::Duration
                 )
         }
-        // FR-AUTO-101: a list of what an aggregate reads, or of items not
-        // known.
         Class::Amounts => list_of(&arg.ty, |item| {
             matches!(item, Type::Integer | Type::Float | Type::Duration)
         }),
@@ -208,18 +171,10 @@ pub(in crate::dsl) fn fits_param(
                 Type::Integer | Type::Float | Type::Time | Type::Duration
             )
         }),
-        // FR-AUTO-141: what `join` reads.
         Class::Texts => list_of(&arg.ty, is_text),
         Class::Test | Class::Each | Class::Fold | Class::AmountEach | Class::OrderedEach => false,
     }
 }
-
-/// The type of the items of a list of `item` once `added` is added to it
-/// (FR-AUTO-139, FR-AUTO-140): as the branches of an `if` give one (a
-/// whole number and a number are numbers, two values held as text are
-/// text), the list's own for an item not known or not there, the added
-/// one's for a list whose items are not known yet; `None` when they do not
-/// fit, text next to a time included, even text that reads as one.
 fn appended_item(item: &Type, added: &Typed) -> Option<Type> {
     match (item, &added.ty) {
         (_, Type::Any | Type::Nothing) | (Type::Any, _) => Some(item.clone()),
@@ -228,11 +183,6 @@ fn appended_item(item: &Type, added: &Typed) -> Option<Type> {
         _ => branches(&Typed::plain(item.clone()), added).map(|typed| typed.ty),
     }
 }
-
-/// FR-AUTO-139, FR-AUTO-140: the list `append` (each argument after the
-/// first an item) or `append_all` (a list of items) gives: of the list's
-/// items' type with each added one's ([`appended_item`]); a list whose
-/// type is not known gives one not known.
 fn appended(function: &Function, args: &[Typed]) -> Type {
     let Some((first, added)) = args.split_first() else {
         return Type::Any;
@@ -251,7 +201,6 @@ fn appended(function: &Function, args: &[Typed]) -> Type {
         };
         match appended_item(&item, &added) {
             Some(next) => item = next,
-            // Refused (`fits_param`).
             None => return Type::List { item: None },
         }
     }
@@ -259,11 +208,6 @@ fn appended(function: &Function, args: &[Typed]) -> Type {
         item: (!matches!(item, Type::Any | Type::Nothing)).then(|| Box::new(item)),
     }
 }
-
-/// What a refused call of `name` with `args` is told to write instead, if
-/// anything: a list that is not of text is joined once each item is text
-/// (FR-AUTO-141); a time is added to a list of times as a time, not as
-/// text (FR-AUTO-139, FR-AUTO-140).
 pub(super) fn hint(name: &str, args: &[Typed]) -> &'static str {
     let text = |arg: &Typed| match &arg.ty {
         Type::List { item: Some(item) } => **item == Type::String,
@@ -294,9 +238,6 @@ pub(super) fn hint(name: &str, args: &[Typed]) -> &'static str {
         _ => "",
     }
 }
-
-/// Whether `ty` is a list whose items `holds` takes, or whose items' type
-/// is not known.
 fn list_of(ty: &Type, holds: impl Fn(&Type) -> bool) -> bool {
     match ty {
         Type::List { item: None } => true,
@@ -306,9 +247,6 @@ fn list_of(ty: &Type, holds: impl Fn(&Type) -> bool) -> bool {
         _ => false,
     }
 }
-
-/// What a lambda given as a parameter of `class` must give when its body
-/// gives `ty` and that does not fit: how people read it (FR-AUTO-101).
 pub(super) fn misfit(class: Class, ty: &Type) -> Option<&'static str> {
     let (fitting, needed) = match class {
         Class::AmountEach => (
@@ -326,10 +264,6 @@ pub(super) fn misfit(class: Class, ty: &Type) -> Option<&'static str> {
     };
     (!fitting && !matches!(ty, Type::Any | Type::Nothing)).then_some(needed)
 }
-
-/// Whether two values can be the same: equal types, two numbers, two
-/// values held as text, a time and a string literal (`due == ""`), or a
-/// value that is not known or not there.
 fn alike(a: &Typed, b: &Typed) -> bool {
     match (&a.ty, &b.ty) {
         (Type::Any | Type::Nothing, _)
@@ -344,8 +278,6 @@ fn alike(a: &Typed, b: &Typed) -> bool {
         (x, y) => x == y || (is_text(x) && is_text(y)),
     }
 }
-
-/// The type `function` gives for `args`.
 pub(in crate::dsl) fn result(function: &Function, args: &[Typed]) -> Type {
     if let Some(ty) = fixed(function.returns) {
         return ty;
@@ -390,14 +322,11 @@ pub(in crate::dsl) fn result(function: &Function, args: &[Typed]) -> Type {
             _ => Type::Any,
         },
         Returns::Appended => appended(function, args),
-        // A list function's list, as it is; one that is not there gives an
-        // empty one.
         Returns::List => match args.first().map(|arg| &arg.ty) {
             Some(Type::Nothing) => Type::List { item: None },
             Some(ty) => ty.clone(),
             None => Type::Any,
         },
-        // By the list's items; by a lambda, once it is typed (`lambdas`).
         Returns::Sum | Returns::Mean | Returns::Extreme if !takes_function(function) => {
             match args.first().map(|arg| &arg.ty) {
                 Some(Type::List { item: Some(item) }) => aggregated(function.returns, item),
@@ -408,8 +337,6 @@ pub(in crate::dsl) fn result(function: &Function, args: &[Typed]) -> Type {
         _ => Type::Any,
     }
 }
-
-/// What a function gives whatever its arguments, if that is known.
 pub(super) const fn fixed(returns: Returns) -> Option<Type> {
     match returns {
         Returns::Boolean => Some(Type::Boolean),
@@ -433,14 +360,9 @@ pub(super) const fn fixed(returns: Returns) -> Option<Type> {
         | Returns::Extreme => None,
     }
 }
-
-/// The names every expression may use besides the automation's own and
-/// `time`.
 pub(in crate::dsl) fn builtin(name: &str) -> Option<Type> {
     match name {
         engine::NOW | engine::TODAY => Some(Type::Time),
-        // What started the run, and for a list or a dictionary what it got
-        // and lost (empty for other kinds).
         engine::TRIGGER => Some(Type::Record {
             fields: BTreeMap::from([
                 ("kind".to_owned(), Type::String),
@@ -452,15 +374,11 @@ pub(in crate::dsl) fn builtin(name: &str) -> Option<Type> {
         _ => None,
     }
 }
-
-/// The members of the `time` package, in catalog order.
 pub(in crate::dsl) fn members() -> impl Iterator<Item = &'static Function> {
     functions()
         .iter()
         .filter(|function| function.form == Form::Member)
 }
-
-/// "This object has no ‘x’; its fields are a, b".
 pub(super) fn no_field(name: &str, fields: &BTreeMap<String, Type>) -> String {
     if fields.is_empty() {
         format!("This object has no ‘{name}’; it has no fields")
@@ -471,11 +389,6 @@ pub(super) fn no_field(name: &str, fields: &BTreeMap<String, Type>) -> String {
         )
     }
 }
-
-/// The one type two branches give: the same type, a number for a whole
-/// number and a number, text for two values held as text, a time for a
-/// time and text that reads as one, the other's for one that is not there;
-/// `None` when they do not fit each other.
 pub(super) fn branches(a: &Typed, b: &Typed) -> Option<Typed> {
     Some(match (&a.ty, &b.ty) {
         (Type::Any, _) | (_, Type::Any) => Typed::plain(Type::Any),
@@ -498,9 +411,6 @@ pub(super) fn branches(a: &Typed, b: &Typed) -> Option<Typed> {
         _ => return None,
     })
 }
-
-/// The type the items of a list share, if any: a mix of whole numbers and
-/// numbers is numbers; a value not known shares nothing.
 pub(super) fn common(types: &[Type]) -> Option<Type> {
     let mut common: Option<Type> = None;
     for ty in types {

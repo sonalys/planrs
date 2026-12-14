@@ -1,10 +1,3 @@
-//! Numbers as the language reads them: a whole number or a number with a
-//! fraction, compared exactly with each other, as the list functions
-//! (`lists`) need; and the number helpers (`FR-AUTO-104`): `floor`,
-//! `ceil`, `abs`, `clamp`, `round` to digits, and `mod`. A whole number
-//! stays whole where the helper allows; a number that is not there counts
-//! as 0; a result no whole number or finite number holds is nothing.
-
 use std::cmp::Ordering;
 
 use rhai::{Dynamic, Engine, EvalAltResult, FLOAT, INT};
@@ -12,14 +5,8 @@ use rhai::{Dynamic, Engine, EvalAltResult, FLOAT, INT};
 type Outcome<T> = Result<T, Box<EvalAltResult>>;
 
 const ZERO: INT = 0;
-/// The most decimals `round` rounds to, and the most tens it rounds to.
 const MAX_DIGITS: INT = 15;
-
-/// 2^63: the first number past every whole number, as a float holds it
-/// exactly.
 pub(super) const WHOLE_LIMIT: FLOAT = 9_223_372_036_854_775_808.0;
-
-/// A whole number or a number.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Num {
     Int(INT),
@@ -27,15 +14,12 @@ pub(super) enum Num {
 }
 
 impl Num {
-    /// The number `value` holds, if it holds one.
     pub(super) fn of(value: &Dynamic) -> Option<Self> {
         if let Ok(int) = value.as_int() {
             return Some(Self::Int(int));
         }
         value.as_float().ok().map(Self::Float)
     }
-
-    /// The number with a fraction nearest it.
     #[allow(clippy::cast_precision_loss)]
     pub(super) const fn float(self) -> FLOAT {
         match self {
@@ -43,14 +27,9 @@ impl Num {
             Self::Float(float) => float,
         }
     }
-
-    /// Whether it is no number at all (`0.0 / 0.0`).
     pub(super) const fn is_nan(self) -> bool {
         matches!(self, Self::Float(float) if float.is_nan())
     }
-
-    /// The two compared exactly, a whole number with a number too; one that
-    /// is no number comes after every other, so the order is total.
     pub(super) fn order(self, other: Self) -> Ordering {
         match (self, other) {
             (Self::Int(a), Self::Int(b)) => a.cmp(&b),
@@ -62,9 +41,6 @@ impl Num {
         }
     }
 }
-
-/// A whole number against a number, exactly: no whole number is rounded
-/// to a float first.
 fn int_float(int: INT, float: FLOAT) -> Ordering {
     if float.is_nan() || float >= WHOLE_LIMIT {
         return Ordering::Less;
@@ -73,11 +49,9 @@ fn int_float(int: INT, float: FLOAT) -> Ordering {
         return Ordering::Greater;
     }
     let whole = float.trunc();
-    // In range, so the conversion is exact.
     #[allow(clippy::cast_possible_truncation)]
     let order = int.cmp(&(whole as INT));
     order.then_with(|| {
-        // The same whole part: the fraction decides.
         if float > whole {
             Ordering::Less
         } else if float < whole {
@@ -87,12 +61,6 @@ fn int_float(int: INT, float: FLOAT) -> Ordering {
         }
     })
 }
-
-/// Adds the number helpers to `engine`. Rhai's own `floor` gives a float
-/// and its `abs` fails for the smallest whole number: these, registered on
-/// the engine itself, shadow them. `abs` of a duration or of nothing stays
-/// the duration's (`times`), and `round` of a time or a duration by a step
-/// too.
 pub(super) fn register(engine: &mut Engine) {
     engine.register_fn("floor", |number: FLOAT| whole(number.floor()));
     engine.register_fn("floor", |number: INT| number);
@@ -134,8 +102,6 @@ pub(super) fn register(engine: &mut Engine) {
     engine.register_fn("round", |number: INT, (): ()| round_to(number as FLOAT, 0));
     engine.register_fn("round", |(): (), _: INT| Dynamic::from_float(0.0));
 }
-
-/// A number argument of `name`: nothing counts as 0.
 fn arg(name: &str, value: &Dynamic) -> Outcome<Num> {
     if value.is_unit() {
         return Ok(Num::Int(ZERO));
@@ -143,20 +109,14 @@ fn arg(name: &str, value: &Dynamic) -> Outcome<Num> {
     Num::of(value)
         .ok_or_else(|| format!("‘{name}’ takes a number, not {}", super::times::kind(value)).into())
 }
-
-/// The whole number `number` is, already rounded; nothing when no whole
-/// number holds it.
 fn whole(number: FLOAT) -> Dynamic {
     if (-WHOLE_LIMIT..WHOLE_LIMIT).contains(&number) {
-        // In range, so the conversion is exact.
         #[allow(clippy::cast_possible_truncation)]
         Dynamic::from_int(number as INT)
     } else {
         Dynamic::UNIT
     }
 }
-
-/// A number, when it is a finite one; nothing otherwise.
 fn finite(number: FLOAT) -> Dynamic {
     if number.is_finite() {
         Dynamic::from_float(number)
@@ -164,9 +124,6 @@ fn finite(number: FLOAT) -> Dynamic {
         Dynamic::UNIT
     }
 }
-
-/// `number` kept between `low` and `high`, in either order: a whole number
-/// when all three are; nothing when one is no number.
 fn clamp(number: Num, low: Num, high: Num) -> Dynamic {
     if let (Num::Int(number), Num::Int(low), Num::Int(high)) = (number, low, high) {
         return Dynamic::from_int(number.max(low.min(high)).min(low.max(high)));
@@ -177,19 +134,12 @@ fn clamp(number: Num, low: Num, high: Num) -> Dynamic {
     }
     finite(number.max(low.min(high)).min(low.max(high)))
 }
-
-/// What is left of `number` divided by `divisor`, with the divisor's sign
-/// (`mod(-1, 7)` is 6): a whole number when both are; nothing for a divisor
-/// of 0 or a result that is no finite number.
 fn modulo(number: Num, divisor: Num) -> Dynamic {
     if let (Num::Int(number), Num::Int(divisor)) = (number, divisor) {
         if divisor == 0 {
             return Dynamic::UNIT;
         }
-        // The smallest whole number by -1 leaves 0, which `wrapping_rem`
-        // gives without overflowing.
         let rest = number.wrapping_rem(divisor);
-        // Opposite signs and |rest| < |divisor|: no overflow.
         let rest = if rest != 0 && (rest < 0) != (divisor < 0) {
             rest + divisor
         } else {
@@ -208,11 +158,6 @@ fn modulo(number: Num, divisor: Num) -> Dynamic {
         rest
     })
 }
-
-/// `number` rounded to `digits` decimals (negative: to tens, hundreds),
-/// halves away from zero, on the decimals it is written with (2.675 to two
-/// is 2.68, as a spreadsheet gives); `digits` is held to ±[`MAX_DIGITS`].
-/// Nothing for a number that is no finite one.
 fn round_to(number: FLOAT, digits: INT) -> Dynamic {
     rounded(number, digits.clamp(-MAX_DIGITS, MAX_DIGITS)).map_or(Dynamic::UNIT, finite)
 }
@@ -221,14 +166,12 @@ fn rounded(number: FLOAT, digits: INT) -> Option<FLOAT> {
     if !number.is_finite() {
         return None;
     }
-    // The shortest decimals that read back as the number: `1.005e0`.
     let written = format!("{:e}", number.abs());
     let (mantissa, exponent) = written.split_once('e')?;
     let exponent: INT = exponent.parse().ok()?;
     let figures: String = mantissa.chars().filter(char::is_ascii_digit).collect();
     let value: u64 = figures.parse().ok()?;
     let length = INT::try_from(figures.len()).ok()?;
-    // The power of ten of the last figure, and how many figures go.
     let last = exponent - (length - 1);
     let dropped = -digits - last;
     if dropped <= 0 {
@@ -237,7 +180,6 @@ fn rounded(number: FLOAT, digits: INT) -> Option<FLOAT> {
     let kept = if dropped > length {
         0
     } else {
-        // At most 17 figures: the scale fits.
         let scale = 10_u64.checked_pow(u32::try_from(dropped).ok()?)?;
         let (kept, rest) = (value / scale, value % scale);
         if rest >= scale - rest { kept + 1 } else { kept }
@@ -255,11 +197,6 @@ mod tests {
 
     use super::super::testing::value;
     use super::*;
-
-    // FR-AUTO-104: floor, ceil, abs, clamp, round to digits, and mod; a
-    // whole number stays whole where the helper allows; nothing counts as
-    // 0; what no whole or finite number holds is nothing, never a failure;
-    // Rhai's own floor and abs are shadowed, the duration's abs kept.
     #[test]
     fn number_helpers() {
         for (expression, expected) in [
@@ -314,7 +251,6 @@ mod tests {
             ("round(123.456, -1000000000)", json!(0.0)),
             ("round(1.25e16, -1000000000)", json!(1.3e16)),
             ("round(1e308 * 10, 2)", Value::Null),
-            // The one-number round is as it was.
             ("round(2.5)", json!(3)),
             ("mod(-1, 7)", json!(6)),
             ("mod(1, -7)", json!(-6)),
@@ -339,7 +275,7 @@ mod tests {
 
     #[test]
     fn numbers_compare_exactly() {
-        let big = 9_007_199_254_740_993; // 2^53 + 1, no float holds it
+        let big = 9_007_199_254_740_993;
         assert_eq!(
             Num::Int(big).order(Num::Float(9_007_199_254_740_992.0)),
             Ordering::Greater

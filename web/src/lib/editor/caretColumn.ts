@@ -1,40 +1,17 @@
-/**
- * Caret column preservation across editors.
- *
- * Arrow keys move between separate editing surfaces on a page (checklist
- * labels, single-line headings, text editors, and the shared flow editor).
- * Browsers keep the horizontal caret position when moving between lines inside
- * one editor, so crossing an editor boundary should behave the same way instead
- * of snapping to the start or end of the target text.
- */
-
-/**
- * The column a run of ArrowUp and ArrowDown keeps, as the browser keeps one
- * inside an editor: set when the run starts, so a move through a field whose
- * text starts further in (a view, an entry after its checkbox) does not pull
- * the caret along (FR-SECTION-141). Null outside such a run.
- */
 let goalColumn: number | null = null
 
-/** Start (a number) or end (null) the column a vertical run keeps. */
 export function setGoalColumn(x: number | null): void {
   goalColumn = x
 }
 
-/** The active vertical-run goal column, if any (FR-SECTION-146). */
 export function currentGoalColumn(): number | null {
   return goalColumn
 }
 
-/**
- * Viewport x the caret keeps when it crosses into another field: the column
- * of a run of ArrowUp and ArrowDown, or else where the caret is.
- */
 export function caretColumnX(): number | null {
   return goalColumn ?? measuredCaretColumnX()
 }
 
-/** Viewport x of the caret in the currently focused element. */
 export function measuredCaretColumnX(): number | null {
   const active = document.activeElement
   if (
@@ -55,11 +32,6 @@ function isSignificantChild(node: Node): boolean {
   return false
 }
 
-/**
- * Whether `node` is an inline non-editable atom inside rich text (such as a
- * mention or document reference chip), not a read-only editor root or an
- * opaque section widget frame (FR-SECTION-146).
- */
 function isInlineAtomElement(node: Node): node is HTMLElement {
   if (!(node instanceof HTMLElement)) return false
   if (node.matches('.rich-text-content')) return false
@@ -71,11 +43,6 @@ function isInlineAtomElement(node: Node): node is HTMLElement {
   )
 }
 
-/**
- * Return the inline atom element when `selection` represents a single
- * ProseMirror inline-atom NodeSelection rather than an extended text range
- * (FR-SECTION-146).
- */
 export function selectedInlineAtom(
   selection: Selection | null,
 ): HTMLElement | null {
@@ -109,13 +76,6 @@ export function selectedInlineAtom(
   return null
 }
 
-/**
- * The same caret position at the deepest node: (an element, child i) becomes
- * the start of child i, down to a text node or an empty element, without
- * descending into inline non-editable atoms (FR-SECTION-146). Code that places
- * a caret often names the element (`selectNodeContents`), and the editor then
- * moves the selection into its text, with nothing moving.
- */
 export function leafPoint(
   node: Node,
   offset: number,
@@ -149,7 +109,6 @@ export function leafPoint(
   return { node: current, offset: at }
 }
 
-/** Bounding rect of the inline character or element immediately after `(node, offset)`. */
 export function nextInlineRect(node: Node, offset: number): DOMRect | null {
   if (node.nodeType === Node.TEXT_NODE) {
     const text = node as Text
@@ -163,7 +122,8 @@ export function nextInlineRect(node: Node, offset: number): DOMRect | null {
     const sibling = text.nextSibling
     if (sibling instanceof Element) {
       if (sibling.tagName === 'BR') return null
-      const rect = sibling.getClientRects()[0] ?? sibling.getBoundingClientRect()
+      const rect =
+        sibling.getClientRects()[0] ?? sibling.getBoundingClientRect()
       return rect.height > 0 ? rect : null
     }
     if (
@@ -198,7 +158,6 @@ export function nextInlineRect(node: Node, offset: number): DOMRect | null {
   return null
 }
 
-/** Viewport x of a collapsed DOM selection or selected inline atom. */
 function caretColumnXFromSelection(): number | null {
   const selection = window.getSelection()
   if (!selection || selection.rangeCount === 0) return null
@@ -211,11 +170,10 @@ function caretColumnXFromSelection(): number | null {
   }
   const rect = range.getBoundingClientRect()
   const base =
-    rect.height > 0 || rect.width > 0 ? rect : (range.getClientRects()[0] ?? null)
+    rect.height > 0 || rect.width > 0
+      ? rect
+      : (range.getClientRects()[0] ?? null)
   if (!base) return null
-  // FR-SECTION-146: at a soft-wrap boundary right after whitespace, the browser
-  // draws the caret at the start of the wrapped line while a collapsed range's
-  // box still reports the trailing edge of the previous line.
   if (range.startContainer.nodeType === Node.TEXT_NODE) {
     const text = range.startContainer as Text
     const offset = range.startOffset
@@ -254,10 +212,6 @@ function fieldTextLeft(field: HTMLInputElement | HTMLTextAreaElement): number {
   return rect.left + border + padding - field.scrollLeft
 }
 
-/**
- * Viewport x of a caret at `index` in a single-line text field. A mirror span
- * measures the text because inputs expose no caret rectangle API.
- */
 export function fieldCaretX(
   field: HTMLInputElement | HTMLTextAreaElement,
   index: number,
@@ -271,7 +225,6 @@ export function fieldCaretX(
   }
 }
 
-/** Offset whose caret is horizontally closest to `columnX` in a text field. */
 export function fieldOffsetForColumn(
   field: HTMLInputElement | HTMLTextAreaElement,
   columnX: number,
@@ -384,12 +337,6 @@ export function caretRangeAtPoint(x: number, y: number): Range | null {
   return range
 }
 
-/**
- * Compute a collapsed Range at the horizontal position closest to `columnX` on
- * the first (`direction > 0`) or last visual line of a rich-text target without
- * mutating focus or selection (FR-SECTION-142). Returns null when the target
- * has no measurable text.
- */
 export function contentEditableCaretRangeAtColumn(
   target: HTMLElement,
   columnX: number,

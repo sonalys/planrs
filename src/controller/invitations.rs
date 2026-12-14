@@ -1,11 +1,3 @@
-//! Invitation links (`FR-MEMBER-002`–`004`, `FR-GRAPHQL-062`, DR-0111).
-//!
-//! Administrator management (`list`, `create`, `revoke`, `archive`) runs over
-//! `/api/graphql`; signed-out redemption (`GET /api/invitations/code/{code}` and
-//! `POST /api/invitations/code/{code}/accept`) stays on HTTP/REST because
-//! accepting sets the `HttpOnly` session cookie and ignores stale cookies
-//! (`FR-AUTH-016`).
-
 use super::error::{ApiOpError, INTERNAL_ERROR_MESSAGE};
 use super::groups::require_admin;
 use super::router::AppState;
@@ -46,7 +38,6 @@ pub(super) async fn create_invitation_op(
     pin_username: bool,
 ) -> Result<CreatedInvitationResult, ApiOpError> {
     let user = require_admin(state, user).await?;
-    // FR-OIDC-061: nobody could accept it.
     if super::oidc::password_login_disabled(state) {
         return Err(ApiOpError::Forbidden(
             super::oidc::PASSWORD_LOGIN_DISABLED.to_string(),
@@ -273,7 +264,6 @@ pub(super) async fn accept_invitation(
     Path(code): Path<String>,
     Json(payload): Json<AcceptInvitationRequest>,
 ) -> Response {
-    // FR-OIDC-061
     if super::oidc::password_login_disabled(&state) {
         return (StatusCode::FORBIDDEN, super::oidc::PASSWORD_LOGIN_DISABLED).into_response();
     }
@@ -319,9 +309,6 @@ pub(super) async fn accept_invitation(
     let user = ports::repository::User::new(username.clone(), password_hash)
         .with_groups(&invitation.groups);
     let user_id = user.id;
-    // The invitation's `used_by` references the new account, so create the
-    // account first. If the link was redeemed concurrently, remove this
-    // losing account again and surface the invitation as unavailable.
     match state.dependencies.user_repository.create_user(&user).await {
         Ok(()) => {}
         Err(error) if matches!(error, RepositoryError::UsernameTaken) => {

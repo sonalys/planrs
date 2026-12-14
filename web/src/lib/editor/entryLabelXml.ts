@@ -28,11 +28,6 @@ function escapeHtmlText(text: string): string {
     .replaceAll('"', '&quot;')
 }
 
-/**
- * Converts a stored `<rich-text v="1">...</rich-text>` label XML into HTML
- * for clipboard payloads (e.g., copying a canvas with a checklist object,
- * FR-CANVAS-204, FR-CANVAS-239). Returns `''` when absent or unavailable.
- */
 export function entryLabelHtml(xml: string | undefined): string {
   if (!xml || !isWasmLoaded()) return ''
   try {
@@ -46,15 +41,6 @@ export function entryLabelHtml(xml: string | undefined): string {
   }
 }
 
-/**
- * Converts HTML or plain text into an entry block's plain fallback label and
- * optional canonical `<rich-text v="1">` XML label (`NewPageBlock.label`).
- *
- * Parses untrusted HTML inertly via ProseMirror's schema-validated
- * `generateJSON` (never injecting into a live DOM), then lowers through the
- * core's `richTextFromPm` + `serializeRichText` under `'label'` limits,
- * falling back to plain text when WASM is not yet loaded.
- */
 export function entryLabelPayload(htmlOrText: string): {
   plain: string
   richText?: string
@@ -82,11 +68,6 @@ export function entryLabelPayload(htmlOrText: string): {
   }
 }
 
-/**
- * Turns copied clipboard entries into `{ block, label? }` pairs ready for
- * `addBlocks` / `addPageBlocks`, with `block.label` as plain text and
- * `label` carrying canonical `<rich-text v="1">` XML when WASM is loaded.
- */
 export function clipboardEntryNewBlocks(
   entries: readonly ChecklistClipboardEntry[],
   newId: () => string,

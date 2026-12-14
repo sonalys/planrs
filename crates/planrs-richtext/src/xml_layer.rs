@@ -1,26 +1,11 @@
-//! The XML layer both of the crate's vocabularies read and write with
-//! (DR-0068 (b), DR-0074 decision 2): the characters XML 1.0 forbids, the
-//! escapes of text and attribute values, the lexing of names and start
-//! tags, and the decoding of text with its character references. What a
-//! name, an element, or a text means is each vocabulary's own: the
-//! rich-text format's in `xml.rs`, the expression format's in
-//! `expression/xml.rs`.
-
-/// The input is not well-formed as the format reads it.
 pub(crate) struct Malformed;
 
 pub(crate) fn is_xml_whitespace(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r')
 }
-
-/// A character XML 1.0 does not allow in a document: a control character
-/// other than a tab, a line break, or a carriage return, and U+FFFE and
-/// U+FFFF. planrs never stores one, and readers leave them out.
 pub(crate) fn is_forbidden(c: char) -> bool {
     matches!(c, '\u{0}'..='\u{8}' | '\u{B}' | '\u{C}' | '\u{E}'..='\u{1F}' | '\u{FFFE}' | '\u{FFFF}')
 }
-
-/// A text without the characters XML 1.0 forbids.
 pub(crate) fn without_forbidden(text: &str) -> String {
     if text.chars().any(is_forbidden) {
         text.chars().filter(|c| !is_forbidden(*c)).collect()
@@ -36,16 +21,11 @@ fn is_name_start(byte: u8) -> bool {
 fn is_name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
 }
-
-/// A start tag as written: its name, its attributes in order, and whether
-/// it closes itself.
 pub(crate) struct StartTag {
     pub(crate) name: String,
     pub(crate) attrs: Vec<(String, String)>,
     pub(crate) empty: bool,
 }
-
-/// Where a reader is in its input.
 pub(crate) struct Cursor<'a> {
     pub(crate) input: &'a str,
     pub(crate) at: usize,
@@ -75,9 +55,6 @@ impl<'a> Cursor<'a> {
             Err(Malformed)
         }
     }
-
-    /// An ASCII name as written: a letter or `_`, then letters, digits,
-    /// `_`, and `-`.
     pub(crate) fn name(&mut self) -> Result<String, Malformed> {
         let rest = self.rest();
         if !rest.bytes().next().is_some_and(is_name_start) {
@@ -90,8 +67,6 @@ impl<'a> Cursor<'a> {
         self.at += end;
         Ok(rest.get(..end).unwrap_or("").to_owned())
     }
-
-    /// A start tag, after its `<`.
     pub(crate) fn start_tag(&mut self) -> Result<StartTag, Malformed> {
         let name = self.name()?;
         let mut attrs = Vec::new();
@@ -137,12 +112,6 @@ impl<'a> Cursor<'a> {
         }
     }
 }
-
-/// Text with XML's normalization and its character references replaced.
-/// A carriage return, with a line break after it, is a line break; in an
-/// attribute value a tab, a line break, or a carriage return is a space.
-/// References are the five named ones and numeric ones of a character XML
-/// allows, with any number of leading zeros; any other `&` is malformed.
 pub(crate) fn decode(raw: &str, attribute: bool) -> Result<String, Malformed> {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.char_indices().peekable();
@@ -160,7 +129,6 @@ pub(crate) fn decode(raw: &str, attribute: bool) -> Result<String, Malformed> {
                 let end = after.find(';').ok_or(Malformed)?;
                 let entity = after.get(..end).unwrap_or("");
                 out.push(reference(entity)?);
-                // Skip the reference and its `;`.
                 for _ in 0..=entity.chars().count() {
                     chars.next();
                 }
@@ -170,8 +138,6 @@ pub(crate) fn decode(raw: &str, attribute: bool) -> Result<String, Malformed> {
     }
     Ok(out)
 }
-
-/// The character a reference names, between its `&` and `;`.
 fn reference(entity: &str) -> Result<char, Malformed> {
     Ok(match entity {
         "amp" => '&',
@@ -203,11 +169,6 @@ fn reference(entity: &str) -> Result<char, Malformed> {
         }
     })
 }
-
-/// Appends text escaped for XML: `&`, `<`, `>`, `"`, and a carriage
-/// return (which XML would read as a line break) always; a tab and a line
-/// break too in an attribute value (which XML would read as spaces). A
-/// character XML forbids is left out.
 pub(crate) fn escape_into(out: &mut String, text: &str, attribute: bool) {
     for c in text.chars() {
         match c {
@@ -223,8 +184,6 @@ pub(crate) fn escape_into(out: &mut String, text: &str, attribute: bool) {
         }
     }
 }
-
-/// Appends ` name="value"`, the value escaped as an attribute's.
 pub(crate) fn write_attr(out: &mut String, spelled_name: &str, text: &str) {
     out.push(' ');
     out.push_str(spelled_name);

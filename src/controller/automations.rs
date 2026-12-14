@@ -1,17 +1,3 @@
-//! The server's runs of scheduled document automations, and what it tells
-//! of them (`FR-AUTO-020`–`FR-AUTO-025`, `NFR-AUTO-001`, DR-0062).
-//!
-//! A device runs the automations a change it makes triggers; the server runs
-//! only schedules. Each tick claims what is due, runs each with the access
-//! of the member who last saved it, relays what a run stored to the pages
-//! open on the document as a command's change is relayed, and records what
-//! the run came to.
-//!
-//! A run that reaches a plugin call it has no answer for writes nothing and
-//! says which call (DR-0073): the server makes the call with the document
-//! released, adds the answer, and runs it again, until a run needs no call
-//! it lacks (`FR-AUTO-135`, `FR-AUTO-136`).
-
 use super::access::{AccessPrincipal, document_access_by_id};
 use super::error::{INTERNAL_ERROR_MESSAGE, ServiceError, client_message, service_backend};
 use super::router::AppState;
@@ -50,50 +36,21 @@ use std::{
 };
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc, watch};
 use tracing::Instrument;
-
-/// How many due automations one tick claims at most (`NFR-AUTO-001`); the
-/// rest wait for the next tick.
 pub(super) const MAX_RUNS_PER_TICK: i64 = 64;
-
-/// How many subscribed automations one emitted plugin trigger dispatches at
-/// most (`FR-AUTO-277`).
 pub(super) const MAX_TRIGGERED_AUTOMATIONS: i64 = 256;
-
-/// Bounded buffer between plugin background trigger emissions and automation
-/// dispatch (`FR-AUTO-277`).
 const TRIGGER_QUEUE_CAPACITY: usize = 256;
-
-/// What a run that panicked is recorded as.
 pub(super) const STOPPED_UNEXPECTEDLY: &str = "The automation stopped unexpectedly";
-
-/// How many claimed automations a tick runs at once: plugin calls may take
-/// seconds, and one slow run should not hold the others (`NFR-AUTO-001`).
 pub(super) const CONCURRENT_RUNS: usize = 8;
-
-/// Why a run that stopped at a plugin call fails while this server has
-/// plugins turned off (DR-0073).
 pub(super) const PLUGINS_OFF: &str = "plugins are turned off on this server";
-
-/// Why a run fails whose Call action reached another command than the one
-/// it already made: the page changed in between, and a command is made at
-/// most once a run (`FR-AUTO-136`).
 pub(super) const PAGE_CHANGED: &str = "the page changed while a command was being made";
-
-/// Why an in-flight run stopped when a newer execution superseded it under
-/// `ConcurrencyPolicy::AbortPrevious` (`FR-AUTO-274`).
 pub(super) const ABORTED_BY_NEWER_RUN: &str = "Aborted by a newer run";
 
 #[derive(Default)]
 struct AutomationLane {
-    /// Strictly fair FIFO mutex for `ConcurrencyPolicy::Single`.
     serial: AsyncMutex<()>,
-    /// Active cancellation token for `ConcurrencyPolicy::AbortPrevious`.
     abortable: StdMutex<Option<(u64, watch::Sender<bool>)>>,
     next_generation: AtomicU64,
 }
-
-/// Coordinates per-automation execution concurrency (`single` FIFO queue,
-/// `parallel`, and `abort_previous`) across overlapping ticks (`FR-AUTO-274`).
 #[derive(Default)]
 pub(super) struct AutomationRunCoordinator {
     lanes: StdMutex<HashMap<(DocumentId, String), Arc<AutomationLane>>>,
@@ -174,33 +131,18 @@ async fn wait_cancelled(cancel: &mut Option<watch::Receiver<bool>>) {
     }
     std::future::pending::<()>().await;
 }
-
-/// What one tick did.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Ticked {
-    /// Due automations claimed.
     pub(super) claimed: usize,
-    /// Runs that stored an update.
     pub(super) stored: usize,
-    /// Runs recorded as failed.
     pub(super) failed: usize,
 }
-
-/// Whether the author of an automation may run it now.
 enum AuthorAccess {
     Writes,
-    /// They may not; the reason is recorded as the run's failure
-    /// (`FR-AUTO-022`).
     Refused(&'static str),
-    /// The document no longer exists.
     DocumentGone,
 }
-
-/// The author's access to the document (and, for cross-page `#Poll.deadline`,
-/// read access to the referenced deadline document), decided as for any write
-/// of theirs: a live account, with their groups, and grants (`FR-AUTO-020`,
-/// `FR-AUTO-022`, `FR-AUTO-307`).
 async fn author_access(
     state: &AppState,
     due: &DueAutomation,
@@ -241,8 +183,6 @@ async fn author_access(
     }
     Ok(AuthorAccess::Writes)
 }
-
-/// Which server-side trigger initiated an automation execution.
 #[derive(Clone, Copy)]
 enum RunTrigger<'a> {
     Schedule,
@@ -299,10 +239,6 @@ fn call_step_input(catalog: &PluginCatalog, call: &PluginCall) -> Option<Value> 
     }
     Some(Value::Object(map))
 }
-
-/// Persists a failed execution trace into `map:automation-traces` for an
-/// authorized server run that failed outside `run_*_automation_with`
-/// (`DR-0096`, `FR-AUTO-287`) and relays the delta to live subscribers.
 #[allow(clippy::too_many_arguments)]
 async fn record_server_failure_trace(
     state: &AppState,
@@ -362,11 +298,6 @@ async fn record_server_failure_trace(
         }
     }
 }
-
-/// Runs one claimed automation with its author's access, making the
-/// plugin calls it reaches by `catalog`, and relays what it stored. `None`
-/// when its document no longer exists: there is nothing to record.
-/// Otherwise the run, and whether it stored an update.
 #[cfg(test)]
 pub(super) async fn run_one(
     state: &AppState,
@@ -417,7 +348,6 @@ async fn run_one_cancellable(
             authorized.store(true, Ordering::Relaxed);
         }
         Ok(AuthorAccess::DocumentGone) => return None,
-        // FR-AUTO-022, FR-AUTO-287, FR-AUTO-307: nothing is written; the next due time tries again.
         Ok(AuthorAccess::Refused(reason)) => return Some((failed(reason.to_string()), false)),
         Err(error) => {
             tracing::error!(
@@ -429,9 +359,6 @@ async fn run_one_cancellable(
             return Some((failed(INTERNAL_ERROR_MESSAGE.to_string()), false));
         }
     }
-    // FR-AUTO-306, FR-AUTO-307: for linked poll deadlines, re-read the live
-    // source document property right before execution so concurrent edits or
-    // trashes cannot fire a stale deadline.
     let resolved_deadline_iso = match trigger {
         RunTrigger::PollDeadline {
             deadline_at,
@@ -477,16 +404,11 @@ async fn run_one_cancellable(
         RunTrigger::Schedule | RunTrigger::Plugin { .. } => String::new(),
     };
     let mut answers = PluginAnswers::new();
-    // The command each Call action made, so none is made twice
-    // (FR-AUTO-136).
     let mut commands: Vec<(Part, PluginCall)> = Vec::new();
-    // Each round but the last makes one call; a run makes at most
-    // MAX_PLUGIN_CALLS, so this many rounds end every run that ends.
     for _ in 0..=MAX_PLUGIN_CALLS {
         if is_cancelled(cancel.as_ref()) {
             return Some((failed(ABORTED_BY_NEWER_RUN.to_owned()), false));
         }
-        // The document is held only inside this call (FR-AUTO-135).
         let ran = tokio::select! {
             biased;
             () = wait_cancelled(&mut cancel) => {
@@ -566,14 +488,12 @@ async fn run_one_cancellable(
             Err(error) => return Some((failed(client_message(error)), false)),
         };
         let AutomationResult::NeedsCall { call, part } = run.result else {
-            // Relayed as a command's change is (`FR-AUTO-020`, `FR-AUTO-287`).
             let stored = matches!(
                 publish_outcome(state, due.document_id, outcome),
                 Persisted::Stored(_)
             );
             return Some((run, stored));
         };
-        // The run wrote nothing; the call is made with the document free.
         let named = call.display_name(catalog);
         let Some(plugins) = &state.dependencies.plugins else {
             let message = format!("{named}: {PLUGINS_OFF}");
@@ -624,7 +544,6 @@ async fn run_one_cancellable(
             }
             commands.push((part, call.clone()));
         }
-        // A failure is the run's, named by the run (`FR-AUTO-137`).
         let call_ctx = CallContext {
             automation_id: Some(due.automation_id.clone()),
             document_id: Some(due.document_id.as_uuid()),
@@ -670,11 +589,6 @@ async fn run_one_cancellable(
     .await;
     Some((failed(message), stored))
 }
-
-/// The catalog a tick's runs call plugins by: the one the store holds now,
-/// so an installation another server changed counts from this tick on
-/// (`FR-PLUGIN-024`); the one set last when plugins are off or the store
-/// cannot be read.
 async fn tick_catalog(state: &AppState) -> Arc<PluginCatalog> {
     let Some(plugins) = &state.dependencies.plugins else {
         return global_catalog();
@@ -687,10 +601,6 @@ async fn tick_catalog(state: &AppState) -> Arc<PluginCatalog> {
     }
     plugins.catalog()
 }
-
-/// Runs `due` honoring its `concurrency` policy (`FR-AUTO-274`) and records
-/// what it came to: whether it stored an update and whether it failed, or
-/// `None` when there was nothing to record.
 async fn run_and_record(
     state: &AppState,
     due: DueAutomation,
@@ -712,9 +622,6 @@ async fn run_and_record(
         }
         ConcurrencyPolicy::Single | ConcurrencyPolicy::Parallel => (None, None),
     };
-    // A run that panics is recorded as failed, and the tick goes on with
-    // the others it claimed (`NFR-AUTO-001`): they were moved on already,
-    // so dropping them would skip them a whole interval.
     let run_started = Instant::now();
     let authorized = AtomicBool::new(false);
     let panic_cancel = cancel.clone();
@@ -737,8 +644,6 @@ async fn run_and_record(
             automation = %due.automation_id,
             "An automation run panicked"
         );
-        // FR-AUTO-287: authorized runs that panic record a failed trace in
-        // the CRDT; unauthorized or superseded runs write nothing.
         let stored = if authorized.load(Ordering::Relaxed) && !is_cancelled(panic_cancel.as_ref()) {
             record_server_failure_trace(
                 state,
@@ -793,11 +698,6 @@ async fn run_and_record(
     }
     Some((stored, failed))
 }
-
-/// One tick of the scheduler (`NFR-AUTO-001`): claims at most
-/// [`MAX_RUNS_PER_TICK`] automations due at `now`, runs them, at most
-/// [`CONCURRENT_RUNS`] at a time, and records what each came to
-/// (`FR-AUTO-020`–`FR-AUTO-024`).
 #[cfg(test)]
 pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) -> Ticked {
     let catalog = tick_catalog(state).await;
@@ -871,10 +771,6 @@ pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) ->
     }
     ticked
 }
-
-/// Dispatches an emitted plugin trigger (`<installation_id>.<trigger>`) to
-/// every live document automation subscribed to `(installation_id, trigger,
-/// inputs_json)` (`FR-AUTO-277`, `FR-AUTO-280`, `DR-0095`).
 #[cfg(test)]
 pub(super) async fn dispatch_plugin_trigger_now(
     state: &AppState,
@@ -1057,9 +953,6 @@ impl TriggerDispatcher for ChannelTriggerDispatcher {
         }
     }
 }
-
-/// The scheduler and plugin background supervisor of a running server
-/// (`NFR-AUTO-001`, `FR-PLUGIN-094`, `NFR-PLUGIN-003`).
 pub struct AutomationScheduler {
     background: Option<PluginBackgroundHandle>,
     stop: watch::Sender<bool>,
@@ -1067,14 +960,10 @@ pub struct AutomationScheduler {
 }
 
 impl AutomationScheduler {
-    /// Stops all supervised plugin background activities (releasing database
-    /// leases first), stops starting new scheduled ticks, and waits for
-    /// in-flight runs to finish before cached documents are written back.
     pub async fn stop(self) {
         if let Some(background) = self.background {
             background.stop().await;
         }
-        // Sending fails only once the loop has ended.
         let _ = self.stop.send(true);
         if let Err(error) = self.task.await {
             tracing::error!(
@@ -1084,11 +973,6 @@ impl AutomationScheduler {
         }
     }
 }
-
-/// Runs scheduled automation ticks every `tick` and dispatches emitted plugin
-/// triggers from supervised background plugins until
-/// [`AutomationScheduler::stop`] (`NFR-AUTO-001`, `FR-PLUGIN-094`,
-/// `FR-AUTO-277`).
 pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> AutomationScheduler {
     let (trigger_tx, mut trigger_rx) =
         mpsc::channel::<(uuid::Uuid, EmittedTrigger)>(TRIGGER_QUEUE_CAPACITY);
@@ -1104,7 +988,6 @@ pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> Automatio
     });
     let (stop, mut stopped) = watch::channel(false);
     let task = tokio::spawn(async move {
-        // FR-AUTO-069: what an older version could not read, this one may.
         match state
             .dependencies
             .document_repository
@@ -1251,7 +1134,6 @@ pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> Automatio
                         }
                     }
                 }
-                // Asked to stop, or the handle is gone: drain queued triggers and in-flight runs cleanly.
                 _ = stopped.changed() => {
                     while let Ok((installation_id, event)) = trigger_rx.try_recv() {
                         let state = Arc::clone(&state);
@@ -1275,10 +1157,6 @@ pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> Automatio
         task,
     }
 }
-
-/// Scheduled-automation status query used by GraphQL
-/// `Query.documentAutomations` (`FR-AUTO-025`, `FR-AUTO-307`, `FR-AUTO-311`,
-/// `FR-GRAPHQL-038`).
 pub(super) async fn document_automations_for_principal(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -1295,8 +1173,6 @@ pub(super) async fn document_automations_for_principal(
         .list_document_automations(id)
         .await
         .map_err(service_backend)?;
-    // FR-AUTO-307: fold unfired poll deadlines into `next_run_at` only when
-    // the requester can read the referenced deadline source document.
     let mut readable_sources: HashMap<DocumentId, bool> = HashMap::from([(id, true)]);
     for schedule in &mut automations {
         for candidate in &schedule.poll_deadlines {

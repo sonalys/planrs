@@ -7,8 +7,6 @@ import {
   readMapThemeFromElement,
   resolveMapStyleName,
 } from './mapTheme'
-
-// FR-MAP-012, FR-MAP-040, FR-THEME-034
 describe('mapTheme', () => {
   it('resolves allowlisted OpenFreeMap styles and falls back to positron/dark', () => {
     expect(resolveMapStyleName('bright', false)).toBe('bright')
@@ -49,8 +47,6 @@ describe('mapTheme', () => {
         road: '#75756d',
         label: '#ecece8',
       })
-
-      // Single-token override merges cleanly onto the built-in default palette.
       el.style.setProperty('--map-water', '#88c4f4')
       const merged = readMapThemeFromElement(el, false)
       expect(merged.palette.water).toBe('#88c4f4')
@@ -78,10 +74,6 @@ describe('mapTheme', () => {
         road: null,
         label: null,
       })
-
-      // CSS Color Level 4/5 expressions like light-dark() and currentColor are
-      // normalized into MapLibre-parseable literals, while unresolvable
-      // expressions drop cleanly to null instead of triggering MapLibre errors.
       el.style.color = '#123456'
       el.style.setProperty('--map-bg', 'light-dark(#f5f5f2, #171717)')
       el.style.setProperty('--map-label', 'currentColor')
@@ -106,7 +98,11 @@ describe('mapTheme', () => {
 
   it('applies semantic vector layer overrides and restores original paints when cleared', () => {
     const layers: MapLibreStyleLayerLike[] = [
-      { id: 'background', type: 'background', paint: { 'background-color': '#eee' } },
+      {
+        id: 'background',
+        type: 'background',
+        paint: { 'background-color': '#eee' },
+      },
       {
         id: 'water',
         type: 'fill',
@@ -190,8 +186,6 @@ describe('mapTheme', () => {
       setPaintProperty,
     }
     const originals: OriginalLayerPaints = new Map()
-
-    // No-op when palette has no overrides and nothing was mutated.
     applyMapThemeToStyle(
       map,
       {
@@ -205,8 +199,6 @@ describe('mapTheme', () => {
       originals,
     )
     expect(setPaintProperty).not.toHaveBeenCalled()
-
-    // Apply themed palette across all semantic groups.
     applyMapThemeToStyle(
       map,
       {
@@ -220,23 +212,26 @@ describe('mapTheme', () => {
       originals,
     )
 
-    expect(currentPaints.get('background')?.['background-color']).toBe('#101726')
+    expect(currentPaints.get('background')?.['background-color']).toBe(
+      '#101726',
+    )
     expect(currentPaints.get('water')?.['fill-color']).toBe('#162e54')
     expect(currentPaints.get('waterway_river')?.['line-color']).toBe('#162e54')
     expect(currentPaints.get('park_green')?.['fill-color']).toBe('#132829')
     expect(currentPaints.get('landcover_grass')?.['fill-color']).toBe('#132829')
-    // Non-park landcover (ice), road casings, and highway shields stay untouched.
     expect(currentPaints.get('landcover_ice')?.['fill-color']).toBe('#fff')
     expect(currentPaints.get('building')?.['fill-color']).toBe('#1a253b')
-    expect(currentPaints.get('building')?.['fill-outline-color']).toBe('#101726')
+    expect(currentPaints.get('building')?.['fill-outline-color']).toBe(
+      '#101726',
+    )
     expect(currentPaints.get('building')?.['fill-opacity']).toBe(0.92)
     expect(currentPaints.get('road_primary')?.['line-color']).toBe('#283754')
-    expect(currentPaints.get('road_primary_casing')?.['line-color']).toBe('#888')
+    expect(currentPaints.get('road_primary_casing')?.['line-color']).toBe(
+      '#888',
+    )
     expect(currentPaints.get('place_city')?.['text-color']).toBe('#dce7fb')
     expect(currentPaints.get('place_city')?.['text-halo-color']).toBe('#101726')
     expect(currentPaints.get('highway_shield')?.['text-color']).toBe('#222')
-
-    // Clearing the theme restores original layer paints.
     applyMapThemeToStyle(
       map,
       {

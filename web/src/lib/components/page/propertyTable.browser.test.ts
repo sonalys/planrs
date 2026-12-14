@@ -6,8 +6,6 @@ import { moveFromPageHeader } from '@/lib/navigation/pageSectionFocus'
 import PagePropertiesHarness from '@/test/PagePropertiesHarness.svelte'
 import PageTitle from './PageTitle.svelte'
 
-/** The suite runs as a touch device; the hex field starts focused only for a
- * mouse (FR-PROP-060). */
 function mousePointer(): void {
   vi.spyOn(window, 'matchMedia').mockImplementation(
     (query: string) =>
@@ -56,9 +54,6 @@ describe('Property table', () => {
     expect(getComputedStyle(typeSelect).paddingLeft).toBe('0px')
     expect(getComputedStyle(type).marginLeft).toBe('-1px')
     expect(getComputedStyle(value).paddingLeft).toBe('3px')
-
-    // FR-PROP-056: keyboard focus draws a ring in the cell padding; the field
-    // keeps its border and its place, so nothing shifts.
     const idleBorder = getComputedStyle(name).borderTopColor
     name.focus()
     expect(name.matches(':focus-visible')).toBe(true)
@@ -71,14 +66,10 @@ describe('Property table', () => {
     expect(document.activeElement).toBe(typeSelect)
     expect(typeSelect.matches(':focus-visible')).toBe(true)
     expect(getComputedStyle(typeSelect).outlineStyle).toBe('solid')
-    expect(getComputedStyle(typeSelect).borderTopColor).toBe(
-      idleSelectBorder,
-    )
+    expect(getComputedStyle(typeSelect).borderTopColor).toBe(idleSelectBorder)
 
     section.remove()
   })
-
-  // FR-PROP-057, FR-PROP-058
   it('adds a colour property chosen in the new-property row popup', async () => {
     await page.viewport(1024, 768)
     mousePointer()
@@ -108,22 +99,19 @@ describe('Property table', () => {
     unmount()
     vi.restoreAllMocks()
   })
-
-  // FR-PROP-061, FR-PROP-020
   it('finishes a colour row on Enter in its popup, with focus on the row', async () => {
     await page.viewport(1024, 768)
     mousePointer()
     const { unmount } = render(PagePropertiesHarness, {
       initial: { Accent: { type: 'color', value: '#e03131' } },
     })
-
-    // The edit control only shows on hover; opening the row is not what this
-    // test is about.
     screen.getByRole('button', { name: 'Edit Accent' }).click()
     await userEvent.click(
       await screen.findByRole('button', { name: 'Property value: #e03131' }),
     )
-    const hex = await screen.findByRole('textbox', { name: 'Property value hex' })
+    const hex = await screen.findByRole('textbox', {
+      name: 'Property value hex',
+    })
     await expect.poll(() => document.activeElement).toBe(hex)
     await userEvent.keyboard('#1971C2{Enter}')
 
@@ -183,8 +171,6 @@ describe('Property table', () => {
 
     section.remove()
   })
-
-  // FR-PROP-018
   it('cuts a very long name short instead of displacing type and value', async () => {
     await page.viewport(1024, 768)
     const section = document.createElement('section')
@@ -386,7 +372,9 @@ describe('Property table', () => {
     ).toBeLessThanOrEqual(1)
     expect(
       getComputedStyle(editName.querySelector('input') as Element).fontSize,
-    ).toBe(getComputedStyle(displayName.querySelector('code') as Element).fontSize)
+    ).toBe(
+      getComputedStyle(displayName.querySelector('code') as Element).fontSize,
+    )
     expect(
       getComputedStyle(editName.querySelector('input') as Element).paddingLeft,
     ).toBe('0px')
@@ -396,8 +384,6 @@ describe('Property table', () => {
 
     section.remove()
   })
-
-  // FR-PROP-105
   it('closes only an open type Select on first Escape and closes the property row on the second', async () => {
     await page.viewport(1024, 768)
     const { unmount } = render(PagePropertiesHarness, {
@@ -413,7 +399,6 @@ describe('Property table', () => {
 
     await userEvent.keyboard('{Escape}')
     expect(select.matches(':open')).toBe(false)
-    // The editing row remains open after dismissing the select dropdown.
     expect(
       document.querySelector('[data-property-editor="Status"]'),
     ).not.toBeNull()
@@ -427,8 +412,6 @@ describe('Property table', () => {
     )
     unmount()
   })
-
-  // FR-PROP-110, FR-PROP-111
   it('wraps reference chips cleanly on 390px mobile and keeps type column clear of chevron', async () => {
     await page.viewport(390, 844)
     const { unmount } = render(PagePropertiesHarness, {
@@ -451,9 +434,9 @@ describe('Property table', () => {
     if (!typeCell || !chevron) throw new Error('missing type cell or chevron')
 
     expect(typeCell.getBoundingClientRect().width).toBeGreaterThanOrEqual(77)
-    expect(Number.parseFloat(getComputedStyle(typeSelect).paddingRight)).toBeGreaterThanOrEqual(
-      20,
-    )
+    expect(
+      Number.parseFloat(getComputedStyle(typeSelect).paddingRight),
+    ).toBeGreaterThanOrEqual(20)
 
     const display = document.querySelector<HTMLElement>(
       'tr[data-property-row="Related pages"] .property-display',
@@ -468,15 +451,11 @@ describe('Property table', () => {
     expect(chip.getBoundingClientRect().right).toBeLessThanOrEqual(
       display.getBoundingClientRect().right + 1,
     )
-
-    // FR-PROP-111: trailing action cell stays static so tr:focus-visible has no inner seam.
     const actionCell = document.querySelector<HTMLElement>(
       'tr[data-property-row="Related pages"] td:last-child',
     )
     expect(actionCell).not.toBeNull()
     expect(getComputedStyle(actionCell as Element).position).toBe('static')
-
-    // FR-PROP-110: reference picker search input keeps border-box sizing & inset focus ring.
     await userEvent.selectOptions(typeSelect, 'reference')
     await userEvent.click(
       screen.getByRole('button', { name: 'Reference target' }),
@@ -498,7 +477,6 @@ describe('Property table arrow keys', () => {
   const onarrow = (from: HTMLElement, direction: -1 | 1) =>
     moveFromPageHeader(sections, from, direction)
 
-  /** The page around the table: its title above and its first block below. */
   function renderPage(options: { canWrite?: boolean } = {}) {
     const title = render(PageTitle, {
       value: 'Plan',
@@ -539,8 +517,6 @@ describe('Property table arrow keys', () => {
       },
     }
   }
-
-  // FR-SECTION-108, FR-PROP-072, FR-PROP-073, FR-PROP-074
   it('walks from the title through each row into the first block and back', async () => {
     await page.viewport(1024, 768)
     const { title, rows, editor, cleanup } = renderPage()
@@ -549,19 +525,16 @@ describe('Property table arrow keys', () => {
       'Status',
       'Owner',
     ])
-    // A row is an arrow-key stop, not a Tab stop.
     expect(rows[0]?.tabIndex).toBe(-1)
 
     await userEvent.click(title)
     await userEvent.keyboard('{ArrowDown}')
     expect(document.activeElement).toBe(rows[0])
-    // The row the keys moved to is marked whole (FR-PROP-074).
     expect(rows[0]?.matches(':focus-visible')).toBe(true)
     expect(getComputedStyle(rows[0] as Element).outlineStyle).toBe('solid')
 
     await userEvent.keyboard('{ArrowDown}')
     expect(document.activeElement).toBe(rows[1])
-    // A writer's last row is the new-property name field.
     await userEvent.keyboard('{ArrowDown}')
     expect(document.activeElement).toBe(newName)
     await userEvent.keyboard('{ArrowDown}')
@@ -574,21 +547,16 @@ describe('Property table arrow keys', () => {
     expect(document.activeElement).toBe(rows[0])
     await userEvent.keyboard('{ArrowUp}')
     expect(document.activeElement).toBe(title)
-
-    // A modifier leaves the key to the field.
     await userEvent.keyboard('{Shift>}{ArrowDown}{/Shift}')
     expect(document.activeElement).toBe(title)
     cleanup()
   })
-
-  // FR-PROP-075, FR-PROP-076, FR-PROP-020
   it('opens a focused row with Enter and keeps the arrow keys in its fields', async () => {
     await page.viewport(1024, 768)
     const { title, rows, cleanup } = renderPage()
 
     await userEvent.click(title)
     await userEvent.keyboard('{ArrowDown}')
-    // A row names its shortcut, and Enter with a modifier opens nothing.
     expect(rows[0]?.getAttribute('aria-keyshortcuts')).toBe('Enter')
     await userEvent.keyboard('{Control>}{Enter}{/Control}')
     expect(document.activeElement).toBe(rows[0])
@@ -599,21 +567,14 @@ describe('Property table arrow keys', () => {
       '[data-property-editor="Status"] input',
     )
     await expect.poll(() => document.activeElement).toBe(value)
-
-    // The open row's fields keep their own arrow keys.
     await userEvent.keyboard('{ArrowDown}')
     expect(document.activeElement).toBe(value)
     await userEvent.keyboard('{ArrowUp}')
     expect(document.activeElement).toBe(value)
-
-    // FR-PROP-079: a press on the row's blank space keeps focus in the row,
-    // so the page does not take it as leaving the row.
     const typeCell = rows[0]?.querySelector('td:nth-child(2)') as HTMLElement
     await userEvent.click(typeCell, { position: { x: 2, y: 2 } })
     expect(rows[0]?.contains(document.activeElement)).toBe(true)
     value?.focus()
-
-    // Escape closes the row onto its edit control, which counts as the row.
     await userEvent.keyboard('{Escape}')
     await expect
       .poll(() => document.activeElement)
@@ -622,14 +583,10 @@ describe('Property table arrow keys', () => {
     expect(document.activeElement).toBe(rows[1])
     cleanup()
   })
-
-  // FR-PROP-077
   it('moves on from the value field and checkbox of the new-property row', async () => {
     await page.viewport(1024, 768)
     const { rows, editor, cleanup } = renderPage()
     const type = screen.getByLabelText('New property type')
-
-    // A text value moves as the name does, once nothing is selected in it.
     const text = screen.getByRole('textbox', { name: 'New property value' })
     await userEvent.type(text, 'draft')
     ;(text as HTMLInputElement).setSelectionRange(0, 5)
@@ -642,33 +599,26 @@ describe('Property table arrow keys', () => {
     screen.getByRole('textbox', { name: 'New property value' }).focus()
     await userEvent.keyboard('{ArrowDown}')
     expect(document.activeElement).toBe(editor)
-
-    // So does the boolean checkbox, which has no use for the arrows.
     await userEvent.selectOptions(type, 'boolean')
-    const checkbox = screen.getByRole('checkbox', { name: 'New property value' })
+    const checkbox = screen.getByRole('checkbox', {
+      name: 'New property value',
+    })
     checkbox.focus()
     await userEvent.keyboard('{ArrowUp}')
     expect(document.activeElement).toBe(rows[1])
     checkbox.focus()
     await userEvent.keyboard('{ArrowDown}')
     expect(document.activeElement).toBe(editor)
-
-    // A date field steps its value with the arrows, and keeps them.
     await userEvent.selectOptions(type, 'date')
     const date = screen.getByLabelText('New property value')
     date.focus()
     await userEvent.keyboard('{ArrowUp}')
     expect(document.activeElement).toBe(date)
-
-    // The type select keeps them too; customizable base-select opens its
-    // picker and moves focus to the selected <option> inside the <select>.
     type.focus()
     await userEvent.keyboard('{ArrowUp}')
     expect(type.contains(document.activeElement)).toBe(true)
     cleanup()
   })
-
-  // FR-PROP-073, FR-PROP-075
   it('takes a reader from the last property row into the first block', async () => {
     await page.viewport(1024, 768)
     const { title, rows, editor, cleanup } = renderPage({ canWrite: false })
@@ -677,7 +627,6 @@ describe('Property table arrow keys', () => {
     await userEvent.click(title)
     await userEvent.keyboard('{ArrowDown}{ArrowDown}')
     expect(document.activeElement).toBe(rows[1])
-    // Enter opens nothing for a reader.
     await userEvent.keyboard('{Enter}')
     expect(document.activeElement).toBe(rows[1])
     expect(document.querySelector('[data-property-editor]')).toBeNull()

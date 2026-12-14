@@ -1,6 +1,3 @@
-//! Plain text, mentions, and references read from the tree, and the
-//! editor's `ProseMirror` JSON both ways (DR-0068 (a), (b), (g)).
-
 use planrs_richtext::{
     Attrs, Limits, Node, Parsed, PmError, Reference, conform, from_pm_json, from_pm_json_str,
     literal, mentions, names_json, parse, plain_text, references, serialize, to_pm_json,
@@ -19,7 +16,6 @@ fn tree(inner: &str) -> Vec<Node> {
 
 #[test]
 fn plain_text_breaks_lines_between_blocks_and_at_br() {
-    // FR-COLLAB-045
     assert_eq!(
         plain_text(&tree("<p>a<b>b</b></p><p>c<br/>d</p>")),
         "ab\nc\nd"
@@ -52,11 +48,6 @@ fn atoms_read_as_what_they_show() {
 
 #[test]
 fn every_element_of_kind_inline_or_atom_reads_as_text() {
-    // The plain-text reader names each element of kind inline or atom (a
-    // mention shows `@` before its label): one the vocabulary gains without
-    // a reading there would read as nothing, as an unlisted element that
-    // holds nothing does. Each, its attributes of their type, also stays
-    // itself through conform.
     let names = names_json();
     let elements = names["elements"].as_object().expect("elements");
     let paragraph = |name: &str, attrs: Attrs| {
@@ -94,15 +85,12 @@ fn every_element_of_kind_inline_or_atom_reads_as_text() {
 
 #[test]
 fn unknown_content_reads_as_its_text() {
-    // FR-COLLAB-063: an unknown element is its text; an unknown attribute
-    // or mark is ignored.
     assert_eq!(
         plain_text(&tree(
             r#"<p future="1">a<aside>b<br/>c</aside><_-sup>2</_-sup></p><figure><p>x</p><p>y</p></figure><figure/>"#
         )),
         "ab\nc2\nx\ny"
     );
-    // Text between blocks reads as a paragraph of its own.
     assert_eq!(
         plain_text(&tree("stray<b>bold</b><p>p</p>")),
         "straybold\np"
@@ -111,7 +99,6 @@ fn unknown_content_reads_as_its_text() {
 
 #[test]
 fn mentions_are_member_ids_never_labels() {
-    // FR-COLLAB-045
     let nodes = tree(concat!(
         r#"<p><mention label="Ann" user="u1"/> and <mention label="Bob" user="u2"/></p>"#,
         r#"<ul><li><p><mention label="Ann again" user="u1"/></p></li></ul>"#,
@@ -126,7 +113,6 @@ fn mentions_are_member_ids_never_labels() {
 
 #[test]
 fn references_carry_page_block_and_property() {
-    // FR-COLLAB-045
     let nodes = tree(concat!(
         r#"<p><ref doc="d1" label="Page"/><ref doc="d1" label="Again"/></p>"#,
         r#"<h level="1"><ref doc="d2" label="S" section="s1"/></h>"#,
@@ -170,9 +156,6 @@ fn reference(property: Option<&str>, path: Option<&str>) -> Reference {
 
 #[test]
 fn references_carry_each_distinct_path_once() {
-    // FR-COLLAB-077: two refs to two keys of one property are two
-    // references, two to one key are one, and the whole property is a
-    // third.
     let nodes = tree(concat!(
         r#"<p><ref doc="d" label="A" path="/a" property="p1"/>"#,
         r#"<ref doc="d" label="B" path="/b" property="p1"/>"#,
@@ -193,8 +176,6 @@ fn references_carry_each_distinct_path_once() {
 
 #[test]
 fn a_path_is_read_only_beside_a_property() {
-    // FR-COLLAB-078: a `path` without a `property` is ignored; the `ref`
-    // reads as a reference to its page or block.
     let nodes = tree(concat!(
         r#"<p><ref doc="d" label="Page" path="/a"/>"#,
         r#"<ref doc="d" label="Page again"/></p>"#,
@@ -205,8 +186,6 @@ fn a_path_is_read_only_beside_a_property() {
 
 #[test]
 fn a_path_names_dictionary_keys_or_no_value() {
-    // DR-0068 (l): a JSON Pointer of dictionary keys; a malformed one
-    // names no value, and the reference reads as missing.
     let keys = |path: &str| reference(Some("p"), Some(path)).keys();
     let owned = |keys: &[&str]| Some(keys.iter().map(|key| (*key).to_owned()).collect());
     assert_eq!(reference(Some("p"), None).keys(), Some(vec![]));
@@ -215,8 +194,6 @@ fn a_path_names_dictionary_keys_or_no_value() {
     assert_eq!(keys("/a~1b/~0~01"), owned(&["a/b", "~~1"]));
     assert_eq!(keys("/"), owned(&[""]));
     assert_eq!(keys("//"), owned(&["", ""]));
-    // Malformed: no leading `/`, a `~` not followed by `0` or `1` (a `~i`
-    // segment included), a `~` at the end, more than 32 segments.
     for malformed in ["a", "a/b", "/~2", "/~i", "/a/~i/b", "/a~", "~0"] {
         assert_eq!(keys(malformed), None, "{malformed}");
     }
@@ -227,9 +204,6 @@ fn a_path_names_dictionary_keys_or_no_value() {
 
 #[test]
 fn a_path_is_stored_as_written_and_spelled_in_every_form() {
-    // FR-COLLAB-069: `path` is an optional string attribute of `ref`, an
-    // empty one absent; it is canonical, spelled in the XML, and carried by
-    // ProseMirror JSON and the stored shape both ways.
     let xml = r#"<rich-text v="1"><p><ref doc="d" label="L" path="/a~1b/c" property="p"/></p></rich-text>"#;
     let nodes = tree(r#"<p><ref property="p" path="/a~1b/c" doc="d" label="L"/></p>"#);
     assert_eq!(serialize(&nodes), xml);
@@ -254,8 +228,6 @@ fn a_path_is_stored_as_written_and_spelled_in_every_form() {
         } })
     );
     assert_eq!(planrs_richtext::from_stored_json(&stored), Ok(nodes));
-    // A malformed path is stored as written: it reads as missing, not as
-    // another path.
     let malformed = tree(r#"<p><ref doc="d" label="" path="a~2" property="p"/></p>"#);
     assert_eq!(
         references(&malformed),
@@ -265,7 +237,6 @@ fn a_path_is_stored_as_written_and_spelled_in_every_form() {
         &malformed,
         planrs_richtext::Scope::Value
     ));
-    // An empty path is absent: not stored, spelled, or given to the editor.
     let empty = tree(r#"<p><ref doc="d" label="" path="" property="p"/></p>"#);
     assert_eq!(
         serialize(&empty),
@@ -316,14 +287,12 @@ fn pm_json_uses_the_format_names_and_declares_every_attribute() {
             { "type": "hr" },
         ] })
     );
-    // Both ways: the JSON reads back as the tree.
     assert_eq!(from_pm_json(&to_pm_json(&nodes), Limits::BODY), Ok(nodes));
     assert_eq!(to_pm_json(&[]), json!({ "type": "doc" }));
 }
 
 #[test]
 fn pm_json_of_unknown_content_is_what_it_reads_as() {
-    // FR-COLLAB-063, FR-COLLAB-064: the editor gets JSON its schema reads.
     let nodes = tree(
         r#"<p future="1">a<aside>b</aside><_-sup>2</_-sup></p><h level="two">t</h><figure><p>x</p></figure>"#,
     );
@@ -339,9 +308,6 @@ fn pm_json_of_unknown_content_is_what_it_reads_as() {
 
 #[test]
 fn a_pm_value_nested_too_deep_reads_as_no_mark_or_no_attribute() {
-    // DR-0068 (b): inside the text bound, a mark's attributes or an
-    // attribute's value nested past 127 levels read as the stored shape
-    // reads them: no mark, an absent attribute; at 127 they are kept.
     let nested = |depth: usize| {
         let mut value = json!([]);
         for _ in 1..depth {
@@ -370,7 +336,6 @@ fn a_pm_value_nested_too_deep_reads_as_no_mark_or_no_attribute() {
 
 #[test]
 fn pm_json_input_keeps_unknown_content_until_conformed() {
-    // FR-COLLAB-052: read as written; conform drops it before a write.
     let json = json!({ "type": "doc", "content": [
         { "type": "paragraph", "content": [{ "type": "text", "text": "old name" }] },
         { "type": "p", "attrs": { "align": null, "textAlign": "left" }, "content": [
@@ -420,7 +385,6 @@ fn malformed_pm_json_is_refused() {
     assert_eq!(from_pm_json_str("{", Limits::BODY), Err(PmError::Malformed));
     let big = format!("\"{}\"", "x".repeat(planrs_richtext::MAX_FIELD_BYTES));
     assert_eq!(from_pm_json_str(&big, Limits::BODY), Err(PmError::TooLarge));
-    // Deeper than a stored tree may nest.
     let mut deep = json!({ "type": "p" });
     for _ in 0..120 {
         deep = json!({ "type": "quote", "content": [deep] });

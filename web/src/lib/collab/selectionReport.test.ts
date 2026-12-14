@@ -5,14 +5,11 @@ import {
   registerSelectionBlockSerializer,
 } from './selectionReport'
 
-/*
- * Requirements: the app builds one ordered report. Registered editors
- * contribute their own block parts, plain holders are serialized here, parts
- * are ordered by stable block identity rather than page-wide offsets, and a
- * report with nothing selectable is not published.
- */
-
-function textPart(block: string, anchor: number, head: number): AwarenessSelectionPart {
+function textPart(
+  block: string,
+  anchor: number,
+  head: number,
+): AwarenessSelectionPart {
   return {
     block,
     kind: 'text',
@@ -99,8 +96,6 @@ describe('buildSelectionReport', () => {
       unregister()
     }
   })
-
-  // FR-PRESENCE-012
   it('does not select a leading reference for a caret at the holder start', () => {
     const holder = document.createElement('div')
     holder.dataset.selectionKey = 'section-1'
@@ -151,8 +146,6 @@ describe('buildSelectionReport', () => {
     selection?.addRange(range)
 
     const parts = buildSelectionReport(selection)?.parts ?? []
-
-    // FR-PRESENCE-010, FR-PRESENCE-013
     expect(parts.map((part) => part.block)).toEqual([
       'section-1',
       'checklist:item-2',
@@ -160,15 +153,12 @@ describe('buildSelectionReport', () => {
       'section-2',
     ])
     expect(parts[0]).toMatchObject({ kind: 'text', anchor: 2, head: 10 })
-    // FR-PRESENCE-012
     expect(parts[2]).toMatchObject({
       kind: 'opaque',
       reference: { kind: 'document', index: 0 },
     })
     expect(JSON.stringify(parts)).not.toContain('Secret label')
   })
-
-  // FR-PRESENCE-013
   it('keeps a cross-block bridge range while a cell input keeps focus', () => {
     const page = document.createElement('div')
     page.innerHTML =
@@ -226,11 +216,13 @@ describe('buildSelectionReport', () => {
       serialize: () => [textPart('section-1', 0, 1)],
     })
     unregister()
-    expect(buildSelectionReport(window.getSelection())?.parts[0]).toMatchObject({
-      block: 'section-1',
-      kind: 'text',
-      anchor: 0,
-      head: 5,
-    })
+    expect(buildSelectionReport(window.getSelection())?.parts[0]).toMatchObject(
+      {
+        block: 'section-1',
+        kind: 'text',
+        anchor: 0,
+        head: 5,
+      },
+    )
   })
 })

@@ -1,9 +1,4 @@
-//! Semantic version parsing and comparison for theme store update checks
-//! (DR-0105, `FR-THEME-012`, `FR-THEME-015`).
-
 use std::cmp::Ordering;
-
-/// A parsed `MAJOR.MINOR.PATCH[-prerelease][+build]` version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SemVer {
     pub major: u64,
@@ -11,8 +6,6 @@ pub struct SemVer {
     pub patch: u64,
     pub pre: Vec<PreIdent>,
 }
-
-/// One dot-separated pre-release identifier (`SemVer` 2.0.0 §11).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreIdent {
     Numeric(u64),
@@ -58,7 +51,6 @@ impl PartialOrd for SemVer {
 }
 
 impl SemVer {
-    /// Parses a strict `SemVer` 2.0.0 string (`MAJOR.MINOR.PATCH[-pre][+build]`).
     pub fn parse(text: &str) -> Option<Self> {
         let trimmed = text.trim();
         if trimmed.is_empty() || trimmed.len() > 128 {
@@ -125,9 +117,6 @@ impl SemVer {
         })
     }
 }
-
-/// Compares two theme version strings by `SemVer` 2.0.0 when both parse,
-/// falling back to lexicographical order otherwise.
 #[must_use]
 pub fn compare_versions(left: &str, right: &str) -> Ordering {
     match (SemVer::parse(left), SemVer::parse(right)) {
@@ -135,8 +124,6 @@ pub fn compare_versions(left: &str, right: &str) -> Ordering {
         _ => left.cmp(right),
     }
 }
-
-/// Whether `candidate` is strictly newer than `current` (`FR-THEME-012`).
 #[must_use]
 pub fn is_newer_version(current: &str, candidate: &str) -> bool {
     if current == candidate {
@@ -147,8 +134,6 @@ pub fn is_newer_version(current: &str, candidate: &str) -> bool {
         _ => false,
     }
 }
-
-/// Whether `candidate` is a `SemVer` major version increase over `current`.
 #[must_use]
 pub fn is_major_bump(current: &str, candidate: &str) -> bool {
     match (SemVer::parse(current), SemVer::parse(candidate)) {
@@ -156,8 +141,6 @@ pub fn is_major_bump(current: &str, candidate: &str) -> bool {
         _ => false,
     }
 }
-
-/// Whether `candidate` is older than `current`.
 #[must_use]
 pub fn is_downgrade(current: &str, candidate: &str) -> bool {
     match (SemVer::parse(current), SemVer::parse(candidate)) {

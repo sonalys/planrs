@@ -69,11 +69,7 @@ function readStoredPreference(): ThemePreference {
   try {
     const stored = parseExplicitTheme(localStorage.getItem(STORAGE_KEY))
     if (stored) return stored
-  } catch {
-    // Fall through to any signed-out reload carry-over parameter.
-  }
-  // FR-SESSION-009: a sign-out reload may carry the explicit color scheme in
-  // the URL past `Clear-Site-Data: "storage"`.
+  } catch {}
   if (typeof location !== 'undefined') {
     const params = new URLSearchParams(location.search)
     if (params.has('signed_out')) {
@@ -91,9 +87,7 @@ function writeStoredJson(key: string, value: unknown): void {
     } else {
       localStorage.setItem(key, JSON.stringify(value))
     }
-  } catch {
-    // Blocked or full storage must not break live theme rendering.
-  }
+  } catch {}
 }
 
 function applyColorSchemeMeta(
@@ -161,12 +155,12 @@ function applyThemeStylesheet(css: string): void {
       document.getElementById(RUNTIME_STYLE_ID)?.remove()
       notifyThemeChanged()
       return
-    } catch {
-      // Fall back to <style> element if adoptedStyleSheets is restricted.
-    }
+    } catch {}
   }
 
-  let style = document.getElementById(RUNTIME_STYLE_ID) as HTMLStyleElement | null
+  let style = document.getElementById(
+    RUNTIME_STYLE_ID,
+  ) as HTMLStyleElement | null
   if (!css) {
     style?.remove()
     notifyThemeChanged()
@@ -234,7 +228,6 @@ function writeBootCache(
 
   let encoded = encodeBoth(manifest)
   if (encoded.length > MAX_BOOT_CSS_BYTES) {
-    // Strip large inline wallpaper first so theme colors/glass still boot FOUC-free.
     const withoutWallpaper = stripWallpaperFromManifest(manifest)
     encoded = encodeBoth(withoutWallpaper)
     if (encoded.length > MAX_BOOT_CSS_BYTES) {
@@ -256,9 +249,7 @@ function writeBootCache(
 
   try {
     localStorage.setItem(THEME_BOOT_STORAGE_KEY, encoded)
-  } catch {
-    // Ignore quota or storage security errors.
-  }
+  } catch {}
 }
 
 const initialPreference = readStoredPreference()
@@ -303,10 +294,7 @@ function resolvePersistedActive(): {
     }
   }
 
-  if (
-    appearance.theme_selection === 'custom' &&
-    appearance.custom_theme
-  ) {
+  if (appearance.theme_selection === 'custom' && appearance.custom_theme) {
     return {
       key: 'custom',
       name: appearance.custom_theme.name || 'Custom Theme',
@@ -319,9 +307,7 @@ function resolvePersistedActive(): {
     appearance.theme_selection === 'installed' &&
     appearance.theme_installation_id
   ) {
-    const match = catalog.find(
-      (t) => t.id === appearance.theme_installation_id,
-    )
+    const match = catalog.find((t) => t.id === appearance.theme_installation_id)
     if (match) {
       return {
         key: match.id,
@@ -330,7 +316,6 @@ function resolvePersistedActive(): {
         options: appearance.theme_options[match.id] ?? {},
       }
     }
-    // Fall back to workspace default if selected theme was disabled/removed.
     if (workspaceDefaultId) {
       const wsDefault = catalog.find((t) => t.id === workspaceDefaultId)
       if (wsDefault) {
@@ -407,7 +392,11 @@ function applyActiveTheme(): void {
     manifest.schemes === 'light' || manifest.schemes === 'dark'
       ? manifest.schemes
       : schemeOverride
-  const compiled = compileThemeCss(manifest, lockedScheme ?? userScheme, options)
+  const compiled = compileThemeCss(
+    manifest,
+    lockedScheme ?? userScheme,
+    options,
+  )
   applyThemeStylesheet(compiled.css)
   applyColorSchemeMeta(preference, lockedScheme)
   applyThemeColorMeta(compiled.themeColor)
@@ -417,8 +406,6 @@ function applyActiveTheme(): void {
 }
 
 function handleSystemThemeChange(event: MediaQueryListEvent): void {
-  // FR-ASSISTIVE-016: never clear a stored explicit override when the OS theme
-  // changes to match it; only update the observed system preference.
   systemTheme = event.matches ? 'dark' : 'light'
   applyActiveTheme()
 }
@@ -453,9 +440,7 @@ let themeSyncChannel: BroadcastChannel | null = null
 function broadcastAppearance(next: UserAppearance): void {
   try {
     themeSyncChannel?.postMessage({ type: 'appearance', appearance: next })
-  } catch {
-    // Cross-tab sync is advisory; ignore closed or unavailable channels.
-  }
+  } catch {}
 }
 
 function handleThemeSyncMessage(event: MessageEvent<unknown>): void {
@@ -474,9 +459,7 @@ function handleStorage(event: StorageEvent): void {
   if (event.storageArea) {
     try {
       if (event.storageArea !== localStorage) return
-    } catch {
-      // Blocked storage access must not prevent syncing from the event payload.
-    }
+    } catch {}
   }
   if (event.key !== null && event.key !== STORAGE_KEY) return
   const next =
@@ -487,10 +470,6 @@ function handleStorage(event: StorageEvent): void {
   applyActiveTheme()
 }
 
-/**
- * Reactive theme preference & runtime state (FR-ASSISTIVE-016, FR-THEME-005,
- * FR-THEME-020–022).
- */
 export const themeState = {
   get preference(): ThemePreference {
     return preference
@@ -503,7 +482,10 @@ export const themeState = {
   },
   get effectiveScheme(): ThemeScheme {
     const { manifest, schemeOverride } = getEffectiveManifestAndOptions()
-    return resolveEffectiveScheme(manifest, schemeOverride ?? resolvedUserScheme())
+    return resolveEffectiveScheme(
+      manifest,
+      schemeOverride ?? resolvedUserScheme(),
+    )
   },
   get schemeLocked(): ThemeScheme | null {
     const { manifest } = getEffectiveManifestAndOptions()
@@ -556,11 +538,6 @@ export const themeState = {
   },
 }
 
-/**
- * Update the active device color-scheme preference (`System` / `Light` / `Dark`),
- * persist explicit Light/Dark overrides (or remove the key for System), and sync
- * `<meta name="color-scheme">` and any active theme variant.
- */
 export function setThemePreference(next: ThemePreference): void {
   preference = next
   try {
@@ -569,36 +546,22 @@ export function setThemePreference(next: ThemePreference): void {
     } else {
       localStorage.setItem(STORAGE_KEY, next)
     }
-  } catch {
-    // Blocked site data must not prevent updating the live page theme.
-  }
+  } catch {}
   applyActiveTheme()
 }
 
-/**
- * Two-state theme toggle for space-constrained surfaces without a Settings
- * panel (FR-SIDEBAR-085).
- */
 export function toggleThemePreference(): void {
   const target: ResolvedTheme =
     themeState.resolved === 'dark' ? 'light' : 'dark'
   setThemePreference(target === themeState.systemTheme ? 'system' : target)
 }
 
-/**
- * Re-read storage and the OS color-scheme query and sync `<meta name="color-scheme">`.
- * Primarily used by tests after resetting `localStorage` or stubbing `matchMedia`.
- */
 export function syncThemeFromStorage(): void {
   preference = readStoredPreference()
   attachMediaQuery()
   applyActiveTheme()
 }
 
-/**
- * Applies a server-confirmed appearance after background outbox replay
- * (`FR-REL-044`, `FR-THEME-023`).
- */
 export function applySyncedAppearance(saved: UserAppearance): void {
   if (!signedInContext) return
   appearance = saved
@@ -607,10 +570,6 @@ export function applySyncedAppearance(saved: UserAppearance): void {
   broadcastAppearance(saved)
 }
 
-/**
- * Surfaces a permanent refusal when replaying a queued offline appearance
- * edit (`FR-REL-044`).
- */
 export function handleAppearanceSyncRejected(error: unknown): void {
   if (!signedInContext) return
   appearanceError =
@@ -619,12 +578,9 @@ export function handleAppearanceSyncRejected(error: unknown): void {
       : String(error)
 }
 
-/**
- * Loads the enabled workspace theme catalog and (when signed in) the user's
- * synced appearance preferences through `WorkspaceClient` (`FR-THEME-020`,
- * `FR-THEME-021`, `FR-THEME-023`, `FR-REL-044`).
- */
-export async function loadThemes(options: { signedIn: boolean }): Promise<void> {
+export async function loadThemes(options: {
+  signedIn: boolean
+}): Promise<void> {
   const generation = ++loadGeneration
   signedInContext = options.signedIn
   if (!options.signedIn) {
@@ -655,16 +611,13 @@ export async function loadThemes(options: { signedIn: boolean }): Promise<void> 
   }
 }
 
-/** Refreshes the theme catalog after an admin installs, updates, or removes a theme. */
 export async function refreshThemeCatalog(): Promise<void> {
   try {
     const freshCatalog = await workspace.themeCatalog()
     catalog = freshCatalog.themes
     workspaceDefaultId = freshCatalog.workspace_default_id
     applyActiveTheme()
-  } catch {
-    // Keep existing catalog when unavailable.
-  }
+  } catch {}
 }
 
 async function persistAppearance(
@@ -709,7 +662,6 @@ async function persistAppearance(
   }
 }
 
-/** Activates Default, an enabled installed theme, or the user's personal custom theme. */
 export function selectTheme(
   selection: ThemeSelection,
   installationId: string | null = null,
@@ -726,7 +678,6 @@ export function selectTheme(
   })
 }
 
-/** Updates one declarative option value for a theme key and applies immediately. */
 export function setThemeOption(
   themeKey: string,
   optionKey: string,
@@ -747,7 +698,6 @@ export function setThemeOption(
   return persistAppearance(next, { theme_options: nextOptions })
 }
 
-/** Resets all saved declarative option overrides for `themeKey`. */
 export function resetThemeOptions(themeKey: string): Promise<string | null> {
   previewOverride = null
   const nextOptions = { ...appearance.theme_options }
@@ -759,7 +709,6 @@ export function resetThemeOptions(themeKey: string): Promise<string | null> {
   return persistAppearance(next, { theme_options: nextOptions })
 }
 
-/** Saves (and optionally activates) the user's personal custom theme (`FR-THEME-021`, `031`). */
 export function saveCustomTheme(
   manifest: ThemeManifest,
   activate = true,
@@ -778,7 +727,6 @@ export function saveCustomTheme(
   })
 }
 
-/** Deletes the user's personal custom theme, returning to Default if active. */
 export function deleteCustomTheme(): Promise<string | null> {
   clearThemePreview()
   const wasCustom = appearance.theme_selection === 'custom'
@@ -795,10 +743,6 @@ export function deleteCustomTheme(): Promise<string | null> {
   })
 }
 
-/**
- * Temporarily previews a theme manifest (e.g. while browsing the Theme Store
- * or editing in Theme Studio) without persisting to storage or server.
- */
 export function setThemePreview(
   manifest: ThemeManifest | null,
   options: ThemeOptionValues = {},
@@ -814,14 +758,12 @@ export function setThemePreview(
   applyActiveTheme()
 }
 
-/** Ends any temporary live preview and restores the user's saved theme. */
 export function clearThemePreview(): void {
   if (!previewOverride) return
   previewOverride = null
   applyActiveTheme()
 }
 
-/** Clears account-scoped theme state in memory and pre-paint cache on sign-out (`FR-SESSION-009`). */
 export function resetThemeStateForSignOut(): void {
   loadGeneration += 1
   saveGeneration += 1
@@ -839,9 +781,10 @@ export function resetThemeStateForSignOut(): void {
 
 if (typeof window !== 'undefined') {
   attachMediaQuery()
-  // Preserve pre-paint `#planrs-theme-boot` and `planrs:theme-boot` cache
-  // until `loadThemes()` hydrates so reloads remain zero-FOUC (FR-THEME-022).
-  if (typeof document === 'undefined' || !document.getElementById(BOOT_STYLE_ID)) {
+  if (
+    typeof document === 'undefined' ||
+    !document.getElementById(BOOT_STYLE_ID)
+  ) {
     applyColorSchemeMeta(initialPreference, null)
   }
   window.addEventListener('storage', handleStorage)

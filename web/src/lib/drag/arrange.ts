@@ -1,4 +1,3 @@
-/** Return the section selection direction for a plain arrow key. */
 export function arrangeSelectionOffset(event: KeyboardEvent): -1 | 1 | null {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
     return null
@@ -8,7 +7,6 @@ export function arrangeSelectionOffset(event: KeyboardEvent): -1 | 1 | null {
   return null
 }
 
-/** Return the section reorder direction for Alt+Arrow. */
 export function arrangeMoveOffset(event: KeyboardEvent): -1 | 1 | null {
   if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
     return null
@@ -18,7 +16,6 @@ export function arrangeMoveOffset(event: KeyboardEvent): -1 | 1 | null {
   return null
 }
 
-/** Pick the drop slot whose center is nearest to `y`, ignoring X entirely. */
 export function nearestDropCenter(
   centers: readonly number[],
   y: number,
@@ -42,11 +39,6 @@ export interface RowDropBounds<T> {
   height: number
 }
 
-/**
- * Pick the row a vertical position points at, before or after its midpoint.
- * Horizontal position never matters, so a drop works over any column, gutter,
- * or surrounding empty space.
- */
 export function rowDropTargetAtY<T>(
   rows: readonly RowDropBounds<T>[],
   y: number,
@@ -71,10 +63,6 @@ export interface SectionGroupMove {
   insertAt: number
 }
 
-/**
- * Plan moving the selected sections to `dropIndex`, preserving their current
- * order. Returns null when the page order would not change.
- */
 export function planSectionGroupMove(
   order: readonly string[],
   selected: readonly string[],
@@ -97,7 +85,6 @@ export function planSectionGroupMove(
   return { keys, insertAt }
 }
 
-/** Choose the insertion index for a section drop at the pointer's height. */
 export function pageSectionDropIndexAt(
   event: DragEvent,
   index: number,

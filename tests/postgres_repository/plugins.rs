@@ -1,6 +1,3 @@
-//! Plugin installation, storage quota, log trimming, and artifact GC tests
-//! (DR-0072).
-
 use std::collections::BTreeMap;
 
 use chrono::Utc;
@@ -9,15 +6,10 @@ use serde_json::json;
 use sqlx::Row;
 
 use super::harness::{Database, with_database};
-
-/// The test plugin, packed (`make plugins`).
 const PLUGIN_FIXTURE: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/plugins/fixture/dist/fixture.wasm"
 ));
-
-/// Keeps the test plugin's file and installs it with display `name`, with a
-/// store of `storage_bytes` at most.
 async fn plugin_installation(
     database: &Database,
     name: &str,
@@ -81,10 +73,6 @@ fn stored_bytes(key: &str, size: usize) -> planrs::ports::plugins::StorageChange
         removed: Vec::new(),
     }
 }
-
-// FR-PLUGIN-056, FR-PLUGIN-057, FR-PLUGIN-058: two calls' writes that each
-// fit but not together: the quota is checked again in the transaction that
-// writes, so one is kept and the other refused whole.
 #[tokio::test]
 async fn plugin_store_writes_check_the_quota_again_when_they_commit() {
     with_database(|database| async move {
@@ -133,9 +121,6 @@ async fn plugin_store_writes_check_the_quota_again_when_they_commit() {
     })
     .await;
 }
-
-// FR-PLUGIN-062, FR-PLUGIN-064: lines older than the retention go, and an
-// installation keeps only its newest; a page is oldest first.
 #[tokio::test]
 async fn plugin_logs_are_trimmed_by_age_and_by_count() {
     with_database(|database| async move {
@@ -191,8 +176,6 @@ async fn plugin_logs_are_trimmed_by_age_and_by_count() {
             .await
             .unwrap();
         assert_eq!(messages(&errors), ["line 3", "line 5"]);
-
-        // The first three are eight days old.
         sqlx::query(
             "UPDATE plugin_logs SET at = now() - interval '8 days' \
              WHERE installation_id = $1 AND id <= $2",
@@ -223,12 +206,6 @@ async fn plugin_logs_are_trimmed_by_age_and_by_count() {
     })
     .await;
 }
-
-// FR-PLUGIN-005, FR-PLUGIN-017, FR-PLUGIN-018, FR-PLUGIN-101, FR-PLUGIN-102:
-// multiple installations may share a display name; renaming keeps id and
-// revision unchanged; runtime changes raise the revision; removing an
-// installation removes its secrets, store, and log; a file nothing uses is
-// deleted, and an index removed keeps what was installed from it.
 #[tokio::test]
 async fn plugin_installations_cascade_and_unused_files_are_deleted() {
     with_database(|database| async move {
@@ -256,7 +233,6 @@ async fn plugin_installations_cascade_and_unused_files_are_deleted() {
             .execute(&database.pool)
             .await
             .unwrap();
-        // Multiple installations may share the same human-readable display name (FR-PLUGIN-101).
         let mut duplicate = installation.clone();
         duplicate.id = uuid::Uuid::now_v7();
         repository
@@ -271,8 +247,6 @@ async fn plugin_installations_cascade_and_unused_files_are_deleted() {
             .unwrap()
             .unwrap();
         assert_eq!(installation.index_id, Some(index.id));
-
-        // FR-PLUGIN-102: renaming updates display name without bumping revision.
         let renamed = repository
             .rename_installation(installation.id, "Office Fixture")
             .await
@@ -291,9 +265,6 @@ async fn plugin_installations_cascade_and_unused_files_are_deleted() {
         assert_eq!(saved.revision, installation.revision + 1);
         assert_eq!(saved.settings["level"], 4);
         assert!(saved.secret_keys.is_empty());
-
-        // FR-PLUGIN-084: in-place upgrade updates version/manifest/artifact
-        // while keeping id, display name, and pinned developer public key.
         let mut upgraded_in = saved.clone();
         upgraded_in.version = "0.2.0".to_owned();
         upgraded_in.manifest.plugin.version = "0.2.0".to_owned();
@@ -306,7 +277,6 @@ async fn plugin_installations_cascade_and_unused_files_are_deleted() {
         assert_eq!(upgraded.version, "0.2.0");
         assert_eq!(upgraded.public_key, installation.public_key);
         assert_eq!(upgraded.revision, installation.revision + 2);
-        // Not at a revision it no longer has (FR-PLUGIN-021).
         assert!(
             !repository
                 .turn_off(
@@ -390,9 +360,6 @@ async fn plugin_installations_cascade_and_unused_files_are_deleted() {
     })
     .await;
 }
-
-// FR-PLUGIN-094, FR-PLUGIN-096, FR-PLUGIN-097: cluster-wide single-instance
-// background leases, renewal, expiry takeover, event telemetry, and cascade.
 #[tokio::test]
 async fn plugin_background_leases_enforce_single_owner_and_cascade_on_delete() {
     with_database(|database| async move {
@@ -403,8 +370,6 @@ async fn plugin_background_leases_enforce_single_owner_and_cascade_on_delete() {
         let owner_b = uuid::Uuid::now_v7();
         let now = Utc::now();
         let lease_until = now + chrono::Duration::seconds(30);
-
-        // Node A claims the lease; Node B is rejected while the lease is live.
         assert!(
             repository
                 .claim_background_lease(installation.id, owner_a, now, lease_until)
@@ -434,8 +399,6 @@ async fn plugin_background_leases_enforce_single_owner_and_cascade_on_delete() {
                 .await
                 .unwrap()
         );
-
-        // Record emitted trigger telemetry without bumping installation revision.
         let before_rev = repository
             .revision_and_state(installation.id)
             .await
@@ -462,8 +425,6 @@ async fn plugin_background_leases_enforce_single_owner_and_cascade_on_delete() {
         assert_eq!(state.status, BackgroundStatus::Running);
         assert_eq!(state.events_emitted, 1);
         assert!(state.last_event_at.is_some());
-
-        // After lease expiry, Node B can take over cleanly.
         let after_expiry = lease_until + chrono::Duration::seconds(10);
         assert!(
             repository
@@ -476,7 +437,6 @@ async fn plugin_background_leases_enforce_single_owner_and_cascade_on_delete() {
                 .await
                 .unwrap()
         );
-        // Node A releasing now must not clobber Node B's lease.
         repository
             .release_background_lease(
                 installation.id,
@@ -495,8 +455,6 @@ async fn plugin_background_leases_enforce_single_owner_and_cascade_on_delete() {
             .unwrap();
         assert_eq!(owned_by_b.owner_id, Some(owner_b));
         assert_eq!(owned_by_b.status, BackgroundStatus::Running);
-
-        // Deleting the installation cascades plugin_background_state.
         assert!(
             repository
                 .delete_installation(installation.id)

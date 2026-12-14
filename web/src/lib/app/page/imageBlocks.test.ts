@@ -11,15 +11,12 @@ const image: ImageBlockConfig = {
 }
 
 describe('imageWithLayout', () => {
-  // FR-IMAGE-044: the width is stored in whole pixels.
   it('stores a rounded display width and keeps the rest', () => {
     expect(imageWithLayout(image, { displayWidth: 401.6 })).toEqual({
       ...image,
       displayWidth: 402,
     })
   })
-
-  // FR-IMAGE-047: Original size removes the stored width.
   it('removes the width for the natural size again', () => {
     const sized = { ...image, displayWidth: 300, align: 'right' as const }
     expect(imageWithLayout(sized, { displayWidth: null })).toEqual({
@@ -27,15 +24,11 @@ describe('imageWithLayout', () => {
       align: 'right',
     })
   })
-
-  // FR-IMAGE-046: left is the absence of an alignment.
   it('stores centre and right, and removes the alignment for left', () => {
     const centred = imageWithLayout(image, { align: 'center' })
     expect(centred).toEqual({ ...image, align: 'center' })
     expect(imageWithLayout(centred, { align: 'left' })).toEqual(image)
   })
-
-  // FR-IMAGE-043: no narrower than 48 pixels.
   it('drops a width below the smallest', () => {
     expect(imageWithLayout(image, { displayWidth: 10 })).toEqual(image)
   })

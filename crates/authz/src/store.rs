@@ -10,8 +10,6 @@ use crate::{
     error::{Error, Result},
     types::RelationshipTuple,
 };
-
-/// A parsed relationship tuple.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Tuple {
     pub subject: Subject,
@@ -33,31 +31,11 @@ impl Tuple {
         Ok(Self::new(subject, relation, object))
     }
 }
-
-/// Read access to the relationship tuples.
-///
-/// Implementations only need to answer three simple queries. The engine does
-/// the graph walking itself, which keeps the authorization semantics identical
-/// on every backend.
-///
-/// All returned collections are owned snapshots; callers never hold a borrow
-/// across an await point or a mutable operation.
 pub trait TupleStore: Send + Sync {
-    /// Direct tuples with this object and relation.
     fn tuples_for_object(&self, object_type: &str, object_id: &str, relation: &str) -> Vec<Tuple>;
-
-    /// Every object id of this type that the store knows about. This is the
-    /// candidate universe for list operations; a type with no tuples has no
-    /// accessible objects.
     fn object_ids(&self, object_type: &str) -> Vec<String>;
-
-    /// Every subject reference of this type that the store knows about,
-    /// including usersets (`group:g#member`) and wildcards (`user:*`).
     fn subject_refs(&self, subject_type: &str) -> Vec<String>;
 }
-
-/// Borrowed lookup key for `(object_type, object_id, relation)` maps so reads
-/// avoid allocating three `String`s per lookup.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ObjectRelationKey {
     pub(crate) object_type: String,
@@ -120,11 +98,6 @@ impl Hash for dyn ObjectRelationRef + '_ {
         self.parts().hash(state);
     }
 }
-
-/// An in-memory tuple store.
-///
-/// This is the backend used by tests and by the WebAssembly client. It can also
-/// be filled from a PostgreSQL snapshot with `authz::postgres::load_store`.
 #[derive(Clone, Debug, Default)]
 pub struct MemoryStore {
     by_object: HashMap<ObjectRelationKey, Vec<Tuple>>,
@@ -153,8 +126,6 @@ impl MemoryStore {
         }
         Ok(store)
     }
-
-    /// Insert a tuple. Duplicate tuples are ignored.
     pub fn insert(&mut self, tuple: Tuple) {
         if !self.seen.insert(tuple.clone()) {
             return;
@@ -202,8 +173,6 @@ impl MemoryStore {
     pub fn is_empty(&self) -> bool {
         self.seen.is_empty()
     }
-
-    /// All tuples, in insertion-independent order.
     pub fn tuples(&self) -> Vec<Tuple> {
         let mut tuples: Vec<Tuple> = self.seen.iter().cloned().collect();
         tuples.sort_by(|left, right| {
@@ -219,8 +188,6 @@ impl MemoryStore {
         });
         tuples
     }
-
-    /// Wrap the store in an `Arc` for sharing between requests.
     pub fn shared(self) -> Arc<dyn TupleStore> {
         Arc::new(self)
     }
@@ -265,8 +232,6 @@ impl TupleStore for Arc<dyn TupleStore> {
         self.as_ref().subject_refs(subject_type)
     }
 }
-
-/// Merge candidate strings into a sorted, deduplicated list.
 pub(crate) fn merge_sorted(values: impl IntoIterator<Item = String>) -> Vec<String> {
     let set: BTreeSet<String> = values.into_iter().collect();
     set.into_iter().collect()

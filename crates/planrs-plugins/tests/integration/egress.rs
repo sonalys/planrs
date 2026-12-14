@@ -1,6 +1,3 @@
-//! Where a plugin's requests may go: grants, address rules, and the guarded
-//! transport (FR-PLUGIN-040–043, FR-PLUGIN-045).
-
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -28,8 +25,6 @@ fn grant(scheme: &str, host: &str, port: Option<u16>, allow_private: bool) -> Gr
 fn allowed(url: &str, grants: &[Grant]) -> bool {
     match_grant(&Url::parse(url).unwrap(), grants).is_ok()
 }
-
-// FR-PLUGIN-040
 #[test]
 fn a_request_goes_only_where_a_grant_names_its_scheme_host_and_port() {
     let grants = [grant("https", "api.example.com", None, false)];
@@ -48,7 +43,6 @@ fn a_request_goes_only_where_a_grant_names_its_scheme_host_and_port() {
     ];
     assert!(allowed("https://a.example.com/", &grants));
     assert!(allowed("https://b.a.example.com/", &grants));
-    // FR-PLUGIN-048: `*.example.com` matches both apex domain and subdomains, never lookalikes.
     assert!(allowed("https://example.com/", &grants));
     assert!(!allowed("https://evilexample.com/", &grants));
     assert!(!allowed("https://example.com.evil.net/", &grants));
@@ -57,8 +51,6 @@ fn a_request_goes_only_where_a_grant_names_its_scheme_host_and_port() {
     assert!(!allowed("http://intranet.local/", &grants));
     assert!(!allowed("https://intranet.local:8080/", &grants));
 }
-
-// FR-PLUGIN-048
 #[test]
 fn wildcard_domain_and_subdomain_grants_parse_validate_and_match() {
     let any_https = Grant::parse_origin("https://*").unwrap();
@@ -98,8 +90,6 @@ fn wildcard_domain_and_subdomain_grants_parse_validate_and_match() {
         port_grants
     ));
     assert!(!allowed("http://internal.example/", port_grants));
-
-    // Invalid wildcard shapes are rejected.
     for bad in [
         "https://*.",
         "https://*..",
@@ -121,8 +111,6 @@ fn wildcard_domain_and_subdomain_grants_parse_validate_and_match() {
             .is_some()
     );
 }
-
-// FR-PLUGIN-046
 #[test]
 fn a_refusal_names_the_host_and_the_rule_never_the_path() {
     let url = Url::parse("https://other.example.org/secret/path?token=x").unwrap();
@@ -135,8 +123,6 @@ fn a_refusal_names_the_host_and_the_rule_never_the_path() {
         "{text}"
     );
 }
-
-// FR-PLUGIN-040
 #[test]
 fn the_destinations_a_plugin_asks_for_become_grants() {
     let manifest = read_manifest(FIXTURE).unwrap();
@@ -153,7 +139,6 @@ fn the_destinations_a_plugin_asks_for_become_grants() {
             grant("http", "10.0.0.5", Some(8080), false),
         ]
     );
-    // An unset link asks for nothing.
     assert_eq!(
         requested_grants(&manifest.sandbox, &serde_json::Map::new()),
         [grant("https", "api.example.com", None, false)]
@@ -163,8 +148,6 @@ fn the_destinations_a_plugin_asks_for_become_grants() {
 fn ip(text: &str) -> IpAddr {
     text.parse().unwrap()
 }
-
-// FR-PLUGIN-041, FR-PLUGIN-042
 #[test]
 fn private_addresses_need_a_grant_that_allows_them_and_some_are_never_allowed() {
     let public = grant("https", "api.example.com", None, false);
@@ -184,19 +167,15 @@ fn private_addresses_need_a_grant_that_allows_them_and_some_are_never_allowed() 
         assert!(address_allowed(ip(address), &private), "{address}");
     }
     for address in [
-        // Loopback.
         "127.0.0.1",
         "127.1.2.3",
         "::1",
         "::ffff:127.0.0.1",
         "64:ff9b::7f00:1",
-        // Link-local.
         "169.254.1.1",
         "fe80::1",
-        // Unspecified.
         "0.0.0.0",
         "::",
-        // Cloud metadata and host services, also IPv4-mapped and NAT64.
         "169.254.169.254",
         "::ffff:169.254.169.254",
         "64:ff9b::a9fe:a9fe",
@@ -215,8 +194,6 @@ fn private_addresses_need_a_grant_that_allows_them_and_some_are_never_allowed() 
         assert!(!address_allowed(ip(address), &private), "{address}");
     }
 }
-
-// FR-PLUGIN-045
 #[test]
 fn headers_a_plugin_may_not_set() {
     for name in [
@@ -233,8 +210,6 @@ fn headers_a_plugin_may_not_set() {
         assert!(header_allowed(name), "{name}");
     }
 }
-
-/// A listener on a loopback port that counts the connections it accepts.
 async fn listener() -> (u16, Arc<AtomicUsize>) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -247,8 +222,6 @@ async fn listener() -> (u16, Arc<AtomicUsize>) {
     });
     (port, accepted)
 }
-
-// FR-PLUGIN-041, FR-PLUGIN-042, FR-PLUGIN-043
 #[tokio::test]
 async fn the_guarded_transport_never_connects_to_loopback_even_when_private_is_allowed() {
     let (port, accepted) = listener().await;

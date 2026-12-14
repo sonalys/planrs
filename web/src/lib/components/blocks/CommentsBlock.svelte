@@ -1,25 +1,25 @@
 <script lang="ts" module>
-  import { cacheJson, readJson } from '@/lib/storage/jsonCache'
+  import { cacheJson, readJson } from "@/lib/storage/jsonCache";
 
-  const SHOW_RESOLVED_KEY = 'commentsShowResolved'
-  const showResolvedListeners = new Set<(value: boolean) => void>()
+  const SHOW_RESOLVED_KEY = "commentsShowResolved";
+  const showResolvedListeners = new Set<(value: boolean) => void>();
 
   function readShowResolvedPref(): boolean {
-    return readJson<unknown>(SHOW_RESOLVED_KEY, false) === true
+    return readJson<unknown>(SHOW_RESOLVED_KEY, false) === true;
   }
 
   function writeShowResolvedPref(next: boolean): void {
-    cacheJson(SHOW_RESOLVED_KEY, next)
-    for (const listener of showResolvedListeners) listener(next)
+    cacheJson(SHOW_RESOLVED_KEY, next);
+    for (const listener of showResolvedListeners) listener(next);
   }
 </script>
 
 <script lang="ts">
-  import { tick } from 'svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
-  import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
-  import { loadedRichTextEditor } from '@/lib/components/editor/lazyRichTextEditor.svelte'
-  import type { DocumentId, SectionId, UserId } from '@/lib/models/ids'
+  import { tick } from "svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
+  import MemberAvatar from "@/lib/components/common/MemberAvatar.svelte";
+  import { loadedRichTextEditor } from "@/lib/components/editor/lazyRichTextEditor.svelte";
+  import type { DocumentId, SectionId, UserId } from "@/lib/models/ids";
   import {
     type CommentEntryState,
     type CommentsBlockConfig,
@@ -30,57 +30,57 @@
     MAX_COMMENT_LENGTH,
     MAX_COMMENTS_TITLE_LENGTH,
     normalizeCommentBody,
-  } from '@/lib/models/page/comments'
+  } from "@/lib/models/page/comments";
   import type {
     ReferenceDocumentOption,
     ReferenceTargetDetails,
-  } from '@/lib/models/page/referencePicker'
-  import type { PageReference } from '@/lib/models/page/references'
-  import type { UserDirectoryEntry } from '@/lib/models/types'
+  } from "@/lib/models/page/referencePicker";
+  import type { PageReference } from "@/lib/models/page/references";
+  import type { UserDirectoryEntry } from "@/lib/models/types";
   import {
     type MentionUser,
     memberDisplayName,
-  } from '@/lib/models/workspace/users'
-  import { jsonStorageKey } from '@/lib/storage/jsonCache'
-  import { avatarColor } from '@/lib/utils/avatar'
+  } from "@/lib/models/workspace/users";
+  import { jsonStorageKey } from "@/lib/storage/jsonCache";
+  import { avatarColor } from "@/lib/utils/avatar";
 
   interface Props {
-    commentsConfig: CommentsBlockConfig | null | undefined
-    comments: readonly CommentEntryState[]
-    canWrite?: boolean
-    currentUserId?: UserId | null
-    currentUser?: MentionUser | null
-    users?: readonly UserDirectoryEntry[]
-    linkOptions?: ReferenceDocumentOption[]
-    referenceValues?: Record<string, string>
+    commentsConfig: CommentsBlockConfig | null | undefined;
+    comments: readonly CommentEntryState[];
+    canWrite?: boolean;
+    currentUserId?: UserId | null;
+    currentUser?: MentionUser | null;
+    users?: readonly UserDirectoryEntry[];
+    linkOptions?: ReferenceDocumentOption[];
+    referenceValues?: Record<string, string>;
     resolveReferenceValue?: (
       id: DocumentId,
       section: string,
-    ) => Promise<string>
+    ) => Promise<string>;
     resolveReferencePropertyValue?: (
       id: DocumentId,
       property: string,
-    ) => Promise<string>
+    ) => Promise<string>;
     openDocumentReference?: (
       id: DocumentId,
       section: string | null,
       property: string | null,
-    ) => void
-    loadReferenceTarget?: (id: DocumentId) => Promise<ReferenceTargetDetails>
-    onError?: (message: string) => void
+    ) => void;
+    loadReferenceTarget?: (id: DocumentId) => Promise<ReferenceTargetDetails>;
+    onError?: (message: string) => void;
     onReferencesChange?: (
       commentId: SectionId,
       references: PageReference[],
-    ) => void
-    onAddComment?: (body: string, replyTo?: SectionId) => unknown
-    onEditComment?: (commentId: SectionId, body: string) => unknown
-    onToggleResolved?: (commentId: SectionId) => unknown
-    onToggleLike?: (commentId: SectionId) => unknown
-    onToggleDislike?: (commentId: SectionId) => unknown
-    onToggleReaction?: (commentId: SectionId, emoji: string) => unknown
-    onDeleteComment?: (commentId: SectionId) => unknown
-    onUpdateConfig?: (next: CommentsBlockConfig) => unknown
-    onOpenUser?: (userId: UserId) => void
+    ) => void;
+    onAddComment?: (body: string, replyTo?: SectionId) => unknown;
+    onEditComment?: (commentId: SectionId, body: string) => unknown;
+    onToggleResolved?: (commentId: SectionId) => unknown;
+    onToggleLike?: (commentId: SectionId) => unknown;
+    onToggleDislike?: (commentId: SectionId) => unknown;
+    onToggleReaction?: (commentId: SectionId, emoji: string) => unknown;
+    onDeleteComment?: (commentId: SectionId) => unknown;
+    onUpdateConfig?: (next: CommentsBlockConfig) => unknown;
+    onOpenUser?: (userId: UserId) => void;
   }
 
   let {
@@ -107,416 +107,405 @@
     onDeleteComment,
     onUpdateConfig,
     onOpenUser,
-  }: Props = $props()
+  }: Props = $props();
 
-  const uid = $props.id()
-  const RichTextEditor = $derived(loadedRichTextEditor())
-
-  // FR-COMMENT-003: resolved comments hidden by default, persisted in local
-  // storage (`jsonCache`), and synced across tabs and sibling comment blocks.
-  let showResolved = $state(readShowResolvedPref())
+  const uid = $props.id();
+  const RichTextEditor = $derived(loadedRichTextEditor());
+  let showResolved = $state(readShowResolvedPref());
 
   $effect(() => {
     const sync = (value: boolean) => {
-      showResolved = value
-    }
-    showResolvedListeners.add(sync)
+      showResolved = value;
+    };
+    showResolvedListeners.add(sync);
     return () => {
-      showResolvedListeners.delete(sync)
-    }
-  })
+      showResolvedListeners.delete(sync);
+    };
+  });
 
   function handleWindowStorage(event: StorageEvent): void {
-    if (
-      event.key === null ||
-      event.key === jsonStorageKey(SHOW_RESOLVED_KEY)
-    ) {
-      showResolved = readShowResolvedPref()
+    if (event.key === null || event.key === jsonStorageKey(SHOW_RESOLVED_KEY)) {
+      showResolved = readShowResolvedPref();
     }
   }
 
   function toggleShowResolved(): void {
-    writeShowResolvedPref(!showResolved)
+    writeShowResolvedPref(!showResolved);
   }
 
-  let editingTitle = $state(false)
-  let titleDraft = $state('')
-  let savingTitle = $state(false)
-  let titleInputEl = $state<HTMLInputElement | null>(null)
-  let titleEditBtnEl = $state<HTMLButtonElement | null>(null)
+  let editingTitle = $state(false);
+  let titleDraft = $state("");
+  let savingTitle = $state(false);
+  let titleInputEl = $state<HTMLInputElement | null>(null);
+  let titleEditBtnEl = $state<HTMLButtonElement | null>(null);
 
-  let editingCommentId = $state<SectionId | null>(null)
-  let editDraft = $state('')
-  let editError = $state('')
-  let savingEdit = $state(false)
-  let editTextareaEl = $state<HTMLTextAreaElement | null>(null)
-  let editFormEl = $state<HTMLFormElement | null>(null)
+  let editingCommentId = $state<SectionId | null>(null);
+  let editDraft = $state("");
+  let editError = $state("");
+  let savingEdit = $state(false);
+  let editTextareaEl = $state<HTMLTextAreaElement | null>(null);
+  let editFormEl = $state<HTMLFormElement | null>(null);
 
-  let replyingToId = $state<SectionId | null>(null)
-  let replyDraft = $state('')
-  let replyError = $state('')
-  let submittingReply = $state(false)
-  let replyEpoch = $state(0)
-  let replyTextareaEl = $state<HTMLTextAreaElement | null>(null)
-  let replyFormEl = $state<HTMLFormElement | null>(null)
+  let replyingToId = $state<SectionId | null>(null);
+  let replyDraft = $state("");
+  let replyError = $state("");
+  let submittingReply = $state(false);
+  let replyEpoch = $state(0);
+  let replyTextareaEl = $state<HTMLTextAreaElement | null>(null);
+  let replyFormEl = $state<HTMLFormElement | null>(null);
 
-  let composerDraft = $state('')
-  let composerError = $state('')
-  let submitting = $state(false)
-  let composerEpoch = $state(0)
-  let composerTextareaEl = $state<HTMLTextAreaElement | null>(null)
-  let composerFormEl = $state<HTMLFormElement | null>(null)
+  let composerDraft = $state("");
+  let composerError = $state("");
+  let submitting = $state(false);
+  let composerEpoch = $state(0);
+  let composerTextareaEl = $state<HTMLTextAreaElement | null>(null);
+  let composerFormEl = $state<HTMLFormElement | null>(null);
 
   let emojiPickerState = $state<{
-    commentId: SectionId
-    anchor: HTMLElement
-    x: number
-    y: number
-  } | null>(null)
+    commentId: SectionId;
+    anchor: HTMLElement;
+    x: number;
+    y: number;
+  } | null>(null);
 
-  const editButtonById = new Map<SectionId, HTMLButtonElement>()
-  const replyButtonById = new Map<SectionId, HTMLButtonElement>()
-  const reactButtonById = new Map<SectionId, HTMLButtonElement>()
-  const reportedRefIds = new Set<SectionId>()
+  const editButtonById = new Map<SectionId, HTMLButtonElement>();
+  const replyButtonById = new Map<SectionId, HTMLButtonElement>();
+  const reactButtonById = new Map<SectionId, HTMLButtonElement>();
+  const reportedRefIds = new Set<SectionId>();
 
   function reportCommentReferences(
     commentId: SectionId,
     refs: PageReference[],
   ): void {
-    if (refs.length > 0) reportedRefIds.add(commentId)
-    else reportedRefIds.delete(commentId)
-    onReferencesChange?.(commentId, refs)
+    if (refs.length > 0) reportedRefIds.add(commentId);
+    else reportedRefIds.delete(commentId);
+    onReferencesChange?.(commentId, refs);
   }
 
   function registerEditButton(node: HTMLButtonElement, id: SectionId) {
-    editButtonById.set(id, node)
+    editButtonById.set(id, node);
     return {
       destroy() {
-        if (editButtonById.get(id) === node) editButtonById.delete(id)
+        if (editButtonById.get(id) === node) editButtonById.delete(id);
       },
-    }
+    };
   }
 
   function registerReplyButton(node: HTMLButtonElement, id: SectionId) {
-    replyButtonById.set(id, node)
+    replyButtonById.set(id, node);
     return {
       destroy() {
-        if (replyButtonById.get(id) === node) replyButtonById.delete(id)
+        if (replyButtonById.get(id) === node) replyButtonById.delete(id);
       },
-    }
+    };
   }
 
   function registerReactButton(node: HTMLButtonElement, id: SectionId) {
-    reactButtonById.set(id, node)
+    reactButtonById.set(id, node);
     return {
       destroy() {
-        if (reactButtonById.get(id) === node) reactButtonById.delete(id)
+        if (reactButtonById.get(id) === node) reactButtonById.delete(id);
       },
-    }
+    };
   }
-
-  // Exit edit/reply/reaction modes immediately if write permission is revoked.
   $effect(() => {
     if (!canWrite) {
-      if (editingTitle) editingTitle = false
+      if (editingTitle) editingTitle = false;
       if (editingCommentId !== null) {
-        editingCommentId = null
-        editDraft = ''
-        editError = ''
+        editingCommentId = null;
+        editDraft = "";
+        editError = "";
       }
       if (replyingToId !== null) {
-        replyingToId = null
-        replyDraft = ''
-        replyError = ''
+        replyingToId = null;
+        replyDraft = "";
+        replyError = "";
       }
-      if (emojiPickerState !== null) emojiPickerState = null
+      if (emojiPickerState !== null) emojiPickerState = null;
     }
-  })
-
-  // Clear reported `#` reference subscriptions when a comment disappears from
-  // the rendered threads (deleted remotely or hidden by resolved filter).
+  });
   $effect(() => {
-    const visibleIds = new Set<SectionId>()
+    const visibleIds = new Set<SectionId>();
     for (const thread of visibleThreads) {
-      visibleIds.add(thread.comment.id)
-      for (const reply of thread.replies) visibleIds.add(reply.id)
+      visibleIds.add(thread.comment.id);
+      for (const reply of thread.replies) visibleIds.add(reply.id);
     }
     for (const id of [...reportedRefIds]) {
       if (!visibleIds.has(id)) {
-        reportedRefIds.delete(id)
-        onReferencesChange?.(id, [])
+        reportedRefIds.delete(id);
+        onReferencesChange?.(id, []);
       }
     }
-  })
-
-  // Clear all remaining reported `#` reference subscriptions on unmount.
+  });
   $effect(() => {
     return () => {
       for (const id of [...reportedRefIds]) {
-        reportedRefIds.delete(id)
-        onReferencesChange?.(id, [])
+        reportedRefIds.delete(id);
+        onReferencesChange?.(id, []);
       }
-    }
-  })
-
-  // IME-safe Escape handling for rich-text inline edit and reply composer
-  // without attaching non-interactive element listeners.
+    };
+  });
   $effect(() => {
-    const activeEdit = editingCommentId
-    const activeReply = replyingToId
-    if (!activeEdit && !activeReply) return
+    const activeEdit = editingCommentId;
+    const activeReply = replyingToId;
+    if (!activeEdit && !activeReply) return;
 
     const handleKeydown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return
-      if (event.key !== 'Escape') return
-      if (event.isComposing || event.keyCode === 229) return
-      const target = event.target instanceof Element ? event.target : null
-      // Never swallow Escape meant for an open mention/reference/slash popup.
+      if (event.defaultPrevented) return;
+      if (event.key !== "Escape") return;
+      if (event.isComposing || event.keyCode === 229) return;
+      const target = event.target instanceof Element ? event.target : null;
       if (
-        target?.closest('.mention-picker, .reference-picker, .slash-picker')
+        target?.closest(".mention-picker, .reference-picker, .slash-picker")
       ) {
-        return
+        return;
       }
       if (activeEdit && editFormEl && target && editFormEl.contains(target)) {
-        event.preventDefault()
-        event.stopPropagation()
-        void cancelEditingComment()
-        return
+        event.preventDefault();
+        event.stopPropagation();
+        void cancelEditingComment();
+        return;
       }
-      if (activeReply && replyFormEl && target && replyFormEl.contains(target)) {
-        event.preventDefault()
-        event.stopPropagation()
-        void cancelReplying()
+      if (
+        activeReply &&
+        replyFormEl &&
+        target &&
+        replyFormEl.contains(target)
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        void cancelReplying();
       }
-    }
-    document.addEventListener('keydown', handleKeydown)
+    };
+    document.addEventListener("keydown", handleKeydown);
     return () => {
-      document.removeEventListener('keydown', handleKeydown)
-    }
-  })
+      document.removeEventListener("keydown", handleKeydown);
+    };
+  });
 
-  const userById = $derived(new Map(users.map((entry) => [entry.id, entry])))
-  const mentionUsers = $derived<MentionUser[]>([...users])
+  const userById = $derived(new Map(users.map((entry) => [entry.id, entry])));
+  const mentionUsers = $derived<MentionUser[]>([...users]);
   const activeUserId = $derived<UserId | null>(
     currentUserId ?? (currentUser?.id as UserId | undefined) ?? null,
-  )
+  );
   const effectiveCurrentUser = $derived<MentionUser | null>(
-    currentUser ??
-      (activeUserId ? (userById.get(activeUserId) ?? null) : null),
-  )
+    currentUser ?? (activeUserId ? (userById.get(activeUserId) ?? null) : null),
+  );
 
-  const displayTitle = $derived(commentsConfig?.title?.trim() || 'Comments')
-  const threads = $derived(commentThreads(comments))
+  const displayTitle = $derived(commentsConfig?.title?.trim() || "Comments");
+  const threads = $derived(commentThreads(comments));
   const resolvedCount = $derived(
     comments.filter((comment) => comment.resolved === true).length,
-  )
+  );
   const visibleThreads = $derived.by(() => {
-    if (showResolved || resolvedCount === 0) return threads
+    if (showResolved || resolvedCount === 0) return threads;
     return threads
       .filter((thread) => thread.comment.resolved !== true)
       .map((thread) => ({
         comment: thread.comment,
         replies: thread.replies.filter((reply) => reply.resolved !== true),
-      }))
-  })
+      }));
+  });
 
   function resolveMember(userId: UserId): {
-    name: string
-    avatarUrl: string | null
+    name: string;
+    avatarUrl: string | null;
   } {
-    const user = userById.get(userId)
-    if (!user) return { name: 'Unknown member', avatarUrl: null }
+    const user = userById.get(userId);
+    if (!user) return { name: "Unknown member", avatarUrl: null };
     return {
-      name: memberDisplayName(user) || user.username || 'Unknown member',
+      name: memberDisplayName(user) || user.username || "Unknown member",
       avatarUrl: user.avatar_url ?? null,
-    }
+    };
   }
 
   function formatMemberList(userIds: readonly UserId[]): string {
-    if (userIds.length === 0) return ''
-    const names = userIds.map((id) => resolveMember(id).name)
-    if (names.length <= 5) return names.join(', ')
-    return `${names.slice(0, 5).join(', ')} and ${names.length - 5} more`
+    if (userIds.length === 0) return "";
+    const names = userIds.map((id) => resolveMember(id).name);
+    if (names.length <= 5) return names.join(", ");
+    return `${names.slice(0, 5).join(", ")} and ${names.length - 5} more`;
   }
 
   const currentUserInfo = $derived.by(() => {
-    if (!activeUserId) return null
-    const user = userById.get(activeUserId)
+    if (!activeUserId) return null;
+    const user = userById.get(activeUserId);
     return {
       id: activeUserId,
-      name: user ? memberDisplayName(user) || user.username || 'You' : 'You',
+      name: user ? memberDisplayName(user) || user.username || "You" : "You",
       avatarUrl: user?.avatar_url ?? null,
-    }
-  })
+    };
+  });
 
   function isImeConfirm(event: KeyboardEvent): boolean {
-    return event.isComposing || event.keyCode === 229
+    return event.isComposing || event.keyCode === 229;
   }
 
   function focusEditorInside(container: HTMLElement | null): void {
     const editorEl = container?.querySelector<HTMLElement>(
-      '.rich-text-content, textarea',
-    )
-    editorEl?.focus()
+      ".rich-text-content, textarea",
+    );
+    editorEl?.focus();
   }
 
   async function startEditingTitle(): Promise<void> {
-    if (!canWrite || !onUpdateConfig) return
-    titleDraft = commentsConfig?.title ?? ''
-    editingTitle = true
-    await tick()
-    titleInputEl?.focus()
-    titleInputEl?.select()
+    if (!canWrite || !onUpdateConfig) return;
+    titleDraft = commentsConfig?.title ?? "";
+    editingTitle = true;
+    await tick();
+    titleInputEl?.focus();
+    titleInputEl?.select();
   }
 
   async function cancelEditingTitle(): Promise<void> {
-    editingTitle = false
-    await tick()
-    titleEditBtnEl?.focus()
+    editingTitle = false;
+    await tick();
+    titleEditBtnEl?.focus();
   }
 
   async function submitTitle(event?: SubmitEvent): Promise<void> {
-    event?.preventDefault()
-    if (!canWrite || !onUpdateConfig || savingTitle) return
-    const trimmed = titleDraft.trim()
-    if (trimmed.length > MAX_COMMENTS_TITLE_LENGTH) return
-    savingTitle = true
+    event?.preventDefault();
+    if (!canWrite || !onUpdateConfig || savingTitle) return;
+    const trimmed = titleDraft.trim();
+    if (trimmed.length > MAX_COMMENTS_TITLE_LENGTH) return;
+    savingTitle = true;
     try {
-      await onUpdateConfig(trimmed === '' ? {} : { title: trimmed })
-      editingTitle = false
-      await tick()
-      titleEditBtnEl?.focus()
+      await onUpdateConfig(trimmed === "" ? {} : { title: trimmed });
+      editingTitle = false;
+      await tick();
+      titleEditBtnEl?.focus();
     } finally {
-      savingTitle = false
+      savingTitle = false;
     }
   }
 
   function handleTitleKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape') {
-      if (isImeConfirm(event)) return
-      event.preventDefault()
-      event.stopPropagation()
-      void cancelEditingTitle()
-      return
+    if (event.key === "Escape") {
+      if (isImeConfirm(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void cancelEditingTitle();
+      return;
     }
-    if (event.key === 'Enter') {
+    if (event.key === "Enter") {
       if (isImeConfirm(event)) {
-        event.preventDefault()
-        return
+        event.preventDefault();
+        return;
       }
-      event.preventDefault()
-      void submitTitle()
+      event.preventDefault();
+      void submitTitle();
     }
   }
 
   function handleTitleActionEscape(event: KeyboardEvent): void {
-    if (event.key !== 'Escape' || isImeConfirm(event)) return
-    event.preventDefault()
-    event.stopPropagation()
-    void cancelEditingTitle()
+    if (event.key !== "Escape" || isImeConfirm(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void cancelEditingTitle();
   }
 
-  async function startEditingComment(comment: CommentEntryState): Promise<void> {
-    if (!canWrite || !onEditComment) return
-    editingCommentId = comment.id
-    editDraft = comment.body
-    editError = ''
-    await tick()
+  async function startEditingComment(
+    comment: CommentEntryState,
+  ): Promise<void> {
+    if (!canWrite || !onEditComment) return;
+    editingCommentId = comment.id;
+    editDraft = comment.body;
+    editError = "";
+    await tick();
     if (editTextareaEl) {
-      editTextareaEl.focus()
-      const end = editTextareaEl.value.length
-      editTextareaEl.setSelectionRange(end, end)
+      editTextareaEl.focus();
+      const end = editTextareaEl.value.length;
+      editTextareaEl.setSelectionRange(end, end);
     } else {
-      focusEditorInside(editFormEl)
+      focusEditorInside(editFormEl);
     }
   }
 
   async function cancelEditingComment(): Promise<void> {
-    const restoreId = editingCommentId
-    editingCommentId = null
-    editDraft = ''
-    editError = ''
+    const restoreId = editingCommentId;
+    editingCommentId = null;
+    editDraft = "";
+    editError = "";
     if (restoreId) {
-      await tick()
-      editButtonById.get(restoreId)?.focus()
+      await tick();
+      editButtonById.get(restoreId)?.focus();
     }
   }
 
   async function submitEditComment(event?: SubmitEvent): Promise<void> {
-    event?.preventDefault()
-    if (!canWrite || !onEditComment || !editingCommentId || savingEdit) return
-    const normalized = normalizeCommentBody(editDraft)
+    event?.preventDefault();
+    if (!canWrite || !onEditComment || !editingCommentId || savingEdit) return;
+    const normalized = normalizeCommentBody(editDraft);
     if (normalized === null) {
-      const plainLen = commentBodyPlainText(editDraft).length
+      const plainLen = commentBodyPlainText(editDraft).length;
       editError =
         plainLen === 0
-          ? 'Comment cannot be empty.'
-          : `Comment must be ${MAX_COMMENT_LENGTH} characters or fewer.`
-      if (editTextareaEl) editTextareaEl.focus()
-      else focusEditorInside(editFormEl)
-      return
+          ? "Comment cannot be empty."
+          : `Comment must be ${MAX_COMMENT_LENGTH} characters or fewer.`;
+      if (editTextareaEl) editTextareaEl.focus();
+      else focusEditorInside(editFormEl);
+      return;
     }
-    savingEdit = true
-    editError = ''
-    const targetId = editingCommentId
+    savingEdit = true;
+    editError = "";
+    const targetId = editingCommentId;
     try {
-      const result = await onEditComment(targetId, normalized)
+      const result = await onEditComment(targetId, normalized);
       if (result !== false) {
-        editingCommentId = null
-        editDraft = ''
-        await tick()
-        editButtonById.get(targetId)?.focus()
+        editingCommentId = null;
+        editDraft = "";
+        await tick();
+        editButtonById.get(targetId)?.focus();
       }
     } finally {
-      savingEdit = false
+      savingEdit = false;
     }
   }
 
   function handleEditTextareaKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape') {
-      if (isImeConfirm(event)) return
-      event.preventDefault()
-      event.stopPropagation()
-      void cancelEditingComment()
-      return
+    if (event.key === "Escape") {
+      if (isImeConfirm(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void cancelEditingComment();
+      return;
     }
-    if (event.key === 'Enter' && !event.shiftKey) {
-      if (isImeConfirm(event)) return
-      event.preventDefault()
-      void submitEditComment()
+    if (event.key === "Enter" && !event.shiftKey) {
+      if (isImeConfirm(event)) return;
+      event.preventDefault();
+      void submitEditComment();
     }
   }
 
   function handleEditActionEscape(event: KeyboardEvent): void {
-    if (event.key !== 'Escape' || isImeConfirm(event)) return
-    event.preventDefault()
-    event.stopPropagation()
-    void cancelEditingComment()
+    if (event.key !== "Escape" || isImeConfirm(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void cancelEditingComment();
   }
 
   async function startReplying(commentId: SectionId): Promise<void> {
-    if (!canWrite || !onAddComment) return
+    if (!canWrite || !onAddComment) return;
     if (replyingToId === commentId) {
-      await cancelReplying()
-      return
+      await cancelReplying();
+      return;
     }
-    replyingToId = commentId
-    replyDraft = ''
-    replyError = ''
-    replyEpoch += 1
-    await tick()
-    if (replyTextareaEl) replyTextareaEl.focus()
-    else focusEditorInside(replyFormEl)
+    replyingToId = commentId;
+    replyDraft = "";
+    replyError = "";
+    replyEpoch += 1;
+    await tick();
+    if (replyTextareaEl) replyTextareaEl.focus();
+    else focusEditorInside(replyFormEl);
   }
 
   async function cancelReplying(): Promise<void> {
-    const restoreId = replyingToId
-    replyingToId = null
-    replyDraft = ''
-    replyError = ''
+    const restoreId = replyingToId;
+    replyingToId = null;
+    replyDraft = "";
+    replyError = "";
     if (restoreId) {
-      await tick()
-      replyButtonById.get(restoreId)?.focus()
+      await tick();
+      replyButtonById.get(restoreId)?.focus();
     }
   }
 
@@ -524,97 +513,97 @@
     event?: SubmitEvent,
     options?: { fromEnter?: boolean },
   ): Promise<void> {
-    event?.preventDefault()
-    if (!canWrite || !onAddComment || !replyingToId || submittingReply) return
-    const normalized = normalizeCommentBody(replyDraft)
+    event?.preventDefault();
+    if (!canWrite || !onAddComment || !replyingToId || submittingReply) return;
+    const normalized = normalizeCommentBody(replyDraft);
     if (normalized === null) {
-      const plainLen = commentBodyPlainText(replyDraft).length
-      if (plainLen === 0 && options?.fromEnter) return
+      const plainLen = commentBodyPlainText(replyDraft).length;
+      if (plainLen === 0 && options?.fromEnter) return;
       replyError =
         plainLen === 0
-          ? 'Enter a reply before posting.'
-          : `Reply must be ${MAX_COMMENT_LENGTH} characters or fewer.`
-      if (replyTextareaEl) replyTextareaEl.focus()
-      else focusEditorInside(replyFormEl)
-      return
+          ? "Enter a reply before posting."
+          : `Reply must be ${MAX_COMMENT_LENGTH} characters or fewer.`;
+      if (replyTextareaEl) replyTextareaEl.focus();
+      else focusEditorInside(replyFormEl);
+      return;
     }
-    submittingReply = true
-    replyError = ''
-    const parentId = replyingToId
+    submittingReply = true;
+    replyError = "";
+    const parentId = replyingToId;
     try {
-      const result = await onAddComment(normalized, parentId)
+      const result = await onAddComment(normalized, parentId);
       if (result !== null && result !== false) {
-        replyingToId = null
-        replyDraft = ''
-        replyEpoch += 1
-        await tick()
-        replyButtonById.get(parentId)?.focus()
+        replyingToId = null;
+        replyDraft = "";
+        replyEpoch += 1;
+        await tick();
+        replyButtonById.get(parentId)?.focus();
       }
     } finally {
-      submittingReply = false
+      submittingReply = false;
     }
   }
 
   function handleReplyTextareaKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape') {
-      if (isImeConfirm(event)) return
-      event.preventDefault()
-      event.stopPropagation()
-      void cancelReplying()
-      return
+    if (event.key === "Escape") {
+      if (isImeConfirm(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void cancelReplying();
+      return;
     }
-    if (event.key === 'Enter' && !event.shiftKey) {
-      if (isImeConfirm(event)) return
-      event.preventDefault()
-      void submitReply(undefined, { fromEnter: true })
+    if (event.key === "Enter" && !event.shiftKey) {
+      if (isImeConfirm(event)) return;
+      event.preventDefault();
+      void submitReply(undefined, { fromEnter: true });
     }
   }
 
   function handleReplyActionEscape(event: KeyboardEvent): void {
-    if (event.key !== 'Escape' || isImeConfirm(event)) return
-    event.preventDefault()
-    event.stopPropagation()
-    void cancelReplying()
+    if (event.key !== "Escape" || isImeConfirm(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void cancelReplying();
   }
 
   async function submitComposer(
     event?: SubmitEvent,
     options?: { fromEnter?: boolean },
   ): Promise<void> {
-    event?.preventDefault()
-    if (!canWrite || !onAddComment || submitting) return
-    const normalized = normalizeCommentBody(composerDraft)
+    event?.preventDefault();
+    if (!canWrite || !onAddComment || submitting) return;
+    const normalized = normalizeCommentBody(composerDraft);
     if (normalized === null) {
-      const plainLen = commentBodyPlainText(composerDraft).length
-      if (plainLen === 0 && options?.fromEnter) return
+      const plainLen = commentBodyPlainText(composerDraft).length;
+      if (plainLen === 0 && options?.fromEnter) return;
       composerError =
         plainLen === 0
-          ? 'Enter a comment before posting.'
-          : `Comment must be ${MAX_COMMENT_LENGTH} characters or fewer.`
-      if (composerTextareaEl) composerTextareaEl.focus()
-      else focusEditorInside(composerFormEl)
-      return
+          ? "Enter a comment before posting."
+          : `Comment must be ${MAX_COMMENT_LENGTH} characters or fewer.`;
+      if (composerTextareaEl) composerTextareaEl.focus();
+      else focusEditorInside(composerFormEl);
+      return;
     }
-    submitting = true
-    composerError = ''
+    submitting = true;
+    composerError = "";
     try {
-      const result = await onAddComment(normalized)
+      const result = await onAddComment(normalized);
       if (result !== null && result !== false) {
-        composerDraft = ''
-        composerEpoch += 1
-        await tick()
-        focusEditorInside(composerFormEl)
+        composerDraft = "";
+        composerEpoch += 1;
+        await tick();
+        focusEditorInside(composerFormEl);
       }
     } finally {
-      submitting = false
+      submitting = false;
     }
   }
 
   function handleComposerTextareaKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Enter' && !event.shiftKey) {
-      if (isImeConfirm(event)) return
-      event.preventDefault()
-      void submitComposer(undefined, { fromEnter: true })
+    if (event.key === "Enter" && !event.shiftKey) {
+      if (isImeConfirm(event)) return;
+      event.preventDefault();
+      void submitComposer(undefined, { fromEnter: true });
     }
   }
 
@@ -622,12 +611,12 @@
     commentId: SectionId,
     emoji: string,
   ): Promise<void> {
-    emojiPickerState = null
+    emojiPickerState = null;
     if (emoji) {
-      await onToggleReaction?.(commentId, emoji)
+      await onToggleReaction?.(commentId, emoji);
     }
-    await tick()
-    reactButtonById.get(commentId)?.focus()
+    await tick();
+    reactButtonById.get(commentId)?.focus();
   }
 
   function openFullEmojiPicker(
@@ -635,37 +624,37 @@
     anchor: HTMLElement,
   ): void {
     if (emojiPickerState?.commentId === commentId) {
-      void closeFullEmojiPicker()
-      return
+      void closeFullEmojiPicker();
+      return;
     }
-    const rect = anchor.getBoundingClientRect()
-    const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1024
-    const viewportH = typeof window !== 'undefined' ? window.innerHeight : 768
-    const pickerW = Math.min(336, viewportW - 16)
-    const pickerH = Math.min(380, viewportH - 56)
-    const x = Math.max(8, Math.min(rect.left, viewportW - pickerW - 8))
-    const belowY = rect.bottom + 6
+    const rect = anchor.getBoundingClientRect();
+    const viewportW = typeof window !== "undefined" ? window.innerWidth : 1024;
+    const viewportH = typeof window !== "undefined" ? window.innerHeight : 768;
+    const pickerW = Math.min(336, viewportW - 16);
+    const pickerH = Math.min(380, viewportH - 56);
+    const x = Math.max(8, Math.min(rect.left, viewportW - pickerW - 8));
+    const belowY = rect.bottom + 6;
     const flipAbove =
-      belowY + pickerH > viewportH - 8 && rect.top > viewportH - rect.bottom
-    const rawY = flipAbove ? rect.top - pickerH - 6 : belowY
-    const y = Math.max(8, Math.min(rawY, Math.max(8, viewportH - pickerH - 8)))
-    emojiPickerState = { commentId, anchor, x, y }
+      belowY + pickerH > viewportH - 8 && rect.top > viewportH - rect.bottom;
+    const rawY = flipAbove ? rect.top - pickerH - 6 : belowY;
+    const y = Math.max(8, Math.min(rawY, Math.max(8, viewportH - pickerH - 8)));
+    emojiPickerState = { commentId, anchor, x, y };
   }
 
   async function closeFullEmojiPicker(): Promise<void> {
-    const restoreId = emojiPickerState?.commentId ?? null
-    emojiPickerState = null
+    const restoreId = emojiPickerState?.commentId ?? null;
+    emojiPickerState = null;
     if (restoreId) {
-      await tick()
-      reactButtonById.get(restoreId)?.focus()
+      await tick();
+      reactButtonById.get(restoreId)?.focus();
     }
   }
 
   const composerPlainLength = $derived(
     commentBodyPlainText(composerDraft).length,
-  )
-  const editPlainLength = $derived(commentBodyPlainText(editDraft).length)
-  const replyPlainLength = $derived(commentBodyPlainText(replyDraft).length)
+  );
+  const editPlainLength = $derived(commentBodyPlainText(editDraft).length);
+  const replyPlainLength = $derived(commentBodyPlainText(replyDraft).length);
 </script>
 
 <svelte:window onstorage={handleWindowStorage} />
@@ -679,17 +668,17 @@
   {@const likeTooltip =
     comment.likes.length > 0
       ? `Liked by ${formatMemberList(comment.likes)}`
-      : 'Like'}
+      : "Like"}
   {@const likeAriaLabel = likedByMe
-    ? `Unlike comment by ${author.name}${comment.likes.length > 0 ? ` (${comment.likes.length})` : ''}`
-    : `Like comment by ${author.name}${comment.likes.length > 0 ? ` (${comment.likes.length})` : ''}`}
+    ? `Unlike comment by ${author.name}${comment.likes.length > 0 ? ` (${comment.likes.length})` : ""}`
+    : `Like comment by ${author.name}${comment.likes.length > 0 ? ` (${comment.likes.length})` : ""}`}
   {@const dislikeTooltip =
     comment.dislikes.length > 0
       ? `Disliked by ${formatMemberList(comment.dislikes)}`
-      : 'Dislike'}
+      : "Dislike"}
   {@const dislikeAriaLabel = dislikedByMe
-    ? `Remove dislike on comment by ${author.name}${comment.dislikes.length > 0 ? ` (${comment.dislikes.length})` : ''}`
-    : `Dislike comment by ${author.name}${comment.dislikes.length > 0 ? ` (${comment.dislikes.length})` : ''}`}
+    ? `Remove dislike on comment by ${author.name}${comment.dislikes.length > 0 ? ` (${comment.dislikes.length})` : ""}`
+    : `Dislike comment by ${author.name}${comment.dislikes.length > 0 ? ` (${comment.dislikes.length})` : ""}`}
   <div class="comments-item-header">
     <div class="comments-author-meta">
       <span class="comments-author-group">
@@ -752,7 +741,7 @@
             aria-label={comment.resolved
               ? `Reopen comment by ${author.name}`
               : `Resolve comment by ${author.name}`}
-            title={comment.resolved ? 'Reopen comment' : 'Resolve comment'}
+            title={comment.resolved ? "Reopen comment" : "Resolve comment"}
             onclick={() => void onToggleResolved(comment.id)}
           >
             <Icon name="check" size={14} />
@@ -793,10 +782,7 @@
     >
       {#if RichTextEditor}
         <span class="comments-field-label">Edit comment</span>
-        <div
-          class="comments-rich-input"
-          class:is-invalid={editError !== ''}
-        >
+        <div class="comments-rich-input" class:is-invalid={editError !== ""}>
           <RichTextEditor
             value={editDraft}
             collaboration={null}
@@ -815,13 +801,13 @@
             {loadReferenceTarget}
             {onError}
             onchange={(html) => {
-              editDraft = html
-              if (editError) editError = ''
+              editDraft = html;
+              if (editError) editError = "";
             }}
             onEnter={(html) => {
-              editDraft = html
-              void submitEditComment()
-              return 'keep'
+              editDraft = html;
+              void submitEditComment();
+              return "keep";
             }}
             onEscape={() => void cancelEditingComment()}
           />
@@ -836,16 +822,15 @@
           class="comments-textarea"
           rows="2"
           maxlength={MAX_COMMENT_LENGTH}
-          aria-invalid={editError ? 'true' : undefined}
+          aria-invalid={editError ? "true" : undefined}
           aria-describedby={editError
             ? `${uid}-edit-err-${comment.id}`
             : undefined}
           bind:value={editDraft}
           oninput={() => {
-            if (editError) editError = ''
+            if (editError) editError = "";
           }}
-          onkeydown={handleEditTextareaKeydown}
-        ></textarea>
+          onkeydown={handleEditTextareaKeydown}></textarea>
       {/if}
       <div class:visually-hidden={!editError} role="alert">
         {#if editError}
@@ -925,7 +910,7 @@
           title={likeTooltip}
           onclick={() => void onToggleLike(comment.id)}
         >
-          <Icon name={likedByMe ? 'thumbs-up-filled' : 'thumbs-up'} size={16} />
+          <Icon name={likedByMe ? "thumbs-up-filled" : "thumbs-up"} size={16} />
           {#if comment.likes.length > 0}
             <span class="comments-reaction-count">{comment.likes.length}</span>
           {/if}
@@ -954,11 +939,13 @@
           onclick={() => void onToggleDislike(comment.id)}
         >
           <Icon
-            name={dislikedByMe ? 'thumbs-down-filled' : 'thumbs-down'}
+            name={dislikedByMe ? "thumbs-down-filled" : "thumbs-down"}
             size={16}
           />
           {#if comment.dislikes.length > 0}
-            <span class="comments-reaction-count">{comment.dislikes.length}</span>
+            <span class="comments-reaction-count">
+              {comment.dislikes.length}
+            </span>
           {/if}
         </button>
       {:else if comment.dislikes.length > 0}
@@ -979,7 +966,7 @@
           activeUserId !== null && reaction.users.includes(activeUserId)}
         {@const reactorList = formatMemberList(reaction.users)}
         {@const reactionTitle = `${reaction.emoji} ${reactorList}`}
-        {@const reactionAriaLabel = `${reactedByMe ? 'Remove' : 'Add'} ${reaction.emoji} reaction on comment by ${author.name} (${reaction.users.length})`}
+        {@const reactionAriaLabel = `${reactedByMe ? "Remove" : "Add"} ${reaction.emoji} reaction on comment by ${author.name} (${reaction.users.length})`}
         {#if canWrite && onToggleReaction}
           <button
             type="button"
@@ -1083,7 +1070,7 @@
         <h3 id={`${uid}-heading`} class="comments-title">{displayTitle}</h3>
         <span class="comments-count">
           {comments.length}<span class="visually-hidden">
-            {comments.length === 1 ? ' comment' : ' comments'}
+            {comments.length === 1 ? " comment" : " comments"}
           </span>
         </span>
         {#if canWrite && onUpdateConfig}
@@ -1128,7 +1115,7 @@
           data-comment-id={thread.comment.id}
           data-own-comment={activeUserId !== null &&
           thread.comment.author === activeUserId
-            ? 'true'
+            ? "true"
             : undefined}
         >
           {@render commentEntry(thread.comment, false)}
@@ -1145,7 +1132,7 @@
                   data-comment-id={reply.id}
                   data-own-comment={activeUserId !== null &&
                   reply.author === activeUserId
-                    ? 'true'
+                    ? "true"
                     : undefined}
                 >
                   {@render commentEntry(reply, true)}
@@ -1165,7 +1152,7 @@
                 {#key replyEpoch}
                   <div
                     class="comments-rich-input"
-                    class:is-invalid={replyError !== ''}
+                    class:is-invalid={replyError !== ""}
                   >
                     <RichTextEditor
                       value={replyDraft}
@@ -1185,13 +1172,13 @@
                       {loadReferenceTarget}
                       {onError}
                       onchange={(html) => {
-                        replyDraft = html
-                        if (replyError) replyError = ''
+                        replyDraft = html;
+                        if (replyError) replyError = "";
                       }}
                       onEnter={(html) => {
-                        replyDraft = html
-                        void submitReply(undefined, { fromEnter: true })
-                        return 'keep'
+                        replyDraft = html;
+                        void submitReply(undefined, { fromEnter: true });
+                        return "keep";
                       }}
                       onEscape={() => void cancelReplying()}
                     />
@@ -1211,16 +1198,15 @@
                   rows="2"
                   maxlength={MAX_COMMENT_LENGTH}
                   placeholder="Write a reply…"
-                  aria-invalid={replyError ? 'true' : undefined}
+                  aria-invalid={replyError ? "true" : undefined}
                   aria-describedby={replyError
                     ? `${uid}-reply-err-${thread.comment.id}`
                     : undefined}
                   bind:value={replyDraft}
                   oninput={() => {
-                    if (replyError) replyError = ''
+                    if (replyError) replyError = "";
                   }}
-                  onkeydown={handleReplyTextareaKeydown}
-                ></textarea>
+                  onkeydown={handleReplyTextareaKeydown}></textarea>
               {/if}
               <div class:visually-hidden={!replyError} role="alert">
                 {#if replyError}
@@ -1294,7 +1280,7 @@
             {#key composerEpoch}
               <div
                 class="comments-rich-input"
-                class:is-invalid={composerError !== ''}
+                class:is-invalid={composerError !== ""}
               >
                 <RichTextEditor
                   value={composerDraft}
@@ -1314,13 +1300,13 @@
                   {loadReferenceTarget}
                   {onError}
                   onchange={(html) => {
-                    composerDraft = html
-                    if (composerError) composerError = ''
+                    composerDraft = html;
+                    if (composerError) composerError = "";
                   }}
                   onEnter={(html) => {
-                    composerDraft = html
-                    void submitComposer(undefined, { fromEnter: true })
-                    return 'keep'
+                    composerDraft = html;
+                    void submitComposer(undefined, { fromEnter: true });
+                    return "keep";
                   }}
                 />
               </div>
@@ -1336,16 +1322,15 @@
               rows="2"
               maxlength={MAX_COMMENT_LENGTH}
               placeholder="Write a comment…"
-              aria-invalid={composerError ? 'true' : undefined}
+              aria-invalid={composerError ? "true" : undefined}
               aria-describedby={composerError
                 ? `${uid}-composer-error`
                 : `${uid}-composer-hint`}
               bind:value={composerDraft}
               oninput={() => {
-                if (composerError) composerError = ''
+                if (composerError) composerError = "";
               }}
-              onkeydown={handleComposerTextareaKeydown}
-            ></textarea>
+              onkeydown={handleComposerTextareaKeydown}></textarea>
           {/if}
           <div class:visually-hidden={!composerError} role="alert">
             {#if composerError}
@@ -1379,7 +1364,7 @@
 
 {#if emojiPickerState}
   {@const activePicker = emojiPickerState}
-  {#await import('@/lib/components/common/EmojiPicker.svelte') then { default: EmojiPicker }}
+  {#await import("@/lib/components/common/EmojiPicker.svelte") then { default: EmojiPicker }}
     <EmojiPicker
       anchor={activePicker.anchor}
       x={activePicker.x}

@@ -1,24 +1,4 @@
 #!/bin/sh
-# planrs installer: sets up a Docker Compose folder for planrs and starts it.
-#
-#   curl -fsSL https://raw.githubusercontent.com/sonalys/planrs/main/scripts/install.sh | sh
-#
-# Run it again at any time. An existing install is never changed: the script
-# only checks whether planrs is running and offers to start it.
-#
-# Read on every run:
-#   PLANRS_DIR    install folder                 default ~/planrs
-#   PLANRS_START  yes or no: answer "Start planrs now?" without asking
-# Read on the first run only (.env holds them afterwards):
-#   PLANRS_PORT   port planrs is reachable on    default 3000, or the next free one
-#   PLANRS_BIND   IPv4 address of that port      default 127.0.0.1 (this computer only)
-#   PLANRS_IMAGE  planrs container image         default ghcr.io/sonalys/planrs:dev
-#
-# Behavior: scripts/install.spec.md (FR-INSTALL). Why: DR-0055.
-#
-# Every command with an effect runs inside main(), called on the last line, so
-# a download cut short runs nothing (FR-INSTALL-002).
-
 set -eu
 
 INSTALL_URL='https://raw.githubusercontent.com/sonalys/planrs/main/scripts/install.sh'
@@ -46,8 +26,6 @@ die() {
 	printf '%serror:%s %s\n' "$red" "$reset" "$*" >&2
 	exit 1
 }
-
-# Quote a word for a command people copy; a leading ~/ stays expandable.
 shell_quote() {
 	case $1 in
 	'' | *[!A-Za-z0-9_./:@%+=-]*)
@@ -57,31 +35,23 @@ shell_quote() {
 	esac
 }
 path_quote() {
-	# shellcheck disable=SC2088 # a literal ~/ that the reader's shell expands
 	case $1 in
 	'~/'*) printf '~/%s' "$(shell_quote "${1#'~/'}")" ;;
 	*) shell_quote "$1" ;;
 	esac
 }
-
-# True when the whitespace-separated list $1 holds the word $2.
 has_word() {
 	case " $(printf '%s' "$1" | tr '\n\t' '  ') " in
 	*" $2 "*) return 0 ;;
 	*) return 1 ;;
 	esac
 }
-
-# Compose v2 or later. Compose v1 and podman-compose (which Podman's
-# `docker compose` may hand the call to) answer 1.x and lack what is used here.
 compose_v2() {
 	case $1 in
 	'' | 1.* | v1.* | *podman-compose*) return 1 ;;
 	*) return 0 ;;
 	esac
 }
-
-# FR-INSTALL-003: Docker and Compose v2 are checked before any file is written.
 find_compose() {
 	command -v docker >/dev/null 2>&1 ||
 		die "Docker is not installed. Install Docker (https://docs.docker.com/get-docker/), then run this again."
@@ -104,8 +74,6 @@ dc() {
 		docker-compose "$@"
 	fi
 }
-
-# FR-INSTALL-020: tell a stopped daemon from one this user may not use.
 check_daemon() {
 	if ! daemon_error=$(docker info 2>&1 >/dev/null); then
 		case $daemon_error in
@@ -118,9 +86,6 @@ check_daemon() {
 		esac
 	fi
 }
-
-# An absolute path without ., .., or repeated and trailing slashes, so the
-# folder and its project are named like the folder Compose sees.
 normalize_path() {
 	printf '%s\n' "$1" | awk -F/ '{
 		n = 0
@@ -150,7 +115,6 @@ resolve_dir() {
 	dir=$(normalize_path "$dir")
 	shown_dir=$dir
 	if [ -n "${HOME-}" ] && [ "$HOME" != / ]; then
-		# shellcheck disable=SC2088 # shown to people, not expanded
 		case $dir in
 		"$HOME"/*) shown_dir="~${dir#"$HOME"}" ;;
 		esac
@@ -162,28 +126,21 @@ resolve_dir() {
 	fi
 }
 
-# The name Compose gives the project in a folder: its lowercased name without
-# the characters Compose drops.
 project_name() {
 	name=$(printf '%s' "${1##*/}" | LC_ALL=C tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz' |
 		LC_ALL=C tr -cd 'a-z0-9_-' | sed 's/^[_-]*//')
 	printf '%s' "${name:-planrs}"
 }
-
-# FR-INSTALL-023: containers or volumes Docker already keeps for that project.
 project_in_use() {
 	[ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$1" 2>/dev/null)" ] ||
 		[ -n "$(docker volume ls -q --filter "label=com.docker.compose.project=$1" 2>/dev/null)" ]
 }
-
-# Four decimal parts of 0 to 255 without leading zeros, as Compose accepts.
 ipv4() {
 	case $1 in
 	'' | *[!0-9.]* | .* | *. | *..*) return 1 ;;
 	esac
 	saved_ifs=$IFS
 	IFS=.
-	# shellcheck disable=SC2086 # split on the dots; only digits and dots remain
 	set -- $1
 	IFS=$saved_ifs
 	[ $# -eq 4 ] || return 1
@@ -208,8 +165,6 @@ port_in_use() {
 		return 1
 	fi
 }
-
-# FR-INSTALL-009: the default port, or the next free one after it.
 choose_port() {
 	candidate=$DEFAULT_PORT
 	while [ "$candidate" -lt $((DEFAULT_PORT + 20)) ]; do
@@ -223,19 +178,12 @@ choose_port() {
 	port=$DEFAULT_PORT
 	warn "Ports $DEFAULT_PORT to $((DEFAULT_PORT + 19)) are all in use; planrs cannot start until $DEFAULT_PORT is free or PLANRS_PORT in $shown_dir/.env names another."
 }
-
-# FR-INSTALL-006: 192 random bits, hex so it is safe inside DATABASE_URL.
 random_password() {
 	od -An -N24 -tx1 /dev/urandom | tr -d ' \n'
 }
-
-# FR-INSTALL-028: the key that encrypts plugin secrets, 32 random bytes as hex.
 random_key() {
 	od -An -N32 -tx1 /dev/urandom | tr -d ' \n'
 }
-
-# FR-INSTALL-021: a folder planrs may be installed into is missing, empty, or
-# holds only a .env (FR-INSTALL-022) and what an interrupted run left behind.
 folder_is_free() {
 	[ -e "$1" ] || return 0
 	[ -d "$1" ] || return 1
@@ -248,14 +196,10 @@ folder_is_free() {
 	done
 	return 0
 }
-
-# FR-INSTALL-025: install settings only shape a new install; sets ignored to
-# the ones given anyway.
 collect_ignored_settings() {
 	ignored=''
 	for setting in PLANRS_PORT PLANRS_BIND PLANRS_IMAGE; do
 		eval "value=\${$setting-}"
-		# shellcheck disable=SC2154 # set by the eval above
 		[ -z "$value" ] || ignored="$ignored $setting"
 	done
 }
@@ -282,13 +226,10 @@ POSTGRES_PASSWORD=$password
 PLANRS_SECRET_KEY=$secret_key
 
 # on lets an administrator install WebAssembly plugins from signed indexes, in
-# Settings → Plugins (the README shows how to try the weather plugin). Apply a
-# change with: docker compose up -d
+# Settings → Plugins. Apply a change with: docker compose up -d
 PLANRS_PLUGINS=off
 EOF
 }
-
-# FR-INSTALL-005, FR-INSTALL-007: the recommended stack.
 write_compose() {
 	cat <<EOF
 # planrs, set up by https://github.com/sonalys/planrs/blob/main/scripts/install.sh
@@ -329,9 +270,6 @@ services:
       PLANRS_SECRET_KEY: ${PLANRS_SECRET_KEY:-}
       # WebAssembly plugins from signed indexes: PLANRS_PLUGINS=on in .env.
       PLANRS_PLUGINS: ${PLANRS_PLUGINS:-off}
-      #
-      # Single sign-on (OpenID Connect) and every other setting:
-      # https://github.com/sonalys/planrs#configuration
     ports:
       - "${PLANRS_BIND:-127.0.0.1}:${PLANRS_PORT:-3000}:3000"
     volumes:
@@ -368,15 +306,12 @@ volumes:
   blobs:
 EOF
 }
-
-# FR-INSTALL-004 to FR-INSTALL-011, FR-INSTALL-021 to FR-INSTALL-023.
 install_folder() {
 	folder_is_free "$dir" ||
 		die "$shown_dir already exists and is not a planrs install folder. Choose another one with PLANRS_DIR=/path/to/folder."
 	project=$(project_name "$dir")
 
 	if [ -f "$dir/.env" ]; then
-		# FR-INSTALL-022: its password may already guard a database.
 		grep -q '^POSTGRES_PASSWORD=..*' "$dir/.env" ||
 			die "$shown_dir already exists and is not a planrs install folder: its .env holds no POSTGRES_PASSWORD. Choose another one with PLANRS_DIR=/path/to/folder."
 		keep_env=1
@@ -416,19 +351,16 @@ install_folder() {
 
 	step "Setting up planrs in $shown_dir"
 	mkdir -p "$dir"
-	# Never write through what an earlier run or anyone else left at these names.
 	rm -f "$dir/.env.tmp" "$dir/compose.yml.tmp"
 	if [ "$keep_env" -eq 0 ]; then
 		(
 			umask 077
 			write_env >"$dir/.env.tmp"
 		)
-		# umask alone does not hold under a default ACL.
 		chmod 600 "$dir/.env.tmp"
 		mv -f "$dir/.env.tmp" "$dir/.env"
 	fi
 	write_compose >"$dir/compose.yml.tmp"
-	# compose.yml marks a finished install, so it is moved into place last.
 	mv -f "$dir/compose.yml.tmp" "$dir/compose.yml"
 	say "    $shown_dir/compose.yml  the planrs and PostgreSQL services"
 	if [ "$keep_env" -eq 0 ]; then
@@ -437,8 +369,6 @@ install_folder() {
 		say "    $shown_dir/.env         kept from before"
 	fi
 }
-
-# FR-INSTALL-024: a compose.yml that is not a planrs stack is left alone.
 check_stack() {
 	if ! services=$(dc config --services 2>&1); then
 		printf '%s\n' "$services" >&2
@@ -448,9 +378,6 @@ check_stack() {
 		die "$shown_dir/compose.yml is not a planrs stack (it has no app and postgres services). Choose the planrs folder with PLANRS_DIR=/path/to/folder."
 	fi
 }
-
-# FR-INSTALL-012 to FR-INSTALL-014: the answer comes from the terminal,
-# because stdin is the script itself under curl | sh.
 confirm_start() {
 	case ${PLANRS_START-} in
 	[Yy] | [Yy][Ee][Ss] | 1 | [Tt][Rr][Uu][Ee]) return 0 ;;
@@ -475,15 +402,10 @@ confirm_start() {
 		esac
 	done
 }
-
-# Running means both services run; --filter works with every Compose v2.
 is_running() {
 	services=$(dc ps --services --filter status=running 2>/dev/null) || services=''
 	has_word "$services" app && has_word "$services" postgres
 }
-
-# Sets url (what to open), probe (what to poll), and scope (who can connect)
-# from the address the app is published on.
 read_address() {
 	address=$(dc port app 3000 2>/dev/null | head -n 1) || address=''
 	[ -n "$address" ] || return 1
@@ -512,10 +434,6 @@ read_address() {
 		;;
 	esac
 }
-
-# Prints the setup status the app answers with. Fails while the app does not
-# answer; returns 2 when neither curl nor wget can ask. Proxies are bypassed:
-# the app is on this computer.
 setup_status() {
 	if command -v curl >/dev/null 2>&1; then
 		curl -q -fsS --noproxy '*' -m 2 "$probe/api/setup" 2>/dev/null || return 1
@@ -537,8 +455,6 @@ print_setup_note() {
 		;;
 	esac
 }
-
-# FR-INSTALL-026; $1 is the setup status.
 print_access_note() {
 	say ""
 	if [ "$scope" = local ]; then
@@ -576,8 +492,6 @@ timed_out() {
 		[ "$waited" -ge "$START_TIMEOUT" ]
 	fi
 }
-
-# FR-INSTALL-015, FR-INSTALL-016
 start_planrs() {
 	step "Starting planrs (the first start downloads the images)"
 	dc up -d || die "planrs did not start; see the error above. Fix it, then run this again."
@@ -604,7 +518,6 @@ start_planrs() {
 
 enter_folder() {
 	cd "$dir"
-	# From here on the folder's files decide, not leftover settings.
 	unset PLANRS_IMAGE PLANRS_BIND PLANRS_PORT POSTGRES_PASSWORD \
 		COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES COMPOSE_ENV_FILES
 	check_stack
@@ -617,7 +530,6 @@ main() {
 	check_daemon
 
 	if [ -f "$dir/compose.yml" ]; then
-		# FR-INSTALL-017: never touch an existing install.
 		collect_ignored_settings
 		enter_folder
 		step "planrs is already set up in $shown_dir"
@@ -631,14 +543,11 @@ main() {
 	fi
 
 	if is_running && read_address; then
-		# FR-INSTALL-018
 		ok "planrs is running at $url"
 		print_setup_note "$(setup_status || true)"
 		print_commands
 		return 0
 	fi
-
-	# FR-INSTALL-019
 	if [ "$fresh" -eq 1 ]; then
 		question='Start planrs now?'
 	else

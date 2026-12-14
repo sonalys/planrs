@@ -24,9 +24,7 @@ describe('jsonCache', () => {
 
     expect(readJson('sidebarWidth', 240)).toBe(320)
     expect(readJson('missing', 'fallback')).toBe('fallback')
-    expect(listJsonKeys('tableColumnWidths:')).toEqual([
-      'tableColumnWidths:t1',
-    ])
+    expect(listJsonKeys('tableColumnWidths:')).toEqual(['tableColumnWidths:t1'])
 
     removeJson('sidebarWidth')
     expect(readJson('sidebarWidth', null)).toBeNull()

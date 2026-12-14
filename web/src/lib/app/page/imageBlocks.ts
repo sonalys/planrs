@@ -5,20 +5,12 @@ import {
   imageAlign,
   imageDisplayWidth,
 } from '@/lib/models/page/image'
-import type {
-  ImageBlockConfig,
-  PageSectionEntry,
-} from '@/lib/models/types'
+import type { ImageBlockConfig, PageSectionEntry } from '@/lib/models/types'
 import { requirePageWrite } from '@/lib/app/core/access.svelte'
 import { touchSelectedDocument } from '@/lib/app/core/documents.svelte'
 import { pushPageHistory } from './pageHistory'
 import { findPageSection, savePageSection } from './pageSections.svelte'
 
-/**
- * An image block's size and alignment (FR-IMAGE-043–FR-IMAGE-047, DR-0049).
- */
-
-/** `image` with `layout` applied, keeping only values worth storing. */
 export function imageWithLayout(
   image: ImageBlockConfig,
   layout: ImageLayout,
@@ -31,7 +23,9 @@ export function imageWithLayout(
         ? undefined
         : imageDisplayWidth(Math.round(layout.displayWidth))
   const align =
-    layout.align === undefined ? imageAlign(image.align) : imageAlign(layout.align)
+    layout.align === undefined
+      ? imageAlign(image.align)
+      : imageAlign(layout.align)
   return {
     ...rest,
     ...(displayWidth !== undefined ? { displayWidth } : {}),
@@ -47,11 +41,6 @@ function imageBlock(id: SectionId, image: ImageBlockConfig): PageSectionEntry {
   return { id, type: 'image', image }
 }
 
-/**
- * FR-IMAGE-044, FR-IMAGE-046: store a new layout for image block `id` as one
- * undoable step, through the page editor's history, or the page's own when
- * there is no editor. Resolves to whether anything was stored.
- */
 export async function setImageLayout(
   id: SectionId,
   layout: ImageLayout,

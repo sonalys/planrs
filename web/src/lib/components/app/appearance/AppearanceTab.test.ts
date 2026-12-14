@@ -147,7 +147,6 @@ afterEach(() => {
 })
 
 describe('AppearanceTab (FR-THEME-030–033)', () => {
-  // FR-THEME-030, FR-THEME-031
   it('hides admin Store/Sources tabs for members and applies an installed theme + option', async () => {
     const user = userEvent.setup()
     render(AppearanceTab, { isAdmin: false, online: true })
@@ -158,8 +157,6 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
     expect(screen.queryByRole('tab', { name: 'Sources' })).toBeNull()
 
     expect(screen.getByRole('heading', { name: 'Apple Glass' })).toBeVisible()
-
-    // Live preview from gallery card (FR-THEME-030)
     await user.click(
       screen.getByRole('button', { name: /Preview Apple Glass/i }),
     )
@@ -174,16 +171,12 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
       theme_selection: 'installed',
       theme_installation_id: SAMPLE_THEME.id,
     })
-
-    // Declarative options appear once Apple Glass is active
     expect(screen.getByText('Glass frost')).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Subtle' }))
     expect(updateAppearanceSpy).toHaveBeenLastCalledWith({
       theme_options: { [SAMPLE_THEME.id]: { frost: 'subtle' } },
     })
   })
-
-  // FR-THEME-032, FR-THEME-033
   it('shows Store and Sources sub-tabs for administrators and adds a URL-only source', async () => {
     const user = userEvent.setup()
     vi.mocked(themesApi.addIndex).mockResolvedValue({
@@ -210,16 +203,12 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
     )
     expect(screen.getByText('Official Themes')).toBeVisible()
   })
-
-  // FR-THEME-031
   it('lets a member fork Default in Theme Studio, preview live, and save a personal custom theme', async () => {
     const user = userEvent.setup()
     render(AppearanceTab, { isAdmin: false, online: true })
 
     await user.click(screen.getByRole('tab', { name: 'Customize' }))
-    await user.click(
-      screen.getByRole('button', { name: 'Start from Default' }),
-    )
+    await user.click(screen.getByRole('button', { name: 'Start from Default' }))
     expect(themeState.previewing).toBe(true)
     expect(screen.getByText('WCAG AA Contrast Pass')).toBeVisible()
 
@@ -235,8 +224,6 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
     )
     expect(themeState.previewing).toBe(false)
   })
-
-  // FR-THEME-013, FR-THEME-015
   it('blocks install when signature is unverified and enforces breaking-change acknowledgement on upgrade', async () => {
     const user = userEvent.setup()
     vi.mocked(themesApi.inspect).mockResolvedValue({
@@ -289,12 +276,8 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
 
     expect(await screen.findByText('Verification failed')).toBeVisible()
     expect(screen.getByText('signature: Signature invalid.')).toBeVisible()
-    expect(
-      screen.getByRole('button', { name: 'Install theme' }),
-    ).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Install theme' })).toBeDisabled()
     installView.unmount()
-
-    // Upgrade with breaking change requires explicit acknowledgement
     vi.mocked(themesApi.inspectUpdate).mockResolvedValue({
       sha256: 'cafebabe00002222',
       public_key: 'pub',
@@ -385,8 +368,6 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
     })
     expect(ondone).toHaveBeenCalledOnce()
   })
-
-  // FR-THEME-016
   it('preserves unsaved rename draft in ThemeDetailView across enabled toggles', async () => {
     const user = userEvent.setup()
     const baseInst = {
@@ -417,8 +398,6 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
     })
     expect(input).toHaveValue('Liquid Glass Custom')
   })
-
-  // FR-THEME-031, FR-THEME-034
   it('allows configuring the allowlisted Map basemap preset in Theme Studio', async () => {
     const user = userEvent.setup()
     updateAppearanceSpy.mockResolvedValue({
@@ -434,10 +413,10 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
       },
     })
 
-    await user.click(
-      screen.getByRole('button', { name: 'Start from Default' }),
-    )
-    const mapSelect = await screen.findByRole('combobox', { name: 'Map basemap' })
+    await user.click(screen.getByRole('button', { name: 'Start from Default' }))
+    const mapSelect = await screen.findByRole('combobox', {
+      name: 'Map basemap',
+    })
     await user.selectOptions(mapSelect, 'liberty')
 
     const saveBtn = screen.getByRole('button', { name: /Save & apply/i })
@@ -458,27 +437,22 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
       }),
     )
   })
-
-  // DR-0108, FR-THEME-035, FR-THEME-001
   it('renders inline Default options with accent presets, continuous hue slider, surface tint, corners, and layout, and resets cleanly', async () => {
     const user = userEvent.setup()
     render(AppearanceTab, { isAdmin: false, online: true })
-
-    // Built-in Default is active -> "Default options" renders inline automatically.
-    expect(screen.getByRole('heading', { name: 'Default options' })).toBeVisible()
+    expect(
+      screen.getByRole('heading', { name: 'Default options' }),
+    ).toBeVisible()
     expect(screen.getByRole('button', { name: 'Emerald' })).toBeVisible()
-    const hueSlider = screen.getByLabelText('Accent color hue') as HTMLInputElement
+    const hueSlider = screen.getByLabelText(
+      'Accent color hue',
+    ) as HTMLInputElement
     expect(hueSlider).toHaveAttribute('min', '0')
     expect(hueSlider).toHaveAttribute('max', '360')
-
-    // Picking an accent preset persists under theme_options.default and compiles CSS.
     await user.click(screen.getByRole('button', { name: 'Emerald' }))
     expect(updateAppearanceSpy).toHaveBeenLastCalledWith({
       theme_options: { default: { accent: 'emerald' } },
     })
-
-    // Scrubbing the hue slider previews live without showing the unsaved
-    // preview banner (which would shift layout mid-drag), then commits on change.
     await fireEvent.input(hueSlider, { target: { value: '285' } })
     expect(themeState.previewing).toBe(true)
     expect(themeState.previewBanner).toBe(false)
@@ -488,24 +462,17 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
     expect(updateAppearanceSpy).toHaveBeenLastCalledWith({
       theme_options: { default: { accent: 'hue:285' } },
     })
-
-    // Scrubbing away and returning to the starting hue before pointerup cancels
-    // the silent live preview instead of leaving a stale previewOverride.
     await fireEvent.input(hueSlider, { target: { value: '120' } })
     expect(themeState.previewing).toBe(true)
     await fireEvent.input(hueSlider, { target: { value: '285' } })
     await fireEvent.pointerUp(hueSlider)
     expect(themeState.previewing).toBe(false)
-
-    // Picking a surface tint and floating layout updates Default options.
     await user.click(screen.getByRole('button', { name: 'Subtle tint' }))
     expect(updateAppearanceSpy).toHaveBeenLastCalledWith({
       theme_options: {
         default: { accent: 'hue:285', surface_tint: 'subtle' },
       },
     })
-
-    // Reset clears theme_options.default back to clean defaults.
     await user.click(
       screen.getByRole('button', { name: 'Reset theme options' }),
     )

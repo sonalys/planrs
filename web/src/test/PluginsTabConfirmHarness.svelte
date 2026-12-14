@@ -12,7 +12,6 @@
   let { online = true, pluginsRoute }: Props = $props()
 </script>
 
-<!-- Mirrors App.svelte render order: SettingsPage/PluginsTab before AppOverlays/ConfirmDialog. -->
 <div class="settings-content">
   <PluginsTab {online} {pluginsRoute} />
 </div>

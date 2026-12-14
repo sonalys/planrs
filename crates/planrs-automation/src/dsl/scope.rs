@@ -1,21 +1,3 @@
-//! The lexical scope rule (DR-0071 decision 4, package T1).
-//!
-//! A rule's **scope** is the value X when every event of its header is
-//! on X ([`super::header::Header::scope`]); a header naming two values or
-//! a schedule has none, and a formula has none. The change's four
-//! functions, `old(#X)`, `added(#X)`, `removed(#X)`, and `edited(#X)`, are
-//! read only in a rule scoped to X (`FR-AUTO-162`); `old(item.field)` only
-//! for an item of `#X` or of `edited(#X)`, or of what a list function that
-//! keeps its items gives of either (`FR-AUTO-167`, `FR-AUTO-168`).
-//!
-//! The checker applies the rule on its own tree (`check.rs`, given a
-//! [`Rule`]); this module holds the rule, where a list's items come from
-//! ([`Origin`]), what a value's kind has ([`Parts`]), and what is checked
-//! where the checker cannot read the Rhai: each `value` node's `of`, each
-//! `item` node read as it was, and the calls only the scanner finds
-//! ([`unread`]); and the rules' time warnings ([`time_warnings`],
-//! `FR-AUTO-200`, `FR-AUTO-201`).
-
 use std::collections::BTreeMap;
 
 use super::catalog::{Returns, functions};
@@ -23,22 +5,13 @@ use super::document::{Generated, NodeKind};
 use super::parser::{Expr, Kind};
 use super::scan::{What, scan_with_names, value_chip};
 use crate::dsl::{Diagnostic, Severity, Type};
-
-/// The change's functions, in the order DR-0071 names them.
 pub const CHANGES: [&str; 4] = ["old", "added", "removed", "edited"];
-
-/// Which part of a value's change a list's items come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
-    /// The value itself, `#X`.
     Whole,
-    /// `old(#X)`: already as they were.
     Old,
-    /// `added(#X)`: they had no before.
     Added,
-    /// `removed(#X)`: already as they were, and gone.
     Removed,
-    /// `edited(#X)`: each with what it was.
     Edited,
 }
 
@@ -53,32 +26,20 @@ impl Part {
         })
     }
 }
-
-/// Where a list's items come from: a value (its generated name) and the
-/// part of its change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Origin {
     pub value: String,
     pub part: Part,
 }
-
-/// What a value's kind gains and loses (DR-0071 decision 2), read from
-/// its type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Parts {
-    /// A single value: it only changes.
     Single,
-    /// A list property's items.
     Items,
-    /// A checklist's entries or a table's rows: a list of objects.
     Entries,
-    /// A dictionary property's keys.
     Keys,
 }
 
 impl Parts {
-    /// What a value of type `ty` has; a value not known is taken to have
-    /// every part, so nothing is refused of it.
     #[must_use]
     pub fn of(ty: &Type) -> Self {
         match ty {
@@ -91,9 +52,6 @@ impl Parts {
             _ => Self::Single,
         }
     }
-
-    /// The events a header may name on such a value, for a refusal
-    /// (`FR-AUTO-156`).
     #[must_use]
     pub const fn events(self) -> &'static str {
         match self {
@@ -103,10 +61,6 @@ impl Parts {
             Self::Keys => ".changed, a key's .changed, .added, and .removed",
         }
     }
-
-    /// Whether the change's function `call` reads such a value
-    /// (`FR-AUTO-166`): `old` any, `added` and `removed` one that gains
-    /// and loses parts, `edited` a checklist or a table.
     #[must_use]
     pub fn has(self, call: &str) -> bool {
         match call {
@@ -116,35 +70,18 @@ impl Parts {
         }
     }
 }
-
-/// The rule an expression is checked in (DR-0071 decision 4, DR-0093).
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rule {
-    /// The value (its generated name) every event of the header is on.
     pub scope: Option<String>,
-    /// Whether the header holds a schedule.
     pub schedule: bool,
-    /// Whether the header holds a server-only event (a schedule or a plugin
-    /// trigger; `FR-AUTO-275`).
     pub server: bool,
-    /// Whether a schedule of the header is in a zone other than UTC.
     pub zoned: bool,
-    /// Where the items of the For each the expression is in come from,
-    /// when it is in one and they come from a value's change
-    /// ([`origin_of`]).
     pub item: Option<Origin>,
-    /// Whether it is a formula's, which has no header at all.
     pub formula: bool,
-    /// Typed `trigger` payload record available when every event of the header
-    /// is a plugin trigger (`FR-AUTO-276`).
     pub trigger_payload: Option<Type>,
-    /// Plugin triggers named in the header (`(alias, trigger)`), used for
-    /// payload field completion docs and diagnostics.
     pub plugin_triggers: Vec<(String, String)>,
 }
-
-/// A formula: a rule with no header, and so no change to read.
 pub const FORMULA: Rule = Rule {
     scope: None,
     schedule: false,
@@ -157,17 +94,10 @@ pub const FORMULA: Rule = Rule {
 };
 
 impl Rule {
-    /// Whether this rule is triggered on the server (a schedule or a plugin
-    /// trigger; `FR-AUTO-275`).
     #[must_use]
     pub const fn is_server(&self) -> bool {
         self.schedule || self.server
     }
-
-    /// Why the change's function `call` of `value` is out of this rule's
-    /// scope, with the header that would allow it (`FR-AUTO-162`). The
-    /// value is told by its generated name, which the editor shows as its
-    /// current one.
     pub(super) fn out_of_scope(&self, call: &str, value: &str) -> String {
         let event = match call {
             "added" | "removed" => call,
@@ -188,9 +118,6 @@ impl Rule {
         };
         format!("{call}({value}) needs a rule that starts only on {value}: on {value}.{event}{why}")
     }
-
-    /// Why a For each may not write its item's field (`FR-AUTO-169`):
-    /// its items are those `removed(#X)` gives, which are gone.
     #[must_use]
     pub fn item_write(&self) -> Option<&'static str> {
         matches!(
@@ -202,9 +129,6 @@ impl Rule {
         )
         .then_some("The items of removed(…) are gone: their fields are read, never written")
     }
-
-    /// Why `old(item.field)` may not read an item from `origin`
-    /// (`FR-AUTO-167`, `FR-AUTO-168`); none when it may.
     pub(super) fn old_item(&self, origin: Option<&Origin>) -> Option<String> {
         match origin {
             Some(Origin { value, part }) if self.scope.as_deref() == Some(value.as_str()) => {
@@ -230,10 +154,6 @@ impl Rule {
         }
     }
 }
-
-/// Where the items of the list `expr` gives come from: a value's chip, the
-/// change's function of one, or a list function that keeps its items
-/// (`filter`, `sort_by`, `take`, …) of either.
 pub(super) fn origin(expr: &Expr) -> Option<Origin> {
     match &expr.kind {
         Kind::Name(name) if value_chip(&name.text).is_some() => Some(Origin {
@@ -252,8 +172,6 @@ pub(super) fn origin(expr: &Expr) -> Option<Origin> {
                 }),
                 _ => None,
             },
-            // A list function called as a function, `filter(#X, …)`, keeps
-            // its items as its method's form does (the T1 review).
             (None, [first, ..]) if keeps(&function.text) => origin(first),
             _ => None,
         },
@@ -265,31 +183,16 @@ pub(super) fn origin(expr: &Expr) -> Option<Origin> {
         _ => None,
     }
 }
-
-/// Whether the list function `name` gives some of the items it is given,
-/// as they are.
 pub(super) fn keeps(name: &str) -> bool {
     functions()
         .iter()
         .filter(|function| function.name == name)
         .any(|function| function.returns == Returns::List)
 }
-
-/// Where the items of the list a For each goes through come from, read on
-/// the Rhai its list's document generates (`FR-AUTO-167`–`FR-AUTO-169`):
-/// none when they come from no value's change, or the checker does not
-/// read it.
 #[must_use]
 pub fn origin_of(rhai: &str) -> Option<Origin> {
     origin(&super::parser::parse(rhai)?)
 }
-
-/// What the scope rule says of a document's generated Rhai that the
-/// checker does not read, in its UTF-16 units: each `value` node with
-/// `of` outside its scope or without that part, each `item` node read as
-/// it was outside the For each's allowed items, each change's call that
-/// is no node (an item's field read as it was, which only the checker's
-/// tree tells).
 pub(super) fn unread(
     generated: &Generated,
     env: &BTreeMap<String, Type>,
@@ -337,8 +240,6 @@ pub(super) fn unread(
                 }
             }
             _ if !matches!(each.what, What::Old { chip: false }) => {}
-            // An item's field read as it was, written in code: only the
-            // checker's tree tells whose item it is.
             _ => diagnostics.push(refuse(
                 each.from..each.to,
                 "old( of an item's field is read only in an expression this checker reads"
@@ -348,9 +249,6 @@ pub(super) fn unread(
     }
     diagnostics
 }
-
-/// What the change's function `call` is refused for, given a value without
-/// that part (`FR-AUTO-166`).
 pub(super) fn lacks(call: &str) -> String {
     if call == "edited" {
         "edited( reads a checklist's entries or a table's rows: this value has none".to_owned()
@@ -360,10 +258,6 @@ pub(super) fn lacks(call: &str) -> String {
         )
     }
 }
-
-/// Each call of `schedule`, `every`, or `at` in the code of `rhai`, not
-/// after a `.`, found by its name (`FR-AUTO-157`): a schedule is written
-/// only in a header.
 pub(super) fn called(rhai: &str) -> Vec<Diagnostic> {
     let (_, names, _) = scan_with_names(rhai);
     names
@@ -386,11 +280,6 @@ pub(super) fn called(rhai: &str) -> Vec<Diagnostic> {
         })
         .collect()
 }
-
-/// The rules' time warnings on the checker's tree: a rule whose header
-/// holds no schedule comparing a time with the clock (`FR-AUTO-200`), and
-/// a rule with a schedule in a zone other than UTC reading `today`
-/// (`FR-AUTO-201`). A formula's are package T3b's.
 pub(super) fn time_warnings(tree: &Expr, rule: &Rule) -> Vec<Diagnostic> {
     let mut warnings = Vec::new();
     if rule.formula {
@@ -434,8 +323,6 @@ pub(super) fn time_warnings(tree: &Expr, rule: &Rule) -> Vec<Diagnostic> {
     warnings.sort_by_key(|warning| (warning.from, warning.to));
     warnings
 }
-
-/// What `FR-AUTO-200` tells.
 const CHECKED_ON_CHANGE: &str = "This compares with the clock, but is checked only when the header's values change: add a \
      schedule to check it as time passes";
 
@@ -447,8 +334,6 @@ fn warning(from: usize, to: usize, message: &str) -> Diagnostic {
         message: message.to_owned(),
     }
 }
-
-/// The expressions directly inside `expr`.
 pub(super) fn children(expr: &Expr) -> Vec<&Expr> {
     match &expr.kind {
         Kind::Template { items, .. } | Kind::List(items) => items.iter().collect(),
@@ -509,8 +394,6 @@ mod tests {
         trigger_payload: None,
         plugin_triggers: Vec::new(),
     };
-
-    /// The checklist's item type, for a For each's item named `t`.
     fn with_item(page: &Page) -> Env {
         let mut env = page.env.clone();
         if let Some(Type::List { item: Some(item) }) = page.env.get(&page.tasks) {
@@ -518,10 +401,6 @@ mod tests {
         }
         env
     }
-
-    /// `rhai` as a document, its chips lifted into nodes, checked in
-    /// `rule`, in the For each over the checklist whose item is `t` when
-    /// `item`.
     fn checked(rhai: &str, rule: &Rule, item: bool, page: &Page) -> DocumentCheck {
         let name = item.then_some("t");
         let document = import(rhai, name).unwrap_or_else(|error| panic!("{rhai}: {error:?}"));
@@ -553,23 +432,14 @@ mod tests {
         assert!(found.diagnostics.is_empty(), "{rhai}: {found:?}");
         found.ty
     }
-
-    /// The one error of `rhai` in `rule`: its message and positions.
     fn refused(rhai: &str, rule: &Rule, item: bool, page: &Page) -> (String, Range<usize>) {
         let found = checked(rhai, rule, item, page);
         let errors = errors(&found);
         assert_eq!(errors.len(), 1, "{rhai}: {found:?}");
         errors.into_iter().next().unwrap_or_default()
     }
-
-    // FR-AUTO-162: the change's functions only in a rule whose events are
-    // all on their value, refused at the call anywhere else with the header
-    // that would allow it; as a member after a list's chip, refused with
-    // the function to write; after a dictionary's, a key. Where the checker
-    // does not read the Rhai, the `value` node's `of` is checked.
     #[test]
     fn the_change_is_read_only_in_its_scope() {
-        // The help says why they are functions (DR-0071 question 8).
         for call in CHANGES {
             let help = functions()
                 .iter()
@@ -599,12 +469,10 @@ mod tests {
         ] {
             let (message, at) = refused(&format!("old({due}) == {due}"), &rule, false, &p);
             assert_eq!(message, format!("{wanted}{why}"));
-            // The old value is one node, at position 1.
             assert_eq!(at, 1..2);
         }
         let (message, _) = refused(&format!("added({tasks}).count()"), &on(status), false, &p);
         assert!(message.contains(&format!("on {tasks}.added")), "{message}");
-        // As members.
         let (message, at) = refused(&format!("{tasks}.added == []"), &on(tasks), false, &p);
         assert!(
             message.starts_with("The change's parts are functions"),
@@ -617,11 +485,9 @@ mod tests {
             "{message}"
         );
         assert_eq!(at, 1..8);
-        // A method's call is also text spelling the value's part (FR-AUTO-213).
         let (message, _) = refused(&format!("{tasks}.edited()"), &on(tasks), false, &p);
         assert!(message.contains("edited(…)"), "{message}");
         clean(&format!("{meta}.added == 1"), &on(meta), &p);
-        // In Rhai the checker does not read, at the node.
         let (message, at) = refused(&format!("\"a\" in old({due})"), &on(status), false, &p);
         assert_eq!(
             message,
@@ -635,11 +501,6 @@ mod tests {
                 .all(|diagnostic| diagnostic.severity == Severity::Warning)
         );
     }
-
-    // FR-AUTO-163, FR-AUTO-164, FR-AUTO-165: `old(#X)` of X's type;
-    // `added(#X)` and `removed(#X)` a value of X's kind, a table's rows
-    // included (DR-0071 question 1); `edited(#X)` a checklist's entries or
-    // a table's rows.
     #[test]
     fn the_changes_parts_have_their_values_types() {
         let p = page();
@@ -671,10 +532,6 @@ mod tests {
             assert_eq!(clean(&rhai, &on(value), &p), gives, "{rhai}");
         }
     }
-
-    // FR-AUTO-166: `added` and `removed` of a single value, and `edited` of
-    // anything but a checklist or a table, refused at the call, also where
-    // the checker does not read the Rhai.
     #[test]
     fn a_part_the_value_lacks_is_refused() {
         let p = page();
@@ -715,10 +572,6 @@ mod tests {
             assert_eq!(place, at, "{rhai}");
         }
     }
-
-    // FR-AUTO-221: what items were is kept for as many at once as a tag
-    // counts to in the browser, on the server too; one past them reads as
-    // it was as nothing, and a value unbound frees its items' room.
     #[test]
     fn past_the_most_items_that_carry_what_they_were_one_was_nothing() {
         use crate::engine::{Bindings, Item, MOST_OLDS, compile, evaluate};
@@ -751,11 +604,6 @@ mod tests {
         bindings.bind("t", one);
         assert_eq!(read(&mut bindings, "__old_of(t).n"), serde_json::json!(8));
     }
-
-    // FR-AUTO-167: `old(item.field)` of an item of `#X` in a rule scoped to
-    // X, or of `edited(#X)`, or of a list function keeping its items of
-    // either, a lambda's or the For each's; it runs as what the item was,
-    // kept beside it (FR-AUTO-221).
     #[test]
     fn an_items_field_is_read_as_it_was() {
         let p = page();
@@ -768,7 +616,6 @@ mod tests {
         ] {
             clean(&rhai, &on(tasks), &p);
         }
-        // The For each's item, read as it was through its `item` node.
         let each = Rule {
             item: origin_of(tasks),
             ..on(tasks)
@@ -782,7 +629,6 @@ mod tests {
         );
         let found = checked("old(t.checked) != t.checked", &each, true, &p);
         assert!(found.diagnostics.is_empty(), "{found:?}");
-        // What runs: what the item was, kept beside it (FR-AUTO-221).
         let env = with_item(&p);
         let ran = rewrite_in(
             &format!("{tasks}.any(|t| !old(t.checked))"),
@@ -791,8 +637,6 @@ mod tests {
             Some(&on(tasks)),
             None,
         );
-        // It may be nothing (an entry the change added), so it is read by
-        // truthiness (FR-AUTO-189).
         assert_eq!(
             ran.text,
             format!("{tasks}.any(|t| !truthy(__old_of(t).checked))")
@@ -809,7 +653,6 @@ mod tests {
         let ast = crate::engine::compile(&bindings, &ran.text).unwrap();
         let given = crate::engine::evaluate(&mut bindings, &ast);
         assert_eq!(given, Ok(serde_json::json!(true)));
-        // What it was is read as its type: a date as a time (FR-AUTO-221).
         let dated = Type::Record {
             fields: BTreeMap::from([("due".to_owned(), Type::Time)]),
         };
@@ -823,7 +666,6 @@ mod tests {
         let ast = crate::engine::compile(&bindings, "__old_of(t).due").unwrap();
         let was = crate::engine::evaluate_value(&mut bindings, &ast).unwrap();
         assert!(was.is::<super::super::times::Time>(), "{was:?}");
-        // An item that carries nothing was nothing.
         let ast = crate::engine::compile(&bindings, "__old_of(#{ due: 1 }).due").unwrap();
         assert_eq!(
             crate::engine::evaluate(&mut bindings, &ast),
@@ -837,7 +679,6 @@ mod tests {
             Some("t"),
         );
         assert_eq!(ran.text, "__old_of(t).checked != t.checked");
-        // Written by hand, a field the item lacks.
         let (message, _) = refused(
             &format!("{tasks}.any(|t| t._old.checked)"),
             &on(tasks),
@@ -845,8 +686,6 @@ mod tests {
             &p,
         );
         assert!(message.contains("‘_old’"), "{message}");
-        // The hidden function's name is the language's, as any name of
-        // `__` is: never called by hand (the T1 review).
         for written in [
             format!("{tasks}.any(|t| __old_of(t).checked)"),
             format!("{tasks}.any(|t| t.__old.checked)"),
@@ -854,8 +693,6 @@ mod tests {
             let (message, _) = refused(&written, &on(tasks), false, &p);
             assert_eq!(message, crate::dsl::check::OWN_NAME, "{written}");
         }
-        // A lambda's item read as it was spells no node; the For each's
-        // item written so as text does (FR-AUTO-213).
         let text = Expression::Code(vec![Piece::Text("old(t.checked)".to_owned())]);
         let found = check_rule_document(
             &text,
@@ -872,11 +709,6 @@ mod tests {
             "{found:?}"
         );
     }
-
-    // FR-AUTO-168: `old(item.field)` of an item of `added(#X)`, of
-    // `removed(#X)`, or of any other list, refused at the call; a For
-    // each's item from them at its node, also where the checker does not
-    // read the Rhai.
     #[test]
     fn an_item_with_no_before_has_no_old_field() {
         let p = page();
@@ -917,9 +749,6 @@ mod tests {
         assert!(message.contains("had no before"), "{message}");
         assert_eq!(at, 8..9);
     }
-
-    // FR-AUTO-169: a For each through `removed(#X)` may not write its
-    // item's fields.
     #[test]
     fn a_removed_item_is_never_written() {
         let p = page();
@@ -937,9 +766,6 @@ mod tests {
             assert_eq!(rule.item_write().is_some(), refused, "{list}");
         }
     }
-
-    // FR-AUTO-170: the change's functions offered only in their scope,
-    // each only for a value with that part; none outside a rule.
     #[test]
     fn the_change_is_offered_only_in_scope() {
         let p = page();
@@ -974,10 +800,6 @@ mod tests {
         assert!(offered(Some(&SCHEDULED)).is_empty());
         assert!(offered(None).is_empty());
     }
-
-    // FR-AUTO-157: a schedule anywhere but a header is refused at its
-    // name, also where the checker does not read the Rhai; a method of the
-    // name is none.
     #[test]
     fn a_schedule_is_written_only_in_a_header() {
         let p = page();
@@ -995,10 +817,6 @@ mod tests {
         }
         assert!(called(&format!("{}.every(|t| t.checked)", p.tasks)).is_empty());
     }
-
-    // FR-AUTO-200, FR-AUTO-201: a rule with no schedule comparing a time
-    // with the clock is warned there; a rule with a schedule in a zone
-    // other than UTC reading `today` is warned there.
     #[test]
     fn rules_are_warned_of_the_clock() {
         let p = page();

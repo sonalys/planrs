@@ -1,7 +1,3 @@
-//! PostgreSQL persistence tests for Theme Store sources, artifacts,
-//! installations (including unique workspace default invariant), and synced
-//! user appearance preferences (DR-0105, `FR-THEME-011`, `016`, `021`).
-
 use std::collections::BTreeMap;
 
 use planrs::ports::error::RepositoryError;
@@ -40,8 +36,6 @@ fn manifest(id: &str, name: &str) -> ThemeManifest {
         options: Vec::new(),
     }
 }
-
-// FR-THEME-011, FR-THEME-015, FR-THEME-016, FR-THEME-021
 #[tokio::test]
 async fn theme_installations_workspace_default_artifact_gc_and_user_preferences_persist() {
     with_database(|database| async move {
@@ -60,8 +54,6 @@ async fn theme_installations_workspace_default_artifact_gc_and_user_preferences_
             .await
             .unwrap();
         assert_eq!(repo.list_indexes().await.unwrap().len(), 1);
-
-        // Duplicate index URL maps cleanly to ThemeIndexTaken.
         let dup = repo
             .add_index(
                 Uuid::now_v7(),
@@ -99,8 +91,6 @@ async fn theme_installations_workspace_default_artifact_gc_and_user_preferences_
             .unwrap();
         assert!(inst1.is_workspace_default);
         assert_eq!(repo.get_artifact(&sha1).await.unwrap(), Some(bytes1));
-
-        // Creating a second default atomically clears the first.
         let inst2 = repo
             .create_installation(NewThemeInstallation {
                 id: Uuid::now_v7(),
@@ -127,8 +117,6 @@ async fn theme_installations_workspace_default_artifact_gc_and_user_preferences_
                 .unwrap()
                 .is_workspace_default
         );
-
-        // Concurrent workspace-default promotion serializes without 23505 failure.
         let (r1, r2) = tokio::join!(
             repo.update_installation(
                 inst1.id,
@@ -155,8 +143,6 @@ async fn theme_installations_workspace_default_artifact_gc_and_user_preferences_
             1,
             "exactly one workspace default must remain"
         );
-
-        // Ensure inst2 is default, then disabling it with is_workspace_default: None clears default.
         repo.update_installation(
             inst2.id,
             ThemeInstallationPatch {
@@ -181,8 +167,6 @@ async fn theme_installations_workspace_default_artifact_gc_and_user_preferences_
             .unwrap();
         assert!(!updated.enabled);
         assert!(!updated.is_workspace_default);
-
-        // Upgrading installation atomically stores the new artifact and bumps revision.
         let mut m2_v2 = m2.clone();
         m2_v2.version = "2.0.0".to_owned();
         let bytes2_v2 = serde_json::to_vec(&m2_v2).unwrap();
@@ -202,13 +186,9 @@ async fn theme_installations_workspace_default_artifact_gc_and_user_preferences_
         assert_eq!(upgraded.version, "2.0.0");
         assert_eq!(upgraded.revision, updated.revision + 1);
         assert_eq!(repo.get_artifact(&sha2_v2).await.unwrap(), Some(bytes2_v2));
-
-        // Deleting an index ON DELETE SET NULLs installations.index_id while keeping installations.
         assert!(repo.delete_index(idx.id).await.unwrap());
         let after_idx_del = repo.get_installation(inst1.id).await.unwrap().unwrap();
         assert_eq!(after_idx_del.index_id, None);
-
-        // Save and reload user appearance preferences.
         let saved = repo
             .save_user_appearance(&UserAppearanceRecord {
                 user_id: *user.id,
@@ -223,9 +203,6 @@ async fn theme_installations_workspace_default_artifact_gc_and_user_preferences_
         assert_eq!(saved.theme_selection, ThemeSelection::Installed);
         assert_eq!(saved.theme_installation_id, Some(inst1.id));
         assert!(saved.custom_theme.is_some());
-
-        // Deleting an installation ON DELETE SET NULLs user_preferences.theme_installation_id
-        // and allows artifact GC to reclaim unreferenced blobs (sha1 + old sha2).
         assert!(repo.delete_installation(inst1.id).await.unwrap());
         let reloaded_pref = repo.get_user_appearance(*user.id).await.unwrap().unwrap();
         assert_eq!(reloaded_pref.theme_installation_id, None);

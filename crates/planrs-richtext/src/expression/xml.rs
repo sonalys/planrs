@@ -1,15 +1,3 @@
-//! The expression format's XML (DR-0074 decision 2): a reader that reads a
-//! version 1 document whole or not at all, and the canonical writer.
-//!
-//! The reader is DR-0068 (b)'s in its conventions (the XML layer the
-//! rich-text format reads with: names, attributes in either quote, the
-//! five named and the numeric references, XML's normalization of line
-//! breaks) and its bounds (linear, one walk with a stack of its own,
-//! never recursing, never panicking), and stricter in what it accepts:
-//! anything that is not a version 1 document fitting the format is not
-//! understood, as written by a newer app or as damaged, and nothing of it
-//! is read.
-
 use std::collections::HashSet;
 
 use crate::xml_layer::{
@@ -20,27 +8,14 @@ use super::tree::{
     Bad, Expression, ItemNode, Part, Piece, ValueNode, canonical_parts, canonical_pieces, id_node,
     item_attrs, item_node, listed_attrs, value_attrs, value_node,
 };
-
-/// The largest input the reader reads, in bytes (DR-0074 decision 2):
-/// larger is refused before it is read. The largest document the limits
-/// allow spells about 25 KB.
 pub const MAX_INPUT_BYTES: usize = 32 * 1024;
-
-/// Why a stored expression is not understood (DR-0074 decision 2,
-/// `FR-AUTO-208`, `FR-AUTO-215`): it is kept as stored and never run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotUnderstood {
-    /// A well-formed `expression` of another version, or one holding an
-    /// element or an attribute version 1 does not list.
     Newer,
-    /// Anything else that does not fit: malformed XML, a plain string
-    /// (Rhai included), an element where the format does not allow it, or
-    /// an attribute missing, extra in its combination, or wrong.
     Damaged,
 }
 
 impl NotUnderstood {
-    /// How a listing tells it.
     #[must_use]
     pub const fn wording(self) -> &'static str {
         match self {
@@ -49,31 +24,14 @@ impl NotUnderstood {
         }
     }
 }
-
-/// Why a string is not read as an expression document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadError {
-    /// Larger than [`MAX_INPUT_BYTES`]: refused before it is read.
     TooLarge,
     NotUnderstood(NotUnderstood),
 }
-
-/// Reads a stored expression: the canonical form of the version 1
-/// document it spells, or why it is not one. Linear in the input, with no
-/// recursion.
-///
-/// # Errors
-///
-/// [`ReadError::TooLarge`] past [`MAX_INPUT_BYTES`];
-/// [`ReadError::NotUnderstood`] for anything that is not a version 1
-/// document fitting the format.
 pub fn read(input: &str) -> Result<Expression, ReadError> {
     read_counting(input).0
 }
-
-/// How much work [`read`] does on an input: every token, and every byte
-/// passed over or decoded. For the test that reading is linear in its
-/// input, not an API.
 #[doc(hidden)]
 pub fn read_work(input: &str) -> usize {
     read_counting(input).1
@@ -104,30 +62,19 @@ fn read_counting(input: &str) -> (Result<Expression, ReadError>, usize) {
     };
     (result.map_err(ReadError::NotUnderstood), reader.work)
 }
-
-/// What an element open in the input is, for what it may hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
-    /// The root: code, or one `template`.
     Root,
-    /// A `template`: literal text, `value`, `item`, `code`.
     Template,
-    /// A template's `code`.
     Code,
-    /// A `value`, `column`, `user`, `plugin`, or `item`, which hold nothing.
     Leaf,
-    /// An element the format does not list, or one where it does not
-    /// allow it: only checked to be well-formed.
     Skimmed,
 }
 
 struct Frame {
-    /// The tag as written, which its end tag repeats.
     tag: String,
     kind: Kind,
 }
-
-/// What the root says and holds.
 struct Root {
     version: Option<String>,
     document: Expression,
@@ -136,16 +83,9 @@ struct Root {
 struct Reader<'a> {
     cursor: Cursor<'a>,
     work: usize,
-    /// An element or an attribute version 1 does not list.
     newer: bool,
-    /// Something version 1 does not allow where it is.
     damaged: bool,
 }
-
-/// A start tag's attributes as name and value, each name once, as rich
-/// text's `named` reads them: a set of the names seen, so many attributes
-/// cost each name's bytes once, not each pair of names. `work` counts
-/// what it does: each name hashed, and each looked up.
 fn unique<'a>(
     attrs: &'a [(String, String)],
     work: &mut usize,
@@ -161,9 +101,6 @@ fn unique<'a>(
     }
     Ok(named)
 }
-
-/// The document being built: the root's code, or its template and the
-/// template's open `code`.
 #[derive(Default)]
 struct Built {
     code: Vec<Piece>,
@@ -261,8 +198,6 @@ impl Reader<'_> {
             }
         }
     }
-
-    /// Opens an element under `parent`, and says what it is.
     fn open(
         &mut self,
         parent: Kind,
@@ -274,8 +209,6 @@ impl Reader<'_> {
             self.newer = true;
             return Kind::Skimmed;
         };
-        // Each attribute against the few the element lists, up to the
-        // first it does not list.
         let unlisted = attrs.iter().position(|(attr, _)| !listed.contains(attr));
         self.work += unlisted.map_or(attrs.len(), |at| at + 1) * listed.len();
         if unlisted.is_some() {
@@ -326,9 +259,6 @@ impl Reader<'_> {
             }
         }
     }
-
-    /// A node of its attributes; none, the document damaged or newer,
-    /// when they are not version 1's.
     fn piece(&mut self, name: &str, attrs: &[(&str, &str)]) -> Option<Piece> {
         let piece = match name {
             "value" => value_node(attrs).map(Piece::Value),
@@ -377,8 +307,6 @@ impl Reader<'_> {
         }
     }
 }
-
-/// Closes an element: a template's `code` joins the template.
 fn close(kind: Kind, built: &mut Built) {
     if kind == Kind::Code
         && let Some(code) = built.open_code.take()
@@ -387,8 +315,6 @@ fn close(kind: Kind, built: &mut Built) {
         parts.push(Part::Code(code));
     }
 }
-
-/// Appends a node with no children: `<name a="…" …/>`.
 fn write_leaf(out: &mut String, name: &str, attrs: &[(&str, &str)]) {
     out.push('<');
     out.push_str(name);
@@ -418,10 +344,6 @@ fn write_pieces(out: &mut String, pieces: &[Piece]) {
         }
     }
 }
-
-/// The canonical XML of a document (DR-0074 decision 2): what it reads as
-/// in its canonical form, attributes in the order of their names' bytes,
-/// an element without children `<x/>`.
 #[must_use]
 pub fn write(expression: &Expression) -> String {
     let mut inner = String::new();

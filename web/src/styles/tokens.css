@@ -1,14 +1,7 @@
-/* Explicit cascade order (DR-0105, FR-THEME-002): built-in Light and Dark
-   token palettes live in `tokens`; active store/custom themes override them in
-   `theme` without `!important` or specificity wars, while unlayered rules below
-   enforce reduced-transparency and forced-colors safety invariants. */
 @layer tokens, theme;
 
 @layer tokens {
   :root {
-    /* 60-30-10 surface hierarchy: --page is the 60% reading canvas; --sidebar,
-       --surface, --bg, and --code form the 30% structural chrome; --accent is
-       the 10% interactive focal colour. */
     --bg: #f5f5f2;
     --sidebar: #f7f7f5;
     --page: #ffffff;
@@ -48,8 +41,7 @@
     --radius-control: 5px;
     --radius-card: var(--radius-xl);
     --radius-dialog: var(--radius-xl);
-    /* Concentric outer-end radii for items inside rounded menus/listboxes
-       (4px padding + 1px border) and horizontal toolbar strips (3px padding + 1px border). */
+
     --radius-menu-end: max(
       min(var(--radius-lg), 4px),
       calc(var(--radius-lg) - 5px)
@@ -62,7 +54,7 @@
       min(var(--radius-lg), 4px),
       calc(var(--radius-lg) - 4px)
     );
-    /* Semantic typography scale (rem, respecting root browser font-size). */
+
     --text-2xs: 0.625rem;
     --text-xs: 0.6875rem;
     --text-sm: 0.75rem;
@@ -73,7 +65,7 @@
     --text-xl: 1.125rem;
     --text-2xl: 1.625rem;
     --text-3xl: 1.75rem;
-    /* Semantic stacking layers. */
+
     --z-sticky: 4;
     --z-topbar: 5;
     --z-resizer: 20;
@@ -97,9 +89,7 @@
     --focus-ring-offset: 1px;
     --scrollbar-thumb: rgba(55, 53, 47, 0.55);
     --scrollbar-track: transparent;
-    /* Decoupled shell, material, and surface tokens (DR-0105, FR-THEME-002).
-       Every token defaults to the flat built-in appearance so Default Light
-       and Default Dark render identically until a theme overrides them. */
+
     --shell-bg: var(--bg);
     --shell-bg-image: none;
     --shell-padding: 0px;
@@ -199,8 +189,6 @@
     }
   }
 
-  /* Reflect explicit <meta name="color-scheme"> overrides in CSS (FR-ASSISTIVE-016).
-     Author CSS overrides the meta presentational hint, so map it back explicitly. */
   :root:has(> head > meta[name="color-scheme"][content="dark"]) {
     color-scheme: dark;
     --color-scheme: dark;
@@ -250,10 +238,7 @@
       --on-bad: light-dark(#fff, #3a0d08);
       --bad-bg: light-dark(#fde8e7, #3a1511);
       --scrim: light-dark(rgba(15, 15, 15, 0.4), rgba(0, 0, 0, 0.56));
-      --skeleton: light-dark(
-        rgba(55, 53, 47, 0.1),
-        rgba(255, 255, 255, 0.08)
-      );
+      --skeleton: light-dark(rgba(55, 53, 47, 0.1), rgba(255, 255, 255, 0.08));
       --skeleton-shine: light-dark(
         rgba(255, 255, 255, 0.7),
         rgba(255, 255, 255, 0.14)
@@ -265,7 +250,6 @@
     }
   }
 
-  /* Fallback for browsers with :has() but without light-dark(). */
   @supports not (color: light-dark(white, black)) {
     :root:has(> head > meta[name="color-scheme"][content="dark"]) {
       --bg: #171717;
@@ -325,7 +309,6 @@
   }
 }
 
-/* Adapt themed scrollbars for high-contrast preferences (WCAG 1.4.11). */
 @media (prefers-contrast: more) {
   :root {
     --scrollbar-thumb: var(--text);
@@ -333,8 +316,6 @@
   }
 }
 
-/* FR-ASSISTIVE-022: guarantee opaque surfaces and disable blur under reduced
-   transparency. Unlayered so it always overrides `@layer theme`. */
 @media (prefers-reduced-transparency: reduce) {
   :root {
     --sidebar-bg: var(--sidebar-bg-opaque);
@@ -363,8 +344,6 @@
   }
 }
 
-/* FR-ASSISTIVE-022: strip decorative wallpaper, blur, and custom elevation in
-   Forced Colors Mode so OS high-contrast system colors stay unobstructed. */
 @media (forced-colors: active) {
   :root {
     --shell-bg: var(--bg);
@@ -391,9 +370,6 @@
   }
 }
 
-/* Shared viewport-aware @position-try fallbacks for anchored tool preset popups
-   (FR-CANVAS-246, FR-MAP-036). Defined in tokens.css so both map-block.css and
-   canvas.css resolve them regardless of import order. */
 @position-try --preset-bottom-start {
   position-area: block-end span-inline-end;
 }

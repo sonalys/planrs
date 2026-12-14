@@ -1,8 +1,3 @@
-//! Runtime execution of automations stored with rules (`DR-0071`, `DR-0074`,
-//! `DR-0078`): compiling rule documents on one shared snapshot, evaluating
-//! change values, running `ForEach` / `If` / `Invoke` / `Call` actions, and
-//! combining writes.
-
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use planrs_richtext::expression::{
@@ -34,9 +29,6 @@ use crate::trace::{StepRecord, TraceBranch, TraceCollector, TraceStepKind, Trace
 use super::check::derive_function_scopes;
 use super::env_of;
 use super::loop_trace::{LoopTraceIndex, exec_root_loop_plan, verify_loop_plan};
-
-/// What a value is read as in a run: a property its value, an object its
-/// fields, a list each of its members, as they are or as they were.
 fn variable(
     values: &Values<'_>,
     (members, before): (&Members, &Members),
@@ -69,11 +61,7 @@ fn variable(
         }
     }
 }
-
-/// The members of a list, each its fields.
 type MemberList<'a> = &'a [BTreeMap<String, Slot>];
-
-/// A list's members now and before the change, by its name.
 fn lists_of<'a>(
     (members, before): (&'a Members, &'a Members),
     name: &str,
@@ -82,11 +70,6 @@ fn lists_of<'a>(
     let was = before.get(name).map_or(now, Vec::as_slice);
     (now, was)
 }
-
-/// The items of a list a For each goes through, or a change's value
-/// reads, with the member each is: `part` of the list `name`, an item of
-/// the whole list carrying what it was when `scoped` and one of `edited`
-/// always; one the change added was nothing (DR-0071 decision 4).
 fn items(
     values: &Values<'_>,
     lists: (&Members, &Members),
@@ -135,9 +118,6 @@ fn items(
         ),
     }
 }
-
-/// The name a change's part of a value runs as: the value's own for the
-/// whole, the hidden one otherwise.
 fn part_name(part: ScopePart, value: &str) -> String {
     let call = match part {
         ScopePart::Whole => return value.to_owned(),
@@ -148,17 +128,10 @@ fn part_name(part: ScopePart, value: &str) -> String {
     };
     change_name(call, value)
 }
-
-/// What a change's value of a rule is bound to: a value, or a list's
-/// items, each carrying what it was if it was anything.
 enum Held {
     Value(Value),
     Items(Vec<Item>),
 }
-
-/// The change's values of `name` a rule scoped to it reads (DR-0071
-/// decision 4, `FR-AUTO-163`–`FR-AUTO-165`), each by the name it runs as;
-/// a list's own items then carry what they were.
 fn change_values(
     values: &Values<'_>,
     lists: (&Members, &Members),
@@ -206,9 +179,6 @@ fn change_values(
     out.push((part_name(ScopePart::Removed, name), Held::Value(removed)));
     out
 }
-
-/// A document of a rule compiled for a run, with what places its errors
-/// on the document (DR-0074 decision 9).
 pub(super) struct RunDoc {
     pub(super) generated: Generated,
     pub(super) ran: Rewrite,
@@ -265,9 +235,6 @@ fn placed(generated: &Generated, ran: &Rewrite, error: engine::Placed) -> RunErr
             .map(|(line, column)| generated.run_positions(ran, line, column)),
     }
 }
-
-/// A run's failure in rule `rule`'s `part` (and optional helper `function`),
-/// at its place.
 fn failed(rule: usize, function: Option<&str>, part: Part, error: RunError) -> Failure {
     Failure {
         problems: vec![Problem {
@@ -277,9 +244,6 @@ fn failed(rule: usize, function: Option<&str>, part: Part, error: RunError) -> F
         }],
     }
 }
-
-/// Indexed flow reference-read (`value_source`) node metadata for attributing
-/// timed `TraceStepKind::Read` steps back to canvas Read Value blocks (`FR-AUTO-296`).
 #[derive(Debug, Clone)]
 pub(super) struct FlowReadNode {
     pub(super) node_id: String,
@@ -295,9 +259,6 @@ impl FlowReadNode {
     fn matches(&self, base_var: &str, of: Option<&str>) -> bool {
         self.base_var == base_var && self.of.as_deref() == of
     }
-
-    /// Projects a full variable preview along any optional dict `path`,
-    /// table `column`, or checklist `field` projection declared on the card.
     pub(super) fn project_preview(&self, preview: Value) -> Value {
         if !self.path.is_empty() {
             let mut cur = &preview;
@@ -341,8 +302,6 @@ impl FlowReadNode {
         preview
     }
 }
-
-/// Flow-graph lookup of reference-read (`value_source`) nodes and incoming edges.
 #[derive(Debug, Default)]
 pub(super) struct FlowReadIndex {
     nodes: Vec<FlowReadNode>,
@@ -555,8 +514,6 @@ impl FlowReadIndex {
         matched
     }
 }
-
-/// What a run of one rule reads and writes into.
 struct RuleInputs<'a> {
     automation: &'a Automation,
     values: Values<'a>,
@@ -568,8 +525,6 @@ struct RuleInputs<'a> {
     loop_traces: LoopTraceIndex,
     read_durations: BTreeMap<String, u64>,
 }
-
-/// Pre-compiled boolean condition tree inside a `ForEach` body (`DR-0096`).
 enum CompiledLoopCondition {
     Expr(Box<RunDoc>),
     And(Vec<Self>),
@@ -646,9 +601,6 @@ fn eval_loop_condition(
         CompiledLoopCondition::Not(inner) => Ok(!eval_loop_condition(inner, bindings)?),
     }
 }
-
-/// Pre-compiled tree of actions inside a `ForEach` body (`Set`, `Append`, and
-/// nested `If` branches, `FR-AUTO-240`).
 enum CompiledLoopAction<'a> {
     Write {
         target: &'a Target,
@@ -761,9 +713,6 @@ fn eval_loop_actions<'a>(
     }
     Ok(())
 }
-
-/// Inserts a key/value into a trace input map, disambiguating colliding display
-/// labels so no input value is silently overwritten.
 fn insert_input_entry(map: &mut serde_json::Map<String, Value>, base_key: String, value: Value) {
     if !map.contains_key(&base_key) {
         map.insert(base_key, value);
@@ -779,8 +728,6 @@ fn insert_input_entry(map: &mut serde_json::Map<String, Value>, base_key: String
         suffix = suffix.saturating_add(1);
     }
 }
-
-/// Collects every `ValueNode` (preserving `of`) in an expression document.
 pub(super) fn collect_value_nodes<'a>(doc: &'a Expression, out: &mut Vec<&'a ValueNode>) {
     fn scan_pieces<'a>(pieces: &'a [Piece], out: &mut Vec<&'a ValueNode>) {
         for piece in pieces {
@@ -802,9 +749,6 @@ pub(super) fn collect_value_nodes<'a>(doc: &'a Expression, out: &mut Vec<&'a Val
         }
     }
 }
-
-/// Records timed `TraceStepKind::Read` steps for any visual flow reference
-/// (`value_source`) blocks read by `doc` during an executed step (`FR-AUTO-296`).
 fn record_doc_reads(
     inputs: &RuleInputs<'_>,
     step_node_id: Option<&str>,
@@ -887,9 +831,6 @@ fn record_doc_reads_in(
         );
     }
 }
-
-/// Extracts labeled previews of every variable referenced by `doc` / `rhai`
-/// from already-evaluated `bindings` (zero extra evaluation, `DR-0096`).
 pub(super) fn extract_doc_inputs(
     doc: &Expression,
     rhai: &str,
@@ -917,8 +858,6 @@ pub(super) fn extract_doc_inputs(
             insert_input_entry(&mut map, label, preview);
         }
     }
-
-    // Also include referenced local bindings (`_nX`, Call answers, `trigger`).
     let bytes = rhai.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -974,10 +913,6 @@ pub(super) fn extract_doc_inputs(
 
     (!map.is_empty()).then_some(Value::Object(map))
 }
-
-/// Records inline plugin query calls executed inside a non-plugin step (such as
-/// a legacy/non-flow `Set` or `Condition`) so their real server latencies are
-/// preserved in the Gantt timeline (`DR-0096`).
 fn record_inline_plugin_calls(collector: &mut TraceCollector<'_>, calls: Vec<RecordedPluginCall>) {
     for call in calls {
         let start = collector.begin_step();
@@ -1004,9 +939,6 @@ fn record_inline_plugin_calls(collector: &mut TraceCollector<'_>, calls: Vec<Rec
         );
     }
 }
-
-/// Evaluates a [`ConditionExpr`] with strict short-circuit semantics, recording
-/// `Condition` and `LogicGate` steps in `collector` (`DR-0096`, `FR-AUTO-289`).
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -1256,9 +1188,6 @@ fn eval_condition_expr(
         }
     }
 }
-
-/// Inserts a single-value change scope's derived variable names into `env`
-/// (matching the names `run_rule` bound via [`change_values`]).
 fn insert_change_env_names(env: &mut Env, automation: &Automation, scope: &ScopeRule) {
     let Some(value) = &scope.scope else {
         return;
@@ -1282,9 +1211,6 @@ fn insert_change_env_names(env: &mut Env, automation: &Automation, scope: &Scope
         env.insert(part_name(part, value), ty.clone());
     }
 }
-
-/// Executes a slice of rule or helper-function actions recursively (`If`,
-/// `Let`, and run-once-per-snapshot `Invoke`, DR-0078, DR-0096).
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -1866,8 +1792,6 @@ fn exec_actions(
                     },
                 );
             }
-            // FR-AUTO-132 (DR-0073): the command is made once its turn
-            // comes; the actions after it read its answer by its name.
             RuleAction::Call { value, name, trace } => {
                 let node_id = trace.as_ref().map(|m| m.node_id.clone());
                 record_doc_reads(inputs, node_id.as_deref(), value, bindings, collector);
@@ -1974,9 +1898,6 @@ fn exec_actions(
                     }
                 }
             }
-            // DR-0096: pure compiler-generated intermediate binding (`_nX`)
-            // evaluated once in causal order so fan-out wires avoid double
-            // evaluation and each data-flow block records one traced step.
             RuleAction::Let { name, value, trace } => {
                 let node_id = trace.as_ref().map(|m| m.node_id.clone());
                 let step_kind = trace
@@ -2002,9 +1923,6 @@ fn exec_actions(
                         rendered
                     }
                 };
-                // FR-AUTO-299: execute verified `Map List` / `Filter List`
-                // sub-canvas plans to emit per-block inner trace steps inside
-                // the parent container's span.
                 let verified_loop = if matches!(
                     step_kind,
                     TraceStepKind::MapList | TraceStepKind::FilterList
@@ -2152,7 +2070,6 @@ fn exec_actions(
                     }
                 }
             }
-            // FR-AUTO-240 (DR-0078): structured conditional branch inside a rule or function.
             RuleAction::If {
                 condition,
                 then,
@@ -2195,8 +2112,6 @@ fn exec_actions(
                     res?;
                 }
             }
-            // FR-AUTO-241, FR-AUTO-242 (DR-0078): invoke a named helper function
-            // at most once per snapshot.
             RuleAction::Invoke { function, trace } => {
                 let start = collector.begin_step();
                 let node_id = trace.as_ref().map(|m| m.node_id.clone());
@@ -2289,8 +2204,6 @@ fn exec_actions(
     }
     Ok(())
 }
-
-/// The rule a header's events start it in, or a formula's.
 fn scope_of(automation: &Automation, rule: &Rule, env: &Env, catalog: &PluginCatalog) -> ScopeRule {
     let plugins = Plugins {
         catalog,
@@ -2311,9 +2224,6 @@ fn scope_of(automation: &Automation, rule: &Rule, env: &Env, catalog: &PluginCat
         .map_or_else(ScopeRule::default, |header| header.rule_with(plugins))
     })
 }
-
-/// Clones `base` and binds any change-scoped `old`/`added`/`removed`/`edited`
-/// variables for `rule` inside the trigger step span (`FR-AUTO-298`).
 fn bind_rule_scope_env(
     inputs: &RuleInputs<'_>,
     index: usize,
@@ -2341,9 +2251,6 @@ fn bind_rule_scope_env(
     }
     Ok(env)
 }
-
-/// Records trigger step(s) for `rule` at the start of its execution and binds
-/// its change-scoped environment inside the trigger step (`DR-0096`, `FR-AUTO-298`).
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -2611,8 +2518,6 @@ fn record_rule_triggers(
                     return Err(failure);
                 }
             };
-            // Identify which individual trigger(s) in `rule.triggers` actually fired
-            // so multi-trigger flow rules highlight only the firing trigger node(s).
             let mut matched_positions = Vec::new();
             let mut first_block_payload: Option<(Value, Type)> = None;
             for (pos, trig_idx) in rule.triggers.iter().enumerate() {
@@ -2644,8 +2549,6 @@ fn record_rule_triggers(
                     }
                 }
             }
-            // Bind per-rule typed `trigger` payload when a comments/poll block
-            // event fired this rule (`DR-0102`, `FR-AUTO-301`–`305`).
             if let Some((ref payload, ref payload_ty)) = first_block_payload
                 && let Err(error) = bindings.bind_value(engine::TRIGGER, payload, payload_ty)
             {
@@ -2756,9 +2659,6 @@ fn record_rule_triggers(
         }
     }
 }
-
-/// Runs rule `index` on the run's one snapshot (`bindings`), its writes
-/// made on `combined` (DR-0071 decision 5, DR-0078, DR-0096).
 #[expect(
     clippy::too_many_arguments,
     reason = "carries snapshot, fired trigger, and trace collector"
@@ -2830,10 +2730,6 @@ fn run_rule(
         writes: combined.writes(Some(&touched), Some(entry_start..entry_end)),
     })
 }
-
-/// Evaluates one `Trigger::Plugin`'s declared input expressions against
-/// `snapshot` and returns canonical `inputs_json` (or `None` when a
-/// parameterized trigger's input cannot be evaluated or yields `null`).
 fn evaluate_plugin_trigger_inputs(
     trigger: &Trigger,
     env: &Env,
@@ -2875,9 +2771,6 @@ fn evaluate_plugin_trigger_inputs(
     }
     Some(canonical_trigger_inputs(&evaluated))
 }
-
-/// Evaluates all enabled plugin trigger subscriptions of `automation` against
-/// the document's live values (`DR-0093`, `FR-PLUGIN-099`, `FR-AUTO-280`).
 #[must_use]
 pub fn plugin_trigger_subscriptions(
     automation: &Automation,
@@ -2924,14 +2817,6 @@ pub fn plugin_trigger_subscriptions(
     }
     out.into_iter().collect()
 }
-
-/// Runs the rules `fired` starts of an automation stored with rules
-/// (DR-0071 decision 5, DR-0078): each matching rule once, in order, on one
-/// snapshot of the values (`FR-AUTO-172`), its writes made on the earlier
-/// rules' (`FR-AUTO-197`), and each invoked helper function at most once per
-/// snapshot (`FR-AUTO-242`); a failure anywhere fails the run, which writes
-/// nothing (`FR-AUTO-173`), and names the rule, the part, and the place
-/// (`FR-AUTO-174`); the report says each rule's outcome (`FR-AUTO-202`).
 pub(crate) fn run_rules(
     automation: &Automation,
     (stored, previous): (
@@ -2964,7 +2849,6 @@ pub(crate) fn run_rules(
     }
     let matching: Vec<usize> = match fired {
         Fired::Rules { rules } => rules.clone(),
-        // A minute due starts each rule whose header holds a schedule.
         Fired::Schedule => automation
             .rules
             .iter()
@@ -2976,9 +2860,6 @@ pub(crate) fn run_rules(
             })
             .map(|(index, _)| index)
             .collect(),
-        // FR-AUTO-275, FR-AUTO-276, FR-AUTO-280 (DR-0095): a plugin trigger
-        // event starts each rule listening to that exact `(installation_id, trigger)`
-        // whose live evaluated input parameters match `inputs_json`.
         Fired::Plugin {
             installation_id,
             trigger,
@@ -3078,9 +2959,6 @@ pub(crate) fn run_rules(
     let mut ran_functions = BTreeSet::new();
     let mut combined = Combined::default();
     let mut runs = Vec::new();
-    // Warm the thread-local Rhai engine and re-anchor trace start right before
-    // execution so setup/cold-start time does not distort `steps[0]` or the
-    // first expression step (`FR-AUTO-289`, `FR-AUTO-296`).
     engine::warm_engine();
     collector.reset_start();
     for index in matching {

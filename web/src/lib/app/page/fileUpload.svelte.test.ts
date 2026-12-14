@@ -5,17 +5,6 @@ import { documentId, newDocumentId } from '@/lib/models/ids'
 import { FILE_SIZE_LIMIT, type FileBlockConfig } from '@/lib/models/page/file'
 import type { PageSectionEntry } from '@/lib/models/types'
 
-/*
- * Requirements: the file picker accepts any file type and multiple files and
- * cleans up on change or cancel (FR-FILE-001); online uploads post to
- * /api/blobs, cache bytes locally, and probe dimensions only for images
- * (FR-FILE-002); files over 50 MiB are rejected online and offline
- * (FR-FILE-003); server failures, upload counter, and navigation aborts report
- * clearly (FR-FILE-004); offline or unreachable uploads queue via
- * queueBlobUpload and handle full storage cleanly (FR-FILE-005); read-only
- * pages upload nothing (FR-FILE-014).
- */
-
 type FileSectionEntry = PageSectionEntry & { file?: FileBlockConfig }
 
 const fake = vi.hoisted(() => ({
@@ -59,7 +48,8 @@ vi.mock('@/lib/api/blobQueue', async (importOriginal) => ({
 vi.mock('@/lib/app/core/connection.svelte', async () => {
   const { WorkspaceClient } = await import('@/lib/api/workspaceSocket')
   const isOnline = () =>
-    fake.online && (typeof navigator === 'undefined' || navigator.onLine !== false)
+    fake.online &&
+    (typeof navigator === 'undefined' || navigator.onLine !== false)
   const client = new WorkspaceClient({
     isOnline,
     deviceOwner: () => 'user-1',
@@ -249,7 +239,6 @@ afterEach(() => {
 })
 
 describe('online file uploads', () => {
-  // FR-FILE-002
   it('uploads non-image files without probing image dimensions and caches locally', async () => {
     const blob = newDocumentId()
     fetchMock.mockResolvedValueOnce(
@@ -268,8 +257,6 @@ describe('online file uploads', () => {
     expect(query.get('name')).toBe('Quarterly.pdf')
     expect(init.method).toBe('POST')
     expect(init.body).toBe(pdf)
-
-    // Non-image files never construct Image or allocate object URLs.
     expect(imageConstructed).toBe(0)
     expect(createdUrls).toEqual([])
 
@@ -296,8 +283,6 @@ describe('online file uploads', () => {
     ])
     expect(fake.touched).toBe(1)
   })
-
-  // FR-FILE-002
   it('probes natural dimensions for image files and revokes temporary object URLs', async () => {
     const blob = newDocumentId()
     fetchMock.mockResolvedValueOnce(
@@ -322,8 +307,6 @@ describe('online file uploads', () => {
     })
     expect(insert.mock.calls[0]?.[1]).toBe(true)
   })
-
-  // FR-FILE-003
   it('rejects files over the 50 MiB limit without affecting valid files', async () => {
     const keptBlob = newDocumentId()
     fetchMock.mockResolvedValueOnce(
@@ -347,8 +330,6 @@ describe('online file uploads', () => {
     expect(noticesState.editorNotice).toContain('“huge.zip”')
     expect(noticesState.editorNotice).toContain('50 MiB')
   })
-
-  // FR-FILE-004
   it('tracks uploading count, preserves file order, and reports server failures', async () => {
     const resolvers = new Map<string, (response: Response) => void>()
     fetchMock.mockImplementation(
@@ -402,8 +383,6 @@ describe('online file uploads', () => {
       'Could not upload “forbidden.pdf”: you cannot add files to this page.',
     )
   })
-
-  // FR-FILE-004
   it('inserts nothing and reports an error when the member leaves the page mid-upload', async () => {
     fetchMock.mockImplementationOnce(async () => {
       fake.selectedId = newDocumentId()
@@ -425,8 +404,6 @@ describe('online file uploads', () => {
       '“slides.pptx” was not added: you left the page before it finished uploading.',
     )
   })
-
-  // FR-FILE-004
   it('falls back to insertPageSectionsAt when the editor insert callback returns null', async () => {
     fake.sections = [{ id: 'before' }, { id: 'section' }, { id: 'after' }]
     const blob = newDocumentId()
@@ -443,8 +420,6 @@ describe('online file uploads', () => {
     const added = fake.inserted[0]?.sections as FileSectionEntry[]
     expect(added[0]?.file?.blob).toBe(blob)
   })
-
-  // FR-FILE-014
   it('uploads nothing when the page is read-only', () => {
     fake.writable = false
     const insert = vi.fn<Insert>(() => ({ replaced: false }))
@@ -462,7 +437,6 @@ describe('online file uploads', () => {
 })
 
 describe('offline and network-error queueing', () => {
-  // FR-FILE-005
   it('queues files offline without network calls and inserts blocks immediately', async () => {
     fake.online = false
     const file = makeFile('archive.zip', 'application/zip', 2048)
@@ -490,8 +464,6 @@ describe('offline and network-error queueing', () => {
     expect(fake.flushes).toBe(0)
     expect(noticesState.editorNotice).toBe('')
   })
-
-  // FR-FILE-005
   it('falls back to queueing on NetworkError while online and triggers flush', async () => {
     fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
     const insert = vi.fn<Insert>(() => ({ replaced: false }))
@@ -503,8 +475,6 @@ describe('offline and network-error queueing', () => {
     expect(fake.flushes).toBe(1)
     expect(noticesState.editorNotice).toBe('')
   })
-
-  // FR-FILE-003, FR-FILE-005
   it('enforces the 50 MiB limit offline too', async () => {
     fake.online = false
     const insert = vi.fn<Insert>(() => ({ replaced: false }))
@@ -519,8 +489,6 @@ describe('offline and network-error queueing', () => {
     expect(noticesState.noticeTone).toBe('error')
     expect(noticesState.editorNotice).toContain('50 MiB')
   })
-
-  // FR-FILE-005
   it('reports storage failure when QueueStorageError occurs and inserts no block', async () => {
     fake.online = false
     fake.queueFails = new QueueStorageError(
@@ -538,8 +506,6 @@ describe('offline and network-error queueing', () => {
     expect(noticesState.editorNotice).toBe(
       'Could not keep “dump.bin” on this device to upload later: its storage is full or unavailable.',
     )
-
-    // Non-storage errors report as upload failures rather than full storage.
     fake.queueFails = new ApiError(200, 'Parent rejected')
     await runUpload(
       [makeFile('other.bin', 'application/octet-stream', 10)],
@@ -549,8 +515,6 @@ describe('offline and network-error queueing', () => {
       'Could not upload “other.bin”: the server refused it.',
     )
   })
-
-  // FR-FILE-005: drop queued uploads that never made it into the page
   it('drops unplaced queued uploads when insertion into the page fails', async () => {
     fake.online = false
     fake.insertSucceeds = false

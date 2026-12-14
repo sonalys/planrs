@@ -4,21 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-
-# planrs's rich-text format, version 1 (DR-0068): the stored tree, its XML
-# text form, ProseMirror JSON, the readers of plain text, mentions, and
-# references, and the diff that turns a whole value into minimal edits.
-# Pure: no CRDT, no I/O. The bridge to Yrs lives in `src/crdt.rs`, and the
-# crate is built natively and for `wasm32`.
 [dependencies]
 serde.workspace = true
-# `unbounded_depth`: JSON text read as a tree (`src/json.rs`) nests past
-# serde_json's default depth at the deepest trees a value may hold; it is
-# bounded by a linear scan before it is parsed.
 serde_json = { workspace = true, features = ["unbounded_depth"] }
-
-# The fixtures' tests (`tests/fixtures.rs`): the manifest holds SHA-256
-# hashes.
 [dev-dependencies]
 sha2.workspace = true
 

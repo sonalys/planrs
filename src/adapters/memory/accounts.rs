@@ -1,5 +1,3 @@
-//! In-memory fakes for user, onboarding, invitation, and session repositories.
-
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
@@ -19,11 +17,7 @@ pub struct InMemoryUserRepository {
     users: std::sync::Mutex<Vec<User>>,
     groups: std::sync::Mutex<BTreeSet<String>>,
     deleted: std::sync::Mutex<HashSet<UserId>>,
-    /// `(issuer, subject)` to account, like `user_identities`.
     identities: std::sync::Mutex<HashMap<(String, String), UserId>>,
-    /// Where the `group:admin` workspace grant lives (DR-0094). Shared with an
-    /// [`super::InMemoryAccessRepository`] made by [`super::InMemoryAccessRepository::sharing`],
-    /// as both are one table in PostgreSQL.
     pub(super) relations: RelationStore,
 }
 
@@ -37,9 +31,6 @@ impl InMemoryUserRepository {
             relations: RelationStore::default(),
         }
     }
-
-    /// What `SessionRepository::change_password` writes to the account; the
-    /// session fake calls it, as one PostgreSQL transaction does both.
     pub fn set_password_hash(&self, id: UserId, password_hash: &str) {
         if let Some(user) = self
             .users
@@ -58,8 +49,6 @@ impl Default for InMemoryUserRepository {
         Self::new()
     }
 }
-
-/// The key of the built-in `admin` group's workspace grant.
 fn admin_grant_key() -> (String, String, String) {
     (
         SubjectId::group(ADMIN_GROUP).to_string(),
@@ -71,9 +60,6 @@ fn admin_grant_key() -> (String, String, String) {
 fn has_admin(groups: &[String]) -> bool {
     groups.iter().any(|group| group == ADMIN_GROUP)
 }
-
-/// Whether a live account other than `id` belongs to the built-in `admin`
-/// group.
 fn another_administrator_remains(users: &[User], deleted: &HashSet<UserId>, id: UserId) -> bool {
     users
         .iter()
@@ -119,8 +105,6 @@ impl UserRepository for InMemoryUserRepository {
         if !groups.contains(name) {
             return Ok(GroupDeletion::NotFound);
         }
-        // Active invitations live in another fake; the controller checks
-        // them before it gets here, and PostgreSQL checks both in one unit.
         if users
             .iter()
             .any(|user| !deleted.contains(&user.id) && user.groups.iter().any(|g| g == name))
@@ -194,8 +178,6 @@ impl UserRepository for InMemoryUserRepository {
             return Err(rejected("User not found"));
         }
         let next_groups = normalize_groups(&user.groups);
-        // The locks above are held to the end, so the check and the write
-        // are one unit, as under the advisory lock in PostgreSQL.
         if users.iter().any(|existing| {
             existing.id == user.id && has_admin(&existing.groups) && !has_admin(&next_groups)
         }) && !another_administrator_remains(&users, &deleted, user.id)
@@ -236,7 +218,6 @@ impl UserRepository for InMemoryUserRepository {
     async fn set_user_profile(&self, id: UserId, profile: &UserProfile) -> RepositoryResult<()> {
         let deleted = self.deleted.lock().unwrap();
         let mut users = self.users.lock().unwrap();
-        // Like PostgreSQL's UPDATE, an unknown or deleted account is left be.
         if let Some(user) = users
             .iter_mut()
             .find(|user| user.id == id && !deleted.contains(&user.id))
@@ -329,8 +310,6 @@ impl InMemoryOnboardingRepository {
     pub fn new() -> Self {
         Self::with_users(std::sync::Arc::new(InMemoryUserRepository::new()))
     }
-
-    /// Shares the user table used by the rest of the in-memory server.
     pub fn with_users(users: std::sync::Arc<dyn UserRepository>) -> Self {
         Self {
             users,
@@ -354,8 +333,6 @@ impl OnboardingRepository for InMemoryOnboardingRepository {
     }
 
     async fn create_initial_admin(&self, user: &User) -> RepositoryResult<bool> {
-        // Keep the guard across user creation so concurrent setup requests
-        // cannot both pass the completion check.
         let _guard = self.setup_lock.lock().await;
         if *self.onboarding_complete.lock().unwrap() {
             return Ok(false);
@@ -506,8 +483,6 @@ impl InvitationRepository for InMemoryInvitationRepository {
 
 pub(super) struct MemorySession {
     user_id: UserId,
-    /// The account's password hash the session was made with; it is valid
-    /// only while the account still has it.
     password_hash: String,
     expires_at: DateTime<Utc>,
 }
@@ -515,24 +490,16 @@ pub(super) struct MemorySession {
 #[derive(Default)]
 pub struct InMemorySessionRepository {
     pub(super) sessions: Mutex<HashMap<String, MemorySession>>,
-    /// The accounts sessions resolve to. `get_session_user` and
-    /// `change_password` need them; a repository built with `default()` has
-    /// none, rejects those calls, and purges only expired sessions.
     users: Option<std::sync::Arc<InMemoryUserRepository>>,
 }
 
 impl InMemorySessionRepository {
-    /// Shares the user table used by the rest of the in-memory server, as
-    /// `sessions` joins `users` in PostgreSQL.
     pub fn with_users(users: std::sync::Arc<InMemoryUserRepository>) -> Self {
         Self {
             sessions: Mutex::default(),
             users: Some(users),
         }
     }
-
-    /// Moves a session's expiry, as time passing would. Returns whether the
-    /// session exists.
     pub async fn set_session_expiry(&self, token_hash: &str, expires_at: DateTime<Utc>) -> bool {
         match self.sessions.lock().await.get_mut(token_hash) {
             Some(session) => {
@@ -542,9 +509,6 @@ impl InMemorySessionRepository {
             None => false,
         }
     }
-
-    /// The account table, which resolving a session or changing a password
-    /// needs.
     fn users(&self) -> RepositoryResult<&InMemoryUserRepository> {
         self.users.as_deref().ok_or_else(|| {
             rejected("InMemorySessionRepository needs `with_users` to resolve a session's user")
@@ -561,7 +525,6 @@ impl SessionRepository for InMemorySessionRepository {
         password_hash: &str,
     ) -> RepositoryResult<()> {
         let mut sessions = self.sessions.lock().await;
-        // `token_hash` is the primary key in PostgreSQL.
         if sessions.contains_key(token_hash) {
             return Err(rejected("Failed to create session"));
         }
@@ -577,8 +540,6 @@ impl SessionRepository for InMemorySessionRepository {
     }
 
     async fn get_session_user(&self, token_hash: &str) -> RepositoryResult<Option<User>> {
-        // Held through the account lookup, so a `change_password` is seen
-        // whole or not at all.
         let sessions = self.sessions.lock().await;
         let now = Utc::now();
         let Some(session) = sessions
@@ -587,7 +548,6 @@ impl SessionRepository for InMemorySessionRepository {
         else {
             return Ok(None);
         };
-        // Soft-deleted accounts are not found by id.
         Ok(self
             .users()?
             .get_user_by_id(session.user_id)
@@ -635,9 +595,6 @@ impl SessionRepository for InMemorySessionRepository {
         let mut sessions = self.sessions.lock().await;
         let before = sessions.len();
         sessions.retain(|_, session| session.expires_at > now);
-        // The current hash of every account that still has a session. A
-        // soft-deleted account is not found by id, so its sessions stay
-        // until they expire, whatever their hash; they are refused anyway.
         if let Some(users) = &self.users {
             let mut hashes = HashMap::new();
             for user_id in sessions.values().map(|session| session.user_id) {

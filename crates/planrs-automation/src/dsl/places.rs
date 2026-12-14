@@ -1,34 +1,7 @@
-//! Where Rhai places a character: the line and the column its tokenizer
-//! gives each character of a script (DR-0074 decision 9, step 1).
-//!
-//! Rhai counts a script in characters, a line from 1 and a column from 1,
-//! and starts a new line at each line feed, with these quirks of its
-//! tokenizer (`rhai` 1.27, `tokenizer.rs`), which a split at line feeds
-//! does not see:
-//!
-//! - a `//` comment ends at a carriage return as at a line feed, so a
-//!   carriage return there starts a line of its own (a line feed after it
-//!   is the same line break);
-//! - a line break right after a template's opening backtick (a carriage
-//!   return, a line feed, or both) starts a line;
-//! - in a template's text, `\${` advances the column by two, not three
-//!   (its `$` is read without being counted);
-//! - a carriage return anywhere else is one column, as any character.
-//!
-//! The walk is one pass, with no recursion, and ends on any text. The test
-//! `rhai_places_characters_as_its_tokenizer_does` (`tests/robustness.rs`)
-//! holds it to where Rhai's own syntax tree places names and calls.
-
-/// What the walk is in.
 enum Frame {
-    /// Code, with the braces opened in it, and whether it is a template's
-    /// `${…}`, which a `}` with none open ends.
     Code { braces: usize, interpolation: bool },
-    /// A template's text.
     Template,
 }
-
-/// The line and column of each character, as Rhai counts them.
 struct Placer {
     line: usize,
     column: usize,
@@ -36,13 +9,10 @@ struct Placer {
 }
 
 impl Placer {
-    /// A character Rhai counts: one column on.
     fn advance(&mut self) {
         self.column += 1;
         self.placed.push((self.line, self.column));
     }
-
-    /// A character Rhai reads without counting: where the last one is.
     fn hold(&mut self) {
         self.placed.push((self.line, self.column.max(1)));
     }
@@ -52,9 +22,6 @@ impl Placer {
         self.column = 0;
     }
 }
-
-/// The line and column (each from 1) Rhai gives each character of `chars`,
-/// in order, and the place just past the last one.
 fn placed(chars: &[char]) -> (Vec<(usize, usize)>, (usize, usize)) {
     let mut at = Placer {
         line: 1,
@@ -83,7 +50,6 @@ fn placed(chars: &[char]) -> (Vec<(usize, usize)>, (usize, usize)) {
                     frames.pop();
                     index += 1;
                 }
-                // `\${`: its `$` is read uncounted; its `{` is text.
                 ('\\', Some('$')) if chars.get(index + 2) == Some(&'{') => {
                     at.advance();
                     at.hold();
@@ -124,7 +90,6 @@ fn placed(chars: &[char]) -> (Vec<(usize, usize)>, (usize, usize)) {
                 ('`', _) => {
                     at.advance();
                     index += 1;
-                    // A line break right after the backtick starts a line.
                     match (chars.get(index), chars.get(index + 1)) {
                         (Some('\r'), Some('\n')) => {
                             at.advance();
@@ -165,10 +130,6 @@ fn placed(chars: &[char]) -> (Vec<(usize, usize)>, (usize, usize)) {
     let end = (at.line, at.column + 1);
     (at.placed, end)
 }
-
-/// Past the `//` comment at `index`: to a line feed or a carriage return,
-/// either of which starts a line (a line feed after a carriage return the
-/// same line break), neither counted as a column of the comment.
 fn line_comment(chars: &[char], mut index: usize, at: &mut Placer) -> usize {
     at.advance();
     at.advance();
@@ -195,8 +156,6 @@ fn line_comment(chars: &[char], mut index: usize, at: &mut Placer) -> usize {
     }
     index
 }
-
-/// Past the `/* … */` comment at `index`, nested ones within it.
 fn block_comment(chars: &[char], mut index: usize, at: &mut Placer) -> usize {
     at.advance();
     at.advance();
@@ -225,11 +184,6 @@ fn block_comment(chars: &[char], mut index: usize, at: &mut Placer) -> usize {
     }
     index
 }
-
-/// Past the string or character literal whose `quote` is at `index`: a
-/// backslash escapes the next character, and, in a string, a line feed
-/// after it goes on to the next line; an unescaped line feed ends it
-/// unread (Rhai refuses it).
 fn literal(chars: &[char], mut index: usize, quote: char, at: &mut Placer) -> usize {
     at.advance();
     index += 1;
@@ -241,7 +195,6 @@ fn literal(chars: &[char], mut index: usize, quote: char, at: &mut Placer) -> us
         at.advance();
         index += 1;
         match c {
-            // Before a line feed, a carriage return changes nothing.
             '\r' if chars.get(index) == Some(&'\n') => {}
             '\n' => {
                 at.new_line();
@@ -254,9 +207,6 @@ fn literal(chars: &[char], mut index: usize, quote: char, at: &mut Placer) -> us
     }
     index
 }
-
-/// Past the raw string at `index` (`#"…"#`, its `#`s counted), or the run
-/// of `#`s alone when no `"` follows it.
 fn raw_string(chars: &[char], mut index: usize, at: &mut Placer) -> usize {
     let start = index;
     while chars.get(index) == Some(&'#') {
@@ -286,11 +236,6 @@ fn raw_string(chars: &[char], mut index: usize, at: &mut Placer) -> usize {
     }
     index
 }
-
-/// The index of the character of `text` Rhai places at `line`, `column`
-/// (each counted from 1), counting as its tokenizer does (see the module):
-/// the first character placed there or after it, and the end of `text`
-/// when none is (an error at its end).
 #[must_use]
 pub fn rhai_index(text: &str, line: usize, column: usize) -> usize {
     let chars: Vec<char> = text.chars().collect();
@@ -298,10 +243,6 @@ pub fn rhai_index(text: &str, line: usize, column: usize) -> usize {
         .0
         .partition_point(|place| *place < (line, column))
 }
-
-/// The line and column (each from 1) Rhai gives the character `index` of
-/// `text`, counting as its tokenizer does (see the module): the inverse of
-/// [`rhai_index`]. Past the last character, the place just after it.
 #[must_use]
 pub(super) fn rhai_line_column(text: &str, index: usize) -> (usize, usize) {
     let chars: Vec<char> = text.chars().collect();
@@ -312,37 +253,22 @@ pub(super) fn rhai_line_column(text: &str, index: usize) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // DR-0074 decision 9, step 1: Rhai's quirks, each where a split at
-    // line feeds would land elsewhere.
     #[test]
     fn rhai_places_past_its_quirks() {
-        // Over lines, and after a character of two UTF-16 units, which
-        // Rhai counts as one.
         assert_eq!(rhai_index("a +\n  \u{1F600} + b", 2, 7), 10);
-        // A carriage return ends a `//` comment, and is a line of its own.
         assert_eq!(rhai_index("1 // x\r+ b", 2, 3), 9);
         assert_eq!(rhai_index("1 // x\r\n+ b", 2, 3), 10);
-        // Elsewhere it is a column.
         assert_eq!(rhai_index("1\r+ b", 1, 5), 4);
-        // A line break right after a template's backtick starts a line.
         assert_eq!(rhai_index("`\rx` + b", 2, 6), 7);
         assert_eq!(rhai_index("`\r\nx` + b", 2, 6), 8);
-        // `\${` is two columns.
         assert_eq!(rhai_index("`\\${a}` + b", 1, 10), 10);
-        // A line break inside a template, a string's continued line, a
-        // block comment, and a raw string.
         assert_eq!(rhai_index("`a\nb` + c", 2, 6), 8);
         assert_eq!(rhai_index("\"a\\\nb\" + c", 2, 6), 9);
         assert_eq!(rhai_index("/* a\n */ b", 2, 5), 9);
         assert_eq!(rhai_index("#\"a\nb\"# + c", 2, 7), 10);
-        // Past the end: the end.
         assert_eq!(rhai_index("a", 3, 1), 1);
         assert_eq!(rhai_index("", 1, 1), 0);
     }
-
-    // DR-0074 E3: the inverse gives back each character `rhai_index`
-    // finds, across every quirk, and the end past the last one.
     #[test]
     fn rhai_line_column_inverts_rhai_index() {
         for text in [
@@ -363,8 +289,6 @@ mod tests {
             for index in 0..=length {
                 let (line, column) = rhai_line_column(text, index);
                 let back = rhai_index(text, line, column);
-                // A character Rhai reads uncounted (a `\${`'s `$`, a
-                // comment's line break) shares the place before it.
                 assert!(back <= index, "{text:?} {index}: {line}:{column} -> {back}");
                 assert_eq!(
                     rhai_line_column(text, back),

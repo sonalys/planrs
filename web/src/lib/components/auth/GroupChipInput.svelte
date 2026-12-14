@@ -1,82 +1,79 @@
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte'
-  import Chip from '@/lib/components/common/Chip.svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
-  import type { GroupSummary } from '@/lib/models/types'
+  import { onDestroy, tick } from "svelte";
+  import Chip from "@/lib/components/common/Chip.svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
+  import type { GroupSummary } from "@/lib/models/types";
   import {
     groupLabel,
     isAdminGroup,
     sortGroups,
-  } from '@/lib/models/workspace/users'
-  import { fuzzyScore } from '@/lib/navigation/search'
+  } from "@/lib/models/workspace/users";
+  import { fuzzyScore } from "@/lib/navigation/search";
 
-  /*
-   * Multi-group chip-input combobox (DR-0094): displays selected groups as
-   * removable `<Chip>` tokens inline with a filterable combobox input.
-   * Chips are removed only via their explicit `×` button (never via Backspace).
-   */
   interface Props {
-    id?: string
-    label?: string
-    hint?: string
-    groups: readonly GroupSummary[]
-    selected: readonly string[]
-    lockedGroups?: ReadonlySet<string>
-    disabled?: boolean
-    placeholder?: string
-    onchange: (groups: string[]) => void
+    id?: string;
+    label?: string;
+    hint?: string;
+    groups: readonly GroupSummary[];
+    selected: readonly string[];
+    lockedGroups?: ReadonlySet<string>;
+    disabled?: boolean;
+    placeholder?: string;
+    onchange: (groups: string[]) => void;
   }
 
   let {
     id,
-    label = 'Groups',
-    hint = '',
+    label = "Groups",
+    hint = "",
     groups,
     selected,
     lockedGroups = new Set<string>(),
     disabled = false,
-    placeholder = 'Add a group…',
+    placeholder = "Add a group…",
     onchange,
-  }: Props = $props()
+  }: Props = $props();
 
-  const uid = $props.id()
-  const inputId = $derived(id ?? `${uid}-input`)
-  const listboxId = $derived(`${uid}-listbox`)
-  const hintId = $derived(`${uid}-hint`)
-  const anchorName = $derived(`--group-chip-${uid.replace(/[^a-zA-Z0-9_-]/g, '')}`)
+  const uid = $props.id();
+  const inputId = $derived(id ?? `${uid}-input`);
+  const listboxId = $derived(`${uid}-listbox`);
+  const hintId = $derived(`${uid}-hint`);
+  const anchorName = $derived(
+    `--group-chip-${uid.replace(/[^a-zA-Z0-9_-]/g, "")}`,
+  );
 
-  let query = $state('')
-  let open = $state(false)
-  let activeIndex = $state(0)
-  let root = $state<HTMLDivElement | null>(null)
-  let controlEl = $state<HTMLDivElement | null>(null)
-  let inputEl = $state<HTMLInputElement | null>(null)
-  let listboxEl = $state<HTMLDivElement | null>(null)
-  let suppressNextFocusOpen = false
+  let query = $state("");
+  let open = $state(false);
+  let activeIndex = $state(0);
+  let root = $state<HTMLDivElement | null>(null);
+  let controlEl = $state<HTMLDivElement | null>(null);
+  let inputEl = $state<HTMLInputElement | null>(null);
+  let listboxEl = $state<HTMLDivElement | null>(null);
+  let suppressNextFocusOpen = false;
 
-  const sortedSelected = $derived(sortGroups(selected))
-  const selectedSet = $derived(new Set(sortedSelected))
+  const sortedSelected = $derived(sortGroups(selected));
+  const selectedSet = $derived(new Set(sortedSelected));
 
   const availableGroups = $derived.by(() =>
     groups
       .filter((group) => !selectedSet.has(group.name))
       .toSorted((left, right) => {
-        if (left.builtin !== right.builtin) return left.builtin ? -1 : 1
-        if (isAdminGroup(left.name)) return -1
-        if (isAdminGroup(right.name)) return 1
-        return left.name.localeCompare(right.name)
+        if (left.builtin !== right.builtin) return left.builtin ? -1 : 1;
+        if (isAdminGroup(left.name)) return -1;
+        if (isAdminGroup(right.name)) return 1;
+        return left.name.localeCompare(right.name);
       }),
-  )
+  );
 
   function bestScore(left: number | null, right: number | null): number | null {
-    if (left === null) return right
-    if (right === null) return left
-    return Math.max(left, right)
+    if (left === null) return right;
+    if (right === null) return left;
+    return Math.max(left, right);
   }
 
   const filtered = $derived.by(() => {
-    const text = query.trim()
-    if (text === '') return availableGroups
+    const text = query.trim();
+    if (text === "") return availableGroups;
     return availableGroups
       .map((group) => ({
         group,
@@ -91,255 +88,251 @@
           (right.score ?? 0) - (left.score ?? 0) ||
           left.group.name.localeCompare(right.group.name),
       )
-      .map((entry) => entry.group)
-  })
+      .map((entry) => entry.group);
+  });
 
   const safeActiveIndex = $derived(
     filtered.length === 0 ? 0 : Math.min(activeIndex, filtered.length - 1),
-  )
+  );
 
   const activeOption = $derived(
     open && filtered.length > 0 ? filtered[safeActiveIndex] : null,
-  )
+  );
 
   const inputPlaceholder = $derived(
     availableGroups.length === 0
       ? sortedSelected.length === 0
-        ? 'No groups available'
-        : ''
+        ? "No groups available"
+        : ""
       : placeholder,
-  )
+  );
 
   function optionId(name: string): string {
-    return `${uid}-opt-${name.replace(/[^a-zA-Z0-9_-]/g, '_')}`
+    return `${uid}-opt-${name.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
   }
 
   function supportsAnchorPositioning(): boolean {
     return (
-      typeof CSS !== 'undefined' &&
-      CSS.supports('position-area: block-end')
-    )
+      typeof CSS !== "undefined" && CSS.supports("position-area: block-end")
+    );
   }
 
   function positionFallback(): void {
-    const listbox = listboxEl
-    const control = controlEl
-    if (!listbox || !control) return
-    const hasPopoverApi = typeof listbox.showPopover === 'function'
-    if (!hasPopoverApi) return
-    if (supportsAnchorPositioning()) return
+    const listbox = listboxEl;
+    const control = controlEl;
+    if (!listbox || !control) return;
+    const hasPopoverApi = typeof listbox.showPopover === "function";
+    if (!hasPopoverApi) return;
+    if (supportsAnchorPositioning()) return;
 
-    const rect = control.getBoundingClientRect()
-    const gap = 4
-    const maxHeight = 220
-    const contentHeight = Math.min(maxHeight, listbox.scrollHeight || maxHeight)
-    const spaceBelow = window.innerHeight - rect.bottom - gap - 8
-    const spaceAbove = rect.top - gap - 8
-    const flipAbove = spaceBelow < contentHeight && spaceAbove > spaceBelow
+    const rect = control.getBoundingClientRect();
+    const gap = 4;
+    const maxHeight = 220;
+    const contentHeight = Math.min(
+      maxHeight,
+      listbox.scrollHeight || maxHeight,
+    );
+    const spaceBelow = window.innerHeight - rect.bottom - gap - 8;
+    const spaceAbove = rect.top - gap - 8;
+    const flipAbove = spaceBelow < contentHeight && spaceAbove > spaceBelow;
 
-    listbox.style.position = 'fixed'
-    listbox.style.inset = 'auto'
-    listbox.style.margin = '0'
-    listbox.style.left = `${Math.max(8, Math.min(window.innerWidth - rect.width - 8, rect.left))}px`
-    listbox.style.width = `${rect.width}px`
+    listbox.style.position = "fixed";
+    listbox.style.inset = "auto";
+    listbox.style.margin = "0";
+    listbox.style.left = `${Math.max(8, Math.min(window.innerWidth - rect.width - 8, rect.left))}px`;
+    listbox.style.width = `${rect.width}px`;
     if (flipAbove) {
-      const top = Math.max(8, rect.top - Math.min(contentHeight, spaceAbove) - gap)
-      listbox.style.top = `${top}px`
-      listbox.style.maxHeight = `${Math.max(80, Math.min(maxHeight, spaceAbove))}px`
+      const top = Math.max(
+        8,
+        rect.top - Math.min(contentHeight, spaceAbove) - gap,
+      );
+      listbox.style.top = `${top}px`;
+      listbox.style.maxHeight = `${Math.max(80, Math.min(maxHeight, spaceAbove))}px`;
     } else {
-      listbox.style.top = `${rect.bottom + gap}px`
-      listbox.style.maxHeight = `${Math.max(80, Math.min(maxHeight, spaceBelow))}px`
+      listbox.style.top = `${rect.bottom + gap}px`;
+      listbox.style.maxHeight = `${Math.max(80, Math.min(maxHeight, spaceBelow))}px`;
     }
   }
 
-  function openDropdown(initial: 'first' | 'last' = 'first'): void {
-    if (disabled) return
-    open = true
+  function openDropdown(initial: "first" | "last" = "first"): void {
+    if (disabled) return;
+    open = true;
     activeIndex =
-      initial === 'last' && filtered.length > 0 ? filtered.length - 1 : 0
+      initial === "last" && filtered.length > 0 ? filtered.length - 1 : 0;
   }
 
   function closeDropdown(): void {
-    if (!open) return
-    open = false
-    activeIndex = 0
+    if (!open) return;
+    open = false;
+    activeIndex = 0;
   }
 
   function selectGroup(name: string): void {
-    if (disabled || selectedSet.has(name)) return
-    onchange(sortGroups([...sortedSelected, name]))
-    query = ''
-    activeIndex = 0
-    closeDropdown()
+    if (disabled || selectedSet.has(name)) return;
+    onchange(sortGroups([...sortedSelected, name]));
+    query = "";
+    activeIndex = 0;
+    closeDropdown();
     void tick().then(() => {
-      suppressNextFocusOpen = true
-      inputEl?.focus()
-    })
+      suppressNextFocusOpen = true;
+      inputEl?.focus();
+    });
   }
 
   function removeGroup(name: string): void {
-    if (disabled || lockedGroups.has(name)) return
-    onchange(sortedSelected.filter((entry) => entry !== name))
+    if (disabled || lockedGroups.has(name)) return;
+    onchange(sortedSelected.filter((entry) => entry !== name));
     void tick().then(() => {
-      suppressNextFocusOpen = true
-      inputEl?.focus()
-    })
+      suppressNextFocusOpen = true;
+      inputEl?.focus();
+    });
   }
 
   function handleControlMouseDown(event: MouseEvent): void {
-    if (disabled) return
-    const target = event.target
-    if (target instanceof HTMLElement && target.closest('button')) return
+    if (disabled) return;
+    const target = event.target;
+    if (target instanceof HTMLElement && target.closest("button")) return;
     if (target !== inputEl) {
-      event.preventDefault()
-      inputEl?.focus()
-      openDropdown()
+      event.preventDefault();
+      inputEl?.focus();
+      openDropdown();
     }
   }
 
   function handleInputFocus(): void {
-    if (disabled) return
+    if (disabled) return;
     if (suppressNextFocusOpen) {
-      suppressNextFocusOpen = false
-      return
+      suppressNextFocusOpen = false;
+      return;
     }
-    openDropdown()
+    openDropdown();
   }
 
   function handleInputClick(): void {
-    if (disabled) return
-    openDropdown()
+    if (disabled) return;
+    openDropdown();
   }
 
   function handleInputChange(): void {
-    if (disabled) return
-    activeIndex = 0
-    if (!open) open = true
+    if (disabled) return;
+    activeIndex = 0;
+    if (!open) open = true;
   }
 
   function handleInputKeydown(event: KeyboardEvent): void {
-    if (disabled) return
-    if (event.key === 'ArrowDown') {
-      event.preventDefault()
+    if (disabled) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
       if (!open) {
-        openDropdown('first')
+        openDropdown("first");
       } else if (filtered.length > 0) {
-        activeIndex = (safeActiveIndex + 1) % filtered.length
+        activeIndex = (safeActiveIndex + 1) % filtered.length;
       }
-      return
+      return;
     }
-    if (event.key === 'ArrowUp') {
-      event.preventDefault()
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
       if (!open) {
-        openDropdown('last')
+        openDropdown("last");
       } else if (filtered.length > 0) {
-        activeIndex = (safeActiveIndex - 1 + filtered.length) % filtered.length
+        activeIndex = (safeActiveIndex - 1 + filtered.length) % filtered.length;
       }
-      return
+      return;
     }
-    if (event.key === 'Enter') {
+    if (event.key === "Enter") {
       if (open) {
-        event.preventDefault()
-        const target = filtered[safeActiveIndex]
-        if (target) selectGroup(target.name)
-      } else if (query.trim() !== '') {
-        event.preventDefault()
-        openDropdown('first')
+        event.preventDefault();
+        const target = filtered[safeActiveIndex];
+        if (target) selectGroup(target.name);
+      } else if (query.trim() !== "") {
+        event.preventDefault();
+        openDropdown("first");
       }
-      return
+      return;
     }
-    if (event.key === 'Escape' && open) {
-      event.preventDefault()
-      event.stopPropagation()
-      closeDropdown()
+    if (event.key === "Escape" && open) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeDropdown();
     }
-    // Deliberately ignore Backspace on empty input: chips are removed only via
-    // their explicit `×` button so holding Backspace never drops a group.
   }
 
   function handleFocusOut(event: FocusEvent): void {
-    if (!open) return
-    const next = event.relatedTarget
+    if (!open) return;
+    const next = event.relatedTarget;
     if (
       next instanceof Node &&
       (root?.contains(next) || listboxEl?.contains(next))
     ) {
-      return
+      return;
     }
-    closeDropdown()
+    closeDropdown();
   }
 
   function handleWindowPointerDown(event: PointerEvent): void {
-    if (!open) return
-    const target = event.target
+    if (!open) return;
+    const target = event.target;
     if (
       target instanceof Node &&
       (root?.contains(target) || listboxEl?.contains(target))
     ) {
-      return
+      return;
     }
-    closeDropdown()
+    closeDropdown();
   }
-
-  // Capture-phase Escape guard so dismissing the open dropdown never closes
-  // the Settings page via WindowEvents.svelte behind it.
   function handleCaptureEscape(event: KeyboardEvent): void {
-    if (event.key !== 'Escape' || !open) return
-    event.preventDefault()
-    event.stopPropagation()
-    closeDropdown()
+    if (event.key !== "Escape" || !open) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeDropdown();
   }
 
   $effect(() => {
-    if (!open) return
-    window.addEventListener('keydown', handleCaptureEscape, true)
+    if (!open) return;
+    window.addEventListener("keydown", handleCaptureEscape, true);
     return () => {
-      window.removeEventListener('keydown', handleCaptureEscape, true)
-    }
-  })
+      window.removeEventListener("keydown", handleCaptureEscape, true);
+    };
+  });
 
   $effect(() => {
-    const listbox = listboxEl
-    if (!open || !listbox) return
-    const hasPopoverApi = typeof listbox.showPopover === 'function'
+    const listbox = listboxEl;
+    if (!open || !listbox) return;
+    const hasPopoverApi = typeof listbox.showPopover === "function";
     if (hasPopoverApi) {
-      if (!listbox.matches(':popover-open')) {
+      if (!listbox.matches(":popover-open")) {
         try {
-          listbox.showPopover()
-        } catch {
-          // Ignore when detached or unsupported in test environments.
-        }
+          listbox.showPopover();
+        } catch {}
       }
     } else {
-      listbox.style.display = 'flex'
+      listbox.style.display = "flex";
     }
-    positionFallback()
+    positionFallback();
 
-    const reposition = () => positionFallback()
-    window.addEventListener('scroll', reposition, true)
-    window.addEventListener('resize', reposition)
-    void tick().then(reposition)
+    const reposition = () => positionFallback();
+    window.addEventListener("scroll", reposition, true);
+    window.addEventListener("resize", reposition);
+    void tick().then(reposition);
 
     return () => {
-      window.removeEventListener('scroll', reposition, true)
-      window.removeEventListener('resize', reposition)
+      window.removeEventListener("scroll", reposition, true);
+      window.removeEventListener("resize", reposition);
       if (hasPopoverApi) {
-        if (listbox.matches(':popover-open')) {
+        if (listbox.matches(":popover-open")) {
           try {
-            listbox.hidePopover()
-          } catch {
-            // Ignore when already closed or detached.
-          }
+            listbox.hidePopover();
+          } catch {}
         }
       } else {
-        listbox.style.display = ''
+        listbox.style.display = "";
       }
-    }
-  })
+    };
+  });
 
   onDestroy(() => {
-    window.removeEventListener('keydown', handleCaptureEscape, true)
-  })
+    window.removeEventListener("keydown", handleCaptureEscape, true);
+  });
 </script>
 
 <svelte:window onpointerdown={handleWindowPointerDown} />
@@ -354,8 +347,7 @@
   {#if hint}
     <p id={hintId} class="group-chip-hint muted small">{hint}</p>
   {/if}
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div
+    <div
     bind:this={controlEl}
     class="group-chip-control"
     class:open
@@ -365,9 +357,9 @@
     {#each sortedSelected as group (group)}
       {@const locked = lockedGroups.has(group)}
       <Chip
-        tone={isAdminGroup(group) ? 'accent' : 'neutral'}
+        tone={isAdminGroup(group) ? "accent" : "neutral"}
         size="md"
-        icon={locked ? 'lock' : undefined}
+        icon={locked ? "lock" : undefined}
         class="group-chip-token"
       >
         <span class="group-chip-token-text">{group}</span>
@@ -422,8 +414,8 @@
       {#if filtered.length === 0}
         <p class="group-chip-empty">
           {availableGroups.length === 0
-            ? 'All groups are selected.'
-            : 'No matching groups.'}
+            ? "All groups are selected."
+            : "No matching groups."}
         </p>
       {:else}
         {#each filtered as group, index (group.name)}

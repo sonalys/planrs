@@ -1,6 +1,3 @@
-//! Folder, workspace-index, parent-chain, and pending-blob placement rules
-//! shared by document creation, cloning, batches, and structural updates.
-
 use crate::{
     auth::{
         AccessControl, AccessLevel, AccessRelation, BLOB_CONTENT_TYPE, BLOB_PENDING, DocumentMeta,
@@ -19,27 +16,13 @@ use crate::{
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-
-/// The properties a client may give a pending blob document (`FR-BLOB-019`).
 const PENDING_BLOB_KEYS: [&str; 4] = ["content_type", "referrers", "name", "media_type"];
-
-/// What a document made earlier in the same request is as a parent for a
-/// later one. It is not stored yet, so its access is derived from how it is
-/// made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PendingParent {
-    /// The principal will be able to write it, so anything may go under it.
     Writable,
-    /// A copy of a document the principal can only read.
     ReadOnlyCopy,
-    /// A pending blob document: never writable, so never a parent or a
-    /// referrer (`FR-BLOB-019`, `FR-BLOB-020`).
     Blob,
 }
-
-/// Preloaded authorization state shared across every operation in a document
-/// batch so a 500-operation batch fetches relations and ancestor summaries once
-/// instead of per operation.
 pub(super) struct PlacementCache {
     is_admin: bool,
     summaries: HashMap<DocumentId, DocumentSummary>,
@@ -113,9 +96,6 @@ impl PlacementCache {
         Ok(Some(access))
     }
 }
-
-/// Validate that the principal may place a new document at the requested
-/// folder, parent, or workspace root. Shared by creation and cloning.
 pub(super) async fn validate_document_placement(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -124,10 +104,6 @@ pub(super) async fn validate_document_placement(
     validate_document_placement_among(state, principal, properties, &HashMap::new(), false, None)
         .await
 }
-
-/// Checks a pending blob document a client creates before its upload
-/// (`FR-BLOB-019`): only the properties it may name, and only referrers the
-/// principal writes, among them documents made earlier in the same batch.
 async fn validate_pending_blob(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -193,10 +169,6 @@ async fn validate_pending_blob(
     }
     Ok(())
 }
-
-/// What a creation stores: the requested properties, and for a pending blob
-/// document the normalized ones with `state: "pending"`, which only the
-/// server sets (`FR-BLOB-019`). Call after the properties were validated.
 pub(super) fn stored_creation_properties(properties: Value) -> Value {
     if properties.get("content_type").and_then(Value::as_str) != Some(BLOB_CONTENT_TYPE) {
         return crate::services::planning::normalize_folder_property(properties);
@@ -204,8 +176,6 @@ pub(super) fn stored_creation_properties(properties: Value) -> Value {
     let mut stored = serde_json::Map::new();
     stored.insert("content_type".to_string(), Value::from(BLOB_CONTENT_TYPE));
     stored.insert("state".to_string(), Value::from(BLOB_PENDING));
-    // Stored in the one spelling every reader of `referrers` (the purge SQL
-    // among them) understands.
     let referrers = properties
         .get("referrers")
         .and_then(Value::as_array)
@@ -232,10 +202,6 @@ pub(super) fn stored_creation_properties(properties: Value) -> Value {
     }
     Value::Object(stored)
 }
-
-/// A blob document is never copied, not even into another content type: a
-/// copy would carry the blob's path and referrers into a document its
-/// cloner writes (`FR-BLOB-021`, DR-0042).
 pub(super) fn refuse_blob_source(source_properties: &Value) -> Result<(), ServiceError> {
     if source_properties
         .get("content_type")
@@ -249,11 +215,6 @@ pub(super) fn refuse_blob_source(source_properties: &Value) -> Result<(), Servic
         Ok(())
     }
 }
-
-/// `validate_document_placement` for a document that is made together with
-/// others. `pending` holds the documents made earlier in the same request,
-/// which are valid parents although they are not stored yet; `cloning` says
-/// whether the document being placed is itself a copy.
 pub(super) async fn validate_document_placement_among(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -274,9 +235,6 @@ pub(super) async fn validate_document_placement_among(
         .get("content_type")
         .and_then(Value::as_str)
         .unwrap_or("");
-    // A blob document's properties describe stored bytes: only an upload
-    // makes a stored one, and a client may only make one waiting for its
-    // upload (`FR-BLOB-019`, `FR-BLOB-021`, DR-0045).
     if content_type == BLOB_CONTENT_TYPE {
         if cloning {
             return Err(ServiceError::BadRequest(
@@ -311,9 +269,6 @@ pub(super) async fn validate_document_placement_among(
             return Err(ServiceError::Forbidden);
         }
     } else if let Some(parent_value) = properties.get("parent").filter(|value| !value.is_null()) {
-        // Checklist items and table rows are child documents created under a
-        // writable parent page instead of a folder, so write access to the
-        // parent is the creation grant for that path.
         let parent_id = parent_value
             .as_str()
             .and_then(|parent| DocumentId::parse(parent).ok())
@@ -321,12 +276,6 @@ pub(super) async fn validate_document_placement_among(
         if let Some(parent) = pending.get(&parent_id) {
             return match parent {
                 PendingParent::Writable => Ok(()),
-                // A page is copied together with the documents that are part
-                // of it, also by someone who can only read it (DR-0016):
-                // each copy mirrors its own source's grants, so placing one
-                // copy under another gives the principal nothing they did
-                // not have. A new document under the copy would be theirs,
-                // inside a page they cannot write, so that stays refused.
                 PendingParent::ReadOnlyCopy if cloning => Ok(()),
                 PendingParent::ReadOnlyCopy | PendingParent::Blob => Err(ServiceError::Forbidden),
             };
@@ -359,9 +308,6 @@ pub(super) async fn validate_document_placement_among(
     }
     Ok(())
 }
-
-/// A client-chosen document id must be a `UUIDv7`, like the ids the server
-/// allocates: listings page by id order, which is creation order for v7.
 pub(super) fn validate_requested_document_id(id: DocumentId) -> Result<(), ServiceError> {
     if id.as_uuid().get_version_num() == 7 {
         Ok(())
@@ -371,10 +317,6 @@ pub(super) fn validate_requested_document_id(id: DocumentId) -> Result<(), Servi
         ))
     }
 }
-
-/// Whether `candidate` is `start` or one of its ancestors, following `parent`
-/// links as far as access is resolved (`MAX_ANCESTORS`) in one batched query.
-/// Giving `candidate` the parent `start` would then close a loop.
 async fn is_ancestor_or_self(
     state: &AppState,
     candidate: DocumentId,
@@ -414,22 +356,11 @@ async fn is_ancestor_or_self(
         }
         current = parents.get(&id).copied().flatten();
     }
-    // A chain longer than access resolves; the document is not inside it as
-    // far as anyone can inherit from it.
     Ok(false)
 }
-
-/// Content types whose documents every member reads, or that hold workspace
-/// structure. Only an administrator makes one or turns one into something
-/// else.
 fn is_system_content_type(content_type: &str) -> bool {
     matches!(content_type, "workspace-index" | "access-index")
 }
-
-/// Access is derived from a document's content type, folder, and parent, so
-/// writing a document is not enough to change them: an update must not move
-/// the document to a placement the principal could not have created it at.
-/// The `folder` itself is checked by the caller.
 pub(super) async fn validate_structural_update(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -449,7 +380,6 @@ pub(super) async fn validate_structural_update(
             .and_then(Value::as_str)
             .map(ToString::to_string)
     };
-    // A patch value replaces the stored one, and `null` removes it.
     let next = |key: &str| match patch.get(key) {
         Some(value) => value.as_str().map(ToString::to_string),
         None => text(&current.properties, key),
@@ -459,8 +389,6 @@ pub(super) async fn validate_structural_update(
     if patch.contains_key("content_type") {
         let before = text(&current.properties, "content_type").unwrap_or_default();
         let after = next("content_type").unwrap_or_default();
-        // Only an upload makes a blob document, and its metadata never
-        // changes (`FR-BLOB-020`, `FR-BLOB-021`).
         if before != after && (before == BLOB_CONTENT_TYPE || after == BLOB_CONTENT_TYPE) {
             return Err(ServiceError::BadRequest(
                 "A document's content type cannot change to or from blob".to_string(),
@@ -476,8 +404,6 @@ pub(super) async fn validate_structural_update(
             .and_then(|parent| DocumentId::parse(parent).ok())
             .filter(|parent_id| *parent_id != document_id)
             .ok_or_else(|| ServiceError::BadRequest("Invalid parent".to_string()))?;
-        // A document inherits from its parent, so only someone who may
-        // write the parent may put a document under it.
         match document_access_by_id(state, principal, parent_id).await {
             Ok(Some(access)) if access.can_write() => {}
             Ok(Some(access)) if access.can_read() => return Err(ServiceError::Forbidden),
@@ -490,9 +416,6 @@ pub(super) async fn validate_structural_update(
             ));
         }
     }
-
-    // Losing both placements makes a root document, which only an
-    // administrator creates.
     let placed =
         |folder: Option<String>, parent: Option<String>| folder.is_some() || parent.is_some();
     let was_placed = placed(

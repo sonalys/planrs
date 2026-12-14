@@ -23,17 +23,6 @@ import {
 } from './pageSections.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
 
-/*
- * Requirements: the images a page holds are read from the block list the
- * editor writes, so an image whose block was added keeps its queued bytes
- * even when a later step of that change failed (FR-IMAGE-030). A write
- * finds its block by id in the list as it is then, not by a position read
- * from the shown blocks (FR-SECTION-113); a drag moves only its blocks, in
- * one transaction (FR-SECTION-114).
- */
-
-// The shown blocks stay as the test sets them: a remote change has not
-// reached them yet.
 vi.mock('./pageDocument.svelte', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./pageDocument.svelte')>()),
   flushCollabUpdates: () => {},
@@ -49,7 +38,6 @@ afterEach(() => {
 })
 
 describe('pageImageBlobs', () => {
-  // FR-IMAGE-030, FR-CANVAS-237, FR-FILE-015
   it('lists the blobs of page image blocks, file blocks, and canvas image objects', () => {
     const doc = new Y.Doc()
     const roots = pageBlockRoots(doc)
@@ -96,11 +84,9 @@ const text = (id: string, value = id): PageSectionEntry => ({
   value,
 })
 
-/** Open a page whose shown blocks and stored list are `blocks`. */
 function openPage(blocks: PageSectionEntry[]): Y.Doc {
   const doc = new Y.Doc()
   setPageBlocks(pageBlockRoots(doc), blocks)
-  // A page the user can write.
   routingState.selectedId = newDocumentId()
   pageDocumentState.collabDoc = doc
   pageDocumentState.crdt = {} as never
@@ -109,7 +95,6 @@ function openPage(blocks: PageSectionEntry[]): Y.Doc {
   return doc
 }
 
-/** A block another person added at the top of the page. */
 function remoteInsertAtTop(doc: Y.Doc, block: PageSectionEntry): void {
   const other = new Y.Doc()
   Y.applyUpdate(other, Y.encodeStateAsUpdate(doc))
@@ -123,7 +108,6 @@ const stored = (doc: Y.Doc) =>
 
 describe('page block writes after a remote change', () => {
   it('saves the block it names, not the one at its old position', async () => {
-    // FR-SECTION-113
     const doc = openPage([text('a'), text('b')])
     remoteInsertAtTop(doc, text('r'))
     expect(pageSectionIndex('b')).toBe(1)
@@ -133,7 +117,6 @@ describe('page block writes after a remote change', () => {
   })
 
   it('removes the block it names, not the one at its old position', async () => {
-    // FR-SECTION-113
     const doc = openPage([text('a'), text('b')])
     remoteInsertAtTop(doc, text('r'))
 
@@ -142,7 +125,6 @@ describe('page block writes after a remote change', () => {
   })
 
   it('inserts next to the block it names, and not at all once it is gone', async () => {
-    // FR-SECTION-113
     const doc = openPage([text('a'), text('b')])
     remoteInsertAtTop(doc, text('r'))
 
@@ -159,7 +141,6 @@ describe('page block writes after a remote change', () => {
 
 describe('dragging page blocks', () => {
   it('moves only the dragged blocks, in one transaction', async () => {
-    // FR-SECTION-114
     const doc = openPage(['a', 'b', 'c', 'd', 'e'].map((id) => text(id)))
     let transactions = 0
     doc.on('afterTransaction', () => {
@@ -189,8 +170,6 @@ describe('dragging page blocks', () => {
   })
 
   it('keeps a canvas block height in map:fields without writing it into map:blocks on reorder', async () => {
-    // FR-SECTION-114, FR-COLLAB-085: canvas height lives in map:fields and
-    // survives block reordering without leaking into map:blocks.
     const canvas: PageSectionEntry = {
       id: 'k' as SectionId,
       type: 'canvas',
@@ -200,17 +179,15 @@ describe('dragging page blocks', () => {
 
     expect(await movePageSectionsTo(['k'], null)).toBe(true)
     expect(stored(doc)).toEqual([canvas, text('a')])
-    expect(pageBlockRoots(doc).blocks.get('k')).toEqual({ id: 'k', type: 'canvas' })
+    expect(pageBlockRoots(doc).blocks.get('k')).toEqual({
+      id: 'k',
+      type: 'canvas',
+    })
     expect(pageBlockRoots(doc).fields.get('k|height')).toBe(560)
   })
 })
 
-/*
- * DR-0067: the page reads each block once into the shape it draws, and a
- * write changes only what differs from what it drew.
- */
 describe('blocks holding values of another type', () => {
-  // FR-SECTION-118, FR-SECTION-120, FR-CANVAS-234
   it('shows them as zero values, ignores legacy canvas payloads, keeps an unknown type, and drops no block', () => {
     const blocks = [
       { id: 'h', type: 'heading', level: 'big', value: 7 },
@@ -219,7 +196,6 @@ describe('blocks holding values of another type', () => {
       'no block',
       { id: 'n' },
     ] as unknown as PageSectionEntry[]
-    // What the core's snapshot gives the page.
     pageDocumentState.snapshot = { ...pageDocumentState.snapshot, blocks }
     expect(pageSectionsState.pageSections).toEqual([
       { id: 'h', type: 'heading', value: '' },
@@ -228,8 +204,6 @@ describe('blocks holding values of another type', () => {
       { id: 'n', type: '' },
     ])
   })
-
-  // FR-SECTION-120
   it('writes only the name an edit changes and keeps the stored rest', async () => {
     const raw = {
       id: 'h',

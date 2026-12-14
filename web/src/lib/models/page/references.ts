@@ -17,11 +17,7 @@ export interface PageReference {
 
 export const REDACTED_REFERENCE = '[Redacted]'
 export const REDACTED_REASON = 'You do not have access to this document.'
-/**
- * FR-ACCESS-012, FR-CHECK-063: in place of a value the device holds no copy
- * of while offline. Unlike a redaction it says nothing about access; the
- * value is resolved once the connection returns.
- */
+
 export const OFFLINE_REFERENCE = '[Not available offline]'
 export const OFFLINE_REASON =
   'This page is not available offline. It is shown once the connection returns.'
@@ -36,11 +32,6 @@ export function referenceValueKey(
   return `${id}|${section ?? ''}|${property ?? ''}`
 }
 
-/**
- * The section that holds the referenced value. Page titles live outside the
- * section list, property references share the properties section, and section
- * references subscribe to the section id itself.
- */
 export function referenceSection(reference: PageReference): string {
   if (reference.property) return 'properties'
   return reference.section ?? 'title'
@@ -57,7 +48,7 @@ function formatReferenceObject(
 ): string {
   if (typeof record.$ref === 'string') {
     const title = isDocumentId(record.$ref)
-      ? (options?.resolveDocumentTitle?.(record.$ref)?.trim() || 'Page')
+      ? options?.resolveDocumentTitle?.(record.$ref)?.trim() || 'Page'
       : 'Page'
     const property =
       typeof record.property === 'string' &&
@@ -87,10 +78,6 @@ function formatReferenceObject(
   return ''
 }
 
-/**
- * FR-EDITOR-062: format a referenced property or section value as concise
- * human-readable text, never raw JSON or bare document UUIDs.
- */
 export function referenceDisplayValue(
   value: unknown,
   options?: ReferenceDisplayOptions,
@@ -171,11 +158,6 @@ export function nestedReferences(value: unknown): PageReference[] {
   return references
 }
 
-/**
- * Section and property references stored inside typed property values. Page
- * references with only `$ref` already render their title from the document
- * list, so only the nested targets need a live subscription.
- */
 export function nestedPropertyReferences(value: unknown): PageReference[] {
   const references: PageReference[] = []
   const seen = new Set<string>()

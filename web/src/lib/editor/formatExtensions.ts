@@ -66,29 +66,8 @@ import {
   UNDERLINE_MARK,
 } from './storedNames'
 
-/**
- * The editor's nodes and marks under the rich-text format's names (DR-0068
- * (c), package 5 step 5d-2): Tiptap's own extensions renamed, each library
- * string that names a node overridden (a list item's content, the lists'
- * item type, the list keymaps, the fallbacks of a heading and a code block
- * to a paragraph, the node after a rule), each attribute renamed to the
- * format's, and each attribute's constraints carried as a `validate`
- * function (`formatConstraints.ts`). The link declares only `href` and
- * `title`, and the colour is a mark of its own holding `value`.
- *
- * Marks are listed in the format's order (`names.json`'s `markOrder`:
- * link, color, b, i, u, s, code), which is how ProseMirror ranks a run's
- * marks; the link's own priority already puts it first.
- */
-
-/** A paragraph: `p`, aligned by `TextAlign`. */
 export const FormatParagraph = Paragraph.extend({ name: PARAGRAPH_NODE })
 
-/**
- * A heading: `h` with its `level`, 1 to 6 (default 1). The schema holds
- * every level the format does; the writer is offered 1 to 3 (its input
- * rules and shortcuts), and a level of 4 to 6 is shown as stored.
- */
 export const FormatHeading = Heading.extend({
   name: HEADING_NODE,
   addAttributes() {
@@ -135,7 +114,6 @@ export const FormatHeading = Heading.extend({
   },
 }).configure({ levels: [...HEADING_LEVELS] })
 
-/** A list item: `li`, holding a paragraph and then blocks. */
 export const FormatListItem = ListItem.extend({
   name: LIST_ITEM_NODE,
   content: `${PARAGRAPH_NODE} block*`,
@@ -144,29 +122,26 @@ export const FormatListItem = ListItem.extend({
   orderedListTypeName: ORDERED_LIST_NODE,
 })
 
-/** A bulleted list: `ul` of `li`. */
 export const FormatBulletList = BulletList.extend({
   name: BULLET_LIST_NODE,
 }).configure({ itemTypeName: LIST_ITEM_NODE })
 
-/** The numbering types the format holds; any other reads as none. */
 const ORDERED_LIST_TYPES = ['a', 'A', 'i', 'I'] as const
 
-/** The numbers a list may start at, as the format holds them. */
 const LIST_START_MAX = Number.MAX_SAFE_INTEGER
 
-/** A list's start typed or pasted as `text`, clamped into the format's range. */
 function listStart(text: string): number {
   const start = Number(text)
-  return Number.isFinite(start) ? Math.min(LIST_START_MAX, Math.max(0, Math.trunc(start))) : 1
+  return Number.isFinite(start)
+    ? Math.min(LIST_START_MAX, Math.max(0, Math.trunc(start)))
+    : 1
 }
 
-/**
- * The numbering type a list's CSS gives (`list-style-type`, as Google Docs
- * and Word write it), as the format holds it, or null.
- */
 function cssListType(style: string | null | undefined): string | null {
-  const value = /list-style-type\s*:\s*([^;]+)/i.exec(style ?? '')?.[1]?.trim().toLowerCase()
+  const value = /list-style-type\s*:\s*([^;]+)/i
+    .exec(style ?? '')?.[1]
+    ?.trim()
+    .toLowerCase()
   switch (value) {
     case 'upper-roman':
       return 'I'
@@ -183,7 +158,6 @@ function cssListType(style: string | null | undefined): string | null {
   }
 }
 
-/** Tiptap's plain-text list, as JSON under its own names. */
 interface LibraryList {
   attrs?: { start?: unknown; type?: unknown }
   content?: Array<{ content?: Array<{ content?: unknown[] }> }>
@@ -193,7 +167,6 @@ const ALPHA_ORDERED_LIST_LINE_REGEX = /^([a-z]{1,2}|[A-Z]{1,2})[.)]\s+(.+)$/
 const ALPHA_NUMERALS = 'abcdefghijklmnopqrstuvwxyz'
 const ALPHA_MARKER_MAX = 26 * 27
 
-/** 1-based position of a 1–2 letter alphabetic list marker (`a` → 1, `aa` → 27). */
 function alphaStart(marker: string): number {
   const lower = marker.toLowerCase()
   const base = 'a'.charCodeAt(0)
@@ -202,14 +175,12 @@ function alphaStart(marker: string): number {
   }
   if (lower.length === 2) {
     return (
-      (lower.charCodeAt(0) - base + 1) * 26 +
-      (lower.charCodeAt(1) - base + 1)
+      (lower.charCodeAt(0) - base + 1) * 26 + (lower.charCodeAt(1) - base + 1)
     )
   }
   return 0
 }
 
-/** Alphabetic marker for 1-based `start` in the given case, or null out of range. */
 function startToAlpha(start: number, type: 'a' | 'A'): string | null {
   if (!Number.isInteger(start) || start < 1 || start > ALPHA_MARKER_MAX) {
     return null
@@ -222,14 +193,6 @@ function startToAlpha(start: number, type: 'a' | 'A'): string | null {
   return type === 'A' ? letters.toUpperCase() : letters
 }
 
-/**
- * Tiptap's `parsePlainTextOrderedListPaste` classifies single ambiguous
- * letters (`c`, `d`, `i`, `l`, `m`, `v`, `x`) as Roman numerals first (`c` =
- * 100), so `c. one\nd. two` fails because the next Roman after `100` is `ci`.
- * When Tiptap declines a multi-line paste, recognize sequential 1–2 letter
- * alphabetic lists (`a` or `A`) directly; genuine Roman lists (`i./ii.`,
- * `II./III.`) are already accepted by Tiptap first.
- */
 function parseSequentialAlphaListPaste(text: string): LibraryList | null {
   const lines = text.split('\n').filter((line) => line.trim().length > 0)
   if (lines.length < 2) return null
@@ -256,7 +219,6 @@ function parseSequentialAlphaListPaste(text: string): LibraryList | null {
   }
 }
 
-/** Text nodes in a pasted list paragraph stripped of characters XML forbids. */
 function sanitizedPastedInline(content: unknown[] | undefined): JSONContent[] {
   return (content ?? []).flatMap((child) => {
     if (
@@ -274,11 +236,6 @@ function sanitizedPastedInline(content: unknown[] | undefined): JSONContent[] {
   })
 }
 
-/**
- * A numbered list pasted as plain text (`1. one`, `a) two`), which Tiptap
- * reads as JSON under its own names, under the format's, its start clamped
- * and its numbering type one the format holds.
- */
 function pastedList(list: LibraryList): JSONContent {
   const type = list.attrs?.type
   return {
@@ -297,11 +254,6 @@ function pastedList(list: LibraryList): JSONContent {
   }
 }
 
-/**
- * Parses a plain-text ordered list under the format's names, normalizing
- * line endings first and recovering sequential alphabetic lists whose opening
- * marker Tiptap classifies as a Roman numeral (`c. one\nd. two`).
- */
 function parseOrderedListPaste(text: string): JSONContent | null {
   const normalized = text.replace(/\r\n?/g, '\n')
   const parsed =
@@ -310,10 +262,6 @@ function parseOrderedListPaste(text: string): JSONContent | null {
   return parsed ? pastedList(parsed) : null
 }
 
-/**
- * Whether `$pos` sits inside a page heading section (`section` of kind
- * `heading`), which in the stored format holds one `h` and nothing else.
- */
 function inHeadingSection($pos: ResolvedPos): boolean {
   for (let depth = $pos.depth; depth > 0; depth -= 1) {
     const node = $pos.node(depth)
@@ -324,7 +272,6 @@ function inHeadingSection($pos: ResolvedPos): boolean {
   return false
 }
 
-/** Dispatches a paste transaction when it changed the document. */
 function dispatchPaste(view: EditorView, tr: Transaction): boolean {
   if (!tr.docChanged) return false
   tr.setMeta('paste', true)
@@ -333,14 +280,6 @@ function dispatchPaste(view: EditorView, tr: Transaction): boolean {
   return true
 }
 
-/**
- * A numbered list: `ol` of `li`, with its `start` and its numbering `type`.
- * Its input rule (`1. `) starts the list at the number typed, clamped into
- * the format's range: Tiptap's takes any number of digits (DR-0068 5d-2).
- * A list pasted as plain text is built under the format's names, and a
- * pasted list's numbering read from its CSS when it has no `type`
- * (FR-EDITOR-070).
- */
 export const FormatOrderedList = OrderedList.extend({
   name: ORDERED_LIST_NODE,
   addAttributes() {
@@ -351,7 +290,11 @@ export const FormatOrderedList = OrderedList.extend({
           const start = Number(element.getAttribute('start') ?? '1')
           return Number.isSafeInteger(start) && start >= 0 ? start : 1
         },
-        validate: integerBetween(`${ORDERED_LIST_NODE}.start`, 0, LIST_START_MAX),
+        validate: integerBetween(
+          `${ORDERED_LIST_NODE}.start`,
+          0,
+          LIST_START_MAX,
+        ),
       },
       type: {
         default: null,
@@ -375,8 +318,6 @@ export const FormatOrderedList = OrderedList.extend({
         find: orderedListInputRegex,
         type: this.type,
         getAttributes: (match) => ({ start: listStart(match[1] ?? '1') }),
-        // Typed at the end of a list of the default numbering whose next
-        // number it is, the item joins that list.
         joinPredicate: (match, node) =>
           !node.attrs.type &&
           node.childCount + node.attrs.start === listStart(match[1] ?? '1'),
@@ -413,7 +354,6 @@ export const FormatOrderedList = OrderedList.extend({
   },
 }).configure({ itemTypeName: LIST_ITEM_NODE })
 
-/** The list keymaps, over the format's list item and lists. */
 export const FormatListKeymap = ListKeymap.configure({
   listTypes: [
     {
@@ -423,17 +363,14 @@ export const FormatListKeymap = ListKeymap.configure({
   ],
 })
 
-/** A quotation: `quote`. */
 export const FormatQuote = Blockquote.extend({ name: QUOTE_NODE })
 
-/** A language as a code block stores it: absent rather than empty. */
 function codeLanguage(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const language = withoutForbidden(value).trim()
   return language === '' ? null : language
 }
 
-/** A code block: `pre` with its language as `lang`. */
 export const FormatCodeBlock = CodeBlock.extend({
   name: CODE_BLOCK_NODE,
   addAttributes() {
@@ -487,16 +424,14 @@ export const FormatCodeBlock = CodeBlock.extend({
           }),
     }
   },
-  // Code copied from VS Code is pasted as a code block of its language,
-  // stored as `lang` (FR-EDITOR-070); Tiptap's would store `language`,
-  // which the schema drops.
   addProseMirrorPlugins() {
     return [
       new Plugin({
         key: new PluginKey('formatCodeBlockVSCodePaste'),
         props: {
           handlePaste: (view, event) => {
-            if (!event.clipboardData || this.editor.isActive(this.name)) return false
+            if (!event.clipboardData || this.editor.isActive(this.name))
+              return false
             if (inHeadingSection(view.state.selection.$from)) return false
             const text = event.clipboardData.getData('text/plain')
             let language: unknown = null
@@ -504,7 +439,8 @@ export const FormatCodeBlock = CodeBlock.extend({
               const data: unknown = JSON.parse(
                 event.clipboardData.getData('vscode-editor-data') || 'null',
               )
-              if (data && typeof data === 'object' && 'mode' in data) language = data.mode
+              if (data && typeof data === 'object' && 'mode' in data)
+                language = data.mode
             } catch {
               return false
             }
@@ -519,7 +455,9 @@ export const FormatCodeBlock = CodeBlock.extend({
             if (!tr.docChanged) return false
             if (tr.selection.$from.parent.type !== this.type) {
               tr.setSelection(
-                TextSelection.near(tr.doc.resolve(Math.max(0, tr.selection.from - 2))),
+                TextSelection.near(
+                  tr.doc.resolve(Math.max(0, tr.selection.from - 2)),
+                ),
               )
             }
             return dispatchPaste(view, tr)
@@ -533,47 +471,39 @@ export const FormatCodeBlock = CodeBlock.extend({
       textblockTypeInputRule({
         find,
         type: this.type,
-        getAttributes: (match) => ({ [CODE_LANG_ATTR]: codeLanguage(match[1]) }),
+        getAttributes: (match) => ({
+          [CODE_LANG_ATTR]: codeLanguage(match[1]),
+        }),
       }),
     )
   },
 })
 
-/** A horizontal rule: `hr`, followed by a paragraph when it ends a block. */
 export const FormatRule = HorizontalRule.extend({ name: RULE_NODE }).configure({
   nextNodeType: PARAGRAPH_NODE,
 })
 
-/** A line break: `br`. */
 export const FormatBreak = HardBreak.extend({ name: BREAK_NODE })
 
 export const FormatBold = Bold.extend({ name: BOLD_MARK })
 export const FormatItalic = Italic.extend({ name: ITALIC_MARK })
 export const FormatUnderline = Underline.extend({ name: UNDERLINE_MARK })
 export const FormatStrike = Strike.extend({ name: STRIKE_MARK })
-/** Inline code, which holds no other mark (`excludes: '_'`). */
+
 export const FormatCode = Code.extend({ name: CODE_MARK })
 
-/** A link's address or title as stored: no character XML forbids. */
 function linkText(value: unknown): string | null {
   return typeof value === 'string' ? withoutForbidden(value) : null
 }
 
-/**
- * A link: `link` holding only `href` and `title`, both declared with a null
- * default so both are always in its stored value; `title` is absent rather
- * than empty. The rest of its HTML (`target`, `rel`) is rendered from the
- * extension's options and never stored. Its rendered `title` falls back to
- * its address.
- */
 export const FormatLink = Link.extend({
   name: LINK_MARK,
   addAttributes() {
     return {
       href: {
         default: null,
-        parseHTML: (element: HTMLElement) => linkText(element.getAttribute('href')),
-        // The format pins only its type: an empty address is a link to none.
+        parseHTML: (element: HTMLElement) =>
+          linkText(element.getAttribute('href')),
         validate: anyString(`${LINK_MARK}.href`),
       },
       title: {
@@ -624,20 +554,13 @@ export const FormatLink = Link.extend({
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
     formatColor: {
-      /** Colours the selection (`#rrggbb`); another colour colours nothing. */
       setColor: (color: string) => ReturnType
-      /** Removes the selection's colour. */
+
       unsetColor: () => ReturnType
     }
   }
 }
 
-/**
- * Coloured text: the `color` mark holding its colour as `value`, `#rrggbb`
- * (DR-0068 (c)). It replaces Tiptap's colour, which is an attribute of a
- * `textStyle` mark; a colour written another way in pasted HTML is read as
- * `#rrggbb` when it is one, and dropped otherwise.
- */
 export const FormatColor = Mark.create({
   name: COLOR_MARK,
   addAttributes() {
@@ -688,7 +611,6 @@ export const FormatColor = Mark.create({
   },
 })
 
-/** The label an atom reads as: any string (`alwaysStored`, default ""). */
 export function atomLabel(name: string) {
   return anyString(`${name}.label`)
 }

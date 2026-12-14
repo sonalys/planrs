@@ -1,8 +1,3 @@
-<!--
-  @component
-  Decorative SVG icon glyphs for Visual Automation Flow Canvas node categories,
-  canvas controls, and inspector widgets (`aria-hidden="true"`, `currentColor`).
--->
 <script lang="ts">
   export type FlowIconName =
     | 'trigger'

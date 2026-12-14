@@ -136,13 +136,8 @@ export function confirmDeleteSelection(): void {
   })
 }
 
-/** A folder the sidebar shows, with the id of its block. */
 export type ShownFolder = ResolvedFolder & { blockId: string }
 
-/**
- * FR-INDEX-019: the folders the sidebar shows at these paths (the tree the
- * person acted on), in tree order, each with the block id writes name it by.
- */
 export function shownFoldersAt(paths: readonly string[]): ShownFolder[] {
   const wanted = new Set(paths)
   return flattenFolders(workspaceIndexState.pageTree).filter(
@@ -151,10 +146,6 @@ export function shownFoldersAt(paths: readonly string[]): ShownFolder[] {
   )
 }
 
-/**
- * Remove server relation rows and local relation caches for folders that no
- * longer exist. Best-effort: a failed request never blocks the deletion.
- */
 async function cleanupRemovedFolderRelations(keys: FolderKey[]): Promise<void> {
   for (const key of keys) {
     forgetObjectRelationsCache('folder', key)
@@ -168,14 +159,9 @@ async function cleanupRemovedFolderRelations(keys: FolderKey[]): Promise<void> {
       for (const relation of relations) {
         try {
           await workspace.deleteRelation(relation.subject_id, 'folder', key)
-        } catch {
-          // A stale relation row must not block the folder deletion.
-        }
+        } catch {}
       }
-    } catch {
-      // Offline or already gone; the local cache was cleared above.
-    }
-    // objectRelations() re-caches the snapshot it just fetched.
+    } catch {}
     forgetObjectRelationsCache('folder', key)
     forgetInheritedRelationsCache('folder', key)
   }
@@ -190,12 +176,10 @@ async function deleteFolder(folder: ResolvedFolder): Promise<void> {
   }
   const blockId = folder.blockId
   if (!blockId) return
-  // The folder and every folder inside it, by block id (FR-INDEX-016).
   const saved = await writeIndex((document) =>
     removeFolders(document, [blockId]),
   )
   if (saved) {
-    // Keys of the removed folders that no folder left in the index has.
     const removedKeys = removedFolderKeys(
       [folder],
       workspaceIndexState.indexTree,
@@ -240,8 +224,6 @@ export async function movePagesToFolder(
   if (pageIds.length === 0 || Object.keys(target.filter).length === 0) return
   sidebarActionsState.bulkBusy = true
   noticesState.editorError = ''
-  // FR-INDEX-021: a page that leaves its folder leaves the page order, so it
-  // is ranked by recency in the target (FR-INDEX-007).
   const leaving = pageIds.filter(
     (pageId) => workspaceIndexState.pageFolderMap[pageId] !== target.id,
   )
@@ -259,7 +241,6 @@ export async function movePagesToFolder(
       Object.assign(updates, target.filter)
       await updateDocumentProperties(pageId, updates)
     }
-    // The move stands whether or not the index takes this write.
     if (leaving.length > 0 && indexConnected()) {
       await writeIndex((document) => forgetPages(document, leaving))
     }
@@ -294,7 +275,6 @@ export async function moveFoldersToFolder(
   const moving = shownFoldersAt(ids).map((folder) => folder.blockId)
   sidebarSelectionState.selectedFolderIds = []
   sidebarSelectionState.folderSelectionAnchorId = null
-  // Each goes last inside the target (FR-INDEX-016).
   const saved = await writeIndex((document) =>
     moveFolders(document, moving, targetBlockId, null),
   )
@@ -306,7 +286,6 @@ export async function moveFoldersToFolder(
 export async function moveFoldersToRoot(folderIds: string[]): Promise<void> {
   const ids = topLevelFolderIds(folderIds)
   if (ids.length === 0) return
-  // A folder at the top level already stays where it is.
   const moving = shownFoldersAt(ids.filter((id) => id.includes('.'))).map(
     (folder) => folder.blockId,
   )

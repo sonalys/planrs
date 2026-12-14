@@ -1,6 +1,3 @@
-//! Member accounts and group memberships (`FR-MEMBER-005`–`007`,
-//! `FR-MEMBER-012`, `FR-GRAPHQL-061`, DR-0094, DR-0111).
-
 use super::access::{AccessPrincipal, can_manage_workspace};
 use super::error::{ApiOpError, INTERNAL_ERROR_MESSAGE};
 use super::events::end_live_sessions;
@@ -235,8 +232,6 @@ pub(super) async fn update_user_op(
     };
     let username_changed = existing.username != username;
     let groups_changed = existing_groups != groups;
-    // The password is written separately, by `change_password`, so the
-    // session making a change to its own password stays valid throughout.
     let updated = UserSummary {
         id: existing.id,
         username: username.clone(),
@@ -264,8 +259,6 @@ pub(super) async fn update_user_op(
             return Err(ApiOpError::Internal(INTERNAL_ERROR_MESSAGE.to_string()));
         }
     }
-    // Someone changing their own password keeps the session they did it
-    // with; every other session of the account ends, on any device.
     let keep_session = session
         .filter(|_| current.user_id == existing.id)
         .map(|SessionHash(hash)| hash.as_str());
@@ -296,7 +289,6 @@ pub(super) async fn update_user_op(
         "Updated user"
     );
     if groups_changed {
-        // Every open connection must reconnect to adopt the new group set.
         end_live_sessions(state, existing.id, None);
     } else if password_changed {
         end_live_sessions(state, existing.id, keep_session);
@@ -349,9 +341,6 @@ pub(super) async fn delete_user_op(
         .await
     {
         Ok(true) => {
-            // Soft deletion keeps the row, relations, ownership, and activity
-            // history for a future restore. Only the account is unusable; drop
-            // its sessions so existing cookies stop working immediately.
             match state
                 .dependencies
                 .session_repository
@@ -449,9 +438,6 @@ async fn hash_new_password_op(password: String) -> Result<String, ApiOpError> {
         ApiOpError::Internal(INTERNAL_ERROR_MESSAGE.to_string())
     })
 }
-
-/// Hashes a password a user chose, or says how to refuse the REST request
-/// (used by signed-out setup & invitation acceptance routes).
 pub(super) async fn hash_new_password(password: String) -> Result<String, (StatusCode, String)> {
     password::hash(password).await.map_err(|error| {
         if error.is_caller_error() {

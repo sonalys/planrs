@@ -16,12 +16,6 @@ import {
 } from '@/test/checklistLabels'
 import ChecklistBlock from './ChecklistBlock.svelte'
 
-/*
- * Requirements: Firefox focuses the checklist row itself while the pointer is
- * down over a label. That row focus must not paint the accent focus outline
- * around the entry.
- */
-
 function item(label: string, key: string): ChecklistItemState {
   return {
     key,
@@ -83,17 +77,15 @@ function setup() {
   })
   return {
     container: result.container,
-    editors: () =>
-      [
-        ...result.container.querySelectorAll<HTMLElement>(
-          '.check-row .rich-text-content',
-        ),
-      ],
+    editors: () => [
+      ...result.container.querySelectorAll<HTMLElement>(
+        '.check-row .rich-text-content',
+      ),
+    ],
   }
 }
 
 describe('ChecklistBlock row focus', () => {
-  // FR-CHECK-009
   it('draws no accent outline when a pointer focuses an entry', async () => {
     const { editors } = setup()
     await waitFor(() => expect(editors()).toHaveLength(2))
@@ -101,14 +93,10 @@ describe('ChecklistBlock row focus', () => {
     if (!first) throw new Error('missing editor')
     const row = first.closest<HTMLElement>('.check-row')
     if (!row) throw new Error('row missing')
-
-    // Firefox focuses the row itself while the pointer is down.
     row.focus()
 
     expect(getComputedStyle(row).outlineStyle).toBe('none')
   })
-
-  // FR-CHECK-103
   it('indents and outdents with Alt+ArrowRight and Alt+ArrowLeft while keeping label focus and preventing browser navigation at indent 0', async () => {
     const items = [
       item('first checklist row', 'checklist:a'),
@@ -169,8 +157,6 @@ describe('ChecklistBlock row focus', () => {
     if (!second) throw new Error('missing second editor')
     await userEvent.click(second)
     expect(second.contains(document.activeElement)).toBe(true)
-
-    // Alt+ArrowLeft at indent 0 prevents browser Back navigation and leaves indent unchanged.
     const clampedEvents: KeyboardEvent[] = []
     const recordKeydown = (event: KeyboardEvent) => clampedEvents.push(event)
     window.addEventListener('keydown', recordKeydown)
@@ -178,7 +164,6 @@ describe('ChecklistBlock row focus', () => {
       await userEvent.keyboard('{Alt>}{ArrowLeft}{/Alt}')
       expect(onIndent).not.toHaveBeenCalled()
       expect(second.contains(document.activeElement)).toBe(true)
-      // Stopped at the checklist before bubbling to window.
       expect(
         clampedEvents.filter((event) => event.key === 'ArrowLeft'),
       ).toHaveLength(0)
@@ -198,12 +183,6 @@ describe('ChecklistBlock row focus', () => {
   })
 })
 
-/*
- * DR-0068 5d-1, with the switch on: a label editor bound to its label in
- * `text:labels` writes each edit as it is typed and nothing on blur
- * (FR-CHECK-087), and closes, writing nothing, when another person removes
- * the label while it is being typed in (FR-CHECK-082).
- */
 describe('a checklist label bound in text:labels', () => {
   beforeAll(async () => {
     await initWasm()
@@ -221,8 +200,6 @@ describe('a checklist label bound in text:labels', () => {
     })
     return { doc, props, editor }
   }
-
-  // FR-CHECK-087
   it('writes typing into the label as it is typed, before any blur', async () => {
     const { doc, editor } = await boundLabel('Buy milk')
 
@@ -235,8 +212,6 @@ describe('a checklist label bound in text:labels', () => {
     editor.blur()
     expect(labelsXml(doc)).toBe(typed)
   })
-
-  // FR-CHECK-082
   it('closes the editor of a label another person removes while it is typed in, and writes nothing into it', async () => {
     const { doc, editor } = await boundLabel('Buy milk')
     await userEvent.click(editor)
@@ -254,7 +229,6 @@ describe('a checklist label bound in text:labels', () => {
 })
 
 describe('ChecklistBlock below-the-fold containment', () => {
-  // FR-CHECK-098
   it('defers rendering only beyond row 40 while keeping off-screen entries keyboard reachable', async () => {
     const items = Array.from({ length: 45 }, (_, index) =>
       item(`Entry number ${index + 1}`, `checklist:row-${index}`),
@@ -316,8 +290,6 @@ describe('ChecklistBlock below-the-fold containment', () => {
       ),
     ]
     await waitFor(() => expect(editors()).toHaveLength(45))
-
-    // FR-EDITOR-068: zero idle toolbars mounted across all 45 rows.
     expect(document.querySelectorAll('.rich-text-toolbar')).toHaveLength(0)
 
     const rows = [
@@ -336,19 +308,17 @@ describe('ChecklistBlock below-the-fold containment', () => {
     expect(getComputedStyle(row41).contentVisibility).toBe('auto')
     expect(getComputedStyle(row45).contentVisibility).toBe('auto')
     expect(getComputedStyle(row45).containIntrinsicBlockSize).toContain('28px')
-
-    // Keyboard ArrowDown crosses from row 40 into deferred row 41 and suspends
-    // containment on `:focus-within`.
     const row40Editor = editors()[39]
     const row41Editor = editors()[40]
-    if (!row40Editor || !row41Editor) throw new Error('boundary editors missing')
+    if (!row40Editor || !row41Editor)
+      throw new Error('boundary editors missing')
     row40Editor.focus()
     await userEvent.keyboard('{ArrowDown}')
-    await waitFor(() => expect(onFocusAdjacent).toHaveBeenCalledWith(items[39], 1))
+    await waitFor(() =>
+      expect(onFocusAdjacent).toHaveBeenCalledWith(items[39], 1),
+    )
     expect(document.activeElement).toBe(row41Editor)
     expect(getComputedStyle(row41).contentVisibility).toBe('visible')
-
-    // Off-screen row 45 stays reachable and editable by keyboard.
     const row45Editor = editors()[44]
     if (!row45Editor) throw new Error('last editor missing')
     row45Editor.focus()

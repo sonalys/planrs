@@ -10,18 +10,10 @@ import {
 } from '@/lib/collab/pageBlocks'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import { newDocumentId, newSectionId } from '@/lib/models/ids'
-import { addEntryLabel, removeEntryLabels } from '@/lib/collab/entryLabels.svelte'
-
-/*
- * Requirements: a view of a checklist whose entries are blocks of its page
- * shows those entries, read from that page and live, read-only to everyone
- * (FR-CHECK-020, FR-CHECK-021, FR-CHECK-046, FR-SECTION-117); an entry
- * stored pointing at a page reads as a plain entry, the page unread
- * (FR-CHECK-092). A view is only a pointer: an
- * entry added to, removed from, or moved in the viewed checklist shows in the
- * view through the stream it already holds, and the checklist removed leaves
- * the view nothing to show but why (FR-SECTION-117, FR-SECTION-081).
- */
+import {
+  addEntryLabel,
+  removeEntryLabels,
+} from '@/lib/collab/entryLabels.svelte'
 
 const fake = vi.hoisted(() => {
   interface Handlers {
@@ -34,7 +26,7 @@ const fake = vi.hoisted(() => {
     }) => void
   }
   const sockets: FakeSocket[] = []
-  /** When set, access is decided by the real model, not as readable. */
+
   const access = { real: false }
   class FakeSocket {
     closed = false
@@ -63,19 +55,17 @@ vi.mock('@/lib/api/socket', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/socket')>()),
   DocumentSocket: fake.FakeSocket,
 }))
-// The viewed page and the page an entry points at are readable; the test
-// has no access snapshot for them. A test that sets `fake.access.real`
-// decides access with the real model.
 vi.mock('@/lib/models/page/referenceAccess', async (importOriginal) => {
-  const original = await importOriginal<typeof import('@/lib/models/page/referenceAccess')>()
+  const original =
+    await importOriginal<typeof import('@/lib/models/page/referenceAccess')>()
   return {
     ...original,
-    referenceAccessKind: (...args: Parameters<typeof original.referenceAccessKind>) =>
+    referenceAccessKind: (
+      ...args: Parameters<typeof original.referenceAccessKind>
+    ) =>
       fake.access.real ? original.referenceAccessKind(...args) : 'readable',
   }
 })
-// A page's state read on its own never answers: an entry's values come
-// from its subscription.
 vi.mock('@/lib/api/documentSockets', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/documentSockets')>()),
   readPageState: () => new Promise(() => {}),
@@ -89,15 +79,11 @@ const { accessState } = await import('@/lib/app/core/access.svelte')
 const { retainViewSource } = await import('./viewSources.svelte')
 const { resolveViewTarget } = await import('./viewSource.svelte')
 const { pageSectionsState } = await import('./pageSections.svelte')
-const {
-  blockChecklistForSection,
-  blockChecklistItems,
-  setChecklistList,
-} = await import('./blockChecklists.svelte')
+const { blockChecklistForSection, blockChecklistItems, setChecklistList } =
+  await import('./blockChecklists.svelte')
 
 const POINTED = newDocumentId()
 
-/** The viewed page: a checklist block holding two entries. */
 function sourcePage(): Y.Doc {
   const doc = new Y.Doc()
   doc.transact(() => {
@@ -115,7 +101,6 @@ function sourcePage(): Y.Doc {
       for (const [name, value] of Object.entries(rest)) {
         roots.fields.set(`${id}|${name}`, value)
       }
-      // An entry's label lies in `text:labels` (DR-0068 (d)).
       if (typeof label === 'string') addEntryLabel(doc, id, label)
     }
   })
@@ -124,7 +109,8 @@ function sourcePage(): Y.Doc {
 
 function socketOf(id: string, kind: string) {
   const socket = fake.sockets.find(
-    (entry) => entry.documentId === id && entry.mode.kind === kind && !entry.closed,
+    (entry) =>
+      entry.documentId === id && entry.mode.kind === kind && !entry.closed,
   )
   if (!socket) throw new Error(`no ${kind} socket for ${id}`)
   return socket
@@ -139,7 +125,6 @@ beforeEach(() => {
 })
 
 describe('a view of a checklist whose entries are blocks of its page', () => {
-  // FR-CHECK-020, FR-CHECK-021, FR-CHECK-046, FR-SECTION-117
   it('shows the entries of the viewed page, live and read-only', async () => {
     const viewed = newDocumentId()
     const view = newSectionId()
@@ -147,16 +132,24 @@ describe('a view of a checklist whose entries are blocks of its page', () => {
     document.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
     document.insertPageBlock(
       0,
-      JSON.stringify({ id: view, type: 'view', view: { $ref: viewed, block: 'list' } }),
+      JSON.stringify({
+        id: view,
+        type: 'view',
+        view: { $ref: viewed, block: 'list' },
+      }),
     )
     routingState.selectedId = newDocumentId()
     pageDocumentState.crdt = document
-    pageDocumentState.socket = { sendUpdate: () => {} } as unknown as DocumentSocket
+    pageDocumentState.socket = {
+      sendUpdate: () => {},
+    } as unknown as DocumentSocket
     refreshSnapshot()
 
     const source = sourcePage()
     const release = retainViewSource(viewed)
-    socketOf(viewed, 'stream').handlers.onInitial?.(Y.encodeStateAsUpdate(source))
+    socketOf(viewed, 'stream').handlers.onInitial?.(
+      Y.encodeStateAsUpdate(source),
+    )
 
     const rows = () =>
       blockChecklistItems(view).map((item) => ({
@@ -168,11 +161,8 @@ describe('a view of a checklist whose entries are blocks of its page', () => {
     expect(blockChecklistForSection(view)?.entries?.view).toBe(true)
     expect(rows()).toEqual([
       { id: 'e1', label: '<p>Buy milk</p>', done: true, loaded: true },
-      // FR-CHECK-092: an entry stored pointing at a page is a plain entry.
       { id: 'e2', label: '', done: false, loaded: true },
     ])
-
-    // A change on the viewed page reaches the view without a reload.
     const updates: Uint8Array[] = []
     source.on('update', (update: Uint8Array) => updates.push(update))
     source.transact(() => {
@@ -189,23 +179,21 @@ describe('a view of a checklist whose entries are blocks of its page', () => {
       done: false,
       loaded: true,
     })
-
-    // FR-CHECK-092: nothing subscribes to the page an entry pointed at.
-    expect(fake.sockets.some((socket) => socket.documentId === POINTED)).toBe(false)
-    expect(rows()[1]).toEqual({ id: 'e2', label: '', done: false, loaded: true })
-
-    // Nothing is written through the view.
+    expect(fake.sockets.some((socket) => socket.documentId === POINTED)).toBe(
+      false,
+    )
+    expect(rows()[1]).toEqual({
+      id: 'e2',
+      label: '',
+      done: false,
+      loaded: true,
+    })
     expect(await setChecklistList(view, [])).toBe(false)
     expect(rows()).toHaveLength(2)
     release()
   })
 })
 
-/**
- * The open page holds one view of block `list` of a page streamed with
- * `sourcePage()`'s content, retained once. `change` makes a change on the
- * viewed page and sends it down that one stream, as the server would.
- */
 function openView() {
   const viewed = newDocumentId()
   const view = newSectionId()
@@ -213,11 +201,17 @@ function openView() {
   document.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
   document.insertPageBlock(
     0,
-    JSON.stringify({ id: view, type: 'view', view: { $ref: viewed, block: 'list' } }),
+    JSON.stringify({
+      id: view,
+      type: 'view',
+      view: { $ref: viewed, block: 'list' },
+    }),
   )
   routingState.selectedId = newDocumentId()
   pageDocumentState.crdt = document
-  pageDocumentState.socket = { sendUpdate: () => {} } as unknown as DocumentSocket
+  pageDocumentState.socket = {
+    sendUpdate: () => {},
+  } as unknown as DocumentSocket
   refreshSnapshot()
 
   const source = sourcePage()
@@ -238,7 +232,6 @@ function openView() {
       id: item.targetId,
       label: item.label,
     }))
-  // Every change reached the view through the stream retained at the start.
   const streams = () =>
     fake.sockets.filter(
       (socket) => socket.documentId === viewed && socket.mode.kind === 'stream',
@@ -247,7 +240,6 @@ function openView() {
 }
 
 describe('a view of a checklist is a pointer to it', () => {
-  // FR-SECTION-117
   it('shows an entry added to the viewed checklist, in its place', () => {
     const { view, change, rows, streams, stream, release } = openView()
     expect(rows().map(({ id }) => id)).toEqual(['e1', 'e2'])
@@ -267,8 +259,6 @@ describe('a view of a checklist is a pointer to it', () => {
     expect(streams()).toEqual([stream])
     release()
   })
-
-  // FR-SECTION-117
   it('drops an entry removed from the viewed checklist', () => {
     const { change, rows, streams, stream, release } = openView()
     expect(rows().map(({ id }) => id)).toEqual(['e1', 'e2'])
@@ -278,8 +268,6 @@ describe('a view of a checklist is a pointer to it', () => {
     expect(streams()).toEqual([stream])
     release()
   })
-
-  // FR-SECTION-117
   it('moves an entry moved in the viewed checklist', () => {
     const { change, rows, streams, stream, release } = openView()
     expect(rows().map(({ id }) => id)).toEqual(['e1', 'e2'])
@@ -293,11 +281,8 @@ describe('a view of a checklist is a pointer to it', () => {
     expect(streams()).toEqual([stream])
     release()
   })
-
-  // FR-SECTION-117, FR-SECTION-081
   it('shows nothing but why once the viewed checklist is removed', () => {
     const { view, change, rows, streams, stream, release } = openView()
-    // What the page's view block resolves, as the page body does.
     const target = () => {
       const config = pageSectionsState.pageSections.find(
         (section) => section.id === view,

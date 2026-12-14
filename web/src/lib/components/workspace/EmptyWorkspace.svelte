@@ -1,18 +1,14 @@
 <script lang="ts">
-  /*
-   * FR-SEED-009–FR-SEED-011, FR-SEED-013, FR-NAV-022: the main area of a
-   * workspace with no pages. Only an administrator is offered the demo content.
-   */
-  import ViewLayout from '@/lib/components/common/ViewLayout.svelte'
+  import ViewLayout from "@/lib/components/common/ViewLayout.svelte";
 
   interface Props {
-    canSeed: boolean
-    seeding: boolean
-    error: string
-    onseed: () => void
+    canSeed: boolean;
+    seeding: boolean;
+    error: string;
+    onseed: () => void;
   }
 
-  let { canSeed, seeding, error, onseed }: Props = $props()
+  let { canSeed, seeding, error, onseed }: Props = $props();
 </script>
 
 <ViewLayout layout="centered" class="workspace-empty">
@@ -30,7 +26,7 @@
       disabled={seeding}
       aria-busy={seeding}
     >
-      {seeding ? 'Adding demo content…' : 'Add demo content'}
+      {seeding ? "Adding demo content…" : "Add demo content"}
     </button>
     {#if error}
       <p class="error" role="alert">{error}</p>

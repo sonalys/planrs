@@ -1,15 +1,13 @@
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { documentId, mapObjectId, userId } from '@/lib/models/ids'
-import type { MapLinkObject, MapObject, MapPinObject } from '@/lib/models/map/map'
+import type {
+  MapLinkObject,
+  MapObject,
+  MapPinObject,
+} from '@/lib/models/map/map'
 import { DEFAULT_MAP_DISPLAY } from '@/lib/models/map/mapDisplay'
 import MapBlock from './MapBlock.svelte'
-
-/*
- * Requirements: FR-MAP-001, FR-MAP-005, FR-MAP-008, FR-MAP-010, FR-MAP-011,
- * FR-MAP-012, FR-MAP-017, FR-MAP-018, FR-MAP-019, FR-MAP-020, FR-MAP-021,
- * FR-MAP-022, FR-MAP-023, FR-MAP-025–FR-MAP-037.
- */
 
 type Handler = (event?: unknown) => void
 
@@ -38,8 +36,14 @@ interface MockMapInstance {
   addLayer: ReturnType<typeof vi.fn>
   removeLayer: ReturnType<typeof vi.fn>
   setLayoutProperty: ReturnType<typeof vi.fn>
-  dragRotate: { enable: ReturnType<typeof vi.fn>; disable: ReturnType<typeof vi.fn> }
-  touchPitch: { enable: ReturnType<typeof vi.fn>; disable: ReturnType<typeof vi.fn> }
+  dragRotate: {
+    enable: ReturnType<typeof vi.fn>
+    disable: ReturnType<typeof vi.fn>
+  }
+  touchPitch: {
+    enable: ReturnType<typeof vi.fn>
+    disable: ReturnType<typeof vi.fn>
+  }
   touchZoomRotate: {
     enableRotation: ReturnType<typeof vi.fn>
     disableRotation: ReturnType<typeof vi.fn>
@@ -192,7 +196,9 @@ vi.mock('maplibre-gl', () => {
     getLayer = vi.fn((id: string) => {
       if (this.extraLayers.has(id)) return this.extraLayers.get(id)
       const style = this.getStyle()
-      return style.layers.find((layer: Record<string, unknown>) => layer.id === id)
+      return style.layers.find(
+        (layer: Record<string, unknown>) => layer.id === id,
+      )
     })
     addLayer = vi.fn((layer: Record<string, unknown>) => {
       this.extraLayers.set(String(layer.id), layer)
@@ -435,8 +441,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     cleanup()
     setColorSchemeMeta(null)
   })
-
-  // FR-MAP-001, FR-MAP-012, FR-MAP-025, FR-MAP-032
   it('renders framelessly without a card top bar, fits bounds to all pins, and switches light/dark OpenFreeMap styles', async () => {
     setColorSchemeMeta('light')
     const { container } = render(MapBlock, {
@@ -447,8 +451,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
         networkOnline: true,
       },
     })
-
-    // FR-MAP-025: zero card top bar, floating expand button preserved.
     expect(container.querySelector('.map-card-header')).toBeNull()
     expect(
       container.querySelector('button[aria-label="Expand map to full screen"]'),
@@ -458,8 +460,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     const map = must(mapMocks.maps[0], 'mock map')
     expect(map.options.style).toContain('/positron')
     expect(map.fitBounds).toHaveBeenCalled()
-
-    // Flat 2D Mercator enforcement on style.load hides 3d extrusions.
     map.emit('style.load')
     expect(map.setProjection).toHaveBeenCalledWith({ type: 'mercator' })
     expect(map.setLayoutProperty).toHaveBeenCalledWith(
@@ -467,8 +467,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       'visibility',
       'none',
     )
-
-    // Both markers rendered (vector icon + custom emoji) and SVG link rendered.
     await waitFor(() => expect(mapMocks.markers).toHaveLength(2))
     expect(
       container.querySelector(`[data-map-pin-id="${PIN_AMS.id}"]`),
@@ -480,11 +478,9 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     expect(
       container.querySelector(`[data-map-link-id="${LINK_TRAIN.id}"]`),
     ).not.toBeNull()
-    expect(container.querySelector('.map-link-label')?.textContent?.trim()).toBe(
-      'Intercity',
-    )
-
-    // Reactive dark-theme switch updates OpenFreeMap style to Default Dark (`dark`).
+    expect(
+      container.querySelector('.map-link-label')?.textContent?.trim(),
+    ).toBe('Intercity')
     setColorSchemeMeta('dark')
     await waitFor(() =>
       expect(map.setStyle).toHaveBeenCalledWith(
@@ -492,8 +488,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       ),
     )
   })
-
-  // FR-MAP-027, FR-MAP-005, FR-MAP-028, FR-MAP-029
   it('supports writer toolbar keyboard navigation, placing pins, editing icon/color/name/coords, dragging pins, and linking two pins', async () => {
     const newPinId = mapObjectId('0190a000-0000-7000-8000-000000001099')
     const newLinkId = mapObjectId('0190a000-0000-7000-8000-000000002099')
@@ -517,8 +511,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
 
     await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
     const map = must(mapMocks.maps[0], 'mock map')
-
-    // Toolbar ARIA semantics (`role="toolbar"`, `focusgroup`, roving tabindex, action button omits `aria-pressed`).
     const toolbar = must(
       container.querySelector<HTMLElement>('[role="toolbar"]'),
       'toolbar',
@@ -546,8 +538,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     expect(document.activeElement).toBe(pinBtn)
     expect(pinBtn.tabIndex).toBe(0)
     expect(selectBtn.tabIndex).toBe(-1)
-
-    // Choose Pin tool and click the map to place a pin.
     await fireEvent.click(pinBtn)
     expect(pinBtn.getAttribute('aria-pressed')).toBe('true')
     map.emit('click', { lngLat: { lat: 52.1, lng: 5.1 } })
@@ -558,8 +548,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
         }),
       ),
     )
-
-    // Click Amsterdam pin to open inspector and change name, icon, color, and location.
     const amsBtn = must(
       container.querySelector<HTMLButtonElement>(
         `[data-map-pin-id="${PIN_AMS.id}"]`,
@@ -568,7 +556,9 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     )
     await fireEvent.click(amsBtn)
     const nameInput = must(
-      container.querySelector<HTMLInputElement>('input[placeholder="Pin name"]'),
+      container.querySelector<HTMLInputElement>(
+        'input[placeholder="Pin name"]',
+      ),
       'pin name input',
     )
     expect(nameInput.value).toBe('Amsterdam')
@@ -577,8 +567,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     expect(onchange).toHaveBeenCalledWith([
       { id: PIN_AMS.id, values: { name: 'Amsterdam CS' } },
     ])
-
-    // Choose built-in icon & color swatch.
     const coffeeIcon = must(
       container.querySelector<HTMLButtonElement>('[data-map-icon="coffee"]'),
       'coffee icon button',
@@ -596,8 +584,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     expect(onchange).toHaveBeenCalledWith([
       { id: PIN_AMS.id, values: { color: 'green' } },
     ])
-
-    // Inline link button calls `onlink` for the chosen property.
     const linkNameBtn = must(
       container.querySelector<HTMLButtonElement>('[data-map-link="name"]'),
       'link name button',
@@ -608,8 +594,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       'name',
       expect.stringContaining('[data-map-link="name"]'),
     )
-
-    // Dragging a pin persists its new coordinates via `onchange`.
     const amsMarker = must(
       mapMocks.markers.find((m) => m.el.dataset.mapPinId === PIN_AMS.id),
       'Amsterdam marker',
@@ -620,8 +604,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     expect(onchange).toHaveBeenCalledWith([
       { id: PIN_AMS.id, values: { coordinates: { lat: 52.5, lng: 4.95 } } },
     ])
-
-    // Link tool: click Amsterdam then Rotterdam creates a pin-to-pin link.
     await fireEvent.click(linkBtn)
     await fireEvent.click(amsBtn)
     const rtmBtn = must(
@@ -637,8 +619,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       ),
     )
   })
-
-  // FR-MAP-017, FR-MAP-021, FR-MAP-022, FR-MAP-018, FR-MAP-035
   it('supports Fit all pins, ZoomControl, HistoryControls, full-screen expand with presence, unplaced pin pill, and two-level keyboard entry', async () => {
     const unplacedPin: MapPinObject = {
       id: mapObjectId('0190a000-0000-7000-8000-000000001055'),
@@ -686,8 +666,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
 
     await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
     const map = must(mapMocks.maps[0], 'mock map')
-
-    // FR-MAP-035: unplaced linked pin indicator pill opens popover and selects the pin.
     const unplacedPill = must(
       container.querySelector<HTMLButtonElement>('.map-unplaced-pill'),
       'unplaced pill',
@@ -699,11 +677,9 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       'unplaced item',
     )
     await fireEvent.click(unplacedItem)
-    expect(container.querySelector('.map-card-field-hint')?.textContent).toContain(
-      'redacted',
-    )
-
-    // HistoryControls undo/redo work.
+    expect(
+      container.querySelector('.map-card-field-hint')?.textContent,
+    ).toContain('redacted')
     const undoBtn = must(
       container.querySelector<HTMLButtonElement>('button[aria-label="Undo"]'),
       'undo button',
@@ -716,8 +692,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     await fireEvent.click(redoBtn)
     expect(onundo).toHaveBeenCalledTimes(1)
     expect(onredo).toHaveBeenCalledTimes(1)
-
-    // Fit all pins button calls fitBounds.
     map.fitBounds.mockClear()
     const fitBtn = must(
       container.querySelector<HTMLButtonElement>(
@@ -727,8 +701,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     )
     await fireEvent.click(fitBtn)
     expect(map.fitBounds).toHaveBeenCalled()
-
-    // Full-screen expand reveals PresenceAvatars and resizes MapLibre; Escape collapses.
     const expandBtn = must(
       container.querySelector<HTMLButtonElement>('.map-card-expand'),
       'expand button',
@@ -737,9 +709,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     expect(container.querySelector('.map-card.expanded')).not.toBeNull()
     expect(container.querySelector('.map-presence')).not.toBeNull()
     expect(map.resize).toHaveBeenCalled()
-
-    // Close properties panel -> deselect -> exit full screen via layered Escape
-    // directly from the focused Expand button (even before bubbling to ProseMirror).
     const surface = must(
       container.querySelector<HTMLElement>('.map-surface'),
       'map surface',
@@ -749,30 +718,22 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     await fireEvent.keyDown(expandBtn, { key: 'Escape' })
     await fireEvent.keyDown(expandBtn, { key: 'Escape' })
     expect(container.querySelector('.map-card.expanded')).toBeNull()
-
-    // Two-level keyboard entry (DR-0086): Escape leaves entered mode -> outer ArrowDown exits block.
     await fireEvent.keyDown(surface, { key: 'Escape' })
     await fireEvent.keyDown(surface, { key: 'ArrowDown' })
     expect(onexit).toHaveBeenCalledWith(1)
     await fireEvent.keyDown(surface, { key: 'ArrowRight' })
     expect(onblockend).toHaveBeenCalled()
-
-    // Enter re-enters map, and ArrowRight pans instead of leaving.
     onexit.mockClear()
     await fireEvent.keyDown(surface, { key: 'Enter' })
     await fireEvent.keyDown(surface, { key: 'ArrowRight' })
     expect(map.panBy).toHaveBeenCalled()
     expect(onexit).not.toHaveBeenCalled()
   })
-
-  // FR-MAP-010, FR-MAP-011
   it('renders read-only mode without writer tools and renders zero-network offline fallback with offline pin creation', async () => {
     const loadsBefore = mapMocks.loadedCount
     const oncreatepin = vi.fn(async () =>
       mapObjectId('0190a000-0000-7000-8000-000000001088'),
     )
-
-    // Offline writable map: never mounts MapLibre, shows pin list + links + offline Add pin form.
     const { container, rerender } = render(MapBlock, {
       props: {
         sectionId: 'map-offline',
@@ -786,13 +747,11 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     expect(mapMocks.maps).toHaveLength(0)
     expect(mapMocks.loadedCount).toBe(loadsBefore)
     expect(container.querySelector('.map-card-header')).toBeNull()
-    expect(container.querySelector('.map-card-offline-banner')?.textContent).toContain(
-      'internet connection',
-    )
+    expect(
+      container.querySelector('.map-card-offline-banner')?.textContent,
+    ).toContain('internet connection')
     expect(container.querySelectorAll('.map-offline-pin')).toHaveLength(2)
     expect(container.querySelectorAll('.map-offline-link-item')).toHaveLength(1)
-
-    // Offline pin creation works without network.
     const addBtn = must(
       [...container.querySelectorAll('button')].find((b) =>
         b.textContent?.includes('Add pin'),
@@ -824,8 +783,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
         }),
       ),
     )
-
-    // Read-only online mode omits writer toolbar and bottom height handle.
     await rerender({
       sectionId: 'map-offline',
       objects: [PIN_AMS],
@@ -844,13 +801,10 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     await fireEvent.click(pinEl)
     expect(container.querySelector('.map-reader-card')).not.toBeNull()
     expect(container.querySelector('input[placeholder="Pin name"]')).toBeNull()
-    // Reader header does not duplicate the pin name shown inside `.map-reader-name`.
     expect(
       container.querySelector('.canvas-panel-head strong')?.textContent?.trim(),
     ).toBe('Pin')
   })
-
-  // FR-MAP-001, FR-MAP-008, FR-MAP-009, FR-MAP-011, FR-MAP-020, FR-MAP-026, FR-MAP-028, FR-MAP-029
   it('validates location edits/IME, supports context menu keyboard navigation, link inspector, offline linking, WebGL fallback, height drag, and manual viewport stability', async () => {
     const onchange = vi.fn()
     const oncreatelink = vi.fn(async () =>
@@ -879,8 +833,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
 
     await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
     const map = must(mapMocks.maps[0], 'mock map')
-
-    // Outer ArrowDown falls back to `onblockend` when `onexit(1)` returns false (last block on page).
     const surface = must(
       container.querySelector<HTMLElement>('.map-surface'),
       'map surface',
@@ -888,8 +840,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     await fireEvent.keyDown(surface, { key: 'ArrowDown' })
     expect(onexit).toHaveBeenCalledWith(1)
     expect(onblockend).toHaveBeenCalledTimes(1)
-
-    // Clicking a pin preserves MapLibre's `.maplibregl-marker` class across visual updates.
     const amsBtn = must(
       container.querySelector<HTMLButtonElement>(
         `[data-map-pin-id="${PIN_AMS.id}"]`,
@@ -899,9 +849,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     await fireEvent.click(amsBtn)
     expect(amsBtn.classList.contains('maplibregl-marker')).toBe(true)
     expect(amsBtn.classList.contains('selected')).toBe(true)
-
-    // Location input: invalid value sets aria-invalid + aria-describedby and keeps draft;
-    // IME composing Enter/Escape is ignored; valid URL commits coordinates.
     const locInput = must(
       container.querySelector<HTMLInputElement>(
         'input[placeholder="52.3702, 4.8952 or map URL"]',
@@ -932,9 +879,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
         values: { coordinates: { lat: 48.8566, lng: 2.3522 } },
       },
     ])
-
-    // Right-click context menu focuses first menuitem, supports ArrowDown/Home/End/Escape,
-    // and restores focus to `.map-surface` on Escape.
     await fireEvent.contextMenu(amsBtn, { clientX: 120, clientY: 120 })
     const menu = must(
       container.querySelector<HTMLElement>('[role="menu"]'),
@@ -954,9 +898,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     await fireEvent.keyDown(menu, { key: 'Escape' })
     expect(container.querySelector('[role="menu"]')).toBeNull()
     expect(document.activeElement).toBe(surface)
-
-    // Link inspector: clicking link label selects link, edits stroke/arrow, reverses direction,
-    // omits Duplicate (no pin selected), and supports Delete via keyboard.
     const linkLabelBtn = must(
       container.querySelector<HTMLButtonElement>('.map-link-label'),
       'link label button',
@@ -966,9 +907,9 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       container.querySelector('.canvas-panel-head strong')?.textContent?.trim(),
     ).toBe('Link')
     const reverseBtn = must(
-      [...container.querySelectorAll<HTMLButtonElement>('.map-panel button')].find(
-        (b) => b.textContent?.includes('Reverse'),
-      ),
+      [
+        ...container.querySelectorAll<HTMLButtonElement>('.map-panel button'),
+      ].find((b) => b.textContent?.includes('Reverse')),
       'reverse link button',
     )
     await fireEvent.click(reverseBtn)
@@ -988,7 +929,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     expect(onchange).toHaveBeenCalledWith([
       { id: LINK_TRAIN.id, values: { stroke_style: 'dotted' } },
     ])
-    // Duplicate is omitted in context menu when only a link is selected.
     await fireEvent.contextMenu(linkLabelBtn, { clientX: 100, clientY: 100 })
     const linkMenuText =
       container.querySelector('[role="menu"]')?.textContent ?? ''
@@ -997,7 +937,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       must(container.querySelector<HTMLElement>('[role="menu"]'), 'link menu'),
       { key: 'Escape' },
     )
-    // Re-open link inspector, click a style button inside `.map-panel`, and press Delete.
     await fireEvent.click(linkLabelBtn)
     const activeDottedBtn = must(
       container.querySelector<HTMLButtonElement>(
@@ -1007,8 +946,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     )
     await fireEvent.keyDown(activeDottedBtn, { key: 'Delete' })
     expect(onremove).toHaveBeenCalledWith([LINK_TRAIN.id])
-
-    // FR-MAP-020: manual pan prevents automatic re-fit when pin coordinates update.
     map.emit('dragstart')
     map.fitBounds.mockClear()
     await rerender({
@@ -1029,8 +966,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       onblockend,
     })
     expect(map.fitBounds).not.toHaveBeenCalled()
-
-    // FR-MAP-026: bottom-edge resize handle commits clamped height on pointer up.
     const handle = must(
       container.querySelector<HTMLElement>('.map-height-handle'),
       'height handle',
@@ -1039,8 +974,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     await fireEvent.pointerMove(handle, { pointerId: 1, clientY: 500 })
     await fireEvent.pointerUp(handle, { pointerId: 1, clientY: 500 })
     expect(onheight).toHaveBeenCalledWith(520)
-
-    // FR-MAP-011: offline pin linking & offline link selection work end-to-end.
     await rerender({
       sectionId: 'map-interactions',
       objects: [PIN_AMS, PIN_RTM, LINK_TRAIN] as MapObject[],
@@ -1059,13 +992,15 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     ]
     await fireEvent.click(must(offlinePins[0], 'first offline pin'))
     const linkToPinBtn = must(
-      [...container.querySelectorAll<HTMLButtonElement>('.map-panel button')].find(
-        (b) => b.textContent?.includes('Link to pin'),
-      ),
+      [
+        ...container.querySelectorAll<HTMLButtonElement>('.map-panel button'),
+      ].find((b) => b.textContent?.includes('Link to pin')),
       'offline link to pin button',
     )
     await fireEvent.click(linkToPinBtn)
-    expect(container.querySelector('.map-offline-linking-banner')).not.toBeNull()
+    expect(
+      container.querySelector('.map-offline-linking-banner'),
+    ).not.toBeNull()
     await fireEvent.click(must(offlinePins[1], 'second offline pin'))
     await waitFor(() =>
       expect(oncreatelink).toHaveBeenCalledWith(
@@ -1080,8 +1015,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     expect(
       container.querySelector('.canvas-panel-head strong')?.textContent?.trim(),
     ).toBe('Link')
-
-    // FR-MAP-001: WebGL constructor failure gracefully renders offline pin list fallback.
     cleanup()
     mapMocks.maps.length = 0
     mapMocks.throwOnConstruct = true
@@ -1100,8 +1033,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       ).toContain('WebGL'),
     )
   })
-
-  // FR-MAP-036, FR-MAP-037
   it('opens preset popups on second toolbar press or shortcut, closes on third press keeping settings, and dismisses popups on outside click or blur', async () => {
     const oncreatepin = vi.fn(async () =>
       mapObjectId('0190a000-0000-7000-8000-000000001099'),
@@ -1150,14 +1081,10 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
         container.querySelector<HTMLButtonElement>('[data-map-tool="link"]'),
         'link tool button',
       )
-
-      // 1st click of Pin activates tool using last preset without opening popup.
       await fireEvent.click(pinBtn)
       expect(pinBtn.getAttribute('aria-pressed')).toBe('true')
       expect(pinBtn.getAttribute('aria-expanded')).toBe('false')
       expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
-
-      // 2nd click of active Pin opens anchored preset popup.
       await fireEvent.click(pinBtn)
       expect(pinBtn.getAttribute('aria-expanded')).toBe('true')
       const pinPanel = must(
@@ -1165,8 +1092,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
         'pin preset panel',
       )
       expect(pinPanel.getAttribute('aria-label')).toBe('Style of the next pin')
-
-      // Pick Purple color and Star icon, then click Pin a 3rd time to close keeping settings.
       const purpleBtn = must(
         pinPanel.querySelector<HTMLButtonElement>(
           'button[aria-label="Color purple"]',
@@ -1185,8 +1110,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       expect(pinBtn.getAttribute('aria-pressed')).toBe('true')
       expect(pinBtn.getAttribute('aria-expanded')).toBe('false')
       expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
-
-      // Placing a pin immediately uses the remembered preset.
       map.emit('click', { lngLat: { lat: 52.1, lng: 4.7 } })
       await waitFor(() =>
         expect(oncreatepin).toHaveBeenCalledWith(
@@ -1196,8 +1119,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
           }),
         ),
       )
-
-      // Keyboard shortcut 1st -> 2nd -> 3rd press toggles preset popup cleanly.
       await fireEvent.keyDown(surface, { key: 'l' })
       expect(linkBtn.getAttribute('aria-pressed')).toBe('true')
       expect(linkBtn.getAttribute('aria-expanded')).toBe('false')
@@ -1214,8 +1135,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       await fireEvent.keyDown(surface, { key: 'l' })
       expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
       expect(linkBtn.getAttribute('aria-pressed')).toBe('true')
-
-      // Reopen via shortcut and verify Escape closes popup keeping tool active.
       await fireEvent.keyDown(surface, { key: 'l' })
       const reopenedLinkPanel = must(
         container.querySelector<HTMLElement>('.map-panel.tool-preset-panel'),
@@ -1225,10 +1144,10 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       await fireEvent.keyDown(reopenedLinkPanel, { key: 'Escape' })
       expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
       expect(linkBtn.getAttribute('aria-pressed')).toBe('true')
-
-      // Clicking a link while Link preset popup is open closes preset popup without spontaneous reopen.
       await fireEvent.click(linkBtn)
-      expect(container.querySelector('.map-panel.tool-preset-panel')).not.toBeNull()
+      expect(
+        container.querySelector('.map-panel.tool-preset-panel'),
+      ).not.toBeNull()
       const linkHit = must(
         container.querySelector<SVGElement>(
           `[data-map-link-id="${LINK_TRAIN.id}"]`,
@@ -1247,19 +1166,17 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
         ),
       )
       expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
-
-      // Dragging the map while a preset popup is open closes the popup.
       await fireEvent.click(pinBtn)
       await fireEvent.click(pinBtn)
-      expect(container.querySelector('.map-panel.tool-preset-panel')).not.toBeNull()
+      expect(
+        container.querySelector('.map-panel.tool-preset-panel'),
+      ).not.toBeNull()
       map.emit('dragstart')
       await waitFor(() =>
-        expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull(),
+        expect(
+          container.querySelector('.map-panel.tool-preset-panel'),
+        ).toBeNull(),
       )
-
-      // Pressing outside while the nested EmojiPicker is open closes ONLY the
-      // emoji picker, keeping the preset popup open; a subsequent press on
-      // another block's unrelated overlay dismisses the map popup.
       await fireEvent.click(pinBtn)
       const emojiBtn = must(
         container.querySelector<HTMLButtonElement>(
@@ -1269,31 +1186,34 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       )
       await fireEvent.click(emojiBtn)
       await waitFor(() =>
-        expect(document.body.querySelector('.emoji-picker-popover')).not.toBeNull(),
+        expect(
+          document.body.querySelector('.emoji-picker-popover'),
+        ).not.toBeNull(),
       )
-      // FR-ASSISTIVE-025: second press on the map emoji trigger toggles it closed
-      // without dismissing the enclosing preset panel.
       await fireEvent.click(emojiBtn)
       await waitFor(() =>
         expect(document.body.querySelector('.emoji-picker-portal')).toBeNull(),
       )
-      expect(container.querySelector('.map-panel.tool-preset-panel')).not.toBeNull()
+      expect(
+        container.querySelector('.map-panel.tool-preset-panel'),
+      ).not.toBeNull()
       await fireEvent.click(emojiBtn)
       await waitFor(() =>
-        expect(document.body.querySelector('.emoji-picker-popover')).not.toBeNull(),
+        expect(
+          document.body.querySelector('.emoji-picker-popover'),
+        ).not.toBeNull(),
       )
       await fireEvent.pointerDown(outside)
       await waitFor(() =>
         expect(document.body.querySelector('.emoji-picker-portal')).toBeNull(),
       )
-      expect(container.querySelector('.map-panel.tool-preset-panel')).not.toBeNull()
+      expect(
+        container.querySelector('.map-panel.tool-preset-panel'),
+      ).not.toBeNull()
 
       await fireEvent.pointerDown(otherBlockPopover)
       expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
-      // FR-MAP-048: leaving the inline map resets the tool to Select while keeping presets.
       expect(pinBtn.getAttribute('aria-pressed')).toBe('false')
-
-      // Reactivate Pin + reopen preset popup to verify purple/star kept, then dismiss via focusout.
       await fireEvent.click(pinBtn)
       await fireEvent.click(pinBtn)
       const reopened = must(
@@ -1302,19 +1222,17 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       )
       expect(
         reopened
-          .querySelector<HTMLButtonElement>(
-            'button[aria-label="Color purple"]',
-          )
+          .querySelector<HTMLButtonElement>('button[aria-label="Color purple"]')
           ?.getAttribute('aria-pressed'),
       ).toBe('true')
       await fireEvent.focusOut(reopened, { relatedTarget: outside })
       expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
       expect(pinBtn.getAttribute('aria-pressed')).toBe('false')
-
-      // Right-clicking a pin while preset popup is open closes preset popup so they never coexist.
       await fireEvent.click(pinBtn)
       await fireEvent.click(pinBtn)
-      expect(container.querySelector('.map-panel.tool-preset-panel')).not.toBeNull()
+      expect(
+        container.querySelector('.map-panel.tool-preset-panel'),
+      ).not.toBeNull()
       const markerBtn = must(
         container.querySelector<HTMLButtonElement>(
           `[data-map-pin-id="${PIN_AMS.id}"]`,
@@ -1326,8 +1244,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       expect(container.querySelector('.map-menu')).not.toBeNull()
       await fireEvent.pointerDown(outside)
       expect(container.querySelector('.map-menu')).toBeNull()
-
-      // Pin properties inspector and unplaced-pins popover dismiss on outside click.
       const selectBtn = must(
         container.querySelector<HTMLButtonElement>('[data-map-tool="select"]'),
         'select tool button',
@@ -1351,10 +1267,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       otherBlockPopover.remove()
     }
   })
-
-  // DR-0107, FR-MAP-041–FR-MAP-046: Map display popover (Satellite, Globe with
-  // link occlusion, 3D tilt + Reset North, 3D buildings, 3D terrain, labels,
-  // pin labels, scale bar, writer persistence, and reader ephemeral override).
   it('configures satellite basemap, globe projection, 3D layers, labels, and scale for writers and locally for readers', async () => {
     const ondisplaychange = vi.fn()
     const farPin: MapPinObject = {
@@ -1401,8 +1313,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     )
     expect(layersBtn.getAttribute('aria-keyshortcuts')).toBe('m')
     expect(layersBtn.getAttribute('aria-expanded')).toBe('false')
-
-    // Pressing M toggles the map display popover while entered (FR-MAP-041).
     const surface = must(
       writer.container.querySelector<HTMLElement>('.map-surface'),
       'map surface',
@@ -1419,8 +1329,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       writer.container.querySelector<HTMLElement>('.map-display-popover'),
       'map display popover',
     )
-
-    // Writer chooses Satellite -> persists via ondisplaychange.
     await fireEvent.click(
       must(
         popover.querySelector<HTMLButtonElement>('[data-basemap="satellite"]'),
@@ -1428,8 +1336,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       ),
     )
     expect(ondisplaychange).toHaveBeenCalledWith({ basemap: 'satellite' })
-
-    // Re-render with persisted satellite + globe + terrain + tilt3d + scale + pinLabels off.
     await writer.rerender({
       sectionId: 'map-display-writer',
       objects: [PIN_AMS, PIN_RTM, farPin, LINK_TRAIN, farLink],
@@ -1465,20 +1371,18 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       writer.container.querySelector('.maplibregl-ctrl-scale')?.textContent,
     ).toBe('50 km')
     expect(writer.container.querySelectorAll('.map-pin-label')).toHaveLength(0)
-
-    // 3D buildings switch is disabled on raster Satellite basemap.
     const buildingsSwitch = must(
       writer.container.querySelector<HTMLButtonElement>(
         '.map-display-toggle:has(span)',
       ) &&
-        [...writer.container.querySelectorAll<HTMLButtonElement>('.map-display-toggle')].find(
-          (btn) => btn.textContent?.includes('3D buildings'),
-        ),
+        [
+          ...writer.container.querySelectorAll<HTMLButtonElement>(
+            '.map-display-toggle',
+          ),
+        ].find((btn) => btn.textContent?.includes('3D buildings')),
       '3D buildings toggle',
     )
     expect(buildingsSwitch.disabled).toBe(true)
-
-    // Reset North compass appears when pitched/rotated and resets bearing & pitch to 0.
     writerMap.center = { lat: 52.3702, lng: 4.8952 }
     writerMap.bearing = 35
     writerMap.pitch = 45
@@ -1488,7 +1392,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
         writer.container.querySelector('.map-card-compass-btn'),
       ).not.toBeNull(),
     )
-    // In globe mode, link to far-hemisphere Antipode is occluded while local link stays visible.
     expect(
       writer.container.querySelector(`[data-map-link-id="${LINK_TRAIN.id}"]`),
     ).not.toBeNull()
@@ -1498,14 +1401,14 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
 
     await fireEvent.click(
       must(
-        writer.container.querySelector<HTMLButtonElement>('.map-card-compass-btn'),
+        writer.container.querySelector<HTMLButtonElement>(
+          '.map-card-compass-btn',
+        ),
         'reset north compass',
       ),
     )
     expect(writerMap.bearing).toBe(0)
     expect(writerMap.pitch).toBe(0)
-
-    // Reader gets ephemeral local view overrides without calling ondisplaychange.
     const readerOnChange = vi.fn()
     const reader = render(MapBlock, {
       props: {
@@ -1521,14 +1424,18 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
 
     await fireEvent.click(
       must(
-        reader.container.querySelector<HTMLButtonElement>('.map-card-layers-btn'),
+        reader.container.querySelector<HTMLButtonElement>(
+          '.map-card-layers-btn',
+        ),
         'reader layers button',
       ),
     )
     expect(reader.container.textContent).toContain('Local view only')
     await fireEvent.click(
       must(
-        reader.container.querySelector<HTMLButtonElement>('[data-basemap="topo"]'),
+        reader.container.querySelector<HTMLButtonElement>(
+          '[data-basemap="topo"]',
+        ),
         'topo basemap button',
       ),
     )
@@ -1538,8 +1445,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       sources?: Record<string, unknown>
     }
     expect(topoArg?.sources?.opentopomap).toBeDefined()
-
-    // Reader can reset back to the map default.
     const resetBtn = must(
       reader.container.querySelector<HTMLButtonElement>('.map-display-reset'),
       'reader reset button',
@@ -1548,10 +1453,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     await fireEvent.click(resetBtn)
     expect(readerOnChange).not.toHaveBeenCalled()
   })
-
-  // FR-MAP-041–045: toggling display decorations while tiles are still streaming
-  // (`isStyleLoaded() === false`) still applies immediately after `style.load`,
-  // Layers trigger matches visible label (WCAG 2.5.3), and globe wheel zoom omits `around`.
   it('applies display toggles while tiles stream, matches Layers accessible name, and omits around on globe wheel zoom', async () => {
     const ondisplaychange = vi.fn()
     const baseProps = {
@@ -1567,8 +1468,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
     const map = must(mapMocks.maps[0], 'map instance')
     map.emit('style.load')
-
-    // Simulate in-flight tiles where MapLibre's isStyleLoaded() returns false.
     map.isStyleLoaded = vi.fn(() => false)
     map.setProjection = vi.fn()
     map.easeTo = vi.fn()
@@ -1586,8 +1485,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     await waitFor(() =>
       expect(map.setProjection).toHaveBeenCalledWith({ type: 'globe' }),
     )
-
-    // Wheel inside the open MapDisplayPopover does not close it or zoom the map.
     const popover = must(
       container.querySelector<HTMLElement>('.map-display-popover'),
       'map display popover',
@@ -1595,21 +1492,17 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     await fireEvent.wheel(popover, { deltaY: -120, ctrlKey: true })
     expect(map.easeTo).not.toHaveBeenCalled()
     expect(container.querySelector('.map-display-popover')).not.toBeNull()
-
-    // Ctrl+wheel on the map surface in globe mode omits `around`.
     const viewport = must(
       container.querySelector<HTMLElement>('.map-card-viewport'),
       'map viewport',
     )
     await fireEvent.wheel(viewport, { deltaY: -120, ctrlKey: true })
     expect(map.easeTo).toHaveBeenCalled()
-    const easeArg = (map.easeTo as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0] as
-      | Record<string, unknown>
-      | undefined
+    const easeArg = (map.easeTo as ReturnType<typeof vi.fn>).mock.calls.at(
+      -1,
+    )?.[0] as Record<string, unknown> | undefined
     expect(easeArg?.around).toBeUndefined()
   })
-
-  // FR-MAP-048
   it('resets Pin and Link tools (and pending link starts) to Select when an inline map loses focus or receives an outside click, while preserving expanded tools', async () => {
     const outside = document.createElement('button')
     outside.textContent = 'Outside map button'
@@ -1647,8 +1540,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       const expandBtn = getByRole('button', {
         name: 'Expand map to full screen',
       })
-
-      // Selecting Pin and clicking outside resets tool to Select so a return click creates no pin.
       await fireEvent.click(pinBtn)
       expect(pinBtn.getAttribute('aria-pressed')).toBe('true')
       await fireEvent.pointerDown(outside)
@@ -1660,8 +1551,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
         originalEvent: new MouseEvent('click'),
       })
       expect(oncreatepin).not.toHaveBeenCalled()
-
-      // Selecting Link, picking a start pin, then blurring out resets tool and clears link-source.
       await fireEvent.click(linkBtn)
       const amsMarker = must(
         container.querySelector<HTMLButtonElement>(
@@ -1675,8 +1564,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       expect(selectBtn.getAttribute('aria-pressed')).toBe('true')
       expect(linkBtn.getAttribute('aria-pressed')).toBe('false')
       expect(amsMarker.classList.contains('link-source')).toBe(false)
-
-      // While expanded full screen, the active tool stays selected.
       await fireEvent.click(expandBtn)
       await fireEvent.click(pinBtn)
       expect(pinBtn.getAttribute('aria-pressed')).toBe('true')
@@ -1686,8 +1573,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       outside.remove()
     }
   })
-
-  // FR-MAP-049
   it('renders larger curated vector icons inside map pin heads and offline pin badges', async () => {
     const emojiPin: MapPinObject = {
       ...PIN_RTM,
@@ -1719,8 +1604,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       'emoji pin glyph',
     )
     expect(emojiGlyph.textContent).toBe('☕')
-
-    // Offline pin badge uses the proportionally sized 16px vector icon.
     await rerender({
       sectionId: 'map-pin-icon-size',
       objects: [PIN_AMS, emojiPin],
@@ -1733,8 +1616,6 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     )
     expect(offlineSvg.getAttribute('width')).toBe('16')
     expect(offlineSvg.getAttribute('height')).toBe('16')
-
-    // Read-only inspector card also renders its .map-reader-badge vector icon at 16px.
     await rerender({
       sectionId: 'map-pin-icon-size',
       objects: [PIN_AMS, emojiPin],
@@ -1754,7 +1635,9 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     )
     await fireEvent.click(amsBtn)
     const readerCardSvg = must(
-      container.querySelector<SVGSVGElement>('.map-reader-card .map-reader-badge svg'),
+      container.querySelector<SVGSVGElement>(
+        '.map-reader-card .map-reader-badge svg',
+      ),
       'reader popover badge SVG icon',
     )
     expect(readerCardSvg.getAttribute('width')).toBe('16')

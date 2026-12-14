@@ -4,11 +4,6 @@ import LinkedTableViewHarness from '@/test/LinkedTableViewHarness.svelte'
 import { newColumnId, newRowId } from '@/lib/models/ids'
 import type { TableSectionConfig } from '@/lib/models/types'
 
-/*
- * Requirements: each view section renders the table it links to, so a page can
- * show several different linked tables at once.
- */
-
 function config(name = 'Status'): TableSectionConfig {
   return {
     columns: [{ id: newColumnId(), name, type: 'string' }],
@@ -29,8 +24,6 @@ describe('LinkedTableView', () => {
     expect(screen.getByText('Cell 1')).toBeInTheDocument()
     expect(screen.getByText('Cell 2')).toBeInTheDocument()
   })
-
-  // FR-TABLE-007
   it('reflects a new source row list without remounting the view', async () => {
     const { rerender } = render(LinkedTableViewHarness, { config: config() })
     expect(screen.getByText('Cell 2')).toBeInTheDocument()
@@ -42,8 +35,6 @@ describe('LinkedTableView', () => {
     expect(screen.getByText('Cell 1')).toBeInTheDocument()
     expect(screen.queryByText('Cell 2')).toBeNull()
   })
-
-  // FR-TABLE-042
   it('applies the column widths remembered for this view', () => {
     const table = config('Priority')
     const columnId = table.columns[0]?.id ?? ''
@@ -59,8 +50,6 @@ describe('LinkedTableView', () => {
     expect(header.closest('table')).toHaveClass('fixed-columns')
     localStorage.clear()
   })
-
-  // FR-TABLE-042
   it('keeps another view of the same table at its own widths', () => {
     const table = config('Priority')
     const columnId = table.columns[0]?.id ?? ''

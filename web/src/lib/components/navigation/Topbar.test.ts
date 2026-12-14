@@ -3,12 +3,6 @@ import { describe, expect, it, vi } from 'vitest'
 import Topbar from './Topbar.svelte'
 import { createRawSnippet } from 'svelte'
 
-/*
- * Requirements (DR-0109, FR-NAV-025): the topbar renders the mobile sidebar
- * toggle, Breadcrumb, and view-contributed presence/actions snippets without
- * hardcoding view-specific branches.
- */
-
 function setup(overrides: Record<string, unknown> = {}) {
   const handlers = {
     onmobiletoggle: vi.fn(),
@@ -25,7 +19,6 @@ function setup(overrides: Record<string, unknown> = {}) {
 }
 
 describe('Topbar', () => {
-  // FR-NAV-025
   it('renders custom actions and presence snippets when supplied by the active view', async () => {
     const onAction = vi.fn()
     const actions = createRawSnippet(() => ({
@@ -45,8 +38,6 @@ describe('Topbar', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Open contents' }))
     expect(onAction).toHaveBeenCalledOnce()
   })
-
-  // FR-NAV-025
   it('renders no view-specific actions or presence when none are contributed', () => {
     setup()
     expect(screen.queryByRole('button', { name: /contents/i })).toBeNull()

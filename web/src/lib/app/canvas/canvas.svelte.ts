@@ -92,17 +92,6 @@ import { sameValue } from '@/lib/utils/equality'
 import { type CanvasLinkEditor, canvasLinkState } from './canvasLinks.svelte'
 import { requestCanvasSelection } from './canvasViewport'
 
-/**
- * The canvas block (FR-CANVAS, DR-0060 stage 4). Each object on a canvas is a
- * block inside the `canvas` block of its page document (`canvas_object` for
- * shapes, arrows, and non-container block objects; `checklist` or `table` for
- * container block objects), stacked bottom-to-top by `list:display-order` and
- * holding its fields in `map:fields`. A property is a value of the object's
- * own or a reference to a property of another document, which the canvas then
- * reads and writes.
- */
-
-/** The device preference that holds the style last chosen (FR-CANVAS-167). */
 export const CANVAS_STYLE_KEY = 'canvasStyle'
 
 class CanvasState {
@@ -112,21 +101,11 @@ class CanvasState {
   set linkEditor(value: CanvasLinkEditor | null) {
     canvasLinkState.editor = value
   }
-  /**
-   * FR-CANVAS-167: the style the next object gets, as last chosen on this
-   * device in any canvas. Kept on the device only, never in a page.
-   */
+
   nextStyle = $state<CanvasStyle>(
     readCanvasStyle(readJson<unknown>(CANVAS_STYLE_KEY, null)),
   )
-  /**
-   * FR-CANVAS-173, FR-CANVAS-174: objects made outside the canvas's own
-   * tools (a block object) that the canvas selects once. `key` tells one
-   * request from the next. FR-CANVAS-194, FR-CANVAS-241: `reveal` also centres
-   * the non-maximized canvas viewport on them; `select: false` and
-   * `focusSurface: false` let nested checklist/table block deep links centre
-   * the hosting object without changing selection or stealing focus.
-   */
+
   selectRequest = $state<{
     sectionId: string
     ids: CanvasObjectId[]
@@ -138,7 +117,11 @@ class CanvasState {
   get linkDocOptions(): Array<{ id: DocumentId; title: string }> {
     return canvasLinkState.docOptions
   }
-  get linkFieldOptions(): Array<{ value: string; label: string; type: string }> {
+  get linkFieldOptions(): Array<{
+    value: string
+    label: string
+    type: string
+  }> {
     return canvasLinkState.fieldOptions
   }
 }
@@ -149,11 +132,6 @@ function hasCanvasSection(sectionId: string): boolean {
   return findPageSection(sectionId)?.type === 'canvas'
 }
 
-/**
- * FR-CANVAS-010, FR-CANVAS-234: the object blocks inside canvas `sectionId`,
- * bottom to top in `list:display-order`. Pass `viewSourcePageId` when reading
- * a canvas shown through a view of another page (`FR-CANVAS-141`).
- */
 export function canvasBlocks(
   sectionId: string,
   viewSourcePageId?: DocumentId,
@@ -164,12 +142,10 @@ export function canvasBlocks(
   return children.filter(isCanvasObjectBlock)
 }
 
-/** Every object block id currently inside canvas `sectionId` on the open page. */
 export function canvasObjectIds(sectionId: string): CanvasObjectId[] {
   return canvasBlocks(sectionId).map((block) => block.id as CanvasObjectId)
 }
 
-/** Locate an object block belonging to one of the open page's canvases. */
 export function findOpenCanvasObject(
   objectId: CanvasObjectId,
 ): { sectionId: string; block: CoreBlock } | null {
@@ -183,12 +159,9 @@ export function findOpenCanvasObject(
   return null
 }
 
-/**
- * FR-CANVAS-041, FR-CANVAS-239: snapshot canvas `sectionId` (its height,
- * ordered object blocks, and any nested checklist entries or table configs)
- * for the page clipboard.
- */
-export function canvasClipboardConfig(sectionId: string): CanvasClipboardConfig {
+export function canvasClipboardConfig(
+  sectionId: string,
+): CanvasClipboardConfig {
   const section = findPageSection(sectionId)
   const page = pageDocumentState.crdt
   const inside = pageDocumentState.snapshot.inside
@@ -197,8 +170,7 @@ export function canvasClipboardConfig(sectionId: string): CanvasClipboardConfig 
       const { id, type, parent: _parent, ...rest } = block
       const copied: CanvasClipboardObject = {
         id: id as CanvasObjectId,
-        type:
-          type === 'checklist' || type === 'table' ? type : 'canvas_object',
+        type: type === 'checklist' || type === 'table' ? type : 'canvas_object',
         fields: $state.snapshot(rest),
       }
       if (type === 'checklist') {
@@ -245,12 +217,6 @@ export function canvasClipboardConfig(sectionId: string): CanvasClipboardConfig 
   }
 }
 
-/**
- * FR-CANVAS-234, FR-CANVAS-235: external documents referenced by linked canvas
- * properties (on the open page's canvases, canvases shown through views, and
- * one level of canvas view block objects). Canvas objects themselves live as
- * blocks inside their page document and are never subscribed here.
- */
 export function canvasDocumentIds(): DocumentId[] {
   const ids: DocumentId[] = []
   const addCanvas = (
@@ -263,9 +229,6 @@ export function canvasDocumentIds(): DocumentId[] {
         const link = canvasLink(block[property])
         if (link) ids.push(link.$ref)
       }
-      // FR-CANVAS-183: a view object reads what a view block of the same
-      // source would (FR-CANVAS-141, DR-0037); a view inside what it shows
-      // is not followed further.
       const embed = followViews
         ? readCanvasBlock(block[CANVAS_BLOCK_PROPERTY])
         : null
@@ -281,7 +244,6 @@ export function canvasDocumentIds(): DocumentId[] {
       addCanvas(section.id, true)
       continue
     }
-    // FR-CANVAS-141: a view of a canvas draws that canvas's objects.
     if (section.type === 'view' && !section.draft && section.view) {
       const source = viewSourceBlock(section.view.$ref, section.view.block)
       if (source?.type === 'canvas') {
@@ -292,11 +254,6 @@ export function canvasDocumentIds(): DocumentId[] {
   return ids
 }
 
-/**
- * FR-CANVAS-010, FR-CANVAS-234: the objects a canvas draws, bottom to top.
- * A canvas a view shows is drawn read-only (`canWrite` false) from
- * `viewSourcePageId` (FR-CANVAS-141).
- */
 export function canvasObjects(
   section: PageSectionEntry,
   canWrite = accessState.pageCanWrite,
@@ -323,17 +280,8 @@ export function canvasObjects(
 }
 
 type PropertyWrites = Map<DocumentId, Record<string, unknown>>
-
-// Writes to one external linked document are sent one after another: two
-// sockets writing the same property at once would be concurrent edits, and
-// the older value could be the one that is kept.
 const writing = new Map<DocumentId, Promise<void>>()
 
-/**
- * A step of the page's history that only runs on the page it was recorded
- * on: the history outlives a navigation, and a canvas step names blocks or
- * linked documents of the page that was open.
- */
 export function recordHistory(entry: {
   undo: () => Promise<void> | void
   redo: () => Promise<void> | void
@@ -344,11 +292,6 @@ export function recordHistory(entry: {
   pushPageHistory({ undo: here(entry.undo), redo: here(entry.redo) })
 }
 
-/**
- * FR-COLLAB-084, FR-CANVAS-234, FR-CANVAS-238: update fields across one or
- * more canvas object blocks on the open page in a single atomic CRDT update.
- * `undefined` values are translated to `null` so the core removes the field.
- */
 export function writeBlockFields(
   updates: readonly BlockFieldsUpdate[],
 ): boolean {
@@ -362,7 +305,9 @@ export function writeBlockFields(
       ]),
     ),
   }))
-  return writePageBlocks((page, made) => made(setBlocksFields(page, normalized)))
+  return writePageBlocks((page, made) =>
+    made(setBlocksFields(page, normalized)),
+  )
 }
 
 export async function writeProperties(
@@ -372,16 +317,12 @@ export async function writeProperties(
   await storeProperties(id, values)
 }
 
-/** `writeProperties`, telling whether the write was made. */
 export async function storeProperties(
   id: DocumentId,
   values: Record<string, unknown>,
 ): Promise<boolean> {
-  // FR-CANVAS-156: what the document holds, with every write still on its
-  // way to it on top, this one included until it is stored.
   const show = (base: Record<string, unknown>) => {
     const next = showDocumentValues(id, base)
-    // A title written through a link is the page's name everywhere else.
     if ('title' in values && typeof next.title === 'string') {
       const title = next.title
       documentsState.pageTitles = {
@@ -410,8 +351,6 @@ export async function storeProperties(
     await withDocumentSocket(
       id,
       (document, socket) => {
-        // FR-CANVAS-157: every property of the write in one change, so
-        // nobody sees the document with only some of them changed.
         const update = mergedUpdate(
           Object.entries(values).map(([path, value]) =>
             value === undefined
@@ -436,7 +375,6 @@ export async function storeProperties(
     return false
   } finally {
     endWrite()
-    // A failed save shows the values from before it again.
     show(saved ?? before)
     if (writing.get(id) === turn) writing.delete(id)
     finished()
@@ -449,12 +387,6 @@ async function writeAll(writes: PropertyWrites): Promise<void> {
   )
 }
 
-/**
- * FR-CANVAS-011, FR-CANVAS-234, FR-CANVAS-238: store changed canvas
- * properties. An object's own fields go into the open page's `map:fields` in
- * one atomic CRDT update; a linked property is written to the external
- * document it points at when writable and compatible.
- */
 export async function applyCanvasChanges(
   changes: readonly CanvasChange[],
 ): Promise<void> {
@@ -494,7 +426,6 @@ export async function applyCanvasChanges(
     if (!found) continue
     const own = found.block
     if (change.values.group !== undefined) {
-      // FR-CANVAS-110: the group is a field of each of its objects.
       putOwn(
         change.id,
         'group',
@@ -512,7 +443,6 @@ export async function applyCanvasChanges(
         own.points,
       )
     }
-    // FR-CANVAS-102: an end of an arrow moved to another object or point.
     for (const end of ['start', 'end'] as const) {
       const target = change.values[end]
       if (target) putOwn(change.id, end, objectRefStoredValue(target), own[end])
@@ -530,7 +460,12 @@ export async function applyCanvasChanges(
       if (value === undefined) continue
       const link = canvasLink(own[property])
       if (!link) {
-        putOwn(change.id, property, canvasStoredValue(property, value), own[property])
+        putOwn(
+          change.id,
+          property,
+          canvasStoredValue(property, value),
+          own[property],
+        )
         continue
       }
       const target = externalValues[link.$ref]
@@ -584,8 +519,6 @@ export function storedValues(
         canvasStoredValue(property, complete[property]),
       ]),
     ),
-    // FR-CANVAS-090, FR-CANVAS-236: an arrow names the two objects it joins
-    // by plain block id string, and FR-CANVAS-097 the points it is attached at.
     ...(values.start ? { start: objectRefStoredValue(values.start) } : {}),
     ...(values.end ? { end: objectRefStoredValue(values.end) } : {}),
     ...(values.start_anchor
@@ -598,22 +531,12 @@ export function storedValues(
   }
 }
 
-/**
- * A canvas object block tree removed from a canvas, with the ids of the
- * siblings that followed it so undo restores its stacking position even if
- * immediate neighbours were concurrently removed.
- */
 interface DetachedObject {
   id: CanvasObjectId
   tree: NewPageBlock[]
   following: string[]
 }
 
-/**
- * A block of the page and every block inside it, read whole, as `addBlocks`
- * adds them back: each before what lies inside it, in order, an entry with
- * its label in `text:labels` as it is (DR-0068 5d-1, FR-CHECK-080).
- */
 function blockTree(
   document: WasmCrdtDocument,
   block: CoreBlock,
@@ -630,12 +553,6 @@ function blockTree(
   ]
 }
 
-/**
- * FR-CANVAS-031, FR-CANVAS-032, FR-CANVAS-203, FR-CANVAS-219, FR-CANVAS-234:
- * remove object blocks (and any nested checklist entries or table columns and
- * rows) from canvas `sectionId` in one atomic CRDT update, trashing zero
- * documents. Returns the captured trees to restore on undo.
- */
 function detachObjects(
   sectionId: string,
   ids: readonly CanvasObjectId[],
@@ -672,10 +589,6 @@ function detachObjects(
   return entries
 }
 
-/**
- * Restore removed canvas object block trees (and any nested entries, columns,
- * and rows) at their prior stacking places in one atomic CRDT update.
- */
 function attachObjects(
   sectionId: string,
   entries: readonly DetachedObject[],
@@ -702,13 +615,6 @@ function attachObjects(
   })
 }
 
-/**
- * FR-CANVAS-030, FR-CANVAS-234: add objects to a canvas as blocks inside the
- * `canvas` block in one atomic page CRDT update, creating zero documents.
- * `list` holds stored field values, so a copy keeps its references.
- * `extraBlocks` are child blocks inside the new objects (such as a table's
- * columns and rows or a checklist's copied entries), added in the same update.
- */
 export async function createObjects(
   sectionId: string,
   list: ReadonlyArray<Record<string, unknown>>,
@@ -737,8 +643,6 @@ export async function createObjects(
   let entries: DetachedObject[] = []
   recordHistory({
     undo: () => {
-      // Arrows drawn to the new objects since then go with them, and any
-      // edits or nested entries/rows added since are captured for redo.
       entries = detachObjects(sectionId, objectsAndArrows(sectionId, ids))
     },
     redo: () => attachObjects(sectionId, entries),
@@ -754,10 +658,6 @@ export async function createCanvasObject(
   return id ?? null
 }
 
-/**
- * FR-CANVAS-093: the objects and the arrows that start or end at one of
- * them. An arrow goes with either of the objects it joins.
- */
 function objectsAndArrows(
   sectionId: string,
   ids: readonly CanvasObjectId[],
@@ -775,7 +675,6 @@ function objectsAndArrows(
   return [...ids, ...extra]
 }
 
-/** FR-CANVAS-031, FR-CANVAS-234: remove the chosen object blocks from a canvas. */
 export async function removeCanvasObjects(
   sectionId: string,
   ids: readonly CanvasObjectId[],
@@ -787,8 +686,6 @@ export async function removeCanvasObjects(
   recordHistory({
     undo: () => attachObjects(sectionId, entries),
     redo: () => {
-      // Capture any edits, newly attached arrows, or child entries/rows added
-      // after an earlier undo.
       const next = detachObjects(
         sectionId,
         objectsAndArrows(sectionId, withArrows),
@@ -798,12 +695,6 @@ export async function removeCanvasObjects(
   })
 }
 
-/**
- * FR-CANVAS-033, FR-CANVAS-234: copy the chosen object blocks beside
- * themselves inside the same `canvas` block, creating zero documents. A copy
- * keeps the external references of its original and gets fresh block ids,
- * group ids, and remapped arrow ends.
- */
 export async function duplicateCanvasObjects(
   sectionId: string,
   ids: readonly CanvasObjectId[],
@@ -831,18 +722,14 @@ export async function duplicateCanvasObjects(
         copy[property] = $state.snapshot(source[property])
       }
     }
-    // FR-CANVAS-174: a block object's copy has its kind and content (with
-    // FR-CANVAS-187 copies of its children, below).
     if (source[CANVAS_BLOCK_PROPERTY] !== undefined) {
       copy[CANVAS_BLOCK_PROPERTY] = $state.snapshot(
         source[CANVAS_BLOCK_PROPERTY],
       )
-      // FR-CANVAS-191: and its name.
       if (typeof source.title === 'string' && source.title !== '') {
         copy.title = source.title
       }
     }
-    // FR-CANVAS-110: the copies of a group are a group of their own.
     const group = (source.group as { value?: unknown } | undefined)?.value
     if (typeof group === 'string' && group !== '') {
       let nextGroup = groupCopies.get(group)
@@ -853,14 +740,11 @@ export async function duplicateCanvasObjects(
       copy.group = { type: 'string', value: nextGroup }
     }
     if (source.start !== undefined || source.end !== undefined) {
-      // An arrow is copied only together with both of its objects, and
-      // then joins the copies (FR-CANVAS-236: plain block id strings).
       const start = copyOf.get(readObjectRef(source.start) ?? '')
       const end = copyOf.get(readObjectRef(source.end) ?? '')
       if (!start || !end) continue
       copy.start = objectRefStoredValue(start)
       copy.end = objectRefStoredValue(end)
-      // FR-CANVAS-097: the copy is attached at the same points.
       for (const anchor of ['start_anchor', 'end_anchor'] as const) {
         if (source[anchor] !== undefined) {
           copy[anchor] = $state.snapshot(source[anchor])
@@ -875,7 +759,6 @@ export async function duplicateCanvasObjects(
         }
       }
     }
-    // A position that is read from another document stays shared.
     for (const axis of ['x', 'y'] as const) {
       if (canvasLink(source[axis])) continue
       const value = readCanvasValue(axis, source[axis]) ?? 0
@@ -884,8 +767,6 @@ export async function duplicateCanvasObjects(
     const copyId = copyOf.get(source.id) as CanvasObjectId
     const embed = readCanvasBlock(source[CANVAS_BLOCK_PROPERTY])
     if (embed?.type === 'checklist') {
-      // FR-CANVAS-204: a checklist object's copy gets copies of its entries
-      // inside its own `checklist` block on this canvas.
       copy[CANVAS_BLOCK_PROPERTY] = canvasBlockStoredValue(embed)
       const children = page
         ? readBlocksInside(page, source.id)
@@ -900,8 +781,6 @@ export async function duplicateCanvasObjects(
       )
     }
     if (embed?.type === 'table') {
-      // FR-CANVAS-220: a table object's copy gets copies of its columns and
-      // rows inside its own `table` block on this canvas (zero row documents).
       copy[CANVAS_BLOCK_PROPERTY] = canvasBlockStoredValue(embed)
       const children = page
         ? readBlocksInside(page, source.id)
@@ -919,11 +798,6 @@ export async function duplicateCanvasObjects(
   return createObjects(sectionId, copies, copyIds, extraBlocks)
 }
 
-/**
- * Reorder only the blocks in `moved` into the relative positions they occupy
- * in `targetOrder`, leaving concurrently added objects untouched and ignoring
- * objects deleted in the meantime.
- */
 function applyCanvasLayerOrder(
   document: WasmCrdtDocument,
   sectionId: string,
@@ -959,7 +833,6 @@ function applyCanvasLayerOrder(
   flush()
 }
 
-/** FR-CANVAS-034, FR-CANVAS-234: change the stacking order of the chosen objects. */
 export async function moveCanvasLayer(
   sectionId: string,
   ids: readonly CanvasObjectId[],
@@ -988,25 +861,10 @@ export async function moveCanvasLayer(
   })
 }
 
-// ---------------------------------------------------------------------------
-// Block objects (FR-CANVAS-173–FR-CANVAS-190, DR-0057, DR-0060 stage 4).
-// ---------------------------------------------------------------------------
-
-/**
- * FR-CANVAS-188: whether one of the open page's canvases holds `objectId`.
- * An object of another page's canvas, drawn through a view, is not.
- */
 export function listedOnOpenPage(objectId: CanvasObjectId): boolean {
   return findOpenCanvasObject(objectId) !== null
 }
 
-/**
- * Creates a block object on the canvas `sectionId` in `rect`, inside the
- * `canvas` block with every canvas field set, `shape` `block`, and `value` in
- * its `block` field, stacked on top, selects it, and records one history step
- * (FR-CANVAS-174, FR-CANVAS-234). `init.id` is the object's block id when
- * chosen in advance. Matches `CreateCanvasBlock` once bound to a canvas.
- */
 export async function createCanvasBlockObject(
   sectionId: string,
   value: CanvasBlockValue,
@@ -1021,13 +879,11 @@ export async function createCanvasBlockObject(
     sectionId,
     [
       {
-        // FR-CANVAS-167: the looks the next object gets, as any other object.
         ...storedValues({
           ...canvasState.nextStyle,
           shape: 'block',
           x: rect.x,
           y: rect.y,
-          // FR-CANVAS-177: never smaller than a block object may be.
           width: Math.max(CANVAS_BLOCK_MIN_SIZE.width, rect.width),
           height: Math.max(CANVAS_BLOCK_MIN_SIZE.height, rect.height),
         }),
@@ -1039,16 +895,10 @@ export async function createCanvasBlockObject(
     init.blocks ?? [],
   )
   if (!id) return null
-  // FR-CANVAS-173: the canvas selects what was just made.
   requestCanvasSelection(sectionId, [id])
   return id
 }
 
-/**
- * Stores a block object's new value in its `block` field in one atomic page
- * CRDT update, as one step of the page's history (FR-CANVAS-174, FR-CANVAS-234).
- * True when stored (or unchanged); false when refused.
- */
 export async function saveCanvasBlock(
   objectId: CanvasObjectId,
   value: CanvasBlockValue,
@@ -1079,10 +929,6 @@ export async function saveCanvasBlock(
   return true
 }
 
-/**
- * FR-CANVAS-191: names a block object: stores `title` in its `title` field
- * in one atomic page CRDT update, as one step of the page's history.
- */
 export async function renameCanvasObject(
   objectId: CanvasObjectId,
   title: string,
@@ -1092,7 +938,8 @@ export async function renameCanvasObject(
   if (!found || !readCanvasBlock(found.block[CANVAS_BLOCK_PROPERTY])) {
     return false
   }
-  const previous = typeof found.block.title === 'string' ? found.block.title : ''
+  const previous =
+    typeof found.block.title === 'string' ? found.block.title : ''
   if (previous === title) return true
   const saved = writeBlockFields([{ id: objectId, fields: { title } }])
   if (!saved) return false
@@ -1107,7 +954,6 @@ export async function renameCanvasObject(
   return true
 }
 
-/** The block objects held by the open page's canvases, with their values. */
 export function canvasBlockObjects(): Array<{
   sectionId: string
   objectId: CanvasObjectId
@@ -1134,9 +980,6 @@ export function canvasBlockObjects(): Array<{
   }
   return found
 }
-
-// Facade re-exports so callers importing `@/lib/app/canvas/canvas.svelte`
-// preserve 100% compatibility.
 export {
   canvasLinkEditorLinked,
   chooseCanvasLinkDocument,

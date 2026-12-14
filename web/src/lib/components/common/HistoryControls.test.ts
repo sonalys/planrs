@@ -1,9 +1,6 @@
-// @vitest-environment jsdom
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import HistoryControls from './HistoryControls.svelte'
-
-// FR-CANVAS-233, FR-CANVAS-243, FR-AUTO-292, FR-AUTO-297
 describe('HistoryControls', () => {
   it('omits itself while empty, reflects undo/redo availability and platform tooltips, and invokes callbacks', async () => {
     const onundo = vi.fn()
@@ -17,8 +14,6 @@ describe('HistoryControls', () => {
         onredo,
       },
     })
-
-    // FR-CANVAS-243, FR-AUTO-297: hidden completely when both stacks are empty.
     expect(screen.queryByRole('group', { name: 'History' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Redo' })).toBeNull()
@@ -34,8 +29,12 @@ describe('HistoryControls', () => {
     const group = screen.getByRole('group', { name: 'History' })
     expect(group.classList.contains('is-island')).toBe(true)
 
-    const undo = screen.getByRole('button', { name: 'Undo' }) as HTMLButtonElement
-    const redo = screen.getByRole('button', { name: 'Redo' }) as HTMLButtonElement
+    const undo = screen.getByRole('button', {
+      name: 'Undo',
+    }) as HTMLButtonElement
+    const redo = screen.getByRole('button', {
+      name: 'Redo',
+    }) as HTMLButtonElement
     expect(undo.disabled).toBe(false)
     expect(redo.disabled).toBe(true)
     expect(undo.title).toBe('Undo (Ctrl+Z)')
@@ -58,8 +57,6 @@ describe('HistoryControls', () => {
     await fireEvent.click(redo)
     expect(onundo).toHaveBeenCalledTimes(1)
     expect(onredo).toHaveBeenCalledTimes(1)
-
-    // Returning to empty history hides the group again.
     await rerender({
       canUndo: false,
       canRedo: false,

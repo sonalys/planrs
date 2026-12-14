@@ -1,7 +1,11 @@
 import { untrack } from 'svelte'
 import { readPageState } from '@/lib/api/documentSockets'
 import { loadedCopy } from '@/lib/api/pageDeclaration'
-import { type BlockFieldsUpdate, errorText, parseSnapshot } from '@/lib/api/wasm'
+import {
+  type BlockFieldsUpdate,
+  errorText,
+  parseSnapshot,
+} from '@/lib/api/wasm'
 import {
   accessState,
   canReadReference,
@@ -51,14 +55,9 @@ import {
 } from './map.svelte'
 import { requestMapSelection } from './mapViewport'
 
-/**
- * Map property link editor, add-pin-from-page flow, unlinking, and
- * deleted-target auto-unbinding (`FR-MAP-030`, `FR-MAP-031`).
- */
-
 export interface MapLinkEditor {
   sectionId: string
-  /** The map object whose property is being linked; null when adding a new pin from a page. */
+
   objectId: MapObjectId | null
   property: MapLinkableProperty
   anchor: string
@@ -157,11 +156,6 @@ async function loadMapLinkFields(docId: DocumentId | null): Promise<void> {
   }
 }
 
-/**
- * FR-MAP-030: open the page-property link editor for an existing map object
- * property, or with `objectId === null` to add a new pin linked to a page's
- * coordinates and title.
- */
 export function openMapLinkEditor(
   sectionId: string,
   objectId: MapObjectId | null,
@@ -227,7 +221,6 @@ export function mapLinkEditorLinked(): boolean {
   )
 }
 
-/** FR-MAP-030, FR-MAP-031: confirm the link or create a new linked pin. */
 export async function saveMapLink(): Promise<MapObjectId | null> {
   const editor = mapLinkState.editor
   if (!editor) return null
@@ -302,10 +295,6 @@ export async function saveMapLink(): Promise<MapObjectId | null> {
   return objectId
 }
 
-/**
- * FR-MAP-031: unlink a map object property and keep its currently resolved
- * value as the object's own value.
- */
 export async function unlinkMapProperty(
   sectionId: string,
   objectId: MapObjectId,
@@ -323,13 +312,11 @@ export async function unlinkMapProperty(
   let fallbackValue: unknown
   if (property === 'coordinates') {
     const pin = shown?.kind === 'pin' ? (shown as MapPinObject) : null
-    // FR-MAP-035: keep unplaced pins unplaced (`null`) instead of plotting at (0, 0).
     fallbackValue = pin?.coordinates ?? null
   } else if (property === 'name') {
     fallbackValue = shown?.name ?? ''
   } else if (property === 'icon') {
-    fallbackValue =
-      shown?.kind === 'pin' ? shown.icon : MAP_PIN_DEFAULTS.icon
+    fallbackValue = shown?.kind === 'pin' ? shown.icon : MAP_PIN_DEFAULTS.icon
   } else {
     fallbackValue = shown?.color ?? MAP_PIN_DEFAULTS.color
   }
@@ -368,7 +355,6 @@ function fallbackStoredField(
   rawLastValue: unknown,
 ): unknown {
   if (property === 'coordinates') {
-    // FR-MAP-035: keep unplaced pins unplaced (`null`) instead of plotting at (0, 0).
     return mapStoredValue('coordinates', readMapCoordinates(rawLastValue))
   }
   if (property === 'name') {
@@ -386,12 +372,6 @@ function fallbackStoredField(
   )
 }
 
-/**
- * FR-MAP-031: when a document referenced by a map object property has been
- * deleted, replace the link with the property's last value as the object's own
- * value (matching `unbindDeletedCanvasLinks`). Registered as an effect in
- * `App.svelte`.
- */
 export function unbindDeletedMapLinks(): void {
   const pageId = routingState.selectedId
   if (!accessState.pageCanWrite || !pageId) return
@@ -439,7 +419,8 @@ export function unbindDeletedMapLinks(): void {
       }
       continue
     }
-    if (verdict && !(verdict.state === 'live' && verdict.seen !== seen)) continue
+    if (verdict && !(verdict.state === 'live' && verdict.seen !== seen))
+      continue
     if (seen === 'true|false|false') {
       trashVerdicts.set(target, { state: 'live', seen })
       continue

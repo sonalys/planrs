@@ -1,21 +1,4 @@
 #!/usr/bin/env bash
-# Build this checkout's server binary or WASM package and take a copy that
-# nothing else will overwrite (DR-0041, DR-0080).
-#
-# A linked worktree builds into a Cargo target directory of its own
-# (scripts/worktree-env.sh, DR-0041). A checkout that still shares one,
-# such as the main checkout with `build.target-dir` in ~/.cargo/config.toml,
-# is protected as well: `debug/planrs` and
-# `wasm32-unknown-unknown/wasm-release/planrs_wasm.wasm` are single files there, so
-# the build and the copy run under one lock, forcing a relink only when the
-# target directory is shared. The server binary is copied to a session-owned
-# path, so a later build does not replace a binary that is running.
-#
-# WASM builds are cached by content hash across worktrees
-# (scripts/worktree-target.sh --wasm-cache-dir), so new worktrees with
-# unchanged Rust sources restore web/src/wasm in milliseconds instead of
-# running a cold fat-LTO build.
-
 set -euo pipefail
 
 usage() {
@@ -41,10 +24,6 @@ cd "$root"
 
 wasm_dir=web/src/wasm
 wasm_bin=$wasm_dir/planrs_bg.wasm
-
-# Workspace crates compiled into planrs_wasm.wasm (DR-0081).
-# Kept in lockstep with Makefile, scripts/check-cache.sh,
-# .gitea/workflows/ci.yml, and Dockerfile (enforced by script-test).
 WASM_CRATES=(
   authz
   planrs-api
@@ -55,9 +34,6 @@ WASM_CRATES=(
   planrs-richtext
   planrs-wasm
 )
-
-# Files that compile into planrs_wasm.wasm (root manifests plus WASM crates;
-# server sources under src/ and server-only crates never affect WASM).
 wasm_input_files() {
   local extra=() crate
   [[ -f Cargo.toml ]] && extra+=(Cargo.toml)
@@ -74,9 +50,6 @@ wasm_input_files() {
     done
   } | LC_ALL=C sort -u
 }
-
-# The WASM core needs a build when it is missing, or older than any WASM-bound
-# Rust source or manifest.
 wasm_stale() {
   [[ -f $wasm_bin && -f $wasm_dir/planrs.js ]] || return 0
   local f
@@ -122,8 +95,6 @@ install_wasm_dir() {
     [[ -f $file ]] || continue
     [[ $file == */planrs_bg.wasm ]] || mv -f "$file" "$wasm_dir/" || { rm -rf "$stage"; return 1; }
   done
-  # Touch planrs_bg.wasm before moving it into place last so wasm_stale()
-  # sees it newer than freshly checked-out worktree files.
   touch "$stage/planrs_bg.wasm"
   mv -f "$stage/planrs_bg.wasm" "$wasm_bin" || { rm -rf "$stage"; return 1; }
   rm -rf "$stage"
@@ -147,7 +118,6 @@ store_wasm_cache() {
   : >"$tmp/.complete"
 
   if [[ -d $dest ]]; then
-    # Replace on explicit refresh (--no-cache) or clean up race winner.
     if [[ -n $no_cache ]]; then
       local old="$cache_base/.old.$key.$$"
       mv "$dest" "$old" 2>/dev/null || true
@@ -160,8 +130,6 @@ store_wasm_cache() {
   else
     mv "$tmp" "$dest" 2>/dev/null || rm -rf "$tmp"
   fi
-
-  # Retain the 10 most recently used entries.
   local count=0 entry
   while IFS= read -r entry; do
     [[ -n $entry && -d $entry ]] || continue
@@ -221,8 +189,6 @@ case "$cmd" in
     exit 2
     ;;
 esac
-
-# Fast path for WASM cache hit before acquiring any Cargo target lock.
 wasm_cache_base=''
 wasm_key=''
 wasm_tmp=''
@@ -245,10 +211,6 @@ if [[ $cmd == wasm ]]; then
     fi
   fi
 fi
-
-# A linked worktree builds into a target directory of its own (DR-0041) and
-# shares compiled dependencies via sccache (DR-0080).
-# shellcheck source=scripts/worktree-env.sh
 . scripts/worktree-env.sh
 
 target_dir=$(
@@ -261,15 +223,9 @@ if [[ -z "$target_dir" ]]; then
   exit 1
 fi
 mkdir -p "$target_dir"
-
-# True when $target_dir is owned exclusively by this checkout (so forcing a
-# relink via `touch` is unnecessary).
 is_isolated_target() {
   [[ $target_dir == "$root/target" || $target_dir == */planrs-worktrees/"$(basename "$root")" ]]
 }
-
-# Held until the script exits. Without flock (some minimal CI images) the
-# build still works; it is only unprotected against a concurrent worktree.
 exec 9>"$target_dir/.planrs-session-build.lock"
 if command -v flock >/dev/null 2>&1; then
   if ! flock -n 9; then
@@ -282,25 +238,21 @@ build_server() {
   local out=${1:-/tmp/opencode/deployments/$(basename "$root").planrs}
   mkdir -p "$(dirname "$out")"
   if ! is_isolated_target; then
-    # Shared target directory: relink this checkout's binary even when mtimes look fresh.
     touch src/main.rs
   fi
   cargo build -p planrs --bin planrs
   local built="$target_dir/debug/planrs"
-  # Skip copying the ~490 MiB binary when the session copy already matches the built artifact.
   if [[ -x $out ]] &&
     [[ $(stat -c '%Y:%s' "$out" 2>/dev/null) == "$(stat -c '%Y:%s' "$built" 2>/dev/null)" ]]; then
     echo "$out"
     return 0
   fi
-  # Replace rather than overwrite: a copy that is running stays intact.
   cp -p "$built" "$out.tmp.$$"
   mv -f "$out.tmp.$$" "$out"
   echo "$out"
 }
 
 build_wasm() {
-  # A run that waited for the lock may find it built by the run it waited on.
   if [[ -n $if_stale ]] && ! wasm_stale; then
     return 0
   fi
@@ -311,22 +263,15 @@ build_wasm() {
     return 0
   fi
   local wasm_target_dir="$target_dir"
-  # Give WASM builds a dedicated Cargo target subdir inside an isolated
-  # worktree target so WASM builds never block native clippy/test on .cargo-lock.
   if is_isolated_target; then
     wasm_target_dir="$target_dir/wasm-target"
     mkdir -p "$wasm_target_dir"
   fi
   if ! is_isolated_target; then
-    # Shared target directory: rebuild this checkout's crate so the wasm artifact is its own.
     touch crates/planrs-wasm/src/lib.rs
   fi
   CARGO_TARGET_DIR="$wasm_target_dir" \
     cargo build -p planrs-wasm --target wasm32-unknown-unknown --lib --profile "$wasm_profile"
-  # Generate beside the output, then rename each file into place, the
-  # binary last: a test run reading web/src/wasm meanwhile never sees a
-  # half-written file, and a binary newer than the sources has its
-  # bindings beside it.
   mkdir -p "$wasm_dir"
   wasm_tmp=$(mktemp -d "$wasm_dir/.build.XXXXXX")
   trap '[[ -n ${wasm_tmp:-} ]] && rm -rf "$wasm_tmp"' EXIT

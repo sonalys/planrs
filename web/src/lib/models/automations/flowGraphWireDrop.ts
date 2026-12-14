@@ -1,8 +1,3 @@
-/**
- * Wire-drop-to-empty-canvas contextual node discovery and creation
- * (`FR-AUTO-233`, `DR-0077`).
- */
-
 import type { ExpressionValues } from './expressionValues'
 import type { PluginCatalog } from './automations'
 import {
@@ -42,10 +37,6 @@ import {
   updateNode,
 } from './flowGraphMutations'
 
-// ---------------------------------------------------------------------------
-// Wire-drop-to-empty-canvas contextual creation (`FR-AUTO-233`, DR-0077)
-// ---------------------------------------------------------------------------
-
 export type FlowPaletteGroup =
   | 'Triggers'
   | 'Values'
@@ -59,7 +50,6 @@ export type FlowPaletteGroup =
   | 'Plugin Queries'
   | 'Plugin Calls'
 
-/** One contextually valid block offered when dragging a wire into empty canvas space. */
 export interface DroppableStep {
   id: string
   kind: AddableNodeKind
@@ -70,9 +60,9 @@ export interface DroppableStep {
   pluginInstallationId?: string
   functionName?: string
   triggerName?: string
-  /** Optional per-plugin section heading when grouping plugin blocks by plugin (`FR-AUTO-281`). */
+
   section?: string
-  /** Port ID on the newly spawned node that wires to the dragged anchor port. */
+
   connectPortId: string
   group: FlowPaletteGroup
   category:
@@ -145,11 +135,6 @@ function writablePageRefEntries(
   return entries
 }
 
-/**
- * Returns type- and mode-filtered blocks that can be created and immediately
- * wired when dragging a wire out from `anchorNodeId:anchorPortId` and dropping
- * it in empty canvas space (`FR-AUTO-233`, DR-0077).
- */
 export function droppableStepsForPort(
   graph: FlowGraph,
   anchorNodeId: string,
@@ -244,14 +229,11 @@ export function droppableStepsForPort(
             group: 'Math & Branching',
             category: 'transform',
             title: inMapList ? 'If / Else' : 'If / Else (Condition)',
-            description:
-              'Return the Then value when true, or Else when false.',
+            description: 'Return the Then value when true, or Else when false.',
           })
         }
       }
       if (!inMapList) {
-        // FR-AUTO-267 (DR-0089) & FR-AUTO-271 (DR-0090): categorized root-canvas
-        // operations, writable page references, and direct plugin queries/calls.
         addKindOption(
           {
             id: 'drop:column_aggregate:gate',
@@ -260,7 +242,8 @@ export function droppableStepsForPort(
             group: 'Lists & Tables',
             category: 'transform',
             title: 'Column Aggregate',
-            description: 'Sum, average, count, min, max, unique, or join a list.',
+            description:
+              'Sum, average, count, min, max, unique, or join a list.',
           },
           { afterNodeId: anchorNodeId },
         )
@@ -394,8 +377,6 @@ export function droppableStepsForPort(
           },
           { afterNodeId: anchorNodeId },
         )
-
-        // FR-AUTO-268: writable page reference blocks act directly as Set / Add item gates.
         const writableRefs = writablePageRefEntries(values, graph.mode)
         if (writableRefs.length > 0) {
           for (const entry of writableRefs) {
@@ -447,10 +428,11 @@ export function droppableStepsForPort(
                 .filter((fn) => fn.kind === 'query')
                 .map((fn) => ({ plugin, fn })),
             )
-            .sort((a, b) =>
-              a.plugin.name.localeCompare(b.plugin.name) ||
-              a.plugin.id.localeCompare(b.plugin.id) ||
-              a.fn.name.localeCompare(b.fn.name),
+            .sort(
+              (a, b) =>
+                a.plugin.name.localeCompare(b.plugin.name) ||
+                a.plugin.id.localeCompare(b.plugin.id) ||
+                a.fn.name.localeCompare(b.fn.name),
             )
           for (const { plugin, fn } of queries) {
             addKindOption(
@@ -477,10 +459,11 @@ export function droppableStepsForPort(
                 .filter((fn) => fn.kind === 'command')
                 .map((fn) => ({ plugin, fn })),
             )
-            .sort((a, b) =>
-              a.plugin.name.localeCompare(b.plugin.name) ||
-              a.plugin.id.localeCompare(b.plugin.id) ||
-              a.fn.name.localeCompare(b.fn.name),
+            .sort(
+              (a, b) =>
+                a.plugin.name.localeCompare(b.plugin.name) ||
+                a.plugin.id.localeCompare(b.plugin.id) ||
+                a.fn.name.localeCompare(b.fn.name),
             )
           for (const { plugin, fn } of commands) {
             addKindOption(
@@ -504,9 +487,6 @@ export function droppableStepsForPort(
       }
       return outSteps
     }
-
-    // `data` output -> offer type-compatible Conditions, categorized Transforms,
-    // writable Page Value gates, and installed Plugin Queries & Calls.
     const outType = resolvePortOutputType(
       anchorNode,
       anchorPortId,
@@ -634,8 +614,7 @@ export function droppableStepsForPort(
       group: 'Objects & Composition',
       category: 'transform',
       title: 'Compose List',
-      description:
-        'Drop values into input dots to build a single list output.',
+      description: 'Drop values into input dots to build a single list output.',
     })
     addKindOption({
       id: 'drop:compose:object',
@@ -655,7 +634,8 @@ export function droppableStepsForPort(
       group: 'Math & Branching',
       category: 'transform',
       title: 'If / Else',
-      description: 'Return this value when a condition holds, or an Else value.',
+      description:
+        'Return this value when a condition holds, or an Else value.',
     })
     if (
       isAny ||
@@ -692,8 +672,7 @@ export function droppableStepsForPort(
       group: 'Text & Dates',
       category: 'value_source',
       title: 'Text Template',
-      description:
-        'Attach inputs and compose text with inline #references.',
+      description: 'Attach inputs and compose text with inline #references.',
     })
     if (
       isAny ||
@@ -711,8 +690,6 @@ export function droppableStepsForPort(
         description: 'Trim whitespace, lowercase, uppercase, or length.',
       })
     }
-
-    // FR-AUTO-268: type-compatible writable page reference blocks as Set / Add item gates.
     if (!inMapList) {
       const writableRefs = writablePageRefEntries(values, graph.mode)
       for (const entry of writableRefs) {
@@ -769,8 +746,6 @@ export function droppableStepsForPort(
         }
       }
     }
-
-    // Compatible installed Plugin Triggers, Queries & Commands accepting `outType` as param 0
     if (catalog && graph.mode === 'rules') {
       const trigCheck = canAddNodeKind(graph, 'trigger', {
         parentLoopId,
@@ -859,8 +834,6 @@ export function droppableStepsForPort(
     }
     return outSteps
   }
-
-  // `direction === 'in'`: dragging backward from a `bool` (`When`) input port
   if (port.kind === 'bool') {
     const isNotGate =
       anchorNode.kind === 'logic_gate' && anchorNode.op === 'not'
@@ -974,10 +947,11 @@ export function droppableStepsForPort(
               .filter((fn) => fn.kind === 'query')
               .map((fn) => ({ plugin, fn })),
           )
-          .sort((a, b) =>
-            a.plugin.name.localeCompare(b.plugin.name) ||
-            a.plugin.id.localeCompare(b.plugin.id) ||
-            a.fn.name.localeCompare(b.fn.name),
+          .sort(
+            (a, b) =>
+              a.plugin.name.localeCompare(b.plugin.name) ||
+              a.plugin.id.localeCompare(b.plugin.id) ||
+              a.fn.name.localeCompare(b.fn.name),
           )
         for (const { plugin, fn } of queries) {
           addKindOption({
@@ -1000,10 +974,11 @@ export function droppableStepsForPort(
               .filter((fn) => fn.kind === 'command')
               .map((fn) => ({ plugin, fn })),
           )
-          .sort((a, b) =>
-            a.plugin.name.localeCompare(b.plugin.name) ||
-            a.plugin.id.localeCompare(b.plugin.id) ||
-            a.fn.name.localeCompare(b.fn.name),
+          .sort(
+            (a, b) =>
+              a.plugin.name.localeCompare(b.plugin.name) ||
+              a.plugin.id.localeCompare(b.plugin.id) ||
+              a.fn.name.localeCompare(b.fn.name),
           )
         for (const { plugin, fn } of commands) {
           addKindOption({
@@ -1028,10 +1003,6 @@ export function droppableStepsForPort(
   return outSteps
 }
 
-/**
- * Spawns a new block from `step` at grid-snapped `dropPos` and immediately
- * wires it to `anchorNodeId:anchorPortId` without shifting any existing cards.
- */
 export function createNodeFromWireDrop(
   graph: FlowGraph,
   anchorNodeId: string,
@@ -1046,9 +1017,7 @@ export function createNodeFromWireDrop(
   if (!anchorNode || step.disabledReason) return null
 
   const isCompactValue =
-    step.kind === 'value_source' &&
-    step.valueMode !== 'template' &&
-    !step.ref
+    step.kind === 'value_source' && step.valueMode !== 'template' && !step.ref
   const cardWidth =
     step.kind === 'logic_gate'
       ? GATE_NODE_WIDTH
@@ -1163,11 +1132,6 @@ export function createNodeFromWireDrop(
       catalog,
     )
   }
-
-  // FR-AUTO-267 / FR-AUTO-269: when dragging a wire from/to a root-canvas
-  // causal block to spawn another causal block (including writable reference
-  // Set / Add item gates), wire `Then -> When` automatically so causality stays
-  // connected without extra manual dragging.
   const createdNode = next.nodes[created.nodeId]
   const createdAcceptsGate =
     hasWhenGatePort(createdNode, next.mode, values) &&

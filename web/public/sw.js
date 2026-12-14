@@ -16,8 +16,6 @@ function isHtmlResponse(response) {
 
 function isValidAssetResponse(pathname, response) {
   if (!response?.ok) return false
-  // Axum ServeDir falls back to index.html (200 text/html) for missing paths;
-  // never cache HTML under a fingerprinted /assets/* key (FR-SYNC-047).
   if (pathname.startsWith('/assets/') && isHtmlResponse(response)) {
     return false
   }
@@ -56,9 +54,7 @@ async function cacheUrl(cache, url, options = {}) {
     }
   }
 
-  const fetchInit = options.cacheMode
-    ? { cache: options.cacheMode }
-    : undefined
+  const fetchInit = options.cacheMode ? { cache: options.cacheMode } : undefined
   for (let attempt = 0; attempt < PRECACHE_ATTEMPTS; attempt += 1) {
     try {
       const response = fetchInit
@@ -68,9 +64,7 @@ async function cacheUrl(cache, url, options = {}) {
         await cache.put(url, response)
         return true
       }
-    } catch {
-      // Retry transient network or throttling errors before failing install.
-    }
+    } catch {}
   }
   return false
 }
@@ -113,12 +107,9 @@ async function readManifestFromNetwork(cache) {
           await cache.put(ASSET_MANIFEST, response)
           return manifest
         }
-        // A newer deploy may already be live; do not store a mismatched manifest.
         return null
       }
-    } catch {
-      // Retry transient failures; unstamped dev builds may have no manifest.
-    }
+    } catch {}
   }
   return null
 }
@@ -127,9 +118,7 @@ async function readManifestFromCache(cache) {
   try {
     const cached = await cache.match(ASSET_MANIFEST, MATCH_OPTIONS)
     if (cached && !isHtmlResponse(cached)) return await cached.json()
-  } catch {
-    // Ignore unreadable cached manifest.
-  }
+  } catch {}
   return null
 }
 
@@ -186,9 +175,7 @@ async function ensureCurrentBuildCached() {
     if (isMatchingManifest(manifest)) {
       await precacheUrls(cache, manifest.assets, { skipExisting: true })
     }
-  } catch {
-    // Best-effort offline cache repair when the network is available.
-  }
+  } catch {}
 }
 
 self.addEventListener('install', (event) => {
@@ -196,9 +183,6 @@ self.addEventListener('install', (event) => {
     (async () => {
       const cache = await caches.open(CACHE_NAME)
       const isUpgrade = Boolean(self.registration.active)
-      // FR-SYNC-047: during a replacement build, stage SHELL and /sw-assets.json
-      // in a version-scoped staging cache so the active build keeps serving its
-      // matching HTML shell and manifest until activation (FR-NOTICE-021).
       const shellCache = isUpgrade
         ? await caches.open(STAGING_CACHE_NAME)
         : cache
@@ -226,9 +210,6 @@ self.addEventListener('install', (event) => {
             )
           }
         }
-        // First install activates immediately; replacement builds wait until the
-        // open tab asks to apply the update (FR-NOTICE-021) so lazy chunks on
-        // the active build keep working mid-session.
         if (!isUpgrade) {
           await pruneStaleAssets(cache, manifest)
           await self.skipWaiting()
@@ -334,12 +315,9 @@ self.addEventListener('fetch', (event) => {
       if (request.mode === 'navigate') {
         return networkFirst(cache, request, '/index.html')
       }
-      // Vite fingerprints production assets, so they can be immutable.
       if (url.pathname.startsWith('/assets/')) {
         return cacheFirst(cache, request)
       }
-      // Dev modules, wasm, icons, and the HTML shell stay network-first so a
-      // running server or fresh deploy is never masked.
       return networkFirst(cache, request)
     })(),
   )

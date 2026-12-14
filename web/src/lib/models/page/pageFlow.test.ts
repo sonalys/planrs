@@ -7,12 +7,6 @@ import {
 } from './pageFlow'
 import type { PageSectionEntry } from '@/lib/models/types'
 
-/*
- * Requirements: neighboring text and heading sections share one rich-text
- * flow editor, while checklists, tables, and views remain separate blocks and
- * break the flow into runs.
- */
-
 let nextId = 0
 function section(
   type: PageSectionEntry['type'],

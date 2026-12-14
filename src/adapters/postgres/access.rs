@@ -1,5 +1,3 @@
-//! [`AccessRepository`] on PostgreSQL.
-
 use super::{PostgresRepository, column, rows::access_relation_from_row};
 use crate::ports::repository::{
     AccessRelation, AccessRepository, DeleteRelationOutcome, DocumentId, RepositoryError,

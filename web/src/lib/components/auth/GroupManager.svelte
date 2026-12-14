@@ -1,27 +1,21 @@
 <script lang="ts">
-  import Chip from '@/lib/components/common/Chip.svelte'
-  import type { GroupSummary } from '@/lib/models/types'
-  import type { GroupAction } from '@/lib/models/workspace/users'
+  import Chip from "@/lib/components/common/Chip.svelte";
+  import type { GroupSummary } from "@/lib/models/types";
+  import type { GroupAction } from "@/lib/models/workspace/users";
 
-  /*
-   * The settings members tab's group list (FR-MEMBER-011): built-in (`admin`,
-   * `member`) and custom groups with member counts, creating a group inline,
-   * and deleting an unused custom group. Built-in and in-use delete blockers
-   * are exposed as accessible tooltips on the disabled Delete button.
-   */
   interface Props {
-    groups: GroupSummary[]
-    /** How many members belong to each group. */
-    memberCounts: ReadonlyMap<string, number>
-    /** Groups included in any active invitation. */
-    invitedGroups: ReadonlySet<string>
-    online: boolean
-    busy: GroupAction | null
-    error: string
-    notice: string
-    /** Resolves to whether the group was created. */
-    onCreate: (name: string) => Promise<boolean>
-    onDelete: (group: GroupSummary) => void
+    groups: GroupSummary[];
+
+    memberCounts: ReadonlyMap<string, number>;
+
+    invitedGroups: ReadonlySet<string>;
+    online: boolean;
+    busy: GroupAction | null;
+    error: string;
+    notice: string;
+
+    onCreate: (name: string) => Promise<boolean>;
+    onDelete: (group: GroupSummary) => void;
   }
 
   let {
@@ -34,279 +28,272 @@
     notice,
     onCreate,
     onDelete,
-  }: Props = $props()
+  }: Props = $props();
 
-  const uid = $props.id()
-  let nameDraft = $state('')
-  let openTooltipId = $state<string | null>(null)
+  const uid = $props.id();
+  let nameDraft = $state("");
+  let openTooltipId = $state<string | null>(null);
 
-  const disabled = $derived(!online || busy !== null)
+  const disabled = $derived(!online || busy !== null);
 
   const sortedGroups = $derived(
     groups.toSorted((left, right) => {
-      if (left.builtin !== right.builtin) return left.builtin ? -1 : 1
-      if (left.name === 'admin') return -1
-      if (right.name === 'admin') return 1
-      return left.name.localeCompare(right.name)
+      if (left.builtin !== right.builtin) return left.builtin ? -1 : 1;
+      if (left.name === "admin") return -1;
+      if (right.name === "admin") return 1;
+      return left.name.localeCompare(right.name);
     }),
-  )
+  );
 
   function memberCountLabel(count: number): string {
-    return count === 1 ? '1 user' : `${count} users`
+    return count === 1 ? "1 user" : `${count} users`;
   }
 
-  /** Why a group cannot be deleted, or `null` when it can. */
   function deleteBlocker(group: GroupSummary, count: number): string | null {
-    if (group.builtin) return 'Built-in groups cannot be deleted.'
+    if (group.builtin) return "Built-in groups cannot be deleted.";
     if (count > 0) {
-      return `Held by ${memberCountLabel(count)}; remove them from this group first.`
+      return `Held by ${memberCountLabel(count)}; remove them from this group first.`;
     }
     if (invitedGroups.has(group.name)) {
-      return 'An active invitation includes this group; cancel it first.'
+      return "An active invitation includes this group; cancel it first.";
     }
-    return null
+    return null;
   }
 
-  function busyWith(kind: GroupAction['kind'], name: string): boolean {
-    return busy?.kind === kind && busy.name === name
+  function busyWith(kind: GroupAction["kind"], name: string): boolean {
+    return busy?.kind === kind && busy.name === name;
   }
 
   async function submit(event: SubmitEvent): Promise<void> {
-    event.preventDefault()
-    if (disabled) return
+    event.preventDefault();
+    if (disabled) return;
     if (await onCreate(nameDraft)) {
-      nameDraft = ''
+      nameDraft = "";
     }
   }
 
-  function handleDeleteClick(group: GroupSummary, blocker: string | null): void {
-    if (blocker !== null || disabled) return
-    onDelete(group)
+  function handleDeleteClick(
+    group: GroupSummary,
+    blocker: string | null,
+  ): void {
+    if (blocker !== null || disabled) return;
+    onDelete(group);
   }
 
   interface TooltipParams {
-    tooltipId: string
-    active: boolean
+    tooltipId: string;
+    active: boolean;
   }
 
-  /**
-   * Accessible hover + focus + Escape tooltip (WCAG 1.4.13) backed by
-   * `popover="hint"` and `interestfor` where supported, with a clean fallback
-   * for browsers and jsdom that lack native Interest Invokers.
-   */
   function deleteTooltip(
     button: HTMLButtonElement,
     initial: TooltipParams,
   ): { update: (next: TooltipParams) => void; destroy: () => void } {
-    let params = initial
-    let hideTimer: ReturnType<typeof setTimeout> | null = null
-    let isOpen = false
-    let hoveredButton = false
-    let hoveredTooltip = false
-    let focusedButton = false
-    let boundTooltip: HTMLElement | null = null
+    let params = initial;
+    let hideTimer: ReturnType<typeof setTimeout> | null = null;
+    let isOpen = false;
+    let hoveredButton = false;
+    let hoveredTooltip = false;
+    let focusedButton = false;
+    let boundTooltip: HTMLElement | null = null;
 
     const nativeInterest =
-      typeof HTMLButtonElement !== 'undefined' &&
-      'interestForElement' in HTMLButtonElement.prototype
+      typeof HTMLButtonElement !== "undefined" &&
+      "interestForElement" in HTMLButtonElement.prototype;
 
     const supportsAnchor = (): boolean =>
-      typeof CSS !== 'undefined' && CSS.supports('position-area: block-start')
+      typeof CSS !== "undefined" && CSS.supports("position-area: block-start");
 
     const clearHideTimer = (): void => {
       if (hideTimer !== null) {
-        clearTimeout(hideTimer)
-        hideTimer = null
+        clearTimeout(hideTimer);
+        hideTimer = null;
       }
-    }
+    };
 
     const syncInterestAttr = (): void => {
       if (params.active) {
-        button.setAttribute('interestfor', params.tooltipId)
+        button.setAttribute("interestfor", params.tooltipId);
       } else {
-        button.removeAttribute('interestfor')
+        button.removeAttribute("interestfor");
       }
-    }
+    };
 
     const getTooltip = (): HTMLElement | null =>
-      document.getElementById(params.tooltipId)
+      document.getElementById(params.tooltipId);
 
     const positionFallback = (tooltip: HTMLElement): void => {
-      if (supportsAnchor()) return
-      const rect = button.getBoundingClientRect()
-      const margin = 6
-      tooltip.style.position = 'fixed'
-      tooltip.style.top = `${Math.max(8, rect.top - tooltip.offsetHeight - margin)}px`
-      tooltip.style.left = `${Math.max(8, Math.min(window.innerWidth - tooltip.offsetWidth - 8, rect.right - tooltip.offsetWidth))}px`
-    }
+      if (supportsAnchor()) return;
+      const rect = button.getBoundingClientRect();
+      const margin = 6;
+      tooltip.style.position = "fixed";
+      tooltip.style.top = `${Math.max(8, rect.top - tooltip.offsetHeight - margin)}px`;
+      tooltip.style.left = `${Math.max(8, Math.min(window.innerWidth - tooltip.offsetWidth - 8, rect.right - tooltip.offsetWidth))}px`;
+    };
 
     const show = (): void => {
-      if (!params.active) return
-      clearHideTimer()
-      const tooltip = getTooltip()
-      if (!tooltip) return
-      bindTooltipEvents(tooltip)
-      const hasPopoverApi = typeof tooltip.showPopover === 'function'
+      if (!params.active) return;
+      clearHideTimer();
+      const tooltip = getTooltip();
+      if (!tooltip) return;
+      bindTooltipEvents(tooltip);
+      const hasPopoverApi = typeof tooltip.showPopover === "function";
       if (hasPopoverApi) {
-        if (!tooltip.matches(':popover-open')) {
+        if (!tooltip.matches(":popover-open")) {
           try {
-            tooltip.showPopover()
-          } catch {
-            // Ignore when detached or unsupported in test environments.
-          }
+            tooltip.showPopover();
+          } catch {}
         }
       } else {
-        tooltip.hidden = false
-        tooltip.style.display = 'block'
+        tooltip.hidden = false;
+        tooltip.style.display = "block";
       }
-      tooltip.setAttribute('data-open', 'true')
-      openTooltipId = params.tooltipId
-      positionFallback(tooltip)
-      isOpen = true
-    }
+      tooltip.setAttribute("data-open", "true");
+      openTooltipId = params.tooltipId;
+      positionFallback(tooltip);
+      isOpen = true;
+    };
 
     const hide = (): void => {
-      clearHideTimer()
-      const tooltip = boundTooltip ?? getTooltip()
+      clearHideTimer();
+      const tooltip = boundTooltip ?? getTooltip();
       if (tooltip) {
-        const hasPopoverApi = typeof tooltip.hidePopover === 'function'
+        const hasPopoverApi = typeof tooltip.hidePopover === "function";
         if (hasPopoverApi) {
-          if (tooltip.matches(':popover-open')) {
+          if (tooltip.matches(":popover-open")) {
             try {
-              tooltip.hidePopover()
-            } catch {
-              // Ignore when already closed or detached.
-            }
+              tooltip.hidePopover();
+            } catch {}
           }
         } else {
-          tooltip.hidden = true
-          tooltip.style.display = ''
+          tooltip.hidden = true;
+          tooltip.style.display = "";
         }
-        tooltip.removeAttribute('data-open')
+        tooltip.removeAttribute("data-open");
       }
       if (openTooltipId === params.tooltipId) {
-        openTooltipId = null
+        openTooltipId = null;
       }
-      isOpen = false
-    }
+      isOpen = false;
+    };
 
     const scheduleHide = (): void => {
-      clearHideTimer()
+      clearHideTimer();
       hideTimer = setTimeout(() => {
         if (!hoveredButton && !hoveredTooltip && !focusedButton) {
-          hide()
+          hide();
         }
-      }, 120)
-    }
+      }, 120);
+    };
 
     const onTooltipEnter = (): void => {
-      hoveredTooltip = true
-      clearHideTimer()
-    }
+      hoveredTooltip = true;
+      clearHideTimer();
+    };
 
     const onTooltipLeave = (): void => {
-      hoveredTooltip = false
-      scheduleHide()
-    }
+      hoveredTooltip = false;
+      scheduleHide();
+    };
 
     const unbindTooltipEvents = (): void => {
-      if (!boundTooltip) return
-      boundTooltip.removeEventListener('mouseenter', onTooltipEnter)
-      boundTooltip.removeEventListener('mouseleave', onTooltipLeave)
-      boundTooltip = null
-    }
+      if (!boundTooltip) return;
+      boundTooltip.removeEventListener("mouseenter", onTooltipEnter);
+      boundTooltip.removeEventListener("mouseleave", onTooltipLeave);
+      boundTooltip = null;
+    };
 
     const bindTooltipEvents = (tooltip: HTMLElement): void => {
-      if (boundTooltip === tooltip) return
-      unbindTooltipEvents()
-      boundTooltip = tooltip
-      tooltip.addEventListener('mouseenter', onTooltipEnter)
-      tooltip.addEventListener('mouseleave', onTooltipLeave)
-    }
+      if (boundTooltip === tooltip) return;
+      unbindTooltipEvents();
+      boundTooltip = tooltip;
+      tooltip.addEventListener("mouseenter", onTooltipEnter);
+      tooltip.addEventListener("mouseleave", onTooltipLeave);
+    };
 
     const onEnter = (): void => {
-      if (nativeInterest || !params.active) return
-      hoveredButton = true
-      show()
-    }
+      if (nativeInterest || !params.active) return;
+      hoveredButton = true;
+      show();
+    };
 
     const onLeave = (): void => {
-      if (nativeInterest) return
-      hoveredButton = false
-      scheduleHide()
-    }
+      if (nativeInterest) return;
+      hoveredButton = false;
+      scheduleHide();
+    };
 
     const onFocus = (): void => {
-      if (nativeInterest || !params.active) return
-      focusedButton = true
-      show()
-    }
+      if (nativeInterest || !params.active) return;
+      focusedButton = true;
+      show();
+    };
 
     const onBlur = (): void => {
-      if (nativeInterest) return
-      focusedButton = false
-      scheduleHide()
-    }
+      if (nativeInterest) return;
+      focusedButton = false;
+      scheduleHide();
+    };
 
     const isTooltipOpen = (): boolean => {
-      if (isOpen) return true
-      const tooltip = boundTooltip ?? getTooltip()
+      if (isOpen) return true;
+      const tooltip = boundTooltip ?? getTooltip();
       return Boolean(
         tooltip &&
-          typeof tooltip.showPopover === 'function' &&
-          tooltip.matches(':popover-open'),
-      )
-    }
+          typeof tooltip.showPopover === "function" &&
+          tooltip.matches(":popover-open"),
+      );
+    };
 
     const onWindowKeydown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' || !isTooltipOpen()) return
-      event.preventDefault()
-      event.stopPropagation()
-      hoveredButton = false
-      hoveredTooltip = false
-      focusedButton = false
-      hide()
-    }
+      if (event.key !== "Escape" || !isTooltipOpen()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      hoveredButton = false;
+      hoveredTooltip = false;
+      focusedButton = false;
+      hide();
+    };
 
     const initHidden = (): void => {
-      const tooltip = getTooltip()
-      if (tooltip && typeof tooltip.showPopover !== 'function') {
-        tooltip.hidden = true
+      const tooltip = getTooltip();
+      if (tooltip && typeof tooltip.showPopover !== "function") {
+        tooltip.hidden = true;
       }
-    }
+    };
 
-    syncInterestAttr()
-    initHidden()
-    button.addEventListener('mouseenter', onEnter)
-    button.addEventListener('mouseleave', onLeave)
-    button.addEventListener('focus', onFocus)
-    button.addEventListener('blur', onBlur)
-    window.addEventListener('keydown', onWindowKeydown, true)
+    syncInterestAttr();
+    initHidden();
+    button.addEventListener("mouseenter", onEnter);
+    button.addEventListener("mouseleave", onLeave);
+    button.addEventListener("focus", onFocus);
+    button.addEventListener("blur", onBlur);
+    window.addEventListener("keydown", onWindowKeydown, true);
 
     return {
       update(next: TooltipParams): void {
-        const wasActive = params.active
-        params = next
-        syncInterestAttr()
+        const wasActive = params.active;
+        params = next;
+        syncInterestAttr();
         if (!params.active && wasActive) {
-          hoveredButton = false
-          hoveredTooltip = false
-          focusedButton = false
-          hide()
+          hoveredButton = false;
+          hoveredTooltip = false;
+          focusedButton = false;
+          hide();
         } else if (params.active && !wasActive) {
-          initHidden()
+          initHidden();
         }
       },
       destroy(): void {
-        clearHideTimer()
-        unbindTooltipEvents()
-        button.removeEventListener('mouseenter', onEnter)
-        button.removeEventListener('mouseleave', onLeave)
-        button.removeEventListener('focus', onFocus)
-        button.removeEventListener('blur', onBlur)
-        window.removeEventListener('keydown', onWindowKeydown, true)
+        clearHideTimer();
+        unbindTooltipEvents();
+        button.removeEventListener("mouseenter", onEnter);
+        button.removeEventListener("mouseleave", onLeave);
+        button.removeEventListener("focus", onFocus);
+        button.removeEventListener("blur", onBlur);
+        window.removeEventListener("keydown", onWindowKeydown, true);
       },
-    }
+    };
   }
 </script>
 
@@ -337,7 +324,7 @@
       {@const count = memberCounts.get(group.name) ?? 0}
       {@const blocker = deleteBlocker(group, count)}
       {@const tooltipId = `${uid}-delete-tip-${index}`}
-      {@const anchorName = `--group-delete-${uid.replace(/[^a-zA-Z0-9_-]/g, '')}-${index}`}
+      {@const anchorName = `--group-delete-${uid.replace(/[^a-zA-Z0-9_-]/g, "")}-${index}`}
       <li class="group-row">
         <div class="group-info">
           <div class="group-name-line">
@@ -354,12 +341,12 @@
             class="secondary small danger-text"
             aria-label={`Delete the ${group.name} group`}
             aria-describedby={blocker ? tooltipId : undefined}
-            aria-disabled={blocker !== null || disabled ? 'true' : undefined}
+            aria-disabled={blocker !== null || disabled ? "true" : undefined}
             style:anchor-name={blocker ? anchorName : undefined}
             use:deleteTooltip={{ tooltipId, active: blocker !== null }}
             onclick={() => handleDeleteClick(group, blocker)}
           >
-            {busyWith('delete', group.name) ? 'Deleting…' : 'Delete'}
+            {busyWith("delete", group.name) ? "Deleting…" : "Delete"}
           </button>
           {#if blocker}
             <div
@@ -367,7 +354,7 @@
               role="tooltip"
               popover="hint"
               class="group-tooltip"
-              data-open={openTooltipId === tooltipId ? 'true' : undefined}
+              data-open={openTooltipId === tooltipId ? "true" : undefined}
               style:position-anchor={anchorName}
             >
               {blocker}
@@ -393,8 +380,8 @@
         placeholder="e.g. engineering"
         aria-describedby={`${uid}-rule`}
       />
-      <button type="submit" disabled={disabled}>
-        {busy?.kind === 'create' ? 'Creating…' : 'Create group'}
+      <button type="submit" {disabled}>
+        {busy?.kind === "create" ? "Creating…" : "Create group"}
       </button>
     </div>
     <p class="muted small group-rule" id={`${uid}-rule`}>
@@ -498,7 +485,7 @@
     }
   }
 
-  .group-tooltip[popover][data-open='true'] {
+  .group-tooltip[popover][data-open="true"] {
     display: block;
   }
 

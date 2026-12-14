@@ -1,30 +1,4 @@
-# authz-specific tests: mixed-complexity paths in a single relation.
-#
-# These schemas combine cheap and expensive resolution paths in one relation
-# so the generated check function has to sort branches cheap-first. Each test
-# targets a specific ordering site in the codegen:
-#
-#   - mixed_userset_patterns:        buildUsersetCheck     (UsersetPattern.IsComplex)
-#   - mixed_implied_complexity:      buildImpliedFunctionCalls (ComplexClosureRelations)
-#   - mixed_parent_complexity:       buildParentRelationBlocks (ParentRelations)
-#   - mixed_intersection_parts:     buildIntersectionGroups    (IntersectionGroupInfo.Parts)
-#   - transitive_implied_recursion: buildClosureComplexityIndex propagation
-#
-# The assertions verify correctness; the value of these schemas is that they
-# produce non-trivial sorts the existing official corpus never triggers.
-#
-# Test names are prefixed with "authz/" by the loader.
-
 tests:
-
-  # ---------------------------------------------------------------------------
-  # mixed_userset_patterns
-  # Pattern: viewer: [simple_group#member, recursive_group#admin]
-  # - simple_group.member is direct-only (cheap pattern: tuple JOIN)
-  # - recursive_group.admin is a recursive userset (complex pattern: function call)
-  # Exercises change A: buildUsersetCheck orders simple before complex so the OR
-  # short-circuits on the cheap JOIN before invoking check_permission_internal.
-  # ---------------------------------------------------------------------------
   - name: mixed_userset_patterns
     stages:
       - model: |
@@ -43,9 +17,6 @@ tests:
 
           type doc
             relations
-              # Source order places the complex (recursive) userset first; change A
-              # in buildUsersetCheck stable-sorts so the simple JOIN-resolvable
-              # pattern is emitted ahead of the function-call pattern in the OR.
               define viewer: [recursive_group#admin, simple_group#member]
         tuples:
           - user: user:alice
@@ -101,17 +72,6 @@ tests:
               relation: viewer
             expectation:
               - doc:2
-
-  # ---------------------------------------------------------------------------
-  # mixed_implied_complexity
-  # Pattern: viewer: cheap_grant or via_simple_userset or via_complex_userset
-  # The three implied sources have features of different cost classes:
-  #   - cheap_grant:           Direct only (SimpleClosureRelations - not in sort)
-  #   - via_simple_userset:    HasUserset, simple (ComplexClosureRelations, score 2)
-  #   - via_complex_userset:   HasComplexUsersetPatterns (ComplexClosureRelations, score 5)
-  # Exercises change B: buildImpliedFunctionCalls sorts the two complex closure
-  # entries so the simple one is invoked first in the OR chain.
-  # ---------------------------------------------------------------------------
   - name: mixed_implied_complexity
     stages:
       - model: |
@@ -194,17 +154,6 @@ tests:
               relation: viewer
             expectation:
               - doc:3
-
-  # ---------------------------------------------------------------------------
-  # mixed_parent_complexity
-  # Pattern: viewer: simple_role from owner or complex_role from owner
-  # Two parent TTUs sharing one linking relation, targeting two relations on
-  # the same parent type that differ in cost:
-  #   - org.simple_role:  [user]                       (score 0)
-  #   - org.complex_role: [user, org#complex_role]     (score 5, recursive userset)
-  # Exercises change C: buildParentRelationBlocks orders parents so the cheap
-  # TTU (resolves to a single tuple lookup) is tried before the recursive one.
-  # ---------------------------------------------------------------------------
   - name: mixed_parent_complexity
     stages:
       - model: |
@@ -224,14 +173,12 @@ tests:
               define complex_owner: [org]
               define viewer: [user] or complex_role from complex_owner or simple_role from simple_owner
         tuples:
-          # alice reaches doc:1 via simple_role on org -> simple_owner
           - user: user:alice
             relation: simple_role
             object: org:acme
           - user: org:acme
             relation: simple_owner
             object: doc:1
-          # bob reaches doc:2 via recursive complex_role on org -> complex_owner
           - user: user:bob
             relation: complex_role
             object: org:root
@@ -241,7 +188,6 @@ tests:
           - user: org:sub
             relation: complex_owner
             object: doc:2
-          # direct grant for the [user] leg
           - user: user:diana
             relation: viewer
             object: doc:1
@@ -270,17 +216,6 @@ tests:
               relation: viewer
               object: doc:2
             expectation: false
-
-  # ---------------------------------------------------------------------------
-  # mixed_intersection_parts
-  # Pattern: viewer: cheap_direct and via_simple_userset and via_recursive_userset
-  # An AND chain with three parts of escalating cost:
-  #   - cheap_direct:          IsSimple (inline EXISTS, score 1)
-  #   - via_simple_userset:    not IsSimple, HasUserset (score 2)
-  #   - via_recursive_userset: HasComplexUsersetPatterns (score 5)
-  # Exercises change D: buildIntersectionGroups sorts parts cheap-first so the
-  # AND short-circuits on the cheapest failing predicate.
-  # ---------------------------------------------------------------------------
   - name: mixed_intersection_parts
     stages:
       - model: |
@@ -332,20 +267,6 @@ tests:
               relation: viewer
               object: doc:1
             expectation: false
-
-  # ---------------------------------------------------------------------------
-  # transitive_implied_recursion
-  # Pattern: a is implied by b, b is implied by c, c wraps a recursive userset.
-  # The cheap path (`cheap_grant`) sits alongside the long implied chain
-  # leading to expensive recursion.
-  #
-  # Exercises the transitive propagation in buildClosureComplexityIndex: even
-  # though `outer` has only HasImplied (initial score 1), its closure walks
-  # through `mid` -> `inner` -> `via_recursive_userset` and reaches the
-  # recursive tier. After propagation `outer` should also score 5 so callers
-  # treat it as expensive when ordering OR chains and emit the recursive
-  # COST hint on its generated function.
-  # ---------------------------------------------------------------------------
   - name: transitive_implied_recursion
     stages:
       - model: |

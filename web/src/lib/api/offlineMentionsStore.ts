@@ -7,30 +7,19 @@ import {
 } from './offlineDb'
 import { WasmCrdtDocument } from './wasm'
 
-/** FR-SYNC-044: whom a stored copy's register tags. */
 interface MentionsRecord {
-  /** The document. */
   id: string
-  /** The members' ids, ascending. */
+
   members: string[]
-  /** For each member, when this device first saw them tagged (ISO time). */
+
   since: Record<string, string>
 }
 
-/**
- * The members a copy held in memory tags, with when this page first saw
- * each tagged, until the copy is written (FR-SYNC-044).
- */
 export interface TaggedMembers {
   members: string[]
   seen: Record<string, string>
 }
 
-/**
- * FR-SYNC-044: whom a copy in `stateCache` tags, while that copy waits to be
- * written; the write projects it. A copy read from the database, or one
- * whose members could not be read, has none and leaves its projection.
- */
 const mentionsCache = new Map<string, TaggedMembers>()
 
 onDeviceDataClear(() => {
@@ -70,18 +59,18 @@ export function clearMentionsCacheEntry(
   if (mentionsCache.get(id) === expected) mentionsCache.delete(id)
 }
 
-/** The members a copy's register tags, or null when they cannot be read. */
 export function membersOf(document: WasmCrdtDocument): string[] | null {
   try {
     const parsed: unknown = JSON.parse(document.mentions())
     if (!Array.isArray(parsed)) return null
-    return parsed.filter((member): member is string => typeof member === 'string')
+    return parsed.filter(
+      (member): member is string => typeof member === 'string',
+    )
   } catch {
     return null
   }
 }
 
-/** As `membersOf`, for an encoded state; needs the WASM module loaded. */
 export function membersOfState(state: Uint8Array): string[] | null {
   let document: WasmCrdtDocument | null = null
   try {
@@ -95,11 +84,6 @@ export function membersOfState(state: Uint8Array): string[] | null {
   }
 }
 
-/**
- * FR-SYNC-044: inside the transaction that stores a copy, make its record
- * in `mentions` the members it tags. A member already recorded keeps when
- * the device first saw them tagged; a document that tags nobody has none.
- */
 export function projectMentions(
   store: IDBObjectStore,
   id: string,
@@ -129,7 +113,6 @@ export function projectMentions(
   }
 }
 
-/** As `projectMentions` for a replaced copy; null, unknown, removes it. */
 export function replaceMentions(
   store: IDBObjectStore,
   id: string,
@@ -139,23 +122,15 @@ export function replaceMentions(
   else projectMentions(store, id, taggedMembers(members))
 }
 
-/** A document this device holds that tags a member (FR-SYNC-044). */
 export interface TaggingDocument {
   id: DocumentId
-  /** When this device first saw the member tagged in it (ISO time). */
+
   since: string
 }
 
-/**
- * FR-SYNC-044, FR-PROFILE-006: the documents whose copy on this device tags
- * `member`, most recently tagged first (then by id, descending). A copy
- * still waiting in memory to be written counts as it is now. Best-effort:
- * without the offline database only those in memory are found.
- */
 export async function readTaggingDocuments(
   member: string,
 ): Promise<TaggingDocument[]> {
-  // Read before the database: a copy written meanwhile is then still found.
   const inMemory = [...mentionsCache]
   const found = new Map<string, string>()
   if (typeof indexedDB !== 'undefined') {
@@ -175,9 +150,7 @@ export async function readTaggingDocuments(
         const since = record.since?.[member]
         if (typeof since === 'string') found.set(record.id, since)
       }
-    } catch {
-      // Offline storage is best-effort; the list is then what memory holds.
-    }
+    } catch {}
   }
   for (const [id, tagged] of inMemory) {
     if (!tagged.members.includes(member)) {

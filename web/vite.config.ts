@@ -19,12 +19,6 @@ import {
   stampServiceWorkerVersion,
 } from './src/lib/api/swAssets.ts'
 
-/**
- * Emits the list of hashed build assets so the service worker can precache
- * lazy chunks (for example the rich-text editor) before the user goes offline,
- * and stamps the matching build version into `dist/sw.js` so deploys trigger
- * service worker updates cleanly.
- */
 function offlineAssetManifest(buildVersion: string): Plugin {
   let outDir = 'dist'
   return {
@@ -49,13 +43,9 @@ function offlineAssetManifest(buildVersion: string): Plugin {
       try {
         const source = readFileSync(swPath, 'utf8')
         writeFileSync(swPath, stampServiceWorkerVersion(source, buildVersion))
-      } catch {
-        // Ignore if public/sw.js was not emitted into outDir.
-      }
+      } catch {}
     },
     transformIndexHtml(html) {
-      // Vite strips attributes from the rewritten entry script tag; keep
-      // `fetchpriority="high"` on the single critical entry module script.
       return html.replace(
         /<script type="module" crossorigin src="(\/assets\/index-[^"]+\.js)"><\/script>/,
         '<script type="module" crossorigin fetchpriority="high" src="$1"></script>',
@@ -64,12 +54,6 @@ function offlineAssetManifest(buildVersion: string): Plugin {
   }
 }
 
-/**
- * Emits pre-compressed Brotli (`.br`) and Gzip (`.gz`) sidecars beside
- * compressible files in `dist/` so Axum's `ServeDir` can serve them directly
- * with zero per-request compression cost (FR-API-010). Runs after
- * `offlineAssetManifest` so sidecars are never listed in `sw-assets.json`.
- */
 function precompressAssets(): Plugin {
   let outDir = 'dist'
   return {
@@ -114,10 +98,6 @@ function precompressAssets(): Plugin {
     },
   }
 }
-
-// These packages are only reached through lazy component imports. Listing them
-// up front stops Vite from discovering them mid-session, which would force a
-// full page reload ("new dependencies optimized") and drop editor state.
 const PREBUNDLED_DEPENDENCIES = [
   '@tanstack/svelte-table',
   '@tiptap/core',
@@ -152,11 +132,6 @@ const PREBUNDLED_DEPENDENCIES = [
   'yjs',
 ]
 
-/**
- * Dev-only proxy from `/__agent_otel/v1/*` to `PLANRS_AGENT_OTEL_URL` so the
- * browser can emit OTLP/HTTP JSON into `scripts/agent-env.sh`'s ephemeral
- * SQLite collector without CORS preflights (DR-0088).
- */
 function agentOtelProxy(otelUrl: string): Plugin {
   const targetBase = otelUrl.replace(/\/+$/, '')
   return {
@@ -185,9 +160,7 @@ function agentOtelProxy(otelUrl: string): Plugin {
               'content-type': req.headers['content-type'] ?? 'application/json',
             },
             body: new Uint8Array(body),
-          }).catch(() => {
-            // Never fail dev UI requests if the local telemetry sink stopped.
-          })
+          }).catch(() => {})
           res.statusCode = 200
           res.setHeader('content-type', 'application/json')
           res.end('{}')
@@ -197,12 +170,6 @@ function agentOtelProxy(otelUrl: string): Plugin {
   }
 }
 
-/**
- * Dev-only cookie and storage isolation for `scripts/agent-env.sh` previews on
- * `http://localhost:<port>/`. Rewrites the preview's per-port session cookie
- * name into Axum's `session` cookie on `/api` HTTP + WebSocket requests, and
- * sheds stale cookies/storage when a port is recycled by a new preview.
- */
 function agentPreviewIsolation(
   sessionCookieName: string | null,
   previewId: string | null,
@@ -230,8 +197,6 @@ function agentPreviewIsolation(
       }
 
       if (sessionCookieName) {
-        // Pre-middleware runs before Vite's proxyMiddleware so http-proxy sees
-        // the rewritten Cookie header directly on both HTTP and WS upgrades.
         server.middlewares.use('/api', (req, _res, next) => {
           rewriteIncoming(req.headers)
           next()
@@ -249,10 +214,6 @@ function agentPreviewIsolation(
       }
 
       if (!sessionCookieName || !previewId) return
-
-      // Post-hook runs after Vite's HMR ping and HTML fallback middlewares
-      // (which rewrite `/`, `/index.html`, and SPA routes to `/index.html`)
-      // and right before `indexHtmlMiddleware` serves the document.
       return () => {
         server.middlewares.use((req, res, next) => {
           const pathname = (req.url ?? '').split('?')[0]
@@ -292,8 +253,6 @@ function agentPreviewIsolation(
     },
   }
 }
-
-// https://vite.dev/config/
 export default defineConfig(({ command }) => {
   const buildVersion =
     command === 'build'
@@ -356,17 +315,11 @@ export default defineConfig(({ command }) => {
     },
     optimizeDeps: {
       include: PREBUNDLED_DEPENDENCIES,
-      // Keep MapLibre GL out of Vite's dep pre-bundler so its sibling worker
-      // (`maplibre-gl-worker.mjs`) stays resolvable in dev mode.
       exclude: ['maplibre-gl'],
     },
     server: {
-      // The session cookie is HttpOnly and SameSite=Lax, so keeping the
-      // browser on one origin and proxying to Axum avoids CORS entirely.
       host: 'localhost',
       port: 5173,
-      // Pre-transform the entry graph during startup so the first hot update
-      // does not have to compile the whole app on demand.
       warmup: {
         clientFiles: [
           './src/main.ts',
@@ -382,8 +335,6 @@ export default defineConfig(({ command }) => {
         ],
       },
       watch: {
-        // Generated and static output must not wake the dev server. Watching
-        // these directories causes slow, unrelated full reloads.
         ignored: [
           '**/storybook-static/**',
           '**/.svelte-check/**',
@@ -392,8 +343,6 @@ export default defineConfig(({ command }) => {
         ],
       },
       proxy: {
-        // The whole API lives under /api; the websocket upgrade endpoint is
-        // included so the browser keeps a single origin in development too.
         '/api': {
           target: process.env.PLANRS_API_TARGET ?? 'http://127.0.0.1:3000',
           ws: true,

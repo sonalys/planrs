@@ -94,7 +94,6 @@ function emptyOverlay(
 }
 
 describe('FlowTracePanel', () => {
-  // FR-AUTO-291
   it('renders a calm empty state when zero runs exist', () => {
     render(FlowTracePanel, {
       id: 'runs-empty',
@@ -110,8 +109,6 @@ describe('FlowTracePanel', () => {
     expect(screen.getByText('No runs recorded yet')).toBeInTheDocument()
     expect(screen.queryByRole('listbox', { name: 'Recent runs' })).toBeNull()
   })
-
-  // FR-AUTO-290, FR-AUTO-291
   it('renders the 3-pane Temporal waterfall, proportional timing bars, keyboard navigation, and Input/Output/Error detail with copy', async () => {
     const run1 = makeTrace({
       run_id: 'run-newer',
@@ -177,8 +174,6 @@ describe('FlowTracePanel', () => {
       onselectrun,
       onselectstep,
     })
-
-    // Pane 1: Recent runs listbox with aria-selected and keyboard navigation
     const runsListbox = screen.getByRole('listbox', { name: 'Recent runs' })
     const runOptions = within(runsListbox).getAllByRole('option')
     expect(runOptions).toHaveLength(2)
@@ -190,8 +185,6 @@ describe('FlowTracePanel', () => {
 
     await fireEvent.keyDown(runOptions[0], { key: 'ArrowDown' })
     expect(onselectrun).toHaveBeenCalledWith('run-older')
-
-    // Pane 2: Summary strip shows Truncated chip, stale-graph warning, and run-level error
     expect(screen.getByText('Truncated')).toBeInTheDocument()
     expect(
       screen.getByText(/Graph changed since this run/i),
@@ -199,8 +192,6 @@ describe('FlowTracePanel', () => {
     expect(container.querySelector('.trace-notice.bad')?.textContent).toContain(
       'division by zero',
     )
-
-    // Waterfall bars carry proportional left & width styling
     const stepList = screen.getByRole('listbox', { name: 'Execution steps' })
     const stepRows = within(stepList).getAllByRole('option')
     expect(stepRows).toHaveLength(2)
@@ -210,12 +201,8 @@ describe('FlowTracePanel', () => {
     expect(errorBar).toHaveClass('is-error')
     expect(errorBar?.style.left).toContain('10%')
     expect(errorBar?.style.width).toContain('90%')
-
-    // Keyboard ArrowUp selects previous step
     await fireEvent.keyDown(stepRows[1], { key: 'ArrowUp' })
     expect(onselectstep).toHaveBeenCalledWith(run1.steps[0] as TraceStep)
-
-    // Pane 3: Step Detail shows missing-block warning, error message, per-gate Inputs + Copy, empty Outputs
     const detailPane = screen.getByRole('region', { name: 'Step details' })
     expect(detailPane).toHaveTextContent(
       'This block is no longer on the current canvas.',
@@ -231,8 +218,6 @@ describe('FlowTracePanel', () => {
     await fireEvent.click(copyDenBtn)
     expect(writeText).toHaveBeenCalledWith('0')
     expect(copyDenBtn).toHaveTextContent('Copied')
-
-    // Switching to run2 & step 2 shows per-gate input and output values
     await rerender({
       id: 'runs-active',
       traces: [run1, run2],
@@ -248,12 +233,10 @@ describe('FlowTracePanel', () => {
     expect(detailPane.textContent).toContain('"  Ready  "')
     expect(detailPane.textContent).toContain('"Ready"')
   })
-
-  // FR-AUTO-291, NFR-AUTO-003
   it('handles rejected clipboard copy, zero-duration axis/offset formatting, already_ran tag dedup, and out-of-range started_at safely', async () => {
     const zeroRun = makeTrace({
       run_id: 'run-zero',
-      started_at: 9e18, // out-of-range Date ms must never throw RangeError
+      started_at: 9e18,
       duration_us: 0,
       steps: [
         {
@@ -289,14 +272,10 @@ describe('FlowTracePanel', () => {
       onselectrun: vi.fn(),
       onselectstep: vi.fn(),
     })
-
-    // Zero-duration run collapses axis ticks to a single `0 µs` tick (no duplicate ticks)
-    const ticks = [...container.querySelectorAll('.trace-axis-tick')].map((el) =>
-      el.textContent?.trim(),
+    const ticks = [...container.querySelectorAll('.trace-axis-tick')].map(
+      (el) => el.textContent?.trim(),
     )
     expect(ticks).toEqual(['0 µs'])
-
-    // Step Detail uses `+0 µs` offset, muted `already ran` without duplicate `skipped` pill
     const detailPane = screen.getByRole('region', { name: 'Step details' })
     expect(detailPane).toHaveTextContent('+0 µs')
     const tags = [...detailPane.querySelectorAll('.trace-tag')].map((el) => ({
@@ -304,8 +283,6 @@ describe('FlowTracePanel', () => {
       variant: el.getAttribute('data-variant'),
     }))
     expect(tags).toEqual([{ text: 'already ran', variant: 'muted' }])
-
-    // Rejected clipboard write must NOT display "Copied"; announces copy failure
     const copyBtn = within(detailPane).getByRole('button', {
       name: 'Copy ok',
     })
@@ -317,8 +294,6 @@ describe('FlowTracePanel', () => {
       'Copy failed for ok',
     )
   })
-
-  // FR-AUTO-296
   it('omits boolean True/False chips, displays < 1 µs on server zero-duration steps, and maps step inputs/outputs to exact flow editor gates', () => {
     const values: ExpressionValues = { variables: [], values: [], columns: [] }
     let g = createEmptyFlowGraph('gate-trace', 'rules')
@@ -413,16 +388,11 @@ describe('FlowTracePanel', () => {
       onselectrun: vi.fn(),
       onselectstep: vi.fn(),
     })
-
-    // No random `true` chip on condition timeline row.
     const stepRows = within(
       screen.getByRole('listbox', { name: 'Execution steps' }),
     ).getAllByRole('option')
     expect(stepRows[1].querySelector('.trace-tag')).toBeNull()
-    // Server zero-duration step shows `< 1 µs`.
     expect(stepRows[0]).toHaveTextContent('< 1 µs')
-
-    // Round step Detail shows exact canvas gate names (`When`, `Left` -> `Then`, `Result`), NOT `"Multiply": 135`.
     const detailPane = screen.getByRole('region', { name: 'Step details' })
     const gateNames = [...detailPane.querySelectorAll('.trace-gate-name')].map(
       (el) => el.textContent?.trim(),
@@ -431,8 +401,6 @@ describe('FlowTracePanel', () => {
     expect(detailPane.textContent).not.toContain('"Multiply"')
     expect(detailPane).toHaveTextContent('135')
   })
-
-  // FR-AUTO-299
   it('indents nested Map List inner sub-steps with branch cues and selects them cleanly', async () => {
     const values: ExpressionValues = { variables: [], values: [], columns: [] }
     let g = createEmptyFlowGraph('nested-steps', 'rules')
@@ -444,7 +412,11 @@ describe('FlowTracePanel', () => {
     if (!startNode || !endNode) throw new Error('expected loop anchors')
     const upper = addNode(g, 'string_op', {
       parentLoopId: mapStep.nodeId,
-      transformConfig: { kind: 'string_op', op: 'upper', input: { kind: 'empty' } },
+      transformConfig: {
+        kind: 'string_op',
+        op: 'upper',
+        input: { kind: 'empty' },
+      },
       values,
     })
     if (!upper) throw new Error('expected upper')
@@ -543,8 +515,6 @@ describe('FlowTracePanel', () => {
     await fireEvent.click(rows[3])
     expect(onselectstep).toHaveBeenCalledWith(trace.steps[3])
   })
-
-  // FR-AUTO-306: server-executed poll deadline runs display `Poll deadline` in the trace list and summary.
   it('labels poll_deadline runs as Poll deadline in recent runs and header summary', () => {
     const trace: AutomationTrace = {
       v: 1,

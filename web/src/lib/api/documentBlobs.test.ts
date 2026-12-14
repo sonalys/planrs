@@ -4,13 +4,6 @@ import { documentId, newSectionId } from '@/lib/models/ids'
 import type { Snapshot } from '@/lib/models/types'
 import { snapshotBlobIds } from './documentBlobs'
 
-/*
- * Requirements: every valid blob id referenced by a document snapshot (image
- * blocks, link block thumbnails, URL properties, table URL cells, and canvas
- * image/link objects) is extracted once for offline sync reconciliation
- * (FR-IMAGE-063).
- */
-
 function emptySnapshot(overrides: Partial<Snapshot> = {}): Snapshot {
   return {
     shape: null,
@@ -21,7 +14,6 @@ function emptySnapshot(overrides: Partial<Snapshot> = {}): Snapshot {
 }
 
 describe('snapshotBlobIds', () => {
-  // FR-IMAGE-063, FR-FILE-015
   it('extracts unique valid blob ids from blocks, properties, table cells, and canvas objects', () => {
     const imgBlob = documentId('0190a000-0000-7000-8000-00000000e001')
     const fileBlob = documentId('0190a000-0000-7000-8000-00000000e009')
@@ -36,9 +28,7 @@ describe('snapshotBlobIds', () => {
     const pageSnapshot = emptySnapshot({
       blocks: [
         { id: newSectionId(), type: 'image', image: { blob: imgBlob } },
-        // Duplicate blob id is returned once.
         { id: newSectionId(), type: 'image', image: { blob: imgBlob } },
-        // Malformed blob id is ignored.
         {
           id: newSectionId(),
           type: 'image',
@@ -54,7 +44,6 @@ describe('snapshotBlobIds', () => {
             size: 1024,
           },
         },
-        // Duplicate file blob and malformed file blob are deduplicated/ignored.
         {
           id: newSectionId(),
           type: 'file',
@@ -150,9 +139,6 @@ describe('snapshotBlobIds', () => {
         ],
       },
     })
-
-    // FR-IMAGE-063, FR-CANVAS-237: canvas image and link preview blobs live
-    // inside the page snapshot's `inside` map rather than object documents.
     expect(snapshotBlobIds(pageSnapshot)).toEqual([
       imgBlob,
       fileBlob,

@@ -1,21 +1,3 @@
-//! The expression format's two JSON shapes (DR-0074 decisions 1, 7, 8):
-//!
-//! - the **tree**, as the fixtures' `.tree.json` hold it:
-//!   `{ "code": [ … ] }` or `{ "template": [ … ] }`, each item
-//!   `{ "text": "…" }`, `{ "code": [ … ] }`, or a node as its element's
-//!   name holding its attributes (`{ "value": { "doc": "…", "property":
-//!   "…" } }`), the shape decision 8 stores a target in;
-//! - the field's **`ProseMirror` JSON**, with the format's names: a `doc`
-//!   holding one `paragraph` (code) or one `template`, a node's `attrs`
-//!   each attribute its element lists (`null` when it holds none), a
-//!   `code` holding its content. Its positions are the document's
-//!   (decision 3).
-//!
-//! Both read what they write, and read a node's attributes as the XML
-//! reader does; read from the field's JSON, a document is canonicalized
-//! (decision 7). Each reader walks a fixed shape, so no nesting of the
-//! JSON drives it deeper.
-
 use serde_json::{Map, Value};
 
 use super::MAX_INPUT_BYTES;
@@ -23,9 +5,6 @@ use super::tree::{
     Expression, ItemNode, Part, Piece, ValueNode, canonical_parts, canonical_pieces, id_node,
     item_attrs, item_node, listed_attrs, value_attrs, value_node,
 };
-
-/// JSON that is not an expression of the shape read: not that shape, or a
-/// node whose attributes are not version 1's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JsonError;
 
@@ -37,8 +16,6 @@ fn attrs_object(attrs: &[(&str, &str)]) -> Value {
             .collect(),
     )
 }
-
-/// One node of `kind`, `{ "<kind>": <body> }`.
 fn tagged(kind: &str, body: Value) -> Value {
     let mut object = Map::new();
     object.insert(kind.to_owned(), body);
@@ -60,8 +37,6 @@ fn tree_pieces(pieces: &[Piece]) -> Value {
             .collect(),
     )
 }
-
-/// The tree's JSON of a document, as it is (not canonicalized).
 #[must_use]
 pub fn to_tree_json(expression: &Expression) -> Value {
     match expression {
@@ -82,8 +57,6 @@ pub fn to_tree_json(expression: &Expression) -> Value {
         ),
     }
 }
-
-/// The one key of `{ "<kind>": <body> }`, and its body.
 fn untag(value: &Value) -> Result<(&str, &Value), JsonError> {
     let object = value.as_object().ok_or(JsonError)?;
     let mut entries = object.iter();
@@ -92,9 +65,6 @@ fn untag(value: &Value) -> Result<(&str, &Value), JsonError> {
         _ => Err(JsonError),
     }
 }
-
-/// Attributes of an object of strings; `null` ones left out when
-/// `nulls` (the field's JSON lists every attribute).
 fn attrs_of(value: &Value, nulls: bool) -> Result<Vec<(&str, &str)>, JsonError> {
     let object = match value {
         Value::Object(object) => object,
@@ -111,8 +81,6 @@ fn attrs_of(value: &Value, nulls: bool) -> Result<Vec<(&str, &str)>, JsonError> 
     }
     Ok(attrs)
 }
-
-/// A node of its element's name and attributes, read as XML reads one.
 fn node(kind: &str, attrs: &[(&str, &str)]) -> Result<Piece, JsonError> {
     match kind {
         "value" => value_node(attrs).map(Piece::Value),
@@ -137,13 +105,6 @@ fn pieces_of_tree(items: &Value) -> Result<Vec<Piece>, JsonError> {
     }
     Ok(pieces)
 }
-
-/// A document of the tree's JSON, as it is (not canonicalized).
-///
-/// # Errors
-///
-/// [`JsonError`] when it is not the tree's shape or a node's attributes
-/// are not version 1's.
 pub fn from_tree_json(json: &Value) -> Result<Expression, JsonError> {
     let (kind, body) = untag(json)?;
     match kind {
@@ -169,10 +130,6 @@ pub fn from_tree_json(json: &Value) -> Result<Expression, JsonError> {
         _ => Err(JsonError),
     }
 }
-
-// ------------------------------------------------------ ProseMirror JSON
-
-/// A node of the field's JSON: `{ "type": …, "attrs": …, "content": … }`.
 fn pm_node(kind: &str, attrs: Option<Value>, content: Vec<Value>) -> Value {
     let mut object = Map::new();
     object.insert("type".into(), Value::from(kind));
@@ -184,9 +141,6 @@ fn pm_node(kind: &str, attrs: Option<Value>, content: Vec<Value>) -> Value {
     }
     Value::Object(object)
 }
-
-/// A leaf's `attrs`: every attribute its element lists, `null` when it
-/// holds none.
 fn pm_attrs(kind: &str, attrs: &[(&str, &str)]) -> Value {
     let listed = listed_attrs(kind).unwrap_or(&[]);
     Value::Object(
@@ -247,8 +201,6 @@ fn pm_pieces(pieces: &[Piece]) -> Vec<Value> {
         })
         .collect()
 }
-
-/// The field's `ProseMirror` JSON of a document, in its canonical form.
 #[must_use]
 pub fn to_pm_json(expression: &Expression) -> Value {
     let block = match expression.canonical() {
@@ -269,8 +221,6 @@ pub fn to_pm_json(expression: &Expression) -> Value {
     };
     pm_node("doc", None, vec![block])
 }
-
-/// A node's `type`, and its object.
 fn pm_type(value: &Value) -> Result<(&str, &Map<String, Value>), JsonError> {
     let object = value.as_object().ok_or(JsonError)?;
     let kind = object
@@ -279,8 +229,6 @@ fn pm_type(value: &Value) -> Result<(&str, &Map<String, Value>), JsonError> {
         .ok_or(JsonError)?;
     Ok((kind, object))
 }
-
-/// A node's `content`: none when it is missing or `null`.
 fn pm_content(object: &Map<String, Value>) -> Result<&[Value], JsonError> {
     match object.get("content") {
         None | Some(Value::Null) => Ok(&[]),
@@ -288,8 +236,6 @@ fn pm_content(object: &Map<String, Value>) -> Result<&[Value], JsonError> {
         Some(_) => Err(JsonError),
     }
 }
-
-/// A text node's text: a text holds no marks in the field.
 fn pm_text_of(object: &Map<String, Value>) -> Result<&str, JsonError> {
     match object.get("marks") {
         None | Some(Value::Null) => {}
@@ -298,8 +244,6 @@ fn pm_text_of(object: &Map<String, Value>) -> Result<&str, JsonError> {
     }
     object.get("text").and_then(Value::as_str).ok_or(JsonError)
 }
-
-/// An inline node of the field's JSON that is no `code`.
 fn pm_leaf(kind: &str, object: &Map<String, Value>) -> Result<Piece, JsonError> {
     if kind == "text" {
         return Ok(Piece::Text(pm_text_of(object)?.to_owned()));
@@ -323,28 +267,11 @@ fn pm_code(items: &[Value]) -> Result<Vec<Piece>, JsonError> {
         })
         .collect()
 }
-
-/// Why the field's `ProseMirror` JSON text is not read as a document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PmError {
-    /// Longer than [`MAX_INPUT_BYTES`]: refused before it is parsed, as
-    /// the XML reader refuses (DR-0074 decision 2).
     TooLarge,
-    /// Not JSON, nested deeper than JSON the crate reads, not the field's
-    /// shape, or a node whose attributes are not version 1's.
     Malformed,
 }
-
-/// A document of the field's `ProseMirror` JSON text, in its canonical
-/// form (decision 7): a `doc` holding one `paragraph` (or none, the empty
-/// expression) or one `template`. Text past [`MAX_INPUT_BYTES`] is refused
-/// before anything of it is read, and its nesting is bounded before it is
-/// parsed, as rich text's is.
-///
-/// # Errors
-///
-/// [`PmError::TooLarge`] past the limit; [`PmError::Malformed`] when it is
-/// not the field's shape, or a node's attributes are not version 1's.
 pub fn from_pm_json(json: &str) -> Result<Expression, PmError> {
     if json.len() > MAX_INPUT_BYTES {
         return Err(PmError::TooLarge);
@@ -352,8 +279,6 @@ pub fn from_pm_json(json: &str) -> Result<Expression, PmError> {
     let value = crate::json::read(json).map_err(|_| PmError::Malformed)?;
     from_pm_value(&value).map_err(|JsonError| PmError::Malformed)
 }
-
-/// [`from_pm_json`] of JSON already parsed, which bounded its text.
 fn from_pm_value(json: &Value) -> Result<Expression, JsonError> {
     let (kind, doc) = pm_type(json)?;
     if kind != "doc" {

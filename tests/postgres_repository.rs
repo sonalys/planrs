@@ -1,14 +1,3 @@
-//! The PostgreSQL repository against a real database: the storage and
-//! retention rules of DR-0006 that the in-memory fakes cannot prove
-//! (row locking, compaction, purge, sessions, connection settings).
-//!
-//! Skipped unless `PLANRS_TEST_DATABASE_URL` points at a PostgreSQL database
-//! the suite may fill. Each test migrates a schema of its own and drops it at
-//! the end, so the suite can be re-run and its tests can run side by side.
-//!
-//! Consolidated into a single integration test binary so `planrs`, `sqlx`, and
-//! `wasmtime` link once instead of once per file.
-
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

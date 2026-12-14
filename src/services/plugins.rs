@@ -1,16 +1,3 @@
-//! The server's WebAssembly plugins (DR-0072, `plugins.spec.md`): the
-//! indexes an administrator trusts, the store, inspecting and installing a
-//! plugin, changing and removing an installation, loading every enabled one
-//! when the server starts, the catalog automations read, and calling a
-//! function.
-//!
-//! The sandbox, signatures, secrets, and the network guard live in
-//! `planrs-plugins`; what is kept lives behind [`PluginRepository`]. This
-//! module decides what an administrator may save, when an installation is
-//! loaded or turned off, and what its log says. The endpoints
-//! (`controller::plugins`) only translate HTTP to the calls and the views
-//! here.
-
 pub mod background;
 mod dto;
 mod store;
@@ -53,21 +40,11 @@ use crate::ports::{
         DisabledReason, Installation, NewLogLine, PluginRepository, StorageChange, StoredLoadError,
     },
 };
-
-/// The target every plugin log line is also traced under (DR-0072).
 pub const LOG_TARGET: &str = "planrs::plugin";
-/// How many installations load at once when the server starts
-/// (`NFR-PLUGIN-002`).
 pub const LOAD_CONCURRENCY: usize = 4;
-/// The most log lines one page gives (`FR-PLUGIN-064`).
 pub const MAX_LOG_PAGE: usize = 500;
-/// The longest installation display name (`FR-PLUGIN-101`, `DR-0095`).
 pub const MAX_NAME_CHARS: usize = 80;
-/// The largest plugin file downloaded.
 pub const MAX_PLUGIN_BYTES: usize = 32 * 1024 * 1024;
-
-/// Why an installation did not load: its own fault, which turns it off, or
-/// the store's, which does not.
 enum LoadFailure {
     Load(LoadError),
     Storage(RepositoryError),
@@ -78,8 +55,6 @@ impl From<RepositoryError> for LoadFailure {
         Self::Storage(error)
     }
 }
-
-/// The plugins of this server.
 pub struct Plugins {
     runtime: Runtime,
     repository: Arc<dyn PluginRepository>,
@@ -87,12 +62,8 @@ pub struct Plugins {
     secret_key: Option<SecretKey>,
     file_indexes: bool,
     publish_catalog: bool,
-    /// The catalog read last ([`Plugins::refresh_catalog`]).
     catalog: RwLock<Arc<PluginCatalog>>,
-    /// The installations loaded on this server, by id; each knows its
-    /// revision (`FR-PLUGIN-024`).
     loaded: RwLock<HashMap<Uuid, Arc<Loaded>>>,
-    /// Wakes the background supervisor immediately when installations change.
     background_notify: Arc<tokio::sync::Notify>,
 }
 
@@ -107,10 +78,6 @@ impl std::fmt::Debug for Plugins {
 }
 
 impl Plugins {
-    /// Starts the sandbox. `transport` sends every download and every
-    /// plugin request (the guarded client in production); `secret_key`
-    /// encrypts secrets (`FR-PLUGIN-032`); `file_indexes` allows `file:`
-    /// indexes (`FR-PLUGIN-003`).
     pub fn new(
         repository: Arc<dyn PluginRepository>,
         transport: Arc<dyn Transport>,
@@ -145,9 +112,6 @@ impl Plugins {
     pub(crate) fn transport(&self) -> &Arc<dyn Transport> {
         &self.transport
     }
-
-    /// Returns the already-loaded component at `installation.revision`, or
-    /// loads it now (turning the installation off on `LoadError`).
     pub(crate) async fn ensure_loaded(
         &self,
         installation: &Installation,
@@ -178,27 +142,14 @@ impl Plugins {
             )),
         }
     }
-
-    /// Whether [`Plugins::refresh_catalog`] makes the catalog the one every
-    /// automation reads (on by default). Tests that run side by side turn
-    /// it off, since that catalog is the process's.
     #[must_use]
     pub fn publishing_catalog(mut self, publish: bool) -> Self {
         self.publish_catalog = publish;
         self
     }
-
-    /// Whether secrets can be saved.
     pub fn has_secret_key(&self) -> bool {
         self.secret_key.is_some()
     }
-
-    // Loading (FR-PLUGIN-020–024).
-
-    /// Loads every enabled installation, a few at a time, each within the
-    /// runtime's limit, turning off each that fails (`FR-PLUGIN-020`,
-    /// `FR-PLUGIN-021`, `NFR-PLUGIN-002`). Never fails: a store that cannot
-    /// list them loads none.
     pub async fn load_all(&self) -> LoadSummary {
         let installations = match self.repository.list_installations().await {
             Ok(installations) => installations,
@@ -217,8 +168,6 @@ impl Plugins {
                 .filter(|installation| installation.enabled),
         )
         .map(|installation| {
-            // A panic while turning one off, or writing its log, stops
-            // neither the others nor the server (`FR-PLUGIN-021`).
             AssertUnwindSafe(self.load_or_turn_off(installation))
                 .catch_unwind()
                 .map(|loaded| {
@@ -243,10 +192,6 @@ impl Plugins {
             failed: results.len() - loaded,
         }
     }
-
-    /// The catalog of the enabled installations, from what the store keeps
-    /// of their functions and granted background triggers (`FR-PLUGIN-070`,
-    /// `FR-PLUGIN-092`, `FR-PLUGIN-097`, `DR-0095`).
     pub async fn catalog_from_db(&self) -> Result<PluginCatalog, PluginError> {
         let installations = self.repository.list_installations().await?;
         Ok(PluginCatalog {
@@ -267,9 +212,6 @@ impl Plugins {
                 .collect(),
         })
     }
-
-    /// [`Plugins::catalog_from_db`], kept as [`Plugins::catalog`] and made
-    /// the catalog every automation on this server reads (DR-0073).
     pub async fn refresh_catalog(&self) -> Result<PluginCatalog, PluginError> {
         let catalog = self.catalog_from_db().await?;
         *self.catalog.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(catalog.clone());
@@ -278,14 +220,9 @@ impl Plugins {
         }
         Ok(catalog)
     }
-
-    /// The catalog read last by [`Plugins::refresh_catalog`]; empty before.
     pub fn catalog(&self) -> Arc<PluginCatalog> {
         Arc::clone(&self.catalog.read().unwrap_or_else(PoisonError::into_inner))
     }
-
-    /// Loads `installation` and keeps it, or turns it off with why; true
-    /// when it loaded.
     async fn load_or_turn_off(&self, installation: &Installation) -> bool {
         match self.load(installation).await {
             Ok(_) => {
@@ -313,10 +250,6 @@ impl Plugins {
             }
         }
     }
-
-    /// Loads `installation` as it is kept, and keeps it loaded. A panic
-    /// while loading fails this load only, as the `start` step when the
-    /// runtime did not name its own (`FR-PLUGIN-021`).
     async fn load(&self, installation: &Installation) -> Result<Arc<Loaded>, LoadFailure> {
         AssertUnwindSafe(self.load_kept(installation))
             .catch_unwind()
@@ -379,12 +312,6 @@ impl Plugins {
             .insert(installation.id, loaded.clone());
         Ok(loaded)
     }
-
-    /// Turns `installation` off after it failed to load, keeping the step
-    /// and the reason (secrets already replaced) and writing them to its
-    /// log (`FR-PLUGIN-021`). Only while it is still at the revision that
-    /// failed: a newer one saved meanwhile is left as it is. True when it
-    /// was turned off.
     async fn turn_off_failed(&self, installation: &Installation, error: &LoadError) -> bool {
         self.forget_up_to(installation.id, installation.revision);
         let stored = StoredLoadError {
@@ -429,8 +356,6 @@ impl Plugins {
         self.host_line(installation, LogLevel::Error, message).await;
         turned_off
     }
-
-    /// The loaded installation `id` at `revision`, if this server has it.
     fn current(&self, id: Uuid, revision: i64) -> Option<Arc<Loaded>> {
         self.loaded
             .read()
@@ -446,9 +371,6 @@ impl Plugins {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id);
     }
-
-    /// Forgets the installation `id` when this server has it loaded at
-    /// `revision` or an older one, keeping a newer one.
     fn forget_up_to(&self, id: Uuid, revision: i64) {
         let mut loaded = self.loaded.write().unwrap_or_else(PoisonError::into_inner);
         if loaded
@@ -458,9 +380,6 @@ impl Plugins {
             loaded.remove(&id);
         }
     }
-
-    /// Writes one line of the server's about `installation` to its log,
-    /// and traces it.
     async fn host_line(&self, installation: &Installation, level: LogLevel, message: String) {
         let line = NewLogLine {
             level,
@@ -473,9 +392,6 @@ impl Plugins {
         self.append(installation.id, &installation.name, &[line])
             .await;
     }
-
-    /// Appends `lines` to the log of `id` and traces them; a failure to
-    /// write is traced, never the caller's.
     async fn append(&self, id: Uuid, plugin_name: &str, lines: &[NewLogLine]) {
         for line in lines {
             trace_line(id, plugin_name, line);
@@ -490,16 +406,6 @@ impl Plugins {
             );
         }
     }
-
-    // Calls (FR-PLUGIN-024, FR-PLUGIN-050–061, DR-0095).
-
-    /// Calls `<installation_id>.function(args)`: reads the installation's
-    /// revision and state first, loads a newer revision, refuses one that is
-    /// off (`FR-PLUGIN-024`), gives the call its store, keeps the call's
-    /// writes only when it succeeds (`FR-PLUGIN-057`), and writes its log
-    /// lines and one line of the server's about it (`FR-PLUGIN-060`). Never
-    /// fails the server (`NFR-PLUGIN-001`): every failure is the answer's,
-    /// with its secrets replaced (`FR-PLUGIN-034`).
     pub async fn call(
         &self,
         installation_id: Uuid,
@@ -511,9 +417,6 @@ impl Plugins {
             .await
             .0
     }
-
-    /// [`Self::call`], also returning the measured execution duration for
-    /// automation execution trace waterfalls (`DR-0096`, `FR-AUTO-289`).
     pub async fn call_timed(
         &self,
         installation_id: Uuid,
@@ -668,8 +571,6 @@ impl Plugins {
         (answer, outcome.duration)
     }
 }
-
-/// Traces a log line under [`LOG_TARGET`].
 fn trace_line(installation_id: Uuid, plugin_name: &str, line: &NewLogLine) {
     let source = match line.source {
         LogSource::Plugin => "plugin",

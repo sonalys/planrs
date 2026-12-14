@@ -7,12 +7,6 @@ import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
 import { newCanvasObjectId } from '@/lib/models/ids'
 import CanvasChecklistEmbed from './CanvasChecklistEmbed.svelte'
 
-/*
- * Requirements: a checklist object is the page's checklist, to which a
- * writer adds entries in place (FR-CANVAS-182); a viewer who cannot change
- * it adds nothing (FR-CANVAS-188).
- */
-
 vi.mock('@/lib/app/canvas/canvas.svelte', () => ({
   canvasBlockObjects: () => [],
   saveCanvasBlock: async () => true,
@@ -41,7 +35,6 @@ function context(
 }
 
 beforeEach(() => {
-  // A page whose shape holds checklists, as every new page's does.
   pageDocumentState.snapshot = {
     shape: { sections: { checklist: 'array' } },
     sections: {},
@@ -52,22 +45,17 @@ beforeEach(() => {
 })
 
 describe('checklist object', () => {
-  // FR-CANVAS-182
   it('opens a new entry of this object for a writer', async () => {
     const user = userEvent.setup()
     render(CanvasChecklistEmbed, { props: { ctx: context() } })
     const region = screen.getByRole('region', { name: 'Checklist' })
-    // The checklist modules find the list by the object's id (DR-0057).
     expect(region.dataset.pageSection).toBe(OBJECT)
 
     await user.click(screen.getByRole('button', { name: /Add entry/ }))
 
     expect(checklistEntriesState.checklistDraft?.sectionId).toBe(OBJECT)
-    // The open row takes the place of the button.
     expect(screen.queryByRole('button', { name: /Add entry/ })).toBeNull()
   })
-
-  // FR-CANVAS-188
   it('offers a viewer who cannot change it nothing to add', () => {
     render(CanvasChecklistEmbed, {
       props: { ctx: context({ canWrite: false, inView: true }) },

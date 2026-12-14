@@ -55,7 +55,6 @@ fn names_and_fields_have_their_types() {
     assert_eq!(clean("dates.first()"), Type::Time);
     assert_eq!(clean("progress + 1"), Type::Integer);
     assert_eq!(clean("progress + score"), Type::Float);
-    // Rhai divides whole numbers as whole numbers.
     assert_eq!(clean("progress / 2"), Type::Integer);
     assert_eq!(clean("score / 2"), Type::Float);
     assert_eq!(clean("-progress"), Type::Integer);
@@ -163,7 +162,6 @@ fn a_call_nothing_fits_is_an_error_on_the_call() {
         only("due == status", None).message,
         "‘==’ takes anything, the same type; got a time, text"
     );
-    // The checker still knows what the call gives.
     let found = checked("contains(1, \"a\") && true");
     assert_eq!(found.ty, Type::Boolean);
     assert_eq!(found.diagnostics.len(), 1);
@@ -235,7 +233,6 @@ fn a_function_the_catalog_lacks_is_rhais_own_or_none() {
             "‘len’ is Rhai's own: it is not type-checked"
         )]
     );
-    // A catalog function with the wrong number of arguments.
     assert_eq!(
         only("\"Ticket at \" + time.date()", None),
         error(
@@ -247,15 +244,9 @@ fn a_function_the_catalog_lacks_is_rhais_own_or_none() {
         )
     );
 }
-
-/// A chip of the same document with its ids in `property`'s place.
 fn chip(at: &str) -> String {
     format!("v_0190a000_0000_7000_8000_00000000d0c1_{at}")
 }
-
-// FR-AUTO-112, FR-AUTO-113 (DR-0070): a chip has the type the documents
-// give its ids; one they no longer hold is a missing value; `old(…)`
-// takes a chip and gives its type; a column chip is a row's field.
 #[test]
 fn values_are_typed_from_the_document() {
     let column = "v_col_0190a000_0000_7000_8000_00000000c011";
@@ -299,8 +290,6 @@ fn values_are_typed_from_the_document() {
         check(STATUS_CHIP, &env, Some(&Type::Integer)).diagnostics[0].message,
         "This gives text; a whole number is needed"
     );
-    // Missing: a chip the documents do not hold, and a column a row
-    // does not have.
     let gone = chip("prop_0190a000_0000_7000_8000_00000000ffff");
     let found = check(&format!("{gone} == \"a\""), &env, None);
     assert_eq!(found.diagnostics, [error(0, gone.len(), MISSING)]);
@@ -311,12 +300,10 @@ fn values_are_typed_from_the_document() {
         check(&expression, &env, None).diagnostics,
         [error(from, to, MISSING)]
     );
-    // A name of the prefix that is no chip is no value.
     assert_eq!(
         check("v_status", &env, None).diagnostics[0].message,
         "‘v_status’ is not a value of this automation"
     );
-    // `old(…)` takes a chip, by itself.
     let pick = "old( takes a value picked with #";
     for (expression, part) in [
         ("old(status)".to_owned(), "status"),
@@ -342,15 +329,11 @@ fn values_are_typed_from_the_document() {
             "old( takes a value picked with #, written by itself, not after a ‘.’"
         )]
     );
-    // A function's parameter is never named as a chip, told without
-    // its ids.
     let shadow = format!("tags.map(|{STATUS_CHIP}| 1)");
     assert_eq!(
         check(&shadow, &env, None).diagnostics[0].message,
         "A value picked with # is no name: call the item something else"
     );
-    // `old` given a chip with anything around it, as the scanner reads
-    // no chip there; given nothing, or more; given a missing chip.
     for expression in [
         format!("old( {STATUS_CHIP} )"),
         format!("old ({STATUS_CHIP})"),
@@ -374,15 +357,12 @@ fn values_are_typed_from_the_document() {
         check(&expression, &env, None).diagnostics,
         [error(4, 4 + gone.len(), MISSING)]
     );
-    // A chip of another document, typed as the documents give it.
     let elsewhere = "v_0190a000_0000_7000_8000_0000000d0c22_blk_\
                      0190a000_0000_7000_8000_0000000b10c9_f_checked";
     let mut other = env.clone();
     other.insert(elsewhere.to_owned(), Type::Boolean);
     let found = check(&format!("{elsewhere} && !old({elsewhere})"), &other, None);
     assert_eq!((found.ty, found.diagnostics), (Type::Boolean, Vec::new()));
-    // A chip where a name is: a key, a function, a field of no row; told
-    // without its ids.
     for (expression, part, message) in [
         (
             format!("#{{ {STATUS_CHIP}: 1 }}"),
@@ -409,12 +389,8 @@ fn values_are_typed_from_the_document() {
             );
         }
     }
-    // Run as written, `old` gives nothing.
     assert_eq!(stored(&format!("old({STATUS_CHIP})")), Value::Null);
 }
-
-// FR-AUTO-119 (DR-0070): a template is text; each `${…}` is an
-// expression, checked where it is.
 #[test]
 fn templates_are_text_and_their_parts_are_checked() {
     for expression in [
@@ -426,7 +402,6 @@ fn templates_are_text_and_their_parts_are_checked() {
     ] {
         assert_eq!(clean(expression), Type::String, "{expression}");
     }
-    // Text where text is needed, and not where a number is.
     let template = "`${progress}`";
     assert_eq!(check(template, &env(), Some(&Type::String)).diagnostics, []);
     assert_eq!(
@@ -439,10 +414,8 @@ fn templates_are_text_and_their_parts_are_checked() {
             item: Some(Box::new(Type::String))
         }
     );
-    // In a string literal, `${` is text.
     assert_eq!(clean("\"a ${nope}\""), Type::String);
     assert!(checked("\"a ${nope}\" == status").diagnostics.is_empty());
-    // A user or a page is written as its id.
     for (expression, part, message) in [
         (
             "`by ${user}`",
@@ -464,7 +437,6 @@ fn templates_are_text_and_their_parts_are_checked() {
             "{expression}"
         );
     }
-    // What holds more is refused at its `${…}`.
     for (expression, part, ty) in [
         ("`😀 ${tags}`", "tags", "[]text"),
         ("`${task} and ${status}`", "task", "an object"),
@@ -502,7 +474,6 @@ fn templates_are_text_and_their_parts_are_checked() {
             "{expression}"
         );
     }
-    // A problem inside is where it is, past emoji and earlier parts.
     let expression = "`😀 ${status} é ${ nope + 1 }`";
     let (from, to) = span(expression, "nope");
     assert_eq!(
@@ -510,9 +481,6 @@ fn templates_are_text_and_their_parts_are_checked() {
         error(from, to, "‘nope’ is not a value of this automation")
     );
 }
-
-// FR-AUTO-119: `${x}` writes what `text(x)` gives, for every one value,
-// nothing as no text.
 #[test]
 fn an_interpolation_writes_what_text_writes() {
     for value in [
@@ -596,8 +564,6 @@ fn what_rhai_refuses_is_an_error_where_rhai_says() {
                 .all(|diagnostic| diagnostic.severity == Severity::Error)
         );
     }
-
-    // Nesting the reader reads but the engine refuses.
     let deep = format!("{}1{}", "(".repeat(40), ")".repeat(40));
     let found = checked(&deep);
     assert!(found.understood);
@@ -616,12 +582,10 @@ fn a_blank_expression_is_an_error() {
 
 #[test]
 fn positions_count_utf16_code_units() {
-    // The emoji is two code units: `"😀" == ` is eight.
     assert_eq!(
         only("\"😀\" == nope", None),
         error(8, 12, "‘nope’ is not a value of this automation")
     );
-    // Rhai's position (characters) maps to the same units.
     let found = checked("\"😀\" == $x");
     assert_eq!(found.diagnostics.len(), 1);
     assert_eq!(found.diagnostics[0].from, 8, "{found:?}");
@@ -692,9 +656,6 @@ fn links_pages_and_users_are_text() {
 const ANA: &str = "0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b";
 const BEN: &str = "5c4d3e2f-1a0b-4e1f-8a6b-0b7e3f4a9c2d";
 const CAL: &str = "9c2d4e1f-0b7e-4a6b-8a6b-3f4a5c4d3e2f";
-
-/// `env` with an `owner` (Ana) and `assignees` (Ana and Ben), and
-/// their values as a run binds them.
 fn with_users() -> (Env, Vec<(&'static str, Dynamic)>) {
     let mut env = env();
     let users = Type::List {
@@ -707,10 +668,6 @@ fn with_users() -> (Env, Vec<(&'static str, Dynamic)>) {
     values.push(("assignees", to_script(&json!([ANA, BEN]), &users).unwrap()));
     (env, values)
 }
-
-// FR-AUTO-107: `user("<id>")` gives a user, written only by an id in
-// lower case; anything else is refused at the argument, and a run given
-// it gives nothing. A value named `user` is still a name.
 #[test]
 fn users_are_written_by_their_id() {
     let written = format!("user(\"{ANA}\")");
@@ -724,7 +681,6 @@ fn users_are_written_by_their_id() {
         check(&format!("[{written}]"), &env(), Some(&users)).diagnostics,
         []
     );
-    // The automation's `user` (u1) and the function side by side.
     let both = format!("user != user(\"{ANA}\")");
     assert_eq!(clean(&both), Type::Boolean);
     assert_eq!(stored(&both), json!(true));
@@ -777,8 +733,6 @@ fn users_are_written_by_their_id() {
         only("user()", None).message,
         "‘user’ takes text; got nothing"
     );
-    // A run never fails on an id: anything that is no user's gives
-    // nothing.
     for expression in [
         "user(\"abc\")".to_owned(),
         format!("user(\"{upper}\")"),
@@ -790,9 +744,6 @@ fn users_are_written_by_their_id() {
         assert_eq!(stored(&expression), Value::Null, "{expression}");
     }
 }
-
-// FR-AUTO-108: users compare by their id, and `contains` on any list
-// is `has`; nothing contains nothing.
 #[test]
 fn users_compare_by_id_and_lists_contain_them() {
     let (env, values) = with_users();
@@ -813,7 +764,6 @@ fn users_compare_by_id_and_lists_contain_them() {
         ("tags.contains(\"a\")".to_owned(), true),
         ("!tags.contains(\"x\")".to_owned(), true),
         ("dates.contains(today)".to_owned(), false),
-        // A time compares as a time, and a whole number as a number.
         ("dates.contains(dates.last())".to_owned(), true),
         (
             "dates.contains(time.parse(\"2026-12-24\"))".to_owned(),
@@ -894,11 +844,6 @@ fn conditional_values() {
         "‘??’ takes anything, the same type; got text, a whole number"
     );
 }
-
-// FR-AUTO-189, FR-AUTO-190 (DR-0071): where a boolean is needed, any
-// value is true unless it is its zero value. The checker takes each;
-// `to_run` reads each one not known to be a boolean through `truthy`
-// and leaves a boolean as written; the run gives what truthiness says.
 #[test]
 fn every_value_is_true_but_its_zero() {
     use crate::dsl::functions::truthy;
@@ -986,7 +931,6 @@ fn every_value_is_true_but_its_zero() {
             assert_eq!(ran(&expression), gives, "{expression}");
         }
     }
-    // FR-AUTO-072: a test's body is any value.
     for (expression, rewritten, ty, gives) in [
         (
             "tasks.count(|t| t.label)",
@@ -1017,7 +961,6 @@ fn every_value_is_true_but_its_zero() {
         assert_eq!(to_run(expression, &env()), rewritten);
         assert_eq!(ran(expression), gives, "{expression}");
     }
-    // A boolean is left as written.
     for expression in [
         "done || progress > 3 && !done",
         "tasks.all(|t| t.checked)",
@@ -1025,7 +968,6 @@ fn every_value_is_true_but_its_zero() {
     ] {
         assert_eq!(to_run(expression, &env()), expression);
     }
-    // Inside a template's `${…}` too.
     let template = "`${if tags { \"some\" } else { \"none\" }} ${!status}`";
     assert_eq!(clean(template), Type::String);
     assert_eq!(
@@ -1033,9 +975,6 @@ fn every_value_is_true_but_its_zero() {
         "`${if truthy(tags) { \"some\" } else { \"none\" }} ${!truthy(status)}`"
     );
     assert_eq!(ran(template), json!("some false"));
-    // A value typed a boolean that may give nothing is read through
-    // `truthy`; one that is a boolean however it runs is left as
-    // written.
     for (expression, rewritten, gives) in [
         (
             "choose(done, true, ()) || false",
@@ -1055,22 +994,15 @@ fn every_value_is_true_but_its_zero() {
     let made = "done && task.checked && tasks.any(|t| t.checked) && \
                 status.contains(\"D\") && due.before(today) && !done";
     assert_eq!(to_run(made, &env()), made);
-    // Inside a `sum` given its zero and around a plugin call, each edit
-    // keeps its place: what wraps closes after what it holds.
     assert_eq!(
         to_run("!tasks.map(|t| time.hour).sum() || status", &env()),
         "!truthy(tasks.map(|t| time.hour).sum(\"duration\")) || truthy(status)"
     );
-    // Places are read in UTF-16 units, past wide characters.
     assert_eq!(
         to_run("if \"😀\" != status && tags { 1 } else { 2 }", &env()),
         "if \"😀\" != status && truthy(tags) { 1 } else { 2 }"
     );
 }
-
-// DR-0071 decision 11: a run's error names its place in the expression
-// as written: a character copied keeps its place, one inserted is at
-// the start of what `truthy(…)` wraps, or past its end for its `)`.
 #[test]
 fn a_run_error_lands_on_the_written_text() {
     let rewrite = rewrite_of("!status || progress / 0 > 1");
@@ -1099,8 +1031,6 @@ fn a_run_error_lands_on_the_written_text() {
         );
         assert!(mapped.starts_with(text));
     }
-    // A test's body failing: Rhai names the place in the body, then the
-    // call's; each is moved (`t.label` runs as `truthy(t.label)`).
     let written = "tasks.any(|t| t.label && 1 / 0 > 1)";
     let rewrite = rewrite_of(written);
     assert_eq!(rewrite.text, "tasks.any(|t| truthy(t.label) && 1 / 0 > 1)");
@@ -1123,20 +1053,15 @@ fn a_run_error_lands_on_the_written_text() {
             "{error} / {mapped}"
         );
     }
-    // The `/` past `truthy(`, its place moved back by its 8 characters.
     let slash = written.find('/').unwrap() + 1;
     assert!(
         mapped.contains(&format!("(line 1, position {slash})")),
         "{mapped}"
     );
-    // An expression nothing rewrites keeps Rhai's place.
     let same = rewrite_of("progress / 0 > 1");
     let error = run(&same.text, &values()).unwrap_err();
     assert_eq!(same.written_message("progress / 0 > 1", &error), error);
 }
-
-// The rewrite takes time in proportion to the expression: thousands of
-// values read for truth, each wrapped once and placed back.
 #[test]
 fn many_edits_are_written_in_one_pass() {
     const COUNT: usize = 5_000;
@@ -1150,22 +1075,14 @@ fn many_edits_are_written_in_one_pass() {
     let written_status = written[..written.rfind("status").unwrap()].chars().count();
     assert_eq!(rewrite.written_at(status), written_status);
 }
-
-// Each `truthy(…)` nests what runs one level deeper against the
-// engine's depth (`MAX_EXPRESSION_DEPTH`). The checker compiles what
-// runs, so an expression the wrapping takes past it is refused when it
-// is written, at its place as written, never at a run.
 #[test]
 fn wrapping_counts_against_the_engines_depth() {
     let nots = |count: usize, value: &str| format!("{}{value}", "!".repeat(count));
-    // The most `!` before a boolean, which nothing wraps, the engine takes.
     let deepest = (1..engine::MAX_EXPRESSION_DEPTH * 2)
         .take_while(|count| checked(&nots(*count, "done")).diagnostics.is_empty())
         .last()
         .unwrap();
     assert!(deepest < engine::MAX_EXPRESSION_DEPTH * 2);
-    // Before text, which runs as `truthy(status)`, fewer: the wrapping
-    // takes depth. The most it takes is run.
     let wrapped = (1..deepest)
         .take_while(|count| checked(&nots(*count, "status")).diagnostics.is_empty())
         .last()
@@ -1177,7 +1094,6 @@ fn wrapping_counts_against_the_engines_depth() {
         run(&to_run(&fits, &env()), &values()).map(|value| value.as_bool()),
         Ok(Ok(wrapped % 2 == 0))
     );
-    // One more is refused, on the value wrapped as written.
     assert_eq!(
         only(&nots(wrapped + 1, "status"), None),
         error(
@@ -1274,7 +1190,6 @@ fn times_and_durations() {
         only("year(status)", None).message,
         "‘year’ takes a time; got text"
     );
-    // Two text literals are Rhai's own text operators.
     assert_eq!(
         checked("\"2026-12-03\" - \"2026-12-01\"").diagnostics[0].severity,
         Severity::Error
@@ -1379,9 +1294,6 @@ fn an_object_fits_an_object_type_it_is_part_of() {
         );
     }
 }
-
-/// Sample arguments for a parameter of `class`, as expressions; an item
-/// and the same type follow the arguments before.
 fn samples(function: &Function, index: usize, args: &[String]) -> Vec<String> {
     let Some(param) = function.params.get(index) else {
         return Vec::new();
@@ -1391,15 +1303,12 @@ fn samples(function: &Function, index: usize, args: &[String]) -> Vec<String> {
         ("time_duration", _) => &["\"1h30m\""],
         ("format", Class::Text) => &["\"Jan 2, 2006 15:04\""],
         ("nth", Class::Integer) => &["0"],
-        // FR-AUTO-107: only an id written there.
         (USER, _) => &["\"0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b\""],
-        // FR-AUTO-113: only a chip written there.
         (OLD_AT, _) => &[STATUS_CHIP],
         (_, Class::Any) => &["1", "\"a\"", "[1]", "true", "today"],
         (_, Class::Text) => &["\"abc\"", "status"],
         (_, Class::Number) => &["2", "2.5"],
         (_, Class::Integer) => &["3"],
-        // FR-AUTO-189: any value, each zero value among them.
         (_, Class::Condition) => &["true", "false", "0", "2.5", "\"a\"", "[]", "today"],
         (_, Class::Time) => &["today", "now", "\"2026-12-03\""],
         (_, Class::Duration) => &["time.hour", "time.duration(\"90m\")"],
@@ -1407,19 +1316,15 @@ fn samples(function: &Function, index: usize, args: &[String]) -> Vec<String> {
         (_, Class::Object) => &["#{ a: 1 }", "#{ a: \"x\", b: true }"],
         (_, Class::Scalar) => &["1", "2.5", "\"a\"", "true", "today", "time.hour"],
         (_, Class::Item | Class::Items) => match args.first().map(String::as_str) {
-            // FR-AUTO-142: a number added to whole numbers too.
             Some("[1, 2]") => &["2", "2.5"],
             Some("[1.5]") => &["1.5"],
             Some("[today]") => &["now"],
             _ => &["\"b\""],
         },
         (_, Class::Same) => return args.last().cloned().into_iter().collect(),
-        // Lambdas that hold for any item (DR-0065).
         (_, Class::Test) => &["|x| x == x"],
         (_, Class::Each) => &["|x| x"],
         (_, Class::Fold) => &["|total, x| total"],
-        // FR-AUTO-101: lists of what an aggregate reads, and lambdas
-        // giving it; durations only come typed from a lambda.
         (_, Class::Amounts) => &["[3, 1, 2]", "[1.5, 2]", "[2, 1].map(|x| x * time.hour)"],
         (_, Class::Ordered) => &[
             "[3, 1, 2]",
@@ -1429,13 +1334,10 @@ fn samples(function: &Function, index: usize, args: &[String]) -> Vec<String> {
         ],
         (_, Class::AmountEach) => &["|x| 2", "|x| 0.5", "|x| time.hour"],
         (_, Class::OrderedEach) => &["|x| 2", "|x| 0.5", "|x| today", "|x| time.hour"],
-        // FR-AUTO-140: a list of the first's items.
-        // FR-AUTO-142: numbers added to whole numbers too.
         (_, Class::Like) if args.first().is_some_and(|first| first == "[1, 2]") => {
             &["[1, 2]", "[1.5]"]
         }
         (_, Class::Like) => return args.first().cloned().into_iter().collect(),
-        // FR-AUTO-141: lists of text.
         (_, Class::Texts) => &["[\"a\", \"b\"]", "tags", "[link, page, user]"],
     };
     literals
@@ -1443,8 +1345,6 @@ fn samples(function: &Function, index: usize, args: &[String]) -> Vec<String> {
         .map(|literal| (*literal).to_owned())
         .collect()
 }
-
-/// Every way to call `function` with the samples of its parameters.
 fn combinations(function: &Function) -> Vec<Vec<String>> {
     let mut combinations = vec![Vec::new()];
     for index in 0..function.params.len() {
@@ -1461,7 +1361,6 @@ fn combinations(function: &Function) -> Vec<Vec<String>> {
             })
             .collect();
     }
-    // Two text literals are Rhai's own text operators.
     combinations.retain(|args| {
         function.form != Form::Infix || !args.iter().all(|arg| arg.starts_with('"'))
     });
@@ -1476,17 +1375,10 @@ fn written(function: &Function, args: &[String]) -> String {
         _ => format!("{}({})", function.name, args.join(", ")),
     }
 }
-
-/// The change's parts read only in a rule (DR-0071 decision 4).
 const PARTS: [&str; 3] = ["added", "removed", "edited"];
-
-// The catalog says what the engine gives: every entry, on arguments of
-// the types it takes, gives a value of the type the checker reads.
 #[test]
 fn every_entry_gives_what_the_catalog_says() {
     let mut ran = 0;
-    // DR-0071: the change's parts besides `old` are read only in a rule
-    // (`rules_read_the_change_by_their_scope`).
     for function in functions()
         .iter()
         .filter(|function| !PARTS.contains(&function.id))
@@ -1501,13 +1393,8 @@ fn every_entry_gives_what_the_catalog_says() {
                 "{expression}: {found:?}"
             );
             assert_ne!(found.ty, Type::Any, "{expression}");
-            // What runs: a condition not known to be a boolean read
-            // through `truthy` (FR-AUTO-189, FR-AUTO-190).
             let value = run(&to_run(&expression, &env()), &values())
                 .unwrap_or_else(|error| panic!("{expression}: {error}"));
-            // FR-AUTO-113: `old(<chip>)` runs as the value before the
-            // change the automation's values give it; as written,
-            // nothing.
             if function.id == OLD_AT {
                 assert!(value.is_unit(), "{expression} gave {value:?}");
                 ran += 1;
@@ -1524,10 +1411,6 @@ fn every_entry_gives_what_the_catalog_says() {
     }
     assert!(ran > functions().len());
 }
-
-// A value that is not there fails no call; it gives the type the
-// catalog says, or nothing. `&&` and `||` read it as false
-// (FR-AUTO-189); a number divided by nothing is divided by zero.
 #[test]
 fn every_entry_takes_a_value_that_is_not_there() {
     for function in functions()
@@ -1539,7 +1422,6 @@ fn every_entry_takes_a_value_that_is_not_there() {
         };
         for index in 0..args.len() {
             if (function.name == "/" && index == 1)
-                // A lambda is written, never missing (DR-0065).
                 || function
                     .params
                     .get(index)
@@ -1553,9 +1435,6 @@ fn every_entry_takes_a_value_that_is_not_there() {
             let found = check(&expression, &env(), None);
             let value = run(&to_run(&expression, &env()), &values())
                 .unwrap_or_else(|error| panic!("{expression}: {error}"));
-            // FR-AUTO-107, FR-AUTO-113: a user is written by their id
-            // and an old value by its chip, which the checker asks for;
-            // a run given nothing gives nothing.
             if matches!(function.id, USER | OLD_AT) {
                 assert_eq!(found.diagnostics.len(), 1, "{expression}: {found:?}");
                 assert!(value.is_unit(), "{expression} gave {value:?}");

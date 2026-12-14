@@ -4,22 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-
-# Document automations (DR-0062): what an automation is, what it reads,
-# watches, and writes, and running one against the values it reads. Pure:
-# no CRDT, no I/O, no clock. The core (`src/crdt.rs`) feeds it values and
-# writes what it returns, natively on the server and in the browser's WASM.
 [dependencies]
-# Rhai is the expression language of conditions and values (DR-0062). Only
-# expressions are compiled; the features take out what an automation must
-# never do: load modules, read the clock, or add syntax. Functions written in
-# an expression are lambdas given to list functions only (DR-0065): an
-# expression cannot define a named one, and the checker refuses one used as
-# a value, so nothing recurses. Not `sync`: each thread has an engine of its
-# own (`engine.rs`), and a value shared with a lambda that is in use fails
-# at once, where `sync` would retry with `std::thread::sleep`, which blocks
-# a server thread and panics in WASM (NFR-AUTO-002, DR-0065).
-# `compact_str` replaces the unmaintained `smartstring`.
 rhai = { version = "1.27.0", default-features = false, features = [
     "std",
     "serde",
@@ -31,23 +16,12 @@ rhai = { version = "1.27.0", default-features = false, features = [
 ] }
 serde.workspace = true
 serde_json.workspace = true
-# Expressions are documents of planrs's expression format (DR-0074), which
-# the rich-text crate owns: this crate generates their Rhai and imports
-# Rhai into them.
 planrs-richtext.workspace = true
 chrono = { workspace = true, default-features = false, features = ["alloc"] }
-# Schedules (DR-0064): cron patterns, read and searched in a time zone. The
-# core turns a schedule into instants on the server, which runs it, and in
-# the browser, which shows a writer when it will run, offline too. Only the
-# tz database bundled with `jiff` is read, never the system's, so both give
-# the same instants (about 100 KB of the WASM, compressed).
 croner = { version = "5.0.1", default-features = false, features = ["std", "jiff"] }
 jiff = { version = "1.0.3", default-features = false, features = ["std", "tzdb-bundle-always"] }
 
 [dev-dependencies]
-# The tests compare the chip scanner with Rhai's own reading of an
-# expression, through its syntax tree, which `internals` exposes (DR-0070).
-# Only the tests build it.
 rhai = { version = "1.27.0", default-features = false, features = ["internals"] }
 
 [lints]

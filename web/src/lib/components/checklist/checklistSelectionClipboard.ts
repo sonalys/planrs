@@ -20,9 +20,7 @@ interface SelectedLabelPart {
   writable: boolean
 }
 
-type CopiedLabel = NonNullable<
-  ReturnType<RichTextSelectionHandle['copyRange']>
->
+type CopiedLabel = NonNullable<ReturnType<RichTextSelectionHandle['copyRange']>>
 
 interface ChecklistSelectionClipboardHost {
   getChecklistElement: () => HTMLDivElement | null
@@ -92,8 +90,6 @@ function clipboardEntries(
 ): ChecklistClipboardEntry[] {
   return values.map(({ part, value }) => {
     const item = part.item
-    // DR-0060: an entry block is no document; its label and checked
-    // state are all of it (FR-CHECK-091).
     return {
       html: value.html,
       text: value.text,
@@ -109,14 +105,8 @@ function writeChecklistClipboard(
   const values = copiedLabels(parts)
   if (values.length === 0) return false
   data.clearData()
-  data.setData(
-    'text/html',
-    values.map(({ value }) => value.html).join(''),
-  )
-  data.setData(
-    'text/plain',
-    values.map(({ value }) => value.text).join('\n'),
-  )
+  data.setData('text/html', values.map(({ value }) => value.html).join(''))
+  data.setData('text/plain', values.map(({ value }) => value.text).join('\n'))
   data.setData(
     CHECKLIST_CLIPBOARD_MIME,
     serializeChecklistClipboard(clipboardEntries(values)),
@@ -204,7 +194,6 @@ export function createChecklistSelectionClipboard(
   }
 
   function removeCutParts(parts: SelectedLabelPart[]): void {
-    // A cut inside one label is an ordinary text edit in that label's editor.
     const only = parts.length === 1 ? parts[0] : undefined
     const onCutSelection = host.onCutSelection
     if (!onCutSelection || (only && !only.full)) {
@@ -220,8 +209,6 @@ export function createChecklistSelectionClipboard(
       if (part.item && part.full) {
         removed.push(part.item)
       } else if (part.handle.deleteRange(part.range) && part.item) {
-        // Removing an entry re-renders the rows after it from their stored
-        // labels, so the trimmed text has to be saved with the cut.
         trimmed.push({
           item: part.item,
           html: part.handle.isEmpty() ? '' : part.handle.html(),
@@ -236,9 +223,6 @@ export function createChecklistSelectionClipboard(
       .getChecklistElement()
       ?.querySelector<HTMLElement>('.checklist-list')
     if (!list) return
-    // Remove `contenteditable` when closing the bridge instead of stamping
-    // `contenteditable="false"`, which would block PageSections' cross-entry
-    // keyboard/pointer selection bridge on subsequent Shift+Arrow steps.
     if (editable) {
       list.setAttribute('contenteditable', 'true')
       for (const item of list.querySelectorAll<HTMLElement>('li')) {
@@ -254,7 +238,11 @@ export function createChecklistSelectionClipboard(
 
   function selectionSpansMultipleEntries(selection: Selection): boolean {
     const checklistElement = host.getChecklistElement()
-    if (!checklistElement || selection.rangeCount === 0 || selection.isCollapsed) {
+    if (
+      !checklistElement ||
+      selection.rangeCount === 0 ||
+      selection.isCollapsed
+    ) {
       return false
     }
     const range = selection.getRangeAt(0)
@@ -287,9 +275,6 @@ export function createChecklistSelectionClipboard(
     const forced = force === true
     const selection = window.getSelection()
     if (!forced && selection && selectionSpansMultipleEntries(selection)) {
-      // Keep the bridge open for copy/cut across entries, and keep focus on
-      // the checklist instead of blurring to `document.body` so keyboard
-      // shortcuts and Shift+Arrow continue working cleanly.
       return
     }
     host.setBridgeActive(false)
@@ -313,10 +298,6 @@ export function createChecklistSelectionClipboard(
     }
   }
 
-  /**
-   * Copy a selection that lies wholly in this checklist. False leaves it to
-   * the label editor that holds it.
-   */
   function copyChecklistSelection(data: ClipboardData): boolean {
     const parts = checklistClipboardParts()
     if (!parts || !writeChecklistClipboard(data, parts)) return false
@@ -335,40 +316,27 @@ export function createChecklistSelectionClipboard(
     return true
   }
 
-  /**
-   * Only a label takes a paste; anywhere else in the list it is dropped.
-   * The page editor around the list is no label: a paste on a checkbox
-   * must not reach it (FR-IMAGE-027).
-   */
   function shouldDropPaste(target: Element): boolean {
     const editor = target.closest('.rich-text-editor')
     const checklistElement = host.getChecklistElement()
     return !editor || !checklistElement?.contains(editor)
   }
 
-  /** The page cuts a selection that reaches beyond this checklist. */
   function handlePageCut(event: Event): void {
     const range = (event as CustomEvent<{ range?: Range }>).detail?.range
     if (!range) return
     removeCutParts(selectedLabelParts(range).filter((part) => part.writable))
   }
 
-  /**
-   * The page asks, before a cut that reaches beyond this checklist, whether
-   * the cut would take every entry: each one inside the range with its whole
-   * label (FR-SECTION-068).
-   */
   function handlePageCovers(event: Event): void {
     const detail = (event as CustomEvent<Partial<PageCoversDetail>>).detail
     if (!detail?.range) return
     const parts = selectedLabelParts(detail.range)
     const items = host.getItems()
-    // An entry being typed is not saved yet, and not the page's to remove.
     const typing =
       (
-        host
-          .getDraftElement()
-          ?.querySelector('.rich-text-content')?.textContent ?? ''
+        host.getDraftElement()?.querySelector('.rich-text-content')
+          ?.textContent ?? ''
       ).trim() !== ''
     detail.covered =
       !typing &&
@@ -380,10 +348,6 @@ export function createChecklistSelectionClipboard(
       )
   }
 
-  /**
-   * The page copies or cuts a selection that reaches beyond this checklist;
-   * answer with the entries inside it (FR-SECTION-057).
-   */
   function handlePageCopy(event: Event): void {
     const detail = (event as CustomEvent<Partial<PageCopyDetail>>).detail
     if (!detail?.range || !Array.isArray(detail.entries)) return
@@ -399,20 +363,11 @@ export function createChecklistSelectionClipboard(
 
   function activateSelectionBridge(event: PointerEvent | MouseEvent): void {
     if (event.button > 0 || !host.isBridgeAvailable()) return
-    // A touch that goes down may become a scroll, which must leave the
-    // selection alone; a tap still arrives as the browser's mousedown.
     if ('pointerType' in event && event.pointerType === 'touch') return
     const pressed = eventElement(event)
-    // Close any open cross-entry bridge before a new press places a caret so
-    // the click lands inside the target label editor instead of the outer
-    // editable checklist container (FR-CHECK-004, FR-CHECK-051).
     if (host.isBridgeActive()) {
       deactivateSelectionBridge(true)
     }
-    // FR-CHECK-061: a press on a row's grip starts a reorder, not a
-    // selection. The grip sits inside the page editor, so it would otherwise
-    // anchor a selection there that the drag then extends over every label
-    // it passes.
     if (
       pressed?.closest(
         '[data-checklist-handle], .check-row-actions, .checklist-add-item',
@@ -436,14 +391,8 @@ export function createChecklistSelectionClipboard(
       : null
   }
 
-  /**
-   * ProseMirror keeps a native drag inside the editor that owns the anchor, so
-   * once the pointer enters another label the bridge owns the range and asks
-   * the browser for the caret at the pointer position.
-   */
   function extendChecklistSelection(event: PointerEvent): void {
     if (!bridgeAnchor) return
-    // Moving a finger scrolls; touch selections grow by their native handles.
     if (event.pointerType === 'touch') return
     if (event.type === 'pointermove' && (event.buttons & 1) === 0) return
     const focus = caretRangeAtPoint(event.clientX, event.clientY)

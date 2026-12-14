@@ -19,8 +19,6 @@ vi.mock('@/lib/app/page/viewPreviews', async (importOriginal) => ({
   loadTablePreview: vi.fn(() => new Promise(() => {})),
   loadCanvasPreview: vi.fn(() => new Promise(() => {})),
 }))
-
-// Placement needs layout, which jsdom does not do.
 vi.mock('@/lib/utils/actions', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/utils/actions')>()),
   floatAnchoredPanel: () => ({ destroy() {} }),
@@ -94,8 +92,6 @@ function setup(
 const link = () => screen.getByRole('button', { name: 'Link' })
 
 describe('ViewSourceEditorPanel', () => {
-  // FR-SECTION-078: the panel only reports the choice; the picker state
-  // owns it, so choosing a page there also holds that page's blocks live.
   it('reports a chosen page without changing the picker state itself', async () => {
     const { editor, user, onChoosePage } = setup({ docId: null })
 
@@ -104,8 +100,6 @@ describe('ViewSourceEditorPanel', () => {
     expect(onChoosePage).toHaveBeenCalledWith(PAGE)
     expect(editor.docId).toBeNull()
   })
-
-  // FR-SECTION-078
   it('lists one option per block of the page with its kind and preview', () => {
     setup()
 
@@ -118,8 +112,6 @@ describe('ViewSourceEditorPanel', () => {
     expect(options[2]).toHaveTextContent('Checklist')
     expect(options[0]).toHaveTextContent('Welcome aboard')
   })
-
-  // FR-SECTION-078
   it('marks the block the view shows as chosen', () => {
     setup({ block: 'title' })
 
@@ -131,8 +123,6 @@ describe('ViewSourceEditorPanel', () => {
     expect(options[0]).toHaveAttribute('tabindex', '-1')
     expect(link()).toBeEnabled()
   })
-
-  // FR-SECTION-078
   it('moves with the arrow keys and chooses with Enter', async () => {
     const { user, onChooseBlock, onSave } = setup()
     const options = screen.getAllByRole('option')
@@ -149,8 +139,6 @@ describe('ViewSourceEditorPanel', () => {
     await user.keyboard('{Enter}')
     expect(onSave).toHaveBeenCalledTimes(1)
   })
-
-  // FR-SECTION-078
   it('chooses by pointer and links on double-click', async () => {
     const { user, onChooseBlock, onSave } = setup()
 
@@ -161,15 +149,11 @@ describe('ViewSourceEditorPanel', () => {
     expect(onChooseBlock).toHaveBeenLastCalledWith('intro')
     expect(onSave).toHaveBeenCalledTimes(1)
   })
-
-  // FR-SECTION-078
   it('keeps Link disabled until a block is chosen', () => {
     setup()
 
     expect(link()).toBeDisabled()
   })
-
-  // FR-SECTION-078
   it('says so when the page has no blocks, failed, or is loading', () => {
     const { unmount } = render(ViewSourceEditorPanel, {
       props: {
@@ -206,8 +190,6 @@ describe('ViewSourceEditorPanel', () => {
       screen.getByText('That page has no blocks to view.'),
     ).toBeInTheDocument()
   })
-
-  // FR-SECTION-128, FR-SECTION-131, FR-NAV-016, FR-NAV-018
   it('offers an Open source page link and explains what Unlink does', () => {
     const targetBlock = '0190a000-0000-7000-8000-000000000101' as SectionId
     setup(
@@ -230,8 +212,6 @@ describe('ViewSourceEditorPanel', () => {
     expect(hint?.textContent).toContain('copies the viewed items')
     expect(hint?.textContent).toContain('edit them independently')
   })
-
-  // FR-SECTION-151
   it('claims focus on existing views so Escape dismisses immediately', async () => {
     const { user, onclose } = setup({ docId: PAGE, block: 'title' })
     const panel = screen.getByRole('group', { name: 'Link view source' })

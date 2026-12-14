@@ -1,31 +1,14 @@
 use std::fmt;
-
-/// Result type used throughout the crate.
 pub type Result<T> = std::result::Result<T, Error>;
-
-/// Authorization engine errors.
-///
-/// A denied permission is *not* an error: checks return `Ok(false)`.
-/// Errors describe malformed input, an invalid model, a broken store, or a
-/// resolution that exceeded the configured depth limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// A model, tuple, or object string could not be parsed.
     InvalidInput(String),
-    /// The model is structurally invalid.
     InvalidModel(String),
-    /// Resolution exceeded the step limit.
     ResolutionTooComplex,
-    /// The underlying tuple store failed.
     Store(String),
 }
 
 impl Error {
-    /// Compatibility code used by the SQL-shaped API.
-    ///
-    /// * `2002` — resolution too complex.
-    /// * `2003` — relation exists but is not exposed (never raised here;
-    ///   exposure is a deployment concern, not a model concern).
     pub fn code(&self) -> Option<u16> {
         match self {
             Self::ResolutionTooComplex => Some(2002),

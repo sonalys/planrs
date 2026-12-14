@@ -19,15 +19,6 @@ import { pasteChecklistEntries, pasteChecklistSection } from './checklistPaste'
 import { pageDocumentState, refreshSnapshot } from './pageDocument.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
 
-/*
- * FR-CHECK-011, FR-CHECK-043, FR-CHECK-041 (DR-0060): a paste of entries
- * into a checklist of entry blocks, and a paste of entries into the page
- * text that makes a checklist block, is one step of the page's history:
- * Ctrl+Z, pressed on the page or in a text field, takes the whole paste
- * away at once and nothing else; Ctrl+Shift+Z puts it back.
- */
-
-// Nothing here reads another document: subscriptions answer nothing.
 vi.mock('@/lib/api/socket', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/lib/api/socket')>()
   class FakeDocumentSocket {
@@ -46,10 +37,6 @@ vi.mock('@/lib/api/documentSockets', async (importOriginal) => ({
 
 const PAGE = documentId('0190a000-0000-7000-8000-000000000d01')
 
-/**
- * Opens a page holding one checklist block with the entries `labels` (ids
- * `e1`, `e2`, ...), as the device that holds it does.
- */
 function openChecklistPage(
   checklist: string,
   labels: string[],
@@ -79,15 +66,12 @@ function openChecklistPage(
   return { document, sent }
 }
 
-/** The step a write records once its answer is in. */
 function recorded(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0))
 }
 
-/** Where Ctrl+Z is pressed: the page itself, or a text field on it. */
 const PLACES = ['the page', 'a text field'] as const
 
-/** Puts focus where Ctrl+Z is pressed. */
 async function focusOn(place: (typeof PLACES)[number]): Promise<void> {
   if (place === 'the page') {
     ;(globalThis.document.activeElement as HTMLElement | null)?.blur()
@@ -120,7 +104,6 @@ afterEach(() => {
 
 describe('undoing a paste of checklist entries with the keyboard', () => {
   for (const place of PLACES) {
-    // FR-CHECK-043, FR-CHECK-011
     it(`takes away entries pasted into a checklist of entry blocks in one step, from ${place}`, async () => {
       render(WindowEvents)
       const checklist = newSectionId()
@@ -146,7 +129,9 @@ describe('undoing a paste of checklist entries with the keyboard', () => {
       )
       await recorded()
       const pasted = labels()
-      const pastedIds = readBlocksInside(document, checklist).map((entry) => entry.id)
+      const pastedIds = readBlocksInside(document, checklist).map(
+        (entry) => entry.id,
+      )
       const richCopied = '<rich-text v="1"><p>Copied <b>a</b></p></rich-text>'
       expect(pasted).toEqual([
         '<p>One</p>',
@@ -168,8 +153,6 @@ describe('undoing a paste of checklist entries with the keyboard', () => {
       await waitFor(() => expect(labels()).toEqual(pasted))
       expect(readLabelRichText(document, pastedIds[1] ?? '')).toBe(richCopied)
     })
-
-    // FR-CHECK-041, FR-CHECK-011
     it(`takes away a checklist pasted into the page text with its entries in one step, from ${place}`, async () => {
       render(WindowEvents)
       const first = newSectionId()

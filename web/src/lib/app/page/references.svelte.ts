@@ -97,13 +97,10 @@ const referenceDependencies = new Map<string, string[]>()
 
 let referenceEpoch = 0
 
-/**
- * What stands in for a reference the viewer cannot see: not available
- * offline when the device is offline and knows nothing of the target
- * (FR-ACCESS-012), redacted otherwise.
- */
 function hiddenReferenceLabel(id: DocumentId): string {
-  return referenceOfflineUnavailable(id) ? OFFLINE_REFERENCE : REDACTED_REFERENCE
+  return referenceOfflineUnavailable(id)
+    ? OFFLINE_REFERENCE
+    : REDACTED_REFERENCE
 }
 
 let pagePropertyReferences = $derived(
@@ -131,8 +128,6 @@ function jsonContentPlainText(
   if (typeof node.text === 'string') {
     return { text: node.text, offlineUnavailable: false }
   }
-  // FR-EDITOR-072, FR-ACCESS-013: never leak unreadable nested reference labels
-  // or write `[Not available offline]` into stored reference labels.
   if (node.type === REF_NODE) {
     const refId =
       typeof node.attrs?.[REF_DOC_ATTR] === 'string'
@@ -243,11 +238,6 @@ function modernPageSectionsFromDoc(
   }
 }
 
-/**
- * FR-EDITOR-062: read non-empty text and heading blocks from a modern Yjs
- * page document so Stage 2 reference pickers list live page sections as well
- * as legacy flat string sections.
- */
 function modernPageSections(
   state: Uint8Array,
   fallbackBlocks: readonly PageSectionEntry[] = [],
@@ -278,11 +268,6 @@ function formatPropertyOptionValue(
   return propertyPathLabel(properties, path)
 }
 
-/**
- * FR-TABLE-005, FR-TABLE-006, FR-TABLE-104: collect `{ $ref, section?,
- * property? }` references stored directly in local, canvas, and viewed table
- * row cells so their resolved labels stream live into `referenceValues`.
- */
 let tableCellReferences = $derived.by(() => {
   const cells: Record<string, unknown> = {}
   for (const table of allBlockTables()) {
@@ -295,11 +280,6 @@ let tableCellReferences = $derived.by(() => {
   return nestedPropertyReferences(cells)
 })
 
-/**
- * FR-POLL-017: collect `{ $ref, property }` deadline references stored on
- * `poll` blocks so their resolved dates/datetimes stream live into
- * `referenceValues` while respecting `FR-ACCESS` and `FR-ACCESS-012`.
- */
 let pollBlockReferences = $derived.by((): PageReference[] => {
   const blocks = pageDocumentState.snapshot.blocks ?? []
   const refs: PageReference[] = []
@@ -337,9 +317,7 @@ function readLegacySectionFromState(
     } finally {
       if (typeof copy.free === 'function') copy.free()
     }
-  } catch {
-    // Ignore when snapshot cannot be decoded.
-  }
+  } catch {}
   return { found: false }
 }
 
@@ -366,7 +344,6 @@ function readSectionFromState(
         : { found: true, plain: match.value }
     }
   } catch {
-    // Fall through to legacy snapshot lookup.
   } finally {
     yDoc.destroy()
   }
@@ -379,9 +356,6 @@ export async function resolveReferenceValue(
 ): Promise<string> {
   if (!canReadReference(id)) return hiddenReferenceLabel(id)
   if (section === 'title') return pageTitle(id)
-  // FR-EDITOR-072: resolve modern `text:body` heading/text blocks (and
-  // legacy sections) from page state first so UUID block references never
-  // issue invalid shaped `get_section` commands or hang waiting on errors.
   try {
     const state = await readPageState(id)
     const resolved = readSectionFromState(id, state, section)
@@ -392,9 +366,7 @@ export async function resolveReferenceValue(
         : referenceDisplayValue(resolved.raw, displayOptions)
     }
     if (resolved.unknownShaped) return ''
-  } catch {
-    // Fall through to legacy section socket below when page state is unavailable.
-  }
+  } catch {}
   if (tryUuid(section) !== null) return ''
   const referenceSocket = new DocumentSocket(
     id,
@@ -409,7 +381,6 @@ export async function resolveReferenceValue(
       return referenceDisplayValue(message.value, displayOptions)
     }
   } catch {
-    // Ignore when legacy section request fails.
   } finally {
     referenceSocket.close()
   }
@@ -507,9 +478,7 @@ export async function loadReferenceTarget(id: DocumentId): Promise<{
         ...documentsState.documentMetadata,
         [id]: summary,
       }
-  } catch {
-    // Fall back to the cached summary.
-  }
+  } catch {}
   let properties = (summary?.properties ?? {}) as Record<string, unknown>
   let sections: Array<{ key: string; label: string; value: string }> = []
   let sectionFields: Array<{ path: string; label: string; type: string }> = []
@@ -561,9 +530,6 @@ export async function loadReferenceTarget(id: DocumentId): Promise<{
             : ''
         return { key, label, value }
       })
-    // FR-EDITOR-062: include modern Yjs page-body text & heading sections so
-    // Stage 2 lists real sections on modern pages, while preserving legacy
-    // flat string sections.
     const pageBodySections = modernPageSections(state, snapshot.blocks ?? [])
     const seenSectionKeys = new Set(pageBodySections.map((entry) => entry.key))
     sections = [
@@ -662,10 +628,6 @@ function ensureReferenceSubscription(
     referenceRefused.add(key)
     refreshReferenceGraph()
   }
-
-  // FR-EDITOR-072: modern `text:body` heading/text block section references
-  // carry a block UUID in `reference.section`; stream the target document so
-  // edits to that heading or text block update live without `UnknownSection`.
   if (
     reference.property === null &&
     reference.section !== null &&
@@ -680,8 +642,6 @@ function ensureReferenceSubscription(
       )
       if (match) {
         if (match.offlineUnavailable) {
-          // FR-ACCESS-013: do not overwrite the stored reference label when a
-          // nested target is unavailable offline.
           referenceRawValues.delete(key)
         } else {
           referenceRawValues.set(key, { kind: 'plain', text: match.value })
@@ -689,9 +649,6 @@ function ensureReferenceSubscription(
         refreshReferenceGraph()
         return
       }
-      // Modern pages with a populated `text:body` do not hold legacy shaped
-      // sections under block UUIDs; avoid redundant Yjs encoding and WASM
-      // snapshot decoding when the block is merely empty or deleted.
       if (yDoc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT)).length > 0) {
         referenceRawValues.delete(key)
         refreshReferenceGraph()
@@ -720,18 +677,14 @@ function ensureReferenceSubscription(
           try {
             Y.applyUpdate(yDoc, bytes)
             syncBodySection()
-          } catch {
-            // Ignore undecodable initial state.
-          }
+          } catch {}
         },
         onUpdate(bytes) {
           if (!yDoc) return
           try {
             Y.applyUpdate(yDoc, bytes)
             syncBodySection()
-          } catch {
-            // Ignore undecodable update frames.
-          }
+          } catch {}
         },
         onReset(bytes) {
           yDoc?.destroy()
@@ -739,9 +692,7 @@ function ensureReferenceSubscription(
           try {
             Y.applyUpdate(yDoc, bytes)
             syncBodySection()
-          } catch {
-            // Ignore undecodable reset frames.
-          }
+          } catch {}
         },
         onError(message) {
           if (/forbidden|not found/i.test(message)) refuseSubscription()
@@ -767,8 +718,6 @@ function ensureReferenceSubscription(
         if (event.section !== targetSection) return
         const value = event.present ? event.value : undefined
         if (reference.property) {
-          // FR-EDITOR-072: formatted property labels are plain text (never
-          // HTML), so keep literal `<...>` intact instead of re-parsing them.
           const formatted =
             value && typeof value === 'object' && !Array.isArray(value)
               ? formatPropertyOptionValue(
@@ -794,14 +743,6 @@ function ensureReferenceSubscription(
   socket.connect()
 }
 
-/**
- * The label a reference resolves to, with the references inside its value
- * resolved in turn. `null` when a reference inside it, at any depth, is not
- * available offline: the editor stores a resolved label in the page, and a
- * label with the placeholder inside it would be saved, synced, and copied
- * (FR-ACCESS-013). The page keeps the label it has until the connection
- * returns.
- */
 function resolveReferenceLabel(key: string, path: Set<string>): string | null {
   const stored = referenceRawValues.get(key)
   if (stored === undefined) return ''
@@ -811,9 +752,6 @@ function resolveReferenceLabel(key: string, path: Set<string>): string | null {
   if (path.has(key)) return CIRCULAR_REFERENCE
   if (path.size > 8) return referenceDisplayValue(raw, displayOptions)
   if (typeof raw === 'string' && raw.includes('data-doc-ref')) {
-    // A referenced value is untrusted: read it in an inert document, never in
-    // an element of the page, whose media load and handlers run even while
-    // detached (FR-SECTION-121).
     const container = inertHtml(raw)
     const nextPath = new Set(path)
     nextPath.add(key)
@@ -907,9 +845,6 @@ function refreshReferenceGraph(): void {
       continue
     }
     if (!canReadReference(reference.id)) {
-      // DR-0011, FR-EDITOR-072: hydrate unknown online reference targets on
-      // demand so newly created or newly shared pages resolve instead of
-      // remaining `[Redacted]` until a full reload.
       if (
         !referenceOfflineUnavailable(reference.id) &&
         !accessState.deniedReferenceIds[reference.id] &&
@@ -956,7 +891,6 @@ function refreshReferenceGraph(): void {
 }
 
 export function syncReferenceValueSubscriptions(): void {
-  // Retry previously refused targets when reconnecting or after access changes.
   referenceRefused.clear()
   refreshReferenceGraph()
 }
@@ -1032,8 +966,6 @@ export function syncReferences(): void {
   for (const [sourceSection, type] of Object.entries(
     pageDocumentState.snapshot.shape.sections,
   )) {
-    // DR-0037: a page's own `checklist` section is shown by no block; its
-    // checklists are blocks that read their entries themselves.
     if (sourceSection === 'checklist') continue
     const value = pageDocumentState.snapshot.sections[sourceSection]
     if (type === 'reference' && isReferenceAnnotation(value)) {
@@ -1052,9 +984,6 @@ export function syncReferences(): void {
       referencesState.resolvers.delete(key)
     }
   }
-
-  // FR-CHECK-030: entries re-keyed by an insert, removal, or reorder keep
-  // the values they already resolved.
   const moved = movedReferences(referencesState.references, found)
 
   const next: ReferenceState[] = []
@@ -1107,9 +1036,6 @@ function startReferenceResolver(state: ReferenceState): void {
   const targetId = state.targetId
   const read = referenceReadState(targetId)
   if (read === 'offline') {
-    // FR-ACCESS-012: offline, a target missing from the local snapshot is
-    // not available offline, not redacted. `syncReferences` starts it again
-    // once the connection is back and the access model is rebuilt.
     state.status = 'error'
     state.error = OFFLINE_REASON
     state.present = false
@@ -1117,9 +1043,6 @@ function startReferenceResolver(state: ReferenceState): void {
     return
   }
   if (read === 'unreadable') {
-    // A target missing from the local snapshot may be readable; resolve it
-    // on demand and retry once the metadata arrives. A known denial stays
-    // redacted.
     if (
       !accessState.deniedReferenceIds[targetId] &&
       connectionState.networkOnline
@@ -1136,7 +1059,6 @@ function startReferenceResolver(state: ReferenceState): void {
   const subscription: SubscriptionMode =
     sections.length > 0 ? { kind: 'sections', sections } : { kind: 'document' }
   let targetDocument: WasmCrdtDocument | null = null
-  // FR-CHECK-065: the server refused the target (gone or not readable).
   const refuse = () => {
     const current = referencesState.resolvers.get(key)
     if (current) {
@@ -1196,7 +1118,6 @@ function startReferenceResolver(state: ReferenceState): void {
         patchReference(key, { status: 'error', error: errorText(error) })
       }
     },
-    // FR-SYNC-037: a rollback replaces the target instead of merging.
     onReset(bytes) {
       if (
         epoch !== referenceEpoch ||

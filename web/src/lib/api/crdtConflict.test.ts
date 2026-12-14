@@ -2,15 +2,6 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import type { Snapshot } from '@/lib/models/types'
 import { initWasm, parseSnapshot, WasmCrdtDocument } from './wasm'
 
-/*
- * Requirements: concurrent, offline edits through the WASM document API merge
- * at the property/section level without losing unrelated work. This includes
- * checklist membership and checked state, table rows, columns, and cells, page
- * section content and order, and repeated application of the same remote
- * update. The split is deliberate: list membership/ordering lives in the page
- * document while displayed values live in referenced documents.
- */
-
 const ITEM_A = '0190a000-0000-7000-8000-000000000001'
 const ITEM_B = '0190a000-0000-7000-8000-000000000002'
 const ITEM_C = '0190a000-0000-7000-8000-000000000003'
@@ -101,11 +92,7 @@ function tablePage(
   const document = new WasmCrdtDocument()
   document.setPageBlocks(
     JSON.stringify([
-      tableSection(
-        tableRows(rows),
-        tableColumns(columns),
-        linkedCells(links),
-      ),
+      tableSection(tableRows(rows), tableColumns(columns), linkedCells(links)),
     ]),
   )
   return document
@@ -117,7 +104,6 @@ function cloneReplica(source: WasmCrdtDocument): WasmCrdtDocument {
   return clone
 }
 
-/** Exchanges full state, like two clients reconnecting after editing offline. */
 function sync(left: WasmCrdtDocument, right: WasmCrdtDocument): void {
   const leftState = left.encodeState()
   const rightState = right.encodeState()
@@ -131,7 +117,8 @@ function snapshotOf(document: WasmCrdtDocument): Snapshot {
 
 function checklistRefs(document: WasmCrdtDocument): string[] {
   const value = snapshotOf(document).sections.checklist
-  if (!Array.isArray(value)) throw new Error('checklist section is not an array')
+  if (!Array.isArray(value))
+    throw new Error('checklist section is not an array')
   return value.map((entry) => (entry as Json).$ref as string)
 }
 
@@ -143,10 +130,7 @@ function pageBlocks(document: WasmCrdtDocument): Json[] {
   return (snapshotOf(document).blocks ?? []) as unknown as Json[]
 }
 
-function pageBlockOf(
-  document: WasmCrdtDocument,
-  id: string,
-): Json | undefined {
+function pageBlockOf(document: WasmCrdtDocument, id: string): Json | undefined {
   return pageBlocks(document).find((block) => block.id === id)
 }
 
@@ -226,11 +210,7 @@ describe('CRDT conflict resolution through the WASM document API', () => {
     const checkingItem = cloneReplica(item)
     const movingPage = cloneReplica(page)
     const movingItem = cloneReplica(item)
-
-    // Client 1 marks the second checkbox.
     checkingItem.setProperty('done', JSON.stringify(true))
-    // Client 2 drags the same entry to the top. The order lives on the page
-    // document while the checked state lives on the item document.
     setChecklist(movingPage, [ITEM_B, ITEM_A, ITEM_C])
 
     sync(checkingPage, movingPage)
@@ -274,9 +254,6 @@ describe('CRDT conflict resolution through the WASM document API', () => {
     const checkingItem = cloneReplica(item)
     const movingPage = cloneReplica(page)
     const movingItem = cloneReplica(item)
-
-    // The setters return the update the app sends over the socket. Applying
-    // only those bytes models an offline queue being replayed on reconnect.
     const itemUpdate = checkingItem.setProperty('done', JSON.stringify(true))
     const pageUpdate = movingPage.setSection(
       'checklist',
@@ -428,10 +405,7 @@ describe('CRDT conflict resolution through the WASM document API', () => {
     sync(changingPage, movingPage)
     sync(changingCell, movingRow)
 
-    expect(tableColumnsOf(changingPage)).toEqual([
-      OWNER_COLUMN,
-      STATUS_COLUMN,
-    ])
+    expect(tableColumnsOf(changingPage)).toEqual([OWNER_COLUMN, STATUS_COLUMN])
     expect(tableColumnsOf(movingPage)).toEqual([OWNER_COLUMN, STATUS_COLUMN])
     expect(propertyOf(changingCell, 'Owner')).toBe('Grace')
     expect(propertyOf(changingCell, 'Status')).toBe('Todo')
@@ -590,9 +564,6 @@ describe('CRDT conflict resolution through the WASM document API', () => {
     const page = checklistPage([ITEM_A, ITEM_B, ITEM_C])
     const deletingPage = cloneReplica(page)
     const movingPage = cloneReplica(page)
-
-    // Both edits rewrite the persisted checklist array as one section value.
-    // The merge picks one complete array instead of interleaving writers.
     setChecklist(deletingPage, [ITEM_A, ITEM_C])
     setChecklist(movingPage, [ITEM_B, ITEM_A, ITEM_C])
 

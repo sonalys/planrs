@@ -1,8 +1,3 @@
-//! Persistent background activity inspection, sandbox isolation, rate limits,
-//! secret redaction, cooperative cancellation, and end-to-end Healthcheck
-//! Monitor tests (`FR-PLUGIN-090`, `FR-PLUGIN-091`, `FR-PLUGIN-095`,
-//! `FR-PLUGIN-098`, `NFR-PLUGIN-003`).
-
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -161,8 +156,6 @@ fn fixture_spec(mode: &str) -> LoadSpec {
     };
     load
 }
-
-// FR-PLUGIN-090, FR-PLUGIN-091, FR-PLUGIN-098
 #[test]
 fn healthcheck_and_fixture_background_inspect_with_typed_triggers_and_docs() {
     let hc = inspect(HEALTHCHECK).unwrap();
@@ -216,11 +209,8 @@ fn healthcheck_and_fixture_background_inspect_with_typed_triggers_and_docs() {
         }
     );
 }
-
-// FR-PLUGIN-090, FR-PLUGIN-091
 #[test]
 fn manifest_and_wit_background_mismatches_and_bad_shapes_are_refused() {
-    // 1. Exporting `background` without `[sandbox.background]` in manifest -> refused.
     let bg_world = "package planrs-test:bad-bg@0.1.0;
         interface background { run: func() -> result<_, string>; }
         world plugin { include planrs:plugin/background-imports@0.1.0; export background; }";
@@ -236,8 +226,6 @@ host = "planrs:plugin@0.1.0"
         errs.iter().any(|e| e.contains("[sandbox.background]")),
         "{errs:?}"
     );
-
-    // 2. Declaring `[sandbox.background]` without exporting `background.run` -> refused.
     let no_bg_world = "package planrs-test:missing-bg@0.1.0;
         interface queries { ping: func() -> s64; }
         world plugin { include planrs:plugin/imports@0.1.0; export queries; }";
@@ -246,8 +234,6 @@ host = "planrs:plugin@0.1.0"
         errs.iter().any(|e| e.contains("exports no `background`")),
         "{errs:?}"
     );
-
-    // 3. Exporting `background` with extra functions -> refused (strictly single `run`).
     let extra_fn_world = "package planrs-test:extra-bg@0.1.0;
         interface background {
             run: func() -> result<_, string>;
@@ -259,8 +245,6 @@ host = "planrs:plugin@0.1.0"
         errs.iter().any(|e| e.contains("must export only `run")),
         "{errs:?}"
     );
-
-    // 4. Trigger with non-record trailing payload or return value -> refused.
     let bad_trigger_world = "package planrs-test:bad-trig@0.1.0;
         interface triggers {
             wrong-payload: func(target: string, x: s64);
@@ -281,8 +265,6 @@ host = "planrs:plugin@0.1.0"
     assert!(joined.contains("record"), "{joined}");
     assert!(joined.contains("return"), "{joined}");
 }
-
-// FR-PLUGIN-095, NFR-PLUGIN-003
 #[tokio::test]
 async fn background_normal_loop_emits_typed_triggers_writes_storage_and_stops_cleanly() {
     let runtime = Runtime::new().unwrap();
@@ -322,8 +304,6 @@ async fn background_normal_loop_emits_typed_triggers_writes_storage_and_stops_cl
             .any(|l| l.message.contains("background tick 1"))
     );
 }
-
-// FR-PLUGIN-095: queries must not call `background.*` or `triggers.*`.
 #[tokio::test]
 async fn calling_background_or_triggers_from_a_query_traps_cleanly() {
     let runtime = Runtime::new().unwrap();
@@ -366,14 +346,10 @@ async fn calling_background_or_triggers_from_a_query_traps_cleanly() {
         .await;
     assert!(subs_outcome.answer.is_err(), "{subs_outcome:?}");
 }
-
-// FR-PLUGIN-095, NFR-PLUGIN-003
 #[tokio::test]
 async fn background_sandbox_enforces_cpu_timeout_memory_rate_limits_quota_floor_and_redaction() {
     let runtime = Runtime::new().unwrap();
     let transport = Arc::new(FakeTransport::new(200, "{}"));
-
-    // 1. Runaway CPU loop traps within call_timeout_ms (400ms).
     let loaded = runtime.load(fixture_spec("runaway")).await.unwrap();
     let host = Arc::new(RecordingHost::default());
     let (_tx, rx) = watch::channel(false);
@@ -383,8 +359,6 @@ async fn background_sandbox_enforces_cpu_timeout_memory_rate_limits_quota_floor_
         .await;
     assert!(matches!(exit, BackgroundExit::Failed(_)), "{exit:?}");
     assert!(started.elapsed() < Duration::from_secs(3));
-
-    // 2. Memory hog traps under memory_mib = 16.
     let loaded = runtime.load(fixture_spec("memory_hog")).await.unwrap();
     let host = Arc::new(RecordingHost::default());
     let (_tx, rx) = watch::channel(false);
@@ -395,8 +369,6 @@ async fn background_sandbox_enforces_cpu_timeout_memory_rate_limits_quota_floor_
         matches!(exit, BackgroundExit::Failed(ref msg) if msg.contains("memory")),
         "{exit:?}"
     );
-
-    // 3. Rolling HTTP request rate limit (3/min).
     let loaded = runtime.load(fixture_spec("flood_http")).await.unwrap();
     let host = Arc::new(RecordingHost::default());
     let (_tx, rx) = watch::channel(false);
@@ -413,8 +385,6 @@ async fn background_sandbox_enforces_cpu_timeout_memory_rate_limits_quota_floor_
         host.storage_string("http_results").as_deref(),
         Some("200,200,200,too_many_requests,too_many_requests,too_many_requests")
     );
-
-    // 4. Rolling trigger event rate limit (3/min).
     let loaded = runtime.load(fixture_spec("flood_events")).await.unwrap();
     let host = Arc::new(RecordingHost::default());
     let (_tx, rx) = watch::channel(false);
@@ -435,8 +405,6 @@ async fn background_sandbox_enforces_cpu_timeout_memory_rate_limits_quota_floor_
         "{:?}",
         host.logs()
     );
-
-    // 5. Oversized trigger payload (> 64 KiB JSON) is dropped with warning.
     let loaded = runtime.load(fixture_spec("oversized_event")).await.unwrap();
     let host = Arc::new(RecordingHost::default());
     let (_tx, rx) = watch::channel(false);
@@ -457,8 +425,6 @@ async fn background_sandbox_enforces_cpu_timeout_memory_rate_limits_quota_floor_
         "{:?}",
         host.logs()
     );
-
-    // 6. Live storage quota enforcement (512 bytes).
     let loaded = runtime.load(fixture_spec("storage_quota")).await.unwrap();
     let host = Arc::new(RecordingHost::default());
     let (_tx, rx) = watch::channel(false);
@@ -477,8 +443,6 @@ async fn background_sandbox_enforces_cpu_timeout_memory_rate_limits_quota_floor_
         "{:?}",
         host.storage_string("quota_result")
     );
-
-    // 7. Secret redaction across log.log, stdout, stderr, and returned Err.
     let mut secret_spec = fixture_spec("log_secret");
     secret_spec
         .secrets
@@ -506,8 +470,6 @@ async fn background_sandbox_enforces_cpu_timeout_memory_rate_limits_quota_floor_
             line.message
         );
     }
-
-    // 8. Minimum sleep floor clamps sleep(0) so busy loops cannot spin.
     let loaded = runtime.load(fixture_spec("zero_sleep")).await.unwrap();
     let host = Arc::new(RecordingHost::default());
     let (_tx, rx) = watch::channel(false);
@@ -523,19 +485,12 @@ async fn background_sandbox_enforces_cpu_timeout_memory_rate_limits_quota_floor_
         started.elapsed()
     );
 }
-
-// FR-PLUGIN-035, FR-PLUGIN-048, FR-PLUGIN-098, FR-PLUGIN-099: Healthcheck
-// Monitor plugin validates comma-separated expected status codes before saving,
-// dynamically monitors subscribed targets using wildcard grants, emits
-// parameterized transitions with canonical `inputs_json`, and supports queries.
 #[tokio::test]
 async fn healthcheck_monitor_plugin_detects_unhealthy_and_recovery_transitions() {
     let runtime = Runtime::new().unwrap();
     let inspected = inspect(HEALTHCHECK).unwrap();
     assert!(inspected.has_validation);
     assert!(inspected.manifest.setting("extra_targets").is_none());
-
-    // Plugin-defined settings validation accepts comma-separated codes and rejects invalid inputs (FR-PLUGIN-035).
     let valid_check = |raw: &str| {
         let mut s = Map::new();
         s.insert("expected_status".to_owned(), json!(raw));
@@ -561,8 +516,6 @@ async fn healthcheck_monitor_plugin_detects_unhealthy_and_recovery_transitions()
         );
         assert_eq!(problems[0].key, "expected_status");
     }
-
-    // Loading with invalid comma-separated status codes fails at LoadStep::Settings (FR-PLUGIN-035, FR-PLUGIN-021).
     let mut invalid_settings = Map::new();
     invalid_settings.insert("expected_status".to_owned(), json!("200, invalid"));
     let load_err = runtime
@@ -604,8 +557,6 @@ async fn healthcheck_monitor_plugin_detects_unhealthy_and_recovery_transitions()
         })
         .await
         .unwrap();
-
-    // Fast settings with failure_threshold=1 and multiple healthy codes ("200, 204").
     let mut fast_settings = Map::new();
     fast_settings.insert("interval_seconds".to_owned(), json!(5));
     fast_settings.insert("failure_threshold".to_owned(), json!(1));
@@ -638,8 +589,6 @@ async fn healthcheck_monitor_plugin_detects_unhealthy_and_recovery_transitions()
             trigger: "health_changed".to_owned(),
             inputs_json: r#"{"target":"https://status.example.com/health"}"#.to_owned(),
         });
-
-    // Run 1: endpoint returns 503 -> immediately transitions healthy -> unhealthy.
     let (stop1_tx, stop1_rx) = watch::channel(false);
     let transport_down = Arc::new(SequenceTransport::new([503], 503));
     let fast_loaded = Arc::new(fast_loaded);
@@ -679,8 +628,6 @@ async fn healthcheck_monitor_plugin_detects_unhealthy_and_recovery_transitions()
         events_after_down[1].inputs_json,
         r#"{"target":"https://status.example.com/health"}"#
     );
-
-    // Verify `queries.latest()` reads persisted unhealthy state from storage.
     let persisted_storage = host.storage.lock().unwrap().clone();
     let latest = fast_loaded
         .call(
@@ -696,8 +643,6 @@ async fn healthcheck_monitor_plugin_detects_unhealthy_and_recovery_transitions()
     assert_eq!(list.as_array().unwrap().len(), 1);
     assert_eq!(list[0]["healthy"], json!(false));
     assert_eq!(list[0]["status_code"], json!(503));
-
-    // Run 2 (same persisted storage!): endpoint recovers with 204 (second comma-separated code) -> emits recovery triggers!
     let (stop2_tx, stop2_rx) = watch::channel(false);
     let transport_up = Arc::new(SequenceTransport::new([204], 204));
     let task2 = tokio::spawn({
@@ -720,8 +665,6 @@ async fn healthcheck_monitor_plugin_detects_unhealthy_and_recovery_transitions()
     assert_eq!(all_events[2].payload["previous_healthy"], json!(false));
     assert_eq!(all_events[2].payload["status_code"], json!(204));
     assert_eq!(all_events[3].trigger, "became_healthy");
-
-    // Also verify `queries.check_now` accepts both 200 and 204 and rejects 503 with full expected list.
     let check = loaded
         .call(
             "check_now",
@@ -753,8 +696,6 @@ async fn healthcheck_monitor_plugin_detects_unhealthy_and_recovery_transitions()
         json!("Expected HTTP 200, 204, got HTTP 503")
     );
 }
-
-// FR-PLUGIN-103: Background outbound HTTP uses `request_timeout_ms` rather than `call_timeout_ms`.
 #[tokio::test]
 async fn background_http_uses_request_timeout_ms() {
     struct CaptureBgTimeoutTransport {

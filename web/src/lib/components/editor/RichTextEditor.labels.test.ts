@@ -8,16 +8,8 @@ import { REMOTE_ORIGIN } from '@/lib/collab/pageBlocks'
 import { PARAGRAPH_NODE } from '@/lib/editor/storedNames'
 import RichTextEditor from './RichTextEditor.svelte'
 
-/*
- * DR-0068 5d-2, the 5d-1 review's obligations on a label's editor: its
- * single-line Enter leaves an IME's confirming Enter alone, and an editor
- * whose bound label was removed takes nothing more (FR-CHECK-082), not even a
- * change of whether it is editable.
- */
-
 const user = { name: 'Alice', color: '#ff0000' }
 
-/** A page document holding one label, made by another replica. */
 function labelled(text: string): { doc: Y.Doc; label: Y.XmlElement } {
   const source = new Y.Doc()
   const run = new Y.XmlText()
@@ -96,8 +88,6 @@ describe('a label editor (DR-0068 5d-2)', () => {
     doc.on('update', (update: Uint8Array, origin: unknown) => {
       if (origin !== REMOTE_ORIGIN) own.push(update)
     })
-
-    // Another person removes the label.
     const peer = new Y.Doc()
     Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc))
     const before = Y.encodeStateVector(peer)

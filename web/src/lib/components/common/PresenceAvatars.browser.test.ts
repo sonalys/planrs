@@ -3,13 +3,6 @@ import { describe, expect, it } from 'vitest'
 import PresenceAvatarsHarness from '@/test/PresenceAvatarsHarness.svelte'
 import { userId } from '@/lib/models/ids'
 
-/*
- * Requirements: the presence control uses the free width beside the
- * breadcrumb. It must show every avatar that fits and only collapse the
- * remainder into the counter, rather than treating its own shrink-to-fit width
- * as the available space.
- */
-
 const users = [
   {
     clientId: 1,
@@ -32,7 +25,6 @@ const users = [
 ]
 
 describe('PresenceAvatars layout', () => {
-  // FR-PRESENCE-008
   it('shows every avatar that fits beside the breadcrumb', async () => {
     render(PresenceAvatarsHarness, { users })
 
@@ -59,8 +51,6 @@ describe('PresenceAvatars layout', () => {
       }),
     ).toBeInTheDocument()
   })
-
-  // FR-PRESENCE-008
   it('collapses only the avatars that do not fit', async () => {
     render(PresenceAvatarsHarness, { users, width: 60 })
 

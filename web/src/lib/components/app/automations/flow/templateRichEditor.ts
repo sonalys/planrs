@@ -1,10 +1,3 @@
-/**
- * ProseMirror rich-text editor backing `TemplatePillInput.svelte`
- * (`FR-AUTO-258`, `FR-AUTO-259`): single continuous editable text field with
- * inline atomic `#Reference` chips, live label redraws on input rename,
- * single-key Backspace/Delete chip removal, and `#` autocomplete query tracking.
- */
-
 import { baseKeymap } from '@tiptap/pm/commands'
 import { history, redo, undo } from '@tiptap/pm/history'
 import { keymap } from '@tiptap/pm/keymap'
@@ -26,7 +19,10 @@ import {
   EditorView,
   type NodeView,
 } from '@tiptap/pm/view'
-import type { TemplateSegment, ValueRef } from '@/lib/models/automations/flowGraph'
+import type {
+  TemplateSegment,
+  ValueRef,
+} from '@/lib/models/automations/flowGraph'
 
 export interface TemplateHashQuery {
   from: number
@@ -45,7 +41,9 @@ export interface TemplateRichEditorOptions {
   segments: readonly TemplateSegment[]
   editable: boolean
   placeholder: string
-  describeChip: (segment: Exclude<TemplateSegment, { kind: 'text' }>) => TemplateChipDisplay
+  describeChip: (
+    segment: Exclude<TemplateSegment, { kind: 'text' }>,
+  ) => TemplateChipDisplay
   onChange: (segments: TemplateSegment[]) => void
   onQueryChange: (query: TemplateHashQuery | null) => void
   onKeyDown?: (event: KeyboardEvent) => boolean
@@ -68,7 +66,6 @@ export interface TemplateRichEditor {
   destroy: () => void
 }
 
-/** Normalizes segments so adjacent text slots merge and a text slot borders every chip. */
 export function normalizeTemplateSegments(
   segments: readonly TemplateSegment[],
 ): TemplateSegment[] {
@@ -212,7 +209,6 @@ function chipAttrsToSegment(
   return null
 }
 
-/** Converts `TemplateSegment[]` into a ProseMirror `doc`. */
 function segmentsToTemplateDoc(
   segments: readonly TemplateSegment[],
 ): ProseMirrorNode {
@@ -239,7 +235,6 @@ function segmentsToTemplateDoc(
   )
 }
 
-/** Serializes a ProseMirror `doc` back into canonical normalized `TemplateSegment[]`. */
 function templateDocToSegments(doc: ProseMirrorNode): TemplateSegment[] {
   const raw: TemplateSegment[] = []
   doc.forEach((paragraph, _offset, idx) => {
@@ -256,13 +251,7 @@ function templateDocToSegments(doc: ProseMirrorNode): TemplateSegment[] {
   return normalizeTemplateSegments(raw)
 }
 
-/**
- * Extracts an active `#query` token immediately preceding a collapsed caret in
- * the current paragraph (stopping at whitespace, `#`, or any chip node).
- */
-function detectTemplateHashQuery(
-  state: EditorState,
-): TemplateHashQuery | null {
+function detectTemplateHashQuery(state: EditorState): TemplateHashQuery | null {
   if (!state.selection.empty) return null
   const { $from } = state.selection
   if ($from.parent.type !== templateSchema.nodes.paragraph) return null
@@ -277,7 +266,6 @@ function detectTemplateHashQuery(
       if (child.isText && child.text) {
         textBefore += child.text
       } else {
-        // Reset at non-text inline nodes (chips) so a previous chip never leaks
         textBefore = ''
       }
       pos = end
@@ -301,14 +289,12 @@ function detectTemplateHashQuery(
 const REDRAW_KEY = new PluginKey<number>('templateRichRedraw')
 const EDITORS_BY_DOM = new WeakMap<Element, TemplateRichEditor>()
 
-/** Returns the live `TemplateRichEditor` mounted on a ProseMirror DOM element, if any. */
 export function templateRichEditorFor(
   dom: Element | null | undefined,
 ): TemplateRichEditor | undefined {
   return dom ? EDITORS_BY_DOM.get(dom) : undefined
 }
 
-/** Creates a live ProseMirror template rich-text editor mounted into `options.element`. */
 export function createTemplateRichEditor(
   options: TemplateRichEditorOptions,
 ): TemplateRichEditor {
@@ -514,7 +500,9 @@ export function createTemplateRichEditor(
 
   function redraw(): void {
     for (const fn of chipRedrawers) fn()
-    view.dispatch(view.state.tr.setMeta(REDRAW_KEY, true).setMeta('addToHistory', false))
+    view.dispatch(
+      view.state.tr.setMeta(REDRAW_KEY, true).setMeta('addToHistory', false),
+    )
   }
 
   const api: TemplateRichEditor = {

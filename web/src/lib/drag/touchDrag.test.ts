@@ -32,8 +32,6 @@ describe('installTouchDrag', () => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
   })
-
-  // FR-DRAG-006, FR-DRAG-008
   it('drives the existing HTML5 drag handlers from a touch pointer', () => {
     const handle = document.createElement('button')
     handle.draggable = true
@@ -65,8 +63,6 @@ describe('installTouchDrag', () => {
 
     expect(events).toEqual(['dragstart', 'dragover', 'drop', 'dragend'])
   })
-
-  // FR-DRAG-012
   it('shows a floating preview that follows the touch pointer', () => {
     const handle = document.createElement('div')
     handle.draggable = true
@@ -90,8 +86,6 @@ describe('installTouchDrag', () => {
     document.dispatchEvent(pointerEvent('pointerup', 24, 36))
     expect(document.querySelector('.drag-preview')).toBeNull()
   })
-
-  // FR-DRAG-002
   it('ignores a touch that moves before the long press starts', () => {
     vi.useFakeTimers()
     const handle = document.createElement('div')
@@ -107,8 +101,6 @@ describe('installTouchDrag', () => {
 
     expect(dragStart).not.toHaveBeenCalled()
   })
-
-  // FR-DRAG-001
   it('starts a long-press drag only after the finger moves', () => {
     vi.useFakeTimers()
     const handle = document.createElement('div')
@@ -129,8 +121,6 @@ describe('installTouchDrag', () => {
     expect(dragStart).toHaveBeenCalledOnce()
     document.dispatchEvent(pointerEvent('pointerup', 10, 20))
   })
-
-  // FR-DRAG-001
   it('starts a hold drag from inside an editor', () => {
     vi.useFakeTimers()
     const row = document.createElement('div')
@@ -158,8 +148,6 @@ describe('installTouchDrag', () => {
 
     document.dispatchEvent(pointerEvent('pointerup', 10, 20))
   })
-
-  // FR-DRAG-003
   it('starts a hold drag from a pen pointer', () => {
     vi.useFakeTimers()
     const row = document.createElement('div')
@@ -176,8 +164,6 @@ describe('installTouchDrag', () => {
     expect(dragStart).toHaveBeenCalledOnce()
     document.dispatchEvent(pointerEvent('pointerup', 10, 20, 'pen'))
   })
-
-  // FR-DRAG-004
   it('starts an immediate drag from a pen pointer', () => {
     const handle = document.createElement('div')
     handle.dataset.touchDrag = 'immediate'
@@ -191,8 +177,6 @@ describe('installTouchDrag', () => {
     expect(dragStart).toHaveBeenCalledOnce()
     document.dispatchEvent(pointerEvent('pointerup', 10, 20, 'pen'))
   })
-
-  // FR-DRAG-005
   it('does not start a synthetic drag from a mouse pointer', () => {
     const handle = document.createElement('div')
     handle.dataset.touchDrag = 'immediate'
@@ -206,8 +190,6 @@ describe('installTouchDrag', () => {
 
     expect(dragStart).not.toHaveBeenCalled()
   })
-
-  // FR-DRAG-007
   it('does not start a hold drag from an ignored control', () => {
     vi.useFakeTimers()
     const row = document.createElement('div')
@@ -226,8 +208,6 @@ describe('installTouchDrag', () => {
 
     expect(dragStart).not.toHaveBeenCalled()
   })
-
-  // FR-DRAG-009
   it('auto-scrolls a drag container when the pointer rests near an edge', () => {
     const scroller = document.createElement('div')
     scroller.style.overflowY = 'auto'
@@ -276,8 +256,6 @@ describe('installTouchDrag', () => {
     document.dispatchEvent(pointerEvent('pointerup', 10, 95))
     expect(cancel).toHaveBeenCalled()
   })
-
-  // FR-DRAG-010
   it('suppresses the click that follows a completed drag', () => {
     const handle = document.createElement('div')
     handle.dataset.touchDrag = 'immediate'
@@ -293,8 +271,6 @@ describe('installTouchDrag', () => {
 
     expect(click.defaultPrevented).toBe(true)
   })
-
-  // FR-DRAG-011
   it('does not drop onto the drag source itself', () => {
     const handle = document.createElement('div')
     handle.draggable = true

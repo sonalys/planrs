@@ -1,17 +1,8 @@
-# syntax=docker/dockerfile:1
-
-# Build the server binary and the wasm-bindgen package from one Rust toolchain.
 FROM rust:1.100-bookworm AS builder
 
 WORKDIR /app
-
-# Install the WASM target and wasm-bindgen-cli before copying sources so code
-# changes never invalidate the toolchain layer (DR-0080).
 RUN rustup target add wasm32-unknown-unknown \
     && cargo install wasm-bindgen-cli --version 0.2.130 --locked
-
-# Copy only manifests first and pre-build third-party dependencies into a
-# cacheable layer (works with both BuildKit and classic/Podman builders).
 COPY Cargo.toml Cargo.lock ./
 COPY crates/authz/Cargo.toml ./crates/authz/Cargo.toml
 COPY crates/planrs-api/Cargo.toml ./crates/planrs-api/Cargo.toml
@@ -53,10 +44,6 @@ RUN mkdir -p src \
          cargo clean --profile wasm-release --target wasm32-unknown-unknown -p "$p"; \
        done \
     && rm -rf src crates/*/src
-
-# Copy the real workspace crates, migrations, server sources, and WIT world.
-# The plugin host's bindings are generated from the WIT world at compile time
-# (DR-0072, crates/planrs-plugins/src/runtime/host.rs reads ../../wit/planrs-plugin).
 COPY crates ./crates
 COPY migrations ./migrations
 COPY src ./src
@@ -79,14 +66,9 @@ RUN cargo build -p planrs-wasm --profile wasm-release --locked --target wasm32-u
             /wasm/planrs_bg.wasm -o /wasm/planrs_bg.opt.wasm \
         && mv -f /wasm/planrs_bg.opt.wasm /wasm/planrs_bg.wasm; \
     fi
-
-# Build the web frontend. The WASM bindings are generated above, so this stage
-# only needs Bun and the locked frontend dependencies.
 FROM oven/bun:1 AS web
 
 WORKDIR /web
-
-# The patches bun applies while installing (DR-0075) must be there first.
 COPY web/package.json web/bun.lock ./
 COPY web/patches ./patches
 RUN bun install --frozen-lockfile --prefer-offline
@@ -107,11 +89,7 @@ RUN apt-get update \
 WORKDIR /app
 
 COPY --from=builder /app/target/release/planrs /usr/local/bin/planrs
-# Serve the built frontend from the API process so the workspace is reachable on
-# a single host and port.
 COPY --from=web /web/dist /app/web
-# Uploaded file bytes (FR-BLOB-040). Mount a volume here so they outlive the
-# container.
 RUN mkdir -p /app/data/blobs && chown -R 10001:10001 /app/data
 
 ENV RUST_LOG=info \

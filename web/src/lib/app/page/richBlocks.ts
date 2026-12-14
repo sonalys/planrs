@@ -12,11 +12,6 @@ import { sameValue } from '@/lib/utils/equality'
 import { pushPageHistory } from './pageHistory'
 import { findPageSection, savePageSection } from './pageSections.svelte'
 
-/**
- * Undoable CRDT writes for single-record rich opaque page blocks (`math`,
- * `embed`; DR-0099), mirroring `imageBlocks.ts`.
- */
-
 async function writeRichBlock<T>(
   id: SectionId,
   type: 'math' | 'embed',
@@ -46,10 +41,6 @@ async function writeRichBlock<T>(
   return true
 }
 
-/**
- * FR-MATH-006: persist a normalized `MathBlockConfig` on math block `id` as
- * one undoable step.
- */
 export async function setMathBlockConfig(
   id: SectionId,
   next: MathBlockConfig,
@@ -71,10 +62,6 @@ export async function setMathBlockConfig(
   )
 }
 
-/**
- * FR-EMBED-005, FR-EMBED-009: persist a normalized `EmbedBlockConfig` on embed
- * block `id` as one undoable step.
- */
 export async function setEmbedBlockConfig(
   id: SectionId,
   next: EmbedBlockConfig,

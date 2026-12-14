@@ -6,7 +6,6 @@ function rect(element: Element): DOMRect {
 }
 
 describe('Page block rails', () => {
-  // FR-TABLE-002
   it('hides the ProseMirror drop cursor during an internal reorder drag', async () => {
     await page.viewport(1024, 768)
     const cursor = document.createElement('div')
@@ -53,7 +52,9 @@ describe('Page block rails', () => {
     )
     expect(getComputedStyle(dropzone).height).toBe('16px')
     expect(rect(frame).left).toBeLessThanOrEqual(rect(pageElement).left + 1)
-    expect(rect(frame).right).toBeGreaterThanOrEqual(rect(pageElement).right - 1)
+    expect(rect(frame).right).toBeGreaterThanOrEqual(
+      rect(pageElement).right - 1,
+    )
     expect(rect(remove).left).toBeGreaterThanOrEqual(rect(block).right)
     expect(rect(frame).top).toBeLessThanOrEqual(rect(remove).top)
     expect(rect(frame).bottom).toBeGreaterThanOrEqual(rect(remove).bottom)
@@ -136,16 +137,12 @@ describe('Page block rails', () => {
     checklist.append(row)
     host.append(checklist)
     document.body.append(host)
-
-    // The row itself is the handle on touch, so the gutter goes away.
     expect(getComputedStyle(handle).display).toBe('none')
     expect(getComputedStyle(checklist).paddingRight).toBe('0px')
     expect(rect(checklist).width).toBeGreaterThanOrEqual(299)
 
     host.remove()
   })
-
-  // FR-TABLE-054, FR-TABLE-111
   it('keeps the column header name and type inside a header at its narrowest without an ellipsis indicator', async () => {
     await page.viewport(414, 896)
     const table = document.createElement('table')

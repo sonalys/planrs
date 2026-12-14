@@ -3,13 +3,6 @@ import { userEvent } from 'vitest/browser'
 import { describe, expect, it, vi } from 'vitest'
 import SidebarMenuDemo from '@/stories/SidebarMenuDemo.svelte'
 
-/*
- * Requirements: below 860 px the sidebar becomes an off-canvas drawer; the
- * menu opens it, and the backdrop, Escape, the close button, or selecting a
- * page/folder closes it. The row menu backdrop stays behind both the row and
- * its menu so a real tap reaches the option.
- */
-
 function topElementAt(element: Element): Element | null {
   const rect = element.getBoundingClientRect()
   return document.elementFromPoint(
@@ -49,10 +42,6 @@ describe('touch sidebar row menu', () => {
     ])
     expect(menu).toContainElement(options[0] ?? null)
     expect(menu.querySelector('.context-menu-title')).toBeNull()
-
-    // A background backdrop must sit under the menu, not over it. Without
-    // layout-aware hit testing a normal unit test would still pass because it
-    // dispatches the click directly on the option.
     const rename = screen.getByRole('menuitem', { name: 'Rename page' })
     expect(topElementAt(rename)?.closest('[role="menuitem"]')).toBe(rename)
 

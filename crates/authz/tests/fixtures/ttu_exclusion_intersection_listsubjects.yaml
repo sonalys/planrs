@@ -1,6 +1,3 @@
-# A tuple-to-userset base excluding an intersection. Check denied alice,
-# but list_subjects ignored the excluded intersection and listed her.
-# Found by TestOpenFGA_GeneratedNested.
 tests:
   - name: ttu_exclusion_intersection_listsubjects
     stages:

@@ -1,9 +1,5 @@
 /* @ts-self-types="./planrs.d.ts" */
 
-/**
- * A property created through `createProperty`: its id, and the update
- * that writes it.
- */
 export class CreatedProperty {
     static __wrap(ptr) {
         const obj = Object.create(CreatedProperty.prototype);
@@ -216,8 +212,6 @@ export class WasmCrdtDocument {
         wasm.__wbg_wasmcrdtdocument_free(ptr, 0);
     }
     /**
-     * Adds a block inside the block `parent`, or at the top, before
-     * the block `before` or last, in one update.
      * @param {string} value_json
      * @param {string | null} [before]
      * @param {string | null} [parent]
@@ -247,8 +241,6 @@ export class WasmCrdtDocument {
         return v4;
     }
     /**
-     * Adds the blocks `blocks_json` lists (`{ block, parent?, before? }`
-     * each), in one update.
      * @param {string} blocks_json
      * @returns {Uint8Array}
      */
@@ -264,11 +256,6 @@ export class WasmCrdtDocument {
         return v2;
     }
     /**
-     * Writes `writes_json` and records `trace_json` for `automation_id`
-     * atomically in one CRDT update, running no automation (`DR-0096`,
-     * `FR-AUTO-286`). On write failure, content writes are rolled back and an
-     * error is returned without recording a trace so the caller may record a
-     * failed trace via [`Self::record_automation_trace`].
      * @param {string} writes_json
      * @param {string} automation_id
      * @param {string} trace_json
@@ -298,11 +285,6 @@ export class WasmCrdtDocument {
         return v4;
     }
     /**
-     * Writes what an automation run returned for this document
-     * (`[{ property, value }]`, `null` removing it; `{ block, property,
-     * value }` a field of a block of the page, DR-0066), all or
-     * nothing, running no automation (FR-AUTO-013, FR-AUTO-041,
-     * FR-AUTO-084).
      * @param {string} writes_json
      * @returns {Uint8Array}
      */
@@ -329,9 +311,6 @@ export class WasmCrdtDocument {
         }
     }
     /**
-     * FR-AUTO-064: the problems `{ part, index?, message }` that keep
-     * an automation from sitting beside the page's others, as JSON;
-     * none for a value that is no automation (its own analysis says why).
      * @param {string} id
      * @param {string} value_json
      * @returns {string}
@@ -366,10 +345,6 @@ export class WasmCrdtDocument {
         }
     }
     /**
-     * The handles this document, the page `this`, resolves for the
-     * values an automation stored with rules of the page `page`
-     * names, as JSON `{ <generated name>: <handle> }` (DR-0074
-     * package E4a): what the device hands a run beside the write.
      * @param {string} value_json
      * @param {string} _this
      * @param {string} page
@@ -408,9 +383,6 @@ export class WasmCrdtDocument {
         }
     }
     /**
-     * Projected automation trace ledger per automation, as a JSON object
-     * `{ [automationId]: AutomationTraceSummary }` (`DR-0096`, `FR-AUTO-284`,
-     * `FR-AUTO-288`).
      * @returns {string}
      */
     automationTraces() {
@@ -432,8 +404,6 @@ export class WasmCrdtDocument {
         }
     }
     /**
-     * The automations this document holds, as a JSON object from id to
-     * definition (DR-0062).
      * @returns {string}
      */
     automations() {
@@ -455,8 +425,6 @@ export class WasmCrdtDocument {
         }
     }
     /**
-     * The shown block `id` read whole as JSON, or `null` when the
-     * document does not show it (FR-COLLAB-034).
      * @param {string} id
      * @returns {string}
      */
@@ -481,8 +449,6 @@ export class WasmCrdtDocument {
         }
     }
     /**
-     * The shown blocks inside the block `parent`, in display order,
-     * each read whole, as a JSON array (FR-COLLAB-035).
      * @param {string} parent
      * @returns {string}
      */
@@ -507,9 +473,6 @@ export class WasmCrdtDocument {
         }
     }
     /**
-     * Clears all entries in `map:automation-traces` (for cloned pages;
-     * `FR-AUTO-285`), returning the CRDT update (or empty bytes if already
-     * empty).
      * @returns {Uint8Array}
      */
     clearAutomationTraces() {
@@ -522,8 +485,6 @@ export class WasmCrdtDocument {
         return v1;
     }
     /**
-     * The ids of the members who have commented on this document, as a JSON
-     * array (`FR-COLLAB-088`, DR-0100).
      * @returns {string}
      */
     commenters() {
@@ -545,8 +506,6 @@ export class WasmCrdtDocument {
         }
     }
     /**
-     * Creates the property `name` on the page `page_id` (DR-0068 (l)):
-     * its id and the update that writes it.
      * @param {string} page_id
      * @param {string} name
      * @param {string} value_json
@@ -576,10 +535,6 @@ export class WasmCrdtDocument {
         return CreatedProperty.__wrap(ret[0]);
     }
     /**
-     * Declares this document the page `page_id` (DR-0068 (l)): while
-     * it holds no `source`, its properties are read through the
-     * projection and its user properties written by id. Writes
-     * nothing.
      * @param {string} page_id
      */
     declarePage(page_id) {
@@ -616,8 +571,6 @@ export class WasmCrdtDocument {
         return v3;
     }
     /**
-     * Encodes the complete merged CRDT state. The offline cache stores this
-     * so a document can be reopened without the server.
      * @returns {Uint8Array}
      */
     encodeState() {
@@ -668,9 +621,6 @@ export class WasmCrdtDocument {
         return v3;
     }
     /**
-     * The entry `id`'s label in `text:labels` as its XML text form,
-     * or `undefined` when the root holds none naming it: see
-     * [`planrs_crdt::CrdtDocument::label_rich_text`].
      * @param {string} id
      * @returns {string | undefined}
      */
@@ -686,7 +636,6 @@ export class WasmCrdtDocument {
         return v2;
     }
     /**
-     * The ids the list root `list:<name>` holds, as a JSON array.
      * @param {string} name
      * @returns {string}
      */
@@ -722,7 +671,6 @@ export class WasmCrdtDocument {
         }
     }
     /**
-     * The ids of the members this document tags, as a JSON array.
      * @returns {string}
      */
     mentions() {
@@ -744,12 +692,6 @@ export class WasmCrdtDocument {
         }
     }
     /**
-     * Merges an update the page's editor made and already holds, its
-     * undo and redo included, as this copy's own change (DR-0066): the
-     * automations it fires run, and the update of what they wrote is
-     * returned for the caller to send after the editor's (the empty
-     * update when they wrote nothing). Their runs and the change are
-     * taken with `takeAutomationRuns` and `takeLocalChanges`.
      * @param {Uint8Array | number[]} update
      * @returns {Uint8Array}
      */
@@ -765,10 +707,6 @@ export class WasmCrdtDocument {
         return v2;
     }
     /**
-     * Merges an update the server stored, or one the editor bound to
-     * this copy already holds, without the copy of the whole document
-     * `applyUpdate` keeps to fall back to. Returns whether anything
-     * outside rich text changed.
      * @param {Uint8Array | number[]} update
      * @returns {boolean}
      */
@@ -782,7 +720,6 @@ export class WasmCrdtDocument {
         return ret[0] !== 0;
     }
     /**
-     * Moves a shown block before the block `before`, or last.
      * @param {string} id
      * @param {string | null} [before]
      * @returns {Uint8Array}
@@ -808,9 +745,6 @@ export class WasmCrdtDocument {
         return v3;
     }
     /**
-     * Moves the shown blocks `ids_json` lists inside the block
-     * `parent`, or to the top, before the block `before` or last, in
-     * one update. Nothing moves into itself or into what lies in it.
      * @param {string} ids_json
      * @param {string | null} [parent]
      * @param {string | null} [before]
@@ -840,8 +774,6 @@ export class WasmCrdtDocument {
         return v4;
     }
     /**
-     * Moves an id in the list root `list:<name>` before `before`, or
-     * last, adding it when the list does not hold it.
      * @param {string} name
      * @param {string} id
      * @param {string | null} [before]
@@ -877,8 +809,6 @@ export class WasmCrdtDocument {
         return this;
     }
     /**
-     * Changes fields of a shown block (`null` removes a field); a
-     * block that is not shown is left alone.
      * @param {string} id
      * @param {string} patch_json
      * @returns {Uint8Array}
@@ -904,8 +834,6 @@ export class WasmCrdtDocument {
         return v3;
     }
     /**
-     * Puts the ids `ids_json` lists, in their order, in the list root
-     * `list:<name>` before `before`, or last, in one update.
      * @param {string} name
      * @param {string} ids_json
      * @param {string | null} [before]
@@ -935,8 +863,6 @@ export class WasmCrdtDocument {
         return v4;
     }
     /**
-     * The page's properties by name, as a JSON object: the system keys
-     * and, for each name, the oldest property carrying it (DR-0068 (l)).
      * @returns {string}
      */
     projectPropertiesByName() {
@@ -958,8 +884,6 @@ export class WasmCrdtDocument {
         }
     }
     /**
-     * The page's properties by id, as a JSON array of `{ id, name,
-     * created?, value }`, oldest first (DR-0068 (l)).
      * @returns {string}
      */
     propertiesById() {
@@ -981,8 +905,6 @@ export class WasmCrdtDocument {
         }
     }
     /**
-     * Whether this document's properties are read and written by id
-     * (DR-0068 (l)): it was declared a page and holds no `source`.
      * @returns {boolean}
      */
     readsPropertiesById() {
@@ -990,9 +912,6 @@ export class WasmCrdtDocument {
         return ret !== 0;
     }
     /**
-     * Brings the register of the members who commented on this document in
-     * line with its active comments (`FR-COLLAB-090`, DR-0100); the update is
-     * empty when the register already was.
      * @returns {Uint8Array}
      */
     reconcileCommenters() {
@@ -1005,9 +924,6 @@ export class WasmCrdtDocument {
         return v1;
     }
     /**
-     * Brings the register of the members this document tags in line
-     * with the members it mentions (FR-COLLAB-032); the update is empty
-     * when the register already was.
      * @returns {Uint8Array}
      */
     reconcileMentions() {
@@ -1020,10 +936,6 @@ export class WasmCrdtDocument {
         return v1;
     }
     /**
-     * Records one execution trace into `map:automation-traces` and prunes
-     * older entries beyond 10 for `automation_id`, returning the CRDT update
-     * without triggering automations (`DR-0096`, `FR-AUTO-284`, `FR-AUTO-286`,
-     * `NFR-AUTO-004`).
      * @param {string} automation_id
      * @param {string} trace_json
      * @returns {Uint8Array}
@@ -1049,8 +961,6 @@ export class WasmCrdtDocument {
         return v3;
     }
     /**
-     * The register of the documents this one depends on, as a JSON
-     * object from the target's id to `all` or `properties`.
      * @returns {string}
      */
     references() {
@@ -1072,7 +982,6 @@ export class WasmCrdtDocument {
         }
     }
     /**
-     * Removes an automation.
      * @param {string} id
      * @returns {Uint8Array}
      */
@@ -1088,8 +997,6 @@ export class WasmCrdtDocument {
         return v2;
     }
     /**
-     * Removes the blocks `ids_json` lists and every block inside
-     * them, in one update.
      * @param {string} ids_json
      * @returns {Uint8Array}
      */
@@ -1105,7 +1012,6 @@ export class WasmCrdtDocument {
         return v2;
     }
     /**
-     * Removes a block, its place, where it lay, and its fields.
      * @param {string} id
      * @returns {Uint8Array}
      */
@@ -1121,7 +1027,6 @@ export class WasmCrdtDocument {
         return v2;
     }
     /**
-     * Removes the blocks whose ids `ids_json` lists, in one update.
      * @param {string} ids_json
      * @returns {Uint8Array}
      */
@@ -1137,7 +1042,6 @@ export class WasmCrdtDocument {
         return v2;
     }
     /**
-     * Removes an id from the list root `list:<name>`.
      * @param {string} name
      * @param {string} id
      * @returns {Uint8Array}
@@ -1176,7 +1080,6 @@ export class WasmCrdtDocument {
         return v1;
     }
     /**
-     * Removes the property `id`, leaving a tombstone (DR-0068 (l)).
      * @param {string} id
      * @returns {Uint8Array}
      */
@@ -1207,8 +1110,6 @@ export class WasmCrdtDocument {
         return v2;
     }
     /**
-     * Renames the property `id`, writing only its names entry
-     * (DR-0068 (l)).
      * @param {string} id
      * @param {string} name
      * @returns {Uint8Array}
@@ -1234,9 +1135,6 @@ export class WasmCrdtDocument {
         return v3;
     }
     /**
-     * Moves the ids its automations stored with rules name, as a
-     * copy of its page holds them (`FR-AUTO-129`): `ids_json` maps
-     * each original's id to its copy's. Returns the update.
      * @param {string} ids_json
      * @returns {Uint8Array}
      */
@@ -1252,9 +1150,6 @@ export class WasmCrdtDocument {
         return v2;
     }
     /**
-     * Tells the document which signed-in user is running local automations,
-     * so comment actions attribute posted comments to that user (`DR-0102`,
-     * `FR-AUTO-300`). Pass `undefined` or an empty string to clear.
      * @param {string | null} [actor_id]
      */
     setActorId(actor_id) {
@@ -1263,9 +1158,6 @@ export class WasmCrdtDocument {
         wasm.wasmcrdtdocument_setActorId(this.__wbg_ptr, ptr0, len0);
     }
     /**
-     * The names the app knows the values of its automations by, as
-     * JSON `{ <generated name>: <current name> }`: every message of a
-     * run names values so (DR-0074 decision 9).
      * @param {string} labels_json
      */
     setAutomationLabels(labels_json) {
@@ -1277,8 +1169,6 @@ export class WasmCrdtDocument {
         }
     }
     /**
-     * Writes an automation under its id; one that cannot run is
-     * refused (FR-AUTO-007).
      * @param {string} id
      * @param {string} value_json
      * @returns {Uint8Array}
@@ -1304,10 +1194,6 @@ export class WasmCrdtDocument {
         return v3;
     }
     /**
-     * Sets fields of a shown block one by one, in one update
-     * (FR-COLLAB-033): `fields_json` is an object from a field's name
-     * to its value, `null` removing it. A block the document does not
-     * show is left alone, and the update is empty.
      * @param {string} id
      * @param {string} fields_json
      * @returns {Uint8Array}
@@ -1333,7 +1219,6 @@ export class WasmCrdtDocument {
         return v3;
     }
     /**
-     * Puts a block inside another, or at the top.
      * @param {string} id
      * @param {string | null} [parent]
      * @returns {Uint8Array}
@@ -1359,8 +1244,6 @@ export class WasmCrdtDocument {
         return v3;
     }
     /**
-     * Writes a block under its id; one the document does not show is
-     * placed before the block `before`, or last (DR-0060).
      * @param {string} value_json
      * @param {string | null} [before]
      * @returns {Uint8Array}
@@ -1386,11 +1269,6 @@ export class WasmCrdtDocument {
         return v3;
     }
     /**
-     * Sets fields across several shown blocks in one update
-     * (FR-COLLAB-084): `updates_json` is a JSON array of
-     * `{ id, fields }` objects (`null` removes a field). Every field
-     * write is validated before anything is written; unshown blocks are
-     * skipped.
      * @param {string} updates_json
      * @returns {Uint8Array}
      */
@@ -1406,8 +1284,6 @@ export class WasmCrdtDocument {
         return v2;
     }
     /**
-     * Registers a member as having commented on this document, or with
-     * `commented` false takes the member out of the register (`FR-COLLAB-088`).
      * @param {string} id
      * @param {boolean} commented
      * @returns {Uint8Array}
@@ -1425,8 +1301,6 @@ export class WasmCrdtDocument {
         return v3;
     }
     /**
-     * Registers a member this document tags, or with `tagged` false
-     * takes the member out of the register.
      * @param {string} id
      * @param {boolean} tagged
      * @returns {Uint8Array}
@@ -1476,8 +1350,6 @@ export class WasmCrdtDocument {
         return v2;
     }
     /**
-     * Tells the document which page it is, so its automations stored
-     * with rules read their own page's values (DR-0074 package E4a).
      * @param {string} id
      */
     setPageId(id) {
@@ -1486,7 +1358,6 @@ export class WasmCrdtDocument {
         wasm.wasmcrdtdocument_setPageId(this.__wbg_ptr, ptr0, len0);
     }
     /**
-     * Writes the value of the property `id` (DR-0068 (l)).
      * @param {string} id
      * @param {string} value_json
      * @returns {Uint8Array}
@@ -1537,8 +1408,6 @@ export class WasmCrdtDocument {
         return v3;
     }
     /**
-     * Registers a document this one depends on, with `all` or
-     * `properties`; `null` takes it out of the register.
      * @param {string} id
      * @param {string | null} [need]
      * @returns {Uint8Array}
@@ -1610,8 +1479,6 @@ export class WasmCrdtDocument {
         }
     }
     /**
-     * The automation runs since the last call, as a JSON array of
-     * `{ automation, name, result, ... }` (FR-AUTO-015).
      * @returns {string}
      */
     takeAutomationRuns() {
@@ -1633,8 +1500,6 @@ export class WasmCrdtDocument {
         }
     }
     /**
-     * Whether `map:automation-traces` changed since the last check (`DR-0096`,
-     * `NFR-AUTO-004`).
      * @returns {boolean}
      */
     takeAutomationTracesChanged() {
@@ -1642,15 +1507,6 @@ export class WasmCrdtDocument {
         return ret !== 0;
     }
     /**
-     * What this copy's own writes changed since the last call, as JSON
-     * (FR-AUTO-044, FR-AUTO-053, FR-AUTO-087): `{ properties?: { name:
-     * before }, fields?: { block: { field: before } }, inside?: {
-     * block: [{ id, page? }] }, automations?: [id] }`, each value before
-     * the first change (`null`: none), `inside` the entries a block held
-     * before its entries changed, `automations` those of this document
-     * the changes may fire that use another document, left to the
-     * device; `{}` when nothing changed. A value written back to what it
-     * was is not there.
      * @returns {string}
      */
     takeLocalChanges() {
@@ -1859,10 +1715,6 @@ export class WorkspaceCore {
 if (Symbol.dispose) WorkspaceCore.prototype[Symbol.dispose] = WorkspaceCore.prototype.free;
 
 /**
- * What an automation does and whether it can run, without a document
- * (FR-AUTO-004–FR-AUTO-008): `{ analysis, problems, listing }`, where
- * `analysis` is `null` when there are problems and `listing` is `null`
- * when the value is no automation at all.
  * @param {string} value_json
  * @param {string} page
  * @param {string} handles_json
@@ -1926,8 +1778,6 @@ export function authModel() {
 }
 
 /**
- * DR-0070's name of a table row's field by its column's id
- * (`v_col_<id>`), which a row's stored handle keys its fields by.
  * @param {string} id
  * @returns {string}
  */
@@ -1947,8 +1797,6 @@ export function automationColumnName(id) {
 }
 
 /**
- * The DSL's functions and operators, each `[types in] -> name ->
- * [type out]`, as a JSON array (FR-AUTO-046).
  * @returns {string}
  */
 export function automationFunctions() {
@@ -1971,12 +1819,6 @@ export function automationFunctions() {
 }
 
 /**
- * FR-AUTO-025, FR-AUTO-071 (DR-0064): when the server runs an
- * automation next after `now`, its intervals counted from `anchor`,
- * when the server learnt it, after `due`, when it was last due (ms), by
- * the server's own function: `{ next: ms | null }`, or `{ error }`. The
- * list shows it once the time the server last said has passed, until
- * the server says again.
  * @param {string} automation_json
  * @param {number | null | undefined} anchor
  * @param {number | null | undefined} due
@@ -2002,10 +1844,6 @@ export function automationNextRun(automation_json, anchor, due, now) {
 }
 
 /**
- * DR-0074 package P2d (`FR-AUTO-222`): the pages other than `page` an
- * automation's rules name values of, each with those values' generated
- * names, as JSON `{ <page>: [<name>, …] }`; the device resolves each
- * from that page's own document (`automationHandles`).
  * @param {string} definition_json
  * @param {string} page
  * @returns {string}
@@ -2041,12 +1879,6 @@ export function automationOtherPages(definition_json, page) {
 }
 
 /**
- * Checks an expression against the types of the names it may use
- * (`env_json`: name to type) and the type it must give (`expected_json`,
- * `null` for any): `{ type, type_name, understood, diagnostics }`,
- * positions in UTF-16 code units (FR-AUTO-047). With `call` true, it is
- * a Call action's value, one call of a plugin's command, and
- * `expected_json` is not read (FR-AUTO-131).
  * @param {string} expression
  * @param {string} env_json
  * @param {string} expected_json
@@ -2087,13 +1919,6 @@ export function checkExpression(expression, env_json, expected_json, call) {
 }
 
 /**
- * DR-0074 decision 9: the field's document checked in the For each
- * whose item is named `item` (empty outside one) against the names'
- * types and the type expected, every problem in positions and each
- * message naming values by the labels handed (each generated name to
- * its current name): see [`crate::expression::check`]. A document
- * past 32 KiB is refused unread; types or labels that are not JSON of
- * the language's types or of names throw.
  * @param {string} pm_json
  * @param {string} env_json
  * @param {string} expected_json
@@ -2141,12 +1966,6 @@ export function checkExpressionDocument(pm_json, env_json, expected_json, item, 
 }
 
 /**
- * DR-0074 package P3: a field of a rule checked as its rule reads it
- * (`rule_json`: `{ header: true }` for the rule's header, `{ formula:
- * true }`, or `{ on }`, the header's stored XML, for the rest; each
- * with the automation's `page` and the clock `now`): see
- * [`crate::expression::check_rule`]. The same answer as
- * `checkExpressionDocument`'s.
  * @param {string} pm_json
  * @param {string} env_json
  * @param {string} expected_json
@@ -2198,9 +2017,6 @@ export function checkRuleExpressionDocument(pm_json, env_json, expected_json, it
 }
 
 /**
- * What can be written at `cursor` (a UTF-16 offset) of an expression:
- * names, the fields of an object, and the functions that take the type
- * before a `.`, as a JSON array (FR-AUTO-048).
  * @param {string} expression
  * @param {number} cursor
  * @param {string} env_json
@@ -2242,11 +2058,6 @@ export function completeExpression(expression, cursor, env_json, expected_json) 
 }
 
 /**
- * DR-0074 decision 7: what can be written at `position` of the
- * field's document, read in the For each whose item is named `item`
- * (empty outside one), and where the caret is, each completion's words
- * naming values by the labels handed: see
- * [`crate::expression::complete`].
  * @param {string} pm_json
  * @param {number} position
  * @param {string} env_json
@@ -2296,9 +2107,6 @@ export function completeExpressionDocument(pm_json, position, env_json, expected
 }
 
 /**
- * DR-0074 package P3 (`FR-AUTO-170`): what can be written at
- * `position` of a rule's field, as `checkRuleExpressionDocument` reads
- * `rule_json`: see [`crate::expression::complete_rule`].
  * @param {string} pm_json
  * @param {number} position
  * @param {string} env_json
@@ -2352,8 +2160,6 @@ export function completeRuleExpressionDocument(pm_json, position, env_json, expe
 }
 
 /**
- * The id a create of `name` on the page `page_id` derives (DR-0068
- * (l)): see [`planrs_crdt::derived_property_id`].
  * @param {string} page_id
  * @param {string} name
  * @returns {string}
@@ -2389,10 +2195,6 @@ export function derivedPropertyId(page_id, name) {
 }
 
 /**
- * DR-0074 decision 7: the expression field's `ProseMirror` JSON read
- * as a document, `{ xml, canonical }` (the canonical JSON when it
- * differs from the field's, `null` when not), or `{ error }`: see
- * [`crate::expression::from_pm`]. Input past 32 KiB is refused unread.
  * @param {string} pm_json
  * @returns {string}
  */
@@ -2412,9 +2214,6 @@ export function expressionFromPm(pm_json) {
 }
 
 /**
- * DR-0074 decisions 4 and 7: the Rhai the field's document generates,
- * in the For each whose item is named `item` (empty outside one), what
- * copying writes as plain text: see [`crate::expression::rhai`].
  * @param {string} pm_json
  * @param {string} item
  * @returns {string}
@@ -2444,9 +2243,6 @@ export function expressionRhai(pm_json, item) {
 }
 
 /**
- * DR-0074 decision 7: a stored expression's XML as the field's JSON,
- * `{ doc }`, or `{ error }` (`tooLarge`, `newer`, `damaged`): see
- * [`crate::expression::to_pm`]. Input past 32 KiB is refused unread.
  * @param {string} xml
  * @returns {string}
  */
@@ -2466,10 +2262,6 @@ export function expressionToPm(xml) {
 }
 
 /**
- * DR-0074 decision 6: pasted Rhai read into a document, as code or,
- * with `template` true, as a text value; or why nothing is pasted:
- * see [`crate::expression::import`]. Text past 32 KiB is refused
- * unread.
  * @param {string} text
  * @param {string} item
  * @param {boolean} template
@@ -2501,9 +2293,6 @@ export function importExpression(text, item, template) {
 }
 
 /**
- * Device-local credential verifier for cached offline sign-in. This is
- * not the server password hash; the API still verifies the real bcrypt
- * hash when a session is created or refreshed.
  * @param {string} password
  * @param {string} salt
  * @returns {string}
@@ -2533,9 +2322,6 @@ export function localCredentialVerifier(password, salt) {
 }
 
 /**
- * Whether the loaders declare a page's document the page it is
- * (DR-0068 6a-3b): [`planrs_crdt::PAGES_BY_ID`], so a page the browser
- * builds is declared as the server will read it.
  * @returns {boolean}
  */
 export function pagesById() {
@@ -2544,10 +2330,6 @@ export function pagesById() {
 }
 
 /**
- * An automation as a device's run gathers its values (DR-0074 package
- * E4a): its values (`context`) and WHEN, derived from its rules and
- * the handles the device found (`handles_json`), as JSON in the shape
- * of one stored with WHEN, IF, and THEN; one stored so as it is.
  * @param {string} definition_json
  * @param {string} page
  * @param {string} handles_json
@@ -2587,10 +2369,6 @@ export function resolveAutomation(definition_json, page, handles_json) {
 }
 
 /**
- * Stateless wrapper around [`planrs_auth::resolve_inherited_relations`] so
- * offline share dialogs resolve inherited folder grants without seeding
- * multi-user tuples into the single-principal `WorkspaceCore` access model
- * (`FR-REL-017`, DR-0103).
  * @param {string} chain_json
  * @param {string} folder_relations_json
  * @param {string} system_relations_json
@@ -2630,8 +2408,6 @@ export function resolveInheritedRelations(chain_json, folder_relations_json, sys
 }
 
 /**
- * DR-0068 (b): what a tree reads as in the format, or why its JSON is
- * not read, as JSON: see [`crate::rich_text::conform`].
  * @param {string} tree_json
  * @returns {string}
  */
@@ -2651,9 +2427,6 @@ export function richTextConform(tree_json) {
 }
 
 /**
- * DR-0068 (b), (c): `ProseMirror` JSON read as a tree under the limits
- * `limits`, or why it is not, as JSON: see
- * [`crate::rich_text::from_pm`]. Throws only for a name of no limits.
  * @param {string} json
  * @param {string} limits
  * @returns {string}
@@ -2689,10 +2462,6 @@ export function richTextFromPmJson(json, limits) {
 }
 
 /**
- * DR-0068 (b): whether a tree lying where `scope` says (`value`,
- * `body`, or `labels`) is the format exactly: see
- * [`crate::rich_text::is_canonical_v1`]. Throws only for a name of no
- * scope.
  * @param {string} tree_json
  * @param {string} scope
  * @returns {boolean}
@@ -2717,7 +2486,6 @@ export function richTextIsCanonicalV1(tree_json, scope) {
 }
 
 /**
- * DR-0068 (i): the vocabulary, as `names.json` freezes it, as JSON.
  * @returns {string}
  */
 export function richTextNames() {
@@ -2734,9 +2502,6 @@ export function richTextNames() {
 }
 
 /**
- * DR-0068 (b): what a string a writer hands reads as under the limits
- * `limits` (`root`, `body`, or `label`), as JSON: see
- * [`crate::rich_text::parse`]. Throws only for a name of no limits.
  * @param {string} input
  * @param {string} limits
  * @returns {string}
@@ -2772,8 +2537,6 @@ export function richTextParse(input, limits) {
 }
 
 /**
- * DR-0068 (b): a tree's plain text, or why its JSON is not read, as
- * JSON: see [`crate::rich_text::plain`].
  * @param {string} tree_json
  * @returns {string}
  */
@@ -2793,8 +2556,6 @@ export function richTextPlain(tree_json) {
 }
 
 /**
- * DR-0068 (b): a tree's XML text form, or why its JSON is not read,
- * as JSON: see [`crate::rich_text::serialize_tree`].
  * @param {string} tree_json
  * @returns {string}
  */
@@ -2814,8 +2575,6 @@ export function richTextSerialize(tree_json) {
 }
 
 /**
- * DR-0068 (b), (c): a tree's `ProseMirror` JSON, or why its JSON is
- * not read, as JSON: see [`crate::rich_text::to_pm`].
  * @param {string} tree_json
  * @returns {string}
  */
@@ -2835,24 +2594,6 @@ export function richTextToPmJson(tree_json) {
 }
 
 /**
- * Runs an automation against values gathered from the documents it
- * names (FR-AUTO-044): `stored_json` is `[{ document?, block?, property,
- * value, changed?, old? }]` (`block` with `property` a field of a block
- * of the automation's document, DR-0066; `changed` with `old`, the value before the change
- * that fired it, `null` for none: FR-AUTO-053),
- * `members_json` the members of its lists by the list's name, each a
- * member's fields (`{ tasks: [{ checked: { name, document, type } }] }`,
- * DR-0065; `{}` for none), `members_before_json` the members each list
- * held before the change, which a list gets and loses members by and
- * `old` reads (DR-0066; a list it does not name held what it holds
- * now, `{}` for all),
- * `fired_json` `{ kind: "schedule" }` for a schedule; for a change
- * anything else, and the trigger it fires is told from the changed
- * values (FR-AUTO-056). An entry's label is the plain text of its
- * label in `text:labels`, as the core reads it (FR-AUTO-040). Returns `{ outcome: "ran", writes }`,
- * `{ outcome: "skipped", condition }`, `{ outcome: "failed", problems }`,
- * or `{ outcome: "idle" }` when the change fires none of its triggers;
- * nothing is written.
  * @param {string} definition_json
  * @param {string} stored_json
  * @param {string} members_json
@@ -2914,9 +2655,6 @@ export function runAutomation(definition_json, stored_json, members_json, member
 }
 
 /**
- * FR-AUTO-070 (DR-0064): the next `count` times a schedule trigger runs
- * after `now` (ms), as `{ next: [ms…] }`, or why it cannot as
- * `{ error }`: the same function the server runs it by, offline too.
  * @param {string} trigger_json
  * @param {number} now
  * @param {number} count
@@ -2940,10 +2678,6 @@ export function scheduleNextRuns(trigger_json, now, count) {
 }
 
 /**
- * Makes `catalog_json`, the plugins' catalog (`GET
- * /api/plugins/catalog`: `{ plugins: [{ alias, name, summary?,
- * functions }] }`), the one every check, completion, and analysis of
- * this page reads, offline too (DR-0073, FR-AUTO-134).
  * @param {string} catalog_json
  */
 export function setPluginCatalog(catalog_json) {
@@ -2956,8 +2690,6 @@ export function setPluginCatalog(catalog_json) {
 }
 
 /**
- * A property name trimmed as the core trims it (DR-0068 (l)): see
- * [`planrs_crdt::trim_property_name`].
  * @param {string} name
  * @returns {string}
  */
@@ -2977,8 +2709,6 @@ export function trimPropertyName(name) {
 }
 
 /**
- * The id of an update (FR-COLLAB-018): see [`planrs_crdt::update_id`]. Bytes
- * that are not an update are named by their hash, as the server does.
  * @param {Uint8Array | number[]} update
  * @returns {string}
  */

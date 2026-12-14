@@ -1,17 +1,3 @@
-//! Local GraphQL workspace engine.
-//!
-//! This crate packages a GraphQL schema and a portable SQL database entirely in
-//! WebAssembly:
-//!
-//! * [`juniper`] executes the schema synchronously (no async runtime, no HTTP).
-//! * [`gluesql`] runs SQL in Rust over an in-memory [`gluesql::prelude::MemoryStorage`].
-//! * `MemoryStorage` is serializable, so the host persists one snapshot
-//!   (for example in `IndexedDB`) and restores it on the next boot.
-//!
-//! The browser owns persistence; this module owns query execution and schema
-//! validation. The same operations can therefore run locally, offline, and
-//! against the server's Postgres adapter.
-
 mod db;
 mod schema;
 #[cfg(test)]
@@ -31,13 +17,6 @@ pub use planrs_api::graphql::{
     UploadedBlob, UploadedBlobPage, UserActivityEntry, UserActivityPage, UserAppearance,
 };
 pub use schema::{Context, Mutation, Query, schema_sdl};
-
-/// Version of the snapshot layout: the codec and the `GlueSQL` storage types it
-/// serializes. Raise it when either changes; an older snapshot is refused and
-/// the host rebuilds the cache from the server.
-/// Version 4 added `uploaded_blobs` (DR-0110); version 5 adds local cache
-/// tables for users, groups, theme catalog, user appearance, plugin catalog,
-/// document automations, document activity, and profile pages (DR-0111).
 pub(crate) const SNAPSHOT_VERSION: u32 = 5;
 
 #[derive(Clone, Debug, GraphQLInputObject, Serialize, Deserialize)]
@@ -59,8 +38,6 @@ pub struct RelationInput {
     pub object_id: String,
     pub relation: String,
 }
-
-/// Local catalog row for one stored user-uploaded blob (`FR-IMAGE-068`, DR-0110).
 #[derive(Clone, Debug, GraphQLInputObject, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UploadedBlobInput {
@@ -74,9 +51,6 @@ pub struct UploadedBlobInput {
     pub width: Option<i32>,
     pub height: Option<i32>,
 }
-
-/// Owner and cached image dimensions for one locally mirrored upload
-/// (`FR-IMAGE-069`, `FR-FILE-019`, DR-0110).
 #[derive(Clone, Debug, GraphQLObject)]
 pub struct LocalUploadedBlobMeta {
     pub id: String,
@@ -102,9 +76,6 @@ pub struct GroupSummaryInput {
     pub name: String,
     pub builtin: bool,
 }
-
-/// Per-instance local GraphQL engine. The workspace core owns one of these;
-/// the standalone module keeps a global one for its own tests/back-compat.
 pub struct LocalGraphql {
     database: Arc<Mutex<LocalDatabase>>,
 }

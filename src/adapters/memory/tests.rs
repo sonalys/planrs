@@ -1,26 +1,3 @@
-//! Document storage requirements.
-//!
-//! - Every CRDT update is appended to the update log. A full state snapshot
-//!   is materialized periodically (every 32 updates in PostgreSQL), so the
-//!   hot path is a small insert plus a projected-properties update rather
-//!   than an `O(document size)` rewrite. Loading replays the bounded tail;
-//!   the server keeps a small in-process cache of decoded documents.
-//! - Update rows older than 30 days are compacted hourly, keeping the
-//!   newest 100 events per document for history and diagnostics.
-//! - Yrs garbage-collects deleted CRDT blocks on transaction commit, so
-//!   stored snapshots are already compacted; compaction only bounds the
-//!   persisted update log.
-//! - Login sessions are hashed and expire after 30 days. An expired
-//!   session resolves to nobody and is deleted by the hourly maintenance.
-//! - Non-structural document properties are projected into the JSONB
-//!   `properties` column for listings, filtering, and references.
-//! - Trashed documents are hidden from ordinary reads, restorable, and
-//!   permanently purged 30 days after `deleted_at`, including their
-//!   trashed descendants and access relations. A descendant that is not
-//!   in the trash is never purged.
-//! - A document's author is whoever wrote its first update and does not
-//!   change when the update log is compacted.
-
 use std::collections::BTreeMap;
 
 use chrono::Utc;
@@ -34,16 +11,9 @@ use crate::{
         SessionRepository, UpdateOutcome, User, UserId, UserProfile, UserRepository,
     },
 };
-
-/// One member for a test's writes: a CRDT client is one member's
-/// (`FR-COLLAB-024`).
 fn actor_id() -> UserId {
     UserId::from(uuid::Uuid::from_u128(0x0a))
 }
-
-// FR-PROP-094 (DR-0068 6a-3b): with pages read by id, the in-memory
-// repository declares a page as PostgreSQL's loads do: its listing is
-// the projection, and a rename moves the listing key.
 #[tokio::test]
 async fn a_page_read_by_id_lists_the_projection_as_postgres_does() {
     let repository = InMemoryDocumentRepository::with_pages_by_id(true);
@@ -126,7 +96,6 @@ async fn latest_state_snapshot_advances_with_each_update() {
 
 #[tokio::test]
 async fn crdt_properties_are_projected_to_the_summary() {
-    // Properties by name: a page read by id is the test above.
     let repository = InMemoryDocumentRepository::with_pages_by_id(false);
     let summary = repository
         .create_document(&json!({
@@ -196,9 +165,6 @@ async fn crdt_properties_are_projected_to_the_summary() {
         json!("0190a000-0000-7000-8000-000000000001")
     );
 }
-
-// Requirement: property filtering matches string document properties, so
-// the frontend can list only pages without opening each document.
 #[tokio::test]
 async fn documents_are_filtered_by_string_properties() {
     let repository = InMemoryDocumentRepository::default();
@@ -231,11 +197,6 @@ async fn documents_are_filtered_by_string_properties() {
     assert_eq!(all.len(), 2);
     assert!(all.iter().any(|document| document.id == task.id));
 }
-
-// Requirement: trashed documents disappear from ordinary lists and reject
-// new updates, but remain visible in the trash until purged. A background
-// task permanently deletes them 30 days after `deleted_at`, including
-// descendant documents and every access relation attached to them.
 #[tokio::test]
 async fn trashed_documents_are_hidden_restorable_and_purgeable() {
     let repository = InMemoryDocumentRepository::default();
@@ -386,7 +347,6 @@ async fn deleting_a_page_trashes_and_restores_its_descendants() {
         let summary = repository.get_document_summary(id).await.unwrap().unwrap();
         assert!(summary.deleted_at.is_none(), "document {id} stayed trashed");
     }
-    // A descendant that was trashed separately keeps its own trash entry.
     assert!(
         repository
             .get_document_summary(separately_trashed.id)
@@ -448,9 +408,6 @@ async fn purging_a_page_removes_its_descendants() {
             .is_some()
     );
 }
-
-// Same contract as `purge_keeps_live_descendants_of_a_trashed_document`
-// in `tests/postgres_repository.rs`.
 #[tokio::test]
 async fn purging_keeps_live_descendants_of_a_trashed_page() {
     let repository = InMemoryDocumentRepository::default();
@@ -494,10 +451,6 @@ async fn purging_keeps_live_descendants_of_a_trashed_page() {
         );
     }
 }
-
-// Same contract as `compaction_does_not_change_the_author` and
-// `activity_of_a_missing_or_unwritten_document` in
-// `tests/postgres_repository.rs` (DR-0016).
 #[tokio::test]
 async fn compaction_does_not_change_the_author() {
     let repository = InMemoryDocumentRepository::default();
@@ -522,8 +475,6 @@ async fn compaction_does_not_change_the_author() {
     assert_eq!(unwritten.author_id, None);
     assert_eq!(unwritten.author_at, None);
     assert_eq!(unwritten.last_editor_id, None);
-
-    // Each member writes under a CRDT client of their own.
     let mut clients = [CrdtDocument::new(), CrdtDocument::new()];
     for client in &mut clients {
         client.enable_update_recording();
@@ -577,10 +528,6 @@ async fn compaction_does_not_change_the_author() {
     assert_eq!(clone_activity.author_id, Some(first));
     assert_eq!(clone_activity.last_editor_id, Some(first));
 }
-
-// FR-COLLAB-020: an update the document already holds is answered with
-// the newest event and recorded nowhere: no event, no activity, and the
-// last editor stays who they were.
 #[tokio::test]
 async fn a_replayed_update_records_no_event_activity_or_editor() {
     let repository = InMemoryDocumentRepository::default();
@@ -606,10 +553,6 @@ async fn a_replayed_update_records_no_event_activity_or_editor() {
         .unwrap()
         .unwrap();
     assert_eq!(before.last_editor_id, Some(editor));
-
-    // FR-COLLAB-024: another member cannot write under the editor's
-    // CRDT client; what the document already holds adds nothing under
-    // it, so that is answered like any replay.
     client.set_property("title", &json!("Twice")).unwrap();
     assert!(matches!(
         repository
@@ -671,11 +614,6 @@ async fn a_replayed_update_records_no_event_activity_or_editor() {
         .unwrap();
     assert_eq!(loaded.last_event_id, stored.id);
 }
-
-// NFR-RELIABILITY-015, NFR-RELIABILITY-018: a command stores an update
-// that holds only its own edit, not the document it was made on; the
-// next command is made by the same CRDT client; a command refused
-// before it changes anything stores nothing.
 #[tokio::test]
 async fn a_command_stores_only_its_edit_and_a_refused_one_nothing() {
     let repository = InMemoryDocumentRepository::default();
@@ -749,10 +687,8 @@ async fn a_command_stores_only_its_edit_and_a_refused_one_nothing() {
         "an update of {} bytes next to a state of {state}",
         stored.update.len()
     );
-    // The stored update alone brings the client's copy to the edit.
     client.apply_update(&stored.update).unwrap();
     assert_eq!(client.get_section("title").unwrap(), Some(json!("Only")));
-    // The next command is made by the same CRDT client.
     let stored = repository
         .apply_command(document.id, actor_id(), set("title", json!("Again")))
         .await
@@ -785,9 +721,6 @@ async fn a_command_stores_only_its_edit_and_a_refused_one_nothing() {
     assert_eq!(loaded.last_event_id, stored.id);
     assert_eq!(loaded.document().get_section("done").unwrap(), None);
 }
-
-// Same contract as `sessions_resolve_expire_and_are_revoked` in
-// `tests/postgres_repository.rs`.
 #[tokio::test]
 async fn sessions_resolve_expire_and_are_revoked() {
     let users = std::sync::Arc::new(InMemoryUserRepository::new());
@@ -867,8 +800,6 @@ async fn sessions_resolve_expire_and_are_revoked() {
     assert!(repository.sessions.lock().await.contains_key("bob-1"));
     assert_eq!(repository.delete_user_sessions(bob.id).await.unwrap(), 1);
     assert_eq!(repository.sessions.lock().await.len(), 1);
-
-    // Without a user table the fake cannot answer, and says so.
     let alone = InMemorySessionRepository::default();
     alone
         .create_session("token", alice.id, &alice.password_hash)
@@ -882,8 +813,6 @@ async fn sessions_resolve_expire_and_are_revoked() {
             .is_err()
     );
 }
-
-/// The token hashes of the stored sessions, valid or not.
 async fn stored_sessions(repository: &InMemorySessionRepository) -> Vec<String> {
     let mut tokens = repository
         .sessions
@@ -895,10 +824,6 @@ async fn stored_sessions(repository: &InMemorySessionRepository) -> Vec<String> 
     tokens.sort();
     tokens
 }
-
-// Same contract as `a_new_password_hash_ends_the_sessions_made_before_it`
-// and `a_password_change_keeps_only_the_session_that_made_it` in
-// `tests/postgres_repository.rs`.
 #[tokio::test]
 async fn sessions_are_bound_to_the_password_hash_they_were_made_with() {
     let users = std::sync::Arc::new(InMemoryUserRepository::new());
@@ -927,9 +852,6 @@ async fn sessions_are_bound_to_the_password_hash_they_were_made_with() {
     }
     assert_eq!(session_user("alice-stale").await, None);
     assert_eq!(session_user("alice-1").await, Some(alice.id));
-
-    // A new hash ends the older sessions; the purge removes what a late
-    // login left behind.
     assert!(
         repository
             .change_password(alice.id, "second-hash", None)
@@ -937,7 +859,6 @@ async fn sessions_are_bound_to_the_password_hash_they_were_made_with() {
             .unwrap()
     );
     alice.password_hash = "second-hash".to_string();
-    // A login that verified the old password and finishes only now.
     repository
         .create_session("alice-late", alice.id, "first-hash")
         .await
@@ -957,8 +878,6 @@ async fn sessions_are_bound_to_the_password_hash_they_were_made_with() {
         stored_sessions(&repository).await,
         ["alice-3", "alice-4", "alice-5", "bob-1"]
     );
-
-    // `change_password` keeps exactly the named session of the account.
     assert!(
         repository
             .change_password(alice.id, "third-hash", Some("alice-4"))
@@ -976,7 +895,6 @@ async fn sessions_are_bound_to_the_password_hash_they_were_made_with() {
             .password_hash,
         "third-hash"
     );
-    // Another account's session is neither kept for it nor ended.
     assert!(
         repository
             .change_password(alice.id, "fourth-hash", Some("bob-1"))
@@ -985,8 +903,6 @@ async fn sessions_are_bound_to_the_password_hash_they_were_made_with() {
     );
     assert_eq!(session_user("bob-1").await, Some(bob.id));
     assert_eq!(stored_sessions(&repository).await, ["bob-1"]);
-
-    // An unknown or soft-deleted account changes nothing.
     assert!(
         !repository
             .change_password(UserId::new(), "any-hash", None)
@@ -1002,9 +918,6 @@ async fn sessions_are_bound_to_the_password_hash_they_were_made_with() {
     );
     assert_eq!(stored_sessions(&repository).await, ["bob-1"]);
 }
-
-// Same contract as `the_last_administrator_cannot_be_demoted_or_deleted`
-// in `tests/postgres_repository.rs`.
 #[tokio::test]
 async fn the_last_administrator_cannot_be_demoted_or_deleted() {
     let users = InMemoryUserRepository::new();
@@ -1037,16 +950,12 @@ async fn the_last_administrator_cannot_be_demoted_or_deleted() {
         Err(RepositoryError::LastAdministrator)
     ));
     assert!(users.get_user_by_id(ada.id).await.unwrap().is_some());
-
-    // Adding a custom group while keeping `admin` succeeds.
     let multi = User {
         groups: vec!["admin".to_string(), "engineering".to_string()],
         ..ada.clone()
     };
     users.update_user(&multi.summary()).await.unwrap();
     assert_eq!(groups_of(ada.id).await, ["admin", "engineering"]);
-
-    // With a second administrator, one of the two may lose `admin`.
     users
         .update_user(
             &User {
@@ -1071,8 +980,6 @@ async fn the_last_administrator_cannot_be_demoted_or_deleted() {
         users.update_user(&bob.summary()).await,
         Err(RepositoryError::LastAdministrator)
     ));
-
-    // A soft-deleted administrator does not count.
     let carol = account("carol", &["admin"]);
     users.create_user(&carol).await.unwrap();
     assert!(users.soft_delete_user(carol.id, bob.id).await.unwrap());
@@ -1081,21 +988,13 @@ async fn the_last_administrator_cannot_be_demoted_or_deleted() {
         Err(RepositoryError::LastAdministrator)
     ));
     assert_eq!(groups_of(bob.id).await, ["admin", "member"]);
-
-    // A member goes freely, and a gone account is not found.
     assert!(users.soft_delete_user(ada.id, bob.id).await.unwrap());
     assert!(!users.soft_delete_user(ada.id, bob.id).await.unwrap());
     assert!(!users.soft_delete_user(carol.id, bob.id).await.unwrap());
     assert!(!users.soft_delete_user(UserId::new(), bob.id).await.unwrap());
 }
-
-// Requirement: update events are retained for recent history; rows older
-// than 30 days are compacted while keeping the newest 100 per document.
-// Document reads use the latest stored state rather than replaying the
-// event log, and compaction must not change a member's activity totals.
 #[tokio::test]
 async fn compacting_historical_updates_keeps_state_and_recent_events() {
-    // Properties by name, so a plain copy writes them.
     let repository = InMemoryDocumentRepository::with_pages_by_id(false);
     let document = repository
         .create_document(&json!({"content_type": "page"}))

@@ -1,9 +1,3 @@
-/**
- * Graph-First Automation Flow IR types, display labels, record shapes,
- * condition constructors, and stable ID/canonical-key primitives
- * (`DR-0077`, `FR-AUTO-237`).
- */
-
 import type {
   AutomationProblem,
   ConcurrencyPolicy,
@@ -14,76 +8,69 @@ import type {
 } from './automations'
 import type { NodePosition, RuleTarget } from './rulesDraft'
 
-// ---------------------------------------------------------------------------
-// Value references, typed slots, and templates
-// ---------------------------------------------------------------------------
-
-/** Change wrapper allowed only when the branch has an exclusive single trigger watching that value (FR-AUTO-162). */
 export type ChangeOf = 'old' | 'added' | 'removed' | 'edited'
 
-/** What parts a value has for trigger events and change functions (`scope.rs:Parts`). */
 export type ValueParts = 'single' | 'items' | 'entries' | 'keys'
 
-/** A typed reference to upstream data, a page value, a loop item field, a call result, or the clock. */
 export type ValueRef =
   | {
       kind: 'page_value'
-      /** Attributes of `<value .../>` (`doc`, `property` | `block`, `field?`, `row?`, `column?`). */
+
       attrs: Readonly<Record<string, string>>
-      /** Optional change wrapper (`old`, `added`, `removed`, `edited`), valid only on an exclusive single-trigger branch. */
+
       of?: ChangeOf
-      /** Optional dictionary key path (`#Meta.owner.email`). */
+
       path?: readonly string[]
-      /** Optional table column UUID for column projection (`#Table.#Col`, FR-AUTO-227). */
+
       column?: string
-      /** Optional checklist field projection (`#Tasks.checked` / `#Tasks.label`). */
+
       field?: string
     }
   | {
       kind: 'item_field'
-      /** Enclosing For-Each or Map-List item name (`item`, `row`, etc.). */
+
       item: string
-      /** Checklist entry or record field (`checked`, `label`, custom key). */
+
       field?: string
-      /** Table row column UUID. */
+
       column?: string
-      /** Whether to read the pre-change value `old(item.field)` (FR-AUTO-167). */
+
       old?: boolean
-      /** Optional enclosing loop/map container ID for disambiguating sibling loops sharing an item name. */
+
       loopId?: string
     }
   | {
       kind: 'call_result'
-      /** `as` binding name of an earlier Plugin Call node in the same execution chain. */
+
       alias: string
-      /** Optional record field on the command's return type. */
+
       field?: string
     }
   | {
       kind: 'transform_output'
-      /** Upstream TransformNode ID (compiled inline into `<expression v="1">`). */
+
       nodeId: string
-      /** Optional field projected from a record or list-of-records transform output (`field_out:<field>`). */
+
       field?: string
-      /** Optional table column UUID projected from a row or table transform output (`col_out:<colId>`). */
+
       column?: string
     }
   | {
       kind: 'map_input'
-      /** Enclosing MapListNode ID owning this pass-through input (`FR-AUTO-262`). */
+
       mapNodeId: string
-      /** Stable `MapPassInput.id` on `mapNode.passInputs`. */
+
       inputId: string
-      /** Optional record field projected from a record-typed pass-through input. */
+
       field?: string
-      /** Optional table column UUID projected from a row-typed pass-through input. */
+
       column?: string
     }
   | {
       kind: 'trigger_payload'
-      /** TriggerNode ID owning this payload (or '' when unbound). */
+
       nodeId: string
-      /** Optional record field on the trigger payload (`trigger.<field>`). */
+
       field?: string
     }
   | {
@@ -91,28 +78,24 @@ export type ValueRef =
       which: 'today' | 'now'
     }
 
-/** One dynamically attached pass-through input port on a `Map List` block (`FR-AUTO-262`). */
 export interface MapPassInput {
   id: string
-  /** User-editable identifier shown on both the parent port and inner `Input` block. */
+
   key: string
 }
 
-/** One dynamically attached input port on a Text template block (`FR-AUTO-258`). */
 export interface TemplateInput {
   id: string
-  /** User-editable identifier referenced as `#key` in the template editor. */
+
   key: string
 }
 
-/** One piece of a visual text template (`<template>…</template>`, FR-AUTO-216, FR-AUTO-258). */
 export type TemplateSegment =
   | { kind: 'text'; text: string }
   | { kind: 'input'; inputId: string }
   | { kind: 'ref'; ref: ValueRef }
   | { kind: 'expr'; xml: string }
 
-/** Literal types supported directly by structured visual inputs. */
 export type LiteralValueType =
   | 'string'
   | 'url'
@@ -122,7 +105,6 @@ export type LiteralValueType =
   | 'date'
   | 'user'
 
-/** Exact DSL record shape of an own-page checklist entry (`FR-AUTO-238`). */
 export const CHECKLIST_ENTRY_TYPE: DslType = {
   type: 'record',
   fields: {
@@ -139,12 +121,6 @@ const COORDINATES_RECORD_SHAPE: Extract<DslType, { type: 'record' }> = {
   },
 }
 
-/**
- * Returns the structural record shape for any record `DslType` or built-in
- * structured type with known fields (such as `coordinates` -> `{ lat, lng }`),
- * enabling dynamic schema-driven object creation, compatibility checks, and
- * field editors without hardcoding per-shape branches (`FR-AUTO-251`).
- */
 export function recordShapeOf(
   t: DslType | null | undefined,
 ): Extract<DslType, { type: 'record' }> | null {
@@ -154,7 +130,6 @@ export function recordShapeOf(
   return null
 }
 
-/** Domain-specific trigger event names on `comments` and `poll` blocks (`DR-0102`, `FR-AUTO-301`–`306`). */
 export type BlockTriggerEventName =
   | 'comment_added'
   | 'reply_added'
@@ -169,7 +144,6 @@ export type BlockTriggerEventName =
   | 'closed'
   | 'deadline'
 
-/** All valid `event` values on a `value_change` trigger. */
 export type ValueTriggerEventName =
   | 'changed'
   | 'added'
@@ -205,7 +179,6 @@ export function isBlockTriggerEvent(
   return BLOCK_TRIGGER_EVENT_SET.has(event)
 }
 
-/** Record type of a comment inside an own-page `comments` block (`DR-0102`, `FR-AUTO-300`). */
 export const COMMENT_ENTRY_TYPE: Extract<DslType, { type: 'record' }> = {
   type: 'record',
   fields: {
@@ -225,16 +198,15 @@ export const COMMENT_ENTRY_TYPE: Extract<DslType, { type: 'record' }> = {
   },
 }
 
-/** Record input accepted when appending a comment/reply (`{ body, reply_to? }`; string is also accepted, `FR-AUTO-304`). */
-export const COMMENT_APPEND_RECORD_TYPE: Extract<DslType, { type: 'record' }> = {
-  type: 'record',
-  fields: {
-    body: { type: 'string' },
-    reply_to: { type: 'string' },
-  },
-}
+export const COMMENT_APPEND_RECORD_TYPE: Extract<DslType, { type: 'record' }> =
+  {
+    type: 'record',
+    fields: {
+      body: { type: 'string' },
+      reply_to: { type: 'string' },
+    },
+  }
 
-/** Record type of an own-page `poll` block (`DR-0102`, `FR-AUTO-303`). */
 export const POLL_RECORD_TYPE: Extract<DslType, { type: 'record' }> = {
   type: 'record',
   fields: {
@@ -249,7 +221,6 @@ export const POLL_RECORD_TYPE: Extract<DslType, { type: 'record' }> = {
   },
 }
 
-/** Typed `trigger` payload schemas emitted by Comments and Poll block triggers (`DR-0102`, `FR-AUTO-308`). */
 export interface BlockEventPayloadSchema {
   payload: Extract<DslType, { type: 'record' }>
   fields: Readonly<Record<string, string>>
@@ -354,7 +325,8 @@ const POLL_VOTE_PAYLOAD_SCHEMA: BlockEventPayloadSchema = {
 }
 
 const POLL_STATUS_PAYLOAD_SCHEMA: BlockEventPayloadSchema = {
-  about: 'Final poll state and vote tallies when closed or when the deadline arrives.',
+  about:
+    'Final poll state and vote tallies when closed or when the deadline arrives.',
   payload: {
     type: 'record',
     fields: {
@@ -463,11 +435,6 @@ const FLOW_VALUE_TYPE_LABELS: Record<ValueType, string> = {
   color: 'color',
 }
 
-/**
- * Concise technical type label used across the visual flow editor (tooltips,
- * full schemas, accessible names, wire labels, and mismatch reasons;
- * `FR-AUTO-252`).
- */
 export function flowTypeLabel(t: DslType): string {
   switch (t.type) {
     case 'any':
@@ -489,11 +456,6 @@ export function flowTypeLabel(t: DslType): string {
   }
 }
 
-/**
- * Compact display label for card headers, port rows, palettes, and inspector
- * badges (`FR-AUTO-250`, `FR-AUTO-252`); full `flowTypeLabel(t)` stays in
- * tooltips and accessible names.
- */
 export function compactTypeLabel(t: DslType): string {
   if (isChecklistEntryType(t)) return 'entry'
   if (isCommentEntryType(t)) return 'comment'
@@ -508,7 +470,6 @@ export function compactTypeLabel(t: DslType): string {
   return flowTypeLabel(t)
 }
 
-/** Any typed input slot on a condition, transform, action, or plugin call. */
 export type SlotValue =
   | { kind: 'empty' }
   | {
@@ -520,9 +481,9 @@ export type SlotValue =
   | {
       kind: 'template'
       segments: TemplateSegment[]
-      /** Dynamically attached input ports on a Text template block (`FR-AUTO-258`). */
+
       inputs?: TemplateInput[]
-      /** Ephemeral wired input slots populated by `effectiveValueSourceSlot` (never persisted). */
+
       resolvedInputs?: Readonly<Record<string, SlotValue>>
     }
   | { kind: 'clear' }
@@ -538,21 +499,16 @@ export type SlotValue =
     }
   | { kind: 'expr'; xml: string }
 
-// ---------------------------------------------------------------------------
-// Triggers, conditions, logic gates, and transforms
-// ---------------------------------------------------------------------------
-
-/** One structured event on a Trigger block (compiles to a shape-2 header, FR-AUTO-152–156, FR-AUTO-226, DR-0102). */
 export type TriggerEvent =
   | {
       kind: 'value_change'
       attrs: Readonly<Record<string, string>>
       event: ValueTriggerEventName
-      /** Checklist entry field (`checked` | `label`) for `#Tasks.checked.changed`. */
+
       field?: string
-      /** Table column UUID for `#Table.#Col.changed` (Stage 3 FR-AUTO-226). */
+
       column?: string
-      /** Dictionary property key path (`#Meta.owner.changed`). */
+
       keys?: string[]
     }
   | {
@@ -561,10 +517,10 @@ export type TriggerEvent =
     }
   | {
       kind: 'plugin_trigger'
-      /** Immutable plugin installation UUID (DR-0095). */
+
       pluginInstallationId: string
       triggerName: string
-      /** Optional inline fallback values for declared trigger input parameters (`arg:0..N`, FR-AUTO-280). */
+
       args?: SlotValue[]
     }
   | {
@@ -572,7 +528,6 @@ export type TriggerEvent =
       xml: string
     }
 
-/** True when `event` runs on the server (`schedule`, `plugin_trigger`, or `#Poll.deadline`; `FR-AUTO-306`). */
 export function isServerSideTriggerEvent(event: TriggerEvent): boolean {
   return (
     event.kind === 'schedule' ||
@@ -581,12 +536,10 @@ export function isServerSideTriggerEvent(event: TriggerEvent): boolean {
   )
 }
 
-/** True when `event` runs on the writer's device rather than the server. */
 export function isDeviceSideTriggerEvent(event: TriggerEvent): boolean {
   return event.kind === 'value_change' && event.event !== 'deadline'
 }
 
-/** Type-filtered comparison & predicate operators aligned with `catalog.rs`. */
 export type ConditionOperator =
   | 'eq'
   | 'neq'
@@ -608,11 +561,11 @@ export type ConditionOperator =
 export interface OperatorSpec {
   id: ConditionOperator
   label: string
-  /** Rhai operator or method name (`==`, `contains`, `is_empty`, …). */
+
   symbol: string
-  /** Whether a right-hand operand input is required. */
+
   takesRight: boolean
-  /** Expected right-hand type relative to the left operand. */
+
   rightKind?: 'same' | 'item' | 'text'
 }
 
@@ -623,9 +576,9 @@ export type ConditionRow =
       left: SlotValue
       operator: ConditionOperator
       right: SlotValue
-      /** Item predicate for `list_any` (`list.any(|entry| …)`) and `list_all` (`list.all(|entry| …)`). */
+
       itemPredicate?: ConditionGroup
-      /** Lambda item variable name for `list_any` / `list_all` (defaults to `'entry'`). */
+
       itemName?: string
     }
   | {
@@ -634,16 +587,13 @@ export type ConditionRow =
       xml: string
     }
 
-/** Used internally by `filter_rows` predicates and `If / Else` conditional value slots. */
 export interface ConditionGroup {
   combinator: 'and' | 'or'
   rows: ConditionRow[]
 }
 
-/** Explicit boolean combinator operator on a `LogicGateNode`. */
 export type LogicGateOp = 'and' | 'or' | 'not'
 
-/** Column & list aggregation/transform operations aligned with `catalog.rs` and FR-AUTO-227. */
 export type AggregateOp =
   | 'sum'
   | 'avg'
@@ -712,7 +662,6 @@ export interface DateOpSpec {
   resultType: DslType
 }
 
-/** Text transformation operations aligned with `catalog.rs` (`trim`, `lower`, `upper`, `length`). */
 export type StringOp = 'trim' | 'lower' | 'upper' | 'length'
 
 export interface StringOpSpec {
@@ -722,21 +671,17 @@ export interface StringOpSpec {
   resultType: DslType
 }
 
-/** One output field mapping on an `Object Transform` block (`FR-AUTO-239`). */
 export interface ObjectTransformField {
   id: string
-  /** Output key name (`label`, `checked`, …). */
+
   key: string
-  /** Optional table column UUID when setting/merging a table column key (`#{ <column id="…"/>: value }`). */
+
   keyColumn?: string
-  /**
-   * Copy a field from the input object / current list item (`'$self'` copies
-   * the whole scalar or object item directly).
-   */
+
   fromField?: string
-  /** Copy a table column UUID from the input row / current list item. */
+
   fromColumn?: string
-  /** Inline fallback value when not copying a field or wired via `field:<id>`. */
+
   value: SlotValue
 }
 
@@ -746,18 +691,18 @@ export type TransformConfig =
       source: ValueRef | null
       itemName: string
       predicate: ConditionGroup
-      /** Internal decoder hint when `.filter(|item| !(pred))` negates the top-level predicate (`FR-AUTO-273`). */
+
       negated?: boolean
     }
   | {
       kind: 'column_aggregate'
       source: ValueRef | null
-      /** Table column UUID for `#Table.#Col.<op>()`. */
+
       column?: string
-      /** Checklist field (`checked` | `label`) for `#Tasks.<field>.<op>()`. */
+
       field?: string
       op: AggregateOp
-      /** Optional op argument (percentile 0–100, join separator, take N). */
+
       param?: string | number
     }
   | {
@@ -774,7 +719,7 @@ export type TransformConfig =
       fields: ObjectTransformField[]
       extractField?: string
       extractColumn?: string
-      /** Cached list-mode hint when compiling without live `ExpressionValues`. */
+
       sourceIsList?: boolean
     }
   | {
@@ -782,9 +727,9 @@ export type TransformConfig =
       op: MathOp
       left: SlotValue
       right?: SlotValue
-      /** Lower bound for `clamp(left, min, max)`. */
+
       min?: SlotValue
-      /** Upper bound for `clamp(left, min, max)`. */
+
       max?: SlotValue
     }
   | {
@@ -801,16 +746,16 @@ export type TransformConfig =
     }
   | {
       kind: 'plugin_query'
-      /** Immutable plugin installation UUID (DR-0095). */
+
       pluginInstallationId: string
       functionName: string
       args: SlotValue[]
-      /** Optional field extracted from a record-typed plugin query result (e.g. `Weather.current(place).temperature`). */
+
       field?: string
     }
   | {
       kind: 'conditional'
-      /** Optional inline fallback condition when the `when` boolean port is unwired (`FR-AUTO-263`). */
+
       condition?: ConditionGroup
       whenTrue: SlotValue
       whenFalse: SlotValue
@@ -820,23 +765,18 @@ export type TransformConfig =
       xml: string
     }
 
-// ---------------------------------------------------------------------------
-// Graph-First Nodes, Ports, Explicit Edges, and FlowGraph (DR-0077, FR-AUTO-237)
-// ---------------------------------------------------------------------------
-
 type PortSide = 'in' | 'out'
 export type PortKind = 'bool' | 'data'
 
-/** One explicit named magnetic port on a canvas block (Postman Flows geometry). */
 export interface NodePort {
   id: string
   side: PortSide
   kind: PortKind
   label: string
   valueType?: DslType | null
-  /** Exact vertical center offset (px) from the top of the node card. */
+
   offsetY: number
-  /** When true, the port label can be edited inline directly on the canvas card (e.g. Compose field keys). */
+
   editable?: boolean
 }
 
@@ -872,14 +812,13 @@ export type AddableNodeKind =
   | 'call'
 
 interface FlowNodeBase {
-  /** Immutable stable node ID (`n1`, `n2`, …). Never reindexed. */
   id: string
   category: FlowNodeCategory
-  /** Explicit canvas coordinate (20px grid by default). */
+
   pos: NodePosition
-  /** Enclosing For-Each node ID when this node lives inside a loop container. */
+
   parentLoopId?: string
-  /** Optional custom label (used for Transform nodes). */
+
   label?: string
 }
 
@@ -893,48 +832,28 @@ type FormulaSourceNode = FlowNodeBase & {
   watches: string[]
 }
 
-/**
- * First-class Value block (`#Status`, `#Confidence`, `old(#Status)`, `today`,
- * `item.#Amount`, `msg.ts`, or a structured constant / text template / record /
- * Clear `()` value) feeding explicit `data` wires rightward.
- * Persists on canvas until explicitly deleted.
- */
 export type ValueSourceNode = FlowNodeBase & {
   kind: 'value_source'
   ref: ValueRef
-  /**
-   * When present, outputs a constant, text template, object/checklist entry
-   * (`record`), Clear (`()`), or custom expression instead of `ref`.
-   */
+
   value?: SlotValue
-  /** Optional expected record schema (e.g. checklist entry) guiding field ports/forms. */
+
   recordType?: DslType
-  /**
-   * Optional write operation when this writable page reference block acts as a
-   * causal write/append gate (`FR-AUTO-268`, DR-0090).
-   */
+
   writeOp?: 'set' | 'append'
-  /** Optional inline write value fallback when `set`/`append` input port is unwired (`FR-AUTO-268`). */
+
   writeValue?: SlotValue
 }
 
-/**
- * Atomic single-predicate condition block with `left` (and optional `right`)
- * data input ports and `out` boolean output port.
- */
 export type ConditionNode = FlowNodeBase & {
   kind: 'condition'
   row: ConditionRow
 }
 
-/**
- * Explicit boolean combinator (`Match All / AND`, `Match Any / OR`, `NOT`).
- * Inputs come strictly from explicit `bool` edges into `'in:0'`, `'in:1'`, …
- */
 export type LogicGateNode = FlowNodeBase & {
   kind: 'logic_gate'
   op: LogicGateOp
-  /** Number of visible boolean input slots (`>= 2` for `and`/`or`, `1` for `not`). */
+
   inputCount: number
 }
 
@@ -944,78 +863,47 @@ export type TransformNode = FlowNodeBase & {
   outputType?: DslType
 }
 
-/** Maximum recursive `map_list` nesting depth matching Rust `MAX_FLOW_NESTING_DEPTH` (`FR-AUTO-261`). */
 export const MAX_FLOW_NESTING_DEPTH = 6
 
-/**
- * First-class `Map List` transform block (`FR-AUTO-254`, `FR-AUTO-261`, `FR-AUTO-262`):
- * renders as a compact single-width card on its parent canvas with a `List` (`[]any`)
- * input, optional `+ Drop input` pass-through inputs (`passInputs`), and a dynamically
- * typed `Result` (`[]T`) output, expanding via Hero transition into its own full canvas
- * containing anchored `loop_start` (`Each item`), separate `map_input` blocks, pure
- * transforms (including nested `Map List` up to depth 6), and `loop_end` (`Mapped item`).
- */
 export type MapListNode = FlowNodeBase & {
   kind: 'map_list'
   list: SlotValue
   itemName: string
-  /** Ordered user-authored inner node IDs (excludes anchored `loop_start`, `loop_end`, and `map_input`). */
+
   bodyNodeIds: string[]
-  /** Dynamically attached pass-through outer inputs (`FR-AUTO-262`). */
+
   passInputs?: MapPassInput[]
   outputType?: DslType
 }
 
-/**
- * First-class `Filter List` sub-canvas block (`FR-AUTO-273`, DR-0091):
- * renders as a compact single-width card on its parent canvas with a `List` (`[]T`)
- * input, optional `+ Drop input` pass-through inputs (`passInputs`), and a `Result` (`[]T`)
- * output preserving the input list shape, expanding via Hero transition into its own full
- * canvas containing anchored `loop_start` (`Each item`), separate `map_input` blocks, pure
- * conditions/transforms/logic gates, and anchored `loop_end` (`Keep or Discard` with
- * mutually-exclusive `keep` / `discard` bool input ports).
- */
 export type FilterListNode = FlowNodeBase & {
   kind: 'filter_list'
   list: SlotValue
   itemName: string
-  /** Ordered user-authored inner node IDs (excludes anchored `loop_start`, `loop_end`, and `map_input`). */
+
   bodyNodeIds: string[]
-  /** Dynamically attached pass-through outer inputs (`FR-AUTO-262`, `FR-AUTO-273`). */
+
   passInputs?: MapPassInput[]
   outputType?: DslType
 }
 
-/** Shared sub-canvas list container node union (`Map List` and `Filter List`). */
 export type LoopContainerNode = MapListNode | FilterListNode
 
-/**
- * Anchored, non-deletable Trigger-like entry node (`Each item`) inside a
- * `map_list` canvas (`FR-AUTO-254`, `FR-AUTO-262`).
- */
 export type LoopStartNode = FlowNodeBase & {
   kind: 'loop_start'
   parentLoopId: string
 }
 
-/**
- * Separate, non-deletable pass-through Input block inside a `map_list` canvas
- * owned 1:1 by a `MapPassInput` entry on the parent `MapListNode` (`FR-AUTO-262`).
- */
 export type MapInputNode = FlowNodeBase & {
   kind: 'map_input'
   parentLoopId: string
   inputId: string
 }
 
-/**
- * Anchored, non-deletable exit node (`Mapped item`) inside a `map_list`
- * canvas (`FR-AUTO-254`, `FR-AUTO-262`).
- */
 export type LoopEndNode = FlowNodeBase & {
   kind: 'loop_end'
   parentLoopId: string
-  /** Optional inline fallback mapped result when `loop_end`'s `result` port is unwired. */
+
   result?: SlotValue
 }
 
@@ -1033,20 +921,15 @@ export type AppendNode = FlowNodeBase & {
 
 export type CallNode = FlowNodeBase & {
   kind: 'call'
-  /** Immutable plugin installation UUID (DR-0095). */
+
   pluginInstallationId: string
   functionName: string
   args: SlotValue[]
   as: string
-  /** Raw `<expression v="1">` fallback when the call does not match a catalog entry. */
+
   rawXml?: string
 }
 
-/**
- * Resolves a plugin installation UUID to its live display name from `catalog`,
- * falling back to `'Missing plugin'` when uninstalled or turned off
- * (`FR-AUTO-282`, `FR-AUTO-283`, `DR-0095`).
- */
 export function pluginDisplayName(
   installationId: string,
   catalog?: PluginCatalog | null,
@@ -1072,7 +955,6 @@ export type FlowNode =
   | AppendNode
   | CallNode
 
-/** Explicit port-to-port wire (1:1 with `StoredFlowEdge`; legacy `'exec'` migrates to `'bool'` on load). */
 export interface FlowEdge {
   id: string
   kind: 'bool' | 'data'
@@ -1082,25 +964,19 @@ export interface FlowEdge {
   toPortId: string
 }
 
-/**
- * Graph-First visual automation document (`DR-0077`, `FR-AUTO-237`):
- * explicit nodes with immutable stable IDs + coordinates and explicit
- * port-to-port edges. Zero `lanes[]`, zero edge synthesis.
- */
 export interface FlowGraph {
   id: string
   name: string
   enabled: boolean
-  /** Execution parallelism policy (`single` default; `FR-AUTO-274`, DR-0091). */
+
   concurrency?: ConcurrencyPolicy
   mode: 'rules' | 'formula'
-  /** Next monotonic numeric suffix for immutable node IDs (`n1`, `n2`, …). */
+
   nextId: number
   nodes: Record<string, FlowNode>
   edges: FlowEdge[]
 }
 
-/** Single-trigger watched value scope derived purely from graph reachability (`FR-AUTO-236`). */
 export interface TriggerScope {
   triggerNodeId: string
   attrs: Readonly<Record<string, string>>
@@ -1109,7 +985,6 @@ export interface TriggerScope {
   type: DslType
 }
 
-/** One selectable/draggable data pill (Connect-a-Value popover & slot pickers). */
 export interface DataPill {
   id: string
   label: string
@@ -1142,7 +1017,6 @@ type InsertableStepKind =
   | 'append'
   | 'call'
 
-/** One type-checked step that can be spliced cleanly onto a wire (`FR-AUTO-236`). */
 export interface InsertableStep {
   id: string
   category: FlowNodeCategory
@@ -1173,35 +1047,27 @@ export type PortConnectionCheck =
   | { ok: true; noop?: true }
   | { ok: false; reason: string }
 
-/**
- * Client or WASM problem enriched with `incomplete` so the canvas can keep
- * brand-new automations calm until Save is attempted (`FR-AUTO-234`, DR-0077)
- * while still surfacing real semantic errors immediately.
- */
 export type FlowProblem = AutomationProblem & {
   incomplete?: boolean
-  /** Optional port ID(s) on `nodeId` directly responsible for this diagnostic (`FR-AUTO-295`). */
+
   portId?: string
   portIds?: readonly string[]
-  /** Port side (`'in'` by default) when `portId`/`portIds` is set (`FR-AUTO-295`). */
+
   portSide?: 'in' | 'out'
 }
 
-/** One write site executed by a rule or helper function (DR-0078, FR-AUTO-198). */
 export interface CompiledWriteSite {
   nodeId: string
   actionIndex: number
-  /** Helper function name owning this write site when invoked via `Invoke`. */
+
   originFn?: string
 }
 
-/** One plugin Call site executed by a rule or helper function (FR-AUTO-133). */
 export interface CompiledCallSite {
   nodeId: string
   actionIndex: number
 }
 
-/** Maps a compiled helper function back to its originating canvas nodes (DR-0078). */
 export interface CompiledFunctionNodeMap {
   name: string
   entryNodeId: string
@@ -1211,16 +1077,15 @@ export interface CompiledFunctionNodeMap {
   callSites: CompiledCallSite[]
 }
 
-/** Maps a compiled shape-2 rule index back to its originating canvas nodes. */
 export interface CompiledRuleNodeMap {
   triggerIds: string[]
   conditionIds: string[]
   actionIds: string[]
-  /** Additional canvas nodes (e.g. nested `If`/`else` & invoked function nodes) active in this rule. */
+
   extraActiveIds?: string[]
-  /** All write sites executed by this rule (direct, inside `If`/`else`, or via `Invoke`). */
+
   writeSites?: CompiledWriteSite[]
-  /** All plugin Call sites executed by this rule (direct, inside `If`/`else`, or via `Invoke`). */
+
   callSites?: CompiledCallSite[]
 }
 
@@ -1238,12 +1103,6 @@ export function createEmptyConditionGroup(): ConditionGroup {
   return { combinator: 'and', rows: [createEmptyConditionRow(0)] }
 }
 
-// ---------------------------------------------------------------------------
-// Stable IDs, canonical keys, and explicit edge/port readers
-// ---------------------------------------------------------------------------
-
-/** Extracts numeric suffix from `n12` -> `12` (or `Infinity` for non-standard IDs). */
-
 export function nodeNumericId(id: string): number {
   const m = /^n(\d+)$/.exec(id)
   return m ? Number.parseInt(m[1], 10) : Number.POSITIVE_INFINITY
@@ -1256,7 +1115,6 @@ export function compareNodeIds(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0
 }
 
-/** Deterministic, unique edge ID matching Rust `StoredFlowEdge` bounds (`<= 128` UTF-8 bytes). */
 export function makeEdgeId(
   kind: FlowEdge['kind'],
   fromNodeId: string,
@@ -1273,7 +1131,6 @@ export function makeEdgeId(
   return `e${n}`
 }
 
-/** Stable canonical key for any `ValueRef` (for deduplication during legacy import and checks). */
 export function valueRefCanonicalKey(ref: ValueRef): string {
   switch (ref.kind) {
     case 'clock':
@@ -1333,13 +1190,6 @@ export function isLoopContainerNode(
   )
 }
 
-/**
- * True when `node` is a root-canvas operation block (`transform`, `map_list`,
- * or `filter_list`) that passes explicit `When` (`gate`) → `Then` (`then`)
- * causality through (`FR-AUTO-267`, `FR-AUTO-273`, DR-0089, DR-0091).
- * Sub-canvas interiors stay pure data-flow, and unwired `Value` (`value_source`)
- * references/inlined values are exempt.
- */
 export function isCausalOperationNode(
   node: FlowNode | undefined,
 ): node is TransformNode | LoopContainerNode {
@@ -1351,12 +1201,6 @@ export function isCausalOperationNode(
   )
 }
 
-/**
- * Pure structural predicate for a root-canvas page reference `ValueSourceNode`
- * that can potentially act as a write/append gate (`FR-AUTO-268`, DR-0090).
- * Use `isWritableReferenceNode(node, values)` when `ExpressionValues` are
- * available to exclude read-only views/rows/entries.
- */
 export function isPageReferenceValueNode(
   node: FlowNode | undefined,
 ): node is ValueSourceNode {
@@ -1374,16 +1218,10 @@ export function isPageReferenceValueNode(
   return Object.keys(node.ref.attrs).length > 0 || node.writeOp === 'set'
 }
 
-/** Returns the active item variable name of a `MapListNode` or `FilterListNode`. */
 export function loopContainerItemName(container: LoopContainerNode): string {
   return container.itemName.trim() || 'item'
 }
 
-/**
- * Returns the ancestor sub-canvas (`map_list` / `filter_list`) IDs enclosing
- * `nodeId`, ordered from outermost to innermost (`[]` for root-level nodes),
- * with a cycle guard (`FR-AUTO-261`, `FR-AUTO-273`).
- */
 export function mapAncestorIds(
   graph: Pick<FlowGraph, 'nodes'>,
   nodeId: string,
@@ -1402,10 +1240,6 @@ export function mapAncestorIds(
   return out
 }
 
-/**
- * Returns the 1-based nesting depth of a `map_list` node (1 = top-level,
- * 2 = nested inside one `map_list`, etc.; `FR-AUTO-261`).
- */
 export function mapNestingDepth(
   graph: Pick<FlowGraph, 'nodes'>,
   mapNodeId: string,
@@ -1413,7 +1247,6 @@ export function mapNestingDepth(
   return mapAncestorIds(graph, mapNodeId).length + 1
 }
 
-/** True when `node` belongs directly to `scopeId` (`null` = root canvas). */
 export function isNodeInScope(
   node: Pick<FlowNode, 'parentLoopId'>,
   scopeId: string | null,

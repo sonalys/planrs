@@ -3,26 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cdp, page, userEvent } from 'vitest/browser'
 import { mapObjectId, type SectionId } from '@/lib/models/ids'
 import { DEFAULT_MAP_DISPLAY } from '@/lib/models/map/mapDisplay'
-import {
-  clearThemePreview,
-  setThemePreview,
-} from '@/lib/app/core/theme.svelte'
-import type { MapLinkObject, MapObject, MapPinObject } from '@/lib/models/map/map'
+import { clearThemePreview, setThemePreview } from '@/lib/app/core/theme.svelte'
+import type {
+  MapLinkObject,
+  MapObject,
+  MapPinObject,
+} from '@/lib/models/map/map'
 import type { PageSectionEntry } from '@/lib/models/types'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import MapBlock from './MapBlock.svelte'
-
-/*
- * Requirements: FR-MAP-017, FR-MAP-018, FR-MAP-019, FR-MAP-020, FR-MAP-021,
- * FR-MAP-022, FR-MAP-023, FR-MAP-025, FR-MAP-027, FR-MAP-028, FR-MAP-029,
- * FR-MAP-032.
- * Real Chromium verification of frameless canvas-like map card (no top bar),
- * entered blue accent frame parity with CanvasBlock in light/dark/forced-colors
- * (suppressed under [data-in-selection]), floating toolbar + Fit + ZoomControl
- * island parity, projected SVG pin-to-pin links, non-passive Ctrl+wheel zoom
- * vs plain page scroll, full-screen expand/collapse with map.resize() and
- * layered Escape unwinding, and OSMF collapsible attribution.
- */
 
 type EventHandler = (event?: unknown) => void
 
@@ -172,17 +161,15 @@ vi.mock('maplibre-gl', () => {
           return this
         },
       )
-      this.fitBounds = vi.fn(
-        (bounds: [[number, number], [number, number]]) => {
-          this.center = {
-            lat: (bounds[0][1] + bounds[1][1]) / 2,
-            lng: (bounds[0][0] + bounds[1][0]) / 2,
-          }
-          this.zoom = 13
-          this.__emit('move')
-          return this
-        },
-      )
+      this.fitBounds = vi.fn((bounds: [[number, number], [number, number]]) => {
+        this.center = {
+          lat: (bounds[0][1] + bounds[1][1]) / 2,
+          lng: (bounds[0][0] + bounds[1][0]) / 2,
+        }
+        this.zoom = 13
+        this.__emit('move')
+        return this
+      })
       this.project = vi.fn(([pLng, pLat]: [number, number]) => {
         const w = this.container.clientWidth || 400
         const h = this.container.clientHeight || 320
@@ -228,7 +215,6 @@ vi.mock('maplibre-gl', () => {
         container?: HTMLElement
         project?: (coords: [number, number]) => { x: number; y: number }
       }) => {
-        // Mirror MapLibre's projected transform so distinct pins sit at distinct screen positions.
         const pos = map.project?.([this.lng, this.lat]) ?? { x: 220, y: 110 }
         this.el.style.transform = `translate(${Math.round(pos.x)}px, ${Math.round(pos.y)}px)`
         map.container?.append(this.el)
@@ -318,8 +304,6 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
     cleanup()
     setColorSchemeMeta(null)
   })
-
-  // FR-MAP-018, FR-MAP-025: frameless map card matches entered CanvasBlock border/halo across themes and forced-colors, suppressed under [data-in-selection].
   it('renders without a card top bar and matches entered CanvasBlock blue border across themes without leaking focus to ProseMirror', async () => {
     const textId = '0190a000-0000-7000-8000-00000000a101' as SectionId
     const canvasId = '0190a000-0000-7000-8000-00000000a102' as SectionId
@@ -380,8 +364,6 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       container.querySelector<HTMLElement>('[data-flow-editor] p'),
       'before paragraph',
     )
-
-    // FR-MAP-025: zero top bar; floating toolbar, expand, pins, and projected SVG link present.
     expect(mapCard.querySelector('.map-card-header')).toBeNull()
     expect(mapCard.querySelector('[role="toolbar"]')).not.toBeNull()
     expect(mapCard.querySelector('.map-card-expand')).not.toBeNull()
@@ -457,22 +439,19 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       expect(mapCard.hasAttribute('data-map-entered')).toBe(false),
     )
     expect(getComputedStyle(mapCard).boxShadow).toBe('none')
-
-    // FR-MAP-022 inside real ProseMirror [contenteditable="true"]: Expand + Escape
-    // must exit full screen cleanly (ancestor contenteditable must never swallow Escape).
     const expandInPage = must(
       mapCard.querySelector<HTMLButtonElement>('.map-card-expand'),
       'expand button in page',
     )
     await userEvent.click(expandInPage)
-    await waitFor(() => expect(mapCard.classList.contains('expanded')).toBe(true))
+    await waitFor(() =>
+      expect(mapCard.classList.contains('expanded')).toBe(true),
+    )
     await userEvent.keyboard('{Escape}')
     await waitFor(() =>
       expect(mapCard.classList.contains('expanded')).toBe(false),
     )
   })
-
-  // FR-MAP-017, FR-MAP-019, FR-MAP-021, FR-MAP-022, FR-MAP-023, FR-MAP-032
   it('supports Ctrl+wheel zoom, Fit all pins, ZoomControl island parity, full-screen expand/collapse, and OSMF attribution', async () => {
     const consoleErrors: string[] = []
     const origError = console.error
@@ -521,11 +500,7 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
         ),
         'reset zoom button',
       )
-
-      // Initial fit covered all children via fitBounds.
       expect(mapInstance.fitBounds).toHaveBeenCalled()
-
-      // OSMF collapsible attribution starts expanded on load, collapses on click, and re-opens.
       const attrib = must(
         container.querySelector<HTMLDetailsElement>('.maplibregl-ctrl-attrib'),
         'attribution details',
@@ -539,8 +514,6 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       expect(attrib.open).toBe(false)
       await userEvent.click(attribSummary)
       expect(attrib.open).toBe(true)
-
-      // Plain wheel never prevents page scroll; Ctrl+wheel prevents page zoom and zooms map.
       const plainWheel = new WheelEvent('wheel', {
         bubbles: true,
         cancelable: true,
@@ -561,15 +534,11 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       viewport.dispatchEvent(ctrlWheel)
       expect(ctrlWheel.defaultPrevented).toBe(true)
       expect(mapInstance.easeTo).toHaveBeenCalled()
-
-      // ZoomControl + / Reset updates percentage readout without moving center.
       mapInstance.zoom = 13
       await userEvent.click(zoomInBtn)
       expect(resetZoomBtn.textContent?.trim()).toBe('125%')
       await userEvent.click(resetZoomBtn)
       expect(resetZoomBtn.textContent?.trim()).toBe('100%')
-
-      // Fit all pins button sits right of ZoomControl with matching height and the shared fit icon (FR-MAP-017).
       const zoomControl = must(
         container.querySelector<HTMLElement>('.map-card-zoom'),
         'zoom control',
@@ -588,18 +557,12 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       )
       expect(fitBtn.querySelector('.map-recenter-key')?.textContent).toBe('F')
       expect(fitBtn.getAttribute('aria-keyshortcuts')).toBe('f')
-
-      // Fit all pins button triggers fitBounds again and enters the map card.
       mapInstance.fitBounds.mockClear()
       await userEvent.click(fitBtn)
       expect(mapInstance.fitBounds).toHaveBeenCalled()
-
-      // Pressing F while entered also fits all pins (FR-MAP-017).
       mapInstance.fitBounds.mockClear()
       await userEvent.keyboard('f')
       expect(mapInstance.fitBounds).toHaveBeenCalled()
-
-      // Unified SVG teardrop pin carries continuous --page border and teardrop selection ring (FR-MAP-028).
       const pinShape = must(
         container.querySelector<SVGSVGElement>('.map-pin-shape'),
         'unified teardrop pin svg',
@@ -607,14 +570,10 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       expect(pinShape.querySelector('.map-pin-border')).not.toBeNull()
       expect(pinShape.querySelector('.map-pin-selection-ring')).not.toBeNull()
       expect(pinShape.querySelector('.map-pin-fill')).not.toBeNull()
-
-      // Entered focus ring and viewport follow themed --radius-lg concentrically across all four corners (FR-MAP-018).
       card.style.setProperty('--radius-lg', '18px')
       expect(getComputedStyle(viewport).borderRadius).toBe('17px')
       expect(getComputedStyle(card, '::after').borderRadius).toBe('17px')
       card.style.removeProperty('--radius-lg')
-
-      // Reactive basemap theme switching via --map-style token (FR-MAP-012, FR-MAP-040).
       mapInstance.setStyle.mockClear()
       card.style.setProperty('--map-style', 'liberty')
       await waitFor(() => {
@@ -628,8 +587,6 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
           'https://tiles.openfreemap.org/styles/positron',
         )
       })
-
-      // Live adoptedStyleSheets theme & option palette updates react without remounting (FR-MAP-040).
       mapInstance.setPaintProperty.mockClear()
       setThemePreview(
         {
@@ -665,7 +622,10 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
                 {
                   value: 'sunset',
                   label: 'Sunset',
-                  light_tokens: { '--map-bg': '#fbf2ee', '--map-water': '#dfc3e3' },
+                  light_tokens: {
+                    '--map-bg': '#fbf2ee',
+                    '--map-water': '#dfc3e3',
+                  },
                 },
               ],
             },
@@ -714,7 +674,10 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
                 {
                   value: 'sunset',
                   label: 'Sunset',
-                  light_tokens: { '--map-bg': '#fbf2ee', '--map-water': '#dfc3e3' },
+                  light_tokens: {
+                    '--map-bg': '#fbf2ee',
+                    '--map-water': '#dfc3e3',
+                  },
                 },
               ],
             },
@@ -735,8 +698,6 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
         )
       })
       clearThemePreview()
-
-      // Forced Colors Mode pairs .map-pin-glyph with .map-pin-shape (FR-MAP-028).
       if (/Chrome|Chromium/i.test(navigator.userAgent)) {
         const session = cdp() as unknown as {
           send: (method: string, params: object) => Promise<unknown>
@@ -755,8 +716,6 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
           })
         }
       }
-
-      // Expand fills the entire Chromium viewport and calls map.resize().
       mapInstance.resize.mockClear()
       await userEvent.click(expandBtn)
       await waitFor(() => {
@@ -766,8 +725,6 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
         expect(Math.round(rect.height)).toBe(window.innerHeight)
       })
       expect(mapInstance.resize).toHaveBeenCalled()
-
-      // Escape collapses full screen (and persistent manual popovers never block it).
       const manualNotice = document.createElement('section')
       manualNotice.setAttribute('popover', 'manual')
       document.body.append(manualNotice)
@@ -780,19 +737,11 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       } finally {
         manualNotice.remove()
       }
-
-      // First map interaction collapsed the attribution control (FR-MAP-023).
       expect(attrib.open).toBe(false)
-
-      // Regression checks:
-      // 1. `.map-card` has no `container-type: inline-size` so `position: fixed` popups
-      //    (like MapLinkPanel / PopupForm) are positioned against the viewport, never clipped.
       expect(getComputedStyle(card).containerType).toBe('normal')
-
-      // 2. Selecting a pin preserves MapLibre's `.maplibregl-marker` class and does not
-      //    force `position: relative` over MapLibre's absolute marker positioning.
       const markerStyle = document.createElement('style')
-      markerStyle.textContent = '.maplibregl-marker { position: absolute; top: 0; left: 0; }'
+      markerStyle.textContent =
+        '.maplibregl-marker { position: absolute; top: 0; left: 0; }'
       document.head.append(markerStyle)
       try {
         const amsPin = must(
@@ -805,8 +754,6 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
         expect(amsPin.classList.contains('maplibregl-marker')).toBe(true)
         expect(amsPin.classList.contains('selected')).toBe(true)
         expect(getComputedStyle(amsPin).position).toBe('absolute')
-
-        // 3. `.map-panel` button rules win over `canvas.css` (non-transparent chip background).
         const iconChoice = must(
           container.querySelector<HTMLButtonElement>(
             '.map-panel button.map-icon-choice[data-map-icon="coffee"]',
@@ -826,8 +773,6 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
         expect(getComputedStyle(actionBtn).backgroundColor).not.toBe(
           'rgba(0, 0, 0, 0)',
         )
-
-        // 4. Short resized map (`height: 160px`) still renders a visible scrollable `.map-panel`.
         cleanup()
         const shortRender = render(MapBlock, {
           props: {
@@ -857,9 +802,9 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
           shortRender.container.querySelector<HTMLElement>('.map-panel'),
           'short map panel',
         )
-        expect(shortPanel.getBoundingClientRect().height).toBeGreaterThanOrEqual(
-          80,
-        )
+        expect(
+          shortPanel.getBoundingClientRect().height,
+        ).toBeGreaterThanOrEqual(80)
       } finally {
         markerStyle.remove()
       }
@@ -869,8 +814,6 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       console.error = origError
     }
   })
-
-  // FR-MAP-036, FR-MAP-037, FR-MAP-048, FR-MAP-049
   it('anchors the map tool preset popup below the active toolbar button, closes on 3rd press keeping settings, resets tools on outside click, and renders larger pin icons', async () => {
     const outside = document.createElement('p')
     outside.textContent = 'Outside map paragraph'
@@ -915,15 +858,11 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
         container.querySelector<HTMLElement>('.map-card-zoom'),
         'map zoom control',
       )
-
-      // FR-MAP-039: toolbar and Fit stay hidden until focus while Zoom remains visible.
       expect(getComputedStyle(toolbar).opacity).toBe('0')
       expect(getComputedStyle(toolbar).pointerEvents).toBe('none')
       expect(getComputedStyle(fitReveal).opacity).toBe('0')
       expect(fitReveal.getBoundingClientRect().width).toBeLessThanOrEqual(1)
       expect(zoomIsland.getBoundingClientRect().width).toBeGreaterThan(40)
-
-      // Focusing the map reveals toolbar and Fit.
       mapSurface.focus()
       await waitFor(() => {
         expect(getComputedStyle(toolbar).pointerEvents).toBe('auto')
@@ -934,14 +873,10 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
         container.querySelector<HTMLButtonElement>('[data-map-tool="pin"]'),
         'pin tool button',
       )
-
-      // 1st click selects Pin using last preset; popup remains closed.
       await userEvent.click(pinBtn)
       expect(pinBtn.getAttribute('aria-pressed')).toBe('true')
       expect(pinBtn.getAttribute('aria-expanded')).toBe('false')
       expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
-
-      // 2nd click opens the anchored preset popup directly below the Pin button.
       await userEvent.click(pinBtn)
       const panel = must(
         container.querySelector<HTMLElement>('.map-panel.tool-preset-panel'),
@@ -949,7 +884,6 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       )
       const panelStyle = getComputedStyle(panel)
       expect(panelStyle.position).toBe('fixed')
-      // Inline preset popup stays below the sticky topbar (--z-topbar: 5).
       expect(Number(panelStyle.zIndex)).toBeLessThan(5)
 
       const btnRect = pinBtn.getBoundingClientRect()
@@ -964,8 +898,6 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       expect(Math.abs(panelCenter - btnCenter)).toBeLessThanOrEqual(
         panelRect.width / 2 + 12,
       )
-
-      // Choose Green color and click Pin a 3rd time to close keeping settings.
       const greenSwatch = must(
         panel.querySelector<HTMLButtonElement>(
           'button[aria-label="Color green"]',
@@ -977,8 +909,6 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       expect(pinBtn.getAttribute('aria-pressed')).toBe('true')
       expect(pinBtn.getAttribute('aria-expanded')).toBe('false')
       expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
-
-      // Reopen to verify Green remained selected, then click outside card to dismiss.
       await userEvent.click(pinBtn)
       const reopened = must(
         container.querySelector<HTMLElement>('.map-panel.tool-preset-panel'),
@@ -991,7 +921,6 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       ).toBe('true')
       await userEvent.click(outside)
       expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
-      // FR-MAP-048: clicking outside resets Pin tool to Select while hiding toolbar.
       const selectBtn = must(
         container.querySelector<HTMLButtonElement>('[data-map-tool="select"]'),
         'select tool button',
@@ -1004,9 +933,6 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
         originalEvent: new MouseEvent('click'),
       })
       expect(oncreatepin).not.toHaveBeenCalled()
-
-      // FR-MAP-049: curated vector pin SVG renders at 20x20 with refined thinner
-      // stroke weight and emoji glyph at 18px inside 28px head.
       const vectorSvg = must(
         container.querySelector<SVGSVGElement>(
           `[data-map-pin-id="${PIN_AMS.id}"] .map-pin-glyph svg`,
@@ -1016,10 +942,9 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       const vectorRect = vectorSvg.getBoundingClientRect()
       expect(Math.round(vectorRect.width)).toBe(20)
       expect(Math.round(vectorRect.height)).toBe(20)
-      expect(Number.parseFloat(getComputedStyle(vectorSvg).strokeWidth)).toBeCloseTo(
-        1.1,
-        2,
-      )
+      expect(
+        Number.parseFloat(getComputedStyle(vectorSvg).strokeWidth),
+      ).toBeCloseTo(1.1, 2)
       const emojiGlyph = must(
         container.querySelector<HTMLElement>(
           `[data-map-pin-id="${PIN_RTM.id}"] .map-pin-glyph.is-emoji`,
@@ -1027,10 +952,10 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
         'emoji pin glyph',
       )
       expect(getComputedStyle(emojiGlyph).fontSize).toBe('18px')
-
-      // FR-MAP-038: open anchored pin inspector, verify fixed z-index > entered focus border,
-      // frosted glass backdrop-filter, and dismissal when user moves the viewport.
-      mapCard.style.setProperty('--popover-backdrop', 'blur(28px) saturate(190%)')
+      mapCard.style.setProperty(
+        '--popover-backdrop',
+        'blur(28px) saturate(190%)',
+      )
       mapSurface.focus()
       const pinMarker = must(
         container.querySelector<HTMLButtonElement>(
@@ -1049,16 +974,14 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       expect(Number(selStyle.zIndex)).toBeGreaterThan(focusAfterZ)
       expect(Number(selStyle.zIndex)).toBeLessThan(5)
       expect(selStyle.backdropFilter).toContain('blur(28px)')
-
-      // Manual viewport drag closes the open pin inspector (FR-MAP-038).
       mockMaps[0]?.__emit('dragstart')
       await waitFor(() => {
         expect(container.querySelector('.map-panel.selection-panel')).toBeNull()
       })
-
-      // Reopen and verify outside click also dismisses it.
       await userEvent.click(pinMarker)
-      expect(container.querySelector('.map-panel.selection-panel')).not.toBeNull()
+      expect(
+        container.querySelector('.map-panel.selection-panel'),
+      ).not.toBeNull()
       await userEvent.click(outside)
       expect(container.querySelector('.map-panel.selection-panel')).toBeNull()
       mapCard.style.removeProperty('--popover-backdrop')
@@ -1067,12 +990,6 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       markerStyle.remove()
     }
   })
-
-  // FR-MAP-041–045 (DR-0107), FR-MAP-047: Layers trigger sits beside Fit in the
-  // bottom-left controls island, opens MapDisplayPopover without clipping Reset
-  // display on desktop, preserves scrolling inside the popover, centers toolbar
-  // and unplaced-pins wrapper without translateX(-50%) so anchored popups align,
-  // and omits redundant shortcut suffixes from keycap button tooltips.
   it('opens MapDisplayPopover from the bottom-left Layers button without clipping Reset display and anchors toolbar/unplaced popups (FR-MAP-041–045, FR-MAP-047)', async () => {
     await page.viewport(1280, 900)
     const unplacedPin: MapPinObject = {
@@ -1119,11 +1036,15 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       mapSurface.focus()
 
       const fitBtn = must(
-        mapCard.querySelector<HTMLButtonElement>('.map-card-recenter-btn:not(.map-card-layers-btn)'),
+        mapCard.querySelector<HTMLButtonElement>(
+          '.map-card-recenter-btn:not(.map-card-layers-btn)',
+        ),
         'fit button',
       )
       const layersBtn = must(
-        mapCard.querySelector<HTMLButtonElement>('button[aria-label="Map layers"]'),
+        mapCard.querySelector<HTMLButtonElement>(
+          'button[aria-label="Map layers"]',
+        ),
         'layers button',
       )
       await waitFor(() => {
@@ -1147,8 +1068,6 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       expect(resetRect.bottom).toBeLessThanOrEqual(popRect.bottom + 1)
       expect(popRect.bottom).toBeLessThanOrEqual(window.innerHeight)
       expect(popRect.top).toBeGreaterThanOrEqual(0)
-
-      // Wheel inside popover must neither dismiss it nor trigger map zoom.
       const wheelEvent = new WheelEvent('wheel', {
         deltaY: 60,
         ctrlKey: true,
@@ -1157,16 +1076,14 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       })
       popover.dispatchEvent(wheelEvent)
       expect(container.querySelector('.map-display-popover')).not.toBeNull()
-
-      // FR-MAP-047: map toolbar and unplaced-pins wrapper center without a
-      // horizontal transform, anchored popups align directly to their triggers,
-      // and keycap buttons expose aria-keyshortcuts without redundant title suffixes.
       await userEvent.keyboard('{Escape}')
       const mapToolbar = must(
         mapCard.querySelector<HTMLElement>('.map-toolbar'),
         'map toolbar',
       )
-      await expect.poll(() => getComputedStyle(mapToolbar).transform).toBe('none')
+      await expect
+        .poll(() => getComputedStyle(mapToolbar).transform)
+        .toBe('none')
       expect(fitBtn.getAttribute('title')).toBe('Fit all pins')
       expect(fitBtn.getAttribute('aria-keyshortcuts')).toBe('f')
       expect(layersBtn.getAttribute('title')).toBe('Map layers')
@@ -1178,8 +1095,6 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
         expect(btn.getAttribute('title') ?? '').not.toContain('—')
         expect(btn.getAttribute('aria-keyshortcuts')).toBeTruthy()
       }
-
-      // 2nd click on Pin opens Next pin centered directly beneath the Pin button.
       const pinBtn = must(
         mapToolbar.querySelector<HTMLButtonElement>('[data-map-tool="pin"]'),
         'pin tool button',
@@ -1203,9 +1118,6 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       ).toBeLessThanOrEqual(16)
       expect(presetRect.top).toBeGreaterThanOrEqual(pinRect.bottom - 1)
       await userEvent.keyboard('{Escape}')
-
-      // Unplaced pins wrapper centers without transform and opens its FloatingMenu
-      // anchored via CSS directly above the pill trigger.
       const unplacedWrap = must(
         mapCard.querySelector<HTMLElement>('.map-unplaced-wrap'),
         'unplaced wrap',

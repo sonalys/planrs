@@ -1,11 +1,3 @@
-# A tuple-to-userset inside an intersection (`a from parent`) reads `a` on
-# the parent's types only. The object's own type may define a relation of the
-# same name, which the part never reads: tuples on it must not satisfy the
-# part, and a restricted exposure of the intersection must not need it. The
-# relation reference graph used to add that same-type edge, which installed
-# document#a's functions for an exposure of document#v alone and made
-# `a: [user] but not v` look cyclic, so list_objects for it checked v per row
-# instead of anti-joining list_document_v_obj.
 tests:
   - name: intersection_ttu_part_shadowed_relation
     stages:
@@ -34,7 +26,6 @@ tests:
           - user: user:alice
             relation: v
             object: document:d1
-          # a on the document itself, which `a from parent` does not read
           - user: user:alice
             relation: a
             object: document:d1
@@ -96,7 +87,6 @@ tests:
           - user: user:bob
             relation: a
             object: folder:f2
-          # carol and bob hold v, which excludes them from a
           - user: user:carol
             relation: v
             object: document:d1
@@ -109,7 +99,6 @@ tests:
           - user: user:bob
             relation: a
             object: document:d2
-          # alice's direct v lacks a on the folder, so v does not exclude her
           - user: user:alice
             relation: v
             object: document:d1

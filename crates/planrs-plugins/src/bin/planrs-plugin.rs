@@ -1,14 +1,3 @@
-//! `planrs-plugin`: packs, signs, and inspects plugin files, makes developer
-//! signing keys, and keeps a format-v2 plugin store index (DR-0072, DR-0084).
-//!
-//! ```text
-//! planrs-plugin pack --component <in.wasm> --manifest <planrs-plugin.toml> --wit <dir> --out <out.wasm>
-//! planrs-plugin sign --plugin-file <packed.wasm> --key <secret-key-file> [--out <file.sig>]
-//! planrs-plugin inspect <file.wasm>
-//! planrs-plugin keygen
-//! planrs-plugin index-add --index <index.json> --plugin-file <packed.wasm> --url <url> [--signature <file.sig>] [--name <index name>] [--description <text>]
-//! ```
-
 fn main() -> std::process::ExitCode {
     use std::io::Write as _;
 
@@ -57,8 +46,6 @@ mod cli {
             _ => Err(USAGE.to_owned()),
         }
     }
-
-    /// `--name value` pairs.
     fn options(args: &[String]) -> Result<BTreeMap<String, String>, String> {
         let mut options = BTreeMap::new();
         let mut args = args.iter();

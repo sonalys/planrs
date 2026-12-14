@@ -1,17 +1,12 @@
 <script lang="ts">
-  /*
-   * FR-SESSION-021: another account signed in on a device that holds the
-   * device owner's unsent changes. The person either signs out, keeping the
-   * owner's data, or deletes it and continues.
-   */
   interface Props {
-    ownerUsername: string
-    /** `null` when the device could not count them. */
-    unsentCount: number | null
-    /** Why the last sign-out failed (FR-SESSION-005), or empty. */
-    signOutError: string
-    onSignOut: () => Promise<unknown>
-    onDiscard: () => Promise<unknown>
+    ownerUsername: string;
+
+    unsentCount: number | null;
+
+    signOutError: string;
+    onSignOut: () => Promise<unknown>;
+    onDiscard: () => Promise<unknown>;
   }
 
   let {
@@ -20,29 +15,29 @@
     signOutError,
     onSignOut,
     onDiscard,
-  }: Props = $props()
+  }: Props = $props();
 
-  let busy = $state(false)
-  let actionError = $state('')
+  let busy = $state(false);
+  let actionError = $state("");
 
   const holding = $derived(
     unsentCount === null
-      ? 'may have unsent changes'
+      ? "may have unsent changes"
       : unsentCount === 1
-        ? 'has 1 unsent change'
+        ? "has 1 unsent change"
         : `has ${unsentCount} unsent changes`,
-  )
+  );
 
   async function run(action: () => Promise<unknown>, failure: string) {
-    if (busy) return
-    busy = true
-    actionError = ''
+    if (busy) return;
+    busy = true;
+    actionError = "";
     try {
-      await action()
+      await action();
     } catch {
-      actionError = failure
+      actionError = failure;
     } finally {
-      busy = false
+      busy = false;
     }
   }
 </script>
@@ -58,13 +53,11 @@
     <p class="error" role="alert">{signOutError || actionError}</p>
   {/if}
   <div class="other-account-actions">
-    <!-- The safe action comes first and takes focus. -->
-    <!-- svelte-ignore a11y_autofocus -->
-    <button
+            <button
       type="button"
       autofocus
       disabled={busy}
-      onclick={() => void run(onSignOut, 'Signing out failed. Try again.')}
+      onclick={() => void run(onSignOut, "Signing out failed. Try again.")}
     >
       Sign out
     </button>

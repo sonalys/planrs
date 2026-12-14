@@ -1,6 +1,3 @@
-//! Compatibility and breaking-change detection between an installed plugin
-//! and a candidate update (DR-0084, `FR-PLUGIN-083`, `FR-PLUGIN-085`).
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use planrs_automation::dsl::Type;
@@ -46,8 +43,6 @@ fn current_fn() -> PluginFunction {
         fields: BTreeMap::new(),
     }
 }
-
-// FR-PLUGIN-083
 #[test]
 fn additive_minor_update_has_no_breaking_changes() {
     let cur = base_manifest("");
@@ -104,8 +99,6 @@ fn additive_minor_update_has_no_breaking_changes() {
             .any(|c| c.code == "function_added" && c.severity == ChangeSeverity::Info)
     );
 }
-
-// FR-PLUGIN-083, FR-PLUGIN-085
 #[test]
 fn detects_api_setting_capability_host_and_sandbox_breaking_changes() {
     let cur = base_manifest(
@@ -156,7 +149,6 @@ memory_mib = 48
     .unwrap();
 
     let old_fns = vec![current_fn()];
-    // Removed `summary` field, changed kind to Command, changed param type!
     let mut broken_fn = current_fn();
     broken_fn.kind = PluginFunctionKind::Command;
     broken_fn.params[0].ty = Type::String;
@@ -219,8 +211,6 @@ memory_mib = 48
             && c.code == "network_grant_requested"
     }));
 }
-
-// FR-PLUGIN-098
 #[test]
 fn detects_background_activity_and_trigger_compatibility_changes() {
     let cur = base_manifest("");
@@ -255,8 +245,6 @@ events_per_minute = 40
     };
     let settings = Map::new();
     let secrets = BTreeSet::new();
-
-    // Adding background activity is breaking (requires explicit admin approval).
     let report = diff_installation(
         InstalledSnapshot {
             manifest: &cur,
@@ -277,8 +265,6 @@ events_per_minute = 40
     let codes: BTreeSet<&str> = report.changes.iter().map(|c| c.code.as_str()).collect();
     assert!(codes.contains("background_added"), "{codes:?}");
     assert!(codes.contains("trigger_added"), "{codes:?}");
-
-    // Removing a trigger or narrowing a payload field is breaking; raising background limits is a warning.
     let mut narrowed_trigger = added_trigger.clone();
     narrowed_trigger.payload = Type::Record {
         fields: BTreeMap::from([
@@ -340,8 +326,6 @@ events_per_minute = 80
             "missing `{expected}` in {codes2:?}"
         );
     }
-
-    // FR-PLUGIN-103: specifically assert `request_timeout_ms` limit increase warning.
     assert!(
         report2.changes.iter().any(|c| {
             c.code == "limit_increase_requested"
@@ -350,8 +334,6 @@ events_per_minute = 80
         "expected limit_increase_requested warning for request_timeout_ms in {:?}",
         report2.changes
     );
-
-    // Removing the background activity and trigger altogether is breaking.
     let report3 = diff_installation(
         InstalledSnapshot {
             manifest: &next_with_bg,
@@ -372,8 +354,6 @@ events_per_minute = 80
     let codes3: BTreeSet<&str> = report3.changes.iter().map(|c| c.code.as_str()).collect();
     assert!(codes3.contains("background_removed"), "{codes3:?}");
     assert!(codes3.contains("trigger_removed"), "{codes3:?}");
-
-    // FR-PLUGIN-093, FR-PLUGIN-099: adding, removing, or retyping trigger input params is breaking.
     let mut param_trigger = added_trigger.clone();
     param_trigger.params = vec![PluginParam {
         name: "target".to_owned(),

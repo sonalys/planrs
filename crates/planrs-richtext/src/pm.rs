@@ -1,19 +1,3 @@
-//! The editor's `ProseMirror` JSON, with the format's names (DR-0068 (a),
-//! (c)): the mapping between the tree and the JSON is the identity on
-//! names.
-//!
-//! - From the tree: what the value reads as ([`crate::conform`]), every
-//!   attribute the element declares present (`null` when it holds no
-//!   value), marks in the canonical order. So the JSON always fits the
-//!   editor's schema.
-//! - To the tree: what the JSON's XML spelling reads as, under the same
-//!   limits as XML: unknown types, attributes, and marks kept (a `null`
-//!   attribute is none, and a value the XML spells as text, such as a
-//!   number in an unknown attribute, reads as text); a known attribute or
-//!   mark of the wrong type read as its default. So a value read from JSON
-//!   spells back as itself. Writers conform it before anything is stored
-//!   (FR-COLLAB-052).
-
 use serde_json::{Map, Value};
 
 use crate::Limits;
@@ -22,19 +6,12 @@ use crate::json::{self, JsonError};
 use crate::tree::{Attrs, Element, Marks, Node, Run, Text};
 use crate::vocab::{self, MARK_ORDER};
 use crate::xml::{Parsed, TooLarge, parse, serialize};
-
-/// Why `ProseMirror` JSON is not read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PmError {
-    /// Not a `doc` of nodes, each an object with a string `type`.
     Malformed,
-    /// Nested deeper than a stored tree may.
     TooDeep,
-    /// Larger than the limit's bytes.
     TooLarge,
 }
-
-/// The `ProseMirror` JSON of a value: a `doc` holding what it reads as.
 pub fn to_pm_json(nodes: &[Node]) -> Value {
     let mut doc = Map::new();
     doc.insert("type".into(), Value::from("doc"));
@@ -45,9 +22,6 @@ pub fn to_pm_json(nodes: &[Node]) -> Value {
     }
     Value::Object(doc)
 }
-
-/// The JSON of nodes: an element as one node, a text as one text node per
-/// run.
 fn nodes_json(nodes: &[Node], out: &mut Vec<Value>) {
     for node in nodes {
         match node {
@@ -102,11 +76,6 @@ fn element_json(element: &Element) -> Value {
     }
     Value::Object(object)
 }
-
-/// Reads `ProseMirror` JSON text as a value; see [`from_pm_json`]. Text
-/// over `limits.max_bytes` is too large; text nested deeper than
-/// [`crate::MAX_JSON_NESTING`] is too deep before it is parsed, so the
-/// deepest value a limit allows reads and no nesting stops the reader.
 pub fn from_pm_json_str(json: &str, limits: Limits) -> Result<Vec<Node>, PmError> {
     if json.len() > limits.max_bytes {
         return Err(PmError::TooLarge);
@@ -117,21 +86,12 @@ pub fn from_pm_json_str(json: &str, limits: Limits) -> Result<Vec<Node>, PmError
     })?;
     from_pm_json(&value, limits)
 }
-
-/// Reads a `ProseMirror` `doc` as a value, as written: a node's `type` is
-/// its element's name, its `attrs` its attributes (a `null` one left out),
-/// a text node's `marks` its marks (a mark's `attrs` its value, `{}`
-/// without). A mark on a node that is not text is not read. A doc nested
-/// deeper than `limits.max_depth`, as written or as it reads
-/// ([`crate::conform`]), is refused.
 pub fn from_pm_json(doc: &Value, limits: Limits) -> Result<Vec<Node>, PmError> {
     let object = doc.as_object().ok_or(PmError::Malformed)?;
     if object.get("type").and_then(Value::as_str) != Some("doc") {
         return Err(PmError::Malformed);
     }
     let nodes = content(object, 0, limits.max_depth)?;
-    // What the JSON's XML spelling reads as, under the parser's limits, so
-    // a value read from JSON spells back as itself, as one read from XML.
     let xml = serialize(&nodes);
     if xml.len() > limits.max_bytes {
         return Err(PmError::TooLarge);
@@ -147,7 +107,6 @@ fn content(object: &Map<String, Value>, depth: usize, most: usize) -> Result<Vec
     match object.get("content") {
         None | Some(Value::Null) => Ok(Vec::new()),
         Some(Value::Array(items)) => {
-            // Adjacent text nodes are the runs of one text.
             let mut nodes: Vec<Node> = Vec::with_capacity(items.len());
             for item in items {
                 match node(item, depth + 1, most)? {
@@ -163,8 +122,6 @@ fn content(object: &Map<String, Value>, depth: usize, most: usize) -> Result<Vec
         Some(_) => Err(PmError::Malformed),
     }
 }
-
-/// A node of the JSON: a run of text, or an element.
 enum Read {
     Run(Run),
     Element(Node),
@@ -198,8 +155,6 @@ fn node(value: &Value, depth: usize, most: usize) -> Result<Read, PmError> {
                         Some(Value::Object(attrs)) => Value::Object(attrs.clone()),
                         _ => Value::Object(Map::new()),
                     };
-                    // A value nested past the JSON reader's limit reads as
-                    // no mark, as from the stored shape (DR-0068 (b)).
                     if json::value_nests_deeper(&attrs, crate::MAX_VALUE_NESTING) {
                         continue;
                     }
@@ -218,8 +173,6 @@ fn node(value: &Value, depth: usize, most: usize) -> Result<Read, PmError> {
         Some(Value::Object(attrs)) => attrs
             .iter()
             .filter(|(_, value)| {
-                // Nested past the JSON reader's limit: absent, as from the
-                // stored shape (DR-0068 (b)).
                 !value.is_null() && !json::value_nests_deeper(value, crate::MAX_VALUE_NESTING)
             })
             .map(|(name, value)| (name.clone(), value.clone()))

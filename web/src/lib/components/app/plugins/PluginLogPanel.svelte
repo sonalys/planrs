@@ -1,81 +1,75 @@
 <script lang="ts">
-  /*
-   * FR-PLUGIN-064: an installation's log, newest last, filtered by level,
-   * with earlier lines on request and new lines added while it is open.
-   * New lines are said at most once in a while, in one polite status, never
-   * line by line.
-   */
-  import { onMount, tick } from 'svelte'
-  import Select, { type SelectOption } from '@/lib/components/forms/Select.svelte'
-  import { PluginLogFeed } from '@/lib/app/plugins/plugins.svelte'
+  import { onMount, tick } from "svelte";
+  import Select, {
+    type SelectOption,
+  } from "@/lib/components/forms/Select.svelte";
+  import { PluginLogFeed } from "@/lib/app/plugins/plugins.svelte";
 
   const LEVEL_OPTIONS: SelectOption[] = [
-    { value: '', label: 'All' },
-    { value: 'error', label: 'Errors' },
-    { value: 'warn', label: 'Warnings and up' },
-    { value: 'info', label: 'Info and up' },
-    { value: 'debug', label: 'Debug and up' },
-  ]
+    { value: "", label: "All" },
+    { value: "error", label: "Errors" },
+    { value: "warn", label: "Warnings and up" },
+    { value: "info", label: "Info and up" },
+    { value: "debug", label: "Debug and up" },
+  ];
 
   interface Props {
-    installationId: string
-    /** How the heading names it: its display name. */
-    pluginName: string
+    installationId: string;
+
+    pluginName: string;
   }
 
-  let { installationId, pluginName }: Props = $props()
+  let { installationId, pluginName }: Props = $props();
 
-  const uid = $props.id()
-  // svelte-ignore state_referenced_locally
-  const feed = new PluginLogFeed(installationId)
-  let follow = $state(true)
-  let status = $state('')
-  let list = $state<HTMLElement | null>(null)
+  const uid = $props.id();
+  const feed = new PluginLogFeed(installationId);
+  let follow = $state(true);
+  let status = $state("");
+  let list = $state<HTMLElement | null>(null);
 
-  const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'medium' })
+  const when = new Intl.DateTimeFormat(undefined, {
+    dateStyle: "short",
+    timeStyle: "medium",
+  });
 
   function timeText(at: string): string {
-    const date = new Date(at)
-    return Number.isNaN(date.getTime()) ? at : when.format(date)
+    const date = new Date(at);
+    return Number.isNaN(date.getTime()) ? at : when.format(date);
   }
 
   onMount(() => {
-    void feed.start()
-    return () => feed.stop()
-  })
+    void feed.start();
+    return () => feed.stop();
+  });
 
-  /** How long new lines are gathered before they are said. */
-  const ANNOUNCE_AFTER_MS = 2000
-  let announceTimer: ReturnType<typeof setTimeout> | null = null
+  const ANNOUNCE_AFTER_MS = 2000;
+  let announceTimer: ReturnType<typeof setTimeout> | null = null;
   $effect(() => {
-    if (feed.added === 0 || announceTimer !== null) return
+    if (feed.added === 0 || announceTimer !== null) return;
     announceTimer = setTimeout(() => {
-      announceTimer = null
-      const count = feed.added
-      feed.added = 0
-      if (count > 0) status = count === 1 ? '1 new line' : `${count} new lines`
-    }, ANNOUNCE_AFTER_MS)
+      announceTimer = null;
+      const count = feed.added;
+      feed.added = 0;
+      if (count > 0) status = count === 1 ? "1 new line" : `${count} new lines`;
+    }, ANNOUNCE_AFTER_MS);
     return () => {
-      if (announceTimer !== null) clearTimeout(announceTimer)
-      announceTimer = null
-    }
-  })
-
-  // Follow new lines: keep the view at the end as lines come.
+      if (announceTimer !== null) clearTimeout(announceTimer);
+      announceTimer = null;
+    };
+  });
   $effect(() => {
-    void feed.lines.length
-    if (!follow) return
+    void feed.lines.length;
+    if (!follow) return;
     void tick().then(() => {
-      if (list) list.scrollTop = list.scrollHeight
-    })
-  })
+      if (list) list.scrollTop = list.scrollHeight;
+    });
+  });
 
   async function loadEarlier(): Promise<void> {
-    const before = list ? list.scrollHeight - list.scrollTop : 0
-    await feed.loadEarlier()
-    await tick()
-    // Keep the lines that were shown where they were.
-    if (list) list.scrollTop = list.scrollHeight - before
+    const before = list ? list.scrollHeight - list.scrollTop : 0;
+    await feed.loadEarlier();
+    await tick();
+    if (list) list.scrollTop = list.scrollHeight - before;
   }
 </script>
 
@@ -101,8 +95,7 @@
     <p class="error small" role="alert">{feed.error}</p>
   {/if}
 
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <div
+    <div
     class="plugin-log-lines"
     bind:this={list}
     tabindex="0"
@@ -116,20 +109,22 @@
         disabled={feed.loadingEarlier}
         onclick={() => void loadEarlier()}
       >
-        {feed.loadingEarlier ? 'Loading' : 'Load earlier lines'}
+        {feed.loadingEarlier ? "Loading" : "Load earlier lines"}
       </button>
     {/if}
     {#if feed.loading && feed.lines.length === 0}
       <p class="muted small">Loading the log</p>
     {:else if feed.lines.length === 0}
-      <p class="muted small">No lines{feed.level ? ' at this level' : ''}.</p>
+      <p class="muted small">No lines{feed.level ? " at this level" : ""}.</p>
     {:else}
       <ol class="plugin-log-list">
         {#each feed.lines as line (line.id)}
           <li class="plugin-log-line" data-level={line.level}>
             <time datetime={line.at}>{timeText(line.at)}</time>
             <span class="plugin-log-level">{line.level}</span>
-            <span class="plugin-log-source">{line.source === 'host' ? 'server' : 'plugin'}</span>
+            <span class="plugin-log-source">
+              {line.source === "host" ? "server" : "plugin"}
+            </span>
             <span class="plugin-log-message">{line.message}</span>
           </li>
         {/each}
@@ -196,7 +191,7 @@
     text-transform: uppercase;
   }
 
-  .plugin-log-line[data-level='error'] .plugin-log-level {
+  .plugin-log-line[data-level="error"] .plugin-log-level {
     color: var(--bad);
   }
 

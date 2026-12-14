@@ -34,25 +34,6 @@ import { newTableBlocks, tableFromBlocks } from '@/lib/models/page/tableView'
 import type { PageSectionEntry } from '@/lib/models/types'
 import { tableColumnTypeChangeChoices } from '@/lib/table/tableCells'
 
-/*
- * Requirements (DR-0060 stage 3): every local table holds its columns as
- * `column` blocks and its rows as plain `row` blocks inside the `table` block
- * in the page document (FR-TABLE-100), creating zero separate row documents.
- * Concurrent cell, row, and column edits merge across devices (FR-TABLE-101);
- * row/column deletes win and column deletes atomically clear sibling row cells
- * with single-step undo restoring both (FR-TABLE-102); every mutation and
- * whole-table removal records one atomic update and one page history step
- * (FR-TABLE-103); rows are plain blocks with reference-typed cells handling
- * cross-page links and redaction (FR-TABLE-104, FR-TABLE-108); column type
- * conversion runs synchronously in one update (FR-TABLE-105); legacy
- * `block.table` is unread (FR-TABLE-106); foreign children and malformed fields
- * are tolerated (FR-TABLE-107); clipboard copy/paste creates independent plain
- * blocks (FR-TABLE-109); viewed tables update live read-only from the viewed
- * page stream (FR-SECTION-133); canvas table objects behave symmetrically
- * (FR-CANVAS-219–223); and 100x10 mixed-type tables read and edit cleanly with
- * proportional updates (NFR-RELIABILITY-042).
- */
-
 const made = vi.hoisted(() => ({ local: 0, batches: 0 }))
 
 vi.mock('@/lib/api/replicas', async (importOriginal) => ({
@@ -113,7 +94,9 @@ const {
 } = await import('./blockTables.svelte')
 const { stepPageHistory } = await import('./pageHistory')
 const { removeBlockAtEnd } = await import('./pageSections.svelte')
-const { clearNotices, noticesState } = await import('@/lib/app/core/notices.svelte')
+const { clearNotices, noticesState } = await import(
+  '@/lib/app/core/notices.svelte'
+)
 const { tableDataState } = await import('./tableData.svelte')
 const { documentsState } = await import('@/lib/app/core/documents.svelte')
 const { workspace } = await import('@/lib/app/core/connection.svelte')
@@ -146,7 +129,6 @@ function open(copy: Copy): void {
   refreshSnapshot()
 }
 
-/** Attach a live JS Y.Doc replica synced with `copy` (as `pageCollab.svelte.ts` does). */
 function attachCollabDoc(copy: Copy): Y.Doc {
   const doc = new Y.Doc()
   Y.applyUpdate(doc, copy.document.encodeState(), REMOTE_ORIGIN)
@@ -208,7 +190,12 @@ function tablePage(options?: {
   document.addBlocks(
     JSON.stringify([
       ...cols.map((col) => ({
-        block: { id: col.id, type: 'column', name: col.name, columnType: col.type },
+        block: {
+          id: col.id,
+          type: 'column',
+          name: col.name,
+          columnType: col.type,
+        },
         parent: tableId,
       })),
       ...rows.map((row) => ({
@@ -229,7 +216,10 @@ function syncViewedDoc(pageId: DocumentId, source: WasmCrdtDocument): void {
     viewedPages.docs.set(pageId, doc)
   }
   Y.applyUpdate(doc, source.encodeState(), REMOTE_ORIGIN)
-  viewedPages.revisions?.set(pageId, (viewedPages.revisions.get(pageId) ?? 0) + 1)
+  viewedPages.revisions?.set(
+    pageId,
+    (viewedPages.revisions.get(pageId) ?? 0) + 1,
+  )
   flushSync()
 }
 
@@ -251,7 +241,6 @@ beforeEach(() => {
 })
 
 describe('local tables stored as page blocks', () => {
-  // FR-TABLE-100
   it('stores columns and plain rows inside the table block with zero row documents and inserts new tables atomically', () => {
     const batch = vi.spyOn(workspace, 'applyDocumentBatch')
     const document = new WasmCrdtDocument()
@@ -291,15 +280,11 @@ describe('local tables stored as page blocks', () => {
     expect(batch).not.toHaveBeenCalled()
     batch.mockRestore()
   })
-
-  // FR-TABLE-101
   it('merges concurrent cell, row, and column edits across two devices', () => {
     const { copy: first, col1, col2, row1, row2 } = tablePage()
     const second = secondCopy(first)
     const col3 = newColumnId()
     const row3 = newRowId()
-
-    // Device 1 edits row1/col1, renames col2, adds row3, and reorders rows.
     setTableCellField(tableId, row1, col1, { type: 'string', value: 'Alpha-1' })
     updateTableColumnBlock(tableId, col2, {
       name: 'Score',
@@ -308,8 +293,6 @@ describe('local tables stored as page blocks', () => {
     })
     addTableRowBlock(tableId, row3)
     moveTableRowBlock(tableId, row2, row1)
-
-    // Device 2 concurrently edits row1/col2, retypes col2, and adds col3.
     open(second)
     setTableCellField(tableId, row1, col2, { type: 'float', value: 9.5 })
     updateTableColumnBlock(tableId, col2, {
@@ -321,33 +304,40 @@ describe('local tables stored as page blocks', () => {
 
     exchange(first, second)
 
-    const mergedFirst = tableFromBlocks(readBlocksInside(first.document, tableId))
-    const mergedSecond = tableFromBlocks(readBlocksInside(second.document, tableId))
+    const mergedFirst = tableFromBlocks(
+      readBlocksInside(first.document, tableId),
+    )
+    const mergedSecond = tableFromBlocks(
+      readBlocksInside(second.document, tableId),
+    )
     expect(mergedSecond).toEqual(mergedFirst)
-    expect(mergedFirst.columns.map((column) => [column.id, column.name, column.type])).toEqual([
+    expect(
+      mergedFirst.columns.map((column) => [
+        column.id,
+        column.name,
+        column.type,
+      ]),
+    ).toEqual([
       [col1, 'Name', 'string'],
       [col2, 'Score', 'float'],
       [col3, 'Done', 'boolean'],
     ])
     expect(mergedFirst.rows.map((row) => row.id)).toEqual([row2, row1, row3])
     const mergedRow1 = mergedFirst.rows.find((row) => row.id === row1)
-    expect(mergedRow1?.cells[col1]).toEqual({ type: 'string', value: 'Alpha-1' })
+    expect(mergedRow1?.cells[col1]).toEqual({
+      type: 'string',
+      value: 'Alpha-1',
+    })
     expect(mergedRow1?.cells[col2]).toEqual({ type: 'float', value: 9.5 })
   })
-
-  // FR-TABLE-102
   it('keeps deleted rows and columns deleted under concurrent edits, cleans sibling row cells atomically, and restores both on undo', async () => {
     const { copy: first, col1, col2, row1, row2 } = tablePage()
     const second = secondCopy(first)
-
-    // Device 1 removes row2 and col2.
     const rowDelete = removeTableRowBlock(tableId, row2)
     expect(rowDelete.sent).toBe(true)
     const colDelete = removeTableColumnBlock(tableId, col2)
     expect(colDelete.sent).toBe(true)
     expect(readBlock(first.document, row1)?.[col2]).toBeUndefined()
-
-    // Device 2 concurrently edits row2 and col2 and writes into col2 on row1.
     open(second)
     setTableCellField(tableId, row2, col1, { type: 'string', value: 'Stale' })
     moveTableRowBlock(tableId, row2, row1)
@@ -371,16 +361,19 @@ describe('local tables stored as page blocks', () => {
       type: 'string',
       value: 'Alpha',
     })
-
-    // On a clean copy, deleting col2 clears both rows' cells in one update and
-    // a single undo restores the column AND every cleared cell value.
     const solo = tablePage()
     solo.copy.sent.splice(0)
     removeTableColumnBlock(tableId, solo.col2)
     expect(solo.copy.sent).toHaveLength(1)
-    expect(blockTableConfig(tableId).columns.map((c) => c.id)).toEqual([solo.col1])
-    expect(readBlock(solo.copy.document, solo.row1)?.[solo.col2]).toBeUndefined()
-    expect(readBlock(solo.copy.document, solo.row2)?.[solo.col2]).toBeUndefined()
+    expect(blockTableConfig(tableId).columns.map((c) => c.id)).toEqual([
+      solo.col1,
+    ])
+    expect(
+      readBlock(solo.copy.document, solo.row1)?.[solo.col2],
+    ).toBeUndefined()
+    expect(
+      readBlock(solo.copy.document, solo.row2)?.[solo.col2],
+    ).toBeUndefined()
 
     await stepPageHistory('undo')
     expect(solo.copy.sent).toHaveLength(2)
@@ -407,8 +400,6 @@ describe('local tables stored as page blocks', () => {
       ],
     })
   })
-
-  // FR-TABLE-103
   it('records one page history step per table mutation and restores a removed table subtree without reverting concurrent edits', async () => {
     const { copy, col1, col2, row1, row2 } = tablePage()
     const col3 = newColumnId()
@@ -421,25 +412,45 @@ describe('local tables stored as page blocks', () => {
     moveTableRowBlock(tableId, row3, row1)
     removeTableRowBlock(tableId, row2)
 
-    expect(blockTableConfig(tableId).columns.map((c) => c.id)).toEqual([col3, col1, col2])
-    expect(blockTableConfig(tableId).rows.map((r) => r.id)).toEqual([row3, row1])
-
-    // Undo each step back to the original state.
-    await stepPageHistory('undo') // restore row2
-    expect(blockTableConfig(tableId).rows.map((r) => r.id)).toEqual([row3, row1, row2])
-    await stepPageHistory('undo') // move row3 back
-    expect(blockTableConfig(tableId).rows.map((r) => r.id)).toEqual([row1, row2, row3])
-    await stepPageHistory('undo') // revert Gamma cell edit
+    expect(blockTableConfig(tableId).columns.map((c) => c.id)).toEqual([
+      col3,
+      col1,
+      col2,
+    ])
+    expect(blockTableConfig(tableId).rows.map((r) => r.id)).toEqual([
+      row3,
+      row1,
+    ])
+    await stepPageHistory('undo')
+    expect(blockTableConfig(tableId).rows.map((r) => r.id)).toEqual([
+      row3,
+      row1,
+      row2,
+    ])
+    await stepPageHistory('undo')
+    expect(blockTableConfig(tableId).rows.map((r) => r.id)).toEqual([
+      row1,
+      row2,
+      row3,
+    ])
+    await stepPageHistory('undo')
     expect(blockTableConfig(tableId).rows[2]?.cells[col1]).toBeUndefined()
-    await stepPageHistory('undo') // remove row3
-    expect(blockTableConfig(tableId).rows.map((r) => r.id)).toEqual([row1, row2])
-    await stepPageHistory('undo') // move col3 back
-    expect(blockTableConfig(tableId).columns.map((c) => c.id)).toEqual([col1, col2, col3])
-    await stepPageHistory('undo') // remove col3
-    expect(blockTableConfig(tableId).columns.map((c) => c.id)).toEqual([col1, col2])
-
-    // Removing the entire table block via `removeBlockAtEnd` and undoing brings
-    // back every column, row, and cell while keeping another device's text block.
+    await stepPageHistory('undo')
+    expect(blockTableConfig(tableId).rows.map((r) => r.id)).toEqual([
+      row1,
+      row2,
+    ])
+    await stepPageHistory('undo')
+    expect(blockTableConfig(tableId).columns.map((c) => c.id)).toEqual([
+      col1,
+      col2,
+      col3,
+    ])
+    await stepPageHistory('undo')
+    expect(blockTableConfig(tableId).columns.map((c) => c.id)).toEqual([
+      col1,
+      col2,
+    ])
     const introId = newSectionId()
     copy.document.insertPageBlock(
       0,
@@ -451,7 +462,11 @@ describe('local tables stored as page blocks', () => {
     const peerTextId = newSectionId()
     const peerUpdate = peer.document.insertPageBlock(
       2,
-      JSON.stringify({ id: peerTextId, type: 'text', value: '<p>Peer note</p>' }),
+      JSON.stringify({
+        id: peerTextId,
+        type: 'text',
+        value: '<p>Peer note</p>',
+      }),
     )
 
     await removeBlockAtEnd(tableId)
@@ -489,8 +504,6 @@ describe('local tables stored as page blocks', () => {
       ],
     })
   })
-
-  // FR-TABLE-104, FR-TABLE-108
   it('stores reference cells directly on plain row blocks without creating row documents or per-row redaction', () => {
     const targetPage = newDocumentId()
     const colRef = newColumnId()
@@ -514,12 +527,9 @@ describe('local tables stored as page blocks', () => {
       type: 'row',
       [colRef]: refValue,
     })
-    // Row blocks are never tracked as separate documents in tableDataState.
     expect(tableDataState.tableDocValues).toEqual({})
     expect(tableDataState.tableDocRedacted).toEqual({})
   })
-
-  // FR-TABLE-105
   it('converts or clears a column synchronously in one atomic page update with single-step undo and no Unlink choice', async () => {
     const col = newColumnId()
     const [r1, r2] = [newRowId(), newRowId()]
@@ -561,8 +571,6 @@ describe('local tables stored as page blocks', () => {
         { id: r2, cells: { [col]: { type: 'string', value: 'nope' } } },
       ],
     })
-
-    // Start empty clears all cells in one atomic update and undoes in one step.
     copy.sent.splice(0)
     updateTableColumnBlock(tableId, col, {
       name: 'Amount',
@@ -581,8 +589,6 @@ describe('local tables stored as page blocks', () => {
       value: '42',
     })
   })
-
-  // FR-TABLE-106
   it('leaves legacy block.table unread and creates only child column/row blocks', () => {
     const legacyRowDoc = newDocumentId()
     const legacyCol = newColumnId()
@@ -597,7 +603,10 @@ describe('local tables stored as page blocks', () => {
           columns: [{ id: legacyCol, name: 'Legacy', type: 'string' }],
           rows: [{ $ref: legacyRowDoc }],
           cells: {
-            [`${legacyRowDoc}|${legacyCol}`]: { $ref: legacyRowDoc, path: 'title' },
+            [`${legacyRowDoc}|${legacyCol}`]: {
+              $ref: legacyRowDoc,
+              path: 'title',
+            },
           },
         },
       }),
@@ -608,14 +617,16 @@ describe('local tables stored as page blocks', () => {
     expect(blockTableConfig(tableId)).toEqual({ columns: [], rows: [] })
 
     const freshCol = newColumnId()
-    addTableColumnBlock(tableId, { id: freshCol, name: 'Fresh', type: 'string' })
+    addTableColumnBlock(tableId, {
+      id: freshCol,
+      name: 'Fresh',
+      type: 'string',
+    })
     expect(blockTableConfig(tableId).columns).toEqual([
       { id: freshCol, name: 'Fresh', type: 'string' },
     ])
     expect(made).toEqual({ local: 0, batches: 0 })
   })
-
-  // FR-TABLE-107 (DR-0067)
   it('ignores foreign child blocks without deleting them and tolerates malformed column/row fields', () => {
     const { copy, col1, row1 } = tablePage()
     const malformedCol = newColumnId()
@@ -627,7 +638,12 @@ describe('local tables stored as page blocks', () => {
           before: row1,
         },
         {
-          block: { id: malformedCol, type: 'column', name: 123, columnType: 'bogus' },
+          block: {
+            id: malformedCol,
+            type: 'column',
+            name: 123,
+            columnType: 'bogus',
+          },
           parent: tableId,
         },
       ]),
@@ -641,8 +657,6 @@ describe('local tables stored as page blocks', () => {
       type: 'string',
     })
     expect(config.rows.map((row) => row.id)).toHaveLength(2)
-
-    // Mutating the table preserves the foreign child block untouched.
     setTableCellField(tableId, row1, col1, { type: 'string', value: 'Edited' })
     expect(readBlock(copy.document, 'foreign-1')).toMatchObject({
       id: 'foreign-1',
@@ -651,8 +665,6 @@ describe('local tables stored as page blocks', () => {
       parent: tableId,
     })
   })
-
-  // FR-TABLE-109
   it('copies and pastes a whole table as independent plain blocks with remapped IDs and zero row documents', async () => {
     const { copy, col1, row1 } = tablePage()
     const serialized = serializePageClipboard([
@@ -691,15 +703,14 @@ describe('local tables stored as page blocks', () => {
     )
     const dupCol0 = duplicated.columns[0]
     const dupRow0 = duplicated.rows[0]
-    if (!dupCol0 || !dupRow0) throw new Error('expected duplicated column and row')
+    if (!dupCol0 || !dupRow0)
+      throw new Error('expected duplicated column and row')
     expect(dupCol0.id).not.toBe(col1)
     expect(dupRow0.id).not.toBe(row1)
     expect(dupRow0.cells[dupCol0.id]).toEqual({
       type: 'string',
       value: 'Alpha',
     })
-
-    // Editing the copy leaves the original unchanged.
     setTableCellField(copiedTableId, dupRow0.id, dupCol0.id, {
       type: 'string',
       value: 'Copied edit',
@@ -713,7 +724,6 @@ describe('local tables stored as page blocks', () => {
 })
 
 describe('viewed tables read live from the source page stream', () => {
-  // FR-SECTION-133
   it('shows a viewed table live as the source page changes, read-only, with zero row documents', () => {
     const sourcePage = newDocumentId()
     const sourceTable = newSectionId()
@@ -721,11 +731,19 @@ describe('viewed tables read live from the source page stream', () => {
     const row1 = newRowId()
     const sourceDoc = new WasmCrdtDocument()
     sourceDoc.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
-    sourceDoc.insertPageBlock(0, JSON.stringify({ id: sourceTable, type: 'table' }))
+    sourceDoc.insertPageBlock(
+      0,
+      JSON.stringify({ id: sourceTable, type: 'table' }),
+    )
     sourceDoc.addBlocks(
       JSON.stringify([
         {
-          block: { id: col1, type: 'column', name: 'Item', columnType: 'string' },
+          block: {
+            id: col1,
+            type: 'column',
+            name: 'Item',
+            columnType: 'string',
+          },
           parent: sourceTable,
         },
         {
@@ -759,16 +777,15 @@ describe('viewed tables read live from the source page stream', () => {
     expect(viewState?.sourceId).toBe(sourcePage)
     expect(viewState?.config).toEqual({
       columns: [{ id: col1, name: 'Item', type: 'string' }],
-      rows: [{ id: row1, cells: { [col1]: { type: 'string', value: 'Initial' } } }],
+      rows: [
+        { id: row1, cells: { [col1]: { type: 'string', value: 'Initial' } } },
+      ],
     })
-
-    // Writes through the view are refused.
     expect(
-      setTableCellField(viewId, row1, col1, { type: 'string', value: 'Nope' }).sent,
+      setTableCellField(viewId, row1, col1, { type: 'string', value: 'Nope' })
+        .sent,
     ).toBe(false)
     expect(host.sent).toHaveLength(0)
-
-    // Source page updates stream live without reload.
     sourceDoc.setBlockFields(
       row1,
       JSON.stringify({ [col1]: { type: 'string', value: 'Updated live' } }),
@@ -822,8 +839,6 @@ describe('canvas table objects', () => {
     open(copy)
     return copy
   }
-
-  // FR-CANVAS-219, FR-CANVAS-220, FR-CANVAS-234
   it('duplicates canvas table blocks independently and preserves concurrent edits on remove/undo', () => {
     const objectId = newCanvasObjectId()
     const copyObjectId = newCanvasObjectId()
@@ -840,10 +855,11 @@ describe('canvas table objects', () => {
       ),
     )
     refreshSnapshot()
-    setTableCellField(objectId, rowId, columnId, { type: 'string', value: 'Canvas cell' })
+    setTableCellField(objectId, rowId, columnId, {
+      type: 'string',
+      value: 'Canvas cell',
+    })
     first.sent.splice(0)
-
-    // FR-CANVAS-220: canvasTableCopy duplicates columns, rows, and cell values with fresh IDs.
     const copiedBlocks = canvasTableCopy(
       readBlocksInside(first.document, objectId),
       copyObjectId,
@@ -877,7 +893,8 @@ describe('canvas table objects', () => {
     const copyConfig = blockTableConfig(copyObjectId)
     const copyCol0 = copyConfig.columns[0]
     const copyRow0 = copyConfig.rows[0]
-    if (!copyCol0 || !copyRow0) throw new Error('expected copied canvas table column and row')
+    if (!copyCol0 || !copyRow0)
+      throw new Error('expected copied canvas table column and row')
     expect(copyCol0.id).not.toBe(columnId)
     expect(copyRow0.id).not.toBe(rowId)
     expect(copyRow0.cells[copyCol0.id]).toEqual({
@@ -892,9 +909,6 @@ describe('canvas table objects', () => {
       type: 'string',
       value: 'Canvas cell',
     })
-
-    // FR-CANVAS-219: removing table object while peer adds a row; restoring
-    // the table block keeps the peer's concurrently added row inside it.
     first.sent.splice(0)
     const second = secondCopy(first)
     const captured = readBlocksInside(first.document, objectId).map((block) => {
@@ -906,10 +920,12 @@ describe('canvas table objects', () => {
     open(second)
     const peerRow = newRowId()
     addTableRowBlock(objectId, peerRow)
-    setTableCellField(objectId, peerRow, columnId, { type: 'string', value: 'Peer row' })
+    setTableCellField(objectId, peerRow, columnId, {
+      type: 'string',
+      value: 'Peer row',
+    })
 
     exchange(first, second)
-    // Now restore the table block + captured children on device 1 (as canvas undo does).
     open(first)
     const restoreUpdate = first.document.addBlocks(
       JSON.stringify([
@@ -934,7 +950,9 @@ describe('canvas table objects', () => {
     exchange(first, second)
 
     for (const copy of [first, second]) {
-      const restored = tableFromBlocks(readBlocksInside(copy.document, objectId))
+      const restored = tableFromBlocks(
+        readBlocksInside(copy.document, objectId),
+      )
       expect(restored.rows.map((r) => r.id)).toContain(rowId)
       expect(restored.rows.map((r) => r.id)).toContain(peerRow)
       expect(
@@ -943,8 +961,6 @@ describe('canvas table objects', () => {
     }
     expect(made).toEqual({ local: 0, batches: 0 })
   })
-
-  // FR-CANVAS-141, FR-CANVAS-188, FR-CANVAS-234
   it('reads a table object on a viewed canvas read-only and writes nothing', () => {
     const objectId = newCanvasObjectId()
     const ownerPage = newDocumentId()
@@ -954,7 +970,10 @@ describe('canvas table objects', () => {
 
     const ownerDoc = new WasmCrdtDocument()
     ownerDoc.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
-    ownerDoc.insertPageBlock(0, JSON.stringify({ id: ownerCanvas, type: 'canvas' }))
+    ownerDoc.insertPageBlock(
+      0,
+      JSON.stringify({ id: ownerCanvas, type: 'canvas' }),
+    )
     ownerDoc.addBlocks(
       JSON.stringify([
         {
@@ -971,7 +990,12 @@ describe('canvas table objects', () => {
           parent: ownerCanvas,
         },
         {
-          block: { id: colId, type: 'column', name: 'Owner col', columnType: 'string' },
+          block: {
+            id: colId,
+            type: 'column',
+            name: 'Owner col',
+            columnType: 'string',
+          },
           parent: objectId,
         },
         {
@@ -1010,13 +1034,10 @@ describe('canvas table objects', () => {
     expect(addTableRowBlock(objectId).sent).toBe(false)
     expect(host.sent).toHaveLength(0)
   })
-
-  // FR-CANVAS-222, FR-CANVAS-234
   it('refuses editing a canvas table whose canvas or table object was removed without recreating a zombie block', () => {
     const objectId = newCanvasObjectId()
     const canvasId = newSectionId()
     const copy = canvasTablePage(objectId, canvasId)
-    // Simulate remote canvas removal while local UI still shows it.
     copy.document.removeBlockTrees(JSON.stringify([canvasId]))
 
     const outcome = addTableRowBlock(objectId)
@@ -1025,9 +1046,6 @@ describe('canvas table objects', () => {
     expect(copy.sent).toHaveLength(0)
     expect(noticesState.editorError).toContain('no longer on the page')
     expect(readBlock(copy.document, objectId)).toBeNull()
-
-    // Removing just the table object while the canvas stays also refuses cleanly
-    // instead of recreating an invisible bare `table` block.
     clearNotices()
     const secondObject = newCanvasObjectId()
     const secondCanvas = newSectionId()
@@ -1041,8 +1059,6 @@ describe('canvas table objects', () => {
     expect(noticesState.editorError).toContain('no longer on the canvas')
     expect(readBlock(copy2.document, secondObject)).toBeNull()
   })
-
-  // FR-CANVAS-223
   it('converges when two devices concurrently edit a canvas table or one removes the canvas while another creates or edits it', () => {
     const objectId = newCanvasObjectId()
     const canvasId = newSectionId()
@@ -1058,25 +1074,25 @@ describe('canvas table objects', () => {
 
     exchange(first, second)
     for (const copy of [first, second]) {
-      expect(readBlocksInside(copy.document, canvasId).map((b) => b.id)).toEqual([
-        objectId,
-      ])
+      expect(
+        readBlocksInside(copy.document, canvasId).map((b) => b.id),
+      ).toEqual([objectId])
       expect(
         tableFromBlocks(readBlocksInside(copy.document, objectId))
           .columns.map((c) => c.name)
           .toSorted(),
       ).toEqual(['A', 'B'])
     }
-
-    // Concurrent canvas removal while the other device adds a table object &
-    // row inside that canvas converges with the table surfaced at page top on
-    // both devices (FR-CANVAS-223).
     const otherObjectId = newCanvasObjectId()
     const otherCanvasId = newSectionId()
-    const remover = canvasTablePage(otherObjectId, otherCanvasId, { createBlock: false })
+    const remover = canvasTablePage(otherObjectId, otherCanvasId, {
+      createBlock: false,
+    })
     const editor = secondCopy(remover)
 
-    remover.sent.push(remover.document.removeBlockTrees(JSON.stringify([otherCanvasId])))
+    remover.sent.push(
+      remover.document.removeBlockTrees(JSON.stringify([otherCanvasId])),
+    )
     const rowLate = newRowId()
     editor.sent.push(
       editor.document.addBlocks(
@@ -1106,20 +1122,21 @@ describe('canvas table objects', () => {
     exchange(remover, editor)
 
     for (const copy of [remover, editor]) {
-      const topIds = (parseSnapshot(copy.document).blocks ?? []).map((b) => b.id)
+      const topIds = (parseSnapshot(copy.document).blocks ?? []).map(
+        (b) => b.id,
+      )
       expect(topIds).toContain(otherObjectId)
       expect(topIds).not.toContain(otherCanvasId)
       expect(
-        tableFromBlocks(readBlocksInside(copy.document, otherObjectId)).rows.map(
-          (r) => r.id,
-        ),
+        tableFromBlocks(
+          readBlocksInside(copy.document, otherObjectId),
+        ).rows.map((r) => r.id),
       ).toContain(rowLate)
     }
   })
 })
 
 describe('scale and proportional updates for 100x10 tables', () => {
-  // NFR-RELIABILITY-042
   it('reads and edits a 100x10 mixed-type table with proportional single-cell updates and atomic column cleanup', () => {
     const types = [
       'string',
@@ -1166,8 +1183,6 @@ describe('scale and proportional updates for 100x10 tables', () => {
     const config = blockTableConfig(tableId)
     expect(config.columns).toHaveLength(10)
     expect(config.rows).toHaveLength(100)
-
-    // Single cell edit produces one small proportional update.
     copy.sent.splice(0)
     const row50 = rows[50]
     if (!row50) throw new Error('missing row 50')
@@ -1176,13 +1191,13 @@ describe('scale and proportional updates for 100x10 tables', () => {
       value: 'Updated 51',
     })
     expect(copy.sent).toHaveLength(1)
-    expect(copy.sent[0]?.byteLength ?? Infinity).toBeLessThan(fullStateBytes / 10)
+    expect(copy.sent[0]?.byteLength ?? Infinity).toBeLessThan(
+      fullStateBytes / 10,
+    )
     expect(blockTableConfig(tableId).rows[50]?.cells[colId(0)]).toEqual({
       type: 'string',
       value: 'Updated 51',
     })
-
-    // Deleting a column cleans all 100 rows' cell fields in one atomic update.
     copy.sent.splice(0)
     const droppedCol = colId(9)
     removeTableColumnBlock(tableId, droppedCol)

@@ -1,6 +1,3 @@
-//! The expression format as its `names.json` states it (DR-0074 decision
-//! 1), beside the fixtures of `fixtures/expression/v1/`.
-
 use serde_json::{Value, json};
 
 use super::tree::{MAX_FIELD_BYTES, Of};
@@ -22,12 +19,6 @@ fn field(holds: &str) -> Value {
         "holds": holds,
     })
 }
-
-/// The expression format, version 1, as `names.json` states it: its root
-/// and elements, each attribute with its pattern or values and whether it
-/// is required, where each element may stand and what it holds, the
-/// canonical form, the escapes, the characters XML forbids, what is not
-/// understood, how positions count, and the input's size limit.
 #[must_use]
 pub fn names_json() -> Value {
     let of: Vec<&str> = Of::ALL.iter().map(|of| of.name()).collect();

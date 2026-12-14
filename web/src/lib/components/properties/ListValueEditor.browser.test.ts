@@ -10,7 +10,6 @@ function container(width: number): HTMLElement {
 }
 
 describe('list items in a real layout', () => {
-  // FR-PROP-035
   it('wraps the item fields inside a 300px container', () => {
     const target = container(300)
     render(PropertyValueEditorHarness, {
@@ -39,11 +38,9 @@ describe('list items in a real layout', () => {
       expect(rect.left).toBeGreaterThanOrEqual(bounds.left)
       expect(rect.right).toBeLessThanOrEqual(bounds.right)
     }
-    expect(new Set(rects.map((rect) => Math.round(rect.top))).size).toBeGreaterThan(
-      1,
-    )
-
-    // Each field is as wide as its text, not one full-width row per item.
+    expect(
+      new Set(rects.map((rect) => Math.round(rect.top))).size,
+    ).toBeGreaterThan(1)
     const [design, longer, qa] = rects
     expect(qa?.width).toBeLessThan(design?.width ?? 0)
     expect(design?.width).toBeLessThan(longer?.width ?? 0)
@@ -55,8 +52,6 @@ describe('list items in a real layout', () => {
     expect(draft.right).toBeLessThanOrEqual(bounds.right)
     expect(draft.width).toBeGreaterThanOrEqual(60)
   })
-
-  // FR-PROP-035
   it('keeps an item longer than the container inside it', () => {
     const target = container(200)
     render(PropertyValueEditorHarness, {
@@ -76,8 +71,9 @@ describe('list items in a real layout', () => {
       .getBoundingClientRect()
     expect(rect.right).toBeLessThanOrEqual(bounds.right)
     expect(
-      screen.getByRole('button', { name: 'Remove item 1' }).getBoundingClientRect()
-        .right,
+      screen
+        .getByRole('button', { name: 'Remove item 1' })
+        .getBoundingClientRect().right,
     ).toBeLessThanOrEqual(bounds.right)
   })
 })

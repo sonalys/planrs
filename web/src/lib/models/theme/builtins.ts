@@ -1,10 +1,3 @@
-/**
- * Built-in Default Light/Dark token references, canonical customizable Default
- * theme manifest, live Default preview resolver, and Theme Studio fork helpers
- * (DR-0105, DR-0108, FR-THEME-001, FR-THEME-031, FR-THEME-035).
- *
- * Kept in 1:1 parity with `crates/planrs-themes/src/default_theme.rs`.
- */
 import { resolveThemeTokens } from './compiler'
 import { resolveStaticColorMixTokens } from './contrast'
 import type {
@@ -121,11 +114,6 @@ export const DEFAULT_DARK_TOKENS: Readonly<Record<string, string>> = {
   '--radius-dialog': '12px',
 }
 
-/**
- * Canonical built-in Default theme manifest declaring customizable `accent`
- * (`kind: "hue"`), `surface_tint`, `corners`, and `layout` options matching
- * `crates/planrs-themes/src/default_theme.rs` (DR-0108, FR-THEME-035).
- */
 export const DEFAULT_THEME_MANIFEST: ThemeManifest = {
   schema: 'planrs:theme@1',
   id: DEFAULT_THEME_ID,
@@ -328,36 +316,50 @@ export const DEFAULT_THEME_MANIFEST: ThemeManifest = {
             '--shell-bg': 'color-mix(in oklab, var(--accent) 5%, #f5f5f2)',
             '--sidebar': 'color-mix(in oklab, var(--accent) 4%, #f7f7f5)',
             '--sidebar-bg': 'color-mix(in oklab, var(--accent) 4%, #f7f7f5)',
-            '--sidebar-bg-opaque': 'color-mix(in oklab, var(--accent) 4%, #f7f7f5)',
+            '--sidebar-bg-opaque':
+              'color-mix(in oklab, var(--accent) 4%, #f7f7f5)',
             '--surface': 'color-mix(in oklab, var(--accent) 4%, #fafaf8)',
             '--card-bg': 'color-mix(in oklab, var(--accent) 4%, #fafaf8)',
-            '--card-bg-opaque': 'color-mix(in oklab, var(--accent) 4%, #fafaf8)',
+            '--card-bg-opaque':
+              'color-mix(in oklab, var(--accent) 4%, #fafaf8)',
             '--border': 'color-mix(in oklab, var(--accent) 10%, #e5e5e1)',
-            '--sidebar-border': 'color-mix(in oklab, var(--accent) 10%, #e5e5e1)',
-            '--topbar-border': 'color-mix(in oklab, var(--accent) 10%, #e5e5e1)',
+            '--sidebar-border':
+              'color-mix(in oklab, var(--accent) 10%, #e5e5e1)',
+            '--topbar-border':
+              'color-mix(in oklab, var(--accent) 10%, #e5e5e1)',
             '--card-border': 'color-mix(in oklab, var(--accent) 10%, #e5e5e1)',
-            '--popover-border': 'color-mix(in oklab, var(--accent) 10%, #e5e5e1)',
-            '--dialog-border': 'color-mix(in oklab, var(--accent) 10%, #e5e5e1)',
+            '--popover-border':
+              'color-mix(in oklab, var(--accent) 10%, #e5e5e1)',
+            '--dialog-border':
+              'color-mix(in oklab, var(--accent) 10%, #e5e5e1)',
             '--canvas-paper': 'color-mix(in oklab, var(--accent) 2%, #ffffff)',
-            '--flow-canvas-bg': 'color-mix(in oklab, var(--accent) 4%, #f7f7f5)',
+            '--flow-canvas-bg':
+              'color-mix(in oklab, var(--accent) 4%, #f7f7f5)',
           },
           dark_tokens: {
             '--bg': 'color-mix(in oklab, var(--accent) 6%, #171717)',
             '--shell-bg': 'color-mix(in oklab, var(--accent) 6%, #171717)',
             '--sidebar': 'color-mix(in oklab, var(--accent) 5%, #1d1d1d)',
             '--sidebar-bg': 'color-mix(in oklab, var(--accent) 5%, #1d1d1d)',
-            '--sidebar-bg-opaque': 'color-mix(in oklab, var(--accent) 5%, #1d1d1d)',
+            '--sidebar-bg-opaque':
+              'color-mix(in oklab, var(--accent) 5%, #1d1d1d)',
             '--surface': 'color-mix(in oklab, var(--accent) 5%, #2b2b29)',
             '--card-bg': 'color-mix(in oklab, var(--accent) 5%, #2b2b29)',
-            '--card-bg-opaque': 'color-mix(in oklab, var(--accent) 5%, #2b2b29)',
+            '--card-bg-opaque':
+              'color-mix(in oklab, var(--accent) 5%, #2b2b29)',
             '--border': 'color-mix(in oklab, var(--accent) 11%, #363633)',
-            '--sidebar-border': 'color-mix(in oklab, var(--accent) 11%, #363633)',
-            '--topbar-border': 'color-mix(in oklab, var(--accent) 11%, #363633)',
+            '--sidebar-border':
+              'color-mix(in oklab, var(--accent) 11%, #363633)',
+            '--topbar-border':
+              'color-mix(in oklab, var(--accent) 11%, #363633)',
             '--card-border': 'color-mix(in oklab, var(--accent) 11%, #363633)',
-            '--popover-border': 'color-mix(in oklab, var(--accent) 11%, #363633)',
-            '--dialog-border': 'color-mix(in oklab, var(--accent) 11%, #363633)',
+            '--popover-border':
+              'color-mix(in oklab, var(--accent) 11%, #363633)',
+            '--dialog-border':
+              'color-mix(in oklab, var(--accent) 11%, #363633)',
             '--canvas-paper': 'color-mix(in oklab, var(--accent) 4%, #1e1e1e)',
-            '--flow-canvas-bg': 'color-mix(in oklab, var(--accent) 5%, #1d1d1d)',
+            '--flow-canvas-bg':
+              'color-mix(in oklab, var(--accent) 5%, #1d1d1d)',
           },
         },
         {
@@ -368,54 +370,76 @@ export const DEFAULT_THEME_MANIFEST: ThemeManifest = {
             '--shell-bg': 'color-mix(in oklab, var(--accent) 11%, #f5f5f2)',
             '--sidebar': 'color-mix(in oklab, var(--accent) 9%, #f7f7f5)',
             '--sidebar-bg': 'color-mix(in oklab, var(--accent) 9%, #f7f7f5)',
-            '--sidebar-bg-opaque': 'color-mix(in oklab, var(--accent) 9%, #f7f7f5)',
+            '--sidebar-bg-opaque':
+              'color-mix(in oklab, var(--accent) 9%, #f7f7f5)',
             '--page': 'color-mix(in oklab, var(--accent) 2%, #ffffff)',
             '--main-bg': 'color-mix(in oklab, var(--accent) 2%, #ffffff)',
-            '--main-bg-opaque': 'color-mix(in oklab, var(--accent) 2%, #ffffff)',
+            '--main-bg-opaque':
+              'color-mix(in oklab, var(--accent) 2%, #ffffff)',
             '--topbar-bg': 'color-mix(in oklab, var(--accent) 4%, #ffffff)',
-            '--topbar-bg-opaque': 'color-mix(in oklab, var(--accent) 4%, #ffffff)',
+            '--topbar-bg-opaque':
+              'color-mix(in oklab, var(--accent) 4%, #ffffff)',
             '--surface': 'color-mix(in oklab, var(--accent) 8%, #fafaf8)',
             '--card-bg': 'color-mix(in oklab, var(--accent) 8%, #fafaf8)',
-            '--card-bg-opaque': 'color-mix(in oklab, var(--accent) 8%, #fafaf8)',
+            '--card-bg-opaque':
+              'color-mix(in oklab, var(--accent) 8%, #fafaf8)',
             '--popover-bg': 'color-mix(in oklab, var(--accent) 3%, #ffffff)',
-            '--popover-bg-opaque': 'color-mix(in oklab, var(--accent) 3%, #ffffff)',
+            '--popover-bg-opaque':
+              'color-mix(in oklab, var(--accent) 3%, #ffffff)',
             '--dialog-bg': 'color-mix(in oklab, var(--accent) 3%, #ffffff)',
-            '--dialog-bg-opaque': 'color-mix(in oklab, var(--accent) 3%, #ffffff)',
+            '--dialog-bg-opaque':
+              'color-mix(in oklab, var(--accent) 3%, #ffffff)',
             '--border': 'color-mix(in oklab, var(--accent) 18%, #e5e5e1)',
-            '--sidebar-border': 'color-mix(in oklab, var(--accent) 18%, #e5e5e1)',
-            '--topbar-border': 'color-mix(in oklab, var(--accent) 18%, #e5e5e1)',
+            '--sidebar-border':
+              'color-mix(in oklab, var(--accent) 18%, #e5e5e1)',
+            '--topbar-border':
+              'color-mix(in oklab, var(--accent) 18%, #e5e5e1)',
             '--card-border': 'color-mix(in oklab, var(--accent) 18%, #e5e5e1)',
-            '--popover-border': 'color-mix(in oklab, var(--accent) 18%, #e5e5e1)',
-            '--dialog-border': 'color-mix(in oklab, var(--accent) 18%, #e5e5e1)',
+            '--popover-border':
+              'color-mix(in oklab, var(--accent) 18%, #e5e5e1)',
+            '--dialog-border':
+              'color-mix(in oklab, var(--accent) 18%, #e5e5e1)',
             '--canvas-paper': 'color-mix(in oklab, var(--accent) 4%, #ffffff)',
-            '--flow-canvas-bg': 'color-mix(in oklab, var(--accent) 8%, #f7f7f5)',
+            '--flow-canvas-bg':
+              'color-mix(in oklab, var(--accent) 8%, #f7f7f5)',
           },
           dark_tokens: {
             '--bg': 'color-mix(in oklab, var(--accent) 13%, #171717)',
             '--shell-bg': 'color-mix(in oklab, var(--accent) 13%, #171717)',
             '--sidebar': 'color-mix(in oklab, var(--accent) 11%, #1d1d1d)',
             '--sidebar-bg': 'color-mix(in oklab, var(--accent) 11%, #1d1d1d)',
-            '--sidebar-bg-opaque': 'color-mix(in oklab, var(--accent) 11%, #1d1d1d)',
+            '--sidebar-bg-opaque':
+              'color-mix(in oklab, var(--accent) 11%, #1d1d1d)',
             '--page': 'color-mix(in oklab, var(--accent) 7%, #252525)',
             '--main-bg': 'color-mix(in oklab, var(--accent) 7%, #252525)',
-            '--main-bg-opaque': 'color-mix(in oklab, var(--accent) 7%, #252525)',
+            '--main-bg-opaque':
+              'color-mix(in oklab, var(--accent) 7%, #252525)',
             '--topbar-bg': 'color-mix(in oklab, var(--accent) 9%, #252525)',
-            '--topbar-bg-opaque': 'color-mix(in oklab, var(--accent) 9%, #252525)',
+            '--topbar-bg-opaque':
+              'color-mix(in oklab, var(--accent) 9%, #252525)',
             '--surface': 'color-mix(in oklab, var(--accent) 10%, #2b2b29)',
             '--card-bg': 'color-mix(in oklab, var(--accent) 10%, #2b2b29)',
-            '--card-bg-opaque': 'color-mix(in oklab, var(--accent) 10%, #2b2b29)',
+            '--card-bg-opaque':
+              'color-mix(in oklab, var(--accent) 10%, #2b2b29)',
             '--popover-bg': 'color-mix(in oklab, var(--accent) 8%, #252525)',
-            '--popover-bg-opaque': 'color-mix(in oklab, var(--accent) 8%, #252525)',
+            '--popover-bg-opaque':
+              'color-mix(in oklab, var(--accent) 8%, #252525)',
             '--dialog-bg': 'color-mix(in oklab, var(--accent) 8%, #252525)',
-            '--dialog-bg-opaque': 'color-mix(in oklab, var(--accent) 8%, #252525)',
+            '--dialog-bg-opaque':
+              'color-mix(in oklab, var(--accent) 8%, #252525)',
             '--border': 'color-mix(in oklab, var(--accent) 19%, #363633)',
-            '--sidebar-border': 'color-mix(in oklab, var(--accent) 19%, #363633)',
-            '--topbar-border': 'color-mix(in oklab, var(--accent) 19%, #363633)',
+            '--sidebar-border':
+              'color-mix(in oklab, var(--accent) 19%, #363633)',
+            '--topbar-border':
+              'color-mix(in oklab, var(--accent) 19%, #363633)',
             '--card-border': 'color-mix(in oklab, var(--accent) 19%, #363633)',
-            '--popover-border': 'color-mix(in oklab, var(--accent) 19%, #363633)',
-            '--dialog-border': 'color-mix(in oklab, var(--accent) 19%, #363633)',
+            '--popover-border':
+              'color-mix(in oklab, var(--accent) 19%, #363633)',
+            '--dialog-border':
+              'color-mix(in oklab, var(--accent) 19%, #363633)',
             '--canvas-paper': 'color-mix(in oklab, var(--accent) 8%, #1e1e1e)',
-            '--flow-canvas-bg': 'color-mix(in oklab, var(--accent) 10%, #1d1d1d)',
+            '--flow-canvas-bg':
+              'color-mix(in oklab, var(--accent) 10%, #1d1d1d)',
           },
         },
         {
@@ -626,10 +650,6 @@ const DEFAULT_THEME_PREVIEW: Readonly<{
   },
 }
 
-/**
- * Whether `options` contains any non-default customization for the built-in
- * Default theme (`FR-THEME-001`, `FR-THEME-035`).
- */
 export function hasCustomDefaultOptions(
   options?: ThemeOptionValues | null,
 ): boolean {
@@ -639,10 +659,6 @@ export function hasCustomDefaultOptions(
   )
 }
 
-/**
- * Resolves live miniature preview swatches for the built-in Default card so
- * Settings → Appearance updates immediately as options change (`FR-THEME-035`).
- */
 export function resolveDefaultPreview(
   options?: ThemeOptionValues | null,
 ): ThemePreview {
@@ -659,12 +675,18 @@ export function resolveDefaultPreview(
       true,
     )
     const accent = rootTokens['--accent'] ?? base.accent
-    const substitute = (value: string | undefined, fallback: string): string => {
+    const substitute = (
+      value: string | undefined,
+      fallback: string,
+    ): string => {
       if (!value) return fallback
       return value.replaceAll('var(--accent)', accent)
     }
     return {
-      shell: substitute(rootTokens['--shell-bg'] ?? rootTokens['--bg'], base.shell),
+      shell: substitute(
+        rootTokens['--shell-bg'] ?? rootTokens['--bg'],
+        base.shell,
+      ),
       sidebar: substitute(
         rootTokens['--sidebar-bg-opaque'] ?? rootTokens['--sidebar'],
         base.sidebar,
@@ -684,11 +706,6 @@ export function resolveDefaultPreview(
   }
 }
 
-/**
- * Creates a clean, editable personal custom theme forked from either Default
- * (carrying any active Default option overrides) or an installed workspace
- * theme (`FR-THEME-031`, `FR-THEME-035`).
- */
 export function createStarterCustomTheme(
   base?: ThemeManifest | null,
   defaultOptions?: ThemeOptionValues | null,
@@ -708,10 +725,20 @@ export function createStarterCustomTheme(
   }
 
   const lightOverrides = hasCustomDefaultOptions(defaultOptions)
-    ? resolveThemeTokens(DEFAULT_THEME_MANIFEST, 'light', defaultOptions ?? {}, true)
+    ? resolveThemeTokens(
+        DEFAULT_THEME_MANIFEST,
+        'light',
+        defaultOptions ?? {},
+        true,
+      )
     : null
   const darkOverrides = hasCustomDefaultOptions(defaultOptions)
-    ? resolveThemeTokens(DEFAULT_THEME_MANIFEST, 'dark', defaultOptions ?? {}, true)
+    ? resolveThemeTokens(
+        DEFAULT_THEME_MANIFEST,
+        'dark',
+        defaultOptions ?? {},
+        true,
+      )
     : null
 
   return {

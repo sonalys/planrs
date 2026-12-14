@@ -48,13 +48,11 @@ describe('RemoteTextSelection', () => {
 
     const highlight = container.querySelector('.remote-selection-highlight')
     expect(highlight).toHaveTextContent('world')
-    expect(highlight?.querySelector('.remote-selection-label')).toHaveTextContent(
-      'Alice',
-    )
+    expect(
+      highlight?.querySelector('.remote-selection-label'),
+    ).toHaveTextContent('Alice')
     expect(container.querySelector('.remote-selection-caret')).toBeNull()
   })
-
-  // FR-PROFILE-060, FR-PRESENCE-018
   it('labels a selection and a caret with the shown name it is given', () => {
     const { container } = render(RemoteTextSelection, {
       text: 'Hello world',
@@ -80,11 +78,11 @@ describe('RemoteTextSelection', () => {
       ),
     ).toHaveTextContent('Ada Lovelace')
     expect(
-      container.querySelector('.remote-selection-caret .remote-selection-label'),
+      container.querySelector(
+        '.remote-selection-caret .remote-selection-label',
+      ),
     ).toHaveTextContent('Grace Hopper')
   })
-
-  // FR-PROFILE-060, FR-PRESENCE-018
   it('labels a selection read from awareness with the published shown name', () => {
     const { selections } = collectAwarenessPresence(
       [
@@ -120,9 +118,9 @@ describe('RemoteTextSelection', () => {
       selections: selections['section-1'] ?? [],
     })
 
-    expect(container.querySelector('.remote-selection-label')).toHaveTextContent(
-      'Ada Lovelace',
-    )
+    expect(
+      container.querySelector('.remote-selection-label'),
+    ).toHaveTextContent('Ada Lovelace')
   })
 
   it('does not add template whitespace around the mirrored text', () => {
@@ -150,7 +148,9 @@ describe('RemoteTextSelection', () => {
     })
 
     expect(container.querySelector('.remote-selection-highlight')).toBeNull()
-    expect(container.querySelector('.remote-selection-caret')).toBeInTheDocument()
+    expect(
+      container.querySelector('.remote-selection-caret'),
+    ).toBeInTheDocument()
   })
 
   it('follows text that shifted and shows a chip when it cannot map', () => {
@@ -187,8 +187,6 @@ describe('RemoteTextSelection', () => {
     expect(chips).toHaveClass('inline')
     expect(chips).toHaveTextContent('selecting')
   })
-
-  // FR-PRESENCE-012, FR-PRESENCE-014
   it('never renders a text tag for an opaque reference part', () => {
     const { container } = render(RemoteTextSelection, {
       text: 'Hello',
@@ -213,43 +211,31 @@ describe('RemoteTextSelection', () => {
     expect(container.textContent).not.toContain('reference')
     expect(container.textContent).not.toContain('Secret label')
   })
-
-  // FR-PRESENCE-014
   it('does not render a chip for a non-topmost unresolved range', () => {
     const { container } = render(RemoteTextSelection, {
       text: '',
       fallback: 'chip',
       mode: 'chip',
       selections: [
-        selection(
-          { anchor: 0, head: 3, text: '' },
-          { topmost: false },
-        ),
+        selection({ anchor: 0, head: 3, text: '' }, { topmost: false }),
       ],
     })
 
     expect(container.querySelector('.remote-selection-chip')).toBeNull()
   })
-
-  // FR-PRESENCE-014
   it('draws the highlight without a name tag on a non-topmost block', () => {
     const { container } = render(RemoteTextSelection, {
       text: 'Hello world',
       selections: [
-        selection(
-          { anchor: 6, head: 11, text: 'world' },
-          { topmost: false },
-        ),
+        selection({ anchor: 6, head: 11, text: 'world' }, { topmost: false }),
       ],
     })
 
-    expect(container.querySelector('.remote-selection-highlight')).toHaveTextContent(
-      'world',
-    )
+    expect(
+      container.querySelector('.remote-selection-highlight'),
+    ).toHaveTextContent('world')
     expect(container.querySelector('.remote-selection-label')).toBeNull()
   })
-
-  // FR-PRESENCE-009
   it('skips a block that a live collaborative editor draws itself', () => {
     const { container } = render(RemoteTextSelection, {
       text: 'Hello',

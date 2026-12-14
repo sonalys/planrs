@@ -1,7 +1,3 @@
-/* FR-COMMENT-001–FR-COMMENT-013 (DR-0099): Comments opaque page block.
-   Size-aware card layout using design tokens from tokens.css with light/dark
-   parity, WCAG 2.5.8 / 2.5.5 pointer target sizes, and accessible focus rings. */
-
 .comments-card {
   container: comments-card / inline-size;
   display: flex;
@@ -103,8 +99,6 @@
   font-size: var(--text-md);
 }
 
-/* Scope at (0,2,0) so `.rich-text-content ol` (0,1,1) in editor.css cannot
-   inject left list indentation onto comments rendered inside the page flow. */
 .comments-card .comments-list {
   display: flex;
   flex-direction: column;
@@ -318,8 +312,6 @@
   overflow-wrap: break-word;
 }
 
-/* FR-COMMENT-020: inline @mentions inside comments match link text styling
-   without a background pill fill. */
 .comments-card .rich-text-content .user-mention {
   padding: 0;
   border-radius: 0;
@@ -385,7 +377,6 @@
   outline: none;
 }
 
-/* Footer bar: likes, emoji reactions, add-reaction popover, and Reply trigger. */
 .comments-footer-bar {
   display: flex;
   flex-wrap: wrap;
@@ -463,7 +454,6 @@
   flex: none;
 }
 
-/* FR-COMMENT-020: full-sized reaction emoji optically balanced with 16px icons. */
 .comments-reaction-emoji {
   display: inline-flex;
   align-items: center;
@@ -475,7 +465,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* 1-level indented thread replies (FR-COMMENT-016). */
 .comments-card .comments-replies {
   display: flex;
   flex-direction: column;

@@ -1,9 +1,9 @@
-//! An example planrs plugin (DR-0072): the weather at a place, from
-//! Open-Meteo. It reads its settings (`units`, `cache_minutes`, and an
-//! optional `api_key`), keeps recent answers in the installation's storage,
-//! writes a line to its log for each request, and asks Open-Meteo through the
-//! host's `http` interface, which only reaches the destinations an
-//! administrator allowed.
+
+
+
+
+
+
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -111,8 +111,6 @@ impl Guest for Weather {
 }
 
 export!(Weather);
-
-/// The installation's settings, as the manifest declares them.
 struct Settings {
     imperial: bool,
     cache_millis: i64,
@@ -152,16 +150,11 @@ fn check_place(at: &Place) -> Result<(), String> {
     }
     Ok(())
 }
-
-/// An answer kept in the installation's storage.
 #[derive(Serialize, Deserialize)]
 struct Stored {
     at: i64,
     body: String,
 }
-
-/// Open-Meteo's answer for `query` at `at`: a stored one younger than the
-/// settings allow, or a new one, which is then stored.
 fn ask(kind: &str, at: &Place, settings: &Settings, query: &str) -> Result<Json, String> {
     let key = format!("{kind}:{:.3},{:.3}:{}", at.lat, at.lng, settings.units());
     let now = now_millis();
@@ -247,9 +240,6 @@ fn ask(kind: &str, at: &Place, settings: &Settings, query: &str) -> Result<Json,
     }
     Ok(answer)
 }
-
-/// Open-Meteo's geocoding answer for `name`: a stored one younger than the
-/// settings allow, or a fresh request, which is then stored.
 fn ask_location(name: &str, settings: &Settings) -> Result<Json, String> {
     let key = format!("location:{}", name.to_lowercase());
     let now = now_millis();
@@ -328,9 +318,6 @@ fn ask_location(name: &str, settings: &Settings) -> Result<Json, String> {
     }
     Ok(answer)
 }
-
-/// Stores an answer, first making room by removing answers too old to use,
-/// then every answer, when the store is full.
 fn keep(key: &str, stored: &Stored, now: i64, cache_millis: i64) {
     let Ok(bytes) = serde_json::to_vec(stored) else {
         return;
@@ -393,8 +380,6 @@ fn percent_encode(text: &str) -> String {
         })
         .collect()
 }
-
-/// The WMO weather code in words, and as an emoji.
 fn describe(code: i64, is_day: bool) -> (&'static str, &'static str) {
     match code {
         0 if is_day => ("Clear sky", "☀️"),

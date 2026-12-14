@@ -24,12 +24,6 @@ import {
   type PageClipboardBlock,
 } from './pageClipboard'
 
-/*
- * Requirements: a selection that spans page blocks is copied with its block
- * boundaries, and a paste turns those blocks back into page blocks in the
- * same order. Clipboard content is untrusted and is validated as a whole.
- */
-
 const SOURCE = documentId('0190a000-0000-7000-8000-000000000a01')
 const SOURCE_BLOCK = newSectionId()
 const ROW = newRowId()
@@ -37,7 +31,9 @@ const COLUMN = tryColumnId('0190a000-0000-7000-8000-000000000a03') as ColumnId
 
 const table: TableSectionConfig = {
   columns: [{ id: COLUMN, name: 'Title', type: 'string' }],
-  rows: [{ id: ROW, cells: { [COLUMN]: { type: 'string', value: 'Row one' } } }],
+  rows: [
+    { id: ROW, cells: { [COLUMN]: { type: 'string', value: 'Row one' } } },
+  ],
 }
 
 const blocks: PageClipboardBlock[] = [
@@ -60,12 +56,9 @@ const blocks: PageClipboardBlock[] = [
 ]
 
 describe('page clipboard format', () => {
-  // FR-SECTION-057
   it('round-trips every kind of block in order', () => {
     expect(parsePageClipboard(serializePageClipboard(blocks))).toEqual(blocks)
   })
-
-  // FR-TABLE-109: typed reference cells round-trip through the clipboard.
   it('round-trips typed reference and url cells in a plain table', () => {
     const refCol = newColumnId()
     const typed: PageClipboardBlock = {
@@ -88,15 +81,18 @@ describe('page clipboard format', () => {
     }
     expect(parsePageClipboard(serializePageClipboard([typed]))).toEqual([typed])
   })
-
-  // FR-SECTION-057
   it('rejects a payload with a block it does not understand', () => {
     const payload = (extra: unknown) =>
       JSON.stringify({ version: 1, blocks: [...blocks, extra] })
-    expect(parsePageClipboard(payload({ type: 'script', html: 'x' }))).toBeNull()
+    expect(
+      parsePageClipboard(payload({ type: 'script', html: 'x' })),
+    ).toBeNull()
     expect(
       parsePageClipboard(
-        payload({ type: 'view', view: { $ref: 'not-an-id', block: SOURCE_BLOCK } }),
+        payload({
+          type: 'view',
+          view: { $ref: 'not-an-id', block: SOURCE_BLOCK },
+        }),
       ),
     ).toBeNull()
     expect(
@@ -108,14 +104,15 @@ describe('page clipboard format', () => {
       parsePageClipboard(
         payload({
           type: 'table',
-          table: { columns: [{ id: 'x', name: 'A', type: 'string' }], rows: [] },
+          table: {
+            columns: [{ id: 'x', name: 'A', type: 'string' }],
+            rows: [],
+          },
         }),
       ),
     ).toBeNull()
     expect(parsePageClipboard(payload({ type: 'text', html: 7 }))).toBeNull()
   })
-
-  // FR-SECTION-063, FR-TABLE-109
   it('rejects a table with non-UUID row ids or invalid cell column keys', () => {
     const payload = (rows: string) =>
       `{"version":1,"blocks":[{"type":"table","table":{"columns":[{"id":"${COLUMN}","name":"Title","type":"string"}],"rows":${rows}}}]}`
@@ -124,22 +121,30 @@ describe('page clipboard format', () => {
     ).toBeNull()
     expect(
       parsePageClipboard(
-        payload(`[{"id":"${ROW}","cells":{"__proto__":{"type":"string","value":"x"}}}]`),
+        payload(
+          `[{"id":"${ROW}","cells":{"__proto__":{"type":"string","value":"x"}}}]`,
+        ),
       ),
     ).toBeNull()
     expect(
       parsePageClipboard(
-        payload(`[{"id":"${ROW}","cells":{"not-a-col":{"type":"string","value":"x"}}}]`),
+        payload(
+          `[{"id":"${ROW}","cells":{"not-a-col":{"type":"string","value":"x"}}}]`,
+        ),
       ),
     ).toBeNull()
     const parsed = parsePageClipboard(
-      payload(`[{"id":"${ROW}","cells":{"${COLUMN}":{"type":"string","value":"ok"}}}]`),
+      payload(
+        `[{"id":"${ROW}","cells":{"${COLUMN}":{"type":"string","value":"ok"}}}]`,
+      ),
     )
     expect(parsed?.[0]).toEqual({
       type: 'table',
       table: {
         columns: [{ id: COLUMN, name: 'Title', type: 'string' }],
-        rows: [{ id: ROW, cells: { [COLUMN]: { type: 'string', value: 'ok' } } }],
+        rows: [
+          { id: ROW, cells: { [COLUMN]: { type: 'string', value: 'ok' } } },
+        ],
       },
     })
   })
@@ -147,7 +152,9 @@ describe('page clipboard format', () => {
   it('rejects other versions, empty payloads, and broken JSON', () => {
     expect(parsePageClipboard('')).toBeNull()
     expect(parsePageClipboard('{')).toBeNull()
-    expect(parsePageClipboard(JSON.stringify({ version: 2, blocks }))).toBeNull()
+    expect(
+      parsePageClipboard(JSON.stringify({ version: 2, blocks })),
+    ).toBeNull()
     expect(
       parsePageClipboard(JSON.stringify({ version: 1, blocks: [] })),
     ).toBeNull()
@@ -155,9 +162,9 @@ describe('page clipboard format', () => {
   })
 
   it('needs the page flavour only for more than one run of text', () => {
-    expect(pageClipboardHasStructure([{ type: 'text', html: '<p>a</p>' }])).toBe(
-      false,
-    )
+    expect(
+      pageClipboardHasStructure([{ type: 'text', html: '<p>a</p>' }]),
+    ).toBe(false)
     expect(
       pageClipboardHasStructure([
         { type: 'text', html: '<p>a</p>' },
@@ -234,8 +241,6 @@ describe('a copied canvas', () => {
       },
     ],
   }
-
-  // FR-CANVAS-041, FR-CANVAS-239
   it('survives the clipboard and rejects invalid object ids, types, or legacy refs', () => {
     expect(
       parsePageClipboard(serializePageClipboard([{ type: 'canvas', canvas }])),
@@ -250,7 +255,6 @@ describe('a copied canvas', () => {
     )
     badType.blocks[0].canvas.objects[0].type = 'script'
     expect(parsePageClipboard(JSON.stringify(badType))).toBeNull()
-    // Legacy Stage-3 `{ objects: [{ $ref }] }` payload is rejected.
     expect(
       parsePageClipboard(
         JSON.stringify({
@@ -260,8 +264,6 @@ describe('a copied canvas', () => {
       ),
     ).toBeNull()
   })
-
-  // FR-CANVAS-041, FR-CANVAS-095, FR-CANVAS-236, FR-CANVAS-239
   it('pastes as a canvas with fresh object blocks, remapped arrow ends and groups, and nested children', async () => {
     const { sections, inside } = await pageSectionsFromClipboard(
       [{ type: 'canvas', canvas }],
@@ -282,16 +284,13 @@ describe('a copied canvas', () => {
     expect(copiedA?.id).not.toBe(objectA)
     expect(copiedB?.id).not.toBe(objectB)
     expect(copiedArrow?.id).not.toBe(arrowId)
-    // FR-CANVAS-095, FR-CANVAS-236: arrow ends remapped as plain block id strings.
     expect(copiedArrow?.start).toBe(copiedA?.id)
     expect(copiedArrow?.end).toBe(copiedB?.id)
-    // Group remapped to a fresh group id shared by copiedA and copiedB.
     const groupA = (copiedA?.group as { value?: string } | undefined)?.value
     const groupB = (copiedB?.group as { value?: string } | undefined)?.value
     expect(groupA).toBeTruthy()
     expect(groupA).toBe(groupB)
     expect(groupA).not.toBe('group-1')
-    // Checklist object gets fresh entry children inside its block.
     const pastedEntries = inside.filter(
       (entry) => entry.parent === copiedChecklist?.id,
     )
@@ -301,7 +300,6 @@ describe('a copied canvas', () => {
       label: 'Ship it',
       checked: true,
     })
-    // Table object gets fresh remapped column and row children inside its block.
     const pastedTableChildren = inside.filter(
       (entry) => entry.parent === copiedTable?.id,
     )
@@ -316,7 +314,6 @@ describe('a copied canvas', () => {
 })
 
 describe('pasting page blocks', () => {
-  // FR-SECTION-059, FR-CHECK-047, FR-TABLE-109
   it('rebuilds the blocks in order with ids of their own and fresh table column/row blocks', async () => {
     const ids: SectionId[] = []
     const { sections, inside } = await pageSectionsFromClipboard(blocks, {
@@ -327,21 +324,14 @@ describe('pasting page blocks', () => {
       },
       checklists: true,
     })
-
-    // The checklist block's id, then its two entries' ids, then the table and view ids.
     expect(sections).toEqual([
       { id: ids[0], type: 'text', value: '<h2>Heading</h2>' },
       { id: ids[1], type: 'text', value: '<p>One</p><p>Two</p>' },
-      // FR-CHECK-041, FR-CHECK-054, DR-0060: a pasted checklist is a
-      // checklist block holding entries of its own, and names no list.
       { id: ids[2], type: 'checklist' },
-      // FR-TABLE-109: a pasted table is a plain table block whose columns and
-      // rows arrive in `inside` with fresh ids and zero row documents.
       { id: ids[5], type: 'table' },
       { id: ids[6], type: 'view', view: { $ref: SOURCE, block: SOURCE_BLOCK } },
     ])
     expect(new Set(ids).size).toBe(7)
-    // Checklist entries inside ids[2].
     const checklistInside = inside.filter((entry) => entry.parent === ids[2])
     expect(checklistInside).toEqual([
       {
@@ -349,11 +339,16 @@ describe('pasting page blocks', () => {
         parent: ids[2],
       },
       {
-        block: { id: ids[4], type: 'entry', checked: false, label: 'Sec', indent: 1 },
+        block: {
+          id: ids[4],
+          type: 'entry',
+          checked: false,
+          label: 'Sec',
+          indent: 1,
+        },
         parent: ids[2],
       },
     ])
-    // Table column and row blocks inside ids[5] with fresh remapped ids.
     const tableInside = inside.filter((entry) => entry.parent === ids[5])
     const rebuilt = tableFromBlocks(
       tableInside.map(({ block }) => block as CoreBlock),
@@ -369,10 +364,7 @@ describe('pasting page blocks', () => {
       [freshCol]: { type: 'string', value: 'Row one' },
     })
   })
-
-  // FR-CHECK-054, FR-CHECK-092
   it('makes new entries for each paste of a whole checklist block, one copied pointing at a page as a plain entry', async () => {
-    // Only the copied entries are on the clipboard, never the block.
     const entries = [
       { html: 'Pack', text: 'Pack', indent: 2, done: true },
       {
@@ -391,18 +383,24 @@ describe('pasting page blocks', () => {
     const second = await paste()
     expect(first.sections[0]?.id).not.toBe(second.sections[0]?.id)
     expect(first.sections[0]?.view).toBeUndefined()
-    const firstIds = first.inside.map(({ block }) => (block as { id: string }).id)
-    const secondIds = second.inside.map(({ block }) => (block as { id: string }).id)
+    const firstIds = first.inside.map(
+      ({ block }) => (block as { id: string }).id,
+    )
+    const secondIds = second.inside.map(
+      ({ block }) => (block as { id: string }).id,
+    )
     expect(firstIds.some((id) => secondIds.includes(id))).toBe(false)
-    // A checklist of its own: the first entry at the top, the next at most
-    // one deeper; the one copied pointing at a page is a plain entry.
     expect(first.inside.map(({ block }) => block)).toEqual([
       { id: firstIds[0], type: 'entry', checked: true, label: 'Pack' },
-      { id: firstIds[1], type: 'entry', checked: false, label: 'Plan', indent: 1 },
+      {
+        id: firstIds[1],
+        type: 'entry',
+        checked: false,
+        label: 'Plan',
+        indent: 1,
+      },
     ])
   })
-
-  // FR-SECTION-059
   it('leaves out a checklist the page cannot hold, or one with no text', async () => {
     const { sections, inside } = await pageSectionsFromClipboard(blocks, {
       newSectionId,
@@ -414,10 +412,9 @@ describe('pasting page blocks', () => {
       'table',
       'view',
     ])
-    // Only the table's column and row blocks are inside; no checklist entries.
-    expect(inside.every(({ block }) => (block as { type: string }).type !== 'entry')).toBe(
-      true,
-    )
+    expect(
+      inside.every(({ block }) => (block as { type: string }).type !== 'entry'),
+    ).toBe(true)
     const empty = await pageSectionsFromClipboard(
       [{ type: 'checklist', entries: [{ html: '', text: ' ' }] }],
       { newSectionId, checklists: true },
@@ -428,8 +425,6 @@ describe('pasting page blocks', () => {
 
 describe('copied image blocks', () => {
   const blob = documentId('0190a000-0000-7000-8000-0000000000b1')
-
-  // FR-IMAGE-021
   it('keeps an image block that names its blob, with a sane size and text', () => {
     const pasted = parsePageClipboard(
       JSON.stringify({
@@ -438,7 +433,12 @@ describe('copied image blocks', () => {
           { type: 'text', html: '<p>Before</p>' },
           {
             type: 'image',
-            image: { blob, width: 640.4, height: 480, alt: `Plan\u0007 ${'x'.repeat(600)}` },
+            image: {
+              blob,
+              width: 640.4,
+              height: 480,
+              alt: `Plan\u0007 ${'x'.repeat(600)}`,
+            },
           },
           { type: 'image', image: { blob, width: -3, height: 'tall' } },
         ],
@@ -453,11 +453,8 @@ describe('copied image blocks', () => {
     expect(alt.startsWith('Plan')).toBe(true)
     expect(alt).not.toContain('\u0007')
     expect(Array.from(alt).length).toBeLessThanOrEqual(500)
-    // A size that is not a pair of pixel counts is left out.
     expect(pasted?.[2]).toEqual({ type: 'image', image: { blob } })
   })
-
-  // FR-IMAGE-021, FR-SECTION-063
   it('drops an image block whose blob id is not a UUID, and only that block', () => {
     const pasted = parsePageClipboard(
       JSON.stringify({
@@ -483,14 +480,19 @@ describe('copied image blocks', () => {
       ),
     ).toBeNull()
   })
-
-  // FR-IMAGE-048: a copied image keeps its width and alignment.
   it('keeps the display width and alignment of a copied image', async () => {
     const blocks = parsePageClipboard(
       serializePageClipboard([
         {
           type: 'image',
-          image: { blob, width: 800, height: 400, alt: 'Plan', displayWidth: 320, align: 'center' },
+          image: {
+            blob,
+            width: 800,
+            height: 400,
+            alt: 'Plan',
+            displayWidth: 320,
+            align: 'center',
+          },
         },
         {
           type: 'image',
@@ -503,12 +505,17 @@ describe('copied image blocks', () => {
       checklists: true,
     })
     expect(sections.map((section) => section.image)).toEqual([
-      { blob, width: 800, height: 400, alt: 'Plan', displayWidth: 320, align: 'center' },
+      {
+        blob,
+        width: 800,
+        height: 400,
+        alt: 'Plan',
+        displayWidth: 320,
+        align: 'center',
+      },
       { blob },
     ])
   })
-
-  // FR-IMAGE-021: a pasted image shows the same blob, uploaded once.
   it('pastes an image as a new block naming the same blob', async () => {
     const blocks = parsePageClipboard(
       serializePageClipboard([
@@ -537,8 +544,6 @@ describe('copied link blocks', () => {
     site: 'Example site',
     image: { blob },
   }
-
-  // FR-LINK-031
   it('keeps a link block with its preview and never its display', () => {
     const pasted = parsePageClipboard(
       JSON.stringify({
@@ -546,7 +551,11 @@ describe('copied link blocks', () => {
         blocks: [
           {
             type: 'link',
-            link: { href: 'https://example.com/a', display: 'preview', preview },
+            link: {
+              href: 'https://example.com/a',
+              display: 'preview',
+              preview,
+            },
           },
           { type: 'link', link: { href: ' https://example.com/b ' } },
         ],
@@ -557,9 +566,6 @@ describe('copied link blocks', () => {
       { type: 'link', link: { href: 'https://example.com/b' } },
     ])
   })
-
-  // FR-LINK-041, FR-LINK-045: the stacked layout comes along; any other
-  // reads as side, which is stored by leaving the layout out (DR-0048).
   it('keeps a stacked layout and reads any other as side', () => {
     const pasted = parsePageClipboard(
       JSON.stringify({
@@ -589,10 +595,6 @@ describe('copied link blocks', () => {
       { type: 'link', link: { href: 'https://example.com/c' } },
     ])
   })
-
-  // FR-LINK-059, FR-SECTION-063: a centre or right alignment comes along,
-  // through a copy and its paste; any other reads as left, which is stored
-  // by leaving the alignment out (DR-0059).
   it('keeps a centre or right alignment and reads any other as left', async () => {
     const pasted = parsePageClipboard(
       JSON.stringify({
@@ -607,10 +609,22 @@ describe('copied link blocks', () => {
               align: 'center',
             },
           },
-          { type: 'link', link: { href: 'https://example.com/b', align: 'right' } },
-          { type: 'link', link: { href: 'https://example.com/c', align: 'left' } },
-          { type: 'link', link: { href: 'https://example.com/d', align: 'justify' } },
-          { type: 'link', link: { href: 'https://example.com/e', align: { x: 1 } } },
+          {
+            type: 'link',
+            link: { href: 'https://example.com/b', align: 'right' },
+          },
+          {
+            type: 'link',
+            link: { href: 'https://example.com/c', align: 'left' },
+          },
+          {
+            type: 'link',
+            link: { href: 'https://example.com/d', align: 'justify' },
+          },
+          {
+            type: 'link',
+            link: { href: 'https://example.com/e', align: { x: 1 } },
+          },
         ],
       }),
     )
@@ -632,7 +646,10 @@ describe('copied link blocks', () => {
     const { sections } = await pageSectionsFromClipboard(
       parsePageClipboard(
         serializePageClipboard([
-          { type: 'link', link: { href: 'https://example.com/a', align: 'right' } },
+          {
+            type: 'link',
+            link: { href: 'https://example.com/a', align: 'right' },
+          },
         ]),
       ) ?? [],
       {
@@ -648,8 +665,6 @@ describe('copied link blocks', () => {
       },
     ])
   })
-
-  // FR-LINK-031, FR-SECTION-063
   it('drops a link that is not http or https, and an invalid preview', () => {
     const pasted = parsePageClipboard(
       JSON.stringify({
@@ -695,8 +710,6 @@ describe('copied link blocks', () => {
       ),
     ).toBeNull()
   })
-
-  // FR-LINK-031: a pasted link block shows the same card; nothing is asked.
   it('pastes a link as a new block with the same link and preview', async () => {
     const blocks = parsePageClipboard(
       serializePageClipboard([
@@ -717,9 +730,6 @@ describe('copied link blocks', () => {
     expect(pageClipboardHasStructure(blocks ?? [])).toBe(true)
     expect(pageClipboardText(blocks ?? [])).toBe('https://example.com/a')
   })
-
-  // FR-CANVAS-239: empty checklist entries do not poison canvas clipboard parsing,
-  // and duplicate object IDs are rejected.
   it('normalizes empty canvas checklist entries and rejects duplicate canvas object ids', () => {
     const objA = '0190a000-0000-7000-8000-00000000aa01'
     const withEmptyEntry = parsePageClipboard(
@@ -874,9 +884,6 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
       },
     },
   ]
-
-  // FR-SECTION-057, FR-POLL-001, FR-MAP-001, FR-FILE-015, FR-MATH-001,
-  // FR-EMBED-001, FR-COMMENT-001
   it('round-trips all six rich opaque blocks, formats plain text, and creates fresh child blocks on paste', async () => {
     const parsed = parsePageClipboard(serializePageClipboard(richBlocks))
     expect(parsed).toEqual(richBlocks)
@@ -944,8 +951,6 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
       resolved: true,
     })
   })
-
-  // FR-SECTION-057, FR-MAP-030, FR-MAP-034, FR-COMMENT-016, FR-COMMENT-017, FR-COMMENT-018, FR-COMMENT-019
   it('preserves map pin property links and remaps threaded comment replies, likes, reactions, and mentions on paste', async () => {
     const linkedDoc = documentId('0190a000-0000-7000-8000-00000000ab09')
     const bobId = userId('0190a000-0000-7000-8000-00000000ab03')
@@ -1049,8 +1054,6 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
     expect(pastedReply?.[`react:👍:${authorId}`]).toBe(true)
     expect(pastedReply?.[`react:👍:${bobId}`]).toBe(true)
   })
-
-  // FR-SECTION-057, FR-POLL-017
   it('preserves poll deadlineRef on copy/paste and deep-clones the reference', async () => {
     const linkedDoc = documentId('0190a000-0000-7000-8000-00000000ab10')
     const payload: PageClipboardBlock[] = [
@@ -1084,8 +1087,6 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
       expect(pastedRef).not.toBe(sourceBlock.poll.poll.deadlineRef)
     }
     expect(inside).toHaveLength(2)
-
-    // Untrusted clipboard payload with malformed deadlineRef drops deadlineRef tolerantly.
     const sanitized = parsePageClipboard(
       JSON.stringify({
         version: 1,
@@ -1113,13 +1114,31 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
       },
     ])
   })
-
-  // FR-SECTION-063, FR-COMMENT-018, FR-COMMENT-019: clipboard bounds distinct emojis and total vote/reaction keys
   it('caps pasted distinct comment reaction emojis at 20 and total vote/reaction fields safely below MAX_BLOCK_FIELDS', () => {
     const emojis = [
-      '😀', '😃', '😄', '😁', '😆', '😅', '🤣', '😂', '🙂', '🙃',
-      '😉', '😊', '😇', '🥰', '😍', '🤩', '😘', '😗', '😚', '😙',
-      '🔥', '🚀', '🎉',
+      '😀',
+      '😃',
+      '😄',
+      '😁',
+      '😆',
+      '😅',
+      '🤣',
+      '😂',
+      '🙂',
+      '🙃',
+      '😉',
+      '😊',
+      '😇',
+      '🥰',
+      '😍',
+      '🤩',
+      '😘',
+      '😗',
+      '😚',
+      '😙',
+      '🔥',
+      '🚀',
+      '🎉',
     ]
     const manyUsers = Array.from({ length: 1200 }, (_, index) =>
       userId(`0190a000-0000-7000-8000-${String(index + 1).padStart(12, '0')}`),
@@ -1138,7 +1157,10 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
                   author: authorId,
                   body: 'Popular comment',
                   createdAt: '2026-12-11T10:00:00.000Z',
-                  reactions: emojis.map((emoji) => ({ emoji, users: [authorId] })),
+                  reactions: emojis.map((emoji) => ({
+                    emoji,
+                    users: [authorId],
+                  })),
                 },
                 {
                   author: authorId,
@@ -1164,8 +1186,6 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
       (hugeEntry?.likes?.length ?? 0) + (hugeEntry?.dislikes?.length ?? 0)
     expect(totalVoteFields).toBeLessThanOrEqual(900)
   })
-
-  // FR-SECTION-063, FR-FILE-015, FR-EMBED-004
   it('drops untrusted invalid rich blocks while keeping valid siblings', () => {
     const pasted = parsePageClipboard(
       JSON.stringify({
@@ -1201,6 +1221,8 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
         ],
       }),
     )
-    expect(pasted).toEqual([{ type: 'math', math: { latex: 'a^2 + b^2 = c^2' } }])
+    expect(pasted).toEqual([
+      { type: 'math', math: { latex: 'a^2 + b^2 = c^2' } },
+    ])
   })
 })

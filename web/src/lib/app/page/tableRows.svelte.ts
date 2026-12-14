@@ -14,10 +14,7 @@ import type {
   TableRowConfig,
   TableSectionConfig,
 } from '@/lib/models/types'
-import {
-  focusBlockEnd,
-  focusTableCell,
-} from '@/lib/navigation/focusNavigation'
+import { focusBlockEnd, focusTableCell } from '@/lib/navigation/focusNavigation'
 import {
   adjacentTableCell,
   type TableCellDirection,
@@ -54,11 +51,6 @@ function isTableRowEmpty(row: TableRowConfig): boolean {
   return Object.values(row.cells).every((value) => tableCellDisplayEmpty(value))
 }
 
-/**
- * FR-TABLE-023, FR-TABLE-096, FR-TABLE-100: the "+ Add row" control focuses
- * and opens inline editing on an existing trailing blank row, or adds a plain
- * `row` block in one atomic page update and focuses its first cell.
- */
 export function addTableRow(sectionId: string): void {
   if (!requirePageWrite()) return
   activateTableSection(sectionId)
@@ -86,11 +78,6 @@ export function tableCellSelector(
   return `[data-table-cell="${CSS.escape(tableCellKey(rowRef, columnId))}"]`
 }
 
-/**
- * Put focus back on the control that asked for a reorder or a column save.
- * The browser drops focus when the focused element is moved or replaced, so
- * without this the next key press would go to the page instead.
- */
 export async function refocusInTable(
   sectionId: string | undefined,
   selector: string,
@@ -223,12 +210,6 @@ export function dragOverTableRow(event: DragEvent, _rowRef: TableRowKey): void {
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
 }
 
-/**
- * The row under the pointer is decided by the pointer's height alone, so a
- * drop works over any column or the row gutter. A row drag only targets the
- * table it started from: once the pointer leaves that table vertically, the
- * placeholder disappears instead of following the pointer over other blocks.
- */
 export function tableRowDropAtY(clientY: number): {
   rowRef: TableRowKey
   after: boolean

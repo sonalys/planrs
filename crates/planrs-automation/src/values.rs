@@ -1,16 +1,6 @@
-//! Property values as an automation reads and writes them (DR-0062).
-//!
-//! A property is stored typed, `{ "type": .., "value": .., "item_type"?: .. }`
-//! (FR-PROP), or untyped as a bare value. An expression sees the bare value:
-//! `100`, `"Done"`, `true`, a list of items. A write keeps the property's
-//! type when the new value fits it and otherwise takes the type the value
-//! has, so the page shows it as any other property of that type.
-
 use serde_json::{Map, Value};
 
 use crate::dsl::Type;
-
-/// The property types a typed value may name (FR-PROP).
 const PROPERTY_TYPES: [&str; 12] = [
     "string",
     "url",
@@ -25,12 +15,7 @@ const PROPERTY_TYPES: [&str; 12] = [
     "coordinates",
     "color",
 ];
-
-/// The property that holds a page's title, a bare string (FR-PROP).
 const TITLE: &str = "title";
-
-/// The largest integer every reader of a document holds exactly
-/// (NFR-RELIABILITY-020): JavaScript's safe integers.
 const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
 
 fn typed(stored: &Value) -> Option<(&str, &Map<String, Value>)> {
@@ -38,15 +23,11 @@ fn typed(stored: &Value) -> Option<(&str, &Map<String, Value>)> {
     let kind = record.get("type")?.as_str()?;
     PROPERTY_TYPES.contains(&kind).then_some((kind, record))
 }
-
-/// What an expression reads for a property: the bare value of a typed one,
-/// an untyped one as stored, and `()` (JSON `null`) for none.
 #[must_use]
 pub(crate) fn script_value(stored: Option<&Value>) -> Value {
     match stored {
         None => Value::Null,
         Some(stored) => typed(stored).map_or_else(
-            // An untyped object is a dictionary: its entries as values.
             || match stored {
                 Value::Object(entries) => Value::Object(
                     entries
@@ -58,14 +39,10 @@ pub(crate) fn script_value(stored: Option<&Value>) -> Value {
             },
             |(kind, record)| {
                 let value = record.get("value").cloned().unwrap_or(Value::Null);
-                // A link, a page, and a member read as text: the address
-                // and the id, which is what a write of text gives back.
                 let key = match kind {
                     "url" => "href",
                     "reference" => "$ref",
                     "user" => "$user",
-                    // A dictionary's entries read as their values, at any
-                    // depth (DR-0065).
                     "dict" => {
                         return match value {
                             Value::Object(entries) => Value::Object(
@@ -87,9 +64,6 @@ pub(crate) fn script_value(stored: Option<&Value>) -> Value {
         ),
     }
 }
-
-/// The entries of a dictionary as stored: a typed one's value, or an
-/// untyped object.
 fn entries(stored: &Value) -> Option<&Map<String, Value>> {
     match typed(stored) {
         Some(("dict", record)) => record.get("value")?.as_object(),
@@ -97,19 +71,11 @@ fn entries(stored: &Value) -> Option<&Map<String, Value>> {
         None => stored.as_object(),
     }
 }
-
-/// The value stored at `path` inside `stored` (DR-0065): the entry of each
-/// dictionary in turn; `stored` itself for none. None when a key is not
-/// there or a value on the way is no dictionary.
 #[must_use]
 pub(crate) fn value_at<'a>(stored: Option<&'a Value>, path: &[String]) -> Option<&'a Value> {
     path.iter()
         .try_fold(stored?, |value, key| entries(value)?.get(key))
 }
-
-/// `current` with the value at `path` replaced by `entry` (`None` removes
-/// it): each dictionary on the way rebuilt with its type, one not there
-/// made. Fails where a value on the way is not a dictionary.
 pub(crate) fn with_value_at(
     current: Option<&Value>,
     path: &[String],
@@ -118,7 +84,6 @@ pub(crate) fn with_value_at(
     let Some((key, rest)) = path.split_first() else {
         return Ok(entry);
     };
-    // Removing what is not there changes nothing: no dictionary is made.
     if entry.is_none() && value_at(current, path).is_none() {
         return Ok(current.cloned());
     }
@@ -136,7 +101,6 @@ pub(crate) fn with_value_at(
             held.remove(key);
         }
     }
-    // A typed dictionary keeps its other fields; an untyped one stays so.
     Ok(Some(match current {
         Some(typed_dict @ Value::Object(record)) if typed(typed_dict).is_some() => {
             let mut record = record.clone();
@@ -147,17 +111,12 @@ pub(crate) fn with_value_at(
         None => typed_value("dict", Value::Object(held), None),
     }))
 }
-
-/// What is stored when an expression writes `value` over `current`: `None`
-/// removes the property. `property` is the property's name, or none for a
-/// value inside one.
 pub(crate) fn stored_value(
     property: Option<&str>,
     current: Option<&Value>,
     value: Value,
 ) -> Result<Option<Value>, String> {
     if property == Some(TITLE) {
-        // A page's title is a bare string, which the page always has.
         return match value {
             Value::String(title) => Ok(Some(Value::String(title))),
             _ => Err("is a page's title: text only".into()),
@@ -171,7 +130,6 @@ pub(crate) fn stored_value(
         return Ok(Some(typed_value(inferred_type(&value), value, None)));
     };
     let Some((kind, record)) = typed(current) else {
-        // An untyped property (a title, a label) stays untyped for a string.
         return Ok(Some(if value.is_string() {
             value
         } else {
@@ -179,13 +137,11 @@ pub(crate) fn stored_value(
         }));
     };
     let item_type = record.get("item_type").and_then(Value::as_str);
-    // A page and a member written as text are their id.
     let value = match (kind, value) {
         ("reference", Value::String(id)) if !id.is_empty() => keyed("$ref", id),
         ("user", Value::String(id)) if !id.is_empty() => keyed("$user", id),
         (_, value) => value,
     };
-    // A time written to a date keeps its day.
     let value = match (kind, value) {
         ("date", Value::String(text))
             if text.len() > 10 && text.as_bytes()[10] == b'T' && is_date(&text[..10]) =>
@@ -206,11 +162,6 @@ pub(crate) fn stored_value(
     };
     Ok(Some(typed_value(kind, value, item_type)))
 }
-
-/// What a field of a block stores when an expression writes `value` over
-/// `current` (DR-0066): the bare value, of the kind the editor saw the
-/// field as (`value_type`) or, without one, of the kind it holds. `()`
-/// and a value of another kind are refused: a block's field keeps its kind.
 pub(crate) fn field_value(
     value_type: Option<crate::ValueType>,
     current: Option<&Value>,
@@ -230,7 +181,6 @@ pub(crate) fn field_value(
         Some(Kind::Dict | Kind::Coordinates) => (value.is_object(), "a dictionary"),
         Some(_) => (value.is_string(), "text"),
         None => match current {
-            // A field never written takes any kind.
             None | Some(Value::Null) => (true, ""),
             Some(Value::Bool(_)) => (value.is_boolean(), "a boolean"),
             Some(current @ Value::Number(_)) if integer(current) => {
@@ -248,13 +198,6 @@ pub(crate) fn field_value(
         Err(format!("holds {kind}, and {value} is not {kind}"))
     }
 }
-
-/// What a table row cell field stores when an expression writes `value` over
-/// `current` (DR-0060 stage 3, `FR-AUTO-224`): `None` clears the cell; a
-/// non-null value is wrapped as `{ "type": …, "value": …, "item_type"?: … }`
-/// matching the column's `value_type` (or inferred when untyped), converting
-/// text ids, links, and dates as [`stored_value`] does. A value that does not
-/// fit the column's declared type is refused.
 pub(crate) fn cell_value(
     value_type: Option<crate::ValueType>,
     item_type: Option<crate::ValueType>,
@@ -274,13 +217,11 @@ pub(crate) fn cell_value(
             .and_then(typed)
             .and_then(|(_, record)| record.get("item_type").and_then(Value::as_str))
     });
-    // A page and a member written as text are their id.
     let value = match (kind, value) {
         ("reference", Value::String(id)) if !id.is_empty() => keyed("$ref", id),
         ("user", Value::String(id)) if !id.is_empty() => keyed("$user", id),
         (_, value) => value,
     };
-    // A time written to a date keeps its day.
     let value = match (kind, value) {
         ("date", Value::String(text))
             if text.len() > 10 && text.as_bytes()[10] == b'T' && is_date(&text[..10]) =>
@@ -304,13 +245,6 @@ pub(crate) fn cell_value(
     };
     Ok(Some(typed_value(kind, value, item_type)))
 }
-
-/// What a table row cell field stores when an expression appends `item` to
-/// `current` (DR-0060 stage 3, `FR-AUTO-224`): only valid for a list column
-/// (or an untyped cell holding a list or empty), creating a typed list when
-/// the cell is empty and coercing `reference`/`user`/`date`/`url` items
-/// consistently on both empty and non-empty lists (validating links before
-/// wrapping).
 pub(crate) fn cell_appended_value(
     value_type: Option<crate::ValueType>,
     item_type: Option<crate::ValueType>,
@@ -373,11 +307,6 @@ pub(crate) fn cell_appended_value(
     items.push(item);
     Ok(typed_value("list", Value::Array(items), kind))
 }
-
-/// Whether an expression reads `value` as the type `value_type` gives it
-/// (FR-AUTO-091, DR-0067): nothing, and any value when the type is not
-/// known, always; otherwise a value of that type as an expression reads
-/// one (a page, a member, a link, a date, and a color as text).
 pub(crate) fn reads_as(value_type: Option<crate::ValueType>, value: &Value) -> bool {
     use crate::ValueType as Kind;
     match value_type {
@@ -391,9 +320,6 @@ pub(crate) fn reads_as(value_type: Option<crate::ValueType>, value: &Value) -> b
         Some(_) => value.is_string(),
     }
 }
-
-/// What is stored when an expression adds `item` at the end of the list
-/// `current` holds.
 pub(crate) fn appended_value(current: Option<&Value>, item: Value) -> Result<Value, String> {
     if item.is_null() {
         return Err("adds nothing: the value is ()".into());
@@ -424,7 +350,6 @@ pub(crate) fn appended_value(current: Option<&Value>, item: Value) -> Result<Val
         && PROPERTY_TYPES.contains(&kind)
         && !fits(kind, &item)
     {
-        // Named as the checker names types (FR-AUTO-100): `[]whole number`.
         let item_type = serde_json::from_value::<crate::ValueType>(Value::String(kind.into()))
             .map_or(Type::Any, |kind| Type::of(kind, None));
         let list = Type::List {
@@ -457,9 +382,6 @@ fn typed_value(kind: &str, value: Value, item_type: Option<&str>) -> Value {
     }
     Value::Object(stored)
 }
-
-/// The item type of a list that starts with `item`: a list holds no lists
-/// or dictionaries, so those are strings.
 fn item_type_of(item: &Value) -> &'static str {
     match inferred_type(item) {
         "list" | "dict" => "string",
@@ -486,8 +408,6 @@ fn check_integers(value: &Value) -> Result<(), String> {
         _ => Ok(()),
     }
 }
-
-/// A calendar date as the page writes one: `YYYY-MM-DD`, digits only.
 fn is_date(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.len() == 10
@@ -510,8 +430,6 @@ fn is_color(text: &str) -> bool {
 pub(crate) fn is_link(text: &str) -> bool {
     text.starts_with("https://") || text.starts_with("http://")
 }
-
-/// Whether `value` is a value of the property type `kind`.
 fn fits(kind: &str, value: &Value) -> bool {
     match (kind, value) {
         ("string", Value::String(_))
@@ -533,8 +451,6 @@ fn fits(kind: &str, value: &Value) -> bool {
         _ => false,
     }
 }
-
-/// The property type a value has when nothing says otherwise.
 fn inferred_type(value: &Value) -> &'static str {
     match value {
         Value::Bool(_) => "boolean",
@@ -554,8 +470,6 @@ fn keyed(key: &str, text: String) -> Value {
     object.insert(key.into(), Value::String(text));
     Value::Object(object)
 }
-
-/// A link written as its address is stored as a link value (FR-PROP-064).
 fn url_value(value: Value) -> Value {
     match value {
         Value::String(href) => {
@@ -589,10 +503,6 @@ mod tests {
             json!({ "type": "nonsense", "value": 1 })
         );
     }
-
-    // FR-AUTO-084 (DR-0066): a block's field keeps its kind, the editor's
-    // first and else what it holds; it stores the bare value and is never
-    // removed.
     #[test]
     fn a_blocks_field_keeps_its_kind() {
         use crate::ValueType;
@@ -623,7 +533,6 @@ mod tests {
                 "{kind:?} {current:?} {value}"
             );
         }
-        // FR-AUTO-100: a list a field holds is named `[]anything`.
         for (kind, current) in [(Some(ValueType::List), None), (None, Some(json!([1])))] {
             assert_eq!(
                 field_value(kind, current.as_ref(), json!(1)),
@@ -666,9 +575,6 @@ mod tests {
             Some(json!({ "type": "url", "value": { "href": "https://b.example" } }))
         );
     }
-
-    // A link, a page, and a member read as text and are written back as
-    // what they are.
     #[test]
     fn links_pages_and_members_read_as_text() {
         let link = json!({ "type": "url", "value": { "href": "https://a.example", "display": "preview" } });
@@ -714,7 +620,6 @@ mod tests {
             json!({ "type": "list", "item_type": "url", "value": [{ "href": "https://a.example" }] })
         );
         let numbers = json!({ "type": "list", "item_type": "integer", "value": [1] });
-        // FR-AUTO-100: the list is named as the checker names its type.
         assert_eq!(
             appended_value(Some(&numbers), json!("two")),
             Err("holds []whole number, and \"two\" is not a whole number".to_owned())
@@ -746,10 +651,6 @@ mod tests {
         assert!(appended_value(Some(&json!({ "type": "integer", "value": 1 })), json!(2)).is_err());
         assert!(appended_value(Some(&list), Value::Null).is_err());
     }
-
-    // FR-AUTO-076, FR-AUTO-078 (DR-0065): a dictionary reads as its
-    // entries' values at any depth; a value inside it is found by its keys
-    // and replaced there, the rest kept, the dictionaries on the way made.
     #[test]
     fn a_value_inside_a_dictionary_is_read_and_replaced_by_its_keys() {
         let meta = json!({
@@ -791,7 +692,6 @@ mod tests {
                 }
             })
         );
-        // Removed with nothing; made where it was not.
         let removed = with_value_at(Some(&meta), &keys(&["stage"]), None)
             .unwrap()
             .unwrap();
@@ -803,20 +703,16 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(script_value(Some(&made)), json!({ "a": { "b": 1 } }));
-        // Through a value that is no dictionary, nothing is written.
         assert!(with_value_at(Some(&meta), &keys(&["stage", "x"]), Some(json!(1))).is_err());
-        // Removing what is not there writes nothing (no dictionaries made).
         assert_eq!(with_value_at(None, &keys(&["a", "b"]), None).unwrap(), None);
         assert_eq!(
             with_value_at(Some(&meta), &keys(&["nope", "x"]), None).unwrap(),
             Some(meta.clone())
         );
-        // An untyped dictionary reads its typed entries as values too.
         assert_eq!(
             script_value(Some(&json!({ "a": { "type": "string", "value": "x" } }))),
             json!({ "a": "x" })
         );
-        // A key called title is no page's title.
         assert_eq!(
             stored_value(None, Some(&json!("Old")), json!(3)).unwrap(),
             Some(json!({ "type": "integer", "value": 3 }))

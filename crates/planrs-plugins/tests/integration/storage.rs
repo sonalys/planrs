@@ -1,7 +1,3 @@
-//! An installation's store as calls see it: the store when the call started,
-//! writes kept only when it succeeds, and its quota (FR-PLUGIN-056,
-//! FR-PLUGIN-057).
-
 use std::collections::BTreeMap;
 
 use planrs_plugins::{CallContext, Limits, Runtime};
@@ -19,8 +15,6 @@ fn store(entries: &[(&str, &str)]) -> BTreeMap<String, Vec<u8>> {
 fn with_store(storage: BTreeMap<String, Vec<u8>>) -> CallContext {
     CallContext { storage, ..quiet() }
 }
-
-// FR-PLUGIN-057
 #[tokio::test]
 async fn a_call_reads_the_store_as_it_started_and_gives_back_its_writes() {
     let runtime = Runtime::new().unwrap();
@@ -43,11 +37,8 @@ async fn a_call_reads_the_store_as_it_started_and_gives_back_its_writes() {
         )
         .await;
     assert_eq!(read.answer.unwrap(), json!("hi"));
-    // Nothing changed, so there is no new store to write.
     assert_eq!(read.storage, None);
 }
-
-// FR-PLUGIN-057
 #[tokio::test]
 async fn a_failed_calls_writes_are_dropped() {
     let runtime = Runtime::new().unwrap();
@@ -62,8 +53,6 @@ async fn a_failed_calls_writes_are_dropped() {
     assert_eq!(outcome.answer.unwrap_err(), "boom");
     assert_eq!(outcome.storage, None);
 }
-
-// FR-PLUGIN-056
 #[tokio::test]
 async fn a_write_past_the_quota_is_refused_counting_keys_and_values() {
     let runtime = Runtime::new().unwrap();
@@ -75,8 +64,6 @@ async fn a_write_past_the_quota_is_refused_counting_keys_and_values() {
         },
     )
     .await;
-
-    // 3 + 20 bytes do not fit 16.
     let refused = loaded
         .call("put", vec![json!("key"), json!("x".repeat(20))], quiet())
         .await;
@@ -88,15 +75,11 @@ async fn a_write_past_the_quota_is_refused_counting_keys_and_values() {
             .iter()
             .any(|line| line.message.starts_with("Refused a write of 23 bytes"))
     );
-
-    // 3 + 13 bytes fit exactly.
     let kept = loaded
         .call("put", vec![json!("key"), json!("x".repeat(13))], quiet())
         .await;
     assert_eq!(kept.answer, Ok(serde_json::Value::Null));
     let full = kept.storage.unwrap();
-
-    // Replacing a value counts only the new one; another key does not fit.
     let replaced = loaded
         .call(
             "put",

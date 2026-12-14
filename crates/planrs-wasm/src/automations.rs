@@ -1,16 +1,9 @@
-//! WebAssembly bindings for [`planrs_automation`] schedules, analysis, runs,
-//! DSL checking/completion, and plugin catalogs.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use planrs_crdt::{automation_field_value, keep_changed_labels};
 use wasm_bindgen::prelude::*;
 
 use crate::js_error;
-
-/// FR-AUTO-070 (DR-0064): the next `count` times a schedule trigger runs
-/// after `now` (ms), as `{ next: [ms…] }`, or why it cannot as
-/// `{ error }`: the same function the server runs it by, offline too.
 #[wasm_bindgen(js_name = scheduleNextRuns)]
 pub fn schedule_next_runs(trigger_json: &str, now: f64, count: u32) -> String {
     #[allow(
@@ -32,13 +25,6 @@ pub fn schedule_next_runs(trigger_json: &str, now: f64, count: u32) -> String {
     }
     .to_string()
 }
-
-/// FR-AUTO-025, FR-AUTO-071 (DR-0064): when the server runs an
-/// automation next after `now`, its intervals counted from `anchor`,
-/// when the server learnt it, after `due`, when it was last due (ms), by
-/// the server's own function: `{ next: ms | null }`, or `{ error }`. The
-/// list shows it once the time the server last said has passed, until
-/// the server says again.
 #[wasm_bindgen(js_name = automationNextRun)]
 pub fn automation_next_run(
     automation_json: &str,
@@ -60,11 +46,6 @@ pub fn automation_next_run(
     }
     .to_string()
 }
-
-/// What an automation does and whether it can run, without a document
-/// (FR-AUTO-004–FR-AUTO-008): `{ analysis, problems, listing }`, where
-/// `analysis` is `null` when there are problems and `listing` is `null`
-/// when the value is no automation at all.
 #[wasm_bindgen(js_name = analyzeAutomation)]
 #[expect(
     clippy::needless_pass_by_value,
@@ -83,8 +64,6 @@ pub fn analyze_automation(
         Some(json) if !json.is_empty() => serde_json::from_str(json).map_err(js_error)?,
         _ => BTreeSet::new(),
     };
-    // FR-AUTO-208, FR-AUTO-215: one stored with rules not read is newer
-    // or damaged, kept as stored and never run.
     if let Some(unread) = planrs_automation::unread(&value) {
         let why = match unread.why {
             planrs_richtext::expression::NotUnderstood::Newer => "newer",
@@ -125,25 +104,6 @@ pub fn analyze_automation(
     };
     serde_json::to_string(&report).map_err(js_error)
 }
-
-/// Runs an automation against values gathered from the documents it
-/// names (FR-AUTO-044): `stored_json` is `[{ document?, block?, property,
-/// value, changed?, old? }]` (`block` with `property` a field of a block
-/// of the automation's document, DR-0066; `changed` with `old`, the value before the change
-/// that fired it, `null` for none: FR-AUTO-053),
-/// `members_json` the members of its lists by the list's name, each a
-/// member's fields (`{ tasks: [{ checked: { name, document, type } }] }`,
-/// DR-0065; `{}` for none), `members_before_json` the members each list
-/// held before the change, which a list gets and loses members by and
-/// `old` reads (DR-0066; a list it does not name held what it holds
-/// now, `{}` for all),
-/// `fired_json` `{ kind: "schedule" }` for a schedule; for a change
-/// anything else, and the trigger it fires is told from the changed
-/// values (FR-AUTO-056). An entry's label is the plain text of its
-/// label in `text:labels`, as the core reads it (FR-AUTO-040). Returns `{ outcome: "ran", writes }`,
-/// `{ outcome: "skipped", condition }`, `{ outcome: "failed", problems }`,
-/// or `{ outcome: "idle" }` when the change fires none of its triggers;
-/// nothing is written.
 #[wasm_bindgen(js_name = runAutomation)]
 #[expect(
     clippy::too_many_arguments,
@@ -164,8 +124,6 @@ pub fn run_automation(
     struct Stored {
         #[serde(default)]
         document: Option<String>,
-        /// A block of the automation's document whose field `property`
-        /// is (DR-0066).
         #[serde(default)]
         block: Option<String>,
         property: String,
@@ -239,8 +197,6 @@ pub fn run_automation(
     let mut values = BTreeMap::new();
     let mut previous = BTreeMap::new();
     for entry in stored {
-        // A block's field as a run reads it: an entry's label as plain
-        // text from `whole_block`; a table row's typed cell untouched.
         let block_type = entry
             .block
             .as_deref()
@@ -350,16 +306,6 @@ pub fn run_automation(
     };
     serde_json::to_string(&report).map_err(js_error)
 }
-
-/// An automation read for a device's analysis or run (DR-0074 package
-/// E4a, P2d): one stored with rules resolved against `handles_json`, the
-/// handles the device found for its values by their generated names
-/// (`automationHandles` of each document it holds), on the page `page`.
-/// When `checked_other` is `Some`, an other-page property absent from
-/// `handles_json` is missing (`Lookup::Gone`, `FR-AUTO-123`) once its
-/// name was asked of that page (`checked_other`), and unloaded
-/// (`Lookup::Unloaded`, `FR-AUTO-222`) until then; when `None` (a run),
-/// every absent value is missing.
 fn handed_automation(
     value: &serde_json::Value,
     page: &str,
@@ -391,11 +337,6 @@ fn handed_automation(
     });
     Ok(automation)
 }
-
-/// An automation as a device's run gathers its values (DR-0074 package
-/// E4a): its values (`context`) and WHEN, derived from its rules and
-/// the handles the device found (`handles_json`), as JSON in the shape
-/// of one stored with WHEN, IF, and THEN; one stored so as it is.
 #[wasm_bindgen(js_name = resolveAutomation)]
 pub fn resolve_automation(
     definition_json: &str,
@@ -407,28 +348,17 @@ pub fn resolve_automation(
         .map_err(|error| JsValue::from_str(&error))?;
     serde_json::to_string(&automation).map_err(js_error)
 }
-
-/// DR-0074 package P2d (`FR-AUTO-222`): the pages other than `page` an
-/// automation's rules name values of, each with those values' generated
-/// names, as JSON `{ <page>: [<name>, …] }`; the device resolves each
-/// from that page's own document (`automationHandles`).
 #[wasm_bindgen(js_name = automationOtherPages)]
 pub fn automation_other_pages(definition_json: &str, page: &str) -> Result<String, JsValue> {
     crate::expression::other_pages(definition_json, page)
         .map(|pages| pages.to_string())
         .map_err(|error| JsValue::from_str(&error))
 }
-
-/// DR-0070's name of a table row's field by its column's id
-/// (`v_col_<id>`), which a row's stored handle keys its fields by.
 #[wasm_bindgen(js_name = automationColumnName)]
 #[must_use]
 pub fn automation_column_name(id: &str) -> String {
     planrs_automation::dsl::document::column_name(id)
 }
-
-/// The DSL's functions and operators, each `[types in] -> name ->
-/// [type out]`, as a JSON array (FR-AUTO-046).
 #[wasm_bindgen(js_name = automationFunctions)]
 pub fn automation_functions() -> Result<String, JsValue> {
     serde_json::to_string(planrs_automation::dsl::functions()).map_err(js_error)
@@ -446,11 +376,6 @@ fn dsl_expected(expected_json: &str) -> Result<Option<planrs_automation::dsl::Ty
         .map(Some)
         .map_err(js_error)
 }
-
-/// Makes `catalog_json`, the plugins' catalog (`GET
-/// /api/plugins/catalog`: `{ plugins: [{ alias, name, summary?,
-/// functions }] }`), the one every check, completion, and analysis of
-/// this page reads, offline too (DR-0073, FR-AUTO-134).
 #[wasm_bindgen(js_name = setPluginCatalog)]
 pub fn set_plugin_catalog(catalog_json: &str) -> Result<(), JsValue> {
     let catalog: planrs_automation::plugins::PluginCatalog =
@@ -458,13 +383,6 @@ pub fn set_plugin_catalog(catalog_json: &str) -> Result<(), JsValue> {
     planrs_automation::plugins::set_catalog(catalog);
     Ok(())
 }
-
-/// Checks an expression against the types of the names it may use
-/// (`env_json`: name to type) and the type it must give (`expected_json`,
-/// `null` for any): `{ type, type_name, understood, diagnostics }`,
-/// positions in UTF-16 code units (FR-AUTO-047). With `call` true, it is
-/// a Call action's value, one call of a plugin's command, and
-/// `expected_json` is not read (FR-AUTO-131).
 #[wasm_bindgen(js_name = checkExpression)]
 pub fn check_expression(
     expression: &str,
@@ -485,10 +403,6 @@ pub fn check_expression(
     }
     serde_json::to_string(&report).map_err(js_error)
 }
-
-/// What can be written at `cursor` (a UTF-16 offset) of an expression:
-/// names, the fields of an object, and the functions that take the type
-/// before a `.`, as a JSON array (FR-AUTO-048).
 #[wasm_bindgen(js_name = completeExpression)]
 pub fn complete_expression(
     expression: &str,

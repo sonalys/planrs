@@ -23,7 +23,7 @@ interface DragCandidate {
   startY: number
   timer: ReturnType<typeof setTimeout> | null
   armed: boolean
-  /** A mouse fallback for drag sources the browser's native drag refuses. */
+
   mouse: boolean
 }
 
@@ -77,9 +77,7 @@ function dragEvent(
         clientY: y,
         dataTransfer,
       })
-    } catch {
-      // Fall through to the plain event shape below for older browsers.
-    }
+    } catch {}
   }
   const event = new Event(type, {
     bubbles: true,
@@ -113,13 +111,6 @@ function nearestDropProxy(x: number, y: number): Element | null {
   return nearest
 }
 
-/**
- * Give HTML5 drag handlers a touch path. Dedicated drag handles opt in with
- * `data-touch-drag="immediate"`; other draggable rows start after a long press
- * so a normal swipe still scrolls the page. Every non-mouse pointer gets the
- * long-press gesture; a mouse keeps the browser's native drag, except on a
- * source that opts into `data-mouse-drag-fallback`.
- */
 export function installTouchDrag(): () => void {
   let candidate: DragCandidate | null = null
   let active: ActiveDrag | null = null
@@ -152,9 +143,6 @@ export function installTouchDrag(): () => void {
     drag.lastY = y
     moveDragPreview(x, y)
     let general: Element | null = null
-    // jsdom only implements `elementFromPoint`; browsers that support pointer
-    // events also expose `elementsFromPoint`, which lets the preview be skipped
-    // without hiding the element underneath it.
     const stack =
       typeof document.elementsFromPoint === 'function'
         ? document.elementsFromPoint(x, y)
@@ -163,9 +151,6 @@ export function installTouchDrag(): () => void {
           )
     const element =
       stack.find((entry) => entry.closest('.drag-preview') === null) ?? null
-    // Ignore only the drag source itself and its descendants. An ancestor that
-    // contains the handle is still a valid drop target: a table row handle is
-    // inside the row, and the row must receive dragover/drop while reordering.
     const ownElement = element !== null && drag.handle.contains(element)
     if (element && !ownElement) {
       const event = dragEvent('dragover', x, y, drag.dataTransfer)
@@ -184,7 +169,6 @@ export function installTouchDrag(): () => void {
     drag.target = general
   }
 
-  /** Keep dragging while the finger rests near the top or bottom edge. */
   const startAutoScroll = (drag: ActiveDrag): void => {
     if (!drag.scroller || drag.frame !== null) return
     const step = (): void => {
@@ -237,8 +221,6 @@ export function installTouchDrag(): () => void {
     }
     document.body.classList.add('touch-dragging')
     handle.classList.add('touch-drag-pending')
-    // A long press on an editor may already have focused it and started a
-    // text selection. Leave edit mode before the gesture becomes a drag.
     const focused = document.activeElement
     if (
       focused instanceof HTMLElement &&
@@ -250,8 +232,6 @@ export function installTouchDrag(): () => void {
     window.getSelection()?.removeAllRanges()
     handle.dispatchEvent(dragEvent('dragstart', x, y, dataTransfer))
     if (!hasDragPreview()) {
-      // Drag sources that do not choose a preview still get something that
-      // follows the finger instead of the browser's default ghost.
       showDragPreview(
         handle.closest<HTMLElement>('tr') ??
           handle.closest<HTMLElement>('[data-page-section]') ??
@@ -267,14 +247,8 @@ export function installTouchDrag(): () => void {
       if (event.button !== 0 || active || candidate) return
       const target = event.target
       if (!(target instanceof Element)) return
-      const handle = target.closest<HTMLElement>(
-        '[data-mouse-drag-fallback]',
-      )
+      const handle = target.closest<HTMLElement>('[data-mouse-drag-fallback]')
       if (!handle) return
-      // Native HTML5 drag is unreliable for a handle positioned in a table's
-      // scroll gutter, and does not start from a button in every browser, as
-      // a table column header is. Take over the mouse gesture and emit the
-      // same drag events the native path would.
       event.preventDefault()
       candidate = {
         handle,
@@ -293,13 +267,7 @@ export function installTouchDrag(): () => void {
     if (!(target instanceof Element)) return
     const handle = target.closest<HTMLElement>(DRAGGABLE_SELECTOR)
     if (!handle) return
-    // "hold" rows and headers stay draggable even when the press starts on
-    // their inputs or editors; a tap still reaches the control because the
-    // gesture only becomes a drag after the long press and movement.
     const hold = handle.dataset.touchDrag === 'hold'
-    // An explicit grip is rendered inside the page editor, so its ancestor
-    // chain always contains the editable flow. The grip itself owns the
-    // gesture; otherwise a grip wrapped by an editor could never start a drag.
     const explicit = !hold && handle.dataset.touchDrag !== undefined
     if (hold && target.closest(HOLD_IGNORE_SELECTOR)) return
     if (!hold && !explicit && target.closest(INTERACTIVE_SELECTOR)) return
@@ -384,12 +352,6 @@ export function installTouchDrag(): () => void {
     if (active && event.pointerId === active.pointerId) finish()
   }
 
-  /**
-   * FR-DRAG-018: Escape cancels a drag in progress, as it cancels the
-   * browser's native drag. The drag ends without a drop, so nothing moves;
-   * the pointer still held is ignored until it lifts, and the key goes no
-   * further, so it does not also close or undo something else.
-   */
   const onKeyDown = (event: KeyboardEvent): void => {
     if (!active || event.key !== 'Escape') return
     event.preventDefault()
@@ -407,8 +369,6 @@ export function installTouchDrag(): () => void {
   }
 
   const onNativeDragStart = (event: DragEvent): void => {
-    // Some mobile browsers also start a native long-press drag. Keep the
-    // synthetic gesture authoritative so handlers do not run twice.
     if ((!active && !candidate) || !event.isTrusted) return
     event.preventDefault()
     event.stopPropagation()
@@ -420,10 +380,7 @@ export function installTouchDrag(): () => void {
     suppressedClick = null
     if (Date.now() >= suppressed.until) return
     const target = event.target
-    if (
-      target instanceof Node &&
-      suppressed.target.contains(target)
-    ) {
+    if (target instanceof Node && suppressed.target.contains(target)) {
       event.preventDefault()
       event.stopPropagation()
     }

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { type AutomationHandle, type PageVariable, variableDescription, variableKey } from './automations'
+import {
+  type AutomationHandle,
+  type PageVariable,
+  variableDescription,
+  variableKey,
+} from './automations'
 import {
   nodeLook,
   pathTo,
@@ -10,13 +15,6 @@ import {
   type ValueNode,
   valueTree,
 } from './valueTree'
-
-/*
- * FR-AUTO-051, FR-AUTO-080, FR-AUTO-093, FR-AUTO-095, FR-AUTO-096: the
- * page's values as a tree under "This page", each node that holds more
- * above what it holds, with its type and what it holds now; a search keeps
- * each match's holders expanded; a variable's node is found to focus it.
- */
 
 function placed(
   handle: AutomationHandle,
@@ -36,13 +34,23 @@ function placed(
 }
 
 const status = placed(
-  { kind: 'property', name: 'Status', type: 'string', source: { kind: 'property', label: 'Status' } },
+  {
+    kind: 'property',
+    name: 'Status',
+    type: 'string',
+    source: { kind: 'property', label: 'Status' },
+  },
   ['Properties'],
   'Status',
   { value: 'Draft' },
 )
 const meta = placed(
-  { kind: 'property', name: 'Meta', type: 'dict', source: { kind: 'property', label: 'Meta' } },
+  {
+    kind: 'property',
+    name: 'Meta',
+    type: 'dict',
+    source: { kind: 'property', label: 'Meta' },
+  },
   ['Properties'],
   'Meta',
 )
@@ -63,7 +71,10 @@ const tasks = placed(
     kind: 'list',
     block: 'b1',
     in_page: true,
-    fields: { checked: { name: 'checked', type: 'boolean' }, label: { name: 'label', type: 'string' } },
+    fields: {
+      checked: { name: 'checked', type: 'boolean' },
+      label: { name: 'label', type: 'string' },
+    },
     source: { kind: 'checklist', label: 'Tasks', block: 'b1' },
   },
   [],
@@ -121,7 +132,6 @@ const cell = placed(
 
 const all = [status, meta, stage, tasks, entry, checked, label, cell]
 
-/** The labels of a node's children, each with those of its own. */
 function outline(node: ValueNode): unknown {
   return node.children.map((child) =>
     child.children.length > 0 ? [child.label, outline(child)] : child.label,
@@ -139,9 +149,8 @@ function allIds(node: ValueNode): string[] {
   return [node.id, ...node.children.flatMap(allIds)]
 }
 
-describe('the picker\'s tree of the page\'s values', () => {
-  // FR-AUTO-051, FR-AUTO-080
-  it('holds the page\'s values under This page, each step above what it holds', () => {
+describe("the picker's tree of the page's values", () => {
+  it("holds the page's values under This page, each step above what it holds", () => {
     const root = valueTree(all)
     expect(root).toMatchObject({ id: ROOT_ID, label: 'This page' })
     expect(outline(root)).toEqual([
@@ -149,25 +158,24 @@ describe('the picker\'s tree of the page\'s values', () => {
       ['Checklist: Tasks', [['Entry 1', ['checked', 'label']]]],
       ['Table: Plan', [['Row 1', ['Owner']]]],
     ])
-    // A value that holds more is picked itself or expanded: one node.
     expect(find(root, 'Checklist: Tasks').variable).toBe(tasks)
     expect(find(root, 'Meta').variable).toBe(meta)
     expect(find(root, 'Entry 1').variable).toBe(entry)
-    // A step that only holds values is no value.
     expect(find(root, 'Properties').variable).toBeUndefined()
     expect(find(root, 'Table: Plan').variable).toBeUndefined()
-    // Every id is its own.
     const ids = allIds(root)
     expect(new Set(ids).size).toBe(ids.length)
   })
-
-  // FR-AUTO-093
   it('gives each node its type in words and what it holds now', () => {
     const root = valueTree(all)
-    expect(find(root, 'Checklist: Tasks').type).toBe('[]{ checked: boolean, label: text }')
+    expect(find(root, 'Checklist: Tasks').type).toBe(
+      '[]{ checked: boolean, label: text }',
+    )
     expect(find(root, 'Status')).toMatchObject({ type: 'text', value: 'Draft' })
-    expect(find(root, 'checked')).toMatchObject({ type: 'boolean', value: 'true' })
-    // A row or an entry is told apart by a look at it; a step by its count.
+    expect(find(root, 'checked')).toMatchObject({
+      type: 'boolean',
+      value: 'true',
+    })
     expect(find(root, 'Entry 1').hint).toBe('Write spec')
     expect(find(root, 'Entry 1').value).toBeUndefined()
     expect(find(root, 'Row 1').hint).toBe('Launch')
@@ -179,7 +187,13 @@ describe('the picker\'s tree of the page\'s values', () => {
 
   it('keeps two values of one name apart', () => {
     const twin = placed(
-      { kind: 'property', name: 'Owner', document: 'r9', type: 'string', source: { kind: 'cell', label: 'Plan › Row 1 › Owner' } },
+      {
+        kind: 'property',
+        name: 'Owner',
+        document: 'r9',
+        type: 'string',
+        source: { kind: 'cell', label: 'Plan › Row 1 › Owner' },
+      },
       ['Table: Plan', 'Row 1'],
       'Owner',
     )
@@ -187,20 +201,23 @@ describe('the picker\'s tree of the page\'s values', () => {
     expect(row.children.map((child) => child.variable)).toEqual([cell, twin])
     expect(row.children[0].id).not.toBe(row.children[1].id)
   })
-
-  // FR-AUTO-090: views are never among the page's values, so never here.
   it('shows only what the page offers', () => {
     const root = valueTree([status])
     expect(outline(root)).toEqual([['Properties', ['Status']]])
     expect(valueTree([]).children).toEqual([])
   })
-
-  // FR-AUTO-094
   it('lists the nodes shown, each with its place among those beside it', () => {
     const root = valueTree(all)
     const properties = find(root, 'Properties').id
     const shown = shownNodes(root, new Set([ROOT_ID, properties]))
-    expect(shown.map(({ node, level, posinset, setsize }) => [node.label, level, posinset, setsize])).toEqual([
+    expect(
+      shown.map(({ node, level, posinset, setsize }) => [
+        node.label,
+        level,
+        posinset,
+        setsize,
+      ]),
+    ).toEqual([
       ['This page', 1, 1, 1],
       ['Properties', 2, 1, 3],
       ['Status', 3, 1, 2],
@@ -210,49 +227,52 @@ describe('the picker\'s tree of the page\'s values', () => {
     ])
     expect(shown[2].parent).toBe(properties)
     expect(shown[0].parent).toBeNull()
-    // Collapsed, nothing below it shows.
-    expect(shownNodes(root, new Set()).map((entry) => entry.node.label)).toEqual(['This page'])
-    // Type-ahead goes to the next name that starts so, then round again.
+    expect(
+      shownNodes(root, new Set()).map((entry) => entry.node.label),
+    ).toEqual(['This page'])
     expect(typeAhead(shown, 0, 'm')).toBe(3)
     expect(typeAhead(shown, 3, 'm')).toBe(3)
     expect(typeAhead(shown, 3, 's')).toBe(2)
     expect(typeAhead(shown, 2, 'st')).toBe(2)
     expect(typeAhead(shown, 0, 'z')).toBeNull()
   })
-
-  // FR-AUTO-095
   it('searches the whole tree, keeping each match where it lies', () => {
     const root = valueTree(all)
     const found = searchTree(root, 'write')
-    // The entry matches by its look; what holds it is expanded.
-    expect(outline(found.root)).toEqual([['Checklist: Tasks', [['Entry 1', ['checked', 'label']]]]])
+    expect(outline(found.root)).toEqual([
+      ['Checklist: Tasks', [['Entry 1', ['checked', 'label']]]],
+    ])
     expect(found.first).toBe(find(root, 'Entry 1').id)
-    expect([...found.expanded].sort()).toEqual([ROOT_ID, find(root, 'Checklist: Tasks').id].sort())
-    // A match keeps what lies in it, collapsed; a holder only the match.
+    expect([...found.expanded].sort()).toEqual(
+      [ROOT_ID, find(root, 'Checklist: Tasks').id].sort(),
+    )
     const stageFound = searchTree(root, 'stage')
-    expect(outline(stageFound.root)).toEqual([['Properties', [['Meta', ['stage']]]]])
+    expect(outline(stageFound.root)).toEqual([
+      ['Properties', [['Meta', ['stage']]]],
+    ])
     expect(stageFound.expanded.has(find(root, 'Meta').id)).toBe(true)
-    // By its description too.
     expect(searchTree(root, 'table cell').first).toBe(find(root, 'Owner').id)
-    expect(searchTree(root, 'nothing like it')).toMatchObject({ first: null, root: { children: [] } })
-    // The tree searched is left as it was.
+    expect(searchTree(root, 'nothing like it')).toMatchObject({
+      first: null,
+      root: { children: [] },
+    })
     expect(outline(root)).toEqual(outline(valueTree(all)))
   })
-
-  // FR-AUTO-096
-  it('finds the path to a variable\'s node', () => {
+  it("finds the path to a variable's node", () => {
     const root = valueTree(all)
-    const byKey = (key: string) => (node: ValueNode) => node.variable?.key === key
-    expect(pathTo(root, byKey(checked.key))?.map((node) => node.label)).toEqual([
+    const byKey = (key: string) => (node: ValueNode) =>
+      node.variable?.key === key
+    expect(pathTo(root, byKey(checked.key))?.map((node) => node.label)).toEqual(
+      ['This page', 'Checklist: Tasks', 'Entry 1', 'checked'],
+    )
+    expect(pathTo(root, byKey(tasks.key))?.map((node) => node.label)).toEqual([
       'This page',
       'Checklist: Tasks',
-      'Entry 1',
-      'checked',
     ])
-    expect(pathTo(root, byKey(tasks.key))?.map((node) => node.label)).toEqual(['This page', 'Checklist: Tasks'])
     expect(pathTo(root, byKey('no such value'))).toBeNull()
-    // By its id: the node a search left in focus, from the whole tree.
     const properties = find(root, 'Properties')
-    expect(pathTo(root, (node) => node.id === properties.id)?.at(-1)).toBe(properties)
+    expect(pathTo(root, (node) => node.id === properties.id)?.at(-1)).toBe(
+      properties,
+    )
   })
 })

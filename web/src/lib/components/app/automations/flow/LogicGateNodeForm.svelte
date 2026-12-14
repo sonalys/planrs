@@ -1,9 +1,3 @@
-<!--
-  @component
-  Compact `LogicGateNode` (`AND` / `OR` / `NOT`) Inspector form (`FR-AUTO-229`,
-  `FR-AUTO-234`, `FR-AUTO-250`): 1-click operator switcher, connected inputs
-  list with Disconnect, and "+ Add new condition" action.
--->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
   import type { ExpressionValues } from '@/lib/models/automations/expressionValues'

@@ -5,12 +5,6 @@ import { newColumnId, newRowId } from '@/lib/models/ids'
 import { requestColumnWidthReset } from '@/lib/table/columnResize.svelte'
 import type { TableSectionConfig } from '@/lib/models/types'
 
-/*
- * Requirements: a table with more columns than fit keeps every column and its
- * row tools usable. The table scrolls sideways inside its block instead of
- * squeezing columns until words break and the tools column disappears.
- */
-
 function wideConfig(columns: number): TableSectionConfig {
   return {
     columns: Array.from({ length: columns }, (_, index) => ({
@@ -54,9 +48,9 @@ function renderTable(
 }
 
 function headerWidths(host: HTMLElement): number[] {
-  return [...host.querySelectorAll<HTMLElement>('thead th[data-column-id]')].map(
-    (header) => header.getBoundingClientRect().width,
-  )
+  return [
+    ...host.querySelectorAll<HTMLElement>('thead th[data-column-id]'),
+  ].map((header) => header.getBoundingClientRect().width)
 }
 
 function resizer(host: HTMLElement, name: string): HTMLElement {
@@ -67,7 +61,6 @@ function resizer(host: HTMLElement, name: string): HTMLElement {
   return handle
 }
 
-/** Drag a column's edge the way a mouse does: press, move, release. */
 function dragEdge(handle: HTMLElement, distance: number): void {
   const rect = handle.getBoundingClientRect()
   const x = rect.left + rect.width / 2
@@ -98,8 +91,6 @@ describe('TableBlock column widths', () => {
   afterEach(() => {
     host.remove()
   })
-
-  // FR-TABLE-041
   it('widens the dragged column and leaves the others as they were', async () => {
     renderTable(host, wideConfig(4), 'table-a')
     await waitFor(() => expect(headerWidths(host)).toHaveLength(4))
@@ -112,11 +103,11 @@ describe('TableBlock column widths', () => {
     )
     const after = headerWidths(host)
     for (const index of [0, 2, 3]) {
-      expect(Math.abs((after[index] ?? 0) - (before[index] ?? 0))).toBeLessThan(3)
+      expect(Math.abs((after[index] ?? 0) - (before[index] ?? 0))).toBeLessThan(
+        3,
+      )
     }
   })
-
-  // FR-TABLE-041
   it('narrows a column below its content, down to the limit', async () => {
     renderTable(host, wideConfig(4), 'table-a')
     await waitFor(() => expect(headerWidths(host)).toHaveLength(4))
@@ -126,8 +117,6 @@ describe('TableBlock column widths', () => {
     await waitFor(() => expect(headerWidths(host)[0]).toBeLessThan(86))
     expect(headerWidths(host)[0]).toBeGreaterThanOrEqual(79)
   })
-
-  // FR-TABLE-042
   it('applies the remembered widths when the same table is shown again', async () => {
     const config = wideConfig(3)
     const first = renderTable(host, config, 'table-a')
@@ -141,11 +130,11 @@ describe('TableBlock column widths', () => {
     await waitFor(() => expect(headerWidths(host)).toHaveLength(3))
     const again = headerWidths(host)
     for (const index of [0, 1, 2]) {
-      expect(Math.abs((again[index] ?? 0) - (resized[index] ?? 0))).toBeLessThan(3)
+      expect(
+        Math.abs((again[index] ?? 0) - (resized[index] ?? 0)),
+      ).toBeLessThan(3)
     }
   })
-
-  // FR-TABLE-042
   it('keeps the widths of one table apart from another', async () => {
     const config = wideConfig(3)
     const first = renderTable(host, config, 'table-a')
@@ -157,19 +146,15 @@ describe('TableBlock column widths', () => {
 
     renderTable(host, config, 'table-b')
     await waitFor(() => expect(headerWidths(host)).toHaveLength(3))
-    expect(Math.abs((headerWidths(host)[0] ?? 0) - (natural[0] ?? 0))).toBeLessThan(
-      3,
-    )
+    expect(
+      Math.abs((headerWidths(host)[0] ?? 0) - (natural[0] ?? 0)),
+    ).toBeLessThan(3)
   })
-
-  // FR-TABLE-043
   it('lets a column size itself again after a double click on its edge', async () => {
     renderTable(host, wideConfig(3), 'table-a')
     await waitFor(() => expect(headerWidths(host)).toHaveLength(3))
     dragEdge(resizer(host, 'Column 1'), -200)
     await waitFor(() => expect(headerWidths(host)[0]).toBeLessThan(110))
-
-    // A double click is two presses that go nowhere, then the double click.
     const handle = resizer(host, 'Column 1')
     for (let press = 0; press < 2; press += 1) {
       handle.dispatchEvent(
@@ -180,16 +165,12 @@ describe('TableBlock column widths', () => {
       )
     }
     handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
-
-    // Without a width of its own the column takes the room the others leave.
     await waitFor(() => expect(headerWidths(host)[0]).toBeGreaterThan(200))
     const stored = JSON.parse(
       localStorage.getItem('planrs:offline:tableColumnWidths:table-a') ?? '{}',
     ) as Record<string, number>
     expect(Object.keys(stored)).toHaveLength(2)
   })
-
-  // FR-TABLE-043, FR-TABLE-056
   it('forgets one width, then all of them, when a control in the block asks', async () => {
     renderTable(host, wideConfig(3), 'table-a')
     await waitFor(() => expect(headerWidths(host)).toHaveLength(3))
@@ -215,8 +196,6 @@ describe('TableBlock column widths', () => {
     await waitFor(() => expect(localStorage.length).toBe(0))
     expect(host.querySelector('table')).not.toHaveClass('fixed-columns')
   })
-
-  // FR-TABLE-048
   it('changes nothing when an edge is pressed without being dragged', async () => {
     renderTable(host, wideConfig(3), 'table-a')
     await waitFor(() => expect(headerWidths(host)).toHaveLength(3))
@@ -239,8 +218,6 @@ describe('TableBlock column widths', () => {
     expect(localStorage.length).toBe(0)
     expect(table).not.toHaveClass('fixed-columns')
   })
-
-  // FR-TABLE-045
   it('ends the drag when its column is removed under the pointer', async () => {
     const config = wideConfig(3)
     const view = renderTable(host, config, 'table-a')
@@ -252,15 +229,13 @@ describe('TableBlock column widths', () => {
     const wrap = host.querySelector('.data-table-wrap')
     await waitFor(() => expect(wrap).toHaveClass('resizing'))
 
-    await view.rerender({ config: { ...config, columns: config.columns.slice(0, 2) } })
+    await view.rerender({
+      config: { ...config, columns: config.columns.slice(0, 2) },
+    })
 
     await waitFor(() => expect(wrap).not.toHaveClass('resizing'))
   })
-
-  // FR-TABLE-044
   it('resizes from the keyboard with Alt, Shift, and an arrow', async () => {
-    // A table block lives inside the page editor: an editable root with the
-    // block itself marked as not editable.
     const editor = document.createElement('div')
     editor.contentEditable = 'true'
     const block = document.createElement('div')
@@ -292,12 +267,8 @@ describe('TableBlock column widths', () => {
     expect(host.querySelector('[role="status"]')?.textContent).toMatch(
       /^Column 2: \d+ pixels wide$/,
     )
-
-    // Without Shift the keys keep their meaning: they move the column.
     expect(press('ArrowRight', false)).toBe(true)
     expect(localStorage.length).toBe(1)
-
-    // FR-TABLE-043: Home forgets that column's width.
     expect(press('Home', true)).toBe(false)
     await waitFor(() =>
       expect(host.querySelector('[role="status"]')).toHaveTextContent(
@@ -308,8 +279,6 @@ describe('TableBlock column widths', () => {
       localStorage.getItem('planrs:offline:tableColumnWidths:table-a') ?? '{}',
     ) as Record<string, number>
     expect(Object.keys(stored)).toHaveLength(2)
-
-    // In a text field the keys select by word and resize nothing.
     const field = document.createElement('input')
     header?.append(field)
     const typed = new KeyboardEvent('keydown', {
@@ -323,8 +292,6 @@ describe('TableBlock column widths', () => {
     expect(typed.defaultPrevented).toBe(false)
     editor.remove()
   })
-
-  // FR-TABLE-045
   it('does not start a column drag while an edge is dragged', async () => {
     let drags = 0
     const noop = () => {}
@@ -382,8 +349,6 @@ describe('TableBlock column widths', () => {
     )
     expect(drags).toBe(1)
   })
-
-  // FR-TABLE-041
   it('offers the resize edge to a reader as well', async () => {
     renderTable(host, wideConfig(2), 'table-a', false)
     await waitFor(() => expect(headerWidths(host)).toHaveLength(2))
@@ -398,7 +363,6 @@ describe('TableBlock column widths', () => {
 })
 
 describe('TableBlock layout', () => {
-  // FR-TABLE-026
   it('scrolls sideways and keeps the tools column when columns do not fit', async () => {
     const host = document.createElement('div')
     host.style.width = '480px'
@@ -440,10 +404,7 @@ describe('TableBlock layout', () => {
     expect(getComputedStyle(wrap).overflowX).toBe('auto')
     host.remove()
   })
-
-  // FR-TABLE-085, FR-TABLE-086
   it('spans the page column and hangs the row grip in the margin past it', async () => {
-    // A page column 600px wide with the page's own right margin beside it.
     const margin = 40
     const host = document.createElement('div')
     host.style.width = `${600 + margin}px`
@@ -479,7 +440,6 @@ describe('TableBlock layout', () => {
       if (!element) throw new Error('table missing')
       return element
     })
-    // The grip the page renders in the row tools cell.
     const tools = host.querySelector<HTMLElement>('td.table-tools-cell')
     if (!tools) throw new Error('row tools missing')
     const grip = document.createElement('button')
@@ -491,10 +451,6 @@ describe('TableBlock layout', () => {
     const box = table.getBoundingClientRect()
     expect(box.left).toBeCloseTo(column.left, 0)
     expect(box.right).toBeCloseTo(columnRight, 0)
-
-    // The checked-in suite runs as a touch device, which drags rows by
-    // holding them and shows no grip; a desktop run (a throwaway config, see
-    // docs/agents/frontend-browser-testing.md) measures the grip.
     const handle = grip.getBoundingClientRect()
     if (matchMedia('(hover: none), (pointer: coarse)').matches) {
       expect(handle.width).toBe(0)
@@ -506,14 +462,10 @@ describe('TableBlock layout', () => {
 
     const addRow = host.querySelector<HTMLElement>('.table-add-row')
     expect(addRow?.getBoundingClientRect().width).toBeCloseTo(box.width, 0)
-
-    // Columns that fit leave nothing to scroll sideways.
     const wrap = host.querySelector<HTMLElement>('.data-table-wrap')
     expect(wrap && wrap.scrollWidth <= wrap.clientWidth).toBe(true)
     host.remove()
   })
-
-  // FR-TABLE-097
   it('aligns a wide overflowing table flush with Add row and shows scroll edge indicators', async () => {
     const host = document.createElement('div')
     host.style.width = '480px'
@@ -557,14 +509,10 @@ describe('TableBlock layout', () => {
     expect(shell.classList.contains('can-scroll-left')).toBe(false)
     expect(wrap.getAttribute('role')).toBe('region')
     expect(wrap.getAttribute('tabindex')).toBe('0')
-
-    // Flush right-edge alignment with `+ Add row` (no 26px overhang).
     expect(wrap.getBoundingClientRect().right).toBeCloseTo(
       addRow.getBoundingClientRect().right,
       0,
     )
-
-    // Scrolling right reveals the left edge indicator too.
     wrap.scrollLeft = 80
     wrap.dispatchEvent(new Event('scroll'))
     await waitFor(() => {
@@ -573,8 +521,6 @@ describe('TableBlock layout', () => {
 
     host.remove()
   })
-
-  // FR-TABLE-099
   it('defers rendering only for rows past row 30 while keeping focus, editing, keyboard reachability, and fallback intact', async () => {
     const host = document.createElement('div')
     host.style.boxSizing = 'border-box'
@@ -582,7 +528,10 @@ describe('TableBlock layout', () => {
     host.style.paddingRight = '40px'
     document.body.append(host)
     const noop = () => {}
-    const rows = Array.from({ length: 40 }, () => ({ id: newRowId(), cells: {} }))
+    const rows = Array.from({ length: 40 }, () => ({
+      id: newRowId(),
+      cells: {},
+    }))
     const config: TableSectionConfig = {
       columns: [
         { id: newColumnId(), name: 'Name', type: 'string' },
@@ -615,25 +564,21 @@ describe('TableBlock layout', () => {
       { baseElement: host },
     )
 
-    const bodyRows = [...host.querySelectorAll<HTMLTableRowElement>('tbody > tr')]
+    const bodyRows = [
+      ...host.querySelectorAll<HTMLTableRowElement>('tbody > tr'),
+    ]
     expect(bodyRows).toHaveLength(40)
-
-    // First 30 rows stay completely untouched above the initial fold.
     for (let index = 0; index < 30; index += 1) {
       expect(
         getComputedStyle(bodyRows[index] as HTMLTableRowElement)
           .contentVisibility,
       ).toBe('visible')
     }
-
-    // Rows past row 30 use content-visibility: auto paired with intrinsic block size.
     const row31 = bodyRows[30] as HTMLTableRowElement
     const row35 = bodyRows[34] as HTMLTableRowElement
     expect(getComputedStyle(row31).contentVisibility).toBe('auto')
     expect(getComputedStyle(row31).containIntrinsicBlockSize).toBe('auto 34px')
     expect(getComputedStyle(row35).contentVisibility).toBe('auto')
-
-    // Sequential keyboard reachability across the row-30/31 boundary and into row 35.
     const attachCell = (row: HTMLTableRowElement) => {
       const td = row.querySelector<HTMLElement>('td:not(.table-tools-cell)')
       if (!td) throw new Error('missing table cell td')
@@ -653,18 +598,12 @@ describe('TableBlock layout', () => {
     cell31.focus()
     expect(document.activeElement).toBe(cell31)
     expect(getComputedStyle(row31).contentVisibility).toBe('visible')
-
-    // Editing a cell in a far-below-the-fold row keeps it rendered immediately.
     cell31.blur()
     expect(getComputedStyle(row31).contentVisibility).toBe('auto')
     cell35.classList.add('is-editing')
     expect(getComputedStyle(row35).contentVisibility).toBe('visible')
     cell35.classList.remove('is-editing')
     expect(getComputedStyle(row35).contentVisibility).toBe('auto')
-
-    // Verify a row-35 outside drag handle remains unclipped in Chromium when
-    // scrolled into view on a desktop-style gutter (the browser test runner
-    // emulates coarse touch, so give the wrapper explicit gutter room).
     const wrapEl = host.querySelector<HTMLElement>('.data-table-wrap')
     if (!wrapEl) throw new Error('missing table wrap')
     wrapEl.style.width = 'calc(100% + 27px)'
@@ -685,8 +624,6 @@ describe('TableBlock layout', () => {
         gripRect.top + gripRect.height / 2,
       ),
     ).toBe(grip35)
-
-    // Verify the @supports not (content-visibility: auto) fallback rule exists.
     const fallbackRule = [...document.styleSheets]
       .flatMap((sheet) => [...sheet.cssRules])
       .filter(

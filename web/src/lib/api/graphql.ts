@@ -2,11 +2,9 @@ import { ApiError, httpErrorMessage, UnexpectedResponseError } from './errors'
 import { userId } from '@/lib/models/ids'
 import type { MemberProfile, WhoAmI } from '@/lib/models/types'
 
-/** Thin client for the single server GraphQL endpoint. The WS remains the
- * real-time transport; everything transactional goes through here. */
 interface GraphqlError {
   message: string
-  /** DR-0051: `code` tells a refusal from a server that failed to store. */
+
   extensions?: {
     code?: unknown
     problems?: unknown
@@ -72,13 +70,11 @@ export async function graphqlRequest<T>(
       }
     }
   } else {
-    body = (await response.json().catch(() => null)) as
-      | GraphqlResponse<T>
-      | null
+    body = (await response
+      .json()
+      .catch(() => null)) as GraphqlResponse<T> | null
   }
   if (!response.ok || (body?.errors && body.errors.length > 0)) {
-    // A failure to store anything is the answer that matters: the request
-    // may be sent again (FR-SYNC-038).
     const codes = (body?.errors ?? []).map((error) => error.extensions?.code)
     const code = codes.includes('INTERNAL') ? 'INTERNAL' : codes[0]
     const problems = extractProblems(body?.errors)
@@ -96,7 +92,6 @@ export async function graphqlRequest<T>(
   return body.data
 }
 
-/** A member's name and picture as GraphQL returns them (FR-OIDC-052). */
 interface GraphqlProfile {
   firstName?: string | null
   lastName?: string | null
@@ -115,7 +110,9 @@ function memberProfile(user: GraphqlProfile): MemberProfile {
 
 export async function graphqlMe(): Promise<WhoAmI | null> {
   const data = await graphqlRequest<{
-    me: ({ id: string; username: string; groups: string[] } & GraphqlProfile) | null
+    me:
+      | ({ id: string; username: string; groups: string[] } & GraphqlProfile)
+      | null
   }>(`query Me { me { id username groups ${PROFILE_FIELDS} } }`)
   return data.me
     ? {

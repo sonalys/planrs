@@ -1,8 +1,3 @@
-<!--
-  @component
-  Shared Undo / Redo control group reused across the diagram canvas
-  (`FR-CANVAS-233`) and the visual automation flow editor (`FR-AUTO-292`).
--->
 <script lang="ts">
   import Icon from './Icon.svelte'
 
@@ -41,10 +36,8 @@
   const mac = $derived(isMacPlatform ?? detectMacPlatform())
 </script>
 
-<!-- FR-CANVAS-243, FR-AUTO-297: hide Undo/Redo controls while both stacks are empty. -->
 {#if canUndo || canRedo}
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-  <div
+    <div
     class={`history-controls ${variant === 'island' ? 'is-island' : 'is-inline'} ${className}`.trim()}
     role="group"
     aria-label="History"

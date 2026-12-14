@@ -1,13 +1,3 @@
-<!--
-  @component
-  First-class `ValueSourceNode` Inspector form (DR-0077, FR-AUTO-229, FR-AUTO-233,
-  FR-AUTO-234, FR-AUTO-238, FR-AUTO-294):
-  - Fixed per-card kind (Page/Context reference, Constant literal, Object,
-    Text Template, or Clear `()`) — create a new card from the toolbar to use
-    a different value kind.
-  - Write-gate inputs (`Set`, `Add item`) are strictly wired via visible canvas
-    blocks (`WiredPortField`).
--->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
   import { pageBlock } from '@/lib/app/automations/automationValues'

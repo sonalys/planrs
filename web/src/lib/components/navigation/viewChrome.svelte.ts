@@ -1,23 +1,14 @@
 import { getContext, setContext, untrack, type Snippet } from 'svelte'
 
-/**
- * Shared shell chrome and scoped back-button host contexts (DR-0109,
- * FR-NAV-024, FR-NAV-025). Pure Svelte 5 state with zero `@/lib/app/` imports
- * so both app-shell views (`components/app/*`) and pure domain views
- * (`FolderView`, `UserProfile`) can contribute topbar slots and back actions
- * cleanly under DR-0083.
- */
-
 export interface ViewBackAction {
-  /** Visible button text; defaults to `'Back'`. */
   label?: string
-  /** Optional contextual accessible name (should contain `label`, WCAG 2.5.3). */
+
   ariaLabel?: string
-  /** Tooltip describing the parent destination (`title` attribute). */
+
   title: string
-  /** Handler invoked when Back is clicked or unwound via Escape. */
+
   action: () => void
-  /** When true, shell-level Escape unwinds this back step. */
+
   escape?: boolean
 }
 
@@ -35,12 +26,10 @@ export class ViewChrome {
   private presenceEntries = $state.raw<readonly SnippetEntry[]>([])
   private escapeEntries = $state.raw<readonly ViewBackEntry[]>([])
 
-  /** Active right-side topbar actions snippet contributed by the mounted view. */
   get topbarActions(): Snippet | null {
     return this.actionEntries.at(-1)?.snippet ?? null
   }
 
-  /** Active collaborator presence snippet contributed by the mounted view. */
   get topbarPresence(): Snippet | null {
     return this.presenceEntries.at(-1)?.snippet ?? null
   }
@@ -100,7 +89,6 @@ export class ViewChrome {
     }
   }
 
-  /** Invokes the topmost Escape-enabled back step. Returns true if handled. */
   handleEscape(): boolean {
     const top = untrack(() => this.escapeEntries.at(-1) ?? null)
     if (!top) return false
@@ -112,7 +100,6 @@ export class ViewChrome {
 export class ViewBackHost {
   private overrides = $state.raw<readonly ViewBackEntry[]>([])
 
-  /** Topmost back override registered by a nested sub-view, if any. */
   get activeOverride(): ViewBackEntry | null {
     return this.overrides.at(-1) ?? null
   }

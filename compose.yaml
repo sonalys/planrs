@@ -5,30 +5,17 @@ services:
       context: .
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-planrs}:${POSTGRES_PASSWORD:-planrs_dev}@postgres:5432/${POSTGRES_DB:-planrs}
-      # WebAssembly plugins (DR-0072): set PLANRS_PLUGINS=on in .env to let an
-      # administrator install them from signed indexes (README → Plugins).
       PLANRS_PLUGINS: ${PLANRS_PLUGINS:-off}
-      # Encrypts plugin secrets (API keys); `openssl rand -hex 32`, kept in
-      # .env and backed up with the database.
       PLANRS_SECRET_KEY: ${PLANRS_SECRET_KEY:-}
-      # Development only: also read `file:` indexes, such as plugins/index/.
       PLANRS_PLUGIN_FILE_INDEXES: ${PLANRS_PLUGIN_FILE_INDEXES:-off}
-      # Uncomment to export OpenTelemetry traces and logs through Grafana Alloy.
-      # The app must share a Docker network with Alloy, and Alloy must expose
-      # an OTLP/gRPC receiver on 4317.
-      # OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4317
-      # OTEL_SERVICE_NAME: planrs
     ports:
       - "${APP_PORT:-3000}:3000"
     volumes:
-      # Uploaded file bytes; their metadata is in Postgres, so keep both.
       - blob_data:/app/data/blobs
     depends_on:
       postgres:
         condition: service_started
     restart: unless-stopped
-    # Room to finish requests and write back cached documents on shutdown
-    # (NFR-RELIABILITY-011, up to 30 seconds); Docker's default is 10.
     stop_grace_period: 45s
 
   postgres:

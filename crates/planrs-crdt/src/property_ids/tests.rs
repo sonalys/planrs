@@ -1,8 +1,3 @@
-//! Properties by id (DR-0068 (l)): the derived id against its frozen
-//! vectors, the trim, the layout of each write, the tolerant reader, the
-//! projection's order, conflicts in a fixed client order, and the cost of
-//! reading.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -14,8 +9,6 @@ use yrs::{
 };
 
 const PAGE: &str = "01a24223-0aeb-76e9-8b37-c011d5f64fcc";
-
-/// What the by-id listing reads, by id.
 fn listed(document: &CrdtDocument) -> Vec<PropertyById> {
     let mut listed = document.properties_by_id().unwrap();
     listed.sort_by(|left, right| left.id.cmp(&right.id));
@@ -43,8 +36,6 @@ fn stored_value(document: &CrdtDocument, id: &str) -> Option<Value> {
         .get(&txn, id)
         .map(|value| any_to_json(value.to_json(&txn)).unwrap())
 }
-
-/// Writes a names entry as another writer could, whatever it holds.
 fn write_names_entry(document: &CrdtDocument, id: &str, entry: Any) {
     document
         .property_names
@@ -77,9 +68,6 @@ fn sync(left: &mut CrdtDocument, right: &mut CrdtDocument) {
     left.apply_update(&right_state).unwrap();
     right.apply_update(&left_state).unwrap();
 }
-
-/// The update `edit` makes on `document`, and how many transactions it
-/// took.
 fn update_of(
     document: &mut CrdtDocument,
     edit: impl FnOnce(&mut CrdtDocument) -> Result<(), CrdtError>,
@@ -93,8 +81,6 @@ fn update_of(
         .map_or(0, UpdateRecorder::len);
     (document.take_recorded_update().unwrap(), transactions)
 }
-
-// FR-COLLAB-066
 #[test]
 fn derived_ids_match_the_frozen_vectors() {
     assert_eq!(
@@ -105,7 +91,6 @@ fn derived_ids_match_the_frozen_vectors() {
         PROPERTY_ID_NAMESPACE.to_string(),
         "3bc97b97-d2d8-5c47-b0c6-48f98cb33459"
     );
-    // Computed with Python's `uuid.uuid5(namespace, page + "\0" + name)`.
     for (page, name, id) in [
         (PAGE, "Status", "5245e52b-9e8c-5081-bc02-be34e58ea3c0"),
         (PAGE, "Due date", "e6933238-0b56-5552-8a95-f00e2601b76f"),
@@ -118,7 +103,6 @@ fn derived_ids_match_the_frozen_vectors() {
         assert_eq!(derived_property_id(page, name).unwrap(), id, "{name}");
         assert!(is_property_id(id));
     }
-    // The page id in any case, the name trimmed.
     assert_eq!(
         derived_property_id(&PAGE.to_uppercase(), "\u{FEFF} Status\u{0085}").unwrap(),
         "5245e52b-9e8c-5081-bc02-be34e58ea3c0"
@@ -135,8 +119,6 @@ fn derived_ids_match_the_frozen_vectors() {
         ));
     }
 }
-
-// FR-COLLAB-066, FR-PROP-100: one trim for create, rename, and comparison.
 #[test]
 fn a_name_is_trimmed_of_white_space_and_the_byte_order_mark_and_never_normalized() {
     let trimmed: Vec<char> = (0..=u32::from(char::MAX))
@@ -148,9 +130,7 @@ fn a_name_is_trimmed_of_white_space_and_the_byte_order_mark_and_never_normalized
         trim_property_name("\u{0085}\u{FEFF}\u{3000} A  b\t\n"),
         "A  b"
     );
-    // Neither White_Space nor U+FEFF: kept.
     assert_eq!(trim_property_name("\u{200B}A\u{180E}"), "\u{200B}A\u{180E}");
-    // Composed and decomposed é are two names, and two ids.
     assert_ne!(
         derived_property_id(PAGE, "Caf\u{E9}").unwrap(),
         derived_property_id(PAGE, "Cafe\u{301}").unwrap()
@@ -167,8 +147,6 @@ fn a_name_is_trimmed_of_white_space_and_the_byte_order_mark_and_never_normalized
         Err(CrdtError::PropertyNameTaken(_))
     ));
 }
-
-// FR-COLLAB-065, FR-COLLAB-072
 #[test]
 fn a_create_writes_its_names_entry_and_its_value_in_one_update() {
     let mut document = CrdtDocument::new();
@@ -185,7 +163,6 @@ fn a_create_writes_its_names_entry_and_its_value_in_one_update() {
         Some(json!({ "name": "Status", "created": 1_700_000_000_000_i64 }))
     );
     assert_eq!(stored_value(&document, &id), Some(json!("Open")));
-    // The update alone carries the property.
     let mut peer = CrdtDocument::new();
     peer.apply_update(&before).unwrap();
     peer.apply_update(&update).unwrap();
@@ -198,9 +175,7 @@ fn a_create_writes_its_names_entry_and_its_value_in_one_update() {
             value: json!("Open"),
         }
     );
-    // `get_properties` is unchanged: it reads the root as stored.
     assert_eq!(peer.get_properties().unwrap()[&id], json!("Open"));
-    // A clock no JavaScript number holds exactly stores no `created`.
     let other = document
         .create_property(PAGE, "Owner", &json!("x"), -1)
         .unwrap();
@@ -209,8 +184,6 @@ fn a_create_writes_its_names_entry_and_its_value_in_one_update() {
         Some(json!({ "name": "Owner" }))
     );
 }
-
-// FR-PROP-100
 #[test]
 fn a_create_and_a_rename_refuse_an_empty_a_reserved_and_a_shown_name() {
     let mut document = CrdtDocument::new();
@@ -248,7 +221,6 @@ fn a_create_and_a_rename_refuse_an_empty_a_reserved_and_a_shown_name() {
         document.rename_property(&status, " Owner"),
         Err(CrdtError::PropertyNameTaken(_))
     ));
-    // Its own name is no other's, and writes nothing.
     let (update, _) = update_of(&mut document, |document| {
         document.rename_property(&owner, "Owner ")
     });
@@ -274,8 +246,6 @@ fn a_create_and_a_rename_refuse_an_empty_a_reserved_and_a_shown_name() {
 fn is_random_id(id: &str) -> bool {
     is_property_id(id) && Uuid::parse_str(id).unwrap().get_version_num() == 4
 }
-
-// FR-COLLAB-066, FR-PROP-090: a renamed property keeps the derived id taken.
 #[test]
 fn a_create_under_a_renamed_propertys_first_name_makes_another_property() {
     let mut document = CrdtDocument::new();
@@ -301,8 +271,6 @@ fn a_create_under_a_renamed_propertys_first_name_makes_another_property() {
         ("State", &json!("Open"))
     );
 }
-
-// FR-COLLAB-066, FR-PROP-098: the tombstone keeps the derived id taken.
 #[test]
 fn a_create_after_a_removal_makes_a_new_property() {
     let mut document = CrdtDocument::new();
@@ -318,8 +286,6 @@ fn a_create_after_a_removal_makes_a_new_property() {
         names_entry(&document, &removed),
         Some(json!({ "removed": true }))
     );
-    // A write queued for the removed property lands under its id, where it
-    // is never read, never in the new one.
     write_value(&document, &removed, &json!("Late"));
     let listed = listed_one(&document);
     assert_eq!((listed.id, listed.value), (again, json!("New")));
@@ -328,8 +294,6 @@ fn a_create_after_a_removal_makes_a_new_property() {
         serde_json::Map::from_iter([("Status".to_owned(), json!("New"))])
     );
 }
-
-// FR-COLLAB-066: an entry readers skip still takes the id.
 #[test]
 fn a_create_beside_an_entry_readers_skip_draws_a_random_id() {
     let derived = derived_property_id(PAGE, "Status").unwrap();
@@ -339,7 +303,6 @@ fn a_create_beside_an_entry_readers_skip_draws_a_random_id() {
         Any::from(HashMap::from([("name".to_owned(), Any::from("Status"))])),
         Any::from(HashMap::from([("removed".to_owned(), Any::Bool(true))])),
     ] {
-        // No value beside it: it is not read, and the name is not shown.
         let mut document = CrdtDocument::new();
         write_names_entry(&document, &derived, entry.clone());
         assert!(listed(&document).is_empty());
@@ -348,7 +311,6 @@ fn a_create_beside_an_entry_readers_skip_draws_a_random_id() {
             .unwrap();
         assert!(is_random_id(&id), "{entry:?}");
         assert_eq!(listed_one(&document).id, id);
-        // The entry stays as it was.
         let txn = document.doc.transact();
         assert_eq!(
             document.property_names.get(&txn, &derived),
@@ -356,15 +318,12 @@ fn a_create_beside_an_entry_readers_skip_draws_a_random_id() {
         );
     }
 }
-
-// FR-COLLAB-070, FR-PROP-088
 #[test]
 fn a_rename_writes_only_its_names_entry_and_keeps_created() {
     let mut document = CrdtDocument::new();
     let id = document
         .create_property(PAGE, "Status", &json!("Open"), 5)
         .unwrap();
-    // Unknown fields are kept as stored.
     let txn_entry = Any::from(HashMap::from([
         ("name".to_owned(), Any::from("Status")),
         ("created".to_owned(), Any::from(5)),
@@ -393,7 +352,6 @@ fn a_rename_writes_only_its_names_entry_and_keeps_created() {
         (renamed.name.as_str(), renamed.created, renamed.value),
         ("State", Some(5.0), json!("Open"))
     );
-    // A value write never writes the names entry.
     let names_changed = Arc::new(AtomicBool::new(false));
     let observed = names_changed.clone();
     peer.property_names
@@ -406,14 +364,11 @@ fn a_rename_writes_only_its_names_entry_and_keeps_created() {
     peer.apply_update(&update).unwrap();
     assert!(!names_changed.load(Ordering::Relaxed));
     assert_eq!(listed_one(&peer).value, json!("Done"));
-    // An unchanged value writes nothing.
     let (update, _) = update_of(&mut document, |document| {
         document.set_property_value(&id, &json!("Done"))
     });
     assert_eq!(update, EMPTY_UPDATE);
 }
-
-// NFR-RELIABILITY-040
 #[test]
 fn a_rename_update_does_not_grow_with_the_value() {
     let mut document = CrdtDocument::new();
@@ -437,8 +392,6 @@ fn a_rename_update_does_not_grow_with_the_value() {
         small_update.len()
     );
 }
-
-// FR-COLLAB-073, FR-COLLAB-071
 #[test]
 fn a_removal_leaves_a_tombstone_and_deletes_the_value_in_one_update() {
     let mut document = CrdtDocument::new();
@@ -456,8 +409,6 @@ fn a_removal_leaves_a_tombstone_and_deletes_the_value_in_one_update() {
         assert_eq!(stored_value(copy, &id), None);
         assert!(listed(copy).is_empty());
     }
-    // Removed, it takes no rename or value; removing it again writes
-    // nothing.
     assert!(matches!(
         document.rename_property(&id, "State"),
         Err(CrdtError::UnknownProperty(_))
@@ -471,8 +422,6 @@ fn a_removal_leaves_a_tombstone_and_deletes_the_value_in_one_update() {
     });
     assert_eq!(update, EMPTY_UPDATE);
 }
-
-// FR-COLLAB-071, FR-PROP-091, FR-PROP-095, FR-PROP-097
 #[test]
 fn only_a_property_both_roots_hold_under_its_id_is_read() {
     let document = CrdtDocument::new();
@@ -487,7 +436,6 @@ fn only_a_property_both_roots_hold_under_its_id_is_read() {
     write_value(&document, read, &json!("yes"));
     write_names_entry(&document, upper, entry("Upper"));
     write_value(&document, upper, &json!("upper"));
-    // A system key, and a user property stored by its name before.
     write_value(&document, "title", &json!("Page"));
     write_names_entry(&document, "title", entry("Title"));
     write_value(&document, "Status", &json!("by name"));
@@ -501,11 +449,7 @@ fn only_a_property_both_roots_hold_under_its_id_is_read() {
         ])
     );
 }
-
-/// The name and `created` a property reads with; none when not read.
 type Read<'a> = Option<(&'a str, Option<f64>)>;
-
-// FR-COLLAB-067, FR-COLLAB-074
 #[test]
 fn a_names_entry_is_read_tolerantly() {
     let id = "0190a000-0000-7000-8000-000000000001";
@@ -620,15 +564,12 @@ fn a_names_entry_is_read_tolerantly() {
             expected.map(|(name, created)| (name.to_owned(), created)),
             "{entry:?}"
         );
-        // Encoded and read again, as another device reads it.
         assert_eq!(
             copy(&document).properties_by_id().unwrap(),
             document.properties_by_id().unwrap()
         );
     }
 }
-
-// FR-PROP-094
 #[test]
 fn the_projection_maps_a_name_to_its_oldest_property() {
     let ids = [
@@ -644,7 +585,6 @@ fn the_projection_maps_a_name_to_its_oldest_property() {
         }
         Any::from(fields)
     };
-    // (created of each id, the id whose value is projected)
     let cases: [([Option<f64>; 4], usize); 5] = [
         ([Some(20.0), Some(10.0), None, Some(30.0)], 1),
         ([None, None, None, None], 0),
@@ -653,7 +593,6 @@ fn the_projection_maps_a_name_to_its_oldest_property() {
         ([Some(7.0), Some(10.0), Some(7.0), None], 0),
     ];
     for (created, oldest) in cases {
-        // Written in both orders: the answer does not depend on it.
         for reversed in [false, true] {
             let document = CrdtDocument::new();
             let mut order: Vec<usize> = (0..ids.len()).collect();
@@ -673,8 +612,6 @@ fn the_projection_maps_a_name_to_its_oldest_property() {
         }
     }
 }
-
-// FR-PROP-099
 #[test]
 fn a_property_named_like_a_system_key_is_left_out_of_the_projection() {
     let document = CrdtDocument::new();
@@ -688,7 +625,6 @@ fn a_property_named_like_a_system_key_is_left_out_of_the_projection() {
             Any::from(HashMap::from([("name".to_owned(), Any::from(key))])),
         );
         write_value(&document, id, &json!("user"));
-        // Listed by its id, under the name it holds; not projected.
         assert_eq!(listed_one(&document).name, key);
         assert!(document.project_by_name().unwrap().is_empty(), "{key}");
     }
@@ -703,9 +639,6 @@ fn a_property_named_like_a_system_key_is_left_out_of_the_projection() {
         serde_json::Map::from_iter([("title".to_owned(), json!("Page"))])
     );
 }
-
-// FR-PROP-089, FR-COLLAB-066: one id from both devices; the one Yjs orders
-// last (the larger client id) holds the name and the value.
 #[test]
 fn concurrent_creates_of_one_name_merge_in_client_order() {
     let base = CrdtDocument::new();
@@ -727,10 +660,6 @@ fn concurrent_creates_of_one_name_merge_in_client_order() {
         );
     }
 }
-
-/// A page holding "Status", and two devices on it: the one that removes it
-/// with client id `remover`, and the one that renames it and changes its
-/// value with `editor`.
 fn removal_against_rename_and_value(remover: u64, editor: u64) -> [CrdtDocument; 2] {
     let mut base = CrdtDocument::with_client_id(100);
     let id = base
@@ -744,20 +673,12 @@ fn removal_against_rename_and_value(remover: u64, editor: u64) -> [CrdtDocument;
     sync(&mut removing, &mut editing);
     [removing, editing]
 }
-
-// FR-COLLAB-071, FR-COLLAB-073: a removal meeting a rename and a value edit
-// from one device loses when Yjs orders that device's names entry after the
-// tombstone (DR-0068 (l)).
 #[test]
 fn a_removal_meeting_a_rename_and_a_value_edit_from_one_device_follows_client_order() {
-    // The remover ordered last: the tombstone stands, the value alone is
-    // not read.
     for copy in removal_against_rename_and_value(2, 1) {
         assert!(listed(&copy).is_empty());
         assert!(copy.project_by_name().unwrap().is_empty());
     }
-    // The editor ordered last: the property comes back with its name and
-    // value.
     for copy in removal_against_rename_and_value(1, 2) {
         let back = listed_one(&copy);
         assert_eq!((back.name.as_str(), back.value), ("State", json!("Done")));
@@ -778,9 +699,6 @@ impl Rng {
         usize::try_from(self.next() % bound as u64).unwrap()
     }
 }
-
-/// An arbitrary stored value: what another writer could leave in a names
-/// entry or its parts.
 fn random_any(rng: &mut Rng, depth: u32) -> Any {
     const TEXTS: [&str; 8] = [
         "",
@@ -837,9 +755,6 @@ fn random_any(rng: &mut Rng, depth: u32) -> Any {
         ),
     }
 }
-
-/// A shared type under `key` of `root`: a map, a list, or a text, holding
-/// what a names entry or a value could.
 fn insert_shared_type(document: &CrdtDocument, root: &MapRef, key: &str, rng: &mut Rng) {
     let mut txn = document.doc.transact_mut();
     match rng.below(3) {
@@ -861,9 +776,6 @@ fn insert_shared_type(document: &CrdtDocument, root: &MapRef, key: &str, rng: &m
         }
     }
 }
-
-// FR-COLLAB-067, FR-COLLAB-074: whatever the names root holds, reading and
-// writing by id never stop the core.
 #[test]
 fn a_seeded_generator_of_names_entries_never_stops_the_core() {
     let mut rng = Rng(0x5eed_0068_6a02_0001);
@@ -878,8 +790,6 @@ fn a_seeded_generator_of_names_entries_never_stops_the_core() {
             for root in [&document.property_names, &document.properties] {
                 match rng.below(8) {
                     0 | 1 => {}
-                    // A shared type nested in the root, as a trusted merge
-                    // can leave one.
                     2 => insert_shared_type(&document, root, id, &mut rng),
                     _ => {
                         let value = random_any(&mut rng, 2);
@@ -904,13 +814,11 @@ fn a_seeded_generator_of_names_entries_never_stops_the_core() {
             projected.len() <= listed.len() + SYSTEM_PROPERTY_KEYS.len(),
             "round {round}"
         );
-        // Another device reads the same, merging what the server stored.
         let mut other = CrdtDocument::new();
         other
             .merge_trusted_update(&document.encode_state())
             .unwrap();
         assert_eq!(other.project_by_name().unwrap(), projected);
-        // Writes by id refuse or succeed; none panics.
         let id = &ids[rng.below(ids.len())];
         let _ = document.rename_property(id, "Renamed");
         let _ = document.set_property_value(id, &json!(1));
@@ -920,9 +828,6 @@ fn a_seeded_generator_of_names_entries_never_stops_the_core() {
         document.project_by_name().unwrap();
     }
 }
-
-/// A page of `count` properties, every two sharing a name, as a merge can
-/// leave them.
 fn page_of(count: usize, rng: &mut Rng) -> CrdtDocument {
     let document = CrdtDocument::new();
     {
@@ -947,8 +852,6 @@ fn page_of(count: usize, rng: &mut Rng) -> CrdtDocument {
     }
     document
 }
-
-// NFR-RELIABILITY-041
 #[test]
 fn reading_and_projecting_a_thousand_properties_takes_linear_work() {
     let mut rng = Rng(0x5eed_0068_6a02_0041);
@@ -971,10 +874,6 @@ fn reading_and_projecting_a_thousand_properties_takes_linear_work() {
                 .len(),
             count / 2
         );
-        // Each entry visited once and its value looked up once; the
-        // listing's order then costs a sort's comparisons, O(n log n):
-        // at most 2n·⌈log₂ n⌉. Each name compared once and its winner's value
-        // looked up once, with no sort.
         let log = usize::try_from(count.bit_width()).unwrap();
         assert!(listing >= 2 * count, "{listing}");
         assert!(listing - 2 * count <= 2 * count * log, "{listing}");
@@ -986,9 +885,6 @@ fn reading_and_projecting_a_thousand_properties_takes_linear_work() {
     }
     assert!(work[1] <= 2 * work[0], "{work:?}");
 }
-
-// FR-COLLAB-065: the names root is one of the document's, merged and
-// encoded with it.
 #[test]
 fn the_names_root_is_registered_with_the_document() {
     let mut document = CrdtDocument::new();
@@ -1008,9 +904,6 @@ fn the_names_root_is_registered_with_the_document() {
     let names = raw.transact_mut().get_or_insert_map(PROPERTY_NAMES_ROOT);
     assert!(names.contains_key(&raw.transact(), &id));
 }
-
-// FR-COLLAB-074: the clock a browser hands a create, as the WASM export
-// reads it.
 #[test]
 fn a_javascript_clock_that_is_no_time_stores_no_created() {
     for (now, ms) in [
@@ -1038,10 +931,6 @@ fn a_javascript_clock_that_is_no_time_stores_no_created() {
         assert_eq!(names_entry(&document, &id), Some(entry));
     }
 }
-
-// FR-COLLAB-066: a random id is a UUIDv4 built from drawn bytes; a source
-// of randomness that fails, or ids that are all taken, are an error, never
-// a panic.
 #[test]
 fn a_random_id_that_cannot_be_drawn_is_an_error() {
     let document = CrdtDocument::new();
@@ -1076,9 +965,6 @@ fn a_random_id_that_cannot_be_drawn_is_an_error() {
     ));
     assert_eq!(draws, RANDOM_ID_TRIES);
 }
-
-// FR-PROP-094: the listing is in one order on every device, the
-// projection's: the smallest `created` first, absent last, ties by id.
 #[test]
 fn the_listing_is_oldest_first() {
     let entry = |created: Option<f64>| {
@@ -1120,14 +1006,8 @@ fn the_listing_is_oldest_first() {
             "0190a000-0000-7000-8000-000000000005",
         ]
     );
-    // Another device lists the same.
     assert_eq!(ids(&copy(&document)), ids(&document));
 }
-
-// FR-COLLAB-065, DR-0068 (e), (l): the names root is a root of every
-// document, live from this package: on the server, a change to it, a
-// rename merged from another device, is a change of the properties, which
-// the listing projection is rebuilt for.
 #[cfg(feature = "server")]
 #[test]
 fn a_names_root_change_is_a_change_of_the_properties() {
@@ -1146,8 +1026,6 @@ fn a_names_root_change_is_a_change_of_the_properties() {
     server.apply_update(&device.encode_state()).unwrap();
     server.take_properties_changed();
     server.take_section_changes();
-
-    // A rename writes only the names root, and still counts.
     let before = server.encode_state();
     device.apply_update(&before).unwrap();
     let (rename, _) = update_of(&mut device, |device| device.rename_property(&id, "State"));
@@ -1157,9 +1035,6 @@ fn a_names_root_change_is_a_change_of_the_properties() {
     assert!(server.take_properties_changed());
     assert_eq!(server.take_section_changes(), [PROPERTIES_SECTION]);
     assert!(!server.take_properties_changed());
-
-    // A names entry another writer leaves, with no value beside it, counts
-    // too, though nothing reads it.
     let peer = yrs::Doc::new();
     peer.transact_mut()
         .apply_update(yrs::Update::decode_v1(&server.encode_state()).unwrap())
@@ -1179,10 +1054,6 @@ fn a_names_root_change_is_a_change_of_the_properties() {
     assert_eq!(server.take_section_changes(), [PROPERTIES_SECTION]);
     assert_eq!(listed_one(&server).name, "State");
 }
-
-// FR-COLLAB-074: a `created` stored as a BigInt (what a Yjs client writes
-// for `5n`) is decoded by Yrs as an integer: it reads as its number when a
-// JavaScript number holds it exactly, and as absent when none does.
 #[test]
 fn a_created_stored_as_a_bigint_reads_as_its_number_only_when_a_number_holds_it() {
     let id = "0190a000-0000-7000-8000-000000000001";
@@ -1198,7 +1069,6 @@ fn a_created_stored_as_a_bigint_reads_as_its_number_only_when_a_number_holds_it(
     );
     write_value(&writer, id, &json!("v"));
     let state = writer.encode_state();
-    // lib0's BigInt: tag 122, then the integer's 8 bytes, big-endian.
     let mut stored = vec![122];
     stored.extend(big.to_be_bytes());
     let at = state
@@ -1215,8 +1085,6 @@ fn a_created_stored_as_a_bigint_reads_as_its_number_only_when_a_number_holds_it(
     small[at + 1..at + 9].copy_from_slice(&5_i64.to_be_bytes());
     assert_eq!(read(&small), Some(5.0));
 }
-
-/// Merges the states of `copies` into each.
 fn sync_all(copies: &mut [CrdtDocument]) {
     let states: Vec<Vec<u8>> = copies.iter().map(CrdtDocument::encode_state).collect();
     for copy in copies.iter_mut() {
@@ -1225,10 +1093,6 @@ fn sync_all(copies: &mut [CrdtDocument]) {
         }
     }
 }
-
-/// A page holding "Status" (`"Open"`), its id, and three devices on it
-/// with the client ids `clients`: the first removes it, the second renames
-/// it "State", the third sets its value to `"Done"`; then all merge.
 fn removal_against_a_rename_and_a_value_edit_from_two_devices(
     clients: [u64; 3],
 ) -> Vec<CrdtDocument> {
@@ -1246,12 +1110,6 @@ fn removal_against_a_rename_and_a_value_edit_from_two_devices(
     sync_all(&mut copies);
     copies
 }
-
-// FR-COLLAB-071, FR-COLLAB-073: a removal that meets a rename from one
-// device and a value edit from another loses when Yjs orders the rename
-// after the tombstone (the renamer's client id the larger): the value edit
-// keeps a value under the id, and the rename a names entry. Whose client
-// id the editor has does not matter.
 #[test]
 fn a_removal_meeting_a_rename_and_a_value_edit_from_two_devices_follows_the_renamers_order() {
     for clients in [[3, 2, 1], [3, 1, 2], [2, 1, 3]] {
@@ -1270,10 +1128,6 @@ fn a_removal_meeting_a_rename_and_a_value_edit_from_two_devices_follows_the_rena
         }
     }
 }
-
-/// Device `remover` creates "Status" and removes it; device `creator`,
-/// which saw neither, creates "Status" under the same derived id; then both
-/// merge.
 fn create_against_a_removal(remover: u64, creator: u64) -> [CrdtDocument; 2] {
     let base = CrdtDocument::new();
     let mut removing = copy_as(&base, remover);
@@ -1289,14 +1143,6 @@ fn create_against_a_removal(remover: u64, creator: u64) -> [CrdtDocument; 2] {
     sync(&mut removing, &mut creating);
     [removing, creating]
 }
-
-// FR-COLLAB-066, FR-COLLAB-071, FR-PROP-089, FR-PROP-098: a create that
-// meets a removal of the same derived id, made by a device that had not
-// seen it, follows Yjs's order of the two names entries: the creator's
-// client id the larger, its entry lands after the tombstone and its
-// property is read, with its value (the removal deleted only the value it
-// had seen); the smaller, the tombstone stands and its value alone is not
-// read.
 #[test]
 fn a_create_meeting_a_concurrent_removal_follows_client_order() {
     for copy in create_against_a_removal(1, 2) {
@@ -1310,9 +1156,6 @@ fn a_create_meeting_a_concurrent_removal_follows_client_order() {
         assert!(listed(&copy).is_empty());
     }
 }
-
-/// A page as a device holds it (DR-0068 package 6a-3a): recording its own
-/// edits, declared.
 fn device_page() -> CrdtDocument {
     let mut page = CrdtDocument::new();
     page.enable_update_recording();
@@ -1327,13 +1170,6 @@ fn changed(page: &mut CrdtDocument) -> Vec<(String, Option<Value>)> {
 fn before(name: &str, value: Option<Value>) -> (String, Option<Value>) {
     (name.to_owned(), value)
 }
-
-// FR-PROP-095, FR-PROP-097, FR-PROP-101 (DR-0068 6a-3a): a declared page
-// holding no `source` reads its properties through the projection, in
-// `get_properties`, the `properties` section, and the snapshot, which also
-// lists them by id; a user property stored by name before is not read. A
-// `source` makes it a table row, read by name; a document never declared
-// reads by name.
 #[test]
 fn a_declared_page_reads_its_properties_through_the_projection() {
     let mut page = CrdtDocument::new();
@@ -1381,12 +1217,6 @@ fn a_declared_page_reads_its_properties_through_the_projection() {
         json!("by name")
     );
 }
-
-// FR-PROP-091 (DR-0068 6a-3a): on a page read by id only the system keys a
-// writer sets (`title`, `source`, `path`) are written by name; a user
-// property named by its name is refused, so a writer not yet moved to ids
-// fails loudly. The structural keys stay refused, and a document never
-// declared writes by name.
 #[test]
 fn a_page_read_by_id_refuses_a_user_property_written_by_name() {
     let mut page = CrdtDocument::new();
@@ -1414,12 +1244,6 @@ fn a_page_read_by_id_refuses_a_user_property_written_by_name() {
     undeclared.set_property("Status", &json!("Open")).unwrap();
     undeclared.remove_property("Status").unwrap();
 }
-
-// FR-AUTO-087, FR-COLLAB-070 (DR-0066, DR-0068 6a-3a): a declared page
-// tells its own changes by name, from its projection: a create, a value
-// edit, a rename (both names), a removal, and a name moving to an older
-// property; a value written back to what it was changed nothing, and an
-// update from elsewhere is no change of this copy's.
 #[test]
 fn a_declared_page_tells_its_changes_by_name() {
     let mut page = device_page();
@@ -1440,7 +1264,6 @@ fn a_declared_page_tells_its_changes_by_name() {
     let newer = page.create_property(PAGE, "A", &json!(2), 20).unwrap();
     let older = page.create_property(PAGE, "B", &json!(1), 10).unwrap();
     changed(&mut page);
-    // A merge gives the older property the name "A" too.
     write_names_entry(
         &page,
         &older,
@@ -1466,8 +1289,6 @@ fn a_declared_page_tells_its_changes_by_name() {
     page.set_property_value(&older, &json!(10)).unwrap();
     assert_eq!(changed(&mut page), [before("A", Some(json!(9)))]);
 }
-
-/// An automation that watches Status and sets Flag.
 fn flag_status() -> Value {
     json!({
         "name": "Flag status",
@@ -1488,13 +1309,6 @@ fn ran(runs: &[crate::AutomationRun]) -> Vec<Vec<String>> {
         })
         .collect()
 }
-
-// FR-AUTO-010, FR-AUTO-087, FR-COLLAB-070 (DR-0068 6a-3a): on a declared
-// page an automation reads and watches a property by its name through the
-// projection: a create of the watched name runs it, its write creates the
-// property it names under the derived id with `now`; a rename of the
-// watched property is a change of its name, and a write after a removal
-// creates another property.
 #[test]
 fn an_automation_on_a_declared_page_follows_renames_and_removals_by_name() {
     let mut page = device_page();
@@ -1521,7 +1335,6 @@ fn an_automation_on_a_declared_page_follows_renames_and_removals_by_name() {
             json!({ "type": "boolean", "value": true })
         )
     );
-    // What the automation wrote is no change of this copy's.
     assert_eq!(changed(&mut page), []);
 
     page.remove_property_by_id(&flag).unwrap();
@@ -1556,12 +1369,6 @@ fn property_write(name: &str, value: Option<Value>) -> planrs_automation::Write 
         set_poll_closed: false,
     }
 }
-
-// FR-PROP-094, FR-PROP-098, FR-AUTO-084 (DR-0068 6a-3a): on a declared
-// page an automation's write of a name lands in the oldest property
-// carrying it; one of a name none shows creates it, once however many
-// writes of the run name it; a removal leaves a tombstone, and a removal
-// of a name none shows writes nothing. A system key is written by name.
 #[test]
 fn an_automation_write_on_a_declared_page_resolves_a_name_to_its_oldest_id() {
     let mut page = device_page();
@@ -1607,10 +1414,6 @@ fn an_automation_write_on_a_declared_page_resolves_a_name_to_its_oldest_id() {
     assert_eq!(stored_value(&page, &older), None);
     assert_eq!(page.get_properties().unwrap()["A"], json!(2));
 }
-
-// NFR-RELIABILITY-041 (DR-0068 6a-3a): a declared page's readers by name
-// are the projection, whose work is counted above, and its snapshot lists
-// every property by id; a local change re-reads the projection once.
 #[test]
 fn a_declared_page_reads_by_name_through_the_counted_projection() {
     let mut rng = Rng(0x5eed_0068_6a03_0041);
@@ -1632,12 +1435,6 @@ fn a_declared_page_reads_by_name_through_the_counted_projection() {
         [before("P7", projected.get("P7").cloned())]
     );
 }
-
-// FR-PROP-091 (DR-0068 6a-3a review): on a declared page an automation's
-// write names a property trimmed as a property's name is, so a system
-// key padded with U+FEFF is that system key: `title` written by name,
-// `folder` refused as structural, never a user property; a system key
-// never reaches a write by id.
 #[test]
 fn an_automation_write_trims_a_system_key_as_a_propertys_name_is_trimmed() {
     let mut page = device_page();
@@ -1666,12 +1463,6 @@ fn an_automation_write_trims_a_system_key_as_a_propertys_name_is_trimmed() {
         Some(CrdtError::ReservedPropertyName("source".into()))
     );
 }
-
-// FR-PROP-094, FR-PROP-098, FR-AUTO-084 (DR-0068 6a-3a review): writes of
-// one name in one run land where the earlier ones left it: a removal then
-// a value creates another property, as does a create, a removal, and a
-// value; with two properties carrying the name, a removal of the oldest
-// then a value lands in the next.
 #[test]
 fn a_removal_then_a_value_of_one_name_in_one_run_lands_where_the_removal_left_it() {
     let mut page = device_page();
@@ -1736,13 +1527,6 @@ fn a_removal_then_a_value_of_one_name_in_one_run_lands_where_the_removal_left_it
     assert_eq!(stored_value(&page, &newer), Some(json!(9)));
     assert_eq!(page.get_properties().unwrap()["C"], json!(9));
 }
-
-// FR-AUTO-087 (DR-0066, DR-0068 6a-3a review): a declared page keeps its
-// view of the properties only when it records its own edits: one that
-// does not (the server's) tells no property change, and one that starts
-// recording later tells them from then. The changes told by name before
-// the declaration are dropped. A refused update leaves the copy declared,
-// its view kept, so a later write is told by name.
 #[test]
 fn a_declared_page_keeps_its_view_only_when_recording_and_through_a_refused_update() {
     let mut server = CrdtDocument::new();
@@ -1780,9 +1564,6 @@ fn a_declared_page_keeps_its_view_only_when_recording_and_through_a_refused_upda
     page.set_property_value(&id, &json!("Done")).unwrap();
     assert_eq!(changed(&mut page), [before("Status", Some(json!("Open")))]);
 }
-
-/// A formula of rules (DR-0071, DR-0074 package E4a) setting the property
-/// `property` of the page `doc` to 1.
 fn formula_setting(doc: &str, property: &str) -> Value {
     json!({
         "name": "Formula",
@@ -1795,13 +1576,6 @@ fn formula_setting(doc: &str, property: &str) -> Value {
         }]
     })
 }
-
-// DR-0074 package E4a, P2d (FR-AUTO-222): an automation stored with rules
-// reads its values on the page its loader declared, never on one its nodes
-// name: a formula whose target is another page's property finds none of
-// this page's properties (leaving it unloaded for the device), a missing
-// property of this page is refused without leaking its generated name, and
-// a copy whose page is not known finds none of its own or another's.
 #[test]
 fn an_automation_of_rules_reads_only_the_page_its_loader_declared() {
     let mut page = device_page();
@@ -1843,7 +1617,6 @@ fn an_automation_of_rules_reads_only_the_page_its_loader_declared() {
         .unwrap_err()
         .to_string();
     assert!(unknown_other.contains("a missing value"), "{unknown_other}");
-    // Once its loader declares it, the same automation is read.
     undeclared
         .declare_from_row(false, PAGE, Some("page"))
         .unwrap();

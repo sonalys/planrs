@@ -13,24 +13,6 @@ import {
 } from '@/lib/models/page/references'
 import RichTextEditor from './RichTextEditor.svelte'
 
-/*
- * Requirements: text sections use a lazily loaded TipTap editor, store HTML in
- * the section value, and mirror edits into a Yjs `XmlFragment` keyed by the
- * section id. Formatting controls appear as a floating bubble menu on
- * selection: inline marks, lists, quotes, code, a text-color palette, and link
- * editing with separate label and URL inputs. Headings are separate sections,
- * so rich text does not offer heading formatting. Typing `#` opens a document
- * picker and then a table picker for the chosen document's textual sections
- * and properties; typing `@` opens the member picker and inserts a mention.
- * Mentions store the user id and render the current username. Pasting a URL,
- * email, or phone number creates a link (`https://`, `mailto:`, or `tel:`).
- * Referenced sections keep live subscriptions, and nested references are
- * resolved recursively with cycle and depth guards. References to unreadable
- * documents render as a blue `[Redacted]` with an explanatory tooltip. On
- * touch devices a tap reveals open and edit actions instead of navigating
- * immediately, so inline references stay editable without hover.
- */
-
 async function setup(
   props: Partial<ComponentProps<typeof RichTextEditor>> = {},
 ) {
@@ -86,8 +68,6 @@ describe('RichTextEditor', () => {
     expect(onchange.mock.calls.at(-1)?.[0]).toContain('<br')
     expect(onEnterAtEnd).not.toHaveBeenCalled()
   })
-
-  // FR-TABLE-002
   it('does not advertise itself as a drop target for internal reorder drags', async () => {
     const { editor } = await setup()
 
@@ -224,8 +204,6 @@ describe('RichTextEditor', () => {
     expect(latest).toContain('data-doc-property="title"')
     expect(latest).not.toContain('Cached title')
   })
-
-  // FR-EDITOR-021
   it('keeps what the writer typed when a refresh arrived during the edit', async () => {
     const onblur = vi.fn()
     const { editor, rerender, onchange } = await setup({
@@ -234,8 +212,6 @@ describe('RichTextEditor', () => {
     })
     await userEvent.type(editor, 'two')
     expect(editor.textContent).toContain('two')
-
-    // The owner re-delivers the stored value while the editor is focused.
     await rerender({ value: '<p>Bravo</p>', onchange, onblur })
     await rerender({ value: 'Bravo', onchange, onblur })
     editor.blur()
@@ -360,11 +336,6 @@ describe('RichTextEditor', () => {
     expect(onchange.mock.calls.at(-1)?.[0]).toContain(REDACTED_REFERENCE)
     expect(onchange.mock.calls.at(-1)?.[0]).not.toContain('Secret title')
   })
-
-  // FR-ACCESS-012, FR-ACCESS-013: a reference not available offline shows
-  // the placeholder, hides the stored label, never stores the placeholder in
-  // the page, and marks it so a copy leaves it out; back online the label
-  // returns.
   it('shows a reference not available offline without storing the placeholder', async () => {
     const referenceId = documentId('0190a000-0000-7000-8000-000000000099')
     const onchange = vi.fn()
@@ -394,8 +365,6 @@ describe('RichTextEditor', () => {
     for (const [html] of onchange.mock.calls) {
       expect(html).not.toContain(OFFLINE_REFERENCE)
     }
-
-    // The connection returns and the target resolves.
     await rendered.rerender({
       value,
       referenceValues: { [`${referenceId}||title`]: 'Stored title' },
@@ -569,8 +538,6 @@ describe('RichTextEditor', () => {
       )
     })
   })
-
-  // FR-PROFILE-060, FR-PROFILE-061, FR-PROFILE-062
   it('lists members in the mention picker by shown name, username, and picture', async () => {
     const adaId = userId('0190a000-0000-7000-8000-000000000093')
     const graceId = userId('0190a000-0000-7000-8000-000000000094')
@@ -598,7 +565,6 @@ describe('RichTextEditor', () => {
     const [ada, grace] = Array.from(
       picker.querySelectorAll<HTMLElement>('[role="option"]'),
     )
-    // A full name shows with the username beside it, and the picture.
     expect(ada?.querySelector('.mention-picker-name')).toHaveTextContent(
       'Ada Lovelace',
     )
@@ -608,7 +574,6 @@ describe('RichTextEditor', () => {
     expect(
       ada?.querySelector('.mention-picker-avatar img')?.getAttribute('src'),
     ).toBe('https://id.example/ada.png')
-    // Without a name, the username; an unsafe picture falls back to the letter.
     expect(grace?.querySelector('.mention-picker-name')).toHaveTextContent(
       '@grace',
     )
@@ -617,16 +582,12 @@ describe('RichTextEditor', () => {
     expect(grace?.querySelector('.mention-picker-avatar')).toHaveTextContent(
       'G',
     )
-
-    // A member is found by their name, not only their username.
     await userEvent.type(editor, 'love')
     await waitFor(() =>
       expect(picker.querySelectorAll('[role="option"]')).toHaveLength(1),
     )
     const match = picker.querySelector<HTMLElement>('[role="option"]')
     expect(match).toHaveTextContent('Ada Lovelace')
-
-    // The inserted mention stays the username.
     if (!match) throw new Error('mention option missing')
     await userEvent.click(match)
     await waitFor(() =>
@@ -636,10 +597,7 @@ describe('RichTextEditor', () => {
     )
     expect(editor).toHaveTextContent('@ada_l')
   })
-
-  // FR-EDITOR-069: a label holds no character XML forbids, so a member's
-  // name or a page's title holding one stores without it.
-  it('stores a mention\'s and a reference\'s label without the characters XML forbids', async () => {
+  it("stores a mention's and a reference's label without the characters XML forbids", async () => {
     const adaId = userId('0190a000-0000-7000-8000-000000000095')
     const referenceId = documentId('0190a000-0000-7000-8000-000000000098')
     const { editor } = await setup({
@@ -649,11 +607,12 @@ describe('RichTextEditor', () => {
     })
     const atoms = () => {
       const found: Record<string, unknown>[] = []
-      ;(editor as HTMLElement & { editor: { state: { doc: ProseMirrorNode } } }).editor.state.doc.descendants(
-        (node) => {
-          if ('label' in node.attrs) found.push({ type: node.type.name, ...node.attrs })
-        },
-      )
+      ;(
+        editor as HTMLElement & { editor: { state: { doc: ProseMirrorNode } } }
+      ).editor.state.doc.descendants((node) => {
+        if ('label' in node.attrs)
+          found.push({ type: node.type.name, ...node.attrs })
+      })
       return found
     }
 
@@ -705,8 +664,6 @@ describe('RichTextEditor', () => {
     )
     outside.remove()
   })
-
-  // FR-PROP-010
   it('lists a boolean property in the reference target table', async () => {
     const referenceId = documentId('0190a000-0000-7000-8000-000000000097')
     await setup({
@@ -902,10 +859,6 @@ describe('RichTextEditor', () => {
     expect(anchor?.getAttribute('href') ?? '').toBe('')
     expect(editor).toHaveTextContent('unsafe')
   })
-
-  // FR-LINK-010, FR-EDITOR-018: a link in the text that claims a link card's
-  // class still opens through the editor, in a new tab without an opener,
-  // never by the browser following its own `rel` and `target`.
   it('opens a text link styled as a link card through the editor', async () => {
     const { editor } = await setup({
       value:
@@ -928,8 +881,6 @@ describe('RichTextEditor', () => {
       open.mockRestore()
     }
   })
-
-  // FR-EDITOR-061
   it('keeps the mention picker closed while unfocused and stays dismissed after Escape', async () => {
     const mentionUserId = '0190a000-0000-7000-8000-000000000077' as never
     const { editor } = await setup({
@@ -941,9 +892,6 @@ describe('RichTextEditor', () => {
     await waitFor(() =>
       expect(document.querySelector('.mention-picker')).not.toBeNull(),
     )
-
-    // Escape dismisses the mention picker and keeps it dismissed even if
-    // selection updates at the same token.
     await userEvent.keyboard('{Escape}')
     await waitFor(() =>
       expect(document.querySelector('.mention-picker')).toBeNull(),
@@ -951,14 +899,10 @@ describe('RichTextEditor', () => {
     await fireEvent.focus(editor)
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(document.querySelector('.mention-picker')).toBeNull()
-
-    // Blurring and re-rendering while unfocused must not reopen the picker.
     editor.blur()
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(document.querySelector('.mention-picker')).toBeNull()
   })
-
-  // FR-EDITOR-065
   it('renders [Redacted] as real DOM text inside the reference label', async () => {
     const referenceId = documentId('0190a000-0000-7000-8000-000000000097')
     const { editor } = await setup({
@@ -982,8 +926,6 @@ describe('RichTextEditor', () => {
     expect(label?.textContent).toBe('[Redacted]')
     expect(atom.getAttribute('title')).toBeTruthy()
   })
-
-  // FR-EDITOR-067
   it('omits the floating toolbar while read-only and mounts it when becoming writable', async () => {
     const onchange = vi.fn()
     const rendered = render(RichTextEditor, {
@@ -1028,8 +970,6 @@ describe('RichTextEditor', () => {
       expect(document.querySelectorAll('.rich-text-toolbar')).toHaveLength(0)
     })
   })
-
-  // FR-EDITOR-068
   it('defers mounting the toolbar on compact inline-only editors until focused', async () => {
     render(RichTextEditor, {
       value: '<p>Checklist entry</p>',
@@ -1058,8 +998,6 @@ describe('RichTextEditor', () => {
       outside.remove()
     }
   })
-
-  // FR-EDITOR-071
   it('omits floating toolbar Undo and Redo controls while history is empty and shows them once editable history exists', async () => {
     const { editor } = await setup({ value: '<p>Hello world</p>' })
     const toolbar = document.querySelector<HTMLElement>('.rich-text-toolbar')
@@ -1068,15 +1006,13 @@ describe('RichTextEditor', () => {
     const selectAll = () => {
       editor.dispatchEvent(new Event('planrs-select-all', { bubbles: true }))
     }
-
-    // Initially empty undo/redo stacks: opening the floating toolbar omits Undo, Redo, and their separator.
     selectAll()
     await waitFor(() => expect(toolbar.style.visibility).toBe('visible'))
     expect(toolbar.querySelector('button[aria-label="Undo"]')).toBeNull()
     expect(toolbar.querySelector('button[aria-label="Redo"]')).toBeNull()
-    const emptySeparators = toolbar.querySelectorAll('.rich-text-separator').length
-
-    // Typing creates an undo step; reopening the floating toolbar reveals separator + Undo/Redo.
+    const emptySeparators = toolbar.querySelectorAll(
+      '.rich-text-separator',
+    ).length
     await userEvent.click(editor)
     await userEvent.keyboard('!')
     selectAll()
@@ -1095,8 +1031,6 @@ describe('RichTextEditor', () => {
         emptySeparators + 1,
       )
     })
-
-    // Clicking Undo leaves redo available, so the pair stays visible with Redo enabled.
     const undoBtn = toolbar.querySelector<HTMLButtonElement>(
       'button[aria-label="Undo"]',
     )
@@ -1113,8 +1047,6 @@ describe('RichTextEditor', () => {
       expect(redo?.disabled).toBe(false)
     })
   })
-
-  // FR-EDITOR-072
   it('lists more than 8 documents in Stage 1, triggers # after "(", keeps search focused, and ignores Enter while Stage 2 loads', async () => {
     const docs = Array.from({ length: 12 }, (_, idx) => ({
       id: documentId(
@@ -1123,13 +1055,25 @@ describe('RichTextEditor', () => {
       title: idx === 10 ? 'Shared resources' : `Page ${idx + 1}`,
     }))
     let resolveLoad!: (details: {
-      properties: Array<{ path: string; label: string; depth: number; value: string; type?: string }>
+      properties: Array<{
+        path: string
+        label: string
+        depth: number
+        value: string
+        type?: string
+      }>
       sections: Array<{ key: string; label: string; value?: string }>
     }) => void
     const loadReferenceTarget = vi.fn(
       () =>
         new Promise<{
-          properties: Array<{ path: string; label: string; depth: number; value: string; type?: string }>
+          properties: Array<{
+            path: string
+            label: string
+            depth: number
+            value: string
+            type?: string
+          }>
           sections: Array<{ key: string; label: string; value?: string }>
         }>((resolve) => {
           resolveLoad = resolve
@@ -1141,8 +1085,6 @@ describe('RichTextEditor', () => {
       referenceOptions: docs,
       loadReferenceTarget,
     })
-
-    // Trigger `#` immediately after opening punctuation `(`.
     await userEvent.keyboard('(#')
     const search = await screen.findByRole('textbox', {
       name: 'Search documents',
@@ -1150,9 +1092,6 @@ describe('RichTextEditor', () => {
     const buttons = document.querySelectorAll('.reference-picker-list button')
     expect(buttons.length).toBe(12)
     expect(document.body.textContent).toContain('Shared resources')
-
-    // Focusing `.reference-picker-search` keeps the picker open; Enter opens Stage 2
-    // without closing the picker or letting Enter commit while loading.
     await userEvent.click(search)
     await userEvent.type(search, 'Shared')
     await waitFor(() =>
@@ -1167,8 +1106,6 @@ describe('RichTextEditor', () => {
         document.querySelector('.reference-picker-loading'),
       ).not.toBeNull(),
     )
-
-    // Enter while Stage 2 is still loading must not close or insert prematurely.
     await userEvent.keyboard('{Enter}')
     expect(document.querySelector('.reference-picker')).not.toBeNull()
     expect(editor.querySelector('[data-doc-ref]')).toBeNull()
@@ -1191,11 +1128,11 @@ describe('RichTextEditor', () => {
     })
     await userEvent.click(titleRow)
     await waitFor(() =>
-      expect(editor.querySelector(`[data-doc-ref="${docs[10]?.id}"]`)).not.toBeNull(),
+      expect(
+        editor.querySelector(`[data-doc-ref="${docs[10]?.id}"]`),
+      ).not.toBeNull(),
     )
   })
-
-  // FR-EDITOR-072
   it('replaces an existing reference when switching via Back to a different document', async () => {
     const firstId = documentId('0190a000-0000-7000-8000-000000000201')
     const secondId = documentId('0190a000-0000-7000-8000-000000000202')
@@ -1240,12 +1177,12 @@ describe('RichTextEditor', () => {
     await userEvent.click(secondTitle)
 
     await waitFor(() => {
-      expect(editor.querySelector(`[data-doc-ref="${secondId}"]`)).not.toBeNull()
+      expect(
+        editor.querySelector(`[data-doc-ref="${secondId}"]`),
+      ).not.toBeNull()
       expect(editor.querySelector(`[data-doc-ref="${firstId}"]`)).toBeNull()
     })
   })
-
-  // FR-EDITOR-072, FR-COMMENT-021
   it('invokes onEscape only when no picker or popover handles Escape first', async () => {
     const onEscape = vi.fn()
     const docId = documentId('0190a000-0000-7000-8000-000000000203')
@@ -1259,21 +1196,14 @@ describe('RichTextEditor', () => {
     await waitFor(() =>
       expect(document.querySelector('.reference-picker')).not.toBeNull(),
     )
-
-    // First Escape closes the # picker and does not invoke onEscape.
     await userEvent.keyboard('{Escape}')
     await waitFor(() =>
       expect(document.querySelector('.reference-picker')).toBeNull(),
     )
     expect(onEscape).not.toHaveBeenCalled()
-
-    // Second Escape (no picker open) invokes onEscape.
     await userEvent.keyboard('{Escape}')
     expect(onEscape).toHaveBeenCalledOnce()
   })
-
-  // FR-EDITOR-072: native <button> Enter in ReferencePicker (Back & Tab-focused options)
-  // and IME-safe Enter (isComposing / keyCode 229) in .reference-picker-search.
   it('lets Tab-focused buttons activate on Enter and ignores IME Enter in reference search', async () => {
     const firstId = documentId('0190a000-0000-7000-8000-000000000211')
     const secondId = documentId('0190a000-0000-7000-8000-000000000212')
@@ -1302,8 +1232,6 @@ describe('RichTextEditor', () => {
       name: 'Search documents',
     })
     await userEvent.click(search)
-
-    // IME Enter (isComposing: true and Safari keyCode: 229) must not transition to Stage 2.
     const composingEnter = new KeyboardEvent('keydown', {
       key: 'Enter',
       bubbles: true,
@@ -1323,9 +1251,6 @@ describe('RichTextEditor', () => {
     search.dispatchEvent(safariImeEnter)
     expect(safariImeEnter.defaultPrevented).toBe(true)
     expect(document.querySelector('.reference-picker-search')).not.toBeNull()
-
-    // Focusing the second document button (index 1, while activeIndex starts at 0)
-    // and pressing Enter activates Beta (not Alpha).
     const betaBtn = screen.getByRole('button', { name: 'Beta' })
     betaBtn.focus()
     const betaEnter = new KeyboardEvent('keydown', {
@@ -1345,7 +1270,6 @@ describe('RichTextEditor', () => {
       cancelable: true,
     })
     backBtn.dispatchEvent(backEnter)
-    // Enter on the focused Back button must not be intercepted into inserting a ref.
     expect(backEnter.defaultPrevented).toBe(false)
     expect(editor.querySelector('[data-doc-ref]')).toBeNull()
   })

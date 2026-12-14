@@ -29,7 +29,9 @@ describe('TabList', () => {
       },
     })
 
-    expect(screen.getByRole('tablist', { name: 'Settings sections' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('tablist', { name: 'Settings sections' }),
+    ).toBeInTheDocument()
     const userTab = screen.getByRole('tab', { name: 'User' })
     const offlineTab = screen.getByRole('tab', { name: /Offline/ })
     const membersTab = screen.getByRole('tab', { name: /Members/ })

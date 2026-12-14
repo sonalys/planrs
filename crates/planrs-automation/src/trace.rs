@@ -1,11 +1,3 @@
-//! Execution traces for document automations (`DR-0096`, `FR-AUTO-284`–`FR-AUTO-291`,
-//! `NFR-AUTO-003`): versioned trace schema, deterministic bounded value truncation,
-//! pure clock-injected trace collection, and per-automation summary projection.
-//!
-//! Pure and clock-free: callers inject a monotonic microsecond clock so native
-//! server runs (`std::time::Instant`) and browser WASM runs (`performance.now()`)
-//! share one tracing engine without panicking on `wasm32-unknown-unknown`.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -13,59 +5,26 @@ use serde_json::Value;
 
 use crate::model::Automation;
 use crate::run::{Fired, Outcome};
-
-/// Current JSON schema version of [`AutomationTrace`].
 pub const TRACE_SCHEMA_VERSION: u32 = 1;
-
-/// Maximum number of recent execution traces retained and projected per
-/// automation (`FR-AUTO-284`, `DR-0096`).
 pub const MAX_TRACES_PER_AUTOMATION: usize = 10;
-
-/// Maximum number of traced steps recorded in a single run (`NFR-AUTO-003`).
 pub const MAX_TRACE_STEPS: usize = 128;
-
-/// Maximum nesting depth of a step's `input` or `output` preview (`NFR-AUTO-003`).
 pub const MAX_TRACE_VALUE_DEPTH: usize = 4;
-
-/// Maximum number of elements retained per array in a step preview (`NFR-AUTO-003`).
 pub const MAX_TRACE_ARRAY_ITEMS: usize = 20;
-
-/// Maximum number of entries retained per map/object in a step preview (`NFR-AUTO-003`).
 pub const MAX_TRACE_MAP_KEYS: usize = 24;
-
-/// Maximum UTF-8 byte length of any string inside a step preview (`NFR-AUTO-003`).
 pub const MAX_TRACE_STRING_BYTES: usize = 512;
-
-/// Maximum serialized JSON byte size of one [`AutomationTrace`] (`NFR-AUTO-003`).
 pub const MAX_TRACE_BYTES: usize = 32 * 1024;
-
-/// Maximum UTF-8 byte length of a trace or step error string.
 pub const MAX_TRACE_ERROR_BYTES: usize = 2_048;
-
-/// Maximum UTF-8 byte length of a step's human-readable label.
 pub const MAX_TRACE_LABEL_BYTES: usize = 256;
-
-/// Maximum UTF-8 byte length of a [`crate::TraceMeta`] `node_id`.
 pub const MAX_TRACE_NODE_ID_BYTES: usize = 128;
-
-/// Maximum UTF-8 byte length of a [`crate::TraceMeta`] `kind` hint.
 pub const MAX_TRACE_KIND_BYTES: usize = 64;
-
-/// Largest exact JavaScript IEEE-754 safe integer (`2^53 - 1`, `NFR-RELIABILITY-020`).
 pub const MAX_JS_SAFE_INT: i64 = (1_i64 << 53) - 1;
-
-/// Unsigned counterpart of [`MAX_JS_SAFE_INT`].
 pub const MAX_JS_SAFE_UINT: u64 = (1_u64 << 53) - 1;
-
-/// Where the traced execution ran (`FR-AUTO-286`, `FR-AUTO-287`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TraceOrigin {
     Client,
     Server,
 }
-
-/// What kind of trigger initiated the traced execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TraceTriggerKind {
@@ -75,8 +34,6 @@ pub enum TraceTriggerKind {
     Formula,
     PollDeadline,
 }
-
-/// Terminal outcome of an execution trace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TraceStatus {
@@ -84,8 +41,6 @@ pub enum TraceStatus {
     Skipped,
     Failed,
 }
-
-/// Semantic block category of a [`TraceStep`] (`DR-0096`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TraceStepKind {
@@ -106,7 +61,6 @@ pub enum TraceStepKind {
 }
 
 impl TraceStepKind {
-    /// Parses an optional compiler `TraceMeta.kind` hint into a [`Self`].
     #[must_use]
     pub fn from_hint(hint: &str) -> Option<Self> {
         match hint {
@@ -128,8 +82,6 @@ impl TraceStepKind {
         }
     }
 }
-
-/// Execution status of one [`TraceStep`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TraceStepStatus {
@@ -137,8 +89,6 @@ pub enum TraceStepStatus {
     Skipped,
     Error,
 }
-
-/// Taken branch annotation on conditional, logic-gate, or helper-invocation steps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TraceBranch {
@@ -149,8 +99,6 @@ pub enum TraceBranch {
     Ran,
     AlreadyRan,
 }
-
-/// One chronological step in an [`AutomationTrace`] timeline (`FR-AUTO-289`, `DR-0096`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceStep {
     pub index: u32,
@@ -170,8 +118,6 @@ pub struct TraceStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
-
-/// One recorded automation execution trace (`v = 1`, `DR-0096`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutomationTrace {
     pub v: u32,
@@ -189,9 +135,6 @@ pub struct AutomationTrace {
     #[serde(default)]
     pub steps: Vec<TraceStep>,
 }
-
-/// Deterministic CRDT projection for one automation's recent trace ledger
-/// (`FR-AUTO-284`, `FR-AUTO-288`, `DR-0096`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct AutomationTraceSummary {
     pub automation_id: String,
@@ -207,10 +150,6 @@ pub struct AutomationTraceSummary {
 }
 
 impl AutomationTraceSummary {
-    /// Builds the deterministic summary for `automation_id` from an unordered
-    /// collection of traces: sorts by `(started_at DESC, run_id DESC)`,
-    /// deduplicates by `run_id`, caps at [`MAX_TRACES_PER_AUTOMATION`], and
-    /// projects `last_*` directly from `traces[0]`.
     #[must_use]
     pub fn from_traces(automation_id: String, mut traces: Vec<AutomationTrace>) -> Self {
         traces.sort_by(|a, b| {
@@ -232,9 +171,6 @@ impl AutomationTraceSummary {
         }
     }
 }
-
-/// Truncates `text` to at most `max_bytes` UTF-8 bytes without splitting a
-/// character boundary, stripping NUL bytes and appending `…` when shortened.
 #[must_use]
 pub fn truncate_utf8(text: &str, max_bytes: usize) -> (String, bool) {
     const ELLIPSIS: &str = "…";
@@ -262,12 +198,6 @@ pub fn truncate_utf8(text: &str, max_bytes: usize) -> (String, bool) {
     out.push_str(ELLIPSIS);
     (out, true)
 }
-
-/// Deterministically bounds a JSON value for trace storage (`NFR-AUTO-003`):
-/// enforces maximum depth ([`MAX_TRACE_VALUE_DEPTH`]), array length
-/// ([`MAX_TRACE_ARRAY_ITEMS`]), object keys ([`MAX_TRACE_MAP_KEYS`]), UTF-8
-/// string length ([`MAX_TRACE_STRING_BYTES`]), and JS-safe integers
-/// (`NFR-RELIABILITY-020`). Returns `(bounded_value, was_truncated)`.
 #[must_use]
 pub fn truncate_trace_value(value: &Value) -> (Value, bool) {
     truncate_value_with(
@@ -366,12 +296,6 @@ fn renumber_steps(steps: &mut [TraceStep]) {
         step.index = u32::try_from(idx).unwrap_or(u32::MAX);
     }
 }
-
-/// Enforces all schema and size invariants on `trace` in place (`NFR-AUTO-003`,
-/// `NFR-RELIABILITY-020`): stamps `v = 1`, clamps integer fields to JS-safe
-/// ranges, bounds step count (`<= 128`), bounds step I/O previews, and
-/// progressively sheds payloads if the serialized trace still exceeds
-/// [`MAX_TRACE_BYTES`] (32 KiB).
 pub fn normalize_trace(trace: &mut AutomationTrace) {
     trace.v = TRACE_SCHEMA_VERSION;
     let (bounded_auto, auto_trunc) = truncate_utf8(&trace.automation_id, MAX_TRACE_NODE_ID_BYTES);
@@ -437,8 +361,6 @@ pub fn normalize_trace(trace: &mut AutomationTrace) {
     if serialized_len(trace) <= MAX_TRACE_BYTES {
         return;
     }
-
-    // Stage 1: tighten all step I/O previews.
     trace.truncated = true;
     for step in &mut trace.steps {
         if let Some(input) = step.input.take() {
@@ -451,8 +373,6 @@ pub fn normalize_trace(trace: &mut AutomationTrace) {
     if serialized_len(trace) <= MAX_TRACE_BYTES {
         return;
     }
-
-    // Stage 2: drop I/O previews from oldest non-error steps, then error steps.
     for drop_errors in [false, true] {
         for idx in 0..trace.steps.len() {
             let should_drop = {
@@ -469,8 +389,6 @@ pub fn normalize_trace(trace: &mut AutomationTrace) {
             }
         }
     }
-
-    // Stage 3: shed middle steps while preserving the first and final/error step.
     while trace.steps.len() > 2 && serialized_len(trace) > MAX_TRACE_BYTES {
         let mid = trace.steps.len() / 2;
         trace.steps.remove(mid);
@@ -479,23 +397,17 @@ pub fn normalize_trace(trace: &mut AutomationTrace) {
         trace.steps.pop();
     }
     renumber_steps(&mut trace.steps);
-
-    // Final backstop: shorten top-level error if the envelope itself was huge.
     if serialized_len(trace) > MAX_TRACE_BYTES
         && let Some(error) = trace.error.take()
     {
         trace.error = Some(truncate_utf8(&error, 256).0);
     }
 }
-
-/// Snapshot captured when beginning a traced execution step.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct StepStart {
     cpu_us: u64,
     pub(crate) started_offset_us: u64,
 }
-
-/// Arguments passed to [`TraceCollector::finish_step`].
 pub(crate) struct StepRecord {
     pub(crate) node_id: Option<String>,
     pub(crate) kind: TraceStepKind,
@@ -507,8 +419,6 @@ pub(crate) struct StepRecord {
     pub(crate) error: Option<String>,
     pub(crate) extra_plugin_us: u64,
 }
-
-/// Pure, clock-injected collector for a single automation run (`DR-0096`).
 pub(crate) struct TraceCollector<'a> {
     clock: Option<&'a dyn Fn() -> u64>,
     run_start_us: u64,
@@ -543,26 +453,15 @@ impl<'a> TraceCollector<'a> {
             truncated: false,
         }
     }
-
-    /// Raw monotonic clock reading in microseconds (`0` when no clock was injected).
     pub(crate) fn raw_clock_us(&self) -> u64 {
         self.clock.map_or(0, |f| f())
     }
-
-    /// Marks `node_id` as having recorded its `Read` step for the active rule.
-    /// Returns `true` the first time it is recorded.
     pub(crate) fn mark_read_node(&mut self, node_id: &str) -> bool {
         self.recorded_reads.insert(node_id.to_owned())
     }
-
-    /// Resets per-rule recorded read-node deduplication before starting a rule.
     pub(crate) fn clear_recorded_reads(&mut self) {
         self.recorded_reads.clear();
     }
-
-    /// Re-anchors the run start to the first execution step so pre-execution
-    /// setup (`analyze_in`, Rhai engine cold-start, bindings) does not leave a
-    /// leading void before `steps[0]` in the Gantt waterfall (`FR-AUTO-289`).
     pub(crate) fn reset_start(&mut self) {
         self.run_start_us = self.clock.map_or(0, |f| f());
         self.overhead_us = 0;
@@ -576,10 +475,6 @@ impl<'a> TraceCollector<'a> {
             .saturating_sub(self.overhead_us)
             .min(MAX_JS_SAFE_UINT)
     }
-
-    /// Runs pure trace-collection bookkeeping (such as value preview formatting
-    /// or flow-read graph lookup) without counting its wall time as an
-    /// unattributed gap between execution steps (`FR-AUTO-298`).
     pub(crate) fn exclude_overhead<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         if self.clock.is_none() || self.pending_anchor || self.overhead_started_raw_us.is_some() {
             return f(self);
@@ -592,8 +487,6 @@ impl<'a> TraceCollector<'a> {
         self.overhead_us = self.overhead_us.saturating_add(t1.saturating_sub(t0));
         out
     }
-
-    /// Elapsed monotonic CPU microseconds since run start.
     pub(crate) fn elapsed_cpu_us(&self) -> u64 {
         let Some(clock) = self.clock else {
             return 0;
@@ -601,36 +494,25 @@ impl<'a> TraceCollector<'a> {
         let raw = self.overhead_started_raw_us.unwrap_or_else(clock);
         self.elapsed_cpu_us_at(raw)
     }
-
-    /// Current monotonic Gantt offset in microseconds (CPU + cached plugin latency).
     pub(crate) fn now_offset_us(&self) -> u64 {
         self.elapsed_cpu_us()
             .saturating_add(self.added_plugin_us)
             .min(MAX_JS_SAFE_UINT)
     }
-
-    /// Advances the waterfall offset by `duration_us` for a cached server plugin call.
     pub(crate) fn add_plugin_latency(&mut self, duration_us: u64) {
         self.added_plugin_us = self
             .added_plugin_us
             .saturating_add(duration_us)
             .min(MAX_JS_SAFE_UINT);
     }
-
-    /// Registers a human-readable display label for a synthetic binding (`_nX`).
     pub(crate) fn register_label(&mut self, name: String, label: String) {
         if !name.is_empty() && !label.is_empty() {
             self.labels.insert(name, label);
         }
     }
-
-    /// Looks up the display label for a generated or synthetic binding name.
     pub(crate) fn label_for<'b>(&'b self, name: &'b str) -> &'b str {
         self.labels.get(name).map_or(name, String::as_str)
     }
-
-    /// Replaces generated (`v_*`) and synthetic (`_nX`) names in `text` with
-    /// human-readable labels.
     pub(crate) fn label_text(&self, text: &str) -> String {
         crate::dsl::document::labelled(text, &self.labels)
     }
@@ -721,8 +603,6 @@ impl<'a> TraceCollector<'a> {
             None
         }
     }
-
-    /// Records a completed step and returns its index in `self.steps` if kept.
     pub(crate) fn finish_step(&mut self, start: StepStart, record: StepRecord) -> Option<usize> {
         let raw_end = self.clock.map(|f| f());
         let cpu_dur = raw_end
@@ -740,11 +620,6 @@ impl<'a> TraceCollector<'a> {
         }
         idx
     }
-
-    /// Records an aggregated inner sub-step (such as a `Map List` or
-    /// `Filter List` child block) at an explicit monotonic offset inside its
-    /// parent container step's span without charging extra wall time
-    /// (`FR-AUTO-299`).
     pub(crate) fn record_substep(
         &mut self,
         started_offset_us: u64,
@@ -753,9 +628,6 @@ impl<'a> TraceCollector<'a> {
     ) -> Option<usize> {
         self.exclude_overhead(|this| this.push_bounded_step(started_offset_us, duration_us, record))
     }
-
-    /// Records an opening container step (`Invoke`, `MapList`, `FilterList`)
-    /// and protects its slot from being overwritten while open (`NFR-AUTO-003`).
     pub(crate) fn open_container_step(
         &mut self,
         started_offset_us: u64,
@@ -773,9 +645,6 @@ impl<'a> TraceCollector<'a> {
             self.open_containers.remove(pos);
         }
     }
-
-    /// Updates a previously recorded container step (such as `Invoke`) with its
-    /// final elapsed duration and status once its child steps complete.
     pub(crate) fn update_span(&mut self, index: usize, started_offset_us: u64, errored: bool) {
         self.close_open_container(index);
         let end = self.now_offset_us().max(started_offset_us);
@@ -790,9 +659,6 @@ impl<'a> TraceCollector<'a> {
         if !is_matching_container {
             return;
         }
-        // Attribute scope-teardown time after the final child step cleanly so
-        // the last child reaches the enclosing container's end with zero gap
-        // (and allows terminal write absorption in `attribute_crdt_write_timing`).
         if self.steps.len() > index + 1
             && let Some(last_child) = self.steps.last_mut()
             && last_child.status != TraceStepStatus::Skipped
@@ -810,10 +676,6 @@ impl<'a> TraceCollector<'a> {
             }
         }
     }
-
-    /// Updates a previously recorded container step (such as `MapList` or
-    /// `FilterList`) with its final span, status, output preview, and optional
-    /// error once all inner sub-steps complete (`FR-AUTO-299`).
     pub(crate) fn finish_container_step(
         &mut self,
         index: usize,
@@ -859,20 +721,11 @@ impl<'a> TraceCollector<'a> {
             }
         });
     }
-
-    /// Returns whether the most recently recorded step already holds an error.
-    /// Whether any recorded trace step ended in `Error`.
     pub(crate) fn has_error_step(&self) -> bool {
         self.steps
             .iter()
             .any(|step| step.status == TraceStepStatus::Error)
     }
-
-    /// Consumes the collector and yields `(steps, total_duration_us, truncated)`.
-    ///
-    /// For non-empty traces, total duration is the exact completion offset of
-    /// the latest step so post-execution return-value assembly or mock-clock
-    /// ticks never create a trailing void (`FR-AUTO-298`).
     pub(crate) fn into_parts(self) -> (Vec<TraceStep>, u64, bool) {
         let duration_us = if self.steps.is_empty() {
             self.now_offset_us()
@@ -887,11 +740,6 @@ impl<'a> TraceCollector<'a> {
         (self.steps, duration_us, self.truncated)
     }
 }
-
-/// Finalizes trace steps when a non-server run stops on a server-only plugin
-/// call (`FR-AUTO-286`, `FR-AUTO-289`): preserves all prior steps and updates
-/// the failing step's error message (retaining its `node_id`, `kind`, `label`,
-/// and `input`), or appends a fallback error step when no step ended in error.
 pub(crate) fn annotate_needs_call_failure_steps(
     steps: &mut Vec<TraceStep>,
     call_name: &str,
@@ -937,8 +785,6 @@ pub(crate) fn annotate_needs_call_failure_steps(
         }
     }
 }
-
-/// Derives [`TraceTriggerKind`] from `automation` and `fired` (`DR-0096`).
 #[must_use]
 pub fn trigger_kind_for(automation: &Automation, fired: &Fired) -> TraceTriggerKind {
     match fired {
@@ -954,8 +800,6 @@ pub fn trigger_kind_for(automation: &Automation, fired: &Fired) -> TraceTriggerK
         _ => TraceTriggerKind::Change,
     }
 }
-
-/// Derives [`TraceStatus`] from a completed [`Outcome`] (`DR-0096`).
 #[must_use]
 pub fn status_for_outcome(outcome: &Outcome) -> TraceStatus {
     match outcome {

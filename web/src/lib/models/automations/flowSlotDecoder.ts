@@ -1,8 +1,3 @@
-/**
- * Legacy shape-2 XML expression, slot, transform, condition, boolean tree, and
- * plugin-call decoders (`DR-0077`, `FR-AUTO-237`).
- */
-
 import type { ExpressionValues } from './expressionValues'
 import {
   type ConditionExpr,
@@ -45,10 +40,6 @@ import {
   type XmlPiece,
 } from './flowDecompileCodec'
 
-// ---------------------------------------------------------------------------
-// One-time legacy shape-2 importer internals
-// ---------------------------------------------------------------------------
-
 export interface ImportRuleCtx {
   ruleIndex: number
   allocId: () => string
@@ -58,7 +49,7 @@ export interface ImportRuleCtx {
   transforms: TransformNode[]
   transformByKey: Map<string, string>
   callAliases: Set<string>
-  /** Plugin trigger node ID when this rule is triggered by a plugin trigger (`FR-AUTO-278`). */
+
   triggerNodeId?: string
   itemName: string
   inLoop?: boolean
@@ -366,7 +357,6 @@ function tryParseValueRef(
           const itemVar = lambda[1]
           const body = stripOuterParens(lambda[2])
           const lambdaCtx: ImportRuleCtx = { ...ctx, lambdaItem: itemVar }
-          // Merge inside map: `entry + #{ ... }`
           const plusParts = splitTopLevel(body, '+')
           if (
             plusParts.length === 2 &&
@@ -394,7 +384,6 @@ function tryParseValueRef(
               )
             }
           }
-          // Object literal inside map: `#{ ... }`
           if (body.startsWith('#{') && body.endsWith('}')) {
             const fields = parseObjectTransformFields(
               body,
@@ -417,7 +406,6 @@ function tryParseValueRef(
               )
             }
           }
-          // Extract inside map: `entry.<col>` or `entry.<field>`
           const pref = `${itemVar}.`
           if (body.startsWith(pref)) {
             const tail = body.slice(pref.length)
@@ -661,8 +649,6 @@ function tryParseValueRef(
       }
     }
   }
-
-  // Plugin query: `<plugin id="..."/>.fn(arg0, arg1)` or `<plugin id="..."/>.fn(arg0, arg1).field`
   const pqDot = lastTopLevelDot(s)
   let pqCallText = s
   let pqField: string | undefined
@@ -683,7 +669,6 @@ function tryParseValueRef(
       const pluginInCatalog = ctx.catalog?.plugins.find(
         (p) => p.id === pluginInstallationId,
       )
-      // Preserve query nodes even when the plugin is currently uninstalled/off (FR-AUTO-283).
       const catalogMatches = pluginInCatalog
         ? pluginInCatalog.functions.some(
             (f) => f.name === functionName && f.kind === 'query',
@@ -1357,8 +1342,6 @@ export function importRuleConditions(
   const entryRootIds = conds.map((cond) => importSingleCondition(cond, ctx))
 
   if (entryRootIds.length === 1) return entryRootIds
-
-  // Multiple `rule.if` entries are implicitly ANDed -> materialize ONE explicit top-level `Match All (AND)` gate
   const flattenedInputs: string[] = []
   const droppedGateIds = new Set<string>()
   for (const rootId of entryRootIds) {

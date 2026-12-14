@@ -33,8 +33,6 @@ describe('native select chevrons', () => {
     expect(select.matches(':open')).toBe(false)
     await expectRotated(chevron, 0)
   })
-
-  // FR-PROP-105
   it('stops Escape propagation while open and lets it propagate once closed', async () => {
     const parentEscape = vi.fn()
     const { container } = render(Select, {
@@ -57,8 +55,6 @@ describe('native select chevrons', () => {
     await userEvent.keyboard('{Escape}')
     expect(select.matches(':open')).toBe(false)
     expect(parentEscape).not.toHaveBeenCalled()
-
-    // Pressing Escape again while closed reaches the enclosing row/panel.
     await userEvent.keyboard('{Escape}')
     expect(parentEscape).toHaveBeenCalledOnce()
   })

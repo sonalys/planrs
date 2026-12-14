@@ -1,6 +1,3 @@
-//! AST expression, lambda, field, call, change, and plugin checker for the
-//! automation DSL.
-
 use std::collections::BTreeMap;
 
 use super::super::catalog::{
@@ -20,18 +17,12 @@ use super::{MISSING, ONE_COMMAND, PluginUse, Plugins, TIME, diagnostic, is_chip}
 use crate::dsl::{Diagnostic, Env, Severity, Type};
 use crate::engine;
 use crate::plugins::PluginFunctionKind;
-
-/// What a chip written where a name is is told (DR-0070); never its ids.
 const AS_NAME: &str = "A value picked with # is no name";
-
-/// What a change's part written after a `.` is told (FR-AUTO-162): after a
-/// chip, member access is a dictionary's key (DR-0070).
 fn member_change(name: &str, value: Option<&str>) -> String {
     let write = format!(
         "The change's parts are functions, about the change and not the value: write \
          {name}(…) around the value picked with #"
     );
-    // The header that allows it (FR-AUTO-162).
     let Some(value) = value else {
         return write;
     };
@@ -42,8 +33,6 @@ fn member_change(name: &str, value: Option<&str>) -> String {
     };
     format!("{write}, in a rule that starts only on {value}: on {value}.{event}")
 }
-
-/// The chip `expr` is, when it is one.
 fn chip_of(expr: &Expr) -> Option<String> {
     match &expr.kind {
         Kind::Name(name) if value_chip(&name.text).is_some() => Some(name.text.clone()),
@@ -54,59 +43,29 @@ fn chip_of(expr: &Expr) -> Option<String> {
 pub(super) struct Checker<'a> {
     env: &'a Env,
     plugins: Plugins<'a>,
-    /// Whether to ask the engine about a function the catalog lacks; only
-    /// what is reported depends on it.
     ask_engine: bool,
     pub(super) diagnostics: Vec<Diagnostic>,
-    /// Each `sum` typed as a duration or a number (FR-AUTO-102).
     pub(super) zeros: Vec<Zero>,
-    /// Where a value not known to be a boolean is read as true or false
-    /// (FR-AUTO-189): its place, in UTF-16 code units, each inside the
-    /// ones after it.
     pub(super) truths: Vec<(usize, usize)>,
-    /// Each plugin call, in the order read (DR-0073).
     pub(super) calls: Vec<PluginUse>,
-    /// Where a command may be called: a Call action's whole value
-    /// (FR-AUTO-131).
     pub(super) command_at: Option<(usize, usize)>,
-    /// The rule the expression is read in (DR-0071 decision 4): the change's
-    /// functions are read by its scope. None for an expression of an
-    /// automation stored before rules, read as it always was.
     pub(super) rule: Option<&'a Rule>,
-    /// Each item in scope, a lambda's parameter or the For each's item, with
-    /// where its list's items come from (FR-AUTO-167).
     pub(super) items: BTreeMap<String, Option<Origin>>,
-    /// Each `old(<item>.<field>)` read, which runs as
-    /// `__old_of(<item>).<field>`: where `old(` starts, where the item's
-    /// name ends, and where its `)` is (UTF-16 offsets).
     pub(super) item_olds: Vec<(usize, usize, usize)>,
-    /// Each field/column projection on a list of records (`#Table.#Amount`),
-    /// which runs as `.__column("v_col_...")` (`FR-AUTO-227`).
     pub(super) projections: Vec<Projection>,
 }
-
-/// A field/column projection on a list of records: where the receiver ends,
-/// where the field name ends (UTF-16 offsets), and the projected field key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Projection {
     pub(super) after: usize,
     pub(super) to: usize,
     pub(super) field: String,
 }
-
-/// A `sum` call the checker types as a duration or a number: where its
-/// closing bracket is (a UTF-16 offset), whether it is written with no
-/// argument in its brackets, and the zero of its type, as the run's
-/// engine reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Zero {
     pub(super) at: usize,
     pub(super) bare: bool,
     pub(super) kind: &'static str,
 }
-
-/// What a run's `sum` is given last, by [`super::to_run`], for the zero of its
-/// type (FR-AUTO-102).
 pub(in crate::dsl) const DURATION_ZERO: &str = "duration";
 pub(in crate::dsl) const NUMBER_ZERO: &str = "number";
 
@@ -127,8 +86,6 @@ impl<'a> Checker<'a> {
             projections: Vec::new(),
         }
     }
-
-    /// A checker of the same rule and items, for a part of the expression.
     fn inner<'b>(&self, env: &'b Env, ask_engine: bool) -> Checker<'b>
     where
         'a: 'b,
@@ -138,10 +95,6 @@ impl<'a> Checker<'a> {
         inner.items.clone_from(&self.items);
         inner
     }
-
-    /// `<plugin id="<uuid>"/>.function(args)`: a call of a plugin's function,
-    /// checked and typed by the catalog (FR-AUTO-130, DR-0095); a command only
-    /// where [`Self::command_at`] is (FR-AUTO-131).
     fn plugin_call(
         &mut self,
         expr: &Expr,
@@ -252,9 +205,6 @@ impl<'a> Checker<'a> {
         });
         Typed::plain(returns)
     }
-
-    /// FR-AUTO-131: a Call action's value, `tree`, is one call of a
-    /// command.
     pub(super) fn call_action(&mut self, tree: &Expr) {
         let catalog = self.plugins.catalog;
         let top = self
@@ -280,9 +230,6 @@ impl<'a> Checker<'a> {
             Some(_) => {}
         }
     }
-
-    /// Notes a call of `function`, typed `ty`, that gives the zero of a
-    /// duration or a number for an empty list (FR-AUTO-102).
     fn zero(&mut self, function: &Function, ty: &Type, call: &Expr, method: bool, args: usize) {
         let kind = match (function.returns, ty) {
             (Returns::Sum, Type::Duration) => DURATION_ZERO,
@@ -298,14 +245,7 @@ impl<'a> Checker<'a> {
             });
         }
     }
-
-    /// Notes `expr`, giving `ty` where a boolean is needed, to be read
-    /// through `truthy` unless it is a boolean however it runs
-    /// (FR-AUTO-189, FR-AUTO-190): typed a boolean and made one
-    /// ([`boolean_made`]), and no plugin's call, whose answer may be
-    /// nothing.
     fn truth(&mut self, expr: &Expr, ty: &Type) {
-        // A plugin's call is looked for only where it could be left.
         if *ty != Type::Boolean
             || !boolean_made(expr)
             || self
@@ -321,15 +261,9 @@ impl<'a> Checker<'a> {
         self.diagnostics
             .push(diagnostic(from, to, severity, message));
     }
-
-    /// What `expr` gives, nothing reported.
     fn quietly(&self, expr: &Expr) -> Typed {
         self.inner(self.env, false).expr(expr)
     }
-
-    /// Reports what of `expr`, giving `typed`, does not fit `expected`: in
-    /// an object literal for an object type, each field it has that the
-    /// type lacks (on its name) or that does not fit (on its value).
     pub(super) fn expect(
         &mut self,
         expr: &Expr,
@@ -402,7 +336,6 @@ impl<'a> Checker<'a> {
                     of: Of::Value,
                 };
             }
-            // FR-AUTO-073: a lambda only as what a list function is given.
             Kind::Lambda { .. } => {
                 self.report(expr.from, expr.to, Severity::Error, AS_VALUE.to_owned());
                 return Typed::plain(Type::Any);
@@ -442,8 +375,6 @@ impl<'a> Checker<'a> {
                 }
                 Type::Record { fields }
             }
-            // `<plugin id="<uuid>"/>.function` with no brackets: a plugin's
-            // function is called (DR-0073, DR-0095).
             Kind::Field { receiver, field }
                 if matches!(
                     &receiver.kind,
@@ -503,8 +434,6 @@ impl<'a> Checker<'a> {
                         (expr.from, expr.to),
                     )
                 } else {
-                    // FR-AUTO-162: after a list's chip, the change's parts
-                    // are functions; after a dictionary's, a key.
                     if self.rule.is_some()
                         && matches!(receiver.ty, Type::List { .. })
                         && CHANGES.contains(&field.text.as_str())
@@ -520,7 +449,6 @@ impl<'a> Checker<'a> {
                     self.field(&receiver.ty, receiver_to, field)
                 }
             }
-            // DR-0073, DR-0095: `<plugin id="<uuid>"/>.function(args)`, a plugin's function.
             Kind::Call {
                 function,
                 args: arg_exprs,
@@ -550,7 +478,6 @@ impl<'a> Checker<'a> {
                 args: arg_exprs,
                 method,
             } => {
-                // A lambda is typed once the call is known (DR-0065).
                 let args: Vec<Typed> = arg_exprs
                     .iter()
                     .map(|arg| {
@@ -603,10 +530,6 @@ impl<'a> Checker<'a> {
                             self.zero(chosen, &ty, expr, *method, args.len());
                             ty
                         } else {
-                            // Lambdas of a call that fits nothing are still
-                            // read, for what is wrong in them; one given to
-                            // a function that is no list function is
-                            // refused (FR-AUTO-073).
                             let list_function = LIST_FUNCTIONS.contains(&function.text.as_str());
                             for arg in arg_exprs {
                                 if !list_function && matches!(arg.kind, Kind::Lambda { .. }) {
@@ -632,7 +555,6 @@ impl<'a> Checker<'a> {
             }
             Kind::Binary { op, left, right } => {
                 let args = [self.expr(left), self.expr(right)];
-                // FR-AUTO-189: the operands of `&&` and `||` are any values.
                 if matches!(*op, "&&" | "||") {
                     self.truth(left, &args[0].ty);
                     self.truth(right, &args[1].ty);
@@ -666,10 +588,6 @@ impl<'a> Checker<'a> {
         };
         Typed::plain(ty)
     }
-
-    /// `if condition { then } else { otherwise }`: the condition is any
-    /// value, read as true or false (FR-AUTO-189), and the branches give one
-    /// type, which the expression gives.
     fn if_else(
         &mut self,
         expr: &Expr,
@@ -680,8 +598,6 @@ impl<'a> Checker<'a> {
         let tested = self.expr(condition);
         self.truth(condition, &tested.ty);
         let then = self.expr(then);
-        // Without `else`, nothing when the condition does not hold: the
-        // branch's type, as for any value that may not be there.
         let Some(otherwise) = otherwise.map(|otherwise| self.expr(otherwise)) else {
             return then;
         };
@@ -699,11 +615,6 @@ impl<'a> Checker<'a> {
             Typed::plain(Type::Any)
         })
     }
-
-    /// FR-AUTO-119 (DR-0070): a template writes what each `${…}` gives as
-    /// `text()` writes it: one value (a number, a boolean, a time, a
-    /// duration, text, nothing as no text); a user or a page as its id,
-    /// with a warning; anything that holds more is refused there.
     fn interpolation(&mut self, item: &Expr) {
         let typed = self.expr(item);
         let (severity, message) = match &typed.ty {
@@ -727,12 +638,6 @@ impl<'a> Checker<'a> {
         };
         self.report(item.from, item.to, severity, message);
     }
-
-    /// FR-AUTO-113 (DR-0070): `old(<chip>)` is the value a chip names as
-    /// it was before the change that runs the automation, of the chip's
-    /// type, written right inside its brackets as the scanner reads it;
-    /// anything else in its brackets is refused there, and a call after a
-    /// `.` at the call.
     fn old_value(
         &mut self,
         function: &Ident,
@@ -771,16 +676,6 @@ impl<'a> Checker<'a> {
             (None, _) => Type::Any,
         }
     }
-
-    /// DR-0071 decision 4 (FR-AUTO-162–FR-AUTO-168): a change's function,
-    /// `old`, `added`, `removed`, or `edited`, read in a rule. Of a chip
-    /// written right inside its brackets, it is that value's part of the
-    /// change, of the value's type, only in a rule scoped to the value and
-    /// only of a value that has that part; `old(<item>.<field>)` is the
-    /// field as it was, only of an item of the scope's value or of its
-    /// `edited(…)`. Anything else in its brackets is refused there, and a
-    /// call after a `.` at the call. Outside a rule, an expression stored
-    /// before rules has only `old`, as [`Self::old_value`] reads it.
     fn change(
         &mut self,
         function: &Ident,
@@ -823,7 +718,6 @@ impl<'a> Checker<'a> {
         match &arg.kind {
             Kind::Name(chip) if exact && value_chip(&chip.text).is_some() => {
                 if !self.env.contains_key(&chip.text) {
-                    // A missing value, told at its chip.
                 } else if rule.scope.as_deref() != Some(chip.text.as_str()) {
                     self.report(
                         call.0,
@@ -858,10 +752,6 @@ impl<'a> Checker<'a> {
             }
         }
     }
-
-    /// FR-AUTO-107: a user is written by their id, as text in the form of
-    /// one, which the field shows as a mention; anything else is refused
-    /// at the argument.
     fn user_id(&mut self, args: &[Expr]) {
         let Some(id) = args.first() else {
             return;
@@ -878,19 +768,14 @@ impl<'a> Checker<'a> {
         if name.text == TIME {
             return Typed::package();
         }
-        // FR-AUTO-276 (DR-0093): in a rule driven by plugin triggers, `trigger`
-        // carries the trigger's typed payload record instead of shape-1 metadata.
         if name.text == engine::TRIGGER
             && let Some(payload_ty) = self.rule.and_then(|rule| rule.trigger_payload.as_ref())
         {
             return Typed::plain(payload_ty.clone());
         }
-        // The engine's own names come last in its scope, so they win.
         if let Some(ty) = builtin(&name.text).or_else(|| self.env.get(&name.text).cloned()) {
             return Typed::plain(ty);
         }
-        // FR-AUTO-112 (DR-0070), FR-AUTO-283 (DR-0095): a chip names a value or
-        // a plugin installation by its ids; one no longer present is reported cleanly.
         let message = if value_chip(&name.text).is_some() {
             MISSING.to_owned()
         } else if let Some(installation_id) = plugin_chip(&name.text) {
@@ -921,8 +806,6 @@ impl<'a> Checker<'a> {
                 };
                 self.report(field.from, field.to, Severity::Error, message);
             }
-            // FR-AUTO-227: reading a field or column on a list of records
-            // projects it across every row/entry as `[]<field_type>`.
             Type::List { item: Some(item) } if matches!(item.as_ref(), Type::Record { .. }) => {
                 let Type::Record { fields } = item.as_ref() else {
                     unreachable!()
@@ -944,7 +827,6 @@ impl<'a> Checker<'a> {
                 };
                 self.report(field.from, field.to, Severity::Error, message);
             }
-            // A dictionary's keys and a place's parts are not known here.
             Type::Any | Type::Dict | Type::Coordinates => {}
             other => {
                 let message = if column_chip(&field.text).is_some() {
@@ -961,10 +843,6 @@ impl<'a> Checker<'a> {
         }
         Type::Any
     }
-
-    /// Reports a function the catalog lacks: Rhai's own is not checked, a
-    /// name the engine lacks too is no function, and the `time` package
-    /// has only its members.
     fn unknown(&mut self, name: &str, form: Form, name_span: (usize, usize)) {
         let (severity, message) = if form == Form::Member {
             let member = name.strip_prefix("time.").unwrap_or(name);
@@ -1003,9 +881,6 @@ impl<'a> Checker<'a> {
         };
         self.report(name_span.0, name_span.1, severity, message);
     }
-
-    /// A call of the catalog's `name` written as `form`: the first entry
-    /// whose parameters fit `args`.
     fn call(
         &mut self,
         name: &str,
@@ -1016,8 +891,6 @@ impl<'a> Checker<'a> {
     ) -> Type {
         self.call_with(name, form, args, name_span, span).0
     }
-
-    /// [`Self::call`], with the entry that fits, if one does.
     fn call_with(
         &mut self,
         name: &str,
@@ -1036,8 +909,6 @@ impl<'a> Checker<'a> {
         }
         let anything = Typed::plain(Type::Any);
         let first = args.first().unwrap_or(&anything);
-        // Rhai's own operators on two pieces of text run before any other:
-        // two text literals are not read as times there.
         let texts = form == Form::Infix && args.iter().all(|arg| arg.literal);
         let fits_args = |function: &Function| {
             takes_count(function, args.len())
@@ -1061,12 +932,6 @@ impl<'a> Checker<'a> {
             .filter(|function| fits_args(function));
         if let Some(function) = fitting.next() {
             let ty = result(function, args);
-            // FR-AUTO-047: a value not known fits every overload; when
-            // those that fit give different types, the call's is not known
-            // either (`abs` of a dictionary's value is a number or a
-            // duration). The first still decides the rest. Nothing is
-            // resolved by the catalog's order, which the engine's own
-            // registrations for nothing follow (`-()` is 0).
             let unknown = args
                 .iter()
                 .any(|arg| arg.of == Of::Value && arg.ty == Type::Any);
@@ -1105,15 +970,12 @@ impl<'a> Checker<'a> {
             span.0,
             span.1,
             Severity::Error,
-            // "; or " between overloads, as a signature may hold "or".
             format!(
                 "‘{name}’ takes {}; got {got}{}",
                 takes.join("; or "),
                 hint(name, args)
             ),
         );
-        // What every candidate gives, when they agree whatever the
-        // arguments.
         let given: Vec<Option<Type>> = candidates
             .iter()
             .map(|function| fixed(function.returns))
@@ -1126,11 +988,6 @@ impl<'a> Checker<'a> {
         };
         (ty, None)
     }
-
-    /// Checks the lambdas of a call of `function` (DR-0065,
-    /// `FR-AUTO-072`, `FR-AUTO-073`): each parameter typed from the list's
-    /// items (and `reduce`'s initial value), its body as its parameter
-    /// needs; gives what the call gives knowing what they give.
     fn lambdas(
         &mut self,
         function: &Function,
@@ -1143,10 +1000,7 @@ impl<'a> Checker<'a> {
             Some(Type::List { item: Some(item) }) => (**item).clone(),
             _ => Type::Any,
         };
-        // What the list is read from: a lambda that reads it is refused, as
-        // Rhai holds it while the call runs (`old.tags` holds `old`).
         let iterated = exprs.first().and_then(root);
-        // FR-AUTO-167: where its items come from, for `old(item.field)`.
         let from = exprs.first().and_then(origin);
         let mut body_type = None;
         for ((param, expr), arg) in function.params.iter().zip(exprs).zip(args) {
@@ -1154,8 +1008,6 @@ impl<'a> Checker<'a> {
                 continue;
             };
             let (types, wanted, origins) = match param.class {
-                // FR-AUTO-189: a test's body is any value, read as true or
-                // false (`truth`, after it is typed).
                 Class::Test | Class::Each | Class::AmountEach | Class::OrderedEach => {
                     (vec![item.clone()], None, vec![from.clone()])
                 }
@@ -1204,7 +1056,6 @@ impl<'a> Checker<'a> {
             if param.class == Class::Test {
                 self.truth(body, &ty);
             }
-            // FR-AUTO-101: an aggregate's lambda gives what it reads.
             if let Some(needed) = misfit(param.class, &ty) {
                 self.report(
                     body.from,
@@ -1216,13 +1067,11 @@ impl<'a> Checker<'a> {
             body_type = Some(ty);
         }
         match function.returns {
-            // A list that is not there filters to an empty one.
             Returns::List => match args.first().map(|first| &first.ty) {
                 Some(Type::Nothing) => Type::List { item: None },
                 Some(ty) => ty.clone(),
                 None => Type::Any,
             },
-            // FR-AUTO-101: by what the lambda gives.
             Returns::Sum | Returns::Mean | Returns::Extreme => {
                 body_type.map_or(given, |ty| aggregated(function.returns, &ty))
             }
@@ -1240,9 +1089,6 @@ impl<'a> Checker<'a> {
             _ => given,
         }
     }
-
-    /// The type a lambda's body gives with `params` in scope, its problems
-    /// reported; `wanted` is what it must give.
     fn lambda_body(
         &mut self,
         params: &[(Ident, Type)],
@@ -1306,12 +1152,6 @@ impl<'a> Checker<'a> {
         typed.ty
     }
 }
-
-/// Whether `expr`, typed a boolean, gives one however it runs: a literal,
-/// a comparison, `!`, `&&`, `||`, a call whose every form in the catalog
-/// gives a boolean, or a value's name or field, which reads a boolean that
-/// is not there as false (FR-AUTO-046). Anything else typed a boolean may
-/// still give nothing (`if c { done }`, `choose(c, true, ())`).
 fn boolean_made(expr: &Expr) -> bool {
     match &expr.kind {
         Kind::Bool(_) | Kind::Name(_) | Kind::Field { .. } => true,
@@ -1329,9 +1169,6 @@ fn boolean_made(expr: &Expr) -> bool {
         _ => false,
     }
 }
-
-/// The functions a lambda is given to (DR-0065, FR-AUTO-101, FR-AUTO-103,
-/// FR-AUTO-105).
 pub(in crate::dsl) const LIST_FUNCTIONS: [&str; 14] = [
     "filter",
     "map",
@@ -1348,13 +1185,8 @@ pub(in crate::dsl) const LIST_FUNCTIONS: [&str; 14] = [
     "percentile",
     "sort_by",
 ];
-
-/// Why a lambda written anywhere else is refused (FR-AUTO-073).
 const AS_VALUE: &str = "A function is written only as what filter, map, reduce, all, any, \
                         count, find, sum, avg, min, max, median, percentile, or sort_by is given";
-
-/// The name a value is read from: `old` for `old.tags`, `tags` for
-/// `tags.map(…)`; none for a literal.
 fn root(expr: &Expr) -> Option<String> {
     match &expr.kind {
         Kind::Name(name) => Some(name.text.clone()),
@@ -1363,8 +1195,6 @@ fn root(expr: &Expr) -> Option<String> {
         _ => None,
     }
 }
-
-/// Where `expr` reads the name `list`, if it does.
 fn reads(expr: &Expr, list: &str) -> Option<(usize, usize)> {
     match &expr.kind {
         Kind::Name(name) if name.text == list => Some((name.from, name.to)),
@@ -1381,7 +1211,6 @@ fn reads(expr: &Expr, list: &str) -> Option<(usize, usize)> {
         Kind::Field { receiver, .. } => reads(receiver, list),
         Kind::Binary { left, right, .. } => reads(left, list).or_else(|| reads(right, list)),
         Kind::Unary { operand, .. } => reads(operand, list),
-        // A parameter of the same name hides it.
         Kind::Lambda { params, body } => {
             if params.iter().any(|param| param.text == list) {
                 None

@@ -3,23 +3,14 @@ import { clearAutomationTraces, WasmCrdtDocument } from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
 import type { DocumentId } from '@/lib/models/ids'
 
-/**
- * Plan a copy of a page (FR-DOC-011, FR-CANVAS-239, DR-0060 stages 2–4).
- *
- * Checklist entries, table columns and plain rows, and canvas objects (with
- * their nested checklist entries and table columns/rows) are all blocks inside
- * the page document, so cloning the page clones all of them in a single
- * document operation with zero part documents created. Pages the original
- * merely links to stay shared.
- */
 export interface DeepCloneInput {
   rootId: DocumentId
-  /** Current content of the source page, or null when it cannot be read. */
+
   state: (id: DocumentId) => Promise<Uint8Array | null>
   newId: () => DocumentId
-  /** Placement and other properties the copy asks for. */
+
   rootProperties: Record<string, unknown>
-  /** Title of the copy, when it differs from the original's. */
+
   rootTitle?: string
 }
 
@@ -49,11 +40,9 @@ export async function planDeepClone(
     if (input.rootTitle !== undefined) {
       updates.push(root.setProperty('title', JSON.stringify(input.rootTitle)))
     }
-    // FR-AUTO-129: the copy's automations name the copy, never the original.
     updates.push(
       root.rewriteAutomationIds(JSON.stringify({ [input.rootId]: rootCopy })),
     )
-    // FR-AUTO-285: cloned pages start with an empty automation trace ledger.
     updates.push(clearAutomationTraces(root))
     update = merged(updates)
   } finally {

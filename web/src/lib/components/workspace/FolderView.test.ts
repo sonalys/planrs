@@ -4,12 +4,6 @@ import FolderView from './FolderView.svelte'
 import type { ResolvedFolder } from '@/lib/models/workspace/folders'
 import { documentId, type DocumentId } from '@/lib/models/ids'
 
-/*
- * Requirements: the folder landing view shows the folder's subfolders and
- * documents, hides "New page" when the folder key is not writable, and falls
- * back to the empty-workspace message when no folder resolved.
- */
-
 function summary(id: string) {
   return {
     id: documentId(id),
@@ -81,7 +75,6 @@ const childFolder = folder({
 })
 
 describe('FolderView', () => {
-  // FR-SECTION-156
   it('lists subfolders and documents in unified headings and cards without separate icon boxes', async () => {
     const { container, onopenfolder, onopenpage } = setup(
       folder({ pages: [firstPage], children: [childFolder] }),
@@ -108,8 +101,6 @@ describe('FolderView', () => {
     await fireEvent.click(screen.getByRole('button', { name: /Title 0001/ }))
     expect(onopenpage).toHaveBeenCalledWith(firstPage.id)
   })
-
-  // FR-SECTION-156, FR-NAV-022
   it('renders a clickable leading emoji button in the folder heading for admins only', async () => {
     const { onopenfoldericonpicker, unmount } = setup(folder(), {
       canEditFolder: true,
@@ -130,15 +121,11 @@ describe('FolderView', () => {
       heading,
     )
     unmount()
-
-    // Non-admin sees static text without an emoji button.
     setup(folder(), { canEditFolder: false })
     expect(
       screen.queryByRole('button', { name: /Change emoji for/ }),
     ).toBeNull()
   })
-
-  // FR-SECTION-156
   it('renders no emoji trigger or placeholder when the folder name has no leading emoji', () => {
     setup(folder({ name: 'Plain folder' }), { canEditFolder: true })
     expect(
@@ -146,8 +133,6 @@ describe('FolderView', () => {
     ).toBeNull()
     expect(screen.getByRole('heading', { name: 'Plain folder' })).toBeVisible()
   })
-
-  // FR-DOC-009
   it('hides the new-page action for read-only folders', () => {
     setup(folder(), { canCreatePage: false })
     expect(screen.queryByRole('button', { name: '+ New page' })).toBeNull()

@@ -8,14 +8,6 @@ import {
   openContextMenu,
 } from './dialogs.svelte'
 
-/*
- * Requirements (FR-SECTION-148): click-opened button menus (such as the
- * offline cache menu) anchor below the triggering button rather than popping
- * over the button and adjacent icons, align to the button's right edge when
- * near the right edge of the viewport, and flip above when near the bottom.
- * Right-click context menus remain anchored at the pointer.
- */
-
 const SAMPLE_PAGE = documentId('0190a000-0000-7000-8000-000000000099')
 
 function mockButtonAt(rect: Partial<DOMRect>): HTMLButtonElement {
@@ -59,10 +51,13 @@ describe('openContextMenu anchoring', () => {
     document.body.replaceChildren()
     vi.restoreAllMocks()
   })
-
-  // FR-SECTION-148, FR-ASSISTIVE-023 (DR-0106)
   it('anchors click-opened menus directly to the triggering button', () => {
-    const button = mockButtonAt({ left: 200, right: 228, top: 140, bottom: 168 })
+    const button = mockButtonAt({
+      left: 200,
+      right: 228,
+      top: 140,
+      bottom: 168,
+    })
     const event = new MouseEvent('click', { clientX: 214, clientY: 152 })
     Object.defineProperty(event, 'currentTarget', { value: button })
 
@@ -75,8 +70,6 @@ describe('openContextMenu anchoring', () => {
       target: { kind: 'offline-page', pageId: SAMPLE_PAGE },
     })
   })
-
-  // FR-SECTION-148, FR-ASSISTIVE-023 (DR-0106)
   it('sets end-alignment hint for click-opened menus on the right side of the viewport', () => {
     const button = mockButtonAt({
       left: 1210,
@@ -97,10 +90,13 @@ describe('openContextMenu anchoring', () => {
       target: { kind: 'offline-page', pageId: SAMPLE_PAGE },
     })
   })
-
-  // FR-SECTION-148, FR-ASSISTIVE-023 (DR-0106)
   it('passes raw anchor and edge coordinates without pre-clamping against guessed menu sizes', () => {
-    const button = mockButtonAt({ left: 200, right: 228, top: 740, bottom: 768 })
+    const button = mockButtonAt({
+      left: 200,
+      right: 228,
+      top: 740,
+      bottom: 768,
+    })
     const clickEvent = new MouseEvent('click', { clientX: 214, clientY: 754 })
     Object.defineProperty(clickEvent, 'currentTarget', { value: button })
 
@@ -112,10 +108,10 @@ describe('openContextMenu anchoring', () => {
       y: 774,
       target: { kind: 'offline-page', pageId: SAMPLE_PAGE },
     })
-
-    // Right-click near the bottom-right viewport corner preserves exact cursor
-    // coordinates so FloatingMenu flips and clamps from real DOM dimensions.
-    const ctxEvent = new MouseEvent('contextmenu', { clientX: 1265, clientY: 790 })
+    const ctxEvent = new MouseEvent('contextmenu', {
+      clientX: 1265,
+      clientY: 790,
+    })
     Object.defineProperty(ctxEvent, 'currentTarget', { value: button })
 
     openContextMenu(ctxEvent, { kind: 'offline-page', pageId: SAMPLE_PAGE })

@@ -1,38 +1,27 @@
 <script lang="ts">
-  /*
-   * Shared top-right / sub-view Back control (DR-0109, FR-NAV-024).
-   * Enforces WCAG 2.5.8 minimum 24x24 CSS pixel hit target (enlarged on coarse
-   * pointers), :focus-visible ring, reduced-motion, and forced-colors safety.
-   */
-  import Icon from './Icon.svelte'
+  import Icon from "./Icon.svelte";
 
   interface Props {
-    /** Visible button text; defaults to `'Back'`. */
-    label?: string
-    /** Optional contextual accessible name (should contain `label`, WCAG 2.5.3). */
-    ariaLabel?: string
-    /** Tooltip describing where Back returns. */
-    title?: string
-    class?: string
-    onclick: () => void
+    label?: string;
+
+    ariaLabel?: string;
+
+    title?: string;
+    class?: string;
+    onclick: () => void;
   }
 
   let {
-    label = 'Back',
+    label = "Back",
     ariaLabel,
     title,
-    class: className = '',
+    class: className = "",
     onclick,
-  }: Props = $props()
-
-  // Accessibility guide §3 & WCAG 2.5.3 (Label in Name): never rely on
-  // hover-only `title` to convey destination context. When `ariaLabel` is
-  // omitted and `title` contains `label` (e.g. "Back to plugins"), promote it
-  // to `aria-label` so keyboard and screen-reader users hear the destination.
+  }: Props = $props();
   const resolvedAriaLabel = $derived(
     ariaLabel ??
       (title?.toLowerCase().includes(label.toLowerCase()) ? title : undefined),
-  )
+  );
 </script>
 
 <button

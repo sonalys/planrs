@@ -17,7 +17,11 @@ import { documentId, userId } from '@/lib/models/ids'
 import type { GroupSummary } from '@/lib/models/types'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import { dialogsState } from '@/lib/app/core/dialogs.svelte'
-import { loadPageActivity, userLabel, userUsername } from '@/lib/app/core/documents.svelte'
+import {
+  loadPageActivity,
+  userLabel,
+  userUsername,
+} from '@/lib/app/core/documents.svelte'
 import { registerCoreLifecycle } from '@/lib/app/core/lifecycle'
 import {
   createGroup,
@@ -27,12 +31,6 @@ import {
   mergeKnownActivityPeople,
   resetGuestUserDirectory,
 } from './members.svelte'
-
-/*
- * Requirements: an administrator creates a custom group with a valid, unused
- * name and deletes a custom group nobody holds; the server's refusals are
- * shown, and the group list counts members across all groups each user holds.
- */
 
 const admin: GroupSummary = { name: 'admin', builtin: true }
 const member: GroupSummary = { name: 'member', builtin: true }
@@ -66,7 +64,6 @@ async function confirmDialog(): Promise<void> {
 }
 
 describe('group member counts', () => {
-  // FR-MEMBER-011, FR-MEMBER-012
   it('counts every group each member belongs to', () => {
     const counts = groupMemberCounts([
       {
@@ -93,7 +90,6 @@ describe('group member counts', () => {
 })
 
 describe('createGroup', () => {
-  // FR-MEMBER-008
   it.each([
     ['', 'Enter a group name.'],
     ['Editors', 'Use lowercase letters, numbers, hyphens, and underscores.'],
@@ -105,8 +101,6 @@ describe('createGroup', () => {
     expect(membersState.groupsError).toBe(reason)
     expect(api.createGroup).not.toHaveBeenCalled()
   })
-
-  // FR-MEMBER-008
   it('creates a valid group and lists it', async () => {
     const created: GroupSummary = { name: 'auditors_2', builtin: false }
     vi.mocked(api.createGroup).mockResolvedValue(created)
@@ -119,8 +113,6 @@ describe('createGroup', () => {
     expect(membersState.groupBusy).toBeNull()
     expect(listGroupsSpy).toHaveBeenCalled()
   })
-
-  // FR-MEMBER-008
   it("shows the server's refusal", async () => {
     vi.mocked(api.createGroup).mockRejectedValue(
       new ApiError(409, 'Group already exists'),
@@ -133,19 +125,18 @@ describe('createGroup', () => {
     )
     expect(membersState.groupBusy).toBeNull()
   })
-
-  // FR-MEMBER-011
   it('needs a connection', async () => {
     connectionState.networkOnline = false
 
     await expect(createGroup('reviewers')).resolves.toBe(false)
-    expect(membersState.groupsError).toBe('Creating a group needs a connection.')
+    expect(membersState.groupsError).toBe(
+      'Creating a group needs a connection.',
+    )
     expect(api.createGroup).not.toHaveBeenCalled()
   })
 })
 
 describe('deleteGroup', () => {
-  // FR-MEMBER-010
   it('deletes a custom group after confirmation and keeps valid invite groups', async () => {
     membersState.inviteGroupsDraft = ['editors']
     vi.mocked(api.deleteGroup).mockResolvedValue()
@@ -162,8 +153,6 @@ describe('deleteGroup', () => {
     expect(membersState.inviteGroupsDraft).toEqual(['member'])
     expect(membersState.groupNotice).toBe('Deleted the editors group.')
   })
-
-  // FR-MEMBER-010
   it("shows the server's refusal for a group in use", async () => {
     vi.mocked(api.deleteGroup).mockRejectedValue(
       new ApiError(
@@ -179,8 +168,6 @@ describe('deleteGroup', () => {
     )
     expect(membersState.groups).toContainEqual(editors)
   })
-
-  // FR-MEMBER-010
   it('does not offer to delete a built-in group', () => {
     deleteGroup(member)
     expect(dialogsState.confirmDialog).toBeNull()
@@ -207,8 +194,6 @@ describe('guest activity user resolution (FR-AUTH-019)', () => {
     restoreLifecycle?.()
     restoreLifecycle = null
   })
-
-  // FR-AUTH-019
   it('merges author and editor identities from readable document activity without caching', async () => {
     vi.spyOn(workspace, 'documentActivity').mockResolvedValue({
       author: { id: adminId, username: 'admin' },
@@ -224,10 +209,7 @@ describe('guest activity user resolution (FR-AUTH-019)', () => {
     expect(userUsername(adminId)).toBe('admin')
     expect(userLabel(adminId)).toBe('admin')
     expect(userUsername(editorId)).toBe('carol')
-    // Must never persist guest-resolved identities to localStorage.
     expect(localStorage.getItem('planrs:offline:users')).toBeNull()
-
-    // Richer directory entries already present are never overwritten.
     membersState.userDirectory = [
       {
         id: adminId,
@@ -238,8 +220,6 @@ describe('guest activity user resolution (FR-AUTH-019)', () => {
     ]
     mergeKnownActivityPeople([{ id: adminId, username: 'admin' }])
     expect(membersState.userDirectory[0]?.first_name).toBe('Ada')
-
-    // Leaving public mode drops guest-resolved identities.
     resetGuestUserDirectory()
     expect(membersState.userDirectory).toEqual([])
   })

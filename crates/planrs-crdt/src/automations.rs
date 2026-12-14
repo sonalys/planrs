@@ -1,5 +1,3 @@
-//! Document automations, local-change tracking, and automation execution.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
@@ -17,121 +15,67 @@ use crate::{
     CrdtDocument, CrdtError, any_to_json, check_js_integers, json_to_any, lock, property_ids,
     rich_text_bridge, trim_property_name,
 };
-
-/// A document's automations (DR-0062): an automation's id to its
-/// definition, a plain value. Whoever may write the document may write
-/// them; the device that changes a watched property runs the automations
-/// that watch it, and the server runs scheduled ones.
 pub const AUTOMATIONS_ROOT: &str = "map:automations";
-
-/// How many automations a document holds: every change a device makes to a
-/// watched property reads them all.
 pub const MAX_AUTOMATIONS: usize = 64;
-
-/// One run of an automation, as the core reports it (FR-AUTO-015).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AutomationRun {
-    /// The automation's id.
     pub automation: String,
-    /// Its name when it ran.
     pub name: String,
-    /// What it came to.
     #[serde(flatten)]
     pub result: AutomationResult,
 }
-
-/// What a run of an automation came to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum AutomationResult {
-    /// Every condition held; it wrote these properties (none when each
-    /// already held what it writes). `made`: the plugin commands made for
-    /// it (FR-AUTO-138).
     Ran {
         changed: Vec<String>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         made: Vec<planrs_automation::plugins::PluginCall>,
     },
-    /// The condition at this index did not hold; nothing was written.
-    /// `made`: the plugin commands made for it in an earlier round, before
-    /// the condition stopped holding (FR-AUTO-138).
     Skipped {
         condition: usize,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         made: Vec<planrs_automation::plugins::PluginCall>,
     },
-    /// An automation stored with rules ran (DR-0071 decision 5,
-    /// `FR-AUTO-202`): each matching rule's outcome, and the properties
-    /// all of them wrote (none when each already held what it writes).
     Rules {
         rules: Vec<planrs_automation::RuleRun>,
         changed: Vec<String>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         made: Vec<planrs_automation::plugins::PluginCall>,
     },
-    /// It could not run; nothing was written.
-    Failed { message: String },
-    /// A scheduled run reached `call`, in `part`, with no answer for it,
-    /// and wrote nothing: the server makes the call without holding the
-    /// document and runs it again with every answer so far (DR-0073,
-    /// FR-AUTO-135). Never the result of a run on a device.
+    Failed {
+        message: String,
+    },
     NeedsCall {
         call: planrs_automation::plugins::PluginCall,
         #[serde(flatten)]
         part: planrs_automation::Part,
     },
 }
-
-/// A block inside another, as a list of the page reads it (DR-0066): its
-/// id and its type. A block that is no entry is no member of its list
-/// (FR-AUTO-091); an entry's `page` is not read (FR-CHECK-092).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EntryBlock {
     pub id: String,
     #[serde(rename = "type")]
     pub block_type: String,
 }
-
-/// The entry blocks inside each shown block that holds any, in display
-/// order (DR-0066).
 pub(crate) type EntriesView = BTreeMap<String, Vec<EntryBlock>>;
-
-/// What a device's own writes changed (DR-0066, FR-AUTO-087): each property
-/// and each field of a block with its value before the first change (`None`:
-/// there was none), and, for each block whose entries changed (an entry
-/// added, removed, moved in or out, or reordered), the entries it held
-/// before. What an update from elsewhere changed, and what
-/// an automation wrote, is never here.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct LocalChanges {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<String, Option<Value>>,
-    /// By block, then field.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub fields: BTreeMap<String, BTreeMap<String, Option<Value>>>,
-    /// Each entry whose label in [`crate::LABELS_ROOT`] changed, by the entry's
-    /// id, with the plain text it showed before (`None`: it had no label
-    /// there, and showed its field's). A change of an entry's `label` as a
-    /// field's change is, told apart because it is plain text already
-    /// (DR-0068 (h)).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, Option<String>>,
-    /// By the block the entries lie inside.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub inside: BTreeMap<String, Vec<EntryBlock>>,
-    /// Block records in `map:blocks` changed locally, keyed by block id with
-    /// the JSON value before the first change (`None` when newly inserted;
-    /// `DR-0102`, `FR-AUTO-305`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub blocks: BTreeMap<String, Option<Value>>,
-    /// The automations of the document these changes may fire that the core
-    /// left to the device: they use another document (FR-AUTO-044).
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub automations: BTreeSet<String>,
 }
 
 impl LocalChanges {
-    /// Whether no value and no block's entries changed.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.properties.is_empty()
@@ -140,9 +84,6 @@ impl LocalChanges {
             && self.inside.is_empty()
             && self.blocks.is_empty()
     }
-
-    /// Adds `later`, keeping for each value, and each block's entries, what
-    /// it was before the first change.
     pub fn merge(&mut self, later: Self) {
         for (name, before) in later.properties {
             self.properties.entry(name).or_insert(before);
@@ -164,9 +105,6 @@ impl LocalChanges {
         }
         self.automations.extend(later.automations);
     }
-
-    /// Whether these changes reach the value `slot` names: a property of
-    /// the document or a field of one of its blocks.
     fn touch(&self, slot: &planrs_automation::Slot) -> bool {
         let location = slot.location();
         match (&location.document, &location.block) {
@@ -181,36 +119,21 @@ impl LocalChanges {
         }
     }
 }
-
-/// What the transactions since it was last read changed (DR-0066), as the
-/// document's observers saw each: a property's and a block's field's first
-/// value before, and whether a block was added, removed, changed, or moved.
 #[derive(Debug, Default)]
 pub(crate) struct Tracked {
-    /// By stored key: a name, or on a declared page an id, which only says
-    /// the properties were touched (DR-0068 (l)).
     pub(crate) properties: BTreeMap<String, Option<Value>>,
     pub(crate) fields: BTreeMap<String, BTreeMap<String, Option<Value>>>,
     pub(crate) blocks: BTreeMap<String, Option<Value>>,
     pub(crate) moved: bool,
-    /// Whether the names root changed: a rename, a create, or a removal
-    /// (DR-0068 (l)).
     pub(crate) renamed: bool,
-    /// Whether anything in [`LABELS_ROOT`] changed: what changed is read
-    /// from its projection, the labels' plain text (DR-0068 (h)).
     pub(crate) labels: bool,
 }
 
 impl Tracked {
-    /// Whether a property's value or name may have changed.
     fn touched_properties(&self) -> bool {
         self.renamed || !self.properties.is_empty()
     }
 }
-
-/// Each name whose value differs between two views of the properties by
-/// name, with its value in `before` (`None`: it had none): a rename, a
-/// removal, and a name moving to another property among them (DR-0068 (l)).
 fn changed_names(
     before: &serde_json::Map<String, Value>,
     after: &serde_json::Map<String, Value>,
@@ -222,9 +145,6 @@ fn changed_names(
         .map(|name| (name.clone(), before.get(name).cloned()))
         .collect()
 }
-
-/// The value a map entry held before a change, as JSON; `None` when it
-/// was added.
 pub(crate) fn value_before(change: &EntryChange) -> Option<Value> {
     match change {
         EntryChange::Inserted(_) => None,
@@ -234,10 +154,6 @@ pub(crate) fn value_before(change: &EntryChange) -> Option<Value> {
         },
     }
 }
-
-/// Where the field a list names is in `entry` (DR-0066): a field of the
-/// entry's block. An entry stored pointing at a page is the page's own
-/// too (FR-CHECK-092).
 fn entry_slot(slot: &planrs_automation::Slot, entry: &EntryBlock) -> planrs_automation::Slot {
     planrs_automation::Slot {
         name: slot.name.trim().to_owned(),
@@ -247,13 +163,6 @@ fn entry_slot(slot: &planrs_automation::Slot, entry: &EntryBlock) -> planrs_auto
         ..slot.clone()
     }
 }
-
-/// The members of `automation`'s lists of the page (DR-0066, `FR-AUTO-223`):
-/// now, the entries (`"entry"` inside `"checklist"`) or rows (`"row"` inside
-/// `"table"`, ignoring `"column"` blocks) `view` holds inside each list's
-/// block (a view, or a block of another type, holds none: FR-AUTO-090), and
-/// before the change, those `inside` says the block held, or those it holds
-/// now.
 pub(crate) fn page_list_members(
     automation: &planrs_automation::Automation,
     view: &EntriesView,
@@ -283,8 +192,6 @@ pub(crate) fn page_list_members(
             .filter(|_| block_types.get(block).map(String::as_str) == Some(expected_parent))
             .map_or(&[][..], Vec::as_slice);
         let was = inside.get(block).map_or(held, Vec::as_slice);
-        // Only entries (for checklists) or rows (for tables) are members,
-        // never columns or other children (FR-AUTO-091, FR-AUTO-054, FR-AUTO-223).
         let members = |entries: &[EntryBlock]| {
             entries
                 .iter()
@@ -302,10 +209,6 @@ pub(crate) fn page_list_members(
     }
     (now, before)
 }
-
-/// Whether `changes` reach a value a trigger of `automation` watches,
-/// `members` and `before` holding its lists of the page now and before:
-/// for an automation the core leaves to the device (FR-AUTO-044).
 fn poll_block_has_cross_page_deadline_ref(
     document: &CrdtDocument,
     poll_block: &str,
@@ -444,11 +347,6 @@ fn touched_by(
         Trigger::Schedule(_) | Trigger::Plugin { .. } | Trigger::PollDeadline { .. } => false,
     })
 }
-
-/// How a run's write is told (FR-AUTO-015, FR-AUTO-054, FR-AUTO-225): a
-/// property by its name; a field of a block by the variable that names it,
-/// or the list, the entry's or row's place, and the field, never by what it
-/// holds.
 pub(crate) fn written_label(
     automation: &planrs_automation::Automation,
     members: &planrs_automation::Members,
@@ -545,8 +443,6 @@ pub(crate) fn written_label(
         };
         for (index, member) in list.iter().enumerate() {
             if let Some((field, _)) = member.iter().find(|(_, slot)| names(slot)) {
-                // A value derived from a rule's nodes has no label, and
-                // its generated name is no name (DR-0074 decision 9).
                 let label = handle
                     .label()
                     .filter(|label| !label.is_empty())
@@ -586,10 +482,6 @@ pub(crate) fn written_label(
     }
     write.property.clone()
 }
-
-/// Invokes `body` with a native monotonic microsecond clock on non-wasm32
-/// targets, and `None` on `wasm32` (where `Instant::now()` panics; browser
-/// callers pass a `performance.now()` clock via `run_automations_for_with_clock`).
 #[cfg(not(target_arch = "wasm32"))]
 fn with_native_clock<R>(body: impl FnOnce(Option<planrs_automation::TraceClock<'_>>) -> R) -> R {
     let start = std::time::Instant::now();
@@ -601,9 +493,6 @@ fn with_native_clock<R>(body: impl FnOnce(Option<planrs_automation::TraceClock<'
 fn with_native_clock<R>(body: impl FnOnce(Option<planrs_automation::TraceClock<'_>>) -> R) -> R {
     body(None)
 }
-
-/// What a run reads and the members of its lists, as they are and as they
-/// were before the change that fired it.
 struct RunInputs {
     stored: BTreeMap<planrs_automation::Location, Value>,
     previous: BTreeMap<planrs_automation::Location, Option<Value>>,
@@ -612,18 +501,11 @@ struct RunInputs {
 }
 
 impl CrdtDocument {
-    /// Takes in what the transactions since the last time changed as this
-    /// copy's own (FR-AUTO-087): each value's first value before, and, on a
-    /// copy that tells it, each block whose entries are not what they were,
-    /// with those it held.
     pub(crate) fn absorb_local_changes(&mut self) {
         let tracked = std::mem::take(&mut *lock(&self.tracked));
         let touched = tracked.touched_properties();
-        // A declared page's stored keys are ids: what changed by name is
-        // read from its projection, before and now (DR-0068 (l)).
         let properties = match self.property_view.take() {
             Some(before) if touched => {
-                // Unreadable now: the view stays, and nothing is told.
                 let (view, changed) = if let Ok(after) = self.get_properties() {
                     let changed = changed_names(&before, &after);
                     (after, changed)
@@ -637,9 +519,6 @@ impl CrdtDocument {
                 self.property_view = Some(before);
                 BTreeMap::new()
             }
-            // A declared copy keeps no view unless it records its own
-            // edits, as the server's does not: it tells no property change.
-            // A device's copy whose view could not be read takes it now.
             None if self.page.is_some() => {
                 if self.entries_view.is_some() {
                     self.property_view = self.get_properties().ok();
@@ -685,11 +564,6 @@ impl CrdtDocument {
         }
         self.local_changes.merge(later);
     }
-
-    /// Forgets what the transactions since the last time changed: an update
-    /// from elsewhere, or what an automation wrote, which runs nothing here
-    /// (FR-AUTO-012, FR-AUTO-013). The entries each block holds are read
-    /// again when blocks moved, so a later local write is compared to them.
     pub(crate) fn forget_tracked(&mut self) {
         let tracked = std::mem::take(&mut *lock(&self.tracked));
         if tracked.moved && self.entries_view.is_some() {
@@ -698,7 +572,6 @@ impl CrdtDocument {
         if tracked.labels && self.label_view.is_some() {
             self.label_view = Some(root_labels(&self.doc.transact()));
         }
-        // A view that cannot be read again stays as it was.
         if tracked.touched_properties()
             && self.property_view.is_some()
             && let Ok(view) = self.get_properties()
@@ -706,24 +579,13 @@ impl CrdtDocument {
             self.property_view = Some(view);
         }
     }
-
-    /// What this copy's own writes changed since this was last asked
-    /// (FR-AUTO-087): each property and field of a block with its value
-    /// before, and each block whose entries changed with those it held. A
-    /// value written back to what it was, and entries put back as they
-    /// were, changed nothing (FR-AUTO-010).
     pub fn take_local_changes(&mut self) -> LocalChanges {
         self.absorb_local_changes();
         let mut changes = std::mem::take(&mut self.local_changes);
         self.prune_local_changes(&mut changes);
         changes
     }
-
-    /// Drops from `changes` what the document holds again as it was.
     pub fn prune_local_changes(&self, changes: &mut LocalChanges) {
-        // A declared page's properties are compared by name, with its
-        // projection now (DR-0068 (l)).
-        // Unreadable, they are left as they were told.
         if self.page.is_some()
             && !changes.properties.is_empty()
             && let Ok(view) = self.get_properties()
@@ -764,10 +626,6 @@ impl CrdtDocument {
             .blocks
             .retain(|block, before| plain(self.page_blocks.get(&txn, block)) != *before);
     }
-
-    /// The entry blocks inside each shown block that holds any, in display
-    /// order (DR-0066): read from the order, the blocks, and where each
-    /// lies, without reading a block whole.
     pub(crate) fn read_entries_view(&self) -> EntriesView {
         let txn = self.doc.transact();
         let mut seen = std::collections::HashSet::new();
@@ -805,10 +663,6 @@ impl CrdtDocument {
         }
         view
     }
-
-    /// The document's automations, by id, as stored, in ascending order of
-    /// id (DR-0062). Whether each can run is for [`planrs_automation`] to
-    /// say.
     #[must_use]
     pub fn automations(&self) -> Vec<(String, Value)> {
         let txn = self.doc.transact();
@@ -823,16 +677,9 @@ impl CrdtDocument {
         automations.sort_unstable_by(|left, right| left.0.cmp(&right.0));
         automations
     }
-
-    /// Writes an automation under its id; one that cannot run is refused
-    /// with every problem found (FR-AUTO-007). Writing what it already is
-    /// writes nothing.
     pub fn set_automation(&mut self, id: &str, value: &Value) -> Result<(), CrdtError> {
         self.set_automation_with(id, value, &planrs_automation::plugins::catalog())
     }
-
-    /// [`Self::set_automation`], its plugin calls checked by `catalog`
-    /// (FR-AUTO-130) rather than the catalog set last.
     pub fn set_automation_with(
         &mut self,
         id: &str,
@@ -845,8 +692,6 @@ impl CrdtDocument {
         let automation = self
             .parse_automation(value)
             .map_err(CrdtError::InvalidAutomation)?;
-        // Values named as the page names them, never by their ids (DR-0074
-        // decision 9).
         let labels = self.labels_for(&automation);
         planrs_automation::analyze_with(&automation, catalog).map_err(|problems| {
             CrdtError::InvalidAutomation(
@@ -857,7 +702,6 @@ impl CrdtDocument {
                     .join("; "),
             )
         })?;
-        // FR-AUTO-064: no automation of the page watches what another writes.
         let conflicts = self.automation_conflicts(id, &automation);
         if !conflicts.is_empty() {
             return Err(CrdtError::InvalidAutomation(
@@ -881,9 +725,6 @@ impl CrdtDocument {
         self.automations.try_update(&mut txn, id, value);
         Ok(())
     }
-
-    /// FR-AUTO-064: what keeps `automation`, stored under `id`, from sitting
-    /// beside the document's other automations.
     pub fn automation_conflicts(
         &self,
         id: &str,
@@ -900,9 +741,6 @@ impl CrdtDocument {
             .collect();
         planrs_automation::conflicts(id, automation, &others)
     }
-
-    /// Removes an automation and all of its stored trace entries in the same
-    /// transaction (`FR-AUTO-285`). `false` when there was none by that id.
     pub fn remove_automation(&mut self, id: &str) -> bool {
         let mut txn = self.doc.transact_mut();
         let removed = self.automations.remove(&mut txn, id).is_some();
@@ -911,23 +749,10 @@ impl CrdtDocument {
         }
         removed
     }
-
-    /// Runs the automations that watch a value this copy's own writes
-    /// changed since they last ran (FR-AUTO-010, FR-AUTO-087): each enabled
-    /// automation, in ascending order of id, once however many of its
-    /// watched values changed, reading the document as the ones before it
-    /// left it. What they write runs no automation (FR-AUTO-013). `now` is
-    /// milliseconds since the Unix epoch.
     pub fn run_triggered_automations(&mut self, now: i64) -> Vec<AutomationRun> {
         let mut changes = self.take_local_changes();
         self.run_automations_for(&mut changes, now)
     }
-
-    /// Runs, inside the write, the automations of this document that
-    /// `changes` fire and that use only this document (DR-0066): its
-    /// properties, its blocks' fields, and its checklists. The others it may
-    /// fire use another document and run beside the write, on the device
-    /// (FR-AUTO-044): their ids are added to `changes.automations`.
     pub fn run_automations_for(
         &mut self,
         changes: &mut LocalChanges,
@@ -935,11 +760,6 @@ impl CrdtDocument {
     ) -> Vec<AutomationRun> {
         with_native_clock(|clock| self.run_automations_for_with_clock(changes, now, clock))
     }
-
-    /// [`Self::run_automations_for`], timed by an injected monotonic
-    /// microsecond `clock` (used by `planrs-wasm` with browser
-    /// `performance.now()` so own-page runs record accurate execution traces
-    /// atomically in the same CRDT update; `DR-0096`, `FR-AUTO-286`).
     pub fn run_automations_for_with_clock(
         &mut self,
         changes: &mut LocalChanges,
@@ -949,7 +769,6 @@ impl CrdtDocument {
         if changes.is_empty() || self.automations.len(&self.doc.transact()) == 0 {
             return Vec::new();
         }
-        // What is tracked from here on is what the automations write.
         self.absorb_local_changes();
         let mut view: Option<EntriesView> = None;
         let mut shown_types: Option<std::collections::HashMap<String, String>> = None;
@@ -982,7 +801,6 @@ impl CrdtDocument {
                 }
                 continue;
             }
-            // Each reads the document as the ones before it left it.
             let Ok((stored, previous)) =
                 self.automation_inputs(&automation, changes, [&members, &before], None)
             else {
@@ -1012,20 +830,6 @@ impl CrdtDocument {
         }
         runs
     }
-
-    /// Runs one automation because its schedule came due (FR-AUTO-020): the
-    /// server's run, over the page's properties and its own blocks
-    /// (FR-AUTO-042). A list or an entry naming a block that is no
-    /// checklist or entry of the page, a view among them, fails it, writing
-    /// nothing (FR-AUTO-090). What it writes runs no other
-    /// automation (FR-AUTO-013).
-    ///
-    /// Plugin calls are answered from `answers`, by the catalog set last
-    /// ([`planrs_automation::plugins::catalog`]): a run that reaches one it
-    /// has no answer for writes nothing and says which
-    /// ([`AutomationResult::NeedsCall`], DR-0073). It holds nothing once it
-    /// returns: the caller makes the call, then runs it again with the
-    /// answer (FR-AUTO-135).
     pub fn run_scheduled_automation(
         &mut self,
         id: &str,
@@ -1042,9 +846,6 @@ impl CrdtDocument {
             },
         )
     }
-
-    /// [`Self::run_scheduled_automation`], plugins called by
-    /// `plugins.catalog`.
     pub fn run_scheduled_automation_with(
         &mut self,
         id: &str,
@@ -1053,9 +854,6 @@ impl CrdtDocument {
     ) -> Result<AutomationRun, CrdtError> {
         self.run_scheduled_automation_with_actor(id, None, now, plugins)
     }
-
-    /// [`Self::run_scheduled_automation_with`], attributing any posted
-    /// comments to `actor_id` (`DR-0102`, `FR-AUTO-300`).
     pub fn run_scheduled_automation_with_actor(
         &mut self,
         id: &str,
@@ -1085,7 +883,6 @@ impl CrdtDocument {
                 "automation '{id}' has no schedule"
             )));
         }
-        // What this copy's own writes changed stays theirs.
         self.absorb_local_changes();
         let shown_types = self.shown_block_types(&self.doc.transact());
         let (members, _) = page_list_members(
@@ -1123,9 +920,6 @@ impl CrdtDocument {
         self.automation_actor = prev_actor;
         Ok(run)
     }
-
-    /// Evaluates active plugin trigger subscriptions for `automation` against
-    /// this document's live properties and lists (`FR-PLUGIN-099`, `FR-AUTO-280`).
     #[must_use]
     pub fn plugin_trigger_subscriptions(
         &self,
@@ -1149,10 +943,6 @@ impl CrdtDocument {
         };
         planrs_automation::plugin_trigger_subscriptions(automation, &stored, &members, catalog)
     }
-
-    /// Whether this document currently holds any enabled automation with
-    /// parameterized plugin triggers whose inputs may depend on page values
-    /// (`FR-AUTO-280`).
     #[must_use]
     pub fn has_parameterized_plugin_triggers(&self) -> bool {
         self.automations()
@@ -1171,9 +961,6 @@ impl CrdtDocument {
                 })
             })
     }
-
-    /// Whether this document currently holds any enabled automation with
-    /// `#Poll.deadline` triggers (`DR-0102`, `FR-AUTO-306`).
     #[must_use]
     pub fn has_poll_deadline_triggers(&self) -> bool {
         self.automations()
@@ -1189,10 +976,6 @@ impl CrdtDocument {
                 })
             })
     }
-
-    /// Reads the `poll` block `block_id`'s deadline source and `closed` flag
-    /// from `map:blocks` (`DR-0102`, `FR-AUTO-306`). Returns `(None, false)`
-    /// when `block_id` is not a shown `poll` block.
     #[must_use]
     pub fn poll_deadline_info(
         &self,
@@ -1213,14 +996,6 @@ impl CrdtDocument {
         };
         planrs_automation::parse_poll_deadline_source(poll_cfg)
     }
-
-    /// Runs a server-only automation triggered when a poll block's deadline
-    /// expires (`DR-0102`, `FR-AUTO-306`), attributing any posted comments to
-    /// `actor_id`, verifying the live CRDT poll deadline still matches the
-    /// claimed source (`expected_source`: `None` for a static deadline that
-    /// must still be `<= now`, or `Some((source_doc_id, property))` for a
-    /// linked `deadlineRef`), binding the typed poll payload, and supporting
-    /// multi-round plugin calls.
     #[allow(clippy::too_many_arguments)]
     pub fn run_poll_deadline_automation_with(
         &mut self,
@@ -1256,9 +1031,6 @@ impl CrdtDocument {
                 "automation '{id}' does not listen to poll deadline for '{block_id}'"
             )));
         }
-        // DR-0102 (`FR-AUTO-306`): if the poll was removed, manually closed, or
-        // had its deadline extended/cleared/repointed concurrently between
-        // claim and execution, skip cleanly without writing.
         {
             let txn = self.doc.transact();
             if self.shown_block_type(&txn, block_id).as_deref() != Some("poll") {
@@ -1347,10 +1119,6 @@ impl CrdtDocument {
         self.automation_actor = prev_actor;
         Ok(run)
     }
-
-    /// Runs a server-only automation triggered by a plugin background event
-    /// (`DR-0093`, `FR-AUTO-275`, `FR-AUTO-276`, `FR-AUTO-280`), binding the
-    /// typed payload to `trigger` and allowing multi-round plugin calls.
     #[allow(clippy::too_many_arguments)]
     pub fn run_plugin_triggered_automation_with(
         &mut self,
@@ -1373,9 +1141,6 @@ impl CrdtDocument {
             plugins,
         )
     }
-
-    /// [`Self::run_plugin_triggered_automation_with`], attributing any posted
-    /// comments to `actor_id` (`DR-0102`, `FR-AUTO-300`).
     #[allow(clippy::too_many_arguments)]
     pub fn run_plugin_triggered_automation_with_actor(
         &mut self,
@@ -1462,11 +1227,6 @@ impl CrdtDocument {
         self.automation_actor = prev_actor;
         Ok(run)
     }
-
-    /// What a run reads (DR-0066, DR-0102): the document's properties, the
-    /// fields of every block the automation names and of every member its
-    /// lists hold or held before the change, synthesized comment and poll
-    /// aggregates, and each changed property/field/block as it was before.
     #[expect(
         clippy::type_complexity,
         clippy::too_many_lines,
@@ -1555,10 +1315,6 @@ impl CrdtDocument {
                 else {
                     continue;
                 };
-                // A field of another kind than its block's type declares
-                // is not there (FR-AUTO-091); an entry's label is read from
-                // the labels root below, never from a field, while a table
-                // row's column id may be any string (`label` included).
                 let block_type = block_types.get(block).map(String::as_str);
                 if blocks.contains(block)
                     && (block_type == Some("row") || field != LABEL_FIELD)
@@ -1569,8 +1325,6 @@ impl CrdtDocument {
                     stored.insert(Location::field(block.to_owned(), field.to_owned()), value);
                 }
             }
-            // An entry's label as `whole_block` reads it: the plain text of
-            // its label in the labels root, empty when it has none there.
             let mut labels = root_labels(&txn);
             for block in &blocks {
                 if shown_types.get(block).map(String::as_str) == Some("entry") {
@@ -1586,8 +1340,6 @@ impl CrdtDocument {
             .iter()
             .map(|(property, before)| (Location::property(None, property.clone()), before.clone()))
             .collect();
-        // A label in the labels root changed: what it showed before, plain
-        // text already; none when it had no label there.
         for (block, before) in &changes.labels {
             if block_types.get(block).map(String::as_str) == Some("row") {
                 continue;
@@ -1606,9 +1358,6 @@ impl CrdtDocument {
                 continue;
             }
             for (field, before) in fields {
-                // A field named as the label is not what a run reads of an
-                // entry (its label comes from `changes.labels`), while a table
-                // row's column id `label` is a cell field.
                 if block_type != Some("row") && field == LABEL_FIELD {
                     continue;
                 }
@@ -1621,9 +1370,6 @@ impl CrdtDocument {
             }
         }
         keep_changed_labels(&stored, &mut previous, &block_types);
-
-        // DR-0102 (`FR-AUTO-300`–`302`): synthesize normalized fields and
-        // before-change reaction/like/dislike snapshots for referenced comments.
         if !comment_blocks.is_empty() {
             let txn = self.doc.transact();
             let mut raw_by_comment: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
@@ -1868,9 +1614,6 @@ impl CrdtDocument {
                 }
             }
         }
-
-        // DR-0102 (`FR-AUTO-303`–`306`): synthesize normalized poll config,
-        // option vote aggregates, and before-change snapshots for referenced polls.
         if !poll_blocks.is_empty() {
             let txn = self.doc.transact();
             let entries_view = self.read_entries_view();
@@ -2179,10 +1922,6 @@ impl CrdtDocument {
         }
         Ok((stored, previous))
     }
-
-    /// Moves the ids its automations stored with rules name by `ids` (each
-    /// original's id to its copy's), as a copy of a page holds them
-    /// (`FR-AUTO-129`): written as they are, each was sound in its page.
     pub fn rewrite_automation_ids(
         &mut self,
         ids: &BTreeMap<String, String>,
@@ -2200,28 +1939,15 @@ impl CrdtDocument {
         }
         Ok(moved_any)
     }
-
-    /// Tells this document which page it is, so its automations stored with
-    /// rules read their own page's values (DR-0074 package E4a).
     pub fn set_page_id(&mut self, id: &str) {
         self.automation_page = Some(id.to_owned());
     }
-
-    /// Sets the acting member UUID used as `author` when an automation appends
-    /// a comment on this document (`DR-0102`, `FR-AUTO-300`).
     pub fn set_actor_id(&mut self, actor: Option<&str>) {
         self.automation_actor = actor.and_then(planrs_automation::normalize_uuid);
     }
-
-    /// The names the app knows the values of its automations by, each
-    /// generated name to its current name: every message of a run names
-    /// values so (DR-0074 decision 9).
     pub fn set_automation_labels(&mut self, labels: BTreeMap<String, String>) {
         self.automation_labels = labels;
     }
-
-    /// The names a message of `automation` gives its values: the app's,
-    /// over what the core knows of them.
     fn labels_for(&self, automation: &planrs_automation::Automation) -> BTreeMap<String, String> {
         let mut labels = planrs_automation::labels_of(automation);
         labels.extend(
@@ -2231,10 +1957,6 @@ impl CrdtDocument {
         );
         labels
     }
-
-    /// The handles this document, the page `this`, resolves for the values
-    /// an automation of the page `page` names (DR-0074 package E4a), by
-    /// their generated names: what a device hands a run beside the write.
     pub fn automation_handles(
         &self,
         value: &Value,
@@ -2247,17 +1969,11 @@ impl CrdtDocument {
         });
         Ok(automation.context)
     }
-
-    /// Reads a stored automation (DR-0062): one stored with rules resolved
-    /// against this page's values ([`Self::automation_lookup`]).
     pub fn parse_automation(&self, value: &Value) -> Result<planrs_automation::Automation, String> {
         if !planrs_automation::has_rules(value) {
             return planrs_automation::parse(value);
         }
         let mut automation = planrs_automation::parse(value)?;
-        // The page its loader declared, never one its nodes name: a copy
-        // whose page is not known finds none of its own values, so such an
-        // automation is refused and never runs on another page.
         let page = self
             .automation_page
             .clone()
@@ -2268,10 +1984,6 @@ impl CrdtDocument {
         });
         Ok(automation)
     }
-
-    /// Extracts a table's columns from its shown children (`blocks_inside`),
-    /// inferring `item_type` for `list` columns from `preferred_row` (if any)
-    /// or the first row cell that carries one (`FR-AUTO-223`).
     fn columns_from_inside(
         inside: &[Value],
         preferred_row: Option<&str>,
@@ -2329,17 +2041,6 @@ impl CrdtDocument {
             })
             .collect()
     }
-
-    /// What this document, the page `this`, holds of a value node of an
-    /// automation of the page `page` (DR-0070 decision 4, DR-0074 package
-    /// E4a, DR-0060 stage 3, `FR-AUTO-223`): a property by its id, typed
-    /// from what it holds; on the automation's own page also a checklist,
-    /// an entry, an entry's field (DR-0066), or a table, a row, or a cell
-    /// resolved natively from the page's shown `column` and `row` blocks.
-    /// Another page's property on the automation's own page is
-    /// [`planrs_automation::Lookup::Unloaded`] (`FR-AUTO-222`); another
-    /// page's blocks, entries, rows, or cells are never read here
-    /// (`FR-AUTO-044`, [`planrs_automation::Lookup::Gone`]).
     pub fn automation_lookup(
         &self,
         this: &str,
@@ -2492,17 +2193,8 @@ impl CrdtDocument {
             | ValueAt::Cell { .. } => Lookup::Gone,
         }
     }
-
-    /// Why `automation` cannot read a block of the page it names, or `None`
-    /// (FR-AUTO-081, FR-AUTO-090, FR-AUTO-223): a list of the page whose
-    /// block the page no longer shows or is neither the checklist nor table
-    /// expected, or an entry/row whose block is gone or not inside a
-    /// checklist/table of the page. A view only points at a block of another
-    /// page: nothing reads or writes through it.
     fn misnamed_block(&self, automation: &planrs_automation::Automation) -> Option<String> {
         use planrs_automation::Handle;
-        // A variable of one stored with WHEN, IF, and THEN is named as
-        // written; a value of one with rules by its label.
         let labels = if automation.rules.is_empty() {
             BTreeMap::new()
         } else {
@@ -2623,13 +2315,6 @@ impl CrdtDocument {
             format!("its entry ‘{entry}’ names no entry of a checklist of this page")
         })
     }
-
-    /// Runs `automation`, writes what it returns in one transaction, and
-    /// records its execution trace into `map:automation-traces` for every
-    /// terminal outcome (`DR-0096`, `FR-AUTO-284`, `FR-AUTO-286`, `FR-AUTO-287`).
-    /// Intermediate `NeedsCall` rounds write nothing. A write that cannot be
-    /// made writes nothing of document content while recording its failed trace
-    /// (`FR-AUTO-011`).
     #[expect(
         clippy::too_many_arguments,
         clippy::too_many_lines,
@@ -2708,8 +2393,6 @@ impl CrdtDocument {
                 result: failed(message),
             };
         }
-        // NFR-AUTO-002: a panic computing it is a failed run; nothing was
-        // written yet, so the document is as it was.
         let scheduled = plugins.is_some();
         let labels = self.labels_for(automation);
         let contained_outcome = planrs_automation::contained(|| {
@@ -2793,7 +2476,6 @@ impl CrdtDocument {
                 failed(message)
             }
             Ok(Ok(traced_round)) => match traced_round.round {
-                // DR-0096: intermediate NeedsCall rounds write nothing to the CRDT.
                 planrs_automation::Round::Needs { call, part } if scheduled => {
                     AutomationResult::NeedsCall { call, part }
                 }
@@ -2882,8 +2564,6 @@ impl CrdtDocument {
                         }
                     }
                 }
-                // DR-0071 decision 5 (FR-AUTO-202): by rule, the writes made
-                // all together.
                 planrs_automation::Round::Done {
                     outcome:
                         ref outcome @ planrs_automation::Outcome::Rules {
@@ -2964,22 +2644,6 @@ impl CrdtDocument {
             result,
         }
     }
-
-    /// Writes what an automation run returned for this document, all or
-    /// nothing, in one transaction, and returns the index of each write
-    /// that changed a value (FR-AUTO-084). Every write is checked first: one
-    /// that names another document, or a document and a block, a field of
-    /// a block the document does not show, a field its block's type does
-    /// not have or a value not of the field's kind, or that removes a
-    /// field, writes nothing. An entry's label is written as the plain text
-    /// given, escaped, in place of its formatting; text it already shows
-    /// writes nothing (FR-AUTO-040). The writes run no automation
-    /// (FR-AUTO-013). On a page read by id, a property's name is resolved
-    /// to the oldest property carrying it, which is set or removed, or, for
-    /// a value, created, `now` its creation time (DR-0068 (l)).
-    /// Allocates a fresh `UUIDv7` block id that is neither in `page_blocks` nor
-    /// already reserved in `used`, without panicking if randomness fails
-    /// (`FR-AUTO-238`).
     fn next_entry_id(
         &self,
         txn: &yrs::Transaction<'_>,
@@ -3024,40 +2688,28 @@ impl CrdtDocument {
             ById(property_ids::WriteById, Option<Any>),
             Field(String, Any),
             RemoveField(String),
-            /// Plain text over an entry's label in the labels root: the
-            /// entry's id and the text.
             Label(String, String),
-            /// A new checklist entry appended inside a shown checklist block
-            /// (`FR-AUTO-238`).
             AppendEntry {
                 parent: String,
                 block: BlockWrite,
             },
-            /// Full entry list replacement inside a shown checklist block
-            /// (`FR-AUTO-248`).
             ReplaceChecklist {
                 parent: String,
                 updates: Vec<EntryUpdate>,
                 appends: Vec<BlockWrite>,
                 removals: Vec<String>,
             },
-            /// Full row list replacement inside a shown table block
-            /// (`FR-AUTO-264`, DR-0087).
             ReplaceTable {
                 parent: String,
                 updates: Vec<TableRowUpdate>,
                 appends: Vec<BlockWrite>,
                 removals: Vec<String>,
             },
-            /// A new comment or 1-level reply appended inside a shown `comments`
-            /// block (`DR-0102`, `FR-AUTO-300`, `FR-COLLAB-088`).
             AppendComment {
                 parent: String,
                 block: BlockWrite,
                 author: String,
             },
-            /// Setting or clearing `poll.closed` in `map:blocks` (`DR-0102`,
-            /// `FR-AUTO-303`).
             PollClosed {
                 block: String,
                 record: Any,
@@ -3169,8 +2821,6 @@ impl CrdtDocument {
             std::collections::HashMap::new();
         let mut mutated_entry_labels = std::collections::HashSet::new();
         let by_id = self.reads_properties_by_id();
-        // What the run's earlier writes create and remove, so a later write
-        // of a name lands where they left it.
         let mut run = property_ids::ByIdRun::default();
         {
             let txn = self.doc.transact();
@@ -3271,8 +2921,6 @@ impl CrdtDocument {
                                             .into(),
                                     ));
                                 }
-                                // FR-COMMENT-016: flatten chained reply_to links
-                                // to the thread's top-level root comment.
                                 let mut current = target_id;
                                 let mut visited = std::collections::HashSet::new();
                                 visited.insert(current.clone());
@@ -3637,9 +3285,6 @@ impl CrdtDocument {
                             continue;
                         }
                         if block_type == "row" {
-                            // FR-AUTO-224: verify the row lies inside a shown
-                            // table and `name` is a shown column inside that
-                            // same table; allow clearing via `None`/`null`.
                             let (parents, table_columns) = row_tables.get_or_insert_with(|| {
                                 let ids: std::collections::HashSet<&str> =
                                     shown_types.keys().map(String::as_str).collect();
@@ -3695,9 +3340,6 @@ impl CrdtDocument {
                             continue;
                         }
                         if block_type == "comment" {
-                            // DR-0102 (FR-AUTO-300, FR-COMMENT-011): only
-                            // `resolved` is writable on a comment block; `false`
-                            // removes the field rather than storing `false`.
                             if name != "resolved" {
                                 return Err(refused(format!(
                                     "'{name}' is not a writable field of a comment"
@@ -3726,8 +3368,6 @@ impl CrdtDocument {
                                 "'{name}' is a field of a block, which is set, never removed"
                             )));
                         };
-                        // An entry's label is plain text over its label in
-                        // the labels root (FR-AUTO-040), never a field.
                         if block_type == "entry"
                             && name == LABEL_FIELD
                             && let Value::String(text) = value
@@ -3739,9 +3379,6 @@ impl CrdtDocument {
                             }
                             continue;
                         }
-                        // The kind the block's type declares is the
-                        // automation's to keep (FR-AUTO-084); the document
-                        // takes any (FR-COLLAB-038).
                         let Some(kind) = field_kind(block_type, name) else {
                             return Err(CrdtError::InvalidSnapshot(format!(
                                 "'{name}' is no field of a block of type '{block_type}'"
@@ -3769,9 +3406,6 @@ impl CrdtDocument {
                         {
                             return Err(refused("a block write needs a target block".into()));
                         }
-                        // On a page read by id a name is trimmed as a
-                        // property's name is, the system keys' included
-                        // (DR-0068 (l)).
                         let name = if by_id {
                             trim_property_name(&write.property)
                         } else {
@@ -3798,12 +3432,7 @@ impl CrdtDocument {
                 }
             }
         }
-        // What this copy's own writes changed before stays theirs; what the
-        // automation writes is forgotten below.
         self.absorb_local_changes();
-        // A label written through the bridge is written as `apply_update`
-        // applies an update: an error or a panic discards the whole run's
-        // write. With none, the run writes in a plain transaction.
         let guarded = planned.iter().any(|planned| {
             matches!(
                 planned,
@@ -3948,13 +3577,6 @@ impl CrdtDocument {
         self.forget_tracked();
         Ok(changed)
     }
-
-    /// Whether an automation's plain `text` is what the label of the entry
-    /// `block` already shows, so writing it writes nothing (FR-AUTO-040):
-    /// its label in the labels root; an entry with none there shows no
-    /// text, and is given its label by the write. A label holding what the
-    /// format does not list is refused before anything is written
-    /// (FR-CHECK-083).
     fn planned_label_unchanged<T: ReadTxn>(
         txn: &T,
         block: &str,
@@ -3980,16 +3602,6 @@ impl CrdtDocument {
         Ok(shown == text)
     }
 }
-
-/// Attributes CRDT property-write commit duration (`write_us`) onto the trace's
-/// timeline so no unattributed trailing void appears after the last step
-/// (`FR-AUTO-298`).
-///
-/// When the run has a single successful write step (`Set`, `Append`, `ForEach`,
-/// or `Write`) that is already the terminal step at `base_duration_us`, the
-/// commit time extends that write step (and any enclosing `Invoke` container
-/// step ending at `base_duration_us`). Otherwise an explicit `"Apply writes"`
-/// step is appended within [`planrs_automation::MAX_TRACE_STEPS`].
 fn attribute_crdt_write_timing(
     steps: &mut Vec<planrs_automation::TraceStep>,
     base_duration_us: u64,
@@ -4075,9 +3687,6 @@ fn attribute_crdt_write_timing(
     }
     total_us
 }
-
-/// Records a failed CRDT write-commit step while respecting
-/// [`planrs_automation::MAX_TRACE_STEPS`] (`FR-AUTO-298`).
 fn push_apply_writes_error(
     steps: &mut Vec<planrs_automation::TraceStep>,
     base_duration_us: u64,

@@ -10,14 +10,6 @@ function isOutside(event: PointerEvent, dialog: HTMLDialogElement): boolean {
   )
 }
 
-/**
- * Shows a `<dialog>` as a native modal for as long as it is mounted.
- *
- * The browser keeps focus inside the dialog, makes the rest of the page inert,
- * and reports Escape, the back gesture, and a click outside as one `cancel`
- * event. The owner decides whether that request closes the dialog, so `cancel`
- * is forwarded to `onclose` instead of closing the element here.
- */
 export function modalDialog(
   node: HTMLDialogElement,
   onclose: () => void,
@@ -33,8 +25,6 @@ export function modalDialog(
   node.addEventListener(
     'cancel',
     (event) => {
-      // `cancel` also bubbles from controls inside the dialog, such as a
-      // dismissed file picker.
       if (event.target !== node) return
       event.preventDefault()
       requestClose()
@@ -44,8 +34,6 @@ export function modalDialog(
   node.addEventListener(
     'close',
     () => {
-      // A repeated Escape without a user gesture closes the element without a
-      // cancelable request. Ask the owner, and reopen if it kept the dialog.
       requestClose()
       void tick().then(() => {
         if (node.isConnected && !node.open) node.showModal()
@@ -55,10 +43,6 @@ export function modalDialog(
   )
 
   if (!('closedBy' in HTMLDialogElement.prototype)) {
-    // Browsers without `closedby` do not dismiss on an outside click. Compare
-    // the pointer position, not the event target: the dialog is also the target
-    // for its own padding. Require the press and the release outside so a text
-    // selection that ends on the backdrop does not dismiss.
     let pressedOutside = false
     node.addEventListener(
       'pointerdown',
@@ -85,8 +69,6 @@ export function modalDialog(
     },
     destroy() {
       listeners.abort()
-      // The browser only returns focus when the element is closed. Unmounting
-      // removes it while open, which leaves focus on the document body.
       const active = document.activeElement
       if (
         opener instanceof HTMLElement &&

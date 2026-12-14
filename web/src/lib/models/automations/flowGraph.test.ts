@@ -1,8 +1,3 @@
-// DR-0077 (FR-AUTO-229–FR-AUTO-237, FR-AUTO-130–FR-AUTO-138):
-// Graph-First Flow IR, strictly localized mutations (zero card movement, zero
-// ID reindexing, zero unrelated edge mutations), 20px-grid layout & Tidy DAG,
-// bidirectional type-constrained wire splicing, Plugin Queries & Commands,
-// pure reachability-based multi-trigger scope gating, and diagnostic mapping.
 import { describe, expect, it } from 'vitest'
 import type { PluginCatalog } from '@/lib/api/plugins'
 import type { ExpressionValues } from './expressionValues'
@@ -564,8 +559,6 @@ describe('flowGraph type-safe catalogs and construction guards (FR-AUTO-229, FR-
     let g = createEmptyFlowGraph('a1', 'rules')
     const map1 = must(addNode(g, 'map_list', { values }))
     g = map1.graph
-
-    // Inside Map List: pure transforms, conditions, logic gates, value sources, and nested Map List are allowed; side-effect actions are disallowed (`FR-AUTO-261`).
     expect(
       canAddNodeKind(g, 'map_list', { parentLoopId: map1.nodeId }).allowed,
     ).toBe(true)
@@ -590,8 +583,6 @@ describe('flowGraph type-safe catalogs and construction guards (FR-AUTO-229, FR-
         catalog: SAMPLE_CATALOG,
       }).allowed,
     ).toBe(false)
-
-    // Nesting up to MAX_FLOW_NESTING_DEPTH (6) succeeds; depth 7 is rejected.
     let deepestMapId = map1.nodeId
     for (let depth = 2; depth <= MAX_FLOW_NESTING_DEPTH; depth += 1) {
       expect(
@@ -606,8 +597,6 @@ describe('flowGraph type-safe catalogs and construction guards (FR-AUTO-229, FR-
     expect(
       canAddNodeKind(g, 'map_list', { parentLoopId: deepestMapId }).allowed,
     ).toBe(false)
-
-    // Value-change trigger blocks both `call` and `plugin_query` (`FR-AUTO-133`)
     g = updateNode(
       g,
       'n1',
@@ -632,8 +621,6 @@ describe('flowGraph type-safe catalogs and construction guards (FR-AUTO-229, FR-
     expect(
       canAddNodeKind(g, 'plugin_query', { catalog: SAMPLE_CATALOG }).allowed,
     ).toBe(false)
-
-    // Formula mode allows ValueSource, Set & pure Transforms (including Map List and If / Else) only
     const formula = createEmptyFlowGraph('f1', 'formula')
     expect(canAddNodeKind(formula, 'set').allowed).toBe(true)
     expect(canAddNodeKind(formula, 'value_source').allowed).toBe(true)
@@ -652,8 +639,6 @@ describe('flowGraph type-safe catalogs and construction guards (FR-AUTO-229, FR-
       canAddNodeKind(formula, 'plugin_query', { catalog: SAMPLE_CATALOG })
         .allowed,
     ).toBe(false)
-
-    // `convertFormulaToRules` converts `n1` in-place preserving ID, pos, and outgoing edges!
     const fSet = must(addNode(formula, 'set', { afterNodeId: 'n1', values }))
     const converted = convertFormulaToRules(fSet.graph)
     expect(converted.mode).toBe('rules')
@@ -692,13 +677,9 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
       const beforeIds = Object.keys(g.nodes)
       const res = must(addNode(g, kind, { values, catalog: SAMPLE_CATALOG }))
       g = res.graph
-
-      // Every previously existing node kept its EXACT ID and EXACT `{ x, y }`!
       for (const id of beforeIds) {
         expect(g.nodes[id]?.pos).toEqual(beforePos[id])
       }
-      // Adding without `afterNodeId` alters 0 existing edges and adds 0 external edges
-      // (`map_list` spawns only its own internal Start -> End identity wire).
       if (kind === 'map_list') {
         expect(g.edges.slice(0, beforeEdges.length)).toEqual(beforeEdges)
         expect(g.edges).toHaveLength(beforeEdges.length + 1)
@@ -708,7 +689,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
       } else {
         expect(g.edges).toEqual(beforeEdges)
       }
-      // New node snapped cleanly to the 20px grid
       const newPos = g.nodes[res.nodeId].pos
       expect(newPos.x % FLOW_GRID_SIZE).toBe(0)
       expect(newPos.y % FLOW_GRID_SIZE).toBe(0)
@@ -760,8 +740,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
     g = act.graph
 
     const pinnedPositions = snapshotPositions(g)
-
-    // Wire everything explicitly via `connectPorts` (unified `When` / `bool` wiring)
     g = connectPorts(g, 'n1', 'out', act.nodeId, 'gate', values)
     g = connectPorts(g, vStatus.nodeId, 'out', c1.nodeId, 'left', values)
     g = connectPorts(g, vConf.nodeId, 'out', c2.nodeId, 'left', values)
@@ -772,8 +750,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
     expect(snapshotPositions(g)).toEqual(pinnedPositions)
     expect(g.edges).toHaveLength(6)
     expect(logicGateInputIds(g, gate.nodeId)).toEqual([c1.nodeId, c2.nodeId])
-
-    // Wiring `in:add` on LogicGate increments `inputCount` and appends a 3rd bool input
     const c3 = must(
       addNode(g, 'condition', { pos: { x: 340, y: 480 }, values }),
     )
@@ -787,8 +763,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
       c2.nodeId,
       c3.nodeId,
     ])
-
-    // Disconnect ONLY the `vConf -> c2` edge: zero nodes deleted, zero positions moved, 6 other edges untouched!
     const confEdge = must(
       g.edges.find(
         (e) => e.fromNodeId === vConf.nodeId && e.toNodeId === c2.nodeId,
@@ -801,8 +775,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
     expect(g.edges).toEqual(otherEdgesBefore)
     expect(g.nodes[vConf.nodeId]?.kind).toBe('value_source')
     expect(g.nodes[c2.nodeId]?.kind).toBe('condition')
-
-    // Reconnect via `connectNodes` convenience helper
     g = connectNodes(g, vConf.nodeId, c2.nodeId, undefined, values)
     expect(
       g.edges.some(
@@ -813,8 +785,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
           e.toPortId === 'left',
       ),
     ).toBe(true)
-
-    // 1-click toggle AND -> OR -> NOT
     g = setLogicGateOp(g, gate.nodeId, 'or', values)
     expect(nodeSummary(g.nodes[gate.nodeId], values, g)).toBe('Match Any (OR)')
     g = setLogicGateOp(g, gate.nodeId, 'not', values)
@@ -823,8 +793,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
     expect(
       canConnectPorts(g, c2.nodeId, 'out', gate.nodeId, 'in:1', values).ok,
     ).toBe(false)
-
-    // Cycle prevention in logic gates
     const outer = must(
       addNode(g, 'logic_gate', {
         gateOp: 'or',
@@ -923,12 +891,9 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
     )
     const spliced = must(insertStepOnEdge(g, t1Edge.id, setStep, values))
     g = spliced.graph
-
-    // 1. ZERO existing cards moved!
     for (const [id, pos] of Object.entries(beforePos)) {
       expect(g.nodes[id].pos).toEqual(pos)
     }
-    // 2. ONLY `t1Edge` was split into `n1 -> newNode -> setAct`!
     expect(g.edges.some((e) => e.id === t1Edge.id)).toBe(false)
     expect(
       g.edges.some(
@@ -946,7 +911,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
           e.toNodeId === setAct.nodeId,
       ),
     ).toBe(true)
-    // 3. `Trigger 2 -> Set Value` AND `Match All -> Set Value (When)` are 100% UNTOUCHED!
     expect(g.edges).toContainEqual(t2Edge)
     expect(g.edges).toContainEqual(gateEdge)
   })
@@ -999,14 +963,10 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
     const trimStep = must(steps.find((s) => s.id === 'str:trim'))
     const spliced = must(insertStepOnEdge(g, toCondEdge.id, trimStep, values))
     g = spliced.graph
-
-    // 0 existing nodes moved!
     for (const [id, pos] of Object.entries(beforePos)) {
       expect(g.nodes[id].pos).toEqual(pos)
     }
-    // `vStatus -> setAct` is 100% untouched!
     expect(g.edges).toContainEqual(toSetEdge)
-    // `vStatus -> trim -> cond1` is wired cleanly!
     expect(g.edges.some((e) => e.id === toCondEdge.id)).toBe(false)
     expect(
       g.edges.some(
@@ -1034,7 +994,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
     const cond = must(
       addNode(g, 'condition', { pos: { x: 400, y: 200 }, values }),
     )
-    // Condition initially has `starts_with` (string-only operator)
     g = updateNode(cond.graph, cond.nodeId, (n) =>
       n.kind === 'condition' && n.row.kind === 'compare'
         ? { ...n, row: { ...n.row, operator: 'starts_with' } }
@@ -1053,14 +1012,10 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
       ),
     )
     g = spawned.graph
-
-    // Existing cards did NOT move
     for (const [id, pos] of Object.entries(beforePos)) {
       expect(g.nodes[id].pos).toEqual(pos)
     }
-    // New ValueSource snapped to 20px grid near dropPos
     expect(g.nodes[spawned.nodeId]?.pos).toEqual({ x: 120, y: 220 })
-    // Edge connects directly into `cond.left`
     expect(
       g.edges.some(
         (e) =>
@@ -1070,7 +1025,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
           e.toPortId === 'left',
       ),
     ).toBe(true)
-    // Operator automatically reconciled from string-only `starts_with` to numeric `eq`!
     const updatedCond = g.nodes[cond.nodeId]
     expect(
       updatedCond?.kind === 'condition' &&
@@ -1083,8 +1037,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
 describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queries (FR-AUTO-130–138, FR-AUTO-236)', () => {
   it('enforces strict left-input & right-output type matching across all canonical wire scenarios', () => {
     const values = sampleValues()
-
-    // 1. [#Status : string] -> [Set #Title : string]
     let g1 = createEmptyFlowGraph('bi-1', 'rules')
     const s1 = must(addNode(g1, 'set', { afterNodeId: 'n1', values }))
     g1 = updateNode(
@@ -1115,8 +1067,6 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
     expect(strIds).not.toContain('str:length')
     expect(strIds).not.toContain('cond:is_empty')
     expect(strSteps.some((s) => s.kind === 'condition')).toBe(false)
-
-    // 1b. [#Status : string] -> [Set #Count : integer] => ONLY `str:length`
     expect(
       insertableStepsForTypes(
         { type: 'string' },
@@ -1124,8 +1074,6 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
         { targetPortKind: 'data' },
       ).map((s) => s.id),
     ).toEqual(['str:length'])
-
-    // 2. [#Confidence : integer] -> [AND : boolean] => numeric comparisons only (no is_empty!)
     const intToBoolIds = insertableStepsForTypes(
       { type: 'integer' },
       { type: 'boolean' },
@@ -1139,8 +1087,6 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
       'cond:lt',
       'cond:lte',
     ])
-
-    // 3. [#Confidence : integer] -> [Set #Count : integer] => Math ops
     let g3 = createEmptyFlowGraph('bi-3', 'rules')
     const s3 = must(addNode(g3, 'set', { afterNodeId: 'n1', values }))
     g3 = updateNode(
@@ -1178,9 +1124,6 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
     expect(
       intSteps.every((s) => s.kind === 'math' || s.kind === 'conditional'),
     ).toBe(true)
-
-    // 4. [#Expenses : []row] -> [Set #Total : float] => numeric column aggregates + row count
-    //    (Wire #Expenses before picking #Total target so the wire exists, then pick #Total and inspect splice options!)
     let g4 = createEmptyFlowGraph('bi-4', 'rules')
     const s4 = must(addNode(g4, 'set', { afterNodeId: 'n1', values }))
     const sp4 = must(
@@ -1218,8 +1161,6 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
     )
     expect(expFloatIds).not.toContain(`agg:join:${COL_CATEGORY}`)
     expect(expFloatIds).not.toContain('tx:filter_list')
-
-    // 5. [#Expenses : []row] -> [Map List : []any] => Filter List + list-preserving ops (excludes scalar aggregates like sum)
     let g5 = createEmptyFlowGraph('bi-5', 'rules')
     const map5 = must(addNode(g5, 'map_list', { values }))
     const sp5 = must(
@@ -1239,8 +1180,6 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
     expect(expLoopIds).toContain('agg:reverse')
     expect(expLoopIds).toContain('agg:take')
     expect(expLoopIds).not.toContain(`agg:sum:${COL_AMOUNT}`)
-
-    // 6. [Condition : bool] -> [Set : gate] => AND / OR / NOT logic gates only
     let g6 = createEmptyFlowGraph('bi-6', 'rules')
     const c6 = must(addNode(g6, 'condition', { values }))
     const a6 = must(addNode(c6.graph, 'set', { afterNodeId: 'n1', values }))
@@ -1280,8 +1219,6 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
           e.toPortId === 'gate',
       ),
     ).toBe(true)
-
-    // 7. Bridge helper: refuses invalid `is_empty` on integer -> AND, accepts `gte`!
     const gateRes = must(addNode(g3, 'logic_gate', { gateOp: 'and', values }))
     expect(
       insertBridgeConditionBetween(
@@ -1337,8 +1274,6 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
           }
         : n,
     )
-
-    // Add `plugin_query` node directly & check its Plugin accent category and typed ports!
     const pq = must(
       addNode(g, 'plugin_query', { values, catalog: SAMPLE_CATALOG }),
     )
@@ -1366,8 +1301,6 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
         },
       },
     })
-
-    // CallNode with `returns: nothing` hides `result` port even when `as` is set
     const pingCall = must(
       addNode(g, 'call', {
         afterNodeId: 'n1',
@@ -1397,8 +1330,6 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
       SAMPLE_CATALOG,
     )
     expect(pingPorts.some((p) => p.id === 'result')).toBe(false)
-
-    // Scheduled branch offers compatible 1-parameter `weather.current.temperature` on `string -> float` wire!
     const setTotal = must(addNode(g, 'set', { afterNodeId: 'n1', values }))
     let sg = updateNode(
       setTotal.graph,
@@ -1416,7 +1347,6 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
       }),
     )
     sg = cityVal.graph
-    // Wire `#Status` -> `Set #Total` via `insertableStepsForTypes` or via a `string -> string` wire (`weather.current.summary`)!
     const setTitle = must(addNode(sg, 'set', { afterNodeId: 'n1', values }))
     sg = updateNode(
       setTitle.graph,
@@ -1453,10 +1383,10 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
     expect(schedSteps.map((s) => s.id)).not.toContain(
       `plugin_query:${WEATHER_ID}.current.temperature`,
     )
-
-    // Splicing `Weather.current.summary` wires `#Status -> Weather.current.summary (arg:0) -> Set #Title`!
     const summaryStep = must(
-      schedSteps.find((s) => s.id === `plugin_query:${WEATHER_ID}.current.summary`),
+      schedSteps.find(
+        (s) => s.id === `plugin_query:${WEATHER_ID}.current.summary`,
+      ),
     )
     const splicedPQ = must(
       insertStepOnEdge(
@@ -1476,8 +1406,6 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
           e.toPortId === 'arg:0',
       ),
     ).toBe(true)
-
-    // Switching trigger to value-change immediately flags `FR-AUTO-133` on the `plugin_query` node!
     const badTrigger = updateNode(
       splicedPQ.graph,
       'n1',
@@ -1558,8 +1486,6 @@ describe('flowGraph pure reachability scope, shared triggers & loop safety (FR-A
       'removed(#Expenses)',
       'edited(#Expenses)',
     ])
-
-    // Add an independent 2nd Trigger -> Action branch using `old(#Status)`!
     const t2 = must(
       addNode(g, 'trigger', {
         events: [
@@ -1600,8 +1526,6 @@ describe('flowGraph pure reachability scope, shared triggers & loop safety (FR-A
     )
     g = oldStatusSpawn.graph
     expect(graphProblems(g, values)).toEqual([])
-
-    // Converge a 3rd trigger onto `act2`: ALLOWED by `connectPorts`, immediately flagged by `graphProblems`!
     const t3 = must(
       addNode(g, 'trigger', {
         events: [
@@ -1631,8 +1555,6 @@ describe('flowGraph pure reachability scope, shared triggers & loop safety (FR-A
           p.message.includes('Trigger-specific outputs'),
       ),
     ).toBe(true)
-
-    // `canConnectPorts` refuses wiring a NEW `old(#Status)` onto a condition guarding the shared `act2`!
     const sharedCond = must(addNode(g, 'condition', { values }))
     g = connectPorts(
       sharedCond.graph,
@@ -1652,8 +1574,6 @@ describe('flowGraph pure reachability scope, shared triggers & loop safety (FR-A
     )
     expect(refused.ok).toBe(false)
     if (!refused.ok) expect(refused.reason).toContain('single trigger')
-
-    // Disconnecting `t3 -> act2` restores exclusive single-trigger scope & clears the live error!
     const t3Edge = must(
       g.edges.find((e) => e.kind === 'bool' && e.fromNodeId === t3.nodeId),
     )
@@ -1711,8 +1631,6 @@ describe('flowGraph pure reachability scope, shared triggers & loop safety (FR-A
     const innerPills = availableDataPills(inner.graph, inner.nodeId, values)
     expect(innerPills.some((p) => p.label === 'row.#Amount')).toBe(true)
     expect(innerPills.some((p) => p.label === 'old(row.#Amount)')).toBe(false)
-
-    // Preceding Plugin Call result pills & strict execution-order validation
     let pg = createEmptyFlowGraph('p1', 'rules')
     const call = must(
       addNode(pg, 'call', {
@@ -1731,9 +1649,18 @@ describe('flowGraph pure reachability scope, shared triggers & loop safety (FR-A
     const afterSet = must(
       addNode(pg, 'set', { afterNodeId: call.nodeId, values }),
     )
-    const beforeSet = must(addNode(afterSet.graph, 'set', { afterNodeId: 'n1', values }))
-    // Wire `beforeSet` strictly BEFORE `call` so pulling `call.result -> beforeSet.value` would form a loop!
-    pg = connectPorts(beforeSet.graph, beforeSet.nodeId, 'then', call.nodeId, 'gate', values, SAMPLE_CATALOG)
+    const beforeSet = must(
+      addNode(afterSet.graph, 'set', { afterNodeId: 'n1', values }),
+    )
+    pg = connectPorts(
+      beforeSet.graph,
+      beforeSet.nodeId,
+      'then',
+      call.nodeId,
+      'gate',
+      values,
+      SAMPLE_CATALOG,
+    )
 
     expect(precedingCallNodes(pg, afterSet.nodeId).map((c) => c.id)).toEqual([
       call.nodeId,
@@ -1808,8 +1735,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     g = connectPorts(g, c1.nodeId, 'out', gate.nodeId, 'in:0', values)
     g = connectPorts(g, c2.nodeId, 'out', gate.nodeId, 'in:1', values)
     g = connectPorts(g, gate.nodeId, 'out', act.nodeId, 'gate', values)
-
-    // Tidy arranges Col 0 (Trigger/Values) < Col 1 (Conditions) < Col 2 (Gate) < Col 3 (Action) on 20px grid!
     g = tidyFlowLayout(g, values)
     for (const node of Object.values(g.nodes)) {
       expect(node.pos.x % FLOW_GRID_SIZE).toBe(0)
@@ -1822,11 +1747,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     const c1R = layout.nodes[c1.nodeId]
     const gateR = layout.nodes[gate.nodeId]
     const actR = layout.nodes[act.nodeId]
-
-    // Strict left-to-right column progression (FR-AUTO-247, FR-AUTO-268):
-    // Trigger ALWAYS stays in the leftmost column (col 0) on the topmost row
-    // matching where it is used (`actR.y`), while writable page reference blocks
-    // use standard multi-port dimensions (exposing optional When/Set/Then ports).
     expect(vStatusR.width).toBe(NODE_WIDTH)
     expect(vStatusR.height).toBeGreaterThan(VALUE_NODE_HEIGHT)
     expect(gateR.width).toBe(GATE_NODE_WIDTH)
@@ -1837,8 +1757,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(c1R.x + c1R.width).toBeLessThan(gateR.x)
     expect(gateR.x + gateR.width).toBeLessThan(actR.x)
     expect(gateR.y).toBe(actR.y)
-
-    // Top-level action ALWAYS has `gate` port; Condition.left tints with connected `string` type; Condition.right exists!
     expect(actR.ports.some((p) => p.id === 'gate' && p.kind === 'bool')).toBe(
       true,
     )
@@ -1850,8 +1768,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
       kind: 'data',
       label: 'Compare to',
     })
-
-    // ZERO vertical drift on EVERY laid-out edge!
     expect(layout.edges).toHaveLength(6)
     for (const le of layout.edges) {
       const fromR = layout.nodes[le.edge.fromNodeId]
@@ -1867,8 +1783,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
       expect(le.to.x).toBeCloseTo(toR.x, 1)
       expect(le.to.y).toBeCloseTo(toR.y + toP.offsetY, 1)
     }
-
-    // Compact Map List card sizing & independent local inner-canvas coordinates (FR-AUTO-261)!
     let lg = createEmptyFlowGraph('map-layout', 'rules')
     const mapRes = must(addNode(lg, 'map_list', { values }))
     const b1 = must(
@@ -1891,8 +1805,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(beforeRoot.nodes[b1.nodeId]).toBeUndefined()
     expect(b1R).toBeDefined()
     expect(b2R).toBeDefined()
-
-    // Dragging the compact Map List card on the root canvas never shifts its inner canvas coordinates.
     const movedMap = setNodePosition(lg, mapRes.nodeId, {
       x: mapR.x + 100,
       y: mapR.y + 60,
@@ -1905,8 +1817,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     )
     expect(afterInner.nodes[b1.nodeId].x).toBe(b1R.x)
     expect(afterInner.nodes[b1.nodeId].y).toBe(b1R.y)
-
-    // `moveActionNode` swaps adjacent top-level actions cleanly
     const lin = createEmptyFlowGraph('lin-swap', 'rules')
     const a1 = must(addNode(lin, 'set', { afterNodeId: 'n1', values }))
     const a2 = must(
@@ -1923,8 +1833,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
         (e) => e.fromNodeId === a2.nodeId && e.toNodeId === a1.nodeId,
       ),
     ).toBe(true)
-
-    // Refuses deleting the last Trigger; deletes non-root nodes cleanly
     expect(removeNode(lin, 'n1').nodes.n1).toBeDefined()
     expect(removeNode(a2.graph, a2.nodeId).nodes[a2.nodeId]).toBeUndefined()
 
@@ -1935,8 +1843,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
 
   it('graphProblems ignores unconnected draft cards, detects FR-AUTO-198 target collisions, cycles, and maps compiled rule diagnostics cleanly', () => {
     const values = sampleValues()
-
-    // 1. Valid connected flow + unconnected draft Condition, LogicGate, Transform, Set, and Trigger => 0 problems!
     let g = createEmptyFlowGraph('draft-ok', 'rules')
     g.name = 'Clean flow'
     g = updateNode(g, 'n1', (n) =>
@@ -1963,7 +1869,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
           }
         : n,
     )
-    // Add a bunch of completely unconnected incomplete draft cards on the side!
     g = must(addNode(g, 'condition', { values })).graph
     g = must(addNode(g, 'logic_gate', { values })).graph
     g = must(addNode(g, 'math', { values })).graph
@@ -1971,8 +1876,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     g = must(addNode(g, 'trigger', { values })).graph
 
     expect(graphProblems(g, values)).toEqual([])
-
-    // 2. Wire an empty Condition into `setOk.gate` => immediately flagged as incomplete on that Condition!
     const wiredEmptyCond = must(addNode(g, 'condition', { values }))
     const withEmptyGuard = connectPorts(
       wiredEmptyCond.graph,
@@ -1987,8 +1890,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
         (p) => p.nodeId === wiredEmptyCond.nodeId && p.incomplete === true,
       ),
     ).toBe(true)
-
-    // 3. FR-AUTO-198 cross-rule target collision: two separate branches both `set` `#Title`!
     const t2 = must(
       addNode(g, 'trigger', {
         events: [
@@ -2020,8 +1921,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
           p.message.includes('another branch writes too'),
       ),
     ).toBe(true)
-
-    // 4. Direct cycle detection (constructed manually to verify defensive graph check)
     const cyclic: FlowGraph = {
       ...g,
       edges: [
@@ -2041,8 +1940,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
         (p) => p.live === true && p.message.includes('cycle'),
       ),
     ).toBe(true)
-
-    // 5. `mapProblemsToNodes` routes WASM rule diagnostics via `compileFlowWithMap().ruleNodeMap`
     const { ruleNodeMap } = compileFlowWithMap(g, values)
     const wasmProbs: AutomationProblem[] = [
       { part: 'header', rule: 0, message: 'bad header' },
@@ -2053,8 +1950,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(mapped.byNode.n1).toHaveLength(1)
     expect(mapped.byNode[setOk.nodeId]).toHaveLength(1)
     expect(mapped.global).toHaveLength(1)
-
-    // 6. Calm onboarding hides incomplete notices before Save while surfacing live errors
     const fresh = createEmptyFlowGraph('fresh-calm', 'rules')
     const freshProbs = graphProblems(fresh, values)
     expect(
@@ -2103,8 +1998,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(restored.nextId).toBe(g.nextId)
     expect(restored.nodes).toEqual(g.nodes)
     expect(restored.edges).toEqual(g.edges)
-
-    // Bounds sanitation matches Rust `validate_flow`
     const tooMany = Array.from({ length: MAX_FLOW_NODES + 10 }, (_, i) => ({
       id: `n${i + 1}`,
       kind: 'trigger',
@@ -2142,8 +2035,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
         },
       ],
     }
-
-    // 1. P0-1 & P0-2: Crafted cyclic MapList bodyNodeIds, retired for_each nodes, and self-loop/cyclic data edges never recurse infinitely
     const crafted = sanitizeFlowGraph({
       v: 1,
       mode: 'rules',
@@ -2217,7 +2108,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
       ],
     })
     const safeStored = must(crafted)
-    // Self-loop and retired for_each node rejected by sanitizeFlowGraph
     expect(safeStored.edges.some((e) => e.id === 'e_self')).toBe(false)
     expect(safeStored.nodes.some((n) => n.id === 'n_retired')).toBe(false)
 
@@ -2242,8 +2132,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
       compileFlowWithMap(hydrated, values, zeroArgCatalog),
     ).not.toThrow()
     expect(() => nodeSummary(hydrated.nodes.n2, values, hydrated)).not.toThrow()
-
-    // 2. P1-6: Switching a Plugin Query to a 0-arg query prunes excess `arg:0` wire cleanly
     let pg = createEmptyFlowGraph('pq-arity', 'rules')
     const cityVal = must(
       addNode(pg, 'value_source', {
@@ -2308,14 +2196,11 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(
       pg.edges.some((e) => e.toNodeId === pq.nodeId && e.toPortId === 'arg:0'),
     ).toBe(false)
-    // FR-AUTO-257: top-level 0-arg plugin_query exposes ONLY `gate` (When) and zero `arg:*` ports
     expect(
       computeNodePorts(pg.nodes[pq.nodeId], pg, values, zeroArgCatalog)
         .filter((p) => p.side === 'in')
         .map((p) => p.id),
     ).toEqual(['gate'])
-
-    // 3. P1-7: Condition reconciling to unary op (`is_true`) AND date_calc switching to `since_now` prune orphan wires
     let cg = createEmptyFlowGraph('orphan-prune', 'rules')
     const strVal = must(
       addNode(cg, 'value_source', {
@@ -2350,7 +2235,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
         (e) => e.toNodeId === cond.nodeId && e.toPortId === 'right',
       ),
     ).toBe(true)
-    // Wire a boolean (Tasks.checked via plugin_query status.ok) into Condition.left -> reconciles to is_true and prunes `right`!
     const boolPq = must(
       addNode(cg, 'plugin_query', { values, catalog: zeroArgCatalog }),
     )
@@ -2391,8 +2275,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
         (p) => p.id === 'right',
       ),
     ).toBe(false)
-
-    // date_calc `add_days` -> `since_now` prunes `amount` edge
     const dateTx = must(addNode(cg, 'date_calc', { values }))
     cg = connectPorts(
       dateTx.graph,
@@ -2421,8 +2303,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
         (e) => e.toNodeId === dateTx.nodeId && e.toPortId === 'amount',
       ),
     ).toBe(false)
-
-    // 4. P1-10 & P2-6: moveActionNode refuses Call->Set swap when Call.result feeds Set, and empty Call args are incomplete without invalid Rhai
     let callG = createEmptyFlowGraph('call-reorder', 'rules')
     callG = updateNode(callG, 'n1', (n) =>
       n.kind === 'trigger'
@@ -2461,7 +2341,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
       values,
       zeroArgCatalog,
     )
-    // Incomplete Call args produce incomplete problems & empty value XML (not broken `slack.post(, )`)
     const callProbs = graphProblems(callG, values, zeroArgCatalog)
     expect(
       callProbs.some(
@@ -2490,8 +2369,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(canMoveActionNode(callG, afterSet.nodeId, -1)).toBe(false)
     expect(canMoveActionNode(callG, callRes.nodeId, 1)).toBe(false)
     expect(moveActionNode(callG, afterSet.nodeId, -1)).toBe(callG)
-
-    // 5. P1-11: removeNode scrubs dangling transform_output refs from math/date_calc/string_op
     let scrubG = createEmptyFlowGraph('scrub-tx', 'rules')
     const txA = must(addNode(scrubG, 'math', { values }))
     const txB = must(addNode(txA.graph, 'math', { values }))
@@ -2541,8 +2418,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
 
   it('enforces strictly 1 trigger per Trigger block and supports wire-drop-to-empty-space contextual creation across exec, bool, and data ports (FR-AUTO-233, FR-AUTO-236, FR-AUTO-237)', () => {
     const values = sampleValues()
-
-    // 1. Strictly 1 trigger event per Trigger block (addNode, updateNode, deserializeFlowGraph)
     let g = createEmptyFlowGraph('one-trigger-per-block', 'rules')
     g = updateNode(
       g,
@@ -2569,8 +2444,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     )
     const n1After = g.nodes.n1
     expect(n1After?.kind === 'trigger' ? n1After.events : []).toHaveLength(1)
-
-    // Deserializing a legacy multi-event Trigger splits extra events into sibling 1-event Trigger blocks
     const legacyMulti = deserializeFlowGraph(
       {
         v: 1,
@@ -2628,8 +2501,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     }
     expect(reachingTriggers(legacyMulti, 'n2')).toHaveLength(2)
     expect(legacyMulti.edges.every((e) => e.kind === 'bool')).toBe(true)
-
-    // 2. Wire-drop from Trigger `When` (`out`) -> Set Value at grid-snapped dropPos with 0px shift on Trigger
     const trigPosBefore = { ...g.nodes.n1.pos }
     const whenDrops = droppableStepsForPort(
       g,
@@ -2671,8 +2542,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
           e.toPortId === 'gate',
       ),
     ).toBe(true)
-
-    // 3. Wire-drop from Value `data` output (string) offers Text Transform, Condition & weather.current(city), NOT Math!
     const vStr = must(
       addNode(g, 'value_source', {
         pos: { x: 40, y: 260 },
@@ -2700,8 +2569,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
       ),
     ).toBe(true)
     expect(strDrops.some((s) => s.kind === 'math')).toBe(false)
-
-    // Drop into Condition -> wires Value:out -> Condition:left!
     const condDrop = must(strDrops.find((s) => s.kind === 'condition'))
     const createdCond = must(
       createNodeFromWireDrop(
@@ -2725,8 +2592,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
           e.toPortId === 'left',
       ),
     ).toBe(true)
-
-    // 4. Wire-drop from Condition `bool` output -> Match All (AND) wires Condition:out -> Gate:in:0!
     const boolDrops = droppableStepsForPort(
       g,
       createdCond.nodeId,
@@ -2760,8 +2625,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
           e.toPortId === 'in:0',
       ),
     ).toBe(true)
-
-    // 5. Reverse wire-drop from Set `bool` input (`gate`) -> Condition wires Condition:out -> Set:gate!
     const gateInDrops = droppableStepsForPort(
       g,
       createdSet.nodeId,
@@ -2793,18 +2656,8 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
       ),
     ).toBe(true)
   })
-
-  // FR-AUTO-231, FR-AUTO-234:
-  // 1) Tidy places triggers & inputs in the column immediately before their first use,
-  //    on the exact row of their first use (or the next free row if taken).
-  // 2) Steep cubicBezierPath wires always end with an 18px horizontal lead-in stub.
-  // 3) errorHighlightsForGraph marks ONLY the blocks & arrows participating in each error.
   it('enforces first-use Tidy column/row placement, steep arrowhead lead-in stub, and targeted error block/arrow highlights', () => {
     const values = sampleValues()
-
-    // 1. Tidy: Trigger -> Cond (col 1, row 0) -> Set (col 2, row 0), with
-    //    `#Status` feeding Cond (first used col 1 -> placed col 0, row 1 because Trigger took row 0),
-    //    and `#Title` feeding Set:target (first used col 2 -> placed col 1, row 1 because Cond took row 0)!
     let g = createEmptyFlowGraph('tidy-first-use', 'rules')
     g = updateNode(g, 'n1', (n) =>
       n.kind === 'trigger'
@@ -2848,13 +2701,11 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     g = vTitle.graph
 
     const tidied = tidyFlowLayout(g, values)
-    // Col 0: Trigger (row 0 = same row as Cond!), #Status (row 1 = next row since row 0 taken)
     expect(tidied.nodes.n1.pos.y).toBe(tidied.nodes[cond.nodeId].pos.y)
     expect(tidied.nodes[vStatus.nodeId].pos.x).toBe(tidied.nodes.n1.pos.x)
     expect(tidied.nodes[vStatus.nodeId].pos.y).toBeGreaterThan(
       tidied.nodes.n1.pos.y,
     )
-    // Col 1: Cond (row 0 = same row as Set!), #Title (col 1 right before Set!, row 1 since Cond took row 0)
     expect(tidied.nodes[cond.nodeId].pos.y).toBe(tidied.nodes[set.nodeId].pos.y)
     expect(tidied.nodes[vTitle.nodeId].pos.x).toBe(
       tidied.nodes[cond.nodeId].pos.x,
@@ -2862,13 +2713,8 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(tidied.nodes[vTitle.nodeId].pos.y).toBeGreaterThan(
       tidied.nodes[cond.nodeId].pos.y,
     )
-
-    // 2. Steep wire lead-in stub (`dy = 500, dx = 20`) ends horizontally at `to`
     const steep = cubicBezierPath({ x: 100, y: 0 }, { x: 120, y: 500 })
     expect(steep.d).toMatch(/ 102 500 L 120 500$/)
-
-    // 2b. Wires crossing intermediate cards route smoothly around them with
-    // unobstructed midpoints, distinct parallel lanes, and non-overlapping tooltip side (`FR-AUTO-292`).
     const blockingCard = { x: 260, y: 40, width: 220, height: 140 }
     const usedChannels: Array<{ minX: number; maxX: number; y: number }> = []
     const routed1 = cubicBezierPath(
@@ -2891,8 +2737,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(routed2.mid.y).toBeGreaterThanOrEqual(routed1.mid.y + 20)
     expect(routed1.tooltipPlacement).toBe('below')
     expect(routed2.tooltipPlacement).toBe('below')
-
-    // 3. Targeted red highlights on incompatible data wire (`#Status` text -> `Set #Total` float)
     const vTotal = must(
       spawnValueForPort(
         g,
@@ -2933,17 +2777,12 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(
       hl.edgeIds.has(`data:${vStatus.nodeId}:out->${set.nodeId}:value`),
     ).toBe(true)
-    // Unrelated healthy target wire (`#Total -> Set:target`) must NOT turn red!
     expect(
       hl.edgeIds.has(`data:${vTotal.nodeId}:out->${set.nodeId}:target`),
     ).toBe(false)
   })
-
-  // FR-AUTO-244, FR-AUTO-246, FR-AUTO-247
   it('uses explicit condition wording, exposes per-field Transform outputs + persistent Compose drop-in port, and groups Tidy rows by exclusive then shared branch inputs', () => {
     const values = sampleValues()
-
-    // 1. FR-AUTO-244: explicit unambiguous condition operator wording (never `is today`)
     let g = createEmptyFlowGraph('explicit-ops')
     const condDate = must(addNode(g, 'condition', { values }))
     g = must(
@@ -2981,8 +2820,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(nodeSummary(gLt.nodes[condDate.nodeId], values, gLt)).toBe(
       'before today',
     )
-
-    // 2. FR-AUTO-246: Unpack Fields & Get List Item expose an output port per field/column
     const unpack = must(addNode(g, 'object_transform', { values }))
     const gUnpack = must(
       spawnValueForPort(
@@ -3025,16 +2862,12 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(tablePorts.filter((p) => p.side === 'out').map((p) => p.id)).toEqual(
       ['then', 'out', `col_out:${COL_AMOUNT}`, `col_out:${COL_CATEGORY}`],
     )
-
-    // 3. FR-AUTO-246 & FR-AUTO-267: Compose block keeps `When` (`gate`) at index 0 and `field:__add__` below it while adding linked input dots below
     const comp = must(addNode(gUnpack, 'compose', { values }))
     let gComp = comp.graph
     const initialIn = computeNodePorts(gComp.nodes[comp.nodeId], gComp, values)
       .filter((p) => p.side === 'in')
       .map((p) => p.id)
     expect(initialIn).toEqual(['gate', 'field:__add__'])
-
-    // Drop #Status into `field:__add__` -> creates `field:f1` below, keeps `field:__add__` directly below `gate`!
     const v1 = must(
       spawnValueForPort(
         gComp,
@@ -3046,7 +2879,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
       ),
     )
     gComp = v1.graph
-    // Drop `Unpack.field_out:label` into `field:__add__` -> creates `field:f2` below!
     gComp = connectPorts(
       gComp,
       unpack.nodeId,
@@ -3072,22 +2904,16 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(afterIn[2].editable).toBe(true)
     expect(afterIn[3].label).toBe('label')
     expect(afterIn[3].editable).toBe(true)
-    // Outgoing ports on root-canvas Compose are `Then` (`then`) + `Object` (`out`)!
     expect(
       computeNodePorts(gComp.nodes[comp.nodeId], gComp, values)
         .filter((p) => p.side === 'out')
         .map((p) => p.id),
     ).toEqual(['then', 'out'])
-    // `field:__add__` itself still has zero edges attached!
     expect(
       gComp.edges.some(
         (e) => e.toNodeId === comp.nodeId && e.toPortId === 'field:__add__',
       ),
     ).toBe(false)
-
-    // FR-AUTO-246: unplugging a wire from Compose removes its empty dynamically-added input port,
-    // and removing the upstream block removes its empty Compose input port too; rows with an inline
-    // literal fallback are preserved on unplug.
     const f1Edge = must(
       gComp.edges.find(
         (e) => e.toNodeId === comp.nodeId && e.toPortId === 'field:f1',
@@ -3110,8 +2936,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
         .filter((p) => p.side === 'in')
         .map((p) => p.id),
     ).toEqual(['gate', 'field:__add__'])
-
-    // If a field already has an inline literal fallback, unplugging its wire keeps the field row.
     const withInlineField = updateNode(
       gComp,
       comp.nodeId,
@@ -3148,16 +2972,12 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
         .filter((p) => p.side === 'in')
         .map((p) => p.id),
     ).toEqual(['gate', 'field:__add__', 'field:f1', 'field:f2'])
-
-    // 4. FR-AUTO-247: Branch-grouped Tidy puts Triggers first on their line,
-    //    then exclusive branch inputs, then shared inputs, then the next logical branch!
     let tg = createEmptyFlowGraph('tidy-branches')
     const t2 = must(addNode(tg, 'trigger', { values }))
     const c1 = must(addNode(t2.graph, 'condition', { values }))
     const c2 = must(addNode(c1.graph, 'condition', { values }))
     const s1 = must(addNode(c2.graph, 'set', { values }))
     const s2 = must(addNode(s1.graph, 'set', { values }))
-    // Create shared input FIRST (lower node ID than exclusive inputs!) to prove Tidy orders by exclusivity, not ID!
     const vShared = must(
       addNode(s2.graph, 'value_source', {
         ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
@@ -3180,36 +3000,27 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     tg = connectPorts(tg, c1.nodeId, 'out', s1.nodeId, 'gate', values)
     tg = connectPorts(tg, t2.nodeId, 'out', c2.nodeId, 'gate', values)
     tg = connectPorts(tg, c2.nodeId, 'out', s2.nodeId, 'gate', values)
-    // Wire shared input onto BOTH branches' `left`, and exclusive inputs onto `right`!
     tg = connectPorts(tg, vShared.nodeId, 'out', c1.nodeId, 'left', values)
     tg = connectPorts(tg, vExcl1.nodeId, 'out', c1.nodeId, 'right', values)
     tg = connectPorts(tg, vShared.nodeId, 'out', c2.nodeId, 'left', values)
     tg = connectPorts(tg, vExcl2.nodeId, 'out', c2.nodeId, 'right', values)
 
     const tidied = tidyFlowLayout(tg, values)
-    // Trigger 1 comes first on Branch 0's line (same row as Cond 1 & Set 1)
     expect(tidied.nodes.n1.pos.y).toBe(tidied.nodes[c1.nodeId].pos.y)
-    // Exclusive input for Branch 0 comes BEFORE Shared input!
     expect(tidied.nodes[vExcl1.nodeId].pos.y).toBeGreaterThan(
       tidied.nodes.n1.pos.y,
     )
     expect(tidied.nodes[vExcl1.nodeId].pos.y).toBeLessThan(
       tidied.nodes[vShared.nodeId].pos.y,
     )
-    // Shared input comes BEFORE Branch 1 (Trigger 2 & Cond 2)!
     expect(tidied.nodes[vShared.nodeId].pos.y).toBeLessThan(
       tidied.nodes[t2.nodeId].pos.y,
     )
-    // Trigger 2 comes first on Branch 1's line (same row as Cond 2 & Set 2), above Branch 1's exclusive input!
     expect(tidied.nodes[t2.nodeId].pos.y).toBe(tidied.nodes[c2.nodeId].pos.y)
     expect(tidied.nodes[vExcl2.nodeId].pos.y).toBeGreaterThan(
       tidied.nodes[t2.nodeId].pos.y,
     )
   })
-
-  // FR-AUTO-251, FR-AUTO-252: Dynamic schema compatibility, strictly type-filtered
-  // Connect-a-Value recommendations, type-accurate inline creation for any shape
-  // or primitive, and compact type labels without verbose record schemas.
   it('strictly filters recommendations and dynamically seeds creation options for place, arbitrary records, dicts, lists, and primitives', () => {
     const PLACE_PROP = '22222222-2222-4222-8222-222222222291'
     const DICT_PROP = '22222222-2222-4222-8222-222222222292'
@@ -3358,8 +3169,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
         },
       ],
     }
-
-    // 1. Structural compatibility via recordShapeOf (place & arbitrary records)
     const placeShape = must(recordShapeOf({ type: 'coordinates' }))
     expect(placeShape).toEqual({
       type: 'record',
@@ -3385,8 +3194,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(isTypeCompatible({ type: 'string' }, { type: 'coordinates' })).toBe(
       false,
     )
-
-    // 2. Concise flow type labels (`flowTypeLabel` & `compactTypeLabel`, FR-AUTO-252)
     expect(compactTypeLabel({ type: 'string' })).toBe('string')
     expect(compactTypeLabel({ type: 'integer' })).toBe('int')
     expect(compactTypeLabel({ type: 'float' })).toBe('float')
@@ -3425,8 +3232,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
         },
       }),
     ).toBe('{ code: int, temp: float, ok: bool, label: string }')
-
-    // 3. Plugin Query `at place` (`coordinates`): strictly filters pills & offers `New place` (not text!)
     let g = createEmptyFlowGraph('dynamic-shapes', 'rules')
     g = updateNode(
       g,
@@ -3493,8 +3298,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
       },
       recordType: placeShape,
     })
-
-    // Spawning the place option connects cleanly and its `out` port uses compact label `Value`
     const spawnedPlace = must(
       spawnConstantForPort(
         g,
@@ -3523,8 +3326,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(
       placePorts.filter((p) => p.side === 'in').map((p) => p.label),
     ).toEqual(['lat', 'lng'])
-
-    // 4. Arbitrary plugin record schema (including nested `coordinates`) works dynamically without hardcoding!
     const customPq = must(
       addNode(g, 'plugin_query', {
         values: richValues,
@@ -3564,8 +3365,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
         },
       },
     })
-
-    // 5. Primitive & list ports on the same node strictly filter pills and creation options
     const intPills = compatibleDataPillsForPort(
       customPq.graph,
       customPq.nodeId,
@@ -3586,8 +3385,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
         customCatalog,
       ).map((o) => o.title),
     ).toEqual(['New int value'])
-
-    // List port offers `New list` (Compose List), `Filter List`, and `Map List` (FR-AUTO-254, FR-AUTO-273), never `New text value`
     const listCreate = valueCreateOptionsForPort(
       customPq.graph,
       customPq.nodeId,
@@ -3609,9 +3406,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
       kind: 'drop',
       step: { kind: 'map_list', connectPortId: 'out' },
     })
-
-    // 6. Dict & non-literal (`reference`) Set Value targets: dict offers unlocked New object (not text),
-    //    reference offers Clear only (never a broken `New text value` fallback)
     const setDict = must(addNode(g, 'set', { values: richValues }))
     const dictGraph = updateNode(
       setDict.graph,
@@ -3661,8 +3455,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
         richValues,
       ).map((o) => o.title),
     ).toEqual(['Clear value ()'])
-
-    // 7. Untyped port offers unlocked custom New object (NOT forced checklist shape)
     const cond = must(addNode(g, 'condition', { values: richValues }))
     const untypedObj = valueCreateOptionsForPort(
       cond.graph,
@@ -3674,10 +3466,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
       kind: 'value',
       slotValue: { kind: 'record', fields: {} },
     })
-
-    // 8. FR-AUTO-251: Primitive list (`[]string`) splice & wire-drop NEVER recommend
-    //    `Object Transform` / `Unpack Fields` / `Update Object`, and splicing `object_transform`
-    //    into an object-list wire initializes `fields: []` (zero phantom `label` field).
     const stringListType = {
       type: 'list' as const,
       item: { type: 'string' as const },
@@ -3730,8 +3518,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(stringListDrops.some((d) => d.kind === 'object_transform')).toBe(
       false,
     )
-
-    // Splicing `object_transform` initializes `fields: []` (no phantom `label` field!)
     const composeNode = must(
       insertStepOnEdge(
         gList,
@@ -3748,9 +3534,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     ) {
       expect(splicedTx.config.fields).toEqual([])
     }
-
-    // Live semantic data-edge type mismatch flags `[]object` -> `[]string` immediately
-    // even while the upstream `Compose Object` has empty fields (`FR-AUTO-251`)!
     const wiredListGraph = connectPorts(
       composeNode.graph,
       'n1',
@@ -3770,10 +3553,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
           /Type mismatch: Value expects \[\]string, got \[\]/.test(p.message),
       ),
     ).toBe(true)
-
-    // 9. FR-AUTO-247: Tidy ALWAYS keeps Triggers in the leftmost column (col 0)
-    //    even behind multi-column data chains (`Val -> Compose -> Set` + `Trigger -> Set`),
-    //    and aligns each Trigger to the topmost row matching where it is used.
     const tidiedChain = tidyFlowLayout(wiredListGraph, richValues)
     const minX = Math.min(
       ...Object.values(tidiedChain.nodes).map((n) => n.pos.x),
@@ -3782,7 +3561,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(tidiedChain.nodes.n1.pos.y).toBe(
       tidiedChain.nodes[setTags.nodeId].pos.y,
     )
-    // FR-AUTO-247: Compose (col 1 data node) drops below Trigger's exclusive row!
     expect(tidiedChain.nodes[composeNode.nodeId].pos.y).toBeGreaterThan(
       tidiedChain.nodes.n1.pos.y,
     )
@@ -3790,7 +3568,6 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
 })
 
 describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Start/End, Map List container & Tidy trigger-row exclusivity', () => {
-  // FR-AUTO-253
   it('spawns non-deletable Loop Start & Loop End inside For Each with dynamic schema ports, writable field targeting, legacy synthesis, and anchored inner layout', () => {
     const values = sampleValues()
     let g = createEmptyFlowGraph('for-each-anchors', 'rules')
@@ -3808,8 +3585,6 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
           }
         : n,
     )
-
-    // 1. FR-AUTO-261, FR-AUTO-262: Adding `map_list` spawns anchored `loop_start` & `loop_end` (excluded from `bodyNodeIds`)
     const mapRes = must(addNode(g, 'map_list', { values }))
     g = mapRes.graph
     const mapNode = g.nodes[mapRes.nodeId]
@@ -3817,21 +3592,16 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
     expect(mapNode?.kind).toBe('map_list')
     if (mapNode?.kind !== 'map_list') return
     expect(mapNode.bodyNodeIds).toEqual([])
-    // Shape-gated opening: disabled before list item shape is known (`FR-AUTO-261`)
     expect(canOpenMapList(mapNode, g, values)).toBe(false)
 
     const startNode = must(findLoopStartNode(g, mapNode.id))
     const endNode = must(findLoopEndNode(g, mapNode.id))
     expect(startNode.parentLoopId).toBe(mapNode.id)
     expect(endNode.parentLoopId).toBe(mapNode.id)
-
-    // Non-deletable directly via `removeNode`
     expect(
       removeNode(g, startNode.id, values).nodes[startNode.id],
     ).toBeDefined()
     expect(removeNode(g, endNode.id, values).nodes[endNode.id]).toBeDefined()
-
-    // 2. Wire checklist `#Tasks` -> unlocks Map List opening & exposes dynamic schema ports on `loop_start`
     const tasksVal = must(
       addNode(g, 'value_source', {
         ref: {
@@ -3875,8 +3645,6 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
     expect(computeNodePorts(endNode, g, values).map((p) => p.id)).toEqual([
       'result',
     ])
-
-    // 3. FR-AUTO-262: Pass-through outer input (`pass:__add__`) spawns `MapPassInput` + separate non-deletable `MapInputNode`
     const statusVal = must(
       addNode(g, 'value_source', {
         ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
@@ -3896,30 +3664,31 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
       1,
     )
     const passId =
-      afterPass?.kind === 'map_list' ? afterPass.passInputs?.[0]?.id ?? '' : ''
+      afterPass?.kind === 'map_list'
+        ? (afterPass.passInputs?.[0]?.id ?? '')
+        : ''
     expect(passId).toBeTruthy()
     const mapInputs = findMapInputNodes(g, mapNode.id)
     expect(mapInputs).toHaveLength(1)
     expect(mapInputs[0]?.inputId).toBe(passId)
-
-    // FR-AUTO-260: repeat wire from same source to `pass:__add__` deduplicates silently
     const beforeDedupCount = findMapInputNodes(g, mapNode.id).length
-    g = connectPorts(g, statusVal.nodeId, 'out', mapNode.id, 'pass:__add__', values)
+    g = connectPorts(
+      g,
+      statusVal.nodeId,
+      'out',
+      mapNode.id,
+      'pass:__add__',
+      values,
+    )
     expect(findMapInputNodes(g, mapNode.id)).toHaveLength(beforeDedupCount)
-
-    // `map_input` is non-deletable directly via `removeNode`
     expect(
       removeNode(g, mapInputs[0].id, values).nodes[mapInputs[0].id],
     ).toBeDefined()
-
-    // Live rename via `renameMapPassInput`
     g = renameMapPassInput(g, mapNode.id, passId, 'statusLabel')
     const renamedMap = g.nodes[mapNode.id]
     expect(
       renamedMap?.kind === 'map_list' ? renamedMap.passInputs?.[0]?.key : '',
     ).toBe('statusLabel')
-
-    // Disconnecting an unused pass-through wire auto-prunes the pass port and its `MapInputNode`
     const passEdge = must(
       g.edges.find(
         (e) => e.toNodeId === mapNode.id && e.toPortId === `pass:${passId}`,
@@ -3931,8 +3700,6 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
     expect(
       prunedMap?.kind === 'map_list' ? (prunedMap.passInputs ?? []) : ['x'],
     ).toHaveLength(0)
-
-    // When used inside the map canvas, disconnecting the outer wire preserves the pass port + flags a diagnostic
     const updateObj = must(
       addNode(g, 'compose', {
         parentLoopId: mapNode.id,
@@ -3979,8 +3746,6 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
       ),
     ).graph
     g = connectPorts(g, updateObj.nodeId, 'out', endNode.id, 'result', values)
-
-    // Wire Map List into a root Set Value action so it is active (not an unconnected draft card)
     const setTasks = must(addNode(g, 'set', { afterNodeId: 'n1', values }))
     g = connectPorts(
       setTasks.graph,
@@ -3999,12 +3764,13 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
         /statusLabel/i.test(p.message),
       ),
     ).toBe(true)
-
-    // Explicit `removeMapPassInput` deletes both pass port and `MapInputNode`
-    const afterExplicitRemove = removeMapPassInput(g, mapNode.id, passId, values)
+    const afterExplicitRemove = removeMapPassInput(
+      g,
+      mapNode.id,
+      passId,
+      values,
+    )
     expect(findMapInputNodes(afterExplicitRemove, mapNode.id)).toHaveLength(0)
-
-    // 4. FR-AUTO-263 & FR-AUTO-264: Pure `If / Else` (`conditional`) + whole-table `Set Value`
     let cg = createEmptyFlowGraph('cond-table', 'rules')
     cg = updateNode(cg, 'n1', (n) =>
       n.kind === 'trigger'
@@ -4038,7 +3804,6 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
     const tMapNode = cg.nodes[tMap.nodeId]
     expect(tMapNode?.kind).toBe('map_list')
     if (tMapNode?.kind === 'map_list') {
-      // Dynamic `col_out:<uuid>` with human column labels, NEVER raw UUIDs!
       const colOuts = loopItemFieldOutputs(tMapNode, cg, values)
       expect(colOuts.map((c) => [c.portId, c.label, c.type.type])).toEqual([
         [`col_out:${COL_AMOUNT}`, '#Amount', 'float'],
@@ -4098,7 +3863,14 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
       'left',
       values,
     )
-    cg = connectPorts(cg, condCheck.nodeId, 'out', ifElse.nodeId, 'when', values)
+    cg = connectPorts(
+      cg,
+      condCheck.nodeId,
+      'out',
+      ifElse.nodeId,
+      'when',
+      values,
+    )
     cg = connectPorts(cg, tStart.id, 'item', mergeRow.nodeId, 'source', values)
     cg = must(
       spawnConstantForPort(
@@ -4146,13 +3918,9 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
       value: `<expression v="1">_${tMap.nodeId}</expression>`,
       trace: { node_id: setTable.nodeId, kind: 'set' },
     })
-
-    // Inner scope layout anchors `loop_start` left and `loop_end` rightmost cleanly
     const innerLayout = computeFlowLayout(cg, values, undefined, tMap.nodeId)
     expect(innerLayout.nodes[tStart.id].width).toBe(LOOP_ANCHOR_WIDTH)
     expect(innerLayout.nodes[tEnd.id].width).toBe(LOOP_ANCHOR_WIDTH)
-
-    // Scope aggregation (`aggregatedProblemsForScope`) bubbles nested errors to outer Map List
     const brokenMap = must(
       addNode(cg, 'map_list', { parentLoopId: tMap.nodeId, values }),
     )
@@ -4176,8 +3944,6 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
     expect(
       aggregatedProblemsForScope(bg, tMap.nodeId, nestedProblems.byNode).length,
     ).toBeGreaterThan(0)
-
-    // Deleting `map_list` recursively removes nested `map_list`, `loop_start`, `loop_end`, `map_input`, and all inner nodes
     const afterRemove = removeNode(bg, tMap.nodeId, values)
     expect(afterRemove.nodes[tMap.nodeId]).toBeUndefined()
     expect(afterRemove.nodes[tStart.id]).toBeUndefined()
@@ -4185,12 +3951,8 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
     expect(afterRemove.nodes[brokenMap.nodeId]).toBeUndefined()
     expect(afterRemove.nodes[brokenInner.nodeId]).toBeUndefined()
   })
-
-  // FR-AUTO-254
   it('supports first-class Map List container in rules & formula modes with identity wire, + splicing, []string -> []object mapping, table row mapping, dynamic typing, scope guards, and live type checks', () => {
     const values = sampleValues()
-
-    // 1. Allowed at top level in BOTH rule and formula modes
     const formula = createEmptyFlowGraph('formula-map', 'formula')
     expect(canAddNodeKind(formula, 'map_list').allowed).toBe(true)
     let g = createEmptyFlowGraph('rules-map', 'rules')
@@ -4208,8 +3970,6 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
           }
         : n,
     )
-
-    // 2. Offered on wire-drop from ANY list output (`[]string` `#Tags`) and `+` splice on `[]string -> []string`
     const tagsVal = must(
       addNode(g, 'value_source', {
         ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_TAGS } },
@@ -4262,15 +4022,12 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
 
     const mapStart = must(findLoopStartNode(g, mapNode.id))
     const mapEnd = must(findLoopEndNode(g, mapNode.id))
-    // `loop_start` in `map_list` has NO `run` port; has `item` (string)
     const mapStartPorts = computeNodePorts(mapStart, g, values)
     expect(mapStartPorts.map((p) => p.id)).toEqual(['item'])
     expect(mapStartPorts[0]?.valueType).toEqual({ type: 'string' })
     expect(computeNodePorts(mapEnd, g, values).map((p) => p.id)).toEqual([
       'result',
     ])
-
-    // Initial identity wire compiles to `#Tags.map(|item| item)`
     const identityWire = must(
       g.edges.find(
         (e) =>
@@ -4295,12 +4052,8 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
         trace: { node_id: setTags.nodeId, kind: 'set' },
       },
     ])
-
-    // Non-deletable `loop_start`/`loop_end` inside `map_list`
     expect(removeNode(g, mapStart.id, values).nodes[mapStart.id]).toBeDefined()
     expect(removeNode(g, mapEnd.id, values).nodes[mapEnd.id]).toBeDefined()
-
-    // Construction guards inside `map_list`
     expect(
       canAddNodeKind(g, 'string_op', { parentLoopId: mapNode.id }).allowed,
     ).toBe(true)
@@ -4322,8 +4075,6 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
     expect(
       canAddNodeKind(g, 'call', { parentLoopId: mapNode.id }).allowed,
     ).toBe(false)
-
-    // 3. `+` wire-splicing Text Transform (`Uppercase`) onto `loop_start:item -> loop_end:result`
     const innerSteps = insertableStepsBetween(g, identityWire.id, values)
     expect(innerSteps.some((s) => s.preset?.stringOp === 'upper')).toBe(true)
     expect(innerSteps.some((s) => s.kind === 'compose')).toBe(true)
@@ -4351,9 +4102,6 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
       },
     ])
     expect(graphProblems(g, values)).toEqual([])
-
-    // Scope rules: inner transform cannot wire outside; outer value cannot wire directly into `loop_end`;
-    // outer value CAN wire into inner non-anchor transform; container cycles rejected
     expect(
       canConnectPorts(
         g,
@@ -4380,8 +4128,6 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
         values,
       ).ok,
     ).toBe(false)
-    // FR-AUTO-262: outer nodes cannot wire directly into inner Map List steps;
-    // they must enter via Map List's `+ Drop input` (`pass:__add__`) pass-through port.
     expect(
       canConnectPorts(
         outerStr.graph,
@@ -4412,8 +4158,6 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
         values,
       ).ok,
     ).toBe(false)
-
-    // 4. Mapping `[]string` -> `[]object` via Compose Object (`{ label: item.upper(), checked: false }`)
     let objG = createEmptyFlowGraph('map-to-object', 'rules')
     const objTags = must(
       addNode(objG, 'value_source', {
@@ -4524,7 +4268,9 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
       'value',
       values,
     )
-    expect(compileFlowWithMap(objG, values).draft.rules[0].actions).toMatchObject([
+    expect(
+      compileFlowWithMap(objG, values).draft.rules[0].actions,
+    ).toMatchObject([
       {
         kind: 'set',
         target: { doc: DOC, block: CHECKLIST_TASKS },
@@ -4532,8 +4278,6 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
         trace: { node_id: setTasks.nodeId, kind: 'set' },
       },
     ])
-
-    // 5. Table row mapping (`#Expenses` -> `#Expenses.map(|row| (row.<column/> * 1.1))`) + dynamic layout & round-trip
     let tblG = createEmptyFlowGraph('map-table', 'rules')
     const expSrc = must(
       addNode(tblG, 'value_source', {
@@ -4554,7 +4298,6 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
     )
     const tblStart = must(findLoopStartNode(tblG, tblMap.nodeId))
     const tblEnd = must(findLoopEndNode(tblG, tblMap.nodeId))
-    // Record item type on `loop_start` offers record transforms, not string ops
     const tblDrops = droppableStepsForPort(
       tblG,
       tblStart.id,
@@ -4598,7 +4341,6 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
     }
 
     tblG = connectPorts(tblG, 'n1', 'out', tblMap.nodeId, 'gate', values)
-    // Wire into `Column Aggregate (sum)` -> `Set #Total`
     const sumTx = must(
       addNode(tblG, 'column_aggregate', {
         afterNodeId: tblMap.nodeId,
@@ -4639,7 +4381,9 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
       'value',
       values,
     )
-    expect(compileFlowWithMap(tblG, values).draft.rules[0].actions).toMatchObject([
+    expect(
+      compileFlowWithMap(tblG, values).draft.rules[0].actions,
+    ).toMatchObject([
       {
         kind: 'let',
         as: `_${tblMap.nodeId}`,
@@ -4659,9 +4403,6 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
         trace: { node_id: setTot.nodeId, kind: 'set' },
       },
     ])
-
-    // StoredFlowGraph round-trip preserves `map_list`, `loop_start`, `loop_end`, and inner nodes,
-    // and migrates legacy `set` + target ref onto a unified reference write gate (`FR-AUTO-268`).
     const storedMap = must(serializeFlowGraph(tblG))
     const rehydrated = deserializeFlowGraph(
       storedMap,
@@ -4676,7 +4417,6 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
     expect(rehydrated.nodes[tblEnd.id]).toEqual(tblG.nodes[tblEnd.id])
     expect(rehydrated.nodes[mulTx.nodeId]).toEqual(tblG.nodes[mulTx.nodeId])
     expect(rehydrated.nodes[setTot.nodeId]?.kind).toBe('value_source')
-    // Second round-trip after migration is 100% lossless and idempotent
     const storedMap2 = must(serializeFlowGraph(rehydrated))
     const rehydrated2 = deserializeFlowGraph(
       storedMap2,
@@ -4688,20 +4428,20 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
     )
     expect(rehydrated2.nodes).toEqual(rehydrated.nodes)
     expect(rehydrated2.edges).toEqual(rehydrated.edges)
-
-    // Inner scope layout anchors `loop_start` left, `mulTx` middle, `loop_end` right with >= 72px gaps after Tidy
     const tblRootLayout = computeFlowLayout(tblG, values)
     expect(tblRootLayout.nodes[tblMap.nodeId].width).toBe(NODE_WIDTH)
     const tidiedInner = tidyFlowLayout(tblG, values, undefined, tblMap.nodeId)
-    const tblLayout = computeFlowLayout(tidiedInner, values, undefined, tblMap.nodeId)
+    const tblLayout = computeFlowLayout(
+      tidiedInner,
+      values,
+      undefined,
+      tblMap.nodeId,
+    )
     const msR = tblLayout.nodes[tblStart.id]
     const txR = tblLayout.nodes[mulTx.nodeId]
     const meR = tblLayout.nodes[tblEnd.id]
     expect(txR.x - (msR.x + msR.width)).toBeGreaterThanOrEqual(72)
     expect(meR.x - (txR.x + txR.width)).toBeGreaterThanOrEqual(72)
-
-    // 6. Live type-mismatch check inside `map_list` & `graphProblems` deduplication (`FR-AUTO-254`, `FR-AUTO-255`)
-    // Force a live mismatch by switching `#Expenses` amount (`float`) into `string_op` inside an active `map_list`
     let badG = createEmptyFlowGraph('map-mismatch', 'rules')
     const badExp = must(
       addNode(badG, 'value_source', {
@@ -4731,7 +4471,6 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
         ? { ...n, target: { doc: DOC, property: PROP_TAGS } }
         : n,
     )
-    // Wire `badStr -> badEnd` and `badMap -> badSet`, and attach a mismatched float column -> string_op input
     badG = connectPorts(badG, badStr.nodeId, 'out', badEnd.id, 'result', values)
     badG = connectPorts(
       badG,
@@ -4764,16 +4503,12 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
           /Type mismatch: Text expects string, got float/.test(p.message),
       ),
     ).toBe(true)
-    // No bogus errors on `loop_start` or `loop_end`
     expect(badProblems.some((p) => p.nodeId === badStart.id)).toBe(false)
     expect(badProblems.some((p) => p.nodeId === badEnd.id)).toBe(false)
-    // Deduplicated by `(nodeId, message)` (`FR-AUTO-255`)
     const problemKeys = badProblems.map(
       (p) => `${p.nodeId ?? ''}::${p.message}`,
     )
     expect(new Set(problemKeys).size).toBe(problemKeys.length)
-
-    // Removing `map_list` deletes all inner nodes (`loop_start`, `loop_end`, transforms) and incident edges
     const removedMap = removeNode(tblG, tblMap.nodeId, values)
     expect(removedMap.nodes[tblMap.nodeId]).toBeUndefined()
     expect(removedMap.nodes[tblStart.id]).toBeUndefined()
@@ -4789,12 +4524,8 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
       ),
     ).toBe(false)
   })
-
-  // FR-AUTO-247
   it('Tidy keeps every trigger in column 0 on a row shared only with its connected control-flow counterpart(s), excluding other triggers and all data/transform/map_list nodes across every column', () => {
     const values = sampleValues()
-
-    // 1. Single-trigger graph: `Trigger (col 0) -> Set Value (col 2)` with `Value (col 0) -> Text Transform (col 1) -> Set Value (col 2)`
     let sg = createEmptyFlowGraph('tidy-single-trigger', 'rules')
     const vTitle = must(
       addNode(sg, 'value_source', {
@@ -4827,20 +4558,16 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
     const singleMinX = Math.min(
       ...Object.values(tidiedSingle.nodes).map((n) => n.pos.x),
     )
-    // Trigger sits in leftmost column (col 0) and shares its row with connected `Set Value`
     expect(tidiedSingle.nodes.n1.pos.x).toBe(singleMinX)
     expect(tidiedSingle.nodes.n1.pos.y).toBe(
       tidiedSingle.nodes[setStatus.nodeId].pos.y,
     )
-    // Intermediate column 1 (`upper`) and col 0 (`vTitle`) MUST NOT share the trigger's row!
     expect(tidiedSingle.nodes[upper.nodeId].pos.y).toBeGreaterThan(
       tidiedSingle.nodes.n1.pos.y,
     )
     expect(tidiedSingle.nodes[vTitle.nodeId].pos.y).toBeGreaterThan(
       tidiedSingle.nodes.n1.pos.y,
     )
-
-    // 2. Multi-trigger graph with `Map List` + converging second trigger
     let mg = createEmptyFlowGraph('tidy-multi-trigger', 'rules')
     const t2 = must(addNode(mg, 'trigger', { values }))
     const t3 = must(addNode(t2.graph, 'trigger', { values }))
@@ -4861,12 +4588,10 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
     )
     const mapTags = must(addNode(vTags.graph, 'map_list', { values }))
     mg = mapTags.graph
-    // Branch 1: T1 -> Cond1 -> Set1, T3 -> Set1 (converging trigger), vStatus -> Cond1
     mg = connectPorts(mg, 'n1', 'out', cond1.nodeId, 'gate', values)
     mg = connectPorts(mg, cond1.nodeId, 'out', set1.nodeId, 'gate', values)
     mg = connectPorts(mg, t3.nodeId, 'out', set1.nodeId, 'gate', values)
     mg = connectPorts(mg, vStatus.nodeId, 'out', cond1.nodeId, 'left', values)
-    // Branch 2: T2 -> Set2, vTags -> MapList -> Set2
     mg = connectPorts(mg, t2.nodeId, 'out', set2.nodeId, 'gate', values)
     mg = connectPorts(mg, vTags.nodeId, 'out', mapTags.nodeId, 'list', values)
     mg = connectPorts(mg, mapTags.nodeId, 'out', set2.nodeId, 'value', values)
@@ -4878,16 +4603,12 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
     const multiMinX = Math.min(...topLevelNodes.map((n) => n.pos.x))
     const triggerNodes = topLevelNodes.filter((n) => n.kind === 'trigger')
     expect(triggerNodes).toHaveLength(3)
-
-    // Every trigger is at col 0 on its own distinct row
     const triggerYs = new Set<number>()
     for (const trig of triggerNodes) {
       expect(trig.pos.x).toBe(multiMinX)
       expect(triggerYs.has(trig.pos.y)).toBe(false)
       triggerYs.add(trig.pos.y)
     }
-
-    // Connected control-flow counterparts share their trigger's row
     expect(tidiedMulti.nodes[cond1.nodeId].pos.y).toBe(
       tidiedMulti.nodes.n1.pos.y,
     )
@@ -4897,8 +4618,6 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
     expect(tidiedMulti.nodes[set2.nodeId].pos.y).toBe(
       tidiedMulti.nodes[t2.nodeId].pos.y,
     )
-
-    // NO data/transform/map_list node in ANY column shares ANY trigger's row
     for (const node of topLevelNodes) {
       if (
         node.kind === 'value_source' ||
@@ -4934,8 +4653,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       },
     ],
   }
-
-  // FR-AUTO-257
   it('exposes When (gate) on top-level plugin_query (not inside map_list), enforces FR-AUTO-133, offers bool wire-drop, inherits guards on compile, tidies cleanly, and round-trips', () => {
     const values = sampleValues()
     let g = createEmptyFlowGraph('pq-when', 'rules')
@@ -4962,8 +4679,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       values,
       weatherCatalog,
     )
-
-    // 1. Bool wire-drop from scheduled Trigger offers `Plugin Query` wired into `gate`
     const boolSteps = droppableStepsForPort(
       g,
       trigId,
@@ -4994,8 +4709,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     )
     g = dropped.graph
     const pqId = dropped.nodeId
-
-    // Top-level plugin_query puts `gate` (When) at row 0 and shifts `arg:0` cleanly below it
     const pqPorts = computeNodePorts(
       g.nodes[pqId],
       g,
@@ -5006,8 +4719,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     expect(pqPorts[0].label).toBe('When')
     expect(pqPorts[0].kind).toBe('bool')
     expect(pqPorts[1].offsetY).toBeGreaterThan(pqPorts[0].offsetY)
-
-    // Verify `map_list` keeps plugin_query pure (zero `gate` port per FR-AUTO-254)
     const mapRes = must(
       addNode(g, 'map_list', { values, catalog: weatherCatalog }),
     )
@@ -5026,8 +4737,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         weatherCatalog,
       ).some((p) => p.id === 'gate'),
     ).toBe(false)
-
-    // 2. FR-AUTO-133: value-change trigger wired into `plugin_query.gate` is refused + flagged if pre-existing
     const valTrig = must(
       addNode(g, 'trigger', {
         events: [
@@ -5080,8 +4789,7 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     )
     expect(
       diagProblems.some(
-        (p) =>
-          p.nodeId === pqId && p.message.includes('scheduled trigger'),
+        (p) => p.nodeId === pqId && p.message.includes('scheduled trigger'),
       ),
     ).toBe(true)
     const highlights = errorHighlightsForGraph(
@@ -5092,12 +4800,10 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     )
     expect(highlights.nodeIds.has(pqId)).toBe(true)
     expect(highlights.edgeIds.size).toBeGreaterThan(0)
-
-    // 3. Guard inheritance: `Schedule Trigger -> Condition -> PQ.gate` + `PQ.field_out:summary -> Set.value`
-    //    (even when Set has NO direct `bool` edge from Trigger/Condition!)
     g = disconnectEdge(
       g,
-      must(g.edges.find((e) => e.toNodeId === pqId && e.toPortId === 'gate')).id,
+      must(g.edges.find((e) => e.toNodeId === pqId && e.toPortId === 'gate'))
+        .id,
       values,
       weatherCatalog,
     )
@@ -5108,7 +4814,10 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
           id: 'c1',
           left: {
             kind: 'ref',
-            ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+            ref: {
+              kind: 'page_value',
+              attrs: { doc: DOC, property: PROP_STATUS },
+            },
           },
           operator: 'eq',
           right: { kind: 'literal', valueType: 'string', value: 'Open' },
@@ -5117,8 +4826,24 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         catalog: weatherCatalog,
       }),
     )
-    g = connectPorts(cond.graph, trigId, 'out', cond.nodeId, 'gate', values, weatherCatalog)
-    g = connectPorts(g, cond.nodeId, 'out', pqId, 'gate', values, weatherCatalog)
+    g = connectPorts(
+      cond.graph,
+      trigId,
+      'out',
+      cond.nodeId,
+      'gate',
+      values,
+      weatherCatalog,
+    )
+    g = connectPorts(
+      g,
+      cond.nodeId,
+      'out',
+      pqId,
+      'gate',
+      values,
+      weatherCatalog,
+    )
     g = updateNode(
       g,
       pqId,
@@ -5128,7 +4853,9 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
               ...n,
               config: {
                 ...n.config,
-                args: [{ kind: 'literal', valueType: 'string', value: 'Paris' }],
+                args: [
+                  { kind: 'literal', valueType: 'string', value: 'Paris' },
+                ],
               },
             }
           : n,
@@ -5146,8 +4873,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       values,
       weatherCatalog,
     )
-    // FR-AUTO-293: Plugin Query exposes a single typed object `out` port;
-    // decompose fields via an explicit `Unpack Fields` (`object_extract`) block.
     const unpackPq = must(
       addNode(g, 'object_transform', { values, catalog: weatherCatalog }),
     )
@@ -5169,11 +4894,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       values,
       weatherCatalog,
     )
-
-    // FR-AUTO-269: connecting data from causal `PQ` through `Unpack Fields` into
-    // `Set` automatically wires `PQ.then -> Unpack.gate` and `Unpack.then -> Set.gate`.
-    // Disconnecting `Unpack.then -> Set.gate` proves FR-AUTO-267 still performs zero
-    // implicit data-wire execution propagation!
     const autoWhenEdge = must(
       g.edges.find(
         (e) =>
@@ -5184,13 +4904,16 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
           e.toPortId === 'gate',
       ),
     )
-    const withoutWhen = disconnectEdge(g, autoWhenEdge.id, values, weatherCatalog)
+    const withoutWhen = disconnectEdge(
+      g,
+      autoWhenEdge.id,
+      values,
+      weatherCatalog,
+    )
     expect(
       compileFlowWithMap(withoutWhen, values, weatherCatalog).draft.rules[0]
         .actions,
     ).toEqual([])
-
-    // Re-wiring `Unpack.then -> Set.gate` completes the explicit causality chain!
     g = connectPorts(
       withoutWhen,
       unpackPq.nodeId,
@@ -5200,8 +4923,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       values,
       weatherCatalog,
     )
-
-    // Trigger reachability includes `trigId` through `PQ.gate`
     expect(upstreamTriggerIds(g, pqId)).toEqual([trigId])
     const compiled = compileFlowWithMap(g, values, weatherCatalog)
     expect(compiled.draft.rules).toHaveLength(1)
@@ -5216,8 +4937,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       'let',
       'set',
     ])
-
-    // When `Condition` ALSO wires to `Set.gate`, guard is deduplicated cleanly
     const gBothCond = connectPorts(
       g,
       cond.nodeId,
@@ -5230,14 +4949,16 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     expect(
       compileFlowWithMap(gBothCond, values, weatherCatalog).draft.rules[0].if,
     ).toHaveLength(1)
-
-    // 4. Tidy layout places Trigger -> Condition -> PQ -> Set cleanly left-to-right
     const tidied = tidyFlowLayout(g, values, weatherCatalog)
-    expect(tidied.nodes[trigId].pos.x).toBeLessThan(tidied.nodes[cond.nodeId].pos.x)
-    expect(tidied.nodes[cond.nodeId].pos.x).toBeLessThan(tidied.nodes[pqId].pos.x)
-    expect(tidied.nodes[pqId].pos.x).toBeLessThan(tidied.nodes[setAct.nodeId].pos.x)
-
-    // 5. Lossless StoredFlowGraph round-trip preserves `When` wire on `plugin_query`
+    expect(tidied.nodes[trigId].pos.x).toBeLessThan(
+      tidied.nodes[cond.nodeId].pos.x,
+    )
+    expect(tidied.nodes[cond.nodeId].pos.x).toBeLessThan(
+      tidied.nodes[pqId].pos.x,
+    )
+    expect(tidied.nodes[pqId].pos.x).toBeLessThan(
+      tidied.nodes[setAct.nodeId].pos.x,
+    )
     const stored = must(serializeFlowGraph(g))
     const restored = deserializeFlowGraph(
       stored,
@@ -5258,8 +4979,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       ),
     ).toBe(true)
   })
-
-  // FR-AUTO-258
   it('supports Compose-style dynamic + Drop input ports on Text template blocks, live rename, pruning vs diagnostics, compilation, and serialization', () => {
     const values = sampleValues()
     let g = createEmptyFlowGraph('tpl-dynamic', 'rules')
@@ -5295,8 +5014,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         values,
       }),
     )
-
-    // Wire-drop from data output onto empty canvas offers `Text Template` and wires into `input:__add__` -> `input:i1`
     const dataSteps = droppableStepsForPort(
       vTotal.graph,
       vStatus.nodeId,
@@ -5319,8 +5036,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     )
     g = droppedTpl.graph
     const tplId = droppedTpl.nodeId
-
-    // Attach second input (`#Total` float) onto persistent `+ Drop input` port
     g = connectPorts(g, vTotal.nodeId, 'out', tplId, 'input:__add__', values)
 
     const tplPorts = computeNodePorts(g.nodes[tplId], g, values)
@@ -5334,8 +5049,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     expect(tplPorts.filter((p) => p.side === 'out').map((p) => p.id)).toEqual([
       'out',
     ])
-
-    // Author template using `{ kind: 'input', inputId }` chips & rename `i1` -> `state`
     g = updateNode(
       g,
       tplId,
@@ -5362,8 +5075,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     expect(nodeSummary(g.nodes[tplId], values, g)).toBe(
       'Status=#state total=#total',
     )
-
-    // Wire template output into Set Value and compile to canonical `<template>` XML
     const setAct = must(addNode(g, 'set', { afterNodeId: trigId, values }))
     g = updateNode(
       setAct.graph,
@@ -5386,8 +5097,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       expect(firstAction.value).toContain(PROP_TOTAL)
     }
     expect(graphProblems(g, values)).toEqual([])
-
-    // Disconnecting a REFERENCED input retains the input port & emits actionable diagnostic
     const i2Edge = must(
       g.edges.find((e) => e.toNodeId === tplId && e.toPortId === 'input:i2'),
     )
@@ -5404,8 +5113,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
           p.message.includes('connect a value to "#total"'),
       ),
     ).toBe(true)
-
-    // Disconnecting an UNREFERENCED input auto-prunes it cleanly (like Compose FR-AUTO-246)
     const vExtra = must(
       addNode(g, 'value_source', {
         value: { kind: 'literal', valueType: 'string', value: 'extra' },
@@ -5432,8 +5139,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         ? gAfterPrune.nodes[tplId].value.inputs?.map((i) => i.id)
         : [],
     ).toEqual(['i1', 'i2'])
-
-    // Serialization strips ephemeral `resolvedInputs` and round-trips `inputs` & `{ kind: 'input' }` losslessly
     const stored = must(serializeFlowGraph(g))
     const rawTplData = stored.nodes.find((n) => n.id === tplId)?.data as Record<
       string,
@@ -5451,8 +5156,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     )
     expect(restored.nodes[tplId]).toEqual(g.nodes[tplId])
   })
-
-  // FR-AUTO-260
   it('deduplicates repeated arrows as silent no-ops on Compose, String template, Logic Gate, and When ports while allowing distinct named ports', () => {
     const values = sampleValues()
     let g = createEmptyFlowGraph('dedupe-wires', 'rules')
@@ -5476,8 +5179,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         values,
       }),
     )
-
-    // 1. Compose (`object_transform`): dropping same source onto `field:__add__` twice is a silent no-op (no `status_2`)
     const compose = must(addNode(vNum.graph, 'compose', { values }))
     g = connectPorts(
       compose.graph,
@@ -5505,8 +5206,14 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       values,
     )
     expect(gAfterComposeDup).toBe(g)
-    // Distinct existing field port (`field:f2`) STILL allows intentional wiring of the same source
-    g = connectPorts(g, vTitle.nodeId, 'out', compose.nodeId, 'field:__add__', values)
+    g = connectPorts(
+      g,
+      vTitle.nodeId,
+      'out',
+      compose.nodeId,
+      'field:__add__',
+      values,
+    )
     const distinctFieldCheck = canConnectPorts(
       g,
       vStatus.nodeId,
@@ -5516,12 +5223,16 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       values,
     )
     expect(distinctFieldCheck).toEqual({ ok: true })
-    // Re-wiring exact same `(vStatus:out -> compose:field:f1)` is a silent no-op
     expect(
-      canConnectPorts(g, vStatus.nodeId, 'out', compose.nodeId, 'field:f1', values),
+      canConnectPorts(
+        g,
+        vStatus.nodeId,
+        'out',
+        compose.nodeId,
+        'field:f1',
+        values,
+      ),
     ).toEqual({ ok: true, noop: true })
-
-    // 2. Text template: dropping same source onto `input:__add__` twice is a silent no-op (no `status_2`)
     const tpl = must(
       addNode(g, 'value_source', {
         value: {
@@ -5560,11 +5271,18 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         values,
       ),
     ).toBe(g)
-
-    // 3. Logic Gate: wiring same source onto `in:add` or `in:1` when already wired to `in:0` is a silent no-op
     const cond = must(addNode(g, 'condition', { values }))
-    const gate = must(addNode(cond.graph, 'logic_gate', { gateOp: 'and', values }))
-    g = connectPorts(gate.graph, cond.nodeId, 'out', gate.nodeId, 'in:0', values)
+    const gate = must(
+      addNode(cond.graph, 'logic_gate', { gateOp: 'and', values }),
+    )
+    g = connectPorts(
+      gate.graph,
+      cond.nodeId,
+      'out',
+      gate.nodeId,
+      'in:0',
+      values,
+    )
     expect(
       canConnectPorts(g, cond.nodeId, 'out', gate.nodeId, 'in:add', values),
     ).toEqual({ ok: true, noop: true })
@@ -5575,18 +5293,23 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       connectPorts(g, cond.nodeId, 'out', gate.nodeId, 'in:add', values),
     ).toBe(g)
     expect(connectNodes(g, cond.nodeId, gate.nodeId, undefined, values)).toBe(g)
-
-    // 4. Multi-arity `When` (`gate`) port: wiring same Trigger twice is a silent no-op
     const setAct = must(addNode(g, 'set', { afterNodeId: trigId, values }))
     g = setAct.graph
     expect(
       canConnectPorts(g, trigId, 'out', setAct.nodeId, 'gate', values),
     ).toEqual({ ok: true, noop: true })
-    expect(connectPorts(g, trigId, 'out', setAct.nodeId, 'gate', values)).toBe(g)
-
-    // 5. Math node: wiring same numeric source to BOTH `left` and `right` (distinct named ports) STILL works!
+    expect(connectPorts(g, trigId, 'out', setAct.nodeId, 'gate', values)).toBe(
+      g,
+    )
     const math = must(addNode(g, 'math', { values }))
-    g = connectPorts(math.graph, vNum.nodeId, 'out', math.nodeId, 'left', values)
+    g = connectPorts(
+      math.graph,
+      vNum.nodeId,
+      'out',
+      math.nodeId,
+      'left',
+      values,
+    )
     expect(
       canConnectPorts(g, vNum.nodeId, 'out', math.nodeId, 'right', values),
     ).toEqual({ ok: true })
@@ -5604,8 +5327,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       ),
     ).toHaveLength(2)
   })
-
-  // FR-AUTO-262 & live Set target validation
   it('starts fresh Map List anchors side-by-side, expands left/right symmetrically on inner wire splice, and flags Set without target live', () => {
     const values = sampleValues()
     let g = createEmptyFlowGraph('map-splice-and-set-target', 'rules')
@@ -5624,8 +5345,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
           }
         : n,
     )
-
-    // 1. Fresh Map List starts with Each item & Mapped item compactly side-by-side and directly connected
     const vTags = must(
       addNode(g, 'value_source', {
         ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_TAGS } },
@@ -5652,14 +5371,14 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
           e.toNodeId === endBefore.id,
       ),
     )
-
-    // 2. Splicing via `+` on the inner arrow grows Each item left and Mapped item right with zero overlap
     const spliceStep = must(
       insertableStepsBetween(g, initialWire.id, values).find(
         (s) => s.kind === 'string_op' && s.preset?.stringOp === 'upper',
       ),
     )
-    const spliced1 = must(insertStepOnEdge(g, initialWire.id, spliceStep, values))
+    const spliced1 = must(
+      insertStepOnEdge(g, initialWire.id, spliceStep, values),
+    )
     const startAfter1 = must(findLoopStartNode(spliced1.graph, mapRes.nodeId))
     const endAfter1 = must(findLoopEndNode(spliced1.graph, mapRes.nodeId))
     const midNode1 = spliced1.graph.nodes[spliced1.nodeId]
@@ -5671,8 +5390,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     expect(endAfter1.pos.x).toBeGreaterThanOrEqual(
       midNode1.pos.x + NODE_WIDTH + 60,
     )
-
-    // 3. Splicing a second step on the right arrow pushes both left-side nodes left and Mapped item right
     const secondWire = must(
       spliced1.graph.edges.find(
         (e) =>
@@ -5702,8 +5419,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     expect(endAfter2.pos.x).toBeGreaterThanOrEqual(
       mid2After2.pos.x + NODE_WIDTH + 60,
     )
-
-    // 4. Set without target is immediately invalid (live, visible even on brand-new flows) both when active and when wired to Value
     const setValueOnly = must(addNode(spliced2.graph, 'set', { values }))
     const gValueOnly = connectPorts(
       setValueOnly.graph,
@@ -5746,9 +5461,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
           /writable target/i.test(p.message),
       ),
     ).toBe(true)
-
-    // 5. Legacy stored Set with inline target (no target edge) automatically materializes
-    // a visible ValueSourceNode wired to Target on deserialize so no phantom target can exist
     const legacyStored = deserializeFlowGraph(
       {
         v: 1,
@@ -5795,8 +5507,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       [],
       values,
     )
-    // FR-AUTO-268: legacy inline-target `set` migrates directly onto the target
-    // reference block's write gate (`value_source` with `writeOp: 'set'`).
     const migratedGate = legacyStored.nodes.n2
     expect(migratedGate?.kind).toBe('value_source')
     if (migratedGate?.kind === 'value_source') {
@@ -5812,8 +5522,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       })
     }
   })
-
-  // FR-AUTO-266
   it('requires Update/Compose Object fields to be visibly wired on the canvas and materializes legacy inline literals on deserialize (FR-AUTO-266)', () => {
     const values = sampleValues()
     let g = createEmptyFlowGraph('wired-object-fields', 'rules')
@@ -5834,7 +5542,10 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     )
     const tasksVal = must(
       addNode(g, 'value_source', {
-        ref: { kind: 'page_value', attrs: { doc: DOC, block: CHECKLIST_TASKS } },
+        ref: {
+          kind: 'page_value',
+          attrs: { doc: DOC, block: CHECKLIST_TASKS },
+        },
         values,
       }),
     )
@@ -5849,8 +5560,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     )
     const mapStart = must(findLoopStartNode(g, mapRes.nodeId))
     const mapEnd = must(findLoopEndNode(g, mapRes.nodeId))
-
-    // Construct an Update Object holding a hidden inline boolean literal on an unwired `checked` port
     const hiddenUpdate = must(
       addNode(g, 'compose', {
         parentLoopId: mapRes.nodeId,
@@ -5889,8 +5598,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       values,
     )
     g = connectPorts(g, mapRes.nodeId, 'out', setTasks.nodeId, 'value', values)
-
-    // 1. Live validation rejects the hidden inline value behind an unwired `checked` port
     const probs = graphProblems(g, values)
     expect(
       probs.some(
@@ -5899,9 +5606,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
           /Update Object: connect a value block for "checked"/.test(p.message),
       ),
     ).toBe(true)
-
-    // 2. Deserializing that stored graph automatically materializes a visible boolean `true`
-    //    ValueSourceNode inside the Map List wired into `field:f1`, clearing the inline value.
     const serialized = must(serializeFlowGraph(g))
     const migrated = deserializeFlowGraph(
       serialized,
@@ -5945,8 +5649,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         migMap.bodyNodeIds.includes(materializedVal.id),
     ).toBe(true)
     expect(graphProblems(migrated, values)).toEqual([])
-
-    // 3. Inner tidy layout places the rootless constant `true` block in column 0 alongside `Each item`
     const tidied = tidyFlowLayout(migrated, values, undefined, mapRes.nodeId)
     if (materializedVal) {
       expect(tidied.nodes[materializedVal.id]?.pos.x).toBe(
@@ -5957,11 +5659,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       )
     }
   })
-
-  // FR-AUTO-267 (DR-0089): Unified root-canvas `When` -> `Then` causality across
-  // `Plugin Query`, all `Transform` kinds, `Map List`, and `If / Else` (with
-  // `Condition` predicate label), strict diagnostics, diamond inlining, formula
-  // mode, wire-drop/splice/Tidy, and exemptions for `Value` blocks & `Map List` interiors.
   it('enforces unified root-canvas When -> Then causality across Plugin Query, all Transforms, Map List, and If/Else while exempting Value blocks and Map List interiors (FR-AUTO-267)', () => {
     const values = sampleValues()
     const weatherCatalog: PluginCatalog = {
@@ -5989,10 +5686,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         },
       ],
     }
-
-    // 1. Port geometry in both `rules` and `formula` modes:
-    //    Every root-canvas Transform kind + Map List + Plugin Query exposes `When` (`gate`) and `Then` (`then`) at index 0.
-    //    `Value` blocks (ref, literal, clear, record, template) and `Map List` inner nodes NEVER expose `When`/`Then`.
     for (const mode of ['rules', 'formula'] as const) {
       let g = createEmptyFlowGraph(`causality-ports-${mode}`, mode)
       const rootKinds = [
@@ -6009,9 +5702,7 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         ...(mode === 'rules' ? (['plugin_query'] as const) : []),
       ] as const
       for (const kind of rootKinds) {
-        const res = must(
-          addNode(g, kind, { values, catalog: weatherCatalog }),
-        )
+        const res = must(addNode(g, kind, { values, catalog: weatherCatalog }))
         g = res.graph
         const ports = computeNodePorts(
           g.nodes[res.nodeId],
@@ -6027,15 +5718,12 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         expect(outs[0]?.id, `${mode}:${kind} out[0]`).toBe('then')
         expect(outs[0]?.label, `${mode}:${kind} out[0] label`).toBe('Then')
         expect(outs[0]?.kind, `${mode}:${kind} out[0] kind`).toBe('bool')
-
-        // Root-canvas `If / Else` labels its predicate port (`id: 'when'`) `Condition`, distinct from `When` (`gate`).
         if (kind === 'conditional') {
           const predPort = ins.find((p) => p.id === 'when')
           expect(predPort?.label).toBe('Condition')
           expect(predPort?.kind).toBe('bool')
         }
       }
-      // Also verify `expr` Transform config exposes `When` (`gate`) and `Then` (`then`)
       const exprRes = must(
         addNode(g, 'math', {
           transformConfig: { kind: 'expr', xml: '' },
@@ -6046,11 +5734,12 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       const exprPorts = computeNodePorts(g.nodes[exprRes.nodeId], g, values)
       expect(exprPorts.filter((p) => p.side === 'in')[0]?.id).toBe('gate')
       expect(exprPorts.filter((p) => p.side === 'out')[0]?.id).toBe('then')
-
-      // Value blocks (page ref, constant, template) NEVER expose `When`/`Then`
       const valRef = must(
         addNode(g, 'value_source', {
-          ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+          ref: {
+            kind: 'page_value',
+            attrs: { doc: DOC, property: PROP_STATUS },
+          },
           values,
         }),
       )
@@ -6070,8 +5759,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
           values,
         }),
       )
-      // FR-AUTO-268: writable page reference blocks expose optional When/Set/Then write-gate ports
-      // alongside Value (requiring zero When when unwired), while pure constants/templates/clear omit them!
       const refPorts = computeNodePorts(
         valClear.graph.nodes[valRef.nodeId],
         valClear.graph,
@@ -6089,12 +5776,10 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
           valClear.graph,
           values,
         )
-        expect(
-          vPorts.some((p) => p.id === 'gate' || p.id === 'then'),
-        ).toBe(false)
+        expect(vPorts.some((p) => p.id === 'gate' || p.id === 'then')).toBe(
+          false,
+        )
       }
-
-      // Inside `Map List`: inner transforms & `If / Else` omit `When`/`Then`, and inner `If / Else` keeps `When` label!
       const mapNode = Object.values(g.nodes).find((n) => n.kind === 'map_list')
       expect(mapNode).toBeDefined()
       if (mapNode) {
@@ -6130,9 +5815,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         ).toBe('When')
       }
     }
-
-    // 2. Strict causality compilation & diagnostics:
-    //    `Schedule Trigger -> Plugin Query -> Math -> Set Value`
     let pg = createEmptyFlowGraph('causality-pq-chain', 'rules')
     pg = updateNode(
       pg,
@@ -6223,8 +5905,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       values,
       weatherCatalog,
     )
-
-    // Unconnected draft transform on canvas MUST NOT trigger causality diagnostics!
     const draftTransform = must(
       addNode(pg, 'math', { values, catalog: weatherCatalog }),
     )
@@ -6239,8 +5919,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       'let',
       'set',
     ])
-
-    // Tidy aligns Trigger -> PQ -> Math -> Set left-to-right on the SAME causal spine row!
     const tidiedPg = tidyFlowLayout(pg, values, weatherCatalog)
     expect(tidiedPg.nodes.n1.pos.y).toBe(tidiedPg.nodes[pq.nodeId].pos.y)
     expect(tidiedPg.nodes[pq.nodeId].pos.y).toBe(
@@ -6258,10 +5936,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     expect(tidiedPg.nodes[mul.nodeId].pos.x).toBeLessThan(
       tidiedPg.nodes[setTot.nodeId].pos.x,
     )
-
-    // Out-of-order live diagnostic + errorScopeForProblem:
-    // If Trigger wires to `PQ.gate` AND directly to `mul.gate` (bypassing `PQ.then -> mul.gate`),
-    // `mul` reads `PQ`'s output without `PQ` causally preceding `mul`!
     const pqToMulEdge = must(
       pg.edges.find(
         (e) =>
@@ -6310,9 +5984,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       )
       expect(scope.edgeIds.has(offendingDataEdge.id)).toBe(true)
     }
-
-    // Missing `When` ancestry live diagnostic on active floating transform:
-    // Disconnect `n1 -> PQ.gate` so `PQ` still feeds data into active `mul` without any `When` root!
     const n1ToPqEdge = must(
       outOfOrder.edges.find(
         (e) =>
@@ -6336,9 +6007,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
           p.message === 'Connect When from a trigger or earlier step',
       ),
     ).toBe(true)
-
-    // 3. Pure-transform diamond compiles WITHOUT spurious `fn branch_1()`:
-    //    Trigger -> Math1 -> Compose -> Set, Trigger -> Math2 -> Compose
     let dg = createEmptyFlowGraph('causality-diamond', 'rules')
     dg = updateNode(dg, 'n1', (n) =>
       n.kind === 'trigger'
@@ -6408,7 +6076,14 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     const setD = must(
       addNode(vTot2.graph, 'set', { afterNodeId: mSum.nodeId, values }),
     )
-    dg = connectPorts(setD.graph, m2.nodeId, 'then', mSum.nodeId, 'gate', values)
+    dg = connectPorts(
+      setD.graph,
+      m2.nodeId,
+      'then',
+      mSum.nodeId,
+      'gate',
+      values,
+    )
     dg = connectPorts(dg, vConf.nodeId, 'out', m1.nodeId, 'left', values)
     dg = connectPorts(dg, vConf.nodeId, 'out', m2.nodeId, 'left', values)
     dg = connectPorts(dg, m1.nodeId, 'out', mSum.nodeId, 'left', values)
@@ -6426,10 +6101,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       'let',
       'set',
     ])
-
-    // 4. Root-canvas `If / Else` (`conditional`): `Cond -> IfElse.when` is a predicate edge
-    //    (not control flow!), while `Trigger -> Cond.gate` and `Trigger -> IfElse.gate -> Set.gate`
-    //    satisfy strict causality cleanly with 0 problems.
     let ig = createEmptyFlowGraph('causality-root-if-else', 'rules')
     ig = updateNode(ig, 'n1', (n) =>
       n.kind === 'trigger'
@@ -6484,7 +6155,14 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     const setIf = must(
       addNode(vTitle.graph, 'set', { afterNodeId: ifNode.nodeId, values }),
     )
-    ig = connectPorts(setIf.graph, vSt.nodeId, 'out', cIf.nodeId, 'left', values)
+    ig = connectPorts(
+      setIf.graph,
+      vSt.nodeId,
+      'out',
+      cIf.nodeId,
+      'left',
+      values,
+    )
     ig = connectPorts(ig, cIf.nodeId, 'out', ifNode.nodeId, 'when', values)
     ig = connectPorts(ig, vTitle.nodeId, 'out', setIf.nodeId, 'target', values)
     ig = connectPorts(ig, ifNode.nodeId, 'out', setIf.nodeId, 'value', values)
@@ -6505,9 +6183,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         trace: { node_id: setIf.nodeId, kind: 'set' },
       },
     ])
-
-    // 5. Wire-drop ergonomics: `droppableStepsForPort` on `bool` offers root-canvas transforms & Map List,
-    //    and dragging a `data` wire from a causal producer (`m1.out`) onto a new causal consumer auto-wires `Then -> When`!
     const boolDrops = droppableStepsForPort(
       pg,
       pq.nodeId,
@@ -6550,9 +6225,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
           e.toPortId === 'gate',
       ),
     ).toBe(true)
-
-    // 6. Formula mode: `Formula Inputs -> Math -> Set Value` compiles & validates cleanly,
-    //    while omitting `When` on active formula `Math` triggers the Formula Inputs diagnostic!
     let fg = createEmptyFlowGraph('causality-formula', 'formula')
     const fvConf = must(
       addNode(fg, 'value_source', {
@@ -6584,15 +6256,20 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     const fSet = must(
       addNode(fvTot.graph, 'set', { afterNodeId: fMath.nodeId, values }),
     )
-    fg = connectPorts(fSet.graph, fvConf.nodeId, 'out', fMath.nodeId, 'left', values)
+    fg = connectPorts(
+      fSet.graph,
+      fvConf.nodeId,
+      'out',
+      fMath.nodeId,
+      'left',
+      values,
+    )
     fg = connectPorts(fg, fvTot.nodeId, 'out', fSet.nodeId, 'target', values)
     fg = connectPorts(fg, fMath.nodeId, 'out', fSet.nodeId, 'value', values)
     expect(graphProblems(fg, values)).toEqual([])
     expect(
       compileFlowWithMap(fg, values).draft.rules[0].actions.map((a) => a.kind),
     ).toEqual(['let', 'set'])
-
-    // Disconnect Formula Inputs -> fMath.gate and wire directly to fSet.gate -> live error on fMath
     const fInEdge = must(
       fg.edges.find(
         (e) =>
@@ -6612,8 +6289,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       ),
     ).toBe(true)
   })
-
-  // FR-AUTO-268
   it('turns writable page reference blocks into atomic causal Set / Add item write gates while keeping unwired reads pure (FR-AUTO-268)', () => {
     const values = sampleValues()
     let g = createEmptyFlowGraph('ref-write-gates', 'rules')
@@ -6632,8 +6307,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
           }
         : n,
     )
-
-    // 1. Unwired pure-read reference `#Status` exposes When/Set/Then + Value, requires NO When
     const vStatus = must(
       addNode(g, 'value_source', {
         ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
@@ -6655,7 +6328,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       'out:then',
       'out:out',
     ])
-    // Appendable list reference `#Tags` also exposes `Add item` (`append`) in rules mode
     const tagsPorts = computeNodePorts(g.nodes[vTags.nodeId], g, values)
     expect(tagsPorts.map((p) => `${p.side}:${p.id}`)).toEqual([
       'in:gate',
@@ -6664,14 +6336,11 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       'out:then',
       'out:out',
     ])
-    // Pure read references have ZERO `When` errors when unwired
     expect(
       graphProblems(g, values).filter(
         (p) => p.nodeId === vStatus.nodeId || p.nodeId === vTags.nodeId,
       ),
     ).toEqual([])
-
-    // 2. Wiring `Set` on `#Status` activates it as a causal write gate (requires `When`, compiles to `set`)
     const litDone = must(
       addNode(g, 'value_source', {
         value: { kind: 'literal', valueType: 'string', value: 'Done' },
@@ -6693,8 +6362,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
           p.message === 'Connect When from a trigger or earlier step',
       ),
     ).toBe(true)
-
-    // Connect Trigger -> #Status.gate -> 0 problems, compiles to `{ kind: 'set' }`
     g = connectPorts(g, 'n1', 'out', vStatus.nodeId, 'gate', values)
     expect(graphProblems(g, values)).toEqual([])
     expect(compileFlowWithMap(g, values).draft.rules[0].actions).toEqual([
@@ -6705,15 +6372,20 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         trace: { node_id: vStatus.nodeId, kind: 'set' },
       },
     ])
-
-    // 3. `Set` and `Add item` are mutually exclusive per card on `#Tags`
     const litTag = must(
       addNode(g, 'value_source', {
         value: { kind: 'literal', valueType: 'string', value: 'urgent' },
         values,
       }),
     )
-    g = connectPorts(litTag.graph, vStatus.nodeId, 'then', vTags.nodeId, 'gate', values)
+    g = connectPorts(
+      litTag.graph,
+      vStatus.nodeId,
+      'then',
+      vTags.nodeId,
+      'gate',
+      values,
+    )
     g = connectPorts(g, litTag.nodeId, 'out', vTags.nodeId, 'append', values)
     expect(compileFlowWithMap(g, values).draft.rules[0].actions).toEqual([
       {
@@ -6729,33 +6401,51 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         trace: { node_id: vTags.nodeId, kind: 'append' },
       },
     ])
-    // Connecting `Set` on `#Tags` disconnects `Add item` automatically!
     const vOtherList = must(
       addNode(g, 'value_source', {
         ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_TAGS } },
         values,
       }),
     )
-    g = connectPorts(vOtherList.graph, vOtherList.nodeId, 'out', vTags.nodeId, 'set', values)
+    g = connectPorts(
+      vOtherList.graph,
+      vOtherList.nodeId,
+      'out',
+      vTags.nodeId,
+      'set',
+      values,
+    )
     expect(
-      g.edges.some((e) => e.toNodeId === vTags.nodeId && e.toPortId === 'append'),
+      g.edges.some(
+        (e) => e.toNodeId === vTags.nodeId && e.toPortId === 'append',
+      ),
     ).toBe(false)
     expect(
       g.edges.some((e) => e.toNodeId === vTags.nodeId && e.toPortId === 'set'),
     ).toBe(true)
-
-    // 4. Clear `()` allowed on `Set`, refused on `Add item`
     const vClear = must(
       addNode(g, 'value_source', { value: { kind: 'clear' }, values }),
     )
     expect(
-      canConnectPorts(vClear.graph, vClear.nodeId, 'out', vStatus.nodeId, 'set', values).ok,
+      canConnectPorts(
+        vClear.graph,
+        vClear.nodeId,
+        'out',
+        vStatus.nodeId,
+        'set',
+        values,
+      ).ok,
     ).toBe(true)
     expect(
-      canConnectPorts(vClear.graph, vClear.nodeId, 'out', vTags.nodeId, 'append', values).ok,
+      canConnectPorts(
+        vClear.graph,
+        vClear.nodeId,
+        'out',
+        vTags.nodeId,
+        'append',
+        values,
+      ).ok,
     ).toBe(false)
-
-    // 5. Formula mode exposes `When`/`Set`/`Then` (no `Add item`) and compiles cleanly
     let fg = createEmptyFlowGraph('formula-ref-write', 'formula')
     fg.name = 'Formula ref write'
     const fvIn = must(
@@ -6770,7 +6460,11 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         values,
       }),
     )
-    const fvOutPorts = computeNodePorts(fvOut.graph.nodes[fvOut.nodeId], fvOut.graph, values)
+    const fvOutPorts = computeNodePorts(
+      fvOut.graph.nodes[fvOut.nodeId],
+      fvOut.graph,
+      values,
+    )
     expect(fvOutPorts.some((p) => p.id === 'set')).toBe(true)
     expect(fvOutPorts.some((p) => p.id === 'append')).toBe(false)
     const fvTitle = must(
@@ -6779,15 +6473,20 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         values,
       }),
     )
-    fg = connectPorts(fvTitle.graph, 'n1', 'out', fvTitle.nodeId, 'gate', values)
+    fg = connectPorts(
+      fvTitle.graph,
+      'n1',
+      'out',
+      fvTitle.nodeId,
+      'gate',
+      values,
+    )
     fg = connectPorts(fg, fvIn.nodeId, 'out', fvTitle.nodeId, 'set', values)
     expect(graphProblems(fg, values)).toEqual([])
     expect(
       compileFlowWithMap(fg, values).draft.rules[0].actions.map((a) => a.kind),
     ).toEqual(['set'])
   })
-
-  // FR-AUTO-269
   it('auto-connects causality on data wires and wire splices, allows forward forks/merges, and strictly rejects When loops (FR-AUTO-269)', () => {
     const values = sampleValues()
     let g = createEmptyFlowGraph('auto-causality-dag', 'rules')
@@ -6816,13 +6515,21 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     const txA = must(
       addNode(vStatus.graph, 'string_op', {
         afterNodeId: 'n1',
-        transformConfig: { kind: 'string_op', op: 'trim', input: { kind: 'empty' } },
+        transformConfig: {
+          kind: 'string_op',
+          op: 'trim',
+          input: { kind: 'empty' },
+        },
         values,
       }),
     )
     const txB = must(
       addNode(txA.graph, 'string_op', {
-        transformConfig: { kind: 'string_op', op: 'upper', input: { kind: 'empty' } },
+        transformConfig: {
+          kind: 'string_op',
+          op: 'upper',
+          input: { kind: 'empty' },
+        },
         values,
       }),
     )
@@ -6832,9 +6539,14 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         values,
       }),
     )
-    g = connectPorts(vTitle.graph, vStatus.nodeId, 'out', txA.nodeId, 'input', values)
-
-    // 1. Pulling data arrow `txA.out -> txB.input` auto-connects `txA.then -> txB.gate`
+    g = connectPorts(
+      vTitle.graph,
+      vStatus.nodeId,
+      'out',
+      txA.nodeId,
+      'input',
+      values,
+    )
     g = connectPorts(g, txA.nodeId, 'out', txB.nodeId, 'input', values)
     expect(
       g.edges.some(
@@ -6846,8 +6558,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
           e.toPortId === 'gate',
       ),
     ).toBe(true)
-
-    // 2. Pulling data arrow `txB.out -> #Title.set` auto-connects `txB.then -> #Title.gate`
     g = connectPorts(g, txB.nodeId, 'out', vTitle.nodeId, 'set', values)
     expect(
       g.edges.some(
@@ -6860,8 +6570,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       ),
     ).toBe(true)
     expect(graphProblems(g, values)).toEqual([])
-
-    // 3. Splicing a Transform onto the data edge `txA.out -> txB.input` auto-splices causality `txA -> txC -> txB`
     const dataAB = must(
       g.edges.find(
         (e) =>
@@ -6872,7 +6580,9 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     )
     const spliceSteps = insertableStepsBetween(g, dataAB.id, values)
     const lowerStep = must(
-      spliceSteps.find((s) => s.kind === 'string_op' && s.preset?.stringOp === 'lower'),
+      spliceSteps.find(
+        (s) => s.kind === 'string_op' && s.preset?.stringOp === 'lower',
+      ),
     )
     const spliced = must(insertStepOnEdge(g, dataAB.id, lowerStep, values))
     g = spliced.graph
@@ -6897,37 +6607,65 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       ),
     ).toBe(true)
     expect(graphProblems(g, values)).toEqual([])
-
-    // 4. Strict no-loop When enforcement: direct & transitive back-edges are refused with explicit loop message
-    const directBack = canConnectPorts(g, txB.nodeId, 'then', spliced.nodeId, 'gate', values)
+    const directBack = canConnectPorts(
+      g,
+      txB.nodeId,
+      'then',
+      spliced.nodeId,
+      'gate',
+      values,
+    )
     expect(directBack.ok).toBe(false)
     if (!directBack.ok) {
-      expect(directBack.reason).toBe('Cannot connect When backward to form a loop')
+      expect(directBack.reason).toBe(
+        'Cannot connect When backward to form a loop',
+      )
     }
-    const transitiveBack = canConnectPorts(g, vTitle.nodeId, 'then', txA.nodeId, 'gate', values)
+    const transitiveBack = canConnectPorts(
+      g,
+      vTitle.nodeId,
+      'then',
+      txA.nodeId,
+      'gate',
+      values,
+    )
     expect(transitiveBack.ok).toBe(false)
     if (!transitiveBack.ok) {
-      expect(transitiveBack.reason).toBe('Cannot connect When backward to form a loop')
+      expect(transitiveBack.reason).toBe(
+        'Cannot connect When backward to form a loop',
+      )
     }
-
-    // 5. Forward fork & merge (`txA.then` forks to `txFork`, both `txB.then` and `txFork.then` merge into `#Title.gate`) succeeds cleanly!
     const txFork = must(
       addNode(g, 'string_op', {
-        transformConfig: { kind: 'string_op', op: 'trim', input: { kind: 'empty' } },
+        transformConfig: {
+          kind: 'string_op',
+          op: 'trim',
+          input: { kind: 'empty' },
+        },
         values,
       }),
     )
-    g = connectPorts(txFork.graph, vStatus.nodeId, 'out', txFork.nodeId, 'input', values)
+    g = connectPorts(
+      txFork.graph,
+      vStatus.nodeId,
+      'out',
+      txFork.nodeId,
+      'input',
+      values,
+    )
     g = connectPorts(g, txA.nodeId, 'then', txFork.nodeId, 'gate', values)
-    const mergeCheck = canConnectPorts(g, txFork.nodeId, 'then', vTitle.nodeId, 'gate', values)
+    const mergeCheck = canConnectPorts(
+      g,
+      txFork.nodeId,
+      'then',
+      vTitle.nodeId,
+      'gate',
+      values,
+    )
     expect(mergeCheck.ok).toBe(true)
     g = connectPorts(g, txFork.nodeId, 'then', vTitle.nodeId, 'gate', values)
     expect(graphProblems(g, values)).toEqual([])
   })
-
-  // FR-AUTO-272, FR-AUTO-273, FR-AUTO-274 (DR-0091): Filter List sub-canvas,
-  // mutually-exclusive Keep/Discard ports, pass-through inputs, mixed nesting depth,
-  // card target labels without duplicate Map/Filter wording, and concurrency compilation.
   it('supports Filter List sub-canvas (Keep/Discard exclusivity, pass-throughs, mixed nesting), concise container labels, and concurrency policy', () => {
     const values = sampleValues()
     let g = createEmptyFlowGraph('filter-subcanvas-1', 'rules')
@@ -6949,8 +6687,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
           : n,
       values,
     )
-
-    // 1. Add Filter List -> spawns anchored loop_start + loop_end with Keep & Discard bool ports
     const filterAdded = must(
       addNode(g, 'filter_list', { afterNodeId: 'n1', values }),
     )
@@ -6959,10 +6695,8 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     const filterNode = g.nodes[filterId]
     expect(filterNode?.kind).toBe('filter_list')
     expect(isLoopContainerNode(filterNode)).toBe(true)
-    if (!isLoopContainerNode(filterNode)) throw new Error('expected filter_list')
-
-    // FR-AUTO-272: unwired card target label is `Pick a list` (never repeating `Filter` / `Map`),
-    // while descriptive default label keeps `Filter List` for breadcrumbs & pills.
+    if (!isLoopContainerNode(filterNode))
+      throw new Error('expected filter_list')
     expect(listContainerTargetLabel(filterNode, values, g)).toBe('Pick a list')
     expect(mapListDefaultLabel(filterNode, values, g)).toBe('Filter List')
     expect(canOpenMapList(filterNode, g, values)).toBe(false)
@@ -6970,13 +6704,9 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     const startNode = must(findLoopStartNode(g, filterId))
     const endNode = must(findLoopEndNode(g, filterId))
     const endPorts = computeNodePorts(endNode, g, values)
-    expect(endPorts.map((p) => `${p.side}:${p.kind}:${p.id}:${p.label}`)).toEqual([
-      'in:bool:keep:Keep',
-      'in:bool:discard:Discard',
-    ])
-
-    // FR-AUTO-273: Filter List starts connected end-to-end (`Each item:Always -> Keep`)
-    // so it is a valid identity filter by default, mirroring Map List!
+    expect(
+      endPorts.map((p) => `${p.side}:${p.kind}:${p.id}:${p.label}`),
+    ).toEqual(['in:bool:keep:Keep', 'in:bool:discard:Discard'])
     const defaultEdge = g.edges.find(
       (e) =>
         e.kind === 'bool' &&
@@ -6986,9 +6716,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         e.toPortId === 'keep',
     )
     expect(defaultEdge).toBeDefined()
-
-    // Wire #Expenses into Filter List.list -> item shape becomes known, card label drops duplicate Filter word,
-    // and default identity Filter List is immediately valid (`0` errors, compiles to `.filter(|item| true)`).
     const vExp = must(
       addNode(g, 'value_source', {
         ref: { kind: 'page_value', attrs: { doc: DOC, block: TABLE_EXPENSES } },
@@ -6997,7 +6724,8 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     )
     g = connectPorts(vExp.graph, vExp.nodeId, 'out', filterId, 'list', values)
     const wiredFilter = g.nodes[filterId]
-    if (!isLoopContainerNode(wiredFilter)) throw new Error('expected filter_list')
+    if (!isLoopContainerNode(wiredFilter))
+      throw new Error('expected filter_list')
     expect(canOpenMapList(wiredFilter, g, values)).toBe(true)
     expect(listContainerTargetLabel(wiredFilter, values, g)).toBe('#Expenses')
     expect(mapListDefaultLabel(wiredFilter, values, g)).toBe('Filter #Expenses')
@@ -7008,12 +6736,12 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         (p) => p.nodeId === filterId || p.nodeId === endNode.id,
       ),
     ).toEqual([])
-
-    // 1-click `+` splice on default `Always -> Keep` offers `Condition` and replaces `Always` with `Each item:item -> Condition -> Keep`
     if (defaultEdge) {
       const steps = insertableStepsBetween(g, defaultEdge.id, values)
       expect(steps.map((s) => s.kind)).toEqual(['condition'])
-      const spliced = must(insertStepOnEdge(g, defaultEdge.id, steps[0], values))
+      const spliced = must(
+        insertStepOnEdge(g, defaultEdge.id, steps[0], values),
+      )
       expect(
         spliced.graph.edges.some(
           (e) =>
@@ -7035,8 +6763,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         ),
       ).toBe(true)
     }
-
-    // Wiring a user Condition directly onto `Discard` automatically replaces the default `Always -> Keep` wire!
     const discardTestCond = must(
       addNode(g, 'condition', { parentLoopId: filterId, values }),
     )
@@ -7071,26 +6797,27 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
           e.toPortId === 'discard',
       ),
     ).toBe(true)
-
-    // Output type preserves table row item schema (unlike Map List which resolves from loop_end.result)
     const outType = resolveMapListOutputType(wiredFilter, g, values)
     expect(outType.type).toBe('list')
-    expect(loopItemFieldOutputs(wiredFilter, g, values).map((f) => f.label)).toContain(
-      '#Amount',
-    )
-
-    // Pass-through input works identically on Filter List (`+ Drop input` -> `map_input`)
+    expect(
+      loopItemFieldOutputs(wiredFilter, g, values).map((f) => f.label),
+    ).toContain('#Amount')
     const vLimit = must(
       addNode(g, 'value_source', {
         value: { kind: 'literal', valueType: 'float', value: 50 },
         values,
       }),
     )
-    g = connectPorts(vLimit.graph, vLimit.nodeId, 'out', filterId, 'pass:__add__', values)
+    g = connectPorts(
+      vLimit.graph,
+      vLimit.nodeId,
+      'out',
+      filterId,
+      'pass:__add__',
+      values,
+    )
     const mapInputs = findMapInputNodes(g, filterId)
     expect(mapInputs).toHaveLength(1)
-
-    // Wire Condition inside Filter List: `item.#Amount > pass_input` -> Keep
     const condAdded = must(
       addNode(g, 'condition', { parentLoopId: filterId, values }),
     )
@@ -7112,14 +6839,22 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
           : n,
       values,
     )
-    g = connectPorts(g, mapInputs[0].id, 'out', condAdded.nodeId, 'right', values)
+    g = connectPorts(
+      g,
+      mapInputs[0].id,
+      'out',
+      condAdded.nodeId,
+      'right',
+      values,
+    )
     expect(
-      canConnectPorts(g, condAdded.nodeId, 'out', endNode.id, 'keep', values).ok,
+      canConnectPorts(g, condAdded.nodeId, 'out', endNode.id, 'keep', values)
+        .ok,
     ).toBe(true)
     g = connectPorts(g, condAdded.nodeId, 'out', endNode.id, 'keep', values)
-
-    // Mutual exclusivity: connecting Discard while Keep is wired is refused cleanly
-    const cond2 = must(addNode(g, 'condition', { parentLoopId: filterId, values }))
+    const cond2 = must(
+      addNode(g, 'condition', { parentLoopId: filterId, values }),
+    )
     const doubleWireCheck = canConnectPorts(
       cond2.graph,
       cond2.nodeId,
@@ -7130,17 +6865,24 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     )
     expect(doubleWireCheck.ok).toBe(false)
     if (!doubleWireCheck.ok) {
-      expect(doubleWireCheck.reason).toBe('Connect either Keep or Discard (not both)')
+      expect(doubleWireCheck.reason).toBe(
+        'Connect either Keep or Discard (not both)',
+      )
     }
-
-    // Wire Filter List result into a root-canvas Set action (auto-causality links Then -> When)
     const setTarget = must(
       addNode(g, 'value_source', {
         ref: { kind: 'page_value', attrs: { doc: DOC, block: TABLE_EXPENSES } },
         values,
       }),
     )
-    g = connectPorts(setTarget.graph, filterId, 'out', setTarget.nodeId, 'set', values)
+    g = connectPorts(
+      setTarget.graph,
+      filterId,
+      'out',
+      setTarget.nodeId,
+      'set',
+      values,
+    )
     expect(graphProblems(g, values)).toEqual([])
 
     const keepDraft = compileFlowWithMap(g, values).draft
@@ -7153,8 +6895,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       expect(keepLet.value).toContain('&gt; 50)')
       expect(keepLet.value).not.toContain('!(')
     }
-
-    // 1-click flip Keep -> Discard compiles to `.filter(|item| !(pred))`
     const flipped = flipFilterLoopEndPort(g, endNode.id, 'discard', values)
     expect(graphProblems(flipped, values)).toEqual([])
     const discardDraft = compileFlowWithMap(flipped, values).draft
@@ -7166,8 +6906,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       expect(discardLet.value).toContain('.filter(|item| !(item.')
       expect(discardLet.value).toContain('&gt; 50))')
     }
-
-    // Hand-crafted graph wiring BOTH Keep and Discard surfaces a live diagnostic
     const bothWired: FlowGraph = {
       ...cond2.graph,
       edges: [
@@ -7189,8 +6927,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
           /Connect either Keep or Discard \(not both\)/i.test(p.message),
       ),
     ).toBe(true)
-
-    // Mixed Map List <-> Filter List nesting enforces MAX_FLOW_NESTING_DEPTH = 6
     let nestG = createEmptyFlowGraph('nest-mixed', 'rules')
     let parentId: string | undefined
     for (let depth = 0; depth < MAX_FLOW_NESTING_DEPTH; depth += 1) {
@@ -7207,8 +6943,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     expect(
       canAddNodeKind(nestG, 'map_list', { parentLoopId: parentId }).allowed,
     ).toBe(false)
-
-    // FR-AUTO-274: concurrency policy compiles onto RulesDraft (omitted when default `single`)
     expect(compileFlowWithMap(g, values).draft.concurrency).toBeUndefined()
     expect(
       compileFlowWithMap({ ...g, concurrency: 'parallel' }, values).draft
@@ -7219,9 +6953,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         .concurrency,
     ).toBe('abort_previous')
   })
-
-  // FR-AUTO-278, FR-AUTO-279, FR-AUTO-133 (DR-0093): Plugin trigger ports,
-  // payload pills, downstream-only scoping, and server-branch plugin call allowance.
   it('exposes typed plugin trigger payload ports, scopes payload wires downstream only, and permits plugin calls on plugin-triggered branches', () => {
     const values = sampleValues()
     const hcCatalog: PluginCatalog = {
@@ -7291,24 +7022,21 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       values,
       hcCatalog,
     )
-
-    // 1. FR-AUTO-293: Trigger node exposes `When` (`bool`) + single `trigger` object payload port
     const trigPorts = computeNodePorts(g.nodes.n1, g, values, hcCatalog)
     expect(trigPorts.map((p) => `${p.id}:${p.kind}:${p.label}`)).toEqual([
       'out:bool:When',
       'payload:data:trigger',
     ])
-
-    // 2. Plugin Calls & Queries are allowed on a plugin-triggered branch (FR-AUTO-133)
     expect(
-      canAddNodeKind(g, 'call', { afterNodeId: 'n1', catalog: hcCatalog }).allowed,
-    ).toBe(true)
-    expect(
-      canAddNodeKind(g, 'plugin_query', { afterNodeId: 'n1', catalog: hcCatalog })
+      canAddNodeKind(g, 'call', { afterNodeId: 'n1', catalog: hcCatalog })
         .allowed,
     ).toBe(true)
-
-    // 3. Decomposing `payload` through `Unpack Fields` exposes typed fields and auto-wires `n1:out -> cond:gate`
+    expect(
+      canAddNodeKind(g, 'plugin_query', {
+        afterNodeId: 'n1',
+        catalog: hcCatalog,
+      }).allowed,
+    ).toBe(true)
     const unpackTrig = must(
       addNode(g, 'object_transform', { values, catalog: hcCatalog }),
     )
@@ -7331,7 +7059,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       values,
       hcCatalog,
     )
-    // Auto-wired causality chains `n1:out -> unpackTrig:gate` and `unpackTrig:then -> cond1:gate`
     expect(
       g.edges.some(
         (e) =>
@@ -7352,14 +7079,15 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
           e.toPortId === 'gate',
       ),
     ).toBe(true)
-
-    // Data pills downstream of `n1` include `trigger` (single object pill per FR-AUTO-293)
-    const downstreamPills = availableDataPills(g, cond1.nodeId, values, hcCatalog)
+    const downstreamPills = availableDataPills(
+      g,
+      cond1.nodeId,
+      values,
+      hcCatalog,
+    )
     expect(downstreamPills.map((p) => p.label)).toEqual(
       expect.arrayContaining(['trigger']),
     )
-
-    // 4. FR-AUTO-279: Another trigger's branch CANNOT wire `n1`'s payload ports
     const otherTrig = must(
       addNode(g, 'trigger', {
         events: [
@@ -7393,8 +7121,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     if (!crossCheck.ok) {
       expect(crossCheck.reason).toMatch(/downstream of this trigger/i)
     }
-
-    // Data pills on the other trigger's branch do NOT expose `n1`'s trigger payload
     const otherPills = availableDataPills(
       otherCond.graph,
       otherCond.nodeId,
@@ -7403,10 +7129,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     )
     expect(otherPills.some((p) => p.ref.kind === 'trigger_payload')).toBe(false)
   })
-
-  // FR-AUTO-280: Parameterized plugin triggers expose left-hand `arg:0..N` input
-  // ports, enforce pure literal/own-page input constraints, offer wire-drop
-  // creation under the plugin's section, and tidy cleanly left-to-right.
   it('exposes arg input ports, enforces input restrictions, supports wire-drop, and tidies parameterized plugin triggers (FR-AUTO-280)', () => {
     const values = sampleValues()
     const hcCatalog: PluginCatalog = {
@@ -7448,8 +7170,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         },
       ],
     }
-
-    // 1. Adding a parameterized plugin trigger pre-seeds `args` and exposes `arg:0` input port
     let g = createEmptyFlowGraph('param-trig', 'rules')
     const addedTrig = must(
       addNode(g, 'trigger', {
@@ -7475,14 +7195,10 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       'out:out:bool:When',
       'payload:out:data:trigger',
     ])
-
-    // 2. Empty required input is flagged by live diagnostics
     const emptyProbs = graphProblems(g, values, hcCatalog).filter(
       (p) => p.nodeId === trigId,
     )
     expect(emptyProbs.some((p) => /target/i.test(p.message))).toBe(true)
-
-    // 3. Forbidden upstream sources (clock, plugin_query, wrong type, other-page ref) are refused
     const clockRes = must(
       addNode(g, 'value_source', {
         ref: { kind: 'clock', which: 'now' },
@@ -7537,8 +7253,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       hcCatalog,
     )
     expect(numCheck.ok).toBe(false)
-
-    // Plain `string` literal is refused for `url`-typed trigger input
     const plainStrRes = must(
       addNode(g, 'value_source', {
         value: { kind: 'literal', valueType: 'string', value: 'hello' },
@@ -7557,8 +7271,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         hcCatalog,
       ).ok,
     ).toBe(false)
-
-    // 4. Compatible `url` literal Value connects cleanly and clears the missing-arg diagnostic
     const createOpts = valueCreateOptionsForPort(
       g,
       trigId,
@@ -7601,8 +7313,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     expect(
       graphProblems(g, values, hcCatalog).filter((p) => p.nodeId === trigId),
     ).toEqual([])
-
-    // 5. Wire-drop from a string Value offers `healthcheck.health_changed(target)` under `Healthcheck Monitor` section
     const dropSteps = droppableStepsForPort(
       urlRes.graph,
       urlRes.nodeId,
@@ -7641,8 +7351,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
           e.toPortId === 'arg:0',
       ),
     ).toBe(true)
-
-    // 6. Tidy layout places upstream Value to the left of the parameterized Trigger
     const unpackTidy = must(
       addNode(g, 'object_transform', { values, catalog: hcCatalog }),
     )
@@ -7700,8 +7408,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       values,
       weatherCatalog,
     )
-
-    // Pure `When` guard: Status == "Open" (NOT anchored to trigger)
     const pureGuard = must(
       addNode(g, 'condition', { values, catalog: weatherCatalog }),
     )
@@ -7730,8 +7436,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       values,
       weatherCatalog,
     )
-
-    // Top-level `plugin_query` guarded by BOTH `trigId` and `pureGuard`
     const pq = must(
       addNode(g, 'plugin_query', {
         pluginInstallationId: WEATHER_ID,
@@ -7767,9 +7471,9 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         { values, catalog: weatherCatalog },
       ),
     ).graph
-
-    // Two downstream conditions fed by `pq.field_out:summary` converging on a barrier `AND` gate -> `Set`
-    const c1 = must(addNode(g, 'condition', { values, catalog: weatherCatalog }))
+    const c1 = must(
+      addNode(g, 'condition', { values, catalog: weatherCatalog }),
+    )
     g = updateNode(
       c1.graph,
       c1.nodeId,
@@ -7808,7 +7512,9 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       weatherCatalog,
     )
 
-    const c2 = must(addNode(g, 'condition', { values, catalog: weatherCatalog }))
+    const c2 = must(
+      addNode(g, 'condition', { values, catalog: weatherCatalog }),
+    )
     g = updateNode(
       c2.graph,
       c2.nodeId,
@@ -7837,7 +7543,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       values,
       weatherCatalog,
     )
-    // Decompose `pq.out` via `Unpack Fields` (`FR-AUTO-293`)
     const unpackSummary = must(
       addNode(g, 'object_transform', { values, catalog: weatherCatalog }),
     )
@@ -7915,9 +7620,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     const compiled = compileFlowWithMap(g, values, weatherCatalog).draft
     expect(compiled.rules).toHaveLength(1)
     const rule = compiled.rules[0]
-    // Case 1 (single-branch rule): `pureGuard` lifts into `rule.if` strictly
-    // BEFORE `rule.actions[0]` (`let _n... = weather.current(...)`), and
-    // `andGate` runs inside `rule.actions[1]` AFTER `let`!
     expect(rule.if).toHaveLength(1)
     expect(JSON.stringify(rule.if[0])).toContain(pureGuard.nodeId)
     expect(JSON.stringify(rule.if[0])).not.toContain(andGate.nodeId)
@@ -7927,10 +7629,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     expect(rule.actions[1]?.trace?.node_id).toBe(unpackSummary.nodeId)
     expect(rule.actions[2]?.kind).toBe('if')
     expect(rule.actions[2]?.trace?.node_id).toBe(andGate.nodeId)
-
-    // Case 2 (multi-branch rule where outer `if` cannot lift into `rule.if`):
-    // add an unguarded sibling write off `trigId`; `pureGuard` MUST remain an
-    // explicit `if` action wrapping BOTH `let _n...` and `if (andGate)`.
     const siblingWrite = must(
       addNode(g, 'value_source', {
         ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
@@ -7973,8 +7671,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       expect(guardIf.actions[2]?.trace?.node_id).toBe(andGate.nodeId)
     }
   })
-
-  // FR-AUTO-293, FR-AUTO-294, FR-AUTO-296
   it('converts unwired Read Value to Trigger on When pull, suppresses draft plugin trigger errors, and formats readable math/date names', () => {
     const values = sampleValues()
     let g = createEmptyFlowGraph('read-to-trigger', 'rules')
@@ -7985,11 +7681,8 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       }),
     )
     g = rv.graph
-    // Unwired Read Value exposes a `When` bool output port (`then`).
     const ports = computeNodePorts(g.nodes[rv.nodeId], g, values)
     expect(ports.find((p) => p.id === 'then')?.label).toBe('When')
-
-    // Connecting `When` output to a Condition converts the Read Value into a Trigger.
     const cond = must(addNode(g, 'condition', { values }))
     g = connectPorts(cond.graph, rv.nodeId, 'then', cond.nodeId, 'gate', values)
     const converted = g.nodes[rv.nodeId]
@@ -7998,8 +7691,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       expect(converted.events).toHaveLength(1)
       expect(converted.events[0]?.kind).toBe('value_change')
     }
-
-    // Human-readable math/date transform default labels (`FR-AUTO-296`).
     const mulNode = must(
       addNode(g, 'math', {
         transformConfig: {
@@ -8011,7 +7702,9 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         values,
       }),
     )
-    expect(nodeSummary(mulNode.graph.nodes[mulNode.nodeId], values, mulNode.graph)).toBe('Multiply')
+    expect(
+      nodeSummary(mulNode.graph.nodes[mulNode.nodeId], values, mulNode.graph),
+    ).toBe('Multiply')
     const dateNode = must(
       addNode(mulNode.graph, 'date_calc', {
         transformConfig: {
@@ -8023,9 +7716,13 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         values,
       }),
     )
-    expect(nodeSummary(dateNode.graph.nodes[dateNode.nodeId], values, dateNode.graph)).toBe('Add days')
-
-    // Draft plugin trigger suppresses missing-argument error until confirmed (`FR-AUTO-293`).
+    expect(
+      nodeSummary(
+        dateNode.graph.nodes[dateNode.nodeId],
+        values,
+        dateNode.graph,
+      ),
+    ).toBe('Add days')
     const hcCatalog: PluginCatalog = {
       plugins: [
         {
@@ -8071,10 +7768,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         (p) => p.nodeId === trigDraft.nodeId && p.portId === 'arg:0',
       ).length,
     ).toBeGreaterThan(0)
-
-    // FR-AUTO-293: legacy `trigger.<field>` hydration unpacks via `Unpack Fields`
-    // and pre-existing saved `field_out:*` edges on trigger / plugin_query preserve
-    // valid data ports (never attaching onto boolean `When`/`Then`).
     const legacyDraft: RulesDraft = {
       id: 'legacy-trigger-field',
       name: 'Legacy trigger field',
@@ -8114,8 +7807,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
           e.fromPortId === 'field_out:ok',
       ),
     ).toBe(true)
-
-    // Saved legacy graph with direct `field_out:ok` edge from trigger or plugin_query keeps its data port.
     const savedTriggerGraph: FlowGraph = {
       ...trigDraft.graph,
       edges: [
@@ -8136,8 +7827,8 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       values,
       hcCatalog,
     )
-    expect(trigPorts.some((p) => p.id === 'field_out:ok' && p.kind === 'data')).toBe(
-      true,
-    )
+    expect(
+      trigPorts.some((p) => p.id === 'field_out:ok' && p.kind === 'data'),
+    ).toBe(true)
   })
 })

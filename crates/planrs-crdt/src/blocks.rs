@@ -1,5 +1,3 @@
-//! Page blocks, parent relationships, per-block fields, and list roots.
-
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
@@ -14,46 +12,14 @@ use crate::{
     CrdtDocument, CrdtError, any_to_json, check_js_integers, encodes_as_bigint, holds_bigint,
     json_to_any, rich_text_bridge, update_skim,
 };
-
-/// A page's blocks: a flat map from a block's id to the block, a plain
-/// object the server never interprets (text, headings, checklists, tables,
-/// and views alike). Two people changing one block resolve to one value;
-/// there is never a second block with its id (DR-0058).
 pub const PAGE_BLOCKS_ROOT: &str = "map:blocks";
-
-/// The order of a page's blocks: a list of their ids. Only this list
-/// changes when a block is inserted, removed, or moved.
 pub const PAGE_BLOCK_ORDER_ROOT: &str = "list:display-order";
-
-/// Where a block lies when it lies inside another: the block's id to its
-/// parent's (DR-0060). A block with no entry is at the top. Kept apart
-/// from the block itself, so moving a block and changing it both stay.
 pub const BLOCK_PARENTS_ROOT: &str = "map:parents";
-
-/// The values of a block that change by themselves (DR-0060): one entry a
-/// value, keyed by the block's id and the value's name
-/// (`<block>|<name>`), so two people who change two fields of one block
-/// both keep theirs. A block is read whole with its fields; a field whose
-/// block the document does not hold is not read.
 pub const FIELDS_ROOT: &str = "map:fields";
-
-/// What separates a block's id from a field's name in a key of
-/// [`FIELDS_ROOT`]. A block's id never holds it.
 pub(crate) const FIELD_KEY_SEPARATOR: char = '|';
-
-/// How many fields one block may have (FR-COLLAB-038).
 pub const MAX_BLOCK_FIELDS: usize = 1_000;
-
-/// How large one field's value may be, as [`value_size`] counts it
-/// (FR-COLLAB-038).
 pub const MAX_FIELD_BYTES: usize = 256 * 1024;
-
-/// The name under which a block read whole carries the block it lies
-/// inside (DR-0060). It is the block's entry of [`BLOCK_PARENTS_ROOT`],
-/// never part of the block as stored.
 const BLOCK_PARENT_KEY: &str = "parent";
-
-/// What a field of a block holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FieldKind {
     Bool,
@@ -62,8 +28,6 @@ pub(crate) enum FieldKind {
 }
 
 impl FieldKind {
-    /// Whether `value` is of this kind: an integer one a JavaScript number
-    /// holds exactly.
     pub(crate) fn accepts(self, value: &Value) -> bool {
         match self {
             Self::Bool => value.is_boolean(),
@@ -81,9 +45,6 @@ impl FieldKind {
             Self::Integer => "an integer",
         }
     }
-
-    /// What a field of this kind reads as when it holds another kind, or
-    /// nothing (FR-COLLAB-040): false, empty text, 0.
     fn zero(self) -> Value {
         match self {
             Self::Bool => Value::Bool(false),
@@ -92,12 +53,6 @@ impl FieldKind {
         }
     }
 }
-
-/// The fields a block of `block_type` has, stored apart from the block
-/// (DR-0060): a checklist entry's tick, its label (HTML), and its indent,
-/// which readers clamp; a table column's name and data type (`columnType`,
-/// never `type`, FR-COLLAB-080). A block of any other type declares none
-/// (a table row holds dynamic cell fields in `map:fields`, FR-COLLAB-081).
 fn block_fields(block_type: &str) -> &'static [(&'static str, FieldKind)] {
     match block_type {
         "entry" => &[
@@ -112,24 +67,13 @@ fn block_fields(block_type: &str) -> &'static [(&'static str, FieldKind)] {
         _ => &[],
     }
 }
-
-/// What the field `name` of a block of `block_type` holds, when the type
-/// has such a field.
 pub(crate) fn field_kind(block_type: &str, name: &str) -> Option<FieldKind> {
     block_fields(block_type)
         .iter()
         .find(|(field, _)| *field == name)
         .map(|(_, kind)| *kind)
 }
-
-/// The optional field a `canvas` or `map` block keeps in [`FIELDS_ROOT`]
-/// (DR-0060 stage 4, `FR-COLLAB-085`; DR-0104, `FR-COLLAB-091`). Unlike
-/// declared fields in [`block_fields`], an absent `height` is omitted rather
-/// than filled with a zero value.
 const CANVAS_HEIGHT_FIELD: &str = "height";
-
-/// Optional display configuration fields a `map` block keeps in
-/// [`FIELDS_ROOT`] (DR-0107, `FR-COLLAB-091`, `FR-MAP-041`–`046`).
 const MAP_DISPLAY_FIELDS: &[&str] = &[
     "basemap",
     "mapTheme",
@@ -141,12 +85,6 @@ const MAP_DISPLAY_FIELDS: &[&str] = &[
     "pinLabels",
     "scale",
 ];
-
-/// The 25 fields a canvas object carries in [`FIELDS_ROOT`] (DR-0060 stage 4,
-/// FR-COLLAB-086, FR-COLLAB-087). Stored in `map:fields` for `canvas_object`
-/// blocks (alongside any other non-identity field) and for canvas-hosted
-/// `checklist` and `table` blocks; absent fields are omitted on read so
-/// page-level checklists and tables emit no extra keys.
 pub(crate) const CANVAS_OBJECT_FIELDS: &[&str] = &[
     "shape",
     "x",
@@ -174,21 +112,12 @@ pub(crate) const CANVAS_OBJECT_FIELDS: &[&str] = &[
     "end_anchor",
     "points",
 ];
-
-/// Whether `block_type` stores every non-identity field exclusively in
-/// [`FIELDS_ROOT`] (`row` per FR-COLLAB-081, `canvas_object` per FR-COLLAB-086,
-/// `poll_option` and `comment` per DR-0099, `map_object` per DR-0104 /
-/// FR-COLLAB-092).
 fn all_fields_in_map(block_type: &str) -> bool {
     matches!(
         block_type,
         "row" | "canvas_object" | "map_object" | "poll_option" | "comment"
     )
 }
-
-/// Whether `name` on a block of `block_type` is an optional field routed to
-/// [`FIELDS_ROOT`] without fabricating a zero value when absent
-/// (`FR-COLLAB-085`, `FR-COLLAB-087`, `FR-COLLAB-091`).
 fn is_optional_routed_field(block_type: &str, name: &str) -> bool {
     match block_type {
         "canvas" => name == CANVAS_HEIGHT_FIELD,
@@ -197,9 +126,6 @@ fn is_optional_routed_field(block_type: &str, name: &str) -> bool {
         _ => false,
     }
 }
-
-/// Whether `name` on a block of `block_type` is routed to [`FIELDS_ROOT`]
-/// when writing or patching a block.
 fn is_routed_field(block_type: &str, name: &str) -> bool {
     if matches!(name, "id" | "type" | BLOCK_PARENT_KEY) {
         return false;
@@ -208,13 +134,6 @@ fn is_routed_field(block_type: &str, name: &str) -> bool {
         || field_kind(block_type, name).is_some()
         || is_optional_routed_field(block_type, name)
 }
-
-/// The names a block of `block_type` keeps in its record, never in a
-/// field of the same name (FR-COLLAB-041, DR-0067): an entry's `page`,
-/// which is read from neither (FR-CHECK-092), none for a table column, table
-/// row, canvas object, poll option, or comment (`FR-COLLAB-080`,
-/// `FR-COLLAB-081`, `FR-COLLAB-086`, DR-0099), and the value of every other
-/// block.
 fn record_names(block_type: &str) -> &'static [&'static str] {
     match block_type {
         "entry" => &["page"],
@@ -238,27 +157,14 @@ fn record_names(block_type: &str) -> &'static [&'static str] {
         ],
     }
 }
-
-/// The key of a block's field in [`FIELDS_ROOT`].
 pub(crate) fn field_key(id: &str, name: &str) -> String {
     format!("{id}{FIELD_KEY_SEPARATOR}{name}")
 }
-
-/// The block and the field a key of [`FIELDS_ROOT`] names; `None` for a
-/// key that names no block or no field.
 pub(crate) fn split_field_key(key: &str) -> Option<(&str, &str)> {
     key.split_once(FIELD_KEY_SEPARATOR)
         .filter(|(id, name)| !id.is_empty() && !name.is_empty())
 }
-
-/// What a write does to one field of a block: its value as stored, or
-/// `None` to remove it.
 pub(crate) type FieldWrite = (String, Option<Any>);
-
-/// The write of the field `name` of a block (FR-COLLAB-038, DR-0067):
-/// `null` removes it, and any other plain value is stored whatever its
-/// kind, when it holds no integer a JavaScript number cannot and fits
-/// [`MAX_FIELD_BYTES`]. A field has a name.
 pub(crate) fn field_write(name: &str, value: &Value) -> Result<FieldWrite, CrdtError> {
     if name.is_empty() {
         return Err(CrdtError::InvalidSnapshot(
@@ -277,11 +183,6 @@ pub(crate) fn field_write(name: &str, value: &Value) -> Result<FieldWrite, CrdtE
     }
     Ok((name.to_owned(), Some(stored)))
 }
-
-/// The writes that remove the fields a block of `old_type` declares (or
-/// optionally routes for `canvas`, `map`, `checklist`, and `table`) that
-/// `new_type` does not keep: what a change of its type drops (`FR-COLLAB-042`,
-/// `FR-COLLAB-085`, `FR-COLLAB-087`, `FR-COLLAB-091`).
 fn retyped_fields(old_type: &str, new_type: &str) -> Vec<FieldWrite> {
     let mut removals: Vec<FieldWrite> = block_fields(old_type)
         .iter()
@@ -304,13 +205,6 @@ fn retyped_fields(old_type: &str, new_type: &str) -> Vec<FieldWrite> {
     }
     removals
 }
-
-/// The text a write of fields names for an entry's label, taken out of
-/// `fields`: an entry's label lives in [`crate::LABELS_ROOT`] and is written there
-/// as plain text, never stored as a field (DR-0068 (d)); `null` writes it
-/// empty. `None` when the write names no label or the block is no entry,
-/// and for a label of another kind than text, which writes nothing: the
-/// label reads as it did.
 fn label_write(block_type: &str, fields: &mut Vec<FieldWrite>) -> Option<String> {
     if block_type != "entry" {
         return None;
@@ -322,14 +216,6 @@ fn label_write(block_type: &str, fields: &mut Vec<FieldWrite>) -> Option<String>
         Some(_) => None,
     }
 }
-
-/// A block's field as an automation reads it (FR-AUTO-091, FR-AUTO-224): for
-/// a checklist entry (or unannotated non-row block), a field holding another
-/// kind than `entry` declares is not there (`None`), and any other field as
-/// stored; for a table row (`block_type == Some("row")`) or any other block,
-/// the field is read as stored without applying entry-field rules. An
-/// entry's label is read from [`crate::LABELS_ROOT`] ([`label_plain_text`],
-/// DR-0068 (d)).
 pub fn automation_field_value(block_type: Option<&str>, name: &str, value: Value) -> Option<Value> {
     if block_type == Some("row") {
         return Some(value);
@@ -341,12 +227,6 @@ pub fn automation_field_value(block_type: Option<&str>, name: &str, value: Value
     }
     Some(value)
 }
-
-/// Drops from `previous` each entry's label a change left showing the same
-/// text (its formatting alone changed): what a run reads of it did not
-/// change (DR-0066). `stored` holds each label as a run reads it, the plain
-/// text of its label in the labels root. Row cells are never treated as
-/// entry labels.
 pub fn keep_changed_labels<S: std::hash::BuildHasher>(
     stored: &BTreeMap<planrs_automation::Location, Value>,
     previous: &mut BTreeMap<planrs_automation::Location, Option<Value>>,
@@ -361,10 +241,6 @@ pub fn keep_changed_labels<S: std::hash::BuildHasher>(
             || before.as_ref() != stored.get(location)
     });
 }
-
-/// The size of a plain value: the bytes of its strings, keys, and
-/// buffers, and 8 for every other value it holds. Walked with a stack, so
-/// a deep value cannot exhaust the call stack.
 fn value_size(value: &Any) -> usize {
     let mut size = 0usize;
     let mut pending = vec![value];
@@ -389,28 +265,16 @@ fn value_size(value: &Any) -> usize {
     }
     size
 }
-
-/// A block to add, with where it goes ([`CrdtDocument::add_blocks`]).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct NewBlock {
     pub block: Value,
-    /// The block it lies inside; none for the top.
     #[serde(default)]
     pub parent: Option<String>,
-    /// The block it is shown before; none for last.
     #[serde(default)]
     pub before: Option<String>,
-    /// An entry's label as its XML text form (`<rich-text v="1">…`, as
-    /// [`CrdtDocument::label_rich_text`] gives it), written over the
-    /// entry's label in [`crate::LABELS_ROOT`], in place of the text its `label`
-    /// names:
-    /// how the undo of a removal puts a label back with its formatting
-    /// (DR-0068 5d-1). Text that is no such document is plain text.
     #[serde(default)]
     pub label: Option<String>,
 }
-
-/// A page block's id, when it has one.
 pub(crate) fn page_block_id(block: &Value) -> Option<&str> {
     block.get("id").and_then(Value::as_str)
 }
@@ -436,68 +300,35 @@ pub(crate) fn validate_page_blocks(blocks: &[Value]) -> Result<(), CrdtError> {
     }
     Ok(())
 }
-
-/// The fields a document holds, by the id of their block: each field's
-/// name and value.
 type BlockFields = std::collections::HashMap<String, Vec<(String, Any)>>;
-
-/// A block to write: its id, the block as the map stores it, and what to
-/// do to each field the written value names.
 pub(crate) struct BlockWrite {
     pub(crate) id: String,
     pub(crate) record: Any,
     pub(crate) block_type: String,
     pub(crate) fields: Vec<FieldWrite>,
-    /// The label an added entry takes in place of its `label` field's
-    /// text ([`NewBlock::label`]), read from its XML text form.
     pub(crate) label: Option<planrs_richtext::Parsed>,
 }
 
 impl BlockWrite {
-    /// Whether writing it may write a label in [`crate::LABELS_ROOT`]: an
-    /// entry's, made with the entry when the document does not show it yet
-    /// (FR-CHECK-085), or written over when the write names one.
     fn may_write_label(&self) -> bool {
         self.block_type == "entry"
     }
-
-    /// Whether it names a label to write: given whole, or as the text of
-    /// its `label`.
     fn names_label(&self) -> bool {
         self.label.is_some() || self.fields.iter().any(|(name, _)| name == LABEL_FIELD)
     }
 }
-
-/// The blocks a document shows, as stored, in display order, each with
-/// its first place in the order list, and the block each lies inside as
-/// a reader takes it (FR-COLLAB-026).
 pub(crate) struct ShownBlocks {
     pub(crate) blocks: Vec<(u32, Value)>,
     pub(crate) parents: BTreeMap<String, String>,
 }
 
 impl ShownBlocks {
-    /// The shown blocks at the top, in display order: the page's blocks
-    /// (FR-COLLAB-036).
     pub(crate) fn top(&self) -> impl Iterator<Item = &(u32, Value)> {
         self.blocks.iter().filter(|(_, block)| {
             page_block_id(block).is_none_or(|id| !self.parents.contains_key(id))
         })
     }
 }
-
-/// A block read whole (FR-COLLAB-034, FR-COLLAB-040, FR-COLLAB-041): each
-/// name from one source. `id` and `type` from the record, `parent` from
-/// where the block lies; the fields its type declares from its fields
-/// alone, a copy in the record ignored, each holding another kind, or
-/// missing, read as its kind's zero value; the names its type keeps in its
-/// record, and any other name the record holds, from the record; any other
-/// field as stored. An entry's `page` is never read: one stored before
-/// FR-CHECK-091 that points at a page reads as a plain entry (FR-CHECK-092).
-/// An entry's `label` is `label`, the plain text of its label in
-/// [`crate::LABELS_ROOT`] (FR-CHECK-079), and empty when it has none there: a
-/// field of that name is not read (DR-0068 (d)).
-/// Reading never fails for a value (NFR-RELIABILITY-030).
 pub(crate) fn whole_block(
     block: &Value,
     fields: Option<&Vec<(String, Any)>>,
@@ -522,24 +353,15 @@ pub(crate) fn whole_block(
         object.remove("page");
     }
     if all_fields_in_map(&block_type) {
-        // FR-COLLAB-081, FR-COLLAB-086, DR-0099: `map:fields` is the single
-        // source of truth for table rows, canvas objects, poll options, and
-        // comments; extra keys in the block record are ignored.
         object.retain(|name, _| matches!(name.as_str(), "id" | "type"));
     } else if block_type == "canvas" {
-        // FR-COLLAB-085: a canvas block's `height` is read only from
-        // `map:fields`.
         object.remove(CANVAS_HEIGHT_FIELD);
     } else if block_type == "map" {
-        // FR-COLLAB-091 (DR-0104, DR-0107): a map block's `height` and display
-        // configuration fields are read only from `map:fields`.
         object.remove(CANVAS_HEIGHT_FIELD);
         for name in MAP_DISPLAY_FIELDS {
             object.remove(*name);
         }
     } else if matches!(block_type.as_str(), "checklist" | "table") {
-        // FR-COLLAB-087: canvas object fields on canvas-hosted checklists and
-        // tables are read only from `map:fields`.
         for name in CANVAS_OBJECT_FIELDS {
             object.remove(*name);
         }
@@ -581,7 +403,6 @@ pub(crate) fn whole_block(
 }
 
 impl CrdtDocument {
-    /// Reads the `"type"` string of a stored page block record, or `""`.
     pub(crate) fn stored_block_type(stored: &yrs::Out) -> &str {
         match stored {
             yrs::Out::Any(Any::Map(entries)) => match entries.get("type") {
@@ -591,8 +412,6 @@ impl CrdtDocument {
             _ => "",
         }
     }
-
-    /// The type of the block `id` when the document shows it.
     pub(crate) fn shown_block_type<T: ReadTxn>(&self, txn: &T, id: &str) -> Option<String> {
         let record = self.page_blocks.get(txn, id)?;
         let listed = self
@@ -601,8 +420,6 @@ impl CrdtDocument {
             .any(|value| matches!(value, yrs::Out::Any(Any::String(other)) if &*other == id));
         listed.then(|| Self::stored_block_type(&record).to_owned())
     }
-
-    /// One-pass map of every shown block's id to its `"type"` string.
     pub(crate) fn shown_block_types<T: ReadTxn>(
         &self,
         txn: &T,
@@ -622,11 +439,6 @@ impl CrdtDocument {
         }
         types
     }
-
-    /// The ids in the order list, as stored: an id two people moved at once
-    /// is there twice. An element that is no id reads as the empty id,
-    /// which names no block, so every other keeps its place (DR-0067); an
-    /// update that adds one is refused ([`Self::check_blocks_and_fields`]).
     pub(crate) fn stored_block_order<T: ReadTxn>(&self, txn: &T) -> Vec<String> {
         self.page_block_order
             .iter(txn)
@@ -636,13 +448,6 @@ impl CrdtDocument {
             })
             .collect()
     }
-
-    /// Every block the document shows, in order, as stored: each id of the
-    /// order list once, at its first place (FR-SECTION-112), with the block
-    /// the map holds under it and that place. An id without a block is
-    /// skipped; a block whose id is not in the list is not shown. With
-    /// them, the block each lies inside, as a reader takes it
-    /// (FR-COLLAB-026).
     pub(crate) fn shown_blocks<T: ReadTxn>(&self, txn: &T) -> ShownBlocks {
         let mut seen = std::collections::HashSet::new();
         let mut blocks = Vec::new();
@@ -650,10 +455,6 @@ impl CrdtDocument {
             if id.is_empty() || !seen.insert(id.clone()) {
                 continue;
             }
-            // A block is a plain object under its own id, holding no
-            // integer a JavaScript number cannot (DR-0058): a read skips
-            // any other record, which an update is refused for
-            // (NFR-RELIABILITY-030, [`Self::check_blocks_and_fields`]).
             let Some(yrs::Out::Any(record @ Any::Map(_))) = self.page_blocks.get(txn, &id) else {
                 continue;
             };
@@ -677,10 +478,6 @@ impl CrdtDocument {
         };
         ShownBlocks { blocks, parents }
     }
-
-    /// The page's blocks: the shown blocks at the top, in order, each read
-    /// whole (FR-COLLAB-034, FR-COLLAB-036). What lies inside a block is
-    /// read with [`Self::blocks_inside`].
     fn page_blocks_value<T: ReadTxn>(&self, txn: &T) -> Vec<Value> {
         let shown = self.shown_blocks(txn);
         let fields = self.stored_fields(txn);
@@ -698,9 +495,6 @@ impl CrdtDocument {
             })
             .collect()
     }
-
-    /// The id of the page block shown at `index`: the `index`th block at
-    /// the top.
     fn shown_block_id<T: ReadTxn>(&self, txn: &T, index: u32) -> Result<String, CrdtError> {
         self.shown_blocks(txn)
             .top()
@@ -711,33 +505,23 @@ impl CrdtDocument {
                 CrdtError::InvalidSnapshot(format!("page block index {index} is out of range"))
             })
     }
-
-    /// Takes every place of `id` out of the order list and returns the
-    /// first, if it had one.
     fn remove_from_order(&self, txn: &mut yrs::TransactionMut<'_>, id: &str) -> Option<u32> {
         let places: Vec<u32> = (0u32..)
             .zip(self.stored_block_order(txn))
             .filter(|(_, stored)| stored == id)
             .map(|(place, _)| place)
             .collect();
-        // From the end, so earlier places stay what they were.
         for place in places.iter().rev() {
             self.page_block_order.remove(txn, *place);
         }
         places.first().copied()
     }
-
-    /// Where in the stored order list the page block shown at `index` is;
-    /// the end of the list when fewer are shown at the top.
     fn order_place<T: ReadTxn>(&self, txn: &T, index: u32) -> u32 {
         self.shown_blocks(txn)
             .top()
             .nth(index as usize)
             .map_or_else(|| self.page_block_order.len(txn), |(place, _)| *place)
     }
-
-    /// Returns the page's blocks: the shown blocks at the top, in order,
-    /// each read whole (FR-COLLAB-036).
     #[cfg_attr(
         feature = "server",
         tracing::instrument(name = "crdt.get_page_blocks", skip_all)
@@ -746,10 +530,6 @@ impl CrdtDocument {
         let txn = self.doc.transact();
         Ok(self.page_blocks_value(&txn))
     }
-
-    /// A shown block read whole (FR-COLLAB-034): the block as stored, its
-    /// fields, and, when it lies inside another shown block, that block's
-    /// id as `parent`. `None` when the document does not show it.
     pub fn block(&self, id: &str) -> Result<Option<Value>, CrdtError> {
         let txn = self.doc.transact();
         let shown = self.shown_blocks(&txn);
@@ -769,11 +549,6 @@ impl CrdtDocument {
             shown.parents.get(id),
         )))
     }
-
-    /// The shown blocks that lie inside the block `parent`, in display
-    /// order, each read whole (FR-COLLAB-035): a checklist's entries. A
-    /// block whose parent a reader does not take (FR-COLLAB-026) is at the
-    /// top, not here.
     pub fn blocks_inside(&self, parent: &str) -> Result<Vec<Value>, CrdtError> {
         let txn = self.doc.transact();
         let shown = self.shown_blocks(&txn);
@@ -790,10 +565,6 @@ impl CrdtDocument {
             .map(|(id, block)| whole_block(block, fields.get(id), labels.get(id), Some(&parent)))
             .collect())
     }
-
-    /// The fields the document holds, by the id of their block, from one
-    /// pass over [`FIELDS_ROOT`]. A key that names no block and field, and
-    /// a value that is no plain value, is no field.
     pub(crate) fn stored_fields<T: ReadTxn>(&self, txn: &T) -> BlockFields {
         let mut fields = BlockFields::new();
         for (key, value) in self.fields.iter(txn) {
@@ -807,8 +578,6 @@ impl CrdtDocument {
         }
         fields
     }
-
-    /// The fields of the block `id`.
     fn fields_of<T: ReadTxn>(&self, txn: &T, id: &str) -> Vec<(String, Any)> {
         self.fields
             .iter(txn)
@@ -820,11 +589,6 @@ impl CrdtDocument {
             })
             .collect()
     }
-
-    /// Writes fields of the block `id`, one entry each: a value replaces
-    /// the field's, and `None` removes it. Returns whether anything was
-    /// written; the value a field already holds writes nothing
-    /// (NFR-RELIABILITY-021).
     pub(crate) fn write_fields(
         &self,
         txn: &mut yrs::TransactionMut<'_>,
@@ -841,8 +605,6 @@ impl CrdtDocument {
         }
         written
     }
-
-    /// Removes every field of the blocks `ids`.
     fn remove_fields(
         &self,
         txn: &mut yrs::TransactionMut<'_>,
@@ -864,14 +626,8 @@ impl CrdtDocument {
             self.fields.remove(txn, &key);
         }
     }
-
-    /// A block as written: the block as the map stores it, without
-    /// `parent` and without its fields, and the writes of the fields the
-    /// value names (`null` removing one). Its id may not hold `|`, which
-    /// separates a block from a field's name (FR-COLLAB-033).
     pub(crate) fn stored_page_block(value: &Value) -> Result<BlockWrite, CrdtError> {
         validate_page_blocks(std::slice::from_ref(value))?;
-        // Checked above: the block is an object with an id.
         let id = page_block_id(value).unwrap_or_default().to_owned();
         if id.contains(FIELD_KEY_SEPARATOR) {
             return Err(CrdtError::InvalidSnapshot(format!(
@@ -879,7 +635,6 @@ impl CrdtDocument {
             )));
         }
         let mut record = value.as_object().cloned().unwrap_or_default();
-        // Where a block lies is its entry of `map:parents`, not the block's.
         record.remove(BLOCK_PARENT_KEY);
         let block_type = record
             .get("type")
@@ -888,10 +643,6 @@ impl CrdtDocument {
             .to_owned();
         let mut fields = Vec::new();
         if all_fields_in_map(&block_type) {
-            // FR-COLLAB-081, FR-COLLAB-086, DR-0099: every non-identity key on
-            // a row, canvas_object, poll_option, or comment routes into
-            // `map:fields` so `add_blocks` writes the block and its fields in
-            // one update.
             let extra: Vec<String> = record
                 .keys()
                 .filter(|name| !matches!(name.as_str(), "id" | "type"))
@@ -939,10 +690,6 @@ impl CrdtDocument {
             label: None,
         })
     }
-
-    /// Replaces the page block shown at `index`, in its place. A block of
-    /// another id takes that place under its own id, and the block it
-    /// replaces goes with what lies inside it (FR-COLLAB-037).
     pub fn set_page_block(&mut self, index: u32, value: &Value) -> Result<(), CrdtError> {
         let write = Self::stored_page_block(value)?;
         let mut txn = self.doc.transact_mut();
@@ -954,10 +701,8 @@ impl CrdtDocument {
                     write.id
                 )));
             }
-            // A place the list kept for a block that is gone.
             self.remove_from_order(&mut txn, &write.id);
             let replaced = self.with_insides(&txn, std::slice::from_ref(&shown));
-            // Its place, once the places of what goes with it are out.
             let order = self.stored_block_order(&txn);
             let first = order.iter().position(|id| *id == shown).unwrap_or(0);
             let doomed: std::collections::HashSet<&str> =
@@ -971,8 +716,6 @@ impl CrdtDocument {
             self.page_block_order
                 .insert(&mut txn, place, write.id.clone());
         }
-        // Writing the block it already is changes nothing
-        // (NFR-RELIABILITY-021).
         self.store_block(
             &mut txn,
             &write.id,
@@ -982,9 +725,6 @@ impl CrdtDocument {
         );
         Ok(())
     }
-
-    /// Inserts a block at the top, before the page block shown at `index`,
-    /// or at the end.
     pub fn insert_page_block(&mut self, index: u32, value: &Value) -> Result<(), CrdtError> {
         let write = Self::stored_page_block(value)?;
         let mut txn = self.doc.transact_mut();
@@ -996,11 +736,8 @@ impl CrdtDocument {
                 write.id
             )));
         }
-        // A place the list kept for a block that is gone is not this
-        // block's: it goes where it was asked to.
         self.remove_from_order(&mut txn, &write.id);
         let place = self.order_place(&txn, index);
-        // A page block lies at the top.
         self.block_parents.remove(&mut txn, &write.id);
         self.store_block(
             &mut txn,
@@ -1012,9 +749,6 @@ impl CrdtDocument {
         self.page_block_order.insert(&mut txn, place, write.id);
         Ok(())
     }
-
-    /// Removes the page block shown at `index` with what lies inside it
-    /// (FR-COLLAB-037).
     pub fn remove_page_block(&mut self, index: u32) -> Result<(), CrdtError> {
         let mut txn = self.doc.transact_mut();
         let id = self.shown_block_id(&txn, index)?;
@@ -1022,10 +756,6 @@ impl CrdtDocument {
         self.remove_in(&mut txn, &doomed);
         Ok(())
     }
-
-    /// Moves the page block shown at `index` to be the one shown at `to`.
-    /// Only the order list changes, so a change someone else makes to the
-    /// block meanwhile stays (FR-SECTION-114).
     pub fn move_page_block(&mut self, index: u32, to: u32) -> Result<(), CrdtError> {
         let mut txn = self.doc.transact_mut();
         let id = self.shown_block_id(&txn, index)?;
@@ -1037,26 +767,11 @@ impl CrdtDocument {
         self.page_block_order.insert(&mut txn, place, id);
         Ok(())
     }
-
-    /// Writes a block under its id (DR-0060): the block it already is
-    /// changes nothing, another value replaces it, and a block the document
-    /// does not show is placed before the block `before` or, when that is
-    /// none or not shown, last. Its place is otherwise left as it is. The
-    /// fields the value names are written one by one; the others stay.
     pub fn set_block(&mut self, value: &Value, before: Option<&str>) -> Result<(), CrdtError> {
         let write = Self::stored_page_block(value)?;
         let guarded = self.adds_labels([&write])?;
         self.transact_guarded(guarded, |this, txn| this.write_block(txn, write, before))
     }
-
-    /// Whether writing `writes` writes an entry's label in [`crate::LABELS_ROOT`]:
-    /// it adds an entry the document does not show yet, whose label is made
-    /// with it (FR-CHECK-085), retypes a shown block to an entry (ensuring
-    /// its label doc exists), or names the label of an entry it shows.
-    /// Such a write is guarded ([`Self::transact_guarded`]), and no other
-    /// is. A write naming a label over one the root already holds, whose
-    /// content the format does not list, refuses the write before anything
-    /// is written (FR-CHECK-083).
     fn adds_labels<'a>(
         &self,
         writes: impl IntoIterator<Item = &'a BlockWrite>,
@@ -1100,11 +815,6 @@ impl CrdtDocument {
         }
         Ok(guarded)
     }
-
-    /// Adds a block inside the block `parent`, or at the top, in one
-    /// transaction: the block, its fields, where it lies, and its place
-    /// before the block `before` or last. A block the document already
-    /// shows is changed and put there, keeping its place in the order.
     pub fn add_block(
         &mut self,
         value: &Value,
@@ -1123,8 +833,6 @@ impl CrdtDocument {
             this.write_block(txn, write, before)
         })
     }
-
-    /// Writes where the block `id` lies: inside `parent`, or at the top.
     pub(crate) fn write_parent(
         &self,
         txn: &mut yrs::TransactionMut<'_>,
@@ -1141,15 +849,6 @@ impl CrdtDocument {
             }
         }
     }
-
-    /// Writes a block and, when the document does not show it yet, puts it
-    /// in the order before `before` or last. An entry's label lives only in
-    /// [`crate::LABELS_ROOT`] (FR-CHECK-079), never in a field: an added entry gets
-    /// its label there in the same transaction (FR-CHECK-085), the label it
-    /// is given, or the text its `label` names as plain text, or else an
-    /// empty one; a write of an entry it shows that names a label writes it
-    /// over that entry's label. An error leaves the transaction part written
-    /// ([`write_label_plain`]).
     pub(crate) fn write_block(
         &self,
         txn: &mut yrs::TransactionMut<'_>,
@@ -1170,9 +869,6 @@ impl CrdtDocument {
             .map(|stored| Self::stored_block_type(&stored).to_owned());
         let shown = order.contains(&id) && old_type.is_some();
         let retyped_to_entry = block_type == "entry" && old_type.as_deref() != Some("entry");
-        // The label the entry is given, or else the text it names, when it
-        // names one (any other value of its `label` reads as no text); the
-        // field itself is never stored.
         let label = (block_type == "entry").then(|| {
             let text = fields
                 .iter()
@@ -1192,30 +888,18 @@ impl CrdtDocument {
         );
         match label {
             Some(Some(label)) => write_label(txn, &id, &label)?,
-            // An added entry (or a shown block retyped to one) naming no text:
-            // its label as it is, made empty when missing.
             Some(None) if !shown || retyped_to_entry => {
                 ensure_label_doc(txn, &id);
             }
             _ => {}
         }
         if !shown {
-            // A place the list kept for a block that was gone is not its.
             self.remove_from_order(txn, &id);
             let place = self.place_before(txn, before);
             self.page_block_order.insert(txn, place, id);
         }
         Ok(())
     }
-
-    /// Writes a block's record and the fields `fields` names; a write that
-    /// changes the block's type removes, in it, the fields its old type
-    /// declares and the new one does not (FR-COLLAB-042), and an entry's
-    /// label when it is no entry any more. An entry's `label` is never
-    /// stored as a field: [`Self::write_block`] writes it in
-    /// [`crate::LABELS_ROOT`], and the page-level writers, which hold no entries
-    /// (an entry lies inside its checklist), drop it. Whether anything was
-    /// written.
     pub(crate) fn store_block(
         &self,
         txn: &mut yrs::TransactionMut<'_>,
@@ -1238,9 +922,6 @@ impl CrdtDocument {
             let incoming: std::collections::HashSet<&str> =
                 fields.iter().map(|(name, _)| name.as_str()).collect();
             if all_fields_in_map(&old_type) {
-                // FR-COLLAB-082, FR-COLLAB-086, DR-0099: retyping a row,
-                // canvas_object, poll_option, or comment drops every existing
-                // field of its block in `map:fields` in the same transaction.
                 let removals = self.existing_field_removals(txn, id, &incoming);
                 written |= self.write_fields(txn, id, removals);
             } else {
@@ -1249,7 +930,6 @@ impl CrdtDocument {
                     .filter(|(name, _)| !incoming.contains(name.as_str()))
                     .collect();
                 written |= self.write_fields(txn, id, removals);
-                // An entry's label goes with its type, as its fields do.
                 if old_type == "entry" {
                     remove_labels(txn, &std::iter::once(id).collect());
                 }
@@ -1257,9 +937,6 @@ impl CrdtDocument {
         }
         self.write_fields(txn, id, fields) || written
     }
-
-    /// Writes that remove every existing field of `id` in [`FIELDS_ROOT`]
-    /// whose name is not in `keep` (`FR-COLLAB-082`).
     fn existing_field_removals<T: ReadTxn>(
         &self,
         txn: &T,
@@ -1274,13 +951,6 @@ impl CrdtDocument {
             })
             .collect()
     }
-
-    /// Adds several blocks in one transaction, each with its fields, inside
-    /// the block it names or at the top, before the block it names or last,
-    /// in the order given: what seeds a document, copies a tree of blocks,
-    /// or adds a checklist with its entries, is one update. A block whose
-    /// parent is neither shown nor added before it is not added. Returns how
-    /// many were.
     pub fn add_blocks(&mut self, blocks: &[NewBlock]) -> Result<usize, CrdtError> {
         let stored = blocks
             .iter()
@@ -1316,21 +986,10 @@ impl CrdtDocument {
             Ok(added)
         })
     }
-
-    /// The entry `id`'s label in [`crate::LABELS_ROOT`] as its XML text form
-    /// (`<rich-text v="1">…`), read tolerantly, what an add hands back to
-    /// put the label back with its formatting ([`NewBlock::label`]).
-    /// `None` when the root holds no label naming it.
     #[must_use]
     pub fn label_rich_text(&self, id: &str) -> Option<String> {
         label_xml(&self.doc.transact(), id)
     }
-
-    /// Moves shown blocks inside the block `parent`, or to the top, before
-    /// the block `before` or last, keeping their order, in one transaction.
-    /// A block is left where it is when it is not shown, when `parent` is
-    /// not shown, and when `parent` is the block itself or lies inside it.
-    /// Returns how many were moved.
     pub fn move_blocks(
         &mut self,
         ids: &[String],
@@ -1346,7 +1005,6 @@ impl CrdtDocument {
         if parent.is_some_and(|parent| !shown.contains(parent)) {
             return Ok(0);
         }
-        // The blocks `parent` lies inside, itself included.
         let mut above = std::collections::HashSet::new();
         let mut at = parent;
         while let Some(id) = at {
@@ -1365,7 +1023,6 @@ impl CrdtDocument {
         for id in &moving {
             self.write_parent(&mut txn, id, parent);
         }
-        // Their place: before `before`, unless that is one of them.
         let before = before.filter(|before| !moving.iter().any(|id| id.as_str() == *before));
         let order = self.stored_block_order(&txn);
         let target = before
@@ -1379,7 +1036,6 @@ impl CrdtDocument {
             .filter(|(_, other)| moved.contains(other.as_str()))
             .map(|(place, _)| place)
             .collect();
-        // Already there, in this order, each once: the order is not written.
         let in_place = places.len() == moving.len()
             && places.last().is_none_or(|last| last + 1 == target)
             && places.windows(2).all(|pair| pair[0] + 1 == pair[1])
@@ -1402,10 +1058,6 @@ impl CrdtDocument {
         }
         Ok(moving.len())
     }
-
-    /// `ids` and every block that lies inside one of them, by what the
-    /// document stores, shown or not: nothing that lay inside a removed
-    /// block is left pointing at it.
     fn with_insides<T: ReadTxn>(&self, txn: &T, ids: &[String]) -> Vec<String> {
         let mut inside: std::collections::HashMap<String, Vec<String>> =
             std::collections::HashMap::new();
@@ -1431,10 +1083,6 @@ impl CrdtDocument {
         }
         doomed
     }
-
-    /// Removes `places`, in ascending order, from the order list: each run
-    /// of adjacent places at once, from the end, so earlier places stay
-    /// what they were.
     fn remove_order_places(&self, txn: &mut yrs::TransactionMut<'_>, places: &[u32]) {
         let mut end = places.len();
         while end > 0 {
@@ -1450,18 +1098,8 @@ impl CrdtDocument {
             end = start;
         }
     }
-
-    /// Removes blocks: every place of theirs in the order list, the blocks,
-    /// where they lay, their fields, their labels in [`crate::LABELS_ROOT`]
-    /// (FR-CHECK-080), and, for every removed `column` block whose parent
-    /// table stays, the corresponding `<siblingRowId>|<colId>` cell fields on
-    /// every sibling `row` block in that same parent table (FR-COLLAB-083).
-    /// Returns how many blocks the document held or listed.
     pub(crate) fn remove_in(&self, txn: &mut yrs::TransactionMut<'_>, ids: &[String]) -> usize {
         let doomed: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
-        // FR-COLLAB-083: collect doomed `column` blocks whose parent table is
-        // not also being removed so their sibling rows' cell fields are
-        // cleaned in the same transaction.
         let mut deleted_columns: std::collections::HashMap<String, Vec<&str>> =
             std::collections::HashMap::new();
         for id in &doomed {
@@ -1509,8 +1147,6 @@ impl CrdtDocument {
             }
             keys
         };
-        // The order list is read once, and its places removed from the
-        // end, so earlier places stay what they were.
         let order = self.stored_block_order(txn);
         let places: Vec<u32> = (0u32..)
             .zip(&order)
@@ -1535,22 +1171,11 @@ impl CrdtDocument {
         remove_labels(txn, &doomed);
         removed
     }
-
-    /// Removes blocks and every block inside them, with their fields, in
-    /// one transaction (FR-COLLAB-037). Returns how many blocks were
-    /// removed.
     pub fn remove_block_trees(&mut self, ids: &[String]) -> Result<usize, CrdtError> {
         let mut txn = self.doc.transact_mut();
         let doomed = self.with_insides(&txn, ids);
         Ok(self.remove_in(&mut txn, &doomed))
     }
-
-    /// Changes a shown block: each entry of `patch` replaces the value of
-    /// its name, and `null` removes it. A name that is a field of the
-    /// block's type is written as that field (FR-COLLAB-033); any other
-    /// changes the block as stored. `false`, and nothing written, when the
-    /// block is not shown or already has these values; its `id` and where
-    /// it lies (`parent`) are never changed here.
     pub fn patch_block(&mut self, id: &str, patch: &Value) -> Result<bool, CrdtError> {
         let Some(patch) = patch.as_object() else {
             return Err(CrdtError::InvalidSnapshot(
@@ -1589,13 +1214,7 @@ impl CrdtDocument {
                     }
                 }
             }
-            // An entry's label is plain text over its label (DR-0068 (d)):
-            // strip it before computing `keep` / retype removals so a
-            // `canvas_object`/`row` -> `entry` retype always drops `<id>|label`
-            // from `map:fields` (FR-COLLAB-082, FR-COLLAB-086).
             let label = label_write(&block_type, &mut fields);
-            // A change of type drops the old type's fields (FR-COLLAB-042,
-            // FR-COLLAB-082, FR-COLLAB-085, FR-COLLAB-086, FR-COLLAB-087).
             let old_type = before
                 .get("type")
                 .and_then(Value::as_str)
@@ -1635,7 +1254,6 @@ impl CrdtDocument {
                 changed |= this.page_blocks.try_update(txn, id, record);
             }
             changed |= this.write_fields(txn, id, fields);
-            // An entry's label goes with its type, as its fields do.
             if retyped_from_entry {
                 remove_labels(txn, &std::iter::once(id).collect());
             }
@@ -1650,16 +1268,6 @@ impl CrdtDocument {
             Ok(changed)
         })
     }
-
-    /// Changes fields of a shown block one by one (FR-COLLAB-033): each
-    /// entry of `fields` replaces the field of its name, and `null` removes
-    /// it; the block itself, and its other fields, are not written, so a
-    /// change someone else makes to them meanwhile stays. A field may hold
-    /// any plain value within the document's limits, whatever its kind
-    /// (FR-COLLAB-038). An entry's `label` is written as plain text over
-    /// its label in [`crate::LABELS_ROOT`], only what differs (DR-0068 (d)).
-    /// `false`, and nothing written, when the document does not show the
-    /// block.
     pub fn set_block_fields(&mut self, id: &str, fields: &Value) -> Result<bool, CrdtError> {
         let Some(fields) = fields.as_object() else {
             return Err(CrdtError::InvalidSnapshot(
@@ -1673,7 +1281,6 @@ impl CrdtDocument {
             .iter()
             .map(|(name, value)| field_write(name, value))
             .collect::<Result<Vec<_>, _>>()?;
-        // An entry's label is plain text over its label (DR-0068 (d)).
         let label = label_write(&block_type, &mut writes);
         self.transact_guarded(label.is_some(), |this, txn| {
             this.write_fields(txn, id, writes);
@@ -1683,14 +1290,6 @@ impl CrdtDocument {
             Ok(true)
         })
     }
-
-    /// Changes fields across several shown blocks in one transaction
-    /// (FR-COLLAB-084): every field write is validated against `FR-COLLAB-038`
-    /// (and `MAX_BLOCK_FIELDS`) before anything is written, so an error
-    /// leaves the document untouched. An entry's `label` is written as plain
-    /// text over its label in [`crate::LABELS_ROOT`], never in `map:fields`
-    /// (DR-0068 (d)). Unshown blocks are skipped; returns how many shown
-    /// block entries were processed.
     pub fn set_blocks_fields(
         &mut self,
         updates: &[(String, BTreeMap<String, Value>)],
@@ -1770,26 +1369,14 @@ impl CrdtDocument {
             Ok(count)
         })
     }
-
-    /// Removes several blocks in one transaction, as [`Self::remove_block`]
-    /// removes one. Returns how many the document held.
     pub fn remove_blocks(&mut self, ids: &[String]) -> Result<usize, CrdtError> {
         let mut txn = self.doc.transact_mut();
         Ok(self.remove_in(&mut txn, ids))
     }
-
-    /// Removes a block, its place, where it lay, and its fields. `false`
-    /// when the document holds no such block. Blocks inside it are left: a
-    /// reader shows them at the top, and whoever removes a block removes
-    /// them too when they are to go ([`Self::remove_block_trees`]).
     pub fn remove_block(&mut self, id: &str) -> Result<bool, CrdtError> {
         let mut txn = self.doc.transact_mut();
         Ok(self.remove_in(&mut txn, &[id.to_owned()]) > 0)
     }
-
-    /// Moves a shown block before the block `before`, or last. Only the
-    /// order list changes, so a change someone else makes to the block
-    /// meanwhile stays. `false` when the block is not shown.
     pub fn move_block(&mut self, id: &str, before: Option<&str>) -> Result<bool, CrdtError> {
         let mut txn = self.doc.transact_mut();
         if self.page_blocks.get(&txn, id).is_none() {
@@ -1808,8 +1395,6 @@ impl CrdtDocument {
         let Some(first) = places.first().copied() else {
             return Ok(false);
         };
-        // Where it already is, once: nothing to write
-        // (NFR-RELIABILITY-021).
         let target = before
             .filter(|before| self.page_blocks.get(&txn, before).is_some())
             .and_then(|before| order.iter().position(|other| other == before))
@@ -1822,9 +1407,6 @@ impl CrdtDocument {
         self.page_block_order.insert(&mut txn, place, id);
         Ok(true)
     }
-
-    /// Puts a block inside another, or at the top with `None`. Only where
-    /// it lies changes: the block and its place in the order stay.
     pub fn set_block_parent(&mut self, id: &str, parent: Option<&str>) -> Result<(), CrdtError> {
         if parent == Some(id) {
             return Err(CrdtError::InvalidSnapshot(
@@ -1835,12 +1417,8 @@ impl CrdtDocument {
         self.write_parent(&mut txn, id, parent);
         Ok(())
     }
-
-    /// Where in the stored order list a block goes to be shown before
-    /// `before`: that block's first place, or the end.
     fn place_before<T: ReadTxn>(&self, txn: &T, before: Option<&str>) -> u32 {
         let order = self.stored_block_order(txn);
-        // A block that is not shown has no place to go before.
         let place = before
             .filter(|before| self.page_blocks.get(txn, before).is_some())
             .and_then(|before| order.iter().position(|id| id == before));
@@ -1849,10 +1427,6 @@ impl CrdtDocument {
             |place| u32::try_from(place).unwrap_or(u32::MAX),
         )
     }
-
-    /// The parent of each `shown` block that lies inside another shown
-    /// block, as a reader is to take it: a parent that is not shown, and one
-    /// that closes a loop, is left out, so that block is at the top.
     pub(crate) fn shown_block_parents<T: ReadTxn>(
         &self,
         txn: &T,
@@ -1868,12 +1442,6 @@ impl CrdtDocument {
                 parents.insert(id.to_owned(), parent.to_string());
             }
         }
-        // Two people moved two blocks into each other. Every block is
-        // walked once: a walk that comes back to a block of its own path
-        // found a loop, which is opened at its smallest id, the same on
-        // every device.
-        // By id: `false` while the block is on the path being walked,
-        // `true` once its walk has ended.
         let mut seen: std::collections::HashMap<String, bool> =
             std::collections::HashMap::with_capacity(parents.len());
         let mut opened: Vec<String> = Vec::new();
@@ -1888,7 +1456,6 @@ impl CrdtDocument {
                 match seen.get(&id) {
                     Some(true) => break,
                     Some(false) => {
-                        // The loop is the path from `id` on.
                         let from = path.iter().position(|other| *other == id).unwrap_or(0);
                         if let Some(first) = path[from..].iter().min() {
                             opened.push(first.clone());
@@ -1911,17 +1478,11 @@ impl CrdtDocument {
         }
         parents
     }
-
-    /// The ids a list root holds, in order, as stored. `name` is the name
-    /// after `list:`.
     pub fn list_ids(&self, name: &str) -> Result<Vec<String>, CrdtError> {
         let list = self.id_list(name)?;
         let txn = self.doc.transact();
         Ok(Self::ids_of(&list, &txn))
     }
-
-    /// Moves `id` in a list root before `before`, or last; an id the list
-    /// does not hold is added there. Every other place of it is removed.
     pub fn move_in_list(
         &mut self,
         name: &str,
@@ -1930,22 +1491,15 @@ impl CrdtDocument {
     ) -> Result<(), CrdtError> {
         self.place_in_list(name, &[id.to_owned()], before)
     }
-
-    /// Puts `ids`, in their order, in a list root before `before`, or last,
-    /// in one transaction: each is taken from wherever the list held it.
-    /// Nothing else in the list is touched.
     pub fn place_in_list(
         &mut self,
         name: &str,
         ids: &[String],
         before: Option<&str>,
     ) -> Result<(), CrdtError> {
-        // An id cannot be placed before itself.
         let before = before.filter(|before| !ids.iter().any(|id| id == before));
         let list = self.id_list(name)?;
         let mut txn = self.doc.transact_mut();
-        // Places are those of the list as stored: what is no id in it
-        // takes a place too.
         let held = Self::stored_ids(&list, &txn);
         let moved: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
         let target = before
@@ -1954,7 +1508,6 @@ impl CrdtDocument {
                     .position(|other| other.as_deref() == Some(before))
             })
             .unwrap_or(held.len());
-        // Already there, in this order, and nowhere else: nothing to write.
         let places: Vec<usize> = held
             .iter()
             .enumerate()
@@ -1979,9 +1532,6 @@ impl CrdtDocument {
         list.insert_range(&mut txn, place, ids.iter().map(String::as_str));
         Ok(())
     }
-
-    /// Removes every place of `id` from a list root. `false` when it held
-    /// none.
     pub fn remove_from_list(&mut self, name: &str, id: &str) -> Result<bool, CrdtError> {
         let list = self.id_list(name)?;
         let mut txn = self.doc.transact_mut();
@@ -1996,8 +1546,6 @@ impl CrdtDocument {
         }
         Ok(!places.is_empty())
     }
-
-    /// The list root `list:<name>`.
     fn id_list(&self, name: &str) -> Result<ArrayRef, CrdtError> {
         let root = format!("{}{name}", update_skim::LIST_ROOT_PREFIX);
         if name.is_empty() || root.len() > update_skim::MAX_ROOT_NAME_BYTES {
@@ -2007,14 +1555,9 @@ impl CrdtDocument {
         }
         Ok(self.doc.get_or_insert_array(root))
     }
-
-    /// The strings a list holds; anything else in it is skipped.
     fn ids_of<T: ReadTxn>(list: &ArrayRef, txn: &T) -> Vec<String> {
         Self::stored_ids(list, txn).into_iter().flatten().collect()
     }
-
-    /// What a list holds, place by place: an id, or `None` for anything
-    /// that is no string.
     fn stored_ids<T: ReadTxn>(list: &ArrayRef, txn: &T) -> Vec<Option<String>> {
         list.iter(txn)
             .map(|value| match value {
@@ -2023,13 +1566,6 @@ impl CrdtDocument {
             })
             .collect()
     }
-
-    /// Makes `blocks` the page's blocks, at the top, changing only what
-    /// differs: a block is written when it is new or changed, and the order
-    /// of the blocks at the top is rewritten only when it differs. What lies
-    /// inside a listed block stays, with its fields and its place among its
-    /// siblings (FR-COLLAB-036); every other block goes, with its fields.
-    /// Used to seed a new page.
     #[cfg_attr(
         feature = "server",
         tracing::instrument(name = "crdt.set_page_blocks", skip_all)
@@ -2046,7 +1582,6 @@ impl CrdtDocument {
         let mut txn = self.doc.transact_mut();
         let order: Vec<String> = stored.iter().map(|write| write.id.clone()).collect();
         let listed: std::collections::HashSet<&str> = order.iter().map(String::as_str).collect();
-        // What lies inside a listed block, by what the document stores.
         let inside: std::collections::HashSet<String> = self
             .with_insides(&txn, &order)
             .into_iter()
@@ -2062,7 +1597,6 @@ impl CrdtDocument {
             self.page_blocks.remove(&mut txn, id);
             self.block_parents.remove(&mut txn, id);
         }
-        // Fields of blocks that are gone, or were before, are not kept.
         let orphaned: Vec<String> = self
             .fields
             .keys(&txn)
@@ -2076,7 +1610,6 @@ impl CrdtDocument {
             self.fields.remove(&mut txn, &key);
         }
         for write in stored {
-            // The page's blocks lie at the top.
             self.block_parents.remove(&mut txn, &write.id);
             self.store_block(
                 &mut txn,
@@ -2086,8 +1619,6 @@ impl CrdtDocument {
                 write.fields,
             );
         }
-        // The order list, without the places of what lies inside a listed
-        // block, is to be the order given.
         let stored_order = self.stored_block_order(&txn);
         let at_top: Vec<&String> = stored_order
             .iter()
@@ -2100,25 +1631,11 @@ impl CrdtDocument {
                 .map(|(place, _)| place)
                 .collect();
             self.remove_order_places(&mut txn, &places);
-            // One insertion for the whole order; an empty one inserts
-            // nothing.
             self.page_block_order.insert_range(&mut txn, 0, order);
         }
         Ok(())
     }
-
-    /// Refuses what a document's blocks and fields may not hold
-    /// (FR-COLLAB-038): a block whose id holds `|`, a field's key that
-    /// names no block and field (`<block>|<name>`), a field's value larger
-    /// than [`MAX_FIELD_BYTES`] or holding an integer no JavaScript number
-    /// holds exactly, and more than [`MAX_BLOCK_FIELDS`] fields of one
-    /// block. Read when an update changed the document's structure; a
-    /// stored document is not refused for it when it is loaded.
     pub(crate) fn check_blocks_and_fields<T: ReadTxn>(&self, txn: &T) -> Result<(), CrdtError> {
-        // A read skips an element of the order that is no id and a listed
-        // block that is no plain object under its own id or holds an
-        // integer no JavaScript number holds (NFR-RELIABILITY-030); an
-        // update that makes one is refused here.
         let mut listed = std::collections::HashSet::new();
         for value in self.page_block_order.iter(txn) {
             let yrs::Out::Any(Any::String(id)) = value else {
@@ -2160,7 +1677,6 @@ impl CrdtDocument {
                     "a field's key names a block and a field, as '<block>{FIELD_KEY_SEPARATOR}<name>'"
                 )));
             };
-            // Shared types are refused before this is read.
             if let yrs::Out::Any(value) = value {
                 check_js_integers(&value, "a block's field")?;
                 if value_size(&value) > MAX_FIELD_BYTES {

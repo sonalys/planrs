@@ -1,18 +1,3 @@
-// DR-0077 (FR-AUTO-229–FR-AUTO-237, FR-AUTO-130–FR-AUTO-138):
-// End-to-end Graph-First one-way compilation -> real Rust WASM canonical XML &
-// `analyzeAutomation` -> `StoredRules.flow` lossless CRDT persistence ->
-// `hydrateFlowGraph` + legacy one-time import tests covering:
-// - Spliced Trigger 1 -> Action 0 -> Action 1 (When: Match All) + Trigger 2 -> Action 1
-// - Lossless `StoredRules.flow` persistence through real `WasmCrdtDocument`
-//   (unconnected draft cards, fan-out, per-action guards, exact node IDs & coords)
-// - Legacy shape-2 automations without `flow` importing cleanly (with `ui.nodes` migration)
-// - Nested boolean trees `(A && B) || C`, `!(A || B)`, `!(A)`
-// - Bidirectional spliced transforms (`string_op`, `math`/`clamp`, `date_calc`, `logic_gate`)
-// - First-class Plugin Queries (`weather.current(city).temperature`) + Plugin Commands (`slack.post`)
-// - Multi-trigger converging shared branches, independent exclusive branches, and same-value multi-events
-// - Stage 3 CRDT block table `#Table.#Col.changed` + `#Table.#Amount.sum()` native execution
-// - All 16 `column_aggregate` ops + `Filter Rows`, `For-Each`, Templates, `If/Else`, Clear `()`,
-//   Formula mode, lossless arbitrary Rhai, and calm new-flow onboarding.
 import { beforeAll, describe, expect, it } from 'vitest'
 import { writePageProperty } from '@/lib/api/pagePropertyWrites'
 import type { PluginCatalog } from '@/lib/api/plugins'
@@ -122,7 +107,6 @@ function vBlock(blockId: string): string {
   return `v_${DOC.replaceAll('-', '_')}_blk_${blockId.replaceAll('-', '_')}`
 }
 
-/** Verifies an emitted `<expression v="1">` XML is 100% canonical in Rust WASM `planrs-richtext`. */
 function assertCanonicalWasmXml(xml: string): void {
   if (xml === '') return
   const pm = expressionPmFromXml(xml)
@@ -168,12 +152,6 @@ function assertAllDraftXmlCanonical(draft: RulesDraft): void {
   }
 }
 
-/**
- * Normalizes trace node IDs and inlines synthetic compiler `_nX` `let` bindings
- * so legacy rule-only hydration round-trips (which allocate fresh sequential
- * node IDs when `draft.flow` is stripped) can assert exact semantic rule
- * equivalence against the original compiled rules.
- */
 function normalizeRulesSemantics(rules: RulesDraft['rules']): unknown {
   const expandIdent = (
     xml: string,
@@ -226,7 +204,10 @@ function normalizeRulesSemantics(rules: RulesDraft['rules']): unknown {
       } else if (act.kind === 'if') {
         out.push({
           kind: 'if',
-          condition: expandIdent(flattenConditionExprToXml(act.condition), lets),
+          condition: expandIdent(
+            flattenConditionExprToXml(act.condition),
+            lets,
+          ),
           actions: normActions(act.actions, lets),
           ...(act.elseActions
             ? { elseActions: normActions(act.elseActions, lets) }
@@ -462,7 +443,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
       addNode(sp2.graph, 'logic_gate', { gateOp: 'or', values }),
     )
     g = mergeGate.graph
-    // Strict causality (FR-AUTO-267): T1 & T2 converge into OR -> (c1, c2) -> AND -> Set B
     g = connectPorts(g, 'n1', 'out', mergeGate.nodeId, 'in:0', values)
     g = connectPorts(g, t2.nodeId, 'out', mergeGate.nodeId, 'in:1', values)
     g = connectPorts(g, mergeGate.nodeId, 'out', c1.nodeId, 'gate', values)
@@ -470,8 +450,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
     g = connectPorts(g, c1.nodeId, 'out', gate.nodeId, 'in:0', values)
     g = connectPorts(g, c2.nodeId, 'out', gate.nodeId, 'in:1', values)
     g = connectPorts(g, gate.nodeId, 'out', setB.nodeId, 'gate', values)
-
-    // Splice `Set A (#Progress = 1)` onto `Trigger 1 -> OR`!
     const t1Edge = must(
       g.edges.find(
         (e) =>
@@ -498,13 +476,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
           }
         : n,
     )
-
-    // Under DR-0078 (`FR-AUTO-241`–`FR-AUTO-243`) & DR-0089 (`FR-AUTO-267`), each trigger
-    // has its own single `on` block, and the shared converged branch (OR -> (c1, c2) -> AND -> Set B)
-    // is extracted into a reusable non-recursive helper `fn branch_1()`:
-    // fn branch_1() { if #Status == "Ready" && #Confidence >= 50 { #Total = 99; } }
-    // on #Status.changed { #Progress = 1; branch_1(); }
-    // on #Confidence.changed { branch_1(); }
     const { draft, ruleNodeMap, functionNodeMap } = compileFlowWithMap(
       g,
       values,
@@ -535,8 +506,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
     ])
     expect(ruleNodeMap[1].triggerIds).toEqual([t2.nodeId])
     expect(ruleNodeMap[1].actionIds).toEqual([mergeGate.nodeId])
-
-    // Passes real Rust WASM analysis with 0 problems (and 0 false FR-AUTO-198 conflicts)!
     const report = analyzeWithPageHandles(draft)
     expect(report.unread).toBeUndefined()
     expect(report.problems).toEqual([])
@@ -556,10 +525,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
     const statusId = must(props.find((p) => p.name === 'Status')?.id)
     const totalId = must(props.find((p) => p.name === 'Total')?.id)
     const progressId = must(props.find((p) => p.name === 'Progress')?.id)
-
-    // Build custom fan-out + per-action guards:
-    // T1 (#Status changed) -> Set #Total (When: C1) -> Set #Progress (When: C2)
-    // PLUS unconnected draft blocks (ValueSource, empty Condition, empty LogicGate, empty Set, empty Trigger)
     let g = createEmptyFlowGraph('crdt-flow-persist', 'rules')
     g.name = 'Custom fan-out + drafts'
     g = setNodePosition(g, 'n1', { x: 60, y: 80 })
@@ -649,13 +614,10 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
     g = connectPorts(g, vProgress.nodeId, 'out', a2.nodeId, 'target')
     g = connectPorts(g, valStatus.nodeId, 'out', c1.nodeId, 'left')
     g = connectPorts(g, valStatus.nodeId, 'out', c2.nodeId, 'left')
-    // Strict causality (FR-AUTO-267): n1 -> c1 -> a1 -> c2 -> a2
     g = connectPorts(g, 'n1', 'out', c1.nodeId, 'gate')
     g = connectPorts(g, c1.nodeId, 'out', a1.nodeId, 'gate')
     g = connectPorts(g, a1.nodeId, 'then', c2.nodeId, 'gate')
     g = connectPorts(g, c2.nodeId, 'out', a2.nodeId, 'gate')
-
-    // Unconnected draft cards on the canvas!
     const draftCond = must(addNode(g, 'condition', { pos: { x: 40, y: 560 } }))
     const draftGate = must(
       addNode(draftCond.graph, 'logic_gate', {
@@ -670,15 +632,10 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
       addNode(draftSet.graph, 'trigger', { pos: { x: 40, y: 720 } }),
     )
     g = draftTrig.graph
-
-    // Client checks pass with 0 problems despite unconnected draft cards!
     expect(graphProblems(g)).toEqual([])
 
     const compiled = compileFlowToRules(g)
     assertAllDraftXmlCanonical(compiled)
-    // Under DR-0078 (`FR-AUTO-240`), per-action guard chain from ONE trigger compiles
-    // cleanly into ONE single `on #Status.changed` rule with nested `if`:
-    // on #Status.changed { if C1 { Set Total = 100; if C2 { Set Progress = 100; } } }
     expect(compiled.rules).toHaveLength(1)
     expect(compiled.rules[0].if).toHaveLength(1)
     expect(compiled.rules[0].actions).toHaveLength(2)
@@ -686,8 +643,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
     expect(compiled.rules[0].actions[1].kind).toBe('if')
     expect(compiled.flow?.v).toBe(1)
     expect(compiled.flow?.nodes).toHaveLength(Object.keys(g.nodes).length)
-
-    // Save into REAL WasmCrdtDocument -> analyze -> reload -> hydrate!
     const stored = automationFromRulesDraft(compiled)
     const handles = JSON.parse(
       page.automationHandles(JSON.stringify(stored), DOC, DOC),
@@ -717,8 +672,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
     expect(reloadedDraft.flow).toBeDefined()
 
     const hydrated = hydrateFlowGraph(reloadedDraft)
-    // FR-AUTO-268: legacy standalone `set` + dedicated target ref cards migrate cleanly onto
-    // reference write gates while preserving every unconnected draft card & position!
     expect(hydrated.nodes[draftCond.nodeId]?.pos).toEqual(
       g.nodes[draftCond.nodeId]?.pos,
     )
@@ -732,7 +685,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
       g.nodes[draftTrig.nodeId]?.pos,
     )
     expect(compileFlowToRules(hydrated).rules).toEqual(compiled.rules)
-    // Second save/reload after migration is 100% lossless and idempotent
     const compiled2 = compileFlowToRules(hydrated)
     const hydrated2 = hydrateFlowGraph(compiled2)
     expect(hydrated2.nodes).toEqual(hydrated.nodes)
@@ -741,8 +693,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
 
   it('compiles unified When (bool) topologies (Trigger->Condition->Action, AND(Trigger,Cond), OR(T1,T2), Action->Cond->Action) through real Rust WASM', () => {
     const values = pageExpressionValues()
-
-    // 1. Linear Trigger (When) -> Condition (When) -> Set Value (When)
     let linear = createEmptyFlowGraph('when-linear', 'rules')
     linear.name = 'Linear When chain'
     linear = updateNode(linear, 'n1', (n) =>
@@ -809,8 +759,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
     expect(compiledLinear.rules[0].if).toHaveLength(1)
     expect(compiledLinear.rules[0].actions).toHaveLength(1)
     expect(analyzeWithPageHandles(compiledLinear).problems).toEqual([])
-
-    // 2. Trigger + Condition -> AND Gate -> Set Value (When)
     let andFlow = createEmptyFlowGraph('when-and', 'rules')
     andFlow.name = 'AND Trigger + Condition'
     andFlow = updateNode(andFlow, 'n1', (n) =>
@@ -887,8 +835,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
     expect(compiledAnd.rules).toHaveLength(1)
     expect(compiledAnd.rules[0].if).toHaveLength(1)
     expect(analyzeWithPageHandles(compiledAnd).problems).toEqual([])
-
-    // 3. Trigger 1 + Trigger 2 -> OR Gate -> Set Value (When)
     let orFlow = createEmptyFlowGraph('when-or-triggers', 'rules')
     orFlow.name = 'OR Triggers'
     orFlow = updateNode(orFlow, 'n1', (n) =>
@@ -1003,12 +949,10 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
     )
 
     expect(triggers).toHaveLength(1)
-    // `#Status` (read by Cond 1), `#Confidence`, `"Reviewed"` (Set value), and `#Status` write gate (FR-AUTO-268).
     expect(vals).toHaveLength(4)
     expect(conds).toHaveLength(2)
     expect(gates).toHaveLength(1)
     expect(writeGates).toHaveLength(1)
-    // Legacy `ui.nodes['r0:gate:0']` migrated cleanly onto the imported gate!
     expect(gates[0].pos).toEqual({ x: 760, y: 260 })
     expect(nodeSummary(conds[0], values, imported)).toBe('equals "Ready"')
     expect(nodeSummary(conds[1], values, imported)).toBe('greater or equal 50')
@@ -1027,8 +971,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
     })
     expect(compiled.flow?.v).toBe(1)
     expect(analyzeWithPageHandles(compiled).problems).toEqual([])
-
-    // Saving & reloading now hydrates directly from `flow`!
     const stored = automationFromRulesDraft(compiled)
     const back = hydrateFlowGraph(
       rulesDraftFromAutomation('cron-legacy', stored),
@@ -1061,7 +1003,10 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       )
       const vTotal = must(
         addNode(g, 'value_source', {
-          ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_TOTAL } },
+          ref: {
+            kind: 'page_value',
+            attrs: { doc: DOC, property: PROP_TOTAL },
+          },
           values,
         }),
       )
@@ -1077,8 +1022,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       g = connectPorts(g, vTotal.nodeId, 'out', act.nodeId, 'target', values)
       return { graph: g, actId: act.nodeId }
     }
-
-    // 1. (A && B) || C
     const b1 = buildBase('bool-or-and')
     let g1 = b1.graph
     const vStatus = must(
@@ -1159,13 +1102,12 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(flat1).toContain('&amp;&amp;')
     expect(flat1).toContain(' || ')
     expect(analyzeWithPageHandles(comp1).problems).toEqual([])
-    // Verify BOTH migrated `flow` hydration (idempotent on second round-trip) AND legacy one-time import!
     const fromFlow1 = hydrateFlowGraph(comp1, values)
     const recompiled1 = compileFlowToRules(fromFlow1, values)
     expect(recompiled1.rules).toEqual(comp1.rules)
-    expect(compileFlowToRules(hydrateFlowGraph(recompiled1, values), values)).toEqual(
-      recompiled1,
-    )
+    expect(
+      compileFlowToRules(hydrateFlowGraph(recompiled1, values), values),
+    ).toEqual(recompiled1)
     const legacy1 = hydrateFlowGraph({ ...comp1, flow: undefined }, values)
     expect(
       Object.values(legacy1.nodes).filter((n) => n.kind === 'condition'),
@@ -1176,8 +1118,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(
       normalizeRulesSemantics(compileFlowToRules(legacy1, values).rules),
     ).toEqual(normalizeRulesSemantics(comp1.rules))
-
-    // 2. !(A || B)
     const b2 = buildBase('bool-not-or')
     let g2 = b2.graph
     const v2 = must(
@@ -1358,8 +1298,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
 
   it('round-trips shared converging triggers, same-value multi-events, and independent exclusive branches in real Rust WASM (FR-AUTO-236)', () => {
     const values = pageExpressionValues()
-
-    // 1. Shared branch: 2 triggers converging onto 1 action
     let shared = createEmptyFlowGraph('shared-branch', 'rules')
     shared.name = 'Shared trigger branch'
     shared = updateNode(shared, 'n1', (n) =>
@@ -1425,8 +1363,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(compileFlowToRules(legacyShared, values).rules).toEqual(
       compiledShared.rules,
     )
-
-    // 2. Same-value multi-event header (`#Tasks.added, #Tasks.removed` + `added(#Tasks)`)
     const sameValueDraft: RulesDraft = {
       id: 'same-val-multi',
       name: 'Checklist delta',
@@ -1467,7 +1403,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
   })
 
   it('round-trips schedules, Stage 3 column/field/dict triggers, Filter Rows + all 16 column aggregations, For-Each, Templates, If/Else, Clear (), Formula mode, and lossless Rhai', () => {
-    // 1. All schedule modes
     const schedules = [
       scheduleFromTrigger({ kind: 'schedule', every_minutes: 60 }),
       scheduleFromTrigger({ kind: 'schedule', every_minutes: 1440 }),
@@ -1494,8 +1429,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       expect(back).toHaveLength(1)
       expect(compileHeaderToXml(back)).toBe(xml)
     }
-
-    // 2. Stage 3 column/field/dict triggers
     const events: TriggerEvent[] = [
       {
         kind: 'value_change',
@@ -1519,8 +1452,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     const evXml = compileHeaderToXml(events)
     assertCanonicalWasmXml(evXml)
     expect(decompileHeader(evXml)).toEqual(events)
-
-    // 3. Filter Rows + all 16 column aggregations via explicit data wires!
     const ops: Array<{ op: AggregateOp; param?: string | number }> = [
       { op: 'sum' },
       { op: 'avg' },
@@ -1621,7 +1552,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       const compiled = compileFlowToRules(g)
       assertAllDraftXmlCanonical(compiled)
       const legacy = hydrateFlowGraph({ ...compiled, flow: undefined })
-      // FR-AUTO-273: decoded `.filter(...)` upgrades losslessly to a `filter_list` sub-canvas block
       expect(
         Object.values(legacy.nodes).filter((n) => n.kind === 'filter_list'),
       ).toHaveLength(1)
@@ -1632,8 +1562,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         normalizeRulesSemantics(compiled.rules),
       )
     }
-
-    // 4. Lossless arbitrary multi-statement Rhai + Formula mode + empty template
     const customXml = `<expression v="1">let x = <value doc="${DOC}" property="${PROP_PROGRESS}"/> * 2; x + 1</expression>`
     const customCondXml = `<expression v="1">let rem = <value doc="${DOC}" property="${PROP_PROGRESS}"/> % 2; rem == 0</expression>`
     const customDraft: RulesDraft = {
@@ -1777,8 +1705,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           }
         : n,
     )
-
-    // Value(#Status) -> weather.current(city).temperature -> Condition (>= 25) -> slack.post -> Set #Total & Set #Status
     const cityVal = must(
       addNode(g, 'value_source', {
         ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
@@ -1843,7 +1769,10 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       }),
     )
     const setTotal = must(
-      addNode(vTotalTgt.graph, 'set', { afterNodeId: slackCall.nodeId, values }),
+      addNode(vTotalTgt.graph, 'set', {
+        afterNodeId: slackCall.nodeId,
+        values,
+      }),
     )
     const setStatus = must(
       addNode(setTotal.graph, 'set', { afterNodeId: setTotal.nodeId, values }),
@@ -1859,8 +1788,22 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           }
         : n,
     )
-    g = connectPorts(g, vTotalTgt.nodeId, 'out', setTotal.nodeId, 'target', values)
-    g = connectPorts(g, cityVal.nodeId, 'out', setStatus.nodeId, 'target', values)
+    g = connectPorts(
+      g,
+      vTotalTgt.nodeId,
+      'out',
+      setTotal.nodeId,
+      'target',
+      values,
+    )
+    g = connectPorts(
+      g,
+      cityVal.nodeId,
+      'out',
+      setStatus.nodeId,
+      'target',
+      values,
+    )
     g = connectPorts(
       g,
       cityVal.nodeId,
@@ -1879,11 +1822,15 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       values,
       catalog,
     )
-    // Strict causality (FR-AUTO-267): n1 -> tempQuery -> hotCond -> slackCall -> setTotal -> setStatus
     g = {
       ...g,
       edges: g.edges.filter(
-        (e) => !(e.kind === 'bool' && e.fromNodeId === 'n1' && e.toNodeId === slackCall.nodeId),
+        (e) =>
+          !(
+            e.kind === 'bool' &&
+            e.fromNodeId === 'n1' &&
+            e.toNodeId === slackCall.nodeId
+          ),
       ),
     }
     g = connectPorts(g, 'n1', 'out', tempQuery.nodeId, 'gate', values, catalog)
@@ -1918,8 +1865,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(graphProblems(g, values, catalog)).toEqual([])
     const compiled = compileFlowToRules(g, values, catalog)
     assertAllDraftXmlCanonical(compiled)
-    // DR-0096: upstream `plugin_query` emits a `let _nX` binding evaluated once
-    // before the `if` condition and downstream `set`, keeping the Rhai listing clean.
     const pqLet = compiled.rules[0].actions[0]
     expect(pqLet).toMatchObject({
       kind: 'let',
@@ -1947,8 +1892,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(report.problems).toEqual([])
     expect(report.analysis?.needs_server).toBe(true)
     expect(report.analysis?.runs_offline).toBe(false)
-
-    // FR-AUTO-282: Renaming the plugin keeps compiled automation valid and updates listing live.
     const renamedCatalog: PluginCatalog = {
       plugins: catalog.plugins.map((p) =>
         p.id === weatherId ? { ...p, name: 'Office Weather' } : p,
@@ -1958,20 +1901,18 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     const renamedReport = analyzeWithPageHandles(compiled)
     expect(renamedReport.problems).toEqual([])
     expect(renamedReport.listing).toContain('Office Weather.current')
-
-    // FR-AUTO-283: Uninstalling the plugin produces a clear missing-plugin diagnostic without leaking v_plugin_.
     const emptyCatalog: PluginCatalog = { plugins: [] }
     setPluginCatalog(JSON.stringify(emptyCatalog))
     const missingFlowProblems = graphProblems(g, values, emptyCatalog)
-    expect(missingFlowProblems.some((p) => /not installed or is turned off/i.test(p.message))).toBe(true)
+    expect(
+      missingFlowProblems.some((p) =>
+        /not installed or is turned off/i.test(p.message),
+      ),
+    ).toBe(true)
     const missingReport = analyzeWithPageHandles(compiled)
     expect(missingReport.problems.length).toBeGreaterThan(0)
     expect(missingReport.problems[0]?.message).not.toContain('v_plugin_')
-
-    // Restore original catalog for subsequent assertions.
     setPluginCatalog(JSON.stringify(catalog))
-
-    // Both `flow` hydration (migrating legacy `set` onto reference write gates) AND legacy import preserve `plugin_query`!
     const fromFlow = hydrateFlowGraph(compiled, values, [], catalog)
     expect(fromFlow.nodes[tempQuery.nodeId]?.category).toBe('plugin')
     const recompiled = compileFlowToRules(fromFlow, values, catalog)
@@ -1999,8 +1940,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         compileFlowToRules(fromLegacy, values, catalog).rules,
       ),
     ).toEqual(normalizeRulesSemantics(compiled.rules))
-
-    // Switching trigger to value-change fails BOTH `graphProblems` AND real Rust WASM (`FR-AUTO-133`)!
     const nonSched = updateNode(g, 'n1', (n) =>
       n.kind === 'trigger'
         ? {
@@ -2027,8 +1966,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         .problems.length,
     ).toBeGreaterThan(0)
   })
-
-  // FR-AUTO-223, FR-AUTO-225, FR-AUTO-226, FR-AUTO-227, FR-AUTO-231, FR-AUTO-237:
   it('runs a Graph-First Stage 3 CRDT block table #Table.#Col.changed + #Table.#Amount.sum() flow natively in WasmCrdtDocument with persisted `flow`', () => {
     const page = new WasmCrdtDocument()
     const headingId = newSectionId()
@@ -2179,15 +2116,11 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       result: 'rules',
     })
     expect(parseSnapshot(page).properties.Total).toEqual(integer(100))
-
-    // Editing an unwatched column does not fire `#Table.#Amount.changed`.
     page.setBlockFields(
       row1,
       JSON.stringify({ [COL_CATEGORY]: { type: 'string', value: 'Flights' } }),
     )
     expect(parseAutomationRuns(page.takeAutomationRuns())).toEqual([])
-
-    // Stored CRDT automation retained `flow` losslessly!
     const reloaded = rulesDraftFromAutomation(
       'live-table-sum',
       must(
@@ -2223,8 +2156,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         saveAttempted: true,
       }).some((p) => p.nodeId === 'n1'),
     ).toBe(true)
-
-    // Real semantic error (assigning string literal to integer #Progress) surfaces IMMEDIATELY!
     let mismatched = updateNode(fresh, 'n1', (n) =>
       n.kind === 'trigger'
         ? {
@@ -2263,9 +2194,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       }).length,
     ).toBeGreaterThan(0)
   })
-
-  // FR-AUTO-238: Checklist append with exact `{ label, checked }` entry shape,
-  // real WASM analysis, and live `WasmCrdtDocument` checklist entry creation.
   it('FR-AUTO-238: wires an own-page checklist into Add to List with a { label, checked } record block, passes real WASM, and appends the entry in WasmCrdtDocument', () => {
     const page = new WasmCrdtDocument()
     declarePage(page, DOC)
@@ -2357,8 +2285,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     )
     const appRes = must(addNode(g, 'append', { afterNodeId: 'n1', values }))
     g = appRes.graph
-
-    // Wire own-page checklist `#Tasks` into Add to List:List (`target`)
     const listWire = must(
       spawnValueForPort(
         g,
@@ -2370,9 +2296,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       ),
     )
     g = listWire.graph
-
-    // Wire `{ label, checked }` checklist entry record Value block into Add to List:Item (`value`),
-    // with `#Status` wired into `field:label`!
     const recWire = must(
       spawnConstantForPort(
         g,
@@ -2407,8 +2330,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       kind: 'append',
       target: { doc: DOC, block: checklistId },
     })
-
-    // Analyze with real Rust WASM against the live CRDT snapshot
     const stored = automationFromRulesDraft(compiled)
     const handles = JSON.parse(
       page.automationHandles(JSON.stringify(stored), DOC, DOC),
@@ -2425,8 +2346,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     ) as AutomationReport
     expect(report.problems).toEqual([])
     expect(report.analysis?.runs_offline).toBe(true)
-
-    // Persist into WasmCrdtDocument and trigger the automation -> appends the entry!
     page.setAutomation('checklist-append', JSON.stringify(stored))
     page.takeAutomationRuns()
     page.takeLocalChanges()
@@ -2438,8 +2357,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(entries).toHaveLength(2)
     expect(JSON.stringify(entries)).toContain('Existing task')
     expect(JSON.stringify(entries)).toContain('Follow up with QA')
-
-    // Wrong item shape (plain string into checklist) MUST be rejected by Rust WASM!
     const badDraft: RulesDraft = {
       ...compiled,
       flow: undefined,
@@ -2472,9 +2389,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(badReport.problems.length).toBeGreaterThan(0)
     page.free()
   })
-
-  // FR-AUTO-239: Get List Item (`first`/`last`/`nth`) and Object Transform
-  // (single object `object`/`merge`/`extract` + automatic `list.map` on lists).
   it('FR-AUTO-239: compiles Get List Item (first/last/nth) and Object Transform (single + automatic list.map) cleanly through real Rust WASM', () => {
     const values = pageExpressionValues()
     let g2 = createEmptyFlowGraph('list-item-object-clean', 'rules')
@@ -2595,15 +2509,8 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     const report = analyzeWithPageHandles(compiled)
     expect(report.problems).toEqual([])
   })
-
-  // FR-AUTO-229, FR-AUTO-236, FR-AUTO-198:
-  // 1) 2-output Condition (`Match` / `Not match`) targeting the same property merges into 1 `if/else` rule.
-  // 2) Forking from 1 Trigger into 2 different Conditions converging on 1 Action merges into 1 schedule rule with `C1 || C2`.
-  // 3) List/Checklist `contains`, `any` (`.any(...)`), and `all` (`.all(...)`) pass real Rust WASM.
   it('compiles 2-out Condition Match/Not match, converging trigger-fork diamond (C1 || C2 in 1 schedule), and checklist contains/any/all cleanly through real Rust WASM', () => {
     const values = pageExpressionValues()
-
-    // Part A: Fork from ONE schedule trigger -> 2 conditions (including checklist `.any(...)`) -> SAME Set Value -> ONE schedule rule (`C1 || C2`)!
     let fork = createEmptyFlowGraph('diamond-fork', 'rules')
     fork.name = 'Diamond fork'
     fork = updateNode(fork, 'n1', (n) =>
@@ -2695,8 +2602,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         { values },
       ),
     ).graph
-
-    // Wire Trigger -> Cond 1 -> Set AND Trigger -> Cond 2 -> Set!
     fork = connectPorts(fork, 'n1', 'out', c1.nodeId, 'gate', values)
     fork = connectPorts(fork, 'n1', 'out', c2.nodeId, 'gate', values)
     fork = connectPorts(fork, c1.nodeId, 'out', setFork.nodeId, 'gate', values)
@@ -2704,8 +2609,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
 
     const compiledFork = compileFlowToRules(fork, values)
     assertAllDraftXmlCanonical(compiledFork)
-    // Strictly ONE schedule rule (DR-0078, FR-AUTO-240–243) with shared converged
-    // action extracted to `fn branch_1()` called from both `if` branches (and runs once)!
     expect(compiledFork.rules).toHaveLength(1)
     expect(compiledFork.functions).toHaveLength(1)
     expect(compiledFork.functions?.[0].name).toBe('branch_1')
@@ -2717,9 +2620,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(forkReport.listing?.match(/on schedule\(/g)?.length).toBe(1)
     expect(forkReport.listing).toContain('fn branch_1() {')
     expect(forkReport.listing).toContain('.is_set()')
-
-    // Part B: 2-output Condition (`Match` -> Set #Progress = 100, `Not match` -> Set #Progress = 0)
-    // merges into 1 rule `if (C) { 100 } else { 0 }` (zero FR-AUTO-198 conflict!)
     let branch = createEmptyFlowGraph('cond-match-notmatch', 'rules')
     branch.name = 'Match vs Not match'
     branch = updateNode(branch, 'n1', (n) =>
@@ -2823,8 +2723,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
 
     const compiledBranch = compileFlowToRules(branch, values)
     assertAllDraftXmlCanonical(compiledBranch)
-    // Under DR-0078 (`FR-AUTO-240`), 2-output Condition compiles directly into structured
-    // `if <cond> { #Progress = 100; } else { #Progress = 0; }` inside ONE `on` block!
     expect(compiledBranch.rules).toHaveLength(1)
     expect(compiledBranch.rules[0].actions).toHaveLength(1)
     const branchAct = compiledBranch.rules[0].actions[0]
@@ -2840,13 +2738,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(branchReport.problems).toEqual([])
     expect(branchReport.listing).toContain('} else {')
   })
-
-  // FR-AUTO-240, FR-AUTO-241, FR-AUTO-242, FR-AUTO-243 (DR-0078):
-  // 1) Forked paths from one schedule trigger compile under ONE `on schedule(...)` block with structured `if`s.
-  // 2) Two triggers with partial sharing extract the converged branch into `fn branch_1()`, pass FR-AUTO-198,
-  //    execute ONCE per snapshot in real `WasmCrdtDocument` (no duplicate append!), and round-trip via legacy import.
-  // 3) Recursive/cyclic functions are statically refused by real Rust WASM `analyzeAutomation`.
-  // 4) `mapProblemsToNodes` routes function-scoped diagnostics directly onto the shared canvas node.
   it('compiles DAG-native single-on forks, shared-branch non-recursive functions running once per snapshot in WasmCrdtDocument, legacy import, and cycle refusal (FR-AUTO-240–FR-AUTO-243)', () => {
     const page = new WasmCrdtDocument()
     declarePage(page, DOC)
@@ -2866,11 +2757,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     const tagsId = must(props.find((p) => p.name === 'Tags')?.id)
 
     const liveValues = pageExpressionValues()
-    // Build a graph matching real page property IDs:
-    // T1 (#Status.changed) -> Set #Total = 1  AND  T1 -> Cond 1 (#Status == "Done") -> SharedAppend (#Tags.push("hit")) -> SharedSet (#Progress = 100)
-    // T2 (#Total.changed)  -> Cond 2 (#Total > 0) -> SharedAppend (#Tags.push("hit")) -> SharedSet (#Progress = 100)
-    //Wait: T1 writes #Total so use T2 on a separate property (or diamond on T1!) so FR-AUTO-063 (self-watch) isn't triggered!
-    // Let's add a separate `TriggerB` property on `page` for T2!
     writePageProperty(page, DOC, 'Confidence', { type: 'integer', value: 0 })
     const props2 = propertiesById(page)
     const confId = must(props2.find((p) => p.name === 'Confidence')?.id)
@@ -2974,10 +2860,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           }
         : n,
     )
-
-    // Wire yellow control flow:
-    // T1 -> setOnlyT1, T1 -> c1 -> sharedAppend -> sharedSet
-    // T2 -> c2 -> sharedAppend -> sharedSet
     g = connectPorts(g, 'n1', 'out', setOnlyT1.nodeId, 'gate')
     g = connectPorts(g, 'n1', 'out', c1.nodeId, 'gate')
     g = connectPorts(g, c1.nodeId, 'out', sharedAppend.nodeId, 'gate')
@@ -2992,8 +2874,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(draft.functions?.[0].actions).toHaveLength(2)
     expect(draft.rules).toHaveLength(2)
     expect(graphProblems(g)).toEqual([])
-
-    // Verify in real Rust WASM analyzer & real WasmCrdtDocument!
     const stored = automationFromRulesDraft(draft)
     const handles = JSON.parse(
       page.automationHandles(JSON.stringify(stored), DOC, DOC),
@@ -3013,9 +2893,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(report.listing).toContain('on #Status.changed {')
     expect(report.listing).toContain('on #Confidence.changed {')
     expect(report.listing?.match(/branch_1\(\);/g)?.length).toBe(2)
-
-    // Execute inside real WasmCrdtDocument!
-    // 1) Fire T1 (`#Status.changed` -> Status = "Done"): runs `#Total = 5` AND `branch_1()` once!
     page.setAutomation('dag-shared-fn', JSON.stringify(stored))
     page.takeAutomationRuns()
     writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Done' })
@@ -3030,9 +2907,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       item_type: 'string',
       value: ['hit'],
     })
-
-    // 2) Diamond inside ONE trigger (`T1 -> Cond A -> fn branch_1()` AND `T1 -> Cond B -> fn branch_1()`):
-    // when BOTH conditions hold on the same snapshot, `branch_1()` MUST append ONLY ONCE (`FR-AUTO-242`)!
     let diamond = createEmptyFlowGraph('dag-diamond-once', 'rules')
     diamond.name = 'Diamond run-once'
     diamond = updateNode(diamond, 'n1', (n) =>
@@ -3121,14 +2995,10 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       item_type: 'string',
       value: ['hit', 'diamond'],
     })
-
-    // Legacy import without `flow` reconstructs the converged DAG cleanly!
     const legacy = hydrateFlowGraph({ ...draft, flow: undefined })
     const recompiled = compileFlowToRules(legacy)
     expect(recompiled.functions).toHaveLength(1)
     expect(recompiled.rules).toHaveLength(2)
-
-    // Function-scoped diagnostic maps directly to `sharedSet` via `functionNodeMap`!
     const fnMapped = mapProblemsToNodes(
       g,
       [
@@ -3143,8 +3013,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       functionNodeMap,
     )
     expect(fnMapped.byNode[sharedSet.nodeId]).toHaveLength(1)
-
-    // Recursive/cyclic functions are refused statically by real Rust WASM (`FR-AUTO-241`).
     const cyclicDraft: RulesDraft = {
       id: 'cyclic',
       name: 'Cyclic fn',
@@ -3165,8 +3033,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(
       cyclicReport.problems.some((p) => /recursive/i.test(p.message)),
     ).toBe(true)
-
-    // Single schedule trigger with two separate condition branches stays under ONE `on schedule(...)` block!
     let sched = createEmptyFlowGraph('single-sched-fork', 'rules')
     sched.name = 'Single schedule fork'
     sched = updateNode(sched, 'n1', (n) =>
@@ -3279,12 +3145,8 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       )?.length,
     ).toBe(1)
   })
-
-  // FR-AUTO-246: per-field Transform outputs + dynamic Compose Object / Compose List compiled & verified in real Rust WASM
   it('compiles per-field Transform outputs and dynamic drop-in Compose Object / List blocks cleanly in real Rust WASM', () => {
     const values = pageExpressionValues()
-
-    // 1. Get List Item (#Tasks.first()) -> field_out:label & field_out:checked -> Compose Object (via field:__add__ drops) -> Append to #Tasks!
     let g = createEmptyFlowGraph('compose-object-wasm')
     g.name = 'Compose Checklist Entry'
     g = updateNode(g, 'n1', (n) =>
@@ -3323,7 +3185,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       ),
     ).graph
     const composeObj = must(addNode(g, 'compose', { values }))
-    // Drop `field_out:label` and `field_out:checked` into persistent topmost `field:__add__`!
     g = connectPorts(
       composeObj.graph,
       firstItem.nodeId,
@@ -3364,8 +3225,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     }
     const objReport = analyzeWithPageHandles(compiledObj)
     expect(objReport.problems).toEqual([])
-
-    // 2. Compose List (`mode: 'list'`) dropping two text values onto `field:__add__` -> Set #Tags ([]string)
     let lg = createEmptyFlowGraph('compose-list-wasm')
     lg.name = 'Compose Tag List'
     lg = updateNode(lg, 'n1', (n) =>
@@ -3443,14 +3302,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     const listReport = analyzeWithPageHandles(compiledList)
     expect(listReport.problems).toEqual([])
   })
-
-  // FR-AUTO-248 (DR-0079): Modifying an input and saving back to that same input
-  // (e.g. checking all entries in a checklist via `#Checklist -> Update Object
-  // (checked: true) -> Set Value (#Checklist)`) compiles cleanly, passes real
-  // Rust WASM analysis & conflict checks, and executes once in `WasmCrdtDocument`
-  // with zero looping (FR-AUTO-013); also verifies `isTypeCompatible(record, dict)`.
   it('FR-AUTO-248: modifies all checklist entries via Update Object and saves back to the own checklist in WasmCrdtDocument without looping', () => {
-    // Polish Fix B: structured record fits a dictionary target (matches Rust `check.rs:fits`).
     expect(
       isTypeCompatible(
         { type: 'record', fields: { checked: { type: 'boolean' } } },
@@ -3533,8 +3385,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         },
       ],
     }
-
-    // Flow: Trigger (#Tasks changed) -> Set Value (Target: #Tasks, Value: #Tasks -> Update Object (checked = true))
     let g = createEmptyFlowGraph('check-all-checklist', 'rules')
     g.name = 'Check all checklist entries'
     g = updateNode(g, 'n1', (n) =>
@@ -3577,7 +3427,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       'source',
       values,
     )
-    // Drop boolean constant `true` onto `+ Drop field` and name it `checked`
     const spawned = must(
       spawnConstantForPort(
         g,
@@ -3600,8 +3449,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     )
     const setAct = must(addNode(g, 'set', { afterNodeId: 'n1', values }))
     g = setAct.graph
-
-    // Verify wiring `#Tasks` back into `Set Value.Target` AND `Update Object` into `Set Value.Value` are both allowed.
     expect(
       canConnectPorts(
         g,
@@ -3665,8 +3512,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         page.automationConflicts('check-all-checklist', JSON.stringify(stored)),
       ),
     ).toEqual([])
-
-    // Save in WasmCrdtDocument, tick entry 1 -> checks ALL 3 entries in place once with zero loop!
     page.setAutomation('check-all-checklist', JSON.stringify(stored))
     page.takeAutomationRuns()
     page.takeLocalChanges()
@@ -3687,10 +3532,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(after.every((item) => item.checked === true)).toBe(true)
     expect(after[1].indent).toBe(1)
   })
-
-  // FR-AUTO-251: Real Rust WASM check passes for a spawned `{ lat, lng }` place
-  // record wired into `weather.current(at: place)` and for a custom-modeled
-  // arbitrary nested object assigned to a `dict` property.
   it('compiles and passes real WASM analysis for a `{ lat, lng }` place object in weather.current and a custom nested object in a dict property', () => {
     const page = new WasmCrdtDocument()
     declarePage(page, DOC)
@@ -3857,8 +3698,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       values,
       weatherCatalog,
     )
-
-    // Second action: write a custom-modeled nested object into `#Meta` (dict)
     const setMeta = must(
       addNode(g, 'set', {
         afterNodeId: setSummary.nodeId,
@@ -3929,8 +3768,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       setPluginCatalog('{"plugins":[]}')
     }
   })
-
-  // FR-AUTO-253
   it('compiles, analyzes, persists in WasmCrdtDocument, and legacy-hydrates For Each with anchored Loop Start & Loop End', () => {
     const page = new WasmCrdtDocument()
     const tasksBlock = CHECKLIST_TASKS
@@ -4017,9 +3854,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           }
         : n,
     )
-    // FR-AUTO-265 (DR-0087): Legacy rule-only `for_each` drafts hydrate into pure
-    // Replace-Only `Map List` (`Update Object` merge) -> `Set Value (#Tasks)`,
-    // compile, pass real WASM `analyzeAutomation`, round-trip losslessly, and execute.
     const legacyForEachDraft: RulesDraft = {
       id: 'loop-anchors-wasm',
       name: 'Check all tasks',
@@ -4087,8 +3921,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       ),
     ) as AutomationReport
     expect(report.problems).toEqual([])
-
-    // Persist in real WasmCrdtDocument and verify lossless StoredFlowGraph round-trip
     page.setAutomation(fromLegacy.id, JSON.stringify(stored))
     const reloadedAuto = must(
       parseAutomations(page.automations()).find(
@@ -4101,14 +3933,10 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(fromFlow.edges).toEqual(fromLegacy.edges)
     expect(findLoopStartNode(fromFlow, mapNode.id)?.id).toBe(startNode.id)
     expect(findLoopEndNode(fromFlow, mapNode.id)?.id).toBe(endNode.id)
-
-    // Trigger execution in real WasmCrdtDocument: replaces checklist rows with checked=true
     writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Done' })
     const entriesAfter = readBlocksInside(page, tasksBlock)
     expect(entriesAfter.map((e) => e.checked)).toEqual([true, true])
   })
-
-  // FR-AUTO-254
   it('compiles, analyzes, executes, and round-trips Map List in WasmCrdtDocument across []string -> []string, []string -> []object, table rows, and formula mode', () => {
     const page = new WasmCrdtDocument()
     const tasksBlock = CHECKLIST_TASKS
@@ -4406,7 +4234,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       expect(reloadedDraft.flow).toBeDefined()
       const hydrated = hydrateFlowGraph(reloadedDraft, values)
       expect(compileFlowToRules(hydrated, values).rules).toEqual(compiled.rules)
-      // Second save/reload after FR-AUTO-268 reference write-gate migration is 100% lossless
       const hydrated2 = hydrateFlowGraph(
         compileFlowToRules(hydrated, values),
         values,
@@ -4415,8 +4242,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       expect(hydrated2.edges).toEqual(hydrated.edges)
       return hydrated
     }
-
-    // 1. `[]string -> []string` via `+` spliced Uppercase inside Map List
     let g1 = createEmptyFlowGraph('map-upper-wasm', 'rules')
     g1.name = 'Uppercase tags'
     g1 = updateNode(g1, 'n1', (n) =>
@@ -4439,7 +4264,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
       }),
     )
-    const map1 = must(addNode(vTags.graph, 'map_list', { afterNodeId: 'n1', values }))
+    const map1 = must(
+      addNode(vTags.graph, 'map_list', { afterNodeId: 'n1', values }),
+    )
     g1 = connectPorts(
       map1.graph,
       vTags.nodeId,
@@ -4461,18 +4288,26 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     g1 = must(insertStepOnEdge(g1, idEdge1.id, upperStep, values)).graph
     const vUpper1 = must(
       addNode(g1, 'value_source', {
-        ref: { kind: 'page_value', attrs: { doc: DOC, property: upperTagsProp } },
+        ref: {
+          kind: 'page_value',
+          attrs: { doc: DOC, property: upperTagsProp },
+        },
         values,
       }),
     )
     const setUpper = must(
       addNode(vUpper1.graph, 'set', { afterNodeId: map1.nodeId, values }),
     )
-    g1 = connectPorts(setUpper.graph, vUpper1.nodeId, 'out', setUpper.nodeId, 'target', values)
+    g1 = connectPorts(
+      setUpper.graph,
+      vUpper1.nodeId,
+      'out',
+      setUpper.nodeId,
+      'target',
+      values,
+    )
     g1 = connectPorts(g1, map1.nodeId, 'out', setUpper.nodeId, 'value', values)
     verifyAndPersist(g1)
-
-    // 2. `[]string -> []object` (checklist entries `{ label: item.upper(), checked: false }`)
     let g2 = createEmptyFlowGraph('map-obj-wasm', 'rules')
     g2.name = 'Tags to checklist'
     g2 = updateNode(g2, 'n1', (n) =>
@@ -4495,7 +4330,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
       }),
     )
-    const map2 = must(addNode(vTags2.graph, 'map_list', { afterNodeId: 'n1', values }))
+    const map2 = must(
+      addNode(vTags2.graph, 'map_list', { afterNodeId: 'n1', values }),
+    )
     g2 = connectPorts(
       map2.graph,
       vTags2.nodeId,
@@ -4580,11 +4417,16 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     const setTasks2 = must(
       addNode(vTasks2.graph, 'set', { afterNodeId: map2.nodeId, values }),
     )
-    g2 = connectPorts(setTasks2.graph, vTasks2.nodeId, 'out', setTasks2.nodeId, 'target', values)
+    g2 = connectPorts(
+      setTasks2.graph,
+      vTasks2.nodeId,
+      'out',
+      setTasks2.nodeId,
+      'target',
+      values,
+    )
     g2 = connectPorts(g2, map2.nodeId, 'out', setTasks2.nodeId, 'value', values)
     verifyAndPersist(g2)
-
-    // 3. Table row mapping (`#Expenses.map(|row| (row.#Amount * 1.1)).sum()`) -> `#Total`
     let g3 = createEmptyFlowGraph('map-table-wasm', 'rules')
     g3.name = 'Taxed total'
     g3 = updateNode(g3, 'n1', (n) =>
@@ -4662,12 +4504,17 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     const setTot3 = must(
       addNode(vTot3.graph, 'set', { afterNodeId: sum3.nodeId, values }),
     )
-    g3 = connectPorts(setTot3.graph, vTot3.nodeId, 'out', setTot3.nodeId, 'target', values)
+    g3 = connectPorts(
+      setTot3.graph,
+      vTot3.nodeId,
+      'out',
+      setTot3.nodeId,
+      'target',
+      values,
+    )
     g3 = connectPorts(g3, map3.nodeId, 'out', sum3.nodeId, 'source', values)
     g3 = connectPorts(g3, sum3.nodeId, 'out', setTot3.nodeId, 'value', values)
     verifyAndPersist(g3)
-
-    // 4. Formula mode with Map List (`#Tags.map(|item| item.upper()).join(", ") -> #Summary`)
     let g4 = createEmptyFlowGraph('map-formula-wasm', 'formula')
     g4.name = 'Tag summary formula'
     const vTags4 = must(
@@ -4719,12 +4566,17 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     const setSum4 = must(
       addNode(vSum4.graph, 'set', { afterNodeId: join4.nodeId, values }),
     )
-    g4 = connectPorts(setSum4.graph, vSum4.nodeId, 'out', setSum4.nodeId, 'target', values)
+    g4 = connectPorts(
+      setSum4.graph,
+      vSum4.nodeId,
+      'out',
+      setSum4.nodeId,
+      'target',
+      values,
+    )
     g4 = connectPorts(g4, map4.nodeId, 'out', join4.nodeId, 'source', values)
     g4 = connectPorts(g4, join4.nodeId, 'out', setSum4.nodeId, 'value', values)
     verifyAndPersist(g4)
-
-    // Execute saved Map List automations live in real WasmCrdtDocument!
     page.takeAutomationRuns()
     page.takeLocalChanges()
     writePageProperty(page, DOC, 'Tags', {
@@ -4745,9 +4597,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       value: 'ALPHA, BETA',
     })
   })
-
-  // FR-AUTO-257 & FR-AUTO-258: Real WASM verification + CRDT round-trip for
-  // guarded `When -> Plugin Query` and dynamic-input Text templates (`input:__add__` + `#Reference`).
   it('compiles and round-trips guarded Plugin Query (When) and dynamic-input Text templates through real WASM and WasmCrdtDocument (FR-AUTO-257, FR-AUTO-258)', () => {
     const weatherId = '0190f5c2-0000-7000-8000-000000000504'
     const weatherCatalog: PluginCatalog = {
@@ -4883,8 +4732,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
         weatherCatalog,
       )
-
-      // Schedule Trigger -> Condition (#Status == "Open") -> Plugin Query.gate
       const cond = must(
         addNode(g, 'condition', {
           row: {
@@ -4923,7 +4770,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           catalog: weatherCatalog,
         }),
       )
-      // Dynamic Text template attaching `city` and `weather.summary` via `input:__add__`
       const tpl = must(
         addNode(cityVal.graph, 'value_source', {
           value: {
@@ -5035,7 +4881,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
         weatherCatalog,
       )
-      // FR-AUTO-267: explicit `Unpack.then -> Set.gate` causality wire
       g = connectPorts(
         g,
         unpackPq2.nodeId,
@@ -5079,8 +4924,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       ) as AutomationReport
       expect(report.problems).toEqual([])
       expect(report.listing).toContain('Weather.current')
-
-      // Persist in WasmCrdtDocument and hydrate losslessly
       page.setAutomation(g.id, JSON.stringify(stored))
       const persisted = must(
         parseAutomations(page.automations()).find(([id]) => id === g.id)?.[1],
@@ -5118,10 +4961,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       setPluginCatalog('{"plugins":[]}')
     }
   })
-
-  // FR-AUTO-261, FR-AUTO-262, FR-AUTO-263, FR-AUTO-264 (DR-0087):
-  // Pass-through MapInputNode + pure If/Else inside Map List + whole-table Set Value
-  // atomic row replacement + nested Map inside Map in real WasmCrdtDocument.
   it('executes whole-table Map List with pass-through MapInputNode & pure If/Else in WasmCrdtDocument and round-trips nested Map inside Map', () => {
     const page = new WasmCrdtDocument()
     const tableBlock = TABLE_EXPENSES
@@ -5429,8 +5268,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       ),
     ) as AutomationReport
     expect(report.problems).toEqual([])
-
-    // Persist & execute in real WasmCrdtDocument!
     page.setAutomation(g.id, JSON.stringify(stored))
     const reloaded = must(
       parseAutomations(page.automations()).find(([id]) => id === g.id)?.[1],
@@ -5452,15 +5289,11 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       (b) => b.type === 'row',
     )
     expect(rowsAfter).toHaveLength(2)
-    // Row IDs preserved in place; only row1 (Amount 250 > 100) got Category="Flagged"!
     expect(rowsAfter.map((r) => r.id)).toEqual([row1, row2])
     const r1 = rowsAfter[0] as Record<string, { value?: unknown }>
     const r2 = rowsAfter[1] as Record<string, { value?: unknown }>
     expect(r1[colCategory]?.value).toBe('Flagged')
     expect(r2[colCategory]?.value).toBe('Food')
-
-    // Nested Map inside Map (FR-AUTO-261): outer Map List contains inner Map List over a nested list value,
-    // compiles with collision-free lambda aliases, passes WASM validation, and round-trips losslessly.
     let ng = createEmptyFlowGraph('nested-map-roundtrip', 'rules')
     ng.name = 'Nested map'
     ng = updateNode(ng, 'n1', (n) =>
@@ -5502,15 +5335,17 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           source: null,
           itemName: 'entry',
           mode: 'list',
-          fields: [
-            { id: 'f1', key: '', value: { kind: 'empty' } },
-          ],
+          fields: [{ id: 'f1', key: '', value: { kind: 'empty' } }],
         },
         values,
       }),
     )
-    const outerStart = must(findLoopStartNode(innerListConst.graph, outerMap.nodeId))
-    const outerEnd = must(findLoopEndNode(innerListConst.graph, outerMap.nodeId))
+    const outerStart = must(
+      findLoopStartNode(innerListConst.graph, outerMap.nodeId),
+    )
+    const outerEnd = must(
+      findLoopEndNode(innerListConst.graph, outerMap.nodeId),
+    )
     ng = connectPorts(
       innerListConst.graph,
       outerStart.id,
@@ -5535,7 +5370,11 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     const innerUpper = must(
       addNode(ng, 'string_op', {
         parentLoopId: innerMap.nodeId,
-        transformConfig: { kind: 'string_op', op: 'upper', input: { kind: 'empty' } },
+        transformConfig: {
+          kind: 'string_op',
+          op: 'upper',
+          input: { kind: 'empty' },
+        },
         values,
       }),
     )
@@ -5547,7 +5386,14 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       'input',
       values,
     )
-    ng = connectPorts(ng, innerUpper.nodeId, 'out', innerEnd.id, 'result', values)
+    ng = connectPorts(
+      ng,
+      innerUpper.nodeId,
+      'out',
+      innerEnd.id,
+      'result',
+      values,
+    )
     const firstNested = must(
       addNode(ng, 'list_item', {
         parentLoopId: outerMap.nodeId,
@@ -5568,7 +5414,14 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       'source',
       values,
     )
-    ng = connectPorts(ng, firstNested.nodeId, 'out', outerEnd.id, 'result', values)
+    ng = connectPorts(
+      ng,
+      firstNested.nodeId,
+      'out',
+      outerEnd.id,
+      'result',
+      values,
+    )
     const joinNested = must(
       addNode(ng, 'column_aggregate', {
         afterNodeId: outerMap.nodeId,
@@ -5609,7 +5462,14 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       'target',
       values,
     )
-    ng = connectPorts(ng, joinNested.nodeId, 'out', setTag.nodeId, 'value', values)
+    ng = connectPorts(
+      ng,
+      joinNested.nodeId,
+      'out',
+      setTag.nodeId,
+      'value',
+      values,
+    )
 
     expect(graphProblems(ng, values)).toEqual([])
     const nestedCompiled = compileFlowToRules(ng, values)
@@ -5628,7 +5488,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       ),
     ) as AutomationReport
     expect(nestedReport.problems).toEqual([])
-    // Collision-free lambda aliases in compiled expression
     const [nestedLet, joinLet, nestedAct] = nestedCompiled.rules[0].actions
     expect(nestedLet?.kind).toBe('let')
     if (nestedLet?.kind === 'let') {
@@ -5655,12 +5514,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(hydratedNested2.nodes).toEqual(hydratedNested.nodes)
     expect(hydratedNested2.edges).toEqual(hydratedNested.edges)
   })
-
-  // FR-AUTO-267 (DR-0089): Legacy pre-DR-0089 `StoredFlowGraph` deserialization
-  // and shape-2 `hydrateFlowGraph` upgrade non-causal Plugin Query, floating
-  // Conditions/Logic Gates, floating Transforms, and `If / Else` predicates into
-  // strict `When` -> `Then` chains that pass real Rust WASM, leave draft cards
-  // untouched, and round-trip idempotently.
   it('migrates legacy pre-DR-0089 StoredFlowGraphs and shape-2 rules into strict When -> Then causal graphs that pass real WASM and round-trip idempotently (FR-AUTO-267)', () => {
     const page = new WasmCrdtDocument()
     declarePage(page, DOC)
@@ -5739,9 +5592,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         },
       ],
     }
-
-    // 1. Legacy FR-AUTO-257 `StoredFlowGraph` (Trigger -> Cond -> PQ.gate, PQ.out -> Set.value, NO `PQ.then`)
-    //    plus an unconnected draft `Math` block that MUST stay untouched!
     const legacyPqStored = {
       v: 1 as const,
       mode: 'rules' as const,
@@ -5767,7 +5617,10 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           kind: 'value_source' as const,
           pos: { x: 40, y: 200 },
           data: {
-            ref: { kind: 'page_value', attrs: { doc: DOC, property: statusProp } },
+            ref: {
+              kind: 'page_value',
+              attrs: { doc: DOC, property: statusProp },
+            },
           },
         },
         {
@@ -5803,7 +5656,10 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           kind: 'value_source' as const,
           pos: { x: 600, y: 200 },
           data: {
-            ref: { kind: 'page_value', attrs: { doc: DOC, property: summaryProp } },
+            ref: {
+              kind: 'page_value',
+              attrs: { doc: DOC, property: summaryProp },
+            },
           },
         },
         {
@@ -5827,11 +5683,46 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         },
       ],
       edges: [
-        { id: 'e1', kind: 'data' as const, fromNodeId: 'n2', fromPortId: 'out', toNodeId: 'n3', toPortId: 'left' },
-        { id: 'e2', kind: 'bool' as const, fromNodeId: 'n1', fromPortId: 'out', toNodeId: 'n3', toPortId: 'gate' },
-        { id: 'e3', kind: 'bool' as const, fromNodeId: 'n3', fromPortId: 'out', toNodeId: 'n4', toPortId: 'gate' },
-        { id: 'e4', kind: 'data' as const, fromNodeId: 'n5', fromPortId: 'out', toNodeId: 'n6', toPortId: 'target' },
-        { id: 'e5', kind: 'data' as const, fromNodeId: 'n4', fromPortId: 'out', toNodeId: 'n6', toPortId: 'value' },
+        {
+          id: 'e1',
+          kind: 'data' as const,
+          fromNodeId: 'n2',
+          fromPortId: 'out',
+          toNodeId: 'n3',
+          toPortId: 'left',
+        },
+        {
+          id: 'e2',
+          kind: 'bool' as const,
+          fromNodeId: 'n1',
+          fromPortId: 'out',
+          toNodeId: 'n3',
+          toPortId: 'gate',
+        },
+        {
+          id: 'e3',
+          kind: 'bool' as const,
+          fromNodeId: 'n3',
+          fromPortId: 'out',
+          toNodeId: 'n4',
+          toPortId: 'gate',
+        },
+        {
+          id: 'e4',
+          kind: 'data' as const,
+          fromNodeId: 'n5',
+          fromPortId: 'out',
+          toNodeId: 'n6',
+          toPortId: 'target',
+        },
+        {
+          id: 'e5',
+          kind: 'data' as const,
+          fromNodeId: 'n4',
+          fromPortId: 'out',
+          toNodeId: 'n6',
+          toPortId: 'value',
+        },
       ],
     }
 
@@ -5854,9 +5745,10 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           e.toPortId === 'gate',
       ),
     ).toBe(true)
-    // Unconnected draft block `n7` has ZERO edges added!
     expect(
-      migratedPq.edges.some((e) => e.fromNodeId === 'n7' || e.toNodeId === 'n7'),
+      migratedPq.edges.some(
+        (e) => e.fromNodeId === 'n7' || e.toNodeId === 'n7',
+      ),
     ).toBe(false)
     expect(graphProblems(migratedPq, values, weatherCatalog)).toEqual([])
 
@@ -5867,8 +5759,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       'let',
       'set',
     ])
-
-    // Second round-trip is 100% idempotent (zero node/edge diff)!
     const secondPq = deserializeFlowGraph(
       must(serializeFlowGraph(migratedPq)),
       migratedPq.id,
@@ -5880,8 +5770,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     )
     expect(secondPq.nodes).toEqual(migratedPq.nodes)
     expect(secondPq.edges).toEqual(migratedPq.edges)
-
-    // 2. Legacy floating Condition + AND + floating Math `StoredFlowGraph`
     const legacyFloatStored = {
       v: 1 as const,
       mode: 'rules' as const,
@@ -5905,7 +5793,10 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           kind: 'value_source' as const,
           pos: { x: 40, y: 200 },
           data: {
-            ref: { kind: 'page_value', attrs: { doc: DOC, property: scoreProp } },
+            ref: {
+              kind: 'page_value',
+              attrs: { doc: DOC, property: scoreProp },
+            },
           },
         },
         {
@@ -5940,7 +5831,10 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           kind: 'value_source' as const,
           pos: { x: 560, y: 360 },
           data: {
-            ref: { kind: 'page_value', attrs: { doc: DOC, property: totalProp } },
+            ref: {
+              kind: 'page_value',
+              attrs: { doc: DOC, property: totalProp },
+            },
           },
         },
         {
@@ -5951,12 +5845,54 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         },
       ],
       edges: [
-        { id: 'e1', kind: 'bool' as const, fromNodeId: 'n1', fromPortId: 'out', toNodeId: 'n6', toPortId: 'gate' },
-        { id: 'e2', kind: 'data' as const, fromNodeId: 'n2', fromPortId: 'out', toNodeId: 'n3', toPortId: 'left' },
-        { id: 'e3', kind: 'bool' as const, fromNodeId: 'n3', fromPortId: 'out', toNodeId: 'n6', toPortId: 'gate' },
-        { id: 'e4', kind: 'data' as const, fromNodeId: 'n2', fromPortId: 'out', toNodeId: 'n4', toPortId: 'left' },
-        { id: 'e5', kind: 'data' as const, fromNodeId: 'n5', fromPortId: 'out', toNodeId: 'n6', toPortId: 'target' },
-        { id: 'e6', kind: 'data' as const, fromNodeId: 'n4', fromPortId: 'out', toNodeId: 'n6', toPortId: 'value' },
+        {
+          id: 'e1',
+          kind: 'bool' as const,
+          fromNodeId: 'n1',
+          fromPortId: 'out',
+          toNodeId: 'n6',
+          toPortId: 'gate',
+        },
+        {
+          id: 'e2',
+          kind: 'data' as const,
+          fromNodeId: 'n2',
+          fromPortId: 'out',
+          toNodeId: 'n3',
+          toPortId: 'left',
+        },
+        {
+          id: 'e3',
+          kind: 'bool' as const,
+          fromNodeId: 'n3',
+          fromPortId: 'out',
+          toNodeId: 'n6',
+          toPortId: 'gate',
+        },
+        {
+          id: 'e4',
+          kind: 'data' as const,
+          fromNodeId: 'n2',
+          fromPortId: 'out',
+          toNodeId: 'n4',
+          toPortId: 'left',
+        },
+        {
+          id: 'e5',
+          kind: 'data' as const,
+          fromNodeId: 'n5',
+          fromPortId: 'out',
+          toNodeId: 'n6',
+          toPortId: 'target',
+        },
+        {
+          id: 'e6',
+          kind: 'data' as const,
+          fromNodeId: 'n4',
+          fromPortId: 'out',
+          toNodeId: 'n6',
+          toPortId: 'value',
+        },
       ],
     }
 
@@ -5985,8 +5921,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       ),
     ) as AutomationReport
     expect(reportFloat.problems).toEqual([])
-
-    // 3. Shape-2 legacy hydration (`flow: undefined`) produces strict causal graphs with 0 problems
     const hydratedLegacy = hydrateFlowGraph(
       { ...compiledFloat, flow: undefined },
       values,
@@ -5996,8 +5930,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       normalizeRulesSemantics(compileFlowToRules(hydratedLegacy, values).rules),
     ).toEqual(normalizeRulesSemantics(compiledFloat.rules))
   })
-
-  // FR-AUTO-268, FR-AUTO-269
   it('compiles, executes, and losslessly round-trips reference-block Set / Add item write gates with auto-causality in real WasmCrdtDocument (FR-AUTO-268, FR-AUTO-269)', () => {
     const page = new WasmCrdtDocument()
     declarePage(page, DOC)
@@ -6008,7 +5940,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       item_type: 'string',
       value: ['init'],
     })
-    const props = Object.fromEntries(propertiesById(page).map((p) => [p.name, p.id]))
+    const props = Object.fromEntries(
+      propertiesById(page).map((p) => [p.name, p.id]),
+    )
     const values: ExpressionValues = {
       variables: [
         {
@@ -6088,20 +6022,30 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     )
     const vStatus = must(
       addNode(g, 'value_source', {
-        ref: { kind: 'page_value', attrs: { doc: DOC, property: props.Status } },
+        ref: {
+          kind: 'page_value',
+          attrs: { doc: DOC, property: props.Status },
+        },
         values,
       }),
     )
     const upper = must(
       addNode(vStatus.graph, 'string_op', {
         afterNodeId: 'n1',
-        transformConfig: { kind: 'string_op', op: 'upper', input: { kind: 'empty' } },
+        transformConfig: {
+          kind: 'string_op',
+          op: 'upper',
+          input: { kind: 'empty' },
+        },
         values,
       }),
     )
     const vSummary = must(
       addNode(upper.graph, 'value_source', {
-        ref: { kind: 'page_value', attrs: { doc: DOC, property: props.Summary } },
+        ref: {
+          kind: 'page_value',
+          attrs: { doc: DOC, property: props.Summary },
+        },
         values,
       }),
     )
@@ -6117,8 +6061,14 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
       }),
     )
-    g = connectPorts(litTag.graph, vStatus.nodeId, 'out', upper.nodeId, 'input', values)
-    // Auto-causality (`FR-AUTO-269`): connecting `upper.out -> vSummary.set` auto-wires `upper.then -> vSummary.gate`!
+    g = connectPorts(
+      litTag.graph,
+      vStatus.nodeId,
+      'out',
+      upper.nodeId,
+      'input',
+      values,
+    )
     g = connectPorts(g, upper.nodeId, 'out', vSummary.nodeId, 'set', values)
     g = connectPorts(g, vSummary.nodeId, 'then', vTags.nodeId, 'gate', values)
     g = connectPorts(g, litTag.nodeId, 'out', vTags.nodeId, 'append', values)
@@ -6140,8 +6090,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       ),
     ) as AutomationReport
     expect(report.problems).toEqual([])
-
-    // Persist in WasmCrdtDocument, verify 100% lossless round-trip, and execute live!
     page.setAutomation(g.id, JSON.stringify(stored))
     const reloaded = must(
       parseAutomations(page.automations()).find(([id]) => id === g.id)?.[1],
@@ -6164,11 +6112,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       value: ['init', 'synced'],
     })
   })
-
-  // FR-AUTO-273 & FR-AUTO-274 (DR-0091): end-to-end Filter List sub-canvas
-  // (`Keep` + `Discard`, legacy `.filter(|item| !(pred))` decoding, and
-  // `concurrency` persistence) through real Rust WASM analysis, `WasmCrdtDocument`,
-  // and live CRDT execution.
   it('round-trips Filter List (Keep and Discard) and concurrency policy through real Rust WASM and executes live', () => {
     const page = new WasmCrdtDocument()
     const DOC = '0190a000-0000-7000-8000-00000000f091'
@@ -6180,11 +6123,23 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     page.addBlocks(
       JSON.stringify([
         {
-          block: { id: e1, type: 'entry', label: 'Keep me', checked: false, indent: 0 },
+          block: {
+            id: e1,
+            type: 'entry',
+            label: 'Keep me',
+            checked: false,
+            indent: 0,
+          },
           parent: checklistId,
         },
         {
-          block: { id: e2, type: 'entry', label: 'Done task', checked: true, indent: 0 },
+          block: {
+            id: e2,
+            type: 'entry',
+            label: 'Done task',
+            checked: true,
+            indent: 0,
+          },
           parent: checklistId,
         },
       ]),
@@ -6266,8 +6221,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       ],
       columns: [],
     }
-
-    // Build Trigger (#Run changed) -> Filter List (#Tasks, Discard where item.checked == true) -> Count -> Set #OpenCount
     let g = createEmptyFlowGraph('filter-discard-wasm', 'rules')
     g = { ...g, name: 'Count Open Tasks', concurrency: 'abort_previous' }
     g = updateNode(
@@ -6297,11 +6250,27 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     const filter = must(
       addNode(vTasks.graph, 'filter_list', { afterNodeId: 'n1', values }),
     )
-    g = connectPorts(filter.graph, vTasks.nodeId, 'out', filter.nodeId, 'list', values)
+    g = connectPorts(
+      filter.graph,
+      vTasks.nodeId,
+      'out',
+      filter.nodeId,
+      'list',
+      values,
+    )
     const start = must(findLoopStartNode(g, filter.nodeId))
     const end = must(findLoopEndNode(g, filter.nodeId))
-    const cond = must(addNode(g, 'condition', { parentLoopId: filter.nodeId, values }))
-    g = connectPorts(cond.graph, start.id, 'field_out:checked', cond.nodeId, 'left', values)
+    const cond = must(
+      addNode(g, 'condition', { parentLoopId: filter.nodeId, values }),
+    )
+    g = connectPorts(
+      cond.graph,
+      start.id,
+      'field_out:checked',
+      cond.nodeId,
+      'left',
+      values,
+    )
     g = updateNode(
       g,
       cond.nodeId,
@@ -6315,18 +6284,39 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
 
     const countAgg = must(
       addNode(g, 'column_aggregate', {
-        transformConfig: { kind: 'column_aggregate', source: null, op: 'count' },
+        transformConfig: {
+          kind: 'column_aggregate',
+          source: null,
+          op: 'count',
+        },
         values,
       }),
     )
-    g = connectPorts(countAgg.graph, filter.nodeId, 'out', countAgg.nodeId, 'source', values)
+    g = connectPorts(
+      countAgg.graph,
+      filter.nodeId,
+      'out',
+      countAgg.nodeId,
+      'source',
+      values,
+    )
     const vCount = must(
       addNode(g, 'value_source', {
-        ref: { kind: 'page_value', attrs: { doc: DOC, property: props.OpenCount } },
+        ref: {
+          kind: 'page_value',
+          attrs: { doc: DOC, property: props.OpenCount },
+        },
         values,
       }),
     )
-    g = connectPorts(vCount.graph, countAgg.nodeId, 'out', vCount.nodeId, 'set', values)
+    g = connectPorts(
+      vCount.graph,
+      countAgg.nodeId,
+      'out',
+      vCount.nodeId,
+      'set',
+      values,
+    )
 
     expect(graphProblems(g, values)).toEqual([])
     const compiled = compileFlowToRules(g, values)
@@ -6348,8 +6338,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       ),
     ) as AutomationReport
     expect(report.problems).toEqual([])
-
-    // Persist in real WasmCrdtDocument (validates `filter_list` and `concurrency` in Rust WASM!)
     page.setAutomation(g.id, JSON.stringify(stored))
     const reloaded = must(
       parseAutomations(page.automations()).find(([id]) => id === g.id)?.[1],
@@ -6362,8 +6350,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(hydrated.concurrency).toBe('abort_previous')
     expect(hydrated.nodes).toEqual(g.nodes)
     expect(hydrated.edges).toEqual(g.edges)
-
-    // Raw Rhai decoding without `flow` restores `Filter List` wired directly onto `discard`!
     const rawHydrated = hydrateFlowGraph(
       { ...compiled, flow: undefined },
       values,
@@ -6386,16 +6372,11 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(
       normalizeRulesSemantics(compileFlowToRules(rawHydrated, values).rules),
     ).toEqual(normalizeRulesSemantics(compiled.rules))
-
-    // Live execution: discards checked entry `e2`, leaving 1 open task (`e1`)!
     writePageProperty(page, DOC, 'Run', { type: 'string', value: 'go' })
     const afterProps = Object.fromEntries(
       propertiesById(page).map((p) => [p.name, p.value]),
     )
     expect(afterProps.OpenCount).toEqual({ type: 'integer', value: 1 })
-
-    // Default connected end-to-end Filter List (`Each item:Always -> Keep`) is valid out of the box
-    // (`list.filter(|item| true)`), round-trips cleanly through raw Rhai, and keeps all 2 checklist items!
     let idG = createEmptyFlowGraph('filter-default-identity-wasm', 'rules')
     idG = { ...idG, name: 'Default Identity Filter' }
     idG = updateNode(
@@ -6435,7 +6416,11 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     )
     const idCount = must(
       addNode(idG, 'column_aggregate', {
-        transformConfig: { kind: 'column_aggregate', source: null, op: 'count' },
+        transformConfig: {
+          kind: 'column_aggregate',
+          source: null,
+          op: 'count',
+        },
         values,
       }),
     )
@@ -6449,7 +6434,10 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     )
     const idWrite = must(
       addNode(idG, 'value_source', {
-        ref: { kind: 'page_value', attrs: { doc: DOC, property: props.OpenCount } },
+        ref: {
+          kind: 'page_value',
+          attrs: { doc: DOC, property: props.OpenCount },
+        },
         values,
       }),
     )
@@ -6506,11 +6494,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     )
     expect(afterAllProps.OpenCount).toEqual({ type: 'integer', value: 2 })
   })
-
-  // FR-AUTO-275, FR-AUTO-278, FR-AUTO-279, FR-AUTO-133 (DR-0093):
-  // Visual plugin trigger (`healthcheck.health_changed -> condition -> action + plugin call`)
-  // compiles cleanly, passes WASM `analyzeAutomation`, and round-trips losslessly
-  // both via `draft.flow` and via legacy shape-2 rules hydration!
   it('compiles, validates in WASM, and round-trips a healthcheck plugin trigger flow (Healthiness change -> condition -> action)', () => {
     const page = new WasmCrdtDocument()
     const DOC = '0190a000-0000-7000-8000-00000000f092'
@@ -6621,8 +6604,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
         hcCatalog,
       )
-
-      // Decompose `trigger` payload object via `Unpack Fields` (`FR-AUTO-293`).
       const unpackHc = must(
         addNode(g, 'object_transform', { values, catalog: hcCatalog }),
       )
@@ -6635,10 +6616,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
         hcCatalog,
       )
-
-      // Condition: trigger.healthy == false
-      const condAdded = must(addNode(g, 'condition', { values, catalog: hcCatalog }))
-      // Wiring unpacked `field_out:healthy -> left` automatically connects `n1:out -> cond:gate`!
+      const condAdded = must(
+        addNode(g, 'condition', { values, catalog: hcCatalog }),
+      )
       g = connectPorts(
         condAdded.graph,
         unpackHc.nodeId,
@@ -6658,15 +6638,17 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
                 row: {
                   ...n.row,
                   operator: 'eq',
-                  right: { kind: 'literal', valueType: 'boolean', value: false },
+                  right: {
+                    kind: 'literal',
+                    valueType: 'boolean',
+                    value: false,
+                  },
                 },
               }
             : n,
         values,
         hcCatalog,
       )
-
-      // Action 1: Set #Status = trigger.target
       const setStatus = must(
         addNode(g, 'value_source', {
           ref: { kind: 'page_value', attrs: { doc: DOC, property: props.Run } },
@@ -6692,8 +6674,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
         hcCatalog,
       )
-
-      // Action 2: Plugin Call `Slack.post(trigger.target)` allowed on plugin-triggered branch (FR-AUTO-133)
       const callAdded = must(
         addNode(g, 'call', {
           afterNodeId: setStatus.nodeId,
@@ -6720,7 +6700,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       expect(compiled.rules[0]?.on).toBe(
         `<expression v="1"><plugin id="${hcId}"/>.health_changed</expression>`,
       )
-      // Unpack Fields emits a `let` binding for `trigger`, followed by the `if` branch.
       expect(compiled.rules[0]?.actions.map((a) => a.kind)).toEqual([
         'let',
         'if',
@@ -6734,8 +6713,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         })
         expect(ifAction.actions).toHaveLength(2)
       }
-
-      // Rust WASM `analyzeAutomation` accepts the compiled automation with 0 problems
       const stored = automationFromRulesDraft(compiled)
       const handles = JSON.parse(
         page.automationHandles(JSON.stringify(stored), DOC, DOC),
@@ -6751,8 +6728,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       ) as AutomationReport
       expect(report.problems).toEqual([])
       expect(report.analysis?.needs_server).toBe(true)
-
-      // Lossless hydration via `draft.flow` AND legacy shape-2 hydration (without `draft.flow`)
       const fromFlow = hydrateFlowGraph(compiled, values, [], hcCatalog)
       expect(compileFlowToRules(fromFlow, values, hcCatalog).rules).toEqual(
         compiled.rules,
@@ -6801,19 +6776,21 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
             e.fromPortId === 'field_out:healthy',
         ),
       ).toBe(true)
-      const fromRulesRules = compileFlowToRules(fromRules, values, hcCatalog).rules
+      const fromRulesRules = compileFlowToRules(
+        fromRules,
+        values,
+        hcCatalog,
+      ).rules
       expect(fromRulesRules).toHaveLength(1)
       expect(fromRulesRules[0]?.on).toBe(compiled.rules[0]?.on)
-      expect(JSON.stringify(fromRulesRules)).toContain('trigger.healthy == false')
+      expect(JSON.stringify(fromRulesRules)).toContain(
+        'trigger.healthy == false',
+      )
       expect(JSON.stringify(fromRulesRules)).toContain('trigger.target')
     } finally {
       setPluginCatalog('{"plugins":[]}')
     }
   })
-
-  // FR-AUTO-280: Parameterized plugin triggers compile both wired Value blocks
-  // (literal URL or own-page property) and inline args into `<alias>.<trigger>(...)`,
-  // pass real Rust WASM analysis, and round-trip losslessly.
   it('compiles, WASM-analyzes, and round-trips parameterized plugin triggers with wired and inline target inputs (FR-AUTO-280)', () => {
     const page = new WasmCrdtDocument()
     declarePage(page, DOC)
@@ -6901,7 +6878,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
 
     setPluginCatalog(JSON.stringify(hcCatalog))
     try {
-      // Case A: Wired own-page property `#ServiceURL` -> `<plugin id="..."/>.health_changed(target)`
       let g = createEmptyFlowGraph('hc-param-flow', 'rules')
       g = { ...g, name: 'Healthcheck Parameterized' }
       g = updateNode(
@@ -6926,7 +6902,10 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       )
       const urlNode = must(
         addNode(g, 'value_source', {
-          ref: { kind: 'page_value', attrs: { doc: DOC, property: props.ServiceURL } },
+          ref: {
+            kind: 'page_value',
+            attrs: { doc: DOC, property: props.ServiceURL },
+          },
           values,
           catalog: hcCatalog,
         }),
@@ -6974,7 +6953,11 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
                 row: {
                   ...n.row,
                   operator: 'eq',
-                  right: { kind: 'literal', valueType: 'boolean', value: false },
+                  right: {
+                    kind: 'literal',
+                    valueType: 'boolean',
+                    value: false,
+                  },
                 },
               }
             : n,
@@ -6984,7 +6967,10 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
 
       const setUrl = must(
         addNode(g, 'value_source', {
-          ref: { kind: 'page_value', attrs: { doc: DOC, property: props.ServiceURL } },
+          ref: {
+            kind: 'page_value',
+            attrs: { doc: DOC, property: props.ServiceURL },
+          },
           values,
           catalog: hcCatalog,
         }),
@@ -7031,8 +7017,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       ) as AutomationReport
       expect(report.problems).toEqual([])
       expect(report.analysis?.needs_server).toBe(true)
-
-      // Lossless hydration via `draft.flow` AND shape-2 rules hydration (without `draft.flow`)
       const fromFlow = hydrateFlowGraph(compiled, values, [], hcCatalog)
       expect(compileFlowToRules(fromFlow, values, hcCatalog).rules).toEqual(
         compiled.rules,
@@ -7055,13 +7039,17 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
             e.toPortId === 'arg:0',
         ),
       ).toBe(true)
-      const fromRulesRules = compileFlowToRules(fromRules, values, hcCatalog).rules
+      const fromRulesRules = compileFlowToRules(
+        fromRules,
+        values,
+        hcCatalog,
+      ).rules
       expect(fromRulesRules).toHaveLength(1)
       expect(fromRulesRules[0]?.on).toBe(compiled.rules[0]?.on)
-      expect(JSON.stringify(fromRulesRules)).toContain('trigger.healthy == false')
+      expect(JSON.stringify(fromRulesRules)).toContain(
+        'trigger.healthy == false',
+      )
       expect(JSON.stringify(fromRulesRules)).toContain('trigger.target')
-
-      // Case B: Inline literal URL arg compiles to `healthcheck.health_changed("https://example.com")`
       let gInline = createEmptyFlowGraph('hc-inline-arg', 'rules')
       gInline = updateNode(
         gInline,
@@ -7097,7 +7085,10 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         }),
       )
       const unpackInline = must(
-        addNode(setInline.graph, 'object_transform', { values, catalog: hcCatalog }),
+        addNode(setInline.graph, 'object_transform', {
+          values,
+          catalog: hcCatalog,
+        }),
       )
       gInline = connectPorts(
         unpackInline.graph,
@@ -7148,12 +7139,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       setPluginCatalog('{"plugins":[]}')
     }
   })
-
-  // FR-AUTO-288, FR-AUTO-289 (DR-0096):
-  // Flow compiler emits `Let` bindings, `ConditionExpr` trees, `triggerNodes`,
-  // and `trace` metadata in Rules mode, Formula mode, and across `Invoke`
-  // (`fn branch_1()`) scope resets while keeping Rhai listings clean (zero `_nX`
-  // leakage) and attributing every executed step in real `WasmCrdtDocument`.
   it('instruments Rules, Formula, Invoke helper functions, and short-circuit ConditionExpr with clean Rhai listings and live WasmCrdtDocument traces (FR-AUTO-288, FR-AUTO-289)', () => {
     const page = new WasmCrdtDocument()
     declarePage(page, DOC)
@@ -7175,11 +7160,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
 
     const vars: PageVariable[] = []
     const vals: Array<ExpressionValues['values'][number]> = []
-    const register = (
-      id: string,
-      name: string,
-      type: 'string' | 'boolean',
-    ) => {
+    const register = (id: string, name: string, type: 'string' | 'boolean') => {
       const handle: AutomationHandle = {
         kind: 'property',
         name,
@@ -7231,9 +7212,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         ),
       ) as AutomationReport
     }
-
-    // 1. Two triggers with distinct paths converging on a shared Transform -> Set (`fn branch_1()`):
-    //    `branch_1` must bind its own inner `Let` inside `branch_1` and never leak `_nX` into `listing`.
     let g = createEmptyFlowGraph('invoke-let-scope', 'rules')
     g.name = 'Shared Branch Trace'
     g = updateNode(g, 'n1', (n) =>
@@ -7265,11 +7243,14 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           }
         : n,
     )
-    // Caller-side transform on T1 -> OutA, then converging into shared inner transform -> Shared.
     const callerTrim = must(
       addNode(g, 'string_op', {
         afterNodeId: 'n1',
-        transformConfig: { kind: 'string_op', op: 'trim', input: { kind: 'empty' } },
+        transformConfig: {
+          kind: 'string_op',
+          op: 'trim',
+          input: { kind: 'empty' },
+        },
         values,
       }),
     )
@@ -7289,16 +7270,34 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
       }),
     )
-    g = connectPorts(setA.graph, callerTrim.nodeId, 'then', setA.nodeId, 'gate', values)
+    g = connectPorts(
+      setA.graph,
+      callerTrim.nodeId,
+      'then',
+      setA.nodeId,
+      'gate',
+      values,
+    )
     g = connectPorts(g, callerTrim.nodeId, 'out', setA.nodeId, 'set', values)
 
     const sharedUpper = must(
       addNode(g, 'string_op', {
-        transformConfig: { kind: 'string_op', op: 'upper', input: { kind: 'empty' } },
+        transformConfig: {
+          kind: 'string_op',
+          op: 'upper',
+          input: { kind: 'empty' },
+        },
         values,
       }),
     )
-    g = connectPorts(sharedUpper.graph, setA.nodeId, 'then', sharedUpper.nodeId, 'gate', values)
+    g = connectPorts(
+      sharedUpper.graph,
+      setA.nodeId,
+      'then',
+      sharedUpper.nodeId,
+      'gate',
+      values,
+    )
     g = connectPorts(g, t2.nodeId, 'out', sharedUpper.nodeId, 'gate', values)
     g = must(
       spawnValueForPort(
@@ -7316,8 +7315,22 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
       }),
     )
-    g = connectPorts(setShared.graph, sharedUpper.nodeId, 'then', setShared.nodeId, 'gate', values)
-    g = connectPorts(g, sharedUpper.nodeId, 'out', setShared.nodeId, 'set', values)
+    g = connectPorts(
+      setShared.graph,
+      sharedUpper.nodeId,
+      'then',
+      setShared.nodeId,
+      'gate',
+      values,
+    )
+    g = connectPorts(
+      g,
+      sharedUpper.nodeId,
+      'out',
+      setShared.nodeId,
+      'set',
+      values,
+    )
 
     const compiledShared = compileFlowToRules(g, values)
     assertAllDraftXmlCanonical(compiledShared)
@@ -7335,9 +7348,10 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       JSON.stringify(automationFromRulesDraft(compiledShared)),
     )
     page.takeAutomationRuns()
-
-    // Trigger T1 (`Title` changed): runs callerTrim, setA, invoke branch_1 -> sharedUpper, setShared.
-    writePageProperty(page, DOC, 'Title', { type: 'string', value: '  launch  ' })
+    writePageProperty(page, DOC, 'Title', {
+      type: 'string',
+      value: '  launch  ',
+    })
     const sharedTrace = readAutomationTraces(page)['auto-shared']?.traces[0]
     expect(sharedTrace?.status).toBe('ran')
     const sharedNodeIds = sharedTrace?.steps.map((s) => s.node_id) ?? []
@@ -7347,14 +7361,16 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(sharedNodeIds).toContain(setA.nodeId)
     expect(sharedNodeIds).toContain(sharedUpper.nodeId)
     expect(sharedNodeIds).toContain(setShared.nodeId)
-
-    // 2. Formula mode with transform emits `let` + `set` + `triggerNodes` and records a formula trace.
     let fg = createEmptyFlowGraph('formula-traced', 'formula')
     fg.name = 'Formula Traced'
     const fUpper = must(
       addNode(fg, 'string_op', {
         afterNodeId: 'n1',
-        transformConfig: { kind: 'string_op', op: 'upper', input: { kind: 'empty' } },
+        transformConfig: {
+          kind: 'string_op',
+          op: 'upper',
+          input: { kind: 'empty' },
+        },
         values,
       }),
     )
@@ -7370,11 +7386,21 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     ).graph
     const fSet = must(
       addNode(fg, 'value_source', {
-        ref: { kind: 'page_value', attrs: { doc: DOC, property: formulaOutId } },
+        ref: {
+          kind: 'page_value',
+          attrs: { doc: DOC, property: formulaOutId },
+        },
         values,
       }),
     )
-    fg = connectPorts(fSet.graph, fUpper.nodeId, 'then', fSet.nodeId, 'gate', values)
+    fg = connectPorts(
+      fSet.graph,
+      fUpper.nodeId,
+      'then',
+      fSet.nodeId,
+      'gate',
+      values,
+    )
     fg = connectPorts(fg, fUpper.nodeId, 'out', fSet.nodeId, 'set', values)
 
     const compiledFormula = compileFlowToRules(fg, values)
@@ -7399,7 +7425,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     const formulaTrace = readAutomationTraces(page)['auto-formula']?.traces[0]
     expect(formulaTrace?.trigger_kind).toBe('formula')
     expect(formulaTrace?.status).toBe('ran')
-    // FR-AUTO-296: includes timed `read` trace step for the `#Title` value reference (`n3`).
     expect(formulaTrace?.steps.map((s) => s.node_id)).toEqual([
       'n1',
       'n3',
@@ -7407,8 +7432,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       fSet.nodeId,
     ])
     expect(formulaTrace?.steps[1]?.kind).toBe('read')
-
-    // 3. Short-circuit `AND` ConditionExpr records `Cond1` (false) + `AND` (false) and skips `Cond2`.
     let ag = createEmptyFlowGraph('short-circuit-and', 'rules')
     ag.name = 'Short Circuit'
     ag = updateNode(ag, 'n1', (n) =>
@@ -7472,7 +7495,14 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       ),
     ).graph
     const andGate = must(addNode(ag, 'logic_gate', { gateOp: 'and', values }))
-    ag = connectPorts(andGate.graph, c1.nodeId, 'out', andGate.nodeId, 'in:0', values)
+    ag = connectPorts(
+      andGate.graph,
+      c1.nodeId,
+      'out',
+      andGate.nodeId,
+      'in:0',
+      values,
+    )
     ag = connectPorts(ag, c2.nodeId, 'out', andGate.nodeId, 'in:1', values)
     const setB = must(
       addNode(ag, 'value_source', {
@@ -7480,7 +7510,14 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
       }),
     )
-    ag = connectPorts(setB.graph, andGate.nodeId, 'out', setB.nodeId, 'gate', values)
+    ag = connectPorts(
+      setB.graph,
+      andGate.nodeId,
+      'out',
+      setB.nodeId,
+      'gate',
+      values,
+    )
     ag = must(
       spawnConstantForPort(
         ag,
@@ -7508,13 +7545,11 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       JSON.stringify(automationFromRulesDraft(compiledAnd)),
     )
     page.takeAutomationRuns()
-    // Flip Flag from false -> true -> false (second write makes c1 false -> short-circuits c2!).
     writePageProperty(page, DOC, 'Flag', { type: 'boolean', value: true })
     writePageProperty(page, DOC, 'Flag', { type: 'boolean', value: false })
 
     const andTraces = readAutomationTraces(page)['auto-and']?.traces ?? []
     expect(andTraces).toHaveLength(2)
-    // Newest trace (`Flag == false`): reads `#Flag` (`n3`), evaluates `c1` and `andGate`, NEVER evaluating `c2` or its unread ref!
     const skippedTrace = andTraces[0]
     expect(skippedTrace.status).toBe('skipped')
     expect(skippedTrace.steps.map((s) => s.node_id)).toEqual([
@@ -7526,11 +7561,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(skippedTrace.steps[1]?.kind).toBe('read')
     expect(skippedTrace.steps.map((s) => s.node_id)).not.toContain(c2.nodeId)
   })
-
-  // FR-AUTO-299: `compileFlowWithMap` attaches `data.trace_plan` onto
-  // `map_list` / `filter_list` flow nodes, lossless `hydrateFlowGraph`
-  // round-trip stays semantically identical, and oversized graphs strip
-  // `trace_plan` first to preserve `MAX_FLOW_JSON_BYTES` (`256 KiB`).
   it('attaches verified data.trace_plan on Map/Filter List nodes, round-trips losslessly, and strips trace_plan if flow exceeds 256 KiB', () => {
     const DOC = '0190a000-0000-7000-8000-00000000f299'
     const P_TAGS = '0190a000-0000-7000-8000-00000000p291'
@@ -7634,7 +7664,14 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
       }),
     )
-    g = connectPorts(upper.graph, mapStart.id, 'item', upper.nodeId, 'input', values)
+    g = connectPorts(
+      upper.graph,
+      mapStart.id,
+      'item',
+      upper.nodeId,
+      'input',
+      values,
+    )
     g = connectPorts(g, upper.nodeId, 'out', mapEnd.id, 'result', values)
     const vOut = must(
       addNode(g, 'value_source', {
@@ -7642,7 +7679,14 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
       }),
     )
-    g = connectPorts(vOut.graph, mapStep.nodeId, 'out', vOut.nodeId, 'set', values)
+    g = connectPorts(
+      vOut.graph,
+      mapStep.nodeId,
+      'out',
+      vOut.nodeId,
+      'set',
+      values,
+    )
 
     const compiled = compileFlowToRules(g, values)
     const storedMapNode = compiled.flow?.nodes.find(
@@ -7652,18 +7696,11 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(
       (storedMapNode?.data?.trace_plan as Record<string, unknown>)?.mode,
     ).toBe('map_list')
-
-    // Lossless hydration preserves graph structure and recompiles identically.
     const hydrated = hydrateFlowGraph(compiled, values)
     const recompiled = compileFlowToRules(hydrated, values)
     expect(normalizeRulesSemantics(recompiled.rules)).toEqual(
       normalizeRulesSemantics(compiled.rules),
     )
-
-    // Oversized flow (> 256 KiB when `trace_plan` is included, <= 256 KiB
-    // without it) strips `trace_plan` cleanly rather than dropping `draft.flow`.
-    // Measure exact overhead per constant pad node so raw flow lands right
-    // below 256 KiB while raw + `trace_plan` exceeds 256 KiB.
     const padCount = 16
     const buildPadded = (charsPerNode: number): FlowGraph => {
       const label = 'x'.repeat(charsPerNode)
@@ -7685,7 +7722,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     }
     const probeCompiled = compileFlowToRules(buildPadded(10), values)
     const probeSize = JSON.stringify(probeCompiled.flow).length
-    const planSize = JSON.stringify(storedMapNode?.data?.trace_plan ?? {}).length
+    const planSize = JSON.stringify(
+      storedMapNode?.data?.trace_plan ?? {},
+    ).length
     const targetRawBytes = 256 * 1024 - Math.floor(planSize / 2)
     const perNodeChars =
       10 + Math.ceil((targetRawBytes - (probeSize - planSize)) / padCount)
@@ -7702,10 +7741,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     )
     expect(strippedMap?.data?.trace_plan).toBeUndefined()
   })
-
-  // FR-AUTO-300, FR-AUTO-301, FR-AUTO-302, FR-AUTO-304, FR-AUTO-305, FR-AUTO-306, FR-AUTO-308:
-  // Comments and Poll triggers, typed trigger payloads, append-only comments write gate,
-  // writable `Poll › Closed` gate, server-side `#Poll.deadline`, and shared payload branches.
   it('compiles, analyzes through WASM, and round-trips comments and poll automations', () => {
     const page = new WasmCrdtDocument()
     const DOC = '30000000-0000-4000-8000-000000000001'
@@ -7795,7 +7830,11 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       name: 'closed',
       block: POLL_ID,
       type: 'boolean',
-      source: { kind: 'poll_field', label: 'Ship today? › Closed', block: POLL_ID },
+      source: {
+        kind: 'poll_field',
+        label: 'Ship today? › Closed',
+        block: POLL_ID,
+      },
     }
     const pollQuestionHandle: AutomationHandle = {
       kind: 'property',
@@ -7922,8 +7961,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         ),
       ) as AutomationReport
     }
-
-    // 1. `#Comments.comment_added` -> Unpack `trigger.body` -> Set `#Summary` AND append reply to `#Comments`
     let cg = createEmptyFlowGraph('comments-flow', 'rules')
     cg.name = 'Auto Reply'
     cg = updateNode(cg, 'n1', (n) =>
@@ -7940,7 +7977,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           }
         : n,
     )
-    // Trigger exposes typed `payload` output port.
     expect(
       computeNodePorts(cg.nodes.n1, cg, values).some(
         (p) => p.side === 'out' && p.id === 'payload',
@@ -7953,15 +7989,14 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
       }),
     )
-    // Comments ref card is append-only: has `Add item` (`append`) port and NO `Set` (`set`) port!
     const commentsPorts = computeNodePorts(
       commentsRef.graph.nodes[commentsRef.nodeId],
       commentsRef.graph,
       values,
     )
-    expect(commentsPorts.some((p) => p.side === 'in' && p.id === 'append')).toBe(
-      true,
-    )
+    expect(
+      commentsPorts.some((p) => p.side === 'in' && p.id === 'append'),
+    ).toBe(true)
     expect(commentsPorts.some((p) => p.side === 'in' && p.id === 'set')).toBe(
       false,
     )
@@ -7972,13 +8007,22 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
       }),
     )
-    cg = connectPorts(msgLit.graph, 'n1', 'out', commentsRef.nodeId, 'gate', values)
-    cg = connectPorts(cg, msgLit.nodeId, 'out', commentsRef.nodeId, 'append', values)
-
-    // Regression (`FR-AUTO-307`, `FR-AUTO-308`): client diagnostics accept append-only `#Comments`
-    // reference write gates (must validate with `writeKind: 'append'`, never `'set'`), and bool
-    // splice menus expose BOTH append-only `#Comments` and settable `Poll › Closed` while hiding
-    // read-only `Poll › Question`.
+    cg = connectPorts(
+      msgLit.graph,
+      'n1',
+      'out',
+      commentsRef.nodeId,
+      'gate',
+      values,
+    )
+    cg = connectPorts(
+      cg,
+      msgLit.nodeId,
+      'out',
+      commentsRef.nodeId,
+      'append',
+      values,
+    )
     expect(graphProblems(cg, values)).toEqual([])
     const gateEdge = must(
       cg.edges.find(
@@ -8006,8 +8050,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         event: 'comment_added',
       },
     ])
-
-    // 2. `#Poll.deadline` OR `#Poll.closed` shared branch preserves `trigger` payload & closes poll (`Poll › Closed`)
     let pg = createEmptyFlowGraph('poll-deadline-flow', 'rules')
     pg.name = 'Poll Deadline Close'
     pg = updateNode(pg, 'n1', (n) =>
@@ -8033,17 +8075,17 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
       }),
     )
-    // `Poll › Closed` is settable (`Set` port, no `Add item` port).
     const closedPorts = computeNodePorts(
       closedRef.graph.nodes[closedRef.nodeId],
       closedRef.graph,
       values,
     )
-    expect(closedPorts.some((p) => p.side === 'in' && p.id === 'set')).toBe(true)
+    expect(closedPorts.some((p) => p.side === 'in' && p.id === 'set')).toBe(
+      true,
+    )
     expect(closedPorts.some((p) => p.side === 'in' && p.id === 'append')).toBe(
       false,
     )
-    // Read-only `Poll › Question` has NO `Set` or `Add item` ports.
     const questionRef = must(
       addNode(closedRef.graph, 'value_source', {
         ref: {
@@ -8068,8 +8110,22 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
       }),
     )
-    pg = connectPorts(trueLit.graph, 'n1', 'out', closedRef.nodeId, 'gate', values)
-    pg = connectPorts(pg, trueLit.nodeId, 'out', closedRef.nodeId, 'set', values)
+    pg = connectPorts(
+      trueLit.graph,
+      'n1',
+      'out',
+      closedRef.nodeId,
+      'gate',
+      values,
+    )
+    pg = connectPorts(
+      pg,
+      trueLit.nodeId,
+      'out',
+      closedRef.nodeId,
+      'set',
+      values,
+    )
     expect(graphProblems(pg, values)).toEqual([])
 
     const compiledPoll = compileFlowToRules(pg, values)
@@ -8085,10 +8141,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         event: 'deadline',
       },
     ])
-
-    // Shared branch merging `#Poll.deadline` OR `#Poll.closed` preserves `trigger` payload pill,
-    // allows wiring `n1:payload` downstream via `canConnectPorts` + `connectPorts`, passes client
-    // `graphProblems` with 0 errors, and analyzes cleanly through real WASM (`FR-AUTO-308`).
     const t2 = must(addNode(pg, 'trigger', { values }))
     let merged = updateNode(t2.graph, t2.nodeId, (n) =>
       n.kind === 'trigger'
@@ -8105,8 +8157,22 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         : n,
     )
     const orGate = must(addNode(merged, 'logic_gate', { gateOp: 'or', values }))
-    merged = connectPorts(orGate.graph, 'n1', 'out', orGate.nodeId, 'in:0', values)
-    merged = connectPorts(merged, t2.nodeId, 'out', orGate.nodeId, 'in:1', values)
+    merged = connectPorts(
+      orGate.graph,
+      'n1',
+      'out',
+      orGate.nodeId,
+      'in:0',
+      values,
+    )
+    merged = connectPorts(
+      merged,
+      t2.nodeId,
+      'out',
+      orGate.nodeId,
+      'in:1',
+      values,
+    )
     const unpack = must(
       addNode(merged, 'object_transform', {
         values,
@@ -8124,28 +8190,57 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           }
         : n,
     )
-    merged = connectPorts(merged, orGate.nodeId, 'out', unpack.nodeId, 'gate', values)
+    merged = connectPorts(
+      merged,
+      orGate.nodeId,
+      'out',
+      unpack.nodeId,
+      'gate',
+      values,
+    )
     expect(
-      canConnectPorts(merged, 'n1', 'payload', unpack.nodeId, 'source', values).ok,
+      canConnectPorts(merged, 'n1', 'payload', unpack.nodeId, 'source', values)
+        .ok,
     ).toBe(true)
-    merged = connectPorts(merged, 'n1', 'payload', unpack.nodeId, 'source', values)
+    merged = connectPorts(
+      merged,
+      'n1',
+      'payload',
+      unpack.nodeId,
+      'source',
+      values,
+    )
     const summaryRef = must(
       addNode(merged, 'value_source', {
-        ref: { kind: 'page_value', attrs: { doc: DOC, property: summaryPropId } },
+        ref: {
+          kind: 'page_value',
+          attrs: { doc: DOC, property: summaryPropId },
+        },
         values,
       }),
     )
-    merged = connectPorts(summaryRef.graph, unpack.nodeId, 'then', summaryRef.nodeId, 'gate', values)
-    merged = connectPorts(merged, unpack.nodeId, 'field_out:question', summaryRef.nodeId, 'set', values)
+    merged = connectPorts(
+      summaryRef.graph,
+      unpack.nodeId,
+      'then',
+      summaryRef.nodeId,
+      'gate',
+      values,
+    )
+    merged = connectPorts(
+      merged,
+      unpack.nodeId,
+      'field_out:question',
+      summaryRef.nodeId,
+      'set',
+      values,
+    )
     expect(graphProblems(merged, values)).toEqual([])
     const mergedCompiled = compileFlowToRules(merged, values)
     assertAllDraftXmlCanonical(mergedCompiled)
     expect(analyzeOnPage(mergedCompiled).problems).toEqual([])
     const sharedPills = availableDataPills(merged, orGate.nodeId, values)
     expect(sharedPills.some((p) => p.ref.kind === 'trigger_payload')).toBe(true)
-
-    // Wire-drop menu exposes BOTH `Add to #Comments: Feedback` and `Set #Poll: Ship today? › Closed`
-    // while excluding read-only `Poll › Question` (`FR-AUTO-308`).
     const boolDropTitles = droppableStepsForPort(
       cg,
       'n1',
@@ -8156,8 +8251,6 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(boolDropTitles).toContain('Add to #Comments: Feedback')
     expect(boolDropTitles).toContain('Set #Poll: Ship today? › Closed')
     expect(boolDropTitles.some((t) => t.includes('Question'))).toBe(false)
-
-    // In `formula` mode, append-only `#Comments` has only its single read `out` port and is NOT a write gate.
     const fg = createEmptyFlowGraph('formula-comments', 'formula')
     const fComments = must(
       addNode(fg, 'value_source', {
@@ -8179,32 +8272,52 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
       ),
     ).toBe(false)
-
-    // Strict `#Comments` append type compatibility matches Rust `rules/check.rs` (`FR-AUTO-300`):
-    // accepts `string`, `dict`, and `{ body, reply_to? }`, rejects `user`, `url`, and body-less `{ reply_to }`.
-    expect(isTypeCompatible({ type: 'string' }, COMMENT_APPEND_RECORD_TYPE)).toBe(true)
-    expect(isTypeCompatible({ type: 'dict' }, COMMENT_APPEND_RECORD_TYPE)).toBe(true)
+    expect(
+      isTypeCompatible({ type: 'string' }, COMMENT_APPEND_RECORD_TYPE),
+    ).toBe(true)
+    expect(isTypeCompatible({ type: 'dict' }, COMMENT_APPEND_RECORD_TYPE)).toBe(
+      true,
+    )
     expect(
       isTypeCompatible(
         { type: 'record', fields: { body: { type: 'string' } } },
         COMMENT_APPEND_RECORD_TYPE,
       ),
     ).toBe(true)
-    expect(isTypeCompatible({ type: 'user' }, COMMENT_APPEND_RECORD_TYPE)).toBe(false)
-    expect(isTypeCompatible({ type: 'url' }, COMMENT_APPEND_RECORD_TYPE)).toBe(false)
+    expect(isTypeCompatible({ type: 'user' }, COMMENT_APPEND_RECORD_TYPE)).toBe(
+      false,
+    )
+    expect(isTypeCompatible({ type: 'url' }, COMMENT_APPEND_RECORD_TYPE)).toBe(
+      false,
+    )
     expect(
       isTypeCompatible(
         { type: 'record', fields: { reply_to: { type: 'string' } } },
         COMMENT_APPEND_RECORD_TYPE,
       ),
     ).toBe(false)
-
-    // Poll status event payload shows `object` (distinct from live `#Poll` block record `poll`).
-    expect(compactTypeLabel(blockEventPayloadSchema('deadline').payload)).toBe('object')
-    expect(compactTypeLabel(blockEventPayloadSchema('closed').payload)).toBe('object')
-    expect(compactTypeLabel(pollHandle.fields ? { type: 'record', fields: { question: { type: 'string' }, closed: { type: 'boolean' }, multiple: { type: 'boolean' }, total_votes: { type: 'integer' }, options: { type: 'list', item: { type: 'any' } } } } : { type: 'any' })).toBe('poll')
-
-    // All 12 block event suffixes decompile losslessly.
+    expect(compactTypeLabel(blockEventPayloadSchema('deadline').payload)).toBe(
+      'object',
+    )
+    expect(compactTypeLabel(blockEventPayloadSchema('closed').payload)).toBe(
+      'object',
+    )
+    expect(
+      compactTypeLabel(
+        pollHandle.fields
+          ? {
+              type: 'record',
+              fields: {
+                question: { type: 'string' },
+                closed: { type: 'boolean' },
+                multiple: { type: 'boolean' },
+                total_votes: { type: 'integer' },
+                options: { type: 'list', item: { type: 'any' } },
+              },
+            }
+          : { type: 'any' },
+      ),
+    ).toBe('poll')
     for (const suffix of [
       'comment_added',
       'reply_added',
@@ -8220,7 +8333,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       'deadline',
     ] as const) {
       const block =
-        suffix.startsWith('vote') || suffix === 'closed' || suffix === 'deadline'
+        suffix.startsWith('vote') ||
+        suffix === 'closed' ||
+        suffix === 'deadline'
           ? POLL_ID
           : COMMENTS_ID
       const xml = compileHeaderToXml([

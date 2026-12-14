@@ -12,7 +12,6 @@ function owner(name: string, log: string[]) {
 }
 
 describe('undo timeline', () => {
-  // FR-SECTION-051
   it('undoes changes from different owners newest first', async () => {
     const log: string[] = []
     const timeline = createUndoTimeline()
@@ -29,8 +28,6 @@ describe('undo timeline', () => {
 
     expect(log).toEqual(['undo text', 'undo page', 'undo text'])
   })
-
-  // FR-SECTION-051
   it('keeps at least thirty steps', async () => {
     const log: string[] = []
     const timeline = createUndoTimeline()
@@ -43,8 +40,6 @@ describe('undo timeline', () => {
 
     expect(steps).toBe(30)
   })
-
-  // FR-SECTION-052
   it('redoes in the reverse order and drops redo after a new change', async () => {
     const log: string[] = []
     const timeline = createUndoTimeline()

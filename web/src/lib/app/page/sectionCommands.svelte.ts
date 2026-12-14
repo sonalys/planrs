@@ -21,7 +21,10 @@ import {
   checklistEntriesState,
 } from './checklistEntries.svelte'
 import { checklistPasteState, newChecklistBlock } from './checklistPaste'
-import { documentsState, touchSelectedDocument } from '@/lib/app/core/documents.svelte'
+import {
+  documentsState,
+  touchSelectedDocument,
+} from '@/lib/app/core/documents.svelte'
 import { openBlobPicker } from './blobPicker.svelte'
 import {
   addSectionAfter,
@@ -39,8 +42,6 @@ class SectionCommandsState {
   newSectionAfterKey = $state<PageSectionKey | null>(null)
   newSectionDraft = createDraft('')
   newSectionMenuIndex = $state(0)
-  // The block a slash command just inserted, while Ctrl+Z can still take the
-  // command back. Typing or choosing another command clears it.
   pendingSectionCommandUndo: (() => void) | null = null
   editorSectionCommands = $derived(SECTION_COMMANDS)
 }
@@ -75,8 +76,6 @@ async function insertBuiltInBlockAfter(
   }
   if (command.type === 'image' || command.type === 'file') return
   const made = builtInBlock(command.type)
-  // FR-SECTION-113, FR-TABLE-100: insert next to the anchor together with any
-  // initial child blocks (table column + row) in one atomic update.
   const saved = await insertPageSection(
     pageSectionIndex(afterKey) >= 0
       ? { after: afterKey }
@@ -101,11 +100,6 @@ async function pollUntilFocused(
   requestAnimationFrame(step)
 }
 
-/**
- * A new built-in opaque block, and what the page does once it is on the page:
- * a view opens its source picker, and other blocks take focus cleanly
- * (FR-SECTION-024, FR-CHECK-026, DR-0099).
- */
 function builtInBlock(
   type:
     | 'checklist'
@@ -129,7 +123,6 @@ function builtInBlock(
       settle: async () => {
         viewSourceState.viewDraftSection = sectionId
         await tick()
-        // Skip the extra click: open the source picker straight away.
         openViewSourceEditor(sectionId)
       },
     }
@@ -153,7 +146,8 @@ function builtInBlock(
             return true
           }
           if (!opened) {
-            const editBtn = host.querySelector<HTMLButtonElement>('.poll-icon-btn')
+            const editBtn =
+              host.querySelector<HTMLButtonElement>('.poll-icon-btn')
             if (editBtn) {
               opened = true
               editBtn.click()
@@ -168,8 +162,6 @@ function builtInBlock(
     return {
       block: { id: sectionId, type: 'map' },
       settle: async () => {
-        // FR-MAP-026: a newly inserted map block takes keyboard focus,
-        // matching `/canvas` (FR-CANVAS-002).
         await pollUntilFocused(() => {
           const surface = document.querySelector<HTMLElement>(
             `[data-page-section="${CSS.escape(sectionId)}"] .map-surface`,
@@ -246,8 +238,6 @@ function builtInBlock(
     return {
       block: { id: sectionId, type },
       settle: async () => {
-        // FR-CANVAS-002: a new canvas takes the focus, so its shortcuts
-        // work without a click and typing does not continue above it.
         let attempts = 180
         const focusSurface = () => {
           const surface = document.querySelector<HTMLElement>(
@@ -266,17 +256,11 @@ function builtInBlock(
     }
   }
   if (type === 'table') {
-    // FR-TABLE-100: a new table inserts the `table` block, its initial `Name`
-    // string column, and its initial empty plain `row` block in one atomic
-    // page update and one history step.
     const { columnId, rowId, inside } = newTableBlocks(sectionId)
     return {
       block: { id: sectionId, type },
       inside,
       settle: async () => {
-        // FR-SECTION-024: a new table takes the caret, so typing does not
-        // continue in the text above it. The cell mounts a moment after
-        // the section.
         let attempts = 180
         const focusFirstCell = () => {
           if (focusTableCell(rowId, columnId, sectionId)) return
@@ -289,13 +273,8 @@ function builtInBlock(
     }
   }
   return {
-    // FR-CHECK-054: every new checklist block gets an empty list of its own.
     block: newChecklistBlock(sectionId),
     settle: async () => {
-      // FR-CHECK-026, FR-SECTION-127: an empty checklist has no row to type
-      // in, so wait until the checklist widget mounts (matching table and
-      // canvas), open its first draft entry, and focus its label editor so
-      // typing immediately enters the first item.
       let attempts = 180
       let opened = false
       const settleChecklist = () => {
@@ -326,10 +305,6 @@ function builtInBlock(
   }
 }
 
-/**
- * FR-IMAGE-001, FR-FILE-001: open the uploaded-blob picker portal so the
- * member can choose a previous upload or upload new files after `afterKey`.
- */
 function openBlobPickerAfter(
   mode: 'image' | 'file',
   afterKey: PageSectionKey,
@@ -352,10 +327,6 @@ export function chooseNewSectionCommand(commandId: SectionCommandId): void {
   void insertBuiltInBlockAfter(commandId, afterKey)
 }
 
-/**
- * Runs a slash command typed directly inside a text section. The editor has
- * already removed the `/query` text before calling this.
- */
 export function applyTextSectionCommand(
   sectionId: PageSectionKey,
   commandId: SectionCommandId,
@@ -371,22 +342,14 @@ export function applyTextSectionCommand(
   const command = SECTION_COMMANDS.find((entry) => entry.command === commandId)
   if (!command || command.type === 'text' || command.type === 'format') return
   if (command.type === 'image') {
-    // FR-IMAGE-001: open the image picker portal; the chosen or newly uploaded
-    // images go where the command was typed, and cancelling adds nothing.
     openBlobPicker('image', sectionId, isRichTextEmpty(html), insert ?? null)
     return
   }
   if (command.type === 'file') {
-    // FR-FILE-001: open the file picker portal; the chosen or newly uploaded
-    // files go where the command was typed, and cancelling adds nothing.
     openBlobPicker('file', sectionId, isRichTextEmpty(html), insert ?? null)
     return
   }
   if (insert) {
-    // FR-SECTION-075: the block goes where the command was typed, dividing
-    // the text around it, as one step of the page editor's history. Undo
-    // and redo are the editor's own, so nothing is handed back to take the
-    // command back with.
     const made = builtInBlock(command.type)
     const source = findPageSection(sectionId)
     const placed = insert([made.block], isRichTextEmpty(html), made.inside)
@@ -406,16 +369,10 @@ export function applyTextSectionCommand(
   let undone = false
   let settled = false
   let restoring = false
-
-  // Take the command back: drop the section it inserted and reinstate any
-  // section it replaced (the view command swaps a checklist out).
   const restore = async (): Promise<void> => {
     if (restoring) return
     restoring = true
     try {
-      // Reinstate replaced or removed sections first. Removing a created
-      // section while it is the page's only section would otherwise insert
-      // an extra empty text section.
       for (const [index, section] of before.entries()) {
         if (findPageSection(section.id)) continue
         await insertPageSection(
@@ -440,8 +397,6 @@ export function applyTextSectionCommand(
       .filter((section) => !beforeIds.has(section.id))
       .map((section) => section.id)
     if (createdIds.length === 0 || !isRichTextEmpty(html)) return
-    // The source text held only the command; drop it so the page does not
-    // keep an empty text block above the inserted section.
     const source = findPageSection(sectionId)
     if (source?.type === 'text') await removeSection(source)
   })()
@@ -450,7 +405,6 @@ export function applyTextSectionCommand(
     if (sectionCommandsState.pendingSectionCommandUndo === undo) {
       sectionCommandsState.pendingSectionCommandUndo = null
     }
-    // Never take a command back on a page the user has since left.
     if ((documentsState.selectedDocument?.id ?? null) !== pageId) return
     undone = true
     if (settled) void restore()

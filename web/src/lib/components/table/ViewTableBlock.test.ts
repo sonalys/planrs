@@ -5,12 +5,6 @@ import ViewTableBlockHarness from '@/test/ViewTableBlockHarness.svelte'
 import { newColumnId, newRowId } from '@/lib/models/ids'
 import type { TableSectionConfig } from '@/lib/models/types'
 
-/*
- * Requirements: a view can source another page's table and renders it read-only
- * with the same TanStack model and formatting, including the source title
- * editor and rows.
- */
-
 function config(): TableSectionConfig {
   const columnId = newColumnId()
   return {

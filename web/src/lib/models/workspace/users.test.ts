@@ -85,8 +85,6 @@ describe('replaceDirectoryUser', () => {
 
     expect(updated).toEqual(users)
   })
-
-  // FR-PROFILE-060
   it('keeps the name and picture, and only the directory fields', () => {
     const users = [
       {
@@ -113,8 +111,6 @@ describe('replaceDirectoryUser', () => {
     ])
   })
 })
-
-// FR-PROFILE-060, FR-PROFILE-061
 describe('memberDisplayName', () => {
   it('shows the first and last name when the account has either', () => {
     expect(
@@ -139,8 +135,6 @@ describe('memberDisplayName', () => {
     ).toBe('ada')
     expect(memberDisplayName({})).toBe('')
   })
-
-  // FR-PROFILE-062
   it('tells whether the username shows beside a full name', () => {
     expect(hasFullName({ username: 'ada', first_name: 'Ada' })).toBe(true)
     expect(hasFullName({ username: 'ada' })).toBe(false)
@@ -154,8 +148,6 @@ describe('memberDisplayName', () => {
     expect(userInitial({ username: ' ' })).toBe('?')
   })
 })
-
-// FR-PROFILE-060
 describe('memberMatchesQuery', () => {
   const ada = { username: 'ada_l', first_name: 'Ada', last_name: 'Lovelace' }
 
@@ -188,41 +180,54 @@ describe('memberMatchesQuery', () => {
     expect(memberMatchesQuery({}, 'ada')).toBe(false)
   })
 })
-
-// FR-PROFILE-060, FR-AUTO-109
 describe('userMentionOptions', () => {
-  const ada = { ...directoryEntry(ALICE, 'ada_l'), first_name: 'Ada', last_name: 'Lovelace' }
+  const ada = {
+    ...directoryEntry(ALICE, 'ada_l'),
+    first_name: 'Ada',
+    last_name: 'Lovelace',
+  }
   const grace = directoryEntry(BOB, 'grace')
   const people = Array.from({ length: 10 }, (_, index) =>
-    directoryEntry(`0190a000-0000-7000-8000-0000000001${String(index).padStart(2, '0')}`, `person${index}`),
+    directoryEntry(
+      `0190a000-0000-7000-8000-0000000001${String(index).padStart(2, '0')}`,
+      `person${index}`,
+    ),
   )
 
   it('finds users by username, shown name, or id, at most 8', () => {
     expect(userMentionOptions([ada, grace], 'love', null)).toEqual([ada])
-    expect(userMentionOptions([ada, grace], '000000000002', null)).toEqual([grace])
+    expect(userMentionOptions([ada, grace], '000000000002', null)).toEqual([
+      grace,
+    ])
     expect(userMentionOptions(people, '', null)).toHaveLength(8)
   })
 
   it('puts the signed-in user first for “me”', () => {
-    expect(userMentionOptions([ada, grace], 'me', grace).map((user) => user.id)).toEqual([
-      grace.id,
-    ])
+    expect(
+      userMentionOptions([ada, grace], 'me', grace).map((user) => user.id),
+    ).toEqual([grace.id])
     expect(userMentionOptions([ada, grace], 'me', null)).toEqual([])
   })
 
   it('puts the writer first whenever they match, when asked', () => {
     expect(userMentionOptions([ada, grace], '', grace)).toEqual([ada, grace])
-    expect(userMentionOptions([ada, grace], '', grace, { writerFirst: true })).toEqual([grace, ada])
-    expect(userMentionOptions([ada, grace], 'ada', grace, { writerFirst: true })).toEqual([ada])
+    expect(
+      userMentionOptions([ada, grace], '', grace, { writerFirst: true }),
+    ).toEqual([grace, ada])
+    expect(
+      userMentionOptions([ada, grace], 'ada', grace, { writerFirst: true }),
+    ).toEqual([ada])
   })
 
   it('searches names only when asked', () => {
-    expect(userMentionOptions([ada, grace], '000000000002', null, { ids: false })).toEqual([])
-    expect(userMentionOptions([ada, grace], 'gra', null, { ids: false })).toEqual([grace])
+    expect(
+      userMentionOptions([ada, grace], '000000000002', null, { ids: false }),
+    ).toEqual([])
+    expect(
+      userMentionOptions([ada, grace], 'gra', null, { ids: false }),
+    ).toEqual([grace])
   })
 })
-
-// FR-PROFILE-060, FR-PROFILE-062
 describe('memberSearchOption', () => {
   it('titles a member by full name with the username and groups beside it', () => {
     expect(
@@ -260,8 +265,6 @@ describe('memberSearchOption', () => {
     )
   })
 })
-
-// FR-PROFILE-061, FR-PRESENCE-018
 describe('safeAvatarUrl', () => {
   it('keeps only absolute http and https URLs', () => {
     expect(safeAvatarUrl('https://id.example/a.png')).toBe(
@@ -278,8 +281,6 @@ describe('safeAvatarUrl', () => {
     expect(safeAvatarUrl(42)).toBeNull()
   })
 })
-
-// FR-PROFILE-010, FR-PROFILE-011
 describe('isOwnProfile', () => {
   it('is true only for the signed-in user profile', () => {
     expect(isOwnProfile(userId(ALICE), userId(ALICE))).toBe(true)
@@ -292,8 +293,6 @@ describe('isOwnProfile', () => {
     expect(isOwnProfile(userId(ALICE), null)).toBe(false)
   })
 })
-
-// FR-PROFILE-060
 describe('activityName', () => {
   it('prefers the directory shown name and falls back to username or short id', () => {
     const directory: UserDirectoryEntry[] = [
@@ -304,42 +303,35 @@ describe('activityName', () => {
       },
     ]
     expect(activityName(null, directory)).toBe('Unknown')
-    expect(
-      activityName({ id: '*' as UserId, username: null }, directory),
-    ).toBe('Guest')
+    expect(activityName({ id: '*' as UserId, username: null }, directory)).toBe(
+      'Guest',
+    )
     expect(
       activityName({ id: userId(ALICE), username: 'ada_l' }, directory),
     ).toBe('Ada Lovelace')
-    expect(activityName({ id: userId(BOB), username: ' bob ' }, directory)).toBe(
-      'bob',
-    )
+    expect(
+      activityName({ id: userId(BOB), username: ' bob ' }, directory),
+    ).toBe('bob')
     expect(activityName({ id: userId(BOB), username: ' ' }, directory)).toBe(
       `User ${BOB.slice(0, 6)}`,
     )
   })
 })
 
-/*
- * Requirements: clicking a username in the sidebar, page byline, `@` mentions,
- * presence list, share/user settings, or a `user` property opens that member's
- * profile at `#/u/<user-id>`. The profile loads two paginated lists in
- * parallel: **Recent activity** (documents they edited, newest touch, update
- * count) and **Created** (pages whose first update they authored). Both only
- * include pages that appear in the workspace index, respect the viewer's
- * access relations, and load 20 rows at a time. Your own profile carries the
- * account section (change own username, updating the sidebar, session, and
- * awareness identity, and change own password); see `UserProfile.spec.md`
- * (`FR-PROFILE`). Settings exposes Users (admins only: list/add users, choose
- * roles, edit usernames, reset passwords, remove users). Removal is soft; you
- * cannot remove yourself,
- * change your own role, remove the last user, or demote/remove the last admin.
- * The workspace `users` query resolves mentions and `user` values without
- * exposing roles or password data.
- */
 describe('member profiles and settings', () => {
-  it.todo('opens a profile from every username surface and routes to #/u/<user-id>')
-  it.todo('loads recent activity and created pages in parallel, 20 rows at a time')
-  it.todo('skips documents outside the workspace index and the viewer access set')
-  it.todo('updates the sidebar, session, and awareness identity after a self rename')
-  it.todo('hides the Users tab from members and blocks removing yourself or the last admin')
+  it.todo(
+    'opens a profile from every username surface and routes to #/u/<user-id>',
+  )
+  it.todo(
+    'loads recent activity and created pages in parallel, 20 rows at a time',
+  )
+  it.todo(
+    'skips documents outside the workspace index and the viewer access set',
+  )
+  it.todo(
+    'updates the sidebar, session, and awareness identity after a self rename',
+  )
+  it.todo(
+    'hides the Users tab from members and blocks removing yourself or the last admin',
+  )
 })

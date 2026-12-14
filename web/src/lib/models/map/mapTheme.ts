@@ -1,10 +1,3 @@
-/**
- * Theme-driven MapLibre vector basemap & layer palette helpers (`FR-THEME-034`,
- * `FR-MAP-040`). Reads allowlisted `--map-*` custom properties from `.map-card`
- * and applies semantic OpenMapTiles paint overrides cleanly with snapshot
- * restore when theme overrides are removed.
- */
-
 const MAP_BASEMAP_STYLES = [
   'bright',
   'liberty',
@@ -63,8 +56,6 @@ export interface MapLibreStyleTarget {
   setPaintProperty?: (
     layerId: string,
     name: MapThemePaintProperty,
-    // MapLibre overloads accept specific color expression types; `never` in
-    // parameter position lets `MapLibreMap.setPaintProperty` match cleanly.
     value: string & never,
   ) => unknown
 }
@@ -86,14 +77,6 @@ const EMPTY_MAP_PALETTE: MapThemePalette = {
   label: null,
 }
 
-/**
- * High-contrast vector palettes harmonized with the built-in Default Light
- * (`#f5f5f2`/`#ffffff`/`#37352f`) and Default Dark (`#171717`/`#252525`/`#e9e9e7`)
- * themes (`FR-MAP-012`, `FR-MAP-040`). Applied whenever `--map-style` is unset
- * so Default themes match the page chrome while explicit `--map-style` picks
- * (e.g. `liberty`, `bright`, `fiord`) keep their native style unless color
- * tokens are also set.
- */
 const DEFAULT_LIGHT_MAP_PALETTE: MapThemePalette = {
   bg: '#f3f2ed',
   water: '#a4cce6',
@@ -112,7 +95,8 @@ const DEFAULT_DARK_MAP_PALETTE: MapThemePalette = {
   label: '#ecece8',
 }
 
-const MAPLIBRE_HEX_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i
+const MAPLIBRE_HEX_RE =
+  /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i
 const MAPLIBRE_FUNC_RE =
   /^(?:rgba?|hsla?|oklch|oklab)\([^()]*\)$|^color\(\s*display-p3\b[^()]*\)$/i
 const CSS_NAMED_COLOR_RE = /^[a-z]+$/i
@@ -153,12 +137,6 @@ function splitLightDark(value: string): [string, string] | null {
   return null
 }
 
-/**
- * Normalizes any valid CSS Color token value (including `var(...)`,
- * `light-dark(...)`, `color-mix(...)`, `lab(...)`/`lch(...)`, and
- * `currentColor`) into a MapLibre-parseable literal color so `setPaintProperty`
- * never emits async style validation errors.
- */
 function normalizeMapColor(
   raw: string | null,
   element: Element | null,
@@ -170,10 +148,7 @@ function normalizeMapColor(
   if (trimmed === '') return null
   if (isMapLibreNativeColor(trimmed)) return trimmed
 
-  if (
-    element?.ownerDocument &&
-    typeof getComputedStyle === 'function'
-  ) {
+  if (element?.ownerDocument && typeof getComputedStyle === 'function') {
     const probe = element.ownerDocument.createElement('span')
     probe.setAttribute('aria-hidden', 'true')
     probe.style.display = 'none'
@@ -283,18 +258,14 @@ function setOrRestorePaint(
     }
     try {
       map.setPaintProperty(layer.id, prop, nextValue as never)
-    } catch {
-      // Ignore layers whose expression or type rejects simple color overrides.
-    }
+    } catch {}
     return
   }
 
   if (saved && Object.hasOwn(saved, prop)) {
     try {
       map.setPaintProperty(layer.id, prop, saved[prop] as never)
-    } catch {
-      // Ignore restore errors on removed/reloaded layers.
-    }
+    } catch {}
     delete saved[prop]
     if (Object.keys(saved).length === 0) {
       originals.delete(layer.id)
@@ -302,11 +273,6 @@ function setOrRestorePaint(
   }
 }
 
-/**
- * Applies semantic theme palette overrides onto the active OpenMapTiles style
- * layers without reloading tiles, snapshotting original paint properties so
- * clearing overrides restores the underlying basemap cleanly.
- */
 export function applyMapThemeToStyle(
   map: MapLibreStyleTarget,
   palette: MapThemePalette,

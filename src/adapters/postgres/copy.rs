@@ -1,38 +1,17 @@
-//! Rows for `COPY … FROM STDIN WITH (FORMAT binary)`.
-//!
-//! The binary format is used instead of text or CSV because it has nothing to
-//! escape: every field is a length followed by the value in the encoding the
-//! wire protocol already uses for bind parameters, so CRDT bytes, JSON, and
-//! text travel unchanged whatever they contain.
-//!
-//! Layout, from the PostgreSQL manual ("COPY", "Binary Format"): an 11-byte
-//! signature, a 32-bit flags field, a 32-bit header extension length, then one
-//! tuple per row (a 16-bit field count, and per field a 32-bit byte length, or
-//! -1 for NULL, followed by that many bytes), then a 16-bit -1. Integers are
-//! in network byte order.
-
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
 const SIGNATURE: &[u8; 11] = b"PGCOPY\n\xff\r\n\0";
-/// `timestamptz` counts microseconds from 2000-01-01T00:00:00Z.
 const POSTGRES_EPOCH_UNIX_SECONDS: i64 = 946_684_800;
-/// The only version of the `jsonb` binary encoding; the JSON text follows.
 const JSONB_VERSION: u8 = 1;
-
-/// A row or field that does not fit the `COPY` it is written to.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub(super) struct CopyError(String);
-
-/// The rows of one binary `COPY`, all with the same number of columns. Fields
-/// are appended in column order after `row`.
 pub(super) struct BinaryCopy {
     data: Vec<u8>,
     columns: i16,
     rows: u64,
-    /// Fields the current row still needs.
     missing: i16,
 }
 
@@ -40,7 +19,6 @@ impl BinaryCopy {
     pub(super) fn new(columns: i16) -> Self {
         let mut data = Vec::with_capacity(SIGNATURE.len() + 8);
         data.extend_from_slice(SIGNATURE);
-        // No flags (the table has no OIDs) and no header extension.
         data.extend_from_slice(&0_i32.to_be_bytes());
         data.extend_from_slice(&0_i32.to_be_bytes());
         Self {
@@ -54,9 +32,6 @@ impl BinaryCopy {
     pub(super) fn rows(&self) -> u64 {
         self.rows
     }
-
-    /// Starts a row. The previous one must have all its fields: a short row
-    /// would make the server read the next row's bytes as this one's.
     pub(super) fn row(&mut self) -> Result<&mut Self, CopyError> {
         self.complete()?;
         self.data.extend_from_slice(&self.columns.to_be_bytes());
@@ -84,8 +59,6 @@ impl BinaryCopy {
     }
 
     pub(super) fn timestamptz(&mut self, value: DateTime<Utc>) -> Result<&mut Self, CopyError> {
-        // Every `DateTime` is within 2^63 microseconds of the epoch, so this
-        // cannot overflow.
         let seconds = value.timestamp() - POSTGRES_EPOCH_UNIX_SECONDS;
         self.int8(seconds * 1_000_000 + i64::from(value.timestamp_subsec_micros()))
     }
@@ -100,7 +73,6 @@ impl BinaryCopy {
 
     pub(super) fn jsonb(&mut self, value: &Value) -> Result<&mut Self, CopyError> {
         self.claim()?;
-        // The length is known only once the JSON is written.
         let length_at = self.data.len();
         self.data.extend_from_slice(&[0; 4]);
         self.data.push(JSONB_VERSION);
@@ -110,8 +82,6 @@ impl BinaryCopy {
         self.data[length_at..length_at + 4].copy_from_slice(&length.to_be_bytes());
         Ok(self)
     }
-
-    /// The complete `COPY` data: header, rows, and trailer.
     pub(super) fn finish(mut self) -> Result<Vec<u8>, CopyError> {
         self.complete()?;
         self.data.extend_from_slice(&(-1_i16).to_be_bytes());
@@ -153,9 +123,6 @@ fn field_length(bytes: usize) -> Result<i32, CopyError> {
     i32::try_from(bytes)
         .map_err(|_| CopyError(format!("A COPY field of {bytes} bytes is too large")))
 }
-
-/// Reads `COPY` data back into rows of optional field values, checking the
-/// framing on the way.
 #[cfg(test)]
 pub(super) fn decode(data: &[u8]) -> Vec<Vec<Option<Vec<u8>>>> {
     fn take<'a>(rest: &mut &'a [u8], count: usize) -> &'a [u8] {
@@ -176,7 +143,6 @@ pub(super) fn decode(data: &[u8]) -> Vec<Vec<Option<Vec<u8>>>> {
         let mut row = Vec::new();
         for _ in 0..fields {
             let length = i32::from_be_bytes(take(&mut rest, 4).try_into().unwrap());
-            // A negative length is NULL.
             row.push(
                 usize::try_from(length)
                     .ok()
@@ -199,9 +165,6 @@ mod tests {
 
     const HEADER: &[u8] = b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0";
     const TRAILER: &[u8] = &[0xff, 0xff];
-
-    /// What sqlx sends for `value` as a bind parameter, which PostgreSQL
-    /// reads with the same receive function as a binary `COPY` field.
     fn bind_encoding<'q>(value: impl Encode<'q, Postgres>) -> Vec<u8> {
         let mut buffer = PgArgumentBuffer::default();
         let _ = value.encode(&mut buffer).unwrap();
@@ -253,7 +216,6 @@ mod tests {
         assert_eq!(copy.rows(), 2);
 
         let mut expected = HEADER.to_vec();
-        // First tuple: four fields.
         expected.extend_from_slice(&[0, 4]);
         expected.extend_from_slice(&[0, 0, 0, 16]);
         expected.extend_from_slice(&[
@@ -263,7 +225,6 @@ mod tests {
         expected.extend_from_slice(&[0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 1, 2]);
         expected.extend_from_slice(&[0, 0, 0, 1, 1]);
         expected.extend_from_slice(&[0xff, 0xff, 0xff, 0xff]);
-        // Second tuple.
         expected.extend_from_slice(&[0, 4]);
         expected.extend_from_slice(&[0xff, 0xff, 0xff, 0xff]);
         expected.extend_from_slice(&[0, 0, 0, 8, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
@@ -333,7 +294,6 @@ mod tests {
         assert_eq!(micros(epoch), 0);
         assert_eq!(micros(epoch + chrono::Duration::microseconds(1)), 1);
         assert_eq!(micros(epoch - chrono::Duration::microseconds(1)), -1);
-        // 9830 days after the epoch, at 12:34:56.789012.
         assert_eq!(
             micros(
                 Utc.with_ymd_and_hms(2026, 11, 30, 12, 34, 56).unwrap()
@@ -341,7 +301,6 @@ mod tests {
             ),
             (9830 * 86_400 + 12 * 3600 + 34 * 60 + 56) * 1_000_000 + 789_012
         );
-        // Finer than PostgreSQL stores: the microsecond it falls in.
         assert_eq!(micros(epoch + chrono::Duration::nanoseconds(1_999)), 1);
         assert_eq!(micros(epoch - chrono::Duration::nanoseconds(1)), -1);
         for extreme in [DateTime::<Utc>::MIN_UTC, DateTime::<Utc>::MAX_UTC] {
@@ -359,13 +318,11 @@ mod tests {
         let field = one_field(|copy| copy.jsonb(&value));
         assert_eq!(field[0], 1);
         assert_eq!(serde_json::from_slice::<Value>(&field[1..]).unwrap(), value);
-        // JSON escapes control characters itself; the field has no raw ones.
         assert!(!field.contains(&b'\n'));
     }
 
     #[test]
     fn fields_keep_their_boundaries_whatever_they_contain() {
-        // Values that look like framing: a NULL length, a trailer, a header.
         let awkward: [&[u8]; 5] = [
             &[0xff, 0xff, 0xff, 0xff],
             &[0xff, 0xff],

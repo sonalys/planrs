@@ -11,10 +11,7 @@ import {
   propertyInputValue,
   urlPropertyLink,
 } from '@/lib/models/page/properties'
-import type {
-  TableColumnConfig,
-  TableSectionConfig,
-} from '@/lib/models/types'
+import type { TableColumnConfig, TableSectionConfig } from '@/lib/models/types'
 import { focusBlockEnd, focusTableCell } from '@/lib/navigation/focusNavigation'
 import { CellEditSaves } from '@/lib/table/cellEditSaves.svelte'
 import {
@@ -79,9 +76,6 @@ class TableCellsState {
     rowRef: TableRowKey
     columnId: ColumnId
   } | null>(null)
-  // The field whose draft the shared value editor refused to save, with the
-  // refused text. While the field still holds that text the cell editor stays
-  // open, so the reason stays in front of the writer.
   tableCellInvalidDraft: { field: HTMLElement; raw: string } | null = null
   tableCellClipboardSnapshot: {
     text: string
@@ -94,19 +88,12 @@ class TableCellsState {
 export const tableCellsState = new TableCellsState()
 
 let tableCellPointerTarget: HTMLElement | null = null
-
-// FR-TABLE-047: an open editor builds on its own latest value while rapid
-// edits serialize in order.
 export const tableCellSaves = new CellEditSaves()
 
 let tableCellPointerType: string | null = null
 
 export const tableFeatureSet = tableFeatures({})
 
-/**
- * Accessible label for a table row's reorder handle: the display text of its
- * first column's cell, or `'Row'` when empty.
- */
 export function tableRowLabel(
   rowRef: TableRowKey,
   config: TableSectionConfig = tableDataState.tableConfig,
@@ -139,7 +126,6 @@ export function tableCellEditorValue(
   config: TableSectionConfig = tableDataState.tableConfig,
 ): unknown {
   const value = tableCellValueFrom(config, rowRef, column)
-  // FR-TABLE-029, FR-TABLE-094: the column's current type decides the editor.
   return tableCellValueForColumn(value, column.type).value
 }
 
@@ -151,11 +137,6 @@ export function tableCellCanWrite(
   return table !== null && !table.source.view
 }
 
-/**
- * FR-TABLE-006, FR-TABLE-108: a non-reference cell is never redacted apart
- * from its page; only a `reference`-typed cell whose target page is unreadable
- * or not available offline hides its resolved title from copy/selection.
- */
 export function tableCellRedactedValue(value: unknown): boolean {
   const target = tableCellReferenceTarget(value)
   if (target === null) return false
@@ -183,8 +164,6 @@ export function startTableCellEdit(
   const stored = tableCellValueFrom(config, rowRef, column)
   const read = tableCellValueForColumn(stored, column.type)
   const current = propertyEntry(read.value)
-  // FR-TABLE-019, FR-TABLE-030: activating a readable boolean cell toggles it
-  // in place without opening a second checkbox editor.
   if (current.type === 'boolean' && !read.mismatch) {
     saveTableCell(
       rowRef,
@@ -201,7 +180,6 @@ export function startTableCellEdit(
   }
 }
 
-/** Editing state belongs to one table; switching tables closes it. */
 export function activateTableSection(sectionId: string): void {
   if (tableDataState.tableSection?.id === sectionId) return
   finishTableCellEdit()
@@ -239,12 +217,6 @@ export function tableCellDraftInvalid(): boolean {
   return false
 }
 
-/**
- * Save the open cell editor's draft before focus moves on. Leaving the field
- * is what saves it, through the shared value editor. Returns false when the
- * draft could not be saved; focus then goes back to the field, next to the
- * reason, instead of moving away from a value that would be lost.
- */
 function commitTableCellEditor(): boolean {
   const field = document.activeElement
   if (!(field instanceof HTMLElement) || !field.closest('.table-cell-editor')) {
@@ -263,8 +235,6 @@ export function handleTableCellEditorKeydown(
   sectionId?: string,
 ): void {
   if (event.key === 'Escape') {
-    // The field has already put the stored value back, so closing saves
-    // nothing.
     event.preventDefault()
     finishTableCellEdit(true)
     return
@@ -272,10 +242,6 @@ export function handleTableCellEditorKeydown(
   if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) {
     return
   }
-  // An editor can hold several controls (list items, dictionary entries, a
-  // date picker). Tab walks those first and moves to the next cell only from
-  // the editor's edge — except inside a `list` (`Tags`) editor, where Tab /
-  // Shift+Tab advances directly to the adjacent cell (FR-TABLE-098).
   const editor = event.currentTarget
   if (editor instanceof HTMLElement) {
     const active = document.activeElement
@@ -304,8 +270,6 @@ export function handleTableCellEditorKeydown(
     column.id,
     event.shiftKey ? -1 : 1,
   )
-  // Past the first or last cell Tab keeps its normal meaning, so the table
-  // is never a keyboard trap.
   if (!next) return
   event.preventDefault()
   if (!commitTableCellEditor()) return
@@ -339,22 +303,12 @@ function moveTableCellFocus(
     ? blockTableConfig(targetSectionId)
     : tableDataState.tableConfig
   const next = adjacentTableCell(config, rowRef, column.id, direction)
-  const scrollDirection =
-    direction === 'up' ? -1 : direction === 'down' ? 1 : 0
+  const scrollDirection = direction === 'up' ? -1 : direction === 'down' ? 1 : 0
   if (next) {
-    // The same table can also be shown by a view elsewhere on the page; stay
-    // in the table the key was pressed in.
-    focusTableCell(
-      next.rowRef,
-      next.columnId,
-      targetSectionId,
-      scrollDirection,
-    )
+    focusTableCell(next.rowRef, next.columnId, targetSectionId, scrollDirection)
     return
   }
   if (direction === 'up') {
-    // FR-TABLE-088: above the first row is the column's header, for a writer;
-    // a reader's header is no control, so the key leaves the block.
     if (
       accessState.pageCanWrite &&
       focusTableColumnHeader(column.id, targetSectionId, -1)
@@ -369,8 +323,6 @@ function moveTableCellFocus(
       if (targetSectionId) focusAdjacentPageSection(targetSectionId, 1)
       return
     }
-    // FR-SECTION-029: arrows never add a row or a block. Past the last row
-    // the caret moves to the next block, or stops after the table.
     if (targetSectionId && !focusAdjacentPageSection(targetSectionId, 1)) {
       focusBlockEnd(targetSectionId, 1)
     }
@@ -418,7 +370,6 @@ export function handleTableCellClickCapture(
   editing: boolean,
   sectionId?: string,
 ): void {
-  // Keyboard activation and modified clicks still follow the reference link.
   if (event.detail === 0) return
   if (event.ctrlKey || event.metaKey || event.shiftKey) return
   if (editing) return
@@ -427,15 +378,10 @@ export function handleTableCellClickCapture(
   tableCellPointerType = null
   const target = event.target as HTMLElement | null
   if (!target?.closest('a')) return
-  // Touch has no modifier key for "follow the link", so let the tap open the
-  // reference instead of starting cell selection.
   if (pointerType === 'touch' || pointerType === 'pen') return
   const cell = event.currentTarget as HTMLElement
   const firstClick = tableCellPointerTarget === cell
   tableCellPointerTarget = null
-  // FR-TABLE-010: first click on a link focuses the cell; clicking the link
-  // again while the cell already holds focus follows the link. Clicking the
-  // cell padding or pressing Enter / Space / F2 still enters inline edit.
   if (!firstClick) return
   event.preventDefault()
   event.stopPropagation()
@@ -486,7 +432,6 @@ export function handleTableCellKeydown(
       event.key === 'y' ||
       event.key === 'Y'
     ) {
-      // FR-TABLE-093: Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z / Ctrl+Y invoke page undo/redo.
       handlePageHistoryShortcut(event)
     }
     return
@@ -635,8 +580,6 @@ async function pasteTableCellValue(
     showError(`That value is not compatible with the ${column.name} column.`)
     return
   }
-  // FR-PROP-070: the readers of the table's page can see a pasted preview's
-  // thumbnail image.
   const pageId = routingState.selectedId
   const image = linkImageBlob(urlPropertyLink(next))
   if (image && pageId) void shareLinkImagesWith([image], pageId)
@@ -662,11 +605,6 @@ async function cutTableCellValue(
   if (copied) clearTableCellValue(rowRef, column, sectionId)
 }
 
-/**
- * FR-TABLE-100, FR-TABLE-103, FR-PROP-068: store a cell value directly in the
- * plain `row` block's field on the open page, and request a link preview on
- * the page document when a new URL is entered.
- */
 export function saveTableCell(
   rowRef: TableRowKey,
   column: TableColumnConfig,
@@ -689,7 +627,8 @@ export function saveTableCell(
       href,
       pageId,
       linkPreviewKey(pageId, tableCellKey(rowRef, column.id)),
-      (apply) => updateTableCellField(targetSectionId, rowRef, column.id, apply),
+      (apply) =>
+        updateTableCellField(targetSectionId, rowRef, column.id, apply),
     )
   }
 }

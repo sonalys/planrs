@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { onDestroy, tick, untrack } from 'svelte'
-  import { blobUrl } from '@/lib/api/client'
+  import { onDestroy, tick, untrack } from "svelte";
+  import { blobUrl } from "@/lib/api/client";
   import {
     canvasLinkAddress,
     canvasLinkAwaitingPreview,
@@ -8,158 +8,124 @@
     requestCanvasLinkPreview,
     setCanvasLinkAddress,
     setCanvasLinkLayout,
-  } from '@/lib/app/canvas/canvasMediaObjects'
-  import { connectionState } from '@/lib/app/core/connection.svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
-  import LinkBlock from '@/lib/components/media/LinkBlock.svelte'
-  import { type CanvasEmbedContext, canvasLinkLayout } from '@/lib/models/canvas/canvasBlock'
-  import { type LinkCardLayout, linkHref } from '@/lib/models/page/link'
-  import type { LinkBlockConfig } from '@/lib/models/types'
+  } from "@/lib/app/canvas/canvasMediaObjects";
+  import { connectionState } from "@/lib/app/core/connection.svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
+  import LinkBlock from "@/lib/components/media/LinkBlock.svelte";
+  import {
+    type CanvasEmbedContext,
+    canvasLinkLayout,
+  } from "@/lib/models/canvas/canvasBlock";
+  import { type LinkCardLayout, linkHref } from "@/lib/models/page/link";
+  import type { LinkBlockConfig } from "@/lib/models/types";
 
-  /**
-   * The content of a link block object on a canvas (FR-CANVAS-180,
-   * DR-0057): the link block's preview card, filling the content box, with
-   * its own actions (open, copy) for everyone and its layout choices for a
-   * writer (FR-LINK-024–FR-LINK-027, FR-LINK-040). An object without a link
-   * yet asks a writer for its address and tells a reader there is none; a
-   * writer changes the address of one with a link in the same field
-   * (FR-CANVAS-192). Where the viewer cannot change the object, nothing here
-   * changes it (FR-CANVAS-188).
-   */
-  let { ctx }: { ctx: CanvasEmbedContext } = $props()
+  let { ctx }: { ctx: CanvasEmbedContext } = $props();
 
-  const uid = $props.id()
-  const link = $derived(ctx.block.type === 'link' ? ctx.block.link : null)
-  const canWrite = $derived(ctx.canWrite && !ctx.inView)
-  // FR-CANVAS-180: the stored layout, or the one that suits the box.
+  const uid = $props.id();
+  const link = $derived(ctx.block.type === "link" ? ctx.block.link : null);
+  const canWrite = $derived(ctx.canWrite && !ctx.inView);
   const layout = $derived<LinkCardLayout>(
     canvasLinkLayout(link, ctx.width, ctx.height),
-  )
-  // The card reads `stacked` and nothing else (DR-0048).
+  );
   const shown = $derived<LinkBlockConfig | null>(
     link
       ? {
           href: link.href,
           ...(link.preview ? { preview: link.preview } : {}),
-          ...(layout === 'stacked' ? { layout: 'stacked' as const } : {}),
+          ...(layout === "stacked" ? { layout: "stacked" as const } : {}),
         }
       : null,
-  )
-  const href = $derived(linkHref(link?.href))
-  const online = $derived(connectionState.networkOnline)
-  const loading = $derived(canvasLinkLoading(ctx.objectId))
+  );
+  const href = $derived(linkHref(link?.href));
+  const online = $derived(connectionState.networkOnline);
+  const loading = $derived(canvasLinkLoading(ctx.objectId));
 
-  /** FR-LINK-022: a writer asks again for the preview. */
   function loadPreview(): void {
-    if (canWrite && href) void requestCanvasLinkPreview(ctx.objectId, href)
+    if (canWrite && href) void requestCanvasLinkPreview(ctx.objectId, href);
   }
 
-  /** FR-LINK-040: kept in the object, so every reader sees it. */
   function chooseLayout(next: LinkCardLayout): void {
-    if (canWrite && link) void setCanvasLinkLayout(ctx.objectId, link, next)
+    if (canWrite && link) void setCanvasLinkLayout(ctx.objectId, link, next);
   }
-
-  // FR-CANVAS-180: a link given offline gets its preview once the
-  // connection is back.
   $effect(() => {
-    if (!canWrite || !online || !href || link?.preview) return
-    if (!canvasLinkAwaitingPreview(ctx.objectId)) return
-    untrack(loadPreview)
-  })
+    if (!canWrite || !online || !href || link?.preview) return;
+    if (!canvasLinkAwaitingPreview(ctx.objectId)) return;
+    untrack(loadPreview);
+  });
 
-  let address = $state('')
-  let error = $state('')
-  let input = $state<HTMLInputElement | null>(null)
-  let editButton = $state<HTMLButtonElement | null>(null)
-  let saving = false
-  let destroyed = false
+  let address = $state("");
+  let error = $state("");
+  let input = $state<HTMLInputElement | null>(null);
+  let editButton = $state<HTMLButtonElement | null>(null);
+  let saving = false;
+  let destroyed = false;
   onDestroy(() => {
-    destroyed = true
-  })
+    destroyed = true;
+  });
 
-  /** FR-CANVAS-192: a writer is changing the address of the object's link. */
-  let editing = $state(false)
-  const changing = $derived(editing && canWrite && link !== null)
-  /** The address field: for an object without a link, or one being changed. */
-  const asking = $derived(canWrite && (!link || changing))
+  let editing = $state(false);
+  const changing = $derived(editing && canWrite && link !== null);
 
-  /**
-   * FR-CANVAS-192: Edit link shows the field holding the current address,
-   * selected, so typing replaces it.
-   */
+  const asking = $derived(canWrite && (!link || changing));
+
   async function edit(): Promise<void> {
-    if (!canWrite || !link) return
-    address = link.href
-    error = ''
-    editing = true
-    await tick()
-    if (destroyed) return
-    input?.focus()
-    input?.select()
+    if (!canWrite || !link) return;
+    address = link.href;
+    error = "";
+    editing = true;
+    await tick();
+    if (destroyed) return;
+    input?.focus();
+    input?.select();
   }
 
-  /** FR-CANVAS-192: back to the card, with the focus on Edit link. */
   async function stopEditing(): Promise<void> {
-    editing = false
-    address = ''
-    error = ''
-    await tick()
-    if (destroyed) return
-    editButton?.focus()
+    editing = false;
+    address = "";
+    error = "";
+    await tick();
+    if (destroyed) return;
+    editButton?.focus();
   }
 
-  /**
-   * FR-CANVAS-180, FR-CANVAS-192: Enter, Add, or Save stores the link; the
-   * address the object already holds changes nothing. An address that is
-   * not a link keeps the field, says why, and keeps focus there, so the
-   * error is read with it.
-   */
   async function submit(event: SubmitEvent): Promise<void> {
-    event.preventDefault()
-    if (saving || !canWrite) return
+    event.preventDefault();
+    if (saving || !canWrite) return;
     if (changing && href && canvasLinkAddress(address) === href) {
-      await stopEditing()
-      return
+      await stopEditing();
+      return;
     }
-    saving = true
-    let stored = false
+    saving = true;
+    let stored = false;
     try {
-      const problem = await setCanvasLinkAddress(ctx.objectId, address)
-      if (destroyed) return
-      error = problem ?? ''
-      stored = !problem
-      if (problem) input?.focus()
+      const problem = await setCanvasLinkAddress(ctx.objectId, address);
+      if (destroyed) return;
+      error = problem ?? "";
+      stored = !problem;
+      if (problem) input?.focus();
     } finally {
-      saving = false
+      saving = false;
     }
-    if (!destroyed && stored && editing) await stopEditing()
+    if (!destroyed && stored && editing) await stopEditing();
   }
 
-  /** The error goes as soon as the field holds a link. */
   function typed(): void {
-    if (error && canvasLinkAddress(address)) error = ''
+    if (error && canvasLinkAddress(address)) error = "";
   }
 
-  /**
-   * FR-CANVAS-192, FR-CANVAS-189: Escape while changing the address cancels
-   * it, and is prevented so the canvas does not take it too. Without a link
-   * there is nothing to cancel: the canvas takes the Escape back.
-   */
   function cancelKey(event: KeyboardEvent): void {
-    if (event.key !== 'Escape' || !changing) return
-    event.preventDefault()
-    void stopEditing()
+    if (event.key !== "Escape" || !changing) return;
+    event.preventDefault();
+    void stopEditing();
   }
 
-  /** Keys in the field are the field's own, not the canvas's (but Escape). */
   function fieldKey(event: KeyboardEvent): void {
-    if (event.key === 'Escape') cancelKey(event)
-    else event.stopPropagation()
+    if (event.key === "Escape") cancelKey(event);
+    else event.stopPropagation();
   }
 
-  /** Pastes in the field are the field's own, not the canvas's. */
   function ownEvent(event: Event): void {
-    event.stopPropagation()
+    event.stopPropagation();
   }
 </script>
 
@@ -175,8 +141,6 @@
       onLayoutChange={canWrite ? chooseLayout : undefined}
     />
     {#if canWrite}
-      <!-- FR-CANVAS-192: a writer's way to change the address, shown with
-           the card's own actions: while it is hovered or holds focus. -->
       <div class="canvas-link-actions">
         <button
           bind:this={editButton}
@@ -210,7 +174,7 @@
         autocomplete="url"
         spellcheck="false"
         placeholder="https://example.com"
-        aria-invalid={error ? 'true' : 'false'}
+        aria-invalid={error ? "true" : "false"}
         aria-describedby={error ? `${uid}-error` : undefined}
         oninput={typed}
         onkeydown={fieldKey}
@@ -223,16 +187,18 @@
             type="button"
             class="secondary"
             onkeydown={cancelKey}
-            onclick={stopEditing}>Cancel</button
+            onclick={stopEditing}
           >
+            Cancel
+          </button>
         {:else}
           <button type="submit">Add</button>
         {/if}
       </div>
     </div>
-    <!-- One polite live region that is always there: its text changes, so
-         a new error is read out; the field lists it only while it shows. -->
-    <p class="canvas-link-error" id={`${uid}-error`} aria-live="polite">{error}</p>
+    <p class="canvas-link-error" id={`${uid}-error`} aria-live="polite">
+      {error}
+    </p>
   </form>
 {:else}
   <p
@@ -245,7 +211,6 @@
 {/if}
 
 <style>
-  /* FR-CANVAS-180: the content fills its box with no space around it. */
   .canvas-link-embed {
     position: relative;
     box-sizing: border-box;
@@ -253,8 +218,7 @@
     block-size: 100%;
     margin: 0;
     overflow: hidden;
-    /* The card's width decides where its image goes (FR-LINK-019), and its
-       width and height together how large its text is (FR-CANVAS-198). */
+
     container-type: size;
   }
 
@@ -273,12 +237,6 @@
     }
   }
 
-  /* FR-CANVAS-198: the card's text and spacing grow and shrink with the
-     object, so a smaller link object shows the same text smaller rather
-     than cut. One size drives them all, in proportion to the narrower of
-     the box's width and height, between 10 and 20 pixels (no more than
-     2.5 times apart, so the browser's text zoom still works); 14 pixels,
-     the page card's, at the object's starting size. */
   .canvas-link-embed :global(.link-card) {
     --link-card-pad-block: 0.7em;
     --link-card-pad-inline: 0.85em;
@@ -305,12 +263,10 @@
     overflow: hidden;
   }
 
-  /* The box clips what lies outside it: the focus ring goes inside. */
   .canvas-link-embed :global(.link-card:has(.card-link:focus-visible)) {
     outline-offset: -2px;
   }
 
-  /* The image on top takes the height the text leaves. */
   .canvas-link-embed :global(.link-card:has(> img)) {
     grid-template-rows: minmax(0, 1fr);
   }
@@ -324,16 +280,13 @@
     border-radius: 0;
   }
 
-  /* Beside the text, the image reaches from the card's top to its bottom. */
   @container (min-width: 20rem) {
-    .canvas-link-embed :global(.link-card:not([data-layout='stacked']):has(> img)) {
+    .canvas-link-embed
+      :global(.link-card:not([data-layout="stacked"]):has(> img)) {
       grid-template-rows: auto auto minmax(0, 1fr);
     }
   }
 
-  /* FR-CANVAS-192: Edit link, in a bar like the card's actions, in the top
-     corner the card's own actions leave free; shown, and taking the
-     pointer, while the card is hovered or holds focus. */
   .canvas-link-actions {
     position: absolute;
     z-index: 1;
@@ -383,7 +336,6 @@
     outline-offset: 1px;
   }
 
-  /* Where nothing can hover, it always shows, as the card's More does. */
   @media (hover: none) {
     .canvas-link-actions {
       opacity: 1;
@@ -439,8 +391,6 @@
     min-block-size: 28px;
   }
 
-  /* FR-CANVAS-213: stack the address field above its buttons at narrow frame
-     widths down to the smallest block object size without clipping. */
   @container (max-width: 240px) {
     .canvas-link-form {
       align-content: start;
@@ -493,7 +443,7 @@
     }
   }
 
-  .canvas-link-field input[aria-invalid='true'] {
+  .canvas-link-field input[aria-invalid="true"] {
     border-color: var(--bad);
     background: var(--bad-bg);
   }

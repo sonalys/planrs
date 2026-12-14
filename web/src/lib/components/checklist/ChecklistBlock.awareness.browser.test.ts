@@ -9,12 +9,6 @@ import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import { documentId } from '@/lib/models/ids'
 import ChecklistBlock from './ChecklistBlock.svelte'
 
-/*
- * Requirements: a reader without label write access can select a checklist
- * label, and that caret or selection must reach the awareness relay under the
- * same section key as a writer's editor. Opaque labels publish offsets only.
- */
-
 const firstItem = '0190a000-0000-7000-8000-000000000b01'
 
 function item(targetId: string, label: string): ChecklistItemState {
@@ -125,7 +119,6 @@ async function labelText(): Promise<Text> {
 }
 
 describe('checklist label awareness', () => {
-  // FR-PRESENCE-003
   it('publishes offsets for a reader selection in a plain label', async () => {
     setup({ canWriteSource: false, itemCanWrite: false })
     const text = await labelText()
@@ -144,15 +137,12 @@ describe('checklist label awareness', () => {
       anchor: 0,
       head: 5,
     })
-    // The label can belong to a source page the receiver sees as redacted.
     if (part?.kind === 'text') {
       expect(part.text).toBe('')
       expect(part.prefix).toBe('')
       expect(part.suffix).toBe('')
     }
   })
-
-  // FR-PRESENCE-003
   it('publishes a reader caret in a plain label', async () => {
     setup({ canWriteSource: false, itemCanWrite: false })
     const text = await labelText()
@@ -170,8 +160,6 @@ describe('checklist label awareness', () => {
       head: 4,
     })
   })
-
-  // FR-PRESENCE-007
   it('draws a remote range on a readable label', async () => {
     setup({
       items: [item(firstItem, 'alpha beta gamma')],
@@ -179,9 +167,7 @@ describe('checklist label awareness', () => {
     })
 
     await waitFor(() => {
-      expect(
-        document.querySelector('.remote-selection-label'),
-      ).not.toBeNull()
+      expect(document.querySelector('.remote-selection-label')).not.toBeNull()
     })
     expect(document.querySelector('.remote-selection-label')?.textContent).toBe(
       'Alice',

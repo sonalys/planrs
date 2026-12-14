@@ -1,8 +1,3 @@
-<!--
-  @component
-  Math transform category subform (`add`, `sub`, `mul`, `div`, `clamp`, etc., `FR-AUTO-294`).
-  All numeric inputs are strictly wired from visible canvas blocks.
--->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
   import Select from '@/lib/components/forms/Select.svelte'

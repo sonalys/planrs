@@ -1,5 +1,3 @@
-//! WebSocket write handling, commands, persistence, and access revalidation.
-
 use super::{MAX_WRITE_CHECK_BATCH, Subscription, WsSession};
 use crate::{
     auth::{AccessControl, AccessLevel, AccessRelation, DocumentMeta},
@@ -37,11 +35,6 @@ impl WsSession<'_> {
         document_id: DocumentId,
         payload: &[u8],
     ) -> bool {
-        // FR-COLLAB-018: every update gets exactly one answer, in order,
-        // naming it by its update id. A chunked transfer is collected to its
-        // last chunk, also when it will be refused, so that the answer can
-        // name it; one that breaks off is answered on its last chunk, with
-        // no id, since no complete update arrived.
         let update = match assemble_update(self.assemblers, document_id, payload) {
             Ok(None) => return true,
             Ok(Some(update)) => update,
@@ -52,8 +45,6 @@ impl WsSession<'_> {
                     .is_ok();
             }
         };
-        // Bytes that are not an update are named by their hash; they are
-        // refused as invalid when stored.
         let update_id = crate::crdt::update_id(&update)
             .unwrap_or_else(|_| crate::crdt::update_hash_id(&update));
         match self.store_update(socket, document_id, &update).await {
@@ -72,9 +63,6 @@ impl WsSession<'_> {
                 .is_ok(),
         }
     }
-
-    /// Stores a complete update and returns the event that holds it: its own,
-    /// or the newest one when it added nothing (FR-COLLAB-020).
     async fn store_update(
         &mut self,
         socket: &mut WebSocket,
@@ -85,11 +73,7 @@ impl WsSession<'_> {
             subscription.document_id == document_id && subscription.mode.accepts_writes()
         });
         let actor_id = match (has_writable_mode, self.actor_id) {
-            // The client wrote before its subscription was in place or after
-            // it ended; it may send the update again once subscribed.
             (false, _) => return Err(UpdateRefusal::for_now("No writable subscription")),
-            // The connection's session ended or never began
-            // (FR-SESSION-011): that says nothing about the update.
             (true, None) => return Err(UpdateRefusal::for_now("Authentication required")),
             (true, Some(actor_id)) => match revalidate_write_access(
                 self.state,
@@ -132,7 +116,6 @@ pub(super) async fn handle_ws_command(
             .into());
     }
     if matches!(message, WsClientMessage::GetSection { .. }) {
-        // FR-ACCESS-006: revalidate read access before serving section data.
         revalidate_document_access(state, socket, principal, subscriptions, document_id).await?;
         if !subscriptions
             .values()
@@ -189,10 +172,6 @@ async fn revalidate_write_access(
             return Ok(writable.iter().any(|subscription| subscription.can_write));
         }
     }
-    // NFR-WS-005: the documents of the connection whose check is due are
-    // checked with this one, in one bounded batch, so a burst of edits
-    // across a page's entries and rows costs one check per window, not one
-    // per document.
     let due = write_check_batch(subscriptions, document_id, now);
     let due_set: HashSet<DocumentId> = due.iter().copied().collect();
     let (summaries, relations) = tokio::try_join!(
@@ -261,19 +240,11 @@ async fn revalidate_write_access(
         .get(&document_id)
         .is_some_and(|(can_write, _, _)| *can_write))
 }
-
-/// The documents one write check covers (FR-COLLAB-004, NFR-WS-005): the
-/// written `document_id` first, then at most `MAX_WRITE_CHECK_BATCH - 1`
-/// others whose check is due at `now`. Those the connection can write go
-/// first, as the ones a write is likeliest to reach next, and among them
-/// the longest unchecked.
 pub(in crate::controller) fn write_check_batch(
     subscriptions: &HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
     document_id: DocumentId,
     now: Instant,
 ) -> Vec<DocumentId> {
-    // Per due document: whether a subscription to it can write, and its
-    // oldest check.
     let mut others: HashMap<DocumentId, (bool, Instant)> = HashMap::new();
     for subscription in subscriptions.values() {
         if subscription.document_id == document_id || !subscription.check_due(now) {
@@ -296,10 +267,6 @@ pub(in crate::controller) fn write_check_batch(
         )
         .collect()
 }
-
-/// Selects the freshest cached `DocumentMeta` per document across all active
-/// subscriptions deterministically so `apply_access_relations` never depends on
-/// `HashMap` iteration order or unions divergent snapshots of the same document.
 fn freshest_subscription_metas(
     subscriptions: &HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
 ) -> Vec<DocumentMeta> {
@@ -334,10 +301,6 @@ fn freshest_subscription_metas(
     }
     all_metas.into_values().map(|(_, meta)| meta).collect()
 }
-
-/// Re-evaluates all open subscriptions in memory against a fresh relation
-/// snapshot using one shared `AccessControl` (`O(S + R)`). Returns the keys
-/// whose read access was revoked.
 pub(in crate::controller) fn evaluate_access_relations(
     principal: &AccessPrincipal,
     subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
@@ -347,9 +310,6 @@ pub(in crate::controller) fn evaluate_access_relations(
     if subscriptions.is_empty() {
         return revoked;
     }
-    // Build one `AccessControl` over the freshest cached metadata per document
-    // and evaluate via `document_access_by_id` so `document_context` never
-    // unions a newer snapshot with an older cached copy in `MemoryStore`.
     let control = AccessControl::for_principal(
         principal.auth_principal(),
         relations.to_vec(),
@@ -376,13 +336,6 @@ pub(in crate::controller) fn evaluate_access_relations(
     }
     revoked
 }
-
-/// Applies a fresh relation snapshot to every open subscription on this
-/// connection. Loads `inherit = none` policy rows for currently subscribed
-/// documents/ancestors into the server-side evaluation copy (without adding
-/// them to the client-bound `AccessChanged` payload, `FR-ACCESS-019`) so
-/// revoking a direct grant on a private document immediately tears down its
-/// subscription.
 pub(super) async fn apply_access_relations(
     state: &AppState,
     socket: &mut WebSocket,
@@ -412,9 +365,6 @@ pub(super) async fn apply_access_relations(
     send_frame(socket, writer.finish()).await?;
     Ok(())
 }
-
-/// Re-evaluates the subscriptions for one document after its folder, parent,
-/// content type, or trash state changed.
 pub(super) async fn revalidate_document_access(
     state: &AppState,
     socket: &mut WebSocket,
@@ -537,7 +487,6 @@ pub(in crate::controller) async fn process_ws_message(
         WsClientMessage::Awareness { .. } | WsClientMessage::AwarenessRequest { .. } => {
             return Err("Invalid awareness command".to_string().into());
         }
-        // Updates arrive through `handle_update`.
         WsClientMessage::Update { .. } => {
             return Err("Invalid update command".to_string().into());
         }
@@ -552,8 +501,6 @@ pub(in crate::controller) async fn process_ws_message(
     .await?;
     Ok(match outcome {
         Persisted::Stored(_) => WsReply::BroadcastUpdate,
-        // The command changed nothing, such as defining the shape the
-        // document already has (FR-COLLAB-020).
         Persisted::Unchanged { .. } => WsReply::NoChange,
     })
 }
@@ -577,25 +524,18 @@ pub(in crate::controller) async fn persist_update(
         .ok_or_else(|| "Document not found".to_string())?;
     Ok(publish_outcome(state, document_id, outcome))
 }
-
-/// What became of a change: stored, and relayed as its subscribers share
-/// it, or already held (`FR-COLLAB-020`).
 pub(in crate::controller) enum Persisted {
     Stored(Arc<PublishedUpdate>),
     Unchanged { last_event_id: i64 },
 }
 
 impl Persisted {
-    /// The event that holds the change: the stored one, or the newest the
-    /// document had when it already held it.
     pub(in crate::controller) fn event_id(&self) -> i64 {
         match self {
             Self::Stored(event) => event.id,
             Self::Unchanged { last_event_id } => *last_event_id,
         }
     }
-
-    /// The stored update, if the change was stored.
     #[cfg(test)]
     pub(in crate::controller) fn stored(
         &self,
@@ -606,12 +546,6 @@ impl Persisted {
         }
     }
 }
-
-/// Makes a client's document command on the document the repository holds
-/// and relays what it changed, as [`persist_update`] does for an update. The
-/// server's edits to a document it holds share one CRDT client, and the
-/// stored update holds only this edit (NFR-RELIABILITY-015,
-/// NFR-RELIABILITY-018).
 #[tracing::instrument(
     name = "crdt.persist_command",
     skip_all,
@@ -631,24 +565,16 @@ async fn persist_command(
         .ok_or_else(|| "Document not found".to_string())?;
     Ok(publish_outcome(state, document_id, outcome))
 }
-
-/// Relays a stored change; one that changed nothing is not relayed.
 pub(in crate::controller) fn publish_outcome(
     state: &AppState,
     document_id: DocumentId,
     outcome: UpdateOutcome,
 ) -> Persisted {
-    // FR-COLLAB-020: an update that added nothing was not stored, so there
-    // is nothing to relay.
     let event = match outcome {
         UpdateOutcome::Stored(event) => event,
         UpdateOutcome::Unchanged { last_event_id } => {
             return Persisted::Unchanged { last_event_id };
         }
     };
-    // FR-COLLAB-019: no access check follows. What access depends on (the
-    // content type, folder, parent, and a blob's referrers) is kept out of
-    // the CRDT, so an update cannot change it; the paths that change it
-    // publish the change themselves.
     Persisted::Stored(publish_update(state, document_id, event))
 }

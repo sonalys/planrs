@@ -47,7 +47,6 @@ class PresenceState {
   collabSelectionFrame = 0
   pointerSelectAllContainer: HTMLElement | null = null
 
-  /** FR-AUTO-235: remote flow pointers grouped by automation id (reactive via `pageDocumentState`). */
   get flowPointers(): Record<string, AwarenessFlowPointer[]> {
     return pageDocumentState.remoteFlowPointers
   }
@@ -55,7 +54,6 @@ class PresenceState {
     pageDocumentState.remoteFlowPointers = next
   }
 
-  /** FR-AUTO-235: remote flow node selections grouped by automation id (reactive via `pageDocumentState`). */
   get flowSelections(): Record<string, AwarenessFlowSelection[]> {
     return pageDocumentState.remoteFlowSelections
   }
@@ -63,7 +61,6 @@ class PresenceState {
     pageDocumentState.remoteFlowSelections = next
   }
 
-  /** FR-AUTO-235: remote flow viewports grouped by automation id (reactive via `pageDocumentState`). */
   get flowViews(): Record<string, AwarenessFlowView[]> {
     return pageDocumentState.remoteFlowViews
   }
@@ -73,15 +70,12 @@ class PresenceState {
 }
 
 export const presenceState = new PresenceState()
-
-// FR-AUTO-235: throttled flow canvas awareness publishing (mirrors FR-CANVAS-060–066).
 const FLOW_AWARENESS_THROTTLE_MS = 50
 const MAX_FLOW_KEY_LENGTH = 128
 const MIN_FLOW_COORD = -100_000
 const MAX_FLOW_COORD = 100_000
 const MIN_FLOW_ZOOM = 0.05
 const MAX_FLOW_ZOOM = 8
-// biome-ignore lint/suspicious/noControlCharactersInRegex: intentionally rejecting ASCII control characters in untrusted awareness keys
 const FLOW_CONTROL_CHARS = /[\u0000-\u001f\u007f]/
 
 let flowPointerTimer: ReturnType<typeof setTimeout> | null = null
@@ -101,7 +95,6 @@ function cleanFlowId(value: string): string | null {
   return trimmed === '' ? null : trimmed
 }
 
-/** Cancels pending flow awareness timers and local dedupe signatures (e.g. on page disconnect). */
 export function resetFlowAwarenessTimers(): void {
   if (flowPointerTimer) {
     clearTimeout(flowPointerTimer)
@@ -120,10 +113,6 @@ export function resetFlowAwarenessTimers(): void {
   flowViewPendingAutomation = ''
 }
 
-/**
- * FR-AUTO-235: clear this client's published flow pointer, optionally scoped to
- * one automation id so leaving a prior automation never clobbers a newer one.
- */
 export function clearFlowPointer(automationId?: string): void {
   const automation =
     automationId === undefined ? undefined : cleanFlowId(automationId)
@@ -154,10 +143,6 @@ export function clearFlowPointer(automationId?: string): void {
   awareness.setLocalStateField(FLOW_POINTER_FIELD, null)
 }
 
-/**
- * FR-AUTO-235: publish this client's pointer position in flow world coordinates
- * (50ms trailing-edge throttle, matching FR-CANVAS-060); `null` clears it.
- */
 export function publishFlowPointer(
   automationId: string,
   point: { x: number; y: number } | null,
@@ -212,11 +197,6 @@ export function publishFlowPointer(
   else flowPointerTimer = setTimeout(send, wait)
 }
 
-/**
- * FR-AUTO-235: publish the flow node ids this client has selected inside an
- * automation. An empty list clears what that automation published, without
- * touching another automation's published selection.
- */
 export function publishFlowSelection(
   automationId: string,
   nodeIds: readonly string[],
@@ -257,11 +237,6 @@ export function publishFlowSelection(
   })
 }
 
-/**
- * FR-AUTO-235: publish where this client is looking inside an automation flow
- * canvas (`x`, `y` centre in flow coordinates, and `zoom`, 50ms trailing-edge
- * throttle matching FR-CANVAS-064); `null` clears it for that automation.
- */
 export function publishFlowView(
   automationId: string,
   viewport: { x: number; y: number; zoom: number } | null,
@@ -337,11 +312,6 @@ export function publishFlowView(
   else flowViewTimer = setTimeout(send, wait)
 }
 
-/**
- * FR-AUTO-235: clear all local flow canvas awareness fields (`flowPointer`,
- * `flowSelection`, `flowView`) and cancel pending throttle timers on unmount,
- * editor close, or automation switch.
- */
 export function clearFlowAwareness(automationId?: string): void {
   if (automationId === undefined) {
     resetFlowAwarenessTimers()
@@ -369,26 +339,14 @@ export function clearFlowAwareness(automationId?: string): void {
 let suppressFocusClearUntil = 0
 let restoreToken = 0
 
-/** FR-CANVAS-240: what each canvas block of the open page has selected. */
 const canvasSelections = new Map<string, CanvasObjectId[]>()
 
-/**
- * FR-CANVAS-240: when focus lands on a canvas block itself, name its primary
- * selected object UUID in the route (or the canvas block UUID when nothing is
- * selected).
- */
 function canvasRouteKey(key: string | null): string | null {
   if (key === null) return null
   const ids = canvasSelections.get(key)
   return ids?.[0] ?? key
 }
 
-/**
- * FR-CANVAS-240: a canvas block reports its selection. While the URL names
- * this canvas (or a block inside it), or the canvas has the focus, the route
- * names the primary selected object UUID, or the canvas block UUID once
- * nothing is selected.
- */
 export function reportCanvasRouteSelection(
   sectionId: string,
   ids: readonly CanvasObjectId[],
@@ -408,12 +366,8 @@ export function reportCanvasRouteSelection(
     current === sectionId ||
     owningCanvasSectionId(currentResolved) === sectionId ||
     (active instanceof Element &&
-      active.closest(`[data-page-section="${CSS.escape(sectionId)}"]`) !==
-        null)
+      active.closest(`[data-page-section="${CSS.escape(sectionId)}"]`) !== null)
   if (!owns) return
-  // FR-CANVAS-242: clearing canvas selection while focus stays inside a
-  // canvas-hosted block embed (view, checklist, table, image, link, list, dict)
-  // preserves that embed's block UUID (or nested entry/row/column UUID).
   const activeInBlockContent =
     active instanceof Element &&
     active.closest('[data-canvas-block-content]') !== null
@@ -483,7 +437,8 @@ function focusNestedTarget(
     return
   }
   if (kind === 'table-row' || kind === 'canvas-table-row') {
-    const cell = target.querySelector<HTMLElement>('[data-table-cell]') ?? target
+    const cell =
+      target.querySelector<HTMLElement>('[data-table-cell]') ?? target
     focusElementAtEnd(cell)
     return
   }
@@ -523,9 +478,6 @@ function restoreResolvedBlock(
   revealSent: boolean,
 ): void {
   if (token !== restoreToken || routingState.focusedSectionKey !== key) return
-
-  // FR-SECTION-099, FR-SECTION-102: a ToC jump knows the exact heading element
-  // and scrolls directly to it without moving keyboard focus or caret.
   if (targetElement?.isConnected) {
     if (attempt === 0) suppressFocusClearUntil = Date.now() + 250
     const scrolled = scrollToTarget(targetElement)
@@ -545,16 +497,10 @@ function restoreResolvedBlock(
 
   if (!resolved) {
     if (pageSectionsState.pageSections.length > 0) {
-      // Unknown or deleted block UUID: canonicalize back to `#/p/<page-id>`.
       routingState.focusedSectionKey = null
       return
     }
-    // Minimal DOM-only test fixtures without populated `pageSections`: fall
-    // through to DOM lookup below before retrying.
   }
-
-  // FR-CANVAS-241: a direct canvas object UUID scrolls the page to its canvas,
-  // centers the non-maximized canvas viewport on that object, and selects it.
   if (resolved?.kind === 'canvas-object') {
     const canvasEl = document.querySelector<HTMLElement>(
       `[data-page-section="${CSS.escape(resolved.sectionId)}"]`,
@@ -583,11 +529,6 @@ function restoreResolvedBlock(
     })
     return
   }
-
-  // FR-CANVAS-241: a nested block inside a canvas-hosted checklist or table
-  // scrolls the page to the canvas, centers the non-maximized canvas viewport
-  // on the hosting object without overwriting `<block-id>`, then scrolls and
-  // focuses the nested entry, row, or column inside the embed.
   if (
     resolved &&
     (resolved.kind === 'canvas-checklist-entry' ||
@@ -652,9 +593,6 @@ function restoreResolvedBlock(
     })
     return
   }
-
-  // FR-NAV-016: a nested entry, row, or column inside a top-level checklist or
-  // table scrolls directly to that inner block, flashes it, and focuses it.
   if (
     resolved &&
     (resolved.kind === 'checklist-entry' ||
@@ -694,13 +632,8 @@ function restoreResolvedBlock(
     })
     return
   }
-
-  // Top-level page section (or bare DOM fixture / fallback descendant).
   const sectionKey = resolved?.kind === 'section' ? resolved.sectionId : key
   if (!focusEditor && attempt === 0) suppressFocusClearUntil = Date.now() + 250
-  // Only inline text/heading sections carry `data-section-kind` inside
-  // `[data-flow-editor]`; opaque block NodeViews (canvas, view, checklist,
-  // table, image, link) must fall through to `focusElementForKey` (FR-CANVAS-242).
   const flowSection =
     resolved?.kind !== 'section' ||
     resolved.sectionType === 'text' ||
@@ -726,16 +659,14 @@ function restoreResolvedBlock(
     return
   }
   const element = focusElementForKey(sectionKey)
-  // FR-CANVAS-242: lazily-loaded blocks (such as CanvasBlock / ViewCanvas)
-  // initially render a `.rich-text-loading.skeleton` inside `[data-focus-key]`.
-  // Scroll immediately, then retry until the real focusable surface mounts.
   const pendingLazyMount =
     focusEditor &&
     element !== null &&
     attempt < 40 &&
     element.matches('[data-focus-key]') &&
-    element.querySelector('.rich-text-loading.skeleton, .view-text-skeleton') !==
-      null
+    element.querySelector(
+      '.rich-text-loading.skeleton, .view-text-skeleton',
+    ) !== null
   if (!element || pendingLazyMount) {
     if (element && !revealSent) {
       scrollToTarget(element, { settle: true })
@@ -774,8 +705,6 @@ export function restoreFocusKey(
 }
 
 function publishCollabFocus(key: string | null): void {
-  // A touch swipe may focus an editor without asking to edit it. Keep the
-  // existing marker until that gesture proves to be a deliberate tap.
   if (key !== null && !caretPublishingAllowed()) return
   if (presenceState.collabFocusKey === key) return
   presenceState.collabFocusKey = key
@@ -797,10 +726,6 @@ function publishCollabCellFocus(key: string | null): void {
 
 function publishCollabSelection(next: AwarenessSelectionReport | null): void {
   if (!pageDocumentState.collabAwareness) return
-  // Presence keeps the last caret/selection while the writer stays on the
-  // page. Clearing it on blur or idle made remote selections flicker out
-  // even though the writer never left. A new activation replaces the whole
-  // report below; leaving the page destroys the awareness state.
   if (!next) return
   if (!caretPublishingAllowed()) return
   const signature = JSON.stringify(next.parts)
@@ -814,12 +739,6 @@ function publishCollabSelection(next: AwarenessSelectionReport | null): void {
   pageDocumentState.collabAwareness.setLocalStateField(SELECTION_FIELD, next)
 }
 
-/**
- * Coalesce selection publishing to one report per frame. Building the report
- * reads real DOM and can touch every block the drag crosses; doing that
- * synchronously inside `selectionchange` makes the browser re-seat the
- * native range and breaks drags across text, checklists, and views.
- */
 export function refreshCollabSelection(): void {
   if (!pageDocumentState.collabAwareness) return
   if (typeof requestAnimationFrame !== 'function') {
@@ -834,11 +753,6 @@ export function refreshCollabSelection(): void {
   })
 }
 
-/**
- * Publish the focus and caret that a deliberate touch tap has just placed.
- * While the finger was down the activation guard held these back, so this
- * runs after the gesture is known to be a tap or a native text selection.
- */
 export function publishActiveTextAwareness(): void {
   const active = document.activeElement
   let key = focusKeyFromTarget(active)
@@ -904,9 +818,6 @@ export function handleSectionFocusOut(_event: FocusEvent): void {
   window.setTimeout(() => {
     if (Date.now() < suppressFocusClearUntil) return
     const active = document.activeElement
-    // A checklist toggle or another section control can re-render itself and
-    // leave focus on the body. Keep the section anchor while the user is
-    // still working in that section instead of stripping it from the URL.
     if (shouldClearSectionFocus(active)) {
       routingState.focusedSectionKey = null
       publishCollabFocus(null)
@@ -939,19 +850,6 @@ export function paintRemoteSectionFocus() {
   }
 }
 
-/**
- * Keep Ctrl/Cmd+A local to the block under the caret. Cells, checklist
- * entries, and text sections contain their own text, so select just that
- * content instead of the whole page. Mouse drags are untouched, which keeps
- * cross-section and heading selections working.
- */
-
-/**
- * Mobile browsers expose "Select all" in the long-press menu with no
- * keyboard event. When that selection escapes the page article, clamp it to
- * the cell, checklist entry, or text section the user pressed on. Normal
- * drag selections stay inside the article and are left untouched.
- */
 export function containEscapedSelectAll(): void {
   const selection = window.getSelection()
   if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
@@ -967,12 +865,6 @@ export function containEscapedSelectAll(): void {
   applySelectAllScope(scope)
 }
 
-/**
- * Native select-all starts a selection at the document root. Catch that
- * before the browser paints the whole page, then apply the contained
- * selection immediately. Falling back to the selectionchange clamp would
- * flash the full-page highlight before the contained selection appears.
- */
 export function handleSelectStart(event: Event): void {
   const scope = selectStartScope(
     event.target,

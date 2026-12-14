@@ -1,10 +1,3 @@
--- Multi-group membership and single built-in administrator group
--- (DR-0094, FR-WORKSPACE-006, FR-MEMBER-008, FR-MEMBER-012, FR-MEMBER-013).
---
--- Replaces single `users.role` / `invitations.role` columns with many-to-many
--- `user_groups` and `invitation_groups` join tables, renames `roles` to
--- `groups`, removes the `role_levels` view and `member` system-level tuples,
--- and renames `role:<name>` subjects to `group:<name>`.
 
 DROP VIEW IF EXISTS role_levels;
 
@@ -41,9 +34,6 @@ ON CONFLICT (invitation_id, group_name) DO NOTHING;
 ALTER TABLE users DROP COLUMN role;
 ALTER TABLE invitations DROP COLUMN role;
 
--- Only `group:admin` carries the `system:workspace#admin` relation (DR-0094).
--- Drop `member` level rows and any non-admin role system grants before
--- renaming `role:*` subjects to `group:*`.
 DELETE FROM access_relations
 WHERE object_type = 'system'
   AND (

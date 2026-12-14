@@ -42,8 +42,6 @@ describe('PageTableColumnHeader', () => {
     toggleTableColumnMenu.mockReset()
     handleTableColumnHeaderKeydown.mockReset()
   })
-
-  // FR-TABLE-049, FR-TABLE-054, FR-TABLE-111
   it('renders only column name and type without an ellipsis indicator and opens menu on click', async () => {
     accessState.pageCanWrite = true
     const { container } = render(PageTableColumnHeader, {
@@ -65,11 +63,7 @@ describe('PageTableColumnHeader', () => {
     )
 
     await fireEvent.click(button)
-    expect(toggleTableColumnMenu).toHaveBeenCalledWith(
-      button,
-      COLUMN_ID,
-      true,
-    )
+    expect(toggleTableColumnMenu).toHaveBeenCalledWith(button, COLUMN_ID, true)
 
     await fireEvent.keyDown(button, { key: 'Enter' })
     expect(handleTableColumnHeaderKeydown).toHaveBeenCalledWith(
@@ -77,8 +71,6 @@ describe('PageTableColumnHeader', () => {
       COLUMN_ID,
     )
   })
-
-  // FR-TABLE-055
   it('renders a non-interactive header for read-only views', () => {
     accessState.pageCanWrite = true
     const { container } = render(PageTableColumnHeader, {

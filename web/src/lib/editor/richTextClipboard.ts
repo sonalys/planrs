@@ -13,11 +13,6 @@ import {
   REF_NODE,
 } from './storedNames'
 
-/**
- * Lossless clipboard flavour written alongside text/html and text/plain when
- * copying from a rich text editor. It keeps reference and mention atoms exact
- * even when the surrounding markup is rewritten by another app.
- */
 export const PLANRS_CLIPBOARD_MIME = 'application/x-planrs-rich-text+json'
 
 const CLIPBOARD_VERSION = 1
@@ -32,12 +27,6 @@ interface ClipboardPayload {
   slice: unknown
 }
 
-/**
- * Plain-text rendering of a copied slice. ProseMirror's default textBetween
- * ignores atom nodes, which used to drop reference labels and user tags from
- * the text/plain clipboard flavour. Resolve those from the node attributes so
- * copying into a plain text field keeps the visible content.
- */
 export function clipboardTextFromSlice(
   slice: Slice,
   resolveMention?: (userId: string, label: string) => string,
@@ -64,12 +53,6 @@ export function clipboardTextFromSlice(
   )
 }
 
-/**
- * Turn plain-text @mentions into real mention atoms when pasting text that
- * has no rich HTML flavour. Matches are case-insensitive, skip email local
- * parts (`someone@alice.com`), and ignore trailing punctuation such as the
- * period at the end of a sentence.
- */
 export function mentionifySlice(
   slice: Slice,
   users: readonly ClipboardMentionUser[],
@@ -88,7 +71,6 @@ export function mentionifySlice(
   let changed = false
 
   const transformText = (node: ProseMirrorNode): ProseMirrorNode[] => {
-    // Code is literal: never turn @tokens inside code into user tags.
     if (node.marks.some((mark) => mark.type.name === CODE_MARK)) return [node]
     const text = node.text ?? ''
     const parts: ProseMirrorNode[] = []
@@ -120,7 +102,6 @@ export function mentionifySlice(
   }
 
   const transformNode = (node: ProseMirrorNode): ProseMirrorNode[] => {
-    // Code blocks are literal, just like inline code.
     if (node.type.spec.code) return [node]
     if (node.isText) return transformText(node)
     if (node.isLeaf) return [node]
@@ -143,13 +124,6 @@ export function mentionifySlice(
   return new Slice(Fragment.fromArray(content), slice.openStart, slice.openEnd)
 }
 
-/**
- * A copied slice as it goes in at a position.
- *
- * FR-EDITOR-043: a copied heading is a block of its own, and a paste makes a
- * heading of it. Pasted into a heading it is more of the same: its text
- * joins the heading that holds the caret.
- */
 export function sliceAt(slice: Slice, position: ResolvedPos): Slice {
   const only = slice.content.childCount === 1 ? slice.content.firstChild : null
   if (

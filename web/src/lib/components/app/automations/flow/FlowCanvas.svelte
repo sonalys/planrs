@@ -1,35 +1,20 @@
-<!--
-  @component
-  Graph-First interactive pan/zoom Visual Automation Flow Canvas (DR-0077,
-  FR-AUTO-229–FR-AUTO-237):
-  - Explicit non-moving node coordinates on a 20px grid (`FLOW_GRID_SIZE`,
-    `Alt` bypasses snap) and explicit port-to-port edges
-  - Distinct WCAG-verified category & data-type accents across Value cards,
-    magnetic ports, wires, and per-type SVG arrowheads
-  - Bidirectional drag-to-connect (`out -> in` AND pull-out `in -> out` or empty
-    space to open `FlowValuePickerPopover`) plus click/keyboard port wiring and
-    type-checked `+` wire splicing (`flowCanvasGestures.ts`)
-  - Floating bottom `FlowToolbar` (`-`/`+`/`F`/`T` single Tidy + Block Add Bar
-    with `1`–`8` shortcuts and corner keycaps)
-  - FR-AUTO-235 real-time Flow Awareness (pointers, multi-user selection rings, Follow)
--->
 <script lang="ts">
-  import { onDestroy, onMount, tick, untrack } from 'svelte'
-  import type { PluginCatalog } from '@/lib/api/plugins'
-  import { announceStatus } from '@/lib/app/core/notices.svelte'
+  import { onDestroy, onMount, tick, untrack } from "svelte";
+  import type { PluginCatalog } from "@/lib/api/plugins";
+  import { announceStatus } from "@/lib/app/core/notices.svelte";
   import type {
     AwarenessFlowPointer,
     AwarenessFlowSelection,
     AwarenessFlowView,
-  } from '@/lib/collab/awareness'
-  import Chip from '@/lib/components/common/Chip.svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
-  import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
+  } from "@/lib/collab/awareness";
+  import Chip from "@/lib/components/common/Chip.svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
+  import MemberAvatar from "@/lib/components/common/MemberAvatar.svelte";
   import {
     type DslType,
     formatTraceDuration,
-  } from '@/lib/models/automations/automations'
-  import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
+  } from "@/lib/models/automations/automations";
+  import type { ExpressionValues } from "@/lib/models/automations/expressionValues";
   import {
     type AddableNodeKind,
     aggregatedProblemsForScope,
@@ -63,7 +48,7 @@
     type TriggerEvent,
     type ValuePortCreateOption,
     type ValueRef,
-  } from '@/lib/models/automations/flowGraph'
+  } from "@/lib/models/automations/flowGraph";
   import {
     cubicBezierPath,
     FLOW_GRID_SIZE,
@@ -74,7 +59,7 @@
     snapToFlowGrid,
     VALUE_NODE_HEIGHT,
     VALUE_NODE_WIDTH,
-  } from '@/lib/models/automations/flowLayout'
+  } from "@/lib/models/automations/flowLayout";
   import {
     followViewport,
     type Point,
@@ -82,25 +67,25 @@
     revealViewport,
     type Viewport,
     viewOf,
-  } from '@/lib/models/canvas/canvas'
+  } from "@/lib/models/canvas/canvas";
   import FlowEdgeSvg, {
     type FlowDraftWire,
     type FlowEdgeRenderItem,
-  } from './FlowEdgeSvg.svelte'
-  import FlowIcon from './FlowIcon.svelte'
-  import FlowNodeCard from './FlowNodeCard.svelte'
+  } from "./FlowEdgeSvg.svelte";
+  import FlowIcon from "./FlowIcon.svelte";
+  import FlowNodeCard from "./FlowNodeCard.svelte";
   import FlowNodePalette, {
     buildPaletteOptions,
     type FlowPaletteOption,
-  } from './FlowNodePalette.svelte'
+  } from "./FlowNodePalette.svelte";
   import FlowToolbar, {
     type ToolbarPaletteMode,
     toolbarPaletteGroupsFor,
-  } from './FlowToolbar.svelte'
+  } from "./FlowToolbar.svelte";
   import FlowValuePickerPopover, {
     type FlowAnchorBox,
     type FlowValuePickerState,
-  } from './FlowValuePickerPopover.svelte'
+  } from "./FlowValuePickerPopover.svelte";
   import {
     bridgeStepsBetween,
     computeEnsureNodeVisibleViewport,
@@ -109,7 +94,7 @@
     type FlowPendingConnect,
     type FlowWireDragState,
     findSpatialNeighbor,
-  } from './flowCanvasGestures'
+  } from "./flowCanvasGestures";
   import {
     cardCategory,
     cardIcon,
@@ -125,113 +110,116 @@
     nodeKindLabel,
     nodeTitle,
     problemSummary,
-  } from './flowCanvasPresentation'
-  import type { FlowPortVisualState, FlowRemoteSelector } from './flowCardTypes'
+  } from "./flowCanvasPresentation";
+  import type {
+    FlowPortVisualState,
+    FlowRemoteSelector,
+  } from "./flowCardTypes";
 
   interface PaletteTarget {
-    parentLoopId?: string
-    afterNodeId?: string
-    filterGroups?: readonly FlowPaletteGroup[]
-    filterKinds?: readonly AddableNodeKind[]
+    parentLoopId?: string;
+    afterNodeId?: string;
+    filterGroups?: readonly FlowPaletteGroup[];
+    filterKinds?: readonly AddableNodeKind[];
   }
 
   interface Props {
-    graph: FlowGraph
-    layout: FlowLayout
-    values: ExpressionValues
-    catalog: PluginCatalog | null
-    problemsByNode: Readonly<Record<string, FlowProblem[]>>
-    errorNodeIds?: ReadonlySet<string>
-    errorEdgeIds?: ReadonlySet<string>
-    focusedErrorNodeIds?: ReadonlySet<string>
-    focusedErrorEdgeIds?: ReadonlySet<string>
-    collisionNodeIds: ReadonlySet<string>
-    selectedNodeId: string | null
-    /** Active `map_list` scope stack (empty = root canvas; `FR-AUTO-261`). */
-    mapStack?: readonly string[]
-    canEdit: boolean
-    expanded?: boolean
-    canUndo?: boolean
-    canRedo?: boolean
-    isMacPlatform?: boolean
-    /** FR-AUTO-235: remote collaborators' live pointers, selections, views, and followed view. */
-    remotePointers?: readonly AwarenessFlowPointer[]
-    remoteSelections?: readonly AwarenessFlowSelection[]
-    remoteViews?: readonly AwarenessFlowView[]
-    followed?: AwarenessFlowView | null
-    /** Optional execution trace overlay projecting visited/errored nodes & edges (`FR-AUTO-290`). */
-    traceOverlay?: FlowTraceOverlay | null
-    /** Canvas node ID matching the currently selected step in the trace timeline (`FR-AUTO-290`). */
-    traceFocusedNodeId?: string | null
-    onselect: (nodeId: string | null) => void
-    /** Opens and focuses the node's Inspector controls via keyboard (`Enter` / `F2`; `FR-AUTO-270`). */
-    oneditnode?: (nodeId: string) => void
-    onopenmap?: (mapNodeId: string) => void
-    onclosemap?: () => void
-    onjumptoscope?: (depth: number) => void
+    graph: FlowGraph;
+    layout: FlowLayout;
+    values: ExpressionValues;
+    catalog: PluginCatalog | null;
+    problemsByNode: Readonly<Record<string, FlowProblem[]>>;
+    errorNodeIds?: ReadonlySet<string>;
+    errorEdgeIds?: ReadonlySet<string>;
+    focusedErrorNodeIds?: ReadonlySet<string>;
+    focusedErrorEdgeIds?: ReadonlySet<string>;
+    collisionNodeIds: ReadonlySet<string>;
+    selectedNodeId: string | null;
+
+    mapStack?: readonly string[];
+    canEdit: boolean;
+    expanded?: boolean;
+    canUndo?: boolean;
+    canRedo?: boolean;
+    isMacPlatform?: boolean;
+
+    remotePointers?: readonly AwarenessFlowPointer[];
+    remoteSelections?: readonly AwarenessFlowSelection[];
+    remoteViews?: readonly AwarenessFlowView[];
+    followed?: AwarenessFlowView | null;
+
+    traceOverlay?: FlowTraceOverlay | null;
+
+    traceFocusedNodeId?: string | null;
+    onselect: (nodeId: string | null) => void;
+
+    oneditnode?: (nodeId: string) => void;
+    onopenmap?: (mapNodeId: string) => void;
+    onclosemap?: () => void;
+    onjumptoscope?: (depth: number) => void;
     onaddstep: (
       target: {
-        parentLoopId?: string
-        afterNodeId?: string
-        pos?: NodePosition
-        ref?: ValueRef
-        value?: SlotValue
-        transformConfig?: TransformConfig
-        connectGate?: boolean
-        pluginInstallationId?: string
-        functionName?: string
-        triggerName?: string
-        events?: TriggerEvent[]
+        parentLoopId?: string;
+        afterNodeId?: string;
+        pos?: NodePosition;
+        ref?: ValueRef;
+        value?: SlotValue;
+        transformConfig?: TransformConfig;
+        connectGate?: boolean;
+        pluginInstallationId?: string;
+        functionName?: string;
+        triggerName?: string;
+        events?: TriggerEvent[];
       },
       kind: AddableNodeKind,
-    ) => void
+    ) => void;
     oncreatedropnode?: (
       anchorNodeId: string,
       anchorPortId: string,
-      direction: 'out' | 'in',
+      direction: "out" | "in",
       step: DroppableStep,
       dropPos: NodePosition,
-    ) => void
+    ) => void;
     onspawnvalueforport?: (
       targetNodeId: string,
       targetPortId: string,
       ref: ValueRef,
       dropPos?: NodePosition,
-    ) => boolean | undefined
+    ) => boolean | undefined;
     onspawnconstantforport?: (
       targetNodeId: string,
       targetPortId: string,
       slotValue: SlotValue,
       recordType?: DslType,
       dropPos?: NodePosition,
-    ) => boolean | undefined
-    oninsertstep: (edgeId: string, step: InsertableStep) => void
+    ) => boolean | undefined;
+    oninsertstep: (edgeId: string, step: InsertableStep) => void;
     oninsertbridge?: (
       fromNodeId: string,
       fromPortId: string,
       toNodeId: string,
       toPortId: string,
       operator: ConditionOperator,
-    ) => void
+    ) => void;
     onconnectports: (
       fromNodeId: string,
       fromPortId: string,
       toNodeId: string,
       toPortId: string,
-    ) => void
-    ondisconnectedge: (edgeId: string) => void
-    onremovenode: (nodeId: string) => void
-    onmovenode: (nodeId: string, pos: NodePosition) => void
-    onmovenodestart?: (nodeId: string) => void
-    onmovenodeend?: (nodeId: string) => void
-    onrenameport?: (nodeId: string, portId: string, name: string) => void
-    ontidy: () => void
-    ontoggleexpanded?: () => void
-    onundo?: () => void
-    onredo?: () => void
-    onpointer?: (point: { x: number; y: number } | null) => void
-    onview?: (view: { x: number; y: number; zoom: number } | null) => void
-    onstopfollow?: () => void
+    ) => void;
+    ondisconnectedge: (edgeId: string) => void;
+    onremovenode: (nodeId: string) => void;
+    onmovenode: (nodeId: string, pos: NodePosition) => void;
+    onmovenodestart?: (nodeId: string) => void;
+    onmovenodeend?: (nodeId: string) => void;
+    onrenameport?: (nodeId: string, portId: string, name: string) => void;
+    ontidy: () => void;
+    ontoggleexpanded?: () => void;
+    onundo?: () => void;
+    onredo?: () => void;
+    onpointer?: (point: { x: number; y: number } | null) => void;
+    onview?: (view: { x: number; y: number; zoom: number } | null) => void;
+    onstopfollow?: () => void;
   }
 
   let {
@@ -283,178 +271,200 @@
     onpointer,
     onview,
     onstopfollow,
-  }: Props = $props()
+  }: Props = $props();
 
-  let surface = $state<HTMLDivElement | null>(null)
-  let toolbarRef = $state<FlowToolbar | null>(null)
-  let surfaceSize = $state({ width: 960, height: 560 })
-  let viewport = $state<Viewport>({ x: 32, y: 40, zoom: 1 })
-  let hasInitialFit = false
-  const scopeViewports = new Map<string, Viewport>()
-
-  // Transient Hero View Transition anchors (`same-document-transitions` guide; FR-AUTO-261):
-  // assigned ONLY during an active `document.startViewTransition`, then cleared in `.finished.finally`.
-  let heroCardNodeId = $state<string | null>(null)
-  let heroStageActive = $state(false)
+  let surface = $state<HTMLDivElement | null>(null);
+  let toolbarRef = $state<FlowToolbar | null>(null);
+  let surfaceSize = $state({ width: 960, height: 560 });
+  let viewport = $state<Viewport>({ x: 32, y: 40, zoom: 1 });
+  let hasInitialFit = false;
+  const scopeViewports = new Map<string, Viewport>();
+  let heroCardNodeId = $state<string | null>(null);
+  let heroStageActive = $state(false);
 
   const activeScopeId = $derived<string | null>(
     mapStack.length > 0 ? (mapStack[mapStack.length - 1] ?? null) : null,
-  )
-  const inMapScope = $derived(activeScopeId !== null)
+  );
+  const inMapScope = $derived(activeScopeId !== null);
   const activeMapNode = $derived(
     activeScopeId ? (graph.nodes[activeScopeId] ?? null) : null,
-  )
+  );
   const activeScopeTypePill = $derived.by(() => {
-    if (!isLoopContainerNode(activeMapNode)) return null
-    const inItem = resolveLoopItemType(activeMapNode, graph, values, catalog) ?? {
-      type: 'any' as const,
-    }
-    const outList = resolveMapListOutputType(activeMapNode, graph, values, catalog)
-    const inLabel = compactTypeLabel({ type: 'list', item: inItem })
-    const outLabel = compactTypeLabel(outList)
-    return `${inLabel} → ${outLabel}`
-  })
+    if (!isLoopContainerNode(activeMapNode)) return null;
+    const inItem = resolveLoopItemType(
+      activeMapNode,
+      graph,
+      values,
+      catalog,
+    ) ?? {
+      type: "any" as const,
+    };
+    const outList = resolveMapListOutputType(
+      activeMapNode,
+      graph,
+      values,
+      catalog,
+    );
+    const inLabel = compactTypeLabel({ type: "list", item: inItem });
+    const outLabel = compactTypeLabel(outList);
+    return `${inLabel} → ${outLabel}`;
+  });
   const activeScopeTypeTitle = $derived.by(() => {
-    if (!isLoopContainerNode(activeMapNode)) return null
-    const inItem = resolveLoopItemType(activeMapNode, graph, values, catalog) ?? {
-      type: 'any' as const,
-    }
-    const outList = resolveMapListOutputType(activeMapNode, graph, values, catalog)
-    return activeMapNode.kind === 'filter_list'
-      ? `Filters ${flowTypeLabel({ type: 'list', item: inItem })}`
-      : `Maps ${flowTypeLabel({ type: 'list', item: inItem })} to ${flowTypeLabel(outList)}`
-  })
+    if (!isLoopContainerNode(activeMapNode)) return null;
+    const inItem = resolveLoopItemType(
+      activeMapNode,
+      graph,
+      values,
+      catalog,
+    ) ?? {
+      type: "any" as const,
+    };
+    const outList = resolveMapListOutputType(
+      activeMapNode,
+      graph,
+      values,
+      catalog,
+    );
+    return activeMapNode.kind === "filter_list"
+      ? `Filters ${flowTypeLabel({ type: "list", item: inItem })}`
+      : `Maps ${flowTypeLabel({ type: "list", item: inItem })} to ${flowTypeLabel(outList)}`;
+  });
 
   const activeScopeTrace = $derived.by(() => {
-    if (!inMapScope || !activeScopeId || !traceOverlay) return null
-    const status = traceOverlay.statusByNodeId.get(activeScopeId) ?? null
-    const durationUs = traceOverlay.durationByNodeId.get(activeScopeId) ?? null
-    const visited = traceOverlay.visitedNodeIds.has(activeScopeId)
+    if (!inMapScope || !activeScopeId || !traceOverlay) return null;
+    const status = traceOverlay.statusByNodeId.get(activeScopeId) ?? null;
+    const durationUs = traceOverlay.durationByNodeId.get(activeScopeId) ?? null;
+    const visited = traceOverlay.visitedNodeIds.has(activeScopeId);
     return {
-      status: status ?? (visited ? 'ok' : 'unvisited'),
+      status: status ?? (visited ? "ok" : "unvisited"),
       durationUs,
-    } as const
-  })
+    } as const;
+  });
 
-  let spaceHeld = $state(false)
-  let panning = $state(false)
-  let wireMotionPaused = $state(false)
-  let prefersReducedMotion = $state(false)
+  let spaceHeld = $state(false);
+  let panning = $state(false);
+  let wireMotionPaused = $state(false);
+  let prefersReducedMotion = $state(false);
 
   $effect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
-    const mq = window.matchMedia('(prefers-reduced-motion: reduce)')
-    prefersReducedMotion = mq.matches
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    )
+      return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    prefersReducedMotion = mq.matches;
     const onChange = (event: MediaQueryListEvent) => {
-      prefersReducedMotion = event.matches
-    }
-    mq.addEventListener('change', onChange)
-    return () => mq.removeEventListener('change', onChange)
-  })
+      prefersReducedMotion = event.matches;
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  });
 
-  let draggingNode = $state<FlowNodeDragState | null>(null)
-  let wireDrag = $state<FlowWireDragState | null>(null)
-  let pendingConnect = $state<FlowPendingConnect | null>(null)
+  let draggingNode = $state<FlowNodeDragState | null>(null);
+  let wireDrag = $state<FlowWireDragState | null>(null);
+  let pendingConnect = $state<FlowPendingConnect | null>(null);
 
-  let wireNotice = $state<string | null>(null)
-  let wireNoticeTimer: ReturnType<typeof setTimeout> | null = null
+  let wireNotice = $state<string | null>(null);
+  let wireNoticeTimer: ReturnType<typeof setTimeout> | null = null;
 
-  let hoveredNodeId = $state<string | null>(null)
-  let focusedNodeId = $state<string | null>(null)
-  let domFocusedNodeId = $state<string | null>(null)
-  let lastSelectedId = untrack(() => selectedNodeId)
-  let lastNodeCount = untrack(() => Object.keys(graph.nodes).length)
-  let preInspectorViewport: Viewport | null = null
-
-  // Searchable Connect-a-Value popover state (pull-out from data input port or click on input port)
-  let valuePicker = $state<FlowValuePickerState | null>(null)
-  let valuePickerTriggerEl: HTMLElement | null = null
-
-  // + Add Step / Wire Splice / Data->Bool Bridge popover state
-  let paletteOpen = $state(false)
-  let paletteTarget = $state<PaletteTarget | null>(null)
-  let paletteSpliceEdgeId = $state<string | null>(null)
+  let hoveredNodeId = $state<string | null>(null);
+  let focusedNodeId = $state<string | null>(null);
+  let domFocusedNodeId = $state<string | null>(null);
+  let lastSelectedId = untrack(() => selectedNodeId);
+  let lastNodeCount = untrack(() => Object.keys(graph.nodes).length);
+  let preInspectorViewport: Viewport | null = null;
+  let valuePicker = $state<FlowValuePickerState | null>(null);
+  let valuePickerTriggerEl: HTMLElement | null = null;
+  let paletteOpen = $state(false);
+  let paletteTarget = $state<PaletteTarget | null>(null);
+  let paletteSpliceEdgeId = $state<string | null>(null);
   let paletteBridge = $state<{
-    fromNodeId: string
-    fromPortId: string
-    toNodeId: string
-    toPortId: string
-    steps: readonly InsertableStep[]
-  } | null>(null)
+    fromNodeId: string;
+    fromPortId: string;
+    toNodeId: string;
+    toPortId: string;
+    steps: readonly InsertableStep[];
+  } | null>(null);
   let paletteDrop = $state<{
-    direction: 'out' | 'in'
-    anchorNodeId: string
-    anchorPortId: string
-    portKind: PortKind
-    portValueTypeName?: string
-    anchorCanvas: Point
-    dropCanvas: Point
-  } | null>(null)
-  let paletteAnchor = $state<FlowAnchorBox | null>(null)
-  let paletteTriggerEl: HTMLElement | null = null
+    direction: "out" | "in";
+    anchorNodeId: string;
+    anchorPortId: string;
+    portKind: PortKind;
+    portValueTypeName?: string;
+    anchorCanvas: Point;
+    dropCanvas: Point;
+  } | null>(null);
+  let paletteAnchor = $state<FlowAnchorBox | null>(null);
+  let paletteTriggerEl: HTMLElement | null = null;
 
-  const isFormula = $derived(graph.mode === 'formula')
-  const atNodeLimit = $derived(Object.keys(graph.nodes).length >= MAX_FLOW_NODES)
+  const isFormula = $derived(graph.mode === "formula");
+  const atNodeLimit = $derived(
+    Object.keys(graph.nodes).length >= MAX_FLOW_NODES,
+  );
 
   function showWireNotice(message: string): void {
-    wireNotice = message
-    announceStatus(message)
-    if (wireNoticeTimer) clearTimeout(wireNoticeTimer)
+    wireNotice = message;
+    announceStatus(message);
+    if (wireNoticeTimer) clearTimeout(wireNoticeTimer);
     wireNoticeTimer = setTimeout(() => {
-      wireNotice = null
-    }, 4500)
+      wireNotice = null;
+    }, 4500);
   }
 
   function anchorForButtonOrSurface(btn: HTMLElement | null): HTMLElement {
-    return btn ?? surface ?? document.body
+    return btn ?? surface ?? document.body;
   }
 
-  let cameraAnimFrame: number | null = null
+  let cameraAnimFrame: number | null = null;
 
   function cancelCameraAnimation(): void {
-    if (cameraAnimFrame !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(cameraAnimFrame)
+    if (
+      cameraAnimFrame !== null &&
+      typeof cancelAnimationFrame === "function"
+    ) {
+      cancelAnimationFrame(cameraAnimFrame);
     }
-    cameraAnimFrame = null
+    cameraAnimFrame = null;
   }
 
   function animateViewportTo(target: Viewport, durationMs = 260): void {
-    cancelCameraAnimation()
+    cancelCameraAnimation();
     if (
       prefersReducedMotion ||
-      typeof requestAnimationFrame !== 'function' ||
+      typeof requestAnimationFrame !== "function" ||
       durationMs <= 0
     ) {
-      gestures.moveView(target)
-      return
+      gestures.moveView(target);
+      return;
     }
-    const start = { ...viewport }
+    const start = { ...viewport };
     if (
       Math.abs(target.x - start.x) < 0.5 &&
       Math.abs(target.y - start.y) < 0.5 &&
       Math.abs(target.zoom - start.zoom) < 0.002
     ) {
-      gestures.moveView(target)
-      return
+      gestures.moveView(target);
+      return;
     }
-    preInspectorViewport = null
-    const startedAt = performance.now()
+    preInspectorViewport = null;
+    const startedAt = performance.now();
     const step = (now: number) => {
-      const elapsed = now - startedAt
-      const rawT = Math.min(1, Math.max(0, elapsed / durationMs))
-      const eased = 1 - (1 - rawT) ** 3
+      const elapsed = now - startedAt;
+      const rawT = Math.min(1, Math.max(0, elapsed / durationMs));
+      const eased = 1 - (1 - rawT) ** 3;
       viewport = {
         x: start.x + (target.x - start.x) * eased,
         y: start.y + (target.y - start.y) * eased,
         zoom: start.zoom + (target.zoom - start.zoom) * eased,
-      }
+      };
       if (rawT < 1) {
-        cameraAnimFrame = requestAnimationFrame(step)
+        cameraAnimFrame = requestAnimationFrame(step);
       } else {
-        cameraAnimFrame = null
+        cameraAnimFrame = null;
       }
-    }
-    cameraAnimFrame = requestAnimationFrame(step)
+    };
+    cameraAnimFrame = requestAnimationFrame(step);
   }
 
   const gestures = createFlowCanvasGestures({
@@ -462,9 +472,9 @@
     getSurfaceSize: () => surfaceSize,
     getViewport: () => viewport,
     setViewport: (next) => {
-      cancelCameraAnimation()
-      preInspectorViewport = null
-      viewport = next
+      cancelCameraAnimation();
+      preInspectorViewport = null;
+      viewport = next;
     },
     getGraph: () => graph,
     getLayout: () => layout,
@@ -482,26 +492,26 @@
     isValuePickerOpen: () => valuePicker !== null,
     getSpaceHeld: () => spaceHeld,
     setSpaceHeld: (held) => {
-      spaceHeld = held
+      spaceHeld = held;
     },
     getPanning: () => panning,
     setPanning: (next) => {
-      panning = next
+      panning = next;
     },
     getDraggingNode: () => draggingNode,
     setDraggingNode: (next) => {
-      draggingNode = next
+      draggingNode = next;
     },
     getWireDrag: () => wireDrag,
     setWireDrag: (next) => {
-      wireDrag = next
+      wireDrag = next;
     },
     getPendingConnect: () => pendingConnect,
     setPendingConnect: (next) => {
-      pendingConnect = next
+      pendingConnect = next;
     },
     clearWireNotice: () => {
-      wireNotice = null
+      wireNotice = null;
     },
     showWireNotice,
     announce: announceStatus,
@@ -513,8 +523,8 @@
     onMoveNodeEnd: (nodeId) => onmovenodeend?.(nodeId),
     onRemoveNode: handleRemoveNode,
     onAddStep: (kind) => {
-      toolbarRef?.closeCompactAddMenu()
-      onaddstep(activeScopeId ? { parentLoopId: activeScopeId } : {}, kind)
+      toolbarRef?.closeCompactAddMenu();
+      onaddstep(activeScopeId ? { parentLoopId: activeScopeId } : {}, kind);
     },
     onFit: handleFitClick,
     onTidy: handleTidy,
@@ -522,113 +532,126 @@
     onStopFollow: () => onstopfollow?.(),
     onCloseMap: () => onclosemap?.(),
     openAddMenu: () => {
-      if (toolbarRef?.openCompactAddMenu()) return
+      if (toolbarRef?.openCompactAddMenu()) return;
       openPalette(
         { parentLoopId: activeScopeId ?? undefined },
-        anchorForButtonOrSurface(toolbarRef?.getButtonAnchor('trigger') ?? null),
-      )
+        anchorForButtonOrSurface(
+          toolbarRef?.getButtonAnchor("trigger") ?? null,
+        ),
+      );
     },
     openFilteredPalette: (mode: ToolbarPaletteMode) => {
-      toolbarRef?.closeCompactAddMenu()
+      toolbarRef?.closeCompactAddMenu();
       openPalette(
         {
           parentLoopId: activeScopeId ?? undefined,
           filterGroups: toolbarPaletteGroupsFor(mode),
         },
         anchorForButtonOrSurface(toolbarRef?.getButtonAnchor(mode) ?? null),
-      )
+      );
     },
     openBridgePalette,
     openWireDropPalette,
     openValuePickerForPort,
     openPulledValuePicker: (picker, triggerEl) => {
-      closePalette(false)
-      valuePickerTriggerEl = triggerEl
-      valuePicker = picker
+      closePalette(false);
+      valuePickerTriggerEl = triggerEl;
+      valuePicker = picker;
     },
     closePalette,
     closeValuePicker,
-  })
+  });
 
   const scopeNodes = $derived.by(() =>
     Object.values(graph.nodes)
       .filter((n) => isNodeInScope(n, activeScopeId))
       .sort((a, b) => compareNodeIds(a.id, b.id)),
-  )
+  );
 
   const scopedRemotePointers = $derived(
     remotePointers.filter((p) => (p.scope ?? null) === activeScopeId),
-  )
+  );
 
   const remoteSelectorsByNode = $derived.by(() => {
-    const map = new Map<string, FlowRemoteSelector[]>()
+    const map = new Map<string, FlowRemoteSelector[]>();
     for (const sel of remoteSelections) {
       const entry: FlowRemoteSelector = {
         clientId: sel.clientId,
         name: sel.name,
         color: sel.color,
         avatar: sel.avatar,
-      }
+      };
       for (const nodeId of sel.nodeIds) {
-        const list = map.get(nodeId)
-        if (list) list.push(entry)
-        else map.set(nodeId, [entry])
+        const list = map.get(nodeId);
+        if (list) list.push(entry);
+        else map.set(nodeId, [entry]);
       }
     }
-    return map
-  })
-
-  // FR-AUTO-235, FR-AUTO-261, FR-AUTO-265: aggregate remote collaborators editing inside
-  // any descendant node or scope onto each collapsed `Map List` card in the current scope.
+    return map;
+  });
   const remoteEditingInsideByMap = $derived.by(() => {
-    const byMap = new Map<string, FlowRemoteSelector[]>()
+    const byMap = new Map<string, FlowRemoteSelector[]>();
     const add = (mapId: string, person: FlowRemoteSelector) => {
-      let list = byMap.get(mapId)
+      let list = byMap.get(mapId);
       if (!list) {
-        list = []
-        byMap.set(mapId, list)
+        list = [];
+        byMap.set(mapId, list);
       }
       if (!list.some((existing) => existing.clientId === person.clientId)) {
-        list.push(person)
+        list.push(person);
       }
-    }
-    const markAncestors = (targetNodeId: string, person: FlowRemoteSelector, includeSelf: boolean) => {
+    };
+    const markAncestors = (
+      targetNodeId: string,
+      person: FlowRemoteSelector,
+      includeSelf: boolean,
+    ) => {
       if (includeSelf && isLoopContainerNode(graph.nodes[targetNodeId])) {
-        add(targetNodeId, person)
+        add(targetNodeId, person);
       }
       for (const ancId of mapAncestorIds(graph, targetNodeId)) {
-        add(ancId, person)
+        add(ancId, person);
       }
-    }
+    };
     for (const sel of remoteSelections) {
       const person: FlowRemoteSelector = {
         clientId: sel.clientId,
         name: sel.name,
         color: sel.color,
         avatar: sel.avatar,
-      }
+      };
       for (const nodeId of sel.nodeIds) {
-        markAncestors(nodeId, person, false)
+        markAncestors(nodeId, person, false);
       }
     }
     for (const ptr of remotePointers) {
-      if (!ptr.scope) continue
+      if (!ptr.scope) continue;
       markAncestors(
         ptr.scope,
-        { clientId: ptr.clientId, name: ptr.name, color: ptr.color, avatar: ptr.avatar },
+        {
+          clientId: ptr.clientId,
+          name: ptr.name,
+          color: ptr.color,
+          avatar: ptr.avatar,
+        },
         true,
-      )
+      );
     }
     for (const view of remoteViews) {
-      if (!view.scope) continue
+      if (!view.scope) continue;
       markAncestors(
         view.scope,
-        { clientId: view.clientId, name: view.name, color: view.color, avatar: view.avatar },
+        {
+          clientId: view.clientId,
+          name: view.name,
+          color: view.color,
+          avatar: view.avatar,
+        },
         true,
-      )
+      );
     }
-    return byMap
-  })
+    return byMap;
+  });
 
   const activeFocusId = $derived.by(() => {
     if (
@@ -636,19 +659,21 @@
       graph.nodes[focusedNodeId] &&
       isNodeInScope(graph.nodes[focusedNodeId], activeScopeId)
     ) {
-      return focusedNodeId
+      return focusedNodeId;
     }
     if (
       selectedNodeId &&
       graph.nodes[selectedNodeId] &&
       isNodeInScope(graph.nodes[selectedNodeId], activeScopeId)
     ) {
-      return selectedNodeId
+      return selectedNodeId;
     }
-    return scopeNodes[0]?.id ?? null
-  })
+    return scopeNodes[0]?.id ?? null;
+  });
 
-  const highlightedNodeId = $derived(hoveredNodeId ?? selectedNodeId ?? activeFocusId)
+  const highlightedNodeId = $derived(
+    hoveredNodeId ?? selectedNodeId ?? activeFocusId,
+  );
 
   const paletteOptions = $derived(
     paletteTarget
@@ -661,7 +686,7 @@
           filterKinds: paletteTarget.filterKinds,
         })
       : [],
-  )
+  );
 
   const paletteSpliceSteps = $derived<readonly InsertableStep[] | null>(
     paletteBridge
@@ -669,7 +694,7 @@
       : paletteSpliceEdgeId
         ? insertableStepsBetween(graph, paletteSpliceEdgeId, values, catalog)
         : null,
-  )
+  );
 
   const paletteDropSteps = $derived<readonly DroppableStep[] | null>(
     paletteDrop
@@ -682,25 +707,25 @@
           catalog,
         )
       : null,
-  )
+  );
 
   const canvasBoundsRect = $derived.by(() => {
-    if (!paletteOpen || !surface) return null
-    const r = surface.getBoundingClientRect()
+    if (!paletteOpen || !surface) return null;
+    const r = surface.getBoundingClientRect();
     return r.width > 0 && r.height > 0
       ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
-      : null
-  })
-
-  // Compute port highlight states across all nodes while dragging or keyboard-connecting a wire
+      : null;
+  });
   const portStatesByNode = $derived.by(() => {
-    const byNode: Record<string, Record<string, FlowPortVisualState>> = {}
+    const byNode: Record<string, Record<string, FlowPortVisualState>> = {};
 
-    if (wireDrag?.direction === 'in') {
-      byNode[wireDrag.anchorNodeId] = { [`in:${wireDrag.anchorPortId}`]: 'active' }
+    if (wireDrag?.direction === "in") {
+      byNode[wireDrag.anchorNodeId] = {
+        [`in:${wireDrag.anchorPortId}`]: "active",
+      };
       for (const [nodeId, rect] of Object.entries(layout.nodes)) {
         for (const port of rect.ports) {
-          if (port.side !== 'out') continue
+          if (port.side !== "out") continue;
           const check = canConnectPorts(
             graph,
             nodeId,
@@ -709,30 +734,36 @@
             wireDrag.anchorPortId,
             values,
             catalog,
-          )
-          let map = byNode[nodeId]
+          );
+          let map = byNode[nodeId];
           if (!map) {
-            map = {}
-            byNode[nodeId] = map
+            map = {};
+            byNode[nodeId] = map;
           }
-          map[`out:${port.id}`] = check.ok ? 'compatible' : 'incompatible'
+          map[`out:${port.id}`] = check.ok ? "compatible" : "incompatible";
         }
       }
-      return byNode
+      return byNode;
     }
 
     const src =
-      wireDrag?.direction === 'out'
-        ? { fromNodeId: wireDrag.anchorNodeId, fromPortId: wireDrag.anchorPortId }
+      wireDrag?.direction === "out"
+        ? {
+            fromNodeId: wireDrag.anchorNodeId,
+            fromPortId: wireDrag.anchorPortId,
+          }
         : pendingConnect
-          ? { fromNodeId: pendingConnect.fromNodeId, fromPortId: pendingConnect.fromPortId }
-          : null
-    if (!src) return byNode
+          ? {
+              fromNodeId: pendingConnect.fromNodeId,
+              fromPortId: pendingConnect.fromPortId,
+            }
+          : null;
+    if (!src) return byNode;
 
-    byNode[src.fromNodeId] = { [`out:${src.fromPortId}`]: 'active' }
+    byNode[src.fromNodeId] = { [`out:${src.fromPortId}`]: "active" };
     for (const [nodeId, rect] of Object.entries(layout.nodes)) {
       for (const port of rect.ports) {
-        if (port.side !== 'in') continue
+        if (port.side !== "in") continue;
         const check = canConnectPorts(
           graph,
           src.fromNodeId,
@@ -741,7 +772,7 @@
           port.id,
           values,
           catalog,
-        )
+        );
         const bridgeable =
           !check.ok &&
           bridgeStepsBetween(
@@ -753,85 +784,100 @@
             src.fromPortId,
             nodeId,
             port.id,
-          ) !== null
-        let map = byNode[nodeId]
+          ) !== null;
+        let map = byNode[nodeId];
         if (!map) {
-          map = {}
-          byNode[nodeId] = map
+          map = {};
+          byNode[nodeId] = map;
         }
-        map[`in:${port.id}`] = check.ok || bridgeable ? 'compatible' : 'incompatible'
+        map[`in:${port.id}`] =
+          check.ok || bridgeable ? "compatible" : "incompatible";
       }
     }
-    return byNode
-  })
-
-  // FR-AUTO-255, FR-AUTO-295: highlight offending port labels directly in red on cards
-  // from explicit problem `portId` / `portIds` metadata, error edges, and fallback checks.
+    return byNode;
+  });
   const errorPortsByNode = $derived.by(() => {
-    const byNode: Record<string, Record<string, string>> = {}
-    const markPort = (nodeId: string, side: 'in' | 'out', portId: string, message: string) => {
-      let map = byNode[nodeId]
+    const byNode: Record<string, Record<string, string>> = {};
+    const markPort = (
+      nodeId: string,
+      side: "in" | "out",
+      portId: string,
+      message: string,
+    ) => {
+      let map = byNode[nodeId];
       if (!map) {
-        map = {}
-        byNode[nodeId] = map
+        map = {};
+        byNode[nodeId] = map;
       }
-      const key = `${side}:${portId}`
-      if (!map[key]) map[key] = message
-    }
+      const key = `${side}:${portId}`;
+      if (!map[key]) map[key] = message;
+    };
     for (const laid of layout.edges) {
-      if (!errorEdgeIds.has(laid.edge.id)) continue
-      const targetId = laid.edge.toNodeId
-      const targetProblems = problemsByNode[targetId] ?? []
+      if (!errorEdgeIds.has(laid.edge.id)) continue;
+      const targetId = laid.edge.toNodeId;
+      const targetProblems = problemsByNode[targetId] ?? [];
       const msg =
         targetProblems[0]?.message ??
-        (laid.dataType ? `Incompatible connection (${laid.dataType})` : 'Connection issue')
-      markPort(targetId, 'in', laid.toPortId, msg)
+        (laid.dataType
+          ? `Incompatible connection (${laid.dataType})`
+          : "Connection issue");
+      markPort(targetId, "in", laid.toPortId, msg);
     }
     for (const [nodeId, probs] of Object.entries(problemsByNode)) {
-      const node = graph.nodes[nodeId]
-      if (!node) continue
+      const node = graph.nodes[nodeId];
+      if (!node) continue;
       for (const prob of probs) {
-        const side = prob.portSide ?? 'in'
+        const side = prob.portSide ?? "in";
         if (prob.portId) {
-          markPort(nodeId, side, prob.portId, prob.message)
+          markPort(nodeId, side, prob.portId, prob.message);
         }
         if (prob.portIds) {
           for (const pid of prob.portIds) {
-            markPort(nodeId, side, pid, prob.message)
+            markPort(nodeId, side, pid, prob.message);
           }
         }
       }
-      if (node.kind === 'set' || node.kind === 'append') {
-        const targetProb = probs.find((p) => /target|list or checklist/i.test(p.message))
-        if (targetProb) markPort(nodeId, 'in', 'target', targetProb.message)
+      if (node.kind === "set" || node.kind === "append") {
+        const targetProb = probs.find((p) =>
+          /target|list or checklist/i.test(p.message),
+        );
+        if (targetProb) markPort(nodeId, "in", "target", targetProb.message);
       }
-      if (node.kind === 'value_source' && isReferenceWriteGate(graph, node, values)) {
-        const setProb = probs.find((p) => /Connect a value to Set/i.test(p.message))
-        if (setProb) markPort(nodeId, 'in', 'set', setProb.message)
+      if (
+        node.kind === "value_source" &&
+        isReferenceWriteGate(graph, node, values)
+      ) {
+        const setProb = probs.find((p) =>
+          /Connect a value to Set/i.test(p.message),
+        );
+        if (setProb) markPort(nodeId, "in", "set", setProb.message);
         const appendProb = probs.find((p) =>
-          /Connect an item to Add item|Add item is not available/i.test(p.message),
-        )
-        if (appendProb) markPort(nodeId, 'in', 'append', appendProb.message)
+          /Connect an item to Add item|Add item is not available/i.test(
+            p.message,
+          ),
+        );
+        if (appendProb) markPort(nodeId, "in", "append", appendProb.message);
       }
       if (!node.parentLoopId) {
-        const whenProb = probs.find((p) => /^Connect When\b/i.test(p.message))
-        if (whenProb) markPort(nodeId, 'in', 'gate', whenProb.message)
+        const whenProb = probs.find((p) => /^Connect When\b/i.test(p.message));
+        if (whenProb) markPort(nodeId, "in", "gate", whenProb.message);
       }
     }
-    return byNode
-  })
+    return byNode;
+  });
 
   const draftWire = $derived.by<FlowDraftWire | null>(() => {
     if (wireDrag?.moved) {
-      const targetPoint =
-        wireDrag.hoverTarget?.check.ok
-          ? wireDrag.hoverTarget.snapCanvas
-          : wireDrag.currentCanvas
+      const targetPoint = wireDrag.hoverTarget?.check.ok
+        ? wireDrag.hoverTarget.snapCanvas
+        : wireDrag.currentCanvas;
       const { d } =
-        wireDrag.direction === 'out'
+        wireDrag.direction === "out"
           ? cubicBezierPath(wireDrag.anchorCanvas, targetPoint)
-          : cubicBezierPath(targetPoint, wireDrag.anchorCanvas)
-      const incompatible = Boolean(wireDrag.hoverTarget && !wireDrag.hoverTarget.check.ok)
+          : cubicBezierPath(targetPoint, wireDrag.anchorCanvas);
+      const incompatible = Boolean(
+        wireDrag.hoverTarget && !wireDrag.hoverTarget.check.ok,
+      );
       const feedback =
         wireDrag.hoverTarget && !wireDrag.hoverTarget.check.ok
           ? {
@@ -839,58 +885,58 @@
               y: wireDrag.currentCanvas.y - 24,
               text: wireDrag.hoverTarget.check.reason,
             }
-          : undefined
+          : undefined;
       return {
         d,
         kind: wireDrag.portKind,
         valueTypeName: wireDrag.portValueTypeName,
         incompatible,
         feedback,
-      }
+      };
     }
     if (paletteDrop) {
       const { d } =
-        paletteDrop.direction === 'out'
+        paletteDrop.direction === "out"
           ? cubicBezierPath(paletteDrop.anchorCanvas, paletteDrop.dropCanvas)
-          : cubicBezierPath(paletteDrop.dropCanvas, paletteDrop.anchorCanvas)
+          : cubicBezierPath(paletteDrop.dropCanvas, paletteDrop.anchorCanvas);
       return {
         d,
         kind: paletteDrop.portKind,
         valueTypeName: paletteDrop.portValueTypeName,
         incompatible: false,
-      }
+      };
     }
     if (valuePicker?.ghostWire) {
       const { d } = cubicBezierPath(
         valuePicker.ghostWire.dropCanvas,
         valuePicker.ghostWire.anchorCanvas,
-      )
+      );
       return {
         d,
-        kind: 'data',
+        kind: "data",
         valueTypeName: valuePicker.ghostWire.valueTypeName,
         incompatible: false,
-      }
+      };
     }
-    return null
-  })
+    return null;
+  });
 
   const renderEdges = $derived.by((): FlowEdgeRenderItem[] =>
     layout.edges.map((laid) => {
-      const fromNode = graph.nodes[laid.edge.fromNodeId]
-      const toNode = graph.nodes[laid.edge.toNodeId]
+      const fromNode = graph.nodes[laid.edge.fromNodeId];
+      const toNode = graph.nodes[laid.edge.toNodeId];
       const steps = canEdit
         ? insertableStepsBetween(graph, laid.edge.id, values, catalog)
-        : []
-      const fromName = edgeEndLabel(graph, values, fromNode, catalog)
-      const toName = edgeEndLabel(graph, values, toNode, catalog)
-      const traceState: FlowEdgeRenderItem['traceState'] = traceOverlay
+        : [];
+      const fromName = edgeEndLabel(graph, values, fromNode, catalog);
+      const toName = edgeEndLabel(graph, values, toNode, catalog);
+      const traceState: FlowEdgeRenderItem["traceState"] = traceOverlay
         ? traceOverlay.erroredEdgeIds.has(laid.edge.id)
-          ? 'error'
+          ? "error"
           : traceOverlay.visitedEdgeIds.has(laid.edge.id)
-            ? 'taken'
-            : 'dimmed'
-        : undefined
+            ? "taken"
+            : "dimmed"
+        : undefined;
       return {
         id: laid.edge.id,
         kind: laid.edge.kind,
@@ -915,106 +961,100 @@
         insertAriaLabel: `Insert step between ${fromName} and ${toName}`,
         disconnectable: true,
         disconnectAriaLabel: `Disconnect ${fromName} from ${toName}`,
-      }
+      };
     }),
-  )
+  );
 
   onMount(() => {
-    if (!surface) return
+    if (!surface) return;
     const updateSize = () => {
-      if (!surface) return
-      const rect = surface.getBoundingClientRect()
+      if (!surface) return;
+      const rect = surface.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
-        surfaceSize = { width: rect.width, height: rect.height }
+        surfaceSize = { width: rect.width, height: rect.height };
         if (!hasInitialFit) {
-          hasInitialFit = true
-          if (!followed) fitToView()
+          hasInitialFit = true;
+          if (!followed) fitToView();
         }
       }
-    }
-    updateSize()
+    };
+    updateSize();
     const observer =
-      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateSize) : null
-    observer?.observe(surface)
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(updateSize)
+        : null;
+    observer?.observe(surface);
 
-    document.addEventListener('keydown', gestures.handleWindowKeyDown)
-    document.addEventListener('keyup', gestures.handleWindowKeyUp)
-    window.addEventListener('blur', gestures.handleWindowBlur)
+    document.addEventListener("keydown", gestures.handleWindowKeyDown);
+    document.addEventListener("keyup", gestures.handleWindowKeyUp);
+    window.addEventListener("blur", gestures.handleWindowBlur);
 
     return () => {
-      observer?.disconnect()
-      document.removeEventListener('keydown', gestures.handleWindowKeyDown)
-      document.removeEventListener('keyup', gestures.handleWindowKeyUp)
-      window.removeEventListener('blur', gestures.handleWindowBlur)
-    }
-  })
-
-  // FR-AUTO-235, FR-AUTO-265: publish the local flow canvas viewport + active scope for teammates / Follow.
+      observer?.disconnect();
+      document.removeEventListener("keydown", gestures.handleWindowKeyDown);
+      document.removeEventListener("keyup", gestures.handleWindowKeyUp);
+      window.removeEventListener("blur", gestures.handleWindowBlur);
+    };
+  });
   $effect(() => {
-    const report = onview
-    void activeScopeId
-    if (!report) return
-    const size = surfaceSize
-    if (size.width <= 0 || size.height <= 0) return
-    const view = viewOf(viewport, size)
-    untrack(() => report(view))
-  })
-
-  // FR-AUTO-235: mirror CanvasBlock Follow — glide to the followed collaborator's view.
+    const report = onview;
+    void activeScopeId;
+    if (!report) return;
+    const size = surfaceSize;
+    if (size.width <= 0 || size.height <= 0) return;
+    const view = viewOf(viewport, size);
+    untrack(() => report(view));
+  });
   $effect(() => {
-    const target = followed
-    if (!target) return
-    const size = surfaceSize
+    const target = followed;
+    if (!target) return;
+    const size = surfaceSize;
     untrack(() => {
-      preInspectorViewport = null
-      viewport = followViewport(target, size)
-    })
-  })
-
-  // Clear any stale click-to-connect state whenever graph topology changes.
+      preInspectorViewport = null;
+      viewport = followViewport(target, size);
+    });
+  });
   const graphTopologyKey = $derived(
-    `${Object.keys(graph.nodes).join(',')}|${graph.edges.map((e) => e.id).join(',')}`,
-  )
-  let lastTopologyKey = $state<string | null>(null)
+    `${Object.keys(graph.nodes).join(",")}|${graph.edges.map((e) => e.id).join(",")}`,
+  );
+  let lastTopologyKey = $state<string | null>(null);
   $effect(() => {
-    const key = graphTopologyKey
+    const key = graphTopologyKey;
     if (lastTopologyKey !== null && lastTopologyKey !== key) {
-      pendingConnect = null
+      pendingConnect = null;
     }
-    lastTopologyKey = key
-  })
+    lastTopologyKey = key;
+  });
 
   function handleRemoveNode(nodeId: string): void {
-    pendingConnect = null
-    onremovenode(nodeId)
+    pendingConnect = null;
+    onremovenode(nodeId);
   }
-
-  // Keep newly selected or added nodes unobstructed when the docked inspector opens,
-  // and roll back that auto-pan when the inspector closes unless the user moved the view.
   $effect(() => {
-    const sel = selectedNodeId
-    const nodeCount = Object.keys(graph.nodes).length
-    const prevSel = lastSelectedId
-    const changedSelection = sel !== prevSel
-    const addedNode = nodeCount > lastNodeCount
-    lastSelectedId = sel
-    lastNodeCount = nodeCount
+    const sel = selectedNodeId;
+    const nodeCount = Object.keys(graph.nodes).length;
+    const prevSel = lastSelectedId;
+    const changedSelection = sel !== prevSel;
+    const addedNode = nodeCount > lastNodeCount;
+    lastSelectedId = sel;
+    lastNodeCount = nodeCount;
     if (!sel) {
       if (changedSelection && preInspectorViewport && !followed) {
-        viewport = { ...preInspectorViewport }
-        preInspectorViewport = null
+        viewport = { ...preInspectorViewport };
+        preInspectorViewport = null;
       }
-      return
+      return;
     }
-    if ((!changedSelection && !addedNode) || followed || draggingNode) return
+    if ((!changedSelection && !addedNode) || followed || draggingNode) return;
     void tick().then(() => {
-      if (!surface || followed || draggingNode || selectedNodeId !== sel) return
-      const box = surface.getBoundingClientRect()
+      if (!surface || followed || draggingNode || selectedNodeId !== sel)
+        return;
+      const box = surface.getBoundingClientRect();
       if (box.width > 0 && box.height > 0) {
-        surfaceSize = { width: box.width, height: box.height }
+        surfaceSize = { width: box.width, height: box.height };
       }
-      const rect = layout.nodes[sel]
-      if (!rect) return
+      const rect = layout.nodes[sel];
+      if (!rect) return;
       const next = computeEnsureNodeVisibleViewport(
         viewport,
         surfaceSize,
@@ -1025,134 +1065,143 @@
           width: rect.width,
           height: rect.height + 20,
         },
-      )
-      if (!next) return
+      );
+      if (!next) return;
       if (!preInspectorViewport) {
-        preInspectorViewport = { ...viewport }
+        preInspectorViewport = { ...viewport };
       }
-      viewport = next
-    })
-  })
-
-  // Ensure a pending card or wire drag before 4px pointer-capture cleans up if released outside the canvas.
+      viewport = next;
+    });
+  });
   $effect(() => {
-    const activePointerId = draggingNode?.pointerId ?? wireDrag?.pointerId
-    if (activePointerId === undefined) return
+    const activePointerId = draggingNode?.pointerId ?? wireDrag?.pointerId;
+    if (activePointerId === undefined) return;
     const cleanup = (ev: PointerEvent) => {
-      if (ev.pointerId !== activePointerId) return
-      gestures.cancelUnmovedPointer(activePointerId)
-    }
-    window.addEventListener('pointerup', cleanup)
-    window.addEventListener('pointercancel', cleanup)
+      if (ev.pointerId !== activePointerId) return;
+      gestures.cancelUnmovedPointer(activePointerId);
+    };
+    window.addEventListener("pointerup", cleanup);
+    window.addEventListener("pointercancel", cleanup);
     return () => {
-      window.removeEventListener('pointerup', cleanup)
-      window.removeEventListener('pointercancel', cleanup)
-    }
-  })
+      window.removeEventListener("pointerup", cleanup);
+      window.removeEventListener("pointercancel", cleanup);
+    };
+  });
 
   onDestroy(() => {
-    cancelCameraAnimation()
-    if (wireNoticeTimer) clearTimeout(wireNoticeTimer)
-    onpointer?.(null)
-    onview?.(null)
-  })
+    cancelCameraAnimation();
+    if (wireNoticeTimer) clearTimeout(wireNoticeTimer);
+    onpointer?.(null);
+    onview?.(null);
+  });
 
   function bottomBarClearance(): number {
-    return toolbarRef?.getClearance() ?? 76
+    return toolbarRef?.getClearance() ?? 76;
   }
 
-  /** Bounding box covering all laid-out flow blocks. */
   function canvasContentBounds(): Rect {
-    const base = layout.bounds
-    const minX = base.x
-    const minY = base.y - 16
-    const maxX = base.x + base.width
-    const maxY = base.y + base.height
+    const base = layout.bounds;
+    const minX = base.x;
+    const minY = base.y - 16;
+    const maxX = base.x + base.width;
+    const maxY = base.y + base.height;
     return {
       x: minX,
       y: minY,
       width: Math.max(1, maxX - minX),
       height: Math.max(1, maxY - minY),
-    }
+    };
   }
 
   export function fitToView(): void {
-    let size = surfaceSize
+    let size = surfaceSize;
     if (surface) {
-      const box = surface.getBoundingClientRect()
+      const box = surface.getBoundingClientRect();
       if (box.width > 0 && box.height > 0) {
-        size = { width: box.width, height: box.height }
-        surfaceSize = size
+        size = { width: box.width, height: box.height };
+        surfaceSize = size;
       }
     }
-    const clearance = bottomBarClearance()
+    const clearance = bottomBarClearance();
     const usable = {
       width: size.width,
       height: Math.max(160, size.height - clearance),
-    }
-    preInspectorViewport = null
-    viewport = revealViewport({ x: 0, y: 0, zoom: 1 }, canvasContentBounds(), usable, 32, 24)
+    };
+    preInspectorViewport = null;
+    viewport = revealViewport(
+      { x: 0, y: 0, zoom: 1 },
+      canvasContentBounds(),
+      usable,
+      32,
+      24,
+    );
   }
 
-  /** Opens the searchable `Connect a value` popover anchored to a port or inspector button. */
   export function openValuePickerForPort(
     nodeId: string,
     portId: string,
     anchorEl?: HTMLElement | null,
     explicitDropPos?: NodePosition,
   ): void {
-    if (!canEdit) return
-    const rect = layout.nodes[nodeId]
-    if (!rect) return
-    const port = rect.ports.find((p) => p.side === 'in' && p.id === portId && p.kind === 'data')
-    if (!port) return
-    closePalette(false)
+    if (!canEdit) return;
+    const rect = layout.nodes[nodeId];
+    if (!rect) return;
+    const port = rect.ports.find(
+      (p) => p.side === "in" && p.id === portId && p.kind === "data",
+    );
+    if (!port) return;
+    closePalette(false);
     const fallbackEl =
       anchorEl ??
       surface?.querySelector<HTMLElement>(
         `[data-port-node-id="${CSS.escape(nodeId)}"][data-port-side="in"][data-port-id="${CSS.escape(portId)}"]`,
       ) ??
-      surface
-    valuePickerTriggerEl = fallbackEl ?? null
+      surface;
+    valuePickerTriggerEl = fallbackEl ?? null;
     const box = fallbackEl?.getBoundingClientRect() ?? {
       left: 120,
       top: 120,
       bottom: 140,
       right: 140,
-    }
+    };
     const dropPos =
       explicitDropPos ??
       snapToFlowGrid({
         x: rect.x - VALUE_NODE_WIDTH - 80,
         y: rect.y + port.offsetY - VALUE_NODE_HEIGHT / 2,
-      })
+      });
     valuePicker = {
       nodeId,
       portId,
       dropPos,
-      anchorRect: { left: box.left, top: box.top, bottom: box.bottom, right: box.right },
-    }
+      anchorRect: {
+        left: box.left,
+        top: box.top,
+        bottom: box.bottom,
+        right: box.right,
+      },
+    };
   }
 
   function closeValuePicker(restoreFocus = true): void {
-    valuePicker = null
+    valuePicker = null;
     if (restoreFocus && valuePickerTriggerEl) {
-      const el = valuePickerTriggerEl
-      valuePickerTriggerEl = null
-      void tick().then(() => el.focus())
+      const el = valuePickerTriggerEl;
+      valuePickerTriggerEl = null;
+      void tick().then(() => el.focus());
     }
   }
 
   function chooseValuePickerPill(pill: DataPill): void {
-    if (!valuePicker) return
-    const { nodeId, portId, dropPos } = valuePicker
-    closeValuePicker(false)
-    if (pill.ref.kind === 'transform_output') {
+    if (!valuePicker) return;
+    const { nodeId, portId, dropPos } = valuePicker;
+    closeValuePicker(false);
+    if (pill.ref.kind === "transform_output") {
       const fromPortId = pill.ref.column
         ? `col_out:${pill.ref.column}`
         : pill.ref.field
           ? `field_out:${pill.ref.field}`
-          : 'out'
+          : "out";
       const check = canConnectPorts(
         graph,
         pill.ref.nodeId,
@@ -1161,18 +1210,20 @@
         portId,
         values,
         catalog,
-      )
+      );
       if (!check.ok) {
-        showWireNotice(check.reason)
-        return
+        showWireNotice(check.reason);
+        return;
       }
-      if (check.noop) return
-      onconnectports(pill.ref.nodeId, fromPortId, nodeId, portId)
-      announceStatus(`Connected ${pill.label}`)
-      return
+      if (check.noop) return;
+      onconnectports(pill.ref.nodeId, fromPortId, nodeId, portId);
+      announceStatus(`Connected ${pill.label}`);
+      return;
     }
-    if (pill.ref.kind === 'trigger_payload' && pill.sourceNodeId) {
-      const fromPortId = pill.ref.field ? `field_out:${pill.ref.field}` : 'payload'
+    if (pill.ref.kind === "trigger_payload" && pill.sourceNodeId) {
+      const fromPortId = pill.ref.field
+        ? `field_out:${pill.ref.field}`
+        : "payload";
       const check = canConnectPorts(
         graph,
         pill.sourceNodeId,
@@ -1181,41 +1232,45 @@
         portId,
         values,
         catalog,
-      )
+      );
       if (!check.ok) {
-        showWireNotice(check.reason)
-        return
+        showWireNotice(check.reason);
+        return;
       }
-      if (check.noop) return
-      onconnectports(pill.sourceNodeId, fromPortId, nodeId, portId)
-      announceStatus(`Connected ${pill.label}`)
-      return
+      if (check.noop) return;
+      onconnectports(pill.sourceNodeId, fromPortId, nodeId, portId);
+      announceStatus(`Connected ${pill.label}`);
+      return;
     }
-    if (pill.ref.kind === 'call_result' && !pill.ref.field && pill.sourceNodeId) {
+    if (
+      pill.ref.kind === "call_result" &&
+      !pill.ref.field &&
+      pill.sourceNodeId
+    ) {
       const check = canConnectPorts(
         graph,
         pill.sourceNodeId,
-        'result',
+        "result",
         nodeId,
         portId,
         values,
         catalog,
-      )
+      );
       if (!check.ok) {
-        showWireNotice(check.reason)
-        return
+        showWireNotice(check.reason);
+        return;
       }
-      if (check.noop) return
-      onconnectports(pill.sourceNodeId, 'result', nodeId, portId)
-      announceStatus(`Connected ${pill.label}`)
-      return
+      if (check.noop) return;
+      onconnectports(pill.sourceNodeId, "result", nodeId, portId);
+      announceStatus(`Connected ${pill.label}`);
+      return;
     }
-    if (pill.ref.kind === 'map_input' && pill.sourceNodeId) {
+    if (pill.ref.kind === "map_input" && pill.sourceNodeId) {
       const fromPortId = pill.ref.column
         ? `col_out:${pill.ref.column}`
         : pill.ref.field
           ? `field_out:${pill.ref.field}`
-          : 'out'
+          : "out";
       const check = canConnectPorts(
         graph,
         pill.sourceNodeId,
@@ -1224,27 +1279,27 @@
         portId,
         values,
         catalog,
-      )
+      );
       if (!check.ok) {
-        showWireNotice(check.reason)
-        return
+        showWireNotice(check.reason);
+        return;
       }
-      if (check.noop) return
-      onconnectports(pill.sourceNodeId, fromPortId, nodeId, portId)
-      announceStatus(`Connected ${pill.label}`)
-      return
+      if (check.noop) return;
+      onconnectports(pill.sourceNodeId, fromPortId, nodeId, portId);
+      announceStatus(`Connected ${pill.label}`);
+      return;
     }
-    if (pill.ref.kind === 'item_field') {
-      const targetNode = graph.nodes[nodeId]
+    if (pill.ref.kind === "item_field") {
+      const targetNode = graph.nodes[nodeId];
       const startNode = targetNode?.parentLoopId
         ? findLoopStartNode(graph, targetNode.parentLoopId)
-        : undefined
+        : undefined;
       if (startNode) {
         const fromPortId = pill.ref.column
           ? `col_out:${pill.ref.column}`
           : pill.ref.field
             ? `field_out:${pill.ref.field}`
-            : 'item'
+            : "item";
         const check = canConnectPorts(
           graph,
           startNode.id,
@@ -1253,87 +1308,97 @@
           portId,
           values,
           catalog,
-        )
+        );
         if (check.ok) {
-          if (check.noop) return
-          onconnectports(startNode.id, fromPortId, nodeId, portId)
-          announceStatus(`Connected ${pill.label}`)
-          return
+          if (check.noop) return;
+          onconnectports(startNode.id, fromPortId, nodeId, portId);
+          announceStatus(`Connected ${pill.label}`);
+          return;
         }
       }
     }
     if (onspawnvalueforport) {
-      const ok = onspawnvalueforport(nodeId, portId, pill.ref, dropPos)
+      const ok = onspawnvalueforport(nodeId, portId, pill.ref, dropPos);
       if (ok === false) {
-        showWireNotice('Could not connect value block')
+        showWireNotice("Could not connect value block");
       }
     }
   }
 
   function chooseValuePickerCreate(opt: ValuePortCreateOption): void {
-    if (!valuePicker) return
-    const { nodeId, portId, dropPos, ghostWire } = valuePicker
-    closeValuePicker(false)
-    if (opt.action.kind === 'drop') {
-      if (!oncreatedropnode) return
+    if (!valuePicker) return;
+    const { nodeId, portId, dropPos, ghostWire } = valuePicker;
+    closeValuePicker(false);
+    if (opt.action.kind === "drop") {
+      if (!oncreatedropnode) return;
       const dropCanvas = ghostWire?.dropCanvas ?? {
         x: dropPos.x + VALUE_NODE_WIDTH,
         y: dropPos.y + VALUE_NODE_HEIGHT / 2,
-      }
-      oncreatedropnode(nodeId, portId, 'in', opt.action.step, dropCanvas)
-      return
+      };
+      oncreatedropnode(nodeId, portId, "in", opt.action.step, dropCanvas);
+      return;
     }
-    if (!onspawnconstantforport) return
+    if (!onspawnconstantforport) return;
     const ok = onspawnconstantforport(
       nodeId,
       portId,
       opt.action.slotValue,
       opt.action.recordType,
       dropPos,
-    )
+    );
     if (ok === false) {
-      showWireNotice('Could not create and connect value block')
+      showWireNotice("Could not create and connect value block");
     }
   }
 
   function handleFitClick(): void {
-    if (followed) onstopfollow?.()
-    fitToView()
+    if (followed) onstopfollow?.();
+    fitToView();
   }
 
   function handleTidy(): void {
-    if (followed) onstopfollow?.()
-    ontidy()
+    if (followed) onstopfollow?.();
+    ontidy();
     void tick().then(() => {
-      fitToView()
-      announceStatus('Flow layout tidied')
-    })
+      fitToView();
+      announceStatus("Flow layout tidied");
+    });
   }
 
   function openPalette(target: PaletteTarget, anchorEl: HTMLElement): void {
-    if (!canEdit) return
-    closeValuePicker(false)
-    paletteTriggerEl = anchorEl
-    paletteSpliceEdgeId = null
-    paletteBridge = null
-    paletteDrop = null
-    paletteTarget = target
-    const rect = anchorEl.getBoundingClientRect()
-    paletteAnchor = { left: rect.left, top: rect.top, bottom: rect.bottom, right: rect.right }
-    paletteOpen = true
+    if (!canEdit) return;
+    closeValuePicker(false);
+    paletteTriggerEl = anchorEl;
+    paletteSpliceEdgeId = null;
+    paletteBridge = null;
+    paletteDrop = null;
+    paletteTarget = target;
+    const rect = anchorEl.getBoundingClientRect();
+    paletteAnchor = {
+      left: rect.left,
+      top: rect.top,
+      bottom: rect.bottom,
+      right: rect.right,
+    };
+    paletteOpen = true;
   }
 
   function openEdgeSplicePalette(edgeId: string, anchorEl: HTMLElement): void {
-    if (!canEdit) return
-    closeValuePicker(false)
-    paletteTriggerEl = anchorEl
-    paletteTarget = null
-    paletteBridge = null
-    paletteDrop = null
-    paletteSpliceEdgeId = edgeId
-    const rect = anchorEl.getBoundingClientRect()
-    paletteAnchor = { left: rect.left, top: rect.top, bottom: rect.bottom, right: rect.right }
-    paletteOpen = true
+    if (!canEdit) return;
+    closeValuePicker(false);
+    paletteTriggerEl = anchorEl;
+    paletteTarget = null;
+    paletteBridge = null;
+    paletteDrop = null;
+    paletteSpliceEdgeId = edgeId;
+    const rect = anchorEl.getBoundingClientRect();
+    paletteAnchor = {
+      left: rect.left,
+      top: rect.top,
+      bottom: rect.bottom,
+      right: rect.right,
+    };
+    paletteOpen = true;
   }
 
   function openBridgePalette(
@@ -1344,16 +1409,21 @@
     steps: readonly InsertableStep[],
     anchorEl: HTMLElement,
   ): void {
-    if (!canEdit) return
-    closeValuePicker(false)
-    paletteTriggerEl = anchorEl
-    paletteTarget = null
-    paletteSpliceEdgeId = null
-    paletteDrop = null
-    paletteBridge = { fromNodeId, fromPortId, toNodeId, toPortId, steps }
-    const rect = anchorEl.getBoundingClientRect()
-    paletteAnchor = { left: rect.left, top: rect.top, bottom: rect.bottom, right: rect.right }
-    paletteOpen = true
+    if (!canEdit) return;
+    closeValuePicker(false);
+    paletteTriggerEl = anchorEl;
+    paletteTarget = null;
+    paletteSpliceEdgeId = null;
+    paletteDrop = null;
+    paletteBridge = { fromNodeId, fromPortId, toNodeId, toPortId, steps };
+    const rect = anchorEl.getBoundingClientRect();
+    paletteAnchor = {
+      left: rect.left,
+      top: rect.top,
+      bottom: rect.bottom,
+      right: rect.right,
+    };
+    paletteOpen = true;
   }
 
   function openWireDropPalette(
@@ -1361,15 +1431,15 @@
     dropCanvas: Point,
     anchor: FlowAnchorBox,
   ): void {
-    if (!canEdit) return
-    closeValuePicker(false)
+    if (!canEdit) return;
+    closeValuePicker(false);
     paletteTriggerEl =
       surface?.querySelector<HTMLElement>(
         `[data-port-node-id="${CSS.escape(drag.anchorNodeId)}"][data-port-side="${drag.direction}"][data-port-id="${CSS.escape(drag.anchorPortId)}"]`,
-      ) ?? surface
-    paletteTarget = null
-    paletteSpliceEdgeId = null
-    paletteBridge = null
+      ) ?? surface;
+    paletteTarget = null;
+    paletteSpliceEdgeId = null;
+    paletteBridge = null;
     paletteDrop = {
       direction: drag.direction,
       anchorNodeId: drag.anchorNodeId,
@@ -1378,41 +1448,41 @@
       portValueTypeName: drag.portValueTypeName,
       anchorCanvas: drag.anchorCanvas,
       dropCanvas,
-    }
-    paletteAnchor = anchor
-    paletteOpen = true
+    };
+    paletteAnchor = anchor;
+    paletteOpen = true;
   }
 
   function closePalette(restoreFocus = true): void {
-    paletteOpen = false
-    paletteTarget = null
-    paletteSpliceEdgeId = null
-    paletteBridge = null
-    paletteDrop = null
+    paletteOpen = false;
+    paletteTarget = null;
+    paletteSpliceEdgeId = null;
+    paletteBridge = null;
+    paletteDrop = null;
     if (restoreFocus && paletteTriggerEl) {
-      const el = paletteTriggerEl
-      paletteTriggerEl = null
-      void tick().then(() => el.focus())
+      const el = paletteTriggerEl;
+      paletteTriggerEl = null;
+      void tick().then(() => el.focus());
     }
   }
 
   function handlePaletteDropSelect(step: DroppableStep): void {
-    const drop = paletteDrop
-    closePalette(false)
-    if (!drop || !oncreatedropnode) return
+    const drop = paletteDrop;
+    closePalette(false);
+    if (!drop || !oncreatedropnode) return;
     oncreatedropnode(
       drop.anchorNodeId,
       drop.anchorPortId,
       drop.direction,
       step,
       drop.dropCanvas,
-    )
+    );
   }
 
   function handlePaletteSelect(option: FlowPaletteOption): void {
-    const target = paletteTarget
-    closePalette(false)
-    if (!target) return
+    const target = paletteTarget;
+    closePalette(false);
+    if (!target) return;
     onaddstep(
       {
         parentLoopId: target.parentLoopId,
@@ -1420,15 +1490,15 @@
         ...(option.preset ?? {}),
       },
       option.kind,
-    )
+    );
   }
 
   function handlePaletteSpliceSelect(step: InsertableStep): void {
-    const bridge = paletteBridge
-    const edgeId = paletteSpliceEdgeId
-    closePalette(false)
+    const bridge = paletteBridge;
+    const edgeId = paletteSpliceEdgeId;
+    closePalette(false);
     if (bridge) {
-      const operator = step.preset?.operator
+      const operator = step.preset?.operator;
       if (operator && oninsertbridge) {
         oninsertbridge(
           bridge.fromNodeId,
@@ -1436,221 +1506,232 @@
           bridge.toNodeId,
           bridge.toPortId,
           operator,
-        )
+        );
       }
-      return
+      return;
     }
-    if (!edgeId) return
-    oninsertstep(edgeId, step)
+    if (!edgeId) return;
+    oninsertstep(edgeId, step);
   }
 
-  function handleEdgeInsert(edge: FlowEdgeRenderItem, anchor: HTMLElement): void {
-    openEdgeSplicePalette(edge.id, anchor)
+  function handleEdgeInsert(
+    edge: FlowEdgeRenderItem,
+    anchor: HTMLElement,
+  ): void {
+    openEdgeSplicePalette(edge.id, anchor);
   }
 
   function handleEdgeDisconnect(edge: FlowEdgeRenderItem): void {
-    ondisconnectedge(edge.id)
+    ondisconnectedge(edge.id);
   }
 
   function ensureNodeVisible(rect: Rect, cancelFollow = true): void {
-    const next = computeEnsureNodeVisibleViewport(viewport, surfaceSize, bottomBarClearance(), rect)
-    if (!next) return
-    if (cancelFollow) gestures.moveView(next)
-    else viewport = next
+    const next = computeEnsureNodeVisibleViewport(
+      viewport,
+      surfaceSize,
+      bottomBarClearance(),
+      rect,
+    );
+    if (!next) return;
+    if (cancelFollow) gestures.moveView(next);
+    else viewport = next;
   }
 
   function restoreOrFitScopeViewport(scopeKey: string): void {
-    const saved = scopeViewports.get(scopeKey)
+    const saved = scopeViewports.get(scopeKey);
     if (saved) {
-      viewport = { ...saved }
+      viewport = { ...saved };
     } else {
-      fitToView()
+      fitToView();
     }
   }
 
-  /**
-   * Runs a Hero shared-element View Transition (`same-document-transitions` guide;
-   * `FR-AUTO-261`) between canvas scopes while saving/restoring per-scope camera
-   * `{ x, y, zoom }` and explicitly routing keyboard focus after completion.
-   */
   export async function transitionScope(opts: {
-    nextScopeId: string | null
-    heroNodeId?: string | null
-    direction: 'open' | 'close' | 'jump'
-    apply: () => void
+    nextScopeId: string | null;
+    heroNodeId?: string | null;
+    direction: "open" | "close" | "jump";
+    apply: () => void;
   }): Promise<void> {
-    const prevKey = activeScopeId ?? '__root__'
-    const nextKey = opts.nextScopeId ?? '__root__'
-    preInspectorViewport = null
-    scopeViewports.set(prevKey, { ...viewport })
-    closePalette(false)
-    closeValuePicker(false)
-    pendingConnect = null
-    wireDrag = null
+    const prevKey = activeScopeId ?? "__root__";
+    const nextKey = opts.nextScopeId ?? "__root__";
+    preInspectorViewport = null;
+    scopeViewports.set(prevKey, { ...viewport });
+    closePalette(false);
+    closeValuePicker(false);
+    pendingConnect = null;
+    wireDrag = null;
 
     const routePostTransitionFocus = async (): Promise<void> => {
-      await tick()
-      if (paletteOpen || valuePicker !== null || selectedNodeId !== null) return
-      if (opts.direction === 'open') {
+      await tick();
+      if (paletteOpen || valuePicker !== null || selectedNodeId !== null)
+        return;
+      if (opts.direction === "open") {
         const startId = opts.nextScopeId
           ? findLoopStartNode(graph, opts.nextScopeId)?.id
-          : null
-        if (startId) focusNodeById(startId)
-        else surface?.focus()
+          : null;
+        if (startId) focusNodeById(startId);
+        else surface?.focus();
       } else if (opts.heroNodeId && graph.nodes[opts.heroNodeId]) {
-        focusNodeById(opts.heroNodeId)
+        focusNodeById(opts.heroNodeId);
       } else {
-        surface?.focus()
+        surface?.focus();
       }
-    }
+    };
 
     const canAnimate =
-      typeof document !== 'undefined' &&
-      typeof document.startViewTransition === 'function' &&
+      typeof document !== "undefined" &&
+      typeof document.startViewTransition === "function" &&
       !prefersReducedMotion &&
-      Boolean(opts.heroNodeId)
+      Boolean(opts.heroNodeId);
 
     if (!canAnimate) {
-      heroCardNodeId = null
-      heroStageActive = false
-      opts.apply()
-      await tick()
-      restoreOrFitScopeViewport(nextKey)
-      await routePostTransitionFocus()
-      return
+      heroCardNodeId = null;
+      heroStageActive = false;
+      opts.apply();
+      await tick();
+      restoreOrFitScopeViewport(nextKey);
+      await routePostTransitionFocus();
+      return;
     }
 
-    if (opts.direction === 'open') {
-      heroCardNodeId = opts.heroNodeId ?? null
-      heroStageActive = false
+    if (opts.direction === "open") {
+      heroCardNodeId = opts.heroNodeId ?? null;
+      heroStageActive = false;
     } else {
-      heroCardNodeId = null
-      heroStageActive = true
+      heroCardNodeId = null;
+      heroStageActive = true;
     }
-    await tick()
+    await tick();
 
-    let vt: ViewTransition
+    let vt: ViewTransition;
     try {
       vt = document.startViewTransition(async () => {
-        if (opts.direction === 'open') {
-          heroCardNodeId = null
-          heroStageActive = true
+        if (opts.direction === "open") {
+          heroCardNodeId = null;
+          heroStageActive = true;
         } else {
-          heroStageActive = false
-          heroCardNodeId = opts.heroNodeId ?? null
+          heroStageActive = false;
+          heroCardNodeId = opts.heroNodeId ?? null;
         }
-        opts.apply()
-        await tick()
-        restoreOrFitScopeViewport(nextKey)
-        await tick()
-      })
+        opts.apply();
+        await tick();
+        restoreOrFitScopeViewport(nextKey);
+        await tick();
+      });
     } catch {
-      heroCardNodeId = null
-      heroStageActive = false
-      opts.apply()
-      await tick()
-      restoreOrFitScopeViewport(nextKey)
-      await routePostTransitionFocus()
-      return
+      heroCardNodeId = null;
+      heroStageActive = false;
+      opts.apply();
+      await tick();
+      restoreOrFitScopeViewport(nextKey);
+      await routePostTransitionFocus();
+      return;
     }
 
-    await vt.finished.catch(() => undefined).finally(() => {
-      heroCardNodeId = null
-      heroStageActive = false
-    })
-    await routePostTransitionFocus()
+    await vt.finished
+      .catch(() => undefined)
+      .finally(() => {
+        heroCardNodeId = null;
+        heroStageActive = false;
+      });
+    await routePostTransitionFocus();
   }
 
   export function focusNode(nodeId: string, opts?: { pan?: boolean }): void {
-    focusNodeById(nodeId, opts)
+    focusNodeById(nodeId, opts);
   }
 
-  /**
-   * Pans (or smoothly centers) `nodeId` in view without stealing DOM focus
-   * (e.g. when selecting or arrowing through execution trace timeline rows, FR-AUTO-296).
-   */
   export function revealNode(
     nodeId: string,
     opts?: { center?: boolean; smooth?: boolean },
   ): void {
-    focusedNodeId = nodeId
-    const rect = layout.nodes[nodeId]
-    if (!rect) return
+    focusedNodeId = nodeId;
+    const rect = layout.nodes[nodeId];
+    if (!rect) return;
     if (opts?.center && surfaceSize.width > 0 && surfaceSize.height > 0) {
-      const usableHeight = Math.max(120, surfaceSize.height - bottomBarClearance())
+      const usableHeight = Math.max(
+        120,
+        surfaceSize.height - bottomBarClearance(),
+      );
       const maxFitZoom = Math.min(
         1.2,
         (surfaceSize.width - 96) / Math.max(1, rect.width),
         (usableHeight - 96) / Math.max(1, rect.height),
-      )
+      );
       const targetZoom = Math.max(
         0.5,
         Math.min(Math.max(viewport.zoom, 0.85), maxFitZoom),
-      )
+      );
       const target: Viewport = {
         zoom: targetZoom,
         x: surfaceSize.width / 2 - (rect.x + rect.width / 2) * targetZoom,
         y: usableHeight / 2 - (rect.y + rect.height / 2) * targetZoom,
-      }
-      if (opts.smooth) animateViewportTo(target)
-      else gestures.moveView(target)
-      return
+      };
+      if (opts.smooth) animateViewportTo(target);
+      else gestures.moveView(target);
+      return;
     }
-    ensureNodeVisible(rect)
+    ensureNodeVisible(rect);
   }
 
   function focusNodeById(nodeId: string, opts?: { pan?: boolean }): void {
-    focusedNodeId = nodeId
-    const rect = layout.nodes[nodeId]
-    if (rect && opts?.pan !== false) ensureNodeVisible(rect)
+    focusedNodeId = nodeId;
+    const rect = layout.nodes[nodeId];
+    if (rect && opts?.pan !== false) ensureNodeVisible(rect);
     void tick().then(() => {
       surface
         ?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(nodeId)}"]`)
-        ?.focus({ preventScroll: true })
-    })
+        ?.focus({ preventScroll: true });
+    });
   }
 
   function handleNodeKeyDown(nodeId: string, event: KeyboardEvent): void {
     if (
-      event.key === 'ArrowRight' ||
-      event.key === 'ArrowLeft' ||
-      event.key === 'ArrowDown' ||
-      event.key === 'ArrowUp'
+      event.key === "ArrowRight" ||
+      event.key === "ArrowLeft" ||
+      event.key === "ArrowDown" ||
+      event.key === "ArrowUp"
     ) {
-      const next = findSpatialNeighbor(layout, graph, nodeId, event.key)
-      if (!next) return
-      event.preventDefault()
-      // FR-AUTO-309: moving focus off the selected card with arrow keys closes its floating menu.
+      const next = findSpatialNeighbor(layout, graph, nodeId, event.key);
+      if (!next) return;
+      event.preventDefault();
       if (selectedNodeId && selectedNodeId !== next) {
-        onselect(null)
+        onselect(null);
       }
-      focusNodeById(next)
-      return
+      focusNodeById(next);
+      return;
     }
-    if (event.key === '+' && canEdit && !traceOverlay) {
-      const node = graph.nodes[nodeId]
-      const el = surface?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(nodeId)}"]`)
+    if (event.key === "+" && canEdit && !traceOverlay) {
+      const node = graph.nodes[nodeId];
+      const el = surface?.querySelector<HTMLElement>(
+        `[data-node-id="${CSS.escape(nodeId)}"]`,
+      );
       if (node && el) {
-        event.preventDefault()
-        event.stopPropagation()
+        event.preventDefault();
+        event.stopPropagation();
         openPalette(
           {
             parentLoopId: activeScopeId ?? undefined,
             afterNodeId: node.id,
           },
           el,
-        )
+        );
       }
-      return
+      return;
     }
-    if ((event.key === 'Delete' || event.key === 'Backspace') && canEdit && !traceOverlay) {
-      event.stopPropagation()
-      const node = graph.nodes[nodeId]
+    if (
+      (event.key === "Delete" || event.key === "Backspace") &&
+      canEdit &&
+      !traceOverlay
+    ) {
+      event.stopPropagation();
+      const node = graph.nodes[nodeId];
       if (node && isDeletableNode(graph, node)) {
-        event.preventDefault()
-        const fallbackFocus = scopeNodes.find((n) => n.id !== nodeId)?.id ?? null
-        handleRemoveNode(nodeId)
-        if (fallbackFocus) focusNodeById(fallbackFocus)
+        event.preventDefault();
+        const fallbackFocus =
+          scopeNodes.find((n) => n.id !== nodeId)?.id ?? null;
+        handleRemoveNode(nodeId);
+        if (fallbackFocus) focusNodeById(fallbackFocus);
       }
     }
   }
@@ -1663,13 +1744,13 @@
   class:connecting={Boolean(wireDrag || pendingConnect)}
   class:trace-active={traceOverlay !== null}
   style:--flow-follow={followed?.color}
-  style:view-transition-name={heroStageActive ? 'map-scope-hero' : undefined}
+  style:view-transition-name={heroStageActive ? "map-scope-hero" : undefined}
 >
   {#if inMapScope}
     {@const closeScopeLabel =
-      activeMapNode?.kind === 'filter_list'
-        ? 'Close filter canvas'
-        : 'Close map canvas'}
+      activeMapNode?.kind === "filter_list"
+        ? "Close filter canvas"
+        : "Close map canvas"}
     <div class="flow-map-scope-bar">
       <nav class="flow-map-breadcrumbs" aria-label="Map scope">
         <ol>
@@ -1679,7 +1760,7 @@
               class="flow-map-crumb"
               onclick={() => onjumptoscope?.(0)}
             >
-              {graph.name.trim() || 'Flow'}
+              {graph.name.trim() || "Flow"}
             </button>
           </li>
           {#each mapStack as mid, idx (mid)}
@@ -1687,7 +1768,7 @@
             {@const isCurrent = idx === mapStack.length - 1}
             {@const label = isLoopContainerNode(mNode)
               ? mapScopeBreadcrumbLabel(mNode, values, graph)
-              : 'Map List'}
+              : "Map List"}
             <li>
               {#if isCurrent}
                 <span class="flow-map-crumb current" aria-current="page">
@@ -1708,36 +1789,39 @@
       </nav>
 
       {#if activeScopeTypePill}
-        <span class="flow-map-scope-type" title={activeScopeTypeTitle ?? undefined}>
+        <span
+          class="flow-map-scope-type"
+          title={activeScopeTypeTitle ?? undefined}
+        >
           {activeScopeTypePill}
         </span>
       {/if}
 
       {#if activeScopeTrace}
         {@const scopeTraceTone =
-          activeScopeTrace.status === 'error'
-            ? 'bad'
-            : activeScopeTrace.status === 'ok'
-              ? 'good'
-              : 'neutral'}
+          activeScopeTrace.status === "error"
+            ? "bad"
+            : activeScopeTrace.status === "ok"
+              ? "good"
+              : "neutral"}
         {@const scopeTraceIcon =
-          activeScopeTrace.status === 'error'
-            ? 'alert-circle'
-            : activeScopeTrace.status === 'ok'
-              ? 'timer'
-              : 'clock'}
+          activeScopeTrace.status === "error"
+            ? "alert-circle"
+            : activeScopeTrace.status === "ok"
+              ? "timer"
+              : "clock"}
         {@const scopeTraceTitle =
-          activeScopeTrace.status === 'skipped'
-            ? 'Skipped — 0 items ran'
-            : activeScopeTrace.status === 'unvisited'
-              ? 'Not run in this trace'
-              : activeScopeTrace.status === 'error'
+          activeScopeTrace.status === "skipped"
+            ? "Skipped — 0 items ran"
+            : activeScopeTrace.status === "unvisited"
+              ? "Not run in this trace"
+              : activeScopeTrace.status === "error"
                 ? activeScopeTrace.durationUs !== null
                   ? `Failed in ${formatTraceDuration(activeScopeTrace.durationUs)}`
-                  : 'Failed'
+                  : "Failed"
                 : activeScopeTrace.durationUs !== null
                   ? `Ran in ${formatTraceDuration(activeScopeTrace.durationUs)}`
-                  : 'Ran'}
+                  : "Ran"}
         <Chip
           tone={scopeTraceTone}
           size="sm"
@@ -1746,16 +1830,16 @@
           title={scopeTraceTitle}
           class="flow-map-scope-trace"
         >
-          {#if activeScopeTrace.status === 'skipped'}
+          {#if activeScopeTrace.status === "skipped"}
             Skipped
-          {:else if activeScopeTrace.status === 'unvisited'}
+          {:else if activeScopeTrace.status === "unvisited"}
             Not run
-          {:else if activeScopeTrace.status === 'error'}
+          {:else if activeScopeTrace.status === "error"}
             {activeScopeTrace.durationUs !== null
               ? `Failed · ${formatTraceDuration(activeScopeTrace.durationUs)}`
-              : 'Failed'}
+              : "Failed"}
           {:else if activeScopeTrace.durationUs !== null}
-            <span class="visually-hidden">{'Ran · '}</span>{formatTraceDuration(
+            <span class="visually-hidden">{"Ran · "}</span>{formatTraceDuration(
               activeScopeTrace.durationUs,
             )}
           {:else}
@@ -1785,10 +1869,10 @@
     role="grid"
     tabindex="-1"
     aria-label={inMapScope
-      ? activeMapNode?.kind === 'filter_list'
-        ? 'Filter List flow canvas'
-        : 'Map List flow canvas'
-      : 'Automation flow canvas'}
+      ? activeMapNode?.kind === "filter_list"
+        ? "Filter List flow canvas"
+        : "Map List flow canvas"
+      : "Automation flow canvas"}
     bind:this={surface}
     style:--flow-grid-size={`${(viewport.zoom < 0.5 ? FLOW_GRID_SIZE * 5 : FLOW_GRID_SIZE) * viewport.zoom}px`}
     style:--flow-grid-x={`${viewport.x}px`}
@@ -1803,27 +1887,28 @@
     onpointerleave={gestures.handlePointerLeave}
     onclick={gestures.handleSurfaceClick}
     onfocusin={(event) => {
-      const target = event.target instanceof HTMLElement ? event.target : null
-      const card = target?.closest<HTMLElement>('[data-node-id]')
-      domFocusedNodeId = card?.dataset.nodeId ?? null
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      const card = target?.closest<HTMLElement>("[data-node-id]");
+      domFocusedNodeId = card?.dataset.nodeId ?? null;
     }}
     onfocusout={(event) => {
-      const next = event.relatedTarget instanceof HTMLElement ? event.relatedTarget : null
-      const card = next?.closest<HTMLElement>('[data-node-id]')
-      domFocusedNodeId = card?.dataset.nodeId ?? null
+      const next =
+        event.relatedTarget instanceof HTMLElement ? event.relatedTarget : null;
+      const card = next?.closest<HTMLElement>("[data-node-id]");
+      domFocusedNodeId = card?.dataset.nodeId ?? null;
     }}
     onkeydown={(event) => {
-      if (event.key === 'Escape' && event.target === event.currentTarget) {
+      if (event.key === "Escape" && event.target === event.currentTarget) {
         if (selectedNodeId) {
-          event.preventDefault()
-          pendingConnect = null
-          onselect(null)
+          event.preventDefault();
+          pendingConnect = null;
+          onselect(null);
         } else if (inMapScope) {
-          event.preventDefault()
-          onclosemap?.()
+          event.preventDefault();
+          onclosemap?.();
         } else {
-          pendingConnect = null
-          onselect(null)
+          pendingConnect = null;
+          onselect(null);
         }
       }
     }}
@@ -1848,10 +1933,10 @@
       <div
         role="row"
         aria-label={inMapScope
-          ? 'Map List inner blocks'
+          ? "Map List inner blocks"
           : isFormula
-            ? 'Formula flow'
-            : 'Automation flow blocks'}
+            ? "Formula flow"
+            : "Automation flow blocks"}
       >
         {#each scopeNodes as node (node.id)}
           {@const rect = layout.nodes[node.id] ?? {
@@ -1868,12 +1953,12 @@
             ? aggregatedProblemsForScope(graph, node.id, problemsByNode)
             : (problemsByNode[node.id] ?? [])}
           {@const nodeAnchor =
-            node.kind === 'loop_start'
-              ? 'start'
-              : node.kind === 'loop_end'
-                ? 'end'
-                : node.kind === 'map_input'
-                  ? 'input'
+            node.kind === "loop_start"
+              ? "start"
+              : node.kind === "loop_end"
+                ? "end"
+                : node.kind === "map_input"
+                  ? "input"
                   : null}
           {@const openable = isMapNode
             ? canOpenMapList(node, graph, values, catalog)
@@ -1886,8 +1971,12 @@
             isMapList={isMapNode}
             mapSummary={cardMapSummary(graph, values, node)}
             canOpenMap={openable}
-            openMapDisabledHint={isMapNode && !openable ? 'Connect a list first' : null}
-            heroTransitionName={heroCardNodeId === node.id ? 'map-scope-hero' : null}
+            openMapDisabledHint={isMapNode && !openable
+              ? "Connect a list first"
+              : null}
+            heroTransitionName={heroCardNodeId === node.id
+              ? "map-scope-hero"
+              : null}
             icon={cardIcon(graph, node, values)}
             kindLabel={nodeKindLabel(graph, node, values)}
             title={nodeTitle(graph, values, node, catalog)}
@@ -1908,17 +1997,26 @@
             {canEdit}
             errorCount={problems.length}
             errorSummary={problemSummary(problems)}
-            errorRelated={errorNodeIds.has(node.id) || (isMapNode && problems.length > 0)}
+            errorRelated={errorNodeIds.has(node.id) ||
+              (isMapNode && problems.length > 0)}
             errorFocused={focusedErrorNodeIds.has(node.id)}
             collisionText={collisionNodeIds.has(node.id)
-              ? 'Multiple branches write this same target'
+              ? "Multiple branches write this same target"
               : null}
             remoteSelectors={remoteSelectorsByNode.get(node.id) ?? []}
-            remoteEditingInside={isMapNode ? (remoteEditingInsideByMap.get(node.id) ?? []) : []}
+            remoteEditingInside={isMapNode
+              ? (remoteEditingInsideByMap.get(node.id) ?? [])
+              : []}
             traceActive={traceOverlay !== null}
-            traceVisited={traceOverlay ? traceOverlay.visitedNodeIds.has(node.id) : false}
-            traceStatus={traceOverlay ? (traceOverlay.statusByNodeId.get(node.id) ?? null) : null}
-            traceDurationUs={traceOverlay ? (traceOverlay.durationByNodeId.get(node.id) ?? null) : null}
+            traceVisited={traceOverlay
+              ? traceOverlay.visitedNodeIds.has(node.id)
+              : false}
+            traceStatus={traceOverlay
+              ? (traceOverlay.statusByNodeId.get(node.id) ?? null)
+              : null}
+            traceDurationUs={traceOverlay
+              ? (traceOverlay.durationByNodeId.get(node.id) ?? null)
+              : null}
             traceFocused={traceFocusedNodeId === node.id}
             {onselect}
             onedit={(id) => (oneditnode ? oneditnode(id) : onselect(id))}
@@ -1943,7 +2041,10 @@
           style:color={pointer.color}
         >
           <Icon name="cursor" />
-          <span class="flow-remote-pointer-name" style:background={pointer.color}>
+          <span
+            class="flow-remote-pointer-name"
+            style:background={pointer.color}
+          >
             <span class="flow-remote-pointer-avatar">
               <MemberAvatar name={pointer.name} avatarUrl={pointer.avatar} />
             </span>
@@ -1983,8 +2084,7 @@
   {/if}
 
   {#if followed}
-    <!-- FR-AUTO-235: whose flow canvas view this viewer is following. -->
-    <div
+        <div
       class="flow-following-banner"
       role="status"
       style:background={followed.color}
@@ -2005,12 +2105,12 @@
     <button
       type="button"
       class="flow-expand-btn"
-      aria-label={expanded ? 'Exit fullscreen' : 'Fullscreen'}
-      aria-pressed={expanded ? 'true' : 'false'}
-      title={expanded ? 'Exit fullscreen (Esc)' : 'Fullscreen'}
+      aria-label={expanded ? "Exit fullscreen" : "Fullscreen"}
+      aria-pressed={expanded ? "true" : "false"}
+      title={expanded ? "Exit fullscreen (Esc)" : "Fullscreen"}
       onclick={ontoggleexpanded}
     >
-      <Icon name={expanded ? 'collapse' : 'expand'} size={16} />
+      <Icon name={expanded ? "collapse" : "expand"} size={16} />
     </button>
   {/if}
 

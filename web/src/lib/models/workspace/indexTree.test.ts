@@ -18,14 +18,6 @@ import {
   WORKSPACE_FOLDER_KEY,
 } from '@/lib/models/ids'
 
-/*
- * Requirements: the index document holds a JSON tree of folders. Each folder
- * node has a filter, a display name (with any leading emoji inline,
- * FR-INDEX-022), and children. Folder keys are UUID paths under the fixed
- * workspace root, so renaming a folder never changes its permission path and
- * moving a folder writes one update to the index document.
- */
-
 describe('folder keys', () => {
   it('roots generated folders at the fixed workspace UUID', () => {
     const key = nextFolderKey({ folder: WORKSPACE_FOLDER_KEY })
@@ -58,8 +50,6 @@ describe('folder keys', () => {
     expect(accessObjectId('workspace')).toBe('workspace')
     expect(accessObjectId(WORKSPACE_FOLDER_KEY)).toBe(WORKSPACE_FOLDER_KEY)
   })
-
-  // FR-INDEX-011, FR-INDEX-018, FR-INDEX-022
   it('makes a new folder block with a generated id, inline name, and no separate icon field', () => {
     const block = newFolderBlock({ folder: WORKSPACE_FOLDER_KEY }, '📁 Notes')
     expect(block).toMatchObject({ type: 'folder', name: '📁 Notes' })
@@ -69,7 +59,6 @@ describe('folder keys', () => {
     expect(block.filter.folder.startsWith(`${WORKSPACE_FOLDER_KEY}/`)).toBe(
       true,
     )
-    // The id is not derived from the key.
     expect(block.filter.folder.endsWith(block.id)).toBe(false)
   })
 })
@@ -89,7 +78,6 @@ function block(id: string, name = id.slice(-2), extra: object = {}) {
   }
 }
 
-/** Each folder as `parent/child` by the last two characters of its id. */
 function outline(nodes: IndexNode[], prefix = ''): string[] {
   return nodes.flatMap((node) => {
     const name = `${prefix}${node.id.slice(-2)}`
@@ -98,10 +86,14 @@ function outline(nodes: IndexNode[], prefix = ''): string[] {
 }
 
 describe('reading the index document', () => {
-  // FR-INDEX-011, FR-INDEX-012, FR-INDEX-013, FR-INDEX-022
   it('nests folders by their parent, keeps siblings in block order, and omits separate icon fields', () => {
     const tree = readIndexTree(
-      [block(C), block(A, ' 🧪 Alpha ', { icon: 'ignored' }), block(B), block(D)],
+      [
+        block(C),
+        block(A, ' 🧪 Alpha ', { icon: 'ignored' }),
+        block(B),
+        block(D),
+      ],
       { [B]: A, [D]: A, [C]: 'gone' },
       [],
     )
@@ -115,8 +107,6 @@ describe('reading the index document', () => {
     expect(tree.nodes[1]).not.toHaveProperty('icon')
     expect(tree.nodes[1]).not.toHaveProperty('order')
   })
-
-  // FR-INDEX-015
   it('skips a block that is not a usable folder, without an error', () => {
     const blocks: unknown[] = [
       null,
@@ -141,8 +131,6 @@ describe('reading the index document', () => {
     expect(tree.nodes[0]?.name).toBe('a2')
     expect(readIndexTree(null, null, []).nodes).toEqual([])
   })
-
-  // FR-INDEX-014
   it('opens a loop of parents at its smallest id, the same in any block order', () => {
     const parents = { [A]: C, [B]: A, [C]: B, [D]: B }
     const expected = ['a1', 'a1/a2', 'a1/a2/a3', 'a1/a2/a4']
@@ -162,16 +150,12 @@ describe('reading the index document', () => {
       'a1',
     ])
   })
-
-  // FR-INDEX-006
   it('keeps each page id of the page order once, at its first place', () => {
     const first = documentId('0190a000-0000-7000-8000-000000000411')
     const second = documentId('0190a000-0000-7000-8000-000000000412')
     const tree = readIndexTree([], {}, [second, 'nope', first, second, 4])
     expect(tree.pageOrder).toEqual([second, first])
   })
-
-  // FR-SEED-001, FR-INDEX-022
   it('finds a folder by name directly inside the Workspace folder regardless of leading emoji', () => {
     const root = {
       id: D,
@@ -180,7 +164,12 @@ describe('reading the index document', () => {
       filter: { folder: WORKSPACE_FOLDER_KEY },
     }
     const tree = readIndexTree(
-      [block(A, 'Top'), root, block(B, '🚀 Projects'), block(C, '🌐 Resources')],
+      [
+        block(A, 'Top'),
+        root,
+        block(B, '🚀 Projects'),
+        block(C, '🌐 Resources'),
+      ],
       { [D]: A, [B]: D, [C]: B },
       [],
     )
@@ -190,7 +179,6 @@ describe('reading the index document', () => {
     expect(workspaceChildKey(tree, '🚀 Projects')).toBe(
       `${WORKSPACE_FOLDER_KEY}/${B}`,
     )
-    // Not directly inside the Workspace folder.
     expect(workspaceChildKey(tree, 'Resources')).toBeNull()
     expect(workspaceChildKey(tree, 'Top')).toBeNull()
     expect(
@@ -211,8 +199,6 @@ describe('reading the index document', () => {
     expect(pathOfFolder(tree.nodes, D)).toBe('1')
     expect(pathOfFolder(tree.nodes, 'missing')).toBeNull()
   })
-
-  // FR-INDEX-004
   it('changes the structure key for ids, nesting, and page order, not for names', () => {
     const page = documentId('0190a000-0000-7000-8000-000000000411')
     const other = documentId('0190a000-0000-7000-8000-000000000412')
@@ -240,7 +226,6 @@ describe('reading the index document', () => {
       [page, other],
     )
     expect(treeStructureKey(sameKeyOtherId)).not.toBe(key)
-    // The node list alone still has a key.
     expect(treeStructureKey(base.nodes)).toBe(
       treeStructureKey({ nodes: base.nodes, pageOrder: [] }),
     )
@@ -250,10 +235,7 @@ describe('reading the index document', () => {
 describe('placing pages in the page order', () => {
   const p = (index: number) =>
     documentId(`0190a000-0000-7000-8000-00000000041${index}`)
-
-  // FR-INDEX-021
   it('places a page dropped among listed pages before the next listed one', () => {
-    // Shown: p1 p2 (listed), p3 p4 (not listed).
     const pages = [p(1), p(2), p(3), p(4)]
     const order = [p(9), p(1), p(8), p(2)]
     expect(pageOrderPlacement(pages, order, [p(2)], p(1), false)).toEqual({
@@ -264,7 +246,6 @@ describe('placing pages in the page order', () => {
       ids: [p(4)],
       before: p(2),
     })
-    // After the last listed page: last in the list.
     expect(pageOrderPlacement(pages, order, [p(1)], p(2), true)).toEqual({
       ids: [p(1)],
       before: null,
@@ -274,8 +255,6 @@ describe('placing pages in the page order', () => {
       before: null,
     })
   })
-
-  // FR-INDEX-021
   it('lists the pages shown above a drop among unlisted pages, then the moved ones', () => {
     const pages = [p(1), p(2), p(3), p(4), p(5)]
     const order = [p(1)]
@@ -290,8 +269,6 @@ describe('placing pages in the page order', () => {
       },
     )
   })
-
-  // FR-INDEX-021
   it('places a page from another folder, and nothing for a drop on itself', () => {
     const pages = [p(1), p(2)]
     expect(pageOrderPlacement(pages, [], [p(7)], p(1), false)).toEqual({

@@ -2,15 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { documentId } from '@/lib/models/ids'
 import type { ReferenceAnnotation } from '@/lib/models/types'
 
-/*
- * Requirements: Enter in the empty new-entry row at the end of a checklist
- * block leaves the list for a new line of text below it (FR-CHECK-055). The
- * end is the end of that block's own list: the page's other checklists, and
- * the page-level list, do not decide it. Enter in a row with text shows the
- * entry at once, from what the device wrote, before the server has it
- * (FR-CHECK-056), and a refused entry is named (FR-CHECK-057).
- */
-
 const blocks = vi.hoisted(() => ({
   lists: new Map<string, ReferenceAnnotation[]>(),
 }))
@@ -25,10 +16,6 @@ const sections = vi.hoisted(() => ({
   blocks: [] as unknown[],
 }))
 
-/*
- * The device's replicas (DR-0051), without a server: a write applies to the
- * list held here at once, and its outcome is what the test says.
- */
 const replicas = vi.hoisted(() => ({
   lists: new Map<string, string>(),
   writes: [] as Array<{ id: string; requires?: readonly string[] }>,
@@ -60,7 +47,10 @@ vi.mock('@/lib/api/replicas', () => ({
         },
       })
       replicas.writes.push({ id, requires: options?.requires })
-      return { key: `key-${replicas.writes.length}`, outcome: Promise.resolve(replicas.outcome) }
+      return {
+        key: `key-${replicas.writes.length}`,
+        outcome: Promise.resolve(replicas.outcome),
+      }
     },
   }),
   createLocalDocument: (
@@ -76,12 +66,9 @@ vi.mock('@/lib/api/replicas', () => ({
       },
     })
     replicas.created.push({ id, properties, content: written })
-    // Never settles: the row must not wait for the device's own storage.
     return new Promise(() => {})
   },
 }))
-
-// The block's other subscriptions read entries the test does not need.
 vi.mock('@/lib/api/socket', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/socket')>()),
   DocumentSocket: class {
@@ -89,8 +76,6 @@ vi.mock('@/lib/api/socket', async (importOriginal) => ({
     close(): void {}
   },
 }))
-// An entry's own document is written through a one-off socket; the test
-// holds that write open (`gate`) or fails it (`fail`).
 const entryWrites = vi.hoisted(() => ({
   gate: Promise.resolve() as Promise<void>,
   fail: false,
@@ -115,30 +100,28 @@ vi.mock('@/lib/api/documentSockets', async (importOriginal) => ({
     )
   },
 }))
-
-// An entry is a part of its list (DR-0023); the app reads it as readable
-// through the list, which this test has no access snapshot for.
 vi.mock('@/lib/models/page/referenceAccess', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/models/page/referenceAccess')>()),
+  ...(await importOriginal<
+    typeof import('@/lib/models/page/referenceAccess')
+  >()),
   referenceAccessKind: () => 'readable',
 }))
 
 vi.mock('./blockChecklists.svelte', async (importOriginal) => {
-  const original = await importOriginal<typeof import('./blockChecklists.svelte')>()
+  const original =
+    await importOriginal<typeof import('./blockChecklists.svelte')>()
   return {
     ...original,
-    // A list the test pins, or the block's own list.
     checklistListFor: (sectionId?: string) =>
       blocks.lists.get(sectionId ?? '') ?? original.checklistListFor(sectionId),
   }
 })
 
 vi.mock('./pageSections.svelte', async (importOriginal) => {
-  const original = await importOriginal<typeof import('./pageSections.svelte')>()
+  const original =
+    await importOriginal<typeof import('./pageSections.svelte')>()
   return {
     ...original,
-    // The page's blocks, and the same walked with the canvases' block
-    // objects, of which this test has none (DR-0057).
     pageSectionsState: new Proxy(original.pageSectionsState, {
       get: (target, property) =>
         property === 'pageSections' || property === 'pageAndCanvasSections'
@@ -195,7 +178,6 @@ beforeEach(() => {
 })
 
 describe('Enter in an empty new-entry row', () => {
-  // FR-CHECK-055
   it('adds a text block below the checklist from the row after its last entry', () => {
     blocks.lists.set(SECTION, [entry(ALPHA), entry(BETA)])
     draftAfter(BETA)
@@ -205,16 +187,12 @@ describe('Enter in an empty new-entry row', () => {
     expect(checklistEntriesState.checklistDraft).toBeNull()
     expect(sections.added).toEqual([SECTION])
   })
-
-  // FR-CHECK-055: the last entry's indented entries belong to it.
   it('counts the indented entries under the last entry as its own', () => {
     blocks.lists.set(SECTION, [entry(ALPHA), entry(BETA), entry(CHILD, 1)])
     draftAfter(BETA)
     handleChecklistDraftEnter(SECTION, '')
     expect(sections.added).toEqual([SECTION])
   })
-
-  // FR-CHECK-055: a row between entries is not the end of the list.
   it('only closes a row that is not at the end', () => {
     blocks.lists.set(SECTION, [entry(ALPHA), entry(BETA)])
     draftAfter(ALPHA)
@@ -222,12 +200,9 @@ describe('Enter in an empty new-entry row', () => {
     expect(checklistEntriesState.checklistDraft).toBeNull()
     expect(sections.added).toEqual([])
   })
-
-  // FR-CHECK-027: a row with text adds that entry and stays.
   it('keeps the row for the next entry when it has text', () => {
     blocks.lists.set(SECTION, [entry(ALPHA)])
     draftAfter(ALPHA)
-    // The entry is created in the background; this test does not await it.
     vi.spyOn(console, 'error').mockImplementation(() => {})
     expect(handleChecklistDraftEnter(SECTION, '<p>beta</p>')).toBe('clear')
     expect(checklistEntriesState.checklistDraft).not.toBeNull()

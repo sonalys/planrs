@@ -3,12 +3,6 @@ import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import RichTextEditor from './RichTextEditor.svelte'
 
-/*
- * Requirements: a flow run renders one contenteditable for neighboring text and
- * heading sections. Selection, references, and focus move across the virtual
- * section boundaries, and edits are reported back per section.
- */
-
 const referenceId = '0190a000-0000-7000-8000-000000000099'
 
 function renderFlow(
@@ -314,8 +308,9 @@ describe('RichTextEditor flow mode', () => {
     const { editor } = renderFlow()
     await waitFor(() =>
       expect(
-        editor.querySelector('[data-section-id="0190a000-0000-7000-8000-000000000101"]')
-          ?.textContent,
+        editor.querySelector(
+          '[data-section-id="0190a000-0000-7000-8000-000000000101"]',
+        )?.textContent,
       ).toContain('Reference Label'),
     )
     const first = editor.querySelector<HTMLElement>(
@@ -479,8 +474,9 @@ describe('RichTextEditor flow mode', () => {
     const { editor } = renderFlow()
     await waitFor(() =>
       expect(
-        editor.querySelector('[data-section-id="0190a000-0000-7000-8000-000000000102"]')
-          ?.textContent,
+        editor.querySelector(
+          '[data-section-id="0190a000-0000-7000-8000-000000000102"]',
+        )?.textContent,
       ).toContain('Neighbor'),
     )
     const first = editor.querySelector<HTMLElement>(
@@ -532,8 +528,6 @@ describe('RichTextEditor flow mode', () => {
     const sectionId =
       element?.closest<HTMLElement>('[data-section-id]')?.dataset.sectionId
     const offset = selection?.anchorOffset ?? -1
-    // Either the end of the previous section or the start of the next one is
-    // fine. The start of the first section is not.
     if (sectionId === '0190a000-0000-7000-8000-000000000101') {
       expect(offset).toBeGreaterThan(0)
     } else {
@@ -542,8 +536,6 @@ describe('RichTextEditor flow mode', () => {
     }
     expect(editor.querySelector('.ProseMirror-gapcursor')).toBeNull()
   })
-
-  // FR-EDITOR-001
   it('deletes an empty text section on Backspace when the app accepts it', async () => {
     const emptyId = '0190a000-0000-7000-8000-000000000612'
     const aboveId = '0190a000-0000-7000-8000-000000000611'
@@ -577,8 +569,6 @@ describe('RichTextEditor flow mode', () => {
     )
     expect(editor).toHaveTextContent('Above text')
   })
-
-  // FR-EDITOR-001
   it('does not also run the empty-last-section discard during Backspace deletion', async () => {
     const aboveId = '0190a000-0000-7000-8000-000000000631'
     const emptyId = '0190a000-0000-7000-8000-000000000632'
@@ -624,8 +614,6 @@ describe('RichTextEditor flow mode', () => {
       expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(1),
     )
   })
-
-  // FR-EDITOR-002
   it('keeps a non-empty section when Backspace is pressed at its start', async () => {
     const onBackspaceEmptySection = vi.fn(() => true)
     const { editor } = renderFlow(
@@ -694,8 +682,9 @@ describe('RichTextEditor flow mode', () => {
     const { editor } = renderFlow()
     await waitFor(() =>
       expect(
-        editor.querySelector('[data-section-id="0190a000-0000-7000-8000-000000000101"]')
-          ?.textContent,
+        editor.querySelector(
+          '[data-section-id="0190a000-0000-7000-8000-000000000101"]',
+        )?.textContent,
       ).toContain('Reference Label'),
     )
     const first = editor.querySelector<HTMLElement>(
@@ -800,10 +789,6 @@ describe('RichTextEditor flow mode', () => {
   })
 })
 
-/*
- * FR-EDITOR-043: a heading, or the part of one that was selected, is copied
- * as a heading. A paste makes a heading of it, holding only what was copied.
- */
 describe('RichTextEditor flow mode: a copied heading', () => {
   const HEADING = '0190a000-0000-7000-8000-000000000201'
   const BODY = '0190a000-0000-7000-8000-000000000202'
@@ -825,7 +810,6 @@ describe('RichTextEditor flow mode: a copied heading', () => {
     return { editor, section }
   }
 
-  /** The tags and text of a section's blocks, in order. */
   function shape(section: HTMLElement): string[] {
     const content =
       section.querySelector('.rich-text-section, .heading-input') ?? section
@@ -855,7 +839,6 @@ describe('RichTextEditor flow mode: a copied heading', () => {
     return event
   }
 
-  /** Copy `word` out of the heading and return what the clipboard holds. */
   async function copyFromHeading(
     editor: HTMLElement,
     heading: Element,
@@ -880,8 +863,6 @@ describe('RichTextEditor flow mode: a copied heading', () => {
     const data = await copyFromHeading(editor, heading, 'heading')
     await select(line, 0, 0)
     editor.dispatchEvent(clipboardEvent('paste', data))
-
-    // The line became a heading of the same level with only that word.
     await waitFor(() => expect(shape(section(EMPTY))).toEqual(['h2:heading']))
     expect(shape(section(HEADING))).toEqual(['h2:Copied heading here'])
     expect(shape(section(BODY))).toEqual(['p:Body text'])
@@ -895,12 +876,8 @@ describe('RichTextEditor flow mode: a copied heading', () => {
     await waitFor(() => expect(body.textContent).toBe('Body text'))
 
     const data = await copyFromHeading(editor, heading, 'Copied heading here')
-    // The toolbar of the selection covers the paragraph: place the caret
-    // without a click.
     await select(body, 'Body'.length, 'Body'.length)
     editor.dispatchEvent(clipboardEvent('paste', data))
-
-    // The heading stands between the two parts of the paragraph.
     await waitFor(() =>
       expect(shape(section(BODY))).toEqual([
         'p:Body',
@@ -922,7 +899,9 @@ describe('RichTextEditor flow mode: a copied heading', () => {
     editor.dispatchEvent(clipboardEvent('paste', data))
 
     await waitFor(() =>
-      expect(shape(section(HEADING))).toEqual(['h2:Copied heading hereheading']),
+      expect(shape(section(HEADING))).toEqual([
+        'h2:Copied heading hereheading',
+      ]),
     )
   })
 })

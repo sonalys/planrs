@@ -1,20 +1,10 @@
 #!/usr/bin/env bash
-# Acceptance tests for scripts/install.sh (FR-INSTALL, scripts/install.spec.md).
-#
-# Docker, Compose, curl, and ss are replaced by fakes on PATH, so no daemon,
-# network, or free port is needed and nothing is started. The installer is
-# piped into INSTALL_SHELL (default: sh) the way `curl ... | sh` runs it; CI
-# runs it under Ubuntu's sh, which is dash (FR-INSTALL-001).
-#
-#   bash scripts/install.test.sh
-#   INSTALL_SHELL=dash bash scripts/install.test.sh
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 installer="$PWD/scripts/install.sh"
 shell="${INSTALL_SHELL:-sh}"
 real_docker="$(command -v docker || true)"
-# Runs the installer with no controlling terminal, so it has no /dev/tty.
 setsid="$(command -v setsid || true)"
 if [[ -z "$setsid" ]]; then
   printf 'install-test: needs setsid (util-linux) to run the installer without a terminal\n' >&2
@@ -31,7 +21,7 @@ fail() {
   [[ -n "${2-}" ]] && printf '%s\n' "$2" | sed 's/^/     /' >&2
   failures=$((failures + 1))
 }
-check() { # check <name> <command...>
+check() {
   local name="$1"
   shift
   if "$@"; then pass "$name"; else fail "$name" "${out-}"; fi
@@ -42,18 +32,13 @@ started() { grep -qx 'compose up -d' "$1/docker.log"; }
 mode_600() { [[ -n "$(find "$1" -prune -perm 600)" ]]; }
 env_value() { sed -n "s/^$2=//p" "$1/.env"; }
 
-# --- fakes -----------------------------------------------------------------
-
 fakes="$work/bin"
 standalone="$work/bin-standalone"
 mkdir -p "$fakes" "$standalone"
 
 cat >"$fakes/docker" <<'EOF'
 #!/bin/sh
-# Records each call in $FAKE_LOG and answers from the state in $FAKE_STATE.
 printf '%s\n' "$*" >>"$FAKE_LOG"
-# What Compose would see from the environment, once the installer is past its
-# version check.
 case "$*" in
 "compose version --short") ;;
 compose*) printf 'PLANRS_PORT=%s COMPOSE_PROJECT_NAME=%s COMPOSE_FILE=%s\n' "${PLANRS_PORT-unset}" \
@@ -109,7 +94,6 @@ EOF
 
 cat >"$standalone/docker-compose" <<'EOF'
 #!/bin/sh
-# A standalone Compose binary of version $FAKE_COMPOSE_VERSION.
 case "$*" in
 "version --short") echo "$FAKE_COMPOSE_VERSION" ;;
 *) exec docker compose "$@" ;;
@@ -118,8 +102,6 @@ EOF
 
 cat >"$fakes/curl" <<'EOF'
 #!/bin/sh
-# The app's setup status once the fake stack is running and has missed the
-# first $FAKE_CURL_MISSES calls; no answer before.
 [ -f "$FAKE_STATE/running" ] || exit 7
 echo call >>"$FAKE_STATE/curl-calls"
 [ "$(wc -l <"$FAKE_STATE/curl-calls")" -gt "${FAKE_CURL_MISSES:-0}" ] || exit 7
@@ -128,16 +110,12 @@ EOF
 
 cat >"$fakes/ss" <<'EOF'
 #!/bin/sh
-# Lists the ports in $FAKE_BUSY_PORTS as listening.
 echo "State  Recv-Q Send-Q Local Address:Port  Peer Address:Port Process"
 for port in ${FAKE_BUSY_PORTS-}; do
   echo "LISTEN 0      4096   0.0.0.0:$port       0.0.0.0:*"
 done
 EOF
 chmod +x "$fakes"/* "$standalone"/*
-
-# Only these tools and the fakes are on the installer's PATH, so a Docker or
-# Compose installed on this machine cannot leak into a test.
 tools="$work/tools"
 mkdir -p "$tools"
 for tool in sh bash dash busybox "$shell" cat od tr sed awk head ls mkdir mv rm chmod touch \
@@ -150,9 +128,6 @@ fake_path="$fakes:$tools"
 bare="$tools"
 unexpected="$work/unexpected.log"
 : >"$unexpected"
-
-# run <home> [VAR=value ...]: pipe the installer into the shell without a
-# controlling terminal, like `curl ... | sh` from a script. Sets out and code.
 run() {
   local home="$1"
   shift
@@ -164,8 +139,6 @@ run() {
       "$@" "$setsid" "$shell" <"$installer" 2>&1
   )" || code=$?
 }
-
-# --- FR-INSTALL-003: Docker or Compose missing -------------------------------
 
 home="$work/no-docker"
 mkdir -p "$home"
@@ -197,8 +170,6 @@ check "FR-INSTALL-003 a standalone Compose v2 binary starts planrs" started "$ho
 run "$home" PATH="$standalone:$fake_path" FAKE_NO_PLUGIN=1 FAKE_COMPOSE_VERSION=2.30.0
 check "FR-INSTALL-018 a standalone Compose v2 binary sees planrs running" \
   says 'planrs is running at http://localhost:3000'
-
-# --- FR-INSTALL-004 to 008, 013: first run, not started ----------------------
 
 home="$work/fresh"
 run "$home" PLANRS_START=no
@@ -249,8 +220,6 @@ check "FR-INSTALL-006 a second install gets a different password" \
 check "FR-INSTALL-028 a second install gets a different secret key" \
   test "$secret_key" != "$(env_value "$home2/planrs" PLANRS_SECRET_KEY)"
 
-# --- FR-INSTALL-009 to 011: ports and install settings -----------------------
-
 home="$work/busy"
 run "$home" PLANRS_START=no FAKE_BUSY_PORTS="3000 3001"
 check "FR-INSTALL-009 a busy 3000 moves to the next free port" \
@@ -282,8 +251,6 @@ check "FR-INSTALL-010 PLANRS_DIR ending in /. names the project after the folder
 run "$home" PLANRS_START=no PLANRS_DIR="$home/a/../b//"
 check "FR-INSTALL-010 .. and extra slashes in PLANRS_DIR are resolved" \
   bash -c 'grep -qx "name: b" "$0/b/compose.yml" && test ! -e "$0/a"' "$home"
-
-# shellcheck disable=SC2016 # the $(id) must reach the installer unexpanded
 for bad in PLANRS_PORT=80a PLANRS_PORT=0 PLANRS_PORT=65536 PLANRS_BIND=localhost \
   PLANRS_BIND=::1 PLANRS_BIND=1.2.3 PLANRS_BIND=1.2.3.4.5 PLANRS_BIND=999.1.1.1 \
   PLANRS_BIND=010.0.0.1 PLANRS_BIND=1.2.3.4. "PLANRS_IMAGE=bad image" 'PLANRS_IMAGE=x$(id)'; do
@@ -292,8 +259,6 @@ for bad in PLANRS_PORT=80a PLANRS_PORT=0 PLANRS_PORT=65536 PLANRS_BIND=localhost
   check "FR-INSTALL-011 $bad is refused before anything is written" \
     bash -c '[[ $0 -ne 0 ]] && test ! -e "$1"' "$code" "$home/planrs"
 done
-
-# --- FR-INSTALL-021 to 023: the folder and the Compose project ---------------
 
 home="$work/occupied"
 mkdir -p "$home/planrs"
@@ -346,8 +311,6 @@ check "FR-INSTALL-023 containers of the same project stop a new install" \
 run "$home" PLANRS_START=no FAKE_PROJECTS=other FAKE_VOLUMES=other
 check "FR-INSTALL-023 other projects do not" test -f "$home/planrs/compose.yml"
 
-# --- FR-INSTALL-024: a compose.yml that is not planrs ------------------------
-
 home="$work/foreign"
 mkdir -p "$home/planrs"
 printf 'services:\n  web:\n    image: nginx\n' >"$home/planrs/compose.yml"
@@ -366,16 +329,12 @@ check "FR-INSTALL-024 and is reported before saying planrs is set up" \
   bash -c '[[ $0 != *"already set up"* ]]' "$out"
 check "FR-INSTALL-024 nothing is started there" no_up "$home"
 
-# --- FR-INSTALL-014: no terminal, no PLANRS_START ----------------------------
-
 home="$work/no-tty"
 run "$home"
 check "FR-INSTALL-014 without a terminal planrs is not started" \
   bash -c '[[ $0 -eq 0 ]]' "$code"
 check "FR-INSTALL-014 nothing is started" no_up "$home"
 check "FR-INSTALL-014 it names PLANRS_START=yes" says 'PLANRS_START=yes'
-
-# --- FR-INSTALL-017, 019, 015, 025: re-run, then start -----------------------
 
 home="$work/fresh"
 dir="$home/planrs"
@@ -400,8 +359,6 @@ check "FR-INSTALL-015 once up it prints the address" says 'planrs is running at 
 check "FR-INSTALL-027 it says to create the administrator" says 'create the administrator account'
 check "FR-INSTALL-015 the exit status is 0" test "$code" -eq 0
 
-# --- FR-INSTALL-018: re-run while running -------------------------------------
-
 : >"$home/docker.log"
 run "$home" FAKE_SETUP_DONE=1
 check "FR-INSTALL-018 a running install is reported with its address" \
@@ -411,15 +368,11 @@ check "FR-INSTALL-018 it prints how to see logs, update, and stop" \
   bash -c '[[ $0 == *"logs -f app"* && $0 == *"pull"* && $0 == *" down"* ]]' "$out"
 check "FR-INSTALL-027 once set up it no longer asks for the administrator" \
   bash -c '[[ $0 != *"create the administrator"* ]]' "$out"
-
-# A database without its app is not running.
 rm "$home/state/running"
 touch "$home/state/partial"
 : >"$home/docker.log"
 run "$home" PLANRS_START=yes
 check "FR-INSTALL-019 an install with only the database up is started" started "$home"
-
-# --- FR-INSTALL-026: who can connect -----------------------------------------
 
 home="$work/local-note"
 run "$home" PLANRS_START=yes
@@ -433,8 +386,6 @@ home="$work/network-set-up"
 run "$home" PLANRS_START=yes PLANRS_BIND=0.0.0.0 FAKE_SETUP_DONE=1
 check "FR-INSTALL-026 with an administrator already there it does not warn" \
   bash -c '[[ $0 == *"accepts connections from other devices"* && $0 != *"whoever opens it first"* ]]' "$out"
-
-# --- FR-INSTALL-016: a start that fails ---------------------------------------
 
 home="$work/up-fails"
 run "$home" PLANRS_START=yes FAKE_UP_FAILS=1
@@ -453,8 +404,6 @@ check "FR-INSTALL-016 an app that stops while starting exits non-zero" \
   bash -c '[[ $0 -ne 0 && $1 == *"stopped while starting"* ]]' "$code" "$out"
 check "FR-INSTALL-016 its logs are shown" says 'fake app logs'
 
-# --- FR-INSTALL-020: daemon unreachable --------------------------------------
-
 home="$work/daemon-down"
 run "$home" PLANRS_START=yes FAKE_DAEMON=down
 check "FR-INSTALL-020 a stopped daemon is named, with a non-zero exit" \
@@ -465,11 +414,6 @@ home="$work/daemon-denied"
 run "$home" PLANRS_START=yes FAKE_DAEMON=denied
 check "FR-INSTALL-020 a permission problem points at the docker group" \
   bash -c '[[ $0 -ne 0 && $1 == *"docker group"* ]]' "$code" "$out"
-
-# --- FR-INSTALL-012: the question is answered on the terminal ----------------
-
-# `script` gives the installer a terminal while its stdin stays the pipe, as in
-# `curl ... | sh` typed into a terminal.
 if command -v script >/dev/null 2>&1 && grep -q -- '--command' <<<"$(script --help 2>&1)"; then
   for answer in n y empty; do
     home="$work/tty-$answer"
@@ -477,7 +421,6 @@ if command -v script >/dev/null 2>&1 && grep -q -- '--command' <<<"$(script --he
     typed="$answer"
     [[ "$answer" == empty ]] && typed=""
     code=0
-    # shellcheck disable=SC2016 # expanded by the shell that script starts
     out="$(
       printf '%s\n' "$typed" | env -i PATH="$fake_path" HOME="$home" TERM=dumb \
         FAKE_LOG="$home/docker.log" FAKE_ENV_LOG="$home/env.log" FAKE_STATE="$home/state" \
@@ -495,8 +438,6 @@ if command -v script >/dev/null 2>&1 && grep -q -- '--command' <<<"$(script --he
 else
   printf 'skip FR-INSTALL-012 terminal prompt (util-linux script not found)\n'
 fi
-
-# --- FR-INSTALL-002: a download cut short runs nothing ----------------------
 
 pipe_lines() { # pipe_lines <home> <count>: the first <count> lines of the installer
   mkdir -p "$1/state"

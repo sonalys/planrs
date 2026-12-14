@@ -1,16 +1,8 @@
-//! WebAssembly bindings.
-//!
-//! The browser keeps the model and the tuple snapshot in its offline database
-//! and hands them to this module. All methods are synchronous, so they can be
-//! called directly from an event handler.
-
 use std::sync::Arc;
 
 use wasm_bindgen::prelude::*;
 
 use crate::{Engine, MemoryStore, Model, Object, RelationshipTuple, Subject};
-
-/// A compiled engine usable from JavaScript.
 #[wasm_bindgen]
 pub struct Authz {
     engine: Engine,
@@ -18,7 +10,6 @@ pub struct Authz {
 
 #[wasm_bindgen]
 impl Authz {
-    /// Build an engine from the schema DSL and a JSON array of tuples.
     #[wasm_bindgen(constructor)]
     pub fn new(model_dsl: &str, tuples_json: &str) -> Result<Self, JsValue> {
         let model = Model::parse(model_dsl).map_err(to_js)?;
@@ -26,8 +17,6 @@ impl Authz {
         let engine = Engine::from_memory(model, store).map_err(to_js)?;
         Ok(Self { engine })
     }
-
-    /// Build an engine from model JSON produced by [`Model::to_json_string`].
     #[wasm_bindgen(js_name = fromModelJson)]
     pub fn from_model_json(model_json: &str, tuples_json: &str) -> Result<Self, JsValue> {
         let model = Model::from_json(model_json).map_err(to_js)?;
@@ -35,15 +24,11 @@ impl Authz {
         let engine = Engine::from_memory(model, store).map_err(to_js)?;
         Ok(Self { engine })
     }
-
-    /// Replace the tuple snapshot.
     pub fn set_tuples(&mut self, tuples_json: &str) -> Result<(), JsValue> {
         let store = store_from_json(tuples_json)?;
         self.engine = Engine::with_compiled(Arc::clone(self.engine.compiled()), store);
         Ok(())
     }
-
-    /// `check_permission`: `1` or `0`.
     pub fn check_permission(
         &self,
         subject_type: &str,
@@ -57,8 +42,6 @@ impl Authz {
             .check_permission(subject_type, subject_id, relation, object_type, object_id)
             .map_err(to_js)
     }
-
-    /// Check with a userset subject such as `group:eng#member`.
     pub fn check_subject(
         &self,
         subject: &str,
@@ -71,8 +54,6 @@ impl Authz {
             .check(&subject, relation, &object)
             .map_err(to_js)
     }
-
-    /// Accessible object ids as a JSON array.
     pub fn list_objects(
         &self,
         subject: &str,
@@ -86,8 +67,6 @@ impl Authz {
             .map_err(to_js)?;
         serde_wasm_bindgen::to_value(&objects).map_err(to_js)
     }
-
-    /// Accessible subjects as a JSON array of subject strings.
     pub fn list_subjects(
         &self,
         object: &str,
@@ -106,8 +85,6 @@ impl Authz {
             .collect();
         serde_wasm_bindgen::to_value(&subjects).map_err(to_js)
     }
-
-    /// The model as JSON.
     pub fn model_json(&self) -> String {
         self.engine.model().to_json_string()
     }

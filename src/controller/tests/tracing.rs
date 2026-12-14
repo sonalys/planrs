@@ -1,5 +1,3 @@
-//! WebSocket message and event tracing span tests.
-
 use std::sync::Arc;
 
 use crate::{
@@ -151,8 +149,6 @@ fn websocket_event_spans_skip_cheap_relay_events() {
         .is_some()
     );
 }
-
-// NFR-OBS-005
 #[test]
 fn websocket_message_spans_record_variant_kind_and_document_id() {
     use std::collections::BTreeMap;

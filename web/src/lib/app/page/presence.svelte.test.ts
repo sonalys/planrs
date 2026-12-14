@@ -20,13 +20,6 @@ import {
 } from './presence'
 import { routingState } from '@/lib/app/core/routing.svelte'
 
-/*
- * Requirements: a contents entry names its owning block UUID in the page's
- * route even when choosing it took focus out of the page text
- * (FR-SECTION-102, FR-NAV-016), and opening it scrolls directly to that
- * heading without moving focus there (FR-SECTION-099).
- */
-
 const blockId = '0190a000-0000-7000-8000-000000000501'
 const missingBlockId = '0190a000-0000-7000-8000-000000000599'
 
@@ -49,7 +42,6 @@ afterEach(() => {
 })
 
 describe('restoreFocusKey for a contents entry', () => {
-  // FR-SECTION-099, FR-SECTION-102, FR-NAV-016
   it('keeps the owning block UUID in the route when the page text loses focus to a contents entry', () => {
     const editor = document.querySelector<HTMLElement>('[data-flow-editor]')
     const entry = document.querySelector<HTMLElement>('button')
@@ -58,9 +50,6 @@ describe('restoreFocusKey for a contents entry', () => {
     const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
     editor.focus()
     routingState.focusedSectionKey = blockId
-
-    // Pressing the entry takes focus out of the page text; the clear that
-    // focus change schedules runs only after the entry has been opened.
     entry.focus()
     handleSectionFocusOut(new FocusEvent('focusout'))
     routingState.focusedSectionKey = blockId
@@ -71,15 +60,11 @@ describe('restoreFocusKey for a contents entry', () => {
     expect(scroll.mock.contexts[0]).toBe(risksHeading)
     expect(document.activeElement).toBe(entry)
   })
-
-  // FR-SECTION-102
   it('holds off a clear only briefly for a block that never appears', () => {
     const entry = document.querySelector<HTMLElement>('button')
     if (!entry) throw new Error('fixture missing')
     routingState.focusedSectionKey = missingBlockId
     restoreFocusKey(missingBlockId, 0, false)
-    // The lookup keeps retrying for a while; past the first quarter second
-    // a focus leaving for another control clears the anchor again.
     vi.advanceTimersByTime(300)
 
     entry.focus()
@@ -115,16 +100,12 @@ describe('flow canvas awareness publishing (FR-AUTO-235)', () => {
 
   it('publishes throttled pointer and view, immediate selection, and scopes cleanup per automation', () => {
     if (!awareness) throw new Error('awareness missing')
-
-    // Leading edge publishes immediately
     publishFlowPointer('auto-1', { x: 120.6, y: 45.2 })
     expect(awareness.getLocalState()?.[FLOW_POINTER_FIELD]).toEqual({
       automation: 'auto-1',
       x: 121,
       y: 45,
     })
-
-    // Rapid move within 50ms window coalesces onto the trailing edge
     publishFlowPointer('auto-1', { x: 200, y: 80 })
     expect(awareness.getLocalState()?.[FLOW_POINTER_FIELD]).toEqual({
       automation: 'auto-1',
@@ -137,15 +118,11 @@ describe('flow canvas awareness publishing (FR-AUTO-235)', () => {
       x: 200,
       y: 80,
     })
-
-    // Selection publishes immediately, dedupes nodeIds, and rejects invalid/control ids
     publishFlowSelection('auto-1', ['r0:act:0', 'r0:act:0', 'bad\u0000id', ''])
     expect(awareness.getLocalState()?.[FLOW_SELECTION_FIELD]).toEqual({
       automation: 'auto-1',
       nodeIds: ['r0:act:0'],
     })
-
-    // View publishes with rounded coordinates, zoom, and optional Map List scope (`FR-AUTO-265`)
     publishFlowView('auto-1', { x: 320.126, y: 140.444, zoom: 1.25 }, 'n5')
     expect(awareness.getLocalState()?.[FLOW_VIEW_FIELD]).toEqual({
       automation: 'auto-1',
@@ -162,8 +139,6 @@ describe('flow canvas awareness publishing (FR-AUTO-235)', () => {
       y: 140.44,
       zoom: 1.25,
     })
-
-    // Invalid coordinates/zoom are ignored without clobbering valid state
     publishFlowPointer('auto-1', { x: Number.NaN, y: 10 })
     publishFlowView('auto-1', { x: 0, y: 0, zoom: 0 })
     vi.advanceTimersByTime(60)
@@ -178,8 +153,6 @@ describe('flow canvas awareness publishing (FR-AUTO-235)', () => {
       y: 140.44,
       zoom: 1.25,
     })
-
-    // Leaving another automation id or empty/invalid id must NOT clear auto-1's state
     clearFlowPointer('auto-other')
     clearFlowPointer('   ')
     clearFlowAwareness('auto-other')
@@ -199,8 +172,6 @@ describe('flow canvas awareness publishing (FR-AUTO-235)', () => {
       y: 140.44,
       zoom: 1.25,
     })
-
-    // Clearing matching automation (including trimmed key) cancels pending timers and clears all 3 fields
     publishFlowPointer('auto-1', { x: 999, y: 999 })
     clearFlowPointer(' auto-1 ')
     vi.advanceTimersByTime(100)

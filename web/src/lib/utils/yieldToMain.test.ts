@@ -5,12 +5,6 @@ import {
   yieldToMain,
 } from './yieldToMain'
 
-/*
- * Requirements: FR-SYNC-042, NFR-WS-004. Long background loops yield back to
- * the main thread with a 50ms budget using `scheduler.yield()` where available
- * and falling back to `setTimeout(..., 0)`.
- */
-
 const originalDescriptor = Object.getOwnPropertyDescriptor(
   globalThis,
   'scheduler',
@@ -37,8 +31,6 @@ describe('yieldToMain', () => {
     restoreScheduler()
     vi.restoreAllMocks()
   })
-
-  // FR-SYNC-042, NFR-WS-004
   it('uses scheduler.yield() bound to scheduler when supported', async () => {
     let calledThis: unknown = null
     const yieldSpy = vi.fn(function (this: unknown) {
@@ -55,8 +47,6 @@ describe('yieldToMain', () => {
     expect(calledThis).toBe(schedulerObj)
     expect(setTimeoutSpy).not.toHaveBeenCalled()
   })
-
-  // FR-SYNC-042, NFR-WS-004
   it('falls back to setTimeout(..., 0) when scheduler.yield() is unavailable', async () => {
     setScheduler(undefined)
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
@@ -65,8 +55,6 @@ describe('yieldToMain', () => {
 
     expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 0)
   })
-
-  // FR-SYNC-042, NFR-WS-004
   it('yields only once the 50ms deadline budget elapses and resets the deadline', async () => {
     const yieldSpy = vi.fn(() => Promise.resolve())
     setScheduler({ yield: yieldSpy })

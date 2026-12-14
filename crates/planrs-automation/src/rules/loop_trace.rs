@@ -1,13 +1,3 @@
-//! Verified per-block trace execution for `Map List` and `Filter List`
-//! sub-canvases (`FR-AUTO-299`).
-//!
-//! Per `DR-0077`, the compiled `rules` expressions remain the sole executable
-//! source of truth. Before executing a `LoopTracePlan` stored under a flow
-//! node's `data.trace_plan`, this module reconstructs the plan's Rhai AST and
-//! verifies exact structural equality against the rule action's generated Rhai
-//! (`document.generated.rhai`). Any missing, malformed, stale, or tampered plan
-//! falls back transparently to standard monolithic evaluation.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -31,9 +21,6 @@ use crate::trace::{
 };
 
 use super::exec::{FlowReadIndex, FlowReadNode, RunDoc, collect_value_nodes, extract_doc_inputs};
-
-/// Upper bound on total substituted AST nodes inspected while verifying a
-/// `LoopTracePlan` against `rules` (`NFR-AUTO-002`).
 const MAX_VERIFY_AST_BUDGET: usize = 16_384;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -65,9 +52,6 @@ pub(crate) struct LoopAnchorPlan {
     #[serde(default)]
     pub(crate) label: Option<String>,
 }
-
-/// Pass-through outer value (`map_input`) evaluated once in the enclosing scope
-/// before iterating the loop's items (`FR-AUTO-262`, `FR-AUTO-299`).
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct LoopInputPlan {
     pub(crate) node_id: String,
@@ -175,8 +159,6 @@ pub(crate) struct LoopTracePlan {
     #[serde(default)]
     pub(crate) always: Option<bool>,
 }
-
-/// Pre-parsed index of `LoopTracePlan` descriptors embedded in `flow.nodes`.
 #[derive(Debug, Default)]
 pub(crate) struct LoopTraceIndex {
     plans: BTreeMap<String, LoopTracePlan>,
@@ -213,10 +195,6 @@ impl LoopTraceIndex {
         self.plans.get(node_id)
     }
 }
-
-// ---------------------------------------------------------------------------
-// Structural AST verification against `rules`'s generated Rhai (`DR-0077`)
-// ---------------------------------------------------------------------------
 
 fn valid_synthetic_binding(name: &str) -> bool {
     !name.is_empty()
@@ -267,10 +245,6 @@ fn wrap_not(expr: Expr) -> Option<Expr> {
         operand: Box::new(expr),
     })
 }
-
-/// Verifies every binding declared in a lexical scope is transitively
-/// referenced by `roots`, and propagates any outer-scope bindings referenced by
-/// the reachable subgraph into `outer_used` (`DR-0077`).
 fn verify_scope_liveness(
     declared: &[String],
     deps: &BTreeMap<String, BTreeSet<String>>,
@@ -693,9 +667,6 @@ fn reconstruct_plan_ast(
         method: true,
     })
 }
-
-/// Verifies that `plan` reconstructs to an AST structurally identical to
-/// `generated_rhai` from `rules` (`DR-0077`, `FR-AUTO-299`).
 pub(crate) fn verify_loop_plan(plan: &LoopTracePlan, generated_rhai: &str) -> bool {
     let Some(expected) = parse(generated_rhai) else {
         return false;
@@ -718,10 +689,6 @@ pub(crate) fn verify_loop_plan(plan: &LoopTracePlan, generated_rhai: &str) -> bo
     };
     expr_structurally_equal(&reconstructed, &expected)
 }
-
-// ---------------------------------------------------------------------------
-// Pre-compilation & Aggregated Per-Block Execution (`FR-AUTO-299`)
-// ---------------------------------------------------------------------------
 
 struct CompiledInput {
     node_id: String,
@@ -1271,10 +1238,6 @@ fn compile_loop_plan(
         always: plan.always,
     })
 }
-
-// ---------------------------------------------------------------------------
-// Aggregated Per-Node Runtime Stats
-// ---------------------------------------------------------------------------
 
 struct NodeStats {
     node_id: String,
@@ -1939,9 +1902,6 @@ fn reconcile_unexecuted_compile_us(
             entry.duration_us = entry.duration_us.saturating_add(uncounted);
         }
     }
-    // If an outer input failed before item 1 started, fold list setup time into
-    // the first recorded node so no microseconds are orphaned when `Each item`
-    // is not emitted.
     if stats.start_count == 0
         && stats.start_error.is_none()
         && stats.start_duration_us > 0
@@ -2948,10 +2908,6 @@ fn run_compiled_loop(
     run_res
 }
 
-// ---------------------------------------------------------------------------
-// Monotonic Sub-Step Packing & Emission Inside Parent Span
-// ---------------------------------------------------------------------------
-
 struct PendingEmission<'a> {
     measured_us: u64,
     record: StepRecord,
@@ -3084,8 +3040,6 @@ fn emit_loop_substeps(
         } else if total_measured <= span {
             item.measured_us.min(remaining)
         } else if last_nonzero_idx == Some(idx) {
-            // Absorb integer-division rounding remainder onto the final
-            // non-zero substep so scaled substeps partition `span` cleanly.
             remaining
         } else {
             let scaled = u64::try_from(
@@ -3108,11 +3062,6 @@ fn emit_loop_substeps(
         cursor = child_end;
     }
 }
-
-/// Executes a verified [`LoopTracePlan`] for a root-level `Map List` or
-/// `Filter List` `RuleAction::Let`, emitting the parent container step and
-/// aggregated inner substeps strictly within the parent step's span
-/// (`FR-AUTO-299`).
 #[expect(
     clippy::too_many_arguments,
     reason = "bridges verified loop trace execution with rule bindings, flow reads, and collector"

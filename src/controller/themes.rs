@@ -1,6 +1,3 @@
-//! GraphQL administrator operations for workspace themes and signed Theme Store
-//! (`themes.spec.md`, `FR-GRAPHQL-065`, DR-0105, DR-0111).
-
 use super::error::{ApiOpError, INTERNAL_ERROR_MESSAGE};
 use super::groups::require_admin;
 use super::router::AppState;

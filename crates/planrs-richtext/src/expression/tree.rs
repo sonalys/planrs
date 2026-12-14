@@ -1,10 +1,4 @@
-//! The expression format's tree (DR-0074 decision 1, DR-0095): code, or one
-//! template; Rhai text beside `value`, `column`, `user`, `plugin`, and `item` nodes.
-
 use crate::xml_layer::without_forbidden;
-
-/// The change's value a `value` reads (`of`): `old(#X)`, `added(#X)`,
-/// `removed(#X)`, `edited(#X)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Of {
     Old,
@@ -14,11 +8,7 @@ pub enum Of {
 }
 
 impl Of {
-    /// Every value of `of`, in the order `names.json` lists them.
     pub const ALL: [Self; 4] = [Self::Old, Self::Added, Self::Removed, Self::Edited];
-
-    /// The name `of` holds, which is also the Rhai function generated
-    /// around the value.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -28,16 +18,11 @@ impl Of {
             Self::Edited => "edited",
         }
     }
-
-    /// The value of `of` a name holds.
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|of| of.name() == name)
     }
 }
-
-/// Where in its page a `value`'s value is: a property, a block, a block's
-/// field, a table's row, or one cell.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ValueAt {
     Property {
@@ -60,62 +45,38 @@ pub enum ValueAt {
         column: String,
     },
 }
-
-/// A `value`: a value of a page by its ids (DR-0070's chip), and the
-/// change's value of it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ValueNode {
-    /// The page's id.
     pub doc: String,
     pub at: ValueAt,
     pub of: Option<Of>,
 }
-
-/// Which field of a For each's item an `item` is.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ItemField {
-    /// A checklist entry's field, by its name (`checked`, `label`).
     Field(String),
-    /// A table row's column, by the column's id.
     Column(String),
 }
-
-/// An `item`: a field of a For each's item, as it is or as it was
-/// (`of="old"`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ItemNode {
     pub field: ItemField,
     pub old: bool,
 }
-
-/// What code holds: Rhai text, and nodes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Piece {
-    /// Rhai source text.
     Text(String),
     Value(ValueNode),
-    /// A row's field, right after a `.`: the column's id.
     Column(String),
-    /// A user, by their id.
     User(String),
-    /// A plugin installation, by its immutable UUID (DR-0095).
     Plugin(String),
     Item(ItemNode),
 }
-
-/// What a `template` holds: literal text, values, items, and code.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Part {
-    /// The text itself, not Rhai.
     Text(String),
     Value(ValueNode),
     Item(ItemNode),
-    /// An interpolation of code.
     Code(Vec<Piece>),
 }
-
-/// An expression document: code, or one template (a text value typed as
-/// text).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Expression {
     Code(Vec<Piece>),
@@ -123,13 +84,10 @@ pub enum Expression {
 }
 
 impl Default for Expression {
-    /// The empty expression, `<expression v="1"/>`.
     fn default() -> Self {
         Self::Code(Vec::new())
     }
 }
-
-/// Appends `text` to a run of pieces or parts, joined to a text before it.
 fn push_text<T>(
     out: &mut Vec<T>,
     text: &str,
@@ -160,9 +118,6 @@ fn part_text(part: &mut Part) -> Option<&mut String> {
         _ => None,
     }
 }
-
-/// Code in its canonical form: adjacent texts one, no empty text, no
-/// character XML forbids.
 pub(crate) fn canonical_pieces(pieces: &[Piece]) -> Vec<Piece> {
     let mut out = Vec::with_capacity(pieces.len());
     for piece in pieces {
@@ -173,17 +128,8 @@ pub(crate) fn canonical_pieces(pieces: &[Piece]) -> Vec<Piece> {
     }
     out
 }
-
-/// The code texts that are the character they give, each as the escape
-/// generation writes for that character of a template's text (DR-0074,
-/// "Settled with package E1"): a `code` holding exactly one of them gives
-/// the same Rhai as the character, so its canonical form is the character
-/// (as a `code` holding one `value` is the `value`).
 const CHARACTER_CODES: [(&str, &str); 3] =
     [("\"\\\\\"", "\\"), ("\"\\r\"", "\r"), ("\"\\n\"", "\n")];
-
-/// The character a `code` of these pieces is, when it holds exactly one of
-/// [`CHARACTER_CODES`].
 fn character_code(pieces: &[Piece]) -> Option<&'static str> {
     match pieces {
         [Piece::Text(text)] => CHARACTER_CODES
@@ -192,10 +138,6 @@ fn character_code(pieces: &[Piece]) -> Option<&'static str> {
         _ => None,
     }
 }
-
-/// A template's parts in their canonical form: as code's, and a `code`
-/// holding one `value` or one `item` that node, one holding exactly the
-/// escape of a character that character, an empty `code` none.
 pub(crate) fn canonical_parts(parts: &[Part]) -> Vec<Part> {
     let mut out = Vec::with_capacity(parts.len());
     for part in parts {
@@ -221,11 +163,6 @@ pub(crate) fn canonical_parts(parts: &[Part]) -> Vec<Part> {
 }
 
 impl Expression {
-    /// The document in its canonical form (DR-0074 decision 2): adjacent
-    /// texts merged, no empty text and no character XML forbids, a `code`
-    /// holding only one `value` or one `item` that node, one holding
-    /// exactly `"\\"`, `"\r"`, or `"\n"` the character it gives, and an
-    /// empty `code` dropped. Positions are counted on it.
     #[must_use]
     pub fn canonical(&self) -> Self {
         match self {
@@ -233,8 +170,6 @@ impl Expression {
             Self::Template(parts) => Self::Template(canonical_parts(parts)),
         }
     }
-
-    /// Whether the document is in its canonical form.
     #[must_use]
     pub fn is_canonical(&self) -> bool {
         let texts_clean = |text: &str| !text.is_empty() && !text.chars().any(is_forbidden);
@@ -263,9 +198,6 @@ impl Expression {
             }
         }
     }
-
-    /// The bytes of text the document holds, code text and a template's
-    /// text, in UTF-8 (DR-0074 decision 5); a node counts none.
     #[must_use]
     pub fn text_bytes(&self) -> usize {
         let pieces = |pieces: &[Piece]| -> usize {
@@ -289,9 +221,6 @@ impl Expression {
                 .sum(),
         }
     }
-
-    /// The nodes the document holds (DR-0074 decision 5, DR-0095): each `value`,
-    /// `column`, `user`, `plugin`, `item`, and `code`.
     #[must_use]
     pub fn nodes(&self) -> usize {
         let pieces = |pieces: &[Piece]| {
@@ -313,18 +242,11 @@ impl Expression {
         }
     }
 }
-
-/// Why a node's attributes are not version 1's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Bad {
-    /// An attribute the format does not list: written by a newer app.
     Unlisted,
-    /// Missing, extra in its combination, or wrong: damaged.
     Wrong,
 }
-
-/// Whether `text` is a UUID in lower case with its hyphens, as the
-/// documents hold ids.
 #[must_use]
 pub fn is_id(text: &str) -> bool {
     text.len() == 36
@@ -333,20 +255,11 @@ pub fn is_id(text: &str) -> bool {
             _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
         })
 }
-
-/// Whether XML 1.0 forbids `c` in a document (DR-0068 (b)): such a
-/// character is never stored, and Rhai holding one is refused on import
-/// (DR-0074 decision 6).
 #[must_use]
 pub fn is_forbidden(c: char) -> bool {
     crate::xml_layer::is_forbidden(c)
 }
-
-/// The longest `field` name, in bytes.
 pub const MAX_FIELD_BYTES: usize = 64;
-
-/// Whether `text` is a field's name: `[A-Za-z_][A-Za-z0-9_]*`, at most
-/// [`MAX_FIELD_BYTES`] bytes.
 #[must_use]
 pub fn is_field_name(text: &str) -> bool {
     let bytes = text.as_bytes();
@@ -357,9 +270,6 @@ pub fn is_field_name(text: &str) -> bool {
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
 }
-
-/// The attributes each element lists, in the order of their names'
-/// bytes; none for an element the format does not list.
 pub(crate) fn listed_attrs(element: &str) -> Option<&'static [&'static str]> {
     Some(match element {
         "expression" => &["v"],
@@ -370,15 +280,11 @@ pub(crate) fn listed_attrs(element: &str) -> Option<&'static [&'static str]> {
         _ => return None,
     })
 }
-
-/// An attribute by name, among `attrs` (each name once).
 fn get<'a>(attrs: &[(&str, &'a str)], name: &str) -> Option<&'a str> {
     attrs
         .iter()
         .find_map(|(key, value)| (*key == name).then_some(*value))
 }
-
-/// Whether every attribute of `attrs` is one `element` lists.
 fn all_listed(element: &str, attrs: &[(&str, &str)]) -> bool {
     listed_attrs(element).is_some_and(|listed| attrs.iter().all(|(key, _)| listed.contains(key)))
 }
@@ -390,8 +296,6 @@ fn id(value: Option<&str>) -> Result<Option<String>, Bad> {
         Some(_) => Err(Bad::Wrong),
     }
 }
-
-/// A `value` of its attributes (each name once).
 pub(crate) fn value_node(attrs: &[(&str, &str)]) -> Result<ValueNode, Bad> {
     if !all_listed("value", attrs) {
         return Err(Bad::Unlisted);
@@ -420,16 +324,12 @@ pub(crate) fn value_node(attrs: &[(&str, &str)]) -> Result<ValueNode, Bad> {
     };
     Ok(ValueNode { doc, at, of })
 }
-
-/// A `column`'s, `user`'s, or `plugin`'s id, of its attributes.
 pub(crate) fn id_node(element: &str, attrs: &[(&str, &str)]) -> Result<String, Bad> {
     if !all_listed(element, attrs) {
         return Err(Bad::Unlisted);
     }
     id(get(attrs, "id"))?.ok_or(Bad::Wrong)
 }
-
-/// An `item` of its attributes.
 pub(crate) fn item_node(attrs: &[(&str, &str)]) -> Result<ItemNode, Bad> {
     if !all_listed("item", attrs) {
         return Err(Bad::Unlisted);
@@ -446,8 +346,6 @@ pub(crate) fn item_node(attrs: &[(&str, &str)]) -> Result<ItemNode, Bad> {
     };
     Ok(ItemNode { field, old })
 }
-
-/// A `value`'s attributes, in the order of their names' bytes.
 #[must_use]
 pub fn value_attrs(value: &ValueNode) -> Vec<(&'static str, &str)> {
     let mut attrs: Vec<(&'static str, &str)> = Vec::with_capacity(5);
@@ -475,8 +373,6 @@ pub fn value_attrs(value: &ValueNode) -> Vec<(&'static str, &str)> {
     attrs.sort_unstable_by_key(|(name, _)| *name);
     attrs
 }
-
-/// An `item`'s attributes, in the order of their names' bytes.
 #[must_use]
 pub fn item_attrs(item: &ItemNode) -> Vec<(&'static str, &str)> {
     let mut attrs: Vec<(&'static str, &str)> = Vec::with_capacity(2);

@@ -1,30 +1,13 @@
-//! The vocabulary of the format, version 1 (DR-0068 (a)): every element,
-//! its attributes with their types and defaults, and every mark.
-
 use serde_json::{Map, Value, json};
-
-/// The marks, in the order they nest in the XML text form, outermost first.
 pub const MARK_ORDER: [&str; 7] = ["link", "color", "b", "i", "u", "s", "code"];
-
-/// The largest integer a number attribute may hold: the largest integer a
-/// JavaScript number holds exactly.
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
-
-/// What an attribute holds.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Kind {
-    /// An integer in a range, stored as a number.
     Integer { min: i64, max: i64 },
-    /// Any string.
     Text,
-    /// A string that is not empty: an id.
     Id,
-    /// One of a few strings.
     OneOf(&'static [&'static str]),
 }
-
-/// An attribute's default, when it has one; such an attribute is always
-/// stored.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Fallback {
     Integer(i64),
@@ -39,61 +22,36 @@ impl Fallback {
         }
     }
 }
-
-/// One attribute of an element.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Attr {
     pub(crate) name: &'static str,
     pub(crate) kind: Kind,
-    /// Must be stored, and has no default.
     pub(crate) required: bool,
     pub(crate) default: Option<Fallback>,
-    /// What the value names, as `names.json` states it; empty when its
-    /// type says it all.
     pub(crate) holds: &'static str,
 }
 
 impl Attr {
-    /// The attribute, stating what its value names.
     const fn holding(self, holds: &'static str) -> Self {
         Self { holds, ..self }
     }
 }
-
-/// What an element holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Holds {
-    /// Text with marks, `br`, `mention`, and `ref`.
     Inline,
-    /// Text without marks.
     Text,
-    /// Blocks.
     Blocks,
-    /// `li`.
     Items,
-    /// A `p`, then blocks.
     Item,
-    /// Nothing.
     Nothing,
-    /// Exactly one `doc`.
     Doc,
 }
-
-/// What an element is, as `names.json` states it (`kind`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Role {
-    /// A block of a rich-text value: `p`, `h`, `ul`, `ol`, `quote`, `pre`,
-    /// `hr`.
     Block,
-    /// `li`: held only by `ul` and `ol`.
     ListItem,
-    /// An inline node between characters: `br`.
     Inline,
-    /// An inline node that shows a label and holds nothing: `mention`,
-    /// `ref`.
     Atom,
-    /// The document's grammar around rich text: `section`, `widget`,
-    /// `label`, `doc`.
     Container,
 }
 
@@ -108,8 +66,6 @@ impl Role {
         }
     }
 }
-
-/// One element of the vocabulary.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Spec {
     pub(crate) name: &'static str,
@@ -147,12 +103,7 @@ const fn stored(name: &'static str, kind: Kind, default: Fallback) -> Attr {
         holds: "",
     }
 }
-
-/// How many segments a `ref`'s `path` may have: the depth a value may
-/// have (DR-0068 (e), (l)). A longer one names no value.
 pub const MAX_PATH_SEGMENTS: usize = 32;
-
-/// What a `ref`'s `path` holds, as `names.json` states it.
 const PATH: &str = concat!(
     "a JSON Pointer (RFC 6901) of dictionary keys below the property: ",
     "each /-led segment is one key, ~1 read as / and ~0 as ~; ",
@@ -162,8 +113,6 @@ const PATH: &str = concat!(
 );
 
 const ALIGN: Attr = optional("align", Kind::OneOf(&["center", "right"]));
-
-/// Every element of the format.
 pub(crate) const ELEMENTS: &[Spec] = &[
     Spec {
         name: "p",
@@ -294,51 +243,28 @@ pub(crate) const ELEMENTS: &[Spec] = &[
         role: Role::Container,
     },
 ];
-
-/// The element of the vocabulary with this name.
 pub(crate) fn spec(name: &str) -> Option<&'static Spec> {
     ELEMENTS.iter().find(|spec| spec.name == name)
 }
-
-/// A block of a rich-text value: `p`, `h`, `ul`, `ol`, `li`, `quote`,
-/// `pre`, `hr`.
 pub(crate) fn is_block(name: &str) -> bool {
     spec(name).is_some_and(|spec| matches!(spec.role, Role::Block | Role::ListItem))
 }
-
-/// An inline element, of kind inline or atom: `br`, `mention`, `ref`.
 pub(crate) fn is_inline(name: &str) -> bool {
     spec(name).is_some_and(|spec| matches!(spec.role, Role::Inline | Role::Atom))
 }
-
-/// An element of kind inline (a line break, `br`): the one element marks
-/// stay open across.
 pub(crate) fn is_line_break(name: &str) -> bool {
     spec(name).is_some_and(|spec| spec.role == Role::Inline)
 }
-
-/// An element of a value that is neither a block nor inline: a name the
-/// format does not list, or a container's (`section`, `doc`, …) out of its
-/// place. The readers and both diffs treat it alike, as an unknown block,
-/// and a diff never removes it (FR-COLLAB-050).
 pub(crate) fn is_unknown_block(name: &str) -> bool {
     !is_block(name) && !is_inline(name)
 }
-
-/// A mark of the vocabulary.
 pub(crate) fn is_mark(key: &str) -> bool {
     MARK_ORDER.contains(&key)
 }
-
-/// The mark a stored key reads as: the key itself when the format lists
-/// it, and `<mark>` for `<mark>--<suffix>` (what the editor binding writes
-/// for overlapping marks).
 pub(crate) fn mark_base(key: &str) -> Option<&'static str> {
     let base = key.split_once("--").map_or(key, |(base, _)| base);
     MARK_ORDER.iter().copied().find(|mark| *mark == base)
 }
-
-/// An integer, from a number that holds one.
 pub(crate) fn as_integer(value: &Value) -> Option<i64> {
     let number = value.as_number()?;
     if let Some(integer) = number.as_i64() {
@@ -347,21 +273,14 @@ pub(crate) fn as_integer(value: &Value) -> Option<i64> {
     let float = number.as_f64()?;
     let bound = 9.007_199_254_740_991e15;
     if float.fract() == 0.0 && float.abs() <= bound {
-        // In range and whole: the conversion is exact.
         #[allow(clippy::cast_possible_truncation)]
         return Some(float as i64);
     }
     None
 }
-
-/// An optional attribute holding `""`: the same as no value.
 pub(crate) fn is_absent(attr: &Attr, value: &Value) -> bool {
     !attr.required && attr.default.is_none() && value.as_str() == Some("")
 }
-
-/// Whether a stored value is the canonical form of an attribute's type: an
-/// integer stored as one (not as `2.0`), a string without a character XML
-/// forbids, and no optional `""`.
 pub(crate) fn is_canonical_value(attr: &Attr, value: &Value) -> bool {
     let integer = !matches!(attr.kind, Kind::Integer { .. }) || value.is_i64() || value.is_u64();
     let clean = value
@@ -369,8 +288,6 @@ pub(crate) fn is_canonical_value(attr: &Attr, value: &Value) -> bool {
         .is_none_or(|text| !text.chars().any(crate::xml::is_forbidden));
     fits(attr.kind, value) && integer && clean && !is_absent(attr, value)
 }
-
-/// Whether a stored value fits an attribute's type.
 pub(crate) fn fits(kind: Kind, value: &Value) -> bool {
     match kind {
         Kind::Integer { min, max } => {
@@ -381,8 +298,6 @@ pub(crate) fn fits(kind: Kind, value: &Value) -> bool {
         Kind::OneOf(options) => value.as_str().is_some_and(|text| options.contains(&text)),
     }
 }
-
-/// Whether an attribute is stored as a number.
 pub(crate) fn is_number(name: &str, attr: &str) -> bool {
     spec(name).is_some_and(|spec| {
         spec.attrs
@@ -390,17 +305,10 @@ pub(crate) fn is_number(name: &str, attr: &str) -> bool {
             .any(|spec| spec.name == attr && matches!(spec.kind, Kind::Integer { .. }))
     })
 }
-
-/// Whether a string is a colour `#rrggbb`.
 pub(crate) fn is_color(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit)
 }
-
-/// What a stored mark value reads as, for a mark of the vocabulary: its
-/// complete value, or nothing when the value has the wrong type (a `link`
-/// without a string `href`, a `color` that is not `#rrggbb`, a value that
-/// is not an object).
 pub(crate) fn read_mark(mark: &str, value: &Value) -> Option<Value> {
     let object = value.as_object()?;
     match mark {
@@ -422,9 +330,6 @@ pub(crate) fn read_mark(mark: &str, value: &Value) -> Option<Value> {
         _ => None,
     }
 }
-
-/// The keys a mark's stored value lists, each always present (`null` when
-/// it holds no value).
 pub(crate) fn mark_keys(mark: &str) -> &'static [&'static str] {
     match mark {
         "link" => &["href", "title"],
@@ -432,8 +337,6 @@ pub(crate) fn mark_keys(mark: &str) -> &'static [&'static str] {
         _ => &[],
     }
 }
-
-/// How names are spelled in the XML, as `names.json` states it.
 const NAMES: &str = concat!(
     "ASCII; in the XML, a byte other than a letter, a digit, or - (and a leading digit or -) ",
     "is _HH (two upper-case hex digits), and the empty name is _; ",
@@ -445,13 +348,6 @@ const NAMES: &str = concat!(
     "(U+FFFE and U+FFFF as JSON escapes); ",
     "only a name's canonical spelling is read, and an end tag repeats its start tag",
 );
-
-/// The vocabulary as `names.json` freezes it (DR-0068 (i)): every element
-/// with its kind, what it holds, and each attribute's Yjs type, default,
-/// and whether it is always stored; every mark with the keys of its value;
-/// the roots and what they hold, the content rules, the canonical order of
-/// attributes and marks, the escapes of names, text, and attributes, the
-/// characters XML forbids, and the depth limits.
 pub fn names_json() -> Value {
     let mut elements = Map::new();
     for spec in ELEMENTS {

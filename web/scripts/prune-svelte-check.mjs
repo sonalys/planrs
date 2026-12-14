@@ -1,14 +1,4 @@
 #!/usr/bin/env node
-/**
- * `svelte-check --tsgo --incremental` writes each component's TypeScript form
- * into `.svelte-check/svelte/<path>/` (`++Name.svelte.ts` and
- * `Name.d.svelte.ts`) and tracks them in `.svelte-check/manifest.json`, but
- * never removes the forms of a component that was deleted. After a checkout or
- * a rebase that deletes a component, the stale forms still import what the
- * deletion removed, and the check fails on errors in code that no longer
- * exists. This removes every cached form and manifest entry whose `.svelte`
- * source is gone, so incremental checks see the tree as it is.
- */
 import {
   existsSync,
   readdirSync,

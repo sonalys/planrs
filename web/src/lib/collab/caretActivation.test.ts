@@ -5,12 +5,6 @@ import {
   installCaretActivationGuard,
 } from './caretActivation'
 
-/*
- * Requirements: a touch or pen swipe over page text must not publish focused
- * section awareness or a caret. A tap, a native text selection, or a keyboard
- * interaction counts as deliberate activation. FR-PRESENCE-004.
- */
-
 function pointerEvent(
   type: string,
   {

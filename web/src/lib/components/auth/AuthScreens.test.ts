@@ -5,12 +5,6 @@ import OtherAccountScreen from './OtherAccountScreen.svelte'
 import SetupScreen from './SetupScreen.svelte'
 import SignInScreen from './SignInScreen.svelte'
 
-/*
- * Requirements: the signed-out screens keep their form fields, submit through
- * the parent handler, surface server errors, and show the offline sign-in note
- * only when a verified local account exists.
- */
-
 describe('SignInScreen', () => {
   function setup(overrides: Record<string, unknown> = {}) {
     const onsubmit = vi.fn()
@@ -37,8 +31,6 @@ describe('SignInScreen', () => {
     expect(screen.queryByRole('button', { name: /Sign in with/ })).toBeNull()
     expect(screen.queryByText('or')).toBeNull()
   })
-
-  // FR-OIDC-040
   it('offers single sign-on next to the password form', async () => {
     const { onsso, onsubmit } = setup({ ssoName: 'Acme ID' })
     expect(screen.getByText('or')).toBeVisible()
@@ -49,8 +41,6 @@ describe('SignInScreen', () => {
     expect(onsso).toHaveBeenCalledOnce()
     expect(onsubmit).not.toHaveBeenCalled()
   })
-
-  // FR-OIDC-063
   it('offers only single sign-on while password sign-in is disabled', () => {
     setup({
       ssoName: 'Acme ID',
@@ -67,8 +57,6 @@ describe('SignInScreen', () => {
     expect(screen.queryByText(/Offline sign-in/)).toBeNull()
     expect(screen.queryByText('or')).toBeNull()
   })
-
-  // FR-OIDC-042
   it('announces why single sign-on failed', () => {
     setup({ ssoName: 'Acme ID', ssoError: 'Single sign-on was cancelled.' })
     expect(screen.getByRole('alert')).toHaveTextContent(
@@ -103,8 +91,6 @@ describe('SignInScreen', () => {
     expect(screen.getByText('admin')).toBeVisible()
     expect(screen.getByText('Invalid username or password')).toBeVisible()
   })
-
-  // FR-SESSION-010
   it('says why it shows after the session ended', () => {
     setup({
       endedNotice:
@@ -119,8 +105,6 @@ describe('SignInScreen', () => {
     setup()
     expect(screen.queryByRole('status')).toBeNull()
   })
-
-  // FR-NAV-009
   it('offers a Back action only when returning to a public route and never submits', async () => {
     const first = setup()
     expect(screen.queryByRole('button', { name: 'Back' })).toBeNull()
@@ -155,8 +139,6 @@ describe('OtherAccountScreen', () => {
     })
     return { onSignOut, onDiscard }
   }
-
-  // FR-SESSION-021
   it('says whose and how many changes are unsent', () => {
     setup()
     expect(
@@ -166,16 +148,12 @@ describe('OtherAccountScreen', () => {
       screen.getByText(/This device has 3 unsent changes from ada\./),
     ).toBeVisible()
   })
-
-  // FR-SESSION-021
   it('says the changes may be unsent when the device could not count them', () => {
     setup({ unsentCount: null })
     expect(
       screen.getByText(/This device may have unsent changes from ada\./),
     ).toBeVisible()
   })
-
-  // FR-SESSION-021
   it('puts focus on Sign out, the safe action, first', () => {
     setup()
     const buttons = screen.getAllByRole('button')
@@ -185,8 +163,6 @@ describe('OtherAccountScreen', () => {
     ])
     expect(screen.getByRole('button', { name: 'Sign out' })).toHaveFocus()
   })
-
-  // FR-SESSION-021
   it('signs out keeping the data, or discards it, as the person chooses', async () => {
     const first = setup()
     await fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
@@ -203,8 +179,6 @@ describe('OtherAccountScreen', () => {
     )
     await waitFor(() => expect(first.onDiscard).toHaveBeenCalledOnce())
   })
-
-  // FR-SESSION-021
   it('disables both choices while one runs', async () => {
     setup({ onSignOut: vi.fn(() => new Promise(() => {})) })
     await fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
@@ -212,8 +186,6 @@ describe('OtherAccountScreen', () => {
       expect(button).toBeDisabled()
     }
   })
-
-  // FR-SESSION-005, FR-SESSION-021
   it('says when signing out failed', () => {
     setup({ signOutError: 'Signing out failed. Try again.' })
     expect(screen.getByRole('alert')).toHaveTextContent(
@@ -251,8 +223,6 @@ describe('SetupScreen', () => {
     ).toBeVisible()
     expect(screen.queryByRole('button', { name: /Set up with/ })).toBeNull()
   })
-
-  // FR-OIDC-062, FR-OIDC-063
   it('sets up through single sign-on while password sign-in is disabled', async () => {
     const { onsso, onsubmit } = setup({
       ssoName: 'Acme ID',
@@ -287,8 +257,6 @@ describe('SetupScreen', () => {
     )
     expect(onsubmit).toHaveBeenCalledOnce()
   })
-
-  // FR-ASSISTIVE-009
   it('names each field by its label only while an error shows', () => {
     setup({
       setupPassword: 'abc',
@@ -299,8 +267,6 @@ describe('SetupScreen', () => {
     expect(password).toHaveAccessibleName('Password')
     expect(password).toHaveAccessibleDescription('Use at least 8 characters.')
   })
-
-  // FR-ASSISTIVE-010
   it('focuses the first invalid field after a rejected submit', async () => {
     setup({
       setupUsername: 'admin',
@@ -312,9 +278,7 @@ describe('SetupScreen', () => {
         .getByRole('button', { name: 'Create admin account' })
         .closest('form') as HTMLFormElement,
     )
-    await waitFor(() =>
-      expect(screen.getByLabelText('Password')).toHaveFocus(),
-    )
+    await waitFor(() => expect(screen.getByLabelText('Password')).toHaveFocus())
   })
 
   it('reflects the busy state', () => {

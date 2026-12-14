@@ -1,22 +1,5 @@
 use crate::error::{Error, Result};
 use crate::model::{DirectTypeRef, Model, RelationDefinition, Rewrite, TypeDefinition};
-
-/// Parse the relationship schema DSL.
-///
-/// The accepted syntax is the familiar schema 1.1 form:
-///
-/// ```text
-/// model
-///   schema 1.1
-///
-/// type user
-///
-/// type folder
-///   relations
-///     define parent: [folder]
-///     define viewer: [user, group#member] or editor
-///     define can_read: (viewer or editor) but not blocked
-/// ```
 pub(super) fn parse(input: &str) -> Result<Model> {
     let mut schema_version = "1.1".to_string();
     let mut types: Vec<TypeDefinition> = Vec::new();
@@ -101,8 +84,6 @@ pub(super) fn parse(input: &str) -> Result<Model> {
 fn parse_error(line: usize, message: impl Into<String>) -> Error {
     Error::invalid_input(format!("line {}: {}", line + 1, message.into()))
 }
-
-/// Remove a trailing comment without touching `type#relation` references.
 fn strip_comment(line: &str) -> &str {
     let trimmed = line.trim_start();
     if trimmed.starts_with('#') {

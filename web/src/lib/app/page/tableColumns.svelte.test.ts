@@ -12,14 +12,6 @@ import {
 import type { TableColumnConfig } from '@/lib/models/types'
 import { tableCellKey, tableCellValue } from '@/lib/table/tableCells'
 
-/*
- * Requirements (DR-0060 stage 3): saving a column whose type changed applies
- * the writer's choice synchronously in one atomic page update and one page
- * history step (FR-TABLE-070, FR-TABLE-071, FR-TABLE-073, FR-TABLE-105).
- * Column header keyboard navigation and confirmation wording follow
- * FR-TABLE-089, FR-TABLE-090, and FR-TABLE-098.
- */
-
 const { accessState } = await import('@/lib/app/core/access.svelte')
 const { blockTableConfig } = await import('./blockTables.svelte')
 const { dialogsState } = await import('@/lib/app/core/dialogs.svelte')
@@ -131,8 +123,6 @@ describe('saving a column type change synchronously', () => {
     pageDocumentState.crdt = null
     pageDocumentState.socket = null
   })
-
-  // FR-TABLE-070, FR-TABLE-105
   it('offers convert and empty only once the type changes on a non-empty column', () => {
     const { column } = estimateTable([{ type: 'string', value: '1' }])
     editColumn(column, 'string', null)
@@ -146,8 +136,6 @@ describe('saving a column type change synchronously', () => {
     editor.mode = 'new'
     expect(tableColumnTypeChangeChoicesFor(editor)).toEqual([])
   })
-
-  // FR-TABLE-071, FR-TABLE-094, FR-TABLE-105
   it('converts values in one atomic update and restores original values on undo', async () => {
     const { column, rows } = estimateTable([
       { type: 'string', value: '12' },
@@ -164,7 +152,9 @@ describe('saving a column type change synchronously', () => {
     expect(blockTableConfig(SECTION).columns).toEqual([
       { ...column, type: 'integer' },
     ])
-    expect(tableCellValue(blockTableConfig(SECTION), twelve, column.id)).toEqual({
+    expect(
+      tableCellValue(blockTableConfig(SECTION), twelve, column.id),
+    ).toEqual({
       type: 'integer',
       value: 12,
     })
@@ -176,7 +166,9 @@ describe('saving a column type change synchronously', () => {
 
     await stepPageHistory('undo')
     expect(blockTableConfig(SECTION).columns).toEqual([column])
-    expect(tableCellValue(blockTableConfig(SECTION), twelve, column.id)).toEqual({
+    expect(
+      tableCellValue(blockTableConfig(SECTION), twelve, column.id),
+    ).toEqual({
       type: 'string',
       value: '12',
     })
@@ -185,8 +177,6 @@ describe('saving a column type change synchronously', () => {
       value: 'abc',
     })
   })
-
-  // FR-TABLE-073, FR-TABLE-105
   it('starts every row empty in one atomic update and restores values on undo', async () => {
     const { column, rows } = estimateTable([
       { type: 'string', value: 'big' },
@@ -203,17 +193,21 @@ describe('saving a column type change synchronously', () => {
     expect(blockTableConfig(SECTION).columns).toEqual([
       { ...column, type: 'integer' },
     ])
-    expect(tableCellValue(blockTableConfig(SECTION), filled, column.id)).toBeUndefined()
-    expect(tableCellValue(blockTableConfig(SECTION), missing, column.id)).toBeUndefined()
+    expect(
+      tableCellValue(blockTableConfig(SECTION), filled, column.id),
+    ).toBeUndefined()
+    expect(
+      tableCellValue(blockTableConfig(SECTION), missing, column.id),
+    ).toBeUndefined()
 
     await stepPageHistory('undo')
-    expect(tableCellValue(blockTableConfig(SECTION), filled, column.id)).toEqual({
+    expect(
+      tableCellValue(blockTableConfig(SECTION), filled, column.id),
+    ).toEqual({
       type: 'string',
       value: 'big',
     })
   })
-
-  // FR-TABLE-021 (amended for DR-0060 stage 3)
   it('allows Name and Title columns in the same table because cells are keyed by column id', async () => {
     const nameCol: TableColumnConfig = {
       id: newColumnId(),
@@ -296,8 +290,6 @@ describe('column header keys', () => {
     pageDocumentState.crdt = null
     pageDocumentState.socket = null
   })
-
-  // FR-TABLE-090
   it('edits the column on Enter instead of opening its menu', () => {
     const { columns, headers, press } = headerRow()
     const event = press(headers[1] as HTMLElement, 'Enter')
@@ -313,16 +305,12 @@ describe('column header keys', () => {
     press(headers[1] as HTMLElement, 'Enter', { repeat: true })
     expect(tableColumnsState.tableColumnEditor?.columnId).toBe(columns[1]?.id)
   })
-
-  // FR-TABLE-090
   it('opens nothing on Enter for a reader', () => {
     accessState.pageCanWrite = false
     const { headers, press } = headerRow()
     press(headers[0] as HTMLElement, 'Enter')
     expect(tableColumnsState.tableColumnEditor).toBeNull()
   })
-
-  // FR-TABLE-089
   it('moves across the header row and down into the column', () => {
     const { headers, cells, press } = headerRow()
     const [first, second, third] = headers
@@ -342,8 +330,6 @@ describe('column header keys', () => {
     expect(document.activeElement).toBe(cells[1])
     expect(tableColumnsState.tableColumnMenu).toBeNull()
   })
-
-  // FR-TABLE-089
   it('leaves Alt and Shift with the arrows to moving and sizing the column', () => {
     const { headers, press } = headerRow()
     const first = headers[0] as HTMLElement
@@ -352,8 +338,6 @@ describe('column header keys', () => {
     press(first, 'ArrowDown', { ctrlKey: true })
     expect(document.activeElement).toBe(first)
   })
-
-  // FR-TABLE-098
   it('uses consistent Delete column wording in the removal confirmation dialog', () => {
     const { columns } = headerRow()
     dialogsState.confirmDialog = null

@@ -1,8 +1,3 @@
-//! DR-0071's worked examples, rewritten against the real model from the
-//! proof of concept's table test (branch `planrs-poc-scopes`,
-//! `2e50b104`, `poc/tests.rs`): each stored as rules, each step a change
-//! of the page and what the run came to, rule by rule.
-
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
@@ -15,7 +10,6 @@ const RELEASES: &str = "0190a000-0000-7000-8000-0000000b10c2";
 const COL_STATUS: &str = "0190a000-0000-7000-8000-00000000c001";
 const COL_TAGS: &str = "0190a000-0000-7000-8000-00000000c002";
 const OTHER_PAGE: &str = "0190a000-0000-7000-8000-00000000d0c2";
-/// 2026-12-03 12:00 UTC.
 const NOON: i64 = 1_796_299_200_000;
 
 fn release_columns() -> Vec<TableColumn> {
@@ -34,8 +28,6 @@ fn release_columns() -> Vec<TableColumn> {
         },
     ]
 }
-
-/// The page's properties: name, id, type.
 const PROPERTIES: [(&str, &str, &str); 8] = [
     ("Status", "0190a000-0000-7000-8000-00000000a001", "string"),
     ("Completed", "0190a000-0000-7000-8000-00000000a002", "date"),
@@ -65,17 +57,12 @@ fn node(name: &str, of: Option<&str>) -> String {
         .unwrap();
     format!("<value doc=\"{DOC}\"{of} property=\"{id}\"/>")
 }
-
-/// A document of `text`, each `#Name` a value's node, `old(#Name)` (and
-/// `added`, `removed`, `edited`) its change's, and `.#ColStatus` /
-/// `.#ColTags` column chips.
 fn doc(text: &str) -> String {
     let mut xml = text
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;");
-    // Another page's value, read and never watched (FR-AUTO-155).
     xml = xml.replace(
         "#Other",
         &format!(
@@ -105,8 +92,6 @@ fn target(name: &str) -> Value {
         .unwrap();
     json!({ "value": { "doc": DOC, "property": id } })
 }
-
-/// `#Name = value` or `#Name += value` (an addition to a list).
 fn write(line: &str) -> Value {
     let (append, (name, value)) = match line.split_once(" += ") {
         Some(split) => (true, split),
@@ -118,8 +103,6 @@ fn write(line: &str) -> Value {
         "value": doc(value)
     })
 }
-
-/// A rule: its header (none for a formula), its conditions, its writes.
 fn rule(on: Option<&str>, conditions: &[&str], then: &[Value]) -> Value {
     let mut rule = json!({
         "if": conditions.iter().map(|condition| doc(condition)).collect::<Vec<_>>(),
@@ -147,9 +130,6 @@ fn lookup(value: &planrs_richtext::expression::ValueNode) -> Lookup {
         _ => Lookup::Gone,
     }
 }
-
-/// The page at one moment: its properties' values, its checklist entries
-/// (`id`, ticked, label), and its Releases table rows (`id`, status, tags).
 #[derive(Clone, Default)]
 struct Page {
     properties: BTreeMap<&'static str, Value>,
@@ -246,14 +226,10 @@ fn entry(id: &str) -> String {
 fn row_id(id: &str) -> String {
     format!("0190a000-0000-7000-8000-0000000f00{id}")
 }
-
-/// One step: the page before and after a change, or a schedule due.
 enum Step {
     Change(Page, Page),
     Due(Page),
 }
-
-/// What a step came to, as the proof of concept's report prints it.
 fn outcome(automation: &Automation, step: &Step) -> String {
     let lists = |page: &Page| -> Members {
         automation
@@ -370,7 +346,6 @@ fn cases() -> Vec<Case> {
         ("03", false, "Hotfix"),
     ]);
     vec![
-        // 1. Close when done.
         Case {
             id: "1",
             rules: json!([rule(
@@ -393,7 +368,6 @@ fn cases() -> Vec<Case> {
                 ),
             ],
         },
-        // 2. Reopen when something new comes in.
         Case {
             id: "2",
             rules: json!([rule(
@@ -412,7 +386,6 @@ fn cases() -> Vec<Case> {
                 ),
             ],
         },
-        // 3. Progress, a formula: it watches the ticks and the entries.
         Case {
             id: "3",
             rules: json!([rule(
@@ -427,8 +400,6 @@ fn cases() -> Vec<Case> {
                     Step::Change(open.clone(), one.clone()),
                     "rule 1 ran: Progress = 50",
                 ),
-                // `if #Tasks` reads only which entries there are, so a
-                // label's change runs nothing (DR-0071 decision 7).
                 (
                     Step::Change(
                         one.clone(),
@@ -442,7 +413,6 @@ fn cases() -> Vec<Case> {
                 ),
             ],
         },
-        // 4. A log of what was added and removed.
         Case {
             id: "4",
             rules: json!([rule(
@@ -460,7 +430,6 @@ fn cases() -> Vec<Case> {
                 (Step::Change(open.clone(), one.clone()), "—"),
             ],
         },
-        // 5. Overdue: on its date, and every day at midnight.
         Case {
             id: "5",
             rules: json!([rule(
@@ -479,8 +448,6 @@ fn cases() -> Vec<Case> {
                 ),
             ],
         },
-        // 8b. Newly ticked, through an item read as it was: an entry the
-        // change added was not ticked before (the T1 review, item 3).
         Case {
             id: "8b",
             rules: json!([rule(
@@ -508,8 +475,6 @@ fn cases() -> Vec<Case> {
                 ),
             ],
         },
-        // 8c. An item that carries what it was is compared, found, made
-        // unique, and written as text as it is now (FR-AUTO-221).
         Case {
             id: "8c",
             rules: json!([rule(
@@ -539,8 +504,6 @@ fn cases() -> Vec<Case> {
                 r#"rule 1 ran: Flag = "2 true true 1 #{\"checked\": true, \"label\": \"Ship\"}""#,
             )],
         },
-        // 8d. A For each's item likewise (FR-AUTO-221), and as it was
-        // (FR-AUTO-167).
         Case {
             id: "8d",
             rules: json!([{
@@ -566,7 +529,6 @@ fn cases() -> Vec<Case> {
                  entry 02.label = \"false true #{\\\"checked\\\": false, \\\"label\\\": \\\"Ship\\\"}\"",
             )],
         },
-        // A For each writes each entry's field.
         Case {
             id: "for each",
             rules: json!([{
@@ -588,8 +550,6 @@ fn cases() -> Vec<Case> {
                 "rule 1 ran: entry 01.checked = true; entry 02.checked = true",
             )],
         },
-        // 11. Two rules adding to one list both add (FR-AUTO-197), each
-        // reading the one snapshot (FR-AUTO-172).
         Case {
             id: "11",
             rules: json!([
@@ -605,7 +565,6 @@ fn cases() -> Vec<Case> {
                 "rule 1 ran: Log = [\"added\"] | rule 2 ran: Log = [\"added\",\"changed\"]",
             )],
         },
-        // 7. A morning flag on weekdays, on the server's schedule.
         Case {
             id: "7",
             rules: json!([rule(
@@ -620,8 +579,6 @@ fn cases() -> Vec<Case> {
                 "rule 1 ran: Flag = \"1 open tasks\"",
             )],
         },
-        // 8. Tag rows that become blocked, through edited(#Releases): a row
-        // added already Blocked is missed (DR-0071 question 2, FR-AUTO-225).
         Case {
             id: "8",
             rules: json!([{
@@ -657,9 +614,6 @@ fn cases() -> Vec<Case> {
                 ),
             ],
         },
-        // 8 (whole list): through #Releases with old(r.#ColStatus), catches
-        // both edited and newly added Blocked rows, using Append on a list
-        // column (DR-0071 question 2, FR-AUTO-224, FR-AUTO-225).
         Case {
             id: "8-all",
             rules: json!([{
@@ -693,8 +647,6 @@ fn cases() -> Vec<Case> {
                 ),
             ],
         },
-        // R11 (settled by DR-0071 Q1 as ALLOWED, FR-AUTO-225): a table's
-        // `.added` and `added(#Releases)` trigger and run natively.
         Case {
             id: "R11-allowed",
             rules: json!([rule(
@@ -719,10 +671,6 @@ fn cases() -> Vec<Case> {
                 ),
             ],
         },
-        // Example 6 (a wake-up when a time is reached) waits for DR-0071's
-        // package T3b.
-        // All or nothing (FR-AUTO-173): the second rule fails, so the
-        // run writes nothing, and says which rule and why.
         Case {
             id: "all or nothing",
             rules: json!([
@@ -740,10 +688,6 @@ fn cases() -> Vec<Case> {
         },
     ]
 }
-
-/// The proof of concept's refusals the model holds now, each with what
-/// its problem says; R11 is allowed since DR-0071 Q1 + DR-0060 stage 3
-/// (tested in `cases()` as `R11-allowed`).
 fn refusals() -> Vec<(&'static str, Value, &'static str)> {
     let nine: Vec<String> = (0..9)
         .map(|minute| format!("schedule(\"{minute} * * * *\")"))
@@ -870,9 +814,6 @@ fn refusals() -> Vec<(&'static str, Value, &'static str)> {
         ),
     ]
 }
-
-// FR-AUTO-151–FR-AUTO-157, FR-AUTO-162, FR-AUTO-168, FR-AUTO-182: the
-// proof of concept's refusals, each refused saying why.
 #[test]
 fn the_proof_of_concepts_refusals_are_refused() {
     let mut failures = Vec::new();
@@ -895,9 +836,6 @@ fn the_proof_of_concepts_refusals_are_refused() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
-
-// FR-AUTO-158, FR-AUTO-163–FR-AUTO-165, FR-AUTO-167, FR-AUTO-171–
-// FR-AUTO-173, FR-AUTO-183, FR-AUTO-197, FR-AUTO-202, FR-AUTO-221
 #[test]
 fn the_worked_examples_come_to_what_the_design_says() {
     let mut failures = Vec::new();
@@ -927,13 +865,6 @@ fn the_worked_examples_come_to_what_the_design_says() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
-
-// FR-AUTO-222, FR-AUTO-042, FR-AUTO-122, FR-AUTO-123, FR-AUTO-198
-// (DR-0074 package P2d): unloaded properties of another page are typed
-// as any for reads and writes, count toward MAX_HANDLES and documents,
-// keep raw ids out of analysis.writes, enforce FR-AUTO-198 and
-// FR-AUTO-042, never admit blocks/fields of another page, and report
-// missing once the lookup says Lookup::Gone.
 #[test]
 fn other_page_properties_are_unloaded_reads_and_writes_and_checked_when_gone() {
     use planrs_richtext::expression::ValueAt;
@@ -949,8 +880,6 @@ fn other_page_properties_are_unloaded_reads_and_writes_and_checked_when_gone() {
             Lookup::Unloaded
         }
     };
-
-    // Read + Set + Append targeting another page's unloaded properties.
     let stored = json!({
         "name": "Sync other",
         "rules": [{
@@ -975,9 +904,6 @@ fn other_page_properties_are_unloaded_reads_and_writes_and_checked_when_gone() {
     let analysis = analyze(&automation).unwrap();
     assert!(analysis.documents.contains(other));
     assert!(analysis.writes.is_empty(), "{:?}", analysis.writes);
-
-    // Once the other page was read and lacks the property (Lookup::Gone),
-    // both read and write target are refused as missing (FR-AUTO-123).
     let gone = parse_with(&stored, DOC, &|value| {
         if value.doc == DOC {
             lookup(value)
@@ -1001,8 +927,6 @@ fn other_page_properties_are_unloaded_reads_and_writes_and_checked_when_gone() {
                 && problem.message.contains("a missing value")),
         "{problems:?}"
     );
-
-    // FR-AUTO-198: two rules setting the same unloaded other-page property.
     let duplicate = json!({
         "name": "Two writes",
         "rules": [
@@ -1034,8 +958,6 @@ fn other_page_properties_are_unloaded_reads_and_writes_and_checked_when_gone() {
             .any(|problem| problem.rule == Some(1) && problem.message.contains("rule 1 writes")),
         "{dup_problems:?}"
     );
-
-    // Blocks and entry fields on another page are never unloaded properties.
     let other_block =
         format!("<value block=\"0190a000-0000-7000-8000-00000000b001\" doc=\"{other}\"/>");
     let block_rule = json!({
@@ -1049,9 +971,6 @@ fn other_page_properties_are_unloaded_reads_and_writes_and_checked_when_gone() {
     let block_auto = parse_with(&block_rule, DOC, &unloaded_lookup).unwrap();
     assert!(block_auto.other_page_values.is_empty());
     assert!(analyze(&block_auto).is_err());
-
-    // FR-AUTO-042: scheduled rule naming another page's property is refused
-    // whether unloaded or already known missing.
     let scheduled = json!({
         "name": "Morning sync",
         "rules": [{
@@ -1082,8 +1001,6 @@ fn other_page_properties_are_unloaded_reads_and_writes_and_checked_when_gone() {
             "missing={missing}: {errs:?}"
         );
     }
-
-    // FR-AUTO-122: MAX_HANDLES counts own + unloaded other-page values together.
     let conditions: Vec<String> = (0..=MAX_HANDLES)
         .map(|i| {
             format!(
@@ -1116,10 +1033,6 @@ fn other_page_properties_are_unloaded_reads_and_writes_and_checked_when_gone() {
         "{cap_errs:?}"
     );
 }
-
-// FR-AUTO-043, FR-AUTO-231: optional bounded `ui` layout metadata on stored shape-2 rules
-// is parsed, validated, preserved across page duplication (`rewrite_ids`), and strictly
-// ignored by check, analysis, listing, and run.
 #[test]
 fn rules_ui_layout_is_bounded_and_ignored_by_check_and_run() {
     const DOC: &str = "0190a000-0000-7000-8000-000000000001";
@@ -1176,8 +1089,6 @@ fn rules_ui_layout_is_bounded_and_ignored_by_check_and_run() {
         parsed_ui.nodes.get("r0:act:0"),
         Some(&NodePosition { x: 760.0, y: 0.0 })
     );
-
-    // Analysis, listing, and run result are identical with or without `ui` (FR-AUTO-043).
     assert_eq!(analyze(&plain).unwrap(), analyze(&laid_out).unwrap());
     assert_eq!(listing(&plain), listing(&laid_out));
     let now = BTreeMap::from([
@@ -1193,8 +1104,6 @@ fn rules_ui_layout_is_bounded_and_ignored_by_check_and_run() {
     let out_ui = run(&laid_out, &now, &before, &trigger, 0);
     assert_eq!(out_plain, out_ui);
     assert!(matches!(out_ui, Ok(Outcome::Rules { .. })), "{out_ui:?}");
-
-    // FR-AUTO-129: page duplication preserves `ui` intact while rewriting doc ids in rules.
     let ids = BTreeMap::from([(DOC.to_owned(), COPY.to_owned())]);
     let duplicated = rewrite_ids(&with_ui, &ids);
     assert_eq!(duplicated["ui"], with_ui["ui"]);
@@ -1204,8 +1113,6 @@ fn rules_ui_layout_is_bounded_and_ignored_by_check_and_run() {
             .unwrap()
             .contains(COPY)
     );
-
-    // Bounds & strictness: unknown fields in `ui` => Newer; out-of-range / too many / empty key => Damaged.
     let mut unknown_ui = base.clone();
     unknown_ui["ui"] = json!({ "nodes": {}, "zoom": 1.5 });
     let err = unread(&unknown_ui).expect("unknown ui field rejected");
@@ -1240,10 +1147,6 @@ fn rules_ui_layout_is_bounded_and_ignored_by_check_and_run() {
     let err = unread(&too_many_nodes).expect("too many ui nodes rejected");
     assert_eq!(err.why, planrs_richtext::expression::NotUnderstood::Damaged);
 }
-
-// FR-AUTO-043, FR-AUTO-129, FR-AUTO-237: bounded `flow` graph document on stored shape-2 rules
-// is parsed, validated, rewritten across page duplication (`rewrite_ids`), and strictly ignored
-// by check, analysis, listing, and run.
 #[test]
 fn rules_flow_graph_is_bounded_rewritten_and_ignored_by_check_and_run() {
     const DOC: &str = "0190a000-0000-7000-8000-000000000001";
@@ -1333,8 +1236,6 @@ fn rules_flow_graph_is_bounded_rewritten_and_ignored_by_check_and_run() {
     assert_eq!(parsed_flow.nodes.len(), 5);
     assert_eq!(parsed_flow.edges.len(), 3);
     assert_eq!(parsed_flow.nodes[3].pos, NodePosition { x: 680.0, y: 0.0 });
-
-    // Analysis, listing, and run result are identical with or without `flow` (FR-AUTO-043).
     assert_eq!(analyze(&plain).unwrap(), analyze(&graphed).unwrap());
     assert_eq!(listing(&plain), listing(&graphed));
     let now = BTreeMap::from([
@@ -1350,8 +1251,6 @@ fn rules_flow_graph_is_bounded_rewritten_and_ignored_by_check_and_run() {
         run(&plain, &now, &before, &trigger, 0),
         run(&graphed, &now, &before, &trigger, 0)
     );
-
-    // FR-AUTO-129: page duplication rewrites `doc` and `row` UUIDs inside `flow` nodes AND XML strings!
     let row = "0190a000-0000-7000-8000-000000000088";
     let row_copy = "0190a000-0000-7000-8000-000000000089";
     let mut with_row_flow = with_flow.clone();
@@ -1378,8 +1277,6 @@ fn rules_flow_graph_is_bounded_rewritten_and_ignored_by_check_and_run() {
             .contains(COPY)
     );
     assert_eq!(dup_flow["nodes"][3]["data"]["target"]["doc"], COPY);
-
-    // Strictness: unknown version / unknown field (root, node, edge) / unknown edge kind => Newer.
     let mut newer_v = with_flow.clone();
     newer_v["flow"]["v"] = json!(2);
     assert_eq!(
@@ -1414,9 +1311,6 @@ fn rules_flow_graph_is_bounded_rewritten_and_ignored_by_check_and_run() {
         unread(&unknown_edge_kind).unwrap().why,
         planrs_richtext::expression::NotUnderstood::Newer
     );
-
-    // Bounds & integrity: dangling edge / self-loop / bad parentLoopId / duplicate ids / NUL key /
-    // out-of-range coord / too many nodes / too many edges / > 256 KiB payload => Damaged.
     let mut dangling = with_flow.clone();
     dangling["flow"]["edges"][0]["toNodeId"] = json!("missing");
     assert_eq!(
@@ -1518,13 +1412,6 @@ fn rules_flow_graph_is_bounded_rewritten_and_ignored_by_check_and_run() {
         planrs_richtext::expression::NotUnderstood::Damaged
     );
 }
-
-// FR-AUTO-254, FR-AUTO-261, FR-AUTO-262, FR-AUTO-265: StoredFlowGraph accepts
-// recursive `map_list` blocks up to MAX_FLOW_NESTING_DEPTH with `loop_start`,
-// `map_input`, transform, and `loop_end` children referencing `parentLoopId`,
-// round-trips cleanly through JSON, and rejects retired `for_each` nodes,
-// cyclic `parentLoopId` chains, nesting depth > 6, orphan start/end/input
-// nodes, and children pointing `parentLoopId` at a non-map node.
 #[test]
 fn rules_flow_graph_accepts_nested_map_list_and_rejects_retired_or_invalid_nesting() {
     const DOC: &str = "0190a000-0000-7000-8000-000000000001";
@@ -1642,14 +1529,10 @@ fn rules_flow_graph_accepts_nested_map_list_and_rejects_retired_or_invalid_nesti
     assert_eq!(parsed_flow.nodes[4].kind, "map_input");
     assert_eq!(parsed_flow.nodes[4].parent_loop_id.as_deref(), Some("m1"));
     analyze(&parsed).unwrap();
-
-    // JSON round-trip preserves map_list, map_input, and parentLoopId links identically.
     let mut roundtrip = valid.clone();
     roundtrip["flow"] = serde_json::to_value(parsed_flow).unwrap();
     let reparsed = parse_with(&roundtrip, DOC, &lookup).unwrap();
     assert_eq!(reparsed.flow.as_ref(), Some(parsed_flow));
-
-    // FR-AUTO-261: Recursive map_list inside map_list up to depth 6 succeeds.
     let mut deep = valid.clone();
     let nodes = deep["flow"]["nodes"].as_array_mut().unwrap();
     for depth in 2..=6 {
@@ -1664,8 +1547,6 @@ fn rules_flow_graph_accepts_nested_map_list_and_rejects_retired_or_invalid_nesti
         }));
     }
     assert!(parse_with(&deep, DOC, &lookup).is_ok());
-
-    // Depth 7 exceeds MAX_FLOW_NESTING_DEPTH and fails validation.
     let mut too_deep = deep;
     too_deep["flow"]["nodes"]
         .as_array_mut()
@@ -1681,8 +1562,6 @@ fn rules_flow_graph_accepts_nested_map_list_and_rejects_retired_or_invalid_nesti
         unread(&too_deep).unwrap().why,
         planrs_richtext::expression::NotUnderstood::Damaged
     );
-
-    // Cyclic parentLoopId chain (m1 -> m2 -> m1) fails validation.
     let mut cyclic = valid.clone();
     cyclic["flow"]["nodes"][2]["parentLoopId"] = json!("m2");
     cyclic["flow"]["nodes"].as_array_mut().unwrap().push(json!({
@@ -1696,8 +1575,6 @@ fn rules_flow_graph_accepts_nested_map_list_and_rejects_retired_or_invalid_nesti
         unread(&cyclic).unwrap().why,
         planrs_richtext::expression::NotUnderstood::Damaged
     );
-
-    // FR-AUTO-265: Retired `for_each` flow node fails validation.
     let mut with_for_each = valid.clone();
     with_for_each["flow"]["nodes"]
         .as_array_mut()
@@ -1712,8 +1589,6 @@ fn rules_flow_graph_accepts_nested_map_list_and_rejects_retired_or_invalid_nesti
         unread(&with_for_each).unwrap().why,
         planrs_richtext::expression::NotUnderstood::Damaged
     );
-
-    // Orphan map_input without parentLoopId fails validation.
     let mut orphan_input = valid.clone();
     orphan_input["flow"]["nodes"]
         .as_array_mut()
@@ -1728,8 +1603,6 @@ fn rules_flow_graph_accepts_nested_map_list_and_rejects_retired_or_invalid_nesti
         unread(&orphan_input).unwrap().why,
         planrs_richtext::expression::NotUnderstood::Damaged
     );
-
-    // Child node pointing parentLoopId at a non-map node fails validation.
     let mut non_map_parent = valid;
     non_map_parent["flow"]["nodes"][5]["parentLoopId"] = json!("n2");
     assert_eq!(
@@ -1737,11 +1610,6 @@ fn rules_flow_graph_accepts_nested_map_list_and_rejects_retired_or_invalid_nesti
         planrs_richtext::expression::NotUnderstood::Damaged
     );
 }
-
-// FR-AUTO-264 (DR-0087): `Set` targeting an own-page table typechecks against the
-// table's row record list type, allows same-rule in-place replacement (including
-// conditional `if` inside `.map(...)`), records all column + membership writes,
-// emits `Write::replace_table`, accepts `[]`/`()`, and refuses incompatible shapes.
 #[test]
 fn whole_table_set_checks_and_emits_replace_table_writes() {
     const PAGE: &str = "0190a000-0000-7000-8000-000000000001";
@@ -1914,8 +1782,6 @@ fn whole_table_set_checks_and_emits_replace_table_writes() {
             set_poll_closed: false,
         }]
     );
-
-    // Wrong list element type is refused when setting a table.
     let mut bad_set = model::read_rules(&json!({
         "name": "Bad table set",
         "rules": [{
@@ -1932,11 +1798,6 @@ fn whole_table_set_checks_and_emits_replace_table_writes() {
     resolve(&mut bad_set, PAGE, &lookup);
     assert!(analyze(&bad_set).is_err());
 }
-
-// FR-AUTO-131, FR-AUTO-132, FR-AUTO-133, FR-AUTO-021: shape-2 RuleAction::Call checks
-// plugin commands with call-action scope, binds its `as` answer only within the same rule,
-// refuses commands in non-Call actions / change-triggered rules / formulas, and tolerates
-// missing plugins leniently under `analyze_stored`.
 #[test]
 fn rules_call_action_checks_plugin_command_and_binds_answer() {
     const DOC: &str = "0190a000-0000-7000-8000-000000000001";
@@ -1967,8 +1828,6 @@ fn rules_call_action_checks_plugin_command_and_binds_answer() {
 
     let notes_id = plugins::NOTES_ID;
     let notes_node = format!("<plugin id=\"{notes_id}\"/>");
-
-    // 1. Valid scheduled shape-2 rule with Call + `as` answer read by subsequent Set.
     let scheduled = parse_with(
         &json!({
             "name": "Morning note",
@@ -2002,13 +1861,9 @@ fn rules_call_action_checks_plugin_command_and_binds_answer() {
             .plugins
             .contains(&(notes_id.to_owned(), "add".to_owned()))
     );
-
-    // 2. Stored-mode analysis stays lenient when catalog is empty (FR-AUTO-021).
     let stored_analysis =
         analyze_stored(&scheduled).expect("analyze_stored accepts stored Call leniently");
     assert!(stored_analysis.needs_server);
-
-    // 3. Same Call on a value-change trigger is refused (FR-AUTO-133).
     let on_change = parse_with(
         &json!({
             "name": "Bad value plugin",
@@ -2031,8 +1886,6 @@ fn rules_call_action_checks_plugin_command_and_binds_answer() {
             .any(|p| p.message.contains("only be used on a schedule")),
         "{errs:?}"
     );
-
-    // 4. Using a command inside a Set action is still refused (FR-AUTO-131).
     let command_in_set = parse_with(
         &json!({
             "name": "Bad command in set",
@@ -2056,8 +1909,6 @@ fn rules_call_action_checks_plugin_command_and_binds_answer() {
             .any(|p| p.message.contains("use it as a Call action")),
         "{errs:?}"
     );
-
-    // 5. Rule 0's Call `as` binding does not leak into Rule 1.
     let leaky = parse_with(
         &json!({
             "name": "Isolated rule env",
@@ -2092,10 +1943,6 @@ fn rules_call_action_checks_plugin_command_and_binds_answer() {
         "expected rule 1 to reject rule 0's Call binding: {errs:?}"
     );
 }
-
-// FR-AUTO-228: a formula using `#Table.#Col.sum()` and chained `.filter()`
-// auto-watches `Added`, `Removed`, and each referenced column, ignoring
-// edits to unrelated columns.
 #[test]
 fn formula_watching_column_projections_and_aggregations() {
     const COL_AMOUNT: &str = "0190a000-0000-7000-8000-00000000c003";
@@ -2166,10 +2013,6 @@ fn formula_watching_column_projections_and_aggregations() {
         handle: format!("{releases}.{notes_key}")
     }));
 }
-
-// FR-AUTO-224: table cell writes wrap typed values (including empty cells
-// of user/reference/url/date/list columns), clear on `()`, append to list
-// columns, and reject mismatched types.
 #[test]
 fn table_cell_value_wrapping_clearing_and_list_appending() {
     use crate::values::{cell_appended_value, cell_value};
@@ -2235,10 +2078,6 @@ fn table_cell_value_wrapping_clearing_and_list_appending() {
         Ok(json!({ "type": "list", "item_type": "string", "value": ["a", "b"] }))
     );
     assert!(cell_appended_value(Some(ValueType::String), None, None, json!("a")).is_err());
-
-    // 1st + 2nd append on user, reference, date, and url lists (including
-    // when the stored list lacks `item_type`), rejecting invalid URLs on
-    // both 1st and 2nd appends.
     let users_1 = cell_appended_value(
         Some(ValueType::List),
         Some(ValueType::User),
@@ -2350,10 +2189,6 @@ fn table_cell_value_wrapping_clearing_and_list_appending() {
         )
         .is_err()
     );
-
-    // Nested dict-path writes (`Set` + `Append`) on a table row dict cell,
-    // including when the column id collides with `ENTRY_FIELDS` (`"checked"`
-    // and `"label"`) under DR-0067.
     let dict_col = TableColumn {
         id: "checked".into(),
         name: "Meta".into(),
@@ -2490,11 +2325,6 @@ fn table_cell_value_wrapping_clearing_and_list_appending() {
         Some(json!({ "type": "list", "item_type": "string", "value": ["p0"] }))
     );
 }
-
-// FR-AUTO-238: appending to an own-page checklist typechecks against the
-// checklist entry record shape `{ checked: boolean, label: string }`,
-// emits `append_entry` writes in order (including inside For each), and
-// records membership writes so self-watching cycles are detected.
 #[test]
 fn rules_append_to_checklist_checks_entry_shape_and_runs() {
     const PAGE: &str = "0190a000-0000-7000-8000-000000000001";
@@ -2541,8 +2371,6 @@ fn rules_append_to_checklist_checks_entry_shape_and_runs() {
         resolve(&mut auto, PAGE, &lookup);
         auto
     };
-
-    // 1. Valid object matching `{ label, checked }` passes analysis & produces append_entry write.
     let valid =
         make("<expression v=\"1\">#{ label: &quot;Follow up&quot;, checked: false }</expression>");
     let analysis = analyze(&valid).unwrap();
@@ -2587,8 +2415,6 @@ fn rules_append_to_checklist_checks_entry_shape_and_runs() {
             set_poll_closed: false,
         }]
     );
-
-    // 2. Partial entry `#{ label: "Only label" }` fits & defaults `checked: false`.
     let partial = make("<expression v=\"1\">#{ label: &quot;Only label&quot; }</expression>");
     assert!(analyze(&partial).is_ok());
     let Outcome::Rules { writes, .. } = run_in(
@@ -2607,8 +2433,6 @@ fn rules_append_to_checklist_checks_entry_shape_and_runs() {
         writes[0].value,
         Some(json!({ "label": "Only label", "checked": false }))
     );
-
-    // 3. Plain string, wrong field type, or unknown field are all refused by typechecker.
     assert!(
         analyze(&make(
             "<expression v=\"1\">&quot;Plain text&quot;</expression>"
@@ -2627,8 +2451,6 @@ fn rules_append_to_checklist_checks_entry_shape_and_runs() {
         ))
         .is_err()
     );
-
-    // 4. Appending an entry from another checklist via For each works end-to-end.
     let mut copy_auto = model::read_rules(&json!({
         "name": "Copy entries",
         "rules": [{
@@ -2649,11 +2471,6 @@ fn rules_append_to_checklist_checks_entry_shape_and_runs() {
     .unwrap();
     resolve(&mut copy_auto, PAGE, &lookup);
     assert!(analyze(&copy_auto).is_ok(), "{:?}", analyze(&copy_auto));
-
-    // 5. FR-AUTO-248: `Set` targeting an own-page checklist accepts a list of
-    // `{ label, checked }` records (e.g., `#Checklist.map(|e| (e + #{ checked: true }))`),
-    // allows same-rule self-modification without conflict, emits `replace_checklist`,
-    // accepts `[]` / `()`, and refuses wrong shapes & foreign checklists.
     let mut check_all = model::read_rules(&json!({
         "name": "Check all entries",
         "rules": [{
@@ -2738,8 +2555,6 @@ fn rules_append_to_checklist_checks_entry_shape_and_runs() {
             set_poll_closed: false,
         }]
     );
-
-    // Wrong element shape or non-list value is refused when setting a checklist.
     let mut bad_set = model::read_rules(&json!({
         "name": "Bad checklist set",
         "rules": [{
@@ -2755,8 +2570,6 @@ fn rules_append_to_checklist_checks_entry_shape_and_runs() {
     .unwrap();
     resolve(&mut bad_set, PAGE, &lookup);
     assert!(analyze(&bad_set).is_err());
-
-    // Cross-rule conflict: Rule 1 sets `#Checklist`, Rule 2 watches `#Checklist.changed`.
     let mut cross_checklist = model::read_rules(&json!({
         "name": "Cross-rule checklist conflict",
         "rules": [
@@ -2841,8 +2654,6 @@ fn listing_groups_rules_sharing_one_schedule_header() {
     assert!(text.contains("  if today == today {\n    #Status = \"A\";\n  }\n"));
     assert!(text.contains("  if true {\n    #Completed = today;\n  }\n"));
 }
-
-// FR-AUTO-240, FR-AUTO-243: structured If/else inside rules and ForEach, formula refusal, depth cap.
 #[test]
 fn structured_if_else_checks_runs_lists_and_enforces_bounds() {
     const PAGE: &str = "0190a000-0000-7000-8000-00000000b000";
@@ -2905,8 +2716,6 @@ fn structured_if_else_checks_runs_lists_and_enforces_bounds() {
     });
     let auto = parse_with(&stored, PAGE, &lookup).unwrap();
     assert!(analyze(&auto).is_ok(), "{:?}", analyze(&auto));
-
-    // Listing prints clean `if ... else if ... else ...` under one `on` block.
     let listed = listing_with(&auto, &labels_of(&auto));
     assert!(
         listed.contains(
@@ -2914,8 +2723,6 @@ fn structured_if_else_checks_runs_lists_and_enforces_bounds() {
         ),
         "unexpected listing:\n{listed}"
     );
-
-    // Runs `then`, `else if`, and `else` accurately.
     for (score, expected) in [(95, "A"), (75, "B"), (40, "C")] {
         let stored_vals = BTreeMap::from([
             (
@@ -2945,8 +2752,6 @@ fn structured_if_else_checks_runs_lists_and_enforces_bounds() {
             Some(json!({ "type": "string", "value": expected }))
         );
     }
-
-    // If inside ForEach runs selectively per checklist item.
     let loop_stored = json!({
         "name": "Conditional loop",
         "rules": [{
@@ -3025,8 +2830,6 @@ fn structured_if_else_checks_runs_lists_and_enforces_bounds() {
     assert_eq!(writes[0].block.as_deref(), Some("e1"));
     assert_eq!(writes[0].property, "checked");
     assert_eq!(writes[0].value, Some(json!(true)));
-
-    // If inside a formula is refused.
     let formula_if = parse_with(
         &json!({
             "name": "Bad formula",
@@ -3048,8 +2851,6 @@ fn structured_if_else_checks_runs_lists_and_enforces_bounds() {
     )
     .unwrap();
     assert!(analyze(&formula_if).is_err());
-
-    // Nesting beyond MAX_ACTION_DEPTH is refused at parse time (NFR-AUTO-002).
     let mut deep = json!({
         "kind": "set",
         "target": grade_target,
@@ -3072,9 +2873,6 @@ fn structured_if_else_checks_runs_lists_and_enforces_bounds() {
     });
     assert!(parse(&deep_stored).is_err());
 }
-
-// FR-AUTO-241, FR-AUTO-242, FR-AUTO-243: acyclic shared functions, run-once memoization,
-// refined FR-AUTO-198, transitive scopes, recursion/cycle refusal, and rewrite_ids.
 #[test]
 fn shared_functions_run_once_enforce_acyclic_bounds_and_transitive_scopes() {
     const PAGE: &str = "0190a000-0000-7000-8000-00000000c000";
@@ -3131,8 +2929,6 @@ fn shared_functions_run_once_enforce_acyclic_bounds_and_transitive_scopes() {
     let b_chip = format!("<value doc=\"{PAGE}\" property=\"{PROP_B}\"/>");
     let out_target = json!({ "value": { "doc": PAGE, "property": PROP_OUT } });
     let log_target = json!({ "value": { "doc": PAGE, "property": PROP_LOG } });
-
-    // 1. Two triggers sharing `branch_1` pass FR-AUTO-198 and execute `branch_1` ONCE per snapshot!
     let shared_stored = json!({
         "name": "Shared branch",
         "functions": [
@@ -3189,8 +2985,6 @@ fn shared_functions_run_once_enforce_acyclic_bounds_and_transitive_scopes() {
             .writes
             .contains(&Location::property(None, "Log".into()))
     );
-
-    // Callee-first topological ordering in listing: `branch_1` appears BEFORE `branch_outer`.
     let listed = listing_with(&shared, &labels_of(&shared));
     let pos_inner = listed.find("fn branch_1() {").expect("fn branch_1");
     let pos_outer = listed.find("fn branch_outer() {").expect("fn branch_outer");
@@ -3203,8 +2997,6 @@ fn shared_functions_run_once_enforce_acyclic_bounds_and_transitive_scopes() {
     );
     assert!(listed.contains("branch_outer();"), "listing:\n{listed}");
     assert!(listed.contains("branch_1();"), "listing:\n{listed}");
-
-    // Both rules fire in one update -> `branch_1` runs ONCE, so Log gets only one `"hit"`.
     let vals = BTreeMap::from([
         (
             Location::property(None, "Alpha".into()),
@@ -3240,8 +3032,6 @@ fn shared_functions_run_once_enforce_acyclic_bounds_and_transitive_scopes() {
         log_write.value,
         Some(json!({ "type": "list", "item_type": "string", "value": ["hit"] }))
     );
-
-    // 2. Distinct writers across rules STILL collide under FR-AUTO-198.
     let conflict_stored = json!({
         "name": "Conflicting writers",
         "functions": [{
@@ -3277,8 +3067,6 @@ fn shared_functions_run_once_enforce_acyclic_bounds_and_transitive_scopes() {
             .any(|p| p.rule == Some(1) && p.message.contains("which rule 1 writes too")),
         "expected FR-AUTO-198 refusal: {problems:?}"
     );
-
-    // 3. Direct self-recursion & mutual recursion are refused (FR-AUTO-241).
     let self_rec = parse_with(
         &json!({
             "name": "Self rec",
@@ -3328,8 +3116,6 @@ fn shared_functions_run_once_enforce_acyclic_bounds_and_transitive_scopes() {
             .any(|p| p.message.contains("recursive")),
         "expected mutual recursion refusal"
     );
-
-    // 4. Unknown function & exponential DAG expansion > MAX_EXPANDED_ACTIONS are refused.
     let unknown_fn = parse_with(
         &json!({
             "name": "Unknown callee",
@@ -3390,8 +3176,6 @@ fn shared_functions_run_once_enforce_acyclic_bounds_and_transitive_scopes() {
             .any(|p| p.message.contains("expanded actions")),
         "expected MAX_EXPANDED_ACTIONS refusal"
     );
-
-    // 5. Transitive single-value scope (old(#Alpha)) & transitive FR-AUTO-042 (schedule own-page).
     let old_chip = format!("<value doc=\"{PAGE}\" of=\"old\" property=\"{PROP_A}\"/>");
     let single_caller_old = parse_with(
         &json!({
@@ -3481,8 +3265,6 @@ fn shared_functions_run_once_enforce_acyclic_bounds_and_transitive_scopes() {
             .any(|p| p.message.contains("own values")),
         "scheduled rule invoking function reading another page must be refused (FR-AUTO-042)"
     );
-
-    // 6. rewrite_ids rewrites doc IDs inside functions[] and If condition/then/else (FR-AUTO-129).
     let rewritten = rewrite_ids(
         &shared_stored,
         &BTreeMap::from([(PAGE.to_owned(), COPIED_PAGE.to_owned())]),

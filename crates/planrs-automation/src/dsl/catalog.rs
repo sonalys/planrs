@@ -1,106 +1,49 @@
-//! The catalog: every function and operator the DSL knows, each
-//! `[types in] -> function -> [type out]`.
-//!
-//! Overloads are separate entries sharing a `name` (what is written in
-//! Rhai) with distinct ids and labels; a call takes the first entry with its
-//! name whose parameters fit its arguments. The `time` package's members
-//! are entries too, named `time.since` and so on.
-
 use serde::Serialize;
 
 use crate::dsl::Type;
-
-/// How a function is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Form {
-    /// `name(a, b)`, or `a.name(b)`.
     Call,
-    /// `a op b`.
     Infix,
-    /// `op a`.
     Prefix,
-    /// A member of the `time` package: `time.hour`, `time.since(t)`.
     Member,
 }
-
-/// The types a parameter takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Class {
-    /// Every type.
     Any,
-    /// Text, or a value held as text: a link, a colour, a page, a user.
     Text,
-    /// A whole number or a number.
     Number,
-    /// A whole number.
     Integer,
-    /// Any value, read as true unless it is its zero value where a boolean
-    /// is needed (FR-AUTO-189, DR-0071).
     Condition,
-    /// A time, or a text literal that reads as one (`"2026-12-04"`).
     Time,
     Duration,
     List,
-    /// An object: a record or a dictionary.
     Object,
-    /// An item of the list the first parameter takes.
     Item,
-    /// The type of the argument before it.
     Same,
-    /// One value, written as text where text is needed: text, a number,
-    /// a boolean, a time, a duration; not a list or an object.
     Scalar,
-    /// A lambda written there, `|item| …`, giving true or false for an item of
-    /// the list (DR-0065).
     Test,
-    /// A lambda written there, `|item| …`, giving a value for an item.
     Each,
-    /// A lambda written there, `|total, item| …`, giving the next total.
     Fold,
-    /// A list of numbers or of durations, or one whose items' type is not
-    /// known (FR-AUTO-101).
     Amounts,
-    /// A list of numbers, of times, or of durations, or one whose items'
-    /// type is not known (FR-AUTO-101).
     Ordered,
-    /// A lambda written there, `|item| …`, giving a number or a duration
-    /// for an item (FR-AUTO-101).
     AmountEach,
-    /// A lambda written there, `|item| …`, giving a number, a time, or a
-    /// duration for an item (FR-AUTO-101).
     OrderedEach,
-    /// One to [`MAX_ITEMS`] items of the list the first parameter takes,
-    /// each an argument; only last (FR-AUTO-139).
     Items,
-    /// A list of the items of the list the first parameter takes
-    /// (FR-AUTO-140).
     Like,
-    /// A list of text, or one whose items' type is not known
-    /// (FR-AUTO-141).
     Texts,
 }
-
-/// The most items one call gives a parameter of [`Class::Items`]
-/// (FR-AUTO-139, FR-AUTO-144). Rhai finds a call of `append` with `n`
-/// items only after looking up every choice of which arguments to match
-/// as any type before it, 2^n − 1 lookups, work it does not count; a few
-/// items keep that search short, and the call is charged for it
-/// (`lists::appended`, FR-AUTO-074).
 pub(super) const MAX_ITEMS: usize = 4;
 
 impl Class {
-    /// Whether the parameter takes a lambda written there (DR-0065).
     pub(super) const fn is_function(self) -> bool {
         matches!(
             self,
             Self::Test | Self::Each | Self::Fold | Self::AmountEach | Self::OrderedEach
         )
     }
-
-    /// How people read the class: "text", "a whole number", a list
-    /// "[]anything" (FR-AUTO-100).
     pub(super) const fn name(self) -> &'static str {
         match self {
             Self::Any => "anything",
@@ -128,83 +71,47 @@ impl Class {
         }
     }
 }
-
-/// The type a function gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Returns {
     Boolean,
-    /// Text.
     Text,
     Integer,
-    /// A number, with a fraction.
     Float,
-    /// A whole number when every number argument is one, else a number.
     Number,
     Time,
     Duration,
-    /// An item of the list in the first argument.
     Item,
-    /// The type of the argument before the `same` parameter (the value),
-    /// or of the `same` argument when the value's is not known or it is
-    /// not there.
     Same,
-    /// The two objects' fields together, the second's winning.
     Merged,
-    /// The list in the first argument, as it is (`filter`).
     List,
-    /// The list in the first argument with the items after it added: its
-    /// items' type with each added one's, as the branches of an `if` give
-    /// one (FR-AUTO-139, FR-AUTO-140).
     Appended,
-    /// A list of what the lambda gives (`map`).
     Mapped,
-    /// What the lambda gives, as the initial value (`reduce`).
     Total,
-    /// The sum of the list's numbers or durations, or of what the lambda
-    /// gives: a whole number when they all are, a number, or a duration
-    /// (FR-AUTO-101).
     Sum,
-    /// Their mean, median, or a percentile: a number, or a duration
-    /// (FR-AUTO-101, FR-AUTO-103).
     Mean,
-    /// The smallest or largest of them: of their type (FR-AUTO-101).
     Extreme,
-    /// A user of the workspace (FR-AUTO-107).
     User,
-    /// The value it is given as it was before the change, of its type
-    /// (FR-AUTO-113, DR-0070).
     Old,
 }
-
-/// One parameter of a [`Function`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub(super) struct Param {
     pub(super) name: &'static str,
     #[serde(rename = "type")]
     pub(super) class: Class,
 }
-
-/// One function or operator of the DSL. Serialized for the editor as
-/// `{ id, name, form, label, about, params: [{ name, type }], returns }`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Function {
-    /// Unique among the catalog's entries.
     pub(super) id: &'static str,
-    /// What is written in Rhai: `contains`, `==`, `!`, `time.since`.
     pub(super) name: &'static str,
     pub(super) form: Form,
-    /// What the editor shows: "contains", "is at least".
     pub(super) label: &'static str,
-    /// One sentence on what it does.
     pub(super) about: &'static str,
     pub(super) params: &'static [Param],
     pub(super) returns: Returns,
 }
 
 impl Function {
-    /// A member of the `time` package read without brackets: a unit of
-    /// time (`time.hour`).
     pub(super) fn is_getter(&self) -> bool {
         self.form == Form::Member && self.params.is_empty() && self.returns == Returns::Duration
     }
@@ -312,12 +219,7 @@ const YMDHM: &[Param] = &[
     param("minute", Class::Integer),
 ];
 const SECONDS: &[Param] = &[param("seconds", Class::Integer)];
-
-/// The name and id of the function that gives a user by their id, which
-/// takes only an id written there (FR-AUTO-107).
 pub(super) const USER: &str = "user";
-/// The function that gives a value as it was before the change, given a
-/// chip (DR-0070).
 pub(super) const OLD_AT: &str = "old";
 
 static FUNCTIONS: &[Function] = &[
@@ -726,7 +628,6 @@ static FUNCTIONS: &[Function] = &[
         TEXT_PART,
         Returns::Boolean,
     ),
-    // FR-AUTO-108: `contains` on a list is `has`.
     entry(
         "contains_item",
         "contains",
@@ -736,7 +637,6 @@ static FUNCTIONS: &[Function] = &[
         LIST_ITEM,
         Returns::Boolean,
     ),
-    // FR-AUTO-107: a user by the id the field writes when one is picked.
     entry(
         USER,
         USER,
@@ -746,8 +646,6 @@ static FUNCTIONS: &[Function] = &[
         &[param("id", Class::Text)],
         Returns::User,
     ),
-    // FR-AUTO-113 (DR-0070), FR-AUTO-162–FR-AUTO-168 (DR-0071): the
-    // change's parts, functions of a value picked with # (question 8).
     entry(
         OLD_AT,
         OLD_AT,
@@ -831,7 +729,6 @@ static FUNCTIONS: &[Function] = &[
         LIST,
         Returns::Integer,
     ),
-    // DR-0065: what a list's items give, by a lambda written there.
     entry(
         "count_where",
         "count",
@@ -899,8 +796,6 @@ static FUNCTIONS: &[Function] = &[
         &[param("list", Class::List), param("test", Class::Test)],
         Returns::Item,
     ),
-    // FR-AUTO-101: what a list's numbers, times, or durations add up to,
-    // directly or by a lambda.
     entry(
         "sum",
         "sum",
@@ -937,8 +832,6 @@ static FUNCTIONS: &[Function] = &[
         &[param("list", Class::List), param("each", Class::AmountEach)],
         Returns::Mean,
     ),
-    // FR-AUTO-103: the middle of a list's numbers or durations, and a
-    // percentile of them, directly or by a lambda; p comes second in both.
     entry(
         "median",
         "median",
@@ -979,7 +872,6 @@ static FUNCTIONS: &[Function] = &[
         ],
         Returns::Mean,
     ),
-    // FR-AUTO-105, FR-AUTO-106: the list's own items, reordered or cut.
     entry(
         "sort",
         "sort",
@@ -1034,7 +926,6 @@ static FUNCTIONS: &[Function] = &[
         &[param("list", Class::List), param("count", Class::Integer)],
         Returns::List,
     ),
-    // FR-AUTO-139–FR-AUTO-141: new lists and text from a list's items.
     entry(
         "append",
         "append",
@@ -1125,9 +1016,6 @@ static FUNCTIONS: &[Function] = &[
         CHOICE,
         Returns::Same,
     ),
-    // FR-AUTO-190 (DR-0071): what a value counts as where a boolean is
-    // needed, which a run reads every such value not known to be a boolean
-    // through.
     entry(
         "truthy",
         "truthy",
@@ -1477,8 +1365,6 @@ static FUNCTIONS: &[Function] = &[
         DUR_STEP,
         Returns::Duration,
     ),
-    // FR-AUTO-104: numbers rounded down and up, without a sign, kept
-    // between bounds, rounded to digits, and what is left of a division.
     entry(
         "floor",
         "floor",
@@ -1679,15 +1565,10 @@ static FUNCTIONS: &[Function] = &[
         Returns::Duration,
     ),
 ];
-
-/// The catalog of the DSL's functions and operators.
 #[must_use]
 pub fn functions() -> &'static [Function] {
     FUNCTIONS
 }
-
-/// The parameters of `function` after the first `skip` in a line: "text,
-/// text"; `receiver` is the type of the first argument when known.
 pub(super) fn signature(function: &Function, receiver: Option<&Type>, skip: usize) -> String {
     function
         .params
@@ -1704,9 +1585,6 @@ pub(super) fn signature(function: &Function, receiver: Option<&Type>, skip: usiz
         .collect::<Vec<_>>()
         .join(", ")
 }
-
-/// The parameter of `function` that takes its argument at `index`: the
-/// last takes every argument after it when it takes items (FR-AUTO-139).
 pub(super) fn param_at(function: &Function, index: usize) -> Option<&'static Param> {
     function.params.get(index).or_else(|| {
         function.params.last().filter(|last| {
@@ -1714,10 +1592,6 @@ pub(super) fn param_at(function: &Function, index: usize) -> Option<&'static Par
         })
     })
 }
-
-/// Whether `function` takes `count` arguments: as many as its
-/// parameters, or, when the last takes items, one to [`MAX_ITEMS`] of
-/// them (FR-AUTO-139).
 pub(super) fn takes_count(function: &Function, count: usize) -> bool {
     match function.params.last() {
         Some(last) if last.class == Class::Items => {
@@ -1726,9 +1600,6 @@ pub(super) fn takes_count(function: &Function, count: usize) -> bool {
         _ => count == function.params.len(),
     }
 }
-
-/// Where the value of a function that gives [`Returns::Same`] is: the
-/// argument before its `same` parameter.
 pub(super) fn value_index(function: &Function) -> Option<usize> {
     function
         .params
@@ -1736,9 +1607,6 @@ pub(super) fn value_index(function: &Function) -> Option<usize> {
         .position(|param| param.class == Class::Same)?
         .checked_sub(1)
 }
-
-/// How people read what `function` gives, given the type of the first
-/// argument when known.
 pub(super) fn returns_name(function: &Function, first: Option<&Type>) -> String {
     match (function.returns, first) {
         (Returns::Boolean, _) => Type::Boolean.name(),
@@ -1779,22 +1647,14 @@ pub(super) fn returns_name(function: &Function, first: Option<&Type>) -> String 
         }
     }
 }
-
-/// Whether `function` takes a lambda written there (DR-0065).
 pub(super) fn takes_function(function: &Function) -> bool {
     function
         .params
         .iter()
         .any(|param| param.class.is_function())
 }
-
-/// The type an aggregate that gives `returns` gives for items of `item`
-/// (FR-AUTO-101, FR-AUTO-103): a sum of whole numbers is a whole number, a
-/// mean a number, the smallest or largest of their own type; anything when
-/// the items are of no type it reads.
 pub(super) fn aggregated(returns: Returns, item: &Type) -> Type {
     match (returns, item) {
-        // The sum of no numbers is 0.
         (Returns::Sum, Type::Integer | Type::Nothing) | (Returns::Extreme, Type::Integer) => {
             Type::Integer
         }
@@ -1899,9 +1759,6 @@ mod tests {
             assert!(functions().iter().all(|function| function.id != gone));
         }
     }
-
-    // FR-AUTO-144: `append` takes the list and one to four items, and says
-    // so where it is named.
     #[test]
     fn append_takes_one_to_four_items() {
         let append = by_id("append");

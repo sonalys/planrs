@@ -13,16 +13,6 @@ import { documentId } from '@/lib/models/ids'
 import { REDACTED_REFERENCE } from '@/lib/models/page/references'
 import FileBlock from './FileBlock.svelte'
 
-/*
- * Requirements: FileBlock renders rich cards for non-image categories with
- * icon + uppercase extension and zero eager downloads (FR-FILE-007,
- * FR-FILE-010); renders image thumbnails via createImageLoader with loading,
- * uploading, offline, redacted, failed + Retry, and writable restore states
- * (FR-FILE-008, FR-FILE-009); tracks live blob queue badges (FR-FILE-011);
- * downloads online or offline with original filename and error handling
- * (FR-FILE-012, FR-FILE-013); respects read-only viewers (FR-FILE-014).
- */
-
 const BLOB = documentId('0190a000-0000-7000-8000-0000000000f5')
 const PAGE = documentId('0190a000-0000-7000-8000-0000000000f9')
 
@@ -102,7 +92,6 @@ afterEach(() => {
 })
 
 describe('non-image file cards', () => {
-  // FR-FILE-007, FR-FILE-010
   it('renders filename, size, category badge, and uppercase extension without eager fetch', () => {
     const { container } = render(FileBlock, {
       file: {
@@ -128,8 +117,6 @@ describe('non-image file cards', () => {
     ).toBeTruthy()
     expect(fetchMock).not.toHaveBeenCalled()
   })
-
-  // FR-FILE-006, FR-FILE-015: non-UUID or missing file renders safely with no fetch or download
   it('handles missing or non-UUID blob references safely without fetching', () => {
     const bad = render(FileBlock, {
       file: {
@@ -152,8 +139,6 @@ describe('non-image file cards', () => {
     expect(screen.getByText('Untitled file')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /^Download / })).toBeNull()
   })
-
-  // FR-FILE-007, FR-FILE-010: custom MIME types display when category is generic
   it('displays custom media type label when file falls into generic category', () => {
     const { container } = render(FileBlock, {
       file: {
@@ -173,7 +158,6 @@ describe('non-image file cards', () => {
 })
 
 describe('image file thumbnails', () => {
-  // FR-FILE-008
   it('loads an eager image thumbnail via createImageLoader and caches downloaded bytes', async () => {
     const onBlobDownloaded = vi.fn()
     const { container } = render(FileBlock, {
@@ -205,8 +189,6 @@ describe('image file thumbnails', () => {
     expect(onBlobDownloaded.mock.calls[0]?.[0]).toBe(BLOB)
     expect(cardOf(container).dataset.state).toBe('shown')
   })
-
-  // FR-FILE-008: deferred thumbnail waits for IntersectionObserver
   it('defers non-eager image thumbnails until scrolled near viewport', async () => {
     const observers: Array<{
       callback: IntersectionObserverCallback
@@ -248,8 +230,6 @@ describe('image file thumbnails', () => {
     await until(() => expect(cardOf(container).dataset.state).toBe('shown'))
     expect(observers[0]?.disconnected).toBe(true)
   })
-
-  // FR-FILE-008, FR-FILE-009: 409 pending upload from another device and offline queued preview
   it('shows pending upload state on 409 and renders queued image thumbnails offline', async () => {
     fetchMock.mockResolvedValueOnce(bytesResponse(409))
     const pending = render(FileBlock, {
@@ -295,8 +275,6 @@ describe('image file thumbnails', () => {
     expect(screen.getByText('Waiting to upload')).toBeTruthy()
     expect(fetchMock).not.toHaveBeenCalled()
   })
-
-  // FR-FILE-009: failed image preview offers Retry button that retries immediately
   it('shows Retry on failed image thumbnail and loads when clicked', async () => {
     let calls = 0
     fetchMock.mockImplementation(async () => {
@@ -322,8 +300,6 @@ describe('image file thumbnails', () => {
     expect(calls).toBe(2)
     expect(screen.queryByRole('button', { name: 'Retry cover.png' })).toBeNull()
   })
-
-  // FR-FILE-009, FR-FILE-014: writable 404 invokes restoreMissingBlob; read-only does not
   it('attempts one-shot restore on 404 for writable image cards only', async () => {
     const restoreReader = vi.fn(async () => true)
     fetchMock.mockImplementation(async () => bytesResponse(404))
@@ -376,7 +352,6 @@ describe('image file thumbnails', () => {
 })
 
 describe('queued and offline status badges', () => {
-  // FR-FILE-011
   it('tracks live queued status transitions for non-image files', async () => {
     await queueBlobUpload(
       new File([new Uint8Array([4, 5, 6])], 'report.pdf', {
@@ -437,8 +412,6 @@ describe('queued and offline status badges', () => {
     await until(() => expect(screen.queryByText('Uploading…')).toBeNull())
     expect(screen.queryByText('Waiting to upload')).toBeNull()
   })
-
-  // FR-FILE-011
   it('shows an Offline status badge when offline without local queued bytes', () => {
     render(FileBlock, {
       file: {
@@ -455,7 +428,6 @@ describe('queued and offline status badges', () => {
 })
 
 describe('downloading files', () => {
-  // FR-FILE-012, FR-FILE-014
   it('downloads a non-image file online with its original filename and caches bytes', async () => {
     const onBlobDownloaded = vi.fn()
     fetchMock.mockResolvedValueOnce(
@@ -491,8 +463,6 @@ describe('downloading files', () => {
     expect(onBlobDownloaded).toHaveBeenCalledTimes(1)
     expect(onBlobDownloaded.mock.calls[0]?.[0]).toBe(BLOB)
   })
-
-  // FR-FILE-012: reuses shown image preview bytes with zero additional fetches
   it('reuses shown image bytes on download without fetching again', async () => {
     const { container } = render(FileBlock, {
       file: {
@@ -516,8 +486,6 @@ describe('downloading files', () => {
       { href: 'blob:file-card/1', download: 'banner.png' },
     ])
   })
-
-  // FR-FILE-012: downloads queued file offline directly from local bytes
   it('downloads a locally queued file while offline with zero network calls', async () => {
     await queueBlobUpload(
       new File([new Uint8Array([7, 8, 9])], 'offline-notes.txt', {
@@ -548,8 +516,6 @@ describe('downloading files', () => {
       download: 'offline-notes.txt',
     })
   })
-
-  // FR-FILE-013: offline, 404 redacted, and 409 uploading download errors
   it('announces clear inline errors when download is unavailable offline, 404, or 409', async () => {
     const offlineRender = render(FileBlock, {
       file: {
@@ -607,8 +573,6 @@ describe('downloading files', () => {
       ),
     )
   })
-
-  // FR-FILE-013: writable 404 download attempts restoreMissingBlob and retries once
   it('restores a missing non-image blob on writable 404 download and saves it', async () => {
     let restored = false
     const restoreMissingBlob = vi.fn(async () => {
@@ -641,14 +605,12 @@ describe('downloading files', () => {
     expect(restoreMissingBlob).toHaveBeenCalledWith(BLOB)
     expect(clickedAnchors[0]?.download).toBe('restored.pdf')
   })
-
-  // FR-FILE-011, FR-FILE-012: key-only queue probe avoids loading bytes on mount,
-  // and download revokes object URLs only after 60s (or unmount).
   it('uses hasQueuedUpload on non-image mount without reading bytes and delays URL revocation by 60s', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const hasQueuedUpload = vi.fn(async () => true)
     const readQueuedSpy = vi.fn(
-      async () => new Blob([new Uint8Array([9, 8, 7])], { type: 'application/pdf' }),
+      async () =>
+        new Blob([new Uint8Array([9, 8, 7])], { type: 'application/pdf' }),
     )
 
     const rendered = render(FileBlock, {
@@ -682,8 +644,6 @@ describe('downloading files', () => {
 
     vi.advanceTimersByTime(1)
     expect(revokedUrls).toEqual(['blob:file-card/1'])
-
-    // Trigger another download and verify unmount revokes before the 60s timer fires.
     await fireEvent.click(
       screen.getByRole('button', { name: 'Download large-deck.pdf' }),
     )
@@ -692,8 +652,6 @@ describe('downloading files', () => {
     rendered.unmount()
     expect(revokedUrls).toEqual(['blob:file-card/1', 'blob:file-card/2'])
   })
-
-  // Cleanup: revokes object URLs on unmount
   it('revokes object URLs and aborts in-flight requests on unmount', async () => {
     const { container, unmount } = render(FileBlock, {
       file: {
@@ -709,12 +667,10 @@ describe('downloading files', () => {
     unmount()
     expect(revokedUrls).toEqual(['blob:file-card/1'])
   })
-
-  // FR-FILE-019: offline thumbnail and download work locally for owner-verified
-  // cached blobs with zero network calls.
   it('shows cached image thumbnail and downloads locally offline when owner-verified', async () => {
     const readOfflineOwnedBlob = vi.fn(
-      async () => new Blob([new Uint8Array([4, 5, 6])], { type: 'application/pdf' }),
+      async () =>
+        new Blob([new Uint8Array([4, 5, 6])], { type: 'application/pdf' }),
     )
     const pdfView = render(FileBlock, {
       file: {
@@ -749,7 +705,9 @@ describe('downloading files', () => {
       networkOnline: false,
       readOfflineOwnedBlob: readOwnedImage,
     })
-    await until(() => expect(cardOf(imgView.container).dataset.state).toBe('shown'))
+    await until(() =>
+      expect(cardOf(imgView.container).dataset.state).toBe('shown'),
+    )
     expect(fetchMock).not.toHaveBeenCalled()
     expect(readOwnedImage).toHaveBeenCalledWith(BLOB)
   })

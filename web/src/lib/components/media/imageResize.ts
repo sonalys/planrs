@@ -3,7 +3,6 @@ import {
   MIN_IMAGE_DISPLAY_WIDTH,
 } from '@/lib/models/page/image'
 
-/** FR-IMAGE-046: the choices of the layout panel, as the canvas has them. */
 export const IMAGE_ALIGNMENTS = [
   { value: 'left', label: 'Align left' },
   { value: 'center', label: 'Align centre' },
@@ -12,14 +11,9 @@ export const IMAGE_ALIGNMENTS = [
 
 type ImageAlignmentChoice = (typeof IMAGE_ALIGNMENTS)[number]['value']
 
-/** FR-IMAGE-047: the width slider, in percent of the page column. */
 const MIN_WIDTH_PERCENT = 10
 export const MAX_WIDTH_PERCENT = 100
 
-/**
- * FR-IMAGE-043: the widest the image may be, the content width of the box
- * that holds its block (the page column).
- */
 export function measureImageColumnWidth(figure: HTMLElement | null): number {
   const block = figure?.closest<HTMLElement>('[data-page-section]') ?? figure
   const holder = block?.parentElement
@@ -31,7 +25,6 @@ export function measureImageColumnWidth(figure: HTMLElement | null): number {
   return Math.max(MIN_IMAGE_DISPLAY_WIDTH, holder.clientWidth - padding)
 }
 
-/** The width the image is shown at now, in pixels. */
 function measureCurrentImageWidth(
   figure: HTMLElement | null,
   fallback: number | undefined,
@@ -49,10 +42,6 @@ function clampImageWidth(value: number, column: number): number {
   )
 }
 
-/**
- * FR-IMAGE-047: the slider starts at 10 percent, or at the smallest width
- * an image takes (48 pixels) on a narrow column.
- */
 export function computeMinWidthPercent(sliderColumn: number): number {
   return sliderColumn
     ? Math.min(
@@ -85,9 +74,9 @@ interface ActiveResize {
   startX: number
   startWidth: number
   column: number
-  /** How the width follows the pointer: both sides of a centred image. */
+
   factor: number
-  /** The pointer moved; a press that did not move resizes nothing. */
+
   moved: boolean
 }
 
@@ -115,18 +104,10 @@ interface ImageResizeController {
 export function createImageResizeController(
   callbacks: ImageResizeCallbacks,
 ): ImageResizeController {
-  /**
-   * Counts the resize gestures, so a store that settles late leaves the
-   * draft of a gesture that started after it alone.
-   */
   let gesture = 0
-  /** A resize under way with the handle (FR-IMAGE-043). */
+
   let resizing: ActiveResize | null = null
 
-  /**
-   * FR-IMAGE-044: store a layout once, then show what is stored; the draft
-   * width stays on screen until then, so the image does not jump back.
-   */
   async function storeLayout(layout: ImageLayout): Promise<void> {
     const mine = gesture
     try {
@@ -137,8 +118,8 @@ export function createImageResizeController(
   }
 
   function startResize(event: PointerEvent): void {
-    if (!callbacks.isEditable() || event.button !== 0 || !event.isPrimary) return
-    // No text selection, no block selection, and no drag of the block.
+    if (!callbacks.isEditable() || event.button !== 0 || !event.isPrimary)
+      return
     event.preventDefault()
     event.stopPropagation()
     const handle = event.currentTarget as HTMLElement
@@ -175,8 +156,6 @@ export function createImageResizeController(
     if (!current || event.pointerId !== current.pointerId) return
     resizing = null
     const next = callbacks.getDraftWidth()
-    // FR-IMAGE-044: one write, when the handle is let go; a press that did
-    // not move, or came back where it started, changes nothing.
     if (
       !current.moved ||
       next === null ||
@@ -188,7 +167,6 @@ export function createImageResizeController(
     void storeLayout({ displayWidth: next })
   }
 
-  /** A gesture the browser took away (a cancel) changes nothing. */
   function cancelResize(): void {
     if (!resizing) return
     resizing = null
@@ -206,11 +184,6 @@ export function createImageResizeController(
     void storeLayout({ displayWidth: next })
   }
 
-  /**
-   * FR-IMAGE-047: the natural size again. The button goes away with the
-   * stored width, so focus moves to the image first and the panel stays
-   * (FR-IMAGE-045).
-   */
   function resetSize(): void {
     callbacks.setDraftWidth(null)
     callbacks
@@ -220,7 +193,6 @@ export function createImageResizeController(
     void storeLayout({ displayWidth: null })
   }
 
-  /** FR-IMAGE-046 */
   function chooseAlign(value: ImageAlignmentChoice): void {
     if (value === callbacks.getAlign()) return
     void storeLayout({ align: value })

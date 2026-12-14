@@ -16,7 +16,11 @@ import {
   PAGE_CONTENT_TYPE,
 } from '@/lib/app/core/documents.svelte'
 import { showNotice } from '@/lib/app/core/notices.svelte'
-import { pushRoute, routingState, selectPage } from '@/lib/app/core/routing.svelte'
+import {
+  pushRoute,
+  routingState,
+  selectPage,
+} from '@/lib/app/core/routing.svelte'
 import {
   resolvePageTree,
   workspaceIndexState,
@@ -24,16 +28,14 @@ import {
 } from './workspaceIndex.svelte'
 import { loadWorkspace } from './workspaceLoad'
 
-/** How often a session without a workspace index looks for one again. */
 const MISSING_INDEX_RETRY_MS = 20_000
 
 const OFFLINE_MESSAGE = 'Adding the demo content needs a connection.'
 
-/** The empty workspace and the administrator's demo action (FR-SEED). */
 class WorkspaceSeedState {
   seeding = $state(false)
   error = $state('')
-  /** FR-SEED-009, FR-SEED-012 */
+
   empty = $derived(
     isWorkspaceEmpty({
       signedIn: authState.session !== null,
@@ -49,11 +51,6 @@ class WorkspaceSeedState {
 
 export const workspaceSeedState = new WorkspaceSeedState()
 
-/**
- * FR-SEED-015: while the workspace has no index this session may create,
- * look for one again now and then, so a member's tab follows once an
- * administrator sets the workspace up. Registered as an effect by the shell.
- */
 export function retryMissingWorkspaceIndex(): (() => void) | undefined {
   if (
     !workspaceIndexState.indexMissing ||
@@ -65,7 +62,6 @@ export function retryMissingWorkspaceIndex(): (() => void) | undefined {
   return () => clearInterval(timer)
 }
 
-/** FR-SEED-010, FR-SEED-013, FR-SEED-014, FR-SEED-016 */
 export async function seedDemoWorkspace(): Promise<void> {
   const session = authState.session
   if (workspaceSeedState.seeding || !session || !authState.isAdmin) return
@@ -85,13 +81,9 @@ export async function seedDemoWorkspace(): Promise<void> {
       {
         async listPages() {
           const pages = await fetchAllPages({ content_type: PAGE_CONTENT_TYPE })
-          // Offline the list comes from this device's cache, which cannot
-          // say the workspace is empty.
           if (!connectionState.networkOnline) throw new Error(OFFLINE_MESSAGE)
           return pages
         },
-        // NFR-SEED-001: the Projects and Resources folders of the Workspace
-        // folder, adding only the missing ones, in one update.
         async ensureFolders() {
           if (!findDemoFolders(workspaceIndexState.indexTree)) {
             await writeIndex((document) =>

@@ -1,10 +1,3 @@
-/**
- * Graph-First visual flow auto-layout: `computeFlowLayout`, anchored
- * `ForEach`/`MapList` container inner sizing, free-spot placement, and
- * on-demand layered DAG Tidy positioning (`DR-0077`, `FR-AUTO-229`,
- * `FR-AUTO-231`, `FR-AUTO-237`).
- */
-
 import type { Point, Rect } from '@/lib/models/canvas/canvas'
 import type { DslType, PluginCatalog } from './automations'
 import type { ExpressionValues } from './expressionValues'
@@ -61,9 +54,9 @@ const FREE_POS_MARGIN = 20
 
 interface NodeRect extends Rect {
   id: string
-  /** Primary port center offset from `y` (`NODE_PORT_Y` or centered port). */
+
   portY: number
-  /** Explicit Postman Flows-style named input & output ports with exact pixel `offsetY`. */
+
   ports: NodePort[]
 }
 
@@ -73,13 +66,13 @@ interface LaidOutEdge {
   toPortId: string
   from: Point
   to: Point
-  /** SVG cubic bezier `d` path string. */
+
   d: string
-  /** Midpoint on the curve for the inline `+` insert button or data wire badge. */
+
   mid: Point
-  /** Preferred side of `mid` for the hover type tooltip so it avoids nearby cards. */
+
   tooltipPlacement?: 'above' | 'below'
-  /** Derived display metadata for wire badges and per-type color tinting. */
+
   label?: string
   dataType?: string
   valueType?: DslType | null
@@ -88,11 +81,10 @@ interface LaidOutEdge {
 export interface FlowLayout {
   nodes: Record<string, NodeRect>
   edges: LaidOutEdge[]
-  /** Bounding box enclosing every node, for `revealViewport()` / Fit to view. */
+
   bounds: Rect
 }
 
-/** Computes exact pixel dimensions of any `FlowNode` from its ports (`DR-0087`). */
 function computeNodeSize(
   node: FlowNode,
   ports: readonly NodePort[],
@@ -258,13 +250,6 @@ function edgeDisplayMeta(
   }
 }
 
-/**
- * Scope-aware Graph-First layout (`DR-0077`, `DR-0087`, `FR-AUTO-237`,
- * `FR-AUTO-261`):
- * - Uses every node in `scopeId` (`null` = root canvas, or a `map_list` ID)
- *   at its exact persisted `node.pos` (**never moves cards**).
- * - Routes every explicit `FlowEdge` within `scopeId` between exact port centers (0px drift).
- */
 export function computeFlowLayout(
   graph: FlowGraph,
   values?: ExpressionValues,
@@ -287,8 +272,6 @@ export function computeFlowLayout(
       ports,
     }
   }
-
-  // Route every explicit `FlowEdge` within `scopeId` between exact port coordinates (0px drift!)
   const allNodeRects = Object.values(rects)
   const usedDetourChannels: EdgeDetourChannel[] = []
   const laidEdges: LaidOutEdge[] = []
@@ -335,8 +318,6 @@ export function computeFlowLayout(
       ...meta,
     })
   }
-
-  // Total bounding box for Fit-to-View (`revealViewport`).
   const all = Object.values(rects)
   let bounds: Rect = {
     x: 0,
@@ -375,10 +356,6 @@ function rectsOverlap(a: Rect, b: Rect, pad: number): boolean {
   )
 }
 
-/**
- * Finds the closest non-overlapping 20px-grid-snapped position to `preferred`
- * inside `scopeId` without moving any existing node (`DR-0077`, `DR-0087`).
- */
 export function findFreeNodePosition(
   graph: FlowGraph,
   preferred: NodePosition,
@@ -422,8 +399,6 @@ export function findFreeNodePosition(
   const minY = base.y >= 0 ? TIDY_ORIGIN_Y : MIN_UI_COORD
   const stepY = snapUpGrid(size.height + FREE_POS_MARGIN)
   const stepX = snapUpGrid(size.width + FREE_POS_MARGIN)
-
-  // Prefer neat vertical shifts directly below preferred first, then expanding grid spirals
   for (let row = 1; row <= 12; row += 1) {
     const downY = base.y + row * stepY
     if (fits(base.x, downY)) return { x: base.x, y: downY }
@@ -442,8 +417,6 @@ export function findFreeNodePosition(
       }
     }
   }
-
-  // Deterministic fallback to the right of all existing nodes
   let maxRight = TIDY_ORIGIN_X
   for (const rect of existing) {
     if (rect.x + rect.width > maxRight) maxRight = rect.x + rect.width
@@ -454,11 +427,6 @@ export function findFreeNodePosition(
   })
 }
 
-/**
- * Computes fresh 20px-grid-snapped left-to-right layered DAG positions for
- * every node directly inside `scopeId` (`null` = root canvas, or a `map_list`
- * ID; used by explicit **Tidy** and one-time legacy import; `DR-0077`, `DR-0087`).
- */
 export function computeTidyPositions(
   graph: FlowGraph,
   values?: ExpressionValues,
@@ -480,10 +448,6 @@ export function computeTidyPositions(
     portsByNode[node.id] = ports
     sizeByNode[node.id] = computeNodeSize(node, ports)
   }
-
-  // Dedicated tidy pass for an expanded `Map List` canvas (`FR-AUTO-261`, `FR-AUTO-262`):
-  // anchors `loop_start` + `map_input` on col 0, layers inner transforms/nested maps in middle
-  // columns, and anchors `loop_end` on the rightmost column in clean local coordinates.
   if (scopeId !== null) {
     const predsOf = new Map<string, string[]>()
     for (const n of scopeNodes) predsOf.set(n.id, [])
@@ -562,7 +526,10 @@ export function computeTidyPositions(
       let colW = 0
       let curY = TIDY_ORIGIN_Y
       for (const n of bucket) {
-        const sz = sizeByNode[n.id] ?? { width: NODE_WIDTH, height: NODE_HEIGHT }
+        const sz = sizeByNode[n.id] ?? {
+          width: NODE_WIDTH,
+          height: NODE_HEIGHT,
+        }
         if (sz.width > colW) colW = sz.width
         positions[n.id] = snapToFlowGrid({ x: curX, y: curY })
         curY = snapUpGrid(curY + sz.height + TIDY_ROW_GAP)
@@ -574,8 +541,6 @@ export function computeTidyPositions(
 
   const topNodes = scopeNodes
   const topSet = scopeSet
-
-  // Build undirected adjacency for connected-component grouping + directed edges for layering
   const undirected = new Map<string, Set<string>>()
   const inEdges = new Map<
     string,
@@ -625,8 +590,6 @@ export function computeTidyPositions(
       isControlFlow,
     })
   }
-
-  // Partition into connected components
   const visitedComp = new Set<string>()
   const components: string[][] = []
   for (const n of topNodes) {
@@ -648,8 +611,6 @@ export function computeTidyPositions(
     comp.sort(compareNodeIds)
     components.push(comp)
   }
-
-  // Components with Trigger/FormulaSource come first, ordered by lowest root ID
   const compSortKey = (comp: string[]): [number, string] => {
     const roots = comp.filter((id) => {
       const k = graph.nodes[id]?.kind
@@ -677,8 +638,6 @@ export function computeTidyPositions(
     const compTop = cursorY
     const colOf = new Map<string, number>()
     const visiting = new Set<string>()
-
-    // 1. Longest-path left-to-right column index per node
     const computeCol = (id: string): number => {
       const cached = colOf.get(id)
       if (cached !== undefined) return cached
@@ -694,12 +653,6 @@ export function computeTidyPositions(
     }
 
     for (const id of comp) computeCol(id)
-
-    // 2. Pull pure data inputs (`value_source`) forward to the column
-    // immediately before the first place they are used. Triggers and formula
-    // roots ALWAYS remain in the leftmost column (col 0; FR-AUTO-247).
-    // Process right-to-left (highest column first) so chained inputs (e.g. a
-    // value feeding a record value feeding an action) pull forward together.
     const byColDesc = [...comp].sort(
       (a, b) =>
         (colOf.get(b) ?? 0) - (colOf.get(a) ?? 0) || compareNodeIds(a, b),
@@ -728,8 +681,6 @@ export function computeTidyPositions(
         colOf.set(id, Math.max(minAllowedCol, desiredCol))
       }
     }
-
-    // Normalize columns so the leftmost column in this component starts at 0
     let minCol = Number.POSITIVE_INFINITY
     let maxCol = 0
     for (const c of colOf.values()) {
@@ -743,20 +694,6 @@ export function computeTidyPositions(
     for (const c of colOf.values()) {
       if (c > maxCol) maxCol = c
     }
-
-    // 3. Branch-grouped discrete grid rows (`row = 0, 1, 2, ...`, FR-AUTO-247):
-    //    - Identify logical branches from Trigger / Formula entry points (forked
-    //      outputs & Condition `Not match` edges form subsequent branches).
-    //    - Propagate branch membership backward into pure guards & data inputs
-    //      so we know which inputs are exclusive to a branch vs shared across
-    //      branches.
-    //    - Lay out branch-by-branch:
-    //        1. Triggers ALWAYS claim `leadRow` FIRST on the line they are used.
-    //        2. Branch pipeline nodes claim `leadRow` left-to-right.
-    //        3. Inputs exclusive to this branch come FIRST (right-to-left).
-    //        4. Inputs shared with later branches come NEXT (after exclusives,
-    //           strictly before the next logical branch).
-    //        5. The next logical branch starts on the row after the shared band.
     const isTriggerKind = (k: FlowNode['kind']): boolean =>
       k === 'trigger' || k === 'formula_source'
     const hasControlFlowWire = (id: string): boolean =>
@@ -766,7 +703,9 @@ export function computeTidyPositions(
       const n = graph.nodes[id]
       if (!n) return false
       if (n.kind === 'value_source') {
-        return !hasControlFlowWire(id) && !isReferenceWriteGate(graph, n, values)
+        return (
+          !hasControlFlowWire(id) && !isReferenceWriteGate(graph, n, values)
+        )
       }
       if (n.kind === 'transform' || isLoopContainerNode(n)) {
         return !hasControlFlowWire(id)
@@ -865,8 +804,6 @@ export function computeTidyPositions(
     }
 
     propagateBackward()
-
-    // Seed any control-flow subgraphs not connected to a trigger (e.g. draft conditions/actions)
     const unreachedPipeRoots = comp
       .filter((id) => {
         if ((branchesOf.get(id)?.size ?? 0) > 0) return false
@@ -882,8 +819,6 @@ export function computeTidyPositions(
       walkFlow(rid, b, new Set([rid]))
     }
     propagateBackward()
-
-    // Fallback for any remaining non-data nodes (e.g. bool cycle without a root)
     for (const id of comp) {
       if ((branchesOf.get(id)?.size ?? 0) > 0) continue
       if (isDataNode(id)) continue
@@ -915,10 +850,6 @@ export function computeTidyPositions(
 
     const rowOf = new Map<string, number>()
     const occupied = new Map<number, Set<number>>()
-    // FR-AUTO-247: every row claimed by a trigger is exclusive to that trigger
-    // and its directly connected control-flow counterparts; no other trigger,
-    // unrelated branch, or pure data/transform/map_list node may share that row
-    // in ANY column (`0..maxCol`).
     const triggerRows = new Set<number>()
     const claimRow = (
       col: number,
@@ -991,8 +922,6 @@ export function computeTidyPositions(
         }
         return assigned
       }
-
-      // 3a. Control-flow pipeline nodes of branch `b` (exclusive first, then converged) left-to-right.
       const branchPipe = comp
         .filter(
           (id) =>
@@ -1022,10 +951,6 @@ export function computeTidyPositions(
         const preferred = Number.isFinite(minPredRow) ? minPredRow : leadRow
         placeNode(pid, Math.max(leadRow, preferred), false, true)
       }
-
-      // 3b. Triggers stay in the leftmost column (col 0) and claim the topmost
-      // row matching where they are used (sharing that row only with their connected
-      // control-flow counterpart(s)), ahead of branch data inputs (`FR-AUTO-247`).
       const readyTriggers: Array<{ id: string; preferredRow: number }> = []
       for (const id of comp) {
         if (rowOf.has(id) || !isTriggerKind(graph.nodes[id].kind)) continue
@@ -1051,9 +976,6 @@ export function computeTidyPositions(
       for (const trig of readyTriggers) {
         placeNode(trig.id, trig.preferredRow, false, true)
       }
-
-      // 3c. Inputs & pure transforms EXCLUSIVE to branch `b` come FIRST (right-to-left),
-      // strictly avoiding every trigger row across all columns (`FR-AUTO-247`).
       for (let c = maxCol; c >= 0; c -= 1) {
         const exclData = comp.filter(
           (id) =>
@@ -1076,9 +998,6 @@ export function computeTidyPositions(
           placeNode(item.id, Math.max(leadRow, item.row), true, true)
         }
       }
-
-      // 3d. Inputs & pure transforms SHARED between branch `b` and later branches
-      // come AFTER branch `b`'s exclusive inputs and BEFORE branch `b + 1`.
       const sharedFloor =
         maxPlacedInBranch >= leadRow
           ? Math.max(leadRow + 1, maxExclusiveDataRow + 1)
@@ -1112,8 +1031,6 @@ export function computeTidyPositions(
         nextBranchRow = maxPlacedInBranch + 1
       }
     }
-
-    // 3e. Any remaining unplaced nodes (e.g. completely isolated data blocks)
     for (let c = 0; c <= maxCol; c += 1) {
       const rest = comp
         .filter((id) => !rowOf.has(id) && colOf.get(id) === c)
@@ -1122,8 +1039,6 @@ export function computeTidyPositions(
         rowOf.set(id, claimRow(c, nextBranchRow, true))
       }
     }
-
-    // 4. Compute grid column X and row Y coordinates snapped to 20px grid
     const colWidths = new Map<number, number>()
     const rowHeights = new Map<number, number>()
     let maxRow = 0

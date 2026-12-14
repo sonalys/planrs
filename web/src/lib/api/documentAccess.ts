@@ -2,10 +2,6 @@ import { isDocumentId } from '@/lib/models/ids'
 import type { AccessRelation, DocumentSummary } from '@/lib/models/types'
 import { WasmAccessControl } from './wasm'
 
-/**
- * Maximum number of parent-document hops resolved for access inheritance.
- * Matches `planrs_auth::MAX_ANCESTORS`.
- */
 export const MAX_ANCESTORS = 25
 
 export interface DocumentMetaJson {
@@ -16,15 +12,12 @@ export interface DocumentMetaJson {
   referrers?: string[]
 }
 
-/** The document metadata shape the authorization model understands. */
 export function documentMeta(
   id: string,
   properties?: Record<string, unknown>,
 ): DocumentMetaJson {
   const contentType =
     typeof properties?.content_type === 'string' ? properties.content_type : ''
-  // FR-BLOB-022: preserve valid blob referrers so WasmAccessControl evaluates
-  // blob read access identically to the server.
   const referrers =
     contentType === 'blob' && Array.isArray(properties?.referrers)
       ? properties.referrers.filter((entry): entry is string =>
@@ -59,34 +52,21 @@ export function createDocumentAccessControl(
 export interface ReadableDocumentsContext {
   groups?: readonly string[] | null
   relations: AccessRelation[]
-  /**
-   * Whether `relations` came from a loaded authorization snapshot (including an
-   * empty list for a zero-grant user). Only when explicitly `false` does an
-   * empty relation list fall back to `source` to preserve pre-load UI states.
-   */
+
   relationsLoaded?: boolean
   isGuest: boolean
   control:
     | (Pick<WasmAccessControl, 'canReadDocument'> &
-        Partial<
-          Pick<WasmAccessControl, 'canReadDocumentById' | 'hasDocument'>
-        >)
+        Partial<Pick<WasmAccessControl, 'canReadDocumentById' | 'hasDocument'>>)
     | null
 }
 
-/**
- * Keep only the documents this session may read. Sessions without a loaded
- * relation snapshot fall back to the local list; zero-grant users with a loaded
- * empty snapshot and guests are filtered strictly through the access model.
- */
 export function filterReadableDocuments(
   source: DocumentSummary[],
   { relations, relationsLoaded, isGuest, control }: ReadableDocumentsContext,
 ): DocumentSummary[] {
   if (isGuest) return []
   if (!control || (relations.length === 0 && relationsLoaded === false)) {
-    // Without a loaded relation snapshot there is nothing to resolve, so keep
-    // the local list rather than hiding documents before access loads.
     return source
   }
   return source.filter((document) => {

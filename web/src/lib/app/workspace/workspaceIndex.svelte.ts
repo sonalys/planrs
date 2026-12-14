@@ -55,7 +55,10 @@ import {
   routingState,
   selectPage,
 } from '@/lib/app/core/routing.svelte'
-import { confirmAccountAfterReconnect, replayAllowed } from '@/lib/app/core/session.svelte'
+import {
+  confirmAccountAfterReconnect,
+  replayAllowed,
+} from '@/lib/app/core/session.svelte'
 import { settingsState } from './settings.svelte'
 import { sidebarSelectionState } from './sidebarSelection.svelte'
 import { loadTrash } from './trash.svelte'
@@ -64,7 +67,6 @@ function emptyIndexTree(): IndexTree {
   return { nodes: [], pageOrder: [] }
 }
 
-/** Whether every folder of a cached tree names its block (DR-0060). */
 function cachedNodesUsable(value: unknown): value is IndexNode[] {
   return (
     Array.isArray(value) &&
@@ -85,7 +87,6 @@ function cachedNodesUsable(value: unknown): value is IndexNode[] {
   )
 }
 
-/** Strip any stray legacy properties (e.g. `icon`) from cached localStorage nodes (DR-0101). */
 function normalizeCachedNodes(nodes: IndexNode[]): IndexNode[] {
   return nodes.map((node) => ({
     id: node.id,
@@ -95,11 +96,6 @@ function normalizeCachedNodes(nodes: IndexNode[]): IndexNode[] {
   }))
 }
 
-/**
- * The tree this device cached for offline use, or null. A tree cached
- * before folders were blocks names no folder by id, so nothing could be
- * written through it; it is ignored.
- */
 function cachedIndexTree(): IndexTree | null {
   const cached = readJson<Partial<IndexTree> | null>('indexTree', null)
   if (!cached || !cachedNodesUsable(cached.nodes)) return null
@@ -116,7 +112,7 @@ class WorkspaceIndexState {
   indexTitle = $state('planrs')
   indexError = $state('')
   indexReady = $state(false)
-  /** FR-SEED-012: no index exists and this session may not create one. */
+
   indexMissing = $state(false)
   indexTree = $state<IndexTree>(cachedIndexTree() ?? emptyIndexTree())
   indexSocket: DocumentSocket | null = null
@@ -140,11 +136,6 @@ let orphanRunning = $state(false)
 
 let treeResolveToken = 0
 
-/**
- * FR-SEED-012: the workspace has no index yet and the server refused to let
- * this session create it, so a member sees an empty workspace instead of an
- * error.
- */
 export class WorkspaceIndexMissingError extends Error {
   constructor() {
     super('The workspace has no page index yet.')
@@ -198,10 +189,6 @@ async function ensureIndexDocumentOnline(): Promise<{
     }
     return { id: primary.id, created: false, pageCount: 0 }
   }
-
-  // The local core seeds from cached page metadata, not the index document,
-  // so an offline list never returns the index. Reuse the cached id instead
-  // of trying to create a new index without a connection.
   const cachedIndex = readJson<string | null>('indexId', null)
   if (cachedIndex && !connectionState.networkOnline) {
     documentsState.pageTitles = {
@@ -216,9 +203,6 @@ async function ensureIndexDocumentOnline(): Promise<{
   }
 
   const pages = await fetchAllPages({ content_type: PAGE_CONTENT_TYPE })
-  // FR-INDEX-018, FR-INDEX-020: the index is created holding its folders as
-  // blocks and the title as a property, in the one write that creates it,
-  // so no other device can seed it; no shape, no section.
   const id = newDocumentId()
   try {
     await workspace.applyDocumentBatch([
@@ -229,11 +213,8 @@ async function ensureIndexDocumentOnline(): Promise<{
       },
     ])
   } catch (error) {
-    // A concurrent tab may have created the single workspace index first.
     const retry = await fetchAllPages({ content_type: INDEX_CONTENT_TYPE })
     if (retry.length === 0) {
-      // The server decides who may create the index; a refusal means the
-      // workspace is not set up yet, not that loading failed.
       if (isForbidden(error)) throw new WorkspaceIndexMissingError()
       throw error
     }
@@ -252,7 +233,6 @@ async function ensureIndexDocumentOnline(): Promise<{
   return { id, created: true, pageCount: pages.length }
 }
 
-/** FR-INDEX-018: the state a new index is created with (`seedIndex`). */
 async function seededIndexState(): Promise<Uint8Array> {
   await initWasm()
   const document = new WasmCrdtDocument()
@@ -287,8 +267,6 @@ export async function connectIndex(id: DocumentId): Promise<void> {
           workspaceIndexState.indexError = detail
         if (status === 'open') {
           connectionState.networkOnline = true
-          // FR-SESSION-020: a transport back before anything confirmed the
-          // account (an offline boot or sign-in) asks the server first.
           void (
             replayAllowed()
               ? Promise.resolve(true)
@@ -314,7 +292,6 @@ export async function connectIndex(id: DocumentId): Promise<void> {
           workspaceIndexState.indexError = errorText(error)
         }
       },
-      // FR-SYNC-037: a rollback replaces the index instead of merging.
       onReset(state) {
         if (
           workspaceIndexState.indexSocket !== metadataSocket ||
@@ -359,10 +336,6 @@ export async function connectIndex(id: DocumentId): Promise<void> {
   }
 }
 
-/**
- * Reads the folder tree and the title from the held index document
- * (FR-INDEX-020). True when what decides where pages go changed.
- */
 function refreshIndexSnapshot(): boolean {
   if (!indexDocument) return false
   let tree: IndexTree
@@ -433,9 +406,7 @@ export async function cleanupOrphanedPages(
       try {
         await workspace.deleteDocument(page.id)
         deleted.push(page.id)
-      } catch {
-        // The page stays an orphan; the next cleanup tries it again.
-      }
+      } catch {}
     }
     if (deleted.length === 0) return
     const deletedSet = new Set(deleted)
@@ -527,20 +498,10 @@ export async function resolvePageTree(refetch = false): Promise<void> {
   }
 }
 
-/** Whether the index document is held, so `writeIndex` can write to it. */
 export function indexConnected(): boolean {
   return indexDocument !== null && workspaceIndexState.indexSocket !== null
 }
 
-/**
- * Changes the workspace index: `operation` writes to the held index
- * document (one of `collab/indexDocument.ts`, naming folders by block id,
- * FR-INDEX-019) and returns the updates it made, which are sent through the
- * index socket in order; then the tree is read again. Resolves to whether
- * anything was written: false when the operation changed nothing, or when
- * the index is not connected or the write failed (the reason is in
- * `indexError` or `treeError`).
- */
 export async function writeIndex(
   operation: (document: WasmCrdtDocument) => Uint8Array[],
 ): Promise<boolean> {

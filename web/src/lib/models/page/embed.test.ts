@@ -11,7 +11,6 @@ import {
 } from './embed'
 
 describe('embed model', () => {
-  // FR-EMBED-001: reject non-https schemes, credentials, and malformed URLs
   describe('URL validation and security (FR-EMBED-001)', () => {
     it('rejects non-https schemes including http, javascript, data, blob, and file', () => {
       for (const bad of [
@@ -70,8 +69,6 @@ describe('embed model', () => {
       })
     })
   })
-
-  // FR-EMBED-002: safe <iframe> snippet extraction
   describe('iframe snippet extraction (FR-EMBED-002)', () => {
     it('extracts src and optional title from pasted <iframe> snippets', () => {
       const result = normalizeEmbedInput(
@@ -132,8 +129,6 @@ describe('embed model', () => {
       })
     })
   })
-
-  // FR-EMBED-003: exact hostname matching and provider normalization
   describe('provider normalization and exact hostname matching (FR-EMBED-003)', () => {
     it('normalizes YouTube watch, youtu.be, shorts, and embed URLs with timestamps', () => {
       expect(
@@ -305,8 +300,6 @@ describe('embed model', () => {
           'https://www.figma.com/embed?embed_host=share&url=https://evil.example/file/123',
         ).ok,
       ).toBe(false)
-
-      // Post-normalization length check catches encodeURIComponent expansion past 8192 chars.
       const expandedFigma = `https://www.figma.com/design/abc/${'%20'.repeat(2000)}`
       expect(expandedFigma.length).toBeLessThan(8192)
       expect(normalizeEmbedInput(expandedFigma)).toEqual({
@@ -336,8 +329,6 @@ describe('embed model', () => {
       }
     })
   })
-
-  // FR-EMBED-004: DR-0067 tolerant parsing of stored configs
   describe('parseEmbedConfig (FR-EMBED-004, DR-0067)', () => {
     it('parses a complete valid config and trims title', () => {
       expect(
@@ -453,8 +444,6 @@ describe('embed model', () => {
       })
     })
   })
-
-  // FR-EMBED-013: same-origin detection using Origin API with URL fallback
   describe('isSameOriginUrl (FR-EMBED-013)', () => {
     afterEach(() => {
       vi.unstubAllGlobals()
@@ -498,10 +487,7 @@ describe('embed model', () => {
       vi.stubGlobal('Origin', { from })
 
       expect(
-        isSameOriginUrl(
-          'https://planrs.example/doc',
-          'https://planrs.example',
-        ),
+        isSameOriginUrl('https://planrs.example/doc', 'https://planrs.example'),
       ).toBe(true)
       expect(from).toHaveBeenCalledWith('https://planrs.example/doc')
       expect(from).toHaveBeenCalledWith('https://planrs.example')

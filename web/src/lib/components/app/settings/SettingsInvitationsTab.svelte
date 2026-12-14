@@ -1,44 +1,44 @@
 <script lang="ts">
-  import Chip from '@/lib/components/common/Chip.svelte'
-  import GroupChipInput from '@/lib/components/auth/GroupChipInput.svelte'
-  import InvitationRow from '@/lib/components/auth/InvitationRow.svelte'
-  import { authState } from '@/lib/app/core/auth.svelte'
-  import { formatTime } from '@/lib/utils/format'
+  import Chip from "@/lib/components/common/Chip.svelte";
+  import GroupChipInput from "@/lib/components/auth/GroupChipInput.svelte";
+  import InvitationRow from "@/lib/components/auth/InvitationRow.svelte";
+  import { authState } from "@/lib/app/core/auth.svelte";
+  import { formatTime } from "@/lib/utils/format";
   import type {
     CreatedInvitation,
     GroupSummary,
     InvitationSummary,
-  } from '@/lib/models/types'
+  } from "@/lib/models/types";
   import {
     formatGroupList,
     invitationStatus,
     MEMBER_GROUP,
-  } from '@/lib/models/workspace/users'
+  } from "@/lib/models/workspace/users";
 
   interface Props {
-    groupOptions: GroupSummary[]
-    inviteGroupsDraft?: string[]
-    inviteUsernameDraft?: string
-    pinInviteUsername?: boolean
-    creatingInvitation: boolean
-    createdInvitation: CreatedInvitation | null
-    createdInvitationLink: string
-    invitationsError: string
-    invitationNotice: string
-    invitations: InvitationSummary[]
-    activeInvitations: InvitationSummary[]
-    invitationsLoading: boolean
-    archivingInvitationId: string | null
-    onCreateInvitation: () => void
-    onCopyCreatedInvitation: () => void
-    onCancelInvitation: (invitation: InvitationSummary) => void
-    onArchiveInvitation: (invitation: InvitationSummary) => void
+    groupOptions: GroupSummary[];
+    inviteGroupsDraft?: string[];
+    inviteUsernameDraft?: string;
+    pinInviteUsername?: boolean;
+    creatingInvitation: boolean;
+    createdInvitation: CreatedInvitation | null;
+    createdInvitationLink: string;
+    invitationsError: string;
+    invitationNotice: string;
+    invitations: InvitationSummary[];
+    activeInvitations: InvitationSummary[];
+    invitationsLoading: boolean;
+    archivingInvitationId: string | null;
+    onCreateInvitation: () => void;
+    onCopyCreatedInvitation: () => void;
+    onCancelInvitation: (invitation: InvitationSummary) => void;
+    onArchiveInvitation: (invitation: InvitationSummary) => void;
   }
 
   let {
     groupOptions,
     inviteGroupsDraft = $bindable([MEMBER_GROUP]),
-    inviteUsernameDraft = $bindable(''),
+    inviteUsernameDraft = $bindable(""),
     pinInviteUsername = $bindable(false),
     creatingInvitation,
     createdInvitation,
@@ -53,19 +53,16 @@
     onCopyCreatedInvitation,
     onCancelInvitation,
     onArchiveInvitation,
-  }: Props = $props()
+  }: Props = $props();
 
-  const uid = $props.id()
-
-  // FR-OIDC-061: with password sign-in disabled, people join through single
-  // sign-on and invitations cannot be accepted.
-  const invitationsOpen = $derived(authState.authMethods.password)
+  const uid = $props.id();
+  const invitationsOpen = $derived(authState.authMethods.password);
 
   const pastInvitations = $derived(
     invitations.filter(
-      (invitation) => invitationStatus(invitation) !== 'Active',
+      (invitation) => invitationStatus(invitation) !== "Active",
     ),
-  )
+  );
 </script>
 
 {#if !invitationsOpen}
@@ -76,7 +73,7 @@
         <p class="muted small">
           Password sign-in is turned off, so invitation links are too. People
           join by signing in with {authState.authMethods.oidc?.name ??
-            'single sign-on'}.
+            "single sign-on"}.
         </p>
       </div>
     </div>
@@ -94,21 +91,21 @@
     <form
       class="settings-password-form"
       onsubmit={(event) => {
-        event.preventDefault()
-        void onCreateInvitation()
+        event.preventDefault();
+        void onCreateInvitation();
       }}
     >
       <GroupChipInput
         id={`${uid}-invite-groups`}
         label="Groups"
         hint={inviteGroupsDraft.length === 0
-          ? 'Select at least one group.'
-          : ''}
+          ? "Select at least one group."
+          : ""}
         groups={groupOptions}
         selected={inviteGroupsDraft}
         disabled={creatingInvitation}
         onchange={(next) => {
-          inviteGroupsDraft = next
+          inviteGroupsDraft = next;
         }}
       />
       <div class="settings-form-grid">
@@ -138,16 +135,17 @@
           type="submit"
           disabled={creatingInvitation || inviteGroupsDraft.length === 0}
         >
-          {creatingInvitation ? 'Creating…' : 'Create invitation link'}
+          {creatingInvitation ? "Creating…" : "Create invitation link"}
         </button>
       </div>
     </form>
     {#if createdInvitation}
       <div class="invitation-created">
         <p class="muted small">
-          Share this link ({formatGroupList(createdInvitation.invitation.groups)},
-          expires {formatTime(createdInvitation.invitation.expires_at)}). It can
-          be used once.
+          Share this link ({formatGroupList(
+            createdInvitation.invitation.groups,
+          )}, expires {formatTime(createdInvitation.invitation.expires_at)}). It
+          can be used once.
         </p>
         <div class="invite-link-row">
           <input

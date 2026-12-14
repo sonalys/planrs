@@ -1,16 +1,3 @@
-/**
- * Detects newly deployed frontend builds and offers a standing update notice
- * (FR-NOTICE-020, FR-NOTICE-021 in `NoticeStack.spec.md`).
- *
- * Two independent signals catch updates cleanly whether or not a service
- * worker is active:
- *   A. Service worker lifecycle (`registration.waiting` or `updatefound` ->
- *      `installed` while another worker controls the page).
- *   B. `/sw-assets.json` `version` check on tab focus (`visibilitychange`),
- *      network recovery (`online`), periodic polling while visible, and
- *      Vite chunk load failures (`vite:preloadError`).
- */
-
 export const UPDATE_NOTICE_MESSAGE = 'A new version of planrs is available.'
 export const UPDATE_MANIFEST_URL = '/sw-assets.json'
 export const VISIBILITY_CHECK_THROTTLE_MS = 60_000
@@ -23,7 +10,6 @@ class AppUpdateState {
 
 export const appUpdateState = new AppUpdateState()
 
-/** The production build version baked into this bundle, or '' in dev/tests. */
 export function currentBuildVersion(): string {
   return typeof __PLANRS_BUILD_VERSION__ === 'string'
     ? __PLANRS_BUILD_VERSION__
@@ -77,15 +63,11 @@ function noteWaitingWorker(worker: ServiceWorker | null): void {
   if (!worker) return
   waitingWorker = worker
   if (worker === dismissedWorker) return
-  // If we already dismissed the manifest version currently advertised by the
-  // server, confirm whether a newer build landed before re-showing the notice.
   if (dismissedVersion !== null && detectedVersion === dismissedVersion) {
     void checkForAppUpdate(true)
     return
   }
   appUpdateState.available = true
-  // Learn the exact manifest version in the background so dismissing this
-  // notice stays quiet for this build even across later manifest polls.
   if (activeWatcher) void checkForAppUpdate(true)
 }
 
@@ -108,10 +90,6 @@ function requestServiceWorkerCacheCheck(): void {
   }
 }
 
-/**
- * Attaches lifecycle listeners to a registered service worker so a waiting
- * replacement build surfaces the standing update notice (FR-NOTICE-021).
- */
 export function watchServiceWorkerRegistration(
   registration: ServiceWorkerRegistration,
 ): void {
@@ -145,10 +123,6 @@ export function watchServiceWorkerRegistration(
   }
 }
 
-/**
- * Fetches `/sw-assets.json` without browser caching and checks whether a newer
- * frontend build has been deployed. Returns true when a newer build was found.
- */
 export async function checkForAppUpdate(force = false): Promise<boolean> {
   const watcher = activeWatcher
   if (!watcher?.buildVersion) return false
@@ -175,9 +149,7 @@ export async function checkForAppUpdate(force = false): Promise<boolean> {
 
       detectedVersion = version
       if (activeRegistration) {
-        void activeRegistration.update().catch(() => {
-          // Best-effort refresh of the service worker alongside the manifest.
-        })
+        void activeRegistration.update().catch(() => {})
       }
       if (dismissedBeforeVersionResolved) {
         dismissedBeforeVersionResolved = false
@@ -189,7 +161,6 @@ export async function checkForAppUpdate(force = false): Promise<boolean> {
       }
       return true
     } catch {
-      // Offline or transient failure: stay quiet and try again later.
       return false
     } finally {
       if (activeWatcher === watcher) watcher.inFlightCheck = null
@@ -200,11 +171,6 @@ export async function checkForAppUpdate(force = false): Promise<boolean> {
   return run
 }
 
-/**
- * Starts watching for newly deployed production builds. No-ops in development
- * (when the build version is empty) unless a build version is explicitly
- * provided. Returns a teardown callback.
- */
 export function startAppUpdateWatcher(
   options: AppUpdateWatcherOptions = {},
 ): () => void {
@@ -234,9 +200,7 @@ export function startAppUpdateWatcher(
           watchServiceWorkerRegistration(registration)
         }
       })
-      .catch(() => {
-        // Service workers may be disabled by browser privacy settings.
-      })
+      .catch(() => {})
   }
 
   const onVisibilityChange = () => {
@@ -249,12 +213,7 @@ export function startAppUpdateWatcher(
     void checkForAppUpdate(true)
   }
   const onPreloadError = (event: Event) => {
-    // FR-SYNC-047: while offline, do not call `preventDefault()` because
-    // Vite's preload helper swallows prevented rejections as `undefined`,
-    // hiding offline chunk failures from lazy-route recovery UI.
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return
-    // A missing hashed chunk after a deploy should offer Update cleanly
-    // rather than stranding the open tab with an uncaught preload error.
     if (typeof event.preventDefault === 'function') event.preventDefault()
     appUpdateState.available = true
     void checkForAppUpdate(true)
@@ -281,10 +240,6 @@ export function startAppUpdateWatcher(
   }
 }
 
-/**
- * Activates a waiting service worker (if present) and reloads the page onto
- * the newly deployed build, guarding against double reloads (FR-NOTICE-021).
- */
 export function applyAppUpdate(): void {
   const reloadFn = activeWatcher?.reload ?? (() => location.reload())
   const fallbackMs =
@@ -315,10 +270,6 @@ export function applyAppUpdate(): void {
   reloadOnce(reloadFn)
 }
 
-/**
- * Hides the standing update notice for the currently detected build version;
- * a still-newer deploy will surface the notice again (FR-NOTICE-021).
- */
 export function dismissAppUpdate(): void {
   dismissedVersion = detectedVersion
   dismissedWorker = activeRegistration?.waiting ?? waitingWorker
@@ -326,7 +277,6 @@ export function dismissAppUpdate(): void {
   appUpdateState.available = false
 }
 
-/** Resets module state between unit tests. */
 export function resetAppUpdateStateForTests(): void {
   detachRegistrationWatcher()
   activeWatcher = null

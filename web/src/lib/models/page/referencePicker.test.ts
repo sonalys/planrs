@@ -1,12 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { referencePickerRows } from './referencePicker'
 
-/*
- * Requirements: once a reference target page is chosen, its sections come
- * first, then the page title, then every other property. The title is always
- * the first property, even when the target data arrives unsorted or omits it.
- */
-
 function property(path: string, label = path) {
   return { path, label, depth: 0, value: '', type: 'string' }
 }
@@ -42,11 +36,7 @@ describe('referencePickerRows', () => {
       { id: 'doc-1', title: 'Roadmap' },
     )
 
-    expect(rows.map((row) => row.property)).toEqual([
-      'title',
-      'Docs',
-      'Status',
-    ])
+    expect(rows.map((row) => row.property)).toEqual(['title', 'Docs', 'Status'])
     expect(rows[0]?.value).toBe('Roadmap')
   })
 })

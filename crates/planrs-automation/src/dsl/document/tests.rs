@@ -8,8 +8,6 @@ use super::*;
 use crate::dsl::check::{Rewrite, check, rewrite};
 use crate::dsl::{Env, Severity, Type};
 use crate::engine::{self, Bindings};
-
-/// 2026-12-03 12:00 UTC.
 const NOON: i64 = 1_796_299_200_000;
 const DOC: &str = "0190a000-0000-7000-8000-00000000d0c1";
 const STATUS: &str = "0190a000-0000-7000-8000-00000000a001";
@@ -20,8 +18,6 @@ const TASKS: &str = "0190a000-0000-7000-8000-0000000b10c1";
 const ROW: &str = "0190a000-0000-7000-8000-000000000a01";
 const COLUMN: &str = "0190a000-0000-7000-8000-00000000c011";
 const ANA: &str = "0190a000-0000-7000-8000-0000000000a1";
-
-/// A property's `value` of the page, with `of` when given.
 fn value(id: &str, of: Option<&str>) -> String {
     let of = of.map_or_else(String::new, |of| format!(" of=\"{of}\""));
     format!("<value doc=\"{DOC}\"{of} property=\"{id}\"/>")
@@ -34,8 +30,6 @@ fn user(id: &str) -> String {
 fn column(id: &str) -> String {
     format!("<column id=\"{id}\"/>")
 }
-
-/// The document `inner` spells in a version 1 root.
 fn document(inner: &str) -> Expression {
     let xml = if inner.is_empty() {
         "<expression v=\"1\"/>".to_owned()
@@ -44,8 +38,6 @@ fn document(inner: &str) -> Expression {
     };
     read(&xml).unwrap_or_else(|error| panic!("{xml}: {error:?}"))
 }
-
-/// A property's DR-0070 name.
 fn name(id: &str) -> String {
     format!("v_{}_prop_{}", DOC.replace('-', "_"), id.replace('-', "_"))
 }
@@ -53,9 +45,6 @@ fn name(id: &str) -> String {
 fn column_rhai() -> String {
     column_name(COLUMN)
 }
-
-/// The spike's condition: a chip, an old value, a list holding a user,
-/// and a Rhai template holding a chip.
 fn condition() -> String {
     format!(
         "{} != {} &amp;&amp; {}.contains({}) &amp;&amp; `Status: ${{{}}}` == &quot;Status: Done&quot;",
@@ -66,9 +55,6 @@ fn condition() -> String {
         value(STATUS, None)
     )
 }
-
-/// The spike's text value: a chip, an old value, the escapes, and a
-/// `code` holding a row's field.
 fn shipped() -> String {
     format!(
         "<template>Shipped: {} (was {}) `q` ${{lit}} \\<code>row.{}</code></template>",
@@ -77,10 +63,6 @@ fn shipped() -> String {
         column(COLUMN)
     )
 }
-
-/// A text value's escapes: a line feed first, a backtick, a literal
-/// `${`, backslashes before nodes, a carriage return, a `$` before a
-/// node, and a backslash before the closing backtick.
 fn escapes() -> String {
     format!(
         "<template>\nfirst `q` ${{lit}} \\{} \\\\{}&#xD;\n${} end \\</template>",
@@ -89,8 +71,6 @@ fn escapes() -> String {
         value(NOTES, None)
     )
 }
-
-/// The generation cases: name, document, and the For each's item.
 #[allow(clippy::too_many_lines)]
 fn generation_cases() -> Vec<(&'static str, String, Option<&'static str>)> {
     let status = value(STATUS, None);
@@ -166,7 +146,6 @@ fn generation_cases() -> Vec<(&'static str, String, Option<&'static str>)> {
             Some("t"),
         ),
         ("a text value's escapes", escapes(), None),
-        // The exact-range rule (FR-AUTO-212, FR-AUTO-213).
         (
             "a node joined to a name before it",
             format!("x{status} == 1"),
@@ -204,7 +183,6 @@ fn generation_cases() -> Vec<(&'static str, String, Option<&'static str>)> {
                 .to_owned(),
             Some("t"),
         ),
-        // E2: a template's `code` keeps to its `${…}` (the E1 review).
         (
             "a template's code with a line comment",
             "<template>A<code>1 // x</code>\n}B</template>".to_owned(),
@@ -225,11 +203,6 @@ fn generation_cases() -> Vec<(&'static str, String, Option<&'static str>)> {
             format!("<template>a<code>&quot;\\\\&quot;</code>{status}</template>"),
             None,
         ),
-        // DR-0071 package T1: a lambda's item read as it was is code,
-        // no node, in a rule (the checker's tree reads it); outside
-        // one, as here, a call of old that is no node (the T1 review).
-        // The For each's item written so is text spelling a node
-        // (FR-AUTO-213).
         (
             "a lambda's item read as it was outside a rule is a call of old",
             format!("<value doc=\"{DOC}\" block=\"{TASKS}\"/>.any(|r| old(r.checked) != r.{col})"),
@@ -240,8 +213,6 @@ fn generation_cases() -> Vec<(&'static str, String, Option<&'static str>)> {
             "old(t.checked) || old(r.label)".to_owned(),
             Some("t"),
         ),
-        // DR-0071 package T1: a header, its events' nodes and its
-        // schedule's arguments, for the header's field.
         (
             "a header",
             format!(
@@ -253,9 +224,6 @@ fn generation_cases() -> Vec<(&'static str, String, Option<&'static str>)> {
         ),
     ]
 }
-
-/// The import cases: name, Rhai, the For each's item, and whether a
-/// template is asked for.
 fn import_cases() -> Vec<(&'static str, String, Option<&'static str>, bool)> {
     let s = name(STATUS);
     let col = column_rhai();
@@ -378,9 +346,6 @@ fn node_kind(kind: NodeKind) -> &'static str {
         NodeKind::Item => "item",
     }
 }
-
-/// The vectors, as `tests/document-vectors.json` holds them: what
-/// generation and import give for each case.
 fn vectors() -> Json {
     let generation: Vec<Json> = generation_cases()
         .into_iter()
@@ -437,9 +402,6 @@ fn vectors() -> Json {
         "import": import,
     })
 }
-
-/// JSON as the vectors are written: two spaces, each entry of an
-/// array of spans, nodes, or problems on one line.
 fn vectors_text(value: &Json) -> String {
     fn write_value(out: &mut String, value: &Json, indent: usize, compact: bool) {
         let pad = |out: &mut String, depth: usize| {
@@ -495,9 +457,6 @@ fn vectors_text(value: &Json) -> String {
     out.push('\n');
     out
 }
-
-// The T1 review: a lambda's item read as it was spells no node only in
-// a rule, and only written exactly `old(`, a function's call.
 #[test]
 fn a_lambdas_item_read_as_it_was_is_code_only_in_a_rule() {
     let tasks = format!("<value doc=\"{DOC}\" block=\"{TASKS}\"/>");
@@ -514,10 +473,6 @@ fn a_lambdas_item_read_as_it_was_is_code_only_in_a_rule() {
 }
 
 const VECTORS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/document-vectors.json");
-
-// DR-0074 package E1: the shared vectors are what generation, the
-// span map, the two-way check, and import give, every case of them
-// (`UPDATE_DOCUMENT_VECTORS=1` writes them).
 #[test]
 fn the_vectors_are_what_the_crate_gives() {
     let text = vectors_text(&vectors());
@@ -529,7 +484,6 @@ fn the_vectors_are_what_the_crate_gives() {
         stored == text,
         "tests/document-vectors.json differs from what the crate gives (UPDATE_DOCUMENT_VECTORS=1 writes it)"
     );
-    // Each span map covers its Rhai, in order, without a gap.
     for case in vectors()["generation"].as_array().unwrap() {
         let mut at = 0;
         for span in case["spans"].as_array().unwrap() {
@@ -540,8 +494,6 @@ fn the_vectors_are_what_the_crate_gives() {
         assert_eq!(at, units as u64, "{}", case["name"]);
     }
 }
-
-/// The types the documents give each value the tests' documents name.
 fn env() -> Env {
     Env::from([
         (name(STATUS), Type::String),
@@ -575,9 +527,6 @@ fn values() -> Vec<(String, Json)> {
         ("row".to_owned(), json!({ column_rhai(): "Blocked" })),
     ]
 }
-
-/// Runs generated Rhai as a run does: `to_run`'s rewrite, then the
-/// engine with every value of `env` bound.
 fn run(rhai: &str, env: &Env) -> Result<Json, String> {
     let values = values();
     let rewritten = rewritten(rhai, env);
@@ -595,10 +544,6 @@ fn run(rhai: &str, env: &Env) -> Result<Json, String> {
     )?;
     engine::run_budget(|| engine::evaluate(&mut bindings, &ast))
 }
-
-// DR-0074 decision 4 (the spike's (a)): a document generates Rhai the
-// checker accepts and the engine runs, a text value's escapes read as
-// Rhai reads them, and one document gives one Rhai.
 #[test]
 fn generated_rhai_is_checked_and_run() {
     let env = env();
@@ -632,25 +577,17 @@ fn generated_rhai_is_checked_and_run() {
         run(&shipped.rhai, &env),
         Ok(json!("Shipped: N (was ) `q` ${lit} \\Blocked"))
     );
-
-    // Text only: a string literal.
     let plain = generate(
         &document("<template>Done &quot;now&quot;\n\tok \\</template>"),
         None,
     );
     assert_eq!(plain.rhai, "\"Done \\\"now\\\"\\n\\tok \\\\\"");
     assert_eq!(run(&plain.rhai, &env), Ok(json!("Done \"now\"\n\tok \\")));
-
-    // Every escape of a template's text reads back as the text: a line
-    // feed first, a carriage return before a line feed, backslashes
-    // before nodes, a `$` before one, a backslash at the end.
     let escapes = generate(&document(&escapes()), None);
     assert_eq!(
         run(&escapes.rhai, &env),
         Ok(json!("\nfirst `q` ${lit} \\N \\\\Done\r\n$N end \\"))
     );
-    // Each text of one character that Rhai's template reads apart,
-    // before a node, after it, and alone.
     for text in [
         "\\", "\\\\", "$", "`", "\r", "\n", "\r\n", "${", "\\${", "$${", "\\\r", "\n\\",
     ] {
@@ -682,11 +619,8 @@ fn generated_rhai_is_checked_and_run() {
             );
         }
     }
-    // One document, one Rhai.
     assert_eq!(generate(&shipped_doc, None), shipped);
 }
-
-/// The problems the checker finds in a document's Rhai, in positions.
 fn checked_positions(
     inner: &str,
     env: &Env,
@@ -704,8 +638,6 @@ fn checked_positions(
         })
         .collect()
 }
-
-/// Each value of [`values`] with its type.
 fn typed_values() -> Vec<(String, Json, Type)> {
     let env = env();
     values()
@@ -716,9 +648,6 @@ fn typed_values() -> Vec<(String, Json, Type)> {
         })
         .collect()
 }
-
-/// A document run as a run runs it: its error, and the positions it
-/// lands on.
 fn run_error(inner: &str) -> RunError {
     run_document(
         &document(inner),
@@ -730,14 +659,9 @@ fn run_error(inner: &str) -> RunError {
     )
     .unwrap_err()
 }
-
-// DR-0074 decisions 3, 4, and 9 (the spike's (b)): a problem in text
-// lands on its characters, one at a node on the node, one inside a
-// template's `code` on what it holds; a run's error lands too.
 #[test]
 fn problems_and_errors_land_on_the_document() {
     let env = env();
-    // " > 0 && " is positions 2–10, so `1 - "a"` is 10–17.
     let in_text = format!(
         "{} &gt; 0 &amp;&amp; 1 - &quot;a&quot; &gt; 0",
         value(PROGRESS, None)
@@ -746,22 +670,17 @@ fn problems_and_errors_land_on_the_document() {
         checked_positions(&in_text, &env, None),
         [(10..17, Severity::Error)]
     );
-    // A missing value at its node, 1–2.
     let gone = "0190a000-0000-7000-8000-00000000ffff";
     let missing = format!("{} == &quot;a&quot;", value(gone, None));
     assert_eq!(
         checked_positions(&missing, &env, None),
         [(1..2, Severity::Error)]
     );
-    // A node with the text around it: both, 1–6.
     let at_node = format!("{} * 2", value(STATUS, None));
     assert_eq!(
         checked_positions(&at_node, &env, Some(&Type::Integer)),
         [(1..6, Severity::Error)]
     );
-    // Inside a template's `code`: the column at 37, inside the code at
-    // 32–39; the chips at 10 and 17; the template's content 38, 40 with
-    // its edges.
     let shipped = generate(&document(&shipped()), None);
     let nodes: Vec<usize> = shipped.nodes.iter().map(|node| node.position).collect();
     assert_eq!(nodes, [10, 17, 37]);
@@ -790,7 +709,6 @@ fn problems_and_errors_land_on_the_document() {
         .map(|diagnostic| shipped.positions(diagnostic.from..diagnostic.to))
         .collect();
     assert_eq!(mapped, vec![37..38]);
-    // The condition's nodes, as the web spike's editor counts them.
     let condition = generate(&document(&condition()), None);
     let nodes: Vec<usize> = condition.nodes.iter().map(|node| node.position).collect();
     assert_eq!(nodes, [1, 6, 11, 22, 39]);
@@ -799,11 +717,6 @@ fn problems_and_errors_land_on_the_document() {
         Some(60)
     );
 }
-
-// DR-0074 decision 9 (E2): a document is checked from its nodes and
-// its Rhai, every problem in positions: the limits first, the two-way
-// check's problems without the checker telling the same place again,
-// the checker's in text and at nodes; its values are its nodes'.
 #[test]
 fn a_document_is_checked_in_positions() {
     let env = env();
@@ -823,7 +736,6 @@ fn a_document_is_checked_in_positions() {
             .map(|diagnostic| (diagnostic.from, diagnostic.to))
             .collect()
     };
-    // In text, at a node, and a missing value at its node.
     let in_text = checked(
         &format!(
             "{} &gt; 0 &amp;&amp; 1 - &quot;a&quot; &gt; 0",
@@ -838,21 +750,18 @@ fn a_document_is_checked_in_positions() {
     let missing = checked(&format!("{} == &quot;a&quot;", value(gone, None)), None);
     assert_eq!(places(&missing), [(1, 2)]);
     assert!(missing.diagnostics[0].message.contains("missing"));
-    // A node joined to a name: the two-way check says so, once.
     let joined = checked(&format!("x{} == 1", value(STATUS, None)), None);
     assert_eq!(places(&joined), [(2, 3)]);
     assert_eq!(
         joined.diagnostics[0].message,
         ProblemKind::NothingRead.message()
     );
-    // A clean condition: its type, and its values, each once.
     let condition = checked(&condition(), Some(&Type::Boolean));
     assert_eq!(condition.diagnostics, []);
     assert_eq!(condition.ty, Type::Boolean);
     let named: Vec<String> = condition.values.iter().map(value_name).collect();
     assert_eq!(named, [name(STATUS), name(ASSIGNEES)]);
     assert!(condition.values.iter().all(|value| value.of.is_none()));
-    // Past the limits: told first, nothing else read.
     let values: Vec<String> = (0..65).map(|_| value(PROGRESS, None)).collect();
     let over = checked(&values.join(" + "), None);
     assert_eq!(over.diagnostics.len(), 1);
@@ -861,12 +770,8 @@ fn a_document_is_checked_in_positions() {
         Limit::Nodes { count: 65 }.message()
     );
     assert!(!over.understood);
-    // E3: nor are its values.
     assert_eq!(over.values, []);
 }
-
-// DR-0074 decision 7 (E2): at a caret of a document, where it is, and
-// in code the completer's offers, their ranges in positions.
 #[test]
 fn a_document_is_completed_at_a_caret() {
     let env = env();
@@ -880,7 +785,6 @@ fn a_document_is_completed_at_a_caret() {
             &crate::plugins::catalog(),
         )
     };
-    // After a text value's `.le`: the node at 1, `.le` 2–5.
     let after = complete(&format!("{}.le", value(STATUS, None)), 5);
     assert_eq!(after.place, CaretPlace::Code);
     let len = after
@@ -889,8 +793,6 @@ fn a_document_is_completed_at_a_caret() {
         .find(|completion| completion.label == "length")
         .unwrap_or_else(|| panic!("{after:?}"));
     assert_eq!((len.from, len.to), (3, 5));
-    // In a text value's `code`: `a` 1, the code 2–8, its node 3, `.le`
-    // 4–7.
     let inside = complete(
         &format!(
             "<template>a<code>{}.le</code></template>",
@@ -905,7 +807,6 @@ fn a_document_is_completed_at_a_caret() {
         .find(|completion| completion.label == "length")
         .unwrap_or_else(|| panic!("{inside:?}"));
     assert_eq!((len.from, len.to), (5, 7));
-    // In a text value's text, and in a string of code.
     let text = complete(
         &format!(
             "<template>a b<code>{}.le</code></template>",
@@ -923,25 +824,15 @@ fn a_document_is_completed_at_a_caret() {
         (CaretPlace::Text, 0)
     );
 }
-
-// DR-0074 decision 9 (E2): a run's error lands on the document through
-// the four steps, each where it can go wrong: Rhai's line and column
-// over several lines and past its tokenizer's quirks, `to_run`'s edits,
-// characters of two UTF-16 units, and the span map; its message holds
-// no place of the Rhai run.
 #[test]
 fn run_errors_land_on_the_document() {
     let env = env();
-    // Rhai points at the index `5`; " > [1, 2][5]" starts at 2.
     let inner = format!("{} &gt; [1, 2][5]", value(PROGRESS, None));
     let failing = generate(&document(&inner), None);
     assert_eq!(rewritten(&failing.rhai, &env).text, failing.rhai);
     let error = run_error(&inner);
     assert_eq!(error.positions, Some(12..13), "{error:?}");
     assert!(!error.message.contains("(line "), "{error:?}");
-    // On a second line, after a character of two UTF-16 units, and
-    // after the `truthy(` `to_run` writes: the `/` is UTF-16 unit 22 of
-    // the text, which starts at position 2.
     let inner = format!(
         "{} &amp;&amp;\n  &quot;\u{1F600}&quot; != &quot;&quot; &amp;&amp; 1 / 0 &gt; 0",
         value(NOTES, None)
@@ -951,30 +842,21 @@ fn run_errors_land_on_the_document() {
     let error = run_error(&inner);
     assert_eq!(error.positions, Some(24..25), "{error:?}");
     assert!(error.message.contains("zero"), "{error:?}");
-    // A carriage return ends a `//` comment and starts Rhai's line 2:
-    // the `/` is position 20.
     let error = run_error(&format!(
         "{} == &quot;x&quot; // a&#xD;|| 1 / 0 &gt; 0",
         value(NOTES, None)
     ));
     assert_eq!(error.positions, Some(20..21), "{error:?}");
-    // A template's `\${` is a column short in Rhai's count: the `/` is
-    // position 19.
     let error = run_error(&format!(
         "{} == `\\${{x}}` || 1 / 0 &gt; 0",
         value(NOTES, None)
     ));
     assert_eq!(error.positions, Some(19..20), "{error:?}");
-    // Inside a text value's `code`, at 2–9: the index `3` at 7.
     let error = run_error("<template>a<code>[1][3]</code></template>");
     assert_eq!(error.positions, Some(7..8), "{error:?}");
-    // A document whose nodes and Rhai disagree is not run.
     let error = run_error(&format!("x{}", value(NOTES, None)));
     assert_eq!(error.positions, Some(2..3), "{error:?}");
 }
-
-// DR-0074 decision 4, FR-AUTO-212, FR-AUTO-213: nodes and code agree
-// both ways, exactly.
 #[test]
 fn nodes_and_code_agree_exactly() {
     let problems = |inner: &str, item: Option<&str>| -> Vec<(Range<usize>, ProblemKind)> {
@@ -995,7 +877,6 @@ fn nodes_and_code_agree_exactly() {
             };
         assert_eq!(problems(&inner, item), expected, "{inner}");
     }
-    // Joined to a name before it, or after it.
     assert_eq!(
         problems(&format!("x{status} == 1"), None),
         [(2..3, ProblemKind::NothingRead)]
@@ -1008,13 +889,10 @@ fn nodes_and_code_agree_exactly() {
         problems(&format!("x.{status}"), None),
         [(3..4, ProblemKind::NothingRead)]
     );
-    // A column after a `.`, and one not.
     assert_eq!(
         problems(&format!("row.{col} + {col}"), None),
         [(9..10, ProblemKind::NothingRead)]
     );
-    // In a Rhai template's code it is read; in its text, a string, or
-    // a comment, it is not.
     assert_eq!(
         problems(
             &format!(
@@ -1029,7 +907,6 @@ fn nodes_and_code_agree_exactly() {
             (25..26, ProblemKind::NothingRead),
         ]
     );
-    // Text spelling a node, and `old(` typed around a picked value.
     let spelled = problems(
         &format!(
             "{} + user(&quot;{ANA}&quot;) + old({status}) + user(status) + x.user(&quot;{ANA}&quot;)",
@@ -1048,12 +925,9 @@ fn nodes_and_code_agree_exactly() {
             ProblemKind::Spelled(Spelled::Call("user")),
         ]
     );
-    // The chip's name is 80 characters, from position 1; `user("…")`
-    // 44 at 84; `old(`, the node, and `)` cover 131–137.
     assert_eq!(spelled[0].0, 1..81);
     assert_eq!(spelled[1].0, 84..128);
     assert_eq!(spelled[2].0, 131..137);
-    // An item joined to what is beside it.
     assert_eq!(
         problems(
             "x.<item field=\"checked\"/> + 1<item field=\"label\"/> + <item field=\"label\"/>y",
@@ -1066,12 +940,6 @@ fn nodes_and_code_agree_exactly() {
         ]
     );
 }
-
-// DR-0074 E2 (the E1 review): a template's `code` keeps to its
-// `${…}`. A comment, a string, a bracket, or a template it opens and
-// does not close would read the template's text as code; the edges the
-// scanner reads are compared with those generation wrote, and the
-// `code` that left something open is the problem.
 #[test]
 fn a_templates_code_keeps_to_its_interpolation() {
     let problems = |inner: &str| -> Vec<(Range<usize>, ProblemKind)> {
@@ -1082,18 +950,14 @@ fn a_templates_code_keeps_to_its_interpolation() {
             .collect()
     };
     let status = value(STATUS, None);
-    // `A` is 1, the `code` 2–10 with its edges, `1 // x` 3–9.
     assert_eq!(
         problems("<template>A<code>1 // x</code>\n}B</template>"),
         [(2..10, ProblemKind::Unclosed)]
     );
-    // The comment the first opens swallows `text` and the second's
-    // `${`: only the first is at fault.
     assert_eq!(
         problems("<template><code>1 /* </code>text<code> */ + 2</code></template>"),
         [(1..8, ProblemKind::Unclosed)]
     );
-    // A `}` that ends the interpolation early, and a template opened.
     assert_eq!(
         problems("<template><code>1 } + 2</code>x</template>"),
         [(1..10, ProblemKind::Unclosed)]
@@ -1102,8 +966,6 @@ fn a_templates_code_keeps_to_its_interpolation() {
         problems("<template><code>`x</code>y</template>"),
         [(1..5, ProblemKind::Unclosed)]
     );
-    // A string opened across a value: the code, and the value read in
-    // the string.
     assert_eq!(
         problems(&format!(
             "<template><code>&quot;a</code>{status}<code>b&quot;</code></template>"
@@ -1113,15 +975,12 @@ fn a_templates_code_keeps_to_its_interpolation() {
             (5..6, ProblemKind::NothingRead)
         ]
     );
-    // What a code opens and closes itself is no problem.
     assert_eq!(
         problems(&format!(
             "<template>a<code>`x ${{1}}` + &quot;}}&quot; + #{{b: 1}}.b /* }} */</code>{status}c</template>"
         )),
         []
     );
-    // Code text that leaves a string or a comment open across a node:
-    // the node is read in text (FR-AUTO-212).
     assert_eq!(
         problems(&format!("&quot;a {status} b&quot;")),
         [(4..5, ProblemKind::NothingRead)]
@@ -1131,10 +990,6 @@ fn a_templates_code_keeps_to_its_interpolation() {
         [(6..7, ProblemKind::NothingRead)]
     );
 }
-
-// DR-0074 E2 (the E1 review): an item name is an ASCII name the
-// scanner reads, or it is refused: generation reads the document as
-// outside a For each, and import refuses the text.
 #[test]
 fn an_item_name_is_an_ascii_name_or_refused() {
     let inner = "<item field=\"checked\"/> == true";
@@ -1175,9 +1030,6 @@ fn an_item_name_is_an_ascii_name_or_refused() {
         );
     }
 }
-
-// DR-0074 E2 (the E1 review): import refuses text past its bound
-// before it reads it; the Rhai of the largest document fits it.
 #[test]
 fn import_is_bounded_before_it_reads() {
     let long = "x".repeat(MAX_IMPORT_BYTES + 1);
@@ -1185,7 +1037,6 @@ fn import_is_bounded_before_it_reads() {
     assert_eq!(import_template(&long, None), Err(ImportError::TooLarge));
     let (_, walked_long) = walked(|| import(&long, None));
     assert_eq!(walked_long, 0);
-    // 2,048 carriage returns before a node, each written `${"\r"}`.
     let returns = document(&format!(
         "<template>{}{}</template>",
         "&#xD;".repeat(MAX_TEXT_BYTES),
@@ -1196,10 +1047,6 @@ fn import_is_bounded_before_it_reads() {
     assert!(rhai.len() <= MAX_IMPORT_BYTES, "{}", rhai.len());
     assert_eq!(import_template(&rhai, None), Ok(Some(returns)));
 }
-
-// DR-0074 decision 6, FR-AUTO-209: the generated Rhai of every
-// document whose nodes agree with it imports as the document, and
-// Rhai imports as a document that generates it unchanged.
 #[test]
 fn import_gives_the_document_back() {
     for (case, inner, item) in generation_cases() {
@@ -1223,7 +1070,6 @@ fn import_gives_the_document_back() {
             assert_eq!(generate(&imported, item).rhai, rhai, "{case}");
         }
     }
-    // FR-AUTO-220: refused, not stripped, where the character is.
     assert_eq!(
         import("a\u{1F600}\u{1}b", None),
         Err(ImportError::Forbidden(Forbidden {
@@ -1239,9 +1085,6 @@ fn import_gives_the_document_back() {
         }))
     );
 }
-
-// DR-0074 decision 5, FR-AUTO-211: the limits are counted on the
-// document; Rhai's own nesting limit still applies to its Rhai.
 #[test]
 fn the_limits_count_the_document() {
     let listed = |count: usize, separator: &str, open: &str, close: &str| {
@@ -1270,13 +1113,11 @@ fn the_limits_count_the_document() {
         ))),
         Err(Limit::Text { bytes: 2_049 })
     );
-    // A `code` counts as a node, beside what it holds.
     let code = document(&format!(
         "<template>a<code>{} + 1</code></template>",
         value(PROGRESS, None)
     ));
     assert_eq!((code.text_bytes(), code.nodes()), (5, 2));
-    // 64 values joined by 63 `+` are refused by Rhai's nesting limit.
     let sum = generate(&listed(64, " + ", "", ""), None);
     let found = check(&sum.rhai, &env(), Some(&Type::Integer)).diagnostics;
     assert_eq!(
@@ -1286,8 +1127,6 @@ fn the_limits_count_the_document() {
             .collect::<Vec<_>>(),
         ["Expression exceeds maximum complexity"]
     );
-    // The Rhai of the largest document stays within decision 4's bound:
-    // twice the text and 180 bytes a node.
     let largest = document(&format!(
         "{}{}",
         "&quot;".repeat(MAX_TEXT_BYTES - 64 * 3),
@@ -1299,10 +1138,6 @@ fn the_limits_count_the_document() {
     assert_eq!(within_limits(&largest), Ok(()));
     let generated = generate(&largest, None);
     assert!(generated.rhai.len() <= 2 * largest.text_bytes() + 180 * largest.nodes());
-    // In a template, a carriage return, or a backslash before a node,
-    // is written as an interpolation of seven bytes (DR-0074, "Settled
-    // with package E1"): 2,048 of them before a node reach the bound of
-    // seven times the text, and stay within it.
     for character in ["&#xD;", "\\"] {
         let worst = document(&format!(
             "<template>{}{}</template>",
@@ -1320,23 +1155,13 @@ fn the_limits_count_the_document() {
         );
     }
 }
-
-// ------------------------------------------- DR-0074 E3 (the field)
-
-// DR-0074 decision 9 (E3): Rhai's compile refusals land on the
-// document too: one at the end of the input on an empty range past the
-// content, one after a template's `\${` (a column short in Rhai's
-// count) on the place Rhai names, not the character before it.
 #[test]
 fn compile_refusals_land_on_the_document() {
-    // `1 +` is positions 1–4: the end is 4.
     let error = run_error("1 +");
     assert_eq!(error.positions, Some(4..4), "{error:?}");
     assert!(!error.message.contains("(line "), "{error:?}");
-    // `${x}` is 1–5, the `code` 5–10 (`1 +` 6–9), its `}` at 9.
     let error = run_error("<template>${x}<code>1 +</code></template>");
     assert_eq!(error.positions, Some(9..10), "{error:?}");
-    // The checker places the same refusals the same way.
     let env = env();
     let checked = |inner: &str| {
         check_document(
@@ -1357,11 +1182,6 @@ fn compile_refusals_land_on_the_document() {
         [(9, 10)]
     );
 }
-
-// DR-0074 decision 9 (E3): a run's error at the document's first
-// position, at a node (its message naming the node's generated name,
-// which the field labels), and inside the `truthy(…)` `to_run` writes
-// around a value read as a boolean.
 #[test]
 fn run_errors_land_at_the_edges() {
     let error = run_error("nope + 1");
@@ -1372,8 +1192,6 @@ fn run_errors_land_at_the_edges() {
     assert!(error.message.contains(&name(gone)), "{error:?}");
     let labels = Labels::from([(name(gone), "Gone".to_owned())]);
     assert!(!labelled(&error.message, &labels).contains("v_"));
-    // `1 / 0` is a number read as a boolean, which the run wraps: its
-    // `/` at 3.
     let inner = "1 / 0 &amp;&amp; true";
     let failing = generate(&document(inner), None);
     assert!(
@@ -1384,10 +1202,6 @@ fn run_errors_land_at_the_edges() {
     let error = run_error(inner);
     assert_eq!(error.positions, Some(3..4), "{error:?}");
 }
-
-// DR-0074 decisions 3 and 7 (E3): a caret right before and right after
-// a node, at a `code`'s edges, and at a template's edges stands where
-// the field draws it.
 #[test]
 fn a_caret_at_edges_is_placed() {
     let env = env();
@@ -1408,7 +1222,6 @@ fn a_caret_at_edges_is_placed() {
     assert_eq!(generated.rhai_at(2), name(STATUS).len());
     assert_eq!(place(&at_node, 1), CaretPlace::Code);
     assert_eq!(place(&at_node, 2), CaretPlace::Code);
-    // `a` 1, the `code` 2–5 (`1` at 3), `b` 5, the content 1–6.
     let template = "<template>a<code>1</code>b</template>";
     let places: Vec<CaretPlace> = (1..=6).map(|at| place(template, at)).collect();
     assert_eq!(
@@ -1423,9 +1236,6 @@ fn a_caret_at_edges_is_placed() {
         ]
     );
 }
-
-// DR-0074 "Settled with package E2" (E3): a checker's problem that
-// does not overlap a two-way problem is kept beside it.
 #[test]
 fn the_overlap_rule_keeps_other_problems() {
     let checked = check_document(
@@ -1449,17 +1259,12 @@ fn the_overlap_rule_keeps_other_problems() {
         ProblemKind::NothingRead.message()
     );
 }
-
-// DR-0074 "Settled with package E2" (E3): edges that differ where no
-// `code` lies before them are the whole template's fault, never
-// unreported.
 #[test]
 fn an_edge_with_no_code_before_it_faults_the_template() {
     let generated = generate(
         &document(&format!("<template>a{}</template>", value(STATUS, None))),
         None,
     );
-    // `a` 1, the node 2, the closing edge 3–4.
     assert_eq!(generated.end(), 4);
     assert_eq!(
         generated.unclosed(&[]),
@@ -1470,9 +1275,6 @@ fn an_edge_with_no_code_before_it_faults_the_template() {
         }]
     );
 }
-
-// DR-0074 decision 9 (E3): a message names values and columns as the
-// writer knows them, never by their ids.
 #[test]
 fn messages_name_values_by_their_labels() {
     let labels = Labels::from([(name(STATUS), "Status".to_owned())]);
@@ -1485,8 +1287,6 @@ fn messages_name_values_by_their_labels() {
         "a missing value and x.a missing column"
     );
     assert_eq!(labelled("a_b + 1", &labels), "a_b + 1");
-    // Only a generated name is written by its label: a key that is a
-    // word of the message is left alone (the P1 review's finding).
     let words = Labels::from([
         ("is".to_owned(), "WRONG".to_owned()),
         ("value".to_owned(), "WRONG".to_owned()),
@@ -1496,7 +1296,6 @@ fn messages_name_values_by_their_labels() {
         labelled(&format!("{} is no value", name(STATUS)), &words),
         "Status is no value"
     );
-    // A generated name joined to a suffix never prints its ids.
     assert_eq!(
         labelled(&format!("{}_old is unknown", name(STATUS)), &labels),
         "Status_old is unknown"
@@ -1516,9 +1315,6 @@ fn messages_name_values_by_their_labels() {
     assert_eq!(joined, "a missing column_old");
     assert!(!labelled(&format!("{}{}", name(NOTES), name(STATUS)), &labels).contains("0190"));
 }
-
-// DR-0074 decision 5 (E3): a completion counts the limits first, and
-// past them offers and picks nothing.
 #[test]
 fn a_completion_counts_the_limits_first() {
     let values: Vec<String> = (0..65).map(|_| value(STATUS, None)).collect();

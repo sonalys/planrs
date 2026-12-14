@@ -1,11 +1,3 @@
-//! Which connection publishes each awareness client of a document, so the
-//! clients a connection published leave with it (DR-0036).
-//!
-//! An awareness update, in the Yjs encoding, lists for each client its id,
-//! a clock, and its state as JSON; the state `null` means the client left.
-//! The registry keeps the id, the clock, and the connection that published
-//! it last, never the state (`NFR-PRESENCE-001`).
-
 use crate::ports::repository::DocumentId;
 use std::{
     collections::HashMap,
@@ -15,8 +7,6 @@ use yrs::encoding::{
     read::{Cursor, Read},
     write::Write,
 };
-
-/// The JSON state of a client that left.
 const REMOVED_STATE: &str = "null";
 
 type Clients = HashMap<u64, Owner>;
@@ -38,21 +28,11 @@ pub(super) struct AwarenessOwners {
 }
 
 impl AwarenessOwners {
-    // Every statement leaves the map consistent, so a panic in another
-    // holder leaves nothing to repair.
     fn lock(&self) -> MutexGuard<'_, HashMap<DocumentId, Clients>> {
         self.documents
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
-
-    /// Records that `session_id` publishes the clients in `update`, then
-    /// hands the update, unchanged, to `relay`. A malformed update is
-    /// relayed without being recorded.
-    ///
-    /// `relay` runs under the registry lock, so subscribers receive a
-    /// removal and a later publish of the same client in the order the
-    /// registry saw them.
     pub(super) fn publish(
         &self,
         document_id: DocumentId,
@@ -71,9 +51,6 @@ impl AwarenessOwners {
         }
         relay(update);
     }
-
-    /// Forgets the clients `session_id` still owns on `document_id` and
-    /// hands `relay` the update that removes them, if it owned any.
     pub(super) fn release(
         &self,
         document_id: DocumentId,
@@ -92,8 +69,6 @@ impl AwarenessOwners {
             relay(&encode_removal(&removed));
         }
     }
-
-    /// [`Self::release`] for every document `session_id` published to.
     pub(super) fn release_all(&self, session_id: &str, mut relay: impl FnMut(DocumentId, &[u8])) {
         self.lock().retain(|document_id, clients| {
             let removed = take_owned(clients, session_id);
@@ -109,10 +84,6 @@ impl AwarenessOwners {
         self.lock().len()
     }
 }
-
-/// A client published again, through any connection, belongs to that
-/// connection. A removal forgets a client only for the connection that owns
-/// it: another connection passing on a timeout must not release it.
 fn record(clients: &mut Clients, session_id: &str, entries: &[Entry]) {
     for entry in entries {
         if !entry.removed {
@@ -138,12 +109,9 @@ fn take_owned(clients: &mut Clients, session_id: &str) -> Vec<(u64, u64)> {
         .map(|(client_id, owner)| (client_id, owner.clock))
         .collect()
 }
-
-/// Reads the entries of an awareness update, or `None` when it is not one.
 fn decode(update: &[u8]) -> Option<Vec<Entry>> {
     let mut cursor = Cursor::new(update);
     let count: usize = cursor.read_var().ok()?;
-    // `count` comes from the client: grow with the entries actually read.
     let mut entries = Vec::new();
     for _ in 0..count {
         let client_id = cursor.read_var().ok()?;
@@ -157,10 +125,6 @@ fn decode(update: &[u8]) -> Option<Vec<Entry>> {
     }
     Some(entries)
 }
-
-/// The awareness update that removes each `(client id, clock)`. Yjs removes
-/// a client's state on an entry with the clock it already holds and the
-/// state `null`.
 fn encode_removal(removed: &[(u64, u64)]) -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.write_var(removed.len());
@@ -192,8 +156,6 @@ mod tests {
         owners.release(document_id, session, |update| relayed.push(update.to_vec()));
         relayed
     }
-
-    // FR-PRESENCE-016
     #[test]
     fn a_malformed_update_is_relayed_but_not_tracked() {
         let owners = AwarenessOwners::default();
@@ -207,15 +169,11 @@ mod tests {
         }
         assert_eq!(owners.len(), 0);
     }
-
-    // FR-PRESENCE-016
     #[test]
     fn only_the_owning_connection_forgets_or_releases_a_client() {
         let owners = AwarenessOwners::default();
         let document_id = DocumentId::new();
         owners.publish(document_id, "a", &update(&[(42, 3, "{}")]), |_| {});
-
-        // Another connection passing on a timeout does not take the client.
         owners.publish(document_id, "b", &update(&[(42, 3, "null")]), |_| {});
         assert!(released(&owners, document_id, "b").is_empty());
         assert_eq!(
@@ -223,15 +181,11 @@ mod tests {
             [update(&[(42, 3, "null")])]
         );
         assert_eq!(owners.len(), 0);
-
-        // The owner's own removal forgets the client.
         owners.publish(document_id, "a", &update(&[(42, 4, "{}")]), |_| {});
         owners.publish(document_id, "a", &update(&[(42, 5, "null")]), |_| {});
         assert!(released(&owners, document_id, "a").is_empty());
         assert_eq!(owners.len(), 0);
     }
-
-    // FR-PRESENCE-016
     #[test]
     fn releasing_a_connection_covers_every_document_it_published_to() {
         let owners = AwarenessOwners::default();
@@ -253,7 +207,6 @@ mod tests {
                 (second, update(&[(2, 7, "null")])),
             ]
         );
-        // The other connection's client stays.
         assert_eq!(owners.len(), 1);
     }
 }

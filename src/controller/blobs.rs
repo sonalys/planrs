@@ -1,11 +1,3 @@
-//! Blob upload, download, and references, and the maintenance of blobs
-//! nothing uses any more (`FR-BLOB`, DR-0042).
-//!
-//! A blob's bytes live in the blob store under their SHA-256; its metadata is
-//! a read-only `blob` document whose `path` names that key and whose
-//! `referrers` are the documents it is read through. Reading the bytes is
-//! reading that document, so the document access model decides who may.
-
 mod headers;
 
 pub(crate) use self::headers::{blob_name, media_type_essence};
@@ -54,48 +46,23 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime},
 };
-
-/// The size limit of one blob: 50 MiB (`FR-BLOB-003`).
 pub const MAX_BLOB_BYTES: u64 = 50 * 1024 * 1024;
-/// How long the maintenance job leaves an unused blob alone: an upload stores
-/// its bytes before it creates its document, and a client references a blob
-/// after it was uploaded (`FR-BLOB-030`, `FR-BLOB-031`).
 pub const BLOB_GRACE_PERIOD: Duration = Duration::from_hours(1);
-/// How long a pending blob document waits for its upload before the
-/// maintenance job deletes it (`FR-BLOB-032`).
 pub const PENDING_BLOB_LIFETIME: Duration = Duration::from_hours(30 * 24);
-
-/// `POST /api/blobs?document=…&name=…&id=…` (`FR-BLOB-004`, `FR-BLOB-006`,
-/// `FR-BLOB-018`).
 #[derive(Debug, Default, serde::Deserialize)]
 pub(super) struct UploadQuery {
     document: Option<String>,
     name: Option<String>,
-    /// The blob document's id, chosen by a client while it was offline.
     id: Option<String>,
 }
-
-/// What an upload's `id` names (`FR-BLOB-018`).
 enum RequestedBlob {
-    /// Nothing yet: the blob document is created under the id.
     New,
-    /// A pending blob document the member created: the upload stores its
-    /// bytes (`FR-BLOB-019`).
     Pending(DocumentSummary),
-    /// A blob document the member uploaded before: the upload is a replay.
     Replayed(DocumentSummary),
 }
-
-/// Whether a blob document waits for its upload (`FR-BLOB-019`). One without
-/// a `state` counts as stored (`FR-BLOB-007`).
 fn is_pending(document: &DocumentSummary) -> bool {
     document.properties.get("state").and_then(Value::as_str) == Some(BLOB_PENDING)
 }
-
-/// Decides what a client-chosen blob document id names. A replay by the
-/// member who uploaded it is answered with the stored document; an id that
-/// names anyone else's document, or any other document, is refused without
-/// saying more, as for offline document creation (DR-0022, DR-0045).
 async fn requested_blob(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -131,9 +98,6 @@ async fn requested_blob(
         Err(ServiceError::Forbidden)
     }
 }
-
-/// Whether the principal may make `document` refer to a blob: they must be
-/// able to write it (`FR-BLOB-004`, `FR-BLOB-015`, `FR-UNFURL-003`).
 pub(super) async fn require_writable(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -146,10 +110,7 @@ pub(super) async fn require_writable(
         Err(error) => Err(service_backend(error)),
     }
 }
-
-/// Why a blob document was not stored.
 enum BlobCreateError {
-    /// The id names a document already (`FR-BLOB-018`).
     IdTaken,
     Service(ServiceError),
 }
@@ -159,10 +120,6 @@ impl From<ServiceError> for BlobCreateError {
         Self::Service(error)
     }
 }
-
-/// Stores a blob document with its owner relation as one unit, so a failure
-/// leaves neither (`FR-BLOB-008`). Access was checked by the caller; the
-/// reserved content type is allowed here alone (`FR-BLOB-021`).
 async fn create_blob_document(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -170,7 +127,6 @@ async fn create_blob_document(
     properties: Value,
     uploaded_blob: Option<UploadedBlobIndex>,
 ) -> Result<DocumentSummary, BlobCreateError> {
-    // Every document records an owner, so creation requires a real user.
     let Some(actor_id) = principal.subject_id.user_id() else {
         return Err(ServiceError::Forbidden.into());
     };
@@ -201,8 +157,6 @@ async fn create_blob_document(
         .into_iter()
         .next()
         .ok_or(ServiceError::Backend)?;
-    // The document is stored; a failed notification must not report the
-    // upload as failed.
     if let Err(error) = publish_subject_relations(state, &principal.subject_id).await {
         tracing::error!(
             error = &error as &dyn std::error::Error,
@@ -221,8 +175,6 @@ async fn create_blob_document(
     );
     Ok(document)
 }
-
-/// What a blob document records about stored bytes (`FR-BLOB-007`).
 fn stored_properties(media_type: &str, size: u64, key: &BlobKey, name: Option<&str>) -> Value {
     let mut stored = json!({
         "state": BLOB_STORED,
@@ -236,9 +188,6 @@ fn stored_properties(media_type: &str, size: u64, key: &BlobKey, name: Option<&s
     }
     stored
 }
-
-/// The properties of a new blob document for stored bytes, with `document`
-/// as its first referrer (`FR-BLOB-004`, `FR-BLOB-007`).
 fn new_blob_properties(stored: &Value, document: DocumentId) -> Value {
     let mut properties = stored.clone();
     if let Some(properties) = properties.as_object_mut() {
@@ -247,28 +196,14 @@ fn new_blob_properties(stored: &Value, document: DocumentId) -> Value {
     }
     properties
 }
-
-/// A blob document [`create_blob`] made.
 pub(super) struct CreatedBlob {
     pub(super) id: DocumentId,
     pub(super) size: u64,
 }
-
-/// Why [`create_blob`] left nothing a client can read.
 pub(super) enum CreateBlobError {
-    /// The bytes were not stored (`FR-BLOB-003`, `FR-BLOB-008`).
     Store(BlobStoreError),
-    /// Access changed while the bytes were stored, or the document could not
-    /// be created (`FR-BLOB-004`, `FR-BLOB-008`).
     Service(ServiceError),
 }
-
-/// Stores `body` and creates a new blob document for it under a new id, as
-/// an upload for `document` without an `id` does: the principal owns it and
-/// `document` is its first referrer (`FR-BLOB-004`, `FR-BLOB-007`,
-/// `FR-UNFURL-031`). The caller decided access before reading the body; it is
-/// decided again once the bytes are stored, before a document makes them
-/// reachable.
 pub(super) async fn create_blob(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -284,28 +219,20 @@ pub(super) async fn create_blob(
         .put(body, limit)
         .await
         .map_err(CreateBlobError::Store)?;
-    // Bytes no document names are left to the maintenance job: other uploads
-    // of the same bytes may be using them (`FR-BLOB-030`).
     require_writable(state, principal, document)
         .await
         .map_err(CreateBlobError::Service)?;
     let properties =
         new_blob_properties(&stored_properties(media_type, size, &key, name), document);
-    // Link preview thumbnails are fetched automatically, not uploaded by the
-    // member, so they stay out of `uploaded_blobs` (`FR-BLOB-053`).
     match create_blob_document(state, principal, DocumentId::default(), properties, None).await {
         Ok(created) => Ok(CreatedBlob {
             id: created.id,
             size,
         }),
-        // A new id names nothing yet.
         Err(BlobCreateError::IdTaken) => Err(CreateBlobError::Service(ServiceError::Backend)),
         Err(BlobCreateError::Service(error)) => Err(CreateBlobError::Service(error)),
     }
 }
-
-/// `POST /api/blobs?document=…&name=…` with the file as the raw request
-/// body (`FR-BLOB-001`–`FR-BLOB-008`).
 #[tracing::instrument(name = "http.upload_blob", skip_all)]
 pub(super) async fn upload_blob(
     State(state): State<Arc<AppState>>,
@@ -337,8 +264,6 @@ pub(super) async fn upload_blob(
         Ok(name) => name,
         Err(message) => return plain(StatusCode::BAD_REQUEST, message),
     };
-    // FR-BLOB-018: a client that was offline names the id it already gave
-    // the image block. A replay is answered before any byte is read.
     let requested = match query.id.as_deref().map(DocumentId::parse) {
         None => None,
         Some(Ok(id)) if id.as_uuid().get_version_num() == 7 => Some(id),
@@ -354,9 +279,6 @@ pub(super) async fn upload_blob(
         match requested_blob(&state, &principal, id).await {
             Ok(RequestedBlob::New) => {}
             Ok(RequestedBlob::Pending(pending_document)) => {
-                // The bytes go to the readers of the documents the blob was
-                // made for: the upload names one of them, and must still be
-                // able to write it (FR-BLOB-018).
                 if !blob_referrers(&pending_document.properties).contains(&document) {
                     return plain(
                         StatusCode::BAD_REQUEST,
@@ -374,12 +296,9 @@ pub(super) async fn upload_blob(
     if declared_length(&headers).is_some_and(|length| length > MAX_BLOB_BYTES) {
         return too_large();
     }
-    // Decided before a byte is read (`FR-BLOB-004`).
     if let Err(error) = require_writable(&state, &principal, document).await {
         return service_error(error);
     }
-    // A pending blob document may know the media type an upload without a
-    // usable `Content-Type` does not say (`FR-BLOB-002`, `FR-BLOB-019`).
     let media_type = declared_media_type(&headers)
         .or_else(|| {
             pending
@@ -414,11 +333,6 @@ pub(super) async fn upload_blob(
             return internal_error();
         }
     };
-
-    // Access can change while a large body arrives: decide again on what
-    // holds now, before a document makes the bytes reachable. Bytes no
-    // document names are left to the maintenance job: other uploads of the
-    // same bytes may be using them (`FR-BLOB-030`).
     if let Err(error) = require_writable(&state, &principal, document).await {
         return service_error(error);
     }
@@ -437,12 +351,8 @@ pub(super) async fn upload_blob(
     };
     match create_blob_document(&state, &principal, id, properties, Some(indexed)).await {
         Ok(created) => upload_response(StatusCode::CREATED, &created),
-        // The same upload replayed concurrently: the other request stored
-        // it first (FR-BLOB-018).
         Err(BlobCreateError::IdTaken) => match requested_blob(&state, &principal, id).await {
             Ok(RequestedBlob::Replayed(existing)) => upload_response(StatusCode::OK, &existing),
-            // The member made it pending meanwhile: enforce the same referrer
-            // check as the initial pending path (`FR-BLOB-018`).
             Ok(RequestedBlob::Pending(pending)) => {
                 if !blob_referrers(&pending.properties).contains(&document) {
                     return plain(
@@ -458,10 +368,6 @@ pub(super) async fn upload_blob(
         Err(BlobCreateError::Service(error)) => service_error(error),
     }
 }
-
-/// Stores an upload's bytes into the member's pending blob document
-/// (`FR-BLOB-018`). Of two uploads into it at once, the second finds it
-/// stored and is answered as a replay.
 async fn fill_pending(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -485,7 +391,6 @@ async fn fill_pending(
                     document_id = %filled.id,
                     "Uploaded a pending blob"
                 );
-                // Open subscriptions see the stored state.
                 publish_document_access_change(state, filled.id);
                 upload_response(StatusCode::CREATED, &filled)
             }
@@ -501,9 +406,6 @@ async fn fill_pending(
         Err(error) => service_error(service_backend(error)),
     }
 }
-
-/// The blob document `id` names, when the principal can read it (`FR-BLOB-011`).
-/// Shared by `GET /api/blobs/{id}` and GraphQL `Mutation.addBlobReference`.
 async fn readable_blob_summary(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -539,9 +441,6 @@ async fn readable_blob_summary(
     }
     Ok(document)
 }
-
-/// `GET /api/blobs/{id}`: the bytes of a blob document the principal can
-/// read (`FR-BLOB-010`–`FR-BLOB-014`). Anything else looks missing.
 #[tracing::instrument(name = "http.download_blob", skip_all)]
 pub(super) async fn download_blob(
     State(state): State<Arc<AppState>>,
@@ -555,7 +454,6 @@ pub(super) async fn download_blob(
         Err(ServiceError::NotFound) => return not_found(),
         Err(error) => return service_error(error),
     };
-    // FR-BLOB-024: the bytes are on their way; the reader tries again.
     if is_pending(&document) {
         let mut response = plain(StatusCode::CONFLICT, "The file is still being uploaded");
         insert_header(&mut response, RETRY_AFTER, "5");
@@ -564,8 +462,6 @@ pub(super) async fn download_blob(
         return response;
     }
     let property = |key: &str| document.properties.get(key).and_then(Value::as_str);
-    // Only the upload writes `path`, but it is parsed before the store sees
-    // it all the same (DR-0042).
     let Some(key) = property("path").and_then(BlobKey::parse) else {
         tracing::error!("A blob document has no valid path");
         return not_found();
@@ -613,8 +509,6 @@ pub(super) async fn download_blob(
     insert_header(&mut response, CONTENT_DISPOSITION, &disposition);
     response
 }
-
-/// Outcome failure for [`add_blob_reference_for_principal`].
 pub(super) enum BlobReferenceError {
     Service(ServiceError),
     Conflict(String),
@@ -625,9 +519,6 @@ impl From<ServiceError> for BlobReferenceError {
         Self::Service(error)
     }
 }
-
-/// Referrer registration used by GraphQL `Mutation.addBlobReference`
-/// (`FR-BLOB-015`, `FR-BLOB-016`, `FR-BLOB-041`, `FR-GRAPHQL-057`).
 pub(super) async fn add_blob_reference_for_principal(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -649,7 +540,6 @@ pub(super) async fn add_blob_reference_for_principal(
         .await
         .map_err(service_backend)?;
     if !added {
-        // Someone else's request changed the blob since it was read.
         return match state
             .dependencies
             .document_repository
@@ -672,12 +562,9 @@ pub(super) async fn add_blob_reference_for_principal(
         referrer_id = %document,
         "Referenced blob"
     );
-    // Open subscriptions to the blob document re-evaluate who reads it.
     publish_document_access_change(state, blob.id);
     Ok(())
 }
-
-/// Why blob maintenance stopped.
 #[derive(Debug, thiserror::Error)]
 pub enum BlobMaintenanceError {
     #[error("Failed to maintain blob documents")]
@@ -685,20 +572,11 @@ pub enum BlobMaintenanceError {
     #[error("Failed to sweep the blob store")]
     Store(#[from] BlobStoreError),
 }
-
-/// What one run of [`maintain_blobs`] deleted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BlobMaintenance {
-    /// Blob documents none of whose referrers exists any more.
     pub documents: u64,
-    /// Stored bytes no blob document names, and abandoned partial uploads.
     pub files: u64,
 }
-
-/// The hourly maintenance of blobs, as of `now`: deletes the blob documents
-/// none of whose referrers exists any more (`FR-BLOB-031`), then the stored
-/// bytes no remaining blob document names (`FR-BLOB-030`). Both only once
-/// they are older than [`BLOB_GRACE_PERIOD`].
 #[tracing::instrument(name = "maintenance.blobs", skip_all)]
 pub async fn maintain_blobs(
     documents: &dyn DocumentRepository,
@@ -717,9 +595,6 @@ pub async fn maintain_blobs(
         + documents
             .purge_pending_blobs(DateTime::<Utc>::from(stale_pending))
             .await?;
-    // Read before the store is listed: bytes are stored before their
-    // document, so anything stored after this read is younger than the
-    // cutoff and stays.
     let keep = documents
         .blob_paths()
         .await?

@@ -26,17 +26,6 @@ import {
   tableCellValue,
 } from '@/lib/table/tableCells'
 
-/*
- * Requirements (DR-0060 stage 3): a table cell saved with a `url` value whose
- * `href` is new is stored without a preview at once; its preview is asked for
- * with the page's document id and stored on the plain `row` block only while
- * the cell still holds that `href`; saving the same `href` keeps the stored
- * preview and asks for nothing (FR-PROP-068). A link pasted into a cell keeps
- * its display and preview, and the page becomes a referrer of the preview's
- * image (FR-PROP-070). Keyboard & click interactions satisfy FR-TABLE-088,
- * FR-TABLE-092, FR-TABLE-093, FR-TABLE-098.
- */
-
 const server = vi.hoisted(() => ({
   requestLinkPreview: vi.fn(),
   addBlobReference: vi.fn(),
@@ -73,9 +62,7 @@ vi.mock('@/lib/utils/clipboard', async (importOriginal) => ({
 
 const { accessState } = await import('@/lib/app/core/access.svelte')
 const { blockTableConfig } = await import('./blockTables.svelte')
-const { linkPreviewKey, linkPreviewPending } = await import(
-  './linkPreviews'
-)
+const { linkPreviewKey, linkPreviewPending } = await import('./linkPreviews')
 const { pageDocumentState, refreshSnapshot } = await import(
   './pageDocument.svelte'
 )
@@ -185,10 +172,12 @@ describe('saving a link in a table cell', () => {
         },
       ],
     )
-    return { column, row, previewKey: linkPreviewKey(PAGE_ID, tableCellKey(row, column.id)) }
+    return {
+      column,
+      row,
+      previewKey: linkPreviewKey(PAGE_ID, tableCellKey(row, column.id)),
+    }
   }
-
-  // FR-PROP-068, FR-TABLE-100
   it('stores a new href at once and its preview on the page document when the server answers', async () => {
     const answer = deferred<LinkPreview | null>()
     server.requestLinkPreview.mockReturnValue(answer.promise)
@@ -211,8 +200,6 @@ describe('saving a link in a table cell', () => {
     await vi.waitFor(() => expect(cellStored(row, column)).toEqual(withPreview))
     expect(linkPreviewPending(previewKey)).toBe(false)
   })
-
-  // FR-PROP-068
   it('keeps the stored preview and asks for nothing when the href is the same', () => {
     const compact = {
       type: 'url',
@@ -229,8 +216,6 @@ describe('saving a link in a table cell', () => {
     expect(cellStored(row, column)).toEqual(preview)
     expect(server.requestLinkPreview).not.toHaveBeenCalled()
   })
-
-  // FR-PROP-068
   it('stores no preview once the cell holds another href', async () => {
     const answer = deferred<LinkPreview | null>()
     server.requestLinkPreview.mockReturnValue(answer.promise)
@@ -250,8 +235,6 @@ describe('saving a link in a table cell', () => {
     expect(cellStored(row, column)).toEqual(other)
     expect(sent.length).toBe(writesAfterOther)
   })
-
-  // FR-PROP-068, FR-LINK-004
   it('keeps the link without a preview when the server has none', async () => {
     server.requestLinkPreview.mockResolvedValue(null)
     const { column, row, previewKey } = linkTable()
@@ -260,11 +243,12 @@ describe('saving a link in a table cell', () => {
     saveTableCell(row, column, { type: 'url', value: { href: HREF } }, SECTION)
 
     await vi.waitFor(() => expect(linkPreviewPending(previewKey)).toBe(false))
-    expect(cellStored(row, column)).toEqual({ type: 'url', value: { href: HREF } })
+    expect(cellStored(row, column)).toEqual({
+      type: 'url',
+      value: { href: HREF },
+    })
     expect(sent.length).toBe(before + 1)
   })
-
-  // FR-PROP-070
   it('pastes a copied link with its preview and shares its image with the page document', async () => {
     server.addBlobReference.mockResolvedValue(undefined)
     const image = newDocumentId()
@@ -338,8 +322,6 @@ describe('the arrow keys, clicks, and shortcuts on a cell', () => {
     pageDocumentState.crdt = null
     pageDocumentState.socket = null
   })
-
-  // FR-TABLE-088
   it('goes up from the first row to the column header', () => {
     const { header, cell } = firstRow(true)
     cell.focus()
@@ -348,8 +330,6 @@ describe('the arrow keys, clicks, and shortcuts on a cell', () => {
     )
     expect(document.activeElement).toBe(header)
   })
-
-  // FR-TABLE-088, FR-TABLE-055
   it('leaves the block from the first row for a reader, whose header is no control', () => {
     accessState.pageCanWrite = false
     const { header, cell } = firstRow(true)
@@ -359,8 +339,6 @@ describe('the arrow keys, clicks, and shortcuts on a cell', () => {
     )
     expect(document.activeElement).not.toBe(header)
   })
-
-  // FR-TABLE-093
   it('forwards Ctrl+Z and Ctrl+Shift+Z on a focused table cell to page undo/redo', async () => {
     pageUndoTimeline.clear()
     const undo = vi.fn()
@@ -390,8 +368,6 @@ describe('the arrow keys, clicks, and shortcuts on a cell', () => {
     await vi.waitFor(() => expect(redo).toHaveBeenCalledTimes(1))
     pageUndoTimeline.clear()
   })
-
-  // FR-TABLE-092
   it('focuses on first click of a local table link and follows it on the second click', () => {
     const column: TableColumnConfig = {
       id: newColumnId(),
@@ -427,7 +403,8 @@ describe('the arrow keys, clicks, and shortcuts on a cell', () => {
     )
     cell.addEventListener(
       'click',
-      (event) => handleTableCellClickCapture(event, row, column, false, SECTION),
+      (event) =>
+        handleTableCellClickCapture(event, row, column, false, SECTION),
       true,
     )
     cell.addEventListener('click', (event) =>
@@ -437,8 +414,6 @@ describe('the arrow keys, clicks, and shortcuts on a cell', () => {
       handleTableCellKeydown(event, row, column, SECTION),
     )
     document.body.append(cell)
-
-    // 1st click on the link: focuses the cell without following the link.
     link.dispatchEvent(
       new PointerEvent('pointerdown', {
         bubbles: true,
@@ -452,8 +427,6 @@ describe('the arrow keys, clicks, and shortcuts on a cell', () => {
     expect(document.activeElement).toBe(cell)
     expect(followed).not.toHaveBeenCalled()
     expect(tableCellsState.tableCellEdit).toBeNull()
-
-    // 2nd click on the link while focused: follows the link, does not edit.
     link.dispatchEvent(
       new PointerEvent('pointerdown', {
         bubbles: true,
@@ -466,8 +439,6 @@ describe('the arrow keys, clicks, and shortcuts on a cell', () => {
     )
     expect(followed).toHaveBeenCalledTimes(1)
     expect(tableCellsState.tableCellEdit).toBeNull()
-
-    // Pressing F2 on the focused cell opens inline editing.
     cell.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'F2', cancelable: true }),
     )
@@ -478,8 +449,6 @@ describe('the arrow keys, clicks, and shortcuts on a cell', () => {
     })
     tableCellsState.tableCellEdit = null
   })
-
-  // FR-TABLE-098
   it('advances out of a list cell editor in one Tab or Shift+Tab press', () => {
     const colA: TableColumnConfig = {
       id: newColumnId(),

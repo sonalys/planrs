@@ -1,12 +1,3 @@
-//! Single sign-on against a fake identity provider (`FR-OIDC` in
-//! `oidc.spec.md`).
-//!
-//! The provider is a real HTTP server on a local port. It publishes discovery
-//! metadata and a JWKS, checks the client secret and the PKCE verifier, and
-//! signs RS256 ID tokens, so discovery, the code exchange, the signature and
-//! claim checks, and userinfo all run as they do in production. The keys in
-//! `testdata/` are throwaway test keys.
-
 use super::events::{AccessEvent, access_subject_key, subscribe_access_events};
 use super::router::{AppState, Dependencies, app_with_state};
 use crate::{
@@ -60,8 +51,6 @@ const CLIENT_SECRET: &str = "test-secret";
 const REDIRECT_URL: &str = "https://planrs.test/api/auth/oidc/callback";
 const KEY_A: &str = include_str!("testdata/oidc-test-key-a.pem");
 const KEY_B: &str = include_str!("testdata/oidc-test-key-b.pem");
-
-/// Any claim, so a test can put groups, names, and pictures in a token.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct TestClaims {
     #[serde(flatten)]
@@ -80,29 +69,19 @@ type TestIdToken = IdToken<
 fn signing_key(pem: &str, kid: &str) -> CoreRsaPrivateSigningKey {
     CoreRsaPrivateSigningKey::from_pem(pem, Some(JsonWebKeyId::new(kid.to_string()))).unwrap()
 }
-
-/// A change to an approved grant, to break one check at a time.
 type Adjustment = Box<dyn FnOnce(&mut Grant)>;
-
-/// What one authorization code will be redeemed for.
 #[derive(Clone)]
 struct Grant {
-    /// Claims besides `iss`, `aud`, `exp`, `iat`, and `nonce`, which may also
-    /// be given here to override them.
     claims: Value,
     nonce: String,
     challenge: String,
-    /// Sign with this key instead of the published one.
     key: Option<(&'static str, &'static str)>,
-    /// The userinfo answer; `None` answers with the token's `sub` only.
     userinfo: Option<(StatusCode, Value)>,
-    /// Compute `at_hash` over this token instead of the one returned.
     at_hash_for: Option<String>,
 }
 
 struct ProviderState {
     issuer: String,
-    /// The PEM and key id the JWKS publishes and tokens are signed with.
     published: Mutex<(&'static str, &'static str)>,
     grants: Mutex<HashMap<String, Grant>>,
     userinfo: Mutex<HashMap<String, (StatusCode, Value)>>,
@@ -235,8 +214,6 @@ async fn userinfo(State(provider): State<Arc<ProviderState>>, headers: HeaderMap
         None => StatusCode::UNAUTHORIZED.into_response(),
     }
 }
-
-/// The outcome of a callback, as the browser sees it.
 struct Outcome {
     status: StatusCode,
     location: String,
@@ -262,16 +239,12 @@ impl Outcome {
                 .collect(),
         }
     }
-
-    /// The `name=value` of a cookie the response sets, if it sets it.
     fn cookie(&self, name: &str) -> Option<String> {
         self.cookies
             .iter()
             .find(|cookie| cookie.starts_with(&format!("{name}=")))
             .map(|cookie| cookie.split(';').next().unwrap().to_string())
     }
-
-    /// The live session cookie, when the sign-in opened one.
     fn session(&self) -> Option<String> {
         self.cookie("session").filter(|cookie| cookie != "session=")
     }
@@ -288,8 +261,6 @@ impl Outcome {
         assert_eq!(self.error().as_deref(), Some(code), "{}", self.location);
         assert_eq!(self.session(), None);
     }
-
-    /// A refusal of the browser's own attempt also ends it (FR-OIDC-016).
     fn assert_refused_and_cleared(&self, code: &str) {
         self.assert_refused(code);
         assert_eq!(
@@ -306,8 +277,6 @@ impl Outcome {
         self.session().expect("a session cookie")
     }
 }
-
-/// A started sign-in: what the browser holds after the login redirect.
 struct Started {
     authorize: Url,
     pending_cookie: String,
@@ -340,8 +309,6 @@ impl Drop for Harness {
 }
 
 impl Harness {
-    /// A planrs server with single sign-on configured by `settings` on top of
-    /// the provider, the client, and the redirect URL.
     async fn start(settings: &[(&str, &str)]) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let issuer = format!("http://{}", listener.local_addr().unwrap());
@@ -420,9 +387,6 @@ impl Harness {
     fn app(&self) -> Router {
         app_with_state(self.state.clone())
     }
-
-    /// Setup as the setup screen does it: the `root` administrator with a
-    /// password, and the `admin` group grants.
     async fn finish_setup(&self) -> User {
         crate::services::seed::grant_admin_access(self.access.as_ref())
             .await
@@ -461,8 +425,6 @@ impl Harness {
     async fn json(response: Response) -> Value {
         serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
     }
-
-    /// `GET /api/auth/oidc/login`, as the sign-in screen's button does.
     async fn start_sign_in(&self, return_route: Option<&str>) -> Started {
         let uri = match return_route {
             Some(route) => format!("/api/auth/oidc/login?return={}", url_encode(route)),
@@ -481,8 +443,6 @@ impl Harness {
             pending_cookie: outcome.cookie("planrs_oidc").expect("a pending sign-in"),
         }
     }
-
-    /// The provider approves the sign-in with `claims`, adjusted by `grant`.
     fn approve(&self, started: &Started, claims: Value, grant: impl FnOnce(&mut Grant)) -> String {
         let code = format!("code-{}", self.next_code.fetch_add(1, Ordering::SeqCst));
         let mut approved = Grant {
@@ -508,8 +468,6 @@ impl Harness {
             .await;
         Outcome::from_response(&response)
     }
-
-    /// The whole round trip for one person.
     async fn sign_in_with(&self, claims: Value, grant: impl FnOnce(&mut Grant)) -> Outcome {
         let started = self.start_sign_in(Some("#/page/start")).await;
         let code = self.approve(&started, claims, grant);
@@ -558,8 +516,6 @@ fn url_encode(value: &str) -> String {
 fn person(sub: &str, username: &str) -> Value {
     json!({ "sub": sub, "preferred_username": username })
 }
-
-/// Records every log line as JSON, to read audit events back.
 struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
 
 impl CapturedLogs {
@@ -600,8 +556,6 @@ impl CapturedLogs {
             .any(|fields| fields["event"] == event && fields[field] == value)
     }
 }
-
-// FR-OIDC-001
 #[tokio::test]
 async fn without_a_provider_the_endpoints_are_missing_and_password_sign_in_is_offered() {
     let harness = Harness::start(&[]).await;
@@ -656,8 +610,6 @@ fn clone_dependencies(harness: &Harness) -> Dependencies {
         pool_demand: dependencies.pool_demand.clone(),
     }
 }
-
-// FR-OIDC-004, FR-OIDC-060
 #[tokio::test]
 async fn the_methods_name_the_provider_and_nothing_else() {
     let harness = Harness::start(&[
@@ -678,8 +630,6 @@ async fn the_methods_name_the_provider_and_nothing_else() {
         json!({ "password": false, "oidc": { "name": "SSO", "auto_redirect": false } })
     );
 }
-
-// FR-OIDC-010, FR-OIDC-011
 #[tokio::test]
 async fn login_sends_the_browser_to_the_provider_with_pkce_state_and_nonce() {
     let harness = Harness::start(&[("PLANRS_OIDC_SCOPES", "profile email groups")]).await;
@@ -720,8 +670,6 @@ async fn login_sends_the_browser_to_the_provider_with_pkce_state_and_nonce() {
     ] {
         assert!(cookie.contains(attribute), "{cookie} lacks {attribute}");
     }
-
-    // The return route survives the round trip; anything else becomes `#/`.
     let outcome = harness.sign_in_with(person("ada-1", "ada"), |_| {}).await;
     outcome.assert_refused("not_allowed");
     assert_eq!(outcome.location, "/?sso_error=not_allowed#/page/start");
@@ -737,9 +685,6 @@ async fn login_sends_the_browser_to_the_provider_with_pkce_state_and_nonce() {
         .await;
     assert_eq!(outcome.location, "/?sso_error=not_allowed#/");
 }
-
-// FR-OIDC-015, FR-OIDC-018, FR-OIDC-021, FR-OIDC-024, FR-OIDC-033,
-// FR-OIDC-050, FR-OIDC-052
 #[tokio::test]
 async fn a_new_identity_gets_a_member_account_when_new_users_are_allowed() {
     let harness = Harness::start(&[("PLANRS_OIDC_ALLOW_NEW_USERS", "true")]).await;
@@ -772,7 +717,6 @@ async fn a_new_identity_gets_a_member_account_when_new_users_are_allowed() {
         ada.profile.avatar_url.as_deref(),
         Some("https://id.example.com/ada.png")
     );
-    // Like every new member, Ada can read the workspace tree.
     assert_eq!(
         harness
             .access
@@ -799,8 +743,6 @@ async fn a_new_identity_gets_a_member_account_when_new_users_are_allowed() {
             "avatarUrl": "https://id.example.com/ada.png",
         })
     );
-
-    // FR-OIDC-024: no password opens the account.
     for password in ["", "root-password", ada.password_hash.as_str()] {
         let response = harness
             .post_json(
@@ -815,8 +757,6 @@ async fn a_new_identity_gets_a_member_account_when_new_users_are_allowed() {
     assert!(logs.has("auth.login_succeeded", "method", "oidc"));
     assert!(logs.has("user.created", "reason", "oidc"));
 }
-
-// FR-OIDC-020, FR-OIDC-050, FR-OIDC-052
 #[tokio::test]
 async fn a_linked_identity_returns_to_its_account_and_the_provider_keeps_the_profile() {
     let harness = Harness::start(&[("PLANRS_OIDC_ALLOW_NEW_USERS", "true")]).await;
@@ -831,8 +771,6 @@ async fn a_linked_identity_returns_to_its_account_and_the_provider_keeps_the_pro
         .await
         .assert_signed_in();
     let ada = harness.user("ada").await.unwrap();
-
-    // Renamed in planrs, and at the provider: the identity still finds her.
     harness
         .users
         .update_user(&crate::ports::repository::UserSummary {
@@ -853,13 +791,10 @@ async fn a_linked_identity_returns_to_its_account_and_the_provider_keeps_the_pro
     let me = harness.me(&session).await;
     assert_eq!(me["id"], ada.id.to_string());
     assert_eq!(me["username"], "countess");
-    // The provider's latest word, and no picture any more.
     assert_eq!(me["firstName"], "Augusta");
     assert_eq!(me["lastName"], "King");
     assert_eq!(me["avatarUrl"], Value::Null);
     assert_eq!(harness.users.list_users().await.unwrap().len(), 2);
-
-    // The directory and the administrator's list carry the profile too.
     let root_session = {
         let response = harness
             .post_json(
@@ -900,8 +835,6 @@ async fn a_linked_identity_returns_to_its_account_and_the_provider_keeps_the_pro
     assert_eq!(root_entry["lastName"], Value::Null);
     assert_eq!(root_entry["avatarUrl"], Value::Null);
 }
-
-// FR-OIDC-022
 #[tokio::test]
 async fn a_new_identity_is_refused_unless_new_users_are_allowed() {
     let harness = Harness::start(&[]).await;
@@ -914,8 +847,6 @@ async fn a_new_identity_is_refused_unless_new_users_are_allowed() {
     assert!(harness.user("ada").await.is_none());
     assert!(logs.has("auth.login_failed", "reason", "not_allowed"));
 }
-
-// FR-OIDC-023
 #[tokio::test]
 async fn an_existing_username_is_linked_only_when_the_operator_opts_in() {
     let refusing = Harness::start(&[("PLANRS_OIDC_ALLOW_NEW_USERS", "true")]).await;
@@ -935,12 +866,10 @@ async fn an_existing_username_is_linked_only_when_the_operator_opts_in() {
         .assert_signed_in();
     assert_eq!(linking.me(&session).await["id"], root_two.id.to_string());
     assert!(logs.has("user.identity_linked", "username", "root"));
-    // A second identity from the same provider cannot take the account too.
     linking
         .sign_in(person("impostor", "root"))
         .await
         .assert_refused("username_taken");
-    // The first one keeps working, also under a new username.
     let session = linking
         .sign_in(person("root-at-idp", "someone-else"))
         .await
@@ -948,8 +877,6 @@ async fn an_existing_username_is_linked_only_when_the_operator_opts_in() {
     assert_eq!(linking.me(&session).await["id"], root_two.id.to_string());
     drop(root);
 }
-
-// FR-OIDC-025
 #[tokio::test]
 async fn a_deleted_account_leaves_its_identity_free() {
     let harness = Harness::start(&[("PLANRS_OIDC_ALLOW_NEW_USERS", "true")]).await;
@@ -975,8 +902,6 @@ async fn a_deleted_account_leaves_its_identity_free() {
     assert_ne!(second.id, first.id);
     assert_eq!(harness.me(&session).await["id"], second.id.to_string());
 }
-
-// FR-OIDC-012, FR-OIDC-016
 #[tokio::test]
 async fn a_callback_without_its_pending_sign_in_never_reaches_the_provider() {
     let harness = Harness::start(&[("PLANRS_OIDC_ALLOW_NEW_USERS", "true")]).await;
@@ -984,14 +909,11 @@ async fn a_callback_without_its_pending_sign_in_never_reaches_the_provider() {
     let started = harness.start_sign_in(Some("#/page/x")).await;
     let code = harness.approve(&started, person("ada-1", "ada"), |_| {});
     let state = started.param("state");
-
-    // No cookie: the browser did not start this sign-in.
     let outcome = harness
         .callback(&format!("code={code}&state={state}"), None)
         .await;
     outcome.assert_refused("expired");
     assert_eq!(outcome.location, "/?sso_error=expired#/");
-    // Another sign-in's state.
     harness
         .callback(
             &format!("code={code}&state=forged"),
@@ -1003,7 +925,6 @@ async fn a_callback_without_its_pending_sign_in_never_reaches_the_provider() {
         .callback(&format!("code={code}"), Some(&started.pending_cookie))
         .await
         .assert_refused("expired");
-    // A pending sign-in older than ten minutes.
     let expired_cookie = {
         let value = started.pending_cookie.trim_start_matches("planrs_oidc=");
         let mut pending: Value =
@@ -1019,8 +940,6 @@ async fn a_callback_without_its_pending_sign_in_never_reaches_the_provider() {
         .await
         .assert_refused_and_cleared("expired");
     assert_eq!(harness.provider.token_requests.load(Ordering::SeqCst), 0);
-
-    // The genuine callback still works.
     harness
         .callback(
             &format!("code={code}&state={state}"),
@@ -1029,8 +948,6 @@ async fn a_callback_without_its_pending_sign_in_never_reaches_the_provider() {
         .await
         .assert_signed_in();
 }
-
-// FR-OIDC-016
 #[tokio::test]
 async fn provider_errors_come_back_as_codes() {
     let harness = Harness::start(&[]).await;
@@ -1052,7 +969,6 @@ async fn provider_errors_come_back_as_codes() {
         )
         .await
         .assert_refused("provider");
-    // A code the provider does not know.
     harness
         .callback(
             &format!("code=unknown&state={state}"),
@@ -1061,8 +977,6 @@ async fn provider_errors_come_back_as_codes() {
         .await
         .assert_refused("provider");
 }
-
-// FR-OIDC-013
 #[tokio::test]
 async fn an_id_token_that_does_not_verify_opens_no_session() {
     let harness = Harness::start(&[("PLANRS_OIDC_ALLOW_NEW_USERS", "true")]).await;
@@ -1108,8 +1022,6 @@ async fn an_id_token_that_does_not_verify_opens_no_session() {
     }
     assert!(harness.user("mallory").await.is_none());
 }
-
-// FR-OIDC-013, FR-OIDC-003
 #[tokio::test]
 async fn a_rotated_signing_key_is_picked_up_by_rediscovery() {
     let harness = Harness::start(&[("PLANRS_OIDC_ALLOW_NEW_USERS", "true")]).await;
@@ -1129,8 +1041,6 @@ async fn a_rotated_signing_key_is_picked_up_by_rediscovery() {
         discoveries + 1
     );
 }
-
-// FR-OIDC-003
 #[tokio::test]
 async fn an_unreachable_provider_fails_the_attempt_and_the_next_one_retries() {
     let harness = Harness::start(&[("PLANRS_OIDC_ALLOW_NEW_USERS", "true")]).await;
@@ -1155,8 +1065,6 @@ async fn an_unreachable_provider_fails_the_attempt_and_the_next_one_retries() {
         .await
         .assert_signed_in();
 }
-
-// FR-OIDC-014, FR-OIDC-030
 #[tokio::test]
 async fn userinfo_fills_missing_claims_and_must_be_about_the_same_person() {
     let harness = Harness::start(&[
@@ -1165,8 +1073,6 @@ async fn userinfo_fills_missing_claims_and_must_be_about_the_same_person() {
     ])
     .await;
     harness.finish_setup().await;
-
-    // The ID token has no groups or names; userinfo does.
     harness
         .sign_in_with(
             json!({ "sub": "ada-1", "preferred_username": "ada" }),
@@ -1187,8 +1093,6 @@ async fn userinfo_fills_missing_claims_and_must_be_about_the_same_person() {
     let ada = harness.user("ada").await.unwrap();
     assert_eq!(ada.groups, ["engineering"]);
     assert_eq!(ada.profile.first_name.as_deref(), Some("Ada"));
-
-    // A failing userinfo request must not sign in with fewer groups.
     harness
         .sign_in_with(
             json!({ "sub": "ada-1", "preferred_username": "ada" }),
@@ -1209,8 +1113,6 @@ async fn userinfo_fills_missing_claims_and_must_be_about_the_same_person() {
         .await
         .assert_refused("provider");
     assert_eq!(harness.user("ada").await.unwrap().groups, ["engineering"]);
-
-    // Without a userinfo endpoint the ID token is all there is.
     harness
         .provider
         .publish_userinfo
@@ -1226,9 +1128,6 @@ async fn userinfo_fills_missing_claims_and_must_be_about_the_same_person() {
         .await
         .assert_signed_in();
 }
-
-// FR-OIDC-030, FR-OIDC-031, FR-OIDC-032, FR-OIDC-033, FR-OIDC-034,
-// FR-OIDC-036
 #[tokio::test]
 async fn groups_sync_all_resolved_groups_and_create_missing_custom_groups() {
     let harness = Harness::start(&[
@@ -1239,9 +1138,6 @@ async fn groups_sync_all_resolved_groups_and_create_missing_custom_groups() {
     .await;
     harness.finish_setup().await;
     let (logs, _guard) = CapturedLogs::start();
-
-    // Unmapped valid names become workspace groups; `Ops Team` is invalid and
-    // `Everyone` is ignored via the map. Both `engineering` and `design` apply.
     harness
         .sign_in(json!({
             "sub": "ada-1",
@@ -1257,9 +1153,6 @@ async fn groups_sync_all_resolved_groups_and_create_missing_custom_groups() {
     assert!(groups.contains(&"design".to_string()));
     assert!(logs.has("group.created", "group", "engineering"));
     assert!(logs.has("group.created", "group", "design"));
-
-    // Adding an explicitly mapped `admin` group preserves her other groups too,
-    // and revokes open connections so they reconnect with the new group set.
     let mut revoked =
         subscribe_access_events(&harness.state, access_subject_key(&SubjectId::user(ada.id)));
     harness
@@ -1279,8 +1172,6 @@ async fn groups_sync_all_resolved_groups_and_create_missing_custom_groups() {
         Ok(AccessEvent::Revoked { keep_session: None })
     ));
     assert!(logs.has("user.updated", "reason", "oidc_group_sync"));
-
-    // Unmapped `admin` / `Admin` never grants built-in `admin` (FR-OIDC-031).
     harness
         .sign_in(json!({
             "sub": "ada-1",
@@ -1290,14 +1181,11 @@ async fn groups_sync_all_resolved_groups_and_create_missing_custom_groups() {
         .await
         .assert_signed_in();
     assert_eq!(harness.user("ada").await.unwrap().groups, ["engineering"]);
-
-    // No usable group: falls back to the default group (`member`).
     harness
         .sign_in(json!({ "sub": "ada-1", "preferred_username": "ada", "groups": [] }))
         .await
         .assert_signed_in();
     assert_eq!(harness.user("ada").await.unwrap().groups, ["member"]);
-    // The same group set again changes nothing and ends no connection.
     let mut quiet =
         subscribe_access_events(&harness.state, access_subject_key(&SubjectId::user(ada.id)));
     harness
@@ -1306,8 +1194,6 @@ async fn groups_sync_all_resolved_groups_and_create_missing_custom_groups() {
         .assert_signed_in();
     assert!(quiet.try_recv().is_err());
 }
-
-// FR-OIDC-035
 #[tokio::test]
 async fn group_sync_never_removes_the_last_administrator() {
     let harness = Harness::start(&[
@@ -1325,8 +1211,6 @@ async fn group_sync_never_removes_the_last_administrator() {
     assert_eq!(harness.user("root").await.unwrap().groups, ["admin"]);
     assert!(logs.has("user.group_sync_skipped", "reason", "last_administrator"));
 }
-
-// FR-OIDC-037
 #[tokio::test]
 async fn without_group_sync_groups_are_left_alone() {
     let harness = Harness::start(&[
@@ -1340,7 +1224,6 @@ async fn without_group_sync_groups_are_left_alone() {
         .await
         .assert_signed_in();
     let ada = harness.user("ada").await.unwrap();
-    // A new account gets the default group, created when missing.
     assert_eq!(ada.groups, ["guest"]);
     assert!(harness.groups().await.contains(&"guest".to_string()));
     harness
@@ -1357,8 +1240,6 @@ async fn without_group_sync_groups_are_left_alone() {
         .assert_signed_in();
     assert_eq!(harness.user("ada").await.unwrap().groups, ["member"]);
 }
-
-// FR-OIDC-017
 #[tokio::test]
 async fn single_sign_on_waits_for_setup_while_passwords_are_on() {
     let harness = Harness::start(&[("PLANRS_OIDC_ALLOW_NEW_USERS", "true")]).await;
@@ -1368,8 +1249,6 @@ async fn single_sign_on_waits_for_setup_while_passwords_are_on() {
     Outcome::from_response(&response).assert_refused("setup_required");
     assert!(harness.users.list_users().await.unwrap().is_empty());
 }
-
-// FR-OIDC-060, FR-OIDC-061
 #[tokio::test]
 async fn with_password_sign_in_disabled_no_password_is_accepted() {
     let harness = Harness::start(&[("PLANRS_OIDC_DISABLE_PASSWORD_LOGIN", "true")]).await;
@@ -1423,12 +1302,9 @@ async fn with_password_sign_in_disabled_no_password_is_accepted() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert!(harness.user("joiner").await.is_none());
 }
-
-// FR-OIDC-062
 #[tokio::test]
 async fn with_password_sign_in_disabled_the_first_sign_in_sets_up_the_workspace() {
     let harness = Harness::start(&[("PLANRS_OIDC_DISABLE_PASSWORD_LOGIN", "true")]).await;
-    // Two people start at the same time; neither is allowed in as a new user.
     let first = harness.start_sign_in(None).await;
     let second = harness.start_sign_in(None).await;
     let first_code = harness.approve(
@@ -1459,7 +1335,6 @@ async fn with_password_sign_in_disabled_the_first_sign_in_sets_up_the_workspace(
     assert_eq!(users.len(), 1);
     assert_eq!(users[0].groups, ["admin"]);
     assert!(harness.onboarding.is_onboarding_complete().await.unwrap());
-    // The starting administrator grants exist (FR-WORKSPACE-003).
     assert_eq!(
         harness
             .access
@@ -1473,7 +1348,6 @@ async fn with_password_sign_in_disabled_the_first_sign_in_sets_up_the_workspace(
             .as_deref(),
         Some("admin")
     );
-    // The administrator comes back through the same identity.
     let winner = users[0].username.clone();
     let sub = if winner == "ada" { "ada-1" } else { "bob-1" };
     let session = harness
@@ -1495,8 +1369,6 @@ fn pending_with(cookie: &str, change: impl FnOnce(&mut Value)) -> String {
         URL_SAFE_NO_PAD.encode(pending.to_string())
     )
 }
-
-// FR-OIDC-011
 #[tokio::test]
 async fn the_return_route_is_checked_again_when_it_comes_back() {
     let harness = Harness::start(&[("PLANRS_OIDC_ALLOW_NEW_USERS", "true")]).await;
@@ -1520,14 +1392,10 @@ async fn the_return_route_is_checked_again_when_it_comes_back() {
         outcome.assert_signed_in();
         assert_eq!(outcome.location, expected, "{tampered:?}");
     }
-    // A route too long to keep in the cookie is dropped rather than the
-    // cookie itself.
     let long = format!("#/{}", "\"".repeat(1500));
     let started = harness.start_sign_in(Some(&long)).await;
     assert!(started.pending_cookie.len() < 4000);
 }
-
-// FR-OIDC-012, FR-OIDC-016
 #[tokio::test]
 async fn a_forged_callback_neither_cancels_nor_clears_an_attempt() {
     let harness = Harness::start(&[("PLANRS_OIDC_ALLOW_NEW_USERS", "true")]).await;
@@ -1550,8 +1418,6 @@ async fn a_forged_callback_neither_cancels_nor_clears_an_attempt() {
         .await
         .assert_signed_in();
 }
-
-// FR-OIDC-021, FR-OIDC-023
 #[tokio::test]
 async fn only_an_exact_username_links_and_adjusted_names_get_a_suffix() {
     let harness = Harness::start(&[
@@ -1562,8 +1428,6 @@ async fn only_an_exact_username_links_and_adjusted_names_get_a_suffix() {
     harness.finish_setup().await;
     let existing = User::new("ada_l".to_string(), "x".to_string());
     harness.users.create_user(&existing).await.unwrap();
-
-    // `ada.l` had to change to fit: it is someone else, with a suffix.
     let session = harness
         .sign_in(person("dotted", "ada.l"))
         .await
@@ -1572,15 +1436,11 @@ async fn only_an_exact_username_links_and_adjusted_names_get_a_suffix() {
     assert_ne!(me["id"], existing.id.to_string());
     let suffixed = me["username"].as_str().unwrap().to_string();
     assert!(suffixed.starts_with("ada_l-") && suffixed.len() == "ada_l-".len() + 6);
-
-    // The exact name links to the existing account.
     let session = harness
         .sign_in(person("exact", "ada_l"))
         .await
         .assert_signed_in();
     assert_eq!(harness.me(&session).await["id"], existing.id.to_string());
-
-    // A name from the `email` fallback never links either.
     let bob = User::new("bob".to_string(), "x".to_string());
     harness.users.create_user(&bob).await.unwrap();
     let session = harness
@@ -1589,8 +1449,6 @@ async fn only_an_exact_username_links_and_adjusted_names_get_a_suffix() {
         .assert_signed_in();
     assert_ne!(harness.me(&session).await["id"], bob.id.to_string());
 }
-
-// FR-OIDC-031
 #[tokio::test]
 async fn a_provider_group_named_admin_grants_nothing_without_an_explicit_map() {
     let harness = Harness::start(&[
@@ -1605,8 +1463,6 @@ async fn a_provider_group_named_admin_grants_nothing_without_an_explicit_map() {
         .assert_signed_in();
     assert_eq!(harness.user("eve").await.unwrap().groups, ["member"]);
 }
-
-// FR-OIDC-030, FR-OIDC-031, FR-OIDC-032, FR-OIDC-034, FR-OIDC-036, FR-MEMBER-013
 #[tokio::test]
 async fn synced_groups_drive_rebac_admin_and_multi_group_document_access() {
     let harness = Harness::start(&[
@@ -1709,11 +1565,6 @@ async fn synced_groups_drive_rebac_admin_and_multi_group_document_access() {
             && !body["data"]["updateDocumentProperties"].is_null();
         (ok, body)
     };
-
-    // Multi-group non-admin sign-in inherits folder `editor` (read+write) from
-    // `engineering` and folder + direct `viewer` (read-only) from `design`,
-    // without workspace-folder write or REST admin access (new accounts receive
-    // workspace-folder viewer via `FR-OIDC-021`).
     let session = harness
         .sign_in(json!({
             "sub": "ada-1",
@@ -1745,10 +1596,6 @@ async fn synced_groups_drive_rebac_admin_and_multi_group_document_access() {
             && body["errors"].as_array().is_none_or(Vec::is_empty)
     };
     assert!(!can_admin(&session).await);
-
-    // Explicit admin map plus Engineering grants workspace administration
-    // (including workspace-folder write) and retains engineering access while
-    // dropping direct design-group access.
     let session = harness
         .sign_in(json!({
             "sub": "ada-1",
@@ -1768,9 +1615,6 @@ async fn synced_groups_drive_rebac_admin_and_multi_group_document_access() {
     assert!(can_read(&session, eng_doc).await);
     assert!(can_write(&session, eng_doc).await.0);
     assert!(!can_read(&session, direct_design_doc).await);
-
-    // Removing `Admins` and `Engineering` revokes admin and folder-editor
-    // access while restoring `design` read-only access (root remains admin).
     let session = harness
         .sign_in(json!({
             "sub": "ada-1",
@@ -1787,8 +1631,6 @@ async fn synced_groups_drive_rebac_admin_and_multi_group_document_access() {
     assert!(!can_write(&session, design_doc).await.0);
     assert!(can_read(&session, direct_design_doc).await);
 }
-
-// FR-OIDC-035, FR-OIDC-038, FR-OIDC-062
 #[tokio::test]
 async fn initial_sso_admin_syncs_claim_groups_while_keeping_admin() {
     let harness = Harness::start(&[
@@ -1825,9 +1667,6 @@ async fn initial_sso_admin_syncs_claim_groups_while_keeping_admin() {
     .await;
     assert!(admin_check["data"]["invitations"].is_array());
     assert!(admin_check["errors"].as_array().is_none_or(Vec::is_empty));
-
-    // Follow-up sign-in without `Admins` would leave no administrator, so
-    // `FR-OIDC-035` keeps the existing groups unchanged and still signs in.
     let session = harness
         .sign_in(json!({
             "sub": "ada-1",
@@ -1840,9 +1679,6 @@ async fn initial_sso_admin_syncs_claim_groups_while_keeping_admin() {
         harness.me(&session).await["groups"],
         json!(["admin", "design", "engineering"])
     );
-
-    // With an empty groups claim, the initial administrator gets only `admin`
-    // (never injecting `PLANRS_OIDC_DEFAULT_GROUP`).
     let empty_claim = Harness::start(&[
         ("PLANRS_OIDC_DISABLE_PASSWORD_LOGIN", "true"),
         ("PLANRS_OIDC_GROUP_SYNC", "true"),
@@ -1859,9 +1695,6 @@ async fn initial_sso_admin_syncs_claim_groups_while_keeping_admin() {
         .assert_signed_in();
     assert_eq!(empty_claim.me(&session).await["groups"], json!(["admin"]));
     assert!(!empty_claim.groups().await.contains(&"guest".to_string()));
-
-    // With group sync disabled, initial SSO setup keeps only `admin` and does
-    // not create custom groups from provider claims.
     let sync_off = Harness::start(&[
         ("PLANRS_OIDC_DISABLE_PASSWORD_LOGIN", "true"),
         ("PLANRS_OIDC_GROUP_SYNC", "false"),
@@ -1878,8 +1711,6 @@ async fn initial_sso_admin_syncs_claim_groups_while_keeping_admin() {
     assert_eq!(sync_off.me(&session).await["groups"], json!(["admin"]));
     assert!(!sync_off.groups().await.contains(&"engineering".to_string()));
 }
-
-// FR-OIDC-038, FR-OIDC-062
 #[tokio::test]
 async fn concurrent_initial_sso_setup_does_not_create_groups_for_unauthorized_loser() {
     let harness = Harness::start(&[
@@ -1925,8 +1756,6 @@ async fn concurrent_initial_sso_setup_does_not_create_groups_for_unauthorized_lo
     assert!(groups.contains(&expected_group.to_string()));
     assert!(!groups.contains(&loser_group.to_string()));
 }
-
-// FR-OIDC-030, FR-OIDC-036
 #[tokio::test]
 async fn group_sync_skips_redundant_writes_for_hyphenated_and_underscored_groups() {
     let harness = Harness::start(&[
@@ -1960,8 +1789,6 @@ async fn group_sync_skips_redundant_writes_for_hyphenated_and_underscored_groups
     assert!(quiet.try_recv().is_err());
     assert!(!logs.has("user.updated", "reason", "oidc_group_sync"));
 }
-
-// FR-OIDC-020
 #[tokio::test]
 async fn the_same_first_sign_in_from_two_tabs_makes_one_account() {
     let harness = Harness::start(&[("PLANRS_OIDC_ALLOW_NEW_USERS", "true")]).await;
@@ -1981,8 +1808,6 @@ async fn the_same_first_sign_in_from_two_tabs_makes_one_account() {
     assert_eq!(harness.me(&one).await["id"], harness.me(&two).await["id"]);
     assert_eq!(harness.users.list_users().await.unwrap().len(), 2);
 }
-
-// FR-OIDC-061
 #[tokio::test]
 async fn with_password_sign_in_disabled_no_invitation_is_created() {
     let harness = Harness::start(&[("PLANRS_OIDC_DISABLE_PASSWORD_LOGIN", "true")]).await;

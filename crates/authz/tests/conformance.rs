@@ -1,9 +1,3 @@
-//! Conformance suite against the in-memory store and the gluesql store, plus
-//! a bidirectional `list_objects` / `list_subjects` ↔ `check` parity sweep
-//! across all fixtures.
-//!
-//! The same fixtures and assertions are also run against PostgreSQL in
-//! `conformance_postgres.rs`.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -150,10 +144,6 @@ fn stage_object_ids_of_type(
     }
     out
 }
-
-/// Melange v0.9.2-style bidirectional `list_objects` / `list_subjects` ↔ `check`
-/// parity sweep across every conformance fixture, plus page-size 1 & 2 cursor
-/// pagination verification.
 #[test]
 fn conformance_bidirectional_list_check_parity() {
     let mut failures = Vec::new();
@@ -166,8 +156,6 @@ fn conformance_bidirectional_list_check_parity() {
             let tuples = stage.relationship_tuples();
             let store = common::memory_factory(&tuples).unwrap();
             let engine = common::build_engine(stage, store);
-
-            // 1. listObjects ↔ check + pagination (page sizes 1 and 2)
             for assertion in &stage.list_objects_assertions {
                 if assertion.error_code.is_some() {
                     continue;
@@ -187,16 +175,12 @@ fn conformance_bidirectional_list_check_parity() {
                     )
                     .unwrap();
                 list_object_checks += 1;
-
-                // Strictly sorted & deduplicated
                 if !listed.windows(2).all(|w| w[0] < w[1]) {
                     failures.push(format!(
                         "{} / {} / stage {}: list_objects not strictly sorted: {:?}",
                         fixture.file_name, fixture.case.name, stage_index, listed
                     ));
                 }
-
-                // Paging with limit=1 and limit=2 reproduces exact list
                 for page_size in [1, 2] {
                     let paged = collect_all_object_pages(
                         &engine,
@@ -216,7 +200,6 @@ fn conformance_bidirectional_list_check_parity() {
                 }
 
                 let listed_set: BTreeSet<&str> = listed.iter().map(String::as_str).collect();
-                // Soundness: every listed object passes check
                 for id in &listed {
                     let object = Object::new(&assertion.request.object_type, id);
                     let allowed = engine
@@ -233,7 +216,6 @@ fn conformance_bidirectional_list_check_parity() {
                         ));
                     }
                 }
-                // Completeness: every non-listed known object is denied
                 let known_ids =
                     stage_object_ids_of_type(&tuples, &ctx, &assertion.request.object_type);
                 for id in known_ids {
@@ -262,8 +244,6 @@ fn conformance_bidirectional_list_check_parity() {
                     }
                 }
             }
-
-            // 2. listUsers ↔ check + pagination (page sizes 1 and 2)
             for assertion in &stage.list_users_assertions {
                 if assertion.error_code.is_some() {
                     continue;
@@ -283,8 +263,6 @@ fn conformance_bidirectional_list_check_parity() {
                     )
                     .unwrap();
                 list_subject_checks += 1;
-
-                // Strictly sorted (wildcard-first, then canonical ascending) & deduped
                 let listed_forms: Vec<String> =
                     listed.iter().map(Subject::to_string_form).collect();
                 let sorted_ok = listed.windows(2).all(|w| {
@@ -300,8 +278,6 @@ fn conformance_bidirectional_list_check_parity() {
                         fixture.file_name, fixture.case.name, stage_index, listed_forms
                     ));
                 }
-
-                // Paging with limit=1 and limit=2 reproduces exact list
                 for page_size in [1, 2] {
                     let paged = collect_all_subject_pages(
                         &engine,
@@ -321,8 +297,6 @@ fn conformance_bidirectional_list_check_parity() {
                 }
 
                 let listed_set: BTreeSet<Subject> = listed.iter().cloned().collect();
-                // Soundness: every listed concrete/userset subject passes check;
-                // every listed wildcard grants an unseen fresh probe subject.
                 for subj in &listed {
                     if subj.is_wildcard() {
                         let probe = Subject::new(subj.type_name(), "__parity_probe_fresh__");
@@ -347,8 +321,6 @@ fn conformance_bidirectional_list_check_parity() {
                         }
                     }
                 }
-
-                // Completeness for concrete type filters
                 for filter in &assertion.request.filters {
                     if filter.contains('#') {
                         continue;
@@ -401,8 +373,6 @@ fn conformance_bidirectional_list_check_parity() {
                     }
                 }
             }
-
-            // 3. Cross-check checkAssertions against list_objects and list_subjects
             for assertion in &stage.check_assertions {
                 if assertion.error_code.is_some() {
                     continue;
@@ -427,7 +397,6 @@ fn conformance_bidirectional_list_check_parity() {
                     &ctx,
                 ) {
                     let listed_has_obj = objs.iter().any(|id| id == &object.id);
-                    // Only assert inclusion if object is actually present in store/context or userset self
                     let obj_known = stage_object_ids_of_type(&tuples, &ctx, &object.type_name)
                         .contains(&object.id)
                         || (subject.is_userset()

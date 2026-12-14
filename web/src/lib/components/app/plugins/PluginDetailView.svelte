@@ -1,34 +1,21 @@
 <script lang="ts">
-  /*
-   * Dedicated detail page for an installed plugin (DR-0072, DR-0084, DR-0093,
-   * FR-PLUGIN-022, FR-PLUGIN-023, FR-PLUGIN-058, FR-PLUGIN-064, FR-PLUGIN-087,
-   * FR-PLUGIN-097):
-   * - Hero card with integrated inline expandable Settings (plugin config,
-   *   background budgets, expandable Network & sandbox, expandable Storage +
-   *   Empty storage) instead of a modal popup.
-   * - Unified Activity card combining persistent background activity status,
-   *   telemetry, restart control, and collapsed-by-default live logs.
-   * - Unified expandable, filterable, sortable Automation API explorer
-   *   (`PluginApiExplorer`) using flow-editor `{ field: type }` schemas
-   *   (`flowTypeLabel`, FR-AUTO-252).
-   */
-  import { tick } from 'svelte'
-  import BackButton from '@/lib/components/common/BackButton.svelte'
-  import Chip, { type ChipTone } from '@/lib/components/common/Chip.svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
-  import PluginApiExplorer from './PluginApiExplorer.svelte'
-  import PluginIcon from './PluginIcon.svelte'
-  import PluginInlineSandbox from './PluginInlineSandbox.svelte'
-  import PluginInlineSettings from './PluginInlineSettings.svelte'
-  import PluginLogPanel from './PluginLogPanel.svelte'
-  import { FieldErrors } from './fieldErrors.svelte'
+  import { tick } from "svelte";
+  import BackButton from "@/lib/components/common/BackButton.svelte";
+  import Chip, { type ChipTone } from "@/lib/components/common/Chip.svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
+  import PluginApiExplorer from "./PluginApiExplorer.svelte";
+  import PluginIcon from "./PluginIcon.svelte";
+  import PluginInlineSandbox from "./PluginInlineSandbox.svelte";
+  import PluginInlineSettings from "./PluginInlineSettings.svelte";
+  import PluginLogPanel from "./PluginLogPanel.svelte";
+  import { FieldErrors } from "./fieldErrors.svelte";
   import type {
     AvailableUpdate,
     BackgroundStatus,
     Installation,
     PluginTrigger,
     StorePlugin,
-  } from '@/lib/api/plugins'
+  } from "@/lib/api/plugins";
   import {
     MAX_PLUGIN_NAME_CHARS,
     type SaveOutcome,
@@ -36,33 +23,37 @@
     capabilityLabel,
     installationStatus,
     validatePluginName,
-  } from '@/lib/app/plugins/plugins.svelte'
+  } from "@/lib/app/plugins/plugins.svelte";
 
   interface Props {
-    installation: Installation
-    update: AvailableUpdate | null
-    /** Whether store indexes were checked cleanly and confirmed no newer version. */
-    updateChecked: boolean
-    busy: boolean
-    online: boolean
-    /** Whether secrets can be saved on this server (FR-PLUGIN-032). */
-    secretKey: boolean
-    /** Whether the inline Settings panel under the hero card is expanded. */
-    settingsOpen?: boolean
-    /** Store entry for installing an optional extra instance with separate settings. */
-    storeEntry: { indexId: string; plugin: StorePlugin; version: string } | null
-    /** Renders an inline back button only when no outer Settings back button is wired. */
-    showBackButton?: boolean
-    onBack: () => void
-    onRename: (name: string) => Promise<SaveOutcome>
-    onToggle: (input: HTMLInputElement) => void
-    onToggleSettings: (open: boolean) => void
-    onSavedSettings: (installation: Installation) => void
-    onReviewUpdate: () => void
-    onRestartBackground: () => void
-    onEmptyStorage: () => void
-    onRemove: () => void
-    onInstallAnother: () => void
+    installation: Installation;
+    update: AvailableUpdate | null;
+
+    updateChecked: boolean;
+    busy: boolean;
+    online: boolean;
+
+    secretKey: boolean;
+
+    settingsOpen?: boolean;
+
+    storeEntry: {
+      indexId: string;
+      plugin: StorePlugin;
+      version: string;
+    } | null;
+
+    showBackButton?: boolean;
+    onBack: () => void;
+    onRename: (name: string) => Promise<SaveOutcome>;
+    onToggle: (input: HTMLInputElement) => void;
+    onToggleSettings: (open: boolean) => void;
+    onSavedSettings: (installation: Installation) => void;
+    onReviewUpdate: () => void;
+    onRestartBackground: () => void;
+    onEmptyStorage: () => void;
+    onRemove: () => void;
+    onInstallAnother: () => void;
   }
 
   let {
@@ -85,177 +76,188 @@
     onEmptyStorage,
     onRemove,
     onInstallAnother,
-  }: Props = $props()
+  }: Props = $props();
 
-  const uid = $props.id()
-  const statusId = `${uid}-status`
-  const settingsPanelId = `${uid}-settings-panel`
-  const settingsTitleId = `${uid}-settings-title`
-  const sandboxPanelId = `${uid}-sandbox-panel`
-  const sandboxTitleId = `${uid}-sandbox-title`
-  const logId = `${uid}-log`
-  const logsTitleId = `${uid}-logs-title`
+  const uid = $props.id();
+  const statusId = `${uid}-status`;
+  const settingsPanelId = `${uid}-settings-panel`;
+  const settingsTitleId = `${uid}-settings-title`;
+  const sandboxPanelId = `${uid}-sandbox-panel`;
+  const sandboxTitleId = `${uid}-sandbox-title`;
+  const logId = `${uid}-log`;
+  const logsTitleId = `${uid}-logs-title`;
 
-  /** Native `switch` attribute paired with accessible pill-switch styling (`switch` guide). */
-  const switchAttribute: Record<string, string> = { switch: '' }
+  const switchAttribute: Record<string, string> = { switch: "" };
 
-  /** FR-PLUGIN-064: collapsed by default on the extension's page. */
-  let logOpen = $state(false)
-  let sandboxOpen = $state(false)
+  let logOpen = $state(false);
+  let sandboxOpen = $state(false);
+  let renaming = $state(false);
+  let renameDraft = $state("");
+  let renamingBusy = $state(false);
+  let renameServerError = $state("");
+  let renameFormEl = $state<HTMLFormElement | null>(null);
+  let renameInputEl = $state<HTMLInputElement | null>(null);
+  let renameTriggerEl = $state<HTMLButtonElement | null>(null);
+  const renameErrors = new FieldErrors();
+  const renameErrorText = $derived(
+    renameErrors.shown.name ?? renameServerError,
+  );
+  const renameInvalid = $derived(Boolean(renameErrorText));
 
-  // FR-PLUGIN-102, DR-0095: inline rename in hero header without disturbing settings or background tasks.
-  let renaming = $state(false)
-  let renameDraft = $state('')
-  let renamingBusy = $state(false)
-  let renameServerError = $state('')
-  let renameFormEl = $state<HTMLFormElement | null>(null)
-  let renameInputEl = $state<HTMLInputElement | null>(null)
-  let renameTriggerEl = $state<HTMLButtonElement | null>(null)
-  const renameErrors = new FieldErrors()
-  const renameErrorText = $derived(renameErrors.shown.name ?? renameServerError)
-  const renameInvalid = $derived(Boolean(renameErrorText))
-
-  let lastInstallationId = ''
+  let lastInstallationId = "";
   $effect(() => {
     if (installation.id !== lastInstallationId) {
-      lastInstallationId = installation.id
-      renaming = false
-      renameDraft = installation.name
-      renameServerError = ''
-      renameErrors.clear()
+      lastInstallationId = installation.id;
+      renaming = false;
+      renameDraft = installation.name;
+      renameServerError = "";
+      renameErrors.clear();
     }
-  })
+  });
 
   function syncRenameValidity(input?: HTMLInputElement | null): void {
-    const targetInput = input ?? renameInputEl
-    if (!targetInput) return
-    targetInput.setCustomValidity(validatePluginName(renameDraft) ?? '')
+    const targetInput = input ?? renameInputEl;
+    if (!targetInput) return;
+    targetInput.setCustomValidity(validatePluginName(renameDraft) ?? "");
   }
 
   async function openRename(): Promise<void> {
-    if (!online || busy) return
-    renameDraft = installation.name
-    renameServerError = ''
-    renameErrors.clear()
-    renaming = true
-    await tick()
-    syncRenameValidity()
-    renameInputEl?.focus()
-    renameInputEl?.select()
+    if (!online || busy) return;
+    renameDraft = installation.name;
+    renameServerError = "";
+    renameErrors.clear();
+    renaming = true;
+    await tick();
+    syncRenameValidity();
+    renameInputEl?.focus();
+    renameInputEl?.select();
   }
 
   async function cancelRename(): Promise<void> {
-    if (renamingBusy) return
-    renaming = false
-    renameServerError = ''
-    renameErrors.clear()
-    await tick()
-    renameTriggerEl?.focus()
+    if (renamingBusy) return;
+    renaming = false;
+    renameServerError = "";
+    renameErrors.clear();
+    await tick();
+    renameTriggerEl?.focus();
   }
 
   async function submitRename(event: SubmitEvent): Promise<void> {
-    event.preventDefault()
-    if (!renameFormEl || renamingBusy || !online) return
-    renameServerError = ''
-    syncRenameValidity()
-    if (!renameErrors.check(renameFormEl)) return
-    const trimmed = renameDraft.trim()
+    event.preventDefault();
+    if (!renameFormEl || renamingBusy || !online) return;
+    renameServerError = "";
+    syncRenameValidity();
+    if (!renameErrors.check(renameFormEl)) return;
+    const trimmed = renameDraft.trim();
     if (trimmed === installation.name) {
-      await cancelRename()
-      return
+      await cancelRename();
+      return;
     }
-    renamingBusy = true
-    const outcome = await onRename(trimmed)
-    renamingBusy = false
+    renamingBusy = true;
+    const outcome = await onRename(trimmed);
+    renamingBusy = false;
     if (outcome.ok) {
-      renaming = false
-      renameServerError = ''
-      renameErrors.clear()
-      await tick()
-      renameTriggerEl?.focus()
-      return
+      renaming = false;
+      renameServerError = "";
+      renameErrors.clear();
+      await tick();
+      renameTriggerEl?.focus();
+      return;
     }
     renameServerError =
-      outcome.problems.find((p) => p.field === 'name')?.message ?? outcome.message
-    await tick()
-    renameInputEl?.focus()
+      outcome.problems.find((p) => p.field === "name")?.message ??
+      outcome.message;
+    await tick();
+    renameInputEl?.focus();
   }
 
-  const hasPluginSettings = $derived((installation.manifest.config ?? []).length > 0)
+  const hasPluginSettings = $derived(
+    (installation.manifest.config ?? []).length > 0,
+  );
   const updateTone = $derived<ChipTone>(
     update?.key_mismatch || update?.host_unsupported
-      ? 'bad'
+      ? "bad"
       : update?.major_bump || update?.host_changed
-        ? 'warn'
-        : 'accent',
-  )
+        ? "warn"
+        : "accent",
+  );
 
   function backgroundTone(bgStatus: BackgroundStatus): ChipTone {
     switch (bgStatus) {
-      case 'running':
-        return 'good'
-      case 'restarting':
-        return 'warn'
-      case 'failed':
-        return 'bad'
-      case 'not_granted':
-      case 'stopped':
-      case 'disabled':
-        return 'neutral'
+      case "running":
+        return "good";
+      case "restarting":
+        return "warn";
+      case "failed":
+        return "bad";
+      case "not_granted":
+      case "stopped":
+      case "disabled":
+        return "neutral";
     }
   }
 
-  const status = $derived(installationStatus(installation))
+  const status = $derived(installationStatus(installation));
   const capabilities = $derived.by(() => {
     if (installation.capabilities && installation.capabilities.length > 0) {
-      return installation.capabilities
+      return installation.capabilities;
     }
     if (
       installation.manifest.plugin.capabilities &&
       installation.manifest.plugin.capabilities.length > 0
     ) {
-      return installation.manifest.plugin.capabilities
+      return installation.manifest.plugin.capabilities;
     }
-    const inferred: string[] = []
+    const inferred: string[] = [];
     if (installation.functions.length > 0 || installation.triggers.length > 0) {
-      inferred.push('automations')
+      inferred.push("automations");
     }
-    if (installation.manifest.sandbox?.background) inferred.push('background')
-    if (installation.triggers.length > 0) inferred.push('triggers')
-    return inferred
-  })
-  const triggers = $derived<PluginTrigger[]>(installation.triggers)
-  const backgroundRequest = $derived(installation.manifest.sandbox?.background ?? null)
-  const background = $derived(installation.background)
-  const hasBackground = $derived(Boolean(background || backgroundRequest))
+    if (installation.manifest.sandbox?.background) inferred.push("background");
+    if (installation.triggers.length > 0) inferred.push("triggers");
+    return inferred;
+  });
+  const triggers = $derived<PluginTrigger[]>(installation.triggers);
+  const backgroundRequest = $derived(
+    installation.manifest.sandbox?.background ?? null,
+  );
+  const background = $derived(installation.background);
+  const hasBackground = $derived(Boolean(background || backgroundRequest));
   const canRestartBackground = $derived(
-    online && !busy && installation.enabled && installation.limits.background_allowed,
-  )
+    online &&
+      !busy &&
+      installation.enabled &&
+      installation.limits.background_allowed,
+  );
 
   function backgroundIcon(
     bgStatus: BackgroundStatus,
-  ): 'bolt' | 'refresh' | 'clock' | 'alert-circle' | 'shield' {
+  ): "bolt" | "refresh" | "clock" | "alert-circle" | "shield" {
     switch (bgStatus) {
-      case 'running':
-        return 'bolt'
-      case 'restarting':
-        return 'refresh'
-      case 'failed':
-        return 'alert-circle'
-      case 'not_granted':
-        return 'shield'
-      case 'stopped':
-      case 'disabled':
-        return 'clock'
+      case "running":
+        return "bolt";
+      case "restarting":
+        return "refresh";
+      case "failed":
+        return "alert-circle";
+      case "not_granted":
+        return "shield";
+      case "stopped":
+      case "disabled":
+        return "clock";
     }
   }
 
-  const icon = $derived(installation.icon ?? installation.manifest.plugin.icon ?? null)
+  const icon = $derived(
+    installation.icon ?? installation.manifest.plugin.icon ?? null,
+  );
 
-  const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+  const when = new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
   function timeText(at: string): string {
-    const date = new Date(at)
-    return Number.isNaN(date.getTime()) ? at : when.format(date)
+    const date = new Date(at);
+    return Number.isNaN(date.getTime()) ? at : when.format(date);
   }
 </script>
 
@@ -266,7 +268,11 @@
     </div>
   {/if}
 
-  <section class="card detail-hero" data-status={status.kind} aria-label={installation.name}>
+  <section
+    class="card detail-hero"
+    data-status={status.kind}
+    aria-label={installation.name}
+  >
     <div class="detail-hero-top">
       <div class="detail-hero-identity">
         <PluginIcon {icon} size="lg" />
@@ -282,7 +288,9 @@
                 {@attach renameErrors.attach}
               >
                 <div class="detail-rename-controls">
-                  <label for={`${uid}-rename-name`} class="visually-hidden">Display name</label>
+                  <label for={`${uid}-rename-name`} class="visually-hidden">
+                    Display name
+                  </label>
                   <input
                     bind:this={renameInputEl}
                     id={`${uid}-rename-name`}
@@ -294,20 +302,26 @@
                     disabled={renamingBusy}
                     bind:value={renameDraft}
                     oninput={(event) => {
-                      renameServerError = ''
-                      syncRenameValidity(event.currentTarget)
+                      renameServerError = "";
+                      syncRenameValidity(event.currentTarget);
                     }}
                     onkeydown={(event) => {
-                      if (event.key === 'Escape') {
-                        event.preventDefault()
-                        void cancelRename()
+                      if (event.key === "Escape") {
+                        event.preventDefault();
+                        void cancelRename();
                       }
                     }}
-                    aria-invalid={renameInvalid ? 'true' : 'false'}
-                    aria-describedby={renameInvalid ? `${uid}-rename-error` : undefined}
+                    aria-invalid={renameInvalid ? "true" : "false"}
+                    aria-describedby={renameInvalid
+                      ? `${uid}-rename-error`
+                      : undefined}
                   />
-                  <button type="submit" class="small" disabled={renamingBusy || !online}>
-                    {renamingBusy ? 'Saving' : 'Save name'}
+                  <button
+                    type="submit"
+                    class="small"
+                    disabled={renamingBusy || !online}
+                  >
+                    {renamingBusy ? "Saving" : "Save name"}
                   </button>
                   <button
                     type="button"
@@ -319,11 +333,18 @@
                   </button>
                 </div>
                 {#if renameInvalid}
-                  <p id={`${uid}-rename-error`} class="error small detail-rename-error">
-                    <span class="visually-hidden">Error:</span>{' '}{renameErrorText}
+                  <p
+                    id={`${uid}-rename-error`}
+                    class="error small detail-rename-error"
+                  >
+                    <span class="visually-hidden">
+                      Error:
+                    </span>{" "}{renameErrorText}
                   </p>
                 {/if}
-                <p class="visually-hidden" aria-live="polite">{renameErrors.announcement}</p>
+                <p class="visually-hidden" aria-live="polite">
+                  {renameErrors.announcement}
+                </p>
               </form>
             {:else}
               <h4>{installation.name}</h4>
@@ -335,15 +356,21 @@
                 onclick={() => void openRename()}
               >
                 <Icon name="pencil" size={12} />
-                <span>Rename{' '}<span class="visually-hidden">{installation.name}</span></span>
+                <span>
+                  Rename{" "}<span class="visually-hidden">
+                    {installation.name}
+                  </span>
+                </span>
               </button>
             {/if}
             {#if update}
               <Chip
                 tone={updateTone}
-                icon={update.key_mismatch || update.major_bump || update.host_changed
-                  ? 'alert-triangle'
-                  : 'arrow-up-circle'}
+                icon={update.key_mismatch ||
+                update.major_bump ||
+                update.host_changed
+                  ? "alert-triangle"
+                  : "arrow-up-circle"}
               >
                 {#if update.key_mismatch}
                   Key mismatch
@@ -382,14 +409,19 @@
             </div>
           {/if}
 
-          {#if status.kind === 'on'}
+          {#if status.kind === "on"}
             <span id={statusId} class="visually-hidden">On</span>
-          {:else if status.kind === 'off'}
+          {:else if status.kind === "off"}
             <p id={statusId} class="small detail-status" data-status="off">
               Turned off by an administrator
             </p>
           {:else}
-            <p id={statusId} class="small detail-status" data-status="failed" role="alert">
+            <p
+              id={statusId}
+              class="small detail-status"
+              data-status="failed"
+              role="alert"
+            >
               <Icon name="alert-circle" size={14} />
               <span>
                 Failed to load ({status.step}): {status.message}
@@ -417,8 +449,12 @@
             On<span class="visually-hidden">: {installation.name}</span>
           </label>
         </div>
-        <button type="button" class="secondary small danger-text" onclick={onRemove}>
-          Remove{' '}<span class="visually-hidden">{installation.name}</span>
+        <button
+          type="button"
+          class="secondary small danger-text"
+          onclick={onRemove}
+        >
+          Remove{" "}<span class="visually-hidden">{installation.name}</span>
         </button>
       </div>
     </div>
@@ -427,17 +463,19 @@
       <div
         class="update-callout"
         data-risk={update.key_mismatch || update.host_unsupported
-          ? 'blocked'
+          ? "blocked"
           : update.major_bump || update.host_changed
-            ? 'caution'
-            : 'normal'}
-        role={update.key_mismatch ? 'alert' : undefined}
+            ? "caution"
+            : "normal"}
+        role={update.key_mismatch ? "alert" : undefined}
       >
         <div class="update-callout-text">
           <Icon
-            name={update.key_mismatch || update.major_bump || update.host_changed
-              ? 'alert-triangle'
-              : 'arrow-up-circle'}
+            name={update.key_mismatch ||
+            update.major_bump ||
+            update.host_changed
+              ? "alert-triangle"
+              : "arrow-up-circle"}
             size={16}
           />
           <div>
@@ -447,21 +485,31 @@
             <span class="muted small"> · from {update.index_name}</span>
             {#if update.key_mismatch}
               <p class="small">
-                Developer signing key mismatch detected in {update.index_name}. Updating is blocked.
+                Developer signing key mismatch detected in {update.index_name}.
+                Updating is blocked.
               </p>
             {:else if update.host_unsupported}
               <p class="small">
-                Requires an unsupported host API version. Check server version before updating.
+                Requires an unsupported host API version. Check server version
+                before updating.
               </p>
             {:else if update.major_bump || update.host_changed}
               <p class="small">
-                Major or host API change — review breaking changes before updating.
+                Major or host API change — review breaking changes before
+                updating.
               </p>
             {/if}
           </div>
         </div>
-        <button type="button" class="small" disabled={!online} onclick={onReviewUpdate}>
-          Review update{' '}<span class="visually-hidden">for {installation.name}</span>
+        <button
+          type="button"
+          class="small"
+          disabled={!online}
+          onclick={onReviewUpdate}
+        >
+          Review update{" "}<span class="visually-hidden">
+            for {installation.name}
+          </span>
         </button>
       </div>
     {/if}
@@ -476,21 +524,30 @@
           onclick={() => onToggleSettings(!settingsOpen)}
         >
           <span class="card-disclosure-copy">
-            <Icon name={settingsOpen ? 'chevron-down' : 'chevron-right'} size={15} />
+            <Icon
+              name={settingsOpen ? "chevron-down" : "chevron-right"}
+              size={15}
+            />
             <span id={settingsTitleId} class="card-disclosure-title">
-              Settings{' '}<span class="visually-hidden">of {installation.name}</span>
+              Settings{" "}<span class="visually-hidden">
+                of {installation.name}
+              </span>
             </span>
           </span>
         </button>
-        <div id={settingsPanelId} class="card-disclosure-body" hidden={!settingsOpen}>
+        <div
+          id={settingsPanelId}
+          class="card-disclosure-body"
+          hidden={!settingsOpen}
+        >
           {#if settingsOpen}
             <PluginInlineSettings
               {installation}
               {secretKey}
               {online}
               onSaved={(updated) => {
-                onSavedSettings(updated)
-                onToggleSettings(false)
+                onSavedSettings(updated);
+                onToggleSettings(false);
               }}
               onClose={() => onToggleSettings(false)}
             />
@@ -508,21 +565,30 @@
         onclick={() => (sandboxOpen = !sandboxOpen)}
       >
         <span class="card-disclosure-copy">
-          <Icon name={sandboxOpen ? 'chevron-down' : 'chevron-right'} size={15} />
+          <Icon
+            name={sandboxOpen ? "chevron-down" : "chevron-right"}
+            size={15}
+          />
           <span id={sandboxTitleId} class="card-disclosure-title">
-            Sandbox{' '}<span class="visually-hidden">of {installation.name}</span>
+            Sandbox{" "}<span class="visually-hidden">
+              of {installation.name}
+            </span>
           </span>
         </span>
       </button>
-      <div id={sandboxPanelId} class="card-disclosure-body" hidden={!sandboxOpen}>
+      <div
+        id={sandboxPanelId}
+        class="card-disclosure-body"
+        hidden={!sandboxOpen}
+      >
         {#if sandboxOpen}
           <PluginInlineSandbox
             {installation}
             {online}
             {onEmptyStorage}
             onSaved={(updated) => {
-              onSavedSettings(updated)
-              sandboxOpen = false
+              onSavedSettings(updated);
+              sandboxOpen = false;
             }}
             onClose={() => (sandboxOpen = false)}
           />
@@ -531,8 +597,7 @@
     </div>
   </section>
 
-  <!-- Unified Activity card: live persistent background activity (FR-PLUGIN-097) + collapsed-by-default logs (FR-PLUGIN-064) -->
-  <section
+    <section
     class="card detail-card activity-card"
     data-bg-status={background?.status}
     aria-labelledby={`${uid}-activity-title`}
@@ -544,13 +609,13 @@
           <Chip
             tone={backgroundTone(background.status)}
             icon={backgroundIcon(background.status)}
-            role={background.status === 'failed' ? 'alert' : 'status'}
+            role={background.status === "failed" ? "alert" : "status"}
           >
             {backgroundStatusLabel(background.status)}
           </Chip>
-          {#if background.status === 'not_granted'}
+          {#if background.status === "not_granted"}
             <span class="muted small">Allow in Sandbox to start</span>
-          {:else if background.status === 'disabled'}
+          {:else if background.status === "disabled"}
             <span class="muted small">Plugin is turned off</span>
           {/if}
         {/if}
@@ -564,7 +629,9 @@
         >
           <Icon name="refresh" size={13} />
           <span>
-            Restart{' '}<span class="visually-hidden">background of {installation.name}</span>
+            Restart{" "}<span class="visually-hidden">
+              background of {installation.name}
+            </span>
           </span>
         </button>
       {/if}
@@ -572,7 +639,9 @@
 
     {#if hasBackground}
       {#if backgroundRequest?.summary}
-        <p class="muted small background-summary">{backgroundRequest.summary}</p>
+        <p class="muted small background-summary">
+          {backgroundRequest.summary}
+        </p>
       {/if}
 
       {#if background}
@@ -596,7 +665,9 @@
             <div>
               <dt>Started</dt>
               <dd>
-                <time datetime={background.started_at}>{timeText(background.started_at)}</time>
+                <time datetime={background.started_at}>
+                  {timeText(background.started_at)}
+                </time>
               </dd>
             </div>
           {/if}
@@ -630,8 +701,7 @@
       {/if}
     {/if}
 
-    <!-- FR-PLUGIN-064: Show logs directly when they are Activity's only content; collapse behind a Logs disclosure when persistent background activity is present -->
-    {#if hasBackground}
+        {#if hasBackground}
       <div class="card-disclosure-section has-divider">
         <button
           type="button"
@@ -641,20 +711,28 @@
           onclick={() => (logOpen = !logOpen)}
         >
           <span class="card-disclosure-copy">
-            <Icon name={logOpen ? 'chevron-down' : 'chevron-right'} size={15} />
+            <Icon name={logOpen ? "chevron-down" : "chevron-right"} size={15} />
             <span id={logsTitleId} class="card-disclosure-title">
-              Logs{' '}<span class="visually-hidden">of {installation.name}</span>
+              Logs{" "}<span class="visually-hidden">
+                of {installation.name}
+              </span>
             </span>
           </span>
         </button>
         <div id={logId} class="card-disclosure-body" hidden={!logOpen}>
           {#if logOpen}
-            <PluginLogPanel installationId={installation.id} pluginName={installation.name} />
+            <PluginLogPanel
+              installationId={installation.id}
+              pluginName={installation.name}
+            />
           {/if}
         </div>
       </div>
     {:else}
-      <PluginLogPanel installationId={installation.id} pluginName={installation.name} />
+      <PluginLogPanel
+        installationId={installation.id}
+        pluginName={installation.name}
+      />
     {/if}
   </section>
 
@@ -670,8 +748,8 @@
       <div class="detail-extra-copy">
         <strong class="small">Need separate credentials or settings?</strong>
         <p class="muted small">
-          You can install another instance of {installation.plugin_name} with its own name and
-          settings.
+          You can install another instance of {installation.plugin_name} with its
+          own name and settings.
         </p>
       </div>
       <button
@@ -706,7 +784,7 @@
     padding: 1.05rem 1.15rem;
   }
 
-  .detail-hero[data-status='failed'] {
+  .detail-hero[data-status="failed"] {
     border-color: color-mix(in oklab, var(--bad) 55%, var(--border));
   }
 
@@ -780,7 +858,7 @@
   }
 
   .detail-rename-controls input:user-invalid,
-  .detail-rename-controls input[aria-invalid='true'] {
+  .detail-rename-controls input[aria-invalid="true"] {
     border-color: var(--bad);
   }
 
@@ -829,11 +907,11 @@
     margin: 0.25rem 0 0;
   }
 
-  .detail-status[data-status='off'] {
+  .detail-status[data-status="off"] {
     color: var(--muted);
   }
 
-  .detail-status[data-status='failed'] {
+  .detail-status[data-status="failed"] {
     color: var(--bad);
   }
 
@@ -852,7 +930,7 @@
     padding-inline-end: 0.35rem;
   }
 
-  .plugin-switch input[type='checkbox'] {
+  .plugin-switch input[type="checkbox"] {
     position: relative;
     appearance: none;
     inline-size: 34px;
@@ -860,7 +938,8 @@
     padding: 0;
     margin: 0;
     border-radius: var(--radius-pill, 999px);
-    border: 1px solid color-mix(in oklab, var(--muted) 55%, var(--border-strong));
+    border: 1px solid
+      color-mix(in oklab, var(--muted) 55%, var(--border-strong));
     background: var(--bg);
     cursor: pointer;
     flex-shrink: 0;
@@ -869,8 +948,8 @@
       border-color 140ms ease;
   }
 
-  .plugin-switch input[type='checkbox']::before {
-    content: '';
+  .plugin-switch input[type="checkbox"]::before {
+    content: "";
     position: absolute;
     inset-block-start: 2px;
     inset-inline-start: 2px;
@@ -883,22 +962,22 @@
       background-color 140ms ease;
   }
 
-  .plugin-switch input[type='checkbox']:checked {
+  .plugin-switch input[type="checkbox"]:checked {
     background: var(--accent);
     border-color: var(--accent);
   }
 
-  .plugin-switch input[type='checkbox']:checked::before {
+  .plugin-switch input[type="checkbox"]:checked::before {
     background: var(--on-accent);
     transform: translateX(14px);
   }
 
-  .plugin-switch input[type='checkbox']:disabled {
+  .plugin-switch input[type="checkbox"]:disabled {
     opacity: 0.5;
     cursor: not-allowed;
   }
 
-  .plugin-switch input[type='checkbox']:focus-visible {
+  .plugin-switch input[type="checkbox"]:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
@@ -912,28 +991,28 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .plugin-switch input[type='checkbox'],
-    .plugin-switch input[type='checkbox']::before {
+    .plugin-switch input[type="checkbox"],
+    .plugin-switch input[type="checkbox"]::before {
       transition: none;
     }
   }
 
   @media (forced-colors: active) {
-    .plugin-switch input[type='checkbox'] {
+    .plugin-switch input[type="checkbox"] {
       border-color: ButtonText;
       background: Canvas;
     }
 
-    .plugin-switch input[type='checkbox']::before {
+    .plugin-switch input[type="checkbox"]::before {
       background: ButtonText;
     }
 
-    .plugin-switch input[type='checkbox']:checked {
+    .plugin-switch input[type="checkbox"]:checked {
       background: Highlight;
       border-color: Highlight;
     }
 
-    .plugin-switch input[type='checkbox']:checked::before {
+    .plugin-switch input[type="checkbox"]:checked::before {
       background: HighlightText;
     }
   }
@@ -950,12 +1029,12 @@
     background: color-mix(in oklab, var(--accent) 8%, var(--page));
   }
 
-  .update-callout[data-risk='caution'] {
+  .update-callout[data-risk="caution"] {
     border-color: color-mix(in oklab, var(--warn) 50%, var(--border));
     background: var(--warn-bg);
   }
 
-  .update-callout[data-risk='blocked'] {
+  .update-callout[data-risk="blocked"] {
     border-color: color-mix(in oklab, var(--bad) 50%, var(--border));
     background: var(--bad-bg);
   }
@@ -1039,7 +1118,7 @@
     overflow-wrap: anywhere;
   }
 
-  .activity-card[data-bg-status='failed'] {
+  .activity-card[data-bg-status="failed"] {
     border-color: color-mix(in oklab, var(--bad) 55%, var(--border));
   }
 

@@ -6,29 +6,21 @@ import {
   stripLeadingEmoji,
 } from './pageModel'
 
-/*
- * Requirements: FR-ASSISTIVE-017, FR-ASSISTIVE-021 — document and folder
- * titles store any leading emoji inline using Unicode grapheme segmentation so
- * ZWJ sequences, flags, skin-tone modifiers, variation selectors, and keycaps
- * remain intact without fabricating default emojis when none are present.
- */
-
 describe('pageModel emoji segmentation', () => {
-  // FR-ASSISTIVE-017, FR-ASSISTIVE-021
   it('splits complex emoji graphemes from titles without corruption or fabrication', () => {
     const cases: Array<
       [string, { emoji: string | null; separator: string; text: string }]
     > = [
-      ['🧑‍🚀 Launch plan', { emoji: '🧑‍🚀', separator: ' ', text: 'Launch plan' }],
+      [
+        '🧑‍🚀 Launch plan',
+        { emoji: '🧑‍🚀', separator: ' ', text: 'Launch plan' },
+      ],
       [
         '👨‍👩‍👧‍👦 Team roster',
         { emoji: '👨‍👩‍👧‍👦', separator: ' ', text: 'Team roster' },
       ],
       ['🇺🇸 US launch', { emoji: '🇺🇸', separator: ' ', text: 'US launch' }],
-      [
-        '🏴󠁧󠁢󠁥󠁮󠁧󠁿 London trip',
-        { emoji: '🏴󠁧󠁢󠁥󠁮󠁧󠁿', separator: ' ', text: 'London trip' },
-      ],
+      ['🏴󠁧󠁢󠁥󠁮󠁧󠁿 London trip', { emoji: '🏴󠁧󠁢󠁥󠁮󠁧󠁿', separator: ' ', text: 'London trip' }],
       ['👍🏽 Approved', { emoji: '👍🏽', separator: ' ', text: 'Approved' }],
       [
         '👩🏽‍✈️ Flight deck',
@@ -51,8 +43,6 @@ describe('pageModel emoji segmentation', () => {
       expect(leadingEmoji(input)).toBe(expected.emoji)
     }
   })
-
-  // FR-ASSISTIVE-017, FR-ASSISTIVE-021
   it('returns null emoji for plain titles, digits, text-presentation selectors, and incomplete indicators', () => {
     for (const input of [
       '',
@@ -73,8 +63,6 @@ describe('pageModel emoji segmentation', () => {
       })
     }
   })
-
-  // FR-ASSISTIVE-017, FR-ASSISTIVE-021
   it('replaces, prepends, and removes leading emoji in setTitleEmoji without fabricating defaults', () => {
     expect(setTitleEmoji('📄 Launch', '🧑‍🚀')).toBe('🧑‍🚀 Launch')
     expect(setTitleEmoji('🧑‍🚀 Launch', '🇺🇸')).toBe('🇺🇸 Launch')
@@ -87,8 +75,6 @@ describe('pageModel emoji segmentation', () => {
     expect(setTitleEmoji('🚀', '')).toBe('')
     expect(setTitleEmoji('Plain title', '')).toBe('Plain title')
   })
-
-  // FR-ASSISTIVE-021
   it('strips only a leading emoji grapheme and surrounding whitespace', () => {
     expect(stripLeadingEmoji('🚀 Launch checklist')).toBe('Launch checklist')
     expect(stripLeadingEmoji('👨‍👩‍👧‍👦  Team notes')).toBe('Team notes')

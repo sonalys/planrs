@@ -12,15 +12,6 @@ import {
 } from '@/lib/models/ids'
 import type { TableColumnConfig } from '@/lib/models/types'
 
-/*
- * Requirements (DR-0060 stage 3): removing a plain `row` block records one
- * page history step so undoing restores the row block and all stored cell
- * values intact in one atomic page update, and redoing removes it again
- * (FR-TABLE-093, FR-TABLE-103); activating `+ Add row` while a trailing blank
- * row already exists focuses and opens inline editing on its first cell
- * (FR-TABLE-096).
- */
-
 const { accessState } = await import('@/lib/app/core/access.svelte')
 const { blockTableConfig } = await import('./blockTables.svelte')
 const { pageDocumentState, refreshSnapshot } = await import(
@@ -91,8 +82,6 @@ describe('table row deletion undo/redo and trailing blank row activation', () =>
     pageDocumentState.crdt = null
     pageDocumentState.socket = null
   })
-
-  // FR-TABLE-093, FR-TABLE-103
   it('restores a deleted row block and its cell values on undo and deletes again on redo', async () => {
     const colName: TableColumnConfig = {
       id: newColumnId(),
@@ -143,8 +132,6 @@ describe('table row deletion undo/redo and trailing blank row activation', () =>
       { id: row2, cells: row2Cells },
     ])
   })
-
-  // FR-TABLE-093
   it('skips recording history when removing a row with recordHistory: false', async () => {
     const colName: TableColumnConfig = {
       id: newColumnId(),
@@ -161,8 +148,6 @@ describe('table row deletion undo/redo and trailing blank row activation', () =>
     expect(blockTableConfig(SECTION).rows).toEqual([])
     expect(pageUndoTimeline.can('undo')).toBe(false)
   })
-
-  // FR-TABLE-096
   it('opens inline editing on an existing trailing blank row when Add row is activated, and appends once filled', () => {
     const colName: TableColumnConfig = {
       id: newColumnId(),
@@ -173,21 +158,24 @@ describe('table row deletion undo/redo and trailing blank row activation', () =>
     openTablePage([colName], [{ id: blankRow, cells: {} }])
 
     addTableRow(SECTION)
-
-    // Still 1 row, and inline editing opened on its first cell.
     expect(blockTableConfig(SECTION).rows).toHaveLength(1)
     expect(tableCellsState.tableCellEdit).toEqual({
       sectionId: SECTION,
       rowRef: blankRow,
       columnId: colName.id,
     })
-
-    // Once the trailing row holds a value, Add row appends a fresh row block.
     tableCellsState.tableCellEdit = null
     const filledRow = newRowId()
     openTablePage(
       [colName],
-      [{ id: filledRow, cells: { [colName.id as ColumnId]: { type: 'string', value: 'Filled' } } }],
+      [
+        {
+          id: filledRow,
+          cells: {
+            [colName.id as ColumnId]: { type: 'string', value: 'Filled' },
+          },
+        },
+      ],
     )
     addTableRow(SECTION)
     expect(blockTableConfig(SECTION).rows).toHaveLength(2)

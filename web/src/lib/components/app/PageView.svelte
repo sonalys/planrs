@@ -1,47 +1,47 @@
 <script lang="ts">
-  import PageBody from './PageBody.svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
-  import PresenceAvatars from '@/lib/components/common/PresenceAvatars.svelte'
-  import { getViewChrome } from '@/lib/components/navigation/viewChrome.svelte'
-  import PageMeta from '@/lib/components/page/PageMeta.svelte'
-  import PageProperties from '@/lib/components/properties/PageProperties.svelte'
-  import PageTitle from '@/lib/components/page/PageTitle.svelte'
-  import PageToc from '@/lib/components/page/PageToc.svelte'
-  import type { DocumentId } from '@/lib/models/ids'
-  import { activityName } from '@/lib/models/workspace/users'
-  import { displayValue } from '@/lib/utils/format'
+  import PageBody from "./PageBody.svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
+  import PresenceAvatars from "@/lib/components/common/PresenceAvatars.svelte";
+  import { getViewChrome } from "@/lib/components/navigation/viewChrome.svelte";
+  import PageMeta from "@/lib/components/page/PageMeta.svelte";
+  import PageProperties from "@/lib/components/properties/PageProperties.svelte";
+  import PageTitle from "@/lib/components/page/PageTitle.svelte";
+  import PageToc from "@/lib/components/page/PageToc.svelte";
+  import type { DocumentId } from "@/lib/models/ids";
+  import { activityName } from "@/lib/models/workspace/users";
+  import { displayValue } from "@/lib/utils/format";
   import {
     accessState,
     canWriteReference,
     referenceDisplayAccess,
-  } from '@/lib/app/core/access.svelte'
+  } from "@/lib/app/core/access.svelte";
   import {
     arrangeState,
     handleArrangePointerDown,
     handleArrangePointerUp,
     noteArrangeTarget,
-  } from '@/lib/app/page/arrange.svelte'
+  } from "@/lib/app/page/arrange.svelte";
   import {
     anyPageAutomationErrored,
     openAutomations,
-  } from '@/lib/app/automations/automations.svelte'
-  import { authState } from '@/lib/app/core/auth.svelte'
-  import { connectionState } from '@/lib/app/core/connection.svelte'
-  import { dialogsState, openContextMenu } from '@/lib/app/core/dialogs.svelte'
-  import { documentsState } from '@/lib/app/core/documents.svelte'
+  } from "@/lib/app/automations/automations.svelte";
+  import { authState } from "@/lib/app/core/auth.svelte";
+  import { connectionState } from "@/lib/app/core/connection.svelte";
+  import { dialogsState, openContextMenu } from "@/lib/app/core/dialogs.svelte";
+  import { documentsState } from "@/lib/app/core/documents.svelte";
   import {
     layoutState,
     noteContentsState,
     setContentsOpen,
     toggleContents,
-  } from '@/lib/app/core/layout.svelte'
-  import { offlineState } from '@/lib/app/core/offline.svelte'
+  } from "@/lib/app/core/layout.svelte";
+  import { offlineState } from "@/lib/app/core/offline.svelte";
   import {
     linkPreviewKey,
     linkPreviewPending,
-  } from '@/lib/app/page/linkPreviews'
-  import { membersState } from '@/lib/app/workspace/members.svelte'
-  import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
+  } from "@/lib/app/page/linkPreviews";
+  import { membersState } from "@/lib/app/workspace/members.svelte";
+  import { pageDocumentState } from "@/lib/app/page/pageDocument.svelte";
   import {
     addPageProperty,
     beginPropertyRowEdit,
@@ -54,53 +54,54 @@
     savePropertyValue,
     startPropertyEdit,
     toggleProperties,
-  } from '@/lib/app/page/pageProperties.svelte'
+  } from "@/lib/app/page/pageProperties.svelte";
   import {
     focusFirstPageSection,
     moveFromPageHeader,
     pageSectionsState,
-  } from '@/lib/app/page/pageSections.svelte'
+  } from "@/lib/app/page/pageSections.svelte";
   import {
     handleTitleValue,
     openPageIconPicker,
     pageTitleState,
     saveTitle,
-  } from '@/lib/app/page/pageTitle.svelte'
+  } from "@/lib/app/page/pageTitle.svelte";
   import {
     loadReferenceTarget,
     referencesState,
-  } from '@/lib/app/page/references.svelte'
+  } from "@/lib/app/page/references.svelte";
   import {
     copyPageLink,
     openDocumentReference,
     openPageFocus,
     openUserProfile,
-  } from '@/lib/app/core/routing.svelte'
-  import { canSharePage, shareCurrentPage } from '@/lib/app/workspace/share.svelte'
-  import { sidebarActionsState } from '@/lib/app/workspace/sidebarActions.svelte'
+  } from "@/lib/app/core/routing.svelte";
+  import {
+    canSharePage,
+    shareCurrentPage,
+  } from "@/lib/app/workspace/share.svelte";
+  import { sidebarActionsState } from "@/lib/app/workspace/sidebarActions.svelte";
   import {
     restoreTrashedPage,
     trashCurrentPage,
-  } from '@/lib/app/workspace/trash.svelte'
-
-  // The page on screen. The shell renders this view only while one is open.
-  let { pageId }: { pageId: DocumentId } = $props()
-
-  // FR-NAV-025: contribute page-scoped topbar TOC toggle and collaborator
-  // presence strictly while PageView is mounted.
-  const viewChrome = getViewChrome()
-  const topbarActionsId = Symbol('page-view:topbar-actions')
-  const topbarPresenceId = Symbol('page-view:topbar-presence')
+  } from "@/lib/app/workspace/trash.svelte";
+  let { pageId }: { pageId: DocumentId } = $props();
+  const viewChrome = getViewChrome();
+  const topbarActionsId = Symbol("page-view:topbar-actions");
+  const topbarPresenceId = Symbol("page-view:topbar-presence");
 
   $effect(() => {
-    if (!viewChrome) return
-    return viewChrome.registerTopbarActions(topbarActionsId, pageTopbarActions)
-  })
+    if (!viewChrome) return;
+    return viewChrome.registerTopbarActions(topbarActionsId, pageTopbarActions);
+  });
 
   $effect(() => {
-    if (!viewChrome) return
-    return viewChrome.registerTopbarPresence(topbarPresenceId, pageTopbarPresence)
-  })
+    if (!viewChrome) return;
+    return viewChrome.registerTopbarPresence(
+      topbarPresenceId,
+      pageTopbarPresence,
+    );
+  });
 </script>
 
 {#snippet pageTopbarPresence()}
@@ -120,9 +121,9 @@
       class:active={layoutState.tocOpen}
       aria-expanded={layoutState.tocOpen}
       aria-controls="page-toc-panel"
-      aria-label={layoutState.tocOpen ? 'Collapse contents' : 'Open contents'}
+      aria-label={layoutState.tocOpen ? "Collapse contents" : "Open contents"}
       aria-keyshortcuts="Control+]"
-      title={`${layoutState.tocOpen ? 'Collapse contents' : 'Open contents'} (Ctrl+])`}
+      title={`${layoutState.tocOpen ? "Collapse contents" : "Open contents"} (Ctrl+])`}
       onclick={toggleContents}
     >
       <Icon name="list" />
@@ -131,136 +132,141 @@
 {/snippet}
 
 {#key pageId}
-<div
-  class="page-shell"
-  class:toc-open={layoutState.tocAvailable && layoutState.tocOpen}
->
-<article
-  class="page"
-  class:reordering={arrangeState.pageReorderMode}
-  onpointerdown={handleArrangePointerDown}
-  onpointerup={handleArrangePointerUp}
-  onfocusin={(event) => noteArrangeTarget(event.target)}
->
-  {#if pageDocumentState.initialLoaded}
-    <PageTitle
-      value={pageTitleState.titleDraft.value}
-      editable={accessState.pageCanWrite}
-      onchange={handleTitleValue}
-      oncommit={saveTitle}
-      onenter={focusFirstPageSection}
-      onarrowdown={(input) => moveFromPageHeader(input, 1)}
-      onfocus={() => (pageTitleState.titleEditing = true)}
-      oniconclick={openPageIconPicker}
-    />
-  {/if}
+  <div
+    class="page-shell"
+    class:toc-open={layoutState.tocAvailable && layoutState.tocOpen}
+  >
+    <article
+      class="page"
+      class:reordering={arrangeState.pageReorderMode}
+      onpointerdown={handleArrangePointerDown}
+      onpointerup={handleArrangePointerUp}
+      onfocusin={(event) => noteArrangeTarget(event.target)}
+    >
+      {#if pageDocumentState.initialLoaded}
+        <PageTitle
+          value={pageTitleState.titleDraft.value}
+          editable={accessState.pageCanWrite}
+          onchange={handleTitleValue}
+          oncommit={saveTitle}
+          onenter={focusFirstPageSection}
+          onarrowdown={(input) => moveFromPageHeader(input, 1)}
+          onfocus={() => (pageTitleState.titleEditing = true)}
+          oniconclick={openPageIconPicker}
+        />
+      {/if}
 
-  {#if !pageDocumentState.initialLoaded}
-    <div class="page-loading">Loading page…</div>
-  {:else}
-    <PageMeta
-      pageActivity={documentsState.pageActivity}
-      pageEditedLabel={documentsState.pageEditedLabel}
-      selectedDeletedAt={documentsState.selectedDeletedAt}
-      session={authState.session}
-      isAdmin={authState.isAdmin}
-      {canWriteReference}
-      selectedId={pageId}
-      networkOnline={connectionState.networkOnline}
-      {restoreTrashedPage}
-      pageCanWrite={accessState.pageCanWrite}
-      activityName={(person) =>
-        activityName(person, membersState.userDirectory)}
-      {openUserProfile}
-      canSharePage={canSharePage(pageId)}
-      selectedOffline={offlineState.selectedOffline}
-      selectedOfflineLabel={offlineState.selectedOfflineLabel}
-      selectedOfflineStatus={offlineState.selectedOfflineStatus}
-      offlineMenuOpen={dialogsState.contextMenu?.target.kind === 'offline-page'}
-      bulkBusy={sidebarActionsState.bulkBusy}
-      automationsErrored={Boolean(
-        !documentsState.selectedDeletedAt && anyPageAutomationErrored(),
-      )}
-      onsharepage={shareCurrentPage}
-      onopenautomations={openAutomations}
-      oncopypagelink={copyPageLink}
-      onopenofflinemenu={(event) => {
-        openContextMenu(event, { kind: 'offline-page', pageId })
-      }}
-      ontrashpage={trashCurrentPage}
-    />
+      {#if !pageDocumentState.initialLoaded}
+        <div class="page-loading">Loading page…</div>
+      {:else}
+        <PageMeta
+          pageActivity={documentsState.pageActivity}
+          pageEditedLabel={documentsState.pageEditedLabel}
+          selectedDeletedAt={documentsState.selectedDeletedAt}
+          session={authState.session}
+          isAdmin={authState.isAdmin}
+          {canWriteReference}
+          selectedId={pageId}
+          networkOnline={connectionState.networkOnline}
+          {restoreTrashedPage}
+          pageCanWrite={accessState.pageCanWrite}
+          activityName={(person) =>
+            activityName(person, membersState.userDirectory)}
+          {openUserProfile}
+          canSharePage={canSharePage(pageId)}
+          selectedOffline={offlineState.selectedOffline}
+          selectedOfflineLabel={offlineState.selectedOfflineLabel}
+          selectedOfflineStatus={offlineState.selectedOfflineStatus}
+          offlineMenuOpen={dialogsState.contextMenu?.target.kind ===
+            "offline-page"}
+          bulkBusy={sidebarActionsState.bulkBusy}
+          automationsErrored={Boolean(
+            !documentsState.selectedDeletedAt && anyPageAutomationErrored(),
+          )}
+          onsharepage={shareCurrentPage}
+          onopenautomations={openAutomations}
+          oncopypagelink={copyPageLink}
+          onopenofflinemenu={(event) => {
+            openContextMenu(event, { kind: "offline-page", pageId });
+          }}
+          ontrashpage={trashCurrentPage}
+        />
 
-    {#if pagePropertiesState.userPageProperties.length > 0 || accessState.pageCanWrite}
-      <PageProperties
-        bind:propertyNameDraft={pagePropertiesState.propertyNameDraft}
-        bind:newPropertyName={pageDocumentState.newPropertyName}
-        bind:newPropertyType={pagePropertiesState.newPropertyType}
-        bind:newPropertyValue={pagePropertiesState.newPropertyValue}
-        bind:newPropertyReference={pagePropertiesState.newPropertyReference}
-        properties={pagePropertiesState.userPageProperties}
-        pageCanWrite={accessState.pageCanWrite}
-        propertiesOpen={pagePropertiesState.propertiesOpen}
-        editingProperty={pagePropertiesState.editingProperty}
-        linkOptions={referencesState.linkOptions}
-        propertyUserOptions={pagePropertiesState.propertyUserOptions}
-        propertyDocumentOptions={pagePropertiesState.propertyDocumentOptions}
-        referenceValues={referencesState.referenceValues}
-        referenceAccess={referenceDisplayAccess}
-        onOpenDocument={(
-          id: DocumentId,
-          section: string | null | undefined,
-          property: string | null | undefined,
-        ) => void openDocumentReference(id, section, property)}
-        onOpenUser={openUserProfile}
-        {loadReferenceTarget}
-        {toggleProperties}
-        {beginPropertyRowEdit}
-        {handlePropertyRowFocusOut}
-        {finishPropertyEdit}
-        {renamePageProperty}
-        {changePropertyType}
-        {savePropertyValue}
-        {confirmRemovePageProperty}
-        {startPropertyEdit}
-        {addPageProperty}
-        linkPreviewPending={(key) =>
-          linkPreviewPending(linkPreviewKey(pageId, key))}
-        onarrow={moveFromPageHeader}
-      />
-    {/if}
+        {#if pagePropertiesState.userPageProperties.length > 0 || accessState.pageCanWrite}
+          <PageProperties
+            bind:propertyNameDraft={pagePropertiesState.propertyNameDraft}
+            bind:newPropertyName={pageDocumentState.newPropertyName}
+            bind:newPropertyType={pagePropertiesState.newPropertyType}
+            bind:newPropertyValue={pagePropertiesState.newPropertyValue}
+            bind:newPropertyReference={pagePropertiesState.newPropertyReference}
+            properties={pagePropertiesState.userPageProperties}
+            pageCanWrite={accessState.pageCanWrite}
+            propertiesOpen={pagePropertiesState.propertiesOpen}
+            editingProperty={pagePropertiesState.editingProperty}
+            linkOptions={referencesState.linkOptions}
+            propertyUserOptions={pagePropertiesState.propertyUserOptions}
+            propertyDocumentOptions={pagePropertiesState.propertyDocumentOptions}
+            referenceValues={referencesState.referenceValues}
+            referenceAccess={referenceDisplayAccess}
+            onOpenDocument={(
+              id: DocumentId,
+              section: string | null | undefined,
+              property: string | null | undefined,
+            ) => void openDocumentReference(id, section, property)}
+            onOpenUser={openUserProfile}
+            {loadReferenceTarget}
+            {toggleProperties}
+            {beginPropertyRowEdit}
+            {handlePropertyRowFocusOut}
+            {finishPropertyEdit}
+            {renamePageProperty}
+            {changePropertyType}
+            {savePropertyValue}
+            {confirmRemovePageProperty}
+            {startPropertyEdit}
+            {addPageProperty}
+            linkPreviewPending={(key) =>
+              linkPreviewPending(linkPreviewKey(pageId, key))}
+            onarrow={moveFromPageHeader}
+          />
+        {/if}
 
-    {#if pageSectionsState.isTemplatePage}
-      <PageBody />
-    {:else}
-      <section class="block legacy-block">
-        <div class="block-heading">
-          <span class="block-heading-icon">🧩</span>
-          <span>Document</span>
-        </div>
-        <p class="muted">
-          This document uses the <code>{pageDocumentState.snapshot.shape?.name ?? 'unknown'}</code>
-          shape. The page controls above are available for documents with
-          the <code>page</code> template.
-        </p>
-        <div class="legacy-sections">
-          {#each Object.entries(pageDocumentState.snapshot.sections) as [section, value] (section)}
-            <div class="legacy-section">
-              <span class="legacy-section-name">{section}</span>
-              <span class="legacy-section-value">{displayValue(value)}</span>
+        {#if pageSectionsState.isTemplatePage}
+          <PageBody />
+        {:else}
+          <section class="block legacy-block">
+            <div class="block-heading">
+              <span class="block-heading-icon">🧩</span>
+              <span>Document</span>
             </div>
-          {/each}
-        </div>
-      </section>
-    {/if}
-  {/if}
-</article>
-<PageToc
-  {pageId}
-  sidebarOpen={layoutState.mobileSidebarOpen}
-  open={layoutState.tocOpen}
-  onopenchange={setContentsOpen}
-  onstatechange={noteContentsState}
-  onopen={(blockId, element) => openPageFocus(blockId, false, element)}
-/>
-</div>
+            <p class="muted">
+              This document uses the <code>
+                {pageDocumentState.snapshot.shape?.name ?? "unknown"}
+              </code>
+              shape. The page controls above are available for documents with the
+              <code>page</code> template.
+            </p>
+            <div class="legacy-sections">
+              {#each Object.entries(pageDocumentState.snapshot.sections) as [section, value] (section)}
+                <div class="legacy-section">
+                  <span class="legacy-section-name">{section}</span>
+                  <span class="legacy-section-value">
+                    {displayValue(value)}
+                  </span>
+                </div>
+              {/each}
+            </div>
+          </section>
+        {/if}
+      {/if}
+    </article>
+    <PageToc
+      {pageId}
+      sidebarOpen={layoutState.mobileSidebarOpen}
+      open={layoutState.tocOpen}
+      onopenchange={setContentsOpen}
+      onstatechange={noteContentsState}
+      onopen={(blockId, element) => openPageFocus(blockId, false, element)}
+    />
+  </div>
 {/key}

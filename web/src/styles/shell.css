@@ -1,17 +1,11 @@
-/* Shell */
-
-/* FR-NAV-005, FR-SECTION-150: the top bar and the page's scroller share the
-   page column's cell (column 2). On desktop, opening the Contents panel expands
-   the third column, pushing both the top bar and page scroller inward. */
 .app-shell {
   --toc-width: 0px;
   position: relative;
   isolation: isolate;
   display: grid;
-  grid-template-columns:
-    min(var(--sidebar-width, 260px), 50vw)
-    minmax(0, 1fr)
-    var(--toc-width);
+  grid-template-columns: min(var(--sidebar-width, 260px), 50vw) minmax(0, 1fr) var(
+      --toc-width
+    );
   grid-template-rows: minmax(0, 1fr);
   height: 100vh;
   overflow: hidden;
@@ -50,16 +44,20 @@
   grid-row: 1;
   align-self: start;
   margin: calc(
-      var(--shell-padding) + min(1px, var(--shell-padding)) +
-        var(--topbar-margin)
+      var(--shell-padding) +
+      min(1px, var(--shell-padding)) +
+      var(--topbar-margin)
     )
     calc(
-      var(--shell-padding) + min(1px, var(--shell-padding)) +
-        var(--topbar-margin)
+      var(--shell-padding) +
+      min(1px, var(--shell-padding)) +
+      var(--topbar-margin)
     )
     0
     calc(
-      var(--shell-gap) + min(1px, var(--shell-padding)) + var(--topbar-margin)
+      var(--shell-gap) +
+      min(1px, var(--shell-padding)) +
+      var(--topbar-margin)
     );
 }
 
@@ -95,7 +93,9 @@
 
 .app-shell.toc-open > .topbar {
   margin-right: calc(
-    var(--shell-gap) + min(1px, var(--shell-padding)) + var(--topbar-margin)
+    var(--shell-gap) +
+    min(1px, var(--shell-padding)) +
+    var(--topbar-margin)
   );
 }
 
@@ -120,9 +120,6 @@
   backdrop-filter: none;
 }
 
-/* FR-NAV-020: transparent native scrollbar proxy strictly below .topbar,
-   synced 1:1 with .main so content still scrolls behind the blurred bar while
-   the native scrollbar starts cleanly below it on fine-pointer viewports. */
 .app-shell > .main-scrollbar-proxy {
   grid-column: 2;
   grid-row: 1;
@@ -132,13 +129,16 @@
   width: max-content;
   min-width: 15px;
   margin: calc(
-      var(--shell-padding) + min(1px, var(--shell-padding)) +
-        var(--topbar-margin) + 44px
+      var(--shell-padding) +
+      min(1px, var(--shell-padding)) +
+      var(--topbar-margin) +
+      44px
     )
     calc(var(--shell-padding) + min(1px, var(--shell-padding)))
     calc(
-      var(--shell-padding) + min(1px, var(--shell-padding)) +
-        min(10px, var(--main-radius))
+      var(--shell-padding) +
+      min(1px, var(--shell-padding)) +
+      min(10px, var(--main-radius))
     )
     0;
   overflow-x: hidden;
@@ -174,9 +174,6 @@
   }
 }
 
-/* FR-NAV-006, FR-NAV-020: while a block, checklist entry, or table row is
-   dragged, both the topbar and the scrollbar proxy let the drag through to
-   the page under them. */
 .app-shell.page-dragging > .topbar,
 .app-shell.page-dragging > .main-scrollbar-proxy {
   pointer-events: none;
@@ -370,8 +367,6 @@
   scrollbar-width: thin;
 }
 
-/* Every tree row lives in a one-row grid so collapsing a folder can animate
-   the auto height of its descendants instead of removing them outright. */
 .sidebar-row-collapse {
   display: grid;
   grid-template-rows: 1fr;
@@ -514,9 +509,7 @@
 .folder-toggle-spacer {
   display: grid;
   place-items: center;
-  /* A 24px pointer target that still occupies 14px by 22px of the row: the
-     negative margins extend it into the row padding and half of the gap to the
-     folder label, and the padding keeps the chevron where it was. */
+
   box-sizing: border-box;
   flex: 0 0 24px;
   width: 24px;
@@ -590,8 +583,6 @@
   outline-offset: -2px;
 }
 
-/* FR-SIDEBAR-065, FR-SIDEBAR-089: sibling 24x24 button for inline leading emoji
-   on writable sidebar folder and page rows (never nested inside a row button). */
 .sidebar-emoji-btn {
   display: grid;
   place-items: center;
@@ -711,16 +702,10 @@
   background: var(--hover);
 }
 
-/* FR-SIDEBAR-079–FR-SIDEBAR-081: the name field takes the row's free width.
-   Its preferred width is zero, so the default width of a text field never
-   counts toward the row's `max-content` minimum and never widens the page
-   list by itself; past the minimum a deeply nested new folder still scrolls
-   the list, as the rows around it do. A rename has no indent at all. */
 .inline-input {
   flex: 1 1 0;
   inline-size: 0;
-  /* Eight characters inside the padding and border (`box-sizing` is
-     `border-box` throughout). */
+
   min-inline-size: calc(8ch + 12px);
   padding: 3px 5px;
   border: 1px solid var(--accent);
@@ -1066,7 +1051,6 @@
   outline-offset: 1px;
 }
 
-/* FR-SIDEBAR-088, FR-ASSISTIVE-023: sized cleanly on FloatingMenu. */
 .floating-menu.connection-popover {
   width: min(220px, calc(100vw - 20px));
   padding: 10px 12px;
@@ -1127,10 +1111,6 @@
   font-size: var(--text-sm);
 }
 
-/* FR-SIDEBAR-066–FR-SIDEBAR-072: the sync indicator. The dot is a ring
-   whose hole is closed and whose track has the fill's colour, so it can open
-   into the ring and close again. Registered so these, and the fill, can
-   transition; without @property they change at once. */
 @property --sync-progress {
   syntax: "<number>";
   inherits: false;
@@ -1162,8 +1142,7 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  /* FR-SIDEBAR-068: filled clockwise from the top; --sync-progress is set
-     inline from 0 to 1. */
+
   background: conic-gradient(
     var(--sync-fill) calc(var(--sync-progress) * 1turn),
     var(--sync-track) 0
@@ -1173,7 +1152,7 @@
     transparent calc(var(--sync-hole) - 0.5px),
     #000 var(--sync-hole)
   );
-  /* Colour changes are not motion: they ease whatever the preference. */
+
   transition:
     --sync-track 220ms ease,
     --sync-fill 220ms ease;
@@ -1183,17 +1162,12 @@
   --sync-fill: var(--good);
 }
 
-/* FR-SIDEBAR-067: one and a half times the dot across, scaled so the
-   footer row does not move; a 2px ring over a faint track. */
 .connection-dot.syncing {
   --sync-track: color-mix(in srgb, var(--sync-fill) 28%, transparent);
   --sync-hole: 66.7%;
   scale: 1.5;
 }
 
-/* FR-SIDEBAR-072: the shape and the fill only move when motion is welcome.
-   The fill eases a little longer than the shape; SYNC_RING_FULL_MS waits
-   for it. */
 @media (prefers-reduced-motion: no-preference) {
   .connection-dot {
     transition:
@@ -1205,7 +1179,6 @@
   }
 }
 
-/* Forced colours drop background gradients: keep them, in system colours. */
 @media (forced-colors: active) {
   .connection-dot {
     forced-color-adjust: none;
@@ -1256,12 +1229,6 @@
   padding: 0 8px;
 }
 
-/* Main */
-
-/* Establish a positioning containing block on `.main` (and `.app-shell`) so
-   `position: absolute` descendants like `.visually-hidden` live regions inside
-   scrolled content never escape to the initial containing block and grow the
-   outer document scroll height below `.app-shell`. */
 .main {
   position: relative;
   display: flex;
@@ -1277,7 +1244,6 @@
   box-shadow: var(--main-shadow);
 }
 
-/* FR-NAV-022, DR-0109: full-bleed views lock the main scroller generically. */
 .main:has(> [data-view-layout="full-bleed"]) {
   overflow: hidden;
   scrollbar-gutter: auto;
@@ -1299,21 +1265,23 @@
   border-top-width: min(1px, var(--topbar-margin));
   border-left-width: min(1px, var(--topbar-margin));
   border-right-width: min(1px, var(--topbar-margin));
-  /* When integrated (--topbar-margin: 0px), top corners hug .main-backdrop's
-     concentric inner curve; when detached (> 0px), all four corners stay
-     symmetric at --topbar-radius. */
+
   border-top-left-radius: max(
     var(--topbar-radius),
     calc(
-      var(--main-radius) - min(1px, var(--shell-padding)) -
-        var(--topbar-margin) * 1000
+      var(--main-radius) -
+      min(1px, var(--shell-padding)) -
+      var(--topbar-margin) *
+      1000
     )
   );
   border-top-right-radius: max(
     var(--topbar-radius),
     calc(
-      var(--main-radius) - min(1px, var(--shell-padding)) -
-        var(--topbar-margin) * 1000
+      var(--main-radius) -
+      min(1px, var(--shell-padding)) -
+      var(--topbar-margin) *
+      1000
     )
   );
   border-bottom-left-radius: var(--topbar-radius);

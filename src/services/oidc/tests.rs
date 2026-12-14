@@ -31,8 +31,6 @@ fn claims(value: Value) -> Map<String, Value> {
         other => panic!("not a claims object: {other}"),
     }
 }
-
-// FR-OIDC-001
 #[test]
 fn single_sign_on_is_off_without_an_issuer() {
     assert_eq!(config(&[]).unwrap().map(|_| ()), None);
@@ -43,8 +41,6 @@ fn single_sign_on_is_off_without_an_issuer() {
         None
     );
 }
-
-// FR-OIDC-002, FR-OIDC-004, FR-OIDC-010, FR-OIDC-021, FR-OIDC-030, FR-OIDC-033
 #[test]
 fn defaults_fill_every_optional_variable() {
     let config = with(&[]).unwrap().unwrap();
@@ -68,8 +64,6 @@ fn defaults_fill_every_optional_variable() {
             .disable_password_login
     );
 }
-
-// FR-OIDC-002, FR-OIDC-060
 #[test]
 fn password_login_cannot_be_disabled_without_a_provider() {
     assert_eq!(
@@ -85,8 +79,6 @@ fn password_login_cannot_be_disabled_without_a_provider() {
         None
     );
 }
-
-// FR-OIDC-002, FR-OIDC-010
 #[test]
 fn every_variable_is_read() {
     let config = with(&[
@@ -127,13 +119,10 @@ fn every_variable_is_read() {
             mapping("Admin", Some("admin")),
             mapping("Staff", Some("member")),
             mapping("Everyone", None),
-            // The workspace group follows the last `=`.
             mapping("team=eng", Some("engineering")),
         ]
     );
 }
-
-// NFR-OIDC-002
 #[test]
 fn the_client_secret_never_reaches_a_log() {
     let config = with(&[("PLANRS_OIDC_CLIENT_SECRET", "s3cret")])
@@ -143,8 +132,6 @@ fn the_client_secret_never_reaches_a_log() {
     assert!(!printed.contains("s3cret"));
     assert!(printed.contains("<redacted>"));
 }
-
-// FR-OIDC-002
 #[test]
 fn unusable_values_stop_startup_naming_the_variable() {
     let refused = |extra: &[(&'static str, &'static str)]| with(extra).unwrap_err().variable;
@@ -208,8 +195,6 @@ fn unusable_values_stop_startup_naming_the_variable() {
         "PLANRS_OIDC_GROUP_MAP"
     );
 }
-
-// FR-OIDC-005
 #[test]
 fn removed_role_variables_stop_startup_naming_the_group_replacement() {
     let role_map = with(&[("PLANRS_OIDC_ROLE_MAP", "Admins=admin")]).unwrap_err();
@@ -225,8 +210,6 @@ fn removed_role_variables_stop_startup_naming_the_group_replacement() {
         default_role.problem.contains("PLANRS_OIDC_DEFAULT_GROUP"),
         "{default_role}"
     );
-
-    // Blank placeholders or disabled OIDC stay accepted.
     assert!(
         with(&[
             ("PLANRS_OIDC_ROLE_MAP", "  "),
@@ -241,8 +224,6 @@ fn removed_role_variables_stop_startup_naming_the_group_replacement() {
             .is_none()
     );
 }
-
-// FR-OIDC-031, FR-OIDC-032, FR-OIDC-033
 #[test]
 fn groups_translate_through_the_map_or_keep_valid_non_admin_names() {
     let config = with(&[(
@@ -256,7 +237,6 @@ fn groups_translate_through_the_map_or_keep_valid_non_admin_names() {
         config.resolve_groups(&claim_groups)
     };
     assert_eq!(resolve(&["Admin"]), ["admin"]);
-    // Ignored or invalid names fall back to the default group (`member`).
     let long = "a".repeat(MAX_GROUP_NAME_CHARS + 1);
     assert_eq!(
         resolve(&[
@@ -264,16 +244,12 @@ fn groups_translate_through_the_map_or_keep_valid_non_admin_names() {
         ]),
         ["member"]
     );
-    // The map wins over the provider group's own name.
     assert_eq!(resolve(&["staff"]), ["member"]);
-    // All valid groups are kept, sorted and deduplicated.
     assert_eq!(
         resolve(&["engineering", "design-team", "engineering"]),
         ["design-team", "engineering"]
     );
 }
-
-// FR-OIDC-031, FR-OIDC-032
 #[test]
 fn an_unmapped_group_matches_ignoring_case_and_all_resolved_groups_are_kept() {
     let config = with(&[("PLANRS_OIDC_GROUP_MAP", "Staff=member,Admins=admin")])
@@ -290,15 +266,11 @@ fn an_unmapped_group_matches_ignoring_case_and_all_resolved_groups_are_kept() {
     .iter()
     .map(|name| (*name).to_string())
     .collect();
-    // The map matches `Staff` and `Admins` exactly; `STAFF` is unmapped so it
-    // becomes `staff`, and all resolved groups are returned sorted.
     assert_eq!(
         config.resolve_groups(&claim_groups),
         ["admin", "design-team", "engineering", "member", "staff"]
     );
 }
-
-// FR-OIDC-031
 #[test]
 fn an_unmapped_group_never_grants_admin() {
     let config = with(&[]).unwrap().unwrap();
@@ -315,8 +287,6 @@ fn an_unmapped_group_never_grants_admin() {
     assert_eq!(config.resolve_groups(&admin_only), ["member"]);
     assert!(config.resolve_claim_groups(&admin_only).is_empty());
 }
-
-// FR-OIDC-031, FR-OIDC-032
 #[test]
 fn one_provider_group_can_map_to_multiple_workspace_groups() {
     let config = with(&[(
@@ -338,8 +308,6 @@ fn one_provider_group_can_map_to_multiple_workspace_groups() {
         Vec::<String>::new()
     );
 }
-
-// FR-OIDC-030
 #[test]
 fn groups_come_from_a_list_a_string_or_a_nested_claim() {
     let claims = claims(json!({
@@ -357,8 +325,6 @@ fn groups_come_from_a_list_a_string_or_a_nested_claim() {
     );
     assert!(groups(&claims, "missing").is_empty());
 }
-
-// FR-OIDC-021
 #[test]
 fn usernames_fall_back_and_fit_the_username_rule() {
     let full = claims(json!({
@@ -386,7 +352,6 @@ fn usernames_fall_back_and_fit_the_username_rule() {
         Some("a1b2_c3")
     );
     assert_eq!(username(&claims(json!({})), "preferred_username"), None);
-    // A name that would mostly become `_` gives way to the next claim.
     let script =
         claims(json!({ "sub": "s-1", "email": "lei@example.com", "preferred_username": "李雷" }));
     assert_eq!(
@@ -407,8 +372,6 @@ fn usernames_fall_back_and_fit_the_username_rule() {
         Some("Zo__K")
     );
 }
-
-// FR-OIDC-023
 #[test]
 fn only_an_unchanged_username_claim_is_exact() {
     let claims = claims(json!({
@@ -422,11 +385,8 @@ fn only_an_unchanged_username_claim_is_exact() {
         exact_username(&claims, "nickname").as_deref(),
         Some("ada_l")
     );
-    // The fallbacks never count.
     assert_eq!(exact_username(&claims, "missing"), None);
 }
-
-// FR-OIDC-050, FR-OIDC-051
 #[test]
 fn names_are_bounded_and_pictures_must_be_web_urls() {
     let long = "x".repeat(MAX_NAME_CHARS + 20);

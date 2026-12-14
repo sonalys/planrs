@@ -36,13 +36,13 @@
     "rules": {
       "preset": "recommended",
       "complexity": {
-        // The stylesheet intentionally marks invalid fields as important.
         "noImportantStyles": "off"
       },
       "style": {
-        // The stylesheet intentionally layers base, layout, and theme rules by
-        // source order, so lower-specificity overrides are expected.
         "noDescendingSpecificity": "off"
+      },
+      "suspicious": {
+        "noThenProperty": "off"
       }
     }
   },
@@ -50,17 +50,37 @@
     {
       "includes": ["**/*.svelte"],
       "formatter": {
-        // Biome's Svelte formatter does not yet preserve component markup
-        // reliably, so only lint Svelte files for now.
         "enabled": false
       },
       "linter": {
         "rules": {
           "correctness": {
-            // Biome analyzes module and instance scripts separately and cannot
-            // see bindings used in the markup, which causes false positives.
             "noUnusedImports": "off",
             "noUnusedVariables": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/lib/app/page/presence.ts",
+        "src/lib/collab/awareness.ts",
+        "src/lib/editor/formatConstraints.ts"
+      ],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noControlCharactersInRegex": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["**/*.test.ts"],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noTemplateCurlyInString": "off"
           }
         }
       }

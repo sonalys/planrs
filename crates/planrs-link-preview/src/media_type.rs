@@ -1,20 +1,11 @@
-//! What a page's `Content-Type` says (`FR-UNFURL-013`, `FR-UNFURL-020`).
-
-/// The `type/subtype` of a `Content-Type`, trimmed, without parameters.
 fn essence(content_type: &str) -> &str {
     content_type.split(';').next().unwrap_or_default().trim()
 }
-
-/// Whether a `Content-Type` names an HTML page: `text/html` or
-/// `application/xhtml+xml` (`FR-UNFURL-013`).
 pub fn is_html_media_type(content_type: &str) -> bool {
     let essence = essence(content_type);
     essence.eq_ignore_ascii_case("text/html")
         || essence.eq_ignore_ascii_case("application/xhtml+xml")
 }
-
-/// The `charset` parameter of a `Content-Type`, without quotes; `None` when
-/// it names none (`FR-UNFURL-020`).
 pub fn charset(content_type: &str) -> Option<&str> {
     content_type.split(';').skip(1).find_map(|parameter| {
         let (name, value) = parameter.split_once('=')?;
@@ -34,8 +25,6 @@ pub fn charset(content_type: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // FR-UNFURL-013
     #[test]
     fn only_html_and_xhtml_are_pages() {
         for page in [
@@ -58,8 +47,6 @@ mod tests {
             assert!(!is_html_media_type(other), "{other:?}");
         }
     }
-
-    // FR-UNFURL-020
     #[test]
     fn the_charset_parameter_is_read_without_quotes() {
         assert_eq!(charset("text/html; charset=UTF-8"), Some("UTF-8"));

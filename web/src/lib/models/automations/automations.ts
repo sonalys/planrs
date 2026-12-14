@@ -1,8 +1,3 @@
-/**
- * Document automations (DR-0062, DR-0063, `FR-AUTO`): barrel re-exporting
- * core IR types, schedule codecs/formatting, and draft builders.
- */
-
 export {
   type AutomationDraft,
   actionExpectedType,

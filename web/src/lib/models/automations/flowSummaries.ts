@@ -1,7 +1,3 @@
-/**
- * Concise 1-line canvas card summaries for `FlowNode`s (`DR-0077`).
- */
-
 import type { ExpressionValues } from './expressionValues'
 import {
   type DslType,
@@ -33,18 +29,10 @@ import {
   valueSourceDisplayLabel,
 } from './flowCatalog'
 
-// ---------------------------------------------------------------------------
-// Card 1-line summaries
-// ---------------------------------------------------------------------------
-
 function compactConditionOp(op: ConditionOperator, leftType?: DslType): string {
   return operatorSpec(op, leftType).label
 }
 
-/**
- * Concise 1-line summary of the inner transform pipeline inside a collapsed
- * `Map List` card (`FR-AUTO-261`, DR-0087), e.g. `item → Uppercase → Lowercase`.
- */
 export function summarizeMapListChain(
   node: LoopContainerNode,
   graph?: FlowGraph,
@@ -118,8 +106,6 @@ export function summarizeMapListChain(
     }
     return `Each ${itemName}`
   }
-
-  // Walk backwards from `loop_end:result` when linear, else summarize count + nested maps.
   const chain: string[] = []
   const visited = new Set<string>()
   let curEdge = endNode
@@ -142,7 +128,9 @@ export function summarizeMapListChain(
       break
     }
     if (src.kind === 'transform') {
-      chain.unshift(src.label?.trim() || transformDefaultLabel(src, values, graph))
+      chain.unshift(
+        src.label?.trim() || transformDefaultLabel(src, values, graph),
+      )
     } else if (isLoopContainerNode(src)) {
       chain.unshift(
         `${src.kind === 'filter_list' ? 'Filter' : 'Map'} ${loopContainerItemName(src)}`,
@@ -153,7 +141,9 @@ export function summarizeMapListChain(
       chain.unshift(src.kind)
     }
     const incoming = graph.edges.filter(
-      (e) => e.toNodeId === src.id && graph.nodes[e.fromNodeId]?.parentLoopId === node.id,
+      (e) =>
+        e.toNodeId === src.id &&
+        graph.nodes[e.fromNodeId]?.parentLoopId === node.id,
     )
     if (incoming.length === 1) {
       curEdge = incoming[0]
@@ -173,7 +163,6 @@ export function summarizeMapListChain(
     : `${innerWorkNodes.length} ${stepWord}`
 }
 
-/** Concise 1-line preview shown directly on a canvas node card. */
 export function nodeSummary(
   node: FlowNode,
   values?: ExpressionValues,

@@ -1,8 +1,3 @@
-// DR-0074 packages E2 and E3: the expression document exports through the
-// WASM core and `wasm.ts`'s typed wrappers. They answer as the core's tests
-// (`src/expression.rs`) say: positions of the canonical document, messages
-// naming values by the labels handed, an item name, a text value, and input
-// past 32 KiB refused unread.
 import { beforeAll, describe, expect, it } from 'vitest'
 import {
   checkExpressionDoc,
@@ -19,7 +14,7 @@ const DOC = '0190a000-0000-7000-8000-00000000d0c1'
 const STATUS = '0190a000-0000-7000-8000-00000000a001'
 const NAME = `v_${DOC.replaceAll('-', '_')}_prop_${STATUS.replaceAll('-', '_')}`
 const XML = `<expression v="1"><value doc="${DOC}" property="${STATUS}"/>.le</expression>`
-/** Past the 32 KiB every input is refused at. */
+
 const HUGE = 'x'.repeat(32 * 1024 + 1)
 
 function paragraph(content: ExpressionPmNode[]): ExpressionPmNode {
@@ -94,8 +89,6 @@ describe('expression document exports (DR-0074 E2, E3)', () => {
       context({ labels: { nope: 'Nope' } }),
     )
     expect('diagnostics' in named && named.diagnostics[0]?.message).toBe(
-      // Only a generated name is named by its label: a word of the message
-      // that is a key stays as it is (the P1 review, DR-0074 package P2).
       '‘nope’ is not a value of this automation',
     )
     expect(
@@ -111,7 +104,9 @@ describe('expression document exports (DR-0074 E2, E3)', () => {
     const inside = checkExpressionDoc(
       paragraph([item]),
       context({
-        env: { t: { type: 'record', fields: { checked: { type: 'boolean' } } } },
+        env: {
+          t: { type: 'record', fields: { checked: { type: 'boolean' } } },
+        },
         item: 't',
       }),
     )

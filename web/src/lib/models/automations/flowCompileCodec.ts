@@ -1,9 +1,3 @@
-/**
- * Canonical DR-0074 `<expression v="1">` XML encoder for automation flow
- * headers/triggers, value references, transforms, conditions, logic gates,
- * templates, and slots (`DR-0077`, `FR-AUTO-231`, `FR-AUTO-232`).
- */
-
 import type { ExpressionValues } from './expressionValues'
 import {
   type ConditionExpr,
@@ -47,11 +41,6 @@ import {
   type ValueRef,
 } from './flowCatalog'
 
-// ---------------------------------------------------------------------------
-// Canonical `<expression v="1">` XML helpers (matching xml.rs)
-// ---------------------------------------------------------------------------
-
-/** Strips XML 1.0 forbidden control characters, matching `xml_layer::without_forbidden`. */
 function stripForbiddenXml(text: string): string {
   let out = ''
   for (const ch of text) {
@@ -157,11 +146,6 @@ function decodeXmlEntities(raw: string): string {
   )
 }
 
-/**
- * Escapes literal text inside a Rhai backtick template string, matching
- * `crates/planrs-automation/src/dsl/service/document.rs:template_text`
- * byte-for-byte.
- */
 function escapeRhaiTemplateText(
   text: string,
   atStart: boolean,
@@ -310,10 +294,6 @@ function rhaiDateLiteral(isoDate: string): string {
   return escapeXmlText(`time.date(${y}, ${m}, ${d})`)
 }
 
-// ---------------------------------------------------------------------------
-// Header / Trigger compilation
-// ---------------------------------------------------------------------------
-
 function compileScheduleEvent(schedule: ScheduleBlock): string {
   const trigger = scheduleTrigger(schedule)
   if (trigger.every_minutes !== undefined) {
@@ -413,9 +393,6 @@ function compileTriggerEvent(
           : (event.args?.[i] ?? { kind: 'empty' as const })
       const compiled = compileSlotInner(slot, slotCtx)
       if (!compiled) {
-        // FR-AUTO-293: omit incomplete parameterized trigger headers from WASM
-        // compilation so draft blocks do not emit premature 0-arg errors;
-        // `graphProblems()` reports the missing input port cleanly.
         return ''
       }
       renderedArgs.push(compiled)
@@ -432,7 +409,6 @@ function compileTriggerEvent(
   return out
 }
 
-/** Compiles Trigger event(s) into a canonical rule header XML document. */
 export function compileHeaderToXml(
   events: readonly TriggerEvent[],
   opts?: { triggerNodeId?: string; ctx?: CompileCtx },
@@ -443,13 +419,6 @@ export function compileHeaderToXml(
   return wrapCodeXml(parts.join(', '))
 }
 
-/**
- * Builds bounded {@link TraceMeta} attribution for a flow canvas node
- * (`DR-0096`, `FR-AUTO-288`, `FR-AUTO-289`). Omits static labels for nodes
- * whose live names are rendered dynamically by the Rust executor (`trigger`,
- * `set`, `append`, `call`, unlabelled `condition`) so property/column renames
- * always reflect live names in traces.
- */
 export function traceMetaForNode(
   node: FlowNode,
   graph: FlowGraph,
@@ -509,7 +478,8 @@ export function traceMetaForNode(
     case 'append':
       return { node_id: node.id, kind: node.kind }
     case 'value_source': {
-      const writeKind = referenceWriteActionKind(graph, node) ?? node.writeOp ?? 'set'
+      const writeKind =
+        referenceWriteActionKind(graph, node) ?? node.writeOp ?? 'set'
       return { node_id: node.id, kind: writeKind }
     }
     case 'call':
@@ -519,11 +489,6 @@ export function traceMetaForNode(
   }
 }
 
-/**
- * Compiles one or more Trigger nodes into canonical header XML PLUS 1:1
- * `triggerNodes` trace attribution aligned with each compiled event (`DR-0096`,
- * `FR-AUTO-280`, `FR-AUTO-288`).
- */
 export function compileTriggersToHeaderWithMeta(
   triggerIds: readonly string[],
   ctx: CompileCtx,
@@ -545,17 +510,6 @@ export function compileTriggersToHeaderWithMeta(
   return { xml: wrapCodeXml(parts.join(', ')), triggerNodes }
 }
 
-// ---------------------------------------------------------------------------
-// ValueRef, Transform, Condition, Logic Gate, Template, and SlotValue compilation
-// ---------------------------------------------------------------------------
-
-/**
- * Compact per-block trace descriptor attached to persisted `map_list` and
- * `filter_list` `flow.nodes[*].data.trace_plan` entries (`FR-AUTO-299`).
- *
- * Rust structurally verifies the reconstructed AST against `rules` before
- * running it (`DR-0077`) and falls back transparently if absent or mismatched.
- */
 interface LoopAnchorPlan {
   node_id: string
   label?: string
@@ -639,21 +593,21 @@ export interface LoopTracePlan {
 export interface CompileCtx {
   graph: FlowGraph
   visited: Set<string>
-  /** Active lambda parameter when compiling a `filter_rows` / `object_transform` / `map_list` lambda. */
+
   lambdaItem?: string
-  /** Enclosing `map_list` node ID owning `lambdaItem` so inner transforms preserve lambda scope. */
+
   lambdaLoopId?: string
-  /** Maps every enclosing `map_list` ID to its resolved non-colliding Rhai lambda parameter name (`FR-AUTO-261`). */
+
   mapItemNameById?: ReadonlyMap<string, string>
-  /** Maps every enclosing `map_list` ID to the enclosing `CompileCtx` outside that map (for `map_input` pass-throughs, `FR-AUTO-262`). */
+
   parentCtxByMapId?: ReadonlyMap<string, CompileCtx>
-  /** All lambda parameter names already bound in enclosing scopes to guarantee collision-free nesting (`FR-AUTO-261`). */
+
   usedLambdaNames?: ReadonlySet<string>
-  /** Maps causal operation node IDs already bound via `Let` in the current lexical scope to their `_nX` / `_i*` identifier (`DR-0096`, `FR-AUTO-289`, `FR-AUTO-299`). */
+
   boundNodeIds?: ReadonlyMap<string, string>
-  /** Maps `${mapNodeId}:${inputId}` pass-through keys bound inside a `LoopTracePlan` to their `_mi*` identifier (`FR-AUTO-299`). */
+
   boundMapInputKeys?: ReadonlyMap<string, string>
-  /** Collector populated during `compileFlowWithMap` with per-loop `LoopTracePlan`s (`FR-AUTO-299`). */
+
   loopTracePlans?: Map<string, LoopTracePlan>
   values?: ExpressionValues
   catalog?: PluginCatalog | null
@@ -891,12 +845,6 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
   }
 }
 
-/**
- * Compiles a first-class `MapListNode` block (`FR-AUTO-254`, `FR-AUTO-261`,
- * `FR-AUTO-262`) into canonical `<list>.map(|<item>| <body>)` Rhai/XML
- * (`FR-AUTO-072`), supporting recursive `Map inside Map` nesting with
- * collision-free lambda aliases and pass-through `map_input` scope bindings.
- */
 function compileMapListNodeInner(
   mapNode: MapListNode,
   ctx: CompileCtx,
@@ -908,7 +856,6 @@ function compileMapListNodeInner(
     mapNode.list,
   )
   if (listSlot.kind === 'empty') return ''
-  // Compile `list` in the enclosing `ctx` (preserving outer lambda bindings when nested)
   const listXml = compileSlotInner(listSlot, ctx)
   if (!listXml) return ''
   const endNode = findLoopEndNode(ctx.graph, mapNode.id)
@@ -945,11 +892,6 @@ function compileMapListNodeInner(
   return `${wrappedList}.map(|${escapeXmlText(rawItem)}| ${bodyXml})`
 }
 
-/**
- * Compiles a first-class `FilterListNode` sub-canvas block (`FR-AUTO-273`,
- * `DR-0091`) into `<list>.filter(|<item>| <pred>)` when `Keep` is wired, or
- * `<list>.filter(|<item>| !(<pred>))` when `Discard` is wired.
- */
 function compileFilterListNodeInner(
   filterNode: FilterListNode,
   ctx: CompileCtx,
@@ -1373,12 +1315,6 @@ function compileConditionGroupStrict(
   return parts.join(joiner)
 }
 
-/**
- * Compiles an atomic `ConditionNode` or nested `LogicGateNode` (`AND`/`OR`/`NOT`)
- * boolean tree (following explicit `bool` edges, including `Condition.else` negation)
- * into minimal-parentheses XML.
- */
-
 function compileBoolNodeInner(
   nodeId: string,
   ctx: CompileCtx,
@@ -1585,12 +1521,6 @@ export function compileSlotInner(slot: SlotValue, ctx: CompileCtx): string {
   }
 }
 
-/**
- * Builds a structured {@link LoopTracePlan} for a `MapListNode` or
- * `FilterListNode` using the exact `CompileCtx` that compiled its rule
- * expression (`FR-AUTO-299`). Returns `null` if the loop is incomplete or
- * exceeds nesting limits.
- */
 function buildLoopTracePlan(
   loopNode: MapListNode | FilterListNode,
   ctx: CompileCtx,
@@ -1666,8 +1596,6 @@ function buildLoopTracePlan(
     usedLambdaNames: nextUsedNames,
     loopTracePlans: undefined,
   }
-
-  // Pass-through `map_input` nodes belonging to this loop.
   const mapInputByInputId = new Map<
     string,
     Extract<FlowNode, { kind: 'map_input' }>
@@ -1689,12 +1617,9 @@ function buildLoopTracePlan(
     if (boundMapInputKeys.has(key)) return true
     const inputNode = mapInputByInputId.get(inputId)
     if (!inputNode) return true
-    const passSlot = effectivePortSlot(
-      graph,
-      loopNode.id,
-      `pass:${inputId}`,
-      { kind: 'empty' },
-    )
+    const passSlot = effectivePortSlot(graph, loopNode.id, `pass:${inputId}`, {
+      kind: 'empty',
+    })
     if (passSlot.kind === 'empty') return false
     const passInner = compileSlotInner(passSlot, ctx)
     if (!passInner) return false
@@ -1713,8 +1638,6 @@ function buildLoopTracePlan(
     })
     return true
   }
-
-  // Stable binding names for inner causal nodes in this loop.
   const bindingByNodeId = new Map<string, string>()
   let nextStepNum = 1
   const bindingForNode = (nodeId: string): string => {
@@ -1993,7 +1916,9 @@ function buildLoopTracePlan(
       const depNodes: string[] = []
       const depInputs: string[] = []
       collectNodeDataDeps(node, depNodes, depInputs, new Set())
-      if (!emitInnerDeps(depNodes, depInputs, leafSteps, leafBound, activeStack)) {
+      if (
+        !emitInnerDeps(depNodes, depInputs, leafSteps, leafBound, activeStack)
+      ) {
         return null
       }
       const leafCtx: CompileCtx = {
@@ -2251,7 +2176,13 @@ function buildLoopTracePlan(
         const binding = bindingForNode(node.id)
         const label = truncateUtf8(
           node.label?.trim() ||
-            transformDefaultLabel(node, ctx.values, graph, new Set(), ctx.catalog),
+            transformDefaultLabel(
+              node,
+              ctx.values,
+              graph,
+              new Set(),
+              ctx.catalog,
+            ),
           MAX_TRACE_LABEL_BYTES,
         )
         stepsOut.push({
@@ -2292,7 +2223,13 @@ function buildLoopTracePlan(
       const binding = bindingForNode(node.id)
       const label = truncateUtf8(
         node.label?.trim() ||
-          transformDefaultLabel(node, ctx.values, graph, new Set(), ctx.catalog),
+          transformDefaultLabel(
+            node,
+            ctx.values,
+            graph,
+            new Set(),
+            ctx.catalog,
+          ),
         MAX_TRACE_LABEL_BYTES,
       )
       stepsOut.push({
@@ -2347,8 +2284,6 @@ function buildLoopTracePlan(
       result: wrapCodeXml(resultInner),
     }
   }
-
-  // `filter_list`: compile structured predicate tree with lazy per-leaf deps.
   const keepEdge = graph.edges.find(
     (e) =>
       e.kind === 'bool' && e.toNodeId === endNode.id && e.toPortId === 'keep',
@@ -2389,11 +2324,6 @@ function buildLoopTracePlan(
   }
 }
 
-/**
- * Compiles a root-canvas causal operation node (`transform`, `map_list`,
- * `filter_list`) into a standalone `<expression v="1">` XML string suitable
- * for a `RuleAction::Let` binding (`DR-0096`, `FR-AUTO-289`, `FR-AUTO-299`).
- */
 export function compileCausalNodeToXml(
   node: FlowNode,
   ctx: CompileCtx,
@@ -2423,13 +2353,6 @@ export function compileCausalNodeToXml(
   return ''
 }
 
-/**
- * Compiles a `ConditionNode` or `LogicGateNode` (`AND`/`OR`/`NOT`) boolean
- * tree into a structured {@link ConditionExpr} carrying each block's `node_id`
- * so execution traces attribute every evaluated condition and logic gate
- * (`DR-0096`, `FR-AUTO-288`, `FR-AUTO-289`). Falls back to plain XML if the
- * tree exceeds `MAX_CONDITION_EXPR_DEPTH` or `MAX_CONDITION_EXPR_ITEMS`.
- */
 export function compileBoolNodeToConditionExpr(
   nodeId: string,
   ctx: CompileCtx,
@@ -2452,7 +2375,9 @@ export function compileBoolNodeToConditionExpr(
     const xml =
       !negated && node.row.kind === 'expr'
         ? node.row.xml
-        : wrapCodeXml(compileBoolNodeInner(node.id, ctx, null, visited, negated))
+        : wrapCodeXml(
+            compileBoolNodeInner(node.id, ctx, null, visited, negated),
+          )
     if (xml === '') return null
     const customLabel = node.label?.trim()
     const label = customLabel
@@ -2544,7 +2469,6 @@ export function compileBoolNodeToConditionExpr(
   return null
 }
 
-/** Compiles any `SlotValue` into a standalone `<expression v="1">` XML string. */
 export function compileSlotToXml(
   slot: SlotValue,
   graph: FlowGraph,

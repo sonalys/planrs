@@ -1,6 +1,3 @@
-//! Blob storage (`FR-BLOB`, DR-0042) through the full HTTP stack, against the
-//! in-memory repositories and a temporary filesystem store.
-
 use super::access::AccessPrincipal;
 use super::blobs::{BLOB_GRACE_PERIOD, BlobMaintenance, MAX_BLOB_BYTES, maintain_blobs};
 use super::error::ServiceError;
@@ -50,8 +47,6 @@ use std::{
 use tokio::{net::TcpListener, time::timeout};
 use tokio_tungstenite::tungstenite::Message as ClientMessage;
 use uuid::Uuid;
-
-/// A workspace with a temporary blob store, driven through the router.
 struct Workspace {
     state: Arc<AppState>,
     app: Router,
@@ -64,8 +59,6 @@ impl Drop for Workspace {
         let _ = std::fs::remove_dir_all(self.store.root());
     }
 }
-
-/// A signed-in account.
 struct Member {
     id: UserId,
     token: String,
@@ -165,8 +158,6 @@ impl Workspace {
             .unwrap()
             .id
     }
-
-    /// A page in `folder` that `owner` writes.
     async fn page(&self, folder: &str, owner: &Member) -> DocumentId {
         let id = self
             .document(json!({ "content_type": "page", "folder": folder }))
@@ -210,8 +201,6 @@ impl Workspace {
             .await
             .unwrap()
     }
-
-    /// The files in the blob store directory.
     fn files(&self) -> Vec<String> {
         let Ok(entries) = std::fs::read_dir(self.store.root()) else {
             return Vec::new();
@@ -247,8 +236,6 @@ impl Workspace {
         }
         self.send(request.body(body).unwrap()).await
     }
-
-    /// Uploads `bytes` for `document`; `name` is sent percent-encoded.
     async fn upload(
         &self,
         member: &Member,
@@ -268,8 +255,6 @@ impl Workspace {
         )
         .await
     }
-
-    /// Uploads `bytes` and returns the new blob document's id.
     async fn uploaded(
         &self,
         member: &Member,
@@ -376,8 +361,6 @@ impl Workspace {
         .unwrap()
     }
 }
-
-/// Query-string encoding for a test name: everything but unreserved ASCII.
 fn percent_encode(value: &str) -> String {
     value
         .bytes()
@@ -392,9 +375,6 @@ fn percent_encode(value: &str) -> String {
 }
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nnot really a picture";
-
-// FR-BLOB-001, FR-BLOB-002, FR-BLOB-007, FR-BLOB-010, FR-BLOB-012,
-// FR-BLOB-013, NFR-BLOB-002
 #[tokio::test]
 async fn an_uploaded_file_is_stored_by_digest_and_served_with_its_headers() {
     let workspace = Workspace::new();
@@ -426,9 +406,6 @@ async fn an_uploaded_file_is_stored_by_digest_and_served_with_its_headers() {
             "sha256": digest,
         })
     );
-
-    // The bytes are one file named by their digest; the metadata is a
-    // document of its own, owned by the uploader, read through the page.
     assert_eq!(workspace.files(), vec![digest.clone()]);
     let blob_id = DocumentId::parse(id).unwrap();
     assert_ne!(blob_id.to_string(), digest);
@@ -474,8 +451,6 @@ async fn an_uploaded_file_is_stored_by_digest_and_served_with_its_headers() {
         assert_eq!(header(&response, name), Some(value), "{name}");
     }
     assert_eq!(body_bytes(response).await, PNG);
-
-    // An unchanged blob costs a 304 without the bytes (FR-BLOB-013).
     let response = workspace
         .download_with(Some(&alice), id, Some(&format!("W/\"x\", {tag}")))
         .await;
@@ -488,8 +463,6 @@ async fn an_uploaded_file_is_stored_by_digest_and_served_with_its_headers() {
         .await;
     assert_eq!(response.status(), StatusCode::OK);
 }
-
-// FR-BLOB-002, FR-BLOB-006, FR-BLOB-012
 #[tokio::test]
 async fn files_without_a_usable_type_are_octet_streams_and_downloads() {
     let workspace = Workspace::new();
@@ -503,7 +476,6 @@ async fn files_without_a_usable_type_are_octet_streams_and_downloads() {
         assert_eq!(response.status(), StatusCode::CREATED, "{content_type:?}");
         let created = json_body(response).await;
         assert_eq!(created["media_type"], json!("application/octet-stream"));
-        // A blank name is no name.
         assert_eq!(created["name"], Value::Null);
         let id = created["id"].as_str().unwrap();
         let blob = workspace
@@ -520,8 +492,6 @@ async fn files_without_a_usable_type_are_octet_streams_and_downloads() {
         assert_eq!(header(&response, &CONTENT_DISPOSITION), Some("attachment"));
     }
 }
-
-// FR-BLOB-012
 #[tokio::test]
 async fn markup_is_downloaded_as_a_named_attachment() {
     let workspace = Workspace::new();
@@ -557,15 +527,11 @@ async fn markup_is_downloaded_as_a_named_attachment() {
     );
     assert_eq!(header(&response, &X_CONTENT_TYPE_OPTIONS), Some("nosniff"));
 }
-
-// FR-BLOB-003, FR-BLOB-008
 #[tokio::test]
 async fn a_file_over_the_limit_is_refused_and_leaves_nothing() {
     let workspace = Workspace::new();
     let alice = workspace.member("alice", "member").await;
     let page = workspace.page(PROJECTS_FOLDER, &alice).await;
-
-    // Refused from the declared length alone, before the body is read.
     let request = Request::builder()
         .method("POST")
         .uri(format!("/api/blobs?document={page}"))
@@ -577,8 +543,6 @@ async fn a_file_over_the_limit_is_refused_and_leaves_nothing() {
         .await
         .expect("the declared length decides");
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
-
-    // Refused once a body without a length grows past the limit.
     let chunk = Bytes::from(vec![0_u8; 1024 * 1024]);
     let chunks = usize::try_from(MAX_BLOB_BYTES / 1024 / 1024 + 1).unwrap();
     let body = Body::from_stream(stream::iter(
@@ -593,8 +557,6 @@ async fn a_file_over_the_limit_is_refused_and_leaves_nothing() {
         )
         .await;
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
-
-    // A body that breaks off is refused too.
     let body = Body::from_stream(stream::iter(vec![
         Ok(Bytes::from_static(b"partial")),
         Err(io::Error::other("connection reset")),
@@ -607,8 +569,6 @@ async fn a_file_over_the_limit_is_refused_and_leaves_nothing() {
     assert!(workspace.files().is_empty(), "{:?}", workspace.files());
     assert!(workspace.blob_documents().await.is_empty());
 }
-
-// FR-BLOB-018
 #[tokio::test]
 async fn an_upload_under_a_client_chosen_id_replays_safely() {
     let workspace = Workspace::new();
@@ -618,8 +578,6 @@ async fn an_upload_under_a_client_chosen_id_replays_safely() {
     let bobs_page = workspace.page(PROJECTS_FOLDER, &bob).await;
     let id = DocumentId::new();
     let query = |id: &str| format!("?document={page}&name=Offline.png&id={id}");
-
-    // Created under the id the image block already names.
     let response = workspace
         .upload_with(
             Some(&alice),
@@ -632,8 +590,6 @@ async fn an_upload_under_a_client_chosen_id_replays_safely() {
     let created = json_body(response).await;
     assert_eq!(created["id"], json!(id));
     assert_eq!(created["name"], json!("Offline.png"));
-
-    // A replay of the same upload changes nothing and says what is stored.
     let response = workspace
         .upload_with(
             Some(&alice),
@@ -646,8 +602,6 @@ async fn an_upload_under_a_client_chosen_id_replays_safely() {
     assert_eq!(json_body(response).await, created);
     assert_eq!(workspace.blob_documents().await.len(), 1);
     assert_eq!(workspace.files(), vec![sha256(PNG)]);
-
-    // Someone else's blob, or a document that is not a blob, is refused.
     let response = workspace
         .upload_with(
             Some(&bob),
@@ -666,8 +620,6 @@ async fn an_upload_under_a_client_chosen_id_replays_safely() {
         )
         .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-
-    // Only a version 7 UUID is an id.
     for invalid in ["123e4567-e89b-42d3-a456-426614174000", "not-an-id"] {
         let response = workspace
             .upload_with(
@@ -681,8 +633,6 @@ async fn an_upload_under_a_client_chosen_id_replays_safely() {
     }
     assert_eq!(workspace.blob_documents().await.len(), 1);
 }
-
-// FR-BLOB-018, FR-BLOB-019, FR-BLOB-024, FR-BLOB-032
 #[tokio::test]
 async fn a_pending_blob_document_waits_for_its_upload() {
     use crate::services::documents::create_document_with_id_service;
@@ -692,7 +642,6 @@ async fn a_pending_blob_document_waits_for_its_upload() {
     let author = alice.principal(&["member"]);
     let page = workspace.page(PROJECTS_FOLDER, &alice).await;
     let bobs_page = workspace.page(RESOURCES_FOLDER, &bob).await;
-    // Alice reads Bob's page but cannot write it.
     workspace
         .grant(
             &SubjectId::user(alice.id),
@@ -701,7 +650,6 @@ async fn a_pending_blob_document_waits_for_its_upload() {
             "viewer",
         )
         .await;
-    // Bob reads Alice's page through its folder.
     workspace
         .grant(
             &SubjectId::user(bob.id),
@@ -715,8 +663,6 @@ async fn a_pending_blob_document_waits_for_its_upload() {
         let author = author.clone();
         async move { create_document_with_id_service(&state, &author, properties, Some(id)).await }
     };
-
-    // Only the properties a client may give, and only writable referrers.
     let refused = |result: Result<DocumentSummary, ServiceError>| match result {
         Err(error) => error,
         Ok(document) => panic!("expected a refusal, made {}", document.id),
@@ -762,8 +708,6 @@ async fn a_pending_blob_document_waits_for_its_upload() {
         assert_eq!(status, expected, "{properties}");
     }
     assert!(workspace.blob_documents().await.is_empty());
-
-    // The server sets the state.
     let id = DocumentId::new();
     let pending = create(
         json!({
@@ -795,8 +739,6 @@ async fn a_pending_blob_document_waits_for_its_upload() {
             .as_deref(),
         Some("owner")
     );
-
-    // Readers learn that the bytes are on their way; others see nothing.
     for reader in [&alice, &bob] {
         let response = workspace.download(Some(reader), &id.to_string()).await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
@@ -804,7 +746,6 @@ async fn a_pending_blob_document_waits_for_its_upload() {
             header(&response, &axum::http::header::RETRY_AFTER),
             Some("5")
         );
-        // FR-BLOB-012
         assert_eq!(header(&response, &X_CONTENT_TYPE_OPTIONS), Some("nosniff"));
         assert_eq!(
             header(
@@ -818,7 +759,6 @@ async fn a_pending_blob_document_waits_for_its_upload() {
         workspace.download(None, &id.to_string()).await.status(),
         StatusCode::NOT_FOUND
     );
-    // Nobody else fills it.
     let response = workspace
         .upload_with(
             Some(&bob),
@@ -828,8 +768,6 @@ async fn a_pending_blob_document_waits_for_its_upload() {
         )
         .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-
-    // The upload fills it; the media type and name it does not give stay.
     let response = workspace
         .upload_with(
             Some(&alice),
@@ -850,7 +788,6 @@ async fn a_pending_blob_document_waits_for_its_upload() {
     let response = workspace.download(Some(&bob), &id.to_string()).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body_bytes(response).await, PNG);
-    // A replay changes nothing.
     let response = workspace
         .upload_with(
             Some(&alice),
@@ -861,8 +798,6 @@ async fn a_pending_blob_document_waits_for_its_upload() {
         .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(json_body(response).await, uploaded);
-
-    // A device that was offline sends the new page and its image together.
     workspace
         .grant(
             &SubjectId::user(alice.id),
@@ -898,8 +833,6 @@ async fn a_pending_blob_document_waits_for_its_upload() {
         workspace.summary(queued).await.unwrap().properties["state"],
         json!("pending")
     );
-
-    // A pending document whose upload never comes goes after 30 days.
     let soon = SystemTime::now() + Duration::from_hours(2);
     assert_eq!(workspace.maintain(soon).await.documents, 0);
     let later = SystemTime::now() + Duration::from_hours(31 * 24);
@@ -907,8 +840,6 @@ async fn a_pending_blob_document_waits_for_its_upload() {
     assert!(workspace.summary(queued).await.is_none());
     assert!(workspace.summary(id).await.is_some());
 }
-
-// FR-BLOB-019, FR-BLOB-020, FR-BLOB-021
 #[tokio::test]
 async fn a_document_batch_cannot_forge_or_misuse_a_pending_blob() {
     let workspace = Workspace::new();
@@ -941,9 +872,6 @@ async fn a_document_batch_cannot_forge_or_misuse_a_pending_blob() {
         Err(ServiceError::Backend) => "500",
         Ok(_) => "created",
     };
-
-    // Content would replace the server's properties, `state` and `path`
-    // included.
     let mut forged = crate::crdt::CrdtDocument::new();
     forged.set_property("state", &json!("stored")).unwrap();
     forged.set_property("path", &json!(sha256(PNG))).unwrap();
@@ -952,9 +880,6 @@ async fn a_document_batch_cannot_forge_or_misuse_a_pending_blob() {
         ..blob(DocumentId::new(), json!([page]))
     };
     assert_eq!(refused(batch(vec![with_content]).await), "400");
-
-    // A blob made earlier in the batch is neither a parent, a referrer, nor
-    // a source to copy.
     let earlier = DocumentId::new();
     let under = DocumentBatchOperation {
         id: DocumentId::new(),
@@ -987,8 +912,6 @@ async fn a_document_batch_cannot_forge_or_misuse_a_pending_blob() {
         "400"
     );
     assert!(workspace.blob_documents().await.is_empty());
-
-    // Referrers are stored in their canonical spelling.
     let canonical = DocumentId::new();
     let braced = format!("{{{page}}}");
     batch(vec![blob(canonical, json!([braced]))]).await.unwrap();
@@ -996,8 +919,6 @@ async fn a_document_batch_cannot_forge_or_misuse_a_pending_blob() {
         workspace.summary(canonical).await.unwrap().properties["referrers"],
         json!([page.to_string()])
     );
-
-    // The upload that fills it names a document the blob was made for.
     let other = workspace.page(PROJECTS_FOLDER, &alice).await;
     let response = workspace
         .upload_with(
@@ -1013,8 +934,6 @@ async fn a_document_batch_cannot_forge_or_misuse_a_pending_blob() {
         json!("pending")
     );
 }
-
-// FR-BLOB-017
 #[tokio::test]
 async fn uploads_and_references_from_another_origin_are_refused() {
     let workspace = Workspace::new();
@@ -1059,8 +978,6 @@ async fn uploads_and_references_from_another_origin_are_refused() {
         .await
         .unwrap();
     assert_eq!(stored.properties["referrers"], json!([page]));
-
-    // The app's own requests go through.
     let upload = workspace
         .send(request(
             "POST",
@@ -1074,8 +991,6 @@ async fn uploads_and_references_from_another_origin_are_refused() {
     let body: Value = serde_json::from_slice(&body_bytes(reference).await).unwrap();
     assert_eq!(body["data"]["addBlobReference"], json!(true), "{body}");
 }
-
-// FR-BLOB-005
 #[tokio::test]
 async fn an_upload_without_a_session_is_refused() {
     let workspace = Workspace::new();
@@ -1093,8 +1008,6 @@ async fn an_upload_without_a_session_is_refused() {
     assert!(workspace.files().is_empty());
     assert!(workspace.blob_documents().await.is_empty());
 }
-
-// FR-BLOB-004
 #[tokio::test]
 async fn an_upload_needs_a_document_the_member_writes() {
     let workspace = Workspace::new();
@@ -1122,7 +1035,6 @@ async fn an_upload_needs_a_document_the_member_writes() {
             format!("?document={}", DocumentId::new()),
             StatusCode::NOT_FOUND,
         ),
-        // The old placement parameters are not a document.
         (
             format!("?folder={PROJECTS_FOLDER}"),
             StatusCode::BAD_REQUEST,
@@ -1140,8 +1052,6 @@ async fn an_upload_needs_a_document_the_member_writes() {
         .upload(&alice, own, None, Some("image/png"), PNG)
         .await;
     assert_eq!(response.status(), StatusCode::CREATED);
-
-    // A trashed document is read-only, so nothing is uploaded for it.
     workspace
         .state
         .dependencies
@@ -1154,8 +1064,6 @@ async fn an_upload_needs_a_document_the_member_writes() {
         .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
-
-// FR-BLOB-006
 #[tokio::test]
 async fn names_that_are_too_long_or_have_control_characters_are_refused() {
     let workspace = Workspace::new();
@@ -1181,8 +1089,6 @@ async fn names_that_are_too_long_or_have_control_characters_are_refused() {
     assert_eq!(response.status(), StatusCode::CREATED);
     assert_eq!(json_body(response).await["name"], json!(longest));
 }
-
-// FR-BLOB-007, FR-BLOB-009
 #[tokio::test]
 async fn identical_uploads_share_their_bytes_but_not_their_documents() {
     let workspace = Workspace::new();
@@ -1212,8 +1118,6 @@ async fn identical_uploads_share_their_bytes_but_not_their_documents() {
     assert_ne!(first["id"], second["id"]);
     assert_eq!(first["sha256"], second["sha256"]);
     assert_eq!(workspace.files(), vec![sha256(PNG)]);
-
-    // Each upload keeps its own name, media type, owner, and referrers.
     let first_id = first["id"].as_str().unwrap();
     let second_id = second["id"].as_str().unwrap();
     let response = workspace.download(Some(&alice), first_id).await;
@@ -1229,7 +1133,6 @@ async fn identical_uploads_share_their_bytes_but_not_their_documents() {
         Some("attachment; filename=\"two.bin\"; filename*=UTF-8''two.bin")
     );
     assert_eq!(body_bytes(response).await, PNG);
-    // Matching bytes does not open the other member's document.
     assert_eq!(
         workspace.download(Some(&bob), first_id).await.status(),
         StatusCode::NOT_FOUND
@@ -1239,8 +1142,6 @@ async fn identical_uploads_share_their_bytes_but_not_their_documents() {
         StatusCode::NOT_FOUND
     );
 }
-
-// FR-BLOB-011
 #[tokio::test]
 async fn blobs_that_cannot_be_read_look_missing() {
     let workspace = Workspace::new();
@@ -1248,7 +1149,6 @@ async fn blobs_that_cannot_be_read_look_missing() {
     let bob = workspace.member("bob", "member").await;
     let page = workspace.page(PROJECTS_FOLDER, &alice).await;
     let id = workspace.uploaded(&alice, page, PNG).await;
-    // A page bob can read is still not a blob.
     workspace
         .grant(
             &SubjectId::user(bob.id),
@@ -1272,14 +1172,11 @@ async fn blobs_that_cannot_be_read_look_missing() {
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{id}");
         assert_eq!(header(&response, &CACHE_CONTROL), Some("no-store"));
     }
-    // Bob reads the page, so he reads the blob shown in it.
     assert_eq!(
         workspace.download(Some(&bob), &id).await.status(),
         StatusCode::OK
     );
 }
-
-// FR-BLOB-014
 #[tokio::test]
 async fn a_blob_whose_bytes_are_missing_is_not_found() {
     let workspace = Workspace::new();
@@ -1292,8 +1189,6 @@ async fn a_blob_whose_bytes_are_missing_is_not_found() {
         StatusCode::NOT_FOUND
     );
 }
-
-// FR-BLOB-015, FR-BLOB-022
 #[tokio::test]
 async fn a_reference_lets_the_readers_of_another_document_read_a_blob() {
     let workspace = Workspace::new();
@@ -1301,7 +1196,6 @@ async fn a_reference_lets_the_readers_of_another_document_read_a_blob() {
     let bob = workspace.member("bob", "member").await;
     let first_page = workspace.page(PROJECTS_FOLDER, &alice).await;
     let second_page = workspace.page(RESOURCES_FOLDER, &alice).await;
-    // Bob reads the second page only, through its folder.
     workspace
         .grant(
             &SubjectId::user(bob.id),
@@ -1315,9 +1209,6 @@ async fn a_reference_lets_the_readers_of_another_document_read_a_blob() {
         workspace.download(Some(&bob), &id).await.status(),
         StatusCode::NOT_FOUND
     );
-
-    // Bob cannot reference what he cannot read; Alice reads the blob and
-    // writes the second page.
     assert_eq!(
         workspace
             .reference(Some(&bob), &id, &second_page.to_string())
@@ -1333,15 +1224,12 @@ async fn a_reference_lets_the_readers_of_another_document_read_a_blob() {
     let response = workspace.download(Some(&bob), &id).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body_bytes(response).await, PNG);
-    // Still read-only for him.
     assert_eq!(
         workspace
             .reference(Some(&bob), &id, &second_page.to_string())
             .await,
         StatusCode::FORBIDDEN
     );
-
-    // Asking again changes nothing.
     assert_eq!(
         workspace
             .reference(Some(&alice), &id, &second_page.to_string())
@@ -1356,9 +1244,6 @@ async fn a_reference_lets_the_readers_of_another_document_read_a_blob() {
         stored.properties["referrers"],
         json!([first_page, second_page])
     );
-
-    // A referrer passes on what it inherits from its own parent, and public
-    // grants reach visitors without a session.
     let row = workspace
         .document(json!({ "content_type": "row", "parent": first_page }))
         .await;
@@ -1404,8 +1289,6 @@ async fn a_reference_lets_the_readers_of_another_document_read_a_blob() {
         StatusCode::OK
     );
 }
-
-// FR-BLOB-016
 #[tokio::test]
 async fn a_blob_has_at_most_sixty_four_referrers() {
     let workspace = Workspace::new();
@@ -1431,7 +1314,6 @@ async fn a_blob_has_at_most_sixty_four_referrers() {
             .await,
         StatusCode::CONFLICT
     );
-    // An existing referrer is still accepted, and nothing changed.
     assert_eq!(
         workspace
             .reference(Some(&alice), &id, &first_page.to_string())
@@ -1444,8 +1326,6 @@ async fn a_blob_has_at_most_sixty_four_referrers() {
         .unwrap();
     assert_eq!(blob.properties["referrers"], json!(referrers));
 }
-
-// FR-BLOB-015
 #[tokio::test]
 async fn references_are_refused_without_access() {
     let workspace = Workspace::new();
@@ -1514,7 +1394,6 @@ async fn references_are_refused_without_access() {
             readable.to_string(),
             StatusCode::FORBIDDEN,
         ),
-        // A blob document is read-only, so it refers to nothing.
         (&alice, id.clone(), id.clone(), StatusCode::FORBIDDEN),
     ] {
         assert_eq!(
@@ -1529,8 +1408,6 @@ async fn references_are_refused_without_access() {
         .unwrap();
     assert_eq!(stored.properties["referrers"], json!([page]));
 }
-
-// FR-BLOB-020
 #[tokio::test]
 async fn a_blob_document_is_read_only_for_its_owner_and_administrators() {
     let workspace = Workspace::new();
@@ -1539,7 +1416,6 @@ async fn a_blob_document_is_read_only_for_its_owner_and_administrators() {
     let page = workspace.page(PROJECTS_FOLDER, &alice).await;
     let id = workspace.uploaded(&alice, page, PNG).await;
     let blob_id = DocumentId::parse(&id).unwrap();
-    // The administrator reads it through a grant of their own.
     workspace
         .grant(&SubjectId::user(root.id), "document", &id, "editor")
         .await;
@@ -1566,8 +1442,6 @@ async fn a_blob_document_is_read_only_for_its_owner_and_administrators() {
     let blob = workspace.summary(blob_id).await.unwrap();
     assert_eq!(blob.properties["referrers"], json!([page]));
     assert!(blob.deleted_at.is_none());
-
-    // CRDT updates over the socket are refused like a reader's.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let app = workspace.app.clone();
@@ -1612,8 +1486,6 @@ async fn a_blob_document_is_read_only_for_its_owner_and_administrators() {
         let message: Value = serde_json::from_str(&text).unwrap();
         match message["type"].as_str() {
             Some("subscribed") => subscribed = true,
-            // The command is refused with an error, the binary update with
-            // a final `update_rejected` (FR-COLLAB-018).
             Some("error") => {
                 assert_eq!(message["message"], json!("Forbidden"), "{message}");
                 refusals += 1;
@@ -1629,8 +1501,6 @@ async fn a_blob_document_is_read_only_for_its_owner_and_administrators() {
     assert!(subscribed);
     server.abort();
 }
-
-// FR-BLOB-021
 #[tokio::test]
 async fn only_an_upload_makes_a_blob_document() {
     fn reserved<T>(result: Result<T, ServiceError>) {
@@ -1654,9 +1524,6 @@ async fn only_an_upload_makes_a_blob_document() {
         "referrers": [page],
     });
     reserved(create_document_service(&workspace.state, &admin, blob.clone()).await);
-    // Copying a blob document would make one too, and a copy under another
-    // content type would carry its path and referrers into a writable
-    // document.
     for overrides in [
         json!({ "folder": PROJECTS_FOLDER }),
         json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
@@ -1706,8 +1573,6 @@ async fn only_an_upload_makes_a_blob_document() {
         workspace.summary(page).await.unwrap().properties["content_type"],
         json!("page")
     );
-
-    // GraphQL reports the refusal as it reads.
     let request = Request::builder()
         .method("POST")
         .uri("/api/graphql")
@@ -1728,8 +1593,6 @@ async fn only_an_upload_makes_a_blob_document() {
         "{response}"
     );
 }
-
-// FR-BLOB-030, FR-BLOB-031
 #[tokio::test]
 async fn maintenance_removes_blobs_nothing_refers_to_and_their_bytes() {
     let workspace = Workspace::new();
@@ -1738,7 +1601,6 @@ async fn maintenance_removes_blobs_nothing_refers_to_and_their_bytes() {
     let gone = workspace.page(PROJECTS_FOLDER, &alice).await;
     let trashed = workspace.page(PROJECTS_FOLDER, &alice).await;
     let live = workspace.page(PROJECTS_FOLDER, &alice).await;
-    // Two documents name the same bytes; only one of them loses its page.
     let of_gone = workspace.uploaded(&alice, gone, PNG).await;
     let of_live = workspace.uploaded(&alice, live, PNG).await;
     let of_trashed = workspace.uploaded(&alice, trashed, b"trashed").await;
@@ -1749,7 +1611,6 @@ async fn maintenance_removes_blobs_nothing_refers_to_and_their_bytes() {
             .await,
         StatusCode::NO_CONTENT
     );
-    // Bytes of an upload that never got its document.
     let orphan = workspace
         .store
         .put(
@@ -1758,16 +1619,12 @@ async fn maintenance_removes_blobs_nothing_refers_to_and_their_bytes() {
         )
         .await
         .unwrap();
-
-    // The first page is purged from the trash, the second only trashed.
     documents.delete_document(gone, alice.id).await.unwrap();
     documents
         .purge_trashed_before(chrono::Utc::now() + chrono::Duration::days(1))
         .await
         .unwrap();
     documents.delete_document(trashed, alice.id).await.unwrap();
-
-    // Within the grace period nothing goes.
     assert_eq!(
         workspace.maintain(SystemTime::now()).await,
         BlobMaintenance::default()
@@ -1799,22 +1656,17 @@ async fn maintenance_removes_blobs_nothing_refers_to_and_their_bytes() {
     assert!(exists(&of_live).await);
     assert!(exists(&of_trashed).await);
     assert!(exists(&both).await);
-    // FR-BLOB-016: a blob that stays forgets the referrer that is gone.
     let stored = workspace
         .summary(DocumentId::parse(&both).unwrap())
         .await
         .unwrap();
     assert_eq!(stored.properties["referrers"], json!([live]));
-    // The bytes the removed document named are still named by another.
     files.retain(|file| *file != orphan.key.to_string());
     assert_eq!(workspace.files(), files);
     assert_eq!(
         workspace.download(Some(&alice), &of_live).await.status(),
         StatusCode::OK
     );
-
-    // Once no document names them, the bytes go too. The trashed page is
-    // restored first, so only the live page is purged.
     documents.restore_document(trashed).await.unwrap();
     documents.delete_document(live, alice.id).await.unwrap();
     documents
@@ -1832,8 +1684,6 @@ async fn maintenance_removes_blobs_nothing_refers_to_and_their_bytes() {
     assert!(!exists(&both).await);
     assert_eq!(workspace.files(), vec![sha256(b"trashed")]);
 }
-
-// FR-BLOB-030
 #[tokio::test]
 async fn bytes_a_new_upload_matches_count_as_new_again() {
     let workspace = Workspace::new();
@@ -1867,10 +1717,6 @@ async fn bytes_a_new_upload_matches_count_as_new_again() {
     );
     assert_eq!(workspace.files(), vec![orphan.key.to_string()]);
 }
-
-// FR-TRASH-005, FR-TRASH-001, FR-BLOB-022: a trashed referrer or trashed
-// ancestor must never grant anonymous public-link blob downloads, while
-// authenticated readers of the trashed page still view its images.
 #[tokio::test]
 async fn trashed_public_referrers_and_ancestors_never_leak_blobs_to_public() {
     let workspace = Workspace::new();
@@ -1907,8 +1753,6 @@ async fn trashed_public_referrers_and_ancestors_never_leak_blobs_to_public() {
 
     let page_blob = workspace.uploaded(&alice, page, PNG).await;
     let child_blob = workspace.uploaded(&alice, child, PNG).await;
-
-    // Live: public visitors and authenticated readers can download both blobs.
     assert_eq!(
         workspace.download(None, &page_blob).await.status(),
         StatusCode::OK
@@ -1917,9 +1761,6 @@ async fn trashed_public_referrers_and_ancestors_never_leak_blobs_to_public() {
         workspace.download(None, &child_blob).await.status(),
         StatusCode::OK
     );
-
-    // Trash `page` (which also trashes `child`), then restore `child` alone
-    // (`FR-TRASH-004`) so `child` is a live referrer under a trashed ancestor.
     workspace
         .state
         .dependencies
@@ -1934,9 +1775,6 @@ async fn trashed_public_referrers_and_ancestors_never_leak_blobs_to_public() {
         .restore_document(child)
         .await
         .unwrap();
-
-    // FR-TRASH-005: public visitors cannot download via a trashed referrer OR
-    // via a live referrer whose only public access came from a trashed parent.
     assert_eq!(
         workspace.download(None, &page_blob).await.status(),
         StatusCode::NOT_FOUND
@@ -1945,9 +1783,6 @@ async fn trashed_public_referrers_and_ancestors_never_leak_blobs_to_public() {
         workspace.download(None, &child_blob).await.status(),
         StatusCode::NOT_FOUND
     );
-
-    // FR-TRASH-001 + FR-BLOB-022: authenticated readers who can still read the
-    // trashed page can still view its images.
     assert_eq!(
         workspace.download(Some(&bob), &page_blob).await.status(),
         StatusCode::OK
@@ -1956,8 +1791,6 @@ async fn trashed_public_referrers_and_ancestors_never_leak_blobs_to_public() {
         workspace.download(Some(&bob), &child_blob).await.status(),
         StatusCode::OK
     );
-
-    // Restoring `page` makes public downloads work again.
     workspace
         .state
         .dependencies
@@ -1974,8 +1807,6 @@ async fn trashed_public_referrers_and_ancestors_never_leak_blobs_to_public() {
         StatusCode::OK
     );
 }
-
-// FR-BLOB-009, FR-BLOB-030, FR-BLOB-031, FR-BLOB-033
 #[tokio::test]
 async fn a_cleaned_up_blob_can_be_resynced_under_its_original_id_and_deduplicated_by_hash() {
     let workspace = Workspace::new();
@@ -1985,8 +1816,6 @@ async fn a_cleaned_up_blob_can_be_resynced_under_its_original_id_and_deduplicate
     let alice_page = workspace.page(PROJECTS_FOLDER, &alice).await;
     let bob_page = workspace.page(RESOURCES_FOLDER, &bob).await;
     let other_page = workspace.page(PROJECTS_FOLDER, &alice).await;
-
-    // Upload identical bytes to two pages: stored once on disk under SHA-256.
     let purged_blob = workspace.uploaded(&alice, alice_page, PNG).await;
     let second_bytes: &[u8] = b"\x89PNG\r\n\x1a\nonly on first page";
     let unique_blob = workspace.uploaded(&alice, alice_page, second_bytes).await;
@@ -1995,10 +1824,6 @@ async fn a_cleaned_up_blob_can_be_resynced_under_its_original_id_and_deduplicate
     let mut expected_files = vec![sha256(PNG), sha256(second_bytes)];
     expected_files.sort();
     assert_eq!(workspace.files(), expected_files);
-
-    // Purge `alice_page` and run maintenance past the grace period: both blobs
-    // belonging only to `alice_page` are deleted, and `second_bytes` is swept
-    // from disk while `PNG` stays because `sibling_blob` still names it.
     documents
         .delete_document(alice_page, alice.id)
         .await
@@ -2030,10 +1855,6 @@ async fn a_cleaned_up_blob_can_be_resynced_under_its_original_id_and_deduplicate
             .status(),
         StatusCode::NOT_FOUND
     );
-
-    // Bob comes online with `bob_page` referencing `unique_blob` (whose bytes
-    // were swept) and `purged_blob` (whose bytes remain via `sibling_blob`).
-    // Adding references returns 404 because both blob documents were deleted.
     assert_eq!(
         workspace
             .reference(Some(&bob), &unique_blob, &bob_page.to_string())
@@ -2046,10 +1867,6 @@ async fn a_cleaned_up_blob_can_be_resynced_under_its_original_id_and_deduplicate
             .await,
         StatusCode::NOT_FOUND
     );
-
-    // Re-uploading `unique_blob` under its original UUIDv7 id recreates both
-    // the blob document (owned by Bob, referred to by `bob_page`) and the
-    // swept file on disk under its SHA-256.
     let restored_unique = workspace
         .upload_with(
             Some(&bob),
@@ -2062,9 +1879,6 @@ async fn a_cleaned_up_blob_can_be_resynced_under_its_original_id_and_deduplicate
     let unique_json = json_body(restored_unique).await;
     assert_eq!(unique_json["id"], json!(unique_blob));
     assert_eq!(unique_json["sha256"], json!(sha256(second_bytes)));
-
-    // Re-uploading `purged_blob` under its original UUIDv7 id recreates the
-    // blob document and deduplicates onto the existing SHA-256 file on disk.
     let restored_shared = workspace
         .upload_with(
             Some(&bob),
@@ -2079,9 +1893,6 @@ async fn a_cleaned_up_blob_can_be_resynced_under_its_original_id_and_deduplicate
         json!(sha256(PNG))
     );
     assert_eq!(workspace.files(), expected_files);
-
-    // Bob can read both restored blobs, and Alice does NOT retain stale
-    // ownership of the blobs Bob recreated on his private page.
     let downloaded = workspace.download(Some(&bob), &unique_blob).await;
     assert_eq!(downloaded.status(), StatusCode::OK);
     assert_eq!(body_bytes(downloaded).await, second_bytes);
@@ -2103,8 +1914,6 @@ async fn a_cleaned_up_blob_can_be_resynced_under_its_original_id_and_deduplicate
         StatusCode::NOT_FOUND
     );
 }
-
-// FR-BLOB-032, FR-BLOB-033
 #[tokio::test]
 async fn a_purged_pending_blob_can_be_recreated_by_its_late_upload() {
     use super::blobs::PENDING_BLOB_LIFETIME;
@@ -2127,8 +1936,6 @@ async fn a_purged_pending_blob_can_be_recreated_by_its_late_upload() {
     )
     .await
     .unwrap();
-
-    // Maintenance purges the stale pending blob after 30 days.
     let after_expiry = SystemTime::now() + PENDING_BLOB_LIFETIME + Duration::from_secs(60);
     assert_eq!(
         workspace.maintain(after_expiry).await,
@@ -2138,8 +1945,6 @@ async fn a_purged_pending_blob_can_be_recreated_by_its_late_upload() {
         }
     );
     assert!(workspace.summary(blob_id).await.is_none());
-
-    // The offline client reconnects and uploads under the original id.
     let response = workspace
         .upload_with(
             Some(&alice),
@@ -2154,10 +1959,6 @@ async fn a_purged_pending_blob_can_be_recreated_by_its_late_upload() {
     assert_eq!(downloaded.status(), StatusCode::OK);
     assert_eq!(body_bytes(downloaded).await, PNG);
 }
-
-// FR-BLOB-050: GraphQL `uploadedBlobs` requires authentication and returns only
-// the caller's own uploaded blobs newest-first, never another member's blobs
-// even when readable through a shared page.
 #[tokio::test]
 async fn uploaded_blobs_graphql_requires_auth_and_is_strictly_owner_scoped() {
     let workspace = Workspace::new();
@@ -2165,16 +1966,11 @@ async fn uploaded_blobs_graphql_requires_auth_and_is_strictly_owner_scoped() {
     let bob = workspace.member("bob", "member").await;
     let alice_page = workspace.page(PROJECTS_FOLDER, &alice).await;
     let bob_page = workspace.page(RESOURCES_FOLDER, &bob).await;
-
-    // Unauthenticated callers are refused with FORBIDDEN.
     let unauth = workspace.query_uploaded_blobs(None, json!({})).await;
     assert_eq!(
         unauth["errors"][0]["extensions"]["code"],
         json!("FORBIDDEN")
     );
-
-    // Share Bob's page with Alice as a viewer so Alice can download Bob's blob,
-    // verifying `uploadedBlobs` still excludes blobs Alice did not upload.
     workspace
         .grant(
             &SubjectId::user(alice.id),
@@ -2203,8 +1999,6 @@ async fn uploaded_blobs_graphql_requires_auth_and_is_strictly_owner_scoped() {
             .status(),
         StatusCode::OK
     );
-
-    // Alice uploads one unnamed and one named file.
     let unnamed = json_body(
         workspace
             .upload(&alice, alice_page, None, Some("image/png"), PNG)
@@ -2253,8 +2047,6 @@ async fn uploaded_blobs_graphql_requires_auth_and_is_strictly_owner_scoped() {
     assert_eq!(named_item["mediaType"], json!("application/pdf"));
     assert_eq!(named_item["size"], json!(8));
     assert_eq!(named_item["sha256"], json!(sha256(b"%PDF-1.7")));
-
-    // Bob sees only his own upload.
     let bob_body = workspace.query_uploaded_blobs(Some(&bob), json!({})).await;
     let bob_items = bob_body["data"]["uploadedBlobs"]["items"]
         .as_array()
@@ -2262,9 +2054,6 @@ async fn uploaded_blobs_graphql_requires_auth_and_is_strictly_owner_scoped() {
     assert_eq!(bob_items.len(), 1);
     assert_eq!(bob_items[0]["id"], bob_blob["id"]);
 }
-
-// FR-BLOB-051: kind filter, limit clamping, keyset cursor pagination, and
-// BAD_REQUEST validation on invalid kind or cursor.
 #[tokio::test]
 async fn uploaded_blobs_graphql_filters_by_kind_and_paginates_with_keyset_cursors() {
     let workspace = Workspace::new();
@@ -2283,8 +2072,6 @@ async fn uploaded_blobs_graphql_filters_by_kind_and_paginates_with_keyset_cursor
             .await;
         assert_eq!(response.status(), StatusCode::CREATED);
     }
-
-    // Invalid `kind` or malformed `before` fails with BAD_REQUEST.
     let bad_kind = workspace
         .query_uploaded_blobs(Some(&alice), json!({ "kind": "video" }))
         .await;
@@ -2306,8 +2093,6 @@ async fn uploaded_blobs_graphql_filters_by_kind_and_paginates_with_keyset_cursor
             "{bad_cursor}"
         );
     }
-
-    // `kind: "image"` returns only image/* uploads (3 items).
     let images_body = workspace
         .query_uploaded_blobs(Some(&alice), json!({ "kind": "image" }))
         .await;
@@ -2320,9 +2105,6 @@ async fn uploaded_blobs_graphql_filters_by_kind_and_paginates_with_keyset_cursor
             .iter()
             .all(|item| item["mediaType"].as_str().unwrap().starts_with("image/"))
     );
-
-    // Keyset pagination with `limit: 2` traverses all 5 blobs in descending
-    // `(createdAt, id)` order without duplicates.
     let mut seen: Vec<(String, String)> = Vec::new();
     let mut cursor: Option<String> = None;
     let mut pages = 0;
@@ -2366,8 +2148,6 @@ async fn uploaded_blobs_graphql_filters_by_kind_and_paginates_with_keyset_cursor
             "expected strictly descending (createdAt, id) order: {pair:?}"
         );
     }
-
-    // Combined `kind` + `q` + `before` pagination over HTTP GraphQL.
     let filtered_p1 = workspace
         .query_uploaded_blobs(
             Some(&alice),
@@ -2402,8 +2182,6 @@ async fn uploaded_blobs_graphql_filters_by_kind_and_paginates_with_keyset_cursor
         filtered_p2["data"]["uploadedBlobs"]["nextCursor"],
         Value::Null
     );
-
-    // Exact page-size match (`limit: 5` on 5 items) returns `nextCursor: null`.
     let exact = workspace
         .query_uploaded_blobs(Some(&alice), json!({ "limit": 5 }))
         .await;
@@ -2415,8 +2193,6 @@ async fn uploaded_blobs_graphql_filters_by_kind_and_paginates_with_keyset_cursor
         5
     );
     assert_eq!(exact["data"]["uploadedBlobs"]["nextCursor"], Value::Null);
-
-    // `limit: 0` and negative `limit` clamp to 1; `limit: 500` clamps to 100.
     for low_limit in [0, -5] {
         let clamped_min = workspace
             .query_uploaded_blobs(Some(&alice), json!({ "limit": low_limit }))
@@ -2441,10 +2217,6 @@ async fn uploaded_blobs_graphql_filters_by_kind_and_paginates_with_keyset_cursor
         5
     );
 }
-
-// FR-BLOB-052: case-insensitive multi-token substring search across name and
-// mediaType, literal LIKE wildcard matching, and BAD_REQUEST on overlong or
-// control-character queries.
 #[tokio::test]
 async fn uploaded_blobs_graphql_searches_tokens_and_escapes_wildcards() {
     let workspace = Workspace::new();
@@ -2499,10 +2271,6 @@ async fn uploaded_blobs_graphql_searches_tokens_and_escapes_wildcards() {
         json!("BAD_REQUEST")
     );
 }
-
-// FR-BLOB-053, FR-BLOB-054: excludes pending blobs until filled, excludes
-// link-preview thumbnails, includes re-synced blobs recreated under
-// FR-BLOB-033, and removes purged blobs from GraphQL `uploadedBlobs`.
 #[tokio::test]
 async fn uploaded_blobs_graphql_excludes_pending_and_link_previews_and_tracks_lifecycle() {
     use crate::services::documents::create_document_with_id_service;
@@ -2511,8 +2279,6 @@ async fn uploaded_blobs_graphql_excludes_pending_and_link_previews_and_tracks_li
     let alice = workspace.member("alice", "member").await;
     let page = workspace.page(PROJECTS_FOLDER, &alice).await;
     let principal = alice.principal(&["member"]);
-
-    // Link-preview thumbnail created via `create_blob` is NOT listed.
     let preview = super::blobs::create_blob(
         &workspace.state,
         &principal,
@@ -2532,8 +2298,6 @@ async fn uploaded_blobs_graphql_excludes_pending_and_link_previews_and_tracks_li
             .status(),
         StatusCode::OK
     );
-
-    // Pending blob document is NOT listed until filled.
     let pending_id = DocumentId::new();
     create_document_with_id_service(
         &workspace.state,
@@ -2559,9 +2323,6 @@ async fn uploaded_blobs_graphql_excludes_pending_and_link_previews_and_tracks_li
             .len(),
         0
     );
-
-    // Filling the pending blob with an explicit `&name=...` override updates
-    // the indexed name, and replaying the same upload (`200 OK`) keeps one row.
     let fill = workspace
         .upload_with(
             Some(&alice),
@@ -2591,9 +2352,6 @@ async fn uploaded_blobs_graphql_excludes_pending_and_link_previews_and_tracks_li
     assert_eq!(items.len(), 1);
     assert_eq!(items[0]["id"], json!(pending_id));
     assert_eq!(items[0]["name"], json!("Filled Override.png"));
-
-    // Deleting and purging the referencing page + running blob maintenance
-    // removes the blob from `uploadedBlobs` (FR-BLOB-054).
     let documents = &workspace.state.dependencies.document_repository;
     documents.delete_document(page, alice.id).await.unwrap();
     documents
@@ -2614,9 +2372,6 @@ async fn uploaded_blobs_graphql_excludes_pending_and_link_previews_and_tracks_li
             .len(),
         0
     );
-
-    // Re-syncing the purged blob onto a new page under its original UUIDv7
-    // recreates the index entry (FR-BLOB-033, FR-BLOB-053).
     let new_page = workspace.page(PROJECTS_FOLDER, &alice).await;
     let recreated = workspace
         .upload_with(

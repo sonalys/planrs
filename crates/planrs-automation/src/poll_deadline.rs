@@ -1,30 +1,15 @@
-//! Poll deadline parsing, property-reference resolution, and comment plain-text
-//! extraction shared between `planrs-automation`, `planrs-crdt`, `planrs-wasm`,
-//! and the server scheduler (`DR-0099`, `DR-0102`, `FR-AUTO-300`, `FR-AUTO-306`).
-
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat};
 use serde_json::{Map, Value};
-
-/// Maximum UTF-8/character length of a `poll.deadlineRef.property` path,
-/// matching `MapLocationReference` and `PollBlock` (`DR-0099`, `DR-0102`).
 pub const MAX_POLL_DEADLINE_PROPERTY_LEN: usize = 256;
-
-/// Where a poll block's effective deadline comes from (`DR-0099`, `DR-0102`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PollDeadlineSource {
-    /// A static `poll.deadline` timestamp in UTC milliseconds.
     Static(i64),
-    /// A linked property reference `poll.deadlineRef = { $ref, property }`.
-    /// Takes strict precedence over `poll.deadline` when valid.
     Ref {
         document_id: String,
         property: String,
     },
-    /// No valid deadline configured.
     None,
 }
-
-/// Validates a canonical hyphenated UUID string and returns its lowercase form.
 #[must_use]
 pub fn normalize_uuid(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
@@ -65,18 +50,6 @@ fn parse_iso_date(bytes: &[u8]) -> Option<NaiveDate> {
     let day = parse_ascii_u32(&bytes[8..10])?;
     NaiveDate::from_ymd_opt(year, month, day)
 }
-
-/// Parses a poll deadline string into its exact UTC expiry instant in
-/// milliseconds (`DR-0099`, `DR-0102`, `FR-AUTO-306`):
-///
-/// - **Date-only** (`YYYY-MM-DD`, valid Gregorian date): expires at end of that
-///   UTC day, i.e. `(YYYY-MM-DD + 1 day)T00:00:00.000Z`.
-/// - **Timezone-aware ISO-8601 / RFC 3339 datetime**
-///   (`YYYY-MM-DD[T|t| ]HH:MM[:SS[.frac]](Z|z|[+-]HH:MM)`): expires at that
-///   exact UTC millisecond instant (fractional seconds truncated to ms).
-/// - **Timezone-naive ISO-8601 datetime** (`YYYY-MM-DD[T|t| ]HH:MM[:SS[.frac]]`):
-///   interpreted deterministically as UTC.
-/// - Any malformed or invalid calendar date returns `None`.
 #[must_use]
 pub fn parse_poll_deadline_ms(raw: &str) -> Option<i64> {
     let trimmed = raw.trim();
@@ -86,17 +59,14 @@ pub fn parse_poll_deadline_ms(raw: &str) -> Option<i64> {
     }
     let date = parse_iso_date(&bytes[0..10])?;
     if bytes.len() == 10 {
-        // Date-only: expires at end of that UTC day = (date + 1 day) 00:00:00.000Z.
         let next_day = date.succ_opt()?;
         let dt = next_day.and_hms_opt(0, 0, 0)?.and_utc();
         return Some(dt.timestamp_millis());
     }
-    // Datetime separator: 'T', 't', or ' '.
     if !matches!(bytes[10], b'T' | b't' | b' ') {
         return None;
     }
     let rest = &bytes[11..];
-    // Minimum HH:MM = 5 bytes.
     if rest.len() < 5 || rest[2] != b':' {
         return None;
     }
@@ -121,7 +91,6 @@ pub fn parse_poll_deadline_ms(raw: &str) -> Option<i64> {
             if frac.is_empty() || frac.len() > 9 {
                 return None;
             }
-            // Truncate fractional seconds to whole milliseconds.
             let mut m = 0u32;
             for i in 0..3 {
                 m *= 10;
@@ -150,25 +119,17 @@ pub fn parse_poll_deadline_ms(raw: &str) -> Option<i64> {
     };
     naive.and_utc().timestamp_millis().checked_sub(offset_ms)
 }
-
-/// Formats a UTC millisecond instant as canonical RFC 3339 / ISO-8601 UTC
-/// (`YYYY-MM-DDTHH:MM:SS.mmmZ`).
 #[must_use]
 pub fn format_poll_deadline_utc(ms: i64) -> Option<String> {
     chrono::DateTime::from_timestamp_millis(ms)
         .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
 }
-
-/// Extracts `(source, closed)` from a poll block's `poll` configuration object
-/// (`map:blocks[pollId].poll`), matching `PollBlock` tolerant parsing
-/// (`DR-0067`, `DR-0099`, `DR-0102`).
 #[must_use]
 pub fn parse_poll_deadline_source(poll_config: &Value) -> (PollDeadlineSource, bool) {
     let Some(obj) = poll_config.as_object() else {
         return (PollDeadlineSource::None, false);
     };
     let closed = obj.get("closed").and_then(Value::as_bool).unwrap_or(false);
-    // Strict precedence: valid `deadlineRef` wins over static `deadline`.
     if let Some(ref_obj) = obj.get("deadlineRef").and_then(Value::as_object)
         && let Some(raw_ref) = ref_obj.get("$ref").and_then(Value::as_str)
         && let Some(document_id) = normalize_uuid(raw_ref)
@@ -195,10 +156,6 @@ pub fn parse_poll_deadline_source(poll_config: &Value) -> (PollDeadlineSource, b
     }
     (PollDeadlineSource::None, closed)
 }
-
-/// Walks a dot-separated property path through a document's projected
-/// `properties` map (unwrapping `{ type: "dict", value: { … } }` wrappers at
-/// intermediate hops), matching `propertyValueAtPath` in `properties.ts`.
 #[must_use]
 pub fn property_value_at_path<'a>(
     properties: &'a Map<String, Value>,
@@ -242,10 +199,6 @@ pub fn property_value_at_path<'a>(
     }
     Some(current)
 }
-
-/// Resolves a poll deadline millisecond instant from a single stored property
-/// value (either a typed `{ type, value }` wrapper for `date`/`datetime`/
-/// `datetime_tz`/`string`, or a bare string).
 #[must_use]
 pub fn resolve_poll_deadline_from_value(value: &Value) -> Option<i64> {
     match value {
@@ -261,9 +214,6 @@ pub fn resolve_poll_deadline_from_value(value: &Value) -> Option<i64> {
         _ => None,
     }
 }
-
-/// Resolves a poll deadline millisecond instant from a document's projected
-/// `properties` map at `path` (supporting dot-separated nested dict paths).
 #[must_use]
 pub fn resolve_poll_deadline_from_properties(
     properties: &Map<String, Value>,
@@ -271,10 +221,6 @@ pub fn resolve_poll_deadline_from_properties(
 ) -> Option<i64> {
     property_value_at_path(properties, path).and_then(resolve_poll_deadline_from_value)
 }
-
-/// Extracts plain text from either a plain-text or rich-text HTML comment body,
-/// matching `commentBodyPlainText` in `web/src/lib/models/page/comments.ts`
-/// (`DR-0099`, `FR-AUTO-300`).
 #[must_use]
 pub fn comment_body_plain_text(body: &str) -> String {
     let looks_like_html = body

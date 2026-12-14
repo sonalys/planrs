@@ -24,50 +24,33 @@ import type { SectionType } from '@/lib/models/types'
 import { seedGalleryAutomations } from './automations'
 
 export interface DemoWorkspaceOptions {
-  /** The administrator adding the demo; mentioned and named as owner. */
   owner: { id: UserId; username: string }
-  /** The content type of a page document. */
+
   pageContentType: string
-  /** The sections a page document declares. */
+
   pageShape: Record<string, SectionType>
-  /**
-   * Whether a page is declared and its properties written by id, as the
-   * server reads them once it declares pages (DR-0068 6a-3b); the core's
-   * `pagesById()` when not given.
-   */
+
   pagesById?: boolean
 }
 
-/**
- * The folders the demo places pages in: the Projects and Resources folders
- * directly inside the Workspace folder, by key. Their ids and keys are
- * generated, so they are found in the index, not known up front.
- */
 export interface DemoFolders {
   projects: FolderKey
   resources: FolderKey
 }
 
 export interface DemoWorkspacePlan {
-  /** Every seeded page document (zero part documents). */
   operations: DocumentBatchOperation[]
-  /** The public and member grants of the access fixtures (FR-SEED-003). */
+
   relations: RelationMutation[]
-  /** The page to open once the demo exists. */
+
   welcomeId: DocumentId
 }
 
 type Block = Record<string, unknown>
 type Properties = Record<string, unknown>
 
-/** A checklist's entries: label (plain text) and checked state, in order. */
 type ChecklistItems = ReadonlyArray<readonly [string, boolean]>
 
-/**
- * A checklist block and its entries. The planner writes each entry as an
- * entry block inside the checklist block, with the page (FR-SEED-017,
- * DR-0060).
- */
 class ChecklistBlockSpec {
   constructor(
     readonly id: string,
@@ -81,11 +64,6 @@ interface SeedTableColumn {
   type: PropertyType
 }
 
-/**
- * FR-SEED-024 (DR-0060 stage 3): a table block and its columns and plain rows,
- * written as `column` and `row` blocks inside the `table` block with typed
- * cell fields and zero separate row documents.
- */
 class TableBlockSpec {
   constructor(
     readonly id: string,
@@ -94,11 +72,6 @@ class TableBlockSpec {
   ) {}
 }
 
-/**
- * FR-SEED-026 (DR-0060 stage 4): a canvas block with its height and ordered
- * `canvas_object` child blocks (shapes and arrows), written inside the page
- * document with zero separate object documents.
- */
 class CanvasBlockSpec {
   constructor(
     readonly id: string,
@@ -115,11 +88,10 @@ interface PageSpec {
   title: string
   blocks: BlockSpec[]
   properties?: Properties
-  /** Optional hook run after the page's properties and blocks are written. */
+
   afterWrite?: (document: WasmCrdtDocument) => void
 }
 
-/** One canvas object; `style` holds looks that depart from the default. */
 interface CanvasObjectSpec {
   shape: string
   x: number
@@ -127,7 +99,7 @@ interface CanvasObjectSpec {
   width: number
   height: number
   text: unknown
-  /** An ink's name, or `transparent` (FR-CANVAS-144). */
+
   fill: CanvasValues['fill']
   style?: Record<string, string>
 }
@@ -150,12 +122,10 @@ function mention(user: UserId, label: string): string {
   return `<span data-user-id="${user}" class="user-mention">@${escapeHtml(label)}</span>`
 }
 
-/** `id` is passed when a view on another page names this block. */
 function text(value: string, id = newSectionId()): Block {
   return { id, type: 'text', value }
 }
 
-/** Headings are authored rich text; there is no separate block kind. */
 function heading(level: number, value: string): Block {
   return text(`<h${level}>${value}</h${level}>`)
 }
@@ -167,12 +137,6 @@ function checklistBlock(
   return new ChecklistBlockSpec(id, items)
 }
 
-/**
- * A checklist entry held by the page (DR-0060, FR-CHECK-070): its label,
- * plain text the core's add writes into the page's `text:labels` as the
- * rich-text format and in no field (FR-SEED-019, FR-CHECK-085), and its
- * checked state; no indent, as no seeded entry has one.
- */
 function entryBlock(label: string, checked: boolean): Block {
   return {
     id: newSectionId(),
@@ -182,7 +146,6 @@ function entryBlock(label: string, checked: boolean): Block {
   }
 }
 
-/** A view of the block `block` of the page `source` (DR-0037). */
 function viewBlock(source: DocumentId, block: string): Block {
   return { id: newSectionId(), type: 'view', view: { $ref: source, block } }
 }
@@ -207,7 +170,6 @@ function referenceValue(id: DocumentId) {
   return { type: 'reference', value: { $ref: id } }
 }
 
-/** A `url` value: a compact link without a preview (FR-PROP-064). */
 function urlValue(href: string) {
   return { type: 'url', value: { href } }
 }
@@ -280,13 +242,6 @@ class DemoPlanner {
     }
   }
 
-  /**
-   * A page and its blocks; each checklist block holds its entries as entry
-   * blocks inside it (FR-SEED-017), each table block holds its columns and
-   * plain rows as `column` and `row` blocks inside it (FR-SEED-024), and each
-   * canvas block holds its shapes and arrows as `canvas_object` blocks inside
-   * it (FR-SEED-026), with zero part documents (DR-0060).
-   */
   page(spec: PageSpec): void {
     const blocks: Block[] = []
     const inside: Array<{ block: Block; parent: string }> = []
@@ -356,7 +311,6 @@ class DemoPlanner {
   }
 }
 
-/** Plan the whole demo workspace (FR-SEED-001–FR-SEED-008, FR-SEED-017, FR-SEED-018, FR-SEED-025). */
 export function planDemoWorkspace(
   options: DemoWorkspaceOptions,
   folders: DemoFolders,
@@ -364,8 +318,6 @@ export function planDemoWorkspace(
   const planner = new DemoPlanner(options)
   const ownerId = options.owner.id
   const owner = options.owner.username.trim() || 'Workspace admin'
-
-  // Every page id is chosen first, so any page can point at any other.
   const launch = newDocumentId()
   const tour = newDocumentId()
   const project = newDocumentId()
@@ -376,15 +328,12 @@ export function planDemoWorkspace(
   const privateNotes = newDocumentId()
   const gallery = newDocumentId()
   const welcome = newDocumentId()
-  // FR-PROP-064: a `url` value holds an absolute link, so the shared page's
-  // address is written out from the app's own origin.
   const publicLink = urlValue(
     new URL(
       `#/p/${shared}`,
       globalThis.location?.origin ?? 'http://localhost',
     ).toString(),
   )
-  // Every block a view names is chosen first too (FR-SEED-018).
   const launchChecklistId = newSectionId()
   const sourceIntroId = newSectionId()
   const sourceChecklistId = newSectionId()
@@ -442,7 +391,6 @@ export function planDemoWorkspace(
         ['Insert a reference with #', false],
         ['Edit an opaque block in place', false],
       ]),
-      // A view can show any block except another view (FR-SECTION-077).
       heading(2, 'Views of any block'),
       text(
         `<p>A view can show any block of another page: text, a heading, a checklist, a table, or a canvas. The canvas below is a view of the one on the ${reference(gallery, '🧪 All features')} page; its shapes are read-only here.</p>`,
@@ -480,9 +428,6 @@ export function planDemoWorkspace(
       Docs: urlValue(DOCS_URL),
     },
   })
-
-  // FR-SEED-024: each seeded table stores its columns and plain rows as blocks
-  // inside the page document, with typed cell values and zero row documents.
   planner.page({
     id: tracker,
     folder: folders.projects,
@@ -532,11 +477,6 @@ export function planDemoWorkspace(
       'Public link': publicLink,
     },
   })
-
-  // Shared fixtures for the read-only and redaction scenarios (FR-SEED-006,
-  // FR-SEED-024). Both the source table on `readOnlyChecklist` and the local
-  // table on `gallery` use plain `row` blocks whose `Title` reference column
-  // points to `readOnlyChecklist`, `readOnlyEntry`, and `privateNotes`.
   const featureColumns: readonly SeedTableColumn[] = [
     { key: 'title', name: 'Title', type: 'reference' },
     { key: 'status', name: 'Status', type: 'string' },
@@ -561,8 +501,6 @@ export function planDemoWorkspace(
       status: stringValue('Private'),
     },
   ]
-
-  // The gallery views this page's introduction, checklist, and table.
   planner.page({
     id: readOnlyChecklist,
     folder: folders.resources,
@@ -617,11 +555,6 @@ export function planDemoWorkspace(
     ],
     properties: { Status: stringValue('Private') },
   })
-
-  // FR-SEED-023, FR-SEED-026: canvas objects live as `canvas_object` blocks
-  // inside the gallery's canvas block (zero object documents), placed below the
-  // top canvas toolbar (y = 10..56) and above the bottom zoom controls
-  // (y = 376..406) on the 420px canvas.
   const shapeSpecs: CanvasObjectSpec[] = [
     {
       shape: 'rectangle',
@@ -678,9 +611,6 @@ export function planDemoWorkspace(
   const shapeBlocks = shapeSpecs.map((spec, index) =>
     canvasObjectBlock(shapeIds[index] as CanvasObjectId, spec),
   )
-  // Arrows join the first three shapes and are listed after them, so they
-  // stack on top. The second bends through a dot midway between the
-  // "Review?" and "Ship" centres (326,140 and 546,140), 50 above.
   const [plan, review, ship] = shapeIds as [
     CanvasObjectId,
     CanvasObjectId,

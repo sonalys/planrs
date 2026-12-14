@@ -60,12 +60,6 @@ import {
   serializeFlowSections,
 } from './virtualSections'
 
-/**
- * Caret positions at the start of the first and end of the last text block.
- * In flow mode `doc.content.size - 1` points at the virtual section's end,
- * not the last line, which made arrow navigation miss the boundary and let
- * ProseMirror place a gap cursor below the section.
- */
 function documentTextBounds(doc: ProseMirrorNode): {
   first: number
   last: number
@@ -81,11 +75,6 @@ function documentTextBounds(doc: ProseMirrorNode): {
   return { first: first ?? 1, last: Math.max(1, last) }
 }
 
-/**
- * Build a text selection only when both endpoints sit inside a text block.
- * A DOM range or a section-boundary position can resolve to a section node,
- * and `TextSelection.create` warns (and misplaces the caret) in that case.
- */
 export function inlineTextSelection(
   doc: ProseMirrorNode,
   from: number,
@@ -98,14 +87,11 @@ export function inlineTextSelection(
   return TextSelection.create(doc, from, to)
 }
 
-/** The ProseMirror positions covered by the part of a DOM range in this view. */
 export function ownsDOMPosition(
   node: globalThis.Node,
   viewDOM: HTMLElement,
 ): boolean {
   const element = node instanceof Element ? node : node.parentElement
-  // FR-SECTION-097: the caret beside a block is drawn in an editing host of
-  // its own inside the page editor; it is no position in this editor's text.
   if (isBlockCaret(element)) return false
   return element?.closest('.rich-text-content') === viewDOM
 }
@@ -151,11 +137,6 @@ export function rangePositions(
   return from < to ? { from, to } : null
 }
 
-/**
- * Position in the page document for one end of a DOM range. An endpoint
- * inside an opaque section has no text position, so it maps to the edge of
- * that section that keeps the section itself out of the range.
- */
 export function pageRangePosition(
   view: EditorView,
   node: globalThis.Node,
@@ -188,13 +169,6 @@ export function flowSectionValueEmpty(section: SerializedFlowSection): boolean {
     : isRichTextEmpty(section.value)
 }
 
-/**
- * Whether this editor is already bound to a Yjs fragment. The collaboration
- * prop can be null for a render while the page socket reconnects, but the
- * binding stays. In that window a full `setContent` would rewrite the
- * fragment from stale page values, so structural sync must stay
- * structure-only.
- */
 export function editorIsYBound(editor: Editor | null): boolean {
   if (!editor) return false
   return (
@@ -214,16 +188,12 @@ function sameFlowSections(
     if (other === undefined) return false
     if (other.id !== section.id || other.type !== section.type) return false
     if (section.type === 'widget') {
-      // An opaque section carries no content in this document; only its
-      // identity and kind are part of the page.
       return (other.widget ?? null) === (section.widget ?? null)
     }
     if ((other.level ?? 2) !== (section.level ?? 2)) return false
     if (section.type === 'heading') {
       return (other.value ?? '').trim() === (section.value ?? '').trim()
     }
-    // An empty section is stored as the empty string but serializes as
-    // `<p></p>`; treat both spellings as equal so the sync loop settles.
     if (
       isRichTextEmpty(other.value ?? '') &&
       isRichTextEmpty(section.value ?? '')
@@ -247,7 +217,6 @@ function sameFlowStructure(
   )
 }
 
-/** Whether `selection` is a caret or a single selected inline atom (FR-SECTION-146). */
 function isCaretOrInlineAtomSelection(selection: Selection): boolean {
   return (
     selection.empty ||
@@ -255,7 +224,6 @@ function isCaretOrInlineAtomSelection(selection: Selection): boolean {
   )
 }
 
-/** Whether two coordinate boxes lie on the same visual line. */
 function sameVisualLine(
   a: { top: number; bottom: number },
   b: { top: number; bottom: number },
@@ -266,17 +234,6 @@ function sameVisualLine(
   return Math.abs(midA - midB) <= height / 2
 }
 
-/**
- * Resolve the ProseMirror position on the first (`!atEnd`) or last (`atEnd`)
- * visual line of flow section `sectionId` closest to horizontal viewport
- * coordinate `columnX` (FR-SECTION-145).
- *
- * Probes the vertical midpoint of the boundary line clamped inside the owning
- * textblock's bounding box (so tight line-heights whose glyph metrics overflow
- * the block box in Firefox never miss the line) and falls back to DOM candidate
- * measurement when `posAtCoords` returns null or lands outside the section
- * (for example while the section is still off-screen during smooth scrolling).
- */
 function sectionPositionForColumn(
   view: EditorView,
   sectionId: string,
@@ -309,9 +266,7 @@ function sectionPositionForColumn(
     if (hit && hit.pos >= range.from && hit.pos <= range.to) {
       return hit.pos
     }
-  } catch {
-    // Fall through to DOM geometry fallback below.
-  }
+  } catch {}
   const sectionEl = view.dom.querySelector<HTMLElement>(
     `[data-page-section="${CSS.escape(sectionId)}"]`,
   )
@@ -329,19 +284,12 @@ function sectionPositionForColumn(
       try {
         const pos = view.posAtDOM(domRange.startContainer, domRange.startOffset)
         if (pos >= range.from && pos <= range.to) return pos
-      } catch {
-        // Keep section boundary fallback below.
-      }
+      } catch {}
     }
   }
   return boundaryPos
 }
 
-/**
- * Apply `selection` and focus `view` without letting `dom.focus()` place the
- * caret at position 0 or schedule ProseMirror's stale-selection sync timer
- * (FR-SECTION-142).
- */
 export function focusViewSelection(
   view: EditorView,
   selection: Selection,
@@ -363,9 +311,7 @@ export function focusViewSelection(
           to.node,
           to.offset,
         )
-      } catch {
-        // Fall back to letting view.focus() sync the DOM selection below.
-      }
+      } catch {}
     }
   }
   if (view.editable) {
@@ -373,18 +319,12 @@ export function focusViewSelection(
   } else {
     view.dom.focus({ preventScroll: true })
   }
-  // ProseMirror treats any DOM selection move to document start within 200 ms
-  // of `focus` as a browser focus-reset glitch and snaps it back to the
-  // previous state selection. `focusViewSelection` has already synced both
-  // ProseMirror state and the DOM selection to the target, so clear
-  // `lastFocus` to allow an immediate ArrowLeft to offset 0 (FR-SECTION-142).
   const input = (view as EditorView & { input?: { lastFocus?: number } }).input
   if (input && typeof input.lastFocus === 'number') {
     input.lastFocus = 0
   }
 }
 
-/** Make the editor's selection the one the browser placed in its text. */
 export function adoptNativeSelection(view: EditorView): void {
   if (view.isDestroyed || !view.editable || !view.hasFocus()) return
   const range = view.dom.ownerDocument.getSelection()
@@ -408,22 +348,12 @@ export function adoptNativeSelection(view: EditorView): void {
   )
 }
 
-/**
- * Resolve a click in blank space inside the shared flow editor. The browser
- * caret is used when it lands in text; otherwise pick the nearest section
- * edge from the section boxes. Falling back to the document start here made
- * clicks near a later boundary jump to the first section.
- */
 export function selectFlowCaretAtPoint(
   view: EditorView,
   event: MouseEvent,
 ): boolean {
   const doc = view.state.doc
   const range = caretRangeAtPoint(event.clientX, event.clientY)
-  // A caret inside the editor can still belong to chrome the browser placed
-  // over the document, such as the floating toolbar. Trust it only when it
-  // lands in authored flow text; a gadget text node maps to an arbitrary
-  // ProseMirror position and makes clicks in the gap jump to a later block.
   const flowTextAt = (node: globalThis.Node | null): boolean => {
     const element =
       node instanceof globalThis.Element ? node : (node?.parentElement ?? null)
@@ -445,9 +375,7 @@ export function selectFlowCaretAtPoint(
         view.dispatch(view.state.tr.setSelection(selection).scrollIntoView())
         return true
       }
-    } catch {
-      // Fall through to the geometric fallback.
-    }
+    } catch {}
   }
 
   const boxes: Array<{
@@ -537,7 +465,6 @@ export function sectionTextRange(
   }
 }
 
-/** End of the last text block inside a virtual section. */
 export function flowSectionTextEnd(
   doc: ProseMirrorNode,
   range: { from: number; to: number; contentTo: number },
@@ -588,10 +515,7 @@ export interface FlowSyncController {
   emitFlowSections: () => SerializedFlowSection[]
   setFlowContent: (sections: readonly FlowSectionInput[]) => void
   updatePageStructure: (sections: FlowSectionInput[]) => void
-  pruneFlowSections: (
-    prune: ReadonlySet<string>,
-    recorded?: boolean,
-  ) => boolean
+  pruneFlowSections: (prune: ReadonlySet<string>, recorded?: boolean) => boolean
   pageStructureHistory: () => { doc: Y.Doc; manager: Y.UndoManager } | null
   recordsPageStructure: () => boolean
   selectionCoversBlock: (state: EditorState) => boolean
@@ -657,20 +581,11 @@ export function createFlowSyncController(
   host: FlowSyncHost,
 ): FlowSyncController {
   let pendingFlowValue: FlowSectionInput[] | null = null
-  // Set while a slash-command undo is removing a section this editor inserted.
-  // A normal external update may not prune section nodes (a remote insertion
-  // can arrive in the document before its page_blocks entry), but undoing
-  // our own command is authoritative.
   let allowFlowPrune = false
   let lastFlowRevision = 0
   let lastSelectionSection: string | null = null
-  // Set while a Backspace deletion has already asked the app to remove the
-  // section, so leaving it does not also trigger the empty-last-section discard.
   let suppressEmptySectionDiscard = false
   let lastFlowSignature = ''
-  // A cross-section deletion also removed whole sections through the app.
-  // Those are not in the editor's history, so the next Ctrl+Z restores them
-  // along with the text. Cleared by the next edit.
   let coveredSectionsUndo: (() => void) | null = null
 
   function currentFlowSections(): SerializedFlowSection[] {
@@ -691,9 +606,6 @@ export function createFlowSyncController(
   function setFlowContent(sections: readonly FlowSectionInput[]): void {
     const editor = host.getEditor()
     if (!editor) return
-    // A Yjs-bound editor owns its content. Replacing the whole ProseMirror
-    // document from page_blocks values would delete live edits, so the full
-    // content path is only for the non-collaborative prototype.
     if (editorIsYBound(editor)) return
     host.setSyncing(true)
     editor
@@ -718,11 +630,6 @@ export function createFlowSyncController(
     const currentById = new Map<string, ProseMirrorNode>()
     const yBound = editorIsYBound(editor)
     if (yBound && currentFlowSections().length === 0 && next.childCount > 0) {
-      // The Yjs binding has stored sections but has not applied them to this
-      // editor yet; it still holds its default empty paragraph. Applying
-      // page_blocks now would replace the fragment before it loads. A single
-      // real page section is not the default state: an app-driven insertion
-      // must still reach a one-section page.
       return
     }
     if (host.getCollaboration() || ySyncPluginKey.getState(state)) {
@@ -736,10 +643,6 @@ export function createFlowSyncController(
       const id = node.attrs.id
       const current = typeof id === 'string' ? currentById.get(id) : undefined
       if (current && current.type === node.type) {
-        // The app owns section order and identity; the Yjs fragment owns the
-        // authored content and its attributes. Reusing the live node exactly
-        // keeps the diff silent for unchanged sections instead of replacing
-        // them (and their text) with stale page_blocks values.
         nodes.push(current)
         return
       }
@@ -778,13 +681,6 @@ export function createFlowSyncController(
     host.reportReferences()
   }
 
-  /**
-   * Delete virtual sections the app removed, keeping the caret where it is.
-   * The whole document is not rebuilt, so an undo or a discarded empty draft
-   * does not move the caret back to the start. Pruning is housekeeping: it must
-   * not enter the undo stack, or Ctrl+Z after a paste brings removed sections
-   * back as empty blocks.
-   */
   function pruneFlowSections(
     prune: ReadonlySet<string>,
     recorded = false,
@@ -805,8 +701,6 @@ export function createFlowSyncController(
     })
     if (ranges.length === 0) return false
     const transaction = editor.state.tr.setMeta(flowStructureUpdate, true)
-    // A removal the writer made is theirs to undo; one that only follows the
-    // app's block list is not.
     if (!recorded) transaction.setMeta('addToHistory', false)
     for (const range of ranges.toReversed()) {
       transaction.delete(range.from, range.to)
@@ -815,19 +709,18 @@ export function createFlowSyncController(
     return true
   }
 
-  /**
-   * The page document and the history that undoes it, when that history also
-   * holds the page's block list (DR-0026). Null for an editor that is not
-   * bound to a page document.
-   */
   function pageStructureHistory(): {
     doc: Y.Doc
     manager: Y.UndoManager
   } | null {
     const editor = host.getEditor()
     const collaboration = host.getCollaboration()
-    // FR-EDITOR-048: a blocked editor writes neither text nor blocks.
-    if (!host.isFlowMode() || !editor || !collaboration || host.isSchemaBlocked()) {
+    if (
+      !host.isFlowMode() ||
+      !editor ||
+      !collaboration ||
+      host.isSchemaBlocked()
+    ) {
       return null
     }
     const manager = yUndoPluginKey.getState(editor.state)?.undoManager
@@ -838,15 +731,6 @@ export function createFlowSyncController(
     return pageStructureHistory() !== null
   }
 
-  /**
-   * Dispatch a cross-section deletion and remove the sections it wholly
-   * covered.
-   *
-   * Bound to a page document, the editor removes them itself: the text, the
-   * section nodes, and their entries in the block list become one step of its
-   * history (`recorded`). Otherwise the app removes them and returns the
-   * callback that restores them, which the editor's own history cannot do.
-   */
   function applyCrossSectionDeletion(
     view: EditorView,
     before: ProseMirrorNode,
@@ -863,36 +747,37 @@ export function createFlowSyncController(
     const page = pageStructureHistory()
     const onRemoveCoveredSections = host.getOnRemoveCoveredSections()
     if (page && covered.length > 0) {
-      // The app may refuse, and forgets what it kept for these sections.
       const allowed = placeholder
         ? onRemoveCoveredSections?.(covered, { placeholder, recorded: true })
         : onRemoveCoveredSections?.(covered, { recorded: true })
       if (!allowed) {
-        // Only the text inside the range goes.
         if (transaction.docChanged && !placeholder) {
           view.dispatch(transaction.scrollIntoView())
         }
         return { restore: null, recorded: true }
       }
-      // Everything from here to the second call is one step to undo.
       page.manager.stopCapturing()
       if (transaction.docChanged) view.dispatch(transaction.scrollIntoView())
       pruneFlowSections(ids, true)
       page.doc.transact(() => {
         const roots = pageBlockRoots(page.doc)
-        // With them go their entries' labels (FR-CHECK-080).
         for (const id of ids) removePageBlock(roots, id)
         if (placeholder) {
-          insertPageBlock(roots, { id: placeholder, type: 'text', value: '' }, 0)
+          insertPageBlock(
+            roots,
+            { id: placeholder, type: 'text', value: '' },
+            0,
+          )
         }
         repairPageBlocks(roots)
       }, ySyncPluginKey)
       page.manager.stopCapturing()
-      // DR-0068 5d-1: a step no ProseMirror transaction told the page's
-      // history of (the labels and blocks alone) is told here.
       const currentEditor = host.getEditor()
       if (currentEditor) host.trackHistory(currentEditor)
-      return { restore: () => host.getEditor()?.commands.undo(), recorded: true }
+      return {
+        restore: () => host.getEditor()?.commands.undo(),
+        recorded: true,
+      }
     }
     if (transaction.docChanged) view.dispatch(transaction.scrollIntoView())
     if (covered.length === 0) return { restore: null, recorded: page !== null }
@@ -900,17 +785,10 @@ export function createFlowSyncController(
       ? onRemoveCoveredSections?.(covered, { placeholder })
       : onRemoveCoveredSections?.(covered)
     if (typeof restore !== 'function') return { restore: null, recorded: false }
-    // External flow updates wait while the editor keeps focus.
     pruneFlowSections(ids)
     return { restore, recorded: false }
   }
 
-  /**
-   * Delete or type over a selection that starts in one text or heading section
-   * and ends in a later one. ProseMirror's own replace would merge the two
-   * sections and the section guard rejects that, leaving the keystroke a
-   * silent no-op.
-   */
   function replaceSelectionAcrossSections(
     view: EditorView,
     from: number,
@@ -922,7 +800,6 @@ export function createFlowSyncController(
     const transaction = view.state.tr
     const result = replaceAcrossSections(transaction, from, to, text)
     if (!result) return false
-    // Without the app there is no way to remove the sections in between.
     if (result.covered.length > 0 && !host.getOnRemoveCoveredSections()) {
       return false
     }
@@ -944,10 +821,6 @@ export function createFlowSyncController(
     return true
   }
 
-  /**
-   * Whether the selection wholly covers at least one block of the page: an
-   * opaque block, or a text block from its first to its last position.
-   */
   function selectionCoversBlock(state: EditorState): boolean {
     if (!host.isFlowMode() || state.selection.empty) return false
     const { from, to } = state.selection
@@ -958,11 +831,6 @@ export function createFlowSyncController(
     return covers
   }
 
-  /**
-   * Remove what a range of the page covers: the text inside it, and every
-   * block it wholly covers. Returns the callback that takes it all back, or
-   * null when the range held nothing to remove.
-   */
   function removeAcrossBlocks(
     view: EditorView,
     from: number,
@@ -983,12 +851,7 @@ export function createFlowSyncController(
     let covered = [...result.covered, ...(result.widgets ?? [])]
     if (covered.length > 0 && !onRemoveCoveredSections) covered = []
     if (result.placeholder) {
-      // The whole page went: the transaction adds the empty block that takes
-      // its place.
       transaction.setMeta(flowStructureUpdate, true)
-      // Without a history that also holds the block list, the app restores
-      // every original block, so this is not an edit for this editor's
-      // history.
       if (!recordsPageStructure()) transaction.setMeta('addToHistory', false)
     }
     const textChanged = transaction.docChanged && !result.placeholder
@@ -1000,7 +863,6 @@ export function createFlowSyncController(
       result.placeholder,
     )
     if (!transaction.docChanged && !restore) return null
-    // One step of the editor's history holds the text and the blocks.
     if (recorded) return () => host.getEditor()?.commands.undo()
     return () => {
       if (textChanged) host.getEditor()?.commands.undo()
@@ -1008,11 +870,6 @@ export function createFlowSyncController(
     }
   }
 
-  /**
-   * FR-SECTION-058: delete a selection that covers whole blocks, such as the
-   * whole page. Each covered block goes, the text blocks at the ends of the
-   * selection are trimmed, and the next undo restores all of it.
-   */
   function deleteSelectionAcrossBlocks(
     view: EditorView,
     from: number,
@@ -1021,20 +878,14 @@ export function createFlowSyncController(
     if (!host.isFlowMode() || host.isReadOnly() || !view.editable) return false
     const doc = view.state.doc
     if (from >= to || doc.resolve(from).index(0) === doc.resolve(to).index(0)) {
-      // Inside one block: an ordinary edit of that block.
       return false
     }
     const undo = removeAcrossBlocks(view, from, to)
     if (!undo) return false
-    // A removal the editor's history holds is undone like any other edit.
     coveredSectionsUndo = recordsPageStructure() ? null : undo
     return true
   }
 
-  /**
-   * Cut the page text inside a native range that crosses opaque sections.
-   * The widgets cut their own content; this editor only owns the page text.
-   */
   function cutPageRange(view: EditorView, range: Range): (() => void) | null {
     if (!host.isFlowMode() || host.isReadOnly() || !view.editable) return null
     const from = pageRangePosition(
@@ -1053,21 +904,6 @@ export function createFlowSyncController(
     return removeAcrossBlocks(view, from, to, 'cut')
   }
 
-  /**
-   * Add sections at the section `afterId`, with their entries in the page's
-   * block list, as one step of this editor's history (DR-0026).
-   *
-   * FR-SECTION-075: they go where the caret is. With the caret inside the
-   * text of that section they stand between the text before it and the text
-   * after it, which becomes a section of its own; with nothing before the
-   * caret they go before the section, and otherwise after it. `replaceEmpty`
-   * takes the section away if it is a text section that still holds nothing.
-   * `fixedCaret` is the caret's place when it was fixed earlier
-   * (FR-IMAGE-003), or null to put them right after the section; by default
-   * the caret now. `inside` are blocks added inside the added ones in the
-   * same step (a pasted checklist's entries, DR-0060), with the pages they
-   * point at registered.
-   */
   function insertPageSections(
     afterId: string,
     sections: FlowSectionInput[],
@@ -1099,7 +935,6 @@ export function createFlowSyncController(
       target !== null &&
       held?.type === 'text' &&
       flowSectionValueEmpty(held)
-    // Where the caret divides the section, when it is in its text.
     const caret =
       fixedCaret === undefined ? view.state.selection.to : (fixedCaret ?? -1)
     const within =
@@ -1108,8 +943,6 @@ export function createFlowSyncController(
       target.node.type.name === SECTION_NODE &&
       caret > target.from &&
       caret < target.to
-    // The drop preview of image files stands where this puts them
-    // (FR-IMAGE-052).
     const place: 'before' | 'split' | 'after' =
       within && target
         ? caretInsertPlace(doc, target.from, target.to, caret)
@@ -1118,15 +951,12 @@ export function createFlowSyncController(
       flowDocumentJSON(sections, flowContentExtensions()),
     ).content
     const tailId = place === 'split' ? newSectionId() : null
-    // Everything from here to the second call is one step to undo.
     page.manager.stopCapturing()
     const transaction = view.state.tr.setMeta(flowStructureUpdate, true)
     let at = target ? target.to : doc.content.size
     if (target && place === 'before') {
       at = target.from
     } else if (target && tailId) {
-      // Every node around the caret is divided, up to the section; the part
-      // after the caret is a section of its own.
       const depth = doc.resolve(caret).depth
       transaction.split(caret, depth, [
         { type: target.node.type, attrs: { ...target.node.attrs, id: tailId } },
@@ -1169,7 +999,6 @@ export function createFlowSyncController(
       if (inside.length > 0) {
         addPageBlocks(roots, inside)
       }
-      // FR-SECTION-113: the replaced block by its id, wherever it is now.
       if (replaced && heldIndex >= 0) removePageBlock(roots, afterId)
       repairPageBlocks(roots)
     }, ySyncPluginKey)
@@ -1177,11 +1006,6 @@ export function createFlowSyncController(
     return { replaced }
   }
 
-  /**
-   * FR-LINK-003, FR-LINK-023: replace the value of block `id` in the page's
-   * block list as one step of this editor's history. The page text does not
-   * change.
-   */
   function writePageBlockValue(id: string, block: object): boolean {
     const page = pageStructureHistory()
     const editor = host.getEditor()
@@ -1196,15 +1020,10 @@ export function createFlowSyncController(
       ySyncPluginKey,
     )
     page.manager.stopCapturing()
-    // No ProseMirror transaction tells the page's history of this step.
     host.trackHistory(editor)
     return true
   }
 
-  /**
-   * Top-level page block ids covered by `selection` in `doc` (the single block
-   * under a collapsed caret, or every block overlapped by a range selection).
-   */
   function selectedSectionIds(
     doc: ProseMirrorNode,
     selection: Selection,
@@ -1215,10 +1034,7 @@ export function createFlowSyncController(
     }
     const ids: string[] = []
     doc.forEach((child, offset) => {
-      if (
-        child.type.name !== SECTION_NODE &&
-        child.type.name !== WIDGET_NODE
-      ) {
+      if (child.type.name !== SECTION_NODE && child.type.name !== WIDGET_NODE) {
         return
       }
       const end = offset + child.nodeSize
@@ -1230,12 +1046,6 @@ export function createFlowSyncController(
     return ids
   }
 
-  /**
-   * FR-SECTION-153, FR-SECTION-114, DR-0026: move contiguous page blocks one
-   * step up or down in both `text:body` and `list:display-order` as one undo
-   * step, preserving DOM focus on opaque blocks and caret/selection offsets
-   * inside text or heading blocks.
-   */
   function movePageBlocks(
     ids: readonly string[] | null,
     direction: -1 | 1,
@@ -1301,10 +1111,6 @@ export function createFlowSyncController(
       selection.from >= movedFrom && selection.to <= movedTo
     const shift =
       direction < 0 ? -neighbor.node.nodeSize : neighbor.node.nodeSize
-    // Move the single moved flowSection itself when crossing an opaque widget
-    // so the widget stays mounted without flicker; otherwise move the neighbor
-    // around the moved block(s) so the focused block's DOM node never detaches
-    // and keeps focus synchronously across move, undo, and redo.
     const moveSelf =
       targetIds.length === 1 &&
       firstMoved.node.type.name === SECTION_NODE &&
@@ -1331,9 +1137,7 @@ export function createFlowSyncController(
           transaction.setSelection(
             NodeSelection.create(transaction.doc, selection.from + shift),
           )
-        } catch {
-          // Keep ProseMirror's mapped selection if rebuilding fails.
-        }
+        } catch {}
       } else {
         const nextAnchor = selection.anchor + shift
         const nextHead = selection.head + shift
@@ -1399,9 +1203,6 @@ export function createFlowSyncController(
       revealMovedCaret()
       return { status: 'moved', ids: targetIds, recorded: true }
     }
-    // Never write a Y-bound body fragment without the page structure history
-    // (e.g. during a brief reconnect window), or text:body and
-    // list:display-order would diverge.
     if (editorIsYBound(editor)) {
       return { status: 'unavailable', ids: [], recorded: false }
     }
@@ -1418,12 +1219,6 @@ export function createFlowSyncController(
     return { status: 'moved', ids: targetIds, recorded: false }
   }
 
-  /**
-   * FR-SECTION-026: from the start of a text or heading section that follows
-   * an opaque block, step onto the caret target after that block, where
-   * Backspace removes it. An empty text section is left to its own Backspace
-   * handling, which removes the section first.
-   */
   function focusBlockEndBefore(view: EditorView, backspace: boolean): boolean {
     const { doc, selection } = view.state
     const currentId = sectionIdAt(doc, selection.from)
@@ -1456,8 +1251,6 @@ export function createFlowSyncController(
       `[data-block-end="${CSS.escape(previousId)}"]`,
     )
     if (!caret) {
-      // FR-SECTION-138: a view of text has no caret after it; ArrowLeft goes
-      // on into its text, as into the text block it shows.
       const last = backspace ? undefined : blockFields(previousId).at(-1)
       if (!last) return false
       focusSectionTarget(last, -1)
@@ -1468,11 +1261,6 @@ export function createFlowSyncController(
     return true
   }
 
-  /**
-   * FR-SECTION-093: from the end of a text or heading section that is
-   * followed by an opaque block, step onto the caret target before that
-   * block, where Delete removes it.
-   */
   function focusBlockStartAfter(view: EditorView, del = false): boolean {
     const { doc, selection } = view.state
     const currentId = sectionIdAt(doc, selection.from)
@@ -1491,8 +1279,6 @@ export function createFlowSyncController(
       `[data-block-start="${CSS.escape(nextId)}"]`,
     )
     if (!caret) {
-      // FR-SECTION-138: a view of text has no caret before it; ArrowRight goes
-      // on into its text, as into the text block it shows.
       const first = del ? undefined : blockFields(nextId)[0]
       if (!first) return false
       focusSectionTarget(first, 1)
@@ -1503,16 +1289,7 @@ export function createFlowSyncController(
     return true
   }
 
-  /**
-   * Move the caret into the neighboring virtual section when the arrow key is
-   * pressed on the last (or first) line of the current one. Isolated section
-   * nodes make ProseMirror fall back to its gap cursor at this boundary, which
-   * showed up as a stray black line instead of a text caret.
-   */
-  function moveAcrossFlowSection(
-    view: EditorView,
-    direction: -1 | 1,
-  ): boolean {
+  function moveAcrossFlowSection(view: EditorView, direction: -1 | 1): boolean {
     const editor = host.getEditor()
     if (
       !editor ||
@@ -1535,10 +1312,7 @@ export function createFlowSyncController(
     }
     const ids: string[] = []
     view.state.doc.forEach((node) => {
-      if (
-        node.type.name === SECTION_NODE ||
-        node.type.name === WIDGET_NODE
-      ) {
+      if (node.type.name === SECTION_NODE || node.type.name === WIDGET_NODE) {
         ids.push(String(node.attrs.id))
       }
     })
@@ -1546,8 +1320,6 @@ export function createFlowSyncController(
     const siblingId = ids[index + direction]
     if (!siblingId) return false
     if (sectionRange(view.state.doc, siblingId)?.atom) {
-      // An opaque section owns its own editable widgets. Move the caret into
-      // the page block through the app instead of a ProseMirror selection.
       host.getOnNavigateSection()?.(
         direction > 0 ? 'next' : 'previous',
         currentId,
@@ -1556,8 +1328,6 @@ export function createFlowSyncController(
     }
     const sibling = sectionTextRange(view.state.doc, siblingId)
     if (!sibling) return false
-    // FR-SECTION-141, FR-SECTION-145: keep the column of a vertical arrow run
-    // across blocks and resolve it against the target line's vertical center.
     const columnX = caretColumnX() ?? cursor.left
     const position = sectionPositionForColumn(
       view,
@@ -1582,7 +1352,6 @@ export function createFlowSyncController(
     return true
   }
 
-  /** Move the caret into a virtual section, keeping the visual column. */
   function focusSection(
     id: string,
     atEnd = false,
@@ -1619,16 +1388,11 @@ export function createFlowSyncController(
     return true
   }
 
-  /** Drop an empty trailing section once the caret leaves it. */
   function trackFlowSectionFocus(current: Editor): void {
     if (!host.isFlowMode()) return
     const id = current.state.selection.empty
       ? (() => {
-          const at = sectionAt(
-            current.state.doc,
-            current.state.selection.from,
-          )
-          // An opaque section cannot hold a caret in this document.
+          const at = sectionAt(current.state.doc, current.state.selection.from)
           return at && at.kind !== 'widget' ? at.id : null
         })()
       : null
@@ -1660,9 +1424,7 @@ export function createFlowSyncController(
       restore()
       return true
     }
-    if (
-      !['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(event.key)
-    ) {
+    if (!['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(event.key)) {
       coveredSectionsUndo = null
     }
     return false
@@ -1712,10 +1474,6 @@ export function createFlowSyncController(
     }
     if (!removed) return false
     event.preventDefault()
-    // The app removed the page section. Prune it here too because
-    // external flow updates wait while the editor keeps focus. Keep
-    // the last node: an empty document is invalid and the app drops
-    // the whole flow run in that case.
     if (view.state.doc.childCount > 1) {
       pruneFlowSections(new Set([currentId]))
     }
@@ -1739,9 +1497,7 @@ export function createFlowSyncController(
     const selection = view.state.selection
     if (host.isFlowMode()) {
       const section = sectionAt(view.state.doc, selection.from)
-      const range = section
-        ? sectionRange(view.state.doc, section.id)
-        : null
+      const range = section ? sectionRange(view.state.doc, section.id) : null
       const atSectionEnd =
         range !== null && selection.from >= range.contentTo - 1
       if (
@@ -1826,7 +1582,7 @@ export function createFlowSyncController(
           'previous',
           host.isFlowMode()
             ? (sectionIdAt(view.state.doc, view.state.selection.from) ??
-              undefined)
+                undefined)
             : undefined,
         )
         return true
@@ -1837,14 +1593,12 @@ export function createFlowSyncController(
           'next',
           host.isFlowMode()
             ? (sectionIdAt(view.state.doc, view.state.selection.from) ??
-              undefined)
+                undefined)
             : undefined,
         )
         return true
       }
-    } catch {
-      // Fall back to the editor's normal arrow handling.
-    }
+    } catch {}
     return false
   }
 
@@ -1860,8 +1614,6 @@ export function createFlowSyncController(
     const current = currentFlowSections()
     if (currentRevision !== lastFlowRevision) {
       lastFlowRevision = currentRevision
-      // An undo made the app's section list authoritative: allow the next
-      // structural update to drop virtual section nodes the command left.
       allowFlowPrune = true
       setTimeout(() => {
         allowFlowPrune = false
@@ -1872,9 +1624,6 @@ export function createFlowSyncController(
       return
     }
     if ((collab || yBound) && current.length === 0) {
-      // Wait for the Yjs fragment before applying an App-driven structure.
-      // Writing the seed here races the initial fragment sync and duplicates
-      // or deletes nodes, and the deletion is then persisted.
       return
     }
     if (host.hasSectionContext() && !sameFlowStructure(next, current)) {
@@ -1883,18 +1632,9 @@ export function createFlowSyncController(
       return
     }
     if (collab || yBound) {
-      // Values arrive through the Yjs fragment. Only App-driven structural
-      // additions/reorders are written back into the fragment. Never delete
-      // a section node that the map has not seen yet: it may be a remote
-      // insertion whose page_blocks update is still in flight.
       const incomingIds = new Set(next.map((section) => section.id))
       const extra = current.filter((section) => !incomingIds.has(section.id))
       if (extra.length > 0) {
-        // A remote insertion may reach the fragment before its page_blocks
-        // entry. Keep unknown non-empty nodes until the app says the list is
-        // authoritative, but always drop unknown empty nodes: an undo can
-        // leave them behind as blank space, and the next sync recreates any
-        // legitimate remote section that is still in the page list.
         const pruneIds = new Set(
           extra
             .filter(
@@ -1915,15 +1655,11 @@ export function createFlowSyncController(
         }
       }
       if (!sameFlowStructure(next, current)) {
-        // Never rebuild a live fragment from page_blocks values. Preserve
-        // every existing section's content and apply structure only.
         if (yBound) updatePageStructure(next)
         else setFlowContent(next)
       }
       return
     }
-    // Hold external value updates while focused for the same keyboard-resize
-    // reason as the single-section path.
     if (editor.isFocused) {
       pendingFlowValue = next
       return

@@ -1,8 +1,4 @@
-//! Persistence port for authorization relation tuples (`FR-ACCESS`, DR-0003).
-
 use super::{AccessRelation, DocumentId, RepositoryResult, SubjectId, UserId};
-
-/// Result of deleting a non-owner relation atomically (`FR-ACCESS-003`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeleteRelationOutcome {
     Deleted,
@@ -17,9 +13,6 @@ pub trait AccessRepository: Sync + Send {
         object_type: &str,
         object_id: &str,
     ) -> RepositoryResult<Vec<AccessRelation>>;
-    /// Relations for several objects of the same type. The default keeps
-    /// in-memory/test repositories simple; SQL repositories should override it
-    /// with one query so share dialogs do not fan out per ancestor folder.
     async fn list_object_relations_for(
         &self,
         object_type: &str,
@@ -35,7 +28,6 @@ pub trait AccessRepository: Sync + Send {
         &self,
         subject_id: &SubjectId,
     ) -> RepositoryResult<Vec<AccessRelation>>;
-    /// Relations for several subjects in one query (`effective_relations_for`).
     async fn list_subjects_relations(
         &self,
         subject_ids: &[SubjectId],
@@ -46,28 +38,18 @@ pub trait AccessRepository: Sync + Send {
         }
         Ok(relations)
     }
-    /// Inheritance-break rows (`subject_id = 'inherit', relation = 'none'`)
-    /// targeting any of `document_ids` or `folder_keys` (`FR-ACCESS-017`,
-    /// `FR-ACCESS-019`, DR-0103).
     async fn list_inheritance_breaks(
         &self,
         document_ids: &[DocumentId],
         folder_keys: &[String],
     ) -> RepositoryResult<Vec<AccessRelation>>;
-    /// All subfolder inheritance-break rows (`subject_id = 'inherit',
-    /// object_type = 'folder', relation = 'none'`) for filtering into
-    /// principal-relevant snapshots (`FR-ACCESS-019`, DR-0103).
     async fn list_folder_inheritance_breaks(&self) -> RepositoryResult<Vec<AccessRelation>>;
-    /// The relation a subject holds directly on one object, if any.
     async fn get_relation(
         &self,
         subject_id: &SubjectId,
         object_type: &str,
         object_id: &str,
     ) -> RepositoryResult<Option<String>>;
-    /// Whether any of `subject_ids` holds `relation` directly on
-    /// `(object_type, object_id)`. Allows targeted capability checks (such as
-    /// `system:workspace#admin`) without loading every grant a principal holds.
     async fn has_relation(
         &self,
         subject_ids: &[SubjectId],
@@ -87,8 +69,6 @@ pub trait AccessRepository: Sync + Send {
         }
         Ok(false)
     }
-    /// Subject ids that can access the workspace folder or any folder nested
-    /// beneath it. Public subjects are excluded.
     async fn list_workspace_member_ids(
         &self,
         workspace_folder: &str,
@@ -100,9 +80,6 @@ pub trait AccessRepository: Sync + Send {
         object_id: &str,
         relation: &str,
     ) -> RepositoryResult<()>;
-    /// Atomically sets a non-owner relation unless the subject already owns
-    /// `(object_type, object_id)`. Returns `false`, changing nothing, when the
-    /// existing relation is `owner` (`FR-ACCESS-003`).
     async fn set_non_owner_relation(
         &self,
         subject_id: &SubjectId,
@@ -122,9 +99,6 @@ pub trait AccessRepository: Sync + Send {
             .await?;
         Ok(true)
     }
-    /// Makes `subject_id` the only owner of an object and returns any previous
-    /// owner subjects replaced by the transfer. Reassignment is atomic so a
-    /// document never loses its owner mid-transfer.
     async fn transfer_owner(
         &self,
         object_type: &str,
@@ -137,7 +111,6 @@ pub trait AccessRepository: Sync + Send {
         object_type: &str,
         object_id: &str,
     ) -> RepositoryResult<bool>;
-    /// Atomically deletes a relation unless it is `owner` (`FR-ACCESS-003`).
     async fn delete_non_owner_relation(
         &self,
         subject_id: &SubjectId,

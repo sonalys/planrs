@@ -8,12 +8,6 @@ import {
   sanitizeRichTextHtml,
 } from './clipboardHtml'
 
-/*
- * Requirements: a paste never stores clipboard HTML as it came. Any page can
- * put content under this app's clipboard types, so what a paste keeps is
- * limited to what the editor schema can hold.
- */
-
 const extensions = [StarterKit]
 
 const hostile =
@@ -24,13 +18,10 @@ const hostile =
   '<section data-section-widget="table" data-section-id="w"></section>'
 
 describe('clipboard HTML', () => {
-  // FR-SECTION-063
   it('keeps the structure the editor has and drops everything else', () => {
     const clean = sanitizeRichTextHtml(hostile, extensions)
     expect(clean).toBe('<h2>Title</h2><p>One <strong>two</strong></p>')
   })
-
-  // FR-SECTION-063
   it('runs nothing while it parses', () => {
     let ran = false
     ;(window as unknown as { steal: () => void }).steal = () => {
@@ -40,8 +31,6 @@ describe('clipboard HTML', () => {
     sanitizeInlineHtml('<img src="x" onerror="steal()">', extensions)
     expect(ran).toBe(false)
   })
-
-  // FR-SECTION-063
   it('reduces a label to its inline content', () => {
     expect(sanitizeInlineHtml('plain <em>label</em>', extensions)).toBe(
       'plain <em>label</em>',
@@ -54,8 +43,6 @@ describe('clipboard HTML', () => {
     ).toBe('first <strong>line</strong> second')
     expect(sanitizeInlineHtml('<script>steal()</script>', extensions)).toBe('')
   })
-
-  // FR-SECTION-063
   it('cleans checklist entries and never takes their text as markup', () => {
     const entries = sanitizeChecklistEntries(
       [
@@ -82,8 +69,6 @@ describe('clipboard HTML', () => {
       },
     ])
   })
-
-  // FR-SECTION-063
   it('cleans the text and checklist blocks of a page paste', () => {
     const view = {
       type: 'view' as const,
@@ -108,8 +93,6 @@ describe('clipboard HTML', () => {
 
 describe('a pasted lone link', () => {
   const href = 'https://example.com/a'
-
-  // FR-LINK-001
   it('takes HTML that holds nothing but the one link', () => {
     expect(htmlIsLoneLink(`<a href="${href}">${href}</a>`, href)).toBe(true)
     expect(
@@ -119,21 +102,19 @@ describe('a pasted lone link', () => {
       ),
     ).toBe(true)
   })
-
-  // FR-LINK-002
   it('refuses HTML with more than the link, or another link', () => {
-    expect(htmlIsLoneLink(`<p>See <a href="${href}">${href}</a></p>`, href)).toBe(
-      false,
-    )
+    expect(
+      htmlIsLoneLink(`<p>See <a href="${href}">${href}</a></p>`, href),
+    ).toBe(false)
     expect(
       htmlIsLoneLink(`<a href="${href}">a</a><a href="${href}">b</a>`, href),
     ).toBe(false)
     expect(
       htmlIsLoneLink(`<a href="${href}"><img src="x.png" alt=""></a>`, href),
     ).toBe(false)
-    expect(
-      htmlIsLoneLink('<a href="https://example.com/b">b</a>', href),
-    ).toBe(false)
+    expect(htmlIsLoneLink('<a href="https://example.com/b">b</a>', href)).toBe(
+      false,
+    )
     expect(htmlIsLoneLink('<p>No link</p>', href)).toBe(false)
   })
 })

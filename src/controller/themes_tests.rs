@@ -1,8 +1,3 @@
-//! HTTP-layer tests for workspace themes, signed Theme Store, public/member
-//! theme catalog, and per-user synced appearance preferences (`themes.spec.md`,
-//! DR-0105). Uses in-memory repositories and a deterministic fake HTTP
-//! transport; no test touches the network.
-
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly")]
 
 use std::collections::BTreeMap;
@@ -525,8 +520,6 @@ impl Workspace {
         res.json()["id"].as_str().unwrap().to_owned()
     }
 }
-
-// FR-THEME-010, NFR-THEME-003
 #[tokio::test]
 async fn admin_theme_routes_enforce_admin_role_and_gate_file_indexes() {
     let ws = Workspace::new(false).await;
@@ -548,8 +541,6 @@ async fn admin_theme_routes_enforce_admin_role_and_gate_file_indexes() {
             .await;
         assert_eq!(member.status, StatusCode::FORBIDDEN, "{method} {uri}");
     }
-
-    // Non-UUID {id} still returns 401/403 before 404 (never 400).
     for (method, uri) in [
         (Method::PATCH, "/api/admin/themes/not-a-uuid"),
         (Method::DELETE, "/api/admin/themes/not-a-uuid"),
@@ -568,8 +559,6 @@ async fn admin_theme_routes_enforce_admin_role_and_gate_file_indexes() {
             .await;
         assert_eq!(admin.status, StatusCode::NOT_FOUND, "{method} {uri}");
     }
-
-    // Plain http:// theme store URL rejected (only https:// or gated file:).
     let plain_http = ws
         .admin(
             Method::POST,
@@ -578,8 +567,6 @@ async fn admin_theme_routes_enforce_admin_role_and_gate_file_indexes() {
         )
         .await;
     assert_eq!(plain_http.status, StatusCode::UNPROCESSABLE_ENTITY);
-
-    // file: index rejected when PLANRS_THEME_FILE_INDEXES=off
     let dir = std::env::temp_dir().join(format!("planrs-theme-test-{}", Uuid::now_v7()));
     std::fs::create_dir_all(&dir).unwrap();
     let index_path = dir.join("index.json");
@@ -608,8 +595,6 @@ async fn admin_theme_routes_enforce_admin_role_and_gate_file_indexes() {
         "{}",
         rejected.text
     );
-
-    // Accepted when PLANRS_THEME_FILE_INDEXES=on
     let ws_file = Workspace::new(true).await;
     let file_index_2 = signed_index_bytes(
         &ws_file.signing_key,
@@ -628,14 +613,10 @@ async fn admin_theme_routes_enforce_admin_role_and_gate_file_indexes() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(added.status, StatusCode::CREATED, "{}", added.text);
 }
-
-// FR-THEME-011, FR-THEME-012, FR-THEME-013, FR-THEME-014, FR-THEME-016, NFR-THEME-003
 #[tokio::test]
 async fn store_inspect_install_signature_pin_default_and_index_removal_work_end_to_end() {
     let ws = Workspace::new(false).await;
     let index_id = ws.add_store_index().await;
-
-    // Duplicate index URL rejected
     let dup = ws
         .admin(
             Method::POST,
@@ -644,16 +625,12 @@ async fn store_inspect_install_signature_pin_default_and_index_removal_work_end_
         )
         .await;
     assert_eq!(dup.status, StatusCode::UNPROCESSABLE_ENTITY);
-
-    // Store listing returns signed theme metadata
     let store = ws.admin(Method::GET, "/api/admin/themes/store", None).await;
     assert_eq!(store.status, StatusCode::OK, "{}", store.text);
     assert_eq!(
         store.json()["indexes"][0]["themes"][0]["id"],
         "planrs-test.frost"
     );
-
-    // Inspect rejects wrong expected_public_key
     let (_, other_pub) = generate_keypair();
     let bad_inspect = ws
         .admin(
@@ -672,8 +649,6 @@ async fn store_inspect_install_signature_pin_default_and_index_removal_work_end_
     assert!(!bad_problems.is_empty());
     assert_eq!(bad_problems[0]["field"], "expected_public_key");
     assert!(bad_problems[0]["message"].as_str().is_some());
-
-    // Tampered artifact bytes fail SHA-256 / signature verification cleanly
     let mut tampered_bytes = ws.v1_bytes.clone();
     tampered_bytes[0] = b' ';
     ws.transport.put(THEME_V1_URL, tampered_bytes);
@@ -697,8 +672,6 @@ async fn store_inspect_install_signature_pin_default_and_index_removal_work_end_
             .is_empty()
     );
     ws.transport.put(THEME_V1_URL, ws.v1_bytes.clone());
-
-    // Inspect succeeds with matching key and includes WCAG contrast report
     let inspect = ws
         .admin(
             Method::POST,
@@ -714,8 +687,6 @@ async fn store_inspect_install_signature_pin_default_and_index_removal_work_end_
     assert_eq!(inspect.status, StatusCode::OK, "{}", inspect.text);
     assert!(inspect.json()["problems"].as_array().unwrap().is_empty());
     assert!(inspect.json()["contrast"]["passed"].as_bool().unwrap());
-
-    // Install from signed store as workspace default
     let installed = ws
         .admin(
             Method::POST,
@@ -732,8 +703,6 @@ async fn store_inspect_install_signature_pin_default_and_index_removal_work_end_
     assert_eq!(installed.status, StatusCode::CREATED, "{}", installed.text);
     let inst_id = installed.json()["id"].as_str().unwrap().to_owned();
     assert_eq!(installed.json()["is_workspace_default"], true);
-
-    // Direct JSON import installs a second theme and taking workspace default clears the first
     let direct_manifest = sample_manifest("1.0.0", None, false);
     let imported = ws
         .admin(
@@ -756,8 +725,6 @@ async fn store_inspect_install_signature_pin_default_and_index_removal_work_end_
     let direct = items.iter().find(|i| i["id"] == import_id).unwrap();
     assert_eq!(frost["is_workspace_default"], false);
     assert_eq!(direct["is_workspace_default"], true);
-
-    // Disabling the workspace default clears is_workspace_default
     let disabled = ws
         .admin(
             Method::PATCH,
@@ -768,8 +735,6 @@ async fn store_inspect_install_signature_pin_default_and_index_removal_work_end_
     assert_eq!(disabled.status, StatusCode::OK, "{}", disabled.text);
     assert_eq!(disabled.json()["enabled"], false);
     assert_eq!(disabled.json()["is_workspace_default"], false);
-
-    // Removing the index preserves installed themes (FR-THEME-011)
     let del_index = ws
         .admin(
             Method::DELETE,
@@ -787,8 +752,6 @@ async fn store_inspect_install_signature_pin_default_and_index_removal_work_end_
         2
     );
 }
-
-// FR-THEME-015, NFR-THEME-003
 #[tokio::test]
 async fn upgrades_enforce_tofu_key_pinning_and_breaking_acknowledgement() {
     let ws = Workspace::new(false).await;
@@ -806,8 +769,6 @@ async fn upgrades_enforce_tofu_key_pinning_and_breaking_acknowledgement() {
         .await;
     assert_eq!(installed.status, StatusCode::CREATED, "{}", installed.text);
     let inst_id = installed.json()["id"].as_str().unwrap().to_owned();
-
-    // Publish additive 1.1.0 and breaking 2.0.0 (removes 'compact' choice)
     let v1_1 = serde_json::to_vec(&sample_manifest("1.1.0", Some(&ws.public_key), true)).unwrap();
     let v2_0 = serde_json::to_vec(&sample_manifest("2.0.0", Some(&ws.public_key), false)).unwrap();
     ws.transport.put(THEME_V1_1_URL, v1_1.clone());
@@ -824,13 +785,9 @@ async fn upgrades_enforce_tofu_key_pinning_and_breaking_acknowledgement() {
             ],
         ),
     );
-
-    // Store detects update to 2.0.0
     let store = ws.admin(Method::GET, "/api/admin/themes/store", None).await;
     assert_eq!(store.json()["updates"][0]["latest_version"], "2.0.0");
     assert_eq!(store.json()["updates"][0]["major_bump"], true);
-
-    // Additive 1.1.0 upgrades cleanly without acknowledge_breaking
     let ok_1_1 = ws
         .admin(
             Method::POST,
@@ -840,8 +797,6 @@ async fn upgrades_enforce_tofu_key_pinning_and_breaking_acknowledgement() {
         .await;
     assert_eq!(ok_1_1.status, StatusCode::OK, "{}", ok_1_1.text);
     assert_eq!(ok_1_1.json()["version"], "1.1.0");
-
-    // Inspect breaking 2.0.0 shows breaking change
     let inspect_v2 = ws
         .admin(
             Method::POST,
@@ -851,8 +806,6 @@ async fn upgrades_enforce_tofu_key_pinning_and_breaking_acknowledgement() {
         .await;
     assert_eq!(inspect_v2.status, StatusCode::OK, "{}", inspect_v2.text);
     assert_eq!(inspect_v2.json()["compatibility"]["has_breaking"], true);
-
-    // Breaking 2.0.0 refused without acknowledge_breaking
     let refused_v2 = ws
         .admin(
             Method::POST,
@@ -861,8 +814,6 @@ async fn upgrades_enforce_tofu_key_pinning_and_breaking_acknowledgement() {
         )
         .await;
     assert_eq!(refused_v2.status, StatusCode::UNPROCESSABLE_ENTITY);
-
-    // Breaking 2.0.0 succeeds with acknowledge_breaking: true
     let ok_v2 = ws
         .admin(
             Method::POST,
@@ -876,8 +827,6 @@ async fn upgrades_enforce_tofu_key_pinning_and_breaking_acknowledgement() {
         .await;
     assert_eq!(ok_v2.status, StatusCode::OK, "{}", ok_v2.text);
     assert_eq!(ok_v2.json()["version"], "2.0.0");
-
-    // Different signing key is refused (TOFU pinning)
     let (rogue_sec, rogue_pub) = generate_keypair();
     let v2_1 = serde_json::to_vec(&sample_manifest("2.1.0", Some(&rogue_pub), false)).unwrap();
     let v2_1_url = "https://themes.test/frost-2.1.0.planrstheme.json";
@@ -904,13 +853,9 @@ async fn upgrades_enforce_tofu_key_pinning_and_breaking_acknowledgement() {
         rogue_upgrade.text
     );
 }
-
-// FR-THEME-020, FR-THEME-021, FR-THEME-003
 #[tokio::test]
 async fn catalog_visibility_and_synced_user_appearance_work_with_fallbacks() {
     let ws = Workspace::new(false).await;
-
-    // Install two themes: one default, one non-default enabled, one disabled
     let default_inst = ws
         .admin(
             Method::POST,
@@ -951,8 +896,6 @@ async fn catalog_visibility_and_synced_user_appearance_work_with_fallbacks() {
             })),
         )
         .await;
-
-    // Public catalog exposes ONLY the enabled workspace default (FR-THEME-020)
     let public_cat = ws
         .send(Method::GET, "/api/themes/catalog", None, None)
         .await;
@@ -962,8 +905,6 @@ async fn catalog_visibility_and_synced_user_appearance_work_with_fallbacks() {
     assert_eq!(public_cat.json()["themes"][0]["id"], default_id);
     assert_eq!(public_cat.json()["themes"][0]["publisher"], "Planrs Test");
     assert_eq!(public_cat.json()["themes"][0]["contrast"]["passed"], true);
-
-    // PATCH omitting theme_selection for a fresh user preserves Workspace Default!
     let fresh_opt = ws
         .member(
             Method::PATCH,
@@ -978,17 +919,11 @@ async fn catalog_visibility_and_synced_user_appearance_work_with_fallbacks() {
     assert_eq!(fresh_opt.status, StatusCode::OK, "{}", fresh_opt.text);
     assert_eq!(fresh_opt.json()["theme_selection"], "installed");
     assert_eq!(fresh_opt.json()["theme_installation_id"], default_id);
-
-    // Member catalog exposes all enabled themes, never disabled ones
     let member_cat = ws.member(Method::GET, "/api/themes/catalog", None).await;
     assert_eq!(member_cat.status, StatusCode::OK);
     assert_eq!(member_cat.json()["themes"].as_array().unwrap().len(), 2);
-
-    // Anonymous /api/me/appearance is 401
     let anon_pref = ws.send(Method::GET, "/api/me/appearance", None, None).await;
     assert_eq!(anon_pref.status, StatusCode::UNAUTHORIZED);
-
-    // Member saves installed theme + valid option
     let saved = ws
         .member(
             Method::PATCH,
@@ -1005,8 +940,6 @@ async fn catalog_visibility_and_synced_user_appearance_work_with_fallbacks() {
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.text);
     assert_eq!(saved.json()["theme_selection"], "installed");
     assert_eq!(saved.json()["theme_installation_id"], extra_id);
-
-    // Invalid option value is rejected
     let bad_opt = ws
         .member(
             Method::PATCH,
@@ -1021,8 +954,6 @@ async fn catalog_visibility_and_synced_user_appearance_work_with_fallbacks() {
         )
         .await;
     assert_eq!(bad_opt.status, StatusCode::UNPROCESSABLE_ENTITY);
-
-    // When admin disables the selected theme, GET /api/me/appearance falls back to workspace default
     let dis = ws
         .admin(
             Method::PATCH,
@@ -1035,8 +966,6 @@ async fn catalog_visibility_and_synced_user_appearance_work_with_fallbacks() {
     assert_eq!(fallback_ws.status, StatusCode::OK);
     assert_eq!(fallback_ws.json()["theme_selection"], "installed");
     assert_eq!(fallback_ws.json()["theme_installation_id"], default_id);
-
-    // PATCH omitting theme_selection while saved theme is disabled resolves via fallback (never 422)
     let patch_after_disable = ws
         .member(
             Method::PATCH,
@@ -1059,8 +988,6 @@ async fn catalog_visibility_and_synced_user_appearance_work_with_fallbacks() {
         patch_after_disable.json()["theme_installation_id"],
         default_id
     );
-
-    // Removing the workspace default installation returns 204 and falls back to built-in default
     let del_default = ws
         .admin(
             Method::DELETE,
@@ -1073,8 +1000,6 @@ async fn catalog_visibility_and_synced_user_appearance_work_with_fallbacks() {
     assert_eq!(fallback.status, StatusCode::OK);
     assert_eq!(fallback.json()["theme_selection"], "default");
     assert!(fallback.json()["theme_installation_id"].is_null());
-
-    // Malformed custom_theme JSON returns 422 structured problems (not 400)
     let malformed = ws
         .member(
             Method::PATCH,
@@ -1087,8 +1012,6 @@ async fn catalog_visibility_and_synced_user_appearance_work_with_fallbacks() {
         .await;
     assert_eq!(malformed.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(malformed.json()["problems"].is_array());
-
-    // Member can save and select a personal custom theme, and unsafe CSS is rejected (FR-THEME-003)
     let mut unsafe_custom = sample_manifest("1.0.0", None, true);
     unsafe_custom
         .variants
@@ -1111,9 +1034,6 @@ async fn catalog_visibility_and_synced_user_appearance_work_with_fallbacks() {
         )
         .await;
     assert_eq!(rejected_custom.status, StatusCode::UNPROCESSABLE_ENTITY);
-
-    // FR-THEME-034, NFR-THEME-001: --map-* basemap and palette tokens are accepted;
-    // disallowed --map-style URLs/values return 422.
     let mut bad_map_custom = sample_manifest("1.0.0", None, true);
     bad_map_custom
         .variants
@@ -1162,10 +1082,6 @@ async fn catalog_visibility_and_synced_user_appearance_work_with_fallbacks() {
         saved_custom.json()["custom_theme"]["variants"]["light"]["tokens"]["--map-style"],
         "positron"
     );
-
-    // FR-THEME-035, FR-THEME-021 (DR-0108): built-in Default theme options
-    // accept presets and continuous hue angles under `theme_options["default"]`
-    // and reject invalid values with 422 field problems.
     let valid_default_opts = ws
         .member(
             Method::PATCH,
@@ -1220,10 +1136,6 @@ async fn catalog_visibility_and_synced_user_appearance_work_with_fallbacks() {
             .iter()
             .any(|p| p["field"] == "theme_options.accent")
     );
-
-    // Omitting `theme_selection` while `default` is already active still
-    // validates against the canonical Default manifest, rejects unknown keys,
-    // non-string values, and invalid choices with 422, and persists valid updates.
     let omit_selection_ok = ws
         .member(
             Method::PATCH,
@@ -1285,9 +1197,6 @@ async fn catalog_visibility_and_synced_user_appearance_work_with_fallbacks() {
             res.text
         );
     }
-
-    // Stale/legacy keys already present in `theme_options["default"]` are
-    // pruned when saving appearance preferences while Default is active.
     let mut record = UserAppearanceRecord::default_for(ws.member_id);
     record.theme_selection = ThemeSelection::Default;
     record.theme_options.insert(

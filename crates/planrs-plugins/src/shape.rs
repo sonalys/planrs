@@ -1,21 +1,9 @@
-//! The WIT types a plugin's functions may use, read from a decoded component
-//! and mapped to the automation language's types (DR-0072's table,
-//! FR-PLUGIN-071).
-//!
-//! A [`Shape`] keeps what Wasmtime's runtime types forget: which `s64` is a
-//! `time`, which `string` is `json`, which record is a `place`. The value
-//! conversion (`value.rs`) reads arguments and answers by it.
-
 use std::collections::BTreeMap;
 
 use planrs_automation::dsl::Type;
 use planrs_automation::plugins::PluginFunctionKind;
 use wit_parser::{Handle, Resolve, Type as WitType, TypeDef, TypeDefKind, TypeOwner};
-
-/// The deepest a type may nest.
 const MAX_TYPE_DEPTH: usize = 32;
-
-/// A WIT type an automation can read and write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Shape {
     Bool,
@@ -34,82 +22,52 @@ pub(crate) enum Shape {
     List(Box<Self>),
     Record(Vec<Field>),
     Option(Box<Self>),
-    /// Its cases, by their WIT names.
     Enum(Vec<String>),
-    /// `planrs:plugin/types.json`: text holding JSON.
     Json,
-    /// `planrs:plugin/types.time`: milliseconds since the Unix epoch.
     Time,
-    /// `planrs:plugin/types.place`: `{ lat, lng }`.
     Place,
-    /// `planrs:plugin/types.url`: an `http://` or `https://` link.
     Url,
 }
-
-/// One field of a record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Field {
-    /// Its WIT name, `kebab-case`.
     pub(crate) wit_name: String,
-    /// Its name in automations, `snake_case`.
     pub(crate) name: String,
     pub(crate) shape: Shape,
 }
-
-/// What a function gives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Returns {
-    /// No result.
     Nothing,
     Value(Shape),
-    /// `result<T, E>`: T (or nothing) when it succeeds, E (or nothing) when
-    /// it fails.
     Result {
         ok: Option<Shape>,
         err: Option<Shape>,
     },
 }
-
-/// One parameter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Param {
     pub(crate) wit_name: String,
     pub(crate) name: String,
     pub(crate) shape: Shape,
 }
-
-/// One exported function, as the runtime calls it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Signature {
-    /// The exported interface's full name:
-    /// `planrs-examples:weather/queries@0.1.0`.
     pub(crate) interface: String,
     pub(crate) wit_name: String,
-    /// Its automation name, `snake_case`.
     pub(crate) name: String,
     pub(crate) kind: PluginFunctionKind,
     pub(crate) params: Vec<Param>,
     pub(crate) returns: Returns,
 }
-
-/// One typed trigger function imported by a plugin (`DR-0093`, `FR-PLUGIN-090`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TriggerSignature {
-    /// The imported interface's full name:
-    /// `planrs-examples:healthcheck/triggers@0.1.0`.
     pub(crate) interface: String,
     pub(crate) wit_name: String,
-    /// Its automation name, `snake_case`.
     pub(crate) name: String,
-    /// Leading typed input parameters accepted by this trigger (`FR-PLUGIN-090`).
     pub(crate) params: Vec<Param>,
-    /// `None` for unit-payload triggers (empty record `{}` payload);
-    /// `Some(Shape::Record(_))` for record-payload triggers.
     pub(crate) payload: Option<Shape>,
 }
 
 impl TriggerSignature {
-    /// The automation language's type of the event payload (always a record).
     pub(crate) fn dsl_type(&self) -> Type {
         self.payload.as_ref().map_or_else(
             || Type::Record {
@@ -121,7 +79,6 @@ impl TriggerSignature {
 }
 
 impl Shape {
-    /// The automation language's type of a value of this shape.
     pub(crate) fn dsl_type(&self) -> Type {
         match self {
             Self::Bool => Type::Boolean,
@@ -154,7 +111,6 @@ impl Shape {
 }
 
 impl Returns {
-    /// The automation language's type of what the function gives.
     pub(crate) fn dsl_type(&self) -> Type {
         match self {
             Self::Nothing | Self::Result { ok: None, .. } => Type::Nothing,
@@ -165,13 +121,9 @@ impl Returns {
         }
     }
 }
-
-/// A WIT name in `snake_case`.
 pub(crate) fn snake(name: &str) -> String {
     name.replace('-', "_")
 }
-
-/// The shape of a function's result, or the type that has none.
 pub(crate) fn returns_of(resolve: &Resolve, result: Option<&WitType>) -> Result<Returns, String> {
     let Some(result) = result else {
         return Ok(Returns::Nothing);
@@ -195,9 +147,6 @@ pub(crate) fn returns_of(resolve: &Resolve, result: Option<&WitType>) -> Result<
     }
     shape_of(resolve, result, 0).map(Returns::Value)
 }
-
-/// The shape of `ty`, or a description of the first type in it that has
-/// none ("the variant `error`").
 pub(crate) fn shape_of(resolve: &Resolve, ty: &WitType, depth: usize) -> Result<Shape, String> {
     if depth > MAX_TYPE_DEPTH {
         return Err(format!("a type nested deeper than {MAX_TYPE_DEPTH} levels"));
@@ -274,9 +223,6 @@ fn typedef<'r>(resolve: &'r Resolve, ty: &WitType) -> Option<&'r TypeDef> {
         _ => None,
     }
 }
-
-/// `json`, `time`, `place`, or `url` of `planrs:plugin/types@0.1.x`,
-/// which an alias or a `use` keeps by name through compiling.
 fn special(resolve: &Resolve, def: &TypeDef) -> Option<Shape> {
     let TypeOwner::Interface(interface) = def.owner else {
         return None;
@@ -303,9 +249,6 @@ fn special(resolve: &Resolve, def: &TypeDef) -> Option<Shape> {
         _ => None,
     }
 }
-
-/// The docs of the record fields of `ty`, by `snake_case` path, read from a
-/// WIT source (`pack`): a compiled component keeps none.
 pub(crate) fn field_docs(
     resolve: &Resolve,
     ty: &WitType,
@@ -347,8 +290,6 @@ pub(crate) fn field_docs(
         _ => {}
     }
 }
-
-/// A doc comment on one line.
 pub(crate) fn one_paragraph(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }

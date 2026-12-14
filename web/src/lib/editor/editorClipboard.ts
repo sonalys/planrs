@@ -103,7 +103,6 @@ export function isValidLinkInput(value: string): boolean {
     !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmed) &&
     !/^\+?[\d\s().-]{6,}$/.test(trimmed)
   ) {
-    // Bare hostnames must look like a domain or localhost.
     const host = trimmed.split(/[/?#]/, 1)[0] ?? ''
     if (host !== 'localhost' && !host.includes('.')) return false
   }
@@ -123,11 +122,6 @@ export function normalizeLinkHref(value: string): string {
   return `https://${text}`
 }
 
-/**
- * Links parsed from pasted HTML or a custom clipboard payload must not be
- * able to run a script when the user opens them. This mirrors the protocols
- * the Link extension allows by default.
- */
 export function safeLinkHref(href: string): boolean {
   const value = href.trim()
   if (value === '' || value.startsWith('#') || value.startsWith('/')) {
@@ -165,7 +159,6 @@ function pastedLinkHref(value: string): string | null {
   return null
 }
 
-/** Whether a paragraph holds nothing but spaces and line breaks. */
 function blankParagraph(node: ProseMirrorNode): boolean {
   let blank = true
   node.descendants((child) => {
@@ -181,18 +174,9 @@ function blankParagraph(node: ProseMirrorNode): boolean {
   return blank
 }
 
-/** Where image files dropped at a point go, as a drop preview holds it. */
 type FileDropPlace = Pick<ImageDropPreview, 'section' | 'caret'>
 
-/**
- * FR-IMAGE-003: image files dropped beside the text, onto a block such as
- * an image or a table, or below the last block. They go right after the
- * last block that starts above the drop point.
- */
-function besideDropPlace(
-  view: EditorView,
-  y: number,
-): FileDropPlace | null {
+function besideDropPlace(view: EditorView, y: number): FileDropPlace | null {
   const { doc } = view.state
   let section: string | null = null
   let offset = 0
@@ -202,13 +186,10 @@ function besideDropPlace(
     const dom = view.nodeDOM(offset)
     offset += node.nodeSize
     if (!id) continue
-    // The block the drop preview hides is where the preview stands, so
-    // the place does not flip with the room the preview makes.
     const box =
       dom instanceof Element && dom.getClientRects().length === 0
         ? view.dom.querySelector('[data-image-drop-preview]')
         : dom
-    // Above the first block, they go after it.
     if (
       section === null ||
       (box instanceof Element && box.getBoundingClientRect().top <= y)
@@ -219,7 +200,6 @@ function besideDropPlace(
   return section ? { section, caret: null } : null
 }
 
-/** FR-IMAGE-003: image files dropped on the text go to the drop point. */
 function textDropPlace(
   view: EditorView,
   x: number,
@@ -232,11 +212,6 @@ function textDropPlace(
   return section ? { section, caret } : null
 }
 
-/**
- * FR-IMAGE-052: the text block `id` holds nothing, so dropped images
- * replace it, as `insertPageSections` decides. Only that block is read: a
- * drag asks this as the pointer moves.
- */
 export function emptyTextSection(doc: ProseMirrorNode, id: string): boolean {
   const range = sectionRange(doc, id)
   const node = range && !range.atom ? doc.nodeAt(range.from) : null
@@ -250,23 +225,12 @@ export function emptyTextSection(doc: ProseMirrorNode, id: string): boolean {
   return flowSectionValueEmpty({ id, type: 'text', value: host.innerHTML })
 }
 
-/**
- * FR-IMAGE-003: where the blocks of a paste or drop of image files go,
- * fixed when the files arrive. `at` holds the caret's place in the text as
- * a position in the page document, so text typed, removed, or received
- * from others while the images upload does not carry them elsewhere; a
- * plain ProseMirror mapping would lose it when a collaborator's change
- * re-renders the section. Without `at`, they go right after `section`.
- */
 interface BlockPlace {
   section: string
   at: Y.RelativePosition | null
 }
 
-function blockPlaceAt(
-  view: EditorView,
-  position: number,
-): BlockPlace | null {
+function blockPlaceAt(view: EditorView, position: number): BlockPlace | null {
   const section = sectionIdAt(view.state.doc, position)
   if (!section) return null
   const ystate = ySyncPluginKey.getState(view.state)
@@ -285,7 +249,6 @@ function blockPlaceAt(
   }
 }
 
-/** The section and caret position a fixed place stands for now. */
 function resolveBlockPlace(
   view: EditorView,
   place: BlockPlace,
@@ -314,11 +277,6 @@ function resolveBlockPlace(
     : { section: place.section, at: null }
 }
 
-/**
- * Insert a parsed clipboard slice when it fits the current selection. A
- * block slice pasted into an inline-only editor is not always valid, so
- * report failure and let ProseMirror fall back to the HTML flavour.
- */
 function insertClipboardSlice(view: EditorView, slice: Slice): boolean {
   try {
     const transaction = view.state.tr.replaceSelection(slice)
@@ -400,22 +358,12 @@ export interface EditorClipboardController {
 export function createEditorClipboardController(
   host: EditorClipboardHost,
 ): EditorClipboardController {
-  // What the paste command that is running read from the clipboard.
   let pastedContent: ClipboardContent | null = null
 
-  /**
-   * With a native-selection bridge the browser can keep focus on an editable
-   * ancestor while the caret sits inside this nested editor. ProseMirror then
-   * ignores selection changes, so sync its state for keyboard navigation.
-   */
   function syncNativeSelectionToView(): void {
     const editor = host.getEditor()
     if (!editor) return
     const view = editor.view
-    // The page selection bridge owns a range that crosses widget frames. If an
-    // editor syncs that range to its own ProseMirror selection, it snaps the
-    // DOM anchor to the widget boundary and the visible selection collapses
-    // until the next pointer move. Let the bridge keep the native range.
     if (view.hasFocus() || !view.dom.isConnected) return
     const selection = window.getSelection()
     if (!selection || selection.rangeCount === 0) return
@@ -438,16 +386,9 @@ export function createEditorClipboardController(
       const nextSelection = inlineTextSelection(view.state.doc, from, to)
       if (!nextSelection) return
       view.dispatch(view.state.tr.setSelection(nextSelection))
-    } catch {
-      // The DOM range may point at a node view that has no text position.
-    }
+    } catch {}
   }
 
-  /**
-   * Where a link block can take the place of the text between `from` and
-   * `to` (FR-LINK-001, FR-LINK-021): one paragraph of a text section of this
-   * page editor, which records the page's block list in its history.
-   */
   function linkBlockPlace(
     from: number,
     to: number,
@@ -483,7 +424,6 @@ export function createEditorClipboardController(
     return { section, paragraph }
   }
 
-  /** Focus the caret target after block `id` once its widget is shown. */
   function focusBlockEndOnceShown(id: string, frames = 10): void {
     requestAnimationFrame(() => {
       const caret = host
@@ -496,15 +436,6 @@ export function createEditorClipboardController(
     })
   }
 
-  /**
-   * FR-LINK-001, FR-LINK-021: put a link block for `href` in place of the
-   * text between `from` and `to` (see `linkBlockPlace`), with the spaces
-   * around it, as one step of this editor's history. The paragraph's text
-   * before and after it stays, the part after it in a block of its own; a
-   * part that holds nothing is dropped, and so is the section when nothing of
-   * it is left before the block. Returns the block's id and the section taken
-   * away, or null when the block cannot go there.
-   */
   function placeLinkBlock(
     from: number,
     to: number,
@@ -560,12 +491,10 @@ export function createEditorClipboardController(
         : []),
     ]
     const sectionFrom = resolved.before(1)
-    // Everything from here to the second call is one step to undo.
     page.manager.stopCapturing()
     const transaction = view.state.tr
       .setMeta(flowStructureUpdate, true)
       .replaceWith(sectionFrom, resolved.after(1), nodes)
-    // The caret goes on after the block.
     const afterBlock = sectionFrom + (kept?.nodeSize ?? 0) + widget.nodeSize
     transaction.setSelection(
       Selection.near(transaction.doc.resolve(afterBlock), 1),
@@ -580,7 +509,6 @@ export function createEditorClipboardController(
       const roots = pageBlockRoots(page.doc)
       const held = pageBlockIndex(roots, sectionId)
       if (!keep && held >= 0) removePageBlock(roots, sectionId)
-      // DR-0048: the side layout is stored by leaving `layout` out.
       const added: object[] = [
         {
           id: blockId,
@@ -603,16 +531,10 @@ export function createEditorClipboardController(
       repairPageBlocks(roots)
     }, ySyncPluginKey)
     page.manager.stopCapturing()
-    // With no text of its own after it, the caret stops right after the
-    // block (FR-SECTION-028), where Enter starts a new line below it.
     if (!tailSection) focusBlockEndOnceShown(blockId)
     return { id: blockId, replaced: keep ? null : sectionId }
   }
 
-  /**
-   * FR-LINK-020: put a text section holding `href` as linked text in place of
-   * link block `id`, as one step of this editor's history.
-   */
   function replaceBlockWithLink(id: string, href: string): boolean {
     const page = host.flowSync.pageStructureHistory()
     const editor = host.getEditor()
@@ -631,17 +553,12 @@ export function createEditorClipboardController(
     const sectionId = newSectionId()
     const section = flowSection.create(
       { id: sectionId, kind: 'text' },
-      paragraph.create(
-        null,
-        schema.text(href, [linkType.create({ href })]),
-      ),
+      paragraph.create(null, schema.text(href, [linkType.create({ href })])),
     )
-    // Everything from here to the second call is one step to undo.
     page.manager.stopCapturing()
     const transaction = view.state.tr
       .setMeta(flowStructureUpdate, true)
       .replaceWith(range.from, range.to, section)
-    // The caret goes to the end of the link.
     transaction.setSelection(
       TextSelection.create(transaction.doc, range.from + section.nodeSize - 2),
     )
@@ -665,10 +582,6 @@ export function createEditorClipboardController(
     return true
   }
 
-  /**
-   * FR-LINK-001: a paste of a lone link with the caret in an empty paragraph
-   * of the page's text makes a link block in that paragraph's place.
-   */
   function pasteLinkBlock(view: EditorView, data: ClipboardData): boolean {
     const onlinkblockadded = host.getOnLinkBlockAdded()
     if (!onlinkblockadded) return false
@@ -687,12 +600,6 @@ export function createEditorClipboardController(
     return true
   }
 
-  /**
-   * Hand image files to the page, to add as blocks at `place` once they
-   * uploaded (FR-IMAGE-002, FR-IMAGE-003). False when this editor cannot add
-   * them, so nothing is uploaded: it is not bound to a page document, or
-   * there is no section there.
-   */
   function pasteFilesAt(files: File[], place: BlockPlace | null): boolean {
     const onpastefiles = host.getOnPasteFiles()
     if (!onpastefiles || !place || !host.flowSync.recordsPageStructure()) {
@@ -710,7 +617,6 @@ export function createEditorClipboardController(
         empty: section.type !== 'widget' && flowSectionValueEmpty(section),
       },
       (sections, blocks, replaceEmpty) => {
-        // Null once this editor is gone: the page adds them without it.
         const editor = host.getEditor()
         if (!editor) return null
         const where = resolveBlockPlace(editor.view, place)
@@ -718,7 +624,6 @@ export function createEditorClipboardController(
           where.section,
           sections,
           blocks,
-          // Only the block the files arrived in is taken away when empty.
           replaceEmpty && where.section === place.section,
           where.at,
         )
@@ -727,12 +632,6 @@ export function createEditorClipboardController(
     return true
   }
 
-  /**
-   * FR-SECTION-059: hand copied blocks to the page, to add at the block
-   * `sectionId` (FR-SECTION-075). `fixedCaret` is as for
-   * `insertPageSections`; null adds them right after that block. False when
-   * this editor cannot add them there.
-   */
   function pasteBlocksAt(
     pageBlocks: PageClipboardBlock[],
     sectionId: string | null,
@@ -745,7 +644,6 @@ export function createEditorClipboardController(
       .find((entry) => entry.id === sectionId)
     if (!section) return false
     host.clearCommandUndo()
-    // FR-SECTION-063: the clipboard is not trusted.
     onpastepage(
       sanitizePageBlocks(pageBlocks, flowContentExtensions()),
       {
@@ -765,10 +663,6 @@ export function createEditorClipboardController(
     return true
   }
 
-  /**
-   * Upload `files` and add them at `place`. A drop point in the text takes
-   * the caret, as a paste there would, and fixes the place (FR-IMAGE-003).
-   */
   function dropFilesAt(
     view: EditorView,
     files: File[],
@@ -782,7 +676,6 @@ export function createEditorClipboardController(
     return pasteFilesAt(files, blockPlaceAt(view, selection.to))
   }
 
-  /** Whether this editor adds dropped image files to its page. */
   function takesDroppedFiles(view: EditorView): boolean {
     return (
       host.isFlowMode() &&
@@ -801,10 +694,6 @@ export function createEditorClipboardController(
     view.dispatch(view.state.tr.setMeta(imageDropPreviewKey, { preview }))
   }
 
-  /**
-   * FR-IMAGE-050–FR-IMAGE-054: show where the image files of a drag at
-   * `drag` would be added, the place a drop there takes.
-   */
   function previewFileDrop(
     view: EditorView,
     drag: FileDragPoint | null,
@@ -814,7 +703,6 @@ export function createEditorClipboardController(
       return false
     }
     const current = imageDropPreviewKey.getState(view.state) ?? null
-    // FR-IMAGE-054: the room the preview makes does not move it.
     if (drag.over === 'preview' && current) {
       setFileDropPreview(view, { ...current, count: drag.count })
       return true
@@ -827,8 +715,6 @@ export function createEditorClipboardController(
       setFileDropPreview(view, null)
       return false
     }
-    // The same place as shown: what it replaces is already known, and kept
-    // current as the document changes.
     const same =
       current?.section === place.section && current.caret === place.caret
     setFileDropPreview(view, {
@@ -841,7 +727,6 @@ export function createEditorClipboardController(
     return true
   }
 
-  /** FR-IMAGE-055: the place the drop preview shows, which it gives up. */
   function takeFileDropPreview(view: EditorView): FileDropPlace | null {
     const preview = imageDropPreviewKey.getState(view.state) ?? null
     setFileDropPreview(view, null)
@@ -956,7 +841,6 @@ export function createEditorClipboardController(
           })
         }
         if (!section) return false
-        // FR-IMAGE-026: blocks copied in planrs paste as those blocks.
         const blocks = parsePageClipboard(data.getData(PAGE_CLIPBOARD_MIME))
         if (blocks) return pasteBlocksAt(blocks, section, null)
         return files.length > 0 && pasteFilesAt(files, { section, at: null })
@@ -973,26 +857,18 @@ export function createEditorClipboardController(
     }
   }
 
-  /**
-   * Paste clipboard content at the caret through the editor's own paste
-   * handling (`handlePaste` below, then the schema's parser).
-   */
   function pasteFromClipboard(
     view: EditorView,
     request: PasteRequest,
   ): boolean {
     if (!view.editable) return false
-    // FR-CANVAS-179, FR-CANVAS-180: a canvas, and the block objects on it,
-    // take their own pastes; the page text around them does not.
     if (request.target.closest('[data-canvas-paste]')) return false
     const html = request.data.getData('text/html')
     const text = request.data.getData('text/plain')
-    // Code keeps the text as it was typed, whatever markup came with it.
     const asText =
       request.plain ||
       html === '' ||
-      (text !== '' &&
-        view.state.selection.$from.parent.type.spec.code === true)
+      (text !== '' && view.state.selection.$from.parent.type.spec.code === true)
     pastedContent = request.data
     try {
       return asText
@@ -1003,21 +879,12 @@ export function createEditorClipboardController(
     }
   }
 
-  /**
-   * Copy/cut with every clipboard flavour the current platform accepts:
-   * text/html for rich destinations, text/plain for plain destinations, and a
-   * lossless Planrs flavour for pasting between editors without losing
-   * references or user tags.
-   */
   function copySelectionToClipboard(
     view: EditorView,
     data: ClipboardData,
     cut: boolean,
   ): boolean {
     if (cut && !view.editable) return false
-    // A native selection that reaches outside this editor (readers can select
-    // across neighboring sections) is not represented in ProseMirror state.
-    // Leave it to the browser so copy keeps the whole selected range.
     const domSelection = window.getSelection()
     if (domSelection && domSelection.rangeCount > 0) {
       const range = domSelection.getRangeAt(0)
@@ -1033,10 +900,10 @@ export function createEditorClipboardController(
     const flowMode = host.isFlowMode()
     let serialized: ReturnType<EditorView['serializeForClipboard']>
     try {
-      // What is copied is the content, not the block of the page it was in
-      // (FR-EDITOR-043).
       serialized = view.serializeForClipboard(
-        flowMode ? sliceWithinSection(selection.content()) : selection.content(),
+        flowMode
+          ? sliceWithinSection(selection.content())
+          : selection.content(),
       )
     } catch {
       return false
@@ -1049,8 +916,6 @@ export function createEditorClipboardController(
       serializePlanrsClipboard(serialized.slice),
     )
     if (flowMode) {
-      // A selection across several text blocks keeps its block boundaries,
-      // so a paste rebuilds them instead of merging them (FR-SECTION-057).
       const parts = pageRangeSections(
         view.state.doc,
         selection.from,
@@ -1097,11 +962,7 @@ export function createEditorClipboardController(
   ): boolean {
     if (moved || !carriesFiles(event.dataTransfer)) return false
     const flowMode = host.isFlowMode()
-    // FR-IMAGE-055: a drop on the page text or on the preview goes
-    // where the preview stands.
     const previewed = flowMode ? takeFileDropPreview(view) : null
-    // FR-IMAGE-004: files never land as text, and the browser never
-    // opens them; only image files dropped on the page text are kept.
     const files = transferImageFiles(event.dataTransfer)
     if (
       files.length === 0 ||
@@ -1111,10 +972,7 @@ export function createEditorClipboardController(
     ) {
       return true
     }
-    // FR-IMAGE-003: the images go where they were dropped, a place
-    // fixed now.
-    const place =
-      previewed ?? textDropPlace(view, event.clientX, event.clientY)
+    const place = previewed ?? textDropPlace(view, event.clientX, event.clientY)
     if (place) dropFilesAt(view, files, place)
     return true
   }
@@ -1124,8 +982,6 @@ export function createEditorClipboardController(
     event: ClipboardEvent,
     slice: Slice,
   ): boolean {
-    // A paste command hands over what it read; a paste the editor took
-    // from the browser itself has it on the event.
     const data: ClipboardData | null =
       pastedContent ??
       (event.clipboardData
@@ -1136,10 +992,6 @@ export function createEditorClipboardController(
     const checklistEntries = parseChecklistClipboard(
       data.getData(CHECKLIST_CLIPBOARD_MIME),
     )
-    // FR-SECTION-059: a copied run of blocks is rebuilt as blocks.
-    // Entries copied inside a checklist are one such block: pasted
-    // into the text of a page document they make a checklist, placed
-    // and recorded like any other pasted block (FR-SECTION-075).
     const pageBlocks: PageClipboardBlock[] | null =
       flowMode && host.getOnPastePage() && view.editable
         ? (parsePageClipboard(data.getData(PAGE_CLIPBOARD_MIME)) ??
@@ -1157,13 +1009,6 @@ export function createEditorClipboardController(
       event.preventDefault()
       return true
     }
-    // FR-IMAGE-002: image files without plain text are images to add.
-    // A copy that also has text (spreadsheet cells come with a picture
-    // of themselves) pastes its text. Blocks copied in planrs come with
-    // a picture of an image block, and are pasted above as the blocks
-    // they are, naming the same images (FR-IMAGE-026).
-    // Only an editor that adds blocks to the page's history takes them;
-    // otherwise the paste goes on as any other.
     const pastedFiles =
       flowMode &&
       host.getOnPasteFiles() &&
@@ -1190,7 +1035,6 @@ export function createEditorClipboardController(
       const sectionId = flowMode
         ? (sectionIdAt(view.state.doc, view.state.selection.from) ?? undefined)
         : undefined
-      // FR-SECTION-063: the clipboard is not trusted.
       onpastechecklist(
         sanitizeChecklistEntries(checklistEntries, flowContentExtensions()),
         sectionId,
@@ -1211,15 +1055,11 @@ export function createEditorClipboardController(
       event.preventDefault()
       return true
     }
-    // FR-LINK-001: a lone link in an empty paragraph of the page's text
-    // becomes a link block; anywhere else it stays a link (FR-LINK-002).
     if (pasteLinkBlock(view, data)) {
       event.preventDefault()
       return true
     }
     const text = data.getData('text/plain') ?? ''
-    // Rich HTML already parses into references and user tags through the
-    // node schemas, so leave it to ProseMirror.
     if (data.getData('text/html')) return false
     const href = pastedLinkHref(text)
     const linkType = view.state.schema.marks[LINK_MARK]

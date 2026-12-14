@@ -1,14 +1,3 @@
-//! Packing a plugin file (DR-0072): a component and its manifest in one
-//! file, so the file's SHA-256 covers both.
-//!
-//! [`pack`] checks the manifest, copies the doc comments of the WIT source
-//! (which compiling drops) into its `docs`, and appends it to the component
-//! as the custom section `planrs-plugin`: the bytes `0x00`, the section's
-//! size, the name's length and the name, then the manifest as UTF-8 JSON
-//! (LEB128 sizes, as every WebAssembly section). It then reads the result
-//! back as the server will, so a file that would be refused is never
-//! written.
-
 use std::path::Path;
 
 use wit_parser::Resolve;
@@ -19,8 +8,6 @@ use crate::manifest::{
     read_manifest,
 };
 use crate::shape::{field_docs, one_paragraph};
-
-/// Why a plugin file could not be packed.
 #[derive(Debug, thiserror::Error)]
 pub enum PackError {
     #[error(transparent)]
@@ -32,15 +19,9 @@ pub enum PackError {
     #[error("The packed file would be refused: {}", .0.join(" "))]
     Refused(Vec<String>),
 }
-
-/// The component with the manifest (and the WIT's docs) in its
-/// `planrs-plugin` custom section.
 pub fn pack(component: &[u8], manifest_toml: &str, wit_dir: &Path) -> Result<Vec<u8>, PackError> {
     pack_with_dir(component, manifest_toml, None, wit_dir)
 }
-
-/// [`pack`], additionally resolving a relative `icon` file path under
-/// `manifest_dir` into a bundled data URI (`FR-PLUGIN-081`).
 pub fn pack_with_dir(
     component: &[u8],
     manifest_toml: &str,
@@ -61,8 +42,6 @@ pub fn pack_with_dir(
     inspect(&packed).map_err(PackError::Refused)?;
     Ok(packed)
 }
-
-/// Appends a custom section to a WebAssembly module or component.
 pub(crate) fn append_custom_section(wasm: &mut Vec<u8>, name: &str, data: &[u8]) {
     let mut body = Vec::with_capacity(name.len() + data.len() + 5);
     leb128(&mut body, name.len());
@@ -72,11 +51,8 @@ pub(crate) fn append_custom_section(wasm: &mut Vec<u8>, name: &str, data: &[u8])
     leb128(wasm, body.len());
     wasm.extend_from_slice(&body);
 }
-
-/// Unsigned LEB128.
 fn leb128(out: &mut Vec<u8>, mut value: usize) {
     loop {
-        // The mask keeps 7 bits.
         let byte = u8::try_from(value & 0x7f).unwrap_or_default();
         value >>= 7;
         if value == 0 {
@@ -86,9 +62,6 @@ fn leb128(out: &mut Vec<u8>, mut value: usize) {
         out.push(byte | 0x80);
     }
 }
-
-/// The docs of the `queries`, `commands`, and `triggers` interfaces of the
-/// package in `dir` (and the docs of the record fields they give or emit).
 fn wit_docs(dir: &Path) -> Result<Docs, PackError> {
     let wit_error = |message: String| PackError::Wit {
         dir: dir.display().to_string(),
@@ -138,8 +111,6 @@ fn wit_docs(dir: &Path) -> Result<Docs, PackError> {
     }
     Ok(docs)
 }
-
-/// Fills what the manifest's author did not write with the WIT's docs.
 fn merge_docs(written: &mut Docs, from_wit: Docs) {
     for (name, wit) in from_wit.functions {
         let entry = written.functions.entry(name).or_default();

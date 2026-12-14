@@ -35,13 +35,6 @@ vi.mock('./workspaceLoad', () => ({
   refreshUserDirectory: vi.fn(async () => {}),
 }))
 
-/*
- * Requirements: FR-SHARE-002, FR-SHARE-011, FR-SHARE-034, FR-SHARE-038.
- * Document owners and admins with write access can open the share dialog,
- * load inherited grants via `inheritedRelations`, and save `inherit = none`
- * and per-subject `none` edits in one `applyRelationChanges` batch.
- */
-
 const owner = userId('0190a000-0000-7000-8000-000000000801')
 const admin = userId('0190a000-0000-7000-8000-000000000802')
 const member = userId('0190a000-0000-7000-8000-000000000803')
@@ -99,11 +92,7 @@ describe('share orchestration', () => {
     documentsState.documents = []
     workspaceIndexState.pageTree = []
   })
-
-  // FR-SHARE-002: owners can always share; admins can share only when they
-  // hold write access (downgraded/excluded admins cannot open Share).
   it('gates canSharePage on ownership or admin write access', () => {
-    // Non-admin document owner can share.
     authState.session = {
       user_id: owner,
       username: 'owner',
@@ -119,8 +108,6 @@ describe('share orchestration', () => {
     ]
     rebuildAccessControl()
     expect(canSharePage(pageId)).toBe(true)
-
-    // Non-owner member cannot share.
     authState.session = {
       user_id: member,
       username: 'member',
@@ -136,8 +123,6 @@ describe('share orchestration', () => {
     ]
     rebuildAccessControl()
     expect(canSharePage(pageId)).toBe(false)
-
-    // Admin with inherited workspace write access can share.
     authState.session = {
       user_id: admin,
       username: 'admin',
@@ -153,8 +138,6 @@ describe('share orchestration', () => {
     ]
     rebuildAccessControl()
     expect(canSharePage(pageId)).toBe(true)
-
-    // Admin downgraded to `viewer` on the page loses `canSharePage`.
     accessState.accessRelations = [
       {
         subject_id: 'group:admin',
@@ -172,9 +155,6 @@ describe('share orchestration', () => {
     rebuildAccessControl()
     expect(canSharePage(pageId)).toBe(false)
   })
-
-  // FR-SHARE-011, FR-SHARE-034, FR-SHARE-038: loads inherited grants via one
-  // `inheritedRelations` call and saves `inherit = none` and per-subject `none`.
   it('loads inheritedRelations for non-admin owners and saves none/inherit mutations in one batch', async () => {
     authState.session = {
       user_id: owner,
@@ -244,8 +224,6 @@ describe('share orchestration', () => {
         folderLabel: 'Workspace',
       },
     ])
-
-    // Toggle Private (`inherit = none`) and block `member` (`none`).
     setShareDraft(INHERIT_SUBJECT, 'none')
     setShareDraft(member, 'none')
     expect(shareState.shareDirty).toBe(true)
@@ -270,9 +248,6 @@ describe('share orchestration', () => {
     ])
     expect(shareState.shareTarget).toBeNull()
   })
-
-  // FR-SHARE-011, FR-SHARE-037: `inheritedRelations` errors surface in
-  // `shareState.shareError` instead of being silently swallowed as empty.
   it('surfaces inheritedRelations failures instead of showing empty inherited access', async () => {
     authState.session = {
       user_id: owner,

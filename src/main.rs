@@ -39,20 +39,11 @@ use tracing::{Instrument, error, info};
 
 const TRASH_RETENTION_DAYS: i64 = 30;
 const UPDATE_RETENTION_DAYS: i64 = 30;
-/// How long a plugin's log lines are kept (`FR-PLUGIN-062`).
 const PLUGIN_LOG_RETENTION_DAYS: i64 = 7;
 const KEPT_UPDATES_PER_DOCUMENT: i64 = 100;
-/// The longest flush interval: a longer one would leave snapshots and
-/// modification times behind for no gain, and overflow the timer.
 const MAX_FLUSH_INTERVAL_SECS: u64 = 86_400;
-/// How often the server looks for scheduled automations that are due, by
-/// default (`NFR-AUTO-001`).
 const DEFAULT_AUTOMATION_TICK_SECS: u64 = 15;
-/// The longest automation tick: a day, like the flush interval, which keeps
-/// the timer from overflowing.
 const MAX_AUTOMATION_TICK_SECS: u64 = 86_400;
-/// How long shutdown waits for the cached documents to be written back.
-/// Cutting it short loses nothing: every update is in the log.
 const SHUTDOWN_FLUSH_LIMIT: Duration = Duration::from_secs(30);
 
 #[tokio::main]
@@ -60,10 +51,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _telemetry = planrs::telemetry::init()?;
 
     info!("Starting application");
-
-    // Read before the database: an unusable single sign-on setting stops
-    // startup at once (FR-OIDC-002). The provider itself is contacted only
-    // when someone signs in (FR-OIDC-003).
     let oidc = match OidcConfig::from_env()? {
         Some(config) => {
             info!(
@@ -77,8 +64,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => None,
     };
-
-    // An unknown setting stops startup rather than guessing (FR-UNFURL-040).
     let link_previews: Option<Arc<dyn LinkPreviewFetcher>> =
         if link_previews_enabled(env::var("PLANRS_LINK_PREVIEWS").ok().as_deref())? {
             info!("Link previews are enabled");
@@ -87,18 +72,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             info!("Link previews are disabled");
             None
         };
-
-    // Plugins are off unless turned on; an unknown setting or a secret key
-    // that cannot be used stops startup (FR-PLUGIN-001, FR-PLUGIN-003,
-    // FR-PLUGIN-032).
     let plugins_on = plugins_enabled(env::var("PLANRS_PLUGINS").ok().as_deref())?;
     let plugin_file_indexes =
         plugin_file_indexes_enabled(env::var("PLANRS_PLUGIN_FILE_INDEXES").ok().as_deref())?;
     let theme_file_indexes =
         theme_file_indexes_enabled(env::var("PLANRS_THEME_FILE_INDEXES").ok().as_deref())?;
     let secret_key = secret_key(env::var("PLANRS_SECRET_KEY").ok().as_deref())?;
-
-    // A server that could not keep uploads does not start (FR-BLOB-040).
     let blob_store = Arc::new(FilesystemBlobStore::new(blob_dir(
         env::var_os("PLANRS_BLOB_DIR").as_deref(),
     )));
@@ -121,7 +100,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         max_connections: max_connections(env::var("PLANRS_DB_MAX_CONNECTIONS").ok().as_deref())?,
         ..PoolConfig::default()
     };
-    // Invalid cache settings stop startup like any other (FR-API-006).
     let cache_capacity = positive_setting(
         "PLANRS_DOCUMENT_CACHE_CAPACITY",
         env::var("PLANRS_DOCUMENT_CACHE_CAPACITY").ok().as_deref(),
@@ -142,7 +120,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         document_cache::DEFAULT_IDLE_AFTER.as_secs(),
         u64::MAX,
     )?);
-    // NFR-AUTO-001: an invalid tick stops startup like any other setting.
     let automation_tick = Duration::from_secs(automation_tick_secs(
         env::var("PLANRS_AUTOMATION_TICK_SECS").ok().as_deref(),
     )?);
@@ -158,7 +135,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         idle_secs = idle_after.as_secs(),
         "Caching hot documents"
     );
-    // NFR-RELIABILITY-010, NFR-RELIABILITY-014
     postgres.spawn_document_write_back(flush_interval, idle_after);
     let cached_documents = postgres.clone();
     let pool_demand = postgres.pool_demand();
@@ -192,7 +168,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         "Failed to purge documents from the trash"
                     ),
                 }
-                // After the purge, so the bytes of what it removed go now.
                 match maintain_blobs(
                     maintenance_repository.as_ref(),
                     maintenance_blobs.as_ref(),
@@ -234,7 +209,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ),
                 }
                 if let Some(plugins) = &maintenance_plugins {
-                    // FR-PLUGIN-062
                     let before = Utc::now() - ChronoDuration::days(PLUGIN_LOG_RETENTION_DAYS);
                     match plugins.trim_logs(before, KEPT_LOG_LINES).await {
                         Ok(0) => {}
@@ -271,8 +245,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .user_repository(user_repository.clone())
         .onboarding_repository(onboarding_repository.clone())
         .build();
-
-    // A store that cannot answer this cannot serve requests either.
     match onboarding.run().await {
         Ok(false) => {}
         Ok(true) => info!("Workspace setup is waiting for the first administrator"),
@@ -284,10 +256,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err(error.into());
         }
     }
-
-    // FR-PLUGIN-020: every enabled installation is loaded, and the catalog
-    // set, before the scheduler runs any automation. A plugin that cannot
-    // load is turned off; the server starts anyway (FR-PLUGIN-021).
     let plugins = if plugins_on {
         info!(
             file_indexes = plugin_file_indexes,
@@ -306,8 +274,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             failed = loaded.failed,
             "Loaded plugins"
         );
-        // A store that cannot be read now does not stop the server: the
-        // catalog stays empty until the next tick reads it again.
         if let Err(error) = plugins.refresh_catalog().await {
             error!(
                 error = &error as &dyn std::error::Error,
@@ -356,9 +322,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let served = axum::serve(listener, router)
         .with_graceful_shutdown(shutdown_signal())
         .await;
-    // NFR-AUTO-001: no automation tick starts from now on, and the one
-    // running finishes first, so what it writes is written back below and
-    // its runs are recorded rather than cut off by the exit.
     if tokio::time::timeout(SHUTDOWN_FLUSH_LIMIT, scheduler.stop())
         .await
         .is_err()
@@ -368,9 +331,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "A scheduled automation tick took too long to finish; shutting down anyway"
         );
     }
-    // NFR-RELIABILITY-011: also when serving failed. Every update is in the
-    // log already; this stores the snapshots, so the next start replays
-    // nothing.
     match tokio::time::timeout(SHUTDOWN_FLUSH_LIMIT, cached_documents.flush_documents()).await {
         Ok(flushed) if flushed.failed > 0 => error!(
             written = flushed.written,
@@ -387,10 +347,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!("Shutdown successful");
     Ok(())
 }
-
-/// A positive integer setting no larger than `max`, or `default` when the
-/// variable is unset or blank. Any other value stops startup instead of
-/// running with a guess.
 fn positive_setting<T>(name: &str, value: Option<&str>, default: T, max: T) -> Result<T, String>
 where
     T: std::str::FromStr + PartialOrd + Default + std::fmt::Display + Copy,
@@ -406,9 +362,6 @@ where
         },
     }
 }
-
-/// How often the server looks for due scheduled automations, in seconds,
-/// from `PLANRS_AUTOMATION_TICK_SECS` (`NFR-AUTO-001`).
 fn automation_tick_secs(value: Option<&str>) -> Result<u64, String> {
     positive_setting(
         "PLANRS_AUTOMATION_TICK_SECS",
@@ -417,10 +370,6 @@ fn automation_tick_secs(value: Option<&str>) -> Result<u64, String> {
         MAX_AUTOMATION_TICK_SECS,
     )
 }
-
-/// The pool size from `PLANRS_DB_MAX_CONNECTIONS`, or the default when the
-/// variable is unset or blank. A value that is not a positive number stops
-/// startup instead of silently running with another size.
 fn max_connections(value: Option<&str>) -> Result<u32, String> {
     positive_setting(
         "PLANRS_DB_MAX_CONNECTIONS",
@@ -429,24 +378,14 @@ fn max_connections(value: Option<&str>) -> Result<u32, String> {
         u32::MAX,
     )
 }
-
-/// The blob store directory from `PLANRS_BLOB_DIR`, or `data/blobs` under
-/// the working directory when the variable is unset or empty (FR-BLOB-040).
 fn blob_dir(value: Option<&OsStr>) -> PathBuf {
     value
         .filter(|value| !value.is_empty())
         .map_or_else(|| PathBuf::from("data/blobs"), PathBuf::from)
 }
-
-/// Whether `PLANRS_LINK_PREVIEWS` turns link previews on: `on`, the default
-/// when the variable is unset or blank, or `off`. Any other value stops
-/// startup (FR-UNFURL-040, FR-API-006).
 fn link_previews_enabled(value: Option<&str>) -> Result<bool, String> {
     switch_setting("PLANRS_LINK_PREVIEWS", value, true)
 }
-
-/// An `on` or `off` setting, `default` when unset or blank; any other value
-/// stops startup.
 fn switch_setting(name: &str, value: Option<&str>, default: bool) -> Result<bool, String> {
     match value.map(str::trim).filter(|value| !value.is_empty()) {
         None => Ok(default),
@@ -455,29 +394,15 @@ fn switch_setting(name: &str, value: Option<&str>, default: bool) -> Result<bool
         Some(value) => Err(format!("{name} must be on or off, got {value:?}")),
     }
 }
-
-/// Whether `PLANRS_PLUGINS` turns plugins on: `off` by default
-/// (FR-PLUGIN-001).
 fn plugins_enabled(value: Option<&str>) -> Result<bool, String> {
     switch_setting("PLANRS_PLUGINS", value, false)
 }
-
-/// Whether `PLANRS_PLUGIN_FILE_INDEXES` allows `file:` indexes: `off` by
-/// default (FR-PLUGIN-003).
 fn plugin_file_indexes_enabled(value: Option<&str>) -> Result<bool, String> {
     switch_setting("PLANRS_PLUGIN_FILE_INDEXES", value, false)
 }
-
-/// Whether `PLANRS_THEME_FILE_INDEXES` allows `file:` theme indexes: `off` by
-/// default (FR-THEME-010).
 fn theme_file_indexes_enabled(value: Option<&str>) -> Result<bool, String> {
     switch_setting("PLANRS_THEME_FILE_INDEXES", value, false)
 }
-
-/// The key secret settings are encrypted with, from `PLANRS_SECRET_KEY`
-/// (64 hexadecimal digits, as the installer writes, or the base64 of 32
-/// bytes); none when unset or blank. A key that cannot be used stops
-/// startup, without repeating it (FR-PLUGIN-032, FR-INSTALL-028).
 fn secret_key(value: Option<&str>) -> Result<Option<SecretKey>, String> {
     match value.map(str::trim).filter(|value| !value.is_empty()) {
         None => Ok(None),
@@ -486,11 +411,7 @@ fn secret_key(value: Option<&str>) -> Result<Option<SecretKey>, String> {
         }),
     }
 }
-
-/// Waits for Ctrl+C or, in containers, the SIGTERM sent by `docker stop`.
 async fn shutdown_signal() {
-    // A signal that cannot be listened for never arrives: the server keeps
-    // running and the other signal still stops it.
     let ctrl_c = async {
         if let Err(error) = tokio::signal::ctrl_c().await {
             error!(%error, "Failed to listen for Ctrl+C");
@@ -533,8 +454,6 @@ mod tests {
         assert!(max_connections(Some("-1")).is_err());
         assert!(max_connections(Some("many")).is_err());
     }
-
-    // FR-API-005, FR-API-006
     #[test]
     fn document_cache_settings_come_from_the_environment_or_the_default() {
         let capacity = |value| {
@@ -574,8 +493,6 @@ mod tests {
             assert!(capacity(Some(invalid)).is_err(), "{invalid}");
         }
     }
-
-    // NFR-AUTO-001
     #[test]
     fn the_automation_tick_comes_from_the_environment_or_the_default() {
         assert_eq!(automation_tick_secs(None), Ok(15));
@@ -587,8 +504,6 @@ mod tests {
             assert!(error.contains("PLANRS_AUTOMATION_TICK_SECS"), "{error}");
         }
     }
-
-    // FR-UNFURL-040
     #[test]
     fn link_previews_are_on_unless_turned_off() {
         assert_eq!(link_previews_enabled(None), Ok(true));
@@ -600,8 +515,6 @@ mod tests {
             assert!(link_previews_enabled(Some(invalid)).is_err(), "{invalid}");
         }
     }
-
-    // FR-PLUGIN-001, FR-PLUGIN-003, FR-THEME-010
     #[test]
     fn plugins_and_file_indexes_are_off_unless_turned_on() {
         for parse in [
@@ -633,8 +546,6 @@ mod tests {
                 .contains("PLANRS_THEME_FILE_INDEXES")
         );
     }
-
-    // FR-PLUGIN-032
     #[test]
     fn the_secret_key_is_32_bytes_of_hex_or_base64_or_absent() {
         assert!(secret_key(None).unwrap().is_none());
@@ -649,8 +560,6 @@ mod tests {
             assert!(!error.contains(invalid), "the key is not repeated");
         }
     }
-
-    // FR-BLOB-040
     #[test]
     fn blob_dir_comes_from_the_environment_or_the_default() {
         assert_eq!(blob_dir(None), PathBuf::from("data/blobs"));

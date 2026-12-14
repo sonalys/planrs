@@ -24,7 +24,10 @@ import {
   IMAGE_SHARE_WARNING,
   shareImagesWith,
 } from '@/lib/app/page/imageUpload.svelte'
-import { propertyLinkImages, shareLinkImagesWith } from '@/lib/app/page/linkPreviews'
+import {
+  propertyLinkImages,
+  shareLinkImagesWith,
+} from '@/lib/app/page/linkPreviews'
 import { noticesState, showNotice } from '@/lib/app/core/notices.svelte'
 import { sidebarActionsState } from './sidebarActions.svelte'
 import { sidebarSelectionState } from './sidebarSelection.svelte'
@@ -47,10 +50,6 @@ export function canDuplicateSelection(): boolean {
   return pages.every(canCreateInPageFolder)
 }
 
-/**
- * Duplicate one page. Resolves to whether the copy's readers can read every
- * image it shows (FR-IMAGE-023).
- */
 async function duplicatePage(
   id: DocumentId,
   propertiesOverride?: Record<string, unknown>,
@@ -81,10 +80,6 @@ async function duplicatePage(
       : (documentsState.pageTitles[id] ?? 'Untitled')
   const baseTitle = sourceTitle.trim() || 'Untitled'
   const copyTitle = `${baseTitle} copy`
-  // FR-DOC-011, DR-0060 stage 4: copy the page as a single document clone
-  // (checklists, tables, and canvas objects live inside the page CRDT).
-  // Cloning goes through the server, so the copy keeps its source's author and
-  // grants (DR-0016).
   const plan = await planDeepClone({
     rootId: id,
     rootProperties: { ...(propertiesOverride ?? {}) },
@@ -110,8 +105,6 @@ async function duplicatePage(
     ...documentsState.pageTitles,
     [plan.rootId]: copyTitle || 'Untitled',
   }
-  // FR-PROP-071, FR-TABLE-109: the copy's readers may read the thumbnails of
-  // the links in the properties and table row cells copied from its source.
   const linksShared = await shareLinkImagesWith(
     propertyLinkImages({
       ...sourceSnapshot.properties,
@@ -119,8 +112,6 @@ async function duplicatePage(
     }),
     plan.rootId,
   )
-  // FR-IMAGE-023, FR-CANVAS-237: the copy's readers may read the images and
-  // link thumbnails its blocks and canvas objects show.
   const allInsideBlocks = Object.values(sourceSnapshot.inside ?? {}).flat()
   const imagesShared = await shareImagesWith(
     sourceSnapshot.blocks ?? [],
@@ -130,11 +121,6 @@ async function duplicatePage(
   return imagesShared && linksShared
 }
 
-/**
- * The notice for a finished duplication: `done`, followed by the warning
- * that some images may not be visible when a reference could not be added
- * (FR-IMAGE-023), so neither replaces the other.
- */
 function showDuplicated(done: string, imagesShared: boolean): void {
   if (imagesShared) showNotice(done)
   else showNotice(`${done} ${IMAGE_SHARE_WARNING}`, 'warning')
@@ -170,11 +156,6 @@ export async function duplicatePages(ids: DocumentId[]): Promise<void> {
   }
 }
 
-/**
- * Copies a folder's pages and the folders inside it, and collects the new
- * folders' blocks in `added`, each after the folder it goes in, for one
- * write to the index.
- */
 async function cloneFolderSubtree(
   source: ResolvedFolder,
   parent: { blockId: string | null; filter: Record<string, string> },
@@ -215,8 +196,6 @@ export async function duplicateFolders(folderIds: string[]): Promise<void> {
     for (const id of ids) {
       const source = findFolderById(workspaceIndexState.pageTree, id)
       if (!source) continue
-      // FR-INDEX-019: the copy goes last in the folder the person saw the
-      // source in, named by its block id; at the top level without one.
       const parentPath = id.includes('.')
         ? id.slice(0, id.lastIndexOf('.'))
         : ''

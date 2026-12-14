@@ -1,25 +1,3 @@
-//! The fixtures of the expression format, version 1 (DR-0074 decision 1),
-//! in `fixtures/expression/v1/`, and the generator that writes them, in
-//! DR-0068 (i)'s layout.
-//!
-//! A fixture is an input, `<name>.xml` (any string a stored expression
-//! may hold), and `<name>.meta.json`, which states how it reads, never its
-//! name: `reads` (`document`, or `newer` or `damaged` when it is not
-//! understood, `FR-AUTO-208`, `FR-AUTO-215`) and `canonical` (whether the
-//! input is the canonical form of what it reads as). Beside an input that
-//! reads as a document are what the crate makes of it: `<name>.tree.json`
-//! (the tree, each node as its attributes), `<name>.canonical.xml` (the
-//! canonical writer's form), and `<name>.pm.json` (the field's
-//! `ProseMirror` JSON). `names.json` is the format ([`names_json`]).
-//!
-//! The files are written by this crate, never by hand:
-//! `UPDATE_EXPRESSION_FIXTURES=1 scripts/cargo test -p planrs-richtext --test expression_fixtures`
-//! writes every file from the definitions below, with `names.json` and the
-//! hash manifest `MANIFEST.sha256` that `scripts/check-fixtures.sh` checks
-//! (and removes any other file in the directory), before the tests read
-//! them. The manifest is not append-only until DR-0074's package E4
-//! freezes the format.
-
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
@@ -32,9 +10,6 @@ use planrs_richtext::expression::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-
-/// A value the fixtures' helpers need, or a failure naming what is
-/// missing.
 trait OrFail<T> {
     fn or_fail(self, what: &str) -> T;
 }
@@ -56,13 +31,9 @@ impl<T> OrFail<T> for Option<T> {
         }
     }
 }
-
-/// Set to `1` to write the fixtures.
 const UPDATE: &str = "UPDATE_EXPRESSION_FIXTURES";
 
 const NAMES: &str = "names.json";
-
-/// The hash manifest, which `scripts/check-fixtures.sh` checks.
 const MANIFEST: &str = "MANIFEST.sha256";
 
 const DOC: &str = "0190a000-0000-7000-8000-00000000d0c1";
@@ -75,14 +46,9 @@ const ROW: &str = "0190a000-0000-7000-8000-000000000a01";
 const COLUMN: &str = "0190a000-0000-7000-8000-00000000c011";
 const ANA: &str = "0190a000-0000-7000-8000-0000000000a1";
 const PLUGIN: &str = "0190a000-0000-7000-8000-00000000f001";
-
-/// The fixtures directory of version 1.
 fn dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/expression/v1")
 }
-
-/// The fixtures directory, written first when [`UPDATE`] is `1`: once,
-/// before any test reads it.
 fn fixtures() -> &'static Path {
     static WRITTEN: OnceLock<PathBuf> = OnceLock::new();
     WRITTEN.get_or_init(|| {
@@ -93,8 +59,6 @@ fn fixtures() -> &'static Path {
         dir
     })
 }
-
-/// How an input reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reads {
     Document,
@@ -119,8 +83,6 @@ impl Reads {
             other => panic!("reads {other}"),
         }
     }
-
-    /// What reading an input gives, as a fixture states it.
     fn of(read: &Result<Expression, ReadError>) -> Self {
         match read {
             Ok(_) => Self::Document,
@@ -142,13 +104,9 @@ fn fixture(name: &'static str, input: impl Into<String>) -> Fixture {
         input: input.into(),
     }
 }
-
-/// `inner` in a version 1 root.
 fn doc(inner: &str) -> String {
     format!("<expression v=\"1\">{inner}</expression>")
 }
-
-/// A `value` of a property of the page, with `of` when given.
 fn property(id: &str, of: Option<&str>) -> String {
     let of = of.map_or_else(String::new, |of| format!(" of=\"{of}\""));
     format!("<value doc=\"{DOC}\"{of} property=\"{id}\"/>")
@@ -165,8 +123,6 @@ fn plugin(id: &str) -> String {
 fn column(id: &str) -> String {
     format!("<column id=\"{id}\"/>")
 }
-
-/// Every fixture, by what it covers (DR-0074 decisions 1 and 2).
 #[allow(clippy::too_many_lines)]
 fn definitions() -> Vec<Fixture> {
     let status = property(STATUS, None);
@@ -177,7 +133,6 @@ fn definitions() -> Vec<Fixture> {
         column(COLUMN)
     ));
     vec![
-        // ------------------------------------------------ The canonical form
         fixture("empty", "<expression v=\"1\"/>"),
         fixture("code-text", doc("1 + 2 * count")),
         fixture("code-whitespace-only", doc("  \t\n ")),
@@ -276,7 +231,6 @@ fn definitions() -> Vec<Fixture> {
             "template-non-ascii",
             doc(&format!("<template>\u{1F600} {status} \u{e9}</template>")),
         ),
-        // -------------------------------------------- Tolerated spellings
         fixture(
             "tolerated-attribute-order",
             doc(&format!(
@@ -332,7 +286,6 @@ fn definitions() -> Vec<Fixture> {
             "tolerated-template-with-end-tag",
             doc("<template></template>"),
         ),
-        // ---------------------------------------- Not understood: newer
         fixture(
             "newer-version",
             "<expression v=\"2\">anything <new/> at all</expression>",
@@ -356,7 +309,6 @@ fn definitions() -> Vec<Fixture> {
             "newer-attribute-on-template",
             doc("<template kind=\"rich\">a</template>"),
         ),
-        // --------------------------------------- Not understood: damaged
         fixture("damaged-unclosed", "<expression v=\"1\">a"),
         fixture("damaged-other-root", "<rich-text v=\"1\"/>"),
         fixture("damaged-no-version", "<expression>1</expression>"),
@@ -502,7 +454,6 @@ fn definitions() -> Vec<Fixture> {
             doc("<item field=\"label\" of=\"added\"/>"),
         ),
         fixture("damaged-item-of-nothing", doc("<item/>")),
-        // ------------------------------- Literal strings: none is a document
         fixture("literal-rhai", "status != \"Done\" && count > 0"),
         fixture("literal-empty", ""),
         fixture("literal-text", "Done"),
@@ -512,9 +463,6 @@ fn definitions() -> Vec<Fixture> {
         ),
     ]
 }
-
-/// JSON as the fixtures write it: pretty (two spaces), the keys of each
-/// object in the order of their bytes, a line break at the end.
 fn json_text(value: &Value) -> String {
     fn write(out: &mut String, value: &Value, indent: usize) {
         let pad = |out: &mut String, depth: usize| {
@@ -562,8 +510,6 @@ fn json_text(value: &Value) -> String {
 fn read_json(text: &str) -> Value {
     serde_json::from_str(text).or_fail("JSON")
 }
-
-/// Every file the definitions make, by name, with its bytes.
 fn generated() -> BTreeMap<String, Vec<u8>> {
     let mut files = BTreeMap::new();
     for fixture in definitions() {
@@ -599,9 +545,6 @@ fn generated() -> BTreeMap<String, Vec<u8>> {
     files.insert(MANIFEST.to_owned(), manifest.into_bytes());
     files
 }
-
-/// The hash manifest of files: `<sha256>  <file>` for each, as `sha256sum`
-/// writes and checks it, the manifest itself left out.
 fn manifest(files: &BTreeMap<String, Vec<u8>>) -> String {
     let mut out = String::new();
     for (name, bytes) in files {
@@ -614,8 +557,6 @@ fn manifest(files: &BTreeMap<String, Vec<u8>>) -> String {
     }
     out
 }
-
-/// Writes every fixture file and removes any other file in the directory.
 fn write_all(dir: &Path) {
     let files = generated();
     fs::create_dir_all(dir).or_fail("the fixtures directory");
@@ -629,8 +570,6 @@ fn write_all(dir: &Path) {
             fs::remove_file(&path).or_fail("a stale fixture removed");
         }
     }
-    // The manifest last, so an interrupted write leaves it disagreeing
-    // with the files rather than vouching for them.
     for (name, bytes) in files.iter().filter(|(name, _)| *name != MANIFEST) {
         fs::write(dir.join(name), bytes).or_fail("a fixture written");
     }
@@ -638,8 +577,6 @@ fn write_all(dir: &Path) {
         fs::write(dir.join(MANIFEST), manifest).or_fail("the manifest written");
     }
 }
-
-/// The files in the fixtures directory, by name, with their bytes.
 fn on_disk() -> BTreeMap<String, Vec<u8>> {
     let mut files = BTreeMap::new();
     for entry in fs::read_dir(fixtures()).or_fail("the fixtures directory") {
@@ -655,19 +592,13 @@ fn on_disk() -> BTreeMap<String, Vec<u8>> {
     }
     files
 }
-
-/// A fixture as frozen: its input, how it reads, and what a document
-/// reads as.
 struct Frozen {
     name: String,
     input: String,
     reads: Reads,
     canonical: bool,
-    /// The tree, its canonical XML, and its `ProseMirror` JSON.
     document: Option<(Value, String, Value)>,
 }
-
-/// Every fixture in the directory, by its `.meta.json`.
 fn frozen() -> Vec<Frozen> {
     let files = on_disk();
     let text = |name: &str| {
@@ -709,7 +640,6 @@ fn frozen() -> Vec<Frozen> {
             }
         })
         .collect();
-    // Every input is found by its metadata.
     let inputs: Vec<&str> = files
         .keys()
         .filter_map(|file| file.strip_suffix(".xml"))
@@ -723,9 +653,6 @@ fn frozen() -> Vec<Frozen> {
 
 #[test]
 fn every_fixture_reads_as_its_metadata_says() {
-    // DR-0074 decision 2: a version 1 document reads as its tree; anything
-    // else is not understood, as newer (FR-AUTO-208) or as damaged
-    // (FR-AUTO-215), and none of it is read.
     for fixture in frozen() {
         let name = &fixture.name;
         let outcome = read(&fixture.input);
@@ -739,9 +666,6 @@ fn every_fixture_reads_as_its_metadata_says() {
 
 #[test]
 fn every_document_spells_its_canonical_form_and_reads_it_back() {
-    // DR-0074 decision 2: canonical → tree → canonical, and tree →
-    // canonical → tree, are the identity; a fixture is canonical exactly
-    // when its input is the canonical form.
     for fixture in frozen() {
         let name = &fixture.name;
         let Some((tree, canonical, _)) = &fixture.document else {
@@ -758,8 +682,6 @@ fn every_document_spells_its_canonical_form_and_reads_it_back() {
 
 #[test]
 fn every_document_is_its_pm_json_and_back() {
-    // DR-0074 decision 7: the field's ProseMirror JSON of a document reads
-    // back as the document.
     for fixture in frozen() {
         let Some((tree, _, pm)) = &fixture.document else {
             continue;
@@ -777,13 +699,7 @@ fn every_document_is_its_pm_json_and_back() {
 
 #[test]
 fn the_fixtures_cover_every_outcome() {
-    // DR-0074 (i): canonical documents, tolerated spellings, both ways of
-    // not being understood, and literal strings.
     let fixtures = frozen();
-    // A fixture's name says what it covers: `tolerated-` a spelling that
-    // reads as a document but is not its canonical form, `newer-` and
-    // `damaged-` the two ways of not being understood, `literal-` a string
-    // that is no document at all (damaged), any other a canonical document.
     for fixture in &fixtures {
         let prefix = fixture.name.split('-').next().unwrap_or_default();
         let expected = match prefix {
@@ -812,8 +728,6 @@ fn the_fixtures_cover_every_outcome() {
 
 #[test]
 fn the_fixtures_are_what_the_crate_writes() {
-    // DR-0074 decision 1: the files are the crate's own output for the
-    // definitions above, every one of them and nothing else.
     let disk = on_disk();
     let generated = generated();
     let names = |files: &BTreeMap<String, Vec<u8>>| files.keys().cloned().collect::<Vec<_>>();

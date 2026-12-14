@@ -3,13 +3,6 @@ import { SELECTION_FIELD } from './awareness'
 import { registerSelectionBlockSerializer } from './selectionReport'
 import { activeSelectionReport } from './textSelectionState'
 
-/*
- * Requirements: a native selection becomes one ordered report keyed by stable
- * block identity. Opaque widget labels publish offsets only, readable holders
- * keep their text, references become binary opaque parts without their label,
- * and a live rich-text editor keeps its own part.
- */
-
 function holder(
   options: {
     block?: string
@@ -73,8 +66,6 @@ describe('selection report from a native selection', () => {
     window.getSelection()?.removeAllRanges()
     document.body.replaceChildren()
   })
-
-  // FR-PRESENCE-003, FR-PRESENCE-010
   it('publishes one block-keyed part for a selection inside a widget frame', () => {
     const { root } = holder()
     const text = root.firstChild as Text
@@ -89,11 +80,8 @@ describe('selection report from a native selection', () => {
       anchor: 6,
       head: 10,
     })
-    // Reference-backed labels keep the selected text out of the relay.
     if (parts[0]?.kind === 'text') expect(parts[0].text).toBe('')
   })
-
-  // FR-PRESENCE-003
   it('publishes a caret inside a widget frame', () => {
     const { root } = holder()
     const text = root.firstChild as Text
@@ -108,8 +96,6 @@ describe('selection report from a native selection', () => {
       }),
     ])
   })
-
-  // FR-PRESENCE-011
   it('keeps the selected text and context for a readable holder', () => {
     const { root } = holder({ private: false })
     const text = root.firstChild as Text
@@ -125,8 +111,6 @@ describe('selection report from a native selection', () => {
       suffix: ' gamma',
     })
   })
-
-  // FR-PRESENCE-009
   it('leaves a live collaborative widget editor to its serializer', () => {
     const { editor, root } = holder({ editable: true })
     const text = root.firstChild as Text
@@ -157,8 +141,6 @@ describe('selection report from a native selection', () => {
       unregister()
     }
   })
-
-  // FR-PRESENCE-010, FR-PRESENCE-013
   it('reports one continuous selection across text blocks and a checklist', () => {
     const page = document.createElement('div')
     page.innerHTML =
@@ -174,10 +156,7 @@ describe('selection report from a native selection', () => {
     if (!(first instanceof Text) || !(last instanceof Text)) {
       throw new Error('text missing')
     }
-    selectBetween(
-      { node: first, offset: 0 },
-      { node: last, offset: 4 },
-    )
+    selectBetween({ node: first, offset: 0 }, { node: last, offset: 4 })
 
     const parts = reportParts()
 
@@ -201,8 +180,6 @@ describe('selection report from a native selection', () => {
     expect(parts[3]).toMatchObject({ kind: 'text', anchor: 0, head: 4 })
     expect(JSON.stringify(parts)).not.toContain('Related page')
   })
-
-  // FR-PRESENCE-011
   it('records a backward selection without reordering its block range', () => {
     const { root } = holder({ private: false })
     const text = root.firstChild as Text
@@ -219,8 +196,6 @@ describe('selection report from a native selection', () => {
       head: 10,
     })
   })
-
-  // FR-PRESENCE-010
   it('keeps the block identity when a block is inserted before the selection', () => {
     const page = document.createElement('div')
     page.innerHTML =
@@ -247,8 +222,6 @@ describe('selection report from a native selection', () => {
       head: 8,
     })
   })
-
-  // FR-PRESENCE-012
   it('expands a boundary inside a reference to a fully selected opaque part', () => {
     const page = document.createElement('div')
     page.innerHTML =
@@ -263,10 +236,7 @@ describe('selection report from a native selection', () => {
     if (!(label instanceof Text) || !(after instanceof Text)) {
       throw new Error('reference text missing')
     }
-    selectBetween(
-      { node: label, offset: 3 },
-      { node: after, offset: 2 },
-    )
+    selectBetween({ node: label, offset: 3 }, { node: after, offset: 2 })
 
     const parts = reportParts()
 

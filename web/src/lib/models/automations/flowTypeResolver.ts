@@ -1,9 +1,3 @@
-/**
- * Pure port/ref/slot/transform/loop type resolution, explicit edge/port
- * readers, graph reachability & trigger scoping (`FR-AUTO-236`), and
- * human-readable value/transform label helpers (`DR-0077`).
- */
-
 import {
   type AutomationHandle,
   type DslType,
@@ -59,11 +53,6 @@ import {
 } from './flowTypes'
 import type { RuleTarget } from './rulesDraft'
 
-// ---------------------------------------------------------------------------
-// Parts, type compatibility, and variable/target helpers
-// ---------------------------------------------------------------------------
-
-/** Mirrors `scope.rs:Parts::of` so triggers and change outputs match core rules 1:1. */
 export function valuePartsOf(type: DslType): ValueParts {
   if (type.type === 'list') {
     return type.item?.type === 'record' ? 'entries' : 'items'
@@ -73,14 +62,12 @@ export function valuePartsOf(type: DslType): ValueParts {
   return 'single'
 }
 
-/** Valid trigger event kinds for a value's `Parts` (`FR-AUTO-156`). */
 export function triggerEventsForParts(
   parts: ValueParts,
 ): ReadonlyArray<'changed' | 'added' | 'removed'> {
   return parts === 'single' ? ['changed'] : ['changed', 'added', 'removed']
 }
 
-/** Valid change functions (`old`/`added`/`removed`/`edited`) for a value's `Parts` (`FR-AUTO-166`). */
 export function changeOfsForParts(parts: ValueParts): readonly ChangeOf[] {
   switch (parts) {
     case 'single':
@@ -93,7 +80,6 @@ export function changeOfsForParts(parts: ValueParts): readonly ChangeOf[] {
   }
 }
 
-/** Returns true when `ref` uses a trigger-specific change function (`old`, `added`, `removed`, `edited`, or `old(item.*)`). */
 export function isTriggerSpecificRef(ref: ValueRef): boolean {
   if (ref.kind === 'page_value') return ref.of !== undefined
   if (ref.kind === 'item_field') return ref.old === true
@@ -110,15 +96,11 @@ function isCommentAppendRecordType(t: DslType | null | undefined): boolean {
   )
 }
 
-/** Checks whether a source `DslType` can plug into a slot expecting `expected` (`null` = any). */
 export function isTypeCompatible(
   source: DslType,
   expected: DslType | null,
 ): boolean {
   if (!expected || expected.type === 'any' || source.type === 'any') return true
-  // Appending to a comments block accepts a plain string body OR `{ body, reply_to? }` (`FR-AUTO-300`),
-  // matching Rust `rules/check.rs` strictly (`Type::User`/`Url`/`Color`/`Reference` are distinct from `string`,
-  // and record writes require a `body` field).
   if (expected.type === 'record' && isCommentAppendRecordType(expected)) {
     if (source.type === 'string' || source.type === 'dict') {
       return true
@@ -155,13 +137,8 @@ export function isTypeCompatible(
     }
     return true
   }
-  // Whole numbers widen cleanly to float numbers in the DSL.
   if (source.type === 'integer' && expected.type === 'float') return true
-  // Structured records fit dictionary properties/slots (matches Rust `check.rs:fits`).
   if (source.type === 'record' && expected.type === 'dict') return true
-  // Built-in structured shapes (e.g. `coordinates` = `{ lat, lng }`) match structurally
-  // against records of compatible field shape, and `coordinates` also accepts `dict`
-  // (matches Rust `check.rs:fits_plugin`, `FR-AUTO-251`).
   if (expected.type === 'coordinates' && source.type === 'dict') return true
   const srcShape = recordShapeOf(source)
   const expShape = recordShapeOf(expected)
@@ -176,7 +153,6 @@ export function isTypeCompatible(
         isTypeCompatible(srcShape.fields[k], expShape.fields[k]),
     )
   }
-  // Text-backed types interoperate with string slots (`Class::Text`).
   if (
     expected.type === 'string' &&
     (source.type === 'url' ||
@@ -200,7 +176,6 @@ export function sameValueAttrs(
   )
 }
 
-/** Finds the `PageVariable` matching `<value>` attributes (ignoring `of`). */
 export function findVariableByAttrs(
   attrs: Readonly<Record<string, string>>,
   values: ExpressionValues,
@@ -215,7 +190,6 @@ export function findVariableByAttrs(
   return { exprValue: found, variable }
 }
 
-/** Resolves the `DslType` of a `PageVariable` or `ExpressionValue`. */
 export function dslTypeOfExpressionValue(
   exprValue: ExpressionValue,
   values: ExpressionValues,
@@ -257,7 +231,6 @@ export function dslTypeOfExpressionValue(
   }
 }
 
-/** Resolves the `DslType` of a table column UUID or checklist field name on a list/record type. */
 export function fieldTypeOnListOrRecord(
   containerType: DslType,
   values: ExpressionValues,
@@ -278,10 +251,20 @@ export function fieldTypeOnListOrRecord(
     const col = values.columns.find((c) => c.attrs.id === column)
     if (col) return dslTypeOfExpressionValue(col, values)
   }
-  if (field === 'checked' || field === 'resolved' || field === 'closed' || field === 'multiple') {
+  if (
+    field === 'checked' ||
+    field === 'resolved' ||
+    field === 'closed' ||
+    field === 'multiple'
+  ) {
     return { type: 'boolean' }
   }
-  if (field === 'label' || field === 'body' || field === 'question' || field === 'deadline') {
+  if (
+    field === 'label' ||
+    field === 'body' ||
+    field === 'question' ||
+    field === 'deadline'
+  ) {
     return { type: 'string' }
   }
   return { type: 'any' }
@@ -295,8 +278,9 @@ export function isItemTarget(
   )
 }
 
-/** True when `handle` is an own-page comments block (`DR-0102`, `FR-AUTO-300`). */
-export function isCommentsHandle(handle: AutomationHandle | undefined): boolean {
+export function isCommentsHandle(
+  handle: AutomationHandle | undefined,
+): boolean {
   return (
     handle?.kind === 'list' &&
     Boolean(handle.in_page) &&
@@ -304,17 +288,14 @@ export function isCommentsHandle(handle: AutomationHandle | undefined): boolean 
   )
 }
 
-/** True when `handle` is an own-page poll block (`DR-0102`, `FR-AUTO-303`). */
 export function isPollHandle(handle: AutomationHandle | undefined): boolean {
   return handle?.kind === 'object' && handle.source?.kind === 'poll'
 }
 
-/** True when `handle` is a field of an own-page poll block (`DR-0102`, `FR-AUTO-303`). */
 function isPollFieldHandle(handle: AutomationHandle | undefined): boolean {
   return handle?.kind === 'property' && handle.source?.kind === 'poll_field'
 }
 
-/** True when `handle` is a poll's writable `closed` field (`FR-AUTO-303`, `FR-AUTO-305`). */
 function isPollClosedFieldHandle(
   handle: AutomationHandle | undefined,
 ): boolean {
@@ -341,7 +322,6 @@ const READ_ONLY_COMMENT_ITEM_FIELDS = new Set([
   'reaction_count',
 ])
 
-/** Default trigger event suffix when selecting or converting a page value (`DR-0102`). */
 export function defaultTriggerEventForAttrs(
   attrs: Readonly<Record<string, string>>,
   values?: ExpressionValues,
@@ -357,7 +337,6 @@ export function defaultTriggerEventForAttrs(
   return 'changed'
 }
 
-/** True when `handle` is an own-page checklist (`FR-AUTO-238`). */
 function isChecklistHandle(handle: AutomationHandle | undefined): boolean {
   if (handle?.kind !== 'list' || !handle.in_page) return false
   if (handle.source?.kind === 'checklist') return true
@@ -368,7 +347,6 @@ function isChecklistHandle(handle: AutomationHandle | undefined): boolean {
   return keys.includes('label') && keys.includes('checked')
 }
 
-/** True when `handle` is an own-page table (`FR-AUTO-264`, DR-0087). */
 function isTableHandle(handle: AutomationHandle | undefined): boolean {
   if (handle?.kind !== 'list' || !handle.in_page) return false
   if (isChecklistHandle(handle) || isCommentsHandle(handle)) return false
@@ -378,11 +356,6 @@ function isTableHandle(handle: AutomationHandle | undefined): boolean {
   )
 }
 
-/**
- * Converts a `ValueRef` into a writable `RuleTarget` for `Set Value` or
- * `Add to List`, returning `null` if the reference is read-only or not a valid
- * target for `kind` (`FR-AUTO-238`, `DR-0102`).
- */
 export function valueRefToRuleTarget(
   ref: ValueRef,
   kind: 'set' | 'append',
@@ -401,7 +374,6 @@ export function valueRefToRuleTarget(
       return { item: { column: ref.column } }
     }
     if (ref.field) {
-      // Checklist entry fields (`checked`, `label`) and comment `resolved` are scalar, never appendable lists.
       if (kind === 'append') return null
       if (READ_ONLY_COMMENT_ITEM_FIELDS.has(ref.field)) return null
       return { item: { field: ref.field } }
@@ -416,9 +388,6 @@ export function valueRefToRuleTarget(
     if (!values) return { ...ref.attrs }
     const hit = findVariableByAttrs(ref.attrs, values)
     if (!hit) {
-      // Preserve cross-page or external property/cell targets so Rust analysis
-      // can surface the exact semantic error (e.g. FR-AUTO-042 on schedules)
-      // rather than silently dropping the target to `null`.
       if (
         ref.attrs.property ||
         (ref.attrs.block && ref.attrs.row && ref.attrs.column) ||
@@ -456,8 +425,6 @@ export function valueRefToRuleTarget(
       }
       return { ...ref.attrs }
     }
-    // kind === 'append': list properties, list table cells, own-page checklists (`FR-AUTO-238`),
-    // and own-page comments blocks (`FR-AUTO-304`).
     if (handle) {
       if (handle.kind === 'property' && handle.type === 'list') {
         return { ...ref.attrs }
@@ -479,11 +446,6 @@ export function valueRefToRuleTarget(
   return null
 }
 
-/**
- * True when `node` is a root-canvas page reference block that accepts `Set`
- * (`set`) writes (`FR-AUTO-268`, `DR-0102`). Excludes append-only targets such
- * as own-page `comments` blocks.
- */
 export function isSettableReferenceNode(
   node: FlowNode | undefined,
   values?: ExpressionValues,
@@ -497,11 +459,6 @@ export function isSettableReferenceNode(
   )
 }
 
-/**
- * True when `node` is an appendable root-canvas list/checklist/comments
- * reference block in rules mode that exposes an `Add item` (`append`) input
- * port (`FR-AUTO-268`, `FR-AUTO-304`, DR-0090, DR-0102).
- */
 export function isAppendableReferenceNode(
   node: FlowNode | undefined,
   mode: FlowGraph['mode'],
@@ -518,11 +475,6 @@ export function isAppendableReferenceNode(
   )
 }
 
-/**
- * True when `node` is a root-canvas page reference block that exposes
- * write-gate ports (`When` / `Then` plus `Set` and/or `Add item`) alongside
- * its `Value` (`out`) output (`FR-AUTO-268`, DR-0090, DR-0102).
- */
 export function isWritableReferenceNode(
   node: FlowNode | undefined,
   values?: ExpressionValues,
@@ -534,11 +486,6 @@ export function isWritableReferenceNode(
   )
 }
 
-/**
- * Resolves the active write operation (`'set'` or `'append'`) configured on a
- * writable reference block, or `null` when no write value/port is connected
- * (`FR-AUTO-268`).
- */
 export function referenceWriteActionKind(
   graph: FlowGraph,
   node: FlowNode | undefined,
@@ -552,10 +499,6 @@ export function referenceWriteActionKind(
   return null
 }
 
-/**
- * Resolves the effective `SlotValue` written by an active reference write gate
- * (`set` or `append` edge wins over optional inline `writeValue`, `FR-AUTO-268`).
- */
 export function effectiveReferenceWriteSlot(
   graph: FlowGraph,
   node: ValueSourceNode,
@@ -580,17 +523,13 @@ export function effectiveReferenceWriteSlot(
   return { kind: 'empty' }
 }
 
-/**
- * True when a writable root-canvas page reference block (`Read Value`) has
- * nothing wired on its input side (`When`, `Set`, `Add item`, or inline write)
- * in `rules` mode so pulling its top-right `When` output gate converts it into
- * a `value_change` Trigger (`FR-AUTO-294`).
- */
 export function isUnwiredReadValueTriggerSource(
   graph: FlowGraph,
   node: FlowNode | undefined,
   values?: ExpressionValues,
-): node is ValueSourceNode & { ref: Extract<ValueRef, { kind: 'page_value' }> } {
+): node is ValueSourceNode & {
+  ref: Extract<ValueRef, { kind: 'page_value' }>
+} {
   if (graph.mode !== 'rules') return false
   if (!isWritableReferenceNode(node, values)) return false
   if (node.ref.kind !== 'page_value' || node.ref.of !== undefined) return false
@@ -604,12 +543,6 @@ export function isUnwiredReadValueTriggerSource(
   )
 }
 
-/**
- * True when a writable root-canvas page reference block is actively acting as a
- * causal write/append gate (has `set`/`append` wired, inline `writeValue`, or
- * any `When`/`Then` control-flow wire; `FR-AUTO-268`, DR-0090). Unwired pure
- * read reference blocks return `false` and require no `When` wire.
- */
 export function isReferenceWriteGate(
   graph: FlowGraph,
   node: FlowNode | undefined,
@@ -624,12 +557,6 @@ export function isReferenceWriteGate(
   )
 }
 
-/**
- * True when `node` exposes a topmost `When` (`gate`, `bool`) causality input
- * port (`condition` in rules mode, every root-canvas `transform` and `map_list`,
- * actions `set` / `append` / `call`, and writable page reference blocks;
- * `FR-AUTO-267`, `FR-AUTO-268`).
- */
 export function hasWhenGatePort(
   node: FlowNode | undefined,
   mode: FlowGraph['mode'],
@@ -644,11 +571,6 @@ export function hasWhenGatePort(
   return isWritableReferenceNode(node, values, mode)
 }
 
-/**
- * True when `node` exposes a topmost `Then` (`then`, `bool`) causality output
- * port (`set`, `append`, `call`, every root-canvas `transform` and `map_list`,
- * and writable page reference blocks; `FR-AUTO-267`, `FR-AUTO-268`).
- */
 export function hasThenPort(
   node: FlowNode | undefined,
   values?: ExpressionValues,
@@ -666,11 +588,6 @@ export function hasThenPort(
   return isWritableReferenceNode(node, values, mode)
 }
 
-/**
- * True when `node` actively emits `Then` causality on the root canvas
- * (excludes unwired pure-read page reference blocks; `FR-AUTO-268`,
- * `FR-AUTO-269`).
- */
 export function hasActiveCausalityOut(
   graph: FlowGraph,
   node: FlowNode | undefined,
@@ -688,7 +605,6 @@ export function hasActiveCausalityOut(
   return isReferenceWriteGate(graph, node, values)
 }
 
-/** Resolves the effective `RuleTarget` of a `SetNode` or `AppendNode`: wired `target` port wins over legacy inline `node.target`. */
 export function effectiveActionTarget(
   graph: FlowGraph,
   node: SetNode | AppendNode,
@@ -708,7 +624,6 @@ export function effectiveActionTarget(
   return node.target
 }
 
-/** Resolves the expected `DslType` of a Set/Append action target. */
 export function targetExpectedType(
   target: RuleTarget | null,
   kind: 'set' | 'append',
@@ -721,7 +636,10 @@ export function targetExpectedType(
     if ('column' in itemTarget) {
       const col = values.columns.find((c) => c.attrs.id === itemTarget.column)
       base = col ? dslTypeOfExpressionValue(col, values) : { type: 'any' }
-    } else if (itemTarget.field === 'checked' || itemTarget.field === 'resolved') {
+    } else if (
+      itemTarget.field === 'checked' ||
+      itemTarget.field === 'resolved'
+    ) {
       base = { type: 'boolean' }
     } else if (itemTarget.field === 'label') {
       base = { type: 'string' }
@@ -764,13 +682,11 @@ export function incomingBoolEdges(
   return graph.edges.filter((e) => e.kind === 'bool' && e.toNodeId === nodeId)
 }
 
-/** One boolean guard edge reference, carrying whether it comes from a Condition's `else` (`Not match`) port. */
 export interface GuardInputRef {
   nodeId: string
   negated: boolean
 }
 
-/** Ordered upstream guard entries connected into a `LogicGateNode`'s `'in:0'`, `'in:1'`, … ports. */
 export function logicGateInputEntries(
   graph: FlowGraph,
   gateId: string,
@@ -792,16 +708,10 @@ export function logicGateInputEntries(
   return entries.map(({ nodeId, negated }) => ({ nodeId, negated }))
 }
 
-/** Ordered upstream node IDs connected into a `LogicGateNode`'s `'in:0'`, `'in:1'`, … ports. */
 export function logicGateInputIds(graph: FlowGraph, gateId: string): string[] {
   return logicGateInputEntries(graph, gateId).map((e) => e.nodeId)
 }
 
-/**
- * True when `edge` is a causal control-flow wire (`bool` edge targeting `gate`
- * or a `logic_gate` `in:*` port, excluding `If / Else`'s boolean predicate port
- * `when`; `FR-AUTO-267`, DR-0089).
- */
 export function isControlFlowEdge(
   graph: Pick<FlowGraph, 'nodes'>,
   edge: Pick<FlowEdge, 'kind' | 'toNodeId' | 'toPortId'>,
@@ -824,11 +734,6 @@ export function isControlFlowEdge(
   return true
 }
 
-/**
- * True when `nodeId` is a `ConditionNode` or a `LogicGateNode` carrying at
- * least one condition predicate (excluding pure trigger/action/transform flow
- * merges; `FR-AUTO-267`).
- */
 export function isConditionBearingBoolNode(
   graph: Pick<FlowGraph, 'nodes' | 'edges'>,
   nodeId: string,
@@ -850,11 +755,6 @@ export function isConditionBearingBoolNode(
   )
 }
 
-/**
- * True when `fromNodeId` causally precedes `toNodeId` along directed
- * control-flow `bool` edges (`isControlFlowEdge`, excluding `conditional:when`;
- * `FR-AUTO-267`, DR-0089).
- */
 export function canReachControlFlow(
   graph: Pick<FlowGraph, 'nodes' | 'edges'>,
   fromNodeId: string,
@@ -878,11 +778,6 @@ export function canReachControlFlow(
   return false
 }
 
-/**
- * True when `nodeId` is a causality root (`trigger` in rules mode,
- * `formula_source` in formula mode) or reaches at least one causality root
- * backward along control-flow `bool` (`When`) edges (`FR-AUTO-267`, DR-0089).
- */
 export function nodeHasUpstreamFlowRoot(
   graph: FlowGraph,
   nodeId: string,
@@ -909,7 +804,6 @@ export function nodeHasUpstreamFlowRoot(
   return false
 }
 
-/** True when `nodeId` is a `TriggerNode` or reaches at least one `TriggerNode` backward along control-flow `bool` (`When`) edges. */
 export function nodeHasUpstreamTrigger(
   graph: FlowGraph,
   nodeId: string,
@@ -918,7 +812,6 @@ export function nodeHasUpstreamTrigger(
   return nodeHasUpstreamFlowRoot(graph, nodeId)
 }
 
-/** Direct boolean guard entries wired into a node's `'gate'` (`When`) port (including `else` negation). */
 function directGateEntries(
   graph: FlowGraph,
   actionNodeId: string,
@@ -945,7 +838,6 @@ function directGateEntries(
   return out
 }
 
-/** Direct pure (non-trigger-bearing) boolean guard entries wired into a node's `'gate'` (`When`) port. */
 export function directPureGuardEntries(
   graph: FlowGraph,
   nodeId: string,
@@ -955,7 +847,6 @@ export function directPureGuardEntries(
   )
 }
 
-/** Field keys exposed as left data ports on a record-mode `ValueSourceNode`. */
 export function valueSourceFieldKeys(
   graph: FlowGraph,
   node: ValueSourceNode,
@@ -985,10 +876,6 @@ export function valueSourceFieldKeys(
   return keys
 }
 
-/**
- * Resolves the effective `SlotValue` produced by a `ValueSourceNode`, merging
- * any wired `field:<key>` data edges into a `record`-mode Value block.
- */
 export function effectiveValueSourceSlot(
   graph: FlowGraph,
   node: ValueSourceNode,
@@ -1051,7 +938,6 @@ export function findLoopStartNode(
   return found
 }
 
-/** Finds the anchored `loop_end` child node inside `loopId`. */
 export function findLoopEndNode(
   graph: Pick<FlowGraph, 'nodes'>,
   loopId: string,
@@ -1071,7 +957,6 @@ const EMPTY_EXPRESSION_VALUES: ExpressionValues = {
   columns: [],
 }
 
-/** Finds all separate pass-through `map_input` nodes owned by `mapId`, ordered stably. */
 export function findMapInputNodes(
   graph: Pick<FlowGraph, 'nodes'>,
   mapId: string,
@@ -1096,7 +981,6 @@ export function findMapInputNodes(
     )
 }
 
-/** Finds the `map_input` node matching `(mapId, inputId)`. */
 export function findMapInputNode(
   graph: Pick<FlowGraph, 'nodes'>,
   mapId: string,
@@ -1114,7 +998,6 @@ export function findMapInputNode(
   return undefined
 }
 
-/** Resolves the live `DslType` passed into a `MapListNode`'s `pass:<inputId>` port (`FR-AUTO-262`). */
 export function resolveMapInputType(
   mapNodeId: string,
   inputId: string,
@@ -1140,10 +1023,6 @@ export function resolveMapInputType(
   )
 }
 
-/**
- * Dynamically derives per-field (`field_out:<key>`) and per-column
- * (`col_out:<colId>`) outputs for a record-typed `MapInputNode` (`FR-AUTO-262`).
- */
 export function mapInputFieldOutputs(
   node: MapInputNode,
   graph: FlowGraph,
@@ -1190,10 +1069,6 @@ export function mapInputFieldOutputs(
   return out
 }
 
-/**
- * Returns true when `node`'s wired `List` input resolves to a known concrete
- * item shape (not empty and not unknown `any`; `FR-AUTO-261`, DR-0087).
- */
 function isMapListItemShapeKnown(
   node: LoopContainerNode,
   graph: FlowGraph,
@@ -1207,12 +1082,6 @@ function isMapListItemShapeKnown(
   return true
 }
 
-/**
- * Returns true when the user may open `node`'s Hero-expanded sub-canvas:
- * either the incoming list item shape is known, or the sub-canvas already
- * contains user-authored steps so existing work is never trapped if `List` is
- * unwired (`FR-AUTO-261`, `FR-AUTO-273`, DR-0087, DR-0091).
- */
 export function canOpenMapList(
   node: LoopContainerNode,
   graph: FlowGraph,
@@ -1232,12 +1101,6 @@ export function canOpenMapList(
   )
 }
 
-/**
- * Dynamically resolves the item `DslType` for a `MapListNode` from its wired
- * (or inline) `List` input — supporting primitives, records, checklists,
- * tables, coordinates, and upstream transforms/nested maps without hardcoding
- * any shape (`FR-AUTO-254`, `FR-AUTO-261`).
- */
 export function resolveLoopItemType(
   container: LoopContainerNode,
   graph: FlowGraph,
@@ -1298,13 +1161,6 @@ interface LoopItemFieldOutput {
   column?: string
 }
 
-/**
- * Dynamically derives per-field (`field_out:<key>`) and per-column
- * (`col_out:<colId>`) outputs for an anchored `loop_start` node from the
- * container's wired list item schema and `values.columns` — never hardcoding
- * checklist shapes and never leaking raw table column UUIDs (`FR-AUTO-253`,
- * `FR-AUTO-254`).
- */
 export function loopItemFieldOutputs(
   container: LoopContainerNode,
   graph: FlowGraph,
@@ -1394,11 +1250,6 @@ export function loopItemFieldOutputs(
   return out
 }
 
-/**
- * Dynamically resolves the output `DslType` of a `MapListNode` (from its
- * anchored `loop_end.result` input) or `FilterListNode` (preserving the input
- * list type) with cycle guard (`FR-AUTO-254`, `FR-AUTO-273`).
- */
 export function resolveMapListOutputType(
   node: LoopContainerNode,
   graph: FlowGraph,
@@ -1470,7 +1321,6 @@ export function resolveMapListOutputType(
   return { type: 'list', item: mappedItemType }
 }
 
-/** Resolves the `ValueRef` carried by an explicit `data` edge from its source node & port (`null` for constant/record `ValueSourceNode`). */
 export function edgeSourceValueRef(
   graph: FlowGraph,
   edge: Pick<FlowEdge, 'fromNodeId' | 'fromPortId'>,
@@ -1577,7 +1427,6 @@ export function edgeSourceValueRef(
   return null
 }
 
-/** Resolves the `SlotValue` carried by any explicit `data` edge (including constant/template/record/clear `ValueSourceNode`). */
 export function edgeSourceSlot(
   graph: FlowGraph,
   edge: Pick<FlowEdge, 'fromNodeId' | 'fromPortId'>,
@@ -1592,10 +1441,6 @@ export function edgeSourceSlot(
   return ref ? { kind: 'ref', ref } : null
 }
 
-/**
- * Resolves the effective `SlotValue` of a single-arity data input port:
- * explicit incoming `data` edge wins over the node's inline fallback slot.
- */
 export function effectivePortSlot(
   graph: FlowGraph,
   nodeId: string,
@@ -1610,7 +1455,6 @@ export function effectivePortSlot(
   return fallback ?? { kind: 'empty' }
 }
 
-/** Resolves the effective `ValueRef | null` source of `filter_rows`, `column_aggregate`, `list_item`, or `object_transform`. */
 export function effectiveTransformSource(
   graph: FlowGraph,
   node: TransformNode,
@@ -1631,11 +1475,6 @@ export function effectiveTransformSource(
   return node.config.source
 }
 
-// ---------------------------------------------------------------------------
-// Type resolution (graph-aware, follows explicit `data` edges)
-// ---------------------------------------------------------------------------
-
-/** Computes the exact `DslType` produced by any `ValueRef`. */
 export function resolveValueRefType(
   ref: ValueRef,
   graph: FlowGraph,
@@ -1704,12 +1543,7 @@ export function resolveValueRefType(
         visited,
       )
       if (!ref.column && !ref.field) return base
-      const inner = fieldTypeOnListOrRecord(
-        base,
-        values,
-        ref.column,
-        ref.field,
-      )
+      const inner = fieldTypeOnListOrRecord(base, values, ref.column, ref.field)
       return base.type === 'list' ? { type: 'list', item: inner } : inner
     }
     case 'call_result': {
@@ -1799,7 +1633,6 @@ export function resolveValueRefType(
   }
 }
 
-/** Resolves the `DslType` of any `SlotValue`. */
 export function resolveSlotValueType(
   slot: SlotValue,
   graph: FlowGraph,
@@ -1845,7 +1678,6 @@ export function resolveSlotValueType(
   }
 }
 
-/** Resolves the live output `DslType` of a `ValueSourceNode` (supporting both `ref` and `value` modes). */
 export function resolveValueSourceType(
   node: ValueSourceNode,
   graph: FlowGraph,
@@ -1874,7 +1706,6 @@ export function resolveValueSourceType(
   return resolveSlotValueType(slot, graph, values, catalog, nextVisited)
 }
 
-/** Resolves the effective `SlotValue` plugged into an `object_transform` node's `source` port. */
 export function effectiveObjectSourceSlot(
   graph: FlowGraph,
   node: TransformNode,
@@ -1890,7 +1721,6 @@ export function effectiveObjectSourceSlot(
   return { kind: 'empty' }
 }
 
-/** Computes the output `DslType` of a `TransformConfig` (plus optional `nodeId` for wired edge lookup). */
 function computeTransformOutputType(
   config: TransformConfig,
   graph: FlowGraph,
@@ -2166,7 +1996,13 @@ function computeTransformOutputType(
     case 'conditional': {
       const thenSlot = slotFor('then', config.whenTrue)
       if (thenSlot.kind !== 'empty') {
-        const t = resolveSlotValueType(thenSlot, graph, values, catalog, visited)
+        const t = resolveSlotValueType(
+          thenSlot,
+          graph,
+          values,
+          catalog,
+          visited,
+        )
         if (t.type !== 'any') return t
       }
       const elseSlot = slotFor('else', config.whenFalse)
@@ -2209,7 +2045,6 @@ export function resolveTransformOutputType(
   )
 }
 
-/** Resolves the live output `DslType` produced by an output port on `node`. */
 export function resolvePortOutputType(
   node: FlowNode,
   portId: string,
@@ -2360,7 +2195,6 @@ export function resolvePortOutputType(
   return null
 }
 
-/** Resolves the expected `DslType` for a data input port on `node` (`null` = any). */
 export function resolvePortExpectedType(
   node: FlowNode,
   portId: string,
@@ -2504,7 +2338,12 @@ export function resolvePortExpectedType(
             cfg.whenTrue,
           )
           if (thenSlot.kind !== 'empty') {
-            const thenTy = resolveSlotValueType(thenSlot, graph, values, catalog)
+            const thenTy = resolveSlotValueType(
+              thenSlot,
+              graph,
+              values,
+              catalog,
+            )
             if (thenTy.type !== 'any') return thenTy
           }
         }
@@ -2573,15 +2412,6 @@ export function resolvePortExpectedType(
   }
 }
 
-// ---------------------------------------------------------------------------
-// Pure Graph Reachability & Scope (`FR-AUTO-236`)
-// ---------------------------------------------------------------------------
-
-/**
- * Returns the sorted, deduplicated IDs of all `TriggerNode` blocks reaching
- * `nodeId` via explicit `bool` (`When`) wires (and for pure guards/data blocks,
- * via downstream guarded/consuming blocks).
- */
 export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
   const node = graph.nodes[nodeId]
   if (!node || graph.mode === 'formula') return []
@@ -2613,8 +2443,6 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
     }
     return found
   }
-
-  // Action node (or active reference write gate) -> reverse-BFS along control-flow `bool` (`When`) edges
   if (
     node.kind === 'set' ||
     node.kind === 'append' ||
@@ -2623,8 +2451,6 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
   ) {
     return [...reverseBoolTriggers(node.id)].sort(compareNodeIds)
   }
-
-  // Sub-canvas child inherits its enclosing map/filter container's triggers recursively
   if (node.parentLoopId) {
     const parent = graph.nodes[node.parentLoopId]
     if (isLoopContainerNode(parent)) {
@@ -2632,8 +2458,6 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
     }
     return []
   }
-
-  // Chained Condition / LogicGate / root-canvas Transform / MapList with upstream Triggers on `When`/`In` ports (`FR-AUTO-267`)
   if (
     node.kind === 'condition' ||
     node.kind === 'logic_gate' ||
@@ -2642,9 +2466,6 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
     const direct = reverseBoolTriggers(node.id)
     if (direct.size > 0) return [...direct].sort(compareNodeIds)
   }
-
-  // Pure ValueSource (or unwired Condition / LogicGate / Transform / MapList while editing) -> forward-BFS along `data` & `bool`
-  // edges to downstream Trigger-bearing / Action nodes, then union their upstream triggers!
   const found = new Set<string>()
   const visited = new Set<string>([node.id])
   const queue = [node.id]
@@ -2692,11 +2513,14 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
   return [...found].sort(compareNodeIds)
 }
 
-/** Resolves the catalog `PluginTrigger` for a single plugin-trigger `TriggerNode` (`FR-AUTO-278`). */
 export function resolvePluginTriggerPayload(
   node: TriggerNode,
   catalog?: PluginCatalog | null,
-): { pluginInstallationId: string; pluginName: string; trigger: PluginTrigger } | null {
+): {
+  pluginInstallationId: string
+  pluginName: string
+  trigger: PluginTrigger
+} | null {
   if (node.events.length !== 1) return null
   const ev = node.events[0]
   if (ev.kind !== 'plugin_trigger') return null
@@ -2710,7 +2534,6 @@ export function resolvePluginTriggerPayload(
     : null
 }
 
-/** Resolves the typed `trigger` payload for a Comments or Poll block-event `TriggerNode` (`DR-0102`, `FR-AUTO-308`). */
 export function resolveBlockTriggerPayload(
   node: TriggerNode,
 ): { event: BlockTriggerEventName; schema: BlockEventPayloadSchema } | null {
@@ -2732,7 +2555,6 @@ export function resolveBlockTriggerPayload(
   return shared && firstEvent ? { event: firstEvent, schema: shared } : null
 }
 
-/** Unified typed `trigger` payload descriptor for plugin triggers AND comments/poll triggers (`FR-AUTO-278`, `FR-AUTO-308`). */
 interface ResolvedTriggerPayload {
   kind: 'plugin' | 'block_event'
   label: string
@@ -2741,7 +2563,6 @@ interface ResolvedTriggerPayload {
   about?: string
 }
 
-/** Resolves the typed `trigger` payload of any `TriggerNode` (plugin trigger or comments/poll block event). */
 function resolveTriggerPayload(
   node: TriggerNode,
   catalog?: PluginCatalog | null,
@@ -2769,12 +2590,6 @@ function resolveTriggerPayload(
   return null
 }
 
-/**
- * Resolves the shared `trigger` payload available at `nodeId` (`FR-AUTO-279`, `FR-AUTO-308`):
- * available when 1+ reaching triggers all emit the same payload schema (e.g.
- * `#Poll.closed` + `#Poll.deadline`, or `#Comments.comment_added` + `#Comments.reply_added`),
- * or on an unconnected draft node when the entire canvas has strictly 1 payload-emitting Trigger.
- */
 export function resolveBranchTriggerPayload(
   graph: FlowGraph,
   nodeId: string,
@@ -2798,7 +2613,6 @@ export function resolveBranchTriggerPayload(
   const firstNode = candidates[0]
   const firstResolved = resolveTriggerPayload(firstNode, catalog)
   if (!firstResolved) {
-    // Preserve missing-plugin fallback when strictly 1 plugin_trigger node reaches this node.
     if (
       candidates.length === 1 &&
       firstNode.events.length === 1 &&
@@ -2822,7 +2636,6 @@ export function resolveBranchTriggerPayload(
   return { nodeId: firstNode.id, ...firstResolved }
 }
 
-/** Returns all `TriggerNode` blocks reaching `nodeId`. */
 export function reachingTriggers(
   graph: FlowGraph,
   nodeId: string,
@@ -2832,7 +2645,6 @@ export function reachingTriggers(
     .filter((n): n is TriggerNode => n?.kind === 'trigger')
 }
 
-/** True when `nodeId` is reached by 2+ converging Trigger blocks (`FR-AUTO-236`). */
 export function isSharedTriggerBranch(
   graph: FlowGraph,
   nodeId: string,
@@ -2840,11 +2652,6 @@ export function isSharedTriggerBranch(
   return upstreamTriggerIds(graph, nodeId).length > 1
 }
 
-/**
- * Computes the single watched value scope for `nodeId` (non-null when 1+
- * reaching Trigger blocks ALL watch the exact same page value with no schedule
- * or empty trigger; mirrors Rust `Header::scope`).
- */
 export function triggerScopeOf(
   graph: FlowGraph,
   nodeId: string,
@@ -2862,7 +2669,6 @@ export function triggerScopeOf(
   return first
 }
 
-/** Helper computing the lexical scope of a single `TriggerNode` directly. */
 export function singleTriggerScope(
   node: FlowNode | undefined,
   values?: ExpressionValues,
@@ -2870,9 +2676,7 @@ export function singleTriggerScope(
   if (node?.kind !== 'trigger') return null
   if (node.events.length === 0) return null
   if (
-    node.events.some(
-      (e) => e.kind !== 'value_change' || e.event === 'deadline',
-    )
+    node.events.some((e) => e.kind !== 'value_change' || e.event === 'deadline')
   ) {
     return null
   }
@@ -2897,10 +2701,6 @@ export function singleTriggerScope(
   }
 }
 
-/**
- * Returns all `CallNode`s strictly preceding `nodeId` in execution order
- * (earlier inner actions in the same `ForEach` + reverse `bool` (`When`) ancestors).
- */
 export function precedingCallNodes(
   graph: FlowGraph,
   nodeId: string,
@@ -2932,7 +2732,6 @@ export function precedingCallNodes(
   }
 
   if (node.parentLoopId) {
-    // Pure map/filter inner transforms inherit preceding calls from their enclosing container
     const parent = graph.nodes[node.parentLoopId]
     if (isLoopContainerNode(parent)) {
       return precedingCallNodes(graph, parent.id)
@@ -2945,7 +2744,6 @@ export function precedingCallNodes(
     addAncestorsOf(node.id)
   } else if (node.kind === 'transform' || isLoopContainerNode(node)) {
     addAncestorsOf(node.id)
-    // If this transform/container feeds downstream actions, also intersect their preceding calls
     const consumerActionIds: string[] = []
     const visited = new Set<string>([node.id])
     const queue = [node.id]
@@ -2957,7 +2755,11 @@ export function precedingCallNodes(
         if (visited.has(edge.toNodeId)) continue
         visited.add(edge.toNodeId)
         const tn = graph.nodes[edge.toNodeId]
-        if (tn?.kind === 'set' || tn?.kind === 'append' || tn?.kind === 'call') {
+        if (
+          tn?.kind === 'set' ||
+          tn?.kind === 'append' ||
+          tn?.kind === 'call'
+        ) {
           consumerActionIds.push(tn.id)
         } else if (tn?.kind === 'transform' || isLoopContainerNode(tn)) {
           queue.push(tn.id)
@@ -3017,12 +2819,6 @@ export function listBlockFromRef(
   return null
 }
 
-/**
- * Per-field/column right-hand output ports exposed on structured Transform blocks
- * (`Unpack` / `extract`, `merge`, `list_item`, `filter_rows`, and record-returning
- * `plugin_query`) (`FR-AUTO-246`).
- */
-
 interface TransformFieldOutput {
   portId: string
   label: string
@@ -3036,9 +2832,6 @@ export function transformFieldOutputs(
   catalog?: PluginCatalog | null,
 ): TransformFieldOutput[] {
   const cfg = node.config
-  // FR-AUTO-293: plugin queries return a single typed object port (`Result`)
-  // rather than duplicating every record field as extra output ports; authors
-  // decompose fields via `Unpack Fields` (`object_transform` mode `extract`).
   const eligible =
     cfg.kind === 'filter_rows' ||
     cfg.kind === 'list_item' ||
@@ -3134,10 +2927,7 @@ export function transformFieldOutputs(
   return out
 }
 
-function loopBlockId(
-  loop: LoopContainerNode,
-  graph: FlowGraph,
-): string | null {
+function loopBlockId(loop: LoopContainerNode, graph: FlowGraph): string | null {
   const listSlot = effectivePortSlot(graph, loop.id, 'list', loop.list)
   if (listSlot.kind === 'ref') return listBlockFromRef(listSlot.ref, graph)
   if (listSlot.kind === 'expr') {
@@ -3146,7 +2936,6 @@ function loopBlockId(
   return null
 }
 
-/** Retained helper returning `false` now that imperative `For Each` is retired (`DR-0087`). */
 export function isLoopReadOnly(
   _graph: FlowGraph,
   _loopNodeId: string,
@@ -3194,15 +2983,6 @@ export function canReadOldLoopItem(
   return canReadOldFromRef(listSlot.ref, scope, graph)
 }
 
-// ---------------------------------------------------------------------------
-// Formatting & label helpers
-// ---------------------------------------------------------------------------
-
-/**
- * Human-readable display name for an `ExpressionValue` that disambiguates
- * sub-fields (e.g. `Poll: Ship release Friday? › Closed`, `Poll: Ship release Friday? › Deadline`)
- * from bare property names (`FR-AUTO-308`).
- */
 export function exprValueDisplayName(ev: {
   name: string
   path: readonly string[]
@@ -3330,7 +3110,6 @@ export function targetDisplayName(
   return `#${hit ? exprValueDisplayName(hit.exprValue) : 'Missing value'}`
 }
 
-/** Concise display label for any `ValueSourceNode` (page ref, constant, template, record, clear, or expression). */
 export function valueSourceDisplayLabel(
   node: ValueSourceNode,
   values?: ExpressionValues,
@@ -3341,11 +3120,6 @@ export function valueSourceDisplayLabel(
   return slotShortSummary(slot, values, graph)
 }
 
-/**
- * Concise target list label for a `Map List` or `Filter List` card heading
- * (omits the leading `Map` / `Filter` verb already shown in the card eyebrow;
- * `FR-AUTO-272`).
- */
 export function listContainerTargetLabel(
   node: LoopContainerNode,
   values?: ExpressionValues,

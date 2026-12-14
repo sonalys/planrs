@@ -4,14 +4,6 @@ use tracing::{debug, info};
 
 use super::seed;
 use crate::ports::{self, repository::RepositoryResult};
-
-/// Startup preparation for a workspace that has not been set up yet.
-///
-/// Onboarding no longer invents credentials: the first visitor creates the
-/// administrator account through `POST /api/setup`, which creates that account
-/// and the `admin` group grant only; the demo content is added from the web
-/// client. Startup only makes the built-in workspace groups available and
-/// reports whether setup is still required.
 pub struct Onboarding {
     user_repository: Arc<dyn ports::repository::UserRepository>,
     onboarding_repository: Arc<dyn ports::repository::OnboardingRepository>,
@@ -29,9 +21,6 @@ impl Onboarding {
             onboarding_repository,
         }
     }
-
-    /// Seeds the baseline groups and returns `true` when the first visitor
-    /// must still create the administrator account.
     #[tracing::instrument(name = "onboarding", skip(self))]
     pub async fn run(&self) -> RepositoryResult<bool> {
         seed::seed_groups(self.user_repository.as_ref()).await?;
@@ -54,12 +43,6 @@ mod tests {
         adapters::memory::{InMemoryOnboardingRepository, InMemoryUserRepository},
         ports::repository::{OnboardingRepository, UserRepository},
     };
-
-    // Requirement: a fresh database has no accounts. Startup makes the baseline
-    // roles available and reports that setup is still required; it never
-    // generates credentials or creates documents on its own. The first visitor
-    // creates the administrator account from the setup screen, and the demo
-    // content is added from the web client.
     #[tokio::test]
     async fn onboarding_waits_for_the_first_administrator() {
         let users = Arc::new(InMemoryUserRepository::new());

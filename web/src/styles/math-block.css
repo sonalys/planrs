@@ -1,7 +1,3 @@
-/* FR-MATH-001–FR-MATH-010: Math formula opaque block (`math`, DR-0099).
-   The card is its own inline-size container so narrow columns wrap controls
-   cleanly while wide equations scroll horizontally inside `.math-display`. */
-
 .math-card {
   container-type: inline-size;
   position: relative;
@@ -41,9 +37,6 @@
   border-color: var(--accent);
 }
 
-/* FR-MATH-009: Centered, horizontally scrollable KaTeX display surface.
-   Using `width: fit-content; margin-inline: auto;` centers narrow formulas
-   while pinning wide equations to inline-start so the full width scrolls. */
 .math-display,
 .math-preview-surface {
   max-inline-size: 100%;
@@ -118,9 +111,6 @@
   word-break: break-word;
 }
 
-/* FR-MATH-008: Compact actions (Copy LaTeX, Edit). In flow on touch devices
-   (`hover: none`) so controls never obscure the formula; floating overlay
-   revealed on `:hover` / `:focus-within` where hover exists. */
 .math-card-actions {
   display: flex;
   align-items: center;
@@ -197,8 +187,6 @@
   color: var(--warn);
 }
 
-/* Status live region kept in the accessibility tree and toggled via opacity
-   (`copy-button` guidance). */
 .math-copy-status {
   position: absolute;
   inset-block-start: calc(100% + 4px);
@@ -232,7 +220,6 @@
   }
 }
 
-/* FR-MATH-010: Empty math block states. */
 .math-empty-trigger,
 .math-empty-readonly {
   display: flex;
@@ -269,7 +256,6 @@
   outline-offset: -2px;
 }
 
-/* FR-MATH-005: Inline syntax error banner (icon + text, never color alone). */
 .math-error {
   display: flex;
   align-items: flex-start;
@@ -296,7 +282,6 @@
   margin-block-start: 2px;
 }
 
-/* FR-MATH-004, FR-MATH-006, FR-MATH-007: Inline LaTeX editor. */
 .math-editor {
   display: flex;
   flex-direction: column;

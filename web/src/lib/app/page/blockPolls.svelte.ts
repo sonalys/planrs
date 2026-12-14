@@ -41,17 +41,6 @@ import { pushPageHistory } from './pageHistory'
 import { pagePropertiesState, propertyPathLabel } from './pageProperties.svelte'
 import { referencesState } from './references.svelte'
 
-/*
- * DR-0099: every poll block stores its configuration under `poll` on its
- * `map:blocks` record and stores each choice as a child `poll_option` block
- * whose `label` and `vote:<userId>` fields live in `map:fields` so concurrent
- * votes and option edits merge cleanly across replicas (FR-POLL-005).
- */
-
-/**
- * Reactive list of normalized `poll_option` choices inside `sectionId` in
- * display order.
- */
 export function blockPollOptions(sectionId: string): PollOptionState[] {
   return pollOptionsFromBlocks(
     pageDocumentState.snapshot.inside?.[sectionId] ?? [],
@@ -118,10 +107,6 @@ function restorePollOption(
   )
 }
 
-/**
- * FR-POLL-011, FR-POLL-012, FR-POLL-013, FR-POLL-014: update the poll
- * configuration (`question`, `multiple`, `deadline`, `closed`) on `sectionId`.
- */
 export async function updatePollConfig(
   sectionId: SectionId,
   next: PollBlockConfig,
@@ -166,8 +151,6 @@ export async function updatePollConfig(
 function resolveLivePollDeadline(
   ref: PollDeadlineReference,
 ): string | undefined {
-  // Check live current-page properties first so votes cast right after a local
-  // property edit never read a stale cached reference value (FR-POLL-017).
   if (ref.$ref === routingState.selectedId) {
     const live = propertyPathLabel(
       pagePropertiesState.pageProperties,
@@ -186,16 +169,6 @@ function resolveLivePollDeadline(
   return undefined
 }
 
-/**
- * FR-POLL-003, FR-POLL-004, FR-POLL-005, FR-POLL-012, FR-POLL-013,
- * FR-POLL-014, FR-POLL-017: toggle the signed-in member's vote on `optionId`
- * inside poll `sectionId`.
- *
- * Single-choice polls atomically set `vote:<userId> = true` on `optionId` (or
- * `null` when withdrawing an existing vote) and clear `vote:<userId>` on every
- * other option of that poll in a single `setBlocksFields` update. Multi-choice
- * polls toggle only `optionId`.
- */
 export async function togglePollVote(
   sectionId: SectionId,
   optionId: SectionId,
@@ -244,10 +217,6 @@ export async function togglePollVote(
   return write.sent
 }
 
-/**
- * FR-POLL-008, FR-POLL-014: append a new `poll_option` child block with
- * `label` inside `sectionId`, storing its label in `map:fields`.
- */
 export async function addPollOption(
   sectionId: SectionId,
   label: string,
@@ -314,10 +283,6 @@ export async function addPollOption(
   return optionId
 }
 
-/**
- * FR-POLL-009, FR-POLL-014: update the `label` field of `optionId` in
- * `map:fields` without touching any existing votes on that option.
- */
 export async function renamePollOption(
   sectionId: SectionId,
   optionId: SectionId,
@@ -370,10 +335,6 @@ export async function renamePollOption(
   return write.sent
 }
 
-/**
- * FR-POLL-010, FR-POLL-014: remove `optionId` and its vote fields from poll
- * `sectionId` in one atomic CRDT update.
- */
 export async function removePollOption(
   sectionId: SectionId,
   optionId: SectionId,

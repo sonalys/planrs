@@ -1,22 +1,11 @@
-//! Shared uploaded-blob query validation, tokenization, and keyset cursor
-//! helpers (`FR-BLOB-050`–`052`, DR-0110) shared between server GraphQL and
-//! `planrs-local-graphql` in WASM.
-
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::DocumentId;
-
-/// Default page size for `uploadedBlobs` (`FR-BLOB-051`).
 pub const DEFAULT_UPLOADED_BLOBS_LIMIT: u32 = 24;
-/// Maximum page size for `uploadedBlobs` (`FR-BLOB-051`).
 pub const MAX_UPLOADED_BLOBS_LIMIT: u32 = 100;
-/// Maximum search query length in Unicode scalar values (`FR-BLOB-052`).
 pub const MAX_BLOB_SEARCH_CHARS: usize = 200;
-/// Maximum deduplicated search tokens applied per query (`FR-BLOB-052`).
 pub const MAX_BLOB_SEARCH_TOKENS: usize = 5;
-
-/// Media-type filter for `uploadedBlobs` (`FR-BLOB-051`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlobKindFilter {
@@ -24,8 +13,6 @@ pub enum BlobKindFilter {
     All,
     Image,
 }
-
-/// Summary of a stored user-uploaded blob (`FR-BLOB-050`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UploadedBlobSummary {
     pub id: DocumentId,
@@ -35,8 +22,6 @@ pub struct UploadedBlobSummary {
     pub sha256: String,
     pub created_at: String,
 }
-
-/// Parameters for `WorkspaceBackend::uploaded_blobs` (`FR-BLOB-050`–`052`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct UploadedBlobsQuery {
     pub q: Option<String>,
@@ -44,8 +29,6 @@ pub struct UploadedBlobsQuery {
     pub before: Option<String>,
     pub limit: Option<u32>,
 }
-
-/// Parses `kind` (`all` / empty / omitted -> `All`, `image` -> `Image`).
 pub fn parse_blob_kind(kind: Option<&str>) -> Result<BlobKindFilter, &'static str> {
     match kind {
         None | Some("" | "all") => Ok(BlobKindFilter::All),
@@ -53,18 +36,12 @@ pub fn parse_blob_kind(kind: Option<&str>) -> Result<BlobKindFilter, &'static st
         Some(_) => Err("Invalid blob kind"),
     }
 }
-
-/// Clamps an optional GraphQL `limit` into `1..=MAX_UPLOADED_BLOBS_LIMIT`,
-/// defaulting to [`DEFAULT_UPLOADED_BLOBS_LIMIT`].
 pub fn clamp_blob_limit(limit: Option<i32>) -> u32 {
     let max_i32 = i32::try_from(MAX_UPLOADED_BLOBS_LIMIT).unwrap_or(100);
     limit.map_or(DEFAULT_UPLOADED_BLOBS_LIMIT, |value| {
         u32::try_from(value.clamp(1, max_i32)).unwrap_or(DEFAULT_UPLOADED_BLOBS_LIMIT)
     })
 }
-
-/// Validates and tokenizes `q` into up to [`MAX_BLOB_SEARCH_TOKENS`] unique
-/// lowercase substring tokens (`FR-BLOB-052`).
 pub fn parse_blob_search_tokens(raw: Option<&str>) -> Result<Vec<String>, &'static str> {
     let Some(trimmed) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(Vec::new());
@@ -87,8 +64,6 @@ pub fn parse_blob_search_tokens(raw: Option<&str>) -> Result<Vec<String>, &'stat
     }
     Ok(tokens)
 }
-
-/// Parses a `<rfc3339>|<uuid>` keyset cursor (`FR-BLOB-051`).
 pub fn parse_blob_cursor(
     cursor: Option<&str>,
 ) -> Result<Option<(DateTime<Utc>, DocumentId)>, &'static str> {
@@ -102,17 +77,12 @@ pub fn parse_blob_cursor(
     let id = DocumentId::parse(id).map_err(|_| "Invalid cursor")?;
     Ok(Some((created_at, id)))
 }
-
-/// Formats a `<rfc3339>|<uuid>` keyset cursor (`FR-BLOB-051`).
 pub fn format_blob_cursor(created_at: DateTime<Utc>, id: DocumentId) -> String {
     format!(
         "{}|{id}",
         created_at.to_rfc3339_opts(SecondsFormat::AutoSi, true)
     )
 }
-
-/// Matches `name` and `media_type` against pre-lowercased substring tokens
-/// (`FR-BLOB-052`), mirroring PostgreSQL's `search_text LIKE` semantics.
 pub fn matches_blob_search(name: &str, media_type: &str, tokens: &[String]) -> bool {
     if tokens.is_empty() {
         return true;
@@ -124,8 +94,6 @@ pub fn matches_blob_search(name: &str, media_type: &str, tokens: &[String]) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // FR-BLOB-051
     #[test]
     fn kind_limit_and_cursor_validation_match_contract() {
         assert_eq!(parse_blob_kind(None), Ok(BlobKindFilter::All));
@@ -154,8 +122,6 @@ mod tests {
         );
         assert!(parse_blob_cursor(Some("2026-06-01T12:00:00Z|not-a-uuid")).is_err());
     }
-
-    // FR-BLOB-052
     #[test]
     fn search_tokenization_deduplicates_caps_and_rejects_invalid_queries() {
         assert_eq!(parse_blob_search_tokens(None), Ok(Vec::new()));

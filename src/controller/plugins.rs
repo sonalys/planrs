@@ -1,10 +1,3 @@
-//! Plugin GraphQL operations (`plugins.spec.md`, `FR-GRAPHQL-064`, DR-0072, DR-0111).
-//!
-//! Thin: each operation checks administrator capability and translates GraphQL
-//! JSON payloads to calls on [`Plugins`] and its view back. When `PLANRS_PLUGINS`
-//! is not `on`, every administrator operation answers `PLUGINS_OFF`
-//! (`FR-PLUGIN-001`).
-
 use super::error::{ApiOpError, INTERNAL_ERROR_MESSAGE};
 use super::groups::require_admin;
 use super::router::AppState;
@@ -19,8 +12,6 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
-
-/// The log lines a page gives unless asked for another number (`FR-PLUGIN-064`).
 const DEFAULT_LOG_PAGE: usize = 200;
 
 async fn administered<'a>(

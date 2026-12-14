@@ -1,5 +1,3 @@
-//! WebAssembly bindings for [`planrs_auth`].
-
 use planrs_api::DocumentId;
 use planrs_auth::{AUTH_MODEL, AccessControl, AccessRelation, DocumentMeta, Principal};
 use wasm_bindgen::prelude::*;
@@ -100,11 +98,6 @@ impl WasmAccessControl {
         self.inner.can_create_folder(key)
     }
 }
-
-/// Stateless wrapper around [`planrs_auth::resolve_inherited_relations`] so
-/// offline share dialogs resolve inherited folder grants without seeding
-/// multi-user tuples into the single-principal `WorkspaceCore` access model
-/// (`FR-REL-017`, DR-0103).
 #[wasm_bindgen(js_name = resolveInheritedRelations)]
 pub fn resolve_inherited_relations_wasm(
     chain_json: &str,
@@ -120,10 +113,6 @@ pub fn resolve_inherited_relations_wasm(
         planrs_auth::resolve_inherited_relations(&chain, &folder_relations, &system_relations);
     serde_json::to_string(&resolved).map_err(js_error)
 }
-
-/// Device-local credential verifier for cached offline sign-in. This is
-/// not the server password hash; the API still verifies the real bcrypt
-/// hash when a session is created or refreshed.
 #[wasm_bindgen(js_name = localCredentialVerifier)]
 pub fn local_credential_verifier_wasm(password: &str, salt: &str) -> String {
     planrs_auth::local_credential_verifier(password, salt)

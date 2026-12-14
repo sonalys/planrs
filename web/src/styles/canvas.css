@@ -1,141 +1,5 @@
-/* Canvas inks (FR-CANVAS-143, FR-CANVAS-144, DR-0044). An object stores an
-   ink's name; each ink has a stroke and a background colour for each scheme,
-   and nothing is filtered. In either scheme every stroke contrasts at least
-   3:1 with the sheet (#ffffff, #121212) and the Ink stroke at least 4.5:1 with
-   every background (FR-CANVAS-147, checked by `canvasInks.test.ts`). The light
-   variants follow Open Color; the dark backgrounds are a 40% mix of the hue
-   with the dark sheet. `CANVAS_INKS` in `canvas.ts` names the same inks. */
 @layer tokens {
-:root {
-  --ink-ink-stroke: #1e1e1e;
-  --ink-ink-fill: #f1f3f5;
-  --ink-grey-stroke: #495057;
-  --ink-grey-fill: #dee2e6;
-  --ink-red-stroke: #e03131;
-  --ink-red-fill: #ffc9c9;
-  --ink-pink-stroke: #c2255c;
-  --ink-pink-fill: #fcc2d7;
-  --ink-purple-stroke: #9c36b5;
-  --ink-purple-fill: #eebefa;
-  --ink-violet-stroke: #6741d9;
-  --ink-violet-fill: #d0bfff;
-  --ink-indigo-stroke: #3b5bdb;
-  --ink-indigo-fill: #bac8ff;
-  --ink-blue-stroke: #1971c2;
-  --ink-blue-fill: #a5d8ff;
-  --ink-cyan-stroke: #0c8599;
-  --ink-cyan-fill: #99e9f2;
-  --ink-teal-stroke: #099268;
-  --ink-teal-fill: #96f2d7;
-  --ink-green-stroke: #2f9e44;
-  --ink-green-fill: #b2f2bb;
-  --ink-lime-stroke: #5c940d;
-  --ink-lime-fill: #d8f5a2;
-  --ink-yellow-stroke: #d26900;
-  --ink-yellow-fill: #ffec99;
-  --ink-orange-stroke: #e8590c;
-  --ink-orange-fill: #ffd8a8;
-}
-
-@media (prefers-color-scheme: dark) {
   :root {
-    --ink-ink-stroke: #e3e3e8;
-    --ink-ink-fill: #2e2e35;
-    --ink-grey-stroke: #adb5bd;
-    --ink-grey-fill: #404447;
-    --ink-red-stroke: #ff8787;
-    --ink-red-fill: #641e1e;
-    --ink-pink-stroke: #f783ac;
-    --ink-pink-fill: #581a30;
-    --ink-purple-stroke: #da77f2;
-    --ink-purple-fill: #492053;
-    --ink-violet-stroke: #9775fa;
-    --ink-violet-fill: #342562;
-    --ink-indigo-stroke: #748ffc;
-    --ink-indigo-fill: #222f62;
-    --ink-blue-stroke: #4dabf7;
-    --ink-blue-fill: #153858;
-    --ink-cyan-stroke: #3bc9db;
-    --ink-cyan-fill: #104048;
-    --ink-teal-stroke: #38d9a9;
-    --ink-teal-fill: #0e4534;
-    --ink-green-stroke: #69db7c;
-    --ink-green-fill: #1e4a26;
-    --ink-lime-stroke: #a9e34b;
-    --ink-lime-fill: #304610;
-    --ink-yellow-stroke: #ffd43b;
-    --ink-yellow-fill: #6b430b;
-    --ink-orange-stroke: #ffa94d;
-    --ink-orange-fill: #682e10;
-  }
-}
-
-@supports (color: light-dark(white, black)) {
-  :root {
-    --ink-ink-stroke: light-dark(#1e1e1e, #e3e3e8);
-    --ink-ink-fill: light-dark(#f1f3f5, #2e2e35);
-    --ink-grey-stroke: light-dark(#495057, #adb5bd);
-    --ink-grey-fill: light-dark(#dee2e6, #404447);
-    --ink-red-stroke: light-dark(#e03131, #ff8787);
-    --ink-red-fill: light-dark(#ffc9c9, #641e1e);
-    --ink-pink-stroke: light-dark(#c2255c, #f783ac);
-    --ink-pink-fill: light-dark(#fcc2d7, #581a30);
-    --ink-purple-stroke: light-dark(#9c36b5, #da77f2);
-    --ink-purple-fill: light-dark(#eebefa, #492053);
-    --ink-violet-stroke: light-dark(#6741d9, #9775fa);
-    --ink-violet-fill: light-dark(#d0bfff, #342562);
-    --ink-indigo-stroke: light-dark(#3b5bdb, #748ffc);
-    --ink-indigo-fill: light-dark(#bac8ff, #222f62);
-    --ink-blue-stroke: light-dark(#1971c2, #4dabf7);
-    --ink-blue-fill: light-dark(#a5d8ff, #153858);
-    --ink-cyan-stroke: light-dark(#0c8599, #3bc9db);
-    --ink-cyan-fill: light-dark(#99e9f2, #104048);
-    --ink-teal-stroke: light-dark(#099268, #38d9a9);
-    --ink-teal-fill: light-dark(#96f2d7, #0e4534);
-    --ink-green-stroke: light-dark(#2f9e44, #69db7c);
-    --ink-green-fill: light-dark(#b2f2bb, #1e4a26);
-    --ink-lime-stroke: light-dark(#5c940d, #a9e34b);
-    --ink-lime-fill: light-dark(#d8f5a2, #304610);
-    --ink-yellow-stroke: light-dark(#d26900, #ffd43b);
-    --ink-yellow-fill: light-dark(#ffec99, #6b430b);
-    --ink-orange-stroke: light-dark(#e8590c, #ffa94d);
-    --ink-orange-fill: light-dark(#ffd8a8, #682e10);
-  }
-}
-
-@supports not (color: light-dark(white, black)) {
-  :root:has(> head > meta[name="color-scheme"][content="dark"]) {
-    --ink-ink-stroke: #e3e3e8;
-    --ink-ink-fill: #2e2e35;
-    --ink-grey-stroke: #adb5bd;
-    --ink-grey-fill: #404447;
-    --ink-red-stroke: #ff8787;
-    --ink-red-fill: #641e1e;
-    --ink-pink-stroke: #f783ac;
-    --ink-pink-fill: #581a30;
-    --ink-purple-stroke: #da77f2;
-    --ink-purple-fill: #492053;
-    --ink-violet-stroke: #9775fa;
-    --ink-violet-fill: #342562;
-    --ink-indigo-stroke: #748ffc;
-    --ink-indigo-fill: #222f62;
-    --ink-blue-stroke: #4dabf7;
-    --ink-blue-fill: #153858;
-    --ink-cyan-stroke: #3bc9db;
-    --ink-cyan-fill: #104048;
-    --ink-teal-stroke: #38d9a9;
-    --ink-teal-fill: #0e4534;
-    --ink-green-stroke: #69db7c;
-    --ink-green-fill: #1e4a26;
-    --ink-lime-stroke: #a9e34b;
-    --ink-lime-fill: #304610;
-    --ink-yellow-stroke: #ffd43b;
-    --ink-yellow-fill: #6b430b;
-    --ink-orange-stroke: #ffa94d;
-    --ink-orange-fill: #682e10;
-  }
-
-  :root:has(> head > meta[name="color-scheme"][content="light"]) {
     --ink-ink-stroke: #1e1e1e;
     --ink-ink-fill: #f1f3f5;
     --ink-grey-stroke: #495057;
@@ -165,30 +29,157 @@
     --ink-orange-stroke: #e8590c;
     --ink-orange-fill: #ffd8a8;
   }
-}
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --ink-ink-stroke: #e3e3e8;
+      --ink-ink-fill: #2e2e35;
+      --ink-grey-stroke: #adb5bd;
+      --ink-grey-fill: #404447;
+      --ink-red-stroke: #ff8787;
+      --ink-red-fill: #641e1e;
+      --ink-pink-stroke: #f783ac;
+      --ink-pink-fill: #581a30;
+      --ink-purple-stroke: #da77f2;
+      --ink-purple-fill: #492053;
+      --ink-violet-stroke: #9775fa;
+      --ink-violet-fill: #342562;
+      --ink-indigo-stroke: #748ffc;
+      --ink-indigo-fill: #222f62;
+      --ink-blue-stroke: #4dabf7;
+      --ink-blue-fill: #153858;
+      --ink-cyan-stroke: #3bc9db;
+      --ink-cyan-fill: #104048;
+      --ink-teal-stroke: #38d9a9;
+      --ink-teal-fill: #0e4534;
+      --ink-green-stroke: #69db7c;
+      --ink-green-fill: #1e4a26;
+      --ink-lime-stroke: #a9e34b;
+      --ink-lime-fill: #304610;
+      --ink-yellow-stroke: #ffd43b;
+      --ink-yellow-fill: #6b430b;
+      --ink-orange-stroke: #ffa94d;
+      --ink-orange-fill: #682e10;
+    }
+  }
+
+  @supports (color: light-dark(white, black)) {
+    :root {
+      --ink-ink-stroke: light-dark(#1e1e1e, #e3e3e8);
+      --ink-ink-fill: light-dark(#f1f3f5, #2e2e35);
+      --ink-grey-stroke: light-dark(#495057, #adb5bd);
+      --ink-grey-fill: light-dark(#dee2e6, #404447);
+      --ink-red-stroke: light-dark(#e03131, #ff8787);
+      --ink-red-fill: light-dark(#ffc9c9, #641e1e);
+      --ink-pink-stroke: light-dark(#c2255c, #f783ac);
+      --ink-pink-fill: light-dark(#fcc2d7, #581a30);
+      --ink-purple-stroke: light-dark(#9c36b5, #da77f2);
+      --ink-purple-fill: light-dark(#eebefa, #492053);
+      --ink-violet-stroke: light-dark(#6741d9, #9775fa);
+      --ink-violet-fill: light-dark(#d0bfff, #342562);
+      --ink-indigo-stroke: light-dark(#3b5bdb, #748ffc);
+      --ink-indigo-fill: light-dark(#bac8ff, #222f62);
+      --ink-blue-stroke: light-dark(#1971c2, #4dabf7);
+      --ink-blue-fill: light-dark(#a5d8ff, #153858);
+      --ink-cyan-stroke: light-dark(#0c8599, #3bc9db);
+      --ink-cyan-fill: light-dark(#99e9f2, #104048);
+      --ink-teal-stroke: light-dark(#099268, #38d9a9);
+      --ink-teal-fill: light-dark(#96f2d7, #0e4534);
+      --ink-green-stroke: light-dark(#2f9e44, #69db7c);
+      --ink-green-fill: light-dark(#b2f2bb, #1e4a26);
+      --ink-lime-stroke: light-dark(#5c940d, #a9e34b);
+      --ink-lime-fill: light-dark(#d8f5a2, #304610);
+      --ink-yellow-stroke: light-dark(#d26900, #ffd43b);
+      --ink-yellow-fill: light-dark(#ffec99, #6b430b);
+      --ink-orange-stroke: light-dark(#e8590c, #ffa94d);
+      --ink-orange-fill: light-dark(#ffd8a8, #682e10);
+    }
+  }
+
+  @supports not (color: light-dark(white, black)) {
+    :root:has(> head > meta[name="color-scheme"][content="dark"]) {
+      --ink-ink-stroke: #e3e3e8;
+      --ink-ink-fill: #2e2e35;
+      --ink-grey-stroke: #adb5bd;
+      --ink-grey-fill: #404447;
+      --ink-red-stroke: #ff8787;
+      --ink-red-fill: #641e1e;
+      --ink-pink-stroke: #f783ac;
+      --ink-pink-fill: #581a30;
+      --ink-purple-stroke: #da77f2;
+      --ink-purple-fill: #492053;
+      --ink-violet-stroke: #9775fa;
+      --ink-violet-fill: #342562;
+      --ink-indigo-stroke: #748ffc;
+      --ink-indigo-fill: #222f62;
+      --ink-blue-stroke: #4dabf7;
+      --ink-blue-fill: #153858;
+      --ink-cyan-stroke: #3bc9db;
+      --ink-cyan-fill: #104048;
+      --ink-teal-stroke: #38d9a9;
+      --ink-teal-fill: #0e4534;
+      --ink-green-stroke: #69db7c;
+      --ink-green-fill: #1e4a26;
+      --ink-lime-stroke: #a9e34b;
+      --ink-lime-fill: #304610;
+      --ink-yellow-stroke: #ffd43b;
+      --ink-yellow-fill: #6b430b;
+      --ink-orange-stroke: #ffa94d;
+      --ink-orange-fill: #682e10;
+    }
+
+    :root:has(> head > meta[name="color-scheme"][content="light"]) {
+      --ink-ink-stroke: #1e1e1e;
+      --ink-ink-fill: #f1f3f5;
+      --ink-grey-stroke: #495057;
+      --ink-grey-fill: #dee2e6;
+      --ink-red-stroke: #e03131;
+      --ink-red-fill: #ffc9c9;
+      --ink-pink-stroke: #c2255c;
+      --ink-pink-fill: #fcc2d7;
+      --ink-purple-stroke: #9c36b5;
+      --ink-purple-fill: #eebefa;
+      --ink-violet-stroke: #6741d9;
+      --ink-violet-fill: #d0bfff;
+      --ink-indigo-stroke: #3b5bdb;
+      --ink-indigo-fill: #bac8ff;
+      --ink-blue-stroke: #1971c2;
+      --ink-blue-fill: #a5d8ff;
+      --ink-cyan-stroke: #0c8599;
+      --ink-cyan-fill: #99e9f2;
+      --ink-teal-stroke: #099268;
+      --ink-teal-fill: #96f2d7;
+      --ink-green-stroke: #2f9e44;
+      --ink-green-fill: #b2f2bb;
+      --ink-lime-stroke: #5c940d;
+      --ink-lime-fill: #d8f5a2;
+      --ink-yellow-stroke: #d26900;
+      --ink-yellow-fill: #ffec99;
+      --ink-orange-stroke: #e8590c;
+      --ink-orange-fill: #ffd8a8;
+    }
+  }
 }
 
-/* Canvas block (FR-CANVAS). The sheet and the controls follow the colour
-   scheme; objects are drawn in their inks (FR-CANVAS-143). */
 .canvas-slot {
   height: var(--canvas-height, 420px);
 }
 
 @layer tokens {
-.canvas-root {
-  --canvas-paper: #ffffff;
-  --canvas-ink: #1e1e1e;
-  --canvas-muted: #666e76;
-  --canvas-line: #e3e3e8;
-  --canvas-island: #ffffff;
-  --canvas-island-hover: var(--hover);
-  --canvas-accent: var(--accent);
-  --canvas-accent-soft: var(--accent-soft);
-  --canvas-grid-line: rgba(0, 0, 0, 0.045);
-  --canvas-chip: #f1f3f5;
-  --canvas-accent-ink: color-mix(in oklab, var(--accent) 85%, var(--text));
-  --canvas-island-shadow: var(--shadow-island);
-}
+  .canvas-root {
+    --canvas-paper: #ffffff;
+    --canvas-ink: #1e1e1e;
+    --canvas-muted: #666e76;
+    --canvas-line: #e3e3e8;
+    --canvas-island: #ffffff;
+    --canvas-island-hover: var(--hover);
+    --canvas-accent: var(--accent);
+    --canvas-accent-soft: var(--accent-soft);
+    --canvas-grid-line: rgba(0, 0, 0, 0.045);
+    --canvas-chip: #f1f3f5;
+    --canvas-accent-ink: color-mix(in oklab, var(--accent) 85%, var(--text));
+    --canvas-island-shadow: var(--shadow-island);
+  }
 }
 
 .canvas-root {
@@ -198,7 +189,7 @@
   border-radius: var(--radius-lg);
   background: var(--canvas-paper);
   color: var(--canvas-ink);
-  /* Clipped, never scrolled: see .canvas-surface. */
+
   overflow: clip;
   user-select: none;
   -webkit-user-select: none;
@@ -219,19 +210,15 @@
 .canvas-surface {
   position: absolute;
   inset: 0;
-  /* Clipped, never scrolled: a field focused inside a block object near the
-     edge would otherwise scroll the surface, and the objects would be drawn
-     away from where presses find them (FR-CANVAS-176). */
+
   overflow: clip;
-  /* NFR-CANVAS-003: isolate drag, pan, and zoom mutations inside the drawing
-     surface from triggering page-wide layout or paint recalculations without
-     clipping sibling canvas controls. */
+
   contain: layout style paint;
   outline: none;
   cursor: default;
-  /* A canvas in the page lets a touch scroll the page until it is in use. */
+
   touch-action: pan-y;
-  /* FR-CANVAS-073: a faint grid that scrolls and zooms with the canvas. */
+
   background-image:
     linear-gradient(to right, var(--canvas-grid-line) 1px, transparent 1px),
     linear-gradient(to bottom, var(--canvas-grid-line) 1px, transparent 1px);
@@ -244,10 +231,9 @@
   touch-action: none;
 }
 
-/* FR-SECTION-143, FR-CANVAS-224: outer block-focused canvas shows a crisp
-   detached focus outline; entering the canvas switches to a flush active
-   frame with a forced-colors outline fallback. */
-.canvas-root:not(.expanded):not([data-canvas-entered]):has(.canvas-surface:focus) {
+.canvas-root:not(.expanded):not([data-canvas-entered]):has(
+  .canvas-surface:focus
+) {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -265,7 +251,9 @@
 }
 
 @media (forced-colors: active) {
-  .canvas-root:not(.expanded):not([data-canvas-entered]):has(.canvas-surface:focus) {
+  .canvas-root:not(.expanded):not([data-canvas-entered]):has(
+    .canvas-surface:focus
+  ) {
     outline-color: Highlight;
   }
 
@@ -323,7 +311,6 @@
   box-shadow: 0 0 0 calc(1px * var(--canvas-inverse, 1)) var(--canvas-accent);
 }
 
-/* FR-CANVAS-228: SVG curve path for curved arrows. */
 .canvas-arrow-curve {
   position: absolute;
   top: 0;
@@ -333,12 +320,11 @@
 }
 
 .canvas-arrow.selected .canvas-curve-path {
-  filter: drop-shadow(0 0 calc(1.5px * var(--canvas-inverse, 1)) var(--canvas-accent));
+  filter: drop-shadow(
+    0 0 calc(1.5px * var(--canvas-inverse, 1)) var(--canvas-accent)
+  );
 }
 
-/* FR-CANVAS-154: the dots, faint dots, and ends of the selected arrow, in
-   the accent at full strength, with a ring of the sheet that sets them off
-   from the line under them. */
 .canvas-dot {
   --dot: calc(11px * var(--canvas-inverse, 1));
   position: absolute;
@@ -366,14 +352,11 @@
   inset: calc(-6px * var(--canvas-inverse, 1));
 }
 
-/* FR-CANVAS-102: the two ends of the selected arrow. */
 .canvas-dot.canvas-end {
   background: var(--canvas-accent);
   cursor: crosshair;
 }
 
-/* The one under the pointer grows and fills: it can be pressed. Only where
-   the pointer hovers: a touch screen keeps :hover on the last dot tapped. */
 @media (hover: hover) {
   .canvas-dot:hover {
     border-style: solid;
@@ -394,7 +377,6 @@
   }
 }
 
-/* A finger needs more to see and to hit. */
 @media (hover: none), (pointer: coarse) {
   .canvas-dot {
     --dot: calc(15px * var(--canvas-inverse, 1));
@@ -409,7 +391,6 @@
   }
 }
 
-/* FR-CANVAS-099: the connection points a dragged arrow end can catch on. */
 .canvas-anchor {
   --dot: calc(7px * var(--canvas-inverse, 1));
   position: absolute;
@@ -433,7 +414,6 @@
   opacity: 0.55;
 }
 
-/* FR-CANVAS-215: subtle visual cue when a dragged arrow end is over empty space. */
 .canvas-object.canvas-arrow.pending.detached {
   opacity: 0.35;
 }
@@ -465,14 +445,13 @@
   padding: 4px 6px;
   overflow: hidden;
   color: inherit;
-  font: var(--canvas-text-size, 16px) / var(--canvas-text-leading, 20px)
-    var(--sans);
+  font:
+    var(--canvas-text-size, 16px) / var(--canvas-text-leading, 20px) var(--sans);
   text-align: inherit;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-/* FR-CANVAS-217: keep multi-word text inside a diamond's diagonal edges. */
 .canvas-object[data-shape="diamond"] > .canvas-object-text,
 .canvas-object[data-shape="diamond"] > .canvas-object-value {
   box-sizing: border-box;
@@ -488,8 +467,6 @@
   min-height: 24px;
 }
 
-/* FR-CANVAS-130: a linked value drawn as its type shows it anywhere in the
-   app. It keeps the sheet's own ink instead of the object's stroke. */
 .canvas-object-value {
   position: relative;
   display: flex;
@@ -585,7 +562,6 @@
   outline-offset: calc(4px * var(--canvas-inverse, 1));
 }
 
-/* FR-CANVAS-217: distinguish a permanent group (Ctrl+G) from temporary multi-selection. */
 .canvas-group-member {
   position: absolute;
   pointer-events: none;
@@ -623,8 +599,6 @@
   pointer-events: auto;
 }
 
-/* FR-CANVAS-227: hover-proposed arrow pull dot directly on an unselected
-   shape's outline (never floating on the selection frame). */
 .canvas-connector {
   --dot: calc(10px * var(--canvas-inverse, 1));
   position: absolute;
@@ -658,7 +632,6 @@
   }
 }
 
-/* A larger target than the square that is drawn. */
 .canvas-handle::after {
   content: "";
   position: absolute;
@@ -670,36 +643,43 @@
   left: var(--offset);
   cursor: nwse-resize;
 }
+
 .canvas-handle[data-canvas-handle="n"] {
   top: var(--offset);
   left: calc(50% - var(--handle) / 2);
   cursor: ns-resize;
 }
+
 .canvas-handle[data-canvas-handle="ne"] {
   top: var(--offset);
   right: var(--offset);
   cursor: nesw-resize;
 }
+
 .canvas-handle[data-canvas-handle="e"] {
   top: calc(50% - var(--handle) / 2);
   right: var(--offset);
   cursor: ew-resize;
 }
+
 .canvas-handle[data-canvas-handle="se"] {
   right: var(--offset);
   bottom: var(--offset);
   cursor: nwse-resize;
 }
+
 .canvas-handle[data-canvas-handle="s"] {
   bottom: var(--offset);
   left: calc(50% - var(--handle) / 2);
   cursor: ns-resize;
 }
+
 .canvas-handle[data-canvas-handle="sw"] {
   bottom: var(--offset);
   left: var(--offset);
   cursor: nesw-resize;
 }
+
 .canvas-handle[data-canvas-handle="w"] {
   top: calc(50% - var(--handle) / 2);
   left: var(--offset);
@@ -732,8 +712,6 @@
   max-width: none;
 }
 
-/* FR-CANVAS-063: what another person has selected, in their colour; a second
-   person's outline is a ring outside the first. */
 .canvas-remote-selection {
   --gap: calc((4px + var(--ring, 0) * 4px) * var(--canvas-inverse, 1));
   position: absolute;
@@ -756,8 +734,6 @@
   transform-origin: 0 100%;
 }
 
-/* FR-CANVAS-065: a frame and a label in the colour of the person followed;
-   the view glides between the positions their view reports. */
 .canvas-root.following::after {
   content: "";
   position: absolute;
@@ -786,7 +762,6 @@
   pointer-events: none;
 }
 
-/* FR-CANVAS-215: brief non-blocking status pill when an arrow cannot attach. */
 .canvas-feedback {
   position: absolute;
   bottom: 14px;
@@ -804,7 +779,6 @@
   pointer-events: none;
 }
 
-/* FR-CANVAS-075: the page's avatars, beside the full-screen control. */
 .canvas-presence {
   position: absolute;
   top: 10px;
@@ -830,7 +804,6 @@
   white-space: nowrap;
 }
 
-/* FR-PRESENCE-018: the person's picture, or their initial, before the name. */
 .canvas-pointer-avatar {
   display: grid;
   place-items: center;
@@ -866,7 +839,6 @@
   box-shadow: var(--canvas-island-shadow);
 }
 
-/* FR-CANVAS-216: detect horizontal toolbar overflow for the edge fade cue. */
 @property --canvas-bar-overflow {
   syntax: "<integer>";
   inherits: false;
@@ -880,9 +852,6 @@
   }
 }
 
-/* FR-CANVAS-255: center in layout without a persistent CSS transform so
-   CSS-anchored popovers (`Insert`, `Next object`) anchor to the toolbar's
-   true visual coordinates instead of an untransformed layout box. */
 .canvas-toolbar {
   top: 10px;
   inset-inline: 0;
@@ -1065,9 +1034,6 @@
   cursor: pointer;
 }
 
-/* FR-CANVAS-248: Object properties popup escapes .canvas-root (overflow: hidden)
-   so it paints above Zoom/Undo controls and grows cleanly outside the canvas
-   when viewport space allows, while staying below the sticky topbar when inline. */
 .canvas-panel.floating {
   position: fixed;
   inset: auto;
@@ -1096,7 +1062,6 @@
   outline-offset: -2px;
 }
 
-/* FR-CANVAS-101: what can be done with the selection. */
 .floating-menu.canvas-menu {
   display: flex;
   flex-direction: column;
@@ -1135,7 +1100,6 @@
   background: var(--border);
 }
 
-/* FR-CANVAS-173, FR-ASSISTIVE-023: Insert menu hosted on FloatingMenu. */
 .floating-menu.canvas-insert-menu {
   width: 190px;
   min-width: 190px;
@@ -1164,24 +1128,11 @@
   }
 }
 
-/* FR-CANVAS-175: a block object is a frame drawn as the page's own blocks
-   are: the page surface, a hairline border, and a quiet top bar holding a
-   grip, its kind, and its title, with the content below it filling the
-   frame to its border. The border is the frame's own, so nothing the
-   content draws (a sticky table header) can cover it. A stroke ink other
-   than Ink colours the border; a background ink tints the bar.
-   FR-CANVAS-200: the frame inside the object's box is laid out at the box
-   divided by the object's scale and enlarged by it from its top left
-   corner, so its bar, border, and content keep their layout at any scale.
-   The frame always has its transform, so a scale of 1 stacks as any other. */
 .canvas-object.canvas-block-object {
   box-sizing: border-box;
-  /* Clipped, never scrolled, so the bar stays at the top whatever the
-     content focuses. */
+
   overflow: clip;
-  /* The content's own layers (a sticky table header, a column resizer, an
-     open chip editor) stay inside the object, beneath the objects stacked
-     above it; the selection and its handles are drawn after every object. */
+
   isolation: isolate;
   border-radius: calc(8px * var(--block-scale, 1));
   background: var(--page);
@@ -1229,7 +1180,7 @@
   background: var(--block-fill, transparent);
   color: var(--muted);
   font: 500 12px / 1 var(--sans);
-  /* The bar is the handle the object is dragged by (FR-CANVAS-176). */
+
   cursor: grab;
   touch-action: none;
   user-select: none;
@@ -1237,7 +1188,6 @@
   pointer-events: auto;
 }
 
-/* FR-CANVAS-217: full-contrast title ink over pastel tinted top bars (>= 4.5:1). */
 .canvas-block-object.tinted .canvas-block-bar {
   color: var(--text);
 }
@@ -1324,17 +1274,13 @@
   flex: 1;
   min-height: 0;
   overflow: clip;
-  /* The content takes its own presses, scrolls, and selections. */
+
   pointer-events: auto;
   cursor: auto;
   user-select: text;
   -webkit-user-select: text;
 }
 
-/* The fields inside a block object look as the page's own fields do; the
-   canvas has no page around them to give them their font, colours, and the
-   colours of a select's options (FR-CANVAS-175). Without specificity, they
-   only replace the browser's defaults; every rule of the fields' own wins. */
 :where(.canvas-block-content) :where(input, select, textarea, button) {
   color: var(--text);
   font: inherit;
@@ -1345,13 +1291,11 @@
   color: var(--text);
 }
 
-/* With another tool, or Space held to pan, the canvas takes the press. */
 .canvas-surface:not([data-tool="select"]) .canvas-block-content,
 .canvas-surface.panning .canvas-block-content {
   pointer-events: none;
 }
 
-/* The property editor: a title, tabs, then one labelled row per property. */
 .canvas-panel-head {
   display: flex;
   align-items: center;
@@ -1396,8 +1340,6 @@
   font-size: var(--text-sm);
 }
 
-/* FR-CANVAS-255: elevated segmented pill with hairline border and semibold
-   weight (forced-colors outline/SelectedItem fallback below; no bottom underline). */
 .canvas-panel .canvas-tabs button[aria-selected="true"] {
   border-color: var(--canvas-line);
   background: var(--canvas-island);
@@ -1490,8 +1432,6 @@
   cursor: default;
 }
 
-/* Four 28px choices (the border's) fit beside the name on one line, also
-   when the panel shows a scroll bar. */
 .canvas-field {
   display: grid;
   flex-shrink: 0;
@@ -1501,7 +1441,6 @@
   min-height: 26px;
 }
 
-/* A set of ink swatches needs the full width: its name sits above it. */
 .canvas-field.wide {
   grid-template-columns: 1fr;
   gap: 4px;
@@ -1520,7 +1459,6 @@
   font-size: var(--text-xs);
 }
 
-/* FR-CANVAS-201: a block object's scale, and a button back to 100%. */
 .canvas-scale {
   display: flex;
   align-items: center;
@@ -1549,14 +1487,11 @@
   cursor: default;
 }
 
-/* FR-CANVAS-160: the border and corner choices are icons (`icons.ts`); the
-   text alignments are drawn here. */
 .canvas-choice span {
   width: 14px;
   height: 12px;
 }
 
-/* Three bars of text, pushed to one side or one edge. */
 .canvas-choice[data-choice^="text_align"] span {
   height: 10px;
   background:
@@ -1566,9 +1501,11 @@
     linear-gradient(currentColor, currentColor) var(--at, 0) 8px / 80% 2px
     no-repeat;
 }
+
 .canvas-choice[data-choice="text_align:center"] span {
   --at: 50%;
 }
+
 .canvas-choice[data-choice="text_align:right"] span {
   --at: 100%;
 }
@@ -1581,15 +1518,15 @@
     linear-gradient(currentColor, currentColor) 50% var(--at, 2px) / 70% 3px
     no-repeat;
 }
+
 .canvas-choice[data-choice="text_valign:middle"] span {
   --at: 50%;
 }
+
 .canvas-choice[data-choice="text_valign:bottom"] span {
   --at: calc(100% - 2px);
 }
 
-/* FR-CANVAS-208: compact spacing and pure-CSS scroll-shadow cues so users
-   can see when more controls exist below on short or mobile canvases. */
 .canvas-panel {
   top: 56px;
   left: 10px;
@@ -1603,26 +1540,16 @@
   overscroll-behavior: contain;
   background:
     linear-gradient(var(--canvas-island) 30%, transparent) top / 100% 24px
-      no-repeat local,
+    no-repeat local,
     linear-gradient(transparent, var(--canvas-island) 70%) bottom / 100% 24px
-      no-repeat local,
-    radial-gradient(
-        farthest-side at 50% 0,
-        rgba(0, 0, 0, 0.14),
-        transparent
-      )
-      top / 100% 10px no-repeat scroll,
-    radial-gradient(
-        farthest-side at 50% 100%,
-        rgba(0, 0, 0, 0.14),
-        transparent
-      )
-      bottom / 100% 10px no-repeat scroll,
+    no-repeat local,
+    radial-gradient(farthest-side at 50% 0, rgba(0, 0, 0, 0.14), transparent)
+    top / 100% 10px no-repeat scroll,
+    radial-gradient(farthest-side at 50% 100%, rgba(0, 0, 0, 0.14), transparent)
+    bottom / 100% 10px no-repeat scroll,
     var(--canvas-island);
 }
 
-/* FR-CANVAS-246: Next-object preset popup anchored directly below the active
-   toolbar button (viewport-aware CSS Anchor Positioning with JS rect fallback). */
 .canvas-panel.tool-preset-panel {
   position: fixed;
   inset: auto;
@@ -1644,11 +1571,8 @@
   .canvas-panel.tool-preset-panel {
     position-area: block-end;
     position-try-fallbacks:
-      --preset-bottom-start,
-      --preset-bottom-end,
-      flip-block,
-      --preset-top-start,
-      --preset-top-end;
+      --preset-bottom-start, --preset-bottom-end, flip-block,
+      --preset-top-start, --preset-top-end;
     position-visibility: anchors-visible;
     margin-block: 10px;
     margin-inline: 0;
@@ -1675,8 +1599,6 @@
   gap: 3px;
 }
 
-/* FR-CANVAS-146: an ink drawn as the sheet draws it; none shows the
-   checkerboard of `.color-swatch`. */
 .canvas-root .canvas-swatch {
   width: 22px;
   height: 22px;
@@ -1702,8 +1624,6 @@
   }
 }
 
-/* The colour is what a swatch says, so forced colours keep it; the current
-   choice is outlined, since forced colours drop the ring's box-shadow. */
 @media (forced-colors: active) {
   .canvas-root .canvas-swatch {
     forced-color-adjust: none;
@@ -1767,8 +1687,6 @@
   background: var(--canvas-accent-soft) !important;
 }
 
-/* A bar as thick as the stroke width it chooses. Only the width buttons: on
-   a choice a filled bar would paint over the picture of the choice. */
 .canvas-width span {
   display: block;
   width: 14px;
@@ -1811,7 +1729,6 @@
   white-space: nowrap;
 }
 
-/* FR-CANVAS-217: keep `· Property` visible while long page titles truncate. */
 .canvas-data-value.split {
   display: flex;
   white-space: nowrap;
@@ -1842,10 +1759,6 @@
   border-radius: 5px;
 }
 
-/* FR-CANVAS-233, FR-CANVAS-249, FR-CANVAS-250: shared Undo/Redo stacked
-   directly above the unified Flow-matched Zoom + Fit controls island at
-   bottom-left; Undo/Redo and Fit reveal on focus/entered/expanded while Zoom
-   remains visible. */
 .canvas-bottom-controls {
   position: absolute;
   bottom: 14px;
@@ -2050,77 +1963,76 @@
 }
 
 @layer tokens {
-@media (prefers-color-scheme: dark) {
-  .canvas-root {
-    --canvas-paper: #121212;
-    --canvas-ink: #e3e3e8;
-    --canvas-muted: #9a9aa3;
-    --canvas-line: #3a3a42;
-    --canvas-island: #232329;
-    --canvas-island-hover: var(--hover);
-    --canvas-accent: var(--accent);
-    --canvas-accent-soft: var(--accent-soft);
-    --canvas-accent-ink: var(--accent);
-    --canvas-grid-line: rgba(255, 255, 255, 0.05);
-    --canvas-chip: #2e2e36;
-    --canvas-island-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
+  @media (prefers-color-scheme: dark) {
+    .canvas-root {
+      --canvas-paper: #121212;
+      --canvas-ink: #e3e3e8;
+      --canvas-muted: #9a9aa3;
+      --canvas-line: #3a3a42;
+      --canvas-island: #232329;
+      --canvas-island-hover: var(--hover);
+      --canvas-accent: var(--accent);
+      --canvas-accent-soft: var(--accent-soft);
+      --canvas-accent-ink: var(--accent);
+      --canvas-grid-line: rgba(255, 255, 255, 0.05);
+      --canvas-chip: #2e2e36;
+      --canvas-island-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
+    }
   }
-}
 
-:root:has(> head > meta[name="color-scheme"][content="dark"]) .canvas-root {
-  --canvas-island-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
-}
-
-:root:has(> head > meta[name="color-scheme"][content="light"]) .canvas-root {
-  --canvas-island-shadow: 0 1px 5px rgba(0, 0, 0, 0.12);
-}
-
-@supports (color: light-dark(white, black)) {
-  .canvas-root {
-    --canvas-paper: light-dark(#ffffff, #121212);
-    --canvas-ink: light-dark(#1e1e1e, #e3e3e8);
-    --canvas-muted: light-dark(#666e76, #9a9aa3);
-    --canvas-line: light-dark(#e3e3e8, #3a3a42);
-    --canvas-island: light-dark(#ffffff, #232329);
-    --canvas-accent-ink: light-dark(
-      color-mix(in oklab, var(--accent) 85%, var(--text)),
-      var(--accent)
-    );
-    --canvas-grid-line: light-dark(
-      rgba(0, 0, 0, 0.045),
-      rgba(255, 255, 255, 0.05)
-    );
-    --canvas-chip: light-dark(#f1f3f5, #2e2e36);
-  }
-}
-
-@supports not (color: light-dark(white, black)) {
   :root:has(> head > meta[name="color-scheme"][content="dark"]) .canvas-root {
-    --canvas-paper: #121212;
-    --canvas-ink: #e3e3e8;
-    --canvas-muted: #9a9aa3;
-    --canvas-line: #3a3a42;
-    --canvas-island: #232329;
-    --canvas-accent-ink: var(--accent);
-    --canvas-grid-line: rgba(255, 255, 255, 0.05);
-    --canvas-chip: #2e2e36;
+    --canvas-island-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
   }
 
   :root:has(> head > meta[name="color-scheme"][content="light"]) .canvas-root {
-    --canvas-paper: #ffffff;
-    --canvas-ink: #1e1e1e;
-    --canvas-muted: #666e76;
-    --canvas-line: #e3e3e8;
-    --canvas-island: #ffffff;
-    --canvas-accent-ink: color-mix(in oklab, var(--accent) 85%, var(--text));
-    --canvas-grid-line: rgba(0, 0, 0, 0.045);
-    --canvas-chip: #f1f3f5;
+    --canvas-island-shadow: 0 1px 5px rgba(0, 0, 0, 0.12);
+  }
+
+  @supports (color: light-dark(white, black)) {
+    .canvas-root {
+      --canvas-paper: light-dark(#ffffff, #121212);
+      --canvas-ink: light-dark(#1e1e1e, #e3e3e8);
+      --canvas-muted: light-dark(#666e76, #9a9aa3);
+      --canvas-line: light-dark(#e3e3e8, #3a3a42);
+      --canvas-island: light-dark(#ffffff, #232329);
+      --canvas-accent-ink: light-dark(
+        color-mix(in oklab, var(--accent) 85%, var(--text)),
+        var(--accent)
+      );
+      --canvas-grid-line: light-dark(
+        rgba(0, 0, 0, 0.045),
+        rgba(255, 255, 255, 0.05)
+      );
+      --canvas-chip: light-dark(#f1f3f5, #2e2e36);
+    }
+  }
+
+  @supports not (color: light-dark(white, black)) {
+    :root:has(> head > meta[name="color-scheme"][content="dark"]) .canvas-root {
+      --canvas-paper: #121212;
+      --canvas-ink: #e3e3e8;
+      --canvas-muted: #9a9aa3;
+      --canvas-line: #3a3a42;
+      --canvas-island: #232329;
+      --canvas-accent-ink: var(--accent);
+      --canvas-grid-line: rgba(255, 255, 255, 0.05);
+      --canvas-chip: #2e2e36;
+    }
+
+    :root:has(> head > meta[name="color-scheme"][content="light"])
+      .canvas-root {
+      --canvas-paper: #ffffff;
+      --canvas-ink: #1e1e1e;
+      --canvas-muted: #666e76;
+      --canvas-line: #e3e3e8;
+      --canvas-island: #ffffff;
+      --canvas-accent-ink: color-mix(in oklab, var(--accent) 85%, var(--text));
+      --canvas-grid-line: rgba(0, 0, 0, 0.045);
+      --canvas-chip: #f1f3f5;
+    }
   }
 }
-}
 
-/* FR-CANVAS-216: keep toolbar buttons at full touch-friendly size on narrow
-   and coarse-pointer screens by scrolling horizontally clear of Expand. */
 @media (max-width: 640px), (pointer: coarse) {
   .canvas-toolbar {
     inset-inline: 10px auto;

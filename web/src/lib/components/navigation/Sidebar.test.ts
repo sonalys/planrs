@@ -14,12 +14,6 @@ import {
   toggleThemePreference,
 } from '@/lib/app/core/theme.svelte'
 
-/*
- * Requirements: the sidebar omits a standalone "New page" button (FR-SIDEBAR-087),
- * exposes user profile/session/trash/theme footer behavior, and supports keyboard
- * navigation.
- */
-
 function folder(overrides: Partial<ResolvedFolder> = {}): ResolvedFolder {
   return {
     id: 'workspace',
@@ -124,13 +118,10 @@ function props(
 }
 
 describe('Sidebar', () => {
-  // FR-SIDEBAR-087
   it('omits a standalone New page button from the sidebar', () => {
     render(Sidebar, props({ isAdmin: true }))
     expect(screen.queryByRole('button', { name: /New page/i })).toBeNull()
   })
-
-  // FR-PROFILE-004
   it('opens the signed-in user profile from the footer name', async () => {
     const openUserProfile = vi.fn()
     const base = props({ openUserProfile, displayUsername: () => 'alice' })
@@ -142,8 +133,6 @@ describe('Sidebar', () => {
       base.session?.user_id,
     )
   })
-
-  // FR-PROFILE-060, FR-PROFILE-061
   it('shows the shown name and the account picture in the footer', () => {
     const base = props({ displayUsername: () => 'Alice Liddell' })
     const { container } = render(Sidebar, {
@@ -167,8 +156,6 @@ describe('Sidebar', () => {
       container.querySelector('.sidebar-user-name')?.textContent?.trim(),
     ).toBe('Alice Liddell')
   })
-
-  // FR-PROFILE-061
   it('shows the initial of the shown name without a picture', () => {
     render(Sidebar, props({ displayUsername: () => 'Alice Liddell' }))
 
@@ -176,8 +163,6 @@ describe('Sidebar', () => {
     expect(footer.querySelector('.avatar img')).toBeNull()
     expect(footer.querySelector('.avatar')?.textContent?.trim()).toBe('A')
   })
-
-  // FR-SESSION-001
   it('offers Sign out to a signed-in member', async () => {
     const onSignOut = vi.fn()
     render(Sidebar, props({ onSignOut }))
@@ -188,14 +173,10 @@ describe('Sidebar', () => {
 
     expect(onSignOut).toHaveBeenCalledOnce()
   })
-
-  // FR-SESSION-001
   it('offers no Sign out to a visitor', () => {
     render(Sidebar, props({ session: null }))
     expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
   })
-
-  // FR-SESSION-002
   it('keeps Sign out focusable offline, says why, and ignores it', async () => {
     const onSignOut = vi.fn()
     render(Sidebar, props({ onSignOut, signOutAvailable: false }))
@@ -212,8 +193,6 @@ describe('Sidebar', () => {
 
     expect(onSignOut).not.toHaveBeenCalled()
   })
-
-  // FR-SESSION-005
   it('shows the sign-out progress and its failure', () => {
     render(
       Sidebar,
@@ -229,8 +208,6 @@ describe('Sidebar', () => {
       'Signing out failed. Try again.',
     )
   })
-
-  // FR-SIDEBAR-066
   it('shows the sync indicator as a dot in the connection colour', async () => {
     const { container, rerender } = render(Sidebar, props())
     const dot = container.querySelector('.connection-trigger .connection-dot')
@@ -240,8 +217,6 @@ describe('Sidebar', () => {
     await rerender({ connectionOnline: false, connectionLabel: 'Offline' })
     expect(dot).not.toHaveClass('online')
   })
-
-  // FR-SIDEBAR-067, FR-SIDEBAR-068
   it('shows the sync ring filled as far as the changes are sent', () => {
     const { container } = render(
       Sidebar,
@@ -252,8 +227,6 @@ describe('Sidebar', () => {
     expect(dot?.style.getPropertyValue('--sync-progress')).toBe('0.25')
     expect(dot).toHaveAttribute('aria-hidden', 'true')
   })
-
-  // FR-SIDEBAR-073
   it('names the connection and the unsent changes on the indicator', () => {
     const { container } = render(
       Sidebar,
@@ -264,8 +237,6 @@ describe('Sidebar', () => {
       'Connected. 3 changes queued to sync.',
     )
   })
-
-  // FR-SIDEBAR-063
   it('marks only the selected page as the current page', () => {
     const first = tryDocumentId('0190a000-0000-7000-8000-000000000021')
     const second = tryDocumentId('0190a000-0000-7000-8000-000000000022')
@@ -297,8 +268,6 @@ describe('Sidebar', () => {
       'aria-current',
     )
   })
-
-  // FR-SIDEBAR-083
   it('hides the trash section and restore controls for guests', () => {
     const trashedId = tryDocumentId('0190a000-0000-7000-8000-000000000023')
     if (!trashedId) throw new Error('invalid test id')
@@ -317,9 +286,7 @@ describe('Sidebar', () => {
         publicMode: true,
         trashOpen: true,
         trashDocuments: [trashedDoc],
-        trashGroups: [
-          { key: 'root', label: 'Workspace', items: [trashedDoc] },
-        ],
+        trashGroups: [{ key: 'root', label: 'Workspace', items: [trashedDoc] }],
         documentDisplayTitle: () => 'Deleted Secret',
       }),
     )
@@ -329,8 +296,6 @@ describe('Sidebar', () => {
       screen.queryByRole('button', { name: /Restore Deleted Secret/i }),
     ).toBeNull()
   })
-
-  // FR-SIDEBAR-084
   it('shows restore buttons only for trashed pages the member can write', () => {
     const writableId = tryDocumentId('0190a000-0000-7000-8000-000000000024')
     const readOnlyId = tryDocumentId('0190a000-0000-7000-8000-000000000025')
@@ -376,8 +341,6 @@ describe('Sidebar', () => {
       screen.queryByRole('button', { name: 'Restore Read-only Page' }),
     ).toBeNull()
   })
-
-  // FR-SIDEBAR-085
   it('offers a two-state appearance toggle only in the guest footer', async () => {
     localStorage.clear()
     document.head.innerHTML =
@@ -408,9 +371,7 @@ describe('Sidebar', () => {
       )
       expect(screen.getByRole('button', { name: 'Light theme' })).toBeVisible()
 
-      await userEvent.click(
-        screen.getByRole('button', { name: 'Light theme' }),
-      )
+      await userEvent.click(screen.getByRole('button', { name: 'Light theme' }))
       expect(themeState.preference).toBe('system')
       expect(localStorage.getItem(THEME_STORAGE_KEY)).toBeNull()
       unmount()
@@ -422,8 +383,6 @@ describe('Sidebar', () => {
       setThemePreference('system')
     }
   })
-
-  // FR-SIDEBAR-089
   it('renders sibling clickable emoji buttons for writable pages and admin folders with no nested buttons', async () => {
     const writablePage = tryDocumentId('0190a000-0000-7000-8000-000000000041')
     const plainPage = tryDocumentId('0190a000-0000-7000-8000-000000000042')
@@ -454,7 +413,12 @@ describe('Sidebar', () => {
       name: 'Plain folder',
     })
     const rows = [
-      { kind: 'folder' as const, id: 'projects', depth: 0, folder: projectsFolder },
+      {
+        kind: 'folder' as const,
+        id: 'projects',
+        depth: 0,
+        folder: projectsFolder,
+      },
       {
         kind: 'page' as const,
         id: writablePage,
@@ -492,12 +456,8 @@ describe('Sidebar', () => {
         handlePageClick,
       }),
     )
-
-    // No button or interactive role may be nested inside another button.
     expect(container.querySelector('button button')).toBeNull()
     expect(container.querySelector('[role="button"] button')).toBeNull()
-
-    // Admin folder with leading emoji exposes a clickable emoji trigger.
     const folderEmoji = screen.getByRole('button', {
       name: 'Change emoji for 🚀 Projects',
     })
@@ -505,13 +465,9 @@ describe('Sidebar', () => {
     await userEvent.click(folderEmoji)
     expect(openFolderIconPicker).toHaveBeenCalledOnce()
     expect(handleFolderClick).not.toHaveBeenCalled()
-
-    // Plain folder renders no emoji button.
     expect(
       screen.queryByRole('button', { name: 'Change emoji for Plain folder' }),
     ).toBeNull()
-
-    // Writable page with leading emoji exposes a clickable emoji trigger.
     const pageEmoji = screen.getByRole('button', {
       name: 'Change emoji for 🚀 Launch checklist',
     })
@@ -519,15 +475,10 @@ describe('Sidebar', () => {
     await userEvent.click(pageEmoji)
     expect(openPageIconPicker).toHaveBeenCalledOnce()
     expect(handlePageClick).not.toHaveBeenCalled()
-
-    // Plain page renders no emoji button.
     expect(
       screen.queryByRole('button', { name: 'Change emoji for Plain notes' }),
     ).toBeNull()
     unmount()
-
-    // Non-admin member: no folder emoji button, no read-only page emoji button,
-    // still clickable on writable page with leading emoji.
     const member = render(
       Sidebar,
       props({
@@ -553,8 +504,6 @@ describe('Sidebar', () => {
       }),
     ).toBeVisible()
     member.unmount()
-
-    // Guest: no emoji triggers anywhere.
     render(
       Sidebar,
       props({
@@ -572,8 +521,6 @@ describe('Sidebar', () => {
       screen.queryByRole('button', { name: /^Change emoji for/ }),
     ).toBeNull()
   })
-
-  // FR-SIDEBAR-090
   it('pre-fills new folder creation with editable "📁 " text and no separate icon element', () => {
     const { container } = render(
       Sidebar,
@@ -621,7 +568,6 @@ describe('Sidebar keyboard', () => {
     page: { id } as DocumentSummary,
     hidden,
   })
-  // Archive is collapsed, so its page is not shown.
   const rows = [
     { kind: 'folder' as const, id: 'projects', depth: 0, folder: projects },
     pageRow(alpha, 'projects'),
@@ -642,11 +588,9 @@ describe('Sidebar keyboard', () => {
     })
   }
 
-  /** Page text outside the sidebar with the caret in it. */
   function pageText(): { editor: HTMLElement; text: Text } {
     const editor = document.createElement('div')
     editor.contentEditable = 'true'
-    // jsdom does not focus a bare contenteditable element; the browser does.
     editor.tabIndex = 0
     editor.textContent = 'Some page text'
     document.body.append(editor)
@@ -677,8 +621,6 @@ describe('Sidebar keyboard', () => {
     vi.restoreAllMocks()
     document.body.replaceChildren()
   })
-
-  // FR-SIDEBAR-076
   it('moves focus to the current page with Ctrl+[ and back with it', async () => {
     mockNarrow(false)
     render(Sidebar, keyboardProps())
@@ -696,8 +638,6 @@ describe('Sidebar keyboard', () => {
     expect(document.getSelection()?.focusNode).toBe(text)
     expect(document.getSelection()?.focusOffset).toBe(5)
   })
-
-  // FR-SIDEBAR-076
   it('goes back on Escape unless Escape clears a multi-selection', async () => {
     mockNarrow(false)
     const clearSelection = vi.fn()
@@ -716,8 +656,6 @@ describe('Sidebar keyboard', () => {
     await userEvent.keyboard('{Escape}')
     expect(document.activeElement).toBe(editor)
   })
-
-  // FR-SIDEBAR-076
   it('opens and closes the drawer with Ctrl+[ on a narrow screen', async () => {
     mockNarrow(true)
     const { container } = render(Sidebar, keyboardProps())
@@ -734,8 +672,6 @@ describe('Sidebar keyboard', () => {
     await userEvent.keyboard('{Control>}[[{/Control}')
     await waitFor(() => expect(sidebar).not.toHaveClass('mobile-open'))
   })
-
-  // FR-SIDEBAR-076
   it('does nothing while the sidebar is hidden', async () => {
     mockNarrow(false)
     const { container } = render(Sidebar, keyboardProps())
@@ -747,8 +683,6 @@ describe('Sidebar keyboard', () => {
     await userEvent.keyboard('{Control>}[[{/Control}')
     expect(document.activeElement).toBe(editor)
   })
-
-  // FR-SIDEBAR-077, FR-SIDEBAR-078
   it('moves over the shown rows with the arrow keys and opens with Enter', async () => {
     mockNarrow(false)
     const handlePageClick = vi.fn()
@@ -764,7 +698,6 @@ describe('Sidebar keyboard', () => {
     expect(document.activeElement).toBe(alphaRow)
     await userEvent.keyboard('{ArrowUp}{ArrowUp}')
     expect(document.activeElement).toBe(projectsRow)
-    // The collapsed folder's page is skipped.
     await userEvent.keyboard('{End}')
     expect(document.activeElement).toBe(archiveRow)
     await userEvent.keyboard('{ArrowDown}')

@@ -1,10 +1,3 @@
-/**
- * Conversions behind the colour picker's colour area and hue slider. Colours
- * are stored as hex text (see `normalizeColor`); the picker works in HSV so the
- * area can show saturation across and brightness down for one hue.
- */
-
-/** Red, green, and blue from 0 to 255, and alpha from 0 to 1. */
 export interface Rgba {
   r: number
   g: number
@@ -12,14 +5,12 @@ export interface Rgba {
   a: number
 }
 
-/** Hue in degrees from 0 to 360, saturation and value from 0 to 1. */
 export interface Hsv {
   h: number
   s: number
   v: number
 }
 
-/** Read `#rgb`, `#rgba`, `#rrggbb`, or `#rrggbbaa`; anything else is null. */
 export function parseHexColor(text: string): Rgba | null {
   const match = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(text.trim())
   if (!match) return null
@@ -37,7 +28,6 @@ export function parseHexColor(text: string): Rgba | null {
   }
 }
 
-/** Lowercase `#rrggbb`, or `#rrggbbaa` when the colour is not opaque. */
 export function formatHexColor(color: Rgba): string {
   const hex = (value: number) =>
     Math.round(Math.min(255, Math.max(0, value)))

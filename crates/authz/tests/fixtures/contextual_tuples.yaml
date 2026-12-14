@@ -1,24 +1,4 @@
-# Contextual tuples tests across different authorization patterns.
-# Contextual tuples are temporary tuples passed with a check/list request;
-# they are evaluated alongside persistent tuples but never stored.
-#
-# These tests verify contextual tuples work for:
-#   - Direct assignment
-#   - Computed userset (implied relations)
-#   - Union
-#   - Exclusion (but not)
-#   - Intersection (and)
-#   - Wildcard access
-#   - Userset references (group#member)
-#
-# Each test includes check, listObjects, and listUsers assertions.
-
 tests:
-
-  # ---------------------------------------------------------------------------
-  # contextual_direct_assignment
-  # Contextual tuples grant direct relation access without persisting.
-  # ---------------------------------------------------------------------------
   - name: contextual_direct_assignment
     stages:
       - model: |
@@ -119,11 +99,6 @@ tests:
             expectation:
               - user:alice
               - user:bob
-
-  # ---------------------------------------------------------------------------
-  # contextual_computed_userset
-  # Contextual tuples on a base relation propagate through computed relations.
-  # ---------------------------------------------------------------------------
   - name: contextual_computed_userset
     stages:
       - model: |
@@ -206,11 +181,6 @@ tests:
             expectation:
               - user:alice
               - user:bob
-
-  # ---------------------------------------------------------------------------
-  # contextual_union
-  # Contextual tuples satisfy one arm of a union relation.
-  # ---------------------------------------------------------------------------
   - name: contextual_union
     stages:
       - model: |
@@ -275,11 +245,6 @@ tests:
             expectation:
               - user:alice
               - user:bob
-
-  # ---------------------------------------------------------------------------
-  # contextual_exclusion
-  # Contextual tuples can grant or block access via exclusion patterns.
-  # ---------------------------------------------------------------------------
   - name: contextual_exclusion
     stages:
       - model: |
@@ -361,12 +326,6 @@ tests:
             expectation:
               - user:alice
               - user:bob
-
-  # ---------------------------------------------------------------------------
-  # contextual_intersection
-  # Both arms of an intersection must be satisfied; contextual tuples can
-  # provide one or both arms.
-  # ---------------------------------------------------------------------------
   - name: contextual_intersection
     stages:
       - model: |
@@ -435,15 +394,6 @@ tests:
                 object: document:report
             expectation:
               - document:report
-        # NOTE: list_subjects with intersection + contextual tuples is a known
-        # limitation — the intersection strategy uses INTERSECT queries that
-        # each independently query authz_tuples, but the pg_temp shadow
-        # may not propagate correctly through all branches.
-
-  # ---------------------------------------------------------------------------
-  # contextual_wildcard
-  # Contextual wildcard tuples grant public access temporarily.
-  # ---------------------------------------------------------------------------
   - name: contextual_wildcard
     stages:
       - model: |
@@ -506,11 +456,6 @@ tests:
             expectation:
               - user:alice
               - user:*
-
-  # ---------------------------------------------------------------------------
-  # contextual_userset_reference
-  # Contextual tuples establish group membership for userset references.
-  # ---------------------------------------------------------------------------
   - name: contextual_userset_reference
     stages:
       - model: |
@@ -569,11 +514,6 @@ tests:
             expectation:
               - user:alice
               - user:bob
-
-  # ---------------------------------------------------------------------------
-  # contextual_mixed_operations
-  # Mix of persistent and contextual tuples with multiple operations.
-  # ---------------------------------------------------------------------------
   - name: contextual_mixed_operations
     stages:
       - model: |

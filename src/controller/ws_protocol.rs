@@ -1,7 +1,3 @@
-//! The WebSocket wire format (FR-WS, DR-0052) as connections use it:
-//! frames of the messages generated into `ws_messages.rs` from
-//! `websocket.protocol`, Yrs updates over 256 KiB in chunks, and sending.
-
 use super::error::HandlerError;
 use super::ws_codec::{Reader, Writer};
 use super::ws_messages::{self, Scope};
@@ -22,15 +18,10 @@ pub(super) const WS_CHUNK_SIZE: usize = 256 * 1024;
 pub(super) const WS_CHUNK_HEADER_SIZE: usize = 40;
 
 const MAX_WS_UPDATE_SIZE: usize = 256 * 1024 * 1024;
-// FR-COLLAB-022: every state a document may have can be sent.
 const _: () = assert!(MAX_WS_UPDATE_SIZE >= crate::ports::repository::MAX_DOCUMENT_STATE_BYTES);
 
 pub(super) const WS_CHUNK_MAGIC: &[u8; 8] = b"YRSCHNK1";
-
-/// Tag, document id, and length of an `update` message.
 const UPDATE_MESSAGE_HEAD: usize = 1 + 16 + 4;
-
-/// The largest frame the server reads: one message carrying a full chunk.
 pub(super) const MAX_CLIENT_FRAME: usize =
     UPDATE_MESSAGE_HEAD + WS_CHUNK_HEADER_SIZE + WS_CHUNK_SIZE;
 
@@ -51,8 +42,6 @@ impl WsClientMessage {
     pub(super) fn is_awareness(&self) -> bool {
         matches!(self, Self::Awareness { .. } | Self::AwarenessRequest { .. })
     }
-
-    /// Low-cardinality span label for this client message (`NFR-OBS-005`).
     pub(super) const fn kind_name(&self) -> &'static str {
         match self {
             Self::Update { .. } => "update",
@@ -100,8 +89,6 @@ pub(super) fn section_event(
         value: change.value,
     }
 }
-
-/// Builds one frame of messages to the browser (FR-WS-004).
 pub(super) struct FrameWriter {
     writer: Writer,
 }
@@ -138,9 +125,6 @@ impl FrameWriter {
         self.writer.reserve(UPDATE_MESSAGE_HEAD + update.len());
         ws_messages::write_awareness(&mut self.writer, &document_id, update)
     }
-
-    /// A `section_event` from borrowed parts, so a relay need not copy the
-    /// value.
     pub(super) fn section_event(
         &mut self,
         document_id: DocumentId,
@@ -157,8 +141,6 @@ impl FrameWriter {
             value,
         )
     }
-
-    /// One chunk of a transfer, as an `update` message (FR-WS-007).
     fn chunk(
         &mut self,
         document_id: DocumentId,
@@ -178,11 +160,6 @@ impl FrameWriter {
         self.update(document_id, &payload)
     }
 }
-
-/// The frames that carry `update` after the messages already in `head`: the
-/// whole update in `head`'s frame when it fits in one chunk; otherwise its
-/// first chunk there and every later chunk in a frame of its own
-/// (FR-WS-007, FR-WS-008, FR-WS-009).
 pub(super) fn frames_with_update(
     mut head: FrameWriter,
     document_id: DocumentId,
@@ -217,17 +194,9 @@ pub(super) fn frames_with_update(
     }
     Ok(frames)
 }
-
-/// Packs answers, each a frame or a chunked transfer's frames, into shared
-/// frames in order (FR-WS-015). A frame is its messages one after the other,
-/// so two frames joined are one frame with the messages of both. An answer
-/// of one frame joins the current frame unless that would take it past one
-/// chunk; an answer of several frames, a chunked state, keeps them
-/// (FR-WS-007).
 #[derive(Default)]
 pub(super) struct FramePacker {
     frames: Vec<Bytes>,
-    /// The answers of the frame being filled.
     parts: Vec<Bytes>,
     len: usize,
 }
@@ -272,16 +241,11 @@ impl FramePacker {
         self.frames
     }
 }
-
-/// The frame of one awareness update, the same for every subscriber.
 pub(super) fn awareness_frame(document_id: DocumentId, update: &[u8]) -> Result<Bytes, String> {
     let mut writer = FrameWriter::new();
     writer.awareness(document_id, update)?;
     Ok(writer.finish())
 }
-
-/// Reads the messages of a frame from the browser in order. Stops after the
-/// first message it cannot read (FR-WS-005).
 pub(super) struct ClientMessages {
     frame: Bytes,
     at: usize,
@@ -292,7 +256,6 @@ pub(super) fn client_messages(frame: Bytes) -> ClientMessages {
 }
 
 impl Iterator for ClientMessages {
-    /// The message and the bytes it took.
     type Item = Result<(WsClientMessage, usize), String>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -310,40 +273,25 @@ impl Iterator for ClientMessages {
         Some(message.map(|message| (message, self.at - start)))
     }
 }
-
-/// Why the server did not store a binary update, as the client is told in
-/// `update_rejected` (FR-COLLAB-018).
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct UpdateRefusal {
     pub(super) message: String,
-    /// False only when the server will never store the update as sent.
     pub(super) retry: bool,
 }
 
 impl UpdateRefusal {
-    /// A refusal of the update itself: sending it again cannot succeed.
     pub(super) fn of_update(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             retry: false,
         }
     }
-
-    /// A refusal that says nothing about the update: it may be stored when
-    /// sent again.
     pub(super) fn for_now(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             retry: true,
         }
     }
-
-    /// A failed access check or store. An error the caller caused (the
-    /// document is gone or in the trash, the update cannot be applied) is
-    /// final; any other is logged, shown as a generic message, and may be
-    /// retried. An update that depends on changes the server does not have
-    /// is the caller's, so it is not logged, but it may be stored once they
-    /// arrive (FR-COLLAB-021).
     pub(super) fn from_error(error: HandlerError) -> Self {
         let retry = matches!(
             &error,
@@ -364,11 +312,6 @@ impl UpdateRefusal {
         ))
     }
 }
-
-/// True when the client sends no further chunk of this update after this
-/// one: an unchunked update, the last chunk of a transfer, or a chunk whose
-/// header announces no later chunk. A refused update is answered on this
-/// message, so a chunked transfer gets one answer, not one per chunk.
 pub(super) fn ends_update(payload: &[u8]) -> bool {
     let Some(chunk) = payload.strip_prefix(WS_CHUNK_MAGIC.as_slice()) else {
         return true;
@@ -381,11 +324,6 @@ pub(super) fn ends_update(payload: &[u8]) -> bool {
 pub(super) struct UpdateAssembler {
     pending: Option<PendingUpdate>,
 }
-
-/// The bytes one connection may hold of chunked transfers in progress, over
-/// all its documents: one transfer at the size limit. Chunks are collected
-/// whether or not the update will be stored, so that its answer can name it
-/// (FR-COLLAB-018); this keeps a connection from holding more than that.
 pub(super) const MAX_WS_BUFFERED: usize = MAX_WS_UPDATE_SIZE;
 
 struct PendingUpdate {
@@ -397,17 +335,11 @@ struct PendingUpdate {
 }
 
 impl UpdateAssembler {
-    /// The bytes of the transfer in progress, if any.
     pub(super) fn buffered(&self) -> usize {
         self.pending
             .as_ref()
             .map_or(0, |pending| pending.bytes.len())
     }
-
-    /// Adds an `update` message's payload. `Ok(None)` while a chunked
-    /// transfer awaits more chunks. An error ends the transfer; it is final
-    /// only when the update is over the size limit, since every other break
-    /// says nothing about the update itself.
     pub(super) fn push(&mut self, payload: &[u8]) -> Result<Option<Vec<u8>>, UpdateRefusal> {
         let result = self.push_chunk(payload);
         if result.is_err() {
@@ -434,8 +366,6 @@ impl UpdateAssembler {
             chunk_count,
             total_len,
         } = header;
-        // Checked before the rest of the header, so every chunk of an
-        // oversized transfer, the last one included, reports the limit.
         let total_len = usize::try_from(total_len)
             .ok()
             .filter(|total_len| *total_len <= MAX_WS_UPDATE_SIZE)
@@ -455,9 +385,6 @@ impl UpdateAssembler {
         if payload.len() != expected_len {
             return Err(UpdateRefusal::for_now("Invalid Yrs chunk size"));
         }
-
-        // The transfer is taken out while this chunk is added and put back
-        // only if more chunks follow, so an error leaves no partial transfer.
         let mut pending = if let Some(pending) = self.pending.take() {
             pending
         } else {
@@ -466,9 +393,6 @@ impl UpdateAssembler {
                     "Yrs transfer did not start with the first chunk",
                 ));
             }
-            // The buffer grows with the chunks that arrive. Reserving the
-            // announced length here would let a first chunk claim the whole
-            // transfer limit without sending it.
             PendingUpdate {
                 id,
                 next_chunk: 0,
@@ -497,13 +421,6 @@ impl UpdateAssembler {
         Ok(Some(pending.bytes))
     }
 }
-
-/// Adds an `update` message's payload to its document's transfer on one
-/// connection (FR-COLLAB-018). `Ok(None)` while a chunked transfer awaits
-/// more chunks. A document has an entry only while a chunked transfer of it
-/// is in progress, so messages naming any number of documents leave nothing
-/// behind; and the bytes held of transfers in progress stay within
-/// `MAX_WS_BUFFERED`.
 pub(super) fn assemble_update(
     assemblers: &mut HashMap<DocumentId, UpdateAssembler>,
     document_id: DocumentId,
@@ -523,9 +440,6 @@ pub(super) fn assemble_update(
     }
     result
 }
-
-/// The fields of a chunk between the magic and the payload: transfer id,
-/// chunk index, chunk count, and total length, big-endian.
 struct ChunkHeader {
     id: DocumentId,
     index: u32,
@@ -534,8 +448,6 @@ struct ChunkHeader {
 }
 
 impl ChunkHeader {
-    /// Splits the bytes after the magic into the header and the payload.
-    /// `None` when they are too short to hold a header.
     fn split(chunk: &[u8]) -> Option<(Self, &[u8])> {
         let (id, rest) = chunk.split_first_chunk::<16>()?;
         let (index, rest) = rest.split_first_chunk::<4>()?;
@@ -552,16 +464,12 @@ impl ChunkHeader {
         ))
     }
 }
-
-/// Sends one frame.
 pub(super) async fn send_frame(socket: &mut WebSocket, frame: Bytes) -> Result<(), String> {
     socket
         .send(Message::Binary(frame))
         .await
         .map_err(|error| error.to_string())
 }
-
-/// Sends frames in order and flushes once, after the last.
 pub(super) async fn send_frames(
     socket: &mut WebSocket,
     frames: impl IntoIterator<Item = Bytes>,
@@ -619,13 +527,9 @@ pub(super) async fn send_update_rejected(
 
 #[cfg(test)]
 pub(super) mod testing {
-    //! The browser's side of the codec, for tests that speak to the server
-    //! as the browser does.
 
     use super::{Reader, Writer, WsClientMessage, WsServerMessage};
     use bytes::Bytes;
-
-    /// Every message of a frame from the server.
     pub(in crate::controller) fn decode_server_frame(
         frame: &Bytes,
     ) -> Result<Vec<WsServerMessage>, String> {
@@ -636,8 +540,6 @@ pub(super) mod testing {
         }
         Ok(messages)
     }
-
-    /// One browser message in a frame of its own.
     pub(in crate::controller) fn client_frame(message: &WsClientMessage) -> Bytes {
         let mut writer = Writer::new();
         message.write(&mut writer).unwrap();
@@ -832,9 +734,6 @@ mod tests {
             ),
         ]
     }
-
-    /// Browser messages in their serde shape, as the browser's code builds
-    /// them, with bytes in base64.
     fn client_vectors() -> Vec<(&'static str, Value)> {
         vec![
             (
@@ -847,7 +746,6 @@ mod tests {
             ),
             (
                 "subscribe_stream",
-                // With the state vector of client 5 up to clock 3.
                 json!({ "type": "subscribe", "document_id": DOCUMENT, "mode": { "kind": "stream" }, "state_vector": "AQUD" }),
             ),
             (
@@ -890,7 +788,6 @@ mod tests {
                     writer.message(message).unwrap();
                 }
                 let frame = writer.finish();
-                // The tests' decoder reads back what was written.
                 assert_eq!(decode_server_frame(&frame).unwrap(), messages, "{name}");
                 json!({ "name": name, "hex": hex(&frame), "messages": messages })
             })
@@ -900,7 +797,6 @@ mod tests {
             .map(|(name, json)| {
                 let message: WsClientMessage = serde_json::from_value(json.clone()).unwrap();
                 let frame = client_frame(&message);
-                // The server reads back what the browser wrote.
                 let read = client_messages(frame.clone())
                     .map(|message| message.unwrap().0)
                     .collect::<Vec<_>>();
@@ -910,8 +806,6 @@ mod tests {
             .collect::<Vec<_>>();
         json!({ "version": WIRE_VERSION, "server": server, "client": client })
     }
-
-    // FR-WS-004, FR-WS-006, NFR-WS-001
     #[test]
     fn wire_vectors_match_the_shared_file() {
         let path =
@@ -938,14 +832,10 @@ mod tests {
             path.display()
         );
     }
-
-    // FR-WS-005
     #[test]
     fn a_frame_is_read_until_its_first_unreadable_message() {
         let document_id = document();
         let request = client_frame(&WsClientMessage::AwarenessRequest { document_id });
-        // A message with an unknown tag between two readable ones: the one
-        // after it is not read.
         let mut frame = request.to_vec();
         frame.push(99);
         frame.extend_from_slice(document_id.as_bytes());
@@ -957,9 +847,6 @@ mod tests {
             Ok((WsClientMessage::AwarenessRequest { .. }, 17))
         ));
         assert!(read[1].is_err());
-
-        // An update that announces more bytes than the frame holds, a
-        // reserved tag, and a message cut short.
         let mut overrun = vec![1];
         overrun.extend_from_slice(document_id.as_bytes());
         overrun.extend_from_slice(&10u32.to_le_bytes());
@@ -971,8 +858,6 @@ mod tests {
             assert!(matches!(read.as_slice(), [Err(_)]), "{read:?}");
         }
     }
-
-    // FR-WS-007, FR-WS-008
     #[test]
     fn an_update_over_one_chunk_starts_in_the_head_frame() {
         let document_id = document();
@@ -1005,10 +890,6 @@ mod tests {
             }]
         );
     }
-
-    // FR-WS-015, FR-WS-007: answers share a frame up to one chunk; an
-    // answer past it has a frame of its own, and a chunked state keeps its
-    // frames.
     #[test]
     fn answers_share_frames_up_to_a_chunk_and_chunked_states_keep_theirs() {
         let document_id = document();

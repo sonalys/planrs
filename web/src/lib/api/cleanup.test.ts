@@ -29,20 +29,10 @@ import {
 } from './workspaceQueue'
 import type { AccessGrant, AccessRelation } from '@/lib/models/types'
 
-/*
- * Requirements: the web client prunes cached document state, relation caches,
- * title/access/property caches, and profile entries for documents that no
- * longer exist in either the active or trashed lists. Deleted users lose their
- * profile caches and relations while valid folder data and pending mutations
- * survive. Offline rotation and page-policy mirrors are rewritten to match the
- * pruned set.
- */
-
 const WORKSPACE = WORKSPACE_FOLDER_KEY
 const PROJECTS = folderKey(`${WORKSPACE}/0190a000-0000-7000-8000-000000000002`)
 
 function waitForStateFlush(): Promise<void> {
-  // publishState coalesces IndexedDB writes behind a 600ms timer.
   return new Promise((resolve) => setTimeout(resolve, 700))
 }
 
@@ -70,7 +60,6 @@ describe('pruneWorkspaceCaches', () => {
     const staleId = documentId('0190a000-0000-7000-8000-000000000402')
     const { update } = await indexStateWithFolder('Projects', 'Programs')
     await cacheLocalUpdate(keepId, newUpdateKey(), update)
-    // The server acknowledged the stale document's edit.
     const staleKey = newUpdateKey()
     await cacheLocalUpdate(staleId, staleKey, update)
     await removePendingUpdates(staleId, [staleKey])
@@ -88,8 +77,6 @@ describe('pruneWorkspaceCaches', () => {
     expect(cached).toContain(keepId)
     expect(cached).not.toContain(staleId)
   })
-
-  // FR-SESSION-011
   it('keeps a document whose edits still have to reach the server', async () => {
     const pendingId = documentId('0190a000-0000-7000-8000-000000000403')
     const { update } = await indexStateWithFolder('Projects', 'Programs')
@@ -163,9 +150,6 @@ describe('pruneWorkspaceCaches', () => {
     cacheObjectRelations('document', staleId, [
       relation(activeUser, 'document', staleId),
     ])
-    // FR-ACCESS-016: the member's role in the workspace is a relation to
-    // neither a page nor a folder; it stays, or an administrator is no
-    // administrator after the next reload.
     const workspaceRole = {
       subject_id: activeUser,
       object_type: 'system',
@@ -406,8 +390,6 @@ describe('offline policy cleanup', () => {
     expect(readJson('offlineRecent', null)).toEqual([])
     expect(readOfflineDocumentIds()).toEqual([])
   })
-
-  // FR-REL-046, FR-REL-048, FR-REL-051: cleanup delegates stale doc and deleted-user pruning to WorkspaceCore.
   it('prunes WorkspaceCore caches on pruneWorkspaceCaches and forgetUserLocalData', async () => {
     const pruneSpy = vi
       .spyOn(workspaceCore, 'workspaceCorePruneCaches')

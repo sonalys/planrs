@@ -10,15 +10,9 @@ import {
 
 const POINTED = '0190a000-0000-7000-8000-000000000d01'
 
-/*
- * Requirements: a pasted checklist selection recreates one entry after the
- * receiving row, and undoing that paste removes only the entries it created.
- */
-
 const entry = (id: string) => ({ $ref: id })
 
 describe('checklist paste order', () => {
-  // FR-CHECK-011
   it('inserts copied entries directly after the receiving entry', () => {
     const current = [entry('a'), entry('b'), entry('c')]
     expect(
@@ -50,8 +44,6 @@ describe('checklist paste order', () => {
       entry('x'),
     ])
   })
-
-  // FR-CHECK-011
   it('removes only the entries the paste created', () => {
     const current = [entry('a'), entry('x'), entry('b')]
     expect(removeChecklistEntries(current, new Set(['x']))).toEqual([
@@ -66,19 +58,14 @@ describe('replayChecklistMove', () => {
     $ref: string,
     indent?: number,
   ): { $ref: string; indent?: number } => (indent ? { $ref, indent } : { $ref })
-
-  // FR-SECTION-053
   it('moves only the given entries back, keeping entries added meanwhile', () => {
     const before = [entry('a'), entry('b'), entry('c')]
-    // The writer moved c to the top; someone else then added x and removed b.
     const current = [entry('c'), entry('a'), entry('x')]
 
     expect(
       replayChecklistMove(current, before, new Set(['c'])).map((e) => e.$ref),
     ).toEqual(['a', 'c', 'x'])
   })
-
-  // FR-SECTION-053
   it('moves a row together with its indented descendants', () => {
     const order = [entry('a'), entry('b'), entry('b1', 1), entry('c')]
     const current = [entry('b'), entry('b1', 1), entry('a'), entry('c')]
@@ -100,7 +87,6 @@ describe('replayChecklistMove', () => {
 })
 
 describe('checklist clipboard entries', () => {
-  // FR-CHECK-040
   it('keeps the checked state of a copied entry', () => {
     const raw = serializeChecklistClipboard([
       { html: '<p>Done</p>', text: 'Done', done: true },
@@ -112,8 +98,6 @@ describe('checklist clipboard entries', () => {
       false,
     ])
   })
-
-  // FR-CHECK-092, FR-CHECK-040
   it('drops the page an entry copied before FR-CHECK-091 named', () => {
     const raw = JSON.stringify({
       version: 1,
@@ -134,7 +118,6 @@ describe('checklist clipboard entries', () => {
 })
 
 describe('clipboardEntryBlocks', () => {
-  // FR-CHECK-043, FR-CHECK-040, FR-CHECK-092
   it('makes new entry blocks holding the copied values, one copied pointing at a page included', () => {
     let next = 0
     const copiedPointing = {
@@ -158,7 +141,12 @@ describe('clipboardEntryBlocks', () => {
     )
 
     expect(blocks).toEqual([
-      { id: 'n1', type: 'entry', checked: true, label: '<p>One <em>a</em></p>' },
+      {
+        id: 'n1',
+        type: 'entry',
+        checked: true,
+        label: '<p>One <em>a</em></p>',
+      },
       { id: 'n2', type: 'entry', checked: false, label: 'Two', indent: 2 },
       { id: 'n3', type: 'entry', checked: true, label: 'Plan', indent: 1 },
     ])

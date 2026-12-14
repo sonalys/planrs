@@ -1,7 +1,3 @@
-//! The link preview endpoint (`FR-UNFURL`, DR-0047) through the full HTTP
-//! stack, with a fake fetcher, the in-memory repositories, and a temporary
-//! blob store.
-
 use super::router::{AppState, Dependencies, app_with_state};
 use super::session::hash_session_token;
 use crate::{
@@ -42,12 +38,9 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR not really a picture";
-
-/// Answers every fetch the same, and notes the links it was asked for.
 struct FakeFetcher {
     answer: Result<FetchedPreview, LinkPreviewError>,
     links: Mutex<Vec<String>>,
-    /// Tells the test a fetch began, then waits until the test lets it end.
     gate: Option<(Arc<Notify>, Arc<Notify>)>,
 }
 
@@ -76,8 +69,6 @@ impl LinkPreviewFetcher for FakeFetcher {
         self.answer.clone()
     }
 }
-
-/// A store whose writes all fail.
 struct FailingBatchWriter;
 
 #[async_trait::async_trait]
@@ -93,8 +84,6 @@ impl DocumentBatchWriter for FailingBatchWriter {
         }))
     }
 }
-
-/// The preview of `https://example.com/path`, with `image` as its image.
 fn preview(image: Option<&'static [u8]>, description: Option<&str>) -> FetchedPreview {
     FetchedPreview {
         metadata: PageMetadata {
@@ -202,8 +191,6 @@ impl Workspace {
             .await
             .unwrap();
     }
-
-    /// A page `owner` writes.
     async fn page(&self, owner: &Member) -> DocumentId {
         let id = self
             .state
@@ -245,10 +232,6 @@ impl Workspace {
             .await
             .unwrap()
     }
-
-    /// Calls GraphQL `Mutation.previewLink(documentId, url)` through `/api/graphql`
-    /// (`FR-GRAPHQL-063`, `FR-UNFURL-001`) and maps GraphQL status/data into a
-    /// response so every test drives the full HTTP + GraphQL stack.
     async fn preview_graphql(
         &self,
         member: Option<&Member>,
@@ -330,8 +313,6 @@ impl Workspace {
         let url = body["url"].as_str().unwrap_or("");
         self.preview_graphql(member, document, url, None).await
     }
-
-    /// Asks for `url`'s preview in `document`.
     async fn preview(&self, member: &Member, document: DocumentId, url: &str) -> Response {
         self.preview_graphql(Some(member), &document.to_string(), url, None)
             .await
@@ -364,8 +345,6 @@ async fn body_bytes(response: Response) -> Bytes {
 async fn json_body(response: Response) -> Value {
     serde_json::from_slice(&body_bytes(response).await).unwrap()
 }
-
-// FR-UNFURL-001, FR-UNFURL-005, FR-UNFURL-031
 #[tokio::test]
 async fn a_preview_answers_the_page_and_keeps_its_image_as_a_blob_of_the_document() {
     let fetcher = FakeFetcher::answering(Ok(preview(Some(PNG), Some("An example"))));
@@ -391,11 +370,7 @@ async fn a_preview_answers_the_page_and_keeps_its_image_as_a_blob_of_the_documen
             "image": { "id": id, "media_type": "image/png", "size": PNG.len() },
         })
     );
-    // The fragment is dropped before the link is fetched.
     assert_eq!(fetcher.links(), ["https://example.com/path?q=1"]);
-
-    // The thumbnail is a blob exactly as an upload for the page makes one:
-    // the member owns it and the page is its first referrer.
     let digest = crate::auth::sha256_hex(PNG);
     let blobs = workspace.blob_documents().await;
     assert_eq!(blobs.len(), 1);
@@ -422,8 +397,6 @@ async fn a_preview_answers_the_page_and_keeps_its_image_as_a_blob_of_the_documen
         Some("owner")
     );
     assert_eq!(workspace.files(), [digest]);
-
-    // Whoever reads the page reads its thumbnail.
     let download = Request::builder()
         .uri(format!("/api/blobs/{id}"))
         .header(COOKIE, format!("session={}", bob.token))
@@ -433,8 +406,6 @@ async fn a_preview_answers_the_page_and_keeps_its_image_as_a_blob_of_the_documen
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body_bytes(response).await, PNG);
 }
-
-// FR-UNFURL-001, FR-UNFURL-030
 #[tokio::test]
 async fn a_preview_without_an_image_creates_nothing() {
     let fetcher = FakeFetcher::answering(Ok(preview(None, None)));
@@ -459,8 +430,6 @@ async fn a_preview_without_an_image_creates_nothing() {
     assert!(workspace.blob_documents().await.is_empty());
     assert!(workspace.files().is_empty());
 }
-
-// FR-UNFURL-002
 #[tokio::test]
 async fn a_request_without_a_session_is_refused() {
     let fetcher = FakeFetcher::answering(Ok(preview(Some(PNG), None)));
@@ -478,8 +447,6 @@ async fn a_request_without_a_session_is_refused() {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert!(fetcher.links().is_empty());
 }
-
-// FR-UNFURL-004
 #[tokio::test]
 async fn requests_from_another_origin_are_refused() {
     let fetcher = FakeFetcher::answering(Ok(preview(None, None)));
@@ -510,8 +477,6 @@ async fn requests_from_another_origin_are_refused() {
         assert_eq!(response.status(), StatusCode::OK, "{site}");
     }
 }
-
-// FR-UNFURL-003
 #[tokio::test]
 async fn the_document_must_be_one_the_member_writes() {
     let fetcher = FakeFetcher::answering(Ok(preview(Some(PNG), None)));
@@ -541,7 +506,6 @@ async fn the_document_must_be_one_the_member_writes() {
             StatusCode::BAD_REQUEST,
         ),
         (format!("?document={shared}"), StatusCode::FORBIDDEN),
-        // A trashed document is read-only.
         (format!("?document={trashed}"), StatusCode::FORBIDDEN),
         (format!("?document={hidden}"), StatusCode::NOT_FOUND),
         (
@@ -552,7 +516,6 @@ async fn the_document_must_be_one_the_member_writes() {
         let response = workspace.ask(Some(&alice), &query, url.clone()).await;
         assert_eq!(response.status(), status, "{query}");
     }
-    // Decided before anything is fetched.
     assert!(fetcher.links().is_empty());
     assert!(workspace.blob_documents().await.is_empty());
 
@@ -561,8 +524,6 @@ async fn the_document_must_be_one_the_member_writes() {
         .await;
     assert_eq!(response.status(), StatusCode::OK);
 }
-
-// FR-UNFURL-003, FR-UNFURL-031
 #[tokio::test]
 async fn access_is_decided_again_before_the_thumbnail_is_created() {
     let started = Arc::new(Notify::new());
@@ -585,8 +546,6 @@ async fn access_is_decided_again_before_the_thumbnail_is_created() {
                 .await
         })
     };
-    // While the page is fetched, the document goes to the trash and becomes
-    // read-only.
     started.notified().await;
     workspace
         .state
@@ -601,8 +560,6 @@ async fn access_is_decided_again_before_the_thumbnail_is_created() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert!(workspace.blob_documents().await.is_empty());
 }
-
-// FR-UNFURL-005
 #[tokio::test]
 async fn bodies_that_are_not_a_previewable_link_are_refused() {
     let fetcher = FakeFetcher::answering(Ok(preview(None, None)));
@@ -653,8 +610,6 @@ async fn bodies_that_are_not_a_previewable_link_are_refused() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{url}");
     }
     assert!(fetcher.links().is_empty());
-
-    // A charset on the media type is fine.
     assert_eq!(
         workspace
             .send(graphql_request(
@@ -667,8 +622,6 @@ async fn bodies_that_are_not_a_previewable_link_are_refused() {
             .status(),
         StatusCode::OK
     );
-
-    // Legacy REST /api/link-previews is removed (DR-0111).
     let legacy = workspace
         .send(
             Request::builder()
@@ -684,8 +637,6 @@ async fn bodies_that_are_not_a_previewable_link_are_refused() {
         .await;
     assert_eq!(legacy.status(), StatusCode::NOT_FOUND);
 }
-
-// FR-UNFURL-013
 #[tokio::test]
 async fn every_failure_answers_the_same_and_creates_nothing() {
     let mut answers = Vec::new();
@@ -715,8 +666,6 @@ async fn every_failure_answers_the_same_and_creates_nothing() {
     }
     assert!(answers.windows(2).all(|pair| pair[0] == pair[1]));
 }
-
-// FR-UNFURL-032
 #[tokio::test]
 async fn a_thumbnail_whose_document_cannot_be_created_is_an_error() {
     let fetcher = FakeFetcher::answering(Ok(preview(Some(PNG), None)));
@@ -728,13 +677,10 @@ async fn a_thumbnail_whose_document_cannot_be_created_is_an_error() {
         .preview(&alice, page, "https://example.com/")
         .await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    // The message does not repeat the store's failure.
     let message = String::from_utf8(body_bytes(response).await.to_vec()).unwrap();
     assert!(!message.contains("database"), "{message}");
     assert!(workspace.blob_documents().await.is_empty());
 }
-
-// FR-UNFURL-040
 #[tokio::test]
 async fn the_endpoint_is_missing_while_previews_are_off() {
     let workspace = Workspace::new(None);

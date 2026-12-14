@@ -1,9 +1,4 @@
-//! Shortest edit script alignment (Myers' O(ND) with a bounded edit cap).
-
 use crate::cost::charge;
-
-/// How long the common start and end of two sequences are; together never
-/// longer than the shorter one.
 pub(super) fn common_ends<A, B>(
     old: &[A],
     new: &[B],
@@ -24,16 +19,10 @@ pub(super) fn common_ends<A, B>(
         .count();
     (prefix, suffix)
 }
-
-/// [`align`] over bytes, for the test that it keeps a longest common
-/// subsequence. Not an API.
 #[doc(hidden)]
 pub fn align_bytes(old: &[u8], new: &[u8], cap: usize) -> (Vec<(usize, usize)>, bool) {
     align(old, new, cap)
 }
-
-/// The pairs `(old, new)` a shortest edit script keeps, and whether the
-/// script passed `cap` edits; then only the common start and end are kept.
 pub(super) fn align<T: PartialEq>(old: &[T], new: &[T], cap: usize) -> (Vec<(usize, usize)>, bool) {
     let (prefix, suffix) = common_ends(old, new, |a, b| a == b);
     let old_middle = old.get(prefix..old.len() - suffix).unwrap_or(&[]);
@@ -49,9 +38,6 @@ pub(super) fn align<T: PartialEq>(old: &[T], new: &[T], cap: usize) -> (Vec<(usi
     pairs.extend((0..suffix).map(|index| (old_end + index, new_end + index)));
     (pairs, capped)
 }
-
-/// Myers' O(ND) shortest edit script: the matched pairs, or `None` when it
-/// needs more than `cap` edits. Memory is O(D²) for the trace.
 fn myers<T: PartialEq>(old: &[T], new: &[T], cap: usize) -> Option<Vec<(usize, usize)>> {
     let old_len = isize::try_from(old.len()).ok()?;
     let new_len = isize::try_from(new.len()).ok()?;

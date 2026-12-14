@@ -5,7 +5,9 @@ import Chip from './Chip.svelte'
 
 describe('Chip', () => {
   it('renders a bordered pill chip with semantic tone, size, role, and optional icon', () => {
-    const label = createRawSnippet(() => ({ render: () => '<span>Latest</span>' }))
+    const label = createRawSnippet(() => ({
+      render: () => '<span>Latest</span>',
+    }))
     render(Chip, {
       tone: 'good',
       size: 'md',
@@ -22,7 +24,9 @@ describe('Chip', () => {
   })
 
   it('supports compact uppercase and tabular variants', () => {
-    const label = createRawSnippet(() => ({ render: () => '<span>Admin</span>' }))
+    const label = createRawSnippet(() => ({
+      render: () => '<span>Admin</span>',
+    }))
     render(Chip, {
       tone: 'accent',
       size: 'sm',

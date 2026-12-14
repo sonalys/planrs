@@ -1,28 +1,28 @@
 <script lang="ts">
-  import type { Attachment } from 'svelte/attachments'
-  import Icon from '@/lib/components/common/Icon.svelte'
+  import type { Attachment } from "svelte/attachments";
+  import Icon from "@/lib/components/common/Icon.svelte";
 
   export interface SelectOption {
-    value: string
-    label: string
-    disabled?: boolean
+    value: string;
+    label: string;
+    disabled?: boolean;
   }
 
   interface Props {
-    value: string
-    options: SelectOption[]
-    /** Accessible label when no `<label for={id}>` names the control. */
-    ariaLabel?: string
-    /** For a `<label for>` that shows the control's name. */
-    id?: string
-    name?: string
-    required?: boolean
-    disabled?: boolean
-    dataLabel?: string
-    ariaDescribedby?: string
-    ariaInvalid?: 'true' | 'false'
-    variant?: 'default' | 'inline'
-    onchange: (value: string) => void
+    value: string;
+    options: SelectOption[];
+
+    ariaLabel?: string;
+
+    id?: string;
+    name?: string;
+    required?: boolean;
+    disabled?: boolean;
+    dataLabel?: string;
+    ariaDescribedby?: string;
+    ariaInvalid?: "true" | "false";
+    variant?: "default" | "inline";
+    onchange: (value: string) => void;
   }
 
   let {
@@ -36,35 +36,30 @@
     dataLabel,
     ariaDescribedby,
     ariaInvalid,
-    variant = 'default',
+    variant = "default",
     onchange,
-  }: Props = $props()
+  }: Props = $props();
 
   function isSelectOpen(select: HTMLSelectElement): boolean {
     try {
-      return select.matches(':open')
+      return select.matches(":open");
     } catch {
-      return false
+      return false;
     }
   }
 
-  /**
-   * FR-PROP-105: while the native select picker is open, Escape dismisses only
-   * the picker without bubbling to an enclosing property row or panel. When the
-   * picker is closed, Escape propagates normally.
-   */
   const keepOpenEscape: Attachment<HTMLSelectElement> = (node) => {
     const onKeydown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      if (!isSelectOpen(node)) return
-      event.stopPropagation()
-    }
-    node.addEventListener('keydown', onKeydown)
-    return () => node.removeEventListener('keydown', onKeydown)
-  }
+      if (event.key !== "Escape") return;
+      if (!isSelectOpen(node)) return;
+      event.stopPropagation();
+    };
+    node.addEventListener("keydown", onKeydown);
+    return () => node.removeEventListener("keydown", onKeydown);
+  };
 </script>
 
-<div class="select-control" class:disabled class:inline={variant === 'inline'}>
+<div class="select-control" class:disabled class:inline={variant === "inline"}>
   <select
     {id}
     {name}
@@ -139,8 +134,6 @@
     transform: translateY(-50%) rotate(180deg);
   }
 
-  /* Progressive branded select picker in Chromium/Safari; Firefox and older
-     browsers keep appearance: none with the native picker fallback above. */
   @supports (appearance: base-select) {
     .select-control select,
     .select-control select::picker(select) {

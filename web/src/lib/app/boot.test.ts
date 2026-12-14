@@ -2,14 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/lib/api/client'
 import { graphqlMe } from '@/lib/api/graphql'
 import { resetWorkspaceCaches } from '@/lib/api/offline'
-import {
-  subscribeConnectionStatus,
-  type SocketStatus,
-} from '@/lib/api/socket'
+import { subscribeConnectionStatus, type SocketStatus } from '@/lib/api/socket'
 import { initWasm } from '@/lib/api/wasm'
 import type { UserId } from '@/lib/models/ids'
 import type { WhoAmI } from '@/lib/models/types'
-import { rebuildAccessControl, refreshAccessRelations } from '@/lib/app/core/access.svelte'
+import {
+  rebuildAccessControl,
+  refreshAccessRelations,
+} from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
 import { connectionState } from '@/lib/app/core/connection.svelte'
 import {
@@ -17,7 +17,10 @@ import {
   replayAllowed,
 } from '@/lib/app/core/session.svelte'
 import { startApp } from './boot'
-import { loadWorkspace, resetDeviceStateForSetup } from '@/lib/app/workspace/workspaceLoad'
+import {
+  loadWorkspace,
+  resetDeviceStateForSetup,
+} from '@/lib/app/workspace/workspaceLoad'
 
 vi.mock('@/lib/api/wasm', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/wasm')>()),
@@ -29,7 +32,9 @@ vi.mock('@/lib/api/graphql', async (importOriginal) => ({
   graphqlMe: vi.fn(),
 }))
 
-const statusListeners = new Set<(status: SocketStatus, detail: string) => void>()
+const statusListeners = new Set<
+  (status: SocketStatus, detail: string) => void
+>()
 
 vi.mock('@/lib/api/socket', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/socket')>()),
@@ -65,7 +70,9 @@ vi.mock('@/lib/app/core/access.svelte', async (importOriginal) => ({
 }))
 
 vi.mock('@/lib/app/workspace/workspaceLoad', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/app/workspace/workspaceLoad')>()),
+  ...(await importOriginal<
+    typeof import('@/lib/app/workspace/workspaceLoad')
+  >()),
   loadWorkspace: vi.fn(async () => {}),
   resetDeviceStateForSetup: vi.fn(),
 }))
@@ -139,8 +146,6 @@ describe('startApp parallel boot waterfall', () => {
       expect(graphqlMe).toHaveBeenCalledOnce()
       expect(refreshAccessRelations).toHaveBeenCalledOnce()
     })
-
-    // WASM-backed workspace load and access control rebuild must wait for WASM.
     expect(loadWorkspace).not.toHaveBeenCalled()
     expect(rebuildAccessControl).not.toHaveBeenCalled()
     expect(authState.booting).toBe(true)
@@ -174,8 +179,6 @@ describe('startApp parallel boot waterfall', () => {
     expect(resetDeviceStateForSetup).toHaveBeenCalledOnce()
     expect(graphqlMe).not.toHaveBeenCalled()
   })
-
-  // FR-SESSION-018, FR-OIDC-036
   it('refreshes the session after a WebSocket reconnect so synced groups apply without reloading', async () => {
     vi.mocked(initWasm).mockResolvedValue(undefined)
     vi.spyOn(api, 'authMethods').mockResolvedValue({
@@ -195,18 +198,12 @@ describe('startApp parallel boot waterfall', () => {
     const emit = (status: SocketStatus) => {
       for (const listener of statusListeners) listener(status, '')
     }
-
-    // Initial WebSocket open does not duplicate the boot `me` check.
     emit('open')
     expect(confirmAccountAfterReconnect).not.toHaveBeenCalled()
-
-    // Server revokes the socket (e.g. OIDC group sync) and the client reconnects.
     emit('connecting')
     emit('open')
     expect(confirmAccountAfterReconnect).toHaveBeenCalledOnce()
   })
-
-  // FR-SESSION-018, FR-SESSION-020
   it('confirms an unconfirmed offline session on the first WebSocket open', async () => {
     vi.mocked(initWasm).mockResolvedValue(undefined)
     vi.spyOn(api, 'authMethods').mockResolvedValue({

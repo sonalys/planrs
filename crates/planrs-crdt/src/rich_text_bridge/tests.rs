@@ -1,6 +1,3 @@
-//! The bridge's tests (DR-0068 package 4a): what a Yrs document holding a
-//! value in the stored shape reads as, and what a write leaves in it.
-
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -18,15 +15,9 @@ use yrs::{
 };
 
 use super::{Unit, WriteError, read, write_edits, write_plain, write_tree};
-
-/// The frozen fixtures of the format, version 1.
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rich-text/v1")
 }
-
-/// A JSON value as Yrs holds it, written as the JSON spells it: an
-/// integer as an integer, any other number as a double, so a fixture's
-/// `2.0` is stored as the double it is.
 fn any_of(value: &Value) -> Any {
     match value {
         Value::Null => Any::Null,
@@ -45,11 +36,6 @@ fn any_of(value: &Value) -> Any {
         )),
     }
 }
-
-/// Writes a value's stored shape (a fixture's `.stored.json`) into a
-/// holder, as a binding would store it: each element with its attributes,
-/// each text with its runs and their formatting attributes, and an insert
-/// that is not a string as an embed.
 fn write_shape(txn: &mut TransactionMut<'_>, holder: &XmlFragmentRef, shape: &Value) {
     for (index, node) in shape.as_array().unwrap().iter().enumerate() {
         let index = u32::try_from(index).unwrap();
@@ -91,10 +77,6 @@ fn write_shape(txn: &mut TransactionMut<'_>, holder: &XmlFragmentRef, shape: &Va
         }
     }
 }
-
-/// A document holding an empty unit where `limits` (a fixture's metadata)
-/// says the value lies: the `text:body` root itself (`root`), a body's
-/// `section` (`body`), or a label's `doc` in `text:labels` (`label`).
 fn unit_in(doc: &Doc, limits: &str) -> Unit {
     let body = doc.get_or_insert_xml_fragment("text:body");
     let labels = doc.get_or_insert_xml_fragment("text:labels");
@@ -115,8 +97,6 @@ fn unit_in(doc: &Doc, limits: &str) -> Unit {
         other => panic!("no limits are named {other:?}"),
     }
 }
-
-/// A document whose unit holds the stored shape `shape`.
 fn holding(limits: &str, shape: &Value) -> (Doc, Unit) {
     let doc = Doc::new();
     let unit = unit_in(&doc, limits);
@@ -127,20 +107,13 @@ fn holding(limits: &str, shape: &Value) -> (Doc, Unit) {
 fn read_as(doc: &Doc, unit: &Unit, embeds: Embeds) -> Result<Vec<Node>, StoredError> {
     read(&doc.transact(), unit, embeds)
 }
-
-/// A tree read from its stored JSON by the crate.
 fn tree(shape: &Value) -> Vec<Node> {
     from_stored_json_str(&shape.to_string(), Embeds::Refuse).unwrap()
 }
-
-/// A tree with adjacent runs of equal marks merged, as a read gives them
-/// (a merge moves no offset).
 fn merged(mut nodes: Vec<Node>) -> Vec<Node> {
     planrs_richtext::normalize(&mut nodes);
     nodes
 }
-
-/// `levels` arrays, nested.
 fn nested_any(levels: usize) -> Any {
     let mut value = Any::Null;
     for _ in 0..levels {
@@ -156,8 +129,6 @@ fn nested_json(levels: usize) -> Value {
     }
     value
 }
-
-/// Runs `test` on a thread with a stack of `bytes`.
 fn on_small_stack(bytes: usize, test: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(bytes)
@@ -166,10 +137,6 @@ fn on_small_stack(bytes: usize, test: impl FnOnce() + Send + 'static) {
         .join()
         .unwrap();
 }
-
-// DR-0068 (b), package 4a: every fixture's stored shape, written into a
-// Yrs document where its metadata says the value lies, reads back as its
-// tree, strictly and tolerantly.
 #[test]
 fn every_fixture_stored_in_yrs_reads_as_its_tree() {
     let mut names: Vec<String> = fs::read_dir(fixtures())
@@ -181,8 +148,6 @@ fn every_fixture_stored_in_yrs_reads_as_its_tree() {
         .collect();
     names.sort();
     assert!(names.len() > 100, "the fixtures are found");
-    // The deepest fixtures nest past serde_json's default limit of 127
-    // levels; they are trusted, and read as written (`2.0` stays a double).
     let json = |file: String| -> Value {
         let text = fs::read_to_string(fixtures().join(file)).unwrap();
         let mut reader = serde_json::Deserializer::from_str(&text);
@@ -208,10 +173,6 @@ fn every_fixture_stored_in_yrs_reads_as_its_tree() {
         assert_eq!(read_as(&doc, &unit, Embeds::Skip), Ok(expected), "{name}");
     }
 }
-
-// DR-0068 (b): a mark's or an attribute's value nested 127 arrays deep is
-// read; one nested 128 deep is not: left out by a tolerant read, refusing
-// the tree in a strict one.
 #[test]
 fn a_value_nested_past_127_levels_is_not_read() {
     let shape = |levels: usize| {
@@ -251,11 +212,6 @@ fn a_value_nested_past_127_levels_is_not_read() {
         ))
     );
 }
-
-// DR-0068 (b), "Notes for the bridge": an embed is one position of its
-// text, so a text holding one is a misfit: a strict read refuses it, a
-// tolerant one leaves the embed out. So is a child that is neither an
-// element nor a text.
 #[test]
 fn an_embed_or_a_foreign_child_is_a_misfit() {
     let doc = Doc::new();
@@ -274,8 +230,6 @@ fn an_embed_or_a_foreign_child_is_a_misfit() {
     );
     let plain = tree(&json!([{ "element": "p", "children": [{ "text": [{ "insert": "ab" }] }] }]));
     assert_eq!(read_as(&doc, &unit, Embeds::Skip), Ok(plain.clone()));
-
-    // A plain value among the unit's children: no element, no text.
     let doc = Doc::new();
     let unit = unit_in(&doc, "root");
     {
@@ -291,8 +245,6 @@ fn an_embed_or_a_foreign_child_is_a_misfit() {
         Err(StoredError::Malformed)
     );
     assert_eq!(read_as(&doc, &unit, Embeds::Skip), Ok(plain.clone()));
-
-    // An attribute holding a shared type: no value of the stored shape.
     let doc = Doc::new();
     let unit = unit_in(&doc, "body");
     {
@@ -311,9 +263,6 @@ fn an_embed_or_a_foreign_child_is_a_misfit() {
     let result = write_plain(&mut doc.transact_mut(), &unit, "abc");
     assert_eq!(result, Err(WriteError::Misfit(StoredError::Malformed)));
 }
-
-/// Plain content of several values in one item (Yjs's `ContentAny`),
-/// which a text's delta leaves out but which takes positions.
 struct MixedAny;
 
 impl yrs::block::Prelim for MixedAny {
@@ -331,14 +280,7 @@ impl yrs::block::Prelim for MixedAny {
 
     fn integrate(self, _txn: &mut TransactionMut<'_>, _inner_ref: yrs::branch::BranchPtr) {}
 }
-
-/// Adds content to a text that holds "ab".
 type AddContent = fn(&mut TransactionMut<'_>, &yrs::XmlTextRef);
-
-// DR-0068 (b), "Notes for the bridge": a strict read takes a text only
-// when every position of it is a string's byte. An embed holding a string
-// shows in the delta as a string, and plain content the delta leaves out
-// takes positions; neither is read strictly, however their counts balance.
 #[test]
 fn a_strict_read_refuses_a_text_holding_anything_but_strings() {
     let cases: [(&str, AddContent); 3] = [
@@ -377,10 +319,6 @@ fn a_strict_read_refuses_a_text_holding_anything_but_strings() {
         );
     }
 }
-
-// DR-0068 (b): a mark whose value reads as null (Yjs's `undefined`; a
-// `null` formatting attribute is a removal) is no mark, so handing back
-// what was read never writes a removal for it.
 #[test]
 fn a_mark_whose_value_reads_as_null_is_no_mark() {
     let doc = Doc::new();
@@ -424,9 +362,6 @@ fn a_mark_whose_value_reads_as_null_is_no_mark() {
         "handing back what was read writes nothing"
     );
 }
-
-// DR-0068 (b): Yrs's numbers are doubles; a whole one of magnitude at most
-// 2^53 − 1 reads as that integer, any other as JavaScript holds it.
 #[test]
 fn numbers_read_as_javascript_holds_them() {
     let doc = Doc::new();
@@ -465,11 +400,6 @@ fn numbers_read_as_javascript_holds_them() {
     assert_eq!(h.attrs["x-nan"], Value::Null);
     assert_eq!(h.attrs["x-nested"], json!({ "n": 3 }));
 }
-
-// DR-0068 (b): no walk recurses. A tree nested 10,000 elements deep is
-// refused as too deep, and a value nested 1,000 arrays deep is not read,
-// on a thread whose stack a recursive walk would overflow; a tree exactly
-// as deep as a value may nest reads.
 #[test]
 fn a_hostile_tree_is_read_without_recursion() {
     on_small_stack(256 * 1024, || {
@@ -519,8 +449,6 @@ fn a_hostile_tree_is_read_without_recursion() {
         );
     });
 }
-
-/// Every update `doc` raises from now on.
 fn recorded(doc: &Doc) -> Arc<Mutex<Vec<Vec<u8>>>> {
     let updates = Arc::new(Mutex::new(Vec::new()));
     let sink = updates.clone();
@@ -530,9 +458,6 @@ fn recorded(doc: &Doc) -> Arc<Mutex<Vec<Vec<u8>>>> {
     .unwrap();
     updates
 }
-
-/// What `write` does in one transaction of `doc`, and the update it
-/// raised (empty when it changed nothing).
 fn written<R>(doc: &Doc, write: impl FnOnce(&mut TransactionMut<'_>) -> R) -> (R, Vec<u8>) {
     let before = doc.transact().state_vector();
     let result = write(&mut doc.transact_mut());
@@ -568,11 +493,6 @@ fn value_fixtures() -> Vec<(String, String, Vec<Node>)> {
     found.sort_by(|a, b| a.0.cmp(&b.0));
     found
 }
-
-// DR-0068 (b), (f), package 4a: a replacement tree written into a unit
-// reads back as what the format reads it as; handing back what was read
-// writes nothing; and writing the next fixture's tree over it reads as
-// that tree, every edit of the diff performed on Yrs as on the tree.
 #[test]
 fn every_value_fixture_round_trips_through_a_written_tree() {
     let fixtures = value_fixtures();
@@ -600,7 +520,6 @@ fn every_value_fixture_round_trips_through_a_written_tree() {
         apply(&mut expected, &edits).unwrap();
         let (result, _) = written(&doc, |txn| write_tree(txn, &unit, next_tree));
         if result == Err(WriteError::TooDeep) {
-            // The next value may nest deeper than this unit holds.
             continue;
         }
         assert_eq!(result, Ok(()), "{name} → {next}");
@@ -616,10 +535,6 @@ fn paragraph(text: &str) -> Value {
 fn bold() -> Value {
     json!({ "b": {} })
 }
-
-// DR-0068 (b), "Notes for the bridge": the crate's edits are performed as
-// they are on the tree; characters take exactly their marks, not their
-// neighbour's.
 #[test]
 fn edits_are_performed_as_on_the_tree() {
     let shape = json!([{
@@ -696,9 +611,6 @@ fn edits_are_performed_as_on_the_tree() {
         }]))[0]
     );
 }
-
-// DR-0068 (f), package 4a: plain text written over rich text touches only
-// the changed range: what lies outside keeps its marks and elements.
 #[test]
 fn plain_text_over_rich_text_keeps_what_it_does_not_change() {
     let shape = json!([
@@ -719,7 +631,6 @@ fn plain_text_over_rich_text_keeps_what_it_does_not_change() {
     let read = read_as(&doc, &unit, Embeds::Refuse).unwrap();
     assert_eq!(merged(read.clone()), merged(expected));
     assert_eq!(plain_text(&read), new);
-    // The bold word and the mention are kept as they were.
     let Node::Element(first) = &read[0] else {
         panic!("a paragraph");
     };
@@ -738,8 +649,6 @@ fn plain_text_over_rich_text_keeps_what_it_does_not_change() {
             .any(|run| run.text == "world" && run.marks.contains_key("b"))
     );
 }
-
-/// A unit holding `count` paragraphs, written through the bridge.
 fn many_paragraphs(count: usize) -> (Doc, Unit, Vec<Node>) {
     let doc = Doc::new();
     let unit = unit_in(&doc, "body");
@@ -751,9 +660,6 @@ fn many_paragraphs(count: usize) -> (Doc, Unit, Vec<Node>) {
     assert_eq!(result, Ok(()));
     (doc, unit, value)
 }
-
-// DR-0068 (f): a write's update is proportional to what it changes, not to
-// the value it changes.
 #[test]
 fn an_update_is_proportional_to_the_change() {
     let (doc, unit, value) = many_paragraphs(400);
@@ -789,9 +695,6 @@ fn an_update_is_proportional_to_the_change() {
     );
     assert_eq!(read_as(&doc, &unit, Embeds::Refuse), Ok(formatted));
 }
-
-// DR-0068 (b), "Notes for the bridge": a refused write is dropped whole:
-// nothing is written, no update is raised, and the unit reads as before.
 #[test]
 fn a_refused_write_leaves_nothing_pending() {
     let shape = json!([paragraph("one"), paragraph("two")]);
@@ -805,8 +708,6 @@ fn a_refused_write_leaves_nothing_pending() {
         assert_eq!(doc.transact().state_vector(), state, "{why:?}");
         assert_eq!(read_as(&doc, &unit, Embeds::Refuse).as_ref(), Ok(&before));
     };
-
-    // A valid edit, then one that does not fit: neither is written.
     let out_of_range = vec![
         Edit::InsertText {
             text: vec![0, 0],
@@ -822,8 +723,6 @@ fn a_refused_write_leaves_nothing_pending() {
     ];
     let result = write_edits(&mut doc.transact_mut(), &unit, &before, &out_of_range);
     refused(result, WriteError::Unfit(ApplyError::OutOfRange));
-
-    // Nodes nested deeper than a label's `doc` may hold where they land.
     let mut deep = json!({ "element": "p" });
     for _ in 0..(planrs_richtext::MAX_TYPE_DEPTH - 2) {
         deep = json!({ "element": "quote", "children": [deep] });
@@ -842,15 +741,11 @@ fn a_refused_write_leaves_nothing_pending() {
     ];
     let result = write_edits(&mut doc.transact_mut(), &unit, &before, &too_deep);
     refused(result, WriteError::TooDeep);
-    // One level less fits.
     let fits = tree(&json!([deep["children"][0]]));
     assert_eq!(
         planrs_richtext::depth(&fits),
         planrs_richtext::MAX_TYPE_DEPTH - 2
     );
-
-    // A value nested deeper than an update may carry: read when stored,
-    // never written.
     let deep_value = vec![Edit::SetAttr {
         node: vec![0],
         name: "x-attr".into(),
@@ -858,8 +753,6 @@ fn a_refused_write_leaves_nothing_pending() {
     }];
     let result = write_edits(&mut doc.transact_mut(), &unit, &before, &deep_value);
     refused(result, WriteError::TooDeep);
-
-    // Edits worked out against a tree the unit no longer reads as.
     let mut older = before.clone();
     older.pop();
     let remove_first = vec![Edit::RemoveNodes {
@@ -869,8 +762,6 @@ fn a_refused_write_leaves_nothing_pending() {
     }];
     let result = write_edits(&mut doc.transact_mut(), &unit, &older, &remove_first);
     refused(result, WriteError::Stale);
-
-    // A misfit unit: an embed in its text refuses every write.
     {
         let mut txn = doc.transact_mut();
         let Some(XmlOut::Element(p)) = unit.holder.get(&txn, 1) else {
@@ -888,9 +779,6 @@ fn a_refused_write_leaves_nothing_pending() {
     assert!(updates.lock().unwrap().is_empty());
     assert_eq!(doc.transact().state_vector(), state);
 }
-
-// DR-0068 (f): two devices' writes to one value, made at once from the
-// same state, merge: each device reads both once the updates cross.
 #[test]
 fn concurrent_writes_merge() {
     let (first, unit, value) = many_paragraphs(3);
@@ -961,11 +849,6 @@ fn concurrent_writes_merge() {
     };
     assert!(text.runs.iter().all(|run| run.marks.contains_key("i")));
 }
-
-// DR-0068 (b), package 4a: a value nested deeper than an update may carry
-// (33 to 127 levels) reads, and a write that leaves its node in place
-// keeps it as stored; only a write that would insert it again is refused,
-// with nothing written.
 #[test]
 fn a_value_an_update_cannot_carry_is_kept_but_never_reinserted() {
     let doc = Doc::new();
@@ -993,13 +876,9 @@ fn a_value_an_update_cannot_carry_is_kept_but_never_reinserted() {
     let stored = read_as(&doc, &unit, Embeds::Refuse).unwrap();
     assert_eq!(plain_text(&stored), "first line\nsecond @Ann end");
     let deep = nested_json(crate::update_skim::MAX_VALUE_DEPTH + 8);
-
-    // Handing back what was read writes nothing.
     let (result, update) = written(&doc, |txn| write_tree(txn, &unit, &stored));
     assert_eq!(result, Ok(()));
     assert!(update.is_empty());
-
-    // A change elsewhere is written, and the value stays as stored.
     let (result, update) = written(&doc, |txn| {
         write_plain(txn, &unit, "first line, edited\nsecond @Ann end")
     });
@@ -1013,9 +892,6 @@ fn a_value_an_update_cannot_carry_is_kept_but_never_reinserted() {
         panic!("the mention");
     };
     assert_eq!(mention.attrs["x-attr"], deep);
-
-    // Joining the lines moves the mention into the first paragraph: it
-    // would be inserted again, value and all, so nothing is written.
     let updates = recorded(&doc);
     let state = doc.transact().state_vector();
     let result = write_plain(
@@ -1028,10 +904,6 @@ fn a_value_an_update_cannot_carry_is_kept_but_never_reinserted() {
     assert_eq!(doc.transact().state_vector(), state);
     assert_eq!(read_as(&doc, &unit, Embeds::Refuse), Ok(read));
 }
-
-// DR-0068 (b), package 4a: a unit below a fragment nested in another type
-// (which planrs never writes) lies at a depth the bridge cannot count, so
-// it takes no insert; an edit inside what it holds is still written.
 #[test]
 fn a_unit_of_unknown_depth_takes_no_insert() {
     use yrs::Map as _;
@@ -1059,8 +931,6 @@ fn a_unit_of_unknown_depth_takes_no_insert() {
     let (result, update) = written(&doc, |txn| write_plain(txn, &unit, "abc"));
     assert_eq!(result, Ok(()));
     assert!(!update.is_empty());
-
-    // A line break is a `br` inserted into the paragraph.
     let state = doc.transact().state_vector();
     let result = write_plain(&mut doc.transact_mut(), &unit, "abc\nd");
     assert_eq!(result, Err(WriteError::TooDeep));

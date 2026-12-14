@@ -47,11 +47,6 @@ export function openContextMenu(
   ) {
     return
   }
-  // Button clicks (e.g., topbar offline cache or sidebar row actions) anchor
-  // directly to the triggering button via FloatingMenu (DR-0106), letting real
-  // DOM measurement / CSS Anchor Positioning flip and clamp without guessed
-  // dimensions. Right-click context menus pass raw pointer coordinates so
-  // FloatingMenu opens right at the cursor and flips cleanly near edges.
   const anchor =
     event.currentTarget instanceof HTMLElement
       ? event.currentTarget
@@ -72,7 +67,9 @@ export function openContextMenu(
       ? event.clientY
       : Math.round(rect?.bottom ?? 8)
   const alignEnd =
-    anchorToButton && rect.right > window.innerWidth / 2 && rect.left > window.innerWidth / 2
+    anchorToButton &&
+    rect.right > window.innerWidth / 2 &&
+    rect.left > window.innerWidth / 2
   const right = alignEnd
     ? Math.max(8, Math.round(window.innerWidth - rect.right))
     : undefined

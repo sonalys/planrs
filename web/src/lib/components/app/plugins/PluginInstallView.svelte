@@ -1,34 +1,28 @@
 <script lang="ts" module>
-  import type { AvailableUpdate, Installation, StorePlugin } from '@/lib/api/plugins'
+  import type {
+    AvailableUpdate,
+    Installation,
+    StorePlugin,
+  } from "@/lib/api/plugins";
 
-  /** What the screen sets up: a store version to install, or an available update to review. */
   export type PluginInstallTarget =
-    | { kind: 'install'; indexId: string; plugin: StorePlugin; version: string }
-    | { kind: 'update'; installation: Installation; update: AvailableUpdate }
+    | { kind: "install"; indexId: string; plugin: StorePlugin; version: string }
+    | { kind: "update"; installation: Installation; update: AvailableUpdate };
 </script>
 
 <script lang="ts">
-  /*
-   * Full-page plugin install and update review screen (DR-0072, DR-0084,
-   * DR-0093, FR-PLUGIN-010, FR-PLUGIN-016, FR-PLUGIN-030, FR-PLUGIN-031,
-   * FR-PLUGIN-048, FR-PLUGIN-080, FR-PLUGIN-083, FR-PLUGIN-084, FR-PLUGIN-092,
-   * FR-PLUGIN-100):
-   * mirrors `PluginDetailView` with a Hero card (identity, Turn-on switch,
-   * inspection status, compatibility diff, and anchored floating popover for
-   * developer signature verification), inline Configuration card, Permissions &
-   * sandbox card (with collapsible resource limits), and the unified
-   * `PluginApiExplorer` below.
-   */
-  import { onMount, tick } from 'svelte'
-  import BackButton from '@/lib/components/common/BackButton.svelte'
-  import Chip, { type ChipTone } from '@/lib/components/common/Chip.svelte'
-  import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
-  import Select, { type SelectOption } from '@/lib/components/forms/Select.svelte'
-  import PluginApiExplorer from './PluginApiExplorer.svelte'
-  import PluginIcon from './PluginIcon.svelte'
-  import PluginSettingsFields from './PluginSettingsFields.svelte'
-  import { FieldErrors } from './fieldErrors.svelte'
+  import { onMount, tick } from "svelte";
+  import BackButton from "@/lib/components/common/BackButton.svelte";
+  import Chip, { type ChipTone } from "@/lib/components/common/Chip.svelte";
+  import FloatingMenu from "@/lib/components/common/FloatingMenu.svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
+  import Select, {
+    type SelectOption,
+  } from "@/lib/components/forms/Select.svelte";
+  import PluginApiExplorer from "./PluginApiExplorer.svelte";
+  import PluginIcon from "./PluginIcon.svelte";
+  import PluginSettingsFields from "./PluginSettingsFields.svelte";
+  import { FieldErrors } from "./fieldErrors.svelte";
   import {
     type CompatibilityChange,
     type FieldProblem,
@@ -43,7 +37,7 @@
     type PluginTrigger,
     type SettingValue,
     type UpdateInspection,
-  } from '@/lib/api/plugins'
+  } from "@/lib/api/plugins";
   import {
     MAX_PLUGIN_NAME_CHARS,
     type SaveOutcome,
@@ -61,83 +55,83 @@
     settingsPayload,
     upgradePlugin,
     validatePluginName,
-  } from '@/lib/app/plugins/plugins.svelte'
-  import { formatBytes } from '@/lib/utils/format'
+  } from "@/lib/app/plugins/plugins.svelte";
+  import { formatBytes } from "@/lib/utils/format";
 
   const SCHEME_OPTIONS: SelectOption[] = [
-    { value: 'https', label: 'https' },
-    { value: 'http', label: 'http' },
-  ]
+    { value: "https", label: "https" },
+    { value: "http", label: "http" },
+  ];
 
   const RESOURCE_LIMIT_FIELDS: Array<{
-    key: NumericLimitKey
-    label: string
-    min: number
-    hint: string
+    key: NumericLimitKey;
+    label: string;
+    min: number;
+    hint: string;
   }> = [
     {
-      key: 'memory_mib',
-      label: 'Memory per call (MiB)',
+      key: "memory_mib",
+      label: "Memory per call (MiB)",
       min: LIMIT_MINIMA.memory_mib,
       hint: `${LIMIT_MINIMA.memory_mib}–${LIMIT_MAXIMA.memory_mib} MiB.`,
     },
     {
-      key: 'call_timeout_ms',
-      label: 'Time per call (milliseconds)',
+      key: "call_timeout_ms",
+      label: "Time per call (milliseconds)",
       min: LIMIT_MINIMA.call_timeout_ms,
       hint: `${LIMIT_MINIMA.call_timeout_ms}–${LIMIT_MAXIMA.call_timeout_ms.toLocaleString()} ms.`,
     },
     {
-      key: 'request_timeout_ms',
-      label: 'HTTP request timeout (milliseconds)',
+      key: "request_timeout_ms",
+      label: "HTTP request timeout (milliseconds)",
       min: LIMIT_MINIMA.request_timeout_ms,
       hint: `Max duration per outbound HTTP request (${LIMIT_MINIMA.request_timeout_ms}–${LIMIT_MAXIMA.request_timeout_ms.toLocaleString()} ms).`,
     },
     {
-      key: 'requests_per_call',
-      label: 'Web requests per call',
+      key: "requests_per_call",
+      label: "Web requests per call",
       min: LIMIT_MINIMA.requests_per_call,
       hint: `At most ${LIMIT_MAXIMA.requests_per_call}.`,
     },
     {
-      key: 'storage_bytes',
-      label: 'Storage (bytes)',
+      key: "storage_bytes",
+      label: "Storage (bytes)",
       min: LIMIT_MINIMA.storage_bytes,
       hint: `At most ${formatBytes(LIMIT_MAXIMA.storage_bytes)} (${LIMIT_MAXIMA.storage_bytes.toLocaleString()} bytes).`,
     },
-  ]
+  ];
 
   const BACKGROUND_LIMIT_FIELDS: Array<{
-    key: 'background_requests_per_minute' | 'background_events_per_minute'
-    label: string
-    min: number
-    hint: string
+    key: "background_requests_per_minute" | "background_events_per_minute";
+    label: string;
+    min: number;
+    hint: string;
   }> = [
     {
-      key: 'background_requests_per_minute',
-      label: 'Background web requests per minute',
+      key: "background_requests_per_minute",
+      label: "Background web requests per minute",
       min: LIMIT_MINIMA.background_requests_per_minute,
       hint: `Rolling 60-second budget for background HTTP requests. At most ${LIMIT_MAXIMA.background_requests_per_minute}.`,
     },
     {
-      key: 'background_events_per_minute',
-      label: 'Background trigger events per minute',
+      key: "background_events_per_minute",
+      label: "Background trigger events per minute",
       min: LIMIT_MINIMA.background_events_per_minute,
       hint: `Rolling 60-second budget for emitted automation triggers. At most ${LIMIT_MAXIMA.background_events_per_minute}.`,
     },
-  ]
+  ];
 
   interface Props {
-    target: PluginInstallTarget
-    online?: boolean
-    /** Whether the server can store secrets (FR-PLUGIN-032). */
-    secretKey: boolean
-    /** Renders an inline back button only when no outer Settings back button is wired. */
-    showBackButton?: boolean
-    backLabel?: string
-    onSelectVersion?: (version: string) => void
-    oncancel: () => void
-    ondone: (installation: Installation) => void
+    target: PluginInstallTarget;
+    online?: boolean;
+
+    secretKey: boolean;
+
+    showBackButton?: boolean;
+    backLabel?: string;
+    onSelectVersion?: (version: string) => void;
+    oncancel: () => void;
+    ondone: (installation: Installation) => void;
   }
 
   let {
@@ -149,209 +143,240 @@
     onSelectVersion,
     oncancel,
     ondone,
-  }: Props = $props()
+  }: Props = $props();
 
-  const uid = $props.id()
-  const titleId = `${uid}-title`
-  const discardNoteId = `${uid}-discard-note`
-  const grantHelpId = `${uid}-grant-help`
-  const signaturePanelId = `${uid}-sig-panel`
-  const signatureHeadingId = `${uid}-sig-heading`
-  const limitsPanelId = `${uid}-limits-panel`
+  const uid = $props.id();
+  const titleId = `${uid}-title`;
+  const discardNoteId = `${uid}-discard-note`;
+  const grantHelpId = `${uid}-grant-help`;
+  const signaturePanelId = `${uid}-sig-panel`;
+  const signatureHeadingId = `${uid}-sig-heading`;
+  const limitsPanelId = `${uid}-limits-panel`;
 
-  /** Native `switch` attribute paired with accessible pill-switch styling (`switch` guide). */
-  const switchAttribute: Record<string, string> = { switch: '' }
+  const switchAttribute: Record<string, string> = { switch: "" };
 
-  let form = $state<HTMLFormElement | null>(null)
-  let headingEl = $state<HTMLHeadingElement | null>(null)
-  let discardButton = $state<HTMLButtonElement | null>(null)
-  let signatureTriggerEl = $state<HTMLButtonElement | null>(null)
-  let limitsPanelEl = $state<HTMLDivElement | null>(null)
+  let form = $state<HTMLFormElement | null>(null);
+  let headingEl = $state<HTMLHeadingElement | null>(null);
+  let discardButton = $state<HTMLButtonElement | null>(null);
+  let signatureTriggerEl = $state<HTMLButtonElement | null>(null);
+  let limitsPanelEl = $state<HTMLDivElement | null>(null);
 
-  let inspection = $state<Inspection | null>(null)
-  let updateInspection = $state<UpdateInspection | null>(null)
-  let inspectError = $state('')
-  let ready = $state(false)
+  let inspection = $state<Inspection | null>(null);
+  let updateInspection = $state<UpdateInspection | null>(null);
+  let inspectError = $state("");
+  let ready = $state(false);
 
-  /** Secondary controls start collapsed (`content-first-noise-reduction` guide). */
-  let signatureOpen = $state(false)
-  let limitsOpen = $state(false)
+  let signatureOpen = $state(false);
+  let limitsOpen = $state(false);
 
-  const installing = $derived(target.kind === 'install')
-  const updating = $derived(target.kind === 'update')
-  const activeInspection = $derived<Inspection | null>(updating ? updateInspection : inspection)
-  const compatibility = $derived(updating ? (updateInspection?.compatibility ?? null) : null)
+  const installing = $derived(target.kind === "install");
+  const updating = $derived(target.kind === "update");
+  const activeInspection = $derived<Inspection | null>(
+    updating ? updateInspection : inspection,
+  );
+  const compatibility = $derived(
+    updating ? (updateInspection?.compatibility ?? null) : null,
+  );
 
-  /** The version is being downloaded and inspected. */
-  const loading = $derived(!activeInspection && !inspectError)
-  const manifest = $derived(activeInspection?.manifest ?? null)
-  const functions = $derived<PluginFunction[]>(activeInspection?.functions ?? [])
-  const triggers = $derived<PluginTrigger[]>(activeInspection?.triggers ?? [])
-  const backgroundRequest = $derived(manifest?.sandbox?.background ?? null)
-  const settings = $derived(manifest?.config ?? [])
+  const loading = $derived(!activeInspection && !inspectError);
+  const manifest = $derived(activeInspection?.manifest ?? null);
+  const functions = $derived<PluginFunction[]>(
+    activeInspection?.functions ?? [],
+  );
+  const triggers = $derived<PluginTrigger[]>(activeInspection?.triggers ?? []);
+  const backgroundRequest = $derived(manifest?.sandbox?.background ?? null);
+  const settings = $derived(manifest?.config ?? []);
 
   const pluginName = $derived(
     manifest?.plugin.name ??
-      (target.kind === 'install' ? target.plugin.name : target.installation.name),
-  )
+      (target.kind === "install"
+        ? target.plugin.name
+        : target.installation.name),
+  );
   const pluginId = $derived(
     manifest?.plugin.id ??
-      (target.kind === 'install' ? target.plugin.id : target.installation.plugin_id),
-  )
+      (target.kind === "install"
+        ? target.plugin.id
+        : target.installation.plugin_id),
+  );
   const summary = $derived(
     manifest?.plugin.summary ??
-      (target.kind === 'install' ? (target.plugin.summary ?? '') : target.installation.summary),
-  )
+      (target.kind === "install"
+        ? (target.plugin.summary ?? "")
+        : target.installation.summary),
+  );
   const publisher = $derived(
-    manifest?.plugin.publisher ?? (target.kind === 'install' ? target.plugin.publisher : undefined),
-  )
+    manifest?.plugin.publisher ??
+      (target.kind === "install" ? target.plugin.publisher : undefined),
+  );
   const license = $derived(
-    manifest?.plugin.license ?? (target.kind === 'install' ? target.plugin.license : undefined),
-  )
+    manifest?.plugin.license ??
+      (target.kind === "install" ? target.plugin.license : undefined),
+  );
 
   const capabilities = $derived.by(() => {
-    if (activeInspection?.capabilities && activeInspection.capabilities.length > 0) {
-      return activeInspection.capabilities
+    if (
+      activeInspection?.capabilities &&
+      activeInspection.capabilities.length > 0
+    ) {
+      return activeInspection.capabilities;
     }
-    if (manifest?.plugin.capabilities && manifest.plugin.capabilities.length > 0) {
-      return manifest.plugin.capabilities
+    if (
+      manifest?.plugin.capabilities &&
+      manifest.plugin.capabilities.length > 0
+    ) {
+      return manifest.plugin.capabilities;
     }
-    if (target.kind === 'install' && target.plugin.capabilities?.length) {
-      return target.plugin.capabilities
+    if (target.kind === "install" && target.plugin.capabilities?.length) {
+      return target.plugin.capabilities;
     }
-    if (target.kind === 'update' && target.installation.capabilities?.length) {
-      return target.installation.capabilities
+    if (target.kind === "update" && target.installation.capabilities?.length) {
+      return target.installation.capabilities;
     }
-    const inferred: string[] = []
-    if (functions.length > 0 || triggers.length > 0) inferred.push('automations')
-    if (backgroundRequest) inferred.push('background')
-    if (triggers.length > 0) inferred.push('triggers')
-    return inferred
-  })
+    const inferred: string[] = [];
+    if (functions.length > 0 || triggers.length > 0)
+      inferred.push("automations");
+    if (backgroundRequest) inferred.push("background");
+    if (triggers.length > 0) inferred.push("triggers");
+    return inferred;
+  });
 
   const icon = $derived(
     manifest?.plugin.icon ??
-      (target.kind === 'install'
+      (target.kind === "install"
         ? (target.plugin.icon ?? null)
         : (target.installation.icon ?? null)),
-  )
+  );
 
   const title = $derived(
-    target.kind === 'update'
+    target.kind === "update"
       ? `Update ${target.installation.name}`
       : `Install ${pluginName}`,
-  )
+  );
 
   const resolvedBackLabel = $derived(
     backLabel ??
-      (target.kind === 'update' ? `Back to ${target.installation.name}` : 'Back to store'),
-  )
+      (target.kind === "update"
+        ? `Back to ${target.installation.name}`
+        : "Back to store"),
+  );
 
   const versionOptions = $derived<SelectOption[]>(
-    target.kind === 'install'
+    target.kind === "install"
       ? target.plugin.versions.map((ver) => ({
           value: ver.version,
           label: `v${ver.version} (${formatBytes(ver.size)})`,
         }))
       : [],
-  )
+  );
 
   const developerKey = $derived(
     activeInspection?.public_key ||
-      (target.kind === 'install'
-        ? (target.plugin.public_key ?? '')
-        : (target.installation.public_key ?? '')),
-  )
+      (target.kind === "install"
+        ? (target.plugin.public_key ?? "")
+        : (target.installation.public_key ?? "")),
+  );
   const developerFingerprint = $derived(
     activeInspection?.public_key_fingerprint ||
-      (target.kind === 'install'
-        ? (target.plugin.public_key_fingerprint ?? '')
-        : (target.installation.public_key_fingerprint ?? '')),
-  )
+      (target.kind === "install"
+        ? (target.plugin.public_key_fingerprint ?? "")
+        : (target.installation.public_key_fingerprint ?? "")),
+  );
 
   const breakingChanges = $derived<CompatibilityChange[]>(
-    compatibility?.changes.filter((change) => change.severity === 'breaking') ?? [],
-  )
+    compatibility?.changes.filter((change) => change.severity === "breaking") ??
+      [],
+  );
   const warningChanges = $derived<CompatibilityChange[]>(
-    compatibility?.changes.filter((change) => change.severity === 'warning') ?? [],
-  )
+    compatibility?.changes.filter((change) => change.severity === "warning") ??
+      [],
+  );
   const infoChanges = $derived<CompatibilityChange[]>(
-    compatibility?.changes.filter((change) => change.severity === 'info') ?? [],
-  )
+    compatibility?.changes.filter((change) => change.severity === "info") ?? [],
+  );
 
   const updateChipTone = $derived<ChipTone>(
     compatibility?.has_breaking
-      ? 'bad'
-      : target.kind === 'update' &&
+      ? "bad"
+      : target.kind === "update" &&
           (target.update.key_mismatch || target.update.host_unsupported)
-        ? 'bad'
-        : target.kind === 'update' && (target.update.major_bump || target.update.host_changed)
-          ? 'warn'
-          : 'accent',
-  )
+        ? "bad"
+        : target.kind === "update" &&
+            (target.update.major_bump || target.update.host_changed)
+          ? "warn"
+          : "accent",
+  );
 
-  let displayName = $state('')
-  let nameInput = $state<HTMLInputElement | null>(null)
-  let enabled = $state(true)
-  let expectedPublicKey = $state('')
-  let acknowledgeBreaking = $state(false)
-  let keyCopied = $state(false)
-  let values = $state<Record<string, SettingValue>>({})
-  let secretEdits = $state<Record<string, string | null>>({})
-  /** Whether each destination the manifest asks for is granted, by its place. */
-  let granted = $state<boolean[]>([])
+  let displayName = $state("");
+  let nameInput = $state<HTMLInputElement | null>(null);
+  let enabled = $state(true);
+  let expectedPublicKey = $state("");
+  let acknowledgeBreaking = $state(false);
+  let keyCopied = $state(false);
+  let values = $state<Record<string, SettingValue>>({});
+  let secretEdits = $state<Record<string, string | null>>({});
+
+  let granted = $state<boolean[]>([]);
   interface ExtraGrant {
-    scheme: string
-    host: string
-    port: number | ''
-    allow_private: boolean
+    scheme: string;
+    host: string;
+    port: number | "";
+    allow_private: boolean;
   }
-  let extras = $state<ExtraGrant[]>([])
+  let extras = $state<ExtraGrant[]>([]);
 
-  let backgroundAllowed = $state(false)
-  let limits = $state<Record<NumericLimitKey, number | ''>>({
-    memory_mib: '',
-    call_timeout_ms: '',
-    request_timeout_ms: '',
-    requests_per_call: '',
-    storage_bytes: '',
-    background_requests_per_minute: '',
-    background_events_per_minute: '',
-  })
+  let backgroundAllowed = $state(false);
+  let limits = $state<Record<NumericLimitKey, number | "">>({
+    memory_mib: "",
+    call_timeout_ms: "",
+    request_timeout_ms: "",
+    requests_per_call: "",
+    storage_bytes: "",
+    background_requests_per_minute: "",
+    background_events_per_minute: "",
+  });
 
-  const fieldErrors = new FieldErrors()
-  let problems = $state<FieldProblem[]>([])
-  let saveError = $state('')
-  let saving = $state(false)
-  let confirmingDiscard = $state(false)
-  let initial = ''
+  const fieldErrors = new FieldErrors();
+  let problems = $state<FieldProblem[]>([]);
+  let saveError = $state("");
+  let saving = $state(false);
+  let confirmingDiscard = $state(false);
+  let initial = "";
 
-  const destinations = $derived(requestedDestinations(manifest, values))
-  const expectedKeyState = $derived.by<'empty' | 'match' | 'mismatch'>(() => {
-    const trimmed = expectedPublicKey.trim()
-    if (!trimmed) return 'empty'
-    if (!developerKey) return 'mismatch'
-    return trimmed === developerKey.trim() ? 'match' : 'mismatch'
-  })
+  const destinations = $derived(requestedDestinations(manifest, values));
+  const expectedKeyState = $derived.by<"empty" | "match" | "mismatch">(() => {
+    const trimmed = expectedPublicKey.trim();
+    if (!trimmed) return "empty";
+    if (!developerKey) return "mismatch";
+    return trimmed === developerKey.trim() ? "match" : "mismatch";
+  });
 
   const resourceLimitsSummary = $derived.by(() => {
-    const fallback = requestedLimits(manifest?.sandbox)
-    const mem = limits.memory_mib === '' ? fallback.memory_mib : Number(limits.memory_mib)
+    const fallback = requestedLimits(manifest?.sandbox);
+    const mem =
+      limits.memory_mib === ""
+        ? fallback.memory_mib
+        : Number(limits.memory_mib);
     const timeout =
-      limits.call_timeout_ms === '' ? fallback.call_timeout_ms : Number(limits.call_timeout_ms)
+      limits.call_timeout_ms === ""
+        ? fallback.call_timeout_ms
+        : Number(limits.call_timeout_ms);
     const reqTimeout =
-      limits.request_timeout_ms === ''
+      limits.request_timeout_ms === ""
         ? fallback.request_timeout_ms
-        : Number(limits.request_timeout_ms)
+        : Number(limits.request_timeout_ms);
     const reqs =
-      limits.requests_per_call === ''
+      limits.requests_per_call === ""
         ? fallback.requests_per_call
-        : Number(limits.requests_per_call)
+        : Number(limits.requests_per_call);
     const storage =
-      limits.storage_bytes === '' ? fallback.storage_bytes : Number(limits.storage_bytes)
-    const fmtMs = (ms: number) => (ms >= 1000 && ms % 1000 === 0 ? `${ms / 1000} s` : `${ms} ms`)
-    return `${mem} MiB · ${fmtMs(timeout)} call · ${fmtMs(reqTimeout)} HTTP · ${reqs} req/call · ${formatBytes(storage)}`
-  })
+      limits.storage_bytes === ""
+        ? fallback.storage_bytes
+        : Number(limits.storage_bytes);
+    const fmtMs = (ms: number) =>
+      ms >= 1000 && ms % 1000 === 0 ? `${ms / 1000} s` : `${ms} ms`;
+    return `${mem} MiB · ${fmtMs(timeout)} call · ${fmtMs(reqTimeout)} HTTP · ${reqs} req/call · ${formatBytes(storage)}`;
+  });
 
   function snapshot(): string {
     return JSON.stringify({
@@ -365,39 +390,50 @@
       extras,
       backgroundAllowed,
       limits,
-    })
+    });
   }
-  const dirty = $derived(ready && snapshot() !== initial)
+  const dirty = $derived(ready && snapshot() !== initial);
 
   function isNewDestination(grant: Grant | null): boolean {
-    if (target.kind !== 'update' || !grant) return false
-    return !target.installation.grants.some((existing) => sameGrant(existing, grant))
+    if (target.kind !== "update" || !grant) return false;
+    return !target.installation.grants.some((existing) =>
+      sameGrant(existing, grant),
+    );
   }
 
   function fill(): void {
-    const current = target.kind === 'update' ? target.installation : null
-    values = {}
+    const current = target.kind === "update" ? target.installation : null;
+    values = {};
     for (const setting of settings) {
-      if (setting.kind === 'secret') continue
-      values[setting.key] = initialSettingValue(setting, current?.settings[setting.key])
+      if (setting.kind === "secret") continue;
+      values[setting.key] = initialSettingValue(
+        setting,
+        current?.settings[setting.key],
+      );
     }
-    const asked = requestedDestinations(manifest, values)
-    const askedLimits = requestedLimits(manifest?.sandbox)
+    const asked = requestedDestinations(manifest, values);
+    const askedLimits = requestedLimits(manifest?.sandbox);
     if (current) {
-      const hadBackground = Boolean(current.manifest.sandbox?.background)
-      const hasBackground = Boolean(manifest?.sandbox?.background)
+      const hadBackground = Boolean(current.manifest.sandbox?.background);
+      const hasBackground = Boolean(manifest?.sandbox?.background);
       granted = asked.map(({ grant }) =>
         grant ? current.grants.some((entry) => sameGrant(entry, grant)) : false,
-      )
+      );
       extras = current.grants
-        .filter((entry) => !asked.some(({ grant }) => grant && sameGrant(entry, grant)))
-        .map((entry) => ({ ...entry, port: entry.port ?? '' }))
-      backgroundAllowed = hasBackground ? current.limits.background_allowed : false
+        .filter(
+          (entry) =>
+            !asked.some(({ grant }) => grant && sameGrant(entry, grant)),
+        )
+        .map((entry) => ({ ...entry, port: entry.port ?? "" }));
+      backgroundAllowed = hasBackground
+        ? current.limits.background_allowed
+        : false;
       limits = {
         memory_mib: current.limits.memory_mib,
         call_timeout_ms: current.limits.call_timeout_ms,
         request_timeout_ms:
-          current.limits.request_timeout_ms ?? LIMIT_DEFAULTS.request_timeout_ms,
+          current.limits.request_timeout_ms ??
+          LIMIT_DEFAULTS.request_timeout_ms,
         requests_per_call: current.limits.requests_per_call,
         storage_bytes: current.limits.storage_bytes,
         background_requests_per_minute:
@@ -408,285 +444,292 @@
           !hadBackground && hasBackground
             ? askedLimits.background_events_per_minute
             : current.limits.background_events_per_minute,
-      }
-      displayName = current.name
-      enabled = current.enabled
+      };
+      displayName = current.name;
+      enabled = current.enabled;
     } else {
-      granted = asked.map(() => true)
-      backgroundAllowed = askedLimits.background_allowed
+      granted = asked.map(() => true);
+      backgroundAllowed = askedLimits.background_allowed;
       limits = {
         memory_mib: askedLimits.memory_mib,
         call_timeout_ms: askedLimits.call_timeout_ms,
         request_timeout_ms: askedLimits.request_timeout_ms,
         requests_per_call: askedLimits.requests_per_call,
         storage_bytes: askedLimits.storage_bytes,
-        background_requests_per_minute: askedLimits.background_requests_per_minute,
+        background_requests_per_minute:
+          askedLimits.background_requests_per_minute,
         background_events_per_minute: askedLimits.background_events_per_minute,
-      }
+      };
       displayName =
-        manifest?.plugin.name ?? (target.kind === 'install' ? target.plugin.name : '')
+        manifest?.plugin.name ??
+        (target.kind === "install" ? target.plugin.name : "");
     }
-    acknowledgeBreaking = false
-    expectedPublicKey = ''
-    initial = snapshot()
-    ready = true
+    acknowledgeBreaking = false;
+    expectedPublicKey = "";
+    initial = snapshot();
+    ready = true;
   }
 
   function syncNameValidity(input?: HTMLInputElement | null): void {
-    const targetInput = input ?? nameInput
-    if (!targetInput) return
-    targetInput.setCustomValidity(validatePluginName(displayName) ?? '')
+    const targetInput = input ?? nameInput;
+    if (!targetInput) return;
+    targetInput.setCustomValidity(validatePluginName(displayName) ?? "");
   }
 
-  /**
-   * Move focus to the Display name input on install, or to the heading on update
-   * so breaking-change alerts are read before jumping down (`forms` guide).
-   */
   function focusInitialTarget(): void {
     if (installing) {
-      form?.querySelector<HTMLElement>('input[name="name"]')?.focus()
+      form?.querySelector<HTMLElement>('input[name="name"]')?.focus();
     } else {
-      headingEl?.focus()
+      headingEl?.focus();
     }
   }
 
   onMount(() => {
-    let active = true
-    if (target.kind === 'install') {
-      const { indexId, plugin, version } = target
+    let active = true;
+    if (target.kind === "install") {
+      const { indexId, plugin, version } = target;
       inspectVersion(indexId, plugin.id, version)
         .then(async (answer) => {
-          if (!active) return
-          inspection = answer
+          if (!active) return;
+          inspection = answer;
           if (answer.problems.length === 0 && answer.manifest) {
-            fill()
-            await tick()
-            focusInitialTarget()
+            fill();
+            await tick();
+            focusInitialTarget();
           }
         })
         .catch((error: unknown) => {
-          if (!active) return
-          inspectError = error instanceof Error ? error.message : String(error)
-        })
+          if (!active) return;
+          inspectError = error instanceof Error ? error.message : String(error);
+        });
     } else {
-      const { installation, update } = target
-      inspectUpdateVersion(installation.id, update.index_id, update.latest_version)
+      const { installation, update } = target;
+      inspectUpdateVersion(
+        installation.id,
+        update.index_id,
+        update.latest_version,
+      )
         .then(async (answer) => {
-          if (!active) return
-          updateInspection = answer
+          if (!active) return;
+          updateInspection = answer;
           if (answer.problems.length === 0 && answer.manifest) {
-            fill()
-            await tick()
-            focusInitialTarget()
+            fill();
+            await tick();
+            focusInitialTarget();
           }
         })
         .catch((error: unknown) => {
-          if (!active) return
-          inspectError = error instanceof Error ? error.message : String(error)
-        })
+          if (!active) return;
+          inspectError = error instanceof Error ? error.message : String(error);
+        });
     }
     return () => {
-      active = false
-    }
-  })
+      active = false;
+    };
+  });
 
-  /** Leaves immediately when clean, or reveals inline discard confirmation when dirty. */
   export async function requestClose(): Promise<void> {
     if (!dirty) {
-      oncancel()
-      return
+      oncancel();
+      return;
     }
-    confirmingDiscard = true
-    await tick()
-    discardButton?.scrollIntoView?.({ block: 'nearest' })
-    discardButton?.focus()
+    confirmingDiscard = true;
+    await tick();
+    discardButton?.scrollIntoView?.({ block: "nearest" });
+    discardButton?.focus();
   }
 
   function supportsNativePopover(): boolean {
     return (
-      typeof HTMLElement !== 'undefined' &&
-      typeof HTMLElement.prototype.showPopover === 'function'
-    )
+      typeof HTMLElement !== "undefined" &&
+      typeof HTMLElement.prototype.showPopover === "function"
+    );
   }
 
   function handleSignatureTriggerClick(): void {
-    if (supportsNativePopover()) return
-    signatureOpen = !signatureOpen
+    if (supportsNativePopover()) return;
+    signatureOpen = !signatureOpen;
   }
 
   function handleSignatureCloseClick(): void {
-    signatureOpen = false
-    signatureTriggerEl?.focus()
+    signatureOpen = false;
+    signatureTriggerEl?.focus();
   }
 
   async function openSignaturePopover(): Promise<void> {
-    signatureOpen = true
-    await tick()
+    signatureOpen = true;
+    await tick();
   }
 
   async function copyDeveloperKey(): Promise<void> {
-    if (!developerKey || !navigator.clipboard) return
+    if (!developerKey || !navigator.clipboard) return;
     try {
-      await navigator.clipboard.writeText(developerKey)
-      keyCopied = true
+      await navigator.clipboard.writeText(developerKey);
+      keyCopied = true;
       setTimeout(() => {
-        keyCopied = false
-      }, 2000)
-    } catch {
-      // Clipboard may be unavailable in restricted contexts.
-    }
+        keyCopied = false;
+      }, 2000);
+    } catch {}
   }
 
   const problemsByField = $derived.by(() => {
-    const settingsProblems: Record<string, string> = {}
-    const others: Record<string, string> = {}
-    const general: string[] = []
-    const keys = new Set(settings.map((setting) => setting.key))
+    const settingsProblems: Record<string, string> = {};
+    const others: Record<string, string> = {};
+    const general: string[] = [];
+    const keys = new Set(settings.map((setting) => setting.key));
     for (const { field, message } of problems) {
-      const key = field.replace(/^(settings|secrets)\./, '')
-      if (keys.has(key)) settingsProblems[key] = message
+      const key = field.replace(/^(settings|secrets)\./, "");
+      if (keys.has(key)) settingsProblems[key] = message;
       else if (
-        field === 'name' ||
-        field === 'expected_public_key' ||
-        field === 'acknowledge_breaking' ||
-        field.startsWith('limits.')
+        field === "name" ||
+        field === "expected_public_key" ||
+        field === "acknowledge_breaking" ||
+        field.startsWith("limits.")
       ) {
-        others[field] = message
+        others[field] = message;
       } else {
-        general.push(field ? `${field}: ${message}` : message)
+        general.push(field ? `${field}: ${message}` : message);
       }
     }
-    return { settings: settingsProblems, others, general }
-  })
+    return { settings: settingsProblems, others, general };
+  });
 
-  /** Whether the server's problem at `field` is about the control named `name`. */
   function problemAt(field: string, name: string): boolean {
-    if (name === 'name' || name === 'expected_public_key' || name === 'acknowledge_breaking') {
-      return field === name
+    if (
+      name === "name" ||
+      name === "expected_public_key" ||
+      name === "acknowledge_breaking"
+    ) {
+      return field === name;
     }
-    if (name.startsWith('setting:')) {
-      return field.replace(/^(settings|secrets)\./, '') === name.slice('setting:'.length)
+    if (name.startsWith("setting:")) {
+      return (
+        field.replace(/^(settings|secrets)\./, "") ===
+        name.slice("setting:".length)
+      );
     }
-    if (name.startsWith('limit:')) return field === `limits.${name.slice('limit:'.length)}`
-    return false
+    if (name.startsWith("limit:"))
+      return field === `limits.${name.slice("limit:".length)}`;
+    return false;
   }
 
-  /**
-   * `forms` guide: a field the server refused stops saying so once it is edited;
-   * the next save checks it again.
-   */
   function clearServerProblem(event: Event): void {
-    const name = (event.target as HTMLInputElement | null)?.name
-    if (!name || problems.length === 0) return
+    const name = (event.target as HTMLInputElement | null)?.name;
+    if (!name || problems.length === 0) return;
     if (problems.some(({ field }) => problemAt(field, name))) {
-      problems = problems.filter(({ field }) => !problemAt(field, name))
+      problems = problems.filter(({ field }) => !problemAt(field, name));
     }
   }
 
   function normalizeExtraHostInput(extra: ExtraGrant): void {
-    const trimmed = extra.host.trim()
-    if (!/^https?:\/\//i.test(trimmed)) return
-    const parsed = grantFromUrl(trimmed)
-    if (!parsed) return
-    extra.scheme = parsed.scheme
-    extra.host = parsed.host
-    extra.port = parsed.port === null ? '' : parsed.port
+    const trimmed = extra.host.trim();
+    if (!/^https?:\/\//i.test(trimmed)) return;
+    const parsed = grantFromUrl(trimmed);
+    if (!parsed) return;
+    extra.scheme = parsed.scheme;
+    extra.host = parsed.host;
+    extra.port = parsed.port === null ? "" : parsed.port;
   }
 
   function grants(): Grant[] {
-    const chosen: Grant[] = []
+    const chosen: Grant[] = [];
     destinations.forEach(({ grant }, index) => {
-      if (grant && granted[index]) chosen.push(grant)
-    })
+      if (grant && granted[index]) chosen.push(grant);
+    });
     for (const extra of extras) {
-      const raw = extra.host.trim()
-      if (raw === '') continue
-      const fromUrl = /^https?:\/\//i.test(raw) ? grantFromUrl(raw) : null
+      const raw = extra.host.trim();
+      if (raw === "") continue;
+      const fromUrl = /^https?:\/\//i.test(raw) ? grantFromUrl(raw) : null;
       if (fromUrl) {
         chosen.push({
           ...fromUrl,
-          port: extra.port === '' ? fromUrl.port : Number(extra.port),
+          port: extra.port === "" ? fromUrl.port : Number(extra.port),
           allow_private: extra.allow_private,
-        })
-        continue
+        });
+        continue;
       }
       chosen.push({
         scheme: extra.scheme,
         host: raw.toLowerCase(),
-        port: extra.port === '' ? null : Number(extra.port),
+        port: extra.port === "" ? null : Number(extra.port),
         allow_private: extra.allow_private,
-      })
+      });
     }
     return chosen.filter(
-      (grant, index) => chosen.findIndex((other) => sameGrant(other, grant)) === index,
-    )
+      (grant, index) =>
+        chosen.findIndex((other) => sameGrant(other, grant)) === index,
+    );
   }
 
   function limitsPayload(): Limits {
-    const fallback = requestedLimits(manifest?.sandbox)
+    const fallback = requestedLimits(manifest?.sandbox);
     const pick = (key: NumericLimitKey): number => {
-      const value = limits[key]
-      return value === ''
+      const value = limits[key];
+      return value === ""
         ? fallback[key]
-        : Math.max(LIMIT_MINIMA[key], Math.min(Number(value), LIMIT_MAXIMA[key]))
-    }
+        : Math.max(
+            LIMIT_MINIMA[key],
+            Math.min(Number(value), LIMIT_MAXIMA[key]),
+          );
+    };
     return {
-      memory_mib: pick('memory_mib'),
-      call_timeout_ms: pick('call_timeout_ms'),
-      request_timeout_ms: pick('request_timeout_ms'),
-      requests_per_call: pick('requests_per_call'),
-      storage_bytes: pick('storage_bytes'),
+      memory_mib: pick("memory_mib"),
+      call_timeout_ms: pick("call_timeout_ms"),
+      request_timeout_ms: pick("request_timeout_ms"),
+      requests_per_call: pick("requests_per_call"),
+      storage_bytes: pick("storage_bytes"),
       background_allowed: backgroundRequest ? backgroundAllowed : false,
-      background_requests_per_minute: pick('background_requests_per_minute'),
-      background_events_per_minute: pick('background_events_per_minute'),
-    }
+      background_requests_per_minute: pick("background_requests_per_minute"),
+      background_events_per_minute: pick("background_events_per_minute"),
+    };
   }
 
   function secretsPayload(): Record<string, string | null> {
-    const payload: Record<string, string | null> = {}
+    const payload: Record<string, string | null> = {};
     for (const [key, value] of Object.entries(secretEdits)) {
-      if (value === null || value !== '') payload[key] = value
+      if (value === null || value !== "") payload[key] = value;
     }
-    return payload
+    return payload;
   }
 
   function hasInvalidHiddenLimit(): boolean {
-    if (!limitsPanelEl) return false
-    return [...limitsPanelEl.querySelectorAll<HTMLInputElement>('input')].some(
+    if (!limitsPanelEl) return false;
+    return [...limitsPanelEl.querySelectorAll<HTMLInputElement>("input")].some(
       (input) => !input.validity.valid,
-    )
+    );
   }
 
   async function submit(event: SubmitEvent): Promise<void> {
-    event.preventDefault()
-    if (!form || saving || !online || !ready) return
-    saveError = ''
-    problems = []
-    if (installing && expectedKeyState === 'mismatch') {
+    event.preventDefault();
+    if (!form || saving || !online || !ready) return;
+    saveError = "";
+    problems = [];
+    if (installing && expectedKeyState === "mismatch") {
       problems = [
         {
-          field: 'expected_public_key',
-          message: 'The entered developer public key does not match this plugin’s signing key.',
+          field: "expected_public_key",
+          message:
+            "The entered developer public key does not match this plugin’s signing key.",
         },
-      ]
-      await openSignaturePopover()
-      form.querySelector<HTMLElement>('[name="expected_public_key"]')?.focus()
-      return
+      ];
+      await openSignaturePopover();
+      form.querySelector<HTMLElement>('[name="expected_public_key"]')?.focus();
+      return;
     }
-    if (installing) syncNameValidity()
+    if (installing) syncNameValidity();
     if (!limitsOpen && hasInvalidHiddenLimit()) {
-      limitsOpen = true
-      await tick()
+      limitsOpen = true;
+      await tick();
     }
-    if (!fieldErrors.check(form)) return
-    saving = true
-    let outcome: SaveOutcome
-    if (target.kind === 'install') {
-      const secrets: Record<string, string> = {}
+    if (!fieldErrors.check(form)) return;
+    saving = true;
+    let outcome: SaveOutcome;
+    if (target.kind === "install") {
+      const secrets: Record<string, string> = {};
       for (const [key, value] of Object.entries(secretsPayload())) {
-        if (value !== null) secrets[key] = value
+        if (value !== null) secrets[key] = value;
       }
-      const trimmedExpected = expectedPublicKey.trim()
+      const trimmedExpected = expectedPublicKey.trim();
       outcome = await installPlugin({
         index_id: target.indexId,
         plugin_id: target.plugin.id,
@@ -698,7 +741,7 @@
         grants: grants(),
         limits: limitsPayload(),
         enabled,
-      })
+      });
     } else {
       outcome = await upgradePlugin(target.installation.id, {
         index_id: target.update.index_id,
@@ -708,71 +751,73 @@
         grants: grants(),
         limits: limitsPayload(),
         acknowledge_breaking: acknowledgeBreaking,
-      })
+      });
     }
-    saving = false
+    saving = false;
     if (outcome.ok) {
-      initial = snapshot()
-      confirmingDiscard = false
-      ondone(outcome.installation)
-      return
+      initial = snapshot();
+      confirmingDiscard = false;
+      ondone(outcome.installation);
+      return;
     }
-    problems = outcome.problems
-    saveError = outcome.problems.length > 0 ? '' : outcome.message
+    problems = outcome.problems;
+    saveError = outcome.problems.length > 0 ? "" : outcome.message;
     const hasExpectedKeyProblem = outcome.problems.some(
-      ({ field }) => field === 'expected_public_key',
-    )
+      ({ field }) => field === "expected_public_key",
+    );
     if (
       outcome.problems.some(
         ({ field }) =>
-          field === 'limits.memory_mib' ||
-          field === 'limits.call_timeout_ms' ||
-          field === 'limits.request_timeout_ms' ||
-          field === 'limits.requests_per_call' ||
-          field === 'limits.storage_bytes',
+          field === "limits.memory_mib" ||
+          field === "limits.call_timeout_ms" ||
+          field === "limits.request_timeout_ms" ||
+          field === "limits.requests_per_call" ||
+          field === "limits.storage_bytes",
       )
     ) {
-      limitsOpen = true
+      limitsOpen = true;
     }
-    // `forms` guide: focus the first field the server refused, else the summary.
     if (hasExpectedKeyProblem) {
-      await openSignaturePopover()
+      await openSignaturePopover();
     } else {
-      await tick()
+      await tick();
     }
-    const first = form?.querySelector<HTMLElement>('[aria-invalid="true"]')
-    if (first) first.focus()
-    else form?.querySelector<HTMLElement>('.plugin-save-error')?.focus()
+    const first = form?.querySelector<HTMLElement>('[aria-invalid="true"]');
+    if (first) first.focus();
+    else form?.querySelector<HTMLElement>(".plugin-save-error")?.focus();
   }
 
-  function categoryBadge(category: CompatibilityChange['category']): string {
+  function categoryBadge(category: CompatibilityChange["category"]): string {
     switch (category) {
-      case 'api':
-        return 'API'
-      case 'host':
-        return 'Host'
-      case 'capability':
-        return 'Capability'
-      case 'config':
-        return 'Settings'
-      case 'sandbox':
-        return 'Permissions'
-      case 'version':
-        return 'Version'
+      case "api":
+        return "API";
+      case "host":
+        return "Host";
+      case "capability":
+        return "Capability";
+      case "config":
+        return "Settings";
+      case "sandbox":
+        return "Permissions";
+      case "version":
+        return "Version";
     }
   }
 
-  function limitInvalid(key: NumericLimitKey): 'true' | 'false' {
-    return fieldErrors.shown[`limit:${key}`] || problemsByField.others[`limits.${key}`]
-      ? 'true'
-      : 'false'
+  function limitInvalid(key: NumericLimitKey): "true" | "false" {
+    return fieldErrors.shown[`limit:${key}`] ||
+      problemsByField.others[`limits.${key}`]
+      ? "true"
+      : "false";
   }
 </script>
 
 {#snippet fieldError(name: string, id: string, server?: string)}
   {#if fieldErrors.shown[name] || server}
     <p {id} class="error small inline-field-error">
-      <span class="visually-hidden">Error:</span>{' '}{fieldErrors.shown[name] ?? server}
+      <span class="visually-hidden">Error:</span>{" "}{fieldErrors.shown[
+        name
+      ] ?? server}
     </p>
   {/if}
 {/snippet}
@@ -780,7 +825,10 @@
 <div class="plugin-detail">
   {#if showBackButton}
     <div class="detail-nav">
-      <BackButton label={resolvedBackLabel} onclick={() => void requestClose()} />
+      <BackButton
+        label={resolvedBackLabel}
+        onclick={() => void requestClose()}
+      />
     </div>
   {/if}
 
@@ -796,7 +844,7 @@
   >
     <section
       class="card detail-hero"
-      data-risk={compatibility?.has_breaking ? 'blocked' : undefined}
+      data-risk={compatibility?.has_breaking ? "blocked" : undefined}
       aria-label={pluginName}
     >
       <div class="detail-hero-top">
@@ -805,16 +853,17 @@
           <div class="detail-hero-copy">
             <div class="detail-title-row">
               <h4 bind:this={headingEl} id={titleId} tabindex="-1">{title}</h4>
-              {#if target.kind === 'update'}
+              {#if target.kind === "update"}
                 <Chip
                   tone={updateChipTone}
                   icon={compatibility?.has_breaking ||
                   target.update.major_bump ||
                   target.update.host_changed
-                    ? 'alert-triangle'
-                    : 'arrow-up-circle'}
+                    ? "alert-triangle"
+                    : "arrow-up-circle"}
                 >
-                  v{target.installation.version} → v{target.update.latest_version}
+                  v{target.installation.version} → v{target.update
+                    .latest_version}
                 </Chip>
               {:else}
                 <Chip>v{target.version}</Chip>
@@ -829,16 +878,15 @@
                   aria-controls={signaturePanelId}
                   title={developerFingerprint
                     ? `Developer signature verified (${developerFingerprint}). Click to inspect signing key.`
-                    : 'Developer signature verified. Click to inspect signing key.'}
+                    : "Developer signature verified. Click to inspect signing key."}
                   onclick={handleSignatureTriggerClick}
                 >
                   <Chip tone="good" icon="shield-filled">
-                    {updating ? 'Key verified' : 'Verified'}
+                    {updating ? "Key verified" : "Verified"}
                   </Chip>
                 </button>
 
-                <!-- FR-PLUGIN-080, FR-ASSISTIVE-023: Anchored floating popover for developer signing key -->
-                <FloatingMenu
+                                <FloatingMenu
                   open={signatureOpen}
                   id={signaturePanelId}
                   class="sig-popover"
@@ -850,99 +898,110 @@
                   restoreFocus="escape"
                   ariaLabelledBy={signatureHeadingId}
                   onopen={() => {
-                    signatureOpen = true
+                    signatureOpen = true;
                   }}
                   onclose={() => {
-                    signatureOpen = false
+                    signatureOpen = false;
                   }}
                 >
-                    <div class="sig-popover-body">
-                      <div class="sig-popover-header">
-                        <span id={signatureHeadingId} class="sig-label muted small">
-                          Developer signing key (ed25519)
-                        </span>
-                        <button
-                          type="button"
-                          class="sig-popover-close"
-                          aria-label="Close developer signing key"
-                          onclick={handleSignatureCloseClick}
-                        >
-                          <Icon name="close" size={13} />
-                        </button>
-                      </div>
-                      <div class="sig-panel-head">
-                        {#if developerFingerprint}
-                          <code class="sig-fp">{developerFingerprint}</code>
-                        {/if}
-                        <button
-                          type="button"
-                          class="secondary small nowrap-btn"
-                          onclick={() => void copyDeveloperKey()}
-                        >
-                          <Icon name={keyCopied ? 'check' : 'copy'} size={13} />
-                          <span>{keyCopied ? 'Copied' : 'Copy key'}</span>
-                        </button>
-                      </div>
-                      <code class="sig-full-key">{developerKey}</code>
-
-                      {#if installing}
-                        <div class="inline-field sig-verify-field">
-                          <label for={`${uid}-expected-key`}>
-                            Verify developer public key (optional)
-                          </label>
-                          <span id={`${uid}-expected-key-help`} class="muted small">
-                            Paste the key published by the plugin developer to confirm it matches
-                            before pinning it for future updates.
-                          </span>
-                          <input
-                            id={`${uid}-expected-key`}
-                            name="expected_public_key"
-                            data-label="the expected developer public key"
-                            autocomplete="off"
-                            autocapitalize="none"
-                            autocorrect="off"
-                            spellcheck="false"
-                            placeholder="Optional base64 ed25519 public key"
-                            bind:value={expectedPublicKey}
-                            aria-invalid={expectedKeyState === 'mismatch' ||
-                            problemsByField.others.expected_public_key
-                              ? 'true'
-                              : 'false'}
-                            aria-describedby={[
-                              `${uid}-expected-key-help`,
-                              expectedKeyState === 'mismatch' ||
-                              problemsByField.others.expected_public_key
-                                ? `${uid}-expected-key-error`
-                                : '',
-                            ]
-                              .filter(Boolean)
-                              .join(' ')}
-                          />
-                          {#if problemsByField.others.expected_public_key}
-                            {@render fieldError(
-                              'expected_public_key',
-                              `${uid}-expected-key-error`,
-                              problemsByField.others.expected_public_key,
-                            )}
-                          {:else if expectedKeyState === 'mismatch'}
-                            <p id={`${uid}-expected-key-error`} class="error small inline-field-error">
-                              <span class="visually-hidden">Error:</span> Does not match this
-                              plugin's signing key.
-                            </p>
-                          {:else if expectedKeyState === 'match'}
-                            <p class="small key-match-ok">
-                              <Icon name="check" size={14} /> Matches the developer's signing key.
-                            </p>
-                          {/if}
-                        </div>
-                      {/if}
+                  <div class="sig-popover-body">
+                    <div class="sig-popover-header">
+                      <span
+                        id={signatureHeadingId}
+                        class="sig-label muted small"
+                      >
+                        Developer signing key (ed25519)
+                      </span>
+                      <button
+                        type="button"
+                        class="sig-popover-close"
+                        aria-label="Close developer signing key"
+                        onclick={handleSignatureCloseClick}
+                      >
+                        <Icon name="close" size={13} />
+                      </button>
                     </div>
-                  </FloatingMenu>
+                    <div class="sig-panel-head">
+                      {#if developerFingerprint}
+                        <code class="sig-fp">{developerFingerprint}</code>
+                      {/if}
+                      <button
+                        type="button"
+                        class="secondary small nowrap-btn"
+                        onclick={() => void copyDeveloperKey()}
+                      >
+                        <Icon name={keyCopied ? "check" : "copy"} size={13} />
+                        <span>{keyCopied ? "Copied" : "Copy key"}</span>
+                      </button>
+                    </div>
+                    <code class="sig-full-key">{developerKey}</code>
+
+                    {#if installing}
+                      <div class="inline-field sig-verify-field">
+                        <label for={`${uid}-expected-key`}>
+                          Verify developer public key (optional)
+                        </label>
+                        <span
+                          id={`${uid}-expected-key-help`}
+                          class="muted small"
+                        >
+                          Paste the key published by the plugin developer to
+                          confirm it matches before pinning it for future
+                          updates.
+                        </span>
+                        <input
+                          id={`${uid}-expected-key`}
+                          name="expected_public_key"
+                          data-label="the expected developer public key"
+                          autocomplete="off"
+                          autocapitalize="none"
+                          autocorrect="off"
+                          spellcheck="false"
+                          placeholder="Optional base64 ed25519 public key"
+                          bind:value={expectedPublicKey}
+                          aria-invalid={expectedKeyState === "mismatch" ||
+                          problemsByField.others.expected_public_key
+                            ? "true"
+                            : "false"}
+                          aria-describedby={[
+                            `${uid}-expected-key-help`,
+                            expectedKeyState === "mismatch" ||
+                            problemsByField.others.expected_public_key
+                              ? `${uid}-expected-key-error`
+                              : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" ")}
+                        />
+                        {#if problemsByField.others.expected_public_key}
+                          {@render fieldError(
+                            "expected_public_key",
+                            `${uid}-expected-key-error`,
+                            problemsByField.others.expected_public_key,
+                          )}
+                        {:else if expectedKeyState === "mismatch"}
+                          <p
+                            id={`${uid}-expected-key-error`}
+                            class="error small inline-field-error"
+                          >
+                            <span class="visually-hidden">Error:</span> Does not
+                            match this plugin's signing key.
+                          </p>
+                        {:else if expectedKeyState === "match"}
+                          <p class="small key-match-ok">
+                            <Icon name="check" size={14} /> Matches the developer's
+                            signing key.
+                          </p>
+                        {/if}
+                      </div>
+                    {/if}
+                  </div>
+                </FloatingMenu>
               {/if}
             </div>
 
             <div class="detail-meta-line muted small">
-              {#if target.kind === 'update' && target.installation.name !== target.installation.plugin_name}
+              {#if target.kind === "update" && target.installation.name !== target.installation.plugin_name}
                 <span>{target.installation.plugin_name}</span>
                 <span class="meta-dot" aria-hidden="true">·</span>
               {/if}
@@ -972,9 +1031,11 @@
         </div>
 
         <div class="detail-hero-actions">
-          {#if target.kind === 'install' && onSelectVersion && versionOptions.length > 1}
+          {#if target.kind === "install" && onSelectVersion && versionOptions.length > 1}
             <div class="hero-version-picker">
-              <label for={`${uid}-version`} class="visually-hidden">Plugin version</label>
+              <label for={`${uid}-version`} class="visually-hidden">
+                Plugin version
+              </label>
               <Select
                 id={`${uid}-version`}
                 value={target.version}
@@ -982,7 +1043,7 @@
                 options={versionOptions}
                 disabled={saving}
                 onchange={(next) => {
-                  if (next !== target.version) onSelectVersion(next)
+                  if (next !== target.version) onSelectVersion(next);
                 }}
               />
             </div>
@@ -996,7 +1057,7 @@
                 bind:checked={enabled}
               />
               <label for={`${uid}-enabled`}>
-                Turn on{' '}<span class="visually-hidden">once installed</span>
+                Turn on{" "}<span class="visually-hidden">once installed</span>
               </label>
             </div>
           {/if}
@@ -1008,8 +1069,8 @@
           <Icon name="refresh" size={14} />
           <span class="small">
             {updating
-              ? 'Downloading update, verifying developer signature, and checking API compatibility'
-              : 'Downloading and checking the plugin'}
+              ? "Downloading update, verifying developer signature, and checking API compatibility"
+              : "Downloading and checking the plugin"}
           </span>
         </div>
       {:else if inspectError}
@@ -1028,7 +1089,9 @@
           <div class="inspect-alert-head">
             <Icon name="alert-circle" size={16} />
             <strong>
-              {updating ? 'This update cannot be applied:' : 'This version cannot be installed:'}
+              {updating
+                ? "This update cannot be applied:"
+                : "This version cannot be installed:"}
             </strong>
           </div>
           <ul class="inspect-problem-list small">
@@ -1042,8 +1105,7 @@
         </div>
       {/if}
 
-      <!-- FR-PLUGIN-083: Pre-update API & manifest compatibility diff & breaking changes alert -->
-      {#if ready && updating && compatibility}
+            {#if ready && updating && compatibility}
         {#if compatibility.has_breaking}
           <section class="compat-callout" data-risk="blocked" role="alert">
             <div class="compat-head">
@@ -1051,8 +1113,9 @@
               <div>
                 <strong>Breaking changes detected</strong>
                 <p class="small">
-                  Updating from v{compatibility.from_version} to v{compatibility.to_version} has
-                  breaking API or manifest changes that may affect existing automations or settings.
+                  Updating from v{compatibility.from_version} to v{compatibility.to_version}
+                  has breaking API or manifest changes that may affect existing automations
+                  or settings.
                 </p>
               </div>
             </div>
@@ -1070,7 +1133,8 @@
             <div class="compat-head">
               <Icon name="check" size={16} />
               <strong class="small">
-                No breaking API or manifest changes detected (v{compatibility.from_version} → v{compatibility.to_version}).
+                No breaking API or manifest changes detected (v{compatibility.from_version}
+                → v{compatibility.to_version}).
               </strong>
             </div>
           </section>
@@ -1113,7 +1177,11 @@
       {/if}
 
       {#if ready}
-        <div class="detail-hero-footer" role="group" aria-label="Confirm action">
+        <div
+          class="detail-hero-footer"
+          role="group"
+          aria-label="Confirm action"
+        >
           {#if updating && compatibility?.has_breaking}
             <div class="breaking-ack-box">
               <div class="inline-checkbox-row">
@@ -1126,8 +1194,8 @@
                   bind:checked={acknowledgeBreaking}
                   aria-invalid={fieldErrors.shown.acknowledge_breaking ||
                   problemsByField.others.acknowledge_breaking
-                    ? 'true'
-                    : 'false'}
+                    ? "true"
+                    : "false"}
                   aria-describedby={fieldErrors.shown.acknowledge_breaking ||
                   problemsByField.others.acknowledge_breaking
                     ? `${uid}-ack-breaking-error`
@@ -1135,12 +1203,16 @@
                 />
                 <label for={`${uid}-ack-breaking`}>
                   I have reviewed these breaking changes and want to update
-                  <strong>{target.kind === 'update' ? target.installation.name : ''}</strong> to
-                  v{target.kind === 'update' ? target.update.latest_version : ''}
+                  <strong>
+                    {target.kind === "update" ? target.installation.name : ""}
+                  </strong>
+                  to v{target.kind === "update"
+                    ? target.update.latest_version
+                    : ""}
                 </label>
               </div>
               {@render fieldError(
-                'acknowledge_breaking',
+                "acknowledge_breaking",
                 `${uid}-ack-breaking-error`,
                 problemsByField.others.acknowledge_breaking,
               )}
@@ -1148,7 +1220,11 @@
           {/if}
 
           {#if problemsByField.general.length > 0 || saveError}
-            <div class="error small plugin-save-error" role="alert" tabindex="-1">
+            <div
+              class="error small plugin-save-error"
+              role="alert"
+              tabindex="-1"
+            >
               {#if saveError}<p>{saveError}</p>{/if}
               {#if problemsByField.general.length > 0}
                 <ul>
@@ -1160,12 +1236,14 @@
             </div>
           {/if}
 
-          <!-- One polite live region for errors that appear on leaving a field (`accessible-error-announcement`). -->
-          <p class="visually-hidden" aria-live="polite">{fieldErrors.announcement}</p>
+                    <p class="visually-hidden" aria-live="polite">
+            {fieldErrors.announcement}
+          </p>
 
           {#if confirmingDiscard}
             <p id={discardNoteId} class="small plugin-discard-note">
-              You have changes that are not saved. Discard them, or keep editing.
+              You have changes that are not saved. Discard them, or keep
+              editing.
             </p>
           {/if}
 
@@ -1173,22 +1251,24 @@
             <button type="submit" disabled={saving || !online}>
               {saving
                 ? updating
-                  ? 'Updating'
-                  : 'Installing'
+                  ? "Updating"
+                  : "Installing"
                 : installing
-                  ? 'Install'
+                  ? "Install"
                   : compatibility?.has_breaking
-                    ? 'Update with breaking changes'
-                    : 'Update plugin'}
+                    ? "Update with breaking changes"
+                    : "Update plugin"}
             </button>
             <button
               type="button"
               class="secondary"
               disabled={saving}
               onclick={() =>
-                confirmingDiscard ? (confirmingDiscard = false) : void requestClose()}
+                confirmingDiscard
+                  ? (confirmingDiscard = false)
+                  : void requestClose()}
             >
-              {confirmingDiscard ? 'Keep editing' : 'Cancel'}
+              {confirmingDiscard ? "Keep editing" : "Cancel"}
             </button>
             {#if confirmingDiscard}
               <button
@@ -1214,9 +1294,14 @@
 
     {#if ready}
       {#if installing || settings.length > 0}
-        <section class="card detail-card" aria-labelledby={`${uid}-config-heading`}>
+        <section
+          class="card detail-card"
+          aria-labelledby={`${uid}-config-heading`}
+        >
           <div class="detail-card-head">
-            <h5 id={`${uid}-config-heading`}>{installing ? 'Configuration' : 'Settings'}</h5>
+            <h5 id={`${uid}-config-heading`}>
+              {installing ? "Configuration" : "Settings"}
+            </h5>
           </div>
 
           {#if installing}
@@ -1225,8 +1310,8 @@
                 Display name <span aria-hidden="true">*</span>
               </label>
               <span id={`${uid}-name-help`} class="muted small">
-                Shown in Settings and automations. You can rename it anytime without breaking
-                existing automations.
+                Shown in Settings and automations. You can rename it anytime
+                without breaking existing automations.
               </span>
               <input
                 bind:this={nameInput}
@@ -1238,19 +1323,24 @@
                 autocomplete="off"
                 bind:value={displayName}
                 oninput={(event) => syncNameValidity(event.currentTarget)}
-                aria-invalid={fieldErrors.shown.name || problemsByField.others.name
-                  ? 'true'
-                  : 'false'}
+                aria-invalid={fieldErrors.shown.name ||
+                problemsByField.others.name
+                  ? "true"
+                  : "false"}
                 aria-describedby={[
                   `${uid}-name-help`,
                   fieldErrors.shown.name || problemsByField.others.name
                     ? `${uid}-name-error`
-                    : '',
+                    : "",
                 ]
                   .filter(Boolean)
-                  .join(' ')}
+                  .join(" ")}
               />
-              {@render fieldError('name', `${uid}-name-error`, problemsByField.others.name)}
+              {@render fieldError(
+                "name",
+                `${uid}-name-error`,
+                problemsByField.others.name,
+              )}
             </div>
           {/if}
 
@@ -1260,7 +1350,9 @@
                 {settings}
                 bind:values
                 bind:secretEdits
-                secretsSet={target.kind === 'update' ? target.installation.secrets : {}}
+                secretsSet={target.kind === "update"
+                  ? target.installation.secrets
+                  : {}}
                 errors={fieldErrors.shown}
                 problems={problemsByField.settings}
                 {secretKey}
@@ -1271,15 +1363,19 @@
         </section>
       {/if}
 
-      <section class="card detail-card sandbox-card" aria-labelledby={`${uid}-sandbox-heading`}>
+      <section
+        class="card detail-card sandbox-card"
+        aria-labelledby={`${uid}-sandbox-heading`}
+      >
         <div class="detail-card-head">
           <h5 id={`${uid}-sandbox-heading`}>Permissions & sandbox</h5>
         </div>
 
         {#if backgroundRequest}
-          <!-- FR-PLUGIN-092: Transparent disclosure, explicit toggle, and rolling rate budgets -->
-          <fieldset class="inline-panel">
-            <legend class="visually-hidden">Persistent background activity</legend>
+                    <fieldset class="inline-panel">
+            <legend class="visually-hidden">
+              Persistent background activity
+            </legend>
             <div class="inline-panel-head">
               <div class="inline-panel-title-group">
                 <Icon name="bolt" size={14} />
@@ -1295,24 +1391,34 @@
                   aria-describedby={`${uid}-bg-allowed-help`}
                 />
                 <label for={`${uid}-bg-allowed`}>
-                  Allow{' '}<span class="visually-hidden">persistent background activity</span>
+                  Allow{" "}<span class="visually-hidden">
+                    persistent background activity
+                  </span>
                 </label>
               </div>
             </div>
 
             <div class="inline-panel-body">
-              <p class="small background-summary">{backgroundRequest.summary}</p>
-              <p id={`${uid}-bg-allowed-help`} class="muted small inline-panel-note">
-                Runs at most one supervised background worker on the server. Turning this off stops
-                background execution and hides this plugin's triggers from automations while
-                keeping on-demand functions available.
+              <p class="small background-summary">
+                {backgroundRequest.summary}
+              </p>
+              <p
+                id={`${uid}-bg-allowed-help`}
+                class="muted small inline-panel-note"
+              >
+                Runs at most one supervised background worker on the server.
+                Turning this off stops background execution and hides this
+                plugin's triggers from automations while keeping on-demand
+                functions available.
               </p>
               <div class="inline-limits-grid">
                 {#each BACKGROUND_LIMIT_FIELDS as field (field.key)}
                   {@const name = `limit:${field.key}`}
                   <div class="inline-field">
                     <label for={`${uid}-${field.key}`}>{field.label}</label>
-                    <span id={`${uid}-${field.key}-help`} class="muted small">{field.hint}</span>
+                    <span id={`${uid}-${field.key}-help`} class="muted small">
+                      {field.hint}
+                    </span>
                     <input
                       id={`${uid}-${field.key}`}
                       {name}
@@ -1327,10 +1433,12 @@
                       aria-invalid={limitInvalid(field.key)}
                       aria-describedby={[
                         `${uid}-${field.key}-help`,
-                        limitInvalid(field.key) === 'true' ? `${uid}-${field.key}-error` : '',
+                        limitInvalid(field.key) === "true"
+                          ? `${uid}-${field.key}-error`
+                          : "",
                       ]
                         .filter(Boolean)
-                        .join(' ')}
+                        .join(" ")}
                     />
                     {@render fieldError(
                       name,
@@ -1344,8 +1452,7 @@
           </fieldset>
         {/if}
 
-        <!-- FR-PLUGIN-016, FR-PLUGIN-048: Network access grants with wildcard disclosure -->
-        <fieldset class="inline-panel">
+                <fieldset class="inline-panel">
           <legend class="visually-hidden">Network</legend>
           <div class="inline-panel-head">
             <h6>Network access</h6>
@@ -1353,7 +1460,9 @@
 
           <div class="inline-panel-body">
             {#if destinations.length === 0 && extras.length === 0}
-              <p class="muted small inline-panel-note">It asks for no web destination.</p>
+              <p class="muted small inline-panel-note">
+                It asks for no web destination.
+              </p>
             {/if}
             {#each destinations as destination, index (index)}
               <div class="inline-checkbox-row">
@@ -1364,35 +1473,45 @@
                   disabled={!destination.grant}
                 />
                 <label for={`${uid}-dest-${index}`}>
-                  <code>{destination.grant ? grantLabel(destination.grant) : destination.source}</code>
+                  <code>
+                    {destination.grant
+                      ? grantLabel(destination.grant)
+                      : destination.source}
+                  </code>
                   {#if isNewDestination(destination.grant)}
                     <Chip tone="warn" size="sm">New</Chip>
                   {/if}
-                  {#if !destination.grant}<span class="muted small">(set it first)</span>{/if}
+                  {#if !destination.grant}<span class="muted small">
+                      (set it first)
+                    </span>{/if}
                 </label>
               </div>
               {#if isBroadWildcardGrant(destination.grant)}
                 <p class="muted small wildcard-grant-note">
-                  Matches any public domain and subdomain over {destination.grant?.scheme}.
-                  Private, loopback, link-local, and cloud metadata addresses stay refused. You can
-                  uncheck this and add narrower grants (such as <code>*.example.com</code>) below.
+                  Matches any public domain and subdomain over {destination
+                    .grant?.scheme}. Private, loopback, link-local, and cloud
+                  metadata addresses stay refused. You can uncheck this and add
+                  narrower grants (such as <code>*.example.com</code>) below.
                 </p>
               {/if}
             {/each}
 
             {#if extras.length > 0}
-              <!-- Hints above the controls so autofill popovers do not cover them (`forms` guide). -->
-              <p id={grantHelpId} class="muted small inline-panel-note">
+                            <p id={grantHelpId} class="muted small inline-panel-note">
                 Enter a lower-case host such as <code>api.example.com</code>,
-                <code>*.example.com</code> (matches the domain and all its subdomains), or
-                <code>*</code> (any domain), or paste a full <code>http(s)://</code> URL. Without a
-                port, the scheme's default is used: 443 for https, 80 for http.
+                <code>*.example.com</code> (matches the domain and all its
+                subdomains), or
+                <code>*</code> (any domain), or paste a full
+                <code>http(s)://</code> URL. Without a port, the scheme's default
+                is used: 443 for https, 80 for http.
               </p>
             {/if}
 
             {#each extras as extra, index (index)}
               <fieldset class="inline-grant-row">
-                <legend class="visually-hidden">Added destination {index + 1}</legend>
+                <legend class="visually-hidden">
+                  Added destination {index + 1}
+                </legend>
                 <div class="inline-grant-fields">
                   <div class="inline-field inline-grant-scheme">
                     <label for={`${uid}-grant-${index}-scheme`}>Scheme</label>
@@ -1412,7 +1531,7 @@
                       data-label="the host"
                       data-hint="Enter a lower-case host (api.example.com), a domain wildcard (*.example.com), * for any domain, or paste an http(s):// URL."
                       required
-                      pattern={'(\\*|(\\*\\.)?[a-z0-9]([a-z0-9.\\-]*[a-z0-9])?|https?:\\/\\/(\\*|(\\*\\.)?[a-z0-9]([a-z0-9.\\-]*[a-z0-9])?)(:\\d{1,5})?\\/?)'}
+                      pattern={"(\\*|(\\*\\.)?[a-z0-9]([a-z0-9.\\-]*[a-z0-9])?|https?:\\/\\/(\\*|(\\*\\.)?[a-z0-9]([a-z0-9.\\-]*[a-z0-9])?)(:\\d{1,5})?\\/?)"}
                       autocomplete="off"
                       autocapitalize="none"
                       autocorrect="off"
@@ -1420,15 +1539,17 @@
                       placeholder="api.example.com, *.example.com, or *"
                       bind:value={extra.host}
                       onblur={() => normalizeExtraHostInput(extra)}
-                      aria-invalid={fieldErrors.shown[`grant:${index}:host`] ? 'true' : 'false'}
+                      aria-invalid={fieldErrors.shown[`grant:${index}:host`]
+                        ? "true"
+                        : "false"}
                       aria-describedby={[
                         grantHelpId,
                         fieldErrors.shown[`grant:${index}:host`]
                           ? `${uid}-grant-${index}-host-error`
-                          : '',
+                          : "",
                       ]
                         .filter(Boolean)
-                        .join(' ')}
+                        .join(" ")}
                     />
                   </div>
                   <div class="inline-field inline-grant-port">
@@ -1444,15 +1565,17 @@
                       step="1"
                       placeholder="default"
                       bind:value={extra.port}
-                      aria-invalid={fieldErrors.shown[`grant:${index}:port`] ? 'true' : 'false'}
+                      aria-invalid={fieldErrors.shown[`grant:${index}:port`]
+                        ? "true"
+                        : "false"}
                       aria-describedby={[
                         grantHelpId,
                         fieldErrors.shown[`grant:${index}:port`]
                           ? `${uid}-grant-${index}-port-error`
-                          : '',
+                          : "",
                       ]
                         .filter(Boolean)
-                        .join(' ')}
+                        .join(" ")}
                     />
                   </div>
                 </div>
@@ -1463,7 +1586,9 @@
                       type="checkbox"
                       bind:checked={extra.allow_private}
                     />
-                    <label for={`${uid}-grant-${index}-private`}>Allow private addresses</label>
+                    <label for={`${uid}-grant-${index}-private`}>
+                      Allow private addresses
+                    </label>
                   </div>
                   <button
                     type="button"
@@ -1473,8 +1598,14 @@
                     Remove destination {index + 1}
                   </button>
                 </div>
-                {@render fieldError(`grant:${index}:host`, `${uid}-grant-${index}-host-error`)}
-                {@render fieldError(`grant:${index}:port`, `${uid}-grant-${index}-port-error`)}
+                {@render fieldError(
+                  `grant:${index}:host`,
+                  `${uid}-grant-${index}-host-error`,
+                )}
+                {@render fieldError(
+                  `grant:${index}:port`,
+                  `${uid}-grant-${index}-port-error`,
+                )}
               </fieldset>
             {/each}
 
@@ -1483,7 +1614,12 @@
                 type="button"
                 class="secondary small"
                 onclick={() =>
-                  extras.push({ scheme: 'https', host: '', port: '', allow_private: false })}
+                  extras.push({
+                    scheme: "https",
+                    host: "",
+                    port: "",
+                    allow_private: false,
+                  })}
               >
                 Add destination
               </button>
@@ -1491,8 +1627,7 @@
           </div>
         </fieldset>
 
-        <!-- Resource limits collapsed by default with live summary (`content-first-noise-reduction`) -->
-        <div class="card-disclosure-section has-divider">
+                <div class="card-disclosure-section has-divider">
           <button
             type="button"
             class="card-disclosure-btn"
@@ -1501,10 +1636,15 @@
             onclick={() => (limitsOpen = !limitsOpen)}
           >
             <span class="card-disclosure-copy">
-              <Icon name={limitsOpen ? 'chevron-down' : 'chevron-right'} size={15} />
+              <Icon
+                name={limitsOpen ? "chevron-down" : "chevron-right"}
+                size={15}
+              />
               <span class="card-disclosure-title">Resource limits</span>
             </span>
-            <span class="muted small tabular-num limits-summary">{resourceLimitsSummary}</span>
+            <span class="muted small tabular-num limits-summary">
+              {resourceLimitsSummary}
+            </span>
           </button>
 
           <div
@@ -1520,7 +1660,9 @@
                   {@const name = `limit:${field.key}`}
                   <div class="inline-field">
                     <label for={`${uid}-${field.key}`}>{field.label}</label>
-                    <span id={`${uid}-${field.key}-help`} class="muted small">{field.hint}</span>
+                    <span id={`${uid}-${field.key}-help`} class="muted small">
+                      {field.hint}
+                    </span>
                     <input
                       id={`${uid}-${field.key}`}
                       {name}
@@ -1535,10 +1677,12 @@
                       aria-invalid={limitInvalid(field.key)}
                       aria-describedby={[
                         `${uid}-${field.key}-help`,
-                        limitInvalid(field.key) === 'true' ? `${uid}-${field.key}-error` : '',
+                        limitInvalid(field.key) === "true"
+                          ? `${uid}-${field.key}-error`
+                          : "",
                       ]
                         .filter(Boolean)
-                        .join(' ')}
+                        .join(" ")}
                     />
                     {@render fieldError(
                       name,
@@ -1586,7 +1730,7 @@
     padding: 1.05rem 1.15rem;
   }
 
-  .detail-hero[data-risk='blocked'] {
+  .detail-hero[data-risk="blocked"] {
     border-color: color-mix(in oklab, var(--bad) 55%, var(--border));
   }
 
@@ -1694,7 +1838,7 @@
     gap: 0.45rem;
   }
 
-  .plugin-switch input[type='checkbox'] {
+  .plugin-switch input[type="checkbox"] {
     position: relative;
     appearance: none;
     inline-size: 34px;
@@ -1702,7 +1846,8 @@
     padding: 0;
     margin: 0;
     border-radius: var(--radius-pill, 999px);
-    border: 1px solid color-mix(in oklab, var(--muted) 55%, var(--border-strong));
+    border: 1px solid
+      color-mix(in oklab, var(--muted) 55%, var(--border-strong));
     background: var(--bg);
     cursor: pointer;
     flex-shrink: 0;
@@ -1711,8 +1856,8 @@
       border-color 140ms ease;
   }
 
-  .plugin-switch input[type='checkbox']::before {
-    content: '';
+  .plugin-switch input[type="checkbox"]::before {
+    content: "";
     position: absolute;
     inset-block-start: 2px;
     inset-inline-start: 2px;
@@ -1725,22 +1870,22 @@
       background-color 140ms ease;
   }
 
-  .plugin-switch input[type='checkbox']:checked {
+  .plugin-switch input[type="checkbox"]:checked {
     background: var(--accent);
     border-color: var(--accent);
   }
 
-  .plugin-switch input[type='checkbox']:checked::before {
+  .plugin-switch input[type="checkbox"]:checked::before {
     background: var(--on-accent);
     transform: translateX(14px);
   }
 
-  .plugin-switch input[type='checkbox']:disabled {
+  .plugin-switch input[type="checkbox"]:disabled {
     opacity: 0.5;
     cursor: not-allowed;
   }
 
-  .plugin-switch input[type='checkbox']:focus-visible {
+  .plugin-switch input[type="checkbox"]:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
@@ -1757,28 +1902,28 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .plugin-switch input[type='checkbox'],
-    .plugin-switch input[type='checkbox']::before {
+    .plugin-switch input[type="checkbox"],
+    .plugin-switch input[type="checkbox"]::before {
       transition: none;
     }
   }
 
   @media (forced-colors: active) {
-    .plugin-switch input[type='checkbox'] {
+    .plugin-switch input[type="checkbox"] {
       border-color: ButtonText;
       background: Canvas;
     }
 
-    .plugin-switch input[type='checkbox']::before {
+    .plugin-switch input[type="checkbox"]::before {
       background: ButtonText;
     }
 
-    .plugin-switch input[type='checkbox']:checked {
+    .plugin-switch input[type="checkbox"]:checked {
       background: Highlight;
       border-color: Highlight;
     }
 
-    .plugin-switch input[type='checkbox']:checked::before {
+    .plugin-switch input[type="checkbox"]:checked::before {
       background: HighlightText;
     }
   }
@@ -1833,21 +1978,21 @@
     border: 1px solid var(--border);
   }
 
-  .compat-callout[data-risk='blocked'] {
+  .compat-callout[data-risk="blocked"] {
     border-color: color-mix(in oklab, var(--bad) 55%, var(--border));
     background: var(--bad-bg);
   }
 
-  .compat-callout[data-risk='blocked'] .compat-head strong {
+  .compat-callout[data-risk="blocked"] .compat-head strong {
     color: var(--bad);
   }
 
-  .compat-callout[data-risk='caution'] {
+  .compat-callout[data-risk="caution"] {
     border-color: color-mix(in oklab, var(--warn) 50%, var(--border));
     background: var(--warn-bg);
   }
 
-  .compat-callout[data-risk='good'] {
+  .compat-callout[data-risk="good"] {
     border-color: color-mix(in oklab, var(--good) 40%, var(--border));
     background: var(--good-bg);
     color: var(--good);
@@ -1934,7 +2079,7 @@
   }
 
   .verified-chip-btn:hover,
-  .verified-chip-btn[aria-expanded='true'] {
+  .verified-chip-btn[aria-expanded="true"] {
     background: transparent;
     filter: brightness(1.08);
   }
@@ -1944,7 +2089,6 @@
     outline-offset: 2px;
   }
 
-  /* FR-PLUGIN-080, FR-ASSISTIVE-023: Sized cleanly on FloatingMenu. */
   :global(.floating-menu.sig-popover) {
     z-index: var(--z-popover, 50);
     inline-size: min(27rem, calc(100vw - 1.5rem));
@@ -2151,7 +2295,7 @@
     gap: 0.45rem;
   }
 
-  .inline-checkbox-row input[type='checkbox'] {
+  .inline-checkbox-row input[type="checkbox"] {
     margin: 0;
     padding: 0;
     accent-color: var(--accent);
@@ -2234,7 +2378,6 @@
     min-inline-size: 0;
   }
 
-  /* Keep required mark inline beside its label text. */
   .inline-field > label {
     display: inline-flex;
     flex-direction: row;
@@ -2249,7 +2392,7 @@
   }
 
   .inline-field input:user-invalid,
-  .inline-field input[aria-invalid='true'] {
+  .inline-field input[aria-invalid="true"] {
     border-color: var(--bad);
   }
 

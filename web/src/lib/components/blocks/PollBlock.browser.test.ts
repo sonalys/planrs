@@ -14,15 +14,6 @@ import {
 } from '@/lib/models/page/references'
 import PollBlock from './PollBlock.svelte'
 
-/*
- * Requirements: FR-POLL-016, FR-POLL-017, FR-POLL-018, FR-POLL-019.
- * Real Chromium verification of linking a poll voting deadline to a page
- * property via SegmentedControl, SearchPicker, and FieldDropdown, layered
- * Escape handling (SearchPicker before settings editor), clickable source
- * badge styling in light and dark themes, live locking on expiry, redacted /
- * offline states, and unlinking back to a static UTC ISO deadline.
- */
-
 const LAUNCH_PAGE = documentId('0190a000-0000-7000-8000-00000000cc01')
 const NOTES_PAGE = documentId('0190a000-0000-7000-8000-00000000cc02')
 
@@ -98,8 +89,6 @@ describe('PollBlock linked deadline references (browser)', () => {
     cleanup()
     setColorScheme(null)
   })
-
-  // FR-POLL-016, FR-POLL-017, FR-POLL-018, FR-POLL-019
   it('links a page date property, unwinds Escape cleanly, navigates via source badge, and unlinks', async () => {
     let currentPoll: PollBlockConfig = { question: 'Release decision?' }
     const options = makeOptions()
@@ -137,8 +126,6 @@ describe('PollBlock linked deadline references (browser)', () => {
         '.segmented-btn:nth-child(2)',
       ) as HTMLButtonElement,
     )
-
-    // Open SearchPicker and verify first Escape closes only the search dropdown, not the editor.
     const pageTrigger = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Search pages"]',
     )
@@ -153,8 +140,6 @@ describe('PollBlock linked deadline references (browser)', () => {
       expect(container.querySelector('input[role="combobox"]')).toBeNull(),
     )
     expect(container.querySelector('.poll-editor')).not.toBeNull()
-
-    // Pick Launch Plan -> Date or time property dropdown populates with `due` and `cutoff`.
     await userEvent.click(
       container.querySelector<HTMLButtonElement>(
         'button[aria-label="Search pages"]',
@@ -188,8 +173,6 @@ describe('PollBlock linked deadline references (browser)', () => {
       question: 'Release decision?',
       deadlineRef: { $ref: LAUNCH_PAGE, property: 'due' },
     })
-
-    // Re-render with saved linked config and verify badge + navigation in light and dark modes.
     await rerender({
       poll: currentPoll,
       options,
@@ -210,9 +193,8 @@ describe('PollBlock linked deadline references (browser)', () => {
     }
     for (const theme of ['light', 'dark'] as const) {
       setColorScheme(theme)
-      const sourceLink = container.querySelector<HTMLButtonElement>(
-        '.poll-source-link',
-      )
+      const sourceLink =
+        container.querySelector<HTMLButtonElement>('.poll-source-link')
       expect(sourceLink).not.toBeNull()
       expect(sourceLink?.textContent).toContain('Launch Plan · due')
       const color = sourceLink ? getComputedStyle(sourceLink).color : ''
@@ -220,7 +202,6 @@ describe('PollBlock linked deadline references (browser)', () => {
       expect(color).not.toBe('rgba(0, 0, 0, 0)')
       themeColors[theme] = color
     }
-    // Light and dark themes use distinct `--accent` token colors.
     expect(themeColors.light).not.toBe(themeColors.dark)
     setColorScheme('light')
 
@@ -229,14 +210,7 @@ describe('PollBlock linked deadline references (browser)', () => {
         '.poll-source-link',
       ) as HTMLButtonElement,
     )
-    expect(openDocumentReference).toHaveBeenCalledWith(
-      LAUNCH_PAGE,
-      null,
-      'due',
-    )
-
-    // Live expiry locking in real Chromium: updating linked property to a past
-    // UTC date disables all voting inputs, renders Ended (UTC), and hides Close poll.
+    expect(openDocumentReference).toHaveBeenCalledWith(LAUNCH_PAGE, null, 'due')
     await rerender({
       poll: currentPoll,
       options,
@@ -263,8 +237,6 @@ describe('PollBlock linked deadline references (browser)', () => {
         (btn) => btn.textContent?.trim() === 'Close poll',
       ),
     ).toBe(false)
-
-    // Restoring future linked date re-enables voting before unlinking.
     await rerender({
       poll: currentPoll,
       options,
@@ -283,8 +255,6 @@ describe('PollBlock linked deadline references (browser)', () => {
         ...container.querySelectorAll<HTMLInputElement>('.poll-option-input'),
       ].every((input) => !input.disabled),
     ).toBe(true)
-
-    // Unlink snapshots the resolved UTC expiry timestamp and drops deadlineRef.
     await userEvent.click(
       container.querySelector<HTMLButtonElement>(
         'button[aria-label="Edit poll"]',
@@ -300,8 +270,6 @@ describe('PollBlock linked deadline references (browser)', () => {
       deadline: '2099-12-21T00:00:00.000Z',
     })
   })
-
-  // FR-POLL-018
   it('renders redacted and offline linked deadline states cleanly without locking voting', async () => {
     const refKey = referenceValueKey(LAUNCH_PAGE, null, 'due')
     const linkedPoll: PollBlockConfig = {
@@ -341,7 +309,6 @@ describe('PollBlock linked deadline references (browser)', () => {
     expect(container.textContent).toContain(
       'Linked deadline is not available offline.',
     )
-    // FR-ACCESS-012: offline unavailable target never leaks property name or link.
     expect(container.textContent).not.toContain('Launch Plan')
     expect(container.textContent).not.toContain('due')
     expect(container.querySelector('.poll-source-link')).toBeNull()

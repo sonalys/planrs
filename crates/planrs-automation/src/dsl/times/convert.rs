@@ -1,26 +1,14 @@
-//! Value conversion between stored JSON, Rhai [`Dynamic`], and plugins
-//! (DR-0063, DR-0072, DR-0073).
-
 use rhai::{Array, Dynamic, ImmutableString, Map};
 use serde_json::Value;
 
 use super::{Duration, Package, Time, parse_time, some};
 use crate::dsl::Type;
-
-/// A time, as a script holds it; nothing for a moment chrono cannot hold.
 pub fn time_value(millis: i64) -> Dynamic {
     some(Time::new(millis))
 }
-
-/// The value of the name `time`: Go's `time` package, whose `now()` is
-/// `now_millis`.
 pub fn time_package(now_millis: i64) -> Dynamic {
     some(Time::new(now_millis).map(|now| Package { now }))
 }
-
-/// A stored value as a script reads it, by its type: text that reads as a
-/// time becomes one where a time is the type (in an object's fields and a
-/// list of dates too); everything else as JSON reads.
 pub fn to_script(value: &Value, ty: &Type) -> Result<Dynamic, String> {
     match (value, ty) {
         (Value::String(text), Type::Time) => {
@@ -36,8 +24,6 @@ pub fn to_script(value: &Value, ty: &Type) -> Result<Dynamic, String> {
             }
             return Ok(Dynamic::from_map(map));
         }
-        // Each item as its type: dates as times, an object's fields as
-        // theirs (DR-0065).
         (Value::Array(items), Type::List { item: Some(item) }) => {
             let items = items
                 .iter()
@@ -49,10 +35,6 @@ pub fn to_script(value: &Value, ty: &Type) -> Result<Dynamic, String> {
     }
     rhai::serde::to_dynamic(value).map_err(|error| error.to_string())
 }
-
-/// What a script gave, as it is stored: a time as its text (`2026-12-04`
-/// at midnight, else RFC 3339), through lists and objects; a duration, a
-/// number that is not finite, and the `time` package cannot be stored.
 pub fn from_script(value: &Dynamic) -> Result<Value, String> {
     if value.is_unit() {
         return Ok(Value::Null);
@@ -89,13 +71,6 @@ pub fn from_script(value: &Dynamic) -> Result<Value, String> {
     }
     rhai::serde::from_dynamic(value).map_err(|error| error.to_string())
 }
-
-/// What a script holds as a plugin is given it (DR-0072, DR-0073), for a
-/// parameter of type `ty`: a time as milliseconds since the Unix epoch
-/// (text where a time is taken, if it reads as one), a place as its `lat`
-/// and `lng`, lists and objects item by item and field by field; nothing
-/// as `null`. A duration, the `time` package, and a number that is not
-/// finite are given to no plugin.
 pub(crate) fn to_plugin(value: &Dynamic, ty: &Type) -> Result<Value, String> {
     if value.is_unit() {
         return Ok(Value::Null);
@@ -136,7 +111,6 @@ pub(crate) fn to_plugin(value: &Dynamic, ty: &Type) -> Result<Value, String> {
         };
         return entries
             .iter()
-            // A place is its `lat` and `lng`, as a place property holds it.
             .filter(|(name, _)| *ty != Type::Coordinates || matches!(name.as_str(), "lat" | "lng"))
             .map(|(name, value)| {
                 let ty = fields
@@ -149,19 +123,10 @@ pub(crate) fn to_plugin(value: &Dynamic, ty: &Type) -> Result<Value, String> {
     }
     from_script(value)
 }
-
-/// A plugin's answer as a script reads it (DR-0072, DR-0073), typed `ty`:
-/// a time from milliseconds since the Unix epoch (or text that reads as
-/// one), objects and lists field by field and item by item, anything else
-/// as JSON reads; refused when it holds more than an expression may build.
 pub(crate) fn from_plugin(value: &Value, ty: &Type) -> Result<Dynamic, String> {
     within_limits(value, 0)?;
     Ok(answered(value, ty))
 }
-
-/// Whether `value` holds no more than an expression may build: text, lists,
-/// and objects within the engine's limits, nested no deeper than an
-/// expression.
 fn within_limits(value: &Value, depth: usize) -> Result<(), String> {
     use crate::engine::{MAX_ARRAY_LENGTH, MAX_EXPRESSION_DEPTH, MAX_MAP_KEYS, MAX_STRING_BYTES};
     if depth > MAX_EXPRESSION_DEPTH {
@@ -191,8 +156,6 @@ fn within_limits(value: &Value, depth: usize) -> Result<(), String> {
         _ => Ok(()),
     }
 }
-
-/// [`from_plugin`] once `value` is known to be within the limits.
 fn answered(value: &Value, ty: &Type) -> Dynamic {
     match (value, ty) {
         (Value::Null, _) => Dynamic::UNIT,
@@ -227,8 +190,6 @@ fn answered(value: &Value, ty: &Type) -> Dynamic {
         (Value::String(text), _) => Dynamic::from(text.clone()),
     }
 }
-
-/// A time or a duration written out, for `text`.
 pub(in crate::dsl) fn written(value: &Dynamic) -> Option<String> {
     if let Some(time) = value.read_lock::<Time>() {
         return Some(time.written());

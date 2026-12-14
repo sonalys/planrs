@@ -30,28 +30,13 @@ import { pageSectionsState } from './pageSections.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
 import { viewSourceBlock, viewSourceBlocksInside } from './viewSources.svelte'
 
-/*
- * DR-0060, DR-0068 package 6a-1b: every checklist holds its entries as
- * blocks of its page inside the checklist block (FR-CHECK-089). A list
- * document a checklist stored before names is not read (FR-CHECK-090).
- */
-
-/**
- * DR-0060: a checklist whose entries are blocks inside a checklist block of
- * a page: a checklist block of the open page, a checklist object of one of
- * its canvases, or a view of a checklist block of another page.
- */
 interface EntryChecklistSource {
-  /** The page that holds the entries. */
   pageId: DocumentId
-  /** The checklist block they lie inside. */
+
   blockId: string
-  /** A view of another page's checklist, read-only (FR-CHECK-046). */
+
   view: boolean
-  /**
-   * FR-CANVAS-182, FR-CANVAS-234: for a checklist object of a canvas of the
-   * open page, the canvas block its `checklist` block lies inside.
-   */
+
   container: string | null
 }
 
@@ -61,8 +46,6 @@ function entryChecklistSource(
   if (section?.type === 'checklist') {
     const canvas = canvasSectionEntry(section.id)
     if (canvas?.viewed) {
-      // FR-CANVAS-141: a checklist object of a canvas that a view of this
-      // page shows, read from the viewed page, read only.
       const view = pageSectionsState.pageSections.find(
         (entry) => entry.id === canvas.canvasId,
       )
@@ -81,12 +64,9 @@ function entryChecklistSource(
         container: canvas.canvasId,
       }
     }
-    // FR-CHECK-090: a list document it names is not read.
     return { pageId, blockId: section.id, view: false, container: null }
   }
   if (section?.type === 'view' && !section.draft && section.view) {
-    // FR-SECTION-117: a view of a checklist whose entries are blocks of its
-    // page reads them from that page.
     const target = viewSourceBlock(section.view.$ref, section.view.block)
     if (target?.type !== 'checklist') return null
     return {
@@ -99,7 +79,6 @@ function entryChecklistSource(
   return null
 }
 
-/** The entries of `source`, in order, each read whole. */
 function entryChecklistBlocks(
   source: EntryChecklistSource,
 ): readonly CoreBlock[] {
@@ -111,11 +90,6 @@ function entryChecklistBlocks(
 const ENTRY_SECTION_PREFIX = 'entries:'
 
 class EntryChecklistsState {
-  /**
-   * DR-0060: every checklist the page shows whose entries are blocks, by the
-   * block that shows it, read from the page document (or, for a view, the
-   * viewed page): what it shows is always what the page holds.
-   */
   checklists = $derived.by(entryChecklists)
 }
 
@@ -144,24 +118,22 @@ function entryChecklists(): Record<string, BlockChecklistState> {
   return checklists
 }
 
-/** The checklist of entry blocks block `sectionId` shows, if it shows one. */
 function entryChecklistFor(sectionId: string): BlockChecklistState | null {
   return entryChecklistsState.checklists[sectionId] ?? null
 }
 
 interface BlockChecklistState {
-  /** The page that holds the entries. */
   sourceId: DocumentId
   section: string
   sectionId: string
-  /** The entries in order, each naming its block (`checklistEntryAnnotation`). */
+
   annotations: ReferenceAnnotation[]
   items: ChecklistItemState[]
-  /** DR-0060: the entries are blocks inside block `blockId` of `sourceId`. */
+
   entries: {
     blockId: string
     view: boolean
-    /** See `EntryChecklistSource.container`. */
+
     container: string | null
     blocks: readonly CoreBlock[]
   }
@@ -177,7 +149,6 @@ export function blockChecklistForSection(
   return entryChecklistFor(sectionId)
 }
 
-/** The checklist a page or canvas block shows whose rows hold row `key`. */
 export function checklistShowingEntry(key: string): BlockChecklistState | null {
   for (const section of pageSectionsState.pageAndCanvasSections) {
     const state = blockChecklistForSection(section.id)
@@ -197,11 +168,6 @@ export async function setChecklistList(
 ): Promise<boolean> {
   const entries = sectionId ? entryChecklistFor(sectionId) : null
   if (!entries) return false
-  // Every write to a checklist's list goes through here or through the
-  // paste/draft paths, so normalize once to keep removed parents from
-  // leaving orphaned indents. DR-0060: what changed from the list on screen
-  // is written to the entries it names, so a change someone else made
-  // meanwhile stays.
   return writeEntryChecklist(
     entries,
     entries.annotations,
@@ -216,16 +182,10 @@ export async function updateBlockChecklistArray(
   return (await writeBlockChecklist(sectionId, change)) !== null
 }
 
-/**
- * DR-0060: change a checklist's list as one update of the page, stored or
- * rolled back with it. A change the core refused in part is told as
- * refused, so its writer says what was lost. Null when nothing was written.
- */
 export async function writeBlockChecklist(
   sectionId: string,
   change: (current: ReferenceAnnotation[]) => ReferenceAnnotation[],
   options: {
-    /** Runs in the same step that shows the change, before any render. */
     applied?: (next: ReferenceAnnotation[]) => void
   } = {},
 ): Promise<{ outcome: Promise<'stored' | 'refused'> } | null> {
@@ -240,22 +200,10 @@ export async function writeBlockChecklist(
   }
 }
 
-/**
- * DR-0060: the last whole value this session knew of an entry block it made
- * or removed, by its id, so that adding it, and an undo or a redo that puts
- * it back, writes it as it was: its label, its checked state, and its
- * indent.
- */
 const knownEntryBlocks = new Map<string, CoreBlock>()
 
-/**
- * DR-0068 5d-1: the label in `text:labels` of an entry this session
- * removed, as its XML text form, so that the undo of the removal adds it
- * back with its formatting (FR-CHECK-080).
- */
 const knownEntryLabels = new Map<string, string>()
 
-/** Remember an entry block whole, and optionally its rich-text XML label, for the write that adds it (again). */
 export function rememberEntryBlock(entry: CoreBlock, label?: string): void {
   const { parent: _parent, ...whole } = entry
   knownEntryBlocks.set(entry.id, whole)
@@ -263,19 +211,16 @@ export function rememberEntryBlock(entry: CoreBlock, label?: string): void {
   else knownEntryLabels.delete(entry.id)
 }
 
-/** Remember the label of entry `id` of `document` before it is removed. */
 function rememberEntryLabel(document: WasmCrdtDocument, id: string): void {
   const label = readLabelRichText(document, id)
   if (label === undefined) knownEntryLabels.delete(id)
   else knownEntryLabels.set(id, label)
 }
 
-/**
- * Of `values` in their order, the ones that already stand in increasing
- * order of `place`, as many as there can be: the entries a reorder leaves
- * where they are, so only the others are moved.
- */
-function longestOrdered<T>(values: readonly T[], place: (value: T) => number): Set<T> {
+function longestOrdered<T>(
+  values: readonly T[],
+  place: (value: T) => number,
+): Set<T> {
   const tails: number[] = []
   const previous: number[] = []
   values.forEach((value, index) => {
@@ -299,17 +244,6 @@ function longestOrdered<T>(values: readonly T[], place: (value: T) => number): S
   return kept
 }
 
-/**
- * DR-0060, FR-CHECK-067: write a change of an entry-block checklist's list
- * (`base`, the list on screen, made `wanted`) as changes of the entries it
- * names, in one update of the page: the entries it leaves out are removed
- * with their fields, the ones it adds are added whole where they go, the
- * ones whose order it changes are moved before the entry that follows them,
- * and the indents it changes are written as each entry's field. Nothing
- * else is written, so entries another person added, moved, ticked, or
- * relabelled meanwhile keep that change, and an entry another person
- * removed stays removed (FR-CHECK-068).
- */
 function writeEntryChecklist(
   state: BlockChecklistState,
   base: readonly ReferenceAnnotation[],
@@ -323,8 +257,12 @@ function writeEntryChecklist(
     const current = new Map(
       readBlocksInside(document, parent).map((entry) => [entry.id, entry]),
     )
-    const baseById = new Map(base.map((annotation) => [annotation.$ref as string, annotation]))
-    const wantedIds = new Set(wanted.map((annotation) => annotation.$ref as string))
+    const baseById = new Map(
+      base.map((annotation) => [annotation.$ref as string, annotation]),
+    )
+    const wantedIds = new Set(
+      wanted.map((annotation) => annotation.$ref as string),
+    )
     const removed = [...baseById.keys()].filter(
       (id) => !wantedIds.has(id) && current.has(id),
     )
@@ -332,8 +270,8 @@ function writeEntryChecklist(
       rememberEntryBlock(current.get(id) as CoreBlock)
       rememberEntryLabel(document, id)
     }
-    if (removed.length > 0) made(document.removeBlockTrees(JSON.stringify(removed)))
-    // The entries the change shows, in its order: kept, put back, or new.
+    if (removed.length > 0)
+      made(document.removeBlockTrees(JSON.stringify(removed)))
     const shown: Array<{
       id: string
       indent: number
@@ -349,19 +287,13 @@ function writeEntryChecklist(
         shown.push({ id, indent, add: null })
         continue
       }
-      // Shown when the change was made and gone now: removed meanwhile.
       if (baseById.has(id)) continue
-      // Every writer that adds an entry remembers it first (a new entry, a
-      // paste, the undo of a removal); an id this session never knew names
-      // no entry, and nothing is added for it.
       const known = knownEntryBlocks.get(id)
       if (known) shown.push({ id, indent, add: known })
     }
-    // What keeps its order stays; the rest of the entries already there goes
-    // before the one that follows it, from the last entry up, so what
-    // follows is already in its place. A run of entries that move together
-    // (one with the ones indented under it) is one move.
-    const basePlace = new Map(base.map((annotation, at) => [annotation.$ref as string, at]))
+    const basePlace = new Map(
+      base.map((annotation, at) => [annotation.$ref as string, at]),
+    )
     const stays = longestOrdered(
       shown.filter((entry) => !entry.add && basePlace.has(entry.id)),
       (entry) => basePlace.get(entry.id) as number,
@@ -386,10 +318,6 @@ function writeEntryChecklist(
       following = entry.id
     }
     move()
-    // FR-CHECK-076: every entry the change adds is added in one write, so
-    // an automation that watches the checklist runs once for them. Each goes
-    // before the entry that follows it, the last first, so that one is there
-    // already.
     const adds: Array<{
       block: CoreBlock
       parent: string
@@ -400,7 +328,6 @@ function writeEntryChecklist(
       const entry = shown[at]
       if (!entry?.add) continue
       const { indent: _indent, parent: _parent, ...whole } = entry.add
-      // FR-CHECK-080: an entry put back takes its label as it was.
       const label = knownEntryLabels.get(entry.id)
       adds.push({
         block: entry.indent > 0 ? { ...whole, indent: entry.indent } : whole,
@@ -409,10 +336,6 @@ function writeEntryChecklist(
         ...(label === undefined ? {} : { label }),
       })
     }
-    // FR-CANVAS-182, FR-CANVAS-207, FR-CANVAS-234: under DR-0060 stage 4, a
-    // canvas checklist object's `checklist` block is created with the object
-    // itself. If its canvas or checklist block was removed meanwhile, refuse
-    // instead of recreating a bare invisible container block.
     if (
       adds.length > 0 &&
       container !== null &&
@@ -437,14 +360,6 @@ function writeEntryChecklist(
   })
 }
 
-/**
- * DR-0060, FR-CHECK-067: change fields of the entry block `entryId` of the
- * open page (its `checked`, `label`, or `indent`) one by one, in one update
- * of the page; a change someone else makes to its other fields stays. An
- * entry that is gone is not written (FR-CHECK-068). True unless the change
- * was refused or the page cannot be written: fields that already hold these
- * values are written as they are, which is no failure.
- */
 export function setChecklistEntryFields(
   entryId: string,
   fields: Readonly<Record<string, unknown>>,

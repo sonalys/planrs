@@ -1,8 +1,3 @@
-/* FR-FILE-007–FR-FILE-012: file card opaque block.
-   The card is its own inline-size container matching link-block.css polish.
-   Explicit track 1 holds the flexible body; wide containers place the media
-   in implicit track -1 (`span 1 / 1`) and footer actions in implicit track 2,
-   so @container rules style descendants only and never reserve empty tracks. */
 .file-card {
   --file-card-pad-block: 10px;
   --file-card-pad-inline: 12px;
@@ -34,7 +29,6 @@
   }
 }
 
-/* Subtle category accent tints derived from theme tokens (light & dark). */
 .file-card[data-category="pdf"] {
   --file-accent: var(--bad);
 }
@@ -78,7 +72,6 @@
   grid-column: 1;
 }
 
-/* Narrow container: image thumbnail sits edge-to-edge at the top. */
 .file-card > .file-card-thumb {
   grid-column: 1;
   display: block;
@@ -93,7 +86,6 @@
   background: var(--code);
 }
 
-/* Category icon + extension tile, or image loading/fallback placeholder. */
 .file-card > .file-card-media {
   grid-column: 1;
   display: flex;
@@ -245,8 +237,6 @@
   outline-offset: 2px;
 }
 
-/* Wide container: horizontal row with media on the left, body in the middle,
-   and actions aligned on the right. */
 @container (min-width: 22rem) {
   .file-card > .file-card-thumb,
   .file-card > .file-card-media {
@@ -285,7 +275,6 @@
   }
 }
 
-/* WCAG 2.5.5: 44x44 touch targets on coarse pointers. */
 @media (pointer: coarse) {
   .file-card-download,
   .file-card-retry {

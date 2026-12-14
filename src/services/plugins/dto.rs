@@ -1,5 +1,3 @@
-//! Request, view, context, and error types for the server plugin service.
-
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
@@ -17,13 +15,6 @@ use crate::ports::{
         StoredLoadError,
     },
 };
-
-// ---------------------------------------------------------------------------
-// Errors and requests
-// ---------------------------------------------------------------------------
-
-/// A problem with what an administrator sent, by field (`settings.level`,
-/// `secrets.token`, `name`, `grants[0]`, `acknowledge_breaking`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Problem {
     pub field: String,
@@ -38,47 +29,32 @@ impl Problem {
         }
     }
 }
-
-/// Why an administrator's request failed.
 #[derive(Debug, thiserror::Error)]
 pub enum PluginError {
-    /// No such installation or index.
     #[error("not found")]
     NotFound,
-    /// What was sent cannot be saved; each problem names its field.
     #[error("the request cannot be saved")]
     Invalid(Vec<Problem>),
-    /// The store failed; its text is not for the client.
     #[error(transparent)]
     Storage(#[from] RepositoryError),
 }
-
-/// `POST /api/admin/plugins/indexes` (`FR-PLUGIN-002`: URL only).
 #[derive(Debug, Clone, Deserialize)]
 pub struct AddIndexRequest {
     pub url: String,
 }
-
-/// `POST /api/admin/plugins/inspect` (`FR-PLUGIN-010`, `FR-PLUGIN-080`).
 #[derive(Debug, Clone, Deserialize)]
 pub struct InspectRequest {
     pub index_id: Uuid,
     pub plugin_id: String,
     pub version: String,
-    /// Optional expected developer public key to compare against (`FR-PLUGIN-080`).
     #[serde(default)]
     pub expected_public_key: Option<String>,
 }
-
-/// `POST /api/admin/plugins/{id}/inspect-update` (`FR-PLUGIN-083`).
 #[derive(Debug, Clone, Deserialize)]
 pub struct InspectUpdateRequest {
     pub index_id: Uuid,
     pub version: String,
 }
-
-/// Limits as an administrator sends them; each one not sent keeps its
-/// current value (the manifest's request when installing).
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 pub struct LimitsRequest {
     pub memory_mib: Option<u32>,
@@ -92,8 +68,6 @@ pub struct LimitsRequest {
 }
 
 impl LimitsRequest {
-    /// `base` with the limits sent, clamped to server bounds
-    /// (`FR-PLUGIN-016`, `FR-PLUGIN-092`, `FR-PLUGIN-103`).
     pub fn over(self, base: Limits) -> Limits {
         Limits {
             memory_mib: self.memory_mib.unwrap_or(base.memory_mib),
@@ -116,27 +90,19 @@ impl LimitsRequest {
 fn enabled_by_default() -> bool {
     true
 }
-
-/// `POST /api/admin/plugins`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct InstallRequest {
     pub index_id: Uuid,
     pub plugin_id: String,
     pub version: String,
-    /// Editable human-readable display name (`FR-PLUGIN-101`, `DR-0095`);
-    /// defaults to the plugin manifest's `plugin.name` when omitted.
     #[serde(default)]
     pub name: Option<String>,
-    /// Optional developer public key the administrator wants verified
-    /// (`FR-PLUGIN-080`).
     #[serde(default)]
     pub expected_public_key: Option<String>,
     #[serde(default)]
     pub settings: Map<String, Value>,
-    /// Secret settings by key; an empty one is not set.
     #[serde(default)]
     pub secrets: BTreeMap<String, String>,
-    /// The destinations granted; the manifest's request when not sent.
     #[serde(default)]
     pub grants: Option<Vec<Grant>>,
     #[serde(default)]
@@ -144,10 +110,6 @@ pub struct InstallRequest {
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
 }
-
-/// `PATCH /api/admin/plugins/{id}`: each field sent replaces the current
-/// one; a secret sent as `null` or empty is cleared; sending `name` renames
-/// the installation without breaking existing automations (`FR-PLUGIN-102`).
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct UpdateRequest {
     #[serde(default)]
@@ -163,8 +125,6 @@ pub struct UpdateRequest {
     #[serde(default)]
     pub enabled: Option<bool>,
 }
-
-/// `POST /api/admin/plugins/{id}/upgrade` (`FR-PLUGIN-083`, `FR-PLUGIN-084`).
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpgradeRequest {
     pub index_id: Uuid,
@@ -177,12 +137,9 @@ pub struct UpgradeRequest {
     pub grants: Option<Vec<Grant>>,
     #[serde(default)]
     pub limits: Option<LimitsRequest>,
-    /// Must be `true` when the upgrade has breaking API/manifest changes.
     #[serde(default)]
     pub acknowledge_breaking: bool,
 }
-
-/// `GET /api/admin/plugins/{id}/logs?after=&before=&level=&limit=`.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 pub struct LogsRequest {
     pub after: Option<i64>,
@@ -190,27 +147,16 @@ pub struct LogsRequest {
     pub level: Option<LogLevel>,
     pub limit: Option<usize>,
 }
-
-/// Where a call comes from, for its log lines.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CallContext {
     pub automation_id: Option<String>,
     pub document_id: Option<Uuid>,
 }
-
-// ---------------------------------------------------------------------------
-// Views
-// ---------------------------------------------------------------------------
-
-/// How much an installation's store holds, and its limit (`FR-PLUGIN-058`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct StorageView {
     pub used: u64,
     pub limit: u64,
 }
-
-/// Live status and operational telemetry for an installation's single
-/// persistent background activity (`FR-PLUGIN-097`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BackgroundStatusView {
     pub status: BackgroundStatus,
@@ -221,15 +167,10 @@ pub struct BackgroundStatusView {
     pub restarts: u32,
     pub last_error: Option<String>,
 }
-
-/// An installation as an administrator sees it: never a secret's value
-/// (`FR-PLUGIN-033`), only whether each is set (`FR-PLUGIN-031`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct InstallationView {
     pub id: Uuid,
-    /// Editable display name of this installation (`FR-PLUGIN-101`, `FR-PLUGIN-102`).
     pub name: String,
-    /// Original plugin name declared in the manifest.
     pub plugin_name: String,
     pub index_id: Option<Uuid>,
     pub plugin_id: String,
@@ -346,16 +287,11 @@ impl From<Installation> for InstallationView {
         Self::from_installation(installation, None)
     }
 }
-
-/// `GET /api/admin/plugins`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct InstallationsView {
-    /// Whether `PLANRS_SECRET_KEY` is set, so secrets can be saved.
     pub secret_key: bool,
     pub installations: Vec<InstallationView>,
 }
-
-/// An index an administrator added (`FR-PLUGIN-002`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct IndexView {
     pub id: Uuid,
@@ -376,8 +312,6 @@ impl From<PluginIndexRecord> for IndexView {
         }
     }
 }
-
-/// One version of a plugin in the store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StoreVersionView {
     pub version: String,
@@ -386,16 +320,11 @@ pub struct StoreVersionView {
     pub host: String,
     pub signature: String,
 }
-
-/// One existing installation of a store plugin (`FR-PLUGIN-004`, `DR-0095`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StoreInstalledView {
     pub id: Uuid,
     pub name: String,
 }
-
-/// One plugin in the store, with its developer key, bundled icon,
-/// capabilities, and installed instances.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StorePluginView {
     pub id: String,
@@ -411,8 +340,6 @@ pub struct StorePluginView {
     pub versions: Vec<StoreVersionView>,
     pub installed: Vec<StoreInstalledView>,
 }
-
-/// One index in the store: its plugins, or why it cannot be read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StoreIndexView {
     pub id: Uuid,
@@ -422,8 +349,6 @@ pub struct StoreIndexView {
     pub error: Option<String>,
     pub plugins: Vec<StorePluginView>,
 }
-
-/// A newer version detected for an installed plugin (`FR-PLUGIN-082`, `DR-0095`).
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AvailableUpdateView {
@@ -439,15 +364,11 @@ pub struct AvailableUpdateView {
     pub host_unsupported: bool,
     pub key_mismatch: bool,
 }
-
-/// `GET /api/admin/plugins/store` (`FR-PLUGIN-004`, `FR-PLUGIN-082`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StoreView {
     pub indexes: Vec<StoreIndexView>,
     pub updates: Vec<AvailableUpdateView>,
 }
-
-/// `POST /api/admin/plugins/inspect` (`FR-PLUGIN-010`, `FR-PLUGIN-080`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct InspectView {
     pub sha256: String,
@@ -458,11 +379,8 @@ pub struct InspectView {
     pub functions: Vec<PluginFunction>,
     pub triggers: Vec<PluginTrigger>,
     pub capabilities: Vec<String>,
-    /// Every problem that stops it from being installed.
     pub problems: Vec<String>,
 }
-
-/// `POST /api/admin/plugins/{id}/inspect-update` (`FR-PLUGIN-083`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct InspectUpdateView {
     pub sha256: String,
@@ -474,11 +392,8 @@ pub struct InspectUpdateView {
     pub triggers: Vec<PluginTrigger>,
     pub capabilities: Vec<String>,
     pub compatibility: Option<CompatibilityReport>,
-    /// Every problem that stops this update from being applied.
     pub problems: Vec<String>,
 }
-
-/// How loading every enabled installation went.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LoadSummary {
     pub loaded: usize,

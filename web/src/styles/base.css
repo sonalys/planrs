@@ -18,9 +18,6 @@ body.touch-dragging * {
   cursor: grabbing;
 }
 
-/* Loading placeholders: a quiet grey surface with a highlight that sweeps
-   across it. Keep the same box for every placeholder so loading rows do not
-   jump when their content arrives. */
 .skeleton {
   position: relative;
   overflow: hidden;
@@ -54,8 +51,6 @@ body.touch-dragging * {
   }
 }
 
-/* The drag preview is a clone of the dragged surface. The frame clips tall
-   surfaces around the grab point; the surface keeps its own layout inside. */
 .drag-preview {
   position: fixed;
   z-index: var(--z-drag-preview);
@@ -78,8 +73,6 @@ body.touch-dragging * {
   border-collapse: collapse;
 }
 
-/* Reorder drags never insert their payload into text, so no text editor may
-   show its drop cursor while one is active. */
 body.internal-drag .prosemirror-dropcursor-block,
 body.internal-drag .prosemirror-dropcursor-inline {
   display: none;

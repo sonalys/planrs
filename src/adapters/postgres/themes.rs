@@ -1,6 +1,3 @@
-//! [`ThemeRepository`] on PostgreSQL (DR-0105,
-//! `migrations/202612120004_themes.sql`).
-
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;

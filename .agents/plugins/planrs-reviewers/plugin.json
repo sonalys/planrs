@@ -1,6 +1,0 @@
-{
-  "name": "planrs-reviewers",
-  "displayName": "planrs Reviewers",
-  "version": "1.0.0",
-  "description": "Specialized read-only backend (Rust/SQL/WASM/scripts) and frontend (Svelte 5/web UI) code reviewers for planrs."
-}

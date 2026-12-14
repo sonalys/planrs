@@ -1,4 +1,3 @@
-/** Wraps arrow-key movement inside a folder's document list. */
 export function nextFolderDocumentIndex(
   index: number,
   count: number,
@@ -8,7 +7,6 @@ export function nextFolderDocumentIndex(
   return (index + direction + count) % count
 }
 
-/** Wrap arrow-key movement inside the visible folder document list. */
 export function handleFolderDocumentKeydown(
   event: KeyboardEvent,
   index: number,

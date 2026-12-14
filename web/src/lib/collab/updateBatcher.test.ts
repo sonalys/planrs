@@ -6,14 +6,6 @@ import {
   UpdateBatcher,
 } from './updateBatcher'
 
-/*
- * Requirements: a burst of keystrokes arrives as many incremental Yjs updates.
- * The client merges the burst and forwards one update per flush window, while a
- * continuous burst is flushed at least once per max-wait window.
- *
- * FR-COLLAB-012, FR-COLLAB-013
- */
-
 function batcherWithSink(): {
   flushed: Uint8Array[]
   batcher: UpdateBatcher
@@ -105,9 +97,6 @@ describe('UpdateBatcher', () => {
       elapsed += 100
       vi.advanceTimersByTime(100)
     }
-
-    // The debounce never wins during a continuous burst, so the max-wait timer
-    // must persist chunks instead of waiting for the typist to pause.
     expect(flushed.length).toBeGreaterThanOrEqual(2)
     const target = new Y.Doc()
     for (const update of flushed) Y.applyUpdate(target, update)

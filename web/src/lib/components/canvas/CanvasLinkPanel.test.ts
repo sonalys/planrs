@@ -34,8 +34,6 @@ describe('CanvasLinkPanel', () => {
     anchorFill.remove()
     vi.unstubAllGlobals()
   })
-
-  // FR-CANVAS-211
   it('explains two-way sync and shows an empty state when a page has no compatible properties', async () => {
     const onLink = vi.fn()
     const { rerender, unmount } = render(CanvasLinkPanel, {
@@ -76,10 +74,7 @@ describe('CanvasLinkPanel', () => {
 
     const panel = document.querySelector<HTMLElement>('.canvas-link-form')
     if (!panel) throw new Error('missing canvas-link-form')
-    // FR-CANVAS-254: positioned synchronously below the active anchor on mount.
     expect(panel.style.top).toBe('130px')
-
-    // FR-CANVAS-254: blurring to an outside element closes without hijacking focus back to anchor.
     const outsideBtn = document.createElement('button')
     outsideBtn.textContent = 'Outside control'
     document.body.appendChild(outsideBtn)
@@ -132,11 +127,7 @@ describe('CanvasLinkPanel', () => {
     expect(screen.getByRole('status').textContent?.trim()).toBe(
       'This page has no text or colour properties compatible with Background.',
     )
-    // FR-CANVAS-254: switching target property re-anchors the form immediately.
     await vi.waitFor(() => expect(panel.style.top).toBe('170px'))
-
-    // With a compatible property selected, submitting invokes onLink and
-    // unmounting while focused emits no warnings.
     await rerender({
       editor: {
         objectId: OBJECT,

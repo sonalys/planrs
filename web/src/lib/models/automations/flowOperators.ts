@@ -1,8 +1,3 @@
-/**
- * Type-filtered condition, aggregation, math, date, and string operator
- * catalogs aligned 1:1 with `crates/planrs-automation/src/dsl/service/catalog.rs`.
- */
-
 import type { DslType } from './automations'
 import type {
   AggregateOp,
@@ -16,11 +11,6 @@ import type {
   StringOp,
   StringOpSpec,
 } from './flowTypes'
-
-// ---------------------------------------------------------------------------
-// Type-filtered operator, math, date, string & aggregation catalogs
-// (strictly aligned with `crates/planrs-automation/src/dsl/service/catalog.rs`)
-// ---------------------------------------------------------------------------
 
 const ALL_OPERATORS: Record<ConditionOperator, OperatorSpec> = {
   eq: {
@@ -176,13 +166,6 @@ const DATE_OPERATORS: readonly OperatorSpec[] = [
   },
 ]
 
-/**
- * Returns only operators valid for `type`, making type-mismatched conditions
- * impossible (`FR-AUTO-230`, `FR-AUTO-236`). `is_empty` / `is_set` are offered
- * only on emptyable container/text types (`string`, `url`, `color`, `list`,
- * `dict`, `any`), never on `integer`, `float`, `duration`, `boolean`, `time`,
- * `user`, `reference`, `coordinates`, or `record`.
- */
 export function operatorsForType(type: DslType): readonly OperatorSpec[] {
   switch (type.type) {
     case 'boolean':
@@ -382,7 +365,6 @@ const AGGREGATE_SPECS: Record<AggregateOp, AggregateOpSpec> = {
   },
 }
 
-/** Returns only aggregation/list operations valid for a column or list item type (FR-AUTO-227). */
 export function aggregateOpsForType(
   itemType: DslType,
 ): readonly AggregateOpSpec[] {

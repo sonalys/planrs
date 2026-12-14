@@ -9,21 +9,6 @@ import {
 } from '@/lib/models/ids'
 import type { TableSectionConfig } from '@/lib/models/types'
 
-/*
- * Requirements: a table is a generic `page_blocks` entry. Columns are simple
- * definitions without sources; rows are linked page documents or
- * `local-row:<uuid>` keys. `/table` adds a ghost column header (`+`) and a
- * ghost row (`+ New row`). Hovering a column header reveals a `+` handle on
- * its right edge to insert a column there; the trailing ghost `+` appends one.
- * The ghost header spans the whole header and its body cells hold the
- * per-row delete action on hover. Holding a row or column header on touch
- * starts a drag, and Alt+Arrows reorder from a focused table cell. Clicking a
- * column header edits only its label and type. **+ New row** appends a
- * document-less row immediately, so no empty page is created while you decide
- * what to put in it. Linked rows keep their existing pages when removed, and
- * pages created for a row are deleted with it.
- */
-
 function setup(
   options: {
     pageCanWrite?: boolean
@@ -123,8 +108,6 @@ describe('TableBlock', () => {
     await fireEvent.drop(header)
     expect(onColumnDrop).toHaveBeenCalledWith(expect.anything(), columnId)
   })
-
-  // FR-TABLE-004
   it('keeps rows off the native drag path but available to touch holds', async () => {
     const {
       columnId,
@@ -171,15 +154,10 @@ describe('TableBlock', () => {
     await fireEvent.drop(row)
     expect(onRowDrop).toHaveBeenCalledWith(expect.anything(), documentRow)
   })
-
-  // FR-TABLE-003, FR-TABLE-055
   it('does not forward drag events for read-only pages', async () => {
-    const {
-      onColumnDragOver,
-      onColumnDrop,
-      onRowDragOver,
-      onRowDrop,
-    } = setup({ pageCanWrite: false })
+    const { onColumnDragOver, onColumnDrop, onRowDragOver, onRowDrop } = setup({
+      pageCanWrite: false,
+    })
     const header = screen.getByRole('columnheader', { name: 'Priority' })
     const row = screen.getByText('Cell 1').closest('tr')
     if (!row) throw new Error('row not found')
@@ -250,12 +228,8 @@ describe('TableBlock', () => {
       rowDrop: { rowRef: localRow, after: true },
     })
 
-    expect(document.querySelectorAll('.table-drop-placeholder')).toHaveLength(
-      1,
-    )
+    expect(document.querySelectorAll('.table-drop-placeholder')).toHaveLength(1)
   })
-
-  // FR-TABLE-023, FR-TABLE-096
   it('offers a named control under the rows with a visible + Add row label', async () => {
     const onAddRow = vi.fn()
     setup({ onAddRow })
@@ -265,8 +239,6 @@ describe('TableBlock', () => {
     await fireEvent.click(button)
     expect(onAddRow).toHaveBeenCalledTimes(1)
   })
-
-  // FR-TABLE-023
   it('does not offer to add a row on a read-only page', () => {
     setup({ pageCanWrite: false, onAddRow: vi.fn() })
 

@@ -1,10 +1,3 @@
-/**
- * An automation stored with rules (DR-0071, DR-0074 stored shape 2) as the
- * rules editor holds it (DR-0074 package P3): each rule's header, its
- * conditions, and its actions, every expression the stored XML of its
- * document. The core reads, checks, and runs what this writes; nothing
- * here derives a value, a trigger, or a type.
- */
 import {
   type Automation,
   type ConcurrencyPolicy,
@@ -18,19 +11,14 @@ import {
   type TraceMeta,
 } from './automations'
 
-/** The stored XML of an empty expression. */
 const EMPTY_EXPRESSION = '<expression v="1"/>'
 
-/** How many rules an automation holds at most (FR-AUTO-151's limit). */
 export const MAX_RULES = 16
 
-/** How many helper functions an automation holds at most (FR-AUTO-241's limit). */
 export const MAX_FUNCTIONS = 16
 
-/** How many events one rule's header holds at most (FR-AUTO-152's limit). */
 export const MAX_EVENTS = 8
 
-/** Persisted visual flow canvas bounds (DR-0076, DR-0077, FR-AUTO-043). */
 const MAX_UI_NODES = 256
 const MAX_UI_NODE_KEY_BYTES = 128
 export const MIN_UI_COORD = -100_000
@@ -40,21 +28,15 @@ export const MAX_FLOW_NODES = 256
 const MAX_FLOW_EDGES = 512
 const MAX_FLOW_JSON_BYTES = 256 * 1024
 
-/** A node's manual position on the visual flow canvas (DR-0076, DR-0077). */
 export interface NodePosition {
   x: number
   y: number
 }
 
-/**
- * Optional visual layout metadata kept beside shape-2 rules (`FR-AUTO-043`,
- * DR-0076): nothing that checks, analyzes, or runs the automation depends on it.
- */
 export interface FlowUi {
   nodes: Record<string, NodePosition>
 }
 
-/** One persisted node in a Graph-First visual flow (`DR-0077`, `FR-AUTO-237`). */
 export interface StoredFlowNode {
   id: string
   kind: string
@@ -63,7 +45,6 @@ export interface StoredFlowNode {
   data: Record<string, unknown>
 }
 
-/** One persisted explicit port-to-port wire in a Graph-First flow (`DR-0077`, `FR-AUTO-237`). */
 export interface StoredFlowEdge {
   id: string
   kind: 'exec' | 'bool' | 'data'
@@ -73,12 +54,6 @@ export interface StoredFlowEdge {
   toPortId: string
 }
 
-/**
- * Persisted Graph-First visual flow document (`DR-0077`, `FR-AUTO-237`):
- * explicit nodes with immutable stable IDs and coordinates plus explicit
- * port-to-port edges, stored alongside the compiled `rules` that check,
- * analyze, schedule, and run the automation (`FR-AUTO-043`).
- */
 export interface StoredFlowGraph {
   v: 1
   mode: 'rules' | 'formula'
@@ -86,22 +61,11 @@ export interface StoredFlowGraph {
   edges: StoredFlowEdge[]
 }
 
-/**
- * What an action writes to: a value by its node's attributes (ids only), or
- * a field of the For each's item, a checklist entry's by its name or a
- * table row's by its column's id (FR-AUTO-217).
- */
 export type RuleTarget =
   | Readonly<Record<string, string>>
   | { item: { field: string } }
   | { item: { column: string } }
 
-/**
- * One action of a rule or helper function: a pure intermediate binding (`let`,
- * DR-0096), a write, a For each holding actions of its own, a plugin Call
- * (DR-0073), a conditional branch (`if`/`else`, DR-0078), or a non-recursive
- * helper function call (`invoke`, DR-0078).
- */
 export type RuleActionDraft =
   | { kind: 'let'; as: string; value: string; trace?: TraceMeta }
   | {
@@ -127,23 +91,20 @@ export type RuleActionDraft =
     }
   | { kind: 'invoke'; function: string; trace?: TraceMeta }
 
-/** One named acyclic helper function in a shape-2 automation (DR-0078, FR-AUTO-241). */
 export interface RuleFunctionDraft {
   name: string
   actions: RuleActionDraft[]
 }
 
-/** One rule: when its header names a change or a time, if every condition holds, its actions run. */
 export interface RuleDraft {
-  /** The header's stored XML; empty while none is written. */
   on: string
-  /** Each condition's stored XML or structured {@link ConditionExprNode} (DR-0096). */
+
   if: ConditionExpr[]
-  /** What it does, stored as `then`. */
+
   actions: RuleActionDraft[]
-  /** Optional 1:1 trigger-event trace metadata aligned with `on` events (DR-0096). */
+
   triggerNodes?: TraceMeta[]
-  /** Optional 1:1 condition trace metadata aligned with `if` entries (DR-0096). */
+
   conditionNodes?: Array<TraceMeta | null>
 }
 
@@ -151,14 +112,14 @@ export interface RulesDraft {
   id: string
   name: string
   enabled: boolean
-  /** Execution parallelism policy (`single` default; `FR-AUTO-274`, DR-0091). */
+
   concurrency?: ConcurrencyPolicy
   rules: RuleDraft[]
-  /** Optional named acyclic helper functions shared across branches (DR-0078, FR-AUTO-241). */
+
   functions?: RuleFunctionDraft[]
-  /** Optional persisted visual flow canvas node positions (`FR-AUTO-043`, DR-0076). */
+
   ui?: FlowUi
-  /** Optional persisted Graph-First visual flow document (`FR-AUTO-237`, DR-0077). */
+
   flow?: StoredFlowGraph
 }
 
@@ -179,12 +140,10 @@ export function newAction(kind: RuleActionDraft['kind']): RuleActionDraft {
   return { kind, target: null, value: '' }
 }
 
-/** A stored expression as the field holds it: empty for the empty document. */
 function fieldXml(stored: unknown): string {
   return typeof stored === 'string' && stored !== EMPTY_EXPRESSION ? stored : ''
 }
 
-/** An expression as it is stored: the empty document for an empty field. */
 function storedXml(xml: string): string {
   return xml === '' ? EMPTY_EXPRESSION : xml
 }
@@ -267,7 +226,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
-/** A stored target, `{ value: { <ids> } }` or `{ item: { field | column } }` (DR-0074 decision 8). */
 function targetOf(stored: unknown): RuleTarget | null {
   if (!isRecord(stored)) return null
   const item = stored.item
@@ -285,7 +243,6 @@ function targetOf(stored: unknown): RuleTarget | null {
   return Object.keys(attrs).length > 0 ? attrs : null
 }
 
-/** A target as it is stored: a value's ids under `value`, an item's field as it is. */
 function storedTarget(target: RuleTarget | null): unknown {
   if (target === null) return null
   return 'item' in target ? target : { value: target }
@@ -375,10 +332,6 @@ function validFlowKey(value: unknown): value is string {
   )
 }
 
-/**
- * Sanitizes a persisted Graph-First flow document to the core's exact bounded
- * contract (`DR-0077`, `FR-AUTO-237`). Returns `undefined` if empty or invalid.
- */
 export function sanitizeFlowGraph(raw: unknown): StoredFlowGraph | undefined {
   if (!isRecord(raw)) return undefined
   if (raw.v !== FLOW_SCHEMA_VERSION) return undefined
@@ -474,7 +427,11 @@ export function sanitizeFlowGraph(raw: unknown): StoredFlowGraph | undefined {
     }
     if (edgeIds.has(entry.id)) continue
     if (entry.fromNodeId === entry.toNodeId) continue
-    if (!cleanNodeIds.has(entry.fromNodeId) || !cleanNodeIds.has(entry.toNodeId)) continue
+    if (
+      !cleanNodeIds.has(entry.fromNodeId) ||
+      !cleanNodeIds.has(entry.toNodeId)
+    )
+      continue
     edgeIds.add(entry.id)
     edges.push({
       id: entry.id,
@@ -501,11 +458,6 @@ export function sanitizeFlowGraph(raw: unknown): StoredFlowGraph | undefined {
   return result
 }
 
-/**
- * Sanitizes persisted canvas node coordinates to the core's bounded contract
- * (DR-0076): finite coordinates within `[-100_000, 100_000]`, non-empty keys
- * up to 128 UTF-8 bytes, at most 256 nodes. Returns `undefined` when empty.
- */
 export function sanitizeFlowUi(raw: unknown): FlowUi | undefined {
   if (!isRecord(raw) || !isRecord(raw.nodes)) return undefined
   const nodes: Record<string, NodePosition> = {}
@@ -528,10 +480,6 @@ export function sanitizeFlowUi(raw: unknown): FlowUi | undefined {
   return count > 0 ? { nodes } : undefined
 }
 
-/**
- * A stored automation with rules as the editor holds it, including plugin Call
- * actions (DR-0073) and optional visual canvas layout coordinates (DR-0076).
- */
 export function rulesDraftFromAutomation(
   id: string,
   automation: Automation,
@@ -603,7 +551,6 @@ function storedAction(action: RuleActionDraft): Record<string, unknown> {
       kind: 'for_each',
       list: storedXml(action.list),
       item: action.item,
-      // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0071); a stored rule is no thenable.
       then: action.actions.map(storedAction),
       ...traceField,
     }
@@ -625,7 +572,6 @@ function storedAction(action: RuleActionDraft): Record<string, unknown> {
     return {
       kind: 'if',
       condition: storedConditionExpr(action.condition),
-      // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0078); a stored action is no thenable.
       then: action.actions.map(storedAction),
       ...(elseStored ? { else: elseStored } : {}),
       ...traceField,
@@ -646,13 +592,6 @@ function storedAction(action: RuleActionDraft): Record<string, unknown> {
   }
 }
 
-/**
- * The draft as it is stored (DR-0074 decision 8, DR-0076, DR-0078): only shape
- * 2's own keys (`name`, `enabled`, `rules`, optional `functions`, `ui`, `flow`),
- * as the core refuses any other. A rule with no header is stored with none; an
- * empty condition is left out. A target not yet picked is stored as `null`,
- * which the core refuses with why, by rule.
- */
 export function automationFromRulesDraft(draft: RulesDraft): Automation {
   const ui = sanitizeFlowUi(draft.ui)
   const flow = sanitizeFlowGraph(draft.flow)
@@ -660,7 +599,6 @@ export function automationFromRulesDraft(draft: RulesDraft): Automation {
     draft.functions && draft.functions.length > 0
       ? draft.functions.map((fn) => ({
           name: fn.name,
-          // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0078); a stored function is no thenable.
           then: fn.actions.map(storedAction),
         }))
       : undefined
@@ -694,7 +632,6 @@ export function automationFromRulesDraft(draft: RulesDraft): Automation {
       return {
         ...(rule.on === '' ? {} : { on: rule.on }),
         if: keptConditions,
-        // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0071); a stored rule is no thenable.
         then: rule.actions.map(storedAction),
         ...(triggerNodes && triggerNodes.length > 0
           ? { trigger_nodes: triggerNodes }
@@ -706,7 +643,6 @@ export function automationFromRulesDraft(draft: RulesDraft): Automation {
     ...(ui ? { ui } : {}),
     ...(flow ? { flow } : {}),
   }
-  // Shape 2 holds none of shape 1's keys (`context`, `when`, `if`, `then`).
   return stored as unknown as Automation
 }
 
@@ -750,17 +686,9 @@ function targeted(
   })
 }
 
-/**
- * The draft with every write whose target is not picked yet left out: the
- * core reads no automation holding one, so its values and problems are
- * read from this while the writer is still picking (`untargeted` says
- * where the left-out ones are).
- */
 export function withTargetsOnly(draft: RulesDraft): RulesDraft {
   let functions = draft.functions ? [...draft.functions] : []
   const kept = new Set(functions.map((f) => f.name))
-  // Iterate to fixpoint so dropping a function whose writes were all untargeted
-  // also drops calls to it and any caller that consequently becomes empty.
   let changed = true
   while (changed && functions.length > 0) {
     changed = false
@@ -786,7 +714,6 @@ export function withTargetsOnly(draft: RulesDraft): RulesDraft {
   }
 }
 
-/** Each rule's top-level actions holding a write whose target is not picked yet, by rule. */
 export function untargeted(
   draft: RulesDraft,
 ): Array<{ rule: number; index: number }> {

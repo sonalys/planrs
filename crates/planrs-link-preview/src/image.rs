@@ -1,9 +1,3 @@
-//! What an image is, by its own bytes (`FR-UNFURL-030`).
-
-/// The media type of a PNG, JPEG, GIF, or WebP image, read from its first
-/// bytes as the WHATWG MIME Sniffing standard matches them; `None` for
-/// anything else (`FR-UNFURL-030`). What the server that sent it claims is
-/// not asked.
 pub fn sniff_image_media_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Some("image/png");
@@ -14,7 +8,6 @@ pub fn sniff_image_media_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         return Some("image/gif");
     }
-    // `RIFF`, a four-byte length, then `WEBPVP`.
     if bytes.len() >= 14 && bytes.starts_with(b"RIFF") && bytes[8..14] == *b"WEBPVP" {
         return Some("image/webp");
     }
@@ -24,8 +17,6 @@ pub fn sniff_image_media_type(bytes: &[u8]) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // FR-UNFURL-030
     #[test]
     fn png_jpeg_gif_and_webp_are_known_by_their_bytes() {
         assert_eq!(
@@ -47,8 +38,6 @@ mod tests {
             Some("image/webp")
         );
     }
-
-    // FR-UNFURL-030
     #[test]
     fn other_bytes_are_not_kept_as_images() {
         for bytes in [

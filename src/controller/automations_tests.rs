@@ -1,8 +1,3 @@
-//! The server's scheduled automations (`FR-AUTO-020`–`FR-AUTO-025`), over
-//! the in-memory repositories: what a member's update schedules, what a
-//! tick runs and relays, with whose access, and what the status endpoint
-//! tells.
-
 use std::sync::Arc;
 
 use axum::{
@@ -39,9 +34,6 @@ use crate::{
 use planrs_automation::plugins::PluginCatalog;
 use planrs_plugins::{SecretKey, sha256_hex};
 use uuid::Uuid;
-
-/// An automation that stamps `Stamp` with the time of each run, every
-/// `every_minutes`.
 fn stamp(every_minutes: u32) -> Value {
     json!({
         "name": "Stamp",
@@ -50,8 +42,6 @@ fn stamp(every_minutes: u32) -> Value {
         "then": [{ "kind": "set", "handle": "stamp", "value": "now.unix_milli()" }]
     })
 }
-
-/// An automation the device runs when `Progress` changes: no schedule.
 fn on_change() -> Value {
     json!({
         "name": "Mark done",
@@ -71,12 +61,9 @@ struct Workspace {
 }
 
 impl Workspace {
-    /// A page and nobody who may read it yet.
     async fn new() -> Self {
         Self::with_plugins(None).await
     }
-
-    /// [`Workspace::new`], on a server with `plugins`.
     async fn with_plugins(plugins: Option<Arc<Plugins>>) -> Self {
         let documents = Arc::new(InMemoryDocumentRepository::default());
         let state = test_state_with_plugins(documents.clone(), plugins);
@@ -93,8 +80,6 @@ impl Workspace {
             document,
         }
     }
-
-    /// The page's scheduled automation `id`.
     async fn schedule(&self, id: &str) -> AutomationSchedule {
         self.schedules()
             .await
@@ -102,8 +87,6 @@ impl Workspace {
             .find(|schedule| schedule.automation == id)
             .unwrap_or_else(|| panic!("'{id}' is scheduled"))
     }
-
-    /// A member holding `relation` on the page, or nothing for `None`.
     async fn member(&self, username: &str, relation: Option<&str>) -> UserId {
         let user = User::new(username.to_string(), "hash".to_string());
         self.state
@@ -131,8 +114,6 @@ impl Workspace {
             .await
             .unwrap();
     }
-
-    /// Sends `actor`'s change to the page through the normal update path.
     async fn save(&self, actor: UserId, edit: impl FnOnce(&mut CrdtDocument)) -> Persisted {
         let mut document = self.stored().await;
         let before = document.state_vector();
@@ -142,8 +123,6 @@ impl Workspace {
             .await
             .unwrap()
     }
-
-    /// Saves `definition` as the automation `id`.
     async fn save_automation(&self, actor: UserId, id: &str, definition: &Value) -> Persisted {
         self.save(actor, |document| {
             document.set_automation(id, definition).unwrap();
@@ -179,8 +158,6 @@ impl Workspace {
             .await
             .unwrap()
     }
-
-    /// When the page's only scheduled automation runs next.
     async fn next_run(&self) -> DateTime<Utc> {
         let schedules = self.schedules().await;
         assert_eq!(schedules.len(), 1, "{schedules:?}");
@@ -190,8 +167,6 @@ impl Workspace {
     async fn tick(&self, now: DateTime<Utc>) -> Ticked {
         run_due_automations(&self.state, now).await
     }
-
-    /// GraphQL `Query.documentAutomations(id)` as `member`, or anonymously (`FR-AUTO-311`).
     async fn status_for(&self, member: Option<UserId>, document_id: &str) -> (StatusCode, Value) {
         let user = member.map(|user_id| {
             Extension(AuthenticatedUser {
@@ -252,17 +227,11 @@ impl Workspace {
         self.status_for(member, &self.document.to_string()).await
     }
 }
-
-// FR-AUTO-020, FR-AUTO-021, FR-AUTO-025: a member's update that saves a
-// scheduled automation schedules it; once due, a tick runs it once as its
-// author, stores one update a subscriber receives, and records what it
-// came to; a tick before the next run does nothing.
 #[tokio::test]
 async fn a_saved_schedule_runs_when_due_as_its_author() {
     let workspace = Workspace::new().await;
     let author = workspace.member("ann", Some("editor")).await;
     workspace.save_automation(author, "stamp", &stamp(60)).await;
-    // An automation only a device runs is not the server's.
     workspace
         .save_automation(author, "done", &on_change())
         .await;
@@ -276,8 +245,6 @@ async fn a_saved_schedule_runs_when_due_as_its_author() {
     let saved_by_now = Utc::now();
     assert!(next_run > saved_by_now + Duration::minutes(59));
     assert!(next_run <= saved_by_now + Duration::minutes(60));
-
-    // Not yet due.
     assert_eq!(
         workspace.tick(next_run - Duration::seconds(1)).await,
         Ticked::default()
@@ -300,7 +267,6 @@ async fn a_saved_schedule_runs_when_due_as_its_author() {
         workspace.property("Stamp").await.unwrap()["value"],
         json!(next_run.timestamp_millis())
     );
-    // The relayed update holds the run's write.
     let mut peer = CrdtDocument::new();
     peer.declare_page(&workspace.document.to_string()).unwrap();
     peer.apply_update(&relayed.update).unwrap();
@@ -321,8 +287,6 @@ async fn a_saved_schedule_runs_when_due_as_its_author() {
         schedules[0].next_run_at,
         Some(next_run + Duration::minutes(60))
     );
-
-    // Run once: nothing more until the next run.
     assert_eq!(workspace.tick(next_run).await, Ticked::default());
     assert_eq!(
         workspace
@@ -340,10 +304,6 @@ async fn a_saved_schedule_runs_when_due_as_its_author() {
         1
     );
 }
-
-// DR-0074 package E4a (FR-AUTO-020, FR-AUTO-152): an automation stored
-// with rules whose header holds a schedule is projected as the server's
-// and run by its tick on the page the server loaded, by rule.
 #[tokio::test]
 async fn a_rule_on_a_schedule_runs_on_the_page_the_server_loaded() {
     let workspace = Workspace::new().await;
@@ -381,9 +341,6 @@ async fn a_rule_on_a_schedule_runs_on_the_page_the_server_loaded() {
     let result = workspace.schedules().await[0].last_result.clone().unwrap();
     assert_eq!(result["result"], json!("rules"), "{result}");
 }
-
-// FR-AUTO-023: a schedule missed for many intervals runs once, and runs
-// next one interval after that.
 #[tokio::test]
 async fn missed_intervals_run_once() {
     let workspace = Workspace::new().await;
@@ -399,11 +356,6 @@ async fn missed_intervals_run_once() {
     );
     assert_eq!(workspace.next_run().await, back + Duration::minutes(60));
 }
-
-// FR-AUTO-021: an automation disabled, removed, or in a document in trash
-// runs no more; restoring the document brings it back. An update that
-// changes the definition makes its actor the author and moves the next
-// run; one that leaves it as it was keeps both.
 #[tokio::test]
 async fn what_runs_follows_the_register() {
     let workspace = Workspace::new().await;
@@ -411,8 +363,6 @@ async fn what_runs_follows_the_register() {
     let bob = workspace.member("bob", Some("editor")).await;
     workspace.save_automation(ann, "stamp", &stamp(60)).await;
     let first_run = workspace.next_run().await;
-
-    // Bob's change elsewhere keeps Ann as the author and the next run.
     workspace
         .save(bob, |document| {
             document
@@ -429,8 +379,6 @@ async fn what_runs_follows_the_register() {
     let mut subscriber = subscribe_updates(&workspace.state, workspace.document);
     workspace.tick(first_run).await;
     assert_eq!(subscriber.try_recv().unwrap().actor_id, ann);
-
-    // Bob changes the definition: his from now on, one interval later.
     workspace.save_automation(bob, "stamp", &stamp(30)).await;
     let changed = workspace.schedules().await;
     assert_eq!(changed[0].every_minutes, Some(30));
@@ -442,8 +390,6 @@ async fn what_runs_follows_the_register() {
     );
     workspace.tick(next_run).await;
     assert_eq!(subscriber.try_recv().unwrap().actor_id, bob);
-
-    // In trash, it does not run; restored, it does.
     let due = workspace.next_run().await;
     assert!(
         workspace
@@ -464,8 +410,6 @@ async fn what_runs_follows_the_register() {
         .unwrap()
         .unwrap();
     assert_eq!(workspace.tick(due).await.stored, 1);
-
-    // Disabled, it is no longer scheduled.
     let mut disabled = stamp(30);
     disabled["enabled"] = json!(false);
     workspace.save_automation(bob, "stamp", &disabled).await;
@@ -474,8 +418,6 @@ async fn what_runs_follows_the_register() {
         workspace.tick(due + Duration::days(1)).await,
         Ticked::default()
     );
-
-    // Enabled again, then removed.
     workspace.save_automation(bob, "stamp", &stamp(30)).await;
     assert_eq!(workspace.schedules().await.len(), 1);
     workspace
@@ -489,10 +431,6 @@ async fn what_runs_follows_the_register() {
         Ticked::default()
     );
 }
-
-// FR-AUTO-022: an author who can no longer write the document writes
-// nothing; the run is recorded as failed with the reason and tried again
-// at the next due time, which succeeds once they may write again.
 #[tokio::test]
 async fn an_author_without_write_access_writes_nothing() {
     let workspace = Workspace::new().await;
@@ -512,7 +450,6 @@ async fn an_author_without_write_access_writes_nothing() {
     );
     assert!(subscriber.try_recv().is_err(), "nothing is relayed");
     assert_eq!(workspace.property("Stamp").await, None);
-    // FR-AUTO-022, FR-AUTO-287: unauthorized author writes nothing to the CRDT trace ledger.
     assert!(workspace.stored().await.automation_traces().is_empty());
     let schedules = workspace.schedules().await;
     assert_eq!(
@@ -525,8 +462,6 @@ async fn an_author_without_write_access_writes_nothing() {
         }))
     );
     assert_eq!(schedules[0].last_run_at, Some(due));
-
-    // Writing again, the next due time runs it.
     workspace.grant(ann, "editor").await;
     let next = workspace.next_run().await;
     assert_eq!(next, due + Duration::minutes(60));
@@ -540,8 +475,6 @@ async fn an_author_without_write_access_writes_nothing() {
             .len(),
         1
     );
-
-    // A removed member's automation fails the same way and writes no trace.
     let admin = workspace.member("admin", None).await;
     assert!(
         workspace
@@ -569,10 +502,6 @@ async fn an_author_without_write_access_writes_nothing() {
         json!("The member who saved this automation no longer has an account")
     );
 }
-
-// FR-AUTO-021: an update that changes the register but leaves an
-// automation's definition as it was keeps that automation's author and its
-// next run.
 #[tokio::test]
 async fn an_unchanged_definition_keeps_its_author_and_next_run() {
     let workspace = Workspace::new().await;
@@ -580,8 +509,6 @@ async fn an_unchanged_definition_keeps_its_author_and_next_run() {
     let bob = workspace.member("bob", Some("editor")).await;
     workspace.save_automation(ann, "ann", &stamp(60)).await;
     let anns = workspace.schedule("ann").await;
-
-    // Bob saves another automation, and saves Ann's as it already is.
     workspace
         .save(bob, |document| {
             document.set_automation("bob", &stamp(90)).unwrap();
@@ -590,8 +517,6 @@ async fn an_unchanged_definition_keeps_its_author_and_next_run() {
         .await;
     assert_eq!(workspace.schedules().await.len(), 2);
     assert_eq!(workspace.schedule("ann").await, anns);
-
-    // Due first, it still runs as Ann.
     let mut subscriber = subscribe_updates(&workspace.state, workspace.document);
     assert_eq!(workspace.tick(anns.next_run_at.unwrap()).await.claimed, 1);
     assert_eq!(subscriber.try_recv().unwrap().actor_id, ann);
@@ -599,15 +524,11 @@ async fn an_unchanged_definition_keeps_its_author_and_next_run() {
     workspace.tick(bobs.next_run_at.unwrap()).await;
     assert_eq!(subscriber.try_recv().unwrap().actor_id, bob);
 }
-
-// NFR-AUTO-001, FR-AUTO-022, FR-AUTO-024: a run that fails, because its
-// author may no longer write, leaves the other runs of its tick to run.
 #[tokio::test]
 async fn one_failed_run_leaves_the_others_of_the_tick() {
     let workspace = Workspace::new().await;
     let ann = workspace.member("ann", Some("editor")).await;
     let bob = workspace.member("bob", Some("editor")).await;
-    // Bob's sorts first, so his failure comes before Ann's run.
     workspace.save_automation(bob, "a-bob", &stamp(60)).await;
     workspace.save_automation(ann, "b-ann", &stamp(60)).await;
     workspace.grant(bob, "viewer").await;
@@ -639,10 +560,6 @@ async fn one_failed_run_leaves_the_others_of_the_tick() {
     );
     assert_eq!(stored.automation_trace_summary("b-ann").traces.len(), 1);
 }
-
-// NFR-AUTO-001, FR-AUTO-287: an authorized run that panics is recorded as
-// failed in both the schedule status and the CRDT trace ledger (and relayed),
-// while the other runs its tick claimed still run.
 #[tokio::test]
 async fn a_panicking_run_leaves_the_others_of_the_tick() {
     let workspace = Workspace::new().await;
@@ -708,9 +625,6 @@ async fn a_panicking_run_leaves_the_others_of_the_tick() {
         planrs_automation::TraceStatus::Ran
     );
 }
-
-// NFR-AUTO-001: a stopped scheduler ends once its running tick, if any,
-// is done.
 #[tokio::test]
 async fn a_stopped_scheduler_ends() {
     let workspace = Workspace::new().await;
@@ -720,9 +634,6 @@ async fn a_stopped_scheduler_ends() {
         .await
         .expect("the scheduler stops");
 }
-
-// FR-AUTO-025: whoever may read the document reads the status of its
-// scheduled automations; anyone else finds no document.
 #[tokio::test]
 async fn the_status_of_scheduled_automations_needs_read_access() {
     let workspace = Workspace::new().await;
@@ -738,9 +649,7 @@ async fn the_status_of_scheduled_automations_needs_read_access() {
     let next_run = workspace.next_run().await;
     let (status, body) = workspace.status(Some(reader)).await;
     assert_eq!(status, StatusCode::OK);
-    // Learnt when it was saved: the interval counts from it (FR-AUTO-068).
     let anchor: DateTime<Utc> = serde_json::from_value(body[0]["anchor_at"].clone()).unwrap();
-    // Run times are whole milliseconds.
     assert!((anchor + Duration::minutes(15) - next_run) < Duration::milliseconds(1));
     assert_eq!(
         body,
@@ -768,17 +677,11 @@ async fn the_status_of_scheduled_automations_needs_read_access() {
     let (status, _) = workspace.status_for(None, "not-a-document").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
-
-/// An automation that stamps `Stamp` with the time of each run, on
-/// `schedule` (DR-0064).
 fn stamp_on(schedule: &Value) -> Value {
     let mut definition = stamp(60);
     definition["when"] = json!([schedule]);
     definition
 }
-
-// FR-AUTO-065: a cron pattern runs at its times in its time zone, and the
-// next run is the pattern's next time after the one that ran.
 #[tokio::test]
 async fn a_cron_schedule_runs_at_its_times_in_its_zone() {
     let workspace = Workspace::new().await;
@@ -793,7 +696,6 @@ async fn a_cron_schedule_runs_at_its_times_in_its_zone() {
         )
         .await;
     let next_run = workspace.next_run().await;
-    // 09:00 in Berlin: 08:00 UTC in winter, 07:00 in summer.
     assert!(
         matches!(next_run.hour(), 7 | 8) && next_run.minute() == 0,
         "{next_run}"
@@ -803,11 +705,8 @@ async fn a_cron_schedule_runs_at_its_times_in_its_zone() {
 
     assert_eq!(workspace.tick(next_run).await.stored, 1);
     let after = workspace.next_run().await;
-    // The next day at 09:00 (23, 24, or 25 hours later).
     assert!(after - next_run >= Duration::hours(23) && after - next_run <= Duration::hours(25));
 }
-
-// FR-AUTO-066, FR-AUTO-025: a date and time runs once, then has no next run.
 #[tokio::test]
 async fn a_date_and_time_runs_once() {
     let workspace = Workspace::new().await;
@@ -834,9 +733,6 @@ async fn a_date_and_time_runs_once() {
         Ticked::default()
     );
 }
-
-// FR-AUTO-066: a date and time already past when the server learns it is
-// not run, and its status says why.
 #[tokio::test]
 async fn a_date_and_time_already_past_is_not_run_and_says_why() {
     let workspace = Workspace::new().await;
@@ -865,10 +761,6 @@ async fn a_date_and_time_already_past_is_not_run_and_says_why() {
         0
     );
 }
-
-// FR-AUTO-069: a schedule in a time zone the core does not know (one an
-// older version saved) has no next run, and says why; the core refuses to
-// save one.
 #[test]
 fn a_schedule_in_a_zone_the_core_does_not_know_has_no_next_run() {
     let definition = stamp_on(&json!({
@@ -888,13 +780,6 @@ fn a_schedule_in_a_zone_the_core_does_not_know_has_no_next_run() {
             .is_err()
     );
 }
-
-// ---------------------------------------------------------------------------
-// Plugin calls (DR-0073): a run stops at a call, the server makes it with
-// the document free and runs it again with the answer.
-// ---------------------------------------------------------------------------
-
-/// Open-Meteo's answer for the weather now: a clear day at 21.5 °C.
 const OPEN_METEO: &str = r#"{"current":{"time":1796299200,"temperature_2m":21.5,"apparent_temperature":20.0,"relative_humidity_2m":40,"precipitation":0.0,"weather_code":0,"wind_speed_10m":5.0,"is_day":1}}"#;
 
 struct Installed {
@@ -903,10 +788,6 @@ struct Installed {
     weather: Uuid,
     fixture: Uuid,
 }
-
-/// A server's plugins: the example weather plugin as `weather`, from the
-/// example index read from disk, and the test plugin as `fixture`, from a
-/// signed index the fake transport serves. Open-Meteo is the fake too.
 async fn installed() -> Installed {
     let transport = Arc::new(FakeTransport::default());
     transport.put_prefix("https://api.open-meteo.com/v1/forecast?", OPEN_METEO);
@@ -976,7 +857,6 @@ async fn installed() -> Installed {
 }
 
 impl Installed {
-    /// The lines the server wrote about calls of `function` of `id`.
     async fn calls(&self, id: Uuid, function: &str) -> Vec<StoredLogLine> {
         self.plugins
             .logs(id, LogsRequest::default())
@@ -989,7 +869,6 @@ impl Installed {
 }
 
 impl Workspace {
-    /// Sets the page's `Home` to a place.
     async fn home(&self, actor: UserId) {
         self.save(actor, |document| {
             document
@@ -1003,8 +882,6 @@ impl Workspace {
         })
         .await;
     }
-
-    /// Saves `definition` as the automation `id`, checked by `catalog`.
     async fn save_calling(
         &self,
         actor: UserId,
@@ -1019,8 +896,6 @@ impl Workspace {
         })
         .await;
     }
-
-    /// What is due at `now`, claimed.
     async fn claim(&self, now: DateTime<Utc>) -> Vec<DueAutomation> {
         self.state
             .dependencies
@@ -1030,8 +905,6 @@ impl Workspace {
             .unwrap()
     }
 }
-
-/// Every hour, the weather at home: its summary and its temperature.
 fn weather_report(weather_id: Uuid) -> Value {
     let chip = planrs_automation::dsl::document::plugin_name(&weather_id.to_string());
     json!({
@@ -1048,11 +921,6 @@ fn weather_report(weather_id: Uuid) -> Value {
         ]
     })
 }
-
-// FR-AUTO-135, FR-AUTO-136, FR-AUTO-282, FR-PLUGIN-060, FR-PLUGIN-102: one tick
-// makes the call, runs again with its answer, and stores both values; the same
-// call written twice is made once; renaming the installed plugin keeps the
-// automation working without rewriting it.
 #[tokio::test]
 async fn a_scheduled_run_calls_a_plugin_once_and_writes_its_answer() {
     let installed = installed().await;
@@ -1105,9 +973,6 @@ async fn a_scheduled_run_calls_a_plugin_once_and_writes_its_answer() {
     let result = workspace.schedule("w").await.last_result.unwrap();
     assert_eq!(result["result"], "ran", "{result}");
     assert_eq!(result["changed"], json!(["Report", "Temperature"]));
-
-    // FR-AUTO-282, FR-PLUGIN-102: renaming the installed plugin updates the
-    // catalog immediately while the stored automation keeps working on the next tick.
     let renamed = installed
         .plugins
         .update(
@@ -1132,10 +997,6 @@ async fn a_scheduled_run_calls_a_plugin_once_and_writes_its_answer() {
     let second_run = workspace.next_run().await;
     assert_eq!(workspace.tick(second_run).await.failed, 0);
 }
-
-// FR-AUTO-132, FR-AUTO-136, FR-AUTO-138: a Call action makes its command
-// once a run; the next action reads its answer by its name, and the run
-// says which commands it made.
 #[tokio::test]
 async fn a_command_is_made_once_a_run_and_read_by_its_name() {
     let installed = installed().await;
@@ -1182,12 +1043,6 @@ async fn a_command_is_made_once_a_run_and_read_by_its_name() {
     );
     assert_eq!(installed.calls(installed.fixture, "count").await.len(), 2);
 }
-
-// FR-AUTO-137, FR-PLUGIN-024, FR-AUTO-287: a run calling an installation that
-// is off fails, naming the call, writes no document properties, and persists +
-// relays its failed CRDT trace: from this tick on, as the tick reads the
-// catalog again; and, with a catalog read before it was turned off (another
-// server's change), when the call itself is refused.
 #[tokio::test]
 async fn a_run_calling_a_plugin_that_is_off_fails_and_writes_nothing() {
     let installed = installed().await;
@@ -1221,8 +1076,6 @@ async fn a_run_calling_a_plugin_that_is_off_fails_and_writes_nothing() {
         }
     );
     assert!(subscriber.try_recv().is_ok(), "failed trace relayed");
-    // The run's failure names the part it is about first (`Action(0): `),
-    // as every failure the automation language reports does.
     let result = workspace.schedule("w").await.last_result.unwrap();
     assert_eq!(result["result"], "failed");
     assert!(
@@ -1272,10 +1125,6 @@ async fn a_run_calling_a_plugin_that_is_off_fails_and_writes_nothing() {
             .is_empty()
     );
 }
-
-// FR-AUTO-137, FR-AUTO-287: a server with plugins off makes no call; the run
-// fails, naming the call, writes no document properties, and persists + relays
-// its failed CRDT trace.
 #[tokio::test]
 async fn a_run_reaching_a_plugin_call_fails_while_plugins_are_off() {
     let installed = installed().await;
@@ -1334,9 +1183,6 @@ async fn a_run_reaching_a_plugin_call_fails_while_plugins_are_off() {
     );
     assert!(summary.traces[0].steps[0].input.is_some());
 }
-
-// FR-AUTO-274: per-automation concurrency policies (`single` FIFO queue default,
-// `parallel` concurrent execution, and `abort_previous` cancelling in-flight runs).
 struct GateTransport {
     fallback: Arc<FakeTransport>,
     in_flight: Arc<std::sync::atomic::AtomicUsize>,
@@ -1374,8 +1220,6 @@ impl planrs_plugins::Transport for GateTransport {
             .pop_front()
             .unwrap_or_else(|| OPEN_METEO.to_owned());
         self.entered.notify_waiters();
-        // Hold the first request (and optional second request when testing parallel)
-        // until the test releases the gate.
         if call_index == 0 || body.contains("HOLD") {
             self.release.notified().await;
         }
@@ -1447,8 +1291,6 @@ fn weather_with_concurrency(weather_id: Uuid, policy: &str) -> Value {
     def["concurrency"] = json!(policy);
     def
 }
-
-// FR-AUTO-274
 #[tokio::test]
 async fn server_concurrency_single_queues_overlapping_runs_fifo() {
     let (plugins, gate, weather_id) = installed_with_gate(vec![
@@ -1474,13 +1316,10 @@ async fn server_concurrency_single_queues_overlapping_runs_fifo() {
     let s1 = workspace.state.clone();
     let h1 = tokio::spawn(async move { run_due_automations(&s1, t1).await });
     entered.await;
-
-    // Start overlapping tick 2 while tick 1 is blocked inside Open-Meteo call.
     let s2 = workspace.state.clone();
     let h2 = tokio::spawn(async move { run_due_automations(&s2, t2).await });
     tokio::task::yield_now().await;
     tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    // Strictly serialized: run 2 must wait until run 1 finishes!
     assert_eq!(
         gate.max_in_flight.load(std::sync::atomic::Ordering::SeqCst),
         1
@@ -1501,8 +1340,6 @@ async fn server_concurrency_single_queues_overlapping_runs_fifo() {
         json!(24.5)
     );
 }
-
-// FR-AUTO-274
 #[tokio::test]
 async fn server_concurrency_parallel_runs_overlapping_executions_concurrently() {
     let (plugins, gate, weather_id) = installed_with_gate(vec![
@@ -1533,8 +1370,6 @@ async fn server_concurrency_parallel_runs_overlapping_executions_concurrently() 
     let s2 = workspace.state.clone();
     let h2 = tokio::spawn(async move { run_due_automations(&s2, t2).await });
     e2.await;
-
-    // Both runs are inside the plugin HTTP call concurrently!
     assert_eq!(
         gate.max_in_flight.load(std::sync::atomic::Ordering::SeqCst),
         2
@@ -1544,8 +1379,6 @@ async fn server_concurrency_parallel_runs_overlapping_executions_concurrently() 
     assert_eq!(r1.unwrap().failed, 0);
     assert_eq!(r2.unwrap().failed, 0);
 }
-
-// FR-AUTO-274
 #[tokio::test]
 async fn server_concurrency_abort_previous_cancels_in_flight_run_and_prevents_stale_writes() {
     let (plugins, gate, weather_id) = installed_with_gate(vec![
@@ -1571,13 +1404,9 @@ async fn server_concurrency_abort_previous_cancels_in_flight_run_and_prevents_st
     let s1 = workspace.state.clone();
     let h1 = tokio::spawn(async move { run_due_automations(&s1, t1).await });
     e1.await;
-
-    // Trigger newer run while run 1 is still awaiting Open-Meteo -> run 1 aborts immediately!
     let r2 = run_due_automations(&workspace.state, t2).await;
     assert_eq!(r2.stored, 1);
     assert_eq!(r2.failed, 0);
-
-    // Run 1 ends promptly without releasing the gate and records failure without writing stale 11.0.
     let r1 = h1.await.unwrap();
     assert_eq!(r1.stored, 0);
     assert_eq!(r1.failed, 1);
@@ -1585,19 +1414,14 @@ async fn server_concurrency_abort_previous_cancels_in_flight_run_and_prevents_st
         workspace.property("Temperature").await.unwrap()["value"],
         json!(33.5)
     );
-    // FR-AUTO-274, FR-AUTO-287: aborted run 1 writes zero traces to the CRDT; only run 2's trace exists.
     let traces = workspace.stored().await.automation_trace_summary("w");
     assert_eq!(traces.traces.len(), 1);
     assert_eq!(traces.traces[0].started_at, t2.timestamp_millis());
     assert_eq!(traces.traces[0].status, planrs_automation::TraceStatus::Ran);
     assert!(!traces.last_run_errored);
-    // Verify the aborted constant is used (and release gate cleanly).
     gate.release.notify_waiters();
     assert!(!ABORTED_BY_NEWER_RUN.is_empty());
 }
-
-// FR-AUTO-275, FR-AUTO-276, FR-AUTO-277: full Healthiness change -> condition
-// -> action flow through projection, trigger dispatch, WS relay, and run record.
 #[tokio::test]
 async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
     use planrs_automation::dsl::Type;
@@ -1723,8 +1547,6 @@ async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
     workspace
         .save_calling(author, "hc_up", &up_definition, &catalog)
         .await;
-
-    // Projected into document_automations with plugin_triggers, dynamic subscription, and NO schedule_error.
     let schedule = workspace.schedule("hc_down").await;
     assert_eq!(
         schedule.plugin_triggers,
@@ -1746,16 +1568,10 @@ async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
             inputs_json: r#"{"target":"https://api.example.com/health"}"#.to_owned(),
         }]
     );
-
-    // Scheduled tick does NOT claim plugin-trigger-only automations.
     let now = Utc::now();
     let scheduled_tick = run_due_automations(&workspace.state, now).await;
     assert_eq!(scheduled_tick.claimed, 0);
-
-    // Subscribe to WebSocket updates to confirm live broadcast on plugin trigger.
     let mut updates = subscribe_updates(&workspace.state, workspace.document);
-
-    // 0. Unrelated target URL claims zero automations (FR-AUTO-280).
     let unrelated = dispatch_plugin_trigger_now(
         &workspace.state,
         &hc_id_str,
@@ -1770,8 +1586,6 @@ async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
     )
     .await;
     assert_eq!(unrelated.claimed, 0);
-
-    // 1. Endpoint becomes unhealthy -> hc_down fires and writes; hc_up condition is false.
     let target_inputs = r#"{"target":"https://api.example.com/health"}"#;
     let down = dispatch_plugin_trigger_now(
         &workspace.state,
@@ -1836,8 +1650,6 @@ async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
     let recorded = workspace.schedule("hc_down").await;
     assert!(recorded.last_run_at.is_some());
     assert_eq!(recorded.last_result.unwrap()["result"], json!("rules"));
-
-    // 2. Endpoint recovers after plugin rename -> hc_up still fires and writes (FR-AUTO-282).
     let mut renamed_catalog = catalog.clone();
     renamed_catalog.plugins[0].name = "Production Health Monitor".to_owned();
     planrs_automation::plugins::set_catalog(renamed_catalog);
@@ -1877,8 +1689,6 @@ async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
         stored_after_up.automation_trace_summary("hc_down").traces[0].status,
         planrs_automation::TraceStatus::Skipped
     );
-
-    // 2b. Updating the page property ServiceURL dynamically updates active subscriptions (FR-AUTO-280).
     workspace
         .save(author, |doc| {
             doc.set_property_value(
@@ -1902,8 +1712,6 @@ async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
             inputs_json: r#"{"target":"https://v2.example.com/health"}"#.to_owned(),
         }]
     );
-
-    // 3. Revoking author write access prevents writes and records failure (FR-AUTO-277).
     workspace.grant(author, "viewer").await;
     let denied = dispatch_plugin_trigger_now(
         &workspace.state,
@@ -1925,7 +1733,6 @@ async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
         workspace.property("Status").await.unwrap()["value"],
         json!("Healthy")
     );
-    // FR-AUTO-022, FR-AUTO-287: unauthorized plugin trigger runs write zero traces to CRDT.
     let stored_after_denied = workspace.stored().await;
     assert_eq!(
         stored_after_denied
@@ -1942,10 +1749,6 @@ async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
         2
     );
 }
-
-// FR-AUTO-287: authorized scheduled runs persist and relay CRDT execution
-// traces on Skipped, no-op Ran, in-engine expression failure, and guarded write
-// failure (rolling back partial writes so zero document properties change).
 #[tokio::test]
 async fn server_trace_records_skipped_noop_in_engine_and_guarded_write_failures() {
     use planrs_automation::{
@@ -2057,13 +1860,9 @@ async fn server_trace_records_skipped_noop_in_engine_and_guarded_write_failures(
             failed: 2,
         }
     );
-
-    // Every authorized terminal outcome relays a CRDT delta over WebSocket.
     for _ in 0..4 {
         assert!(subscriber.try_recv().is_ok(), "trace update relayed");
     }
-
-    // Zero unauthorized/partial content writes across all four runs.
     assert_eq!(workspace.property("SkippedOut").await, None);
     assert_eq!(
         workspace.property("Fixed").await,
@@ -2109,17 +1908,11 @@ async fn server_trace_records_skipped_noop_in_engine_and_guarded_write_failures(
         bad_write.traces[0].steps
     );
 }
-
-// FR-AUTO-287: authorized out-of-CRDT server failures (`PAGE_CHANGED` and
-// `MAX_PLUGIN_CALLS`) persist and relay failed CRDT traces while making zero
-// document property mutations.
 #[tokio::test]
 async fn server_out_of_crdt_failures_record_traces_for_page_changed_and_max_plugin_calls() {
     use planrs_automation::{
         TraceOrigin, TraceStatus, TraceStepKind, TraceStepStatus, TraceTriggerKind,
     };
-
-    // 1. `PAGE_CHANGED`: command's argument changes while a later plugin call is in flight.
     let (plugins, gate, weather_id) = installed_with_gate(vec![OPEN_METEO.to_owned()]).await;
     let tests_index = plugins
         .add_index(
@@ -2186,15 +1979,12 @@ async fn server_out_of_crdt_failures_record_traces_for_page_changed_and_max_plug
     let state_clone = workspace.state.clone();
     let handle = tokio::spawn(async move { run_due_automations(&state_clone, due).await });
     entered.await;
-
-    // While round 2 awaits Open-Meteo, mutate `Note` so round 3 would re-issue `shout` with new args.
     workspace
         .save(author, |doc| {
             doc.set_property_value(&note_id, &json!({ "type": "string", "value": "v2" }))
                 .unwrap();
         })
         .await;
-    // Drain the `Note` update from the subscriber so we assert specifically on the trace update next.
     assert!(subscriber.try_recv().is_ok());
     gate.release.notify_waiters();
 
@@ -2223,8 +2013,6 @@ async fn server_out_of_crdt_failures_record_traces_for_page_changed_and_max_plug
     );
     assert_eq!(summary.traces[0].steps[0].kind, TraceStepKind::Call);
     assert_eq!(summary.traces[0].steps[0].status, TraceStepStatus::Error);
-
-    // 2. `MAX_PLUGIN_CALLS`: exceeding the per-run call cap persists + relays a failed trace.
     let installed = installed().await;
     let workspace = Workspace::with_plugins(Some(installed.plugins.clone())).await;
     let author = workspace.member("ann", Some("editor")).await;
@@ -2277,9 +2065,6 @@ async fn server_out_of_crdt_failures_record_traces_for_page_changed_and_max_plug
         summary.traces[0].error
     );
 }
-
-// FR-AUTO-289: multi-round server plugin calls record real measured plugin call
-// latencies in the terminal CRDT trace waterfall.
 #[tokio::test]
 async fn server_plugin_call_records_real_measured_latency_in_trace() {
     use planrs_automation::{TraceOrigin, TraceStatus};
@@ -2338,11 +2123,6 @@ async fn server_plugin_call_records_real_measured_latency_in_trace() {
         );
     }
 }
-
-// FR-AUTO-285: cloning a document (both `clone_document_with_id` and batch
-// cloning) starts the clone with an empty automation trace ledger while keeping
-// its automations and properties; recording a trace for a deleted automation
-// writes nothing.
 #[tokio::test]
 async fn cloning_strips_automation_traces_and_deleted_automation_rejects_orphan_traces() {
     use crate::ports::repository::{DocumentBatchEntry, DocumentRepository as _};
@@ -2364,8 +2144,6 @@ async fn cloning_strips_automation_traces_and_deleted_automation_rejects_orphan_
             .len(),
         1
     );
-
-    // 1. Direct `clone_document_with_id` strips traces while preserving properties & automations.
     let copy_id = DocumentId::new();
     workspace
         .documents
@@ -2386,8 +2164,6 @@ async fn cloning_strips_automation_traces_and_deleted_automation_rejects_orphan_
     );
     assert_eq!(copy_doc.automations().len(), 1);
     assert!(copy_doc.get_properties().unwrap().contains_key("Stamp"));
-
-    // 2. Batch clone via `apply_document_batch` also strips traces.
     let batch_copy_id = DocumentId::new();
     workspace
         .state
@@ -2418,8 +2194,6 @@ async fn cloning_strips_automation_traces_and_deleted_automation_rejects_orphan_
         "batch-cloned document must start with an empty trace ledger"
     );
     assert_eq!(batch_copy_doc.automations().len(), 1);
-
-    // 3. Removing an automation clears its traces and blocks orphan server trace writes.
     workspace
         .save(author, |doc| {
             assert!(doc.remove_automation("stamp"));
@@ -2451,11 +2225,6 @@ async fn cloning_strips_automation_traces_and_deleted_automation_rejects_orphan_
     ));
     assert!(workspace.stored().await.automation_traces().is_empty());
 }
-
-// FR-AUTO-306: static poll deadlines project to `next_run_at`, fire once on
-// the server (closing the poll + posting a comment attributed to the author),
-// suppress firing when manually closed, do not fire retroactively when first
-// learnt or reopened after expiry, and re-arm when extended to a new future time.
 #[tokio::test]
 async fn poll_deadline_static_fires_once_and_respects_close_reopen_and_extend() {
     use planrs_automation::{TraceOrigin, TraceStatus, TraceTriggerKind};
@@ -2513,20 +2282,14 @@ async fn poll_deadline_static_fires_once_and_respects_close_reopen_and_extend() 
             .unwrap();
         })
         .await;
-
-    // 1. Status endpoint exposes the poll deadline as `next_run_at`.
     let (code, body) = workspace.status(Some(author)).await;
     assert_eq!(code, StatusCode::OK);
     let arr = body.as_array().unwrap();
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["automation"], "poll_dl");
     assert_eq!(arr[0]["next_run_at"], json!(t1_iso));
-
-    // 2. Before deadline: nothing claimed.
     let early = workspace.tick(t1 - Duration::seconds(5)).await;
     assert_eq!(early.claimed, 0);
-
-    // 3. At deadline: fires once, closes poll, posts comment as author, writes PollDeadline trace.
     let fired = workspace.tick(t1).await;
     assert_eq!(fired.claimed, 1);
     assert_eq!(fired.stored, 1);
@@ -2549,12 +2312,8 @@ async fn poll_deadline_static_fires_once_and_respects_close_reopen_and_extend() 
     );
     assert_eq!(trace_summary.traces[0].origin, TraceOrigin::Server);
     assert_eq!(trace_summary.traces[0].status, TraceStatus::Ran);
-
-    // 4. Subsequent tick does not fire again.
     let again = workspace.tick(t1 + Duration::minutes(1)).await;
     assert_eq!(again.claimed, 0);
-
-    // 5. Reopening a closed poll after a past deadline does NOT fire retroactively (FR-AUTO-066).
     let past_iso = "2020-01-01T00:00:00.000Z";
     workspace
         .save(author, |doc| {
@@ -2567,8 +2326,6 @@ async fn poll_deadline_static_fires_once_and_respects_close_reopen_and_extend() 
         .await;
     let reopen_past = workspace.tick(Utc::now()).await;
     assert_eq!(reopen_past.claimed, 0);
-
-    // 6. Extending deadline to a new future time T2 re-arms; manually closing before T2 suppresses it.
     let t2 = Utc::now() + Duration::minutes(30);
     let t2_iso = planrs_automation::format_poll_deadline_utc(t2.timestamp_millis()).unwrap();
     workspace
@@ -2597,11 +2354,6 @@ async fn poll_deadline_static_fires_once_and_respects_close_reopen_and_extend() 
     let after_manual_close = workspace.tick(t2 + Duration::minutes(1)).await;
     assert_eq!(after_manual_close.claimed, 0);
 }
-
-// FR-AUTO-306, FR-AUTO-307: cross-page `deadlineRef` takes strict precedence
-// over static `deadline`, refreshes on source property edits / trash / restore,
-// withholds `next_run_at` from viewers who cannot read the source document, and
-// refuses execution without leaking the date if the author loses read access.
 #[tokio::test]
 async fn poll_deadline_cross_page_ref_updates_and_enforces_read_access() {
     const POLL: &str = "22222222-2222-4222-8222-222222222292";
@@ -2609,8 +2361,6 @@ async fn poll_deadline_cross_page_ref_updates_and_enforces_read_access() {
     let author = workspace.member("ann", Some("editor")).await;
     let outsider = workspace.member("bob", Some("viewer")).await;
     let page = workspace.document.to_string();
-
-    // Create a second document holding the linked cutoff date property.
     let source_doc = workspace
         .state
         .dependencies
@@ -2623,7 +2373,6 @@ async fn poll_deadline_cross_page_ref_updates_and_enforces_read_access() {
         .await
         .unwrap()
         .id;
-    // Author can read `source_doc`; `outsider` cannot.
     workspace
         .state
         .dependencies
@@ -2649,7 +2398,6 @@ async fn poll_deadline_cross_page_ref_updates_and_enforces_read_access() {
                     "type": "poll",
                     "poll": {
                         "question": "Go/No-Go?",
-                        // Static deadline in the past must be ignored because deadlineRef takes precedence.
                         "deadline": "2020-01-01T00:00:00.000Z",
                         "deadlineRef": { "$ref": source_doc.to_string(), "property": "cutoff" }
                     }
@@ -2677,8 +2425,6 @@ async fn poll_deadline_cross_page_ref_updates_and_enforces_read_access() {
             .unwrap();
         })
         .await;
-
-    // 1. Author sees 2030-06-16T00:00:00Z (date-only end-of-UTC-day); outsider sees null (FR-AUTO-307).
     let (code_a, body_a) = workspace.status(Some(author)).await;
     assert_eq!(code_a, StatusCode::OK);
     assert_eq!(body_a[0]["next_run_at"], json!("2030-06-16T00:00:00Z"));
@@ -2689,8 +2435,6 @@ async fn poll_deadline_cross_page_ref_updates_and_enforces_read_access() {
         Value::Null,
         "viewer without read access on deadlineRef source must not see deadline timestamp"
     );
-
-    // 2. Updating source document property refreshes the projected deadline.
     workspace
         .state
         .dependencies
@@ -2706,8 +2450,6 @@ async fn poll_deadline_cross_page_ref_updates_and_enforces_read_access() {
         body_updated[0]["next_run_at"],
         json!("2030-06-19T00:00:00Z")
     );
-
-    // 3. Trashing source document clears the projected deadline; restoring re-arms it.
     workspace
         .state
         .dependencies
@@ -2729,8 +2471,6 @@ async fn poll_deadline_cross_page_ref_updates_and_enforces_read_access() {
         body_restored[0]["next_run_at"],
         json!("2030-06-19T00:00:00Z")
     );
-
-    // 4. Revoking author read access on source_doc fails run without leaking the date (FR-AUTO-307).
     workspace
         .state
         .dependencies
@@ -2762,8 +2502,6 @@ async fn poll_deadline_cross_page_ref_updates_and_enforces_read_access() {
         workspace.property("Summary").await.unwrap()["value"],
         json!("")
     );
-
-    // 5. Re-granting read access and advancing source date to 2030-06-25 fires cleanly.
     workspace
         .state
         .dependencies
@@ -2798,13 +2536,6 @@ async fn poll_deadline_cross_page_ref_updates_and_enforces_read_access() {
         json!("deadline:2030-06-26T00:00:00.000Z")
     );
 }
-
-// FR-AUTO-306: edits to a referenced deadline property (same-page or
-// cross-page via CRDT updates, REST property writes, or pre-referenced
-// document creation) propagate immediately to the `#Poll.deadline` trigger —
-// shortening an armed unfired deadline to `<= now` fires once on the next tick,
-// moving an already-fired deadline to another past date does not double-fire,
-// extending re-arms, and clearing disarms.
 #[tokio::test]
 async fn poll_deadline_referenced_property_changes_propagate_to_trigger() {
     const SAME_POLL: &str = "22222222-2222-4222-8222-222222222293";
@@ -2813,8 +2544,6 @@ async fn poll_deadline_referenced_property_changes_propagate_to_trigger() {
     let workspace = Workspace::new().await;
     let author = workspace.member("ann", Some("editor")).await;
     let page = workspace.document.to_string();
-
-    // Cross-page source document edited via CRDT updates (like the web client).
     let cross_doc = workspace
         .state
         .dependencies
@@ -2862,8 +2591,6 @@ async fn poll_deadline_referenced_property_changes_propagate_to_trigger() {
         .await
         .unwrap()
         .unwrap();
-
-    // Pre-allocated document id that does not exist yet when the poll links to it.
     let late_source_id = DocumentId::new();
 
     let mut same_cutoff_id = String::new();
@@ -3015,8 +2742,6 @@ async fn poll_deadline_referenced_property_changes_propagate_to_trigger() {
         json!("2030-09-11T00:00:00Z")
     );
     assert_eq!(status_next(&initial, "late_dl"), Value::Null);
-
-    // 1. Shortening an armed unfired same-page referenced deadline to <= now fires once on next tick.
     workspace
         .save(author, |doc| {
             doc.set_property_value(
@@ -3034,8 +2759,6 @@ async fn poll_deadline_referenced_property_changes_propagate_to_trigger() {
         workspace.property("SameOut").await.unwrap()["value"],
         json!("2020-05-02T00:00:00.000Z")
     );
-
-    // 2. Moving an already-fired same-page referenced deadline to another past date does NOT double-fire.
     workspace
         .save(author, |doc| {
             doc.set_property_value(
@@ -3051,8 +2774,6 @@ async fn poll_deadline_referenced_property_changes_propagate_to_trigger() {
         workspace.property("SameOut").await.unwrap()["value"],
         json!("2020-05-02T00:00:00.000Z")
     );
-
-    // 3. Extending same-page referenced deadline to a future date re-arms; clearing disarms.
     workspace
         .save(author, |doc| {
             doc.set_property_value(
@@ -3074,8 +2795,6 @@ async fn poll_deadline_referenced_property_changes_propagate_to_trigger() {
         .await;
     let (_, cleared) = workspace.status(Some(author)).await;
     assert_eq!(status_next(&cleared, "same_dl"), Value::Null);
-
-    // 4. Shortening an armed unfired cross-page referenced deadline via CRDT update fires once on next tick.
     let cross_before_shorten = cross_crdt.state_vector();
     cross_crdt
         .set_property_value(
@@ -3102,8 +2821,6 @@ async fn poll_deadline_referenced_property_changes_propagate_to_trigger() {
         workspace.property("CrossOut").await.unwrap()["value"],
         json!("2020-06-02T00:00:00.000Z")
     );
-
-    // 5. Creating a pre-referenced source document via `create_document_with_id` propagates immediately.
     workspace
         .state
         .dependencies
@@ -3134,9 +2851,6 @@ async fn poll_deadline_referenced_property_changes_propagate_to_trigger() {
         status_next(&after_late_create, "late_dl"),
         json!("2032-03-21T00:00:00Z")
     );
-
-    // 6. Trashing and restoring a poll's own document after a static deadline passes
-    // suppresses retroactive firing (`FR-AUTO-066`, `FR-AUTO-306`).
     let static_poll = "22222222-2222-4222-8222-222222222284";
     workspace
         .save(author, |doc| {
@@ -3180,8 +2894,6 @@ async fn poll_deadline_referenced_property_changes_propagate_to_trigger() {
             .unwrap();
         })
         .await;
-    // Shorten armed static deadline to 2020-01-01 (still unfired!), immediately trash
-    // BEFORE ticking, then restore: must NOT retroactively fire (`FR-AUTO-066`).
     workspace
         .save(author, |doc| {
             doc.patch_block(
@@ -3216,9 +2928,6 @@ async fn poll_deadline_referenced_property_changes_propagate_to_trigger() {
         workspace.property("StaticOut").await.unwrap()["value"],
         json!("")
     );
-
-    // 7. Race between `claim_due_poll_deadlines` and `run_poll_deadline_automation_with`:
-    // extending a static deadline after claim causes execution to skip cleanly.
     workspace
         .save(author, |doc| {
             doc.patch_block(
@@ -3256,7 +2965,6 @@ async fn poll_deadline_referenced_property_changes_propagate_to_trigger() {
         .unwrap();
     assert_eq!(claimed.len(), 1);
     assert_eq!(claimed[0].due.automation_id, "static_dl");
-    // Concurrently extend static deadline to 2032 before running the claimed job:
     workspace
         .save(author, |doc| {
             doc.patch_block(

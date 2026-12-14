@@ -1,19 +1,3 @@
-//! The catalog's functions for the Rhai engine, each safe for a value that
-//! is not there (`()`).
-//!
-//! Rhai resolves a call to the function registered for the exact types of
-//! its arguments first, then to one registered with `Dynamic` parameters
-//! (a wildcard; the last parameter is replaced first), and an operator last
-//! to its built-in. With fast operators (the default), an operator on two
-//! values that are not custom types tries the built-in first: same-type
-//! numbers and text, a whole number with a number, and two values of
-//! different types that are not both numbers (`==` false, `!=` true, the
-//! orderings false), so `() >= 3` is already false and `"a" + ()` is `"a"`.
-//! What is added here only fills what neither the built-ins nor the
-//! packages have; the functions registered on the engine itself shadow a
-//! package's of the same name and types (`trim` and `round`, which give
-//! text and a whole number here).
-
 use rhai::{
     Array, Dynamic, Engine, EvalAltResult, FLOAT, FnPtr, INT, ImmutableString, NativeCallContext,
 };
@@ -22,14 +6,9 @@ type Outcome<T> = Result<T, Box<EvalAltResult>>;
 
 const ZERO: INT = 0;
 const ZERO_FLOAT: FLOAT = 0.0;
-
-/// Adds the catalog's functions to `engine`.
 pub fn register(engine: &mut Engine) {
     engine.register_fn("is_empty", |value: Dynamic| is_empty(&value));
     engine.register_fn("is_set", |value: Dynamic| !is_empty(&value));
-
-    // The packages hold these for text (and `contains` for lists and
-    // objects); these take what they lack.
     for name in ["contains", "starts_with", "ends_with"] {
         engine.register_fn(name, move |text: Dynamic, part: Dynamic| {
             text_test(name, &text, &part)
@@ -43,21 +22,10 @@ pub fn register(engine: &mut Engine) {
         },
     );
     engine.register_fn("has", |(): (), _: Dynamic| false);
-    // FR-AUTO-108: `contains` on a list is the array package's, which `has`
-    // runs; on nothing it is the text test's false above.
-    // FR-AUTO-107: a user by their id; anything that is no user's id
-    // gives nothing.
     engine.register_fn("user", |id: Dynamic| user(&id));
-    // FR-AUTO-113 (DR-0070): `old(<chip>)` runs as the value before the
-    // change, which the automation's values give it; run as written, it
-    // gives nothing.
     engine.register_fn("old", |_: Dynamic| Dynamic::UNIT);
     engine.register_fn("count", |list: Array| count(list.len()));
     engine.register_fn("count", |(): ()| ZERO);
-
-    // DR-0065: the list functions given a lambda. Rhai's array package has
-    // `filter`, `map`, `reduce`, `all`, and `find`; these add `any` and
-    // `count` with a test, and each for a list that is not there.
     engine.register_fn(
         "any",
         |context: NativeCallContext<'_>, list: Array, test: FnPtr| -> Outcome<bool> {
@@ -105,14 +73,11 @@ pub fn register(engine: &mut Engine) {
     });
     engine.register_fn("trim", |(): ()| ImmutableString::new());
     engine.register_fn("text", |value: Dynamic| text(&value));
-    // FR-AUTO-190 (DR-0071): what a value counts as where a boolean is
-    // needed; `to_run` wraps such a value in it.
     engine.register_fn("truthy", |value: Dynamic| truthy(&value));
 
     engine.register_fn("round", round);
     engine.register_fn("round", |number: INT| number);
     engine.register_fn("round", |(): ()| ZERO);
-    // The logic package holds `min` and `max` for every pair of numbers.
     for name in ["min", "max"] {
         engine.register_fn(name, move |a: Dynamic, b: Dynamic| either(name, a, b));
     }
@@ -168,25 +133,13 @@ pub fn register(engine: &mut Engine) {
             }
         },
     );
-
-    // Two values that do not compare (two lists, two objects) are in no
-    // order, rather than an error.
     for operator in ["<", "<=", ">", ">="] {
         engine.register_fn(operator, |_: Dynamic, _: Dynamic| false);
     }
-
-    // An object merged with nothing is itself.
     engine.register_fn("+", |(): (), object: rhai::Map| object);
     engine.register_fn("+", |object: rhai::Map, (): ()| object);
-
-    // A boolean that is not there is false; a number that is not there
-    // is 0.
     engine.register_fn("!", |(): ()| true);
     engine.register_fn("-", |(): ()| ZERO);
-
-    // `()` next to a number counts as 0; Rhai's own operator does the rest,
-    // with its errors (a whole number divided by zero). Two values that are
-    // not there give nothing.
     for operator in ["+", "-", "*", "/"] {
         engine.register_fn(
             operator,
@@ -215,9 +168,6 @@ pub fn register(engine: &mut Engine) {
         engine.register_fn(operator, |(): (), (): ()| Dynamic::UNIT);
     }
 }
-
-/// Whether `test` gives true for `item`; anything but a boolean fails, as
-/// Rhai's own `filter` does.
 fn passes(context: &NativeCallContext<'_>, test: &FnPtr, item: Dynamic) -> Outcome<bool> {
     test.call_within_context::<bool>(context, (item,))
 }
@@ -259,9 +209,6 @@ fn text_test(name: &str, text: &Dynamic, part: &Dynamic) -> Outcome<bool> {
         .into()),
     }
 }
-
-/// Whether `text` is written as a user's id: a UUID in lower case,
-/// `0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b` (FR-AUTO-107).
 pub(super) fn is_user_id(text: &str) -> bool {
     text.len() == 36
         && text.bytes().enumerate().all(|(index, byte)| match index {
@@ -269,9 +216,6 @@ pub(super) fn is_user_id(text: &str) -> bool {
             _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
         })
 }
-
-/// The user `id` names: the id itself, as a user variable holds it;
-/// nothing for anything that is no user's id.
 fn user(id: &Dynamic) -> Dynamic {
     match id.as_immutable_string_ref() {
         Ok(text) if is_user_id(text.as_str()) => Dynamic::from(text.clone()),
@@ -282,9 +226,6 @@ fn user(id: &Dynamic) -> Dynamic {
 fn count(length: usize) -> INT {
     INT::try_from(length).unwrap_or(INT::MAX)
 }
-
-/// `value` as text: nothing as empty text, a time or a duration as it is
-/// written, anything else as Rhai writes it.
 pub(super) fn text(value: &Dynamic) -> ImmutableString {
     if value.is_unit() {
         return ImmutableString::new();
@@ -297,11 +238,8 @@ pub(super) fn text(value: &Dynamic) -> ImmutableString {
     }
     value.to_string().into()
 }
-
-/// The nearest whole number; an error for a number no whole number holds.
 fn round(number: FLOAT) -> Outcome<INT> {
     let rounded = number.round();
-    // Every float below 2^63 in size converts exactly.
     if rounded.is_finite() && rounded.abs() < 9.0e18 {
         #[allow(clippy::cast_possible_truncation)]
         Ok(rounded as INT)
@@ -309,8 +247,6 @@ fn round(number: FLOAT) -> Outcome<INT> {
         Err(format!("{number} is no whole number").into())
     }
 }
-
-/// `min` or `max` of a value that is not there and another: the other.
 fn either(name: &str, a: Dynamic, b: Dynamic) -> Outcome<Dynamic> {
     if a.is_unit() {
         return Ok(b);
@@ -325,18 +261,9 @@ fn either(name: &str, a: Dynamic, b: Dynamic) -> Outcome<Dynamic> {
     )
     .into())
 }
-
-/// `value` when `condition` counts as true ([`truthy`], FR-AUTO-189),
-/// `other` when it does not.
 fn choose(condition: &Dynamic, value: Dynamic, other: Dynamic) -> Dynamic {
     if truthy(condition) { value } else { other }
 }
-
-/// FR-AUTO-189 (DR-0071): whether `value` counts as true where a boolean
-/// is needed: anything but its zero value (DR-0067): false, 0, 0.0, empty
-/// text, an empty list, an empty dictionary or object, a duration of no
-/// time, and nothing. A time, a user, a page, a place, a link, and the
-/// `time` package are true.
 pub(crate) fn truthy(value: &Dynamic) -> bool {
     if value.is_unit() {
         return false;
@@ -506,7 +433,6 @@ mod tests {
             ),
             ("if false { 1 }", Value::Null),
             ("1 + if true { 1 } else { 2 }", json!(2)),
-            // FR-AUTO-189: `choose` reads any value as true or false.
             ("choose(1, 2, 3)", json!(2)),
             ("choose(0, 2, 3)", json!(3)),
             ("choose(\"\", 2, 3)", json!(3)),
@@ -551,7 +477,6 @@ mod tests {
         ] {
             assert_eq!(value(expression), expected, "{expression}");
         }
-        // A whole number divided by nothing is divided by zero.
         assert!(fails("5 / ()"));
     }
 
@@ -567,9 +492,6 @@ mod tests {
             assert_eq!(value(expression), expected, "{expression}");
         }
     }
-
-    // FR-AUTO-239: `nth(list, index)` returns the 0-based item or nothing when
-    // empty, negative, or out of range, and works on mapped object lists.
     #[test]
     fn nth_reads_list_item_by_index() {
         for (expression, expected) in [

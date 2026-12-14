@@ -1,8 +1,3 @@
-/**
- * Linear `<expression v="1">` XML parser, token-level masking utilities, and
- * trigger header decoder (`DR-0077`, `FR-AUTO-237`).
- */
-
 import { scheduleFromTrigger } from './automations'
 import {
   type BlockTriggerEventName,
@@ -10,10 +5,6 @@ import {
   type SlotValue,
   type TriggerEvent,
 } from './flowCatalog'
-
-// ---------------------------------------------------------------------------
-// Linear XML parser for `<expression v="1">` documents
-// ---------------------------------------------------------------------------
 
 export type XmlPiece =
   | { kind: 'text'; text: string }
@@ -180,10 +171,6 @@ export function serializePiecesToXml(pieces: readonly XmlPiece[]): string {
   return inner.trim() === '' ? '' : `<expression v="1">${inner}</expression>`
 }
 
-// ---------------------------------------------------------------------------
-// Token-level structural utilities (respecting strings, parens, and nodes)
-// ---------------------------------------------------------------------------
-
 interface MaskedExpr {
   text: string
   nodes: XmlPiece[]
@@ -327,10 +314,6 @@ export function singleNode(
   const m = /^\uE000(\d+)\uE001$/.exec(text.trim())
   return m ? (nodes[Number(m[1])] ?? null) : null
 }
-
-// ---------------------------------------------------------------------------
-// Header / Trigger decompilation
-// ---------------------------------------------------------------------------
 
 function parseDurationMinutes(raw: string): number | null {
   const s = raw.trim()

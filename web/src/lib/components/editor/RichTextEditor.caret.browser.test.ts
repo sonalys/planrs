@@ -13,13 +13,6 @@ import {
 import { buildSelectionReport } from '@/lib/collab/selectionReport'
 import RichTextEditor from './RichTextEditor.svelte'
 
-/*
- * Requirements: an editor contributes its own block part to the app's single
- * selection report. A touch swipe must not publish one, a deliberate tap keeps
- * it after blur, and the part carries the editor-owned relative-position
- * payload. FR-PRESENCE-004, FR-PRESENCE-005, FR-PRESENCE-011.
- */
-
 const section = 'flow:0190a000-0000-7000-8000-000000000101'
 const block = '0190a000-0000-7000-8000-000000000101'
 
@@ -46,10 +39,6 @@ function release(x: number, y: number): void {
   document.dispatchEvent(pointerEvent('pointerup', x, y))
 }
 
-/**
- * Stand in for the app publisher: the app is the only awareness writer, and
- * the touch activation guard is applied at that boundary.
- */
 function publish(awareness: Awareness): void {
   if (!caretPublishingAllowed()) return
   const report = buildSelectionReport(window.getSelection())
@@ -112,7 +101,6 @@ afterEach(() => {
 })
 
 describe('RichTextEditor caret awareness on touch', () => {
-  // FR-PRESENCE-004
   it('does not publish a caret while a touch gesture scrolls', async () => {
     const { editor, awareness, cleanup } = renderCollaborativeEditor()
     stopGuard = installCaretActivationGuard()
@@ -133,8 +121,6 @@ describe('RichTextEditor caret awareness on touch', () => {
       cleanup()
     }
   })
-
-  // FR-PRESENCE-004, FR-PRESENCE-005, FR-PRESENCE-011
   it('keeps a tapped editor caret after the editor loses focus', async () => {
     const { editor, awareness, cleanup } = renderCollaborativeEditor()
     stopGuard = installCaretActivationGuard()
@@ -161,8 +147,6 @@ describe('RichTextEditor caret awareness on touch', () => {
       const payload = published.parts[0]?.payload
       expect(payload?.anchor).toBeTruthy()
       expect(payload?.head).toBeTruthy()
-
-      // Moving the caret must publish a different part payload.
       placeCaret(editor, 8)
       publish(awareness)
       await waitFor(() =>
@@ -171,8 +155,6 @@ describe('RichTextEditor caret awareness on touch', () => {
         ),
       )
       const moved = awareness.getLocalState()?.[SELECTION_FIELD]
-
-      // The awareness protocol renews idle local state; the report rides along.
       awareness.setLocalState(awareness.getLocalState())
       await Promise.resolve()
       expect(awareness.getLocalState()?.[SELECTION_FIELD]).toEqual(moved)

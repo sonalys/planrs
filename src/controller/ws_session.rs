@@ -1,6 +1,3 @@
-//! One WebSocket connection: its subscriptions, the messages it accepts,
-//! and the events relayed to it.
-
 mod subscribe;
 mod writes;
 
@@ -50,23 +47,8 @@ use std::{
 };
 use tracing::Instrument;
 use uuid::Uuid;
-
-/// The most `subscribe` messages answered as one batch (FR-WS-015,
-/// NFR-WS-005). A longer run of them in one frame is answered a batch at a
-/// time, in order, each batch's answers sent before the next batch is read,
-/// so that what a frame makes the server load and encode at once, and how
-/// long a batch keeps the documents it reads from the store locked, stay
-/// bounded.
 pub(super) const MAX_SUBSCRIBE_BATCH: usize = 256;
-
-/// How long a write access check holds (FR-COLLAB-004).
 const WRITE_CHECK_WINDOW: Duration = Duration::from_secs(2);
-
-/// The most documents one write access check covers: the written document
-/// and at most this many less one others whose check is due
-/// (FR-COLLAB-004, NFR-WS-005). The first write after a pause on a
-/// connection with thousands of subscriptions pays for a bounded check; the
-/// documents left out stay due and go with later writes.
 pub(super) const MAX_WRITE_CHECK_BATCH: usize = 256;
 
 static NEXT_META_REVISION: AtomicU64 = AtomicU64::new(1);
@@ -81,20 +63,10 @@ pub(super) struct Subscription {
     can_write: bool,
     deleted: bool,
     last_access_check: Instant,
-    /// When `metas` was last loaded from the repository (distinct from
-    /// `last_access_check`, which relation-only broadcasts also refresh) and a
-    /// monotonic revision breaking ties on coarse clocks.
     metas_updated_at: Instant,
     metas_revision: u64,
-    /// Document plus its ancestor chain, kept so relation changes can be
-    /// re-evaluated in memory without another query per subscription.
     metas: Vec<DocumentMeta>,
     task: tokio::task::JoinHandle<()>,
-    /// The newest update the subscriber's state already holds: the first
-    /// state's, raised by every resync. An update relayed after that state
-    /// but no newer than it is skipped. After a resync the relay can still
-    /// hold older updates it queued while it lagged, and in sections mode
-    /// one of them would put an old value after the current one.
     state_through: i64,
 }
 
@@ -115,9 +87,6 @@ impl Subscription {
             state_through,
         }
     }
-
-    /// A subscription to `document_id` in `mode` whose access was last
-    /// checked at `last_access_check` and found writable or not.
     #[cfg(test)]
     pub(super) fn checked_for_test(
         document_id: DocumentId,
@@ -134,9 +103,6 @@ impl Subscription {
             ..Self::for_test(0)
         }
     }
-
-    /// A subscription to `document_id` with cached metadata `metas` captured at
-    /// `metas_updated_at`.
     #[cfg(test)]
     pub(super) fn with_metas_for_test(
         document_id: DocumentId,
@@ -155,9 +121,6 @@ impl Subscription {
             ..Self::for_test(0)
         }
     }
-
-    /// Whether its write access is to be checked again at `now`
-    /// (FR-COLLAB-004).
     fn check_due(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.last_access_check) >= WRITE_CHECK_WINDOW
     }
@@ -180,8 +143,6 @@ pub(super) async fn websocket(
     RawQuery(query): RawQuery,
     ws: WebSocketUpgrade,
 ) -> Response {
-    // FR-WS-002: a browser that speaks another layout reads nothing and is
-    // told to load the server's version (FR-WS-003).
     if wire_version(query.as_deref()) != Some(WIRE_VERSION) {
         return ws
             .on_upgrade(|mut socket| async move {
@@ -195,8 +156,6 @@ pub(super) async fn websocket(
             .into_response();
     }
     if ended.is_some() {
-        // The cookie's session ended: say so and serve nothing as the
-        // public user (FR-AUTH-017).
         return ws
             .on_upgrade(|mut socket| async move {
                 let _ = socket
@@ -216,8 +175,6 @@ pub(super) async fn websocket(
         .on_upgrade(move |socket| websocket_session(socket, state, principal, actor_id, session))
         .into_response()
 }
-
-/// The wire version the browser named in `?wire=`, if any (FR-WS-001).
 fn wire_version(query: Option<&str>) -> Option<u32> {
     query?
         .split('&')
@@ -237,9 +194,6 @@ async fn websocket_session(
     actor_id: Option<UserId>,
     session: Option<SessionHash>,
 ) {
-    // NFR-RELIABILITY-043: hold pool demand for the entire lifetime of the
-    // upgraded WebSocket session so the DB pool warms immediately and only
-    // begins draining after the last session closes.
     let _pool_demand = SessionDemandGuard::acquire(state.dependencies.pool_demand.as_ref());
     let session_id = Uuid::now_v7().to_string();
     tracing::Span::current().record("session_id", session_id.as_str());
@@ -299,13 +253,7 @@ async fn run_websocket_session(
     let (events_tx, mut events_rx) = tokio::sync::mpsc::channel::<HubEvent>(512);
     let mut subscriptions: HashMap<(DocumentId, WsSubscriptionMode), Subscription> = HashMap::new();
     let mut assemblers: HashMap<DocumentId, UpdateAssembler> = HashMap::new();
-
-    // Every connection subscribes to its subject's access channel. The
-    // initial snapshot makes the WS the source of truth; later snapshots are
-    // pushed when an admin changes a grant.
     let access_events = subscribe_access_events(&state, access_subject_key(&principal.subject_id));
-    // A logout between the upgrade and this subscription published its end
-    // before this connection listened (FR-AUTH-015): look once more.
     if let Some(SessionHash(hash)) = &session {
         let live = state
             .dependencies
@@ -346,7 +294,6 @@ async fn run_websocket_session(
             incoming = socket.recv() => {
                 let Some(incoming) = incoming else { break Ok(()) };
                 match incoming {
-                    // FR-WS-005: every message is binary (FR-WS-004).
                     Ok(Message::Text(_)) => {
                         if send_error(&mut socket, None, "Invalid message: text frames are not supported".to_string())
                             .await
@@ -410,8 +357,6 @@ async fn run_websocket_session(
     for subscription in subscriptions.values() {
         subscription.task.abort();
     }
-    // FR-PRESENCE-016: however the connection ended, its awareness clients
-    // leave with it.
     release_all_awareness(&state, session_id);
     result
 }
@@ -443,9 +388,6 @@ pub(super) fn ws_message_span(
         bytes,
     )
 }
-
-/// The span of the consecutive `subscribe` messages of a frame, handled as
-/// one batch (FR-WS-015).
 fn ws_subscribe_span(
     session_id: &str,
     actor_id: Option<UserId>,
@@ -507,18 +449,11 @@ impl WsSession<'_> {
             .values()
             .any(|subscription| subscription.document_id == document_id)
     }
-
-    /// FR-PRESENCE-016: a connection that no longer subscribes to a document,
-    /// in any mode, takes its presence off it.
     fn release_if_left(&self, document_id: DocumentId) {
         if !self.subscribes_to(document_id) {
             release_awareness(self.state, self.session_id, document_id);
         }
     }
-
-    /// Handles the messages of one frame in order (FR-WS-004). A message
-    /// that cannot be read is answered with an error, and the rest of the
-    /// frame is skipped (FR-WS-005).
     async fn handle_frame(&mut self, socket: &mut WebSocket, frame: Bytes) -> bool {
         let mut messages = client_messages(frame).peekable();
         while let Some(item) = messages.next() {
@@ -528,10 +463,6 @@ impl WsSession<'_> {
                         .await
                         .is_ok();
                 }
-                // FR-WS-015: consecutive subscriptions are answered together,
-                // at most `MAX_SUBSCRIBE_BATCH` at a time; the next batch
-                // starts with the next turn of this loop, once this one's
-                // answers are sent.
                 Ok((
                     WsClientMessage::Subscribe {
                         document_id,
@@ -650,8 +581,6 @@ impl WsSession<'_> {
 #[cfg(test)]
 mod tests {
     use super::wire_version;
-
-    // FR-WS-001, FR-WS-002
     #[test]
     fn the_wire_version_is_the_first_wire_parameter() {
         assert_eq!(wire_version(None), None);

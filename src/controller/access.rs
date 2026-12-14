@@ -1,6 +1,3 @@
-//! Who may do what: the principal of a request and the access checks
-//! built on the relation model.
-
 use super::router::AppState;
 use super::session::AuthenticatedUser;
 use crate::{
@@ -15,13 +12,6 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 use tokio::sync::OnceCell;
-
-/// Per-request memoized effective relations for one principal.
-///
-/// Concurrent resolvers within one request share a single `OnceCell` load so
-/// multi-field queries read `access_relations` at most once. Any mutation that
-/// may change grants calls [`Self::invalidate`] to swap in a fresh cell so
-/// later reads never observe stale grants.
 #[derive(Default)]
 pub(crate) struct RelationsMemo {
     cell: Mutex<Arc<OnceCell<Vec<crate::auth::AccessRelation>>>>,
@@ -86,17 +76,11 @@ impl AccessPrincipal {
     pub(crate) fn auth_principal(&self) -> Principal {
         self.principal.clone()
     }
-
-    /// Enables per-request memoization of [`effective_relations`] on this
-    /// principal (and clones that share the same request context).
     #[must_use]
     pub(crate) fn with_relations_memo(mut self) -> Self {
         self.relations_memo = Some(Arc::new(RelationsMemo::new()));
         self
     }
-
-    /// Drops any memoized effective relations so subsequent reads query
-    /// storage again after a grant or ownership change.
     pub(crate) fn invalidate_relations(&self) {
         if let Some(memo) = &self.relations_memo {
             memo.invalidate();
@@ -118,16 +102,9 @@ impl AccessPrincipal {
 pub(crate) fn valid_object_type(object_type: &str) -> bool {
     matches!(object_type, "document" | "folder")
 }
-
-/// Normalizes and validates a folder key: a path of at most `MAX_ANCESTORS`
-/// UUID segments without leading or trailing slashes (`FR-WORKSPACE-005`,
-/// `FR-WORKSPACE-007`).
 pub(crate) fn normalize_folder_key(key: &str) -> Option<String> {
     crate::auth::valid_folder_key(key)
 }
-
-/// Folder `editor` is the create permission: it allows adding documents to the
-/// folder and is inherited by descendant folder keys.
 pub(crate) fn can_create_in_folder(
     principal: &AccessPrincipal,
     relations: &[crate::auth::AccessRelation],
@@ -136,8 +113,6 @@ pub(crate) fn can_create_in_folder(
     AccessControl::for_principal(principal.auth_principal(), relations.to_vec(), [])
         .can_create_folder(key)
 }
-
-/// Subjects whose direct tuples compose `principal`'s effective grants.
 fn principal_subjects(subject_id: &SubjectId, principal: &Principal) -> Vec<SubjectId> {
     let mut subjects = Vec::with_capacity(1 + principal.groups().len());
     subjects.push(subject_id.clone());
@@ -148,9 +123,6 @@ fn principal_subjects(subject_id: &SubjectId, principal: &Principal) -> Vec<Subj
     }
     subjects
 }
-
-/// Targeted lookup for `system:workspace#admin` (`FR-ACCESS-005`, DR-0094)
-/// without loading every grant the principal holds.
 pub(crate) async fn can_manage_workspace(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -173,11 +145,6 @@ pub(crate) async fn can_manage_workspace(
         )
         .await
 }
-
-/// Evaluates `principal`'s access to a single `summary` by fetching only the
-/// relations attached to `summary`, its parent chain, their ancestor folders,
-/// and `system:workspace` (avoiding a full `list_subjects_relations` scan
-/// during `can_manage_relations` checks).
 async fn targeted_document_access(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -244,11 +211,6 @@ async fn targeted_document_access(
     let control = AccessControl::for_principal(principal.auth_principal(), relations, chain);
     Ok(control.document_access(&meta))
 }
-
-/// Admins can manage any folder grant, and can manage document sharing when
-/// they own the document or hold write access to it (excluding private or
-/// read-only documents that removed admin access, `FR-GRAPHQL-002`, DR-0103).
-/// Document owners can always manage sharing on their own documents.
 pub(crate) async fn can_manage_relations(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -276,7 +238,6 @@ pub(crate) async fn can_manage_relations(
         return Ok(false);
     }
     let Ok(document_id) = DocumentId::parse(object_id) else {
-        // Let the caller return its `Invalid document id` validation error.
         return Ok(true);
     };
     let Some(summary) = state
@@ -285,17 +246,12 @@ pub(crate) async fn can_manage_relations(
         .get_document_summary(document_id)
         .await?
     else {
-        // Let the caller return its `Document not found` validation error.
         return Ok(true);
     };
     Ok(targeted_document_access(state, principal, &summary)
         .await?
         .can_write())
 }
-
-/// Document ids for which `relations` holds a direct positive grant (`owner`,
-/// `viewer`, or `editor`). Only those documents' `inherit = none` policy rows
-/// may enter a principal's relation snapshot (`FR-ACCESS-019`, DR-0103).
 pub(super) fn direct_readable_document_ids(
     relations: &[crate::auth::AccessRelation],
 ) -> Vec<DocumentId> {
@@ -317,10 +273,6 @@ pub(super) fn direct_readable_document_ids(
     }
     ids
 }
-
-/// Loads `inherit = none` policy rows for all documents in `metas` and their
-/// ancestor folders that are not already present in `relations`, appending
-/// them in place (`FR-ACCESS-017`, `FR-ACCESS-019`, DR-0103).
 pub(crate) async fn append_inheritance_breaks_for_metas(
     state: &AppState,
     metas: &[DocumentMeta],
@@ -372,12 +324,6 @@ pub(crate) async fn append_inheritance_breaks_for_metas(
     relations.extend(breaks);
     Ok(())
 }
-
-/// User-specific grants plus grants addressed to every workspace group the
-/// user belongs to, along with principal-relevant subfolder inheritance breaks
-/// and `inherit = none` rows for documents the principal directly holds a
-/// positive grant on (never disclosing private document ids the principal
-/// cannot read, `FR-MEMBER-013`, `FR-ACCESS-019`, DR-0103).
 pub(super) async fn effective_relations_for(
     state: &AppState,
     subject_id: &SubjectId,
@@ -420,10 +366,6 @@ pub(crate) async fn effective_relations(
     }
     effective_relations_for(state, &principal.subject_id, &principal.principal).await
 }
-
-/// Builds an [`AccessControl`] plus the exact document/ancestor metadata it was
-/// evaluated with. WebSocket subscriptions keep that metadata so relation
-/// changes can be re-evaluated in memory without new queries.
 #[tracing::instrument(
     name = "access.document_context",
     skip_all,
@@ -443,20 +385,6 @@ pub(super) async fn document_access_context(
     })?;
     Ok((control, chain))
 }
-
-/// The metadata [`document_access_context`] finds for each of `documents`,
-/// in order, and one [`AccessControl`] that decides access to all of them.
-/// The member's grants are read once, and the ancestors and blob referrers
-/// of all the documents are read a level at a time, one query per level, so
-/// the queries grow with the depth of the deepest chain and not with how
-/// many documents there are (`NFR-WS-005`).
-///
-/// The control is built once, over every chain, as the offline client
-/// builds one over every document it holds: building it costs as much as
-/// the grants, and one per document made a batch cost the number of
-/// documents times the grants. The engine stops after `MAX_ANCESTORS`
-/// parent hops whatever it holds, so documents of other chains change no
-/// decision.
 async fn build_access_contexts(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -469,9 +397,6 @@ async fn build_access_contexts(
     let mut held = HashMap::new();
     for (summary, meta) in documents.iter().zip(metas) {
         let chain = if principal.is_public() && summary.deleted_at.is_some() {
-            // FR-TRASH-005: a trashed document is never visible to public
-            // principals, and must not enter `held` where a live child or blob
-            // in the same batch could inherit from it.
             vec![meta]
         } else {
             let chain = known.chain(meta);
@@ -487,9 +412,6 @@ async fn build_access_contexts(
     let control = AccessControl::for_principal(principal.auth_principal(), relations, held_metas);
     Ok((control, chains))
 }
-
-/// [`document_access_contexts`] using effective `relations` already loaded by
-/// the caller (for example, fetched in parallel with document summaries).
 #[tracing::instrument(
     name = "access.document_contexts",
     skip_all,
@@ -541,26 +463,14 @@ pub(super) async fn document_access_contexts(
     )?;
     build_access_contexts(state, principal, documents, metas, &known, relations).await
 }
-
-/// The parent a document names, if it is a document id.
 fn parent_id(meta: &DocumentMeta) -> Option<DocumentId> {
     meta.parent
         .as_deref()
         .and_then(|parent| DocumentId::parse(parent).ok())
 }
-
-/// Documents read for access checks, by id; `None` for an id that names no
-/// document (or a trashed document hidden from a public principal).
 struct KnownDocuments(HashMap<DocumentId, Option<DocumentMeta>>);
 
 impl KnownDocuments {
-    /// `documents`, and every document their chains can reach, fetched in one
-    /// bounded recursive query: each document's parents up to `MAX_ANCESTORS`,
-    /// and each of a blob's referrers with its own parents up to
-    /// `MAX_ANCESTORS`.
-    ///
-    /// For public principals, trashed ancestors and trashed blob referrers are
-    /// omitted so a trashed page never grants public access (`FR-TRASH-005`).
     async fn prefetch(
         state: &AppState,
         principal: &AccessPrincipal,
@@ -619,12 +529,6 @@ impl KnownDocuments {
         }
         Ok(Self(known))
     }
-
-    /// `document` with its chain of ancestors and, for a blob, each
-    /// referrer with its own chain (`FR-BLOB-022`): the metadata an access
-    /// decision on it is made with, in the order reading them one at a time
-    /// finds them. Documents shared by several chains appear once, and
-    /// `planrs_auth::MAX_BLOB_REFERRERS` bounds how many chains a blob has.
     fn chain(&self, document: DocumentMeta) -> Vec<DocumentMeta> {
         let parent = document.parent.clone();
         let referrers = document.blob_referrers().to_vec();
@@ -644,9 +548,6 @@ impl KnownDocuments {
         }
         documents
     }
-
-    /// Adds the chain of ancestors that starts at `parent` to `documents`,
-    /// up to a document already `visited`.
     fn push_ancestors(
         &self,
         mut parent: Option<String>,
@@ -655,8 +556,6 @@ impl KnownDocuments {
     ) {
         let mut depth = 0;
         while let Some(parent_id) = parent.take() {
-            // The same bound the access model resolves to, so the server and
-            // the offline client agree on where inheritance stops.
             if depth >= crate::auth::MAX_ANCESTORS {
                 break;
             }
@@ -674,9 +573,6 @@ impl KnownDocuments {
             depth += 1;
         }
     }
-
-    /// The prefetched document `id`, if it exists and is visible to this
-    /// principal.
     fn get(&self, id: DocumentId) -> Option<DocumentMeta> {
         self.0.get(&id).and_then(Option::as_ref).cloned()
     }
@@ -690,13 +586,6 @@ pub(crate) async fn document_access_control(
 ) -> RepositoryResult<AccessControl> {
     Ok(document_access_context(state, principal, document).await?.0)
 }
-
-/// Access to a blob document: decides on direct grants first (zero referrer
-/// queries for owners and direct grants), then loads all referrers and their
-/// ancestor chains in one bounded recursive query and evaluates once.
-///
-/// For public principals, trashed referrers and trashed ancestors are excluded
-/// so a trashed page never leaks anonymous blob downloads (`FR-TRASH-005`).
 async fn blob_access_with_relations(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -805,10 +694,6 @@ pub(crate) async fn document_access(
         document.deleted_at.is_some(),
     ))
 }
-
-/// Soft-deleted pages stay readable for restore/history to authenticated
-/// principals, never writable, and never visible to unauthenticated public
-/// principals (`FR-TRASH-001`, `FR-TRASH-005`).
 pub(crate) fn effective_access(
     principal: &AccessPrincipal,
     access: AccessLevel,
@@ -824,9 +709,6 @@ pub(crate) fn effective_access(
         access
     }
 }
-
-/// Loads a document summary together with `principal`'s effective access level
-/// in one lookup, avoiding duplicate `get_document_summary` queries.
 #[tracing::instrument(
     name = "access.document_with_access",
     skip_all,
@@ -865,12 +747,6 @@ pub(crate) async fn document_access_by_id(
         .await?
         .map(|(_, access)| access))
 }
-
-/// Filters documents the principal is allowed to read using preloaded
-/// effective relations, prefetching missing parent ancestors and blob
-/// referrers in one bounded query so parent-inherited documents and
-/// referrer-readable blobs are never dropped across pages (`FR-DOC-014`,
-/// `FR-BLOB-022`).
 #[tracing::instrument(name = "access.filter_documents", skip_all)]
 pub(crate) async fn filter_readable_documents_with_relations(
     state: &AppState,
@@ -883,9 +759,6 @@ pub(crate) async fn filter_readable_documents_with_relations(
     }
     let public = principal.is_public();
     if public {
-        // FR-TRASH-005: exclude trashed documents before constructing
-        // `AccessControl` so a trashed parent in the same page cannot pass
-        // public read access to a live child either.
         documents.retain(|document| document.deleted_at.is_none());
         if documents.is_empty() {
             return Ok(documents);
@@ -935,9 +808,6 @@ pub(crate) async fn filter_readable_documents_with_relations(
     documents.retain(|document| control.can_read_document_id(document.id));
     Ok(documents)
 }
-
-/// Filters documents the principal is allowed to read using the same relation
-/// grants as every other access check.
 #[cfg(test)]
 pub(crate) async fn filter_readable_documents(
     state: &AppState,
@@ -974,9 +844,6 @@ mod tests {
             .await
             .unwrap()
     }
-
-    /// Adds the parents of `current` to `found`, up to `MAX_ANCESTORS`,
-    /// ending at an id `looked_at` already holds.
     async fn walk_parents(
         state: &AppState,
         mut current: DocumentSummary,
@@ -998,11 +865,6 @@ mod tests {
             current = summary;
         }
     }
-
-    /// What reading `document` alone finds, one document at a time, written
-    /// apart from `KnownDocuments`: the document, its parents, then each
-    /// blob referrer with its parents. Every id is looked at once, also one
-    /// that names no document.
     async fn walk(state: &AppState, document: &DocumentSummary) -> Vec<DocumentId> {
         let mut looked_at = vec![document.id];
         let mut found = vec![document.id];
@@ -1036,13 +898,6 @@ mod tests {
     fn under(parent: DocumentId) -> Value {
         json!({ "content_type": "page", "parent": parent })
     }
-
-    // NFR-WS-005: a batch reads the ancestors and blob referrers of all its
-    // documents a level at a time, and each document gets the metadata, in
-    // the order, that reading it alone one document at a time finds:
-    // documents sharing a parent chain, a chain past `MAX_ANCESTORS`, a
-    // cycle, a missing or unreadable parent, and blobs whose referrers'
-    // chains meet.
     #[tokio::test]
     async fn batched_access_contexts_match_reading_each_document_alone() {
         let documents = Arc::new(InMemoryDocumentRepository::default());
@@ -1070,7 +925,6 @@ mod tests {
         let (x, y) = (DocumentId::new(), DocumentId::new());
         all.push(create(state, x, under(p2)).await);
         all.push(create(state, y, under(p1)).await);
-        // A chain longer than the access model resolves.
         let deep: Vec<DocumentId> = (0..=30).map(|_| DocumentId::new()).collect();
         all.push(create(state, deep[0], json!({ "content_type": "page" })).await);
         for pair in deep.windows(2) {
@@ -1090,7 +944,6 @@ mod tests {
             )
             .await,
         );
-        // Blobs whose referrers' chains meet each other's.
         let blob = DocumentId::new();
         all.push(
             create(
@@ -1126,7 +979,6 @@ mod tests {
             SubjectId::user(UserId::new()),
             vec![crate::auth::MEMBER_GROUP.to_string()],
         );
-        // Grants along the chains, so the decisions below differ.
         for (object, relation) in [(p2, "editor"), (deep[8], "viewer"), (x, "viewer")] {
             state
                 .dependencies
@@ -1144,7 +996,6 @@ mod tests {
         let (control, contexts) = document_access_contexts(state, &principal, &all)
             .await
             .unwrap();
-        // One read per level, however many documents.
         assert!(
             documents.summary_reads() - before <= MAX_ANCESTORS + 1,
             "{} summary reads",
@@ -1176,7 +1027,6 @@ mod tests {
                 "{}",
                 summary.id
             );
-            // The one control of the batch decides as the document's own.
             let decision = control.document_access(&metas[0]);
             assert_eq!(
                 decision,
@@ -1187,10 +1037,7 @@ mod tests {
             decisions.insert(format!("{decision:?}"));
             chains.insert(summary.id, ids);
         }
-        // Readable, writable, and neither all occur.
         assert_eq!(decisions.len(), 3, "{decisions:?}");
-
-        // The orders themselves, so the walk above is pinned too.
         assert_eq!(chains[&entries[0]], [entries[0], p2, p1, root]);
         let mut expected = vec![deep[30]];
         expected.extend((5..30).rev().map(|index| deep[index]));

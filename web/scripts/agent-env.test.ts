@@ -1,8 +1,3 @@
-/**
- * Tests for dev-only localhost cookie/storage isolation and sandbox-safe
- * offline page lookup used by `scripts/agent-env.sh`.
- */
-
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -57,8 +52,6 @@ describe('devSessionCookie helpers', () => {
       ),
       'session=mine; planrs_oidc_pending=state123',
     )
-
-    // Drops bare `session` and sibling preview cookies when this port has no cookie.
     assert.equal(
       rewriteRequestCookieHeader(
         'session=stale; planrs_session_5174=other; planrs_preview_5173=wt-a',
@@ -66,8 +59,6 @@ describe('devSessionCookie helpers', () => {
       ),
       undefined,
     )
-
-    // Default `session` mode is a no-op.
     assert.equal(
       rewriteRequestCookieHeader('session=abc; theme=dark', 'session'),
       'session=abc; theme=dark',
@@ -90,8 +81,6 @@ describe('devSessionCookie helpers', () => {
         `planrs_preview_5173=wt-b-2; Path=/; SameSite=Lax; Max-Age=${DEV_PREVIEW_COOKIE_MAX_AGE_SECONDS}`,
       ],
     )
-
-    // Logout sets an empty session value and does not append a marker cookie.
     assert.equal(
       rewriteSetCookieHeaders(
         'session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0',
@@ -109,8 +98,6 @@ describe('devSessionCookie helpers', () => {
     )
 
     const expectedMarker = `planrs_preview_5173=wt-b-2; Path=/; SameSite=Lax; Max-Age=${DEV_PREVIEW_COOKIE_MAX_AGE_SECONDS}`
-
-    // Rejects unsafe preview ids cleanly.
     assert.deepEqual(
       previewResetSetCookies(
         'planrs_preview_5173=wt-a-1',
@@ -119,9 +106,6 @@ describe('devSessionCookie helpers', () => {
       ),
       [],
     )
-
-    // Fresh context (for example Playwright injecting session cookie directly):
-    // sets persistent marker without expiring the session cookie.
     assert.deepEqual(
       previewResetSetCookies(
         'planrs_session_5173=fresh-token',
@@ -130,8 +114,6 @@ describe('devSessionCookie helpers', () => {
       ),
       [expectedMarker],
     )
-
-    // Reload of the same preview: no-op.
     assert.deepEqual(
       previewResetSetCookies(
         'planrs_preview_5173=wt-b-2; planrs_session_5173=fresh-token',
@@ -140,9 +122,6 @@ describe('devSessionCookie helpers', () => {
       ),
       [],
     )
-
-    // Recycled port visited previously under an older preview boot id:
-    // updates persistent marker AND expires the stale session cookie.
     assert.deepEqual(
       previewResetSetCookies(
         'planrs_preview_5173=wt-a-1; planrs_session_5173=dead-token',
@@ -200,8 +179,6 @@ describe('devSessionCookie helpers', () => {
       )
       fn(ls, ss, idb)
     }
-
-    // 1. Fresh origin: records preview id without calling clear/deleteDatabase.
     const deleted1: string[] = []
     const ls1 = makeStorage()
     const ss1 = makeStorage({ keep: 'yes' })
@@ -212,8 +189,6 @@ describe('devSessionCookie helpers', () => {
     assert.equal(ss1.cleared, 0)
     assert.equal(deleted1.length, 0)
     assert.equal(ls1.getItem(DEV_PREVIEW_STORAGE_KEY), 'wt-1')
-
-    // 2. Reload of same preview: preserves localStorage, sessionStorage, IndexedDB.
     ls1.setItem('planrs:theme', 'dark')
     runScript('wt-1', ls1, ss1, {
       deleteDatabase: (name) => deleted1.push(name),
@@ -222,9 +197,6 @@ describe('devSessionCookie helpers', () => {
     assert.equal(ss1.cleared, 0)
     assert.equal(deleted1.length, 0)
     assert.equal(ls1.getItem('planrs:theme'), 'dark')
-
-    // 3. Recycled port with new preview id: clears localStorage, sessionStorage,
-    //    and IndexedDB, and persists the new preview id even if indexedDB throws.
     const ls2 = makeStorage({
       [DEV_PREVIEW_STORAGE_KEY]: 'wt-1',
       'planrs:theme': 'dark',
@@ -366,7 +338,6 @@ describe('Vite dev proxy cookie and storage isolation', () => {
     })
 
   it('rewrites Set-Cookie and Cookie headers across HTTP and WebSocket upgrades, including stripping to empty', async () => {
-    // 1. Login rewrites `session` -> `planrs_session_5173` AND syncs persistent marker.
     const loginRes = await fetch(`http://localhost:${vitePort}/api/login`, {
       method: 'POST',
     })
@@ -386,8 +357,6 @@ describe('Vite dev proxy cookie and storage isolation', () => {
       ),
       `expected synced persistent marker cookie, got: ${JSON.stringify(setCookies)}`,
     )
-
-    // 2. Logout rewrites `session=;` without emitting a marker cookie.
     const logoutRes = await fetch(`http://localhost:${vitePort}/api/logout`, {
       method: 'POST',
     })
@@ -396,8 +365,6 @@ describe('Vite dev proxy cookie and storage isolation', () => {
     assert.deepEqual(logoutCookies, [
       'planrs_session_5173=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0',
     ])
-
-    // 3. Incoming HTTP Cookie header isolates this port's session cookie.
     const meRes = await fetch(`http://localhost:${vitePort}/api/me`, {
       headers: {
         Cookie:
@@ -409,8 +376,6 @@ describe('Vite dev proxy cookie and storage isolation', () => {
       lastHttpCookie,
       'session=backend-token-42; planrs_oidc_pending=keep',
     )
-
-    // 4. Incoming HTTP Cookie with only other ports' cookies strips Cookie completely.
     lastHttpCookie = 'sentinel'
     const emptyMeRes = await fetch(`http://localhost:${vitePort}/api/me`, {
       headers: {
@@ -419,8 +384,6 @@ describe('Vite dev proxy cookie and storage isolation', () => {
     })
     assert.equal(emptyMeRes.status, 200)
     assert.equal(lastHttpCookie, undefined)
-
-    // 5. WebSocket upgrade rewrites matching cookie and strips unrelated preview cookies.
     lastWsCookie = undefined
     await openWs(
       'session=stale; planrs_session_5174=other; planrs_session_5173=ws-token-99',
@@ -434,9 +397,6 @@ describe('Vite dev proxy cookie and storage isolation', () => {
 
   it('handles fresh context, recycled port, SPA fallback routes, and HMR pings on document requests', async () => {
     const expectedMarker = `planrs_preview_5173=wt-test-boot-1; Path=/; SameSite=Lax; Max-Age=${DEV_PREVIEW_COOKIE_MAX_AGE_SECONDS}`
-
-    // 1. Fresh context (Playwright pre-injecting session cookie without marker):
-    //    preserves session cookie and sets persistent marker.
     const freshRes = await fetch(`http://localhost:${vitePort}/`, {
       headers: {
         Accept: 'text/html',
@@ -445,8 +405,6 @@ describe('Vite dev proxy cookie and storage isolation', () => {
     })
     assert.equal(freshRes.status, 200)
     assert.deepEqual(freshRes.headers.getSetCookie(), [expectedMarker])
-
-    // 2. Recycled port with older marker on root `/` expires stale session cookie.
     const htmlRes = await fetch(`http://localhost:${vitePort}/`, {
       headers: {
         Accept: 'text/html',
@@ -462,8 +420,6 @@ describe('Vite dev proxy cookie and storage isolation', () => {
       expectedMarker,
       'planrs_session_5173=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0',
     ])
-
-    // 3. SPA fallback route (`/some-route`) also triggers reset cookies via post-hook.
     const spaRes = await fetch(`http://localhost:${vitePort}/some-route`, {
       headers: {
         Accept: 'text/html',
@@ -476,8 +432,6 @@ describe('Vite dev proxy cookie and storage isolation', () => {
       expectedMarker,
       'planrs_session_5173=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0',
     ])
-
-    // 4. Vite HMR ping returns 204 with no Set-Cookie headers.
     const pingRes = await fetch(`http://localhost:${vitePort}/`, {
       headers: {
         Accept: 'text/x-vite-ping',
@@ -679,8 +633,6 @@ describe('agent-session.ts cookie-name and offline pages-file behavior', () => {
           '\tplanrs_session_5179\tstub-tok-9',
         ),
       )
-
-      // Round-trip cached snapshot offline.
       const { stdout: offlineRaw } = await execFileAsync(
         'bun',
         [
@@ -694,9 +646,6 @@ describe('agent-session.ts cookie-name and offline pages-file behavior', () => {
         { cwd: webRoot, encoding: 'utf8' },
       )
       assert.equal(offlineRaw.trim(), `page: ${baseUrl}#/p/page-1`)
-
-      // --target-json carries cookieName for agent-shot.mjs (return no pages so
-      // this test stays hermetic without requiring gitignored web/src/wasm).
       returnPages = false
       const { stdout: targetRaw } = await execFileAsync(
         'bun',

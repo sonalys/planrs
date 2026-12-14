@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
 import type { SocketHandlers } from '@/lib/api/socket'
-import { listRoot, mapRoot, PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
+import {
+  listRoot,
+  mapRoot,
+  PAGE_BODY_ROOT,
+  richTextRoot,
+} from '@/lib/collab/pageBody'
 import {
   HEADING_NODE,
   PARAGRAPH_NODE,
@@ -16,22 +21,15 @@ import {
   referenceValueKey,
 } from '@/lib/models/page/references'
 
-/*
- * Requirements: FR-SECTION-121, FR-EDITOR-062. A referenced value is untrusted:
- * another writer, an import, or a paste may have stored markup with handlers in
- * it. Resolving the label it shows reads that markup in an inert document, so
- * its media never load and its handlers never run on this page. Loading a
- * Stage-2 reference target reads modern Yjs page sections and formats list and
- * dict properties cleanly without exposing raw JSON or UUIDs.
- */
-
-/** Each subscription's handlers and mode, by document. */
 const handlersOf = new Map<string, SocketHandlers>()
 const modesOf = new Map<string, unknown>()
 const requestSectionCalls: Array<{ id: string; section: string }> = []
 const metadataHydrationCalls: string[] = []
 const pageStates = new Map<string, Uint8Array>()
-const pageDocs = new Map<string, { id: DocumentId; properties: Record<string, unknown> }>()
+const pageDocs = new Map<
+  string,
+  { id: DocumentId; properties: Record<string, unknown> }
+>()
 const accessOverrides = {
   canRead: (_id: string) => true,
   access: null as ((id: string) => 'readable' | 'denied' | 'unknown') | null,
@@ -86,7 +84,8 @@ vi.mock('@/lib/api/wasm', async (importOriginal) => ({
 }))
 
 vi.mock('@/lib/app/core/connection.svelte', async (importOriginal) => {
-  const original = await importOriginal<typeof import('@/lib/app/core/connection.svelte')>()
+  const original =
+    await importOriginal<typeof import('@/lib/app/core/connection.svelte')>()
   return {
     ...original,
     workspace: {
@@ -127,9 +126,6 @@ const { routingState } = await import('@/lib/app/core/routing.svelte')
 const { pageDocumentState } = await import('./pageDocument.svelte')
 
 type Pwned = typeof globalThis & { __pwned?: unknown }
-
-// An element the page defines runs its code when an element of the page's
-// document is made from markup; an inert document makes none of the page's.
 customElements.define(
   'x-probe',
   class extends HTMLElement {
@@ -140,7 +136,6 @@ customElements.define(
   },
 )
 
-/** Answer the target's title with a hostile value holding a nested reference. */
 function answerTitle(outer: DocumentId, inner: DocumentId): void {
   handlersOf.get(outer)?.onSectionEvent?.({
     type: 'section_event',
@@ -162,8 +157,6 @@ describe('hostile referenced values', () => {
     handlersOf.clear()
     delete (globalThis as Pwned).__pwned
   })
-
-  // FR-SECTION-121
   it('reads a referenced value without running its handlers', async () => {
     const outer = newDocumentId()
     const inner = newDocumentId()
@@ -175,7 +168,6 @@ describe('hostile referenced values', () => {
     expect(
       referencesState.referenceValues[referenceValueKey(outer, 'title')],
     ).toBe('Plan old')
-    // A handler would run in a later task (an image's error, a toggle).
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect((globalThis as Pwned).__pwned).toBeUndefined()
   })
@@ -186,8 +178,6 @@ describe('loadReferenceTarget modern page sections and formatting', () => {
     pageStates.clear()
     pageDocs.clear()
   })
-
-  // FR-EDITOR-062
   it('lists modern Yjs page sections and formats list and dict properties cleanly', async () => {
     const pageId = newDocumentId()
     const linkedId = newDocumentId()
@@ -274,8 +264,6 @@ describe('poll block linked deadline references (FR-POLL-017)', () => {
     accessOverrides.canRead = () => true
     accessOverrides.offlineUnavailable = () => false
   })
-
-  // FR-POLL-017
   it('streams cross-page date/datetime updates live and resolves current-page properties without a socket', () => {
     const currentPage = newDocumentId()
     const remotePage = newDocumentId()
@@ -310,16 +298,12 @@ describe('poll block linked deadline references (FR-POLL-017)', () => {
     }
 
     trackPagePropertyReferences()
-
-    // Current-page date property resolves immediately without opening a socket.
     expect(handlersOf.has(currentPage)).toBe(false)
     expect(
       referencesState.referenceValues[
         referenceValueKey(currentPage, null, 'due')
       ],
     ).toBe('2026-12-20')
-
-    // Editing current-page property refreshes live.
     pageDocumentState.snapshot = {
       ...pageDocumentState.snapshot,
       properties: {
@@ -332,8 +316,6 @@ describe('poll block linked deadline references (FR-POLL-017)', () => {
         referenceValueKey(currentPage, null, 'due')
       ],
     ).toBe('2027-01-15')
-
-    // Remote-page property updates live via DocumentSocket onSectionEvent.
     expect(handlersOf.has(remotePage)).toBe(true)
     handlersOf.get(remotePage)?.onSectionEvent?.({
       type: 'section_event',
@@ -351,8 +333,6 @@ describe('poll block linked deadline references (FR-POLL-017)', () => {
       ],
     ).toBe('2026-12-25T18:00:00Z')
   })
-
-  // FR-POLL-017, FR-POLL-018
   it('marks unreadable and offline poll deadline targets as redacted or offline', () => {
     const deniedPage = newDocumentId()
     const offlinePage = newDocumentId()
@@ -441,8 +421,6 @@ describe('modern text:body section references, plain labels, hydration, and refu
     doc.destroy()
     return state
   }
-
-  // FR-EDITOR-072
   it('resolves modern text:body section references from page state without issuing get_section', async () => {
     const targetId = newDocumentId()
     const sectionId = newSectionId()
@@ -456,8 +434,6 @@ describe('modern text:body section references, plain labels, hydration, and refu
     expect(resolved).toBe('Views, tags, tables, and checklists')
     expect(requestSectionCalls).toEqual([])
   })
-
-  // FR-EDITOR-072
   it('streams live edits for modern text:body UUID section references and preserves literal <...> in labels', () => {
     const sectionTargetId = newDocumentId()
     const titleTargetId = newDocumentId()
@@ -513,8 +489,6 @@ describe('modern text:body section references, plain labels, hydration, and refu
         referenceValueKey(titleTargetId, null, 'title')
       ],
     ).toBe('Q1 Plan <ok>')
-
-    // Live CRDT update on the referenced heading updates the reference immediately.
     let captured: Uint8Array | null = null
     remoteDoc.on('update', (bytes: Uint8Array) => {
       captured = bytes
@@ -530,8 +504,6 @@ describe('modern text:body section references, plain labels, hydration, and refu
     ).toBe('Initial heading <ok> updated')
     remoteDoc.destroy()
   })
-
-  // FR-EDITOR-072
   it('hydrates unknown reference targets on demand (DR-0011) and redacts server-refused targets', () => {
     const unknownTarget = newDocumentId()
     const refusedTarget = newDocumentId()
@@ -553,8 +525,6 @@ describe('modern text:body section references, plain labels, hydration, and refu
         referenceValueKey(refusedTarget, null, 'title')
       ],
     ).toBe(REDACTED_REFERENCE)
-
-    // Reconnecting / access change clears refused state and retries subscription.
     expect(handlersOf.has(refusedTarget)).toBe(false)
     syncReferenceValueSubscriptions()
     expect(handlersOf.has(refusedTarget)).toBe(true)
@@ -572,9 +542,6 @@ describe('modern text:body section references, plain labels, hydration, and refu
       ],
     ).toBe('Restored Target')
   })
-
-  // FR-EDITOR-072, FR-ACCESS-013: 2-hop modern text:body section references redact
-  // unreadable nested references and never persist [Not available offline].
   it('redacts unreadable nested references and guards offline nested targets in modern text:body sections', async () => {
     const outerId = newDocumentId()
     const secretId = newDocumentId()
@@ -615,8 +582,6 @@ describe('modern text:body section references, plain labels, hydration, and refu
     const state = Y.encodeStateAsUpdate(yDoc)
     yDoc.destroy()
     pageStates.set(outerId, state)
-
-    // Stage 2 preview shows [Redacted] for denied and [Not available offline] for offline.
     const target = await loadReferenceTarget(outerId)
     expect(target.sections).toEqual([
       { key: deniedBlockId, label: 'Text', value: `See ${REDACTED_REFERENCE}` },
@@ -626,20 +591,18 @@ describe('modern text:body section references, plain labels, hydration, and refu
         value: `Read ${OFFLINE_REFERENCE}`,
       },
     ])
-
-    // Stored resolution redacts denied targets and omits offline placeholder (FR-ACCESS-013).
     expect(await resolveReferenceValue(outerId, deniedBlockId)).toBe(
       `See ${REDACTED_REFERENCE}`,
     )
     expect(await resolveReferenceValue(outerId, offlineBlockId)).toBe('')
-
-    // Live subscription redacts denied nested ref and never writes OFFLINE_REFERENCE.
     updateRichTextReferences('comment:1', [
       { id: outerId, section: deniedBlockId, property: null },
     ])
     handlersOf.get(outerId)?.onInitial?.(state)
     expect(
-      referencesState.referenceValues[referenceValueKey(outerId, deniedBlockId)],
+      referencesState.referenceValues[
+        referenceValueKey(outerId, deniedBlockId)
+      ],
     ).toBe(`See ${REDACTED_REFERENCE}`)
 
     removeRichTextReferences('comment:1')

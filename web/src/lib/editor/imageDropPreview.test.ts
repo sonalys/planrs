@@ -17,15 +17,6 @@ import {
   sectionRange,
 } from './virtualSections'
 
-/*
- * Requirements: the drop preview of dragged images stands where a drop adds
- * them: dividing a block at the drop point, before it at the start of its
- * text, after it at the end, in place of an empty text block, and right
- * after a block such as an image (FR-IMAGE-052, FR-IMAGE-053). It keeps its
- * place through a change of the document, shows a hidden block again once
- * the block holds text, and goes with its block (FR-IMAGE-055).
- */
-
 const contentExtensions = editorSchemaExtensions({ heading: true })
 const schema = getSchema(
   editorSchemaExtensions({ flow: true, sectionWidgets: true }),
@@ -44,13 +35,21 @@ function stateOf(sections: FlowSectionInput[]): EditorState {
   })
 }
 
-function previewing(state: EditorState, preview: ImageDropPreview): EditorState {
+function previewing(
+  state: EditorState,
+  preview: ImageDropPreview,
+): EditorState {
   return state.apply(state.tr.setMeta(imageDropPreviewKey, { preview }))
 }
 
-/** The preview's widget position and the block it hides, if any. */
-function drawn(state: EditorState): { at: number; hidden: [number, number] | null } {
-  const set = plugin.props.decorations?.call(plugin, state) as DecorationSet | null
+function drawn(state: EditorState): {
+  at: number
+  hidden: [number, number] | null
+} {
+  const set = plugin.props.decorations?.call(
+    plugin,
+    state,
+  ) as DecorationSet | null
   const found = set?.find() ?? []
   const widget = found.find((decoration) => decoration.from === decoration.to)
   const node = found.find((decoration) => decoration.from < decoration.to)
@@ -64,7 +63,6 @@ function range(doc: ProseMirrorNode, id: string): { from: number; to: number } {
   return found
 }
 
-/** The position before character `offset` of block `id`'s first paragraph. */
 function caretIn(doc: ProseMirrorNode, id: string, offset: number): number {
   return range(doc, id).from + 2 + offset
 }
@@ -76,7 +74,6 @@ const sections: FlowSectionInput[] = [
 ]
 
 describe('caretInsertPlace', () => {
-  // FR-IMAGE-052
   it('puts blocks before, between the parts of, or after a text block', () => {
     const { doc } = stateOf(sections)
     const { from, to } = range(doc, 'a')
@@ -88,51 +85,67 @@ describe('caretInsertPlace', () => {
 
 describe('the drop preview', () => {
   const base = { count: 1, replace: false }
-
-  // FR-IMAGE-052
   it('stands where the drop divides, precedes, or follows a text block', () => {
     const state = stateOf(sections)
     const { doc } = state
     const split = caretIn(doc, 'a', 6)
-    expect(drawn(previewing(state, { ...base, section: 'a', caret: split })))
-      .toEqual({ at: split, hidden: null })
     expect(
-      drawn(previewing(state, { ...base, section: 'a', caret: caretIn(doc, 'a', 0) })),
+      drawn(previewing(state, { ...base, section: 'a', caret: split })),
+    ).toEqual({ at: split, hidden: null })
+    expect(
+      drawn(
+        previewing(state, {
+          ...base,
+          section: 'a',
+          caret: caretIn(doc, 'a', 0),
+        }),
+      ),
     ).toEqual({ at: range(doc, 'a').from, hidden: null })
     expect(
-      drawn(previewing(state, { ...base, section: 'a', caret: caretIn(doc, 'a', 11) })),
+      drawn(
+        previewing(state, {
+          ...base,
+          section: 'a',
+          caret: caretIn(doc, 'a', 11),
+        }),
+      ),
     ).toEqual({ at: range(doc, 'a').to, hidden: null })
   })
-
-  // FR-IMAGE-052, FR-IMAGE-053
   it('takes the place of an empty text block, and follows a block beside the text', () => {
     const state = stateOf(sections)
     const empty = range(state.doc, 'e')
     expect(
-      drawn(previewing(state, { ...base, section: 'e', caret: null, replace: true })),
+      drawn(
+        previewing(state, {
+          ...base,
+          section: 'e',
+          caret: null,
+          replace: true,
+        }),
+      ),
     ).toEqual({ at: empty.from, hidden: [empty.from, empty.to] })
-    expect(drawn(previewing(state, { ...base, section: 'w', caret: null }))).toEqual({
+    expect(
+      drawn(previewing(state, { ...base, section: 'w', caret: null })),
+    ).toEqual({
       at: range(state.doc, 'w').to,
       hidden: null,
     })
   })
-
-  // FR-IMAGE-055
   it('keeps its place in the text when text is added before it', () => {
     let state = previewing(stateOf(sections), {
       ...base,
       section: 'a',
       caret: caretIn(stateOf(sections).doc, 'a', 6),
     })
-    state = state.apply(state.tr.insertText('Well, ', caretIn(state.doc, 'a', 0)))
+    state = state.apply(
+      state.tr.insertText('Well, ', caretIn(state.doc, 'a', 0)),
+    )
     const preview = imageDropPreviewKey.getState(state)
     expect(preview?.caret).toBe(caretIn(state.doc, 'a', 12))
-    expect(state.doc.textBetween(range(state.doc, 'a').from, preview?.caret ?? 0)).toBe(
-      'Well, Lorem ',
-    )
+    expect(
+      state.doc.textBetween(range(state.doc, 'a').from, preview?.caret ?? 0),
+    ).toBe('Well, Lorem ')
   })
-
-  // FR-IMAGE-052, FR-IMAGE-055
   it('shows a hidden empty block again once it holds text, and goes with its block', () => {
     let state = previewing(stateOf(sections), {
       ...base,
@@ -140,7 +153,9 @@ describe('the drop preview', () => {
       caret: null,
       replace: true,
     })
-    state = state.apply(state.tr.insertText('typed', caretIn(state.doc, 'e', 0)))
+    state = state.apply(
+      state.tr.insertText('typed', caretIn(state.doc, 'e', 0)),
+    )
     expect(imageDropPreviewKey.getState(state)?.replace).toBe(false)
     expect(drawn(state)).toEqual({ at: range(state.doc, 'e').to, hidden: null })
 

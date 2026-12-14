@@ -1,8 +1,3 @@
-//! Workspace group management (`FR-WORKSPACE-006`, `FR-MEMBER-008`,
-//! `FR-MEMBER-010`–`FR-MEMBER-013`, DR-0094): built-in `admin` is the sole
-//! administrator group, users may hold multiple groups, and administrators
-//! create and delete custom groups.
-
 use super::access::{AccessPrincipal, can_manage_workspace};
 use super::events::{
     AccessEvent, access_subject_key, publish_subject_relations, subscribe_access_events,
@@ -35,7 +30,6 @@ struct Workspace {
 }
 
 impl Workspace {
-    /// `root` administers through the built-in `admin` group; `mia` is in `member`.
     async fn new() -> Self {
         let users = Arc::new(InMemoryUserRepository::new());
         let documents = Arc::new(InMemoryDocumentRepository::default());
@@ -178,8 +172,6 @@ fn graphql_status(body: &Value, field: &str, ok_status: StatusCode) -> (StatusCo
     };
     (ok_status, payload)
 }
-
-// FR-WORKSPACE-006, FR-MEMBER-011, FR-GRAPHQL-034
 #[tokio::test]
 async fn groups_are_listed_with_built_in_flags() {
     let workspace = Workspace::new().await;
@@ -190,8 +182,6 @@ async fn groups_are_listed_with_built_in_flags() {
             { "name": "member", "builtin": true },
         ])
     );
-    // Authenticated members can read the group directory (FR-GRAPHQL-034);
-    // unauthenticated visitors are refused.
     let member_groups = workspace
         .graphql(
             Some(&workspace.mia),
@@ -211,8 +201,6 @@ async fn groups_are_listed_with_built_in_flags() {
         .await;
     assert_eq!(anon["errors"][0]["extensions"]["code"], "FORBIDDEN");
 }
-
-// FR-MEMBER-008, FR-WORKSPACE-006
 #[tokio::test]
 async fn administrators_create_non_admin_groups_with_valid_names() {
     let workspace = Workspace::new().await;
@@ -238,8 +226,6 @@ async fn administrators_create_non_admin_groups_with_valid_names() {
         (status, body.as_str()),
         (StatusCode::CONFLICT, "Group already exists")
     );
-
-    // Custom groups carry no system-level workspace capability.
     let relations = workspace
         .state
         .dependencies
@@ -253,8 +239,6 @@ async fn administrators_create_non_admin_groups_with_valid_names() {
         .set_groups(&workspace.mia, &["member", "engineering"])
         .await;
     assert!(!workspace.administers(&mia).await);
-
-    // Legacy REST /api/groups/{name} does not exist (DR-0111).
     let response = app_with_state(workspace.state.clone())
         .oneshot(
             Request::patch("/api/groups/engineering")
@@ -266,8 +250,6 @@ async fn administrators_create_non_admin_groups_with_valid_names() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
-
-// FR-MEMBER-012, FR-MEMBER-013
 #[tokio::test]
 async fn group_grant_fan_out_preserves_all_groups_held_by_a_member() {
     let workspace = Workspace::new().await;
@@ -318,8 +300,6 @@ async fn group_grant_fan_out_preserves_all_groups_held_by_a_member() {
         _ => panic!("expected a relations snapshot containing grants from all groups"),
     }
 }
-
-// FR-MEMBER-010
 #[tokio::test]
 async fn deleting_a_group_removes_its_grants_when_unused() {
     let workspace = Workspace::new().await;
@@ -343,8 +323,6 @@ async fn deleting_a_group_removes_its_grants_when_unused() {
         )
         .await
         .unwrap();
-
-    // Held by a live account alongside another group.
     workspace
         .set_groups(&workspace.mia, &["member", "engineering"])
         .await;
@@ -354,8 +332,6 @@ async fn deleting_a_group_removes_its_grants_when_unused() {
     );
     assert_eq!(workspace.delete("engineering").await, in_use);
     workspace.set_groups(&workspace.mia, &["member"]).await;
-
-    // Offered by an active invitation alongside another group.
     let invitations = &workspace.state.dependencies.invitation_repository;
     let invitation = InvitationId::new();
     invitations

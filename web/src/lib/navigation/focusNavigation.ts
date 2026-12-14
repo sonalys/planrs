@@ -22,11 +22,9 @@ import { isReadOnlyField } from './readOnlyCaret'
 
 export { stopScrollTracking }
 
-/** Focusable fields inside an opaque page block, in document order. */
 export const BLOCK_FIELD_SELECTOR =
   ':is(.rich-text-content, .heading-input, [data-table-column], .table-cell, .canvas-surface, .map-surface, .image-block-focus)'
 
-/** The focusable fields inside page section `sectionId`. */
 export function blockFields(sectionId: string): HTMLElement[] {
   const wrapper = document.querySelector<HTMLElement>(
     `[data-page-section="${CSS.escape(sectionId)}"]`,
@@ -34,17 +32,11 @@ export function blockFields(sectionId: string): HTMLElement[] {
   if (!wrapper) return []
   const content =
     wrapper.querySelector<HTMLElement>('.page-block-content') ?? wrapper
-  return [...content.querySelectorAll<HTMLElement>(BLOCK_FIELD_SELECTOR)].filter(
-    (field) => !field.closest('.comments-card'),
-  )
+  return [
+    ...content.querySelectorAll<HTMLElement>(BLOCK_FIELD_SELECTOR),
+  ].filter((field) => !field.closest('.comments-card'))
 }
 
-/**
- * Hand a collapsed DOM point to the owning rich-text editor (`PLACE_CARET_EVENT`)
- * so the editor updates its selection state and focuses without momentarily
- * placing the caret at position 0 (FR-SECTION-142). Returns false when no
- * rich-text editor claimed the point.
- */
 export function placeEditorCaret(
   node: Node,
   offset: number,
@@ -71,11 +63,6 @@ function boundaryRange(target: HTMLElement, atStart: boolean): Range {
   return range
 }
 
-/**
- * Move the caret into a focusable section target. When `columnX` is known the
- * caret keeps its horizontal position, matching how a normal line move inside
- * one editor behaves.
- */
 export function focusSectionTarget(
   target: HTMLElement,
   direction: -1 | 1,
@@ -97,9 +84,6 @@ export function focusSectionTarget(
     return
   }
   if (target.isContentEditable || isReadOnlyField(target)) {
-    // FR-CHECK-098: a deferred checklist row (`content-visibility: auto`) has
-    // no laid-out box until focused; only pre-focus in that case so visible
-    // editors never visit offset 0 before caret placement (FR-SECTION-142).
     if (target.getBoundingClientRect().height === 0) {
       target.focus({ preventScroll: true })
     }
@@ -146,7 +130,6 @@ export function focusKeyFromTarget(target: EventTarget | null): string | null {
   return element?.dataset.focusKey ?? null
 }
 
-/** Section key behind the caret, used when one editor owns several sections. */
 export function focusKeyFromSelection(): string | null {
   const node = window.getSelection()?.anchorNode
   if (!node) return null
@@ -156,22 +139,6 @@ export function focusKeyFromSelection(): string | null {
   )
 }
 
-/**
- * Single deepest block UUID owned by the open page to store in the canonical
- * flat URL (`#/p/<page-id>/b/<block-id>`, `FR-NAV-016`, `FR-NAV-018`, DR-0098).
- *
- * - Content rendered inside a foreign-page `view` block (`[data-view-link]`)
- *   resolves to that `view` block's UUID on the open page.
- * - Content inside a canvas `view` embed (`[data-canvas-embed="view"]`)
- *   resolves to that canvas `view` object's UUID on the open page.
- * - Page title (`data-focus-key="title"`) omits any block segment (`null`).
- * - Table cells/rows resolve to the `row` block UUID; column headers to the
- *   `column` block UUID.
- * - Checklist entries resolve to their `entry` block UUID (draft rows fall
- *   back to their owning checklist block UUID).
- * - Other canvas block embeds (link, image, list, dictionary) resolve to
- *   their `[data-canvas-object]` UUID.
- */
 export function routeFocusKeyFromTarget(
   target: EventTarget | null,
 ): string | null {
@@ -206,9 +173,6 @@ export function routeFocusKeyFromTarget(
   if (colEl?.dataset.tableColumn) {
     return tryUuid(colEl.dataset.tableColumn) ?? colEl.dataset.tableColumn
   }
-
-  // FR-NAV-016: focusing a checklist row's checkbox, drag grip, or action
-  // button keeps the entry's UUID instead of bouncing to the outer checklist.
   const checklistRowTarget = target.closest<HTMLElement>(
     '[data-checklist-target]',
   )?.dataset.checklistTarget
@@ -242,7 +206,6 @@ export function routeFocusKeyFromTarget(
   return section?.dataset.pageSection ?? section?.dataset.sectionId ?? null
 }
 
-/** Route focus key behind the caret, matching `routeFocusKeyFromTarget`. */
 export function routeFocusKeyFromSelection(): string | null {
   const node = window.getSelection()?.anchorNode
   if (!node) return null
@@ -250,11 +213,6 @@ export function routeFocusKeyFromSelection(): string | null {
   return routeFocusKeyFromTarget(element)
 }
 
-/**
- * Resolve the table cell behind a focus target. The identity is built from
- * the row and column UUIDs, never their current order, so deep links and
- * awareness markers follow the logical cell when the table is reordered.
- */
 function tableCellPositionFromTarget(
   target: EventTarget | null,
   includeEditor = false,
@@ -269,11 +227,6 @@ function tableCellPositionFromTarget(
   return { rowRef, columnId }
 }
 
-/**
- * Cell focus is reported separately from text selections. While a cell's
- * editor has focus, the normal caret/selection awareness represents it
- * instead.
- */
 export function cellFocusKeyFromTarget(
   target: EventTarget | null,
 ): string | null {
@@ -290,11 +243,6 @@ function keepsSectionFocus(target: EventTarget | null): boolean {
   )
 }
 
-/**
- * Whether leaving a control should drop the section from the URL. A section
- * control that re-renders itself can leave focus on the body; the user is still
- * working in the same section, so keep its anchor instead of stripping it.
- */
 export function shouldClearSectionFocus(target: EventTarget | null): boolean {
   return !keepsSectionFocus(target) && target !== document.body
 }
@@ -309,8 +257,12 @@ export function focusElementForKey(key: string): HTMLElement | null {
   if (!wrapper) return null
   if (wrapper.querySelector('.comments-card')) return wrapper
   return (
-    wrapper.querySelector<HTMLElement>(':scope > .canvas-slot .canvas-surface') ??
-    wrapper.querySelector<HTMLElement>(':scope > .map-card-slot .map-surface') ??
+    wrapper.querySelector<HTMLElement>(
+      ':scope > .canvas-slot .canvas-surface',
+    ) ??
+    wrapper.querySelector<HTMLElement>(
+      ':scope > .map-card-slot .map-surface',
+    ) ??
     wrapper.querySelector<HTMLElement>('.rich-text-content, .heading-input') ??
     wrapper
   )
@@ -378,9 +330,6 @@ export function scrollToTarget(
   const result: unknown = host.scrollTo({ top: lastDesired, behavior })
 
   if (options.settle && typeof ResizeObserver !== 'undefined') {
-    // Keep the deep-linked block aligned while lazy tables, views, checklists,
-    // and images above it mount and expand on initial page load. Stop as soon
-    // as layout settles or the user initiates any scroll input.
     const pageShell = host.querySelector<HTMLElement>('.page-shell')
     const pageEl = host.querySelector<HTMLElement>('.page')
     let quietTimer: ReturnType<typeof setTimeout> | null = null
@@ -443,12 +392,6 @@ export function scrollToTarget(
   return result
 }
 
-/**
- * Scroll an inner container (such as a canvas checklist or table embed) so
- * `element` is centered within it without disturbing outer page scroll or the
- * canvas viewport (`FR-CANVAS-241`). Accounts for ancestor CSS transform scale
- * (`.canvas-world` zoom and `.canvas-block-frame` scale).
- */
 export function scrollIntoContainer(
   container: HTMLElement,
   element: HTMLElement,
@@ -482,11 +425,6 @@ export function scrollIntoContainer(
   })
 }
 
-/**
- * Focuses the checklist draft row's label. Pass `draftKey` to wait for that
- * draft's own row: while one draft replaces another, the retired row is still
- * mounted for a moment and would otherwise take the focus with it.
- */
 export function focusChecklistDraftLabel(
   sectionId?: string,
   draftKey?: string,
@@ -499,9 +437,7 @@ export function focusChecklistDraftLabel(
   const row = draftKey
     ? `[data-focus-key="checklist:draft"][data-checklist-key="${CSS.escape(draftKey)}"]`
     : '[data-focus-key="checklist:draft"]'
-  const editor = scope?.querySelector<HTMLElement>(
-    `${row} .rich-text-content`,
-  )
+  const editor = scope?.querySelector<HTMLElement>(`${row} .rich-text-content`)
   if (!editor) return false
   if (document.activeElement === editor) return true
   focusSectionTarget(editor, -1)
@@ -510,16 +446,7 @@ export function focusChecklistDraftLabel(
 
 const COMPOUND_EDITOR = '.list-editor, .dict-editor'
 
-/**
- * Action for a table cell editor: focuses its field as soon as the editor is
- * in the document, so focus never depends on guessing when it has rendered.
- */
 export function focusTableCellEditorOnMount(editor: HTMLElement): void {
-  // A list or dictionary editor names the field a writer starts in: the one
-  // that adds the next item or entry. A list nested in a dictionary names one
-  // too, so only the outermost editor's field counts. Another editor may name
-  // one as well, as the colour picker does its hex field; failing that, an
-  // editor starts in its first field.
   const compound = editor.querySelector<HTMLElement>(COMPOUND_EDITOR)
   const start = compound
     ? [...compound.querySelectorAll<HTMLElement>('[data-editor-start]')].find(
@@ -533,7 +460,6 @@ export function focusTableCellEditorOnMount(editor: HTMLElement): void {
     )
   if (!field) return
   field.focus()
-  // Only text-like fields have a caret; a checkbox or date input throws.
   if (
     field instanceof HTMLTextAreaElement ||
     (field instanceof HTMLInputElement &&
@@ -544,11 +470,6 @@ export function focusTableCellEditorOnMount(editor: HTMLElement): void {
   }
 }
 
-/**
- * Focus a table cell. A row can be shown by more than one block on a page (a
- * local table and a view of it), so pass the section the cell belongs to;
- * without it the first matching cell on the page is used.
- */
 export function focusTableCell(
   rowRef: Parameters<typeof tableCellKey>[0],
   columnId: Parameters<typeof tableCellKey>[1],
@@ -557,9 +478,7 @@ export function focusTableCell(
 ): boolean {
   const cell = `[data-table-cell="${CSS.escape(tableCellKey(rowRef, columnId))}"]`
   const element = document.querySelector<HTMLElement>(
-    sectionId
-      ? `[data-page-section="${CSS.escape(sectionId)}"] ${cell}`
-      : cell,
+    sectionId ? `[data-page-section="${CSS.escape(sectionId)}"] ${cell}` : cell,
   )
   if (!element) return false
   element.focus({ preventScroll: true })
@@ -594,24 +513,14 @@ export async function focusTextSection(id: string, attempt = 0): Promise<void> {
 
 export function isTextEntryTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false
-  // A caret position beside a block is editable only to show the caret
-  // (FR-SECTION-097); it holds no text of its own to select or type into.
   if (isBlockCaret(target)) return false
   const input = target.closest('input')
   if (input instanceof HTMLInputElement) {
-    // Checkboxes and radios have no text of their own; Ctrl+A on one should
-    // fall through to the checklist entry that contains it.
     return input.type !== 'checkbox' && input.type !== 'radio'
   }
   return target.closest('textarea, [contenteditable="true"]') !== null
 }
 
-/**
- * Put the caret before a page block (FR-SECTION-089). Only writers have that
- * position; returns false when the block offers none. Pass `scrollDirection`
- * for arrow navigation (`FR-SECTION-152`); omit for `Home`/`End`
- * (`FR-SECTION-091`).
- */
 export function focusBlockStart(
   sectionId: string,
   scrollDirection?: ScrollDirection,
@@ -625,12 +534,6 @@ export function focusBlockStart(
   return true
 }
 
-/**
- * Put the caret after a page block (FR-SECTION-010). Only writers have that
- * position; returns false when the block offers none. Pass `scrollDirection`
- * for arrow navigation (`FR-SECTION-152`); omit for `Home`/`End`
- * (`FR-SECTION-091`).
- */
 export function focusBlockEnd(
   sectionId: string,
   scrollDirection?: ScrollDirection,

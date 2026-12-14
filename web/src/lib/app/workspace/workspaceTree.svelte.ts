@@ -137,7 +137,6 @@ export async function createFolder(
 ): Promise<void> {
   const name = draftName.trim()
   if (name === '') return
-  // FR-INDEX-019: the parent the person saw, named by its block id.
   let parent: ResolvedFolder | null = null
   if (parentId !== 'root') {
     parent = findFolderById(workspaceIndexState.pageTree, parentId)
@@ -176,7 +175,6 @@ export async function saveFolderRename(draftName: string): Promise<void> {
   workspaceTreeState.renamingFolderId = null
   if (!folder?.blockId || folder.name === name) return
   const blockId = folder.blockId
-  // FR-INDEX-019: writes nothing when the index no longer shows the folder.
   const saved = await writeIndex((document) =>
     updateFolder(document, blockId, { name }),
   )

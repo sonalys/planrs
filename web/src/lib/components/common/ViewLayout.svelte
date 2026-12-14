@@ -1,80 +1,71 @@
 <script lang="ts">
-  /*
-   * Generic workspace view container (DR-0109, FR-NAV-022, FR-NAV-024,
-   * FR-NAV-025): standardizes width presets, container-query responsive
-   * padding, single semantic `<h1>` heading outline, single header/body
-   * divider (`:has()` suppresses the header rule when a TabList immediately
-   * follows), scoped `ViewBackHost` back-button slot + Escape unwinding,
-   * live topbar chrome contributions, full-bleed mode, and centered empty
-   * states.
-   */
-  import type { Snippet } from 'svelte'
+  import type { Snippet } from "svelte";
   import {
     createViewBackHost,
     getViewChrome,
     setViewBackHost,
     type ViewBackAction,
-  } from '@/lib/components/navigation/viewChrome.svelte'
-  import BackButton from './BackButton.svelte'
+  } from "@/lib/components/navigation/viewChrome.svelte";
+  import BackButton from "./BackButton.svelte";
 
-  export type ViewLayoutMode = 'standard' | 'full-bleed' | 'centered'
-  export type ViewLayoutWidth = 'narrow' | 'standard' | 'wide'
+  export type ViewLayoutMode = "standard" | "full-bleed" | "centered";
+  export type ViewLayoutWidth = "narrow" | "standard" | "wide";
 
   interface Props {
-    layout?: ViewLayoutMode
-    width?: ViewLayoutWidth
-    /** Plain-text view heading rendered in `<h1>` (or use `titleContent`). */
-    title?: string
-    /** Explicit ID for the `<h1>` heading (defaults to an auto-generated ID). */
-    titleId?: string
-    /** Optional `aria-label` on `<h1>` (e.g. when title contains an emoji button). */
-    titleLabel?: string
-    /** Plain-text subtitle below the heading (or use `subtitleContent`). */
-    subtitle?: string
-    /** Optional `aria-label` on the outer `<section>` (omit unless needed). */
-    ariaLabel?: string
-    /** Optional `aria-labelledby` on the outer `<section>`. */
-    ariaLabelledBy?: string
-    /** Move programmatic focus to `<h1>` when mounted or when `focusKey` changes. */
-    focusHeading?: boolean
-    /** Reactive key that re-runs `focusHeading` when its value changes. */
-    focusKey?: unknown
-    /** Bindable reference to the rendered `<h1>` element. */
-    headingEl?: HTMLHeadingElement | null
-    /** Base Back action for the view (overridable by nested `ViewBackHost` entries). */
-    back?: ViewBackAction | null
-    /** Live topbar right-side actions snippet while this view is mounted. */
-    topbarActions?: Snippet
-    /** Live topbar collaborator presence snippet while this view is mounted. */
-    topbarPresence?: Snippet
-    /** Leading visual beside the header copy (e.g. profile avatar). */
-    leading?: Snippet
-    /** Custom markup inside `<h1>` (e.g. folder emoji button + label). */
-    titleContent?: Snippet
-    /** Inline badge/chip rendered beside `<h1>`. */
-    titleAside?: Snippet
-    /** Custom subtitle/meta block below the title row. */
-    subtitleContent?: Snippet
-    /** Right-aligned header controls rendered beside the Back button. */
-    headerActions?: Snippet
-    /** Tab navigation bar rendered directly below the header. */
-    tabs?: Snippet
-    /** Optional footer bar rendered below the body. */
-    footer?: Snippet
-    /** Extra class applied to the root wrapper. */
-    class?: string
-    /** Extra class applied to the body wrapper (e.g. `settings-content`). */
-    bodyClass?: string
-    /** Optional ARIA role on the body wrapper (e.g. `tabpanel`). */
-    bodyRole?: string
-    /** Optional `aria-labelledby` on the body wrapper. */
-    bodyAriaLabelledBy?: string
-    children: Snippet
+    layout?: ViewLayoutMode;
+    width?: ViewLayoutWidth;
+
+    title?: string;
+
+    titleId?: string;
+
+    titleLabel?: string;
+
+    subtitle?: string;
+
+    ariaLabel?: string;
+
+    ariaLabelledBy?: string;
+
+    focusHeading?: boolean;
+
+    focusKey?: unknown;
+
+    headingEl?: HTMLHeadingElement | null;
+
+    back?: ViewBackAction | null;
+
+    topbarActions?: Snippet;
+
+    topbarPresence?: Snippet;
+
+    leading?: Snippet;
+
+    titleContent?: Snippet;
+
+    titleAside?: Snippet;
+
+    subtitleContent?: Snippet;
+
+    headerActions?: Snippet;
+
+    tabs?: Snippet;
+
+    footer?: Snippet;
+
+    class?: string;
+
+    bodyClass?: string;
+
+    bodyRole?: string;
+
+    bodyAriaLabelledBy?: string;
+    children: Snippet;
   }
 
   let {
-    layout = 'standard',
-    width = 'standard',
+    layout = "standard",
+    width = "standard",
     title,
     titleId,
     titleLabel,
@@ -94,26 +85,26 @@
     headerActions,
     tabs,
     footer,
-    class: className = '',
-    bodyClass = '',
+    class: className = "",
+    bodyClass = "",
     bodyRole,
     bodyAriaLabelledBy,
     children,
-  }: Props = $props()
+  }: Props = $props();
 
-  const uid = $props.id()
-  const resolvedTitleId = $derived(titleId ?? `${uid}-title`)
-  const viewChrome = getViewChrome()
-  const backHost = createViewBackHost()
-  setViewBackHost(backHost)
+  const uid = $props.id();
+  const resolvedTitleId = $derived(titleId ?? `${uid}-title`);
+  const viewChrome = getViewChrome();
+  const backHost = createViewBackHost();
+  setViewBackHost(backHost);
 
-  const chromeActionsId = Symbol('view-layout:topbar-actions')
-  const chromePresenceId = Symbol('view-layout:topbar-presence')
-  const chromeEscapeId = Symbol('view-layout:escape-back')
+  const chromeActionsId = Symbol("view-layout:topbar-actions");
+  const chromePresenceId = Symbol("view-layout:topbar-presence");
+  const chromeEscapeId = Symbol("view-layout:escape-back");
 
   const effectiveBack = $derived<ViewBackAction | null>(
     backHost.activeOverride ?? back,
-  )
+  );
 
   const hasHeader = $derived(
     Boolean(
@@ -125,41 +116,41 @@
         headerActions ||
         effectiveBack,
     ),
-  )
+  );
 
   $effect(() => {
-    if (!viewChrome || !topbarActions) return
-    return viewChrome.registerTopbarActions(chromeActionsId, topbarActions)
-  })
+    if (!viewChrome || !topbarActions) return;
+    return viewChrome.registerTopbarActions(chromeActionsId, topbarActions);
+  });
 
   $effect(() => {
-    if (!viewChrome || !topbarPresence) return
-    return viewChrome.registerTopbarPresence(chromePresenceId, topbarPresence)
-  })
+    if (!viewChrome || !topbarPresence) return;
+    return viewChrome.registerTopbarPresence(chromePresenceId, topbarPresence);
+  });
 
   $effect(() => {
-    if (!viewChrome || !effectiveBack) return
-    const escapeEnabled = effectiveBack.escape ?? back?.escape ?? false
-    if (!escapeEnabled) return
-    return viewChrome.registerEscapeBack(chromeEscapeId, effectiveBack)
-  })
+    if (!viewChrome || !effectiveBack) return;
+    const escapeEnabled = effectiveBack.escape ?? back?.escape ?? false;
+    if (!escapeEnabled) return;
+    return viewChrome.registerEscapeBack(chromeEscapeId, effectiveBack);
+  });
 
   $effect(() => {
-    void focusKey
-    if (layout === 'standard' && focusHeading && headingEl) {
-      headingEl.focus()
+    void focusKey;
+    if (layout === "standard" && focusHeading && headingEl) {
+      headingEl.focus();
     }
-  })
+  });
 </script>
 
-{#if layout === 'full-bleed'}
+{#if layout === "full-bleed"}
   <div
     class={`view-layout-shell ${className}`.trim()}
     data-view-layout="full-bleed"
   >
     {@render children()}
   </div>
-{:else if layout === 'centered'}
+{:else if layout === "centered"}
   <div
     class={`view-layout-shell ${className}`.trim()}
     data-view-layout="centered"
@@ -267,11 +258,11 @@
     min-inline-size: 0;
   }
 
-  .view-layout-shell[data-view-layout='standard'] {
+  .view-layout-shell[data-view-layout="standard"] {
     container: view-layout / inline-size;
   }
 
-  .view-layout-shell[data-view-layout='full-bleed'] {
+  .view-layout-shell[data-view-layout="full-bleed"] {
     display: flex;
     flex: 1 1 auto;
     flex-direction: column;
@@ -280,7 +271,7 @@
     overflow: hidden;
   }
 
-  .view-layout-shell[data-view-layout='centered'] {
+  .view-layout-shell[data-view-layout="centered"] {
     display: grid;
     place-items: safe center;
     flex: 1 0 auto;
@@ -308,15 +299,15 @@
     padding-inline: 28px;
   }
 
-  .view-layout[data-width='narrow'] {
+  .view-layout[data-width="narrow"] {
     --view-max-width: 760px;
   }
 
-  .view-layout[data-width='standard'] {
+  .view-layout[data-width="standard"] {
     --view-max-width: 820px;
   }
 
-  .view-layout[data-width='wide'] {
+  .view-layout[data-width="wide"] {
     --view-max-width: 920px;
   }
 
@@ -329,8 +320,6 @@
     border-block-end: 1px solid var(--border);
   }
 
-  /* content-based-styling: when a TabList immediately follows the header,
-     suppress the header's bottom rule so the tab bar's border is the sole divider. */
   .view-layout-header:has(+ .view-layout-tabs) {
     padding-block-end: 14px;
     border-block-end: 0;
@@ -374,8 +363,6 @@
     line-height: 1.2;
   }
 
-  /* Focusable heading for route-entry focus management (`html` guide):
-     suppress click/programmatic mouse ring while keeping keyboard focus visible. */
   .view-layout-title:focus:not(:focus-visible) {
     outline: none;
   }
@@ -424,8 +411,6 @@
     padding-block-start: 18px;
   }
 
-  /* size-aware-styling: adapt padding and header wrapping to the actual main
-     pane width (including wide sidebars or open TOC) rather than viewport alone. */
   @container view-layout (inline-size <= 760px) {
     .view-layout {
       padding-block: 28px 72px;

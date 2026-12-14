@@ -41,7 +41,10 @@ import {
   isWorkspaceEmpty,
   planDemoWorkspace,
 } from './demoWorkspace'
-import { createDocumentAccessControl, documentMeta } from '@/lib/api/documentAccess'
+import {
+  createDocumentAccessControl,
+  documentMeta,
+} from '@/lib/api/documentAccess'
 import { compileFlowWithMap } from '@/lib/models/automations/flowCompile'
 import { hydrateFlowGraph } from '@/lib/models/automations/flowDecompile'
 import {
@@ -53,17 +56,24 @@ import {
   serializeFlowGraph,
 } from '@/lib/models/automations/flowGraph'
 import { computeFlowLayout } from '@/lib/models/automations/flowLayout'
-import { type DocumentId, folderKey, userId, WORKSPACE_FOLDER_KEY } from '@/lib/models/ids'
+import {
+  type DocumentId,
+  folderKey,
+  userId,
+  WORKSPACE_FOLDER_KEY,
+} from '@/lib/models/ids'
 import { readIndexTree } from '@/lib/models/workspace/indexTree'
 import { linkHref, parseLinkValue } from '@/lib/models/page/link'
 import { propertyEntry } from '@/lib/models/page/properties'
-import { type RulesDraft, rulesDraftFromAutomation } from '@/lib/models/automations/rulesDraft'
+import {
+  type RulesDraft,
+  rulesDraftFromAutomation,
+} from '@/lib/models/automations/rulesDraft'
 import { tableFromBlocks } from '@/lib/models/page/tableView'
 import type { AccessRelation, Snapshot } from '@/lib/models/types'
 
 const OWNER = userId('0190a000-0000-7000-8000-0000000000aa')
 
-/** The demo's folders: generated keys, found in the index. */
 const FOLDERS = {
   projects: folderKey(
     `${WORKSPACE_FOLDER_KEY}/0190a000-0000-7000-8000-0000000000c2`,
@@ -86,7 +96,6 @@ const PAGE_NAMES = [
   '🧪 All features',
 ]
 
-/** A stored property value: `{ type, value }`, and `item_type` for lists. */
 type StoredProperties = Record<
   string,
   { type?: string; item_type?: string; value?: unknown } | undefined
@@ -154,10 +163,6 @@ function blocks(page: Planned): Array<Record<string, unknown>> {
 
 describe('planDemoWorkspace', () => {
   beforeAll(() => initWasm())
-
-  // FR-SEED-001, FR-SEED-002, FR-SEED-017, FR-SEED-024, FR-SEED-026, NFR-SEED-001:
-  // ten pages and zero part documents; checklist entries, table columns/rows,
-  // and canvas objects are blocks inside their pages.
   it('plans every demo page as one batch with zero part documents', () => {
     const { operations, pages, page, welcomeId } = plan()
 
@@ -190,10 +195,6 @@ describe('planDemoWorkspace', () => {
       expect(page(title).operation.properties.folder).toBe(FOLDERS.resources)
     }
   })
-
-  // DR-0068 6a-3b, FR-PROP-094: with pages read by id, a demo page is
-  // declared and its properties written by id, so the server, declaring
-  // it, reads what the demo wrote by name before.
   it('writes a page by id when pages are read by id', () => {
     const byName = plan()
     const byId = plan(true)
@@ -203,8 +204,6 @@ describe('planDemoWorkspace', () => {
       try {
         if (operation.update) document.applyUpdate(operation.update)
         declarePage(document, operation.id)
-        // Each plan draws ids of its own, which references hold: the
-        // names are compared, and the values that hold no id.
         const projected = projectPropertiesByName(document)
         const expected = byName.page(projected.title as string).snapshot
         expect(Object.keys(projected).toSorted()).toEqual(
@@ -224,10 +223,6 @@ describe('planDemoWorkspace', () => {
     }
     expect(statuses).toBeGreaterThan(0)
   })
-
-  // FR-SEED-022, FR-SEED-026 (DR-0068 6a-3c, DR-0060 stage 4): pages are read
-  // by id, so the demo writes every page's user properties by id by default
-  // and emits zero part documents.
   it('writes its pages by id by default and emits zero part documents', () => {
     expect(pagesById()).toBe(true)
     const planned = planDemoWorkspace(
@@ -244,7 +239,6 @@ describe('planDemoWorkspace', () => {
     const document = new WasmCrdtDocument()
     try {
       if (welcome?.update) document.applyUpdate(welcome.update)
-      // Undeclared, the copy reads the stored keys: no user property by name.
       expect(parseSnapshot(document).properties.Status).toBeUndefined()
       declarePage(document, planned.welcomeId)
       expect(
@@ -258,13 +252,12 @@ describe('planDemoWorkspace', () => {
     )
     expect(parts).toHaveLength(0)
   })
-
-  // FR-SEED-002, FR-SEED-017, FR-SEED-026
   it('gives every checklist block entry blocks of its own, written with its page', () => {
     const { documents, pages, page } = plan()
-    // Zero part documents exist in the demo workspace.
     expect(
-      documents.filter(({ operation }) => operation.properties.parent !== undefined),
+      documents.filter(
+        ({ operation }) => operation.properties.parent !== undefined,
+      ),
     ).toHaveLength(0)
     const entryIds = new Set<string>()
     let checklists = 0
@@ -278,8 +271,6 @@ describe('planDemoWorkspace', () => {
         expect(entries.length).toBeGreaterThan(0)
         for (const entry of entries) {
           expect(entry.parent).toBe(block.id)
-          // FR-COLLAB-040: a whole read gives every declared field, the
-          // indent the demo leaves out as 0.
           expect(Object.keys(entry).sort()).toEqual([
             'checked',
             'id',
@@ -318,9 +309,6 @@ describe('planDemoWorkspace', () => {
       false,
     ])
   })
-
-  // FR-SEED-019 (DR-0068 5d-2): each entry's label lies in its page's
-  // `text:labels` as the rich-text format, and in no field.
   it("stores each checklist entry's label in its page's labels root, and in no field", () => {
     const { documents } = plan()
     let labelled = 0
@@ -342,8 +330,6 @@ describe('planDemoWorkspace', () => {
     }
     expect(labelled).toBe(20)
   })
-
-  // FR-SEED-004, FR-SEED-018
   it('names an existing, non-view block of the source page in every view', () => {
     const { pages, page } = plan()
     const byId = new Map(
@@ -397,8 +383,6 @@ describe('planDemoWorkspace', () => {
     expect(tour[0].$ref).toBe(page('🧪 All features').operation.id)
     expect(target(tour[0])?.type).toBe('canvas')
   })
-
-  // FR-SEED-003
   it('shares the Resources folder publicly and the fixtures with members', () => {
     const { relations, page } = plan()
     const fixtures = [
@@ -424,8 +408,6 @@ describe('planDemoWorkspace', () => {
       ),
     ])
   })
-
-  // FR-SEED-004, FR-SEED-005, FR-SEED-006, FR-SEED-007
   it('links the pages and fills the gallery with views, tables, and checklists', () => {
     const { operations, pages, page } = plan()
     const known = new Set(operations.map(({ id }) => id as string))
@@ -481,9 +463,6 @@ describe('planDemoWorkspace', () => {
         value.includes(`data-user-id="${OWNER}"`),
       ),
     ).toBe(true)
-
-    // FR-SEED-024: every seeded table stores its columns and plain rows inside
-    // the page document, with zero legacy `block.table` payloads and zero row docs.
     const trackerPage = page('📊 Release tracker')
     const trackerBlock = blocks(trackerPage).find(
       (block) => block.type === 'table',
@@ -543,8 +522,6 @@ describe('planDemoWorkspace', () => {
       ],
     })
   })
-
-  // FR-SEED-008, FR-SEED-026, FR-CANVAS-234, FR-CANVAS-236
   it('gives the gallery one canvas whose objects and arrows are child canvas_object blocks', () => {
     const { page } = plan()
     const gallery = page('🧪 All features')
@@ -569,7 +546,6 @@ describe('planDemoWorkspace', () => {
       expect(object.parent).toBe(canvas.id)
       const properties = object as unknown as StoredProperties
       expect(properties.stroke_width?.type).toBe('integer')
-      // FR-CANVAS-144: every stroke and background is an ink's name.
       expect(properties.stroke).toEqual({ type: 'string', value: 'ink' })
       if (properties.fill) {
         expect(properties.fill.type).toBe('string')
@@ -596,7 +572,6 @@ describe('planDemoWorkspace', () => {
     expect(arrows).toHaveLength(2)
     let bent = 0
     for (const arrow of arrows) {
-      // FR-CANVAS-236: arrow endpoints are plain canvas object block id strings.
       for (const key of ['start', 'end'] as const) {
         expect(typeof arrow[key]).toBe('string')
         expect(shapeIds.has(arrow[key] as string)).toBe(true)
@@ -624,8 +599,6 @@ describe('planDemoWorkspace', () => {
       { $ref: page('🔒 Read-only checklist').operation.id, property: 'title' },
     ])
   })
-
-  // FR-SEED-023
   it('frames every seeded canvas shape and arrow bend clear of the floating toolbar and bottom zoom', () => {
     const { page } = plan()
     const gallery = page('🧪 All features')
@@ -663,14 +636,10 @@ describe('isWorkspaceEmpty', () => {
     documentsComplete: true,
     pageCount: 0,
   }
-
-  // FR-SEED-009
   it('is empty once a complete online listing has no pages', () => {
     expect(isWorkspaceEmpty(loaded)).toBe(true)
     expect(isWorkspaceEmpty({ ...loaded, pageCount: 1 })).toBe(false)
   })
-
-  // FR-SEED-009
   it('does not decide before the listing is complete or while offline', () => {
     expect(isWorkspaceEmpty({ ...loaded, documentsComplete: false })).toBe(
       false,
@@ -678,14 +647,10 @@ describe('isWorkspaceEmpty', () => {
     expect(isWorkspaceEmpty({ ...loaded, indexReady: false })).toBe(false)
     expect(isWorkspaceEmpty({ ...loaded, online: false })).toBe(false)
   })
-
-  // FR-SEED-009
   it('never shows the empty state to a guest or a signed-out visitor', () => {
     expect(isWorkspaceEmpty({ ...loaded, publicMode: true })).toBe(false)
     expect(isWorkspaceEmpty({ ...loaded, signedIn: false })).toBe(false)
   })
-
-  // FR-SEED-012
   it('is empty when there is no index this session may create', () => {
     expect(
       isWorkspaceEmpty({
@@ -699,8 +664,6 @@ describe('isWorkspaceEmpty', () => {
 })
 
 describe('findDemoFolders', () => {
-  // FR-SEED-001: the demo's folders are found by name directly inside the
-  // Workspace folder, as their ids and keys are generated.
   it('finds Projects and Resources inside the Workspace folder, or null', () => {
     const folder = (id: string, name: string, key: string) => ({
       id,
@@ -716,7 +679,6 @@ describe('findDemoFolders', () => {
     expect(
       findDemoFolders(readIndexTree(blocks, { p: 'w', r: 'w' }, [])),
     ).toEqual(FOLDERS)
-    // Resources is not directly inside the Workspace folder.
     expect(
       findDemoFolders(readIndexTree(blocks, { p: 'w', r: 'p' }, [])),
     ).toBeNull()
@@ -753,8 +715,6 @@ describe('addDemoContent', () => {
       }),
     }
   }
-
-  // NFR-SEED-001
   it('writes nothing when the fresh listing has a page', async () => {
     const workspace = port([{ id: 'page' }])
     await expect(addDemoContent(workspace, options)).resolves.toEqual({
@@ -762,8 +722,6 @@ describe('addDemoContent', () => {
     })
     expect(workspace.calls).toEqual(['list'])
   })
-
-  // NFR-SEED-001, FR-SEED-001, FR-SEED-003
   it('adds the folders, then one batch, then the grants', async () => {
     const workspace = port([])
     const outcome = await addDemoContent(workspace, options)
@@ -772,7 +730,6 @@ describe('addDemoContent', () => {
     const [operations] = workspace.applyDocumentBatch.mock
       .calls[0] as unknown as [DocumentBatchOperation[]]
     expect(operations).toHaveLength(10)
-    // The pages go in the folders the port found.
     const folders = new Set(
       operations.map(({ properties }) => properties.folder).filter(Boolean),
     )
@@ -788,9 +745,6 @@ describe('addDemoContent', () => {
       expect(operations.map(({ id }) => id)).toContain(outcome.welcomeId)
     }
   })
-
-  // FR-SEED-013: nothing is stored when the batch fails, so the action can
-  // be offered again.
   it('rejects when the batch is refused', async () => {
     const workspace = port([])
     workspace.applyDocumentBatch.mockRejectedValueOnce(new Error('Forbidden'))
@@ -799,8 +753,6 @@ describe('addDemoContent', () => {
     )
     expect(workspace.applyRelationChanges).not.toHaveBeenCalled()
   })
-
-  // FR-SEED-014
   it('reports a failure of the grants once the pages exist', async () => {
     const workspace = port([])
     const refused = new Error('Internal error')
@@ -816,9 +768,6 @@ describe('addDemoContent', () => {
 
 describe('demo access fixtures', () => {
   beforeAll(() => initWasm())
-
-  // FR-SEED-003, FR-SEED-007: a guest reads the Resources folder and the
-  // fixtures, writes none of them, and never reads workspace-only pages.
   it('gives a guest read-only access to the public pages only', () => {
     const { relations, operations, page } = plan()
     const control = createDocumentAccessControl(
@@ -853,9 +802,6 @@ describe('demo access fixtures', () => {
 
 describe('planDemoWorkspace links', () => {
   beforeAll(() => initWasm())
-
-  // FR-PROP-064: every seeded `url` value is a link object with an absolute
-  // `http` or `https` address, without a preview.
   it('seeds url values as compact links', () => {
     const { pages } = plan()
     const links = pages.flatMap(({ snapshot }) =>
@@ -1041,12 +987,7 @@ function openSeededGallery(pagesByIdOption?: boolean): {
 
 describe('FR-SEED-025 gallery automations', () => {
   beforeAll(() => initWasm())
-
-  // FR-SEED-025, FR-SEED-022: complementary typed properties exist in both
-  // default (pagesById: true) and pagesById: false modes; shape-2 visual flow
-  // automations serialize, deserialize, layout cleanly, and have 0 graphProblems.
   it('seeds complementary properties and 3 valid shape-2 visual flow automations on All features', () => {
-    // 1. Legacy pagesById: false mode writes all complementary properties cleanly by name.
     const byName = openSeededGallery(false)
     try {
       const props = byName.snapshot.properties as StoredProperties
@@ -1069,9 +1010,6 @@ describe('FR-SEED-025 gallery automations', () => {
     } finally {
       byName.document.free()
     }
-
-    // 2. Both default (`pagesById` omitted -> `true`) and explicit `pagesById: true`
-    // seed all 3 shape-2 visual flow automations with actual DR-0068 property IDs.
     for (const mode of [undefined, true] as const) {
       const { document, galleryId, checklistId } = openSeededGallery(mode)
       try {
@@ -1136,8 +1074,6 @@ describe('FR-SEED-025 gallery automations', () => {
             [],
           )
           expect(graphProblems(deserialized), automation.name).toEqual([])
-          // FR-AUTO-267: every root-canvas non-value block in seeded gallery flows
-          // participates in strict `When` -> `Then` causality and round-trips without edge migration diffs.
           for (const node of Object.values(hydrated.nodes)) {
             if (
               node.parentLoopId ||
@@ -1157,8 +1093,6 @@ describe('FR-SEED-025 gallery automations', () => {
           expect(compileFlowWithMap(hydrated, values).draft.rules).toEqual(
             draft.rules,
           )
-
-          // Verify tidyFlowLayout produced non-overlapping top-level cards.
           const layout = computeFlowLayout(hydrated, values)
           const topRects = Object.values(hydrated.nodes)
             .filter((node) => !node.parentLoopId)
@@ -1178,15 +1112,10 @@ describe('FR-SEED-025 gallery automations', () => {
               ).toBe(false)
             }
           }
-
-          // FR-AUTO-292: every edge in root and inner map scopes keeps its `+`/`×`
-          // controls and hover type tooltip clear of intermediate cards.
           const scopes: Array<string | null> = [
             null,
             ...Object.values(hydrated.nodes)
-              .filter(
-                (n) => n.kind === 'map_list' || n.kind === 'filter_list',
-              )
+              .filter((n) => n.kind === 'map_list' || n.kind === 'filter_list')
               .map((n) => n.id),
           ]
           for (const scope of scopes) {
@@ -1243,8 +1172,6 @@ describe('FR-SEED-025 gallery automations', () => {
             }
           }
         }
-
-        // Automation 1: trigger, conditions, AND gate, math (mul + round), template, compose object, 2 Set actions.
         const auto1 = byAutoName.get(
           'All features · Conditions, Gates & Transforms',
         )
@@ -1301,8 +1228,6 @@ describe('FR-SEED-025 gallery automations', () => {
             ),
           ).toHaveLength(2)
         }
-
-        // Automation 2: scheduled trigger (0 9 * * *, Europe/Berlin), Map List + Map Start/End + Uppercase -> Set Normalized tags.
         const auto2 = byAutoName.get(
           'All features · Map List & List Transforms',
         )
@@ -1345,9 +1270,6 @@ describe('FR-SEED-025 gallery automations', () => {
           expect(nextRun.error ?? null).toBeNull()
           expect(nextRun.next).toBe(Date.UTC(2026, 11, 8, 8, 0, 0))
         }
-
-        // Automation 3 (FR-SEED-025, DR-0087): #Status changed -> #Status == "Complete" ->
-        // Pure Replace-Only Map List over local checklist (Each item -> Update Object checked: true -> Mapped item) -> Set Value (#Checklist).
         const auto3 = byAutoName.get(
           'All features · Complete Checklist via Map List',
         )
@@ -1390,7 +1312,6 @@ describe('FR-SEED-025 gallery automations', () => {
                 )
               }),
             ).toBe(true)
-            // FR-AUTO-266: Update Object's `checked` field is visibly wired from a boolean `true` ValueSourceNode (no hidden inline value).
             const mergeNode = mapNode3.bodyNodeIds
               .map((bid) => g3.nodes[bid])
               .find(
@@ -1429,7 +1350,6 @@ describe('FR-SEED-025 gallery automations', () => {
               }
             }
           }
-          // Compiled rule uses pure `let` + `set` with `.map(...)` and zero `for_each`.
           const d3 = rulesDraftFromAutomation(auto3.id, auto3.automation)
           expect(
             d3.rules
@@ -1442,9 +1362,6 @@ describe('FR-SEED-025 gallery automations', () => {
       }
     }
   })
-
-  // FR-SEED-025, FR-AUTO-064: every seeded automation passes real WASM
-  // analyzeAutomation with 0 problems/warnings and 0 cross-automation overlaps.
   it('passes real WASM analyzeAutomation and FR-AUTO-064 conflict checks with zero problems', () => {
     const { document, galleryId } = openSeededGallery()
     try {
@@ -1495,8 +1412,6 @@ describe('FR-SEED-025 gallery automations', () => {
           writtenKeys.add(locKey(loc))
         }
       }
-
-      // Zero watch/write overlap across the entire set of seeded automations.
       for (const key of watchedKeys) {
         expect(writtenKeys.has(key), `watch/write overlap on ${key}`).toBe(
           false,
@@ -1506,15 +1421,11 @@ describe('FR-SEED-025 gallery automations', () => {
       document.free()
     }
   })
-
-  // FR-SEED-025: real end-to-end CRDT execution of all 3 seeded automations.
   it('executes all 3 seeded gallery automations end-to-end in WasmCrdtDocument', () => {
     const { document, galleryId, checklistId } = openSeededGallery()
     try {
       document.takeAutomationRuns()
       document.takeLocalChanges()
-
-      // 1. Automation 1 (`#Score` changed -> `#Score >= 80 && #Approved` -> Summary & Meta)
       writePageProperty(document, galleryId, 'Score', {
         type: 'integer',
         value: 50,
@@ -1549,8 +1460,6 @@ describe('FR-SEED-025 gallery automations', () => {
         type: 'dict',
         value: { approved: true, score: 135 },
       })
-
-      // 2. Automation 2 (Scheduled `Map List` over `#Tags` -> Uppercase -> `#Normalized tags`)
       const auto2Entry = parseAutomations(document.automations()).find(
         ([, auto]) => auto.name === 'All features · Map List & List Transforms',
       )
@@ -1607,8 +1516,6 @@ describe('FR-SEED-025 gallery automations', () => {
           value: ['VIEWS', 'TAGS', 'TABLES', 'CHECKLISTS', 'READ-ONLY'],
         })
       }
-
-      // 3. Automation 3 (`#Status` changed -> `#Status == "Complete"` -> Map List -> Set Value replacing local checklist)
       const beforeEntries = readBlocksInside(document, checklistId)
       expect(beforeEntries).toHaveLength(3)
       expect(beforeEntries.every((entry) => entry.checked === false)).toBe(true)

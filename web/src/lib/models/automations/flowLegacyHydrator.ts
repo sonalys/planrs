@@ -1,12 +1,3 @@
-/**
- * Graph-First hydration (`hydrateFlowGraph`) and one-time legacy shape-2
- * rules importer (`DR-0077`, `FR-AUTO-237`):
- * - When `draft.flow` is present: deserializes it directly with zero
- *   code-to-graph reconstruction.
- * - When `draft.flow` is absent: imports `draft.rules` into explicit nodes,
- *   edges, and 20px-grid Tidy positions.
- */
-
 import type { ExpressionValues } from './expressionValues'
 import {
   type ConditionExpr,
@@ -155,11 +146,14 @@ function expandLetInXml(
   if (tplMatch) {
     const expanded = tplMatch[1].replace(
       /<code>([\s\S]*?)<\/code>/g,
-      (_m, body: string) => `<code>${expandLetInText(body, letBindings)}</code>`,
+      (_m, body: string) =>
+        `<code>${expandLetInText(body, letBindings)}</code>`,
     )
     return `<expression v="1"><template>${expanded}</template></expression>`
   }
-  const codeMatch = /^<expression\s+v="1">([\s\S]*)<\/expression>$/.exec(trimmed)
+  const codeMatch = /^<expression\s+v="1">([\s\S]*)<\/expression>$/.exec(
+    trimmed,
+  )
   if (!codeMatch) return xml
   return `<expression v="1">${expandLetInText(codeMatch[1], letBindings)}</expression>`
 }
@@ -182,7 +176,9 @@ function expandLetInConditionExpr(
   }
   return {
     ...expr,
-    items: expr.items.map((item) => expandLetInConditionExpr(item, letBindings)),
+    items: expr.items.map((item) =>
+      expandLetInConditionExpr(item, letBindings),
+    ),
   }
 }
 
@@ -203,13 +199,6 @@ function legacyValueSourceId(
     : `r${ruleIndex}:val:${hex}`
 }
 
-/**
- * Hydrates a `RulesDraft` into an interactive Graph-First `FlowGraph`
- * (`DR-0077`, `FR-AUTO-237`):
- * - If `draft.flow` is present: deserializes it directly (zero decompilation!).
- * - Otherwise: performs a one-time legacy import from `draft.rules` into
- *   explicit nodes (`n1`, `n2`, …) + explicit edges + 20px-grid Tidy layout.
- */
 export function hydrateFlowGraph(
   draft: RulesDraft,
   values?: ExpressionValues,
@@ -278,10 +267,6 @@ export function hydrateFlowGraph(
 
   const rulesToImport =
     draft.rules.length > 0 ? draft.rules : [{ on: '', if: [], actions: [] }]
-
-  // Shared helper function subgraphs (DR-0078, FR-AUTO-243): imported once in
-  // callee-first topological order so every `invoke` converges onto the same
-  // canvas blocks!
   interface ImportedFnSubgraph {
     entryIds: string[]
   }
@@ -407,8 +392,6 @@ export function hydrateFlowGraph(
           }
           return
         }
-        // Compound `if` (AND/OR/NOT): wire current causality connectors into every
-        // leaf Condition so strict causality (`FR-AUTO-267`) flows through the gate.
         const leafConds = collectLeafConditions(condRoots)
         if (leafConds.length > 0) {
           for (const leafId of leafConds) wireFromCurrent(leafId)
@@ -452,9 +435,6 @@ export function hydrateFlowGraph(
         legacyIdMap.set(`r${ruleIndexForLegacy}:act:${actIndex}`, aId)
       }
       if (action.kind === 'for_each') {
-        // FR-AUTO-265 (DR-0087): hydrate legacy rule-only `for_each` actions into
-        // pure Replace-Only `Map List` -> `Set Value` flows rather than retired
-        // inline loop containers.
         const listSlot = decompileSlotXml(
           expandLetInXml(action.list, letBindings),
           ctx,
@@ -600,7 +580,11 @@ export function hydrateFlowGraph(
           listSlot.kind === 'ref' && listSlot.ref.kind === 'page_value'
             ? { ...listSlot.ref.attrs }
             : null
-        if (setTarget && !isItemTarget(setTarget) && Object.keys(setTarget).length > 0) {
+        if (
+          setTarget &&
+          !isItemTarget(setTarget) &&
+          Object.keys(setTarget).length > 0
+        ) {
           nodes[aId] = {
             id: aId,
             category: 'value_source',
@@ -780,10 +764,14 @@ export function hydrateFlowGraph(
         nodes[ref.nodeId]?.kind === 'trigger'
       ) {
         if (ref.field) {
-          // FR-AUTO-293: decompose trigger payload fields via an `Unpack Fields`
-          // block instead of wiring deprecated per-field ports on Trigger cards.
           const unpackId = ensureTriggerUnpack(ref.nodeId)
-          pushEdge('data', unpackId, `field_out:${ref.field}`, consumerId, portId)
+          pushEdge(
+            'data',
+            unpackId,
+            `field_out:${ref.field}`,
+            consumerId,
+            portId,
+          )
         } else {
           pushEdge('data', ref.nodeId, 'payload', consumerId, portId)
         }
@@ -821,7 +809,6 @@ export function hydrateFlowGraph(
           return { kind: 'empty' }
         }
       }
-      // FR-AUTO-266: materialize literals/templates/records into visible wired canvas blocks.
       const id = allocId()
       const valNode: ValueSourceNode = {
         id,
@@ -1037,7 +1024,11 @@ export function hydrateFlowGraph(
           node.list = wireSlotPort(node.list, node.id, 'list')
           break
         case 'value_source': {
-          if (node.writeOp && node.writeValue && node.ref.kind === 'page_value') {
+          if (
+            node.writeOp &&
+            node.writeValue &&
+            node.ref.kind === 'page_value'
+          ) {
             const remaining = wireActionValuePort(
               node.writeValue,
               node.id,
@@ -1077,8 +1068,6 @@ export function hydrateFlowGraph(
       }
     }
   }
-
-  // Import helper functions first in callee-first order so `invoke` wires straight to them.
   if (draft.functions && draft.functions.length > 0) {
     const fnByName = new Map(draft.functions.map((f) => [f.name, f] as const))
     const collectFnCalls = (
@@ -1170,7 +1159,6 @@ export function hydrateFlowGraph(
         }
         triggerIds.push(tId)
       } else {
-        // Strictly one trigger event per Trigger block
         events.forEach((ev, trigIdx) => {
           const tId = allocId()
           legacyIdMap.set(
@@ -1229,10 +1217,6 @@ export function hydrateFlowGraph(
     const callIdByAlias = new Map<string, string>()
     const actionIds: string[] = []
     const loopBodyIds: string[] = []
-
-    // Compute initial flow-control connectors entering `rule.actions`:
-    // Wire Trigger(s) into every leaf Condition in `rule.if` so strict causality
-    // (`FR-AUTO-267`) flows through single Conditions and compound Logic Gates alike.
     let entryConnectors: FlowConnector[]
     const ruleLeafConds =
       triggerIds.length > 0 ? collectLeafConditions(boolRootIds) : []
@@ -1297,17 +1281,8 @@ export function hydrateFlowGraph(
     nodes,
     edges,
   }
-
-  // FR-AUTO-273 (DR-0091): upgrade decoded `.filter(...)` transforms into
-  // first-class `Filter List` sub-canvas blocks before causality & layout.
   migrateLegacyFilterRows(imported)
-
-  // FR-AUTO-267 (DR-0089): thread root-canvas `When` -> `Then` causality through
-  // all hydrated root-canvas transforms, `Map List` / `Filter List` blocks, and
-  // `If / Else` predicates before Tidy positions are computed.
   migrateLegacyCausality(imported)
-
-  // Hydrate transform and map/filter container output types before Tidy positioning
   if (values || catalog) {
     for (const node of Object.values(imported.nodes)) {
       if (node.kind === 'transform') {
@@ -1327,9 +1302,6 @@ export function hydrateFlowGraph(
       }
     }
   }
-
-  // Assign crisp 20px-grid Tidy positions for root + every hydrated sub-canvas scope,
-  // then apply any legacy `draft.ui.nodes` overrides.
   const tidy = computeTidyPositions(imported, values, catalog, null)
   for (const [id, pos] of Object.entries(tidy)) {
     if (imported.nodes[id]) imported.nodes[id].pos = pos

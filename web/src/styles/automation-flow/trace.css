@@ -1,10 +1,7 @@
-/* Execution trace ledger bottom dock, Temporal.io-inspired waterfall, and canvas path overlay (DR-0096, FR-AUTO-288–FR-AUTO-291) */
-
 .tabular {
   font-variant-numeric: tabular-nums;
 }
 
-/* Collapsible, resizable bottom dock (Runs & Timeline + Rhai & Diagnostics) */
 .flow-editor-root.dock-resizing {
   cursor: row-resize;
   user-select: none;
@@ -22,7 +19,6 @@
   user-select: text;
 }
 
-/* Top-edge resize handle (`role="separator"`, pointer + keyboard) */
 .flow-dock-resizer {
   position: absolute;
   top: -4px;
@@ -71,6 +67,7 @@
   from {
     --dock-tabs-fade-start: 0px;
   }
+
   10%,
   to {
     --dock-tabs-fade-start: 16px;
@@ -82,6 +79,7 @@
   90% {
     --dock-tabs-fade-end: 16px;
   }
+
   to {
     --dock-tabs-fade-end: 0px;
   }
@@ -110,8 +108,10 @@
   scrollbar-width: none;
   mask:
     linear-gradient(black, black) no-clip subtract,
-    linear-gradient(to left, transparent, black) 0 0 / var(--dock-tabs-fade-start) 100% no-repeat no-clip,
-    linear-gradient(to right, transparent, black) 100% 0 / var(--dock-tabs-fade-end) 100% no-repeat no-clip;
+    linear-gradient(to left, transparent, black) 0 0 /
+    var(--dock-tabs-fade-start) 100% no-repeat no-clip,
+    linear-gradient(to right, transparent, black) 100% 0 /
+    var(--dock-tabs-fade-end) 100% no-repeat no-clip;
   animation:
     dock-tabs-fade-start linear both,
     dock-tabs-fade-end linear both;
@@ -122,7 +122,6 @@
   display: none;
 }
 
-/* Full-bar toggle button spanning label + chevron edge-to-edge (`tabs` guide) */
 .flow-dock-tab {
   position: relative;
   display: flex;
@@ -298,7 +297,6 @@
   overflow: clip;
 }
 
-/* Temporal.io-inspired 3-pane trace panel with container-query responsiveness (`css-layout`, `adapt-scrollbar-to-contrast-preferences` guides) */
 .flow-trace-panel {
   --scrollbar-thumb: var(--muted);
   --scrollbar-track: transparent;
@@ -370,7 +368,6 @@
   line-height: 1.45;
 }
 
-/* Mobile / narrow default (< 600px): compact horizontal run strip + scrollable stacked timeline & detail */
 .trace-panes {
   display: flex;
   flex: 1 1 auto;
@@ -522,7 +519,6 @@
   font-weight: 600;
 }
 
-/* Pane 2: Block Timeline / Gantt Waterfall */
 .trace-timeline-pane {
   display: flex;
   flex: 1 0 auto;
@@ -588,7 +584,6 @@
   color: var(--bad);
 }
 
-/* Gantt time-scale header */
 .trace-axis-row {
   display: grid;
   flex: none;
@@ -710,7 +705,6 @@
   min-inline-size: 0;
 }
 
-/* FR-AUTO-299: Nested inner Map/Filter List sub-step indentation (`css-layout` logical properties) */
 .trace-step-row.is-nested .trace-step-info {
   padding-inline-start: min(calc(var(--step-depth, 1) * 14px), 48px);
 }
@@ -725,7 +719,6 @@
   border-end-start-radius: 3px;
 }
 
-/* FR-AUTO-299: Compact trace status + duration indicator inside Hero-expanded Map/Filter scope bar (reuses Chip.svelte) */
 .flow-map-scope-trace {
   font-family: var(--mono);
 }
@@ -885,7 +878,6 @@
   white-space: nowrap;
 }
 
-/* Pane 3: Step Detail (Input / Output / Error JSON Inspector) */
 .trace-detail-pane {
   display: flex;
   flex: 0 0 auto;
@@ -1214,14 +1206,12 @@
   font-size: var(--text-xs);
 }
 
-/* Restore midpoint time-scale tick only when the axis itself is wide enough (`FR-AUTO-296`) */
 @container trace-axis (inline-size >= 160px) {
   .trace-axis-tick.mid {
     display: inline;
   }
 }
 
-/* Medium container (>= 600px, < 860px): horizontal run strip on top + 2-column Timeline | Step Detail */
 @container trace-dock (inline-size >= 600px) and (inline-size < 860px) {
   .trace-panes {
     display: grid;
@@ -1249,7 +1239,6 @@
   }
 }
 
-/* Desktop container (>= 860px): full Temporal.io 3-pane layout */
 @container trace-dock (inline-size >= 860px) {
   .trace-panes {
     display: grid;
@@ -1303,7 +1292,6 @@
   }
 }
 
-/* Legacy WebKit scrollbar fallback (`customize-scrollbar-color-and-thickness` guide) */
 @supports not (scrollbar-color: auto) {
   .trace-runs-list,
   .trace-steps-scroll,
@@ -1336,7 +1324,6 @@
   }
 }
 
-/* Canvas path & block execution trace overlay (FR-AUTO-290) */
 .flow-node.trace-dimmed {
   opacity: 0.42;
 }
@@ -1371,7 +1358,6 @@
   z-index: 8;
 }
 
-/* Floating per-block duration/status badge above card top edge (0px impact on port geometry) */
 .flow-trace-badge {
   position: absolute;
   top: -11px;
@@ -1413,7 +1399,6 @@
   color: var(--muted);
 }
 
-/* Edge trace overlay states */
 .flow-edge-path.trace-dimmed {
   opacity: 0.25;
 }

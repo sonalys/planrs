@@ -87,7 +87,6 @@ beforeEach(() => {
 })
 
 describe('themesAdminState store manager (FR-THEME-011–016)', () => {
-  // FR-THEME-011, FR-THEME-012, FR-THEME-016
   it('loads admin installations, adds a URL-only index, and maintains single workspace default', async () => {
     const first = makeInstallation('t1', 'First', true)
     const second = makeInstallation('t2', 'Second', false)
@@ -134,8 +133,6 @@ describe('themesAdminState store manager (FR-THEME-011–016)', () => {
         ?.is_workspace_default,
     ).toBe(true)
   })
-
-  // FR-THEME-013, FR-SESSION-009
   it('validates display names and clears admin theme state on sign-out reset', () => {
     expect(validateThemeName('Apple Glass')).toBeNull()
     expect(validateThemeName('   ')).not.toBeNull()

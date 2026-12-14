@@ -1,12 +1,3 @@
-/**
- * Clipboard helpers shared by the editor and table cells.
- *
- * The async Clipboard API is preferred, but it is denied in a number of
- * embedded and non-secure contexts. These helpers fall back to the legacy
- * `execCommand('copy')` path and report failure to the caller instead of
- * depending on component state.
- */
-
 export interface ClipboardContents {
   text: string
   html?: string
@@ -90,8 +81,6 @@ export async function writeClipboardContents(
         ])
       } catch (error) {
         if (!hasCustom) throw error
-        // Some browsers reject unknown MIME types. Keep the standard
-        // flavours and fall back to the in-memory cell snapshot.
         await navigator.clipboard.write([
           new ClipboardItem(clipboardItemEntries(contents, false)),
         ])
@@ -102,10 +91,7 @@ export async function writeClipboardContents(
       await navigator.clipboard.writeText(contents.text)
       return true
     }
-  } catch {
-    // Fall through to the legacy path when the async clipboard API is
-    // unavailable or denied.
-  }
+  } catch {}
   try {
     if (contents.html) copyRichFallback(contents.html)
     else copyTextFallback(contents.text)
@@ -134,9 +120,7 @@ export async function readClipboardContents(): Promise<ClipboardReadResult | nul
             if (type === 'text/plain') result.text = text
             else if (type === 'text/html') result.html = text
             else result.custom[type] = text
-          } catch {
-            // Ignore flavours the browser cannot materialize.
-          }
+          } catch {}
         }
         if (
           result.text !== '' ||
@@ -146,19 +130,13 @@ export async function readClipboardContents(): Promise<ClipboardReadResult | nul
           return result
         }
       }
-      // The clipboard was readable but held no text-like content. Do not
-      // fall back to a stale in-memory snapshot in that case.
       return { text: '', html: '', custom: {} }
-    } catch {
-      // Permission denied or unavailable; try the text-only read below.
-    }
+    } catch {}
   }
   if (clipboard?.readText) {
     try {
       return { text: await clipboard.readText(), html: '', custom: {} }
-    } catch {
-      // Clipboard access is blocked.
-    }
+    } catch {}
   }
   return null
 }

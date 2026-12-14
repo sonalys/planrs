@@ -1,5 +1,3 @@
-//! WebSocket read/write access checks, revocation, and live revalidation tests.
-
 use planrs_api::{DeleteRelationInput, ObjectId, SetRelationInput, WorkspaceBackend};
 use serde_json::json;
 
@@ -27,7 +25,6 @@ async fn websocket_requires_read_access_to_subscribe_and_write_access_to_mutate(
 
     let denied = subscribe_outcome(&mut socket, page.id, json!({"kind": "stream"})).await;
     assert_eq!(denied["type"], json!("error"));
-    // Unreadable documents must look missing, not forbidden.
     assert_eq!(denied["message"], json!("Document not found"));
     let denied = subscribe_outcome(
         &mut socket,
@@ -49,8 +46,6 @@ async fn websocket_requires_read_access_to_subscribe_and_write_access_to_mutate(
     assert_eq!(granted["relations"][0]["relation"], json!("viewer"));
 
     let _initial_update = subscribe_stream(&mut socket, page.id).await;
-
-    // Reads over the subscription are allowed.
     send_json(
         &mut socket,
         json!({"type": "get_section", "document_id": page.id, "section": "title"}),
@@ -58,8 +53,6 @@ async fn websocket_requires_read_access_to_subscribe_and_write_access_to_mutate(
     .await;
     let section = next_text_of_type(&mut socket, "section").await;
     assert_eq!(section["value"], json!("Original"));
-
-    // Text and binary writes are rejected for a read-only grant.
     send_json(
         &mut socket,
         json!({
@@ -97,8 +90,6 @@ async fn websocket_requires_read_access_to_subscribe_and_write_access_to_mutate(
         server.snapshot_section(page.id, "title").await,
         Some(json!("Original"))
     );
-
-    // Upgrading the relation immediately unlocks writes on the same socket.
     server
         .grant(
             &SubjectId::user(bob_id),
@@ -220,18 +211,11 @@ async fn websocket_rejects_queued_offline_update_after_access_downgrade() {
             "editor",
         )
         .await;
-
-    // Bob edits while authorized, but disconnects before the edit reaches
-    // the server. The queued update below is exactly what the local-first
-    // client would replay on reconnect.
     let mut socket = server.connect(&bob_token).await;
     consume_initial_access(&mut socket).await;
     let _initial = subscribe_stream(&mut socket, page.id).await;
     let offline_update = queued_title_update(&server.state, page.id, "Offline edit").await;
     socket.close(None).await.unwrap();
-
-    // The admin downgrades Bob while his socket is gone, so no
-    // access_changed event can correct his stale local authorization.
     let admin = admin_principal(admin_id);
     ServerWorkspaceBackend {
         state: &server.state,
@@ -245,10 +229,6 @@ async fn websocket_rejects_queued_offline_update_after_access_downgrade() {
     })
     .await
     .unwrap();
-
-    // On reconnect the client still sends its queued write before applying
-    // the fresh read-only snapshot. The server must validate against the
-    // current relations and reject it.
     let mut socket = server.connect(&bob_token).await;
     let _initial = subscribe_stream(&mut socket, page.id).await;
     send_binary_frame(&mut socket, page.id, &offline_update).await;
@@ -260,9 +240,6 @@ async fn websocket_rejects_queued_offline_update_after_access_downgrade() {
         Some(json!("Original")),
         "a stale offline write must not be persisted"
     );
-
-    // The same socket still allows reads and reports the authoritative
-    // value, so the client can roll its optimistic state back.
     send_json(
         &mut socket,
         json!({"type": "get_section", "document_id": page.id, "section": "title"}),
@@ -270,9 +247,6 @@ async fn websocket_rejects_queued_offline_update_after_access_downgrade() {
     .await;
     let section = next_text_of_type(&mut socket, "section").await;
     assert_eq!(section["value"], json!("Original"));
-
-    // Regranting editor lets a later reconnect apply the same pending
-    // update; the rejection only reflects the authorization at write time.
     server
         .grant(
             &SubjectId::user(bob_id),
@@ -332,10 +306,6 @@ async fn websocket_rejects_queued_offline_update_after_access_revocation() {
     })
     .await
     .unwrap();
-
-    // Without read access the subscription itself is denied, so a queued
-    // update is never applied: without a subscription it is refused before
-    // the server looks at it.
     let mut socket = server.connect(&bob_token).await;
     let denied = subscribe_outcome(&mut socket, page.id, json!({"kind": "stream"})).await;
     assert_eq!(denied["type"], json!("error"));
@@ -397,8 +367,6 @@ async fn websocket_revalidates_writes_when_relations_change() {
         server.snapshot_section(page.id, "title").await,
         Some(json!("One"))
     );
-
-    // Downgrade to viewer: cached subscription state must follow.
     backend()
         .set_relation(SetRelationInput {
             subject_id: SubjectId::user(bob_id),
@@ -433,8 +401,6 @@ async fn websocket_revalidates_writes_when_relations_change() {
         server.snapshot_section(page.id, "title").await,
         Some(json!("One"))
     );
-
-    // Re-granting editor restores write access without reconnecting.
     backend()
         .set_relation(SetRelationInput {
             subject_id: SubjectId::user(bob_id),
@@ -489,9 +455,6 @@ async fn websocket_revalidates_inherited_folder_access_when_relations_change() {
         state: &server.state,
         principal: &admin,
     };
-
-    // Downgrading the inherited folder grant keeps read access but
-    // removes write access on the live subscription.
     backend()
         .set_relation(SetRelationInput {
             subject_id: SubjectId::user(bob_id),
@@ -525,8 +488,6 @@ async fn websocket_revalidates_inherited_folder_access_when_relations_change() {
     .await;
     let section = next_text_of_type(&mut socket, "section").await;
     assert_eq!(section["value"], json!("Original"));
-
-    // Removing the folder grant revokes the inherited subscription.
     backend()
         .delete_relation(DeleteRelationInput {
             subject_id: SubjectId::user(bob_id),
@@ -570,8 +531,6 @@ async fn websocket_access_follows_document_folder_changes() {
     assert_eq!(denied["message"], json!("Document not found"));
 
     let admin = admin_principal(admin_id);
-
-    // Moving the page into a writable folder makes it subscribable.
     update_document_properties_service(
         &server.state,
         &admin,
@@ -598,8 +557,6 @@ async fn websocket_access_follows_document_folder_changes() {
         server.snapshot_section(page.id, "title").await,
         Some(json!("Moved"))
     );
-
-    // Moving it back out of reach revokes the live subscription.
     update_document_properties_service(
         &server.state,
         &admin,
@@ -654,11 +611,6 @@ async fn websocket_public_grants_never_allow_unauthenticated_writes() {
         expect_error(&mut socket).await["message"],
         json!("Forbidden")
     );
-
-    // FR-AUTH-005: even an editor grant is capped at read for a public
-    // principal. A binary update without a signed-in member is refused
-    // before any grant is weighed, and may be sent again once a member
-    // signs in (FR-COLLAB-018, FR-SESSION-011).
     server
         .grant(&SubjectId::public(), "folder", PUBLIC_FOLDER, "editor")
         .await;
@@ -674,9 +626,6 @@ async fn websocket_public_grants_never_allow_unauthenticated_writes() {
         Some(json!("Original"))
     );
 }
-
-// FR-ACCESS-006: moving a parent document out of reach revokes live WebSocket
-// subscriptions on its descendants and on blobs referencing those descendants.
 #[tokio::test]
 async fn websocket_moving_parent_revokes_descendant_and_blob_subscriptions() {
     let server = TestServer::start().await;
@@ -749,10 +698,6 @@ async fn websocket_moving_parent_revokes_descendant_and_blob_subscriptions() {
     let denied_blob = subscribe_outcome(&mut socket, blob.id, json!({"kind": "stream"})).await;
     assert_eq!(denied_blob["message"], json!("Document not found"));
 }
-
-// FR-ACCESS-006: `get_section`, periodic write revalidation, and lagged
-// `resync` all revalidate read access and evict revoked subscriptions even
-// when a hub revocation event was not delivered.
 #[tokio::test]
 async fn websocket_get_section_write_revalidation_and_resync_evict_revoked_subscriptions() {
     let server = TestServer::start().await;
@@ -765,8 +710,6 @@ async fn websocket_get_section_write_revalidation_and_resync_evict_revoked_subsc
         }))
         .await;
     seed_page_shape(&server.state, page.id, "Original").await;
-
-    // 1. `get_section` revalidates read access and evicts when revoked.
     server
         .grant(
             &SubjectId::user(bob_id),
@@ -778,7 +721,6 @@ async fn websocket_get_section_write_revalidation_and_resync_evict_revoked_subsc
     let mut socket = server.connect(&bob_token).await;
     consume_initial_access(&mut socket).await;
     let _ = subscribe_stream(&mut socket, page.id).await;
-    // Remove grant directly in storage without publishing to the hub.
     server
         .access
         .delete_relation(&SubjectId::user(bob_id), "document", &page.id.to_string())
@@ -792,8 +734,6 @@ async fn websocket_get_section_write_revalidation_and_resync_evict_revoked_subsc
     let error = expect_error(&mut socket).await;
     assert_eq!(error["document_id"], json!(page.id));
     assert_eq!(error["message"], json!("Document not found"));
-
-    // 2. Lagged `resync` revalidates read access before sending document state.
     server
         .grant(
             &SubjectId::user(bob_id),
@@ -809,7 +749,6 @@ async fn websocket_get_section_write_revalidation_and_resync_evict_revoked_subsc
         .delete_relation(&SubjectId::user(bob_id), "document", &page.id.to_string())
         .await
         .unwrap();
-    // Overflow the 256-slot update broadcast channel to trigger `HubEvent::Resync`.
     let now = chrono::Utc::now();
     for id in 100..400_i64 {
         crate::controller::events::publish_update(
@@ -827,9 +766,6 @@ async fn websocket_get_section_write_revalidation_and_resync_evict_revoked_subsc
     let error = expect_error(&mut socket).await;
     assert_eq!(error["document_id"], json!(page.id));
     assert_eq!(error["message"], json!("Document not found"));
-
-    // 3. Write revalidation after the 2-second window evicts a revoked
-    // subscription instead of leaving a dead read-only subscription alive.
     server
         .grant(
             &SubjectId::user(bob_id),
@@ -853,15 +789,10 @@ async fn websocket_get_section_write_revalidation_and_resync_evict_revoked_subsc
     assert_eq!(error["message"], json!("Document not found"));
     let rejected = expect_update_rejected(&mut socket).await;
     assert_eq!(rejected["message"], json!("Forbidden"));
-    // A subsequent write sees the subscription was evicted.
     send_binary_frame(&mut socket, page.id, &update).await;
     let rejected = expect_update_rejected(&mut socket).await;
     assert_eq!(rejected["message"], json!("No writable subscription"));
 }
-
-// FR-ACCESS-006: `apply_access_relations` selects the freshest `DocumentMeta`
-// per document deterministically and evaluates via `document_access_by_id` so a
-// stale ancestor copy on another subscription never unions with a fresher move.
 #[tokio::test]
 async fn evaluate_access_relations_picks_freshest_meta_without_unioning_stale_snapshots() {
     use crate::{
@@ -882,8 +813,6 @@ async fn evaluate_access_relations_picks_freshest_meta_without_unioning_stale_sn
     }];
     let now = Instant::now();
     let older = now.checked_sub(Duration::from_secs(5)).unwrap_or(now);
-
-    // Run multiple fresh UUID pairs so both HashMap bucket orders are exercised.
     for _ in 0..32 {
         let parent_id = DocumentId::new();
         let child_id = DocumentId::new();
@@ -931,10 +860,6 @@ async fn evaluate_access_relations_picks_freshest_meta_without_unioning_stale_sn
             "fresher moved parent must revoke both parent and child without unioning old folder"
         );
     }
-
-    // Even when `child` refreshed later than `parent` and an intermediate
-    // `evaluate_access_relations` ran while both were still readable, a second
-    // evaluation must still preserve `child`'s newer metadata timestamp/revision.
     let parent_id = DocumentId::new();
     let child_id = DocumentId::new();
     let stale_parent = DocumentMeta::from_properties(
@@ -986,8 +911,6 @@ async fn evaluate_access_relations_picks_freshest_meta_without_unioning_stale_sn
     ];
     let first_revoked = evaluate_access_relations(&principal, &mut subscriptions, &both_folders);
     assert!(first_revoked.is_empty());
-    // Dropping SECRET_FOLDER must revoke both because `child` held the newer
-    // `moved_parent` meta and `first_revoked` must not have overwritten meta age.
     let second_revoked = evaluate_access_relations(&principal, &mut subscriptions, &relations);
     let second_revoked_docs: std::collections::HashSet<DocumentId> =
         second_revoked.into_iter().map(|(id, _)| id).collect();
@@ -996,11 +919,6 @@ async fn evaluate_access_relations_picks_freshest_meta_without_unioning_stale_sn
         std::collections::HashSet::from([parent_id, child_id])
     );
 }
-
-// FR-ACCESS-006, FR-ACCESS-017, FR-ACCESS-019: making a document private
-// immediately evicts live member and admin subscriptions without disclosing
-// the private document id in `access_changed`, and revoking a direct grant on
-// an already-private document likewise evicts the live subscription.
 #[tokio::test]
 async fn websocket_revokes_subscriptions_when_inheritance_or_private_grant_changes() {
     let server = TestServer::start().await;
@@ -1045,9 +963,6 @@ async fn websocket_revokes_subscriptions_when_inheritance_or_private_grant_chang
     consume_initial_access(&mut admin_socket).await;
     let _ = subscribe_stream(&mut bob_socket, page.id).await;
     let _ = subscribe_stream(&mut admin_socket, page.id).await;
-
-    // 1. Owner toggles `inherit = none`: both Bob and Admin lose live access
-    // and neither receives `page.id` in their `access_changed` snapshot.
     let owner_backend = ServerWorkspaceBackend {
         state: &server.state,
         principal: &owner,
@@ -1087,11 +1002,6 @@ async fn websocket_revokes_subscriptions_when_inheritance_or_private_grant_chang
             "private document id must never leak in access_changed"
         );
     }
-
-    // 2. Owner directly shares the private doc with Bob, Bob subscribes, then
-    // Owner deletes Bob's direct grant: `apply_access_relations` must evict
-    // Bob's subscription even though `page.id`'s `inherit = none` is omitted
-    // from Bob's `access_changed` snapshot.
     owner_backend
         .set_relation(SetRelationInput {
             subject_id: SubjectId::user(bob_id),
@@ -1131,8 +1041,6 @@ async fn websocket_revokes_subscriptions_when_inheritance_or_private_grant_chang
             .iter()
             .all(|rel| rel["object_id"] != json!(page.id))
     );
-
-    // 3. Subfolder `inherit = none` revokes live subscriptions for pages inside it.
     let sub_page = server
         .document(json!({
             "content_type": "page",
@@ -1158,9 +1066,6 @@ async fn websocket_revokes_subscriptions_when_inheritance_or_private_grant_chang
     let sub_error = expect_error(&mut bob_socket).await;
     assert_eq!(sub_error["document_id"], json!(sub_page.id));
     assert_eq!(sub_error["message"], json!("Document not found"));
-
-    // 4. Making a page private evicts live subscriptions on its child document,
-    // a referencing blob, and an open public (`*`) WebSocket session.
     server
         .grant(&SubjectId::public(), "folder", PUBLIC_FOLDER, "viewer")
         .await;
@@ -1220,8 +1125,6 @@ async fn websocket_revokes_subscriptions_when_inheritance_or_private_grant_chang
         })
         .await
         .unwrap();
-
-    // Anonymous subscriber on `public_parent` is evicted without leaking its id.
     let mut public_evicted = false;
     let mut public_snapshot = None;
     while !public_evicted || public_snapshot.is_none() {
@@ -1245,8 +1148,6 @@ async fn websocket_revokes_subscriptions_when_inheritance_or_private_grant_chang
             .iter()
             .all(|rel| rel["object_id"] != json!(public_parent.id))
     );
-
-    // Bob's child document and referencing blob subscriptions are both evicted.
     let mut evicted_docs = std::collections::HashSet::new();
     while evicted_docs.len() < 2 {
         if let ClientMessage::Text(text) = next_message(&mut bob_socket).await {
@@ -1263,9 +1164,6 @@ async fn websocket_revokes_subscriptions_when_inheritance_or_private_grant_chang
         evicted_docs,
         std::collections::HashSet::from([child_doc.id.to_string(), ref_blob.id.to_string()])
     );
-
-    // No-op `deleteRelation("inherit", ...)` on a non-private doc triggers no
-    // workspace-wide broadcast (`subject_reads` stays unchanged).
     let non_private = crate::services::documents::create_document_service(
         &server.state,
         &owner,

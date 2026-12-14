@@ -1,7 +1,4 @@
 import type { IconDefinition } from './types'
-
-// FR-MAP-028, FR-MAP-029 (DR-0104): curated 16x16 map pin icons and link
-// arrowhead icons matching the application's stroke icon vocabulary.
 export const mapIcons = {
   'pin-dot': {
     viewBox: '0 0 16 16',
@@ -34,7 +31,10 @@ export const mapIcons = {
     strokeLinejoin: 'round',
     shapes: [
       { type: 'path', d: 'M2.5 7.5 8 2.75l5.5 4.75' },
-      { type: 'path', d: 'M4 6.5v6.25a.75.75 0 0 0 .75.75h6.5a.75.75 0 0 0 .75-.75V6.5' },
+      {
+        type: 'path',
+        d: 'M4 6.5v6.25a.75.75 0 0 0 .75.75h6.5a.75.75 0 0 0 .75-.75V6.5',
+      },
       { type: 'path', d: 'M6.5 13.5V9.5h3v4' },
     ],
   },
@@ -72,7 +72,10 @@ export const mapIcons = {
     strokeLinecap: 'round',
     strokeLinejoin: 'round',
     shapes: [
-      { type: 'path', d: 'M3 6h7.5v4.25a3.25 3.25 0 0 1-3.25 3.25h-1A3.25 3.25 0 0 1 3 10.25V6Z' },
+      {
+        type: 'path',
+        d: 'M3 6h7.5v4.25a3.25 3.25 0 0 1-3.25 3.25h-1A3.25 3.25 0 0 1 3 10.25V6Z',
+      },
       { type: 'path', d: 'M10.5 7h1.25a1.75 1.75 0 0 1 0 3.5H10.5' },
       { type: 'path', d: 'M5.25 3.5V2.25M8.25 3.5V2.25' },
     ],
@@ -110,7 +113,10 @@ export const mapIcons = {
     strokeLinejoin: 'round',
     shapes: [
       { type: 'path', d: 'M3.25 6 4.25 2.75h7.5L12.75 6' },
-      { type: 'path', d: 'M2.5 6h11v1.25a1.5 1.5 0 0 1-3 0 1.5 1.5 0 0 1-3 0 1.5 1.5 0 0 1-3 0 1.5 1.5 0 0 1-2-1.25Z' },
+      {
+        type: 'path',
+        d: 'M2.5 6h11v1.25a1.5 1.5 0 0 1-3 0 1.5 1.5 0 0 1-3 0 1.5 1.5 0 0 1-3 0 1.5 1.5 0 0 1-2-1.25Z',
+      },
       { type: 'path', d: 'M4 8.75v4.5h8v-4.5' },
     ],
   },
@@ -136,7 +142,10 @@ export const mapIcons = {
     strokeLinecap: 'round',
     strokeLinejoin: 'round',
     shapes: [
-      { type: 'path', d: 'M8 2.25v11.5M8 5.25 2.5 8.5v1.5L8 8.25l5.5 1.75V8.5L8 5.25Z' },
+      {
+        type: 'path',
+        d: 'M8 2.25v11.5M8 5.25 2.5 8.5v1.5L8 8.25l5.5 1.75V8.5L8 5.25Z',
+      },
       { type: 'path', d: 'M6 12.75 8 11.75l2 1' },
     ],
   },
@@ -171,7 +180,10 @@ export const mapIcons = {
     strokeLinecap: 'round',
     strokeLinejoin: 'round',
     shapes: [
-      { type: 'path', d: 'M2.5 5.5h2l1-1.75h5l1 1.75h2a1 1 0 0 1 1 1v5.75a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V6.5a1 1 0 0 1 1-1Z' },
+      {
+        type: 'path',
+        d: 'M2.5 5.5h2l1-1.75h5l1 1.75h2a1 1 0 0 1 1 1v5.75a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V6.5a1 1 0 0 1 1-1Z',
+      },
       { type: 'circle', cx: 8, cy: 9, r: 2.1 },
     ],
   },
@@ -196,8 +208,14 @@ export const mapIcons = {
     strokeLinecap: 'round',
     strokeLinejoin: 'round',
     shapes: [
-      { type: 'path', d: 'M8 4.25A3.25 3.25 0 0 0 4.75 3H2.5v9.25h2.25A3.25 3.25 0 0 1 8 13.5' },
-      { type: 'path', d: 'M8 4.25A3.25 3.25 0 0 1 11.25 3h2.25v9.25h-2.25A3.25 3.25 0 0 0 8 13.5V4.25Z' },
+      {
+        type: 'path',
+        d: 'M8 4.25A3.25 3.25 0 0 0 4.75 3H2.5v9.25h2.25A3.25 3.25 0 0 1 8 13.5',
+      },
+      {
+        type: 'path',
+        d: 'M8 4.25A3.25 3.25 0 0 1 11.25 3h2.25v9.25h-2.25A3.25 3.25 0 0 0 8 13.5V4.25Z',
+      },
     ],
   },
   'pin-info': {
@@ -209,7 +227,14 @@ export const mapIcons = {
     strokeLinejoin: 'round',
     shapes: [
       { type: 'path', d: 'M8 7v5' },
-      { type: 'circle', cx: 8, cy: 4.25, r: 0.75, fill: 'currentColor', stroke: 'none' },
+      {
+        type: 'circle',
+        cx: 8,
+        cy: 4.25,
+        r: 0.75,
+        fill: 'currentColor',
+        stroke: 'none',
+      },
     ],
   },
   'pin-check': {
@@ -221,7 +246,6 @@ export const mapIcons = {
     strokeLinejoin: 'round',
     shapes: [{ type: 'path', d: 'm3.25 8.5 3 3 6.5-6.75' }],
   },
-  // Link arrowhead choices (FR-MAP-029).
   'map-link-none': {
     viewBox: '0 0 20 20',
     width: 18,
@@ -251,7 +275,6 @@ export const mapIcons = {
       { type: 'path', d: 'M7 6 3 10l4 4M13 6l4 4-4 4' },
     ],
   },
-  // Map display layers & compass controls (DR-0107, FR-MAP-038, FR-MAP-041).
   'map-layers': {
     viewBox: '0 0 16 16',
     width: 16,

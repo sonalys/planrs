@@ -1,8 +1,3 @@
-//! What can be written at a cursor: the names an expression may use, the
-//! fields of a record, the functions that take the value before a `.`, the
-//! members of the `time` package, and the fields an object literal may
-//! still have.
-
 use std::collections::BTreeMap;
 
 use super::catalog::{Form, Function, OLD_AT, USER, functions, returns_name, signature};
@@ -17,36 +12,18 @@ use super::tokens::{Chars, is_name_char};
 use crate::dsl::{Completion, CompletionKind, Env, Type};
 use crate::engine;
 use crate::plugins::{CatalogPlugin, PluginCatalog};
-
-/// The most completions offered at once.
 const MAX_COMPLETIONS: usize = 50;
-
-/// One thing that can be written, before it is placed.
 struct Offer {
     label: String,
     kind: CompletionKind,
     detail: String,
     info: String,
     insert: String,
-    /// Replaces from the preceding `.` (covering it) when `true`: used for
-    /// column-chip inserts (`.v_col_<id>`) so `import` lifts them into a
-    /// `<column/>` chip node (`FR-AUTO-228`).
     from_dot: bool,
-    /// What it gives, for sorting by the type expected.
     gives: Type,
 }
-
-/// How deeply templates may nest, one in another's `${…}`, for the
-/// completer to read them.
 const MAX_TEMPLATE_DEPTH: usize = 32;
-
-/// Whether `old(` is offered (FR-AUTO-113). Off until the expression
-/// field picks the value that follows it with `#` (DR-0070, package 3),
-/// which turns it on here.
 const OFFER_OLD_CALL: bool = false;
-
-/// What can be written at `cursor` (a UTF-16 offset) of `expression`, with
-/// the catalog set last ([`crate::plugins::catalog`]).
 #[must_use]
 pub fn complete(
     expression: &str,
@@ -62,10 +39,6 @@ pub fn complete(
         &crate::plugins::catalog(),
     )
 }
-
-/// [`complete`] with the plugins of `catalog` (FR-AUTO-130): their
-/// aliases, an alias's functions after its `.`, and a result's fields
-/// after a call's `.`.
 #[must_use]
 pub fn complete_with(
     expression: &str,
@@ -87,10 +60,6 @@ pub fn complete_with(
         0,
     )
 }
-
-/// [`complete_with`] with display labels (`v_col_<id>` -> column name), so
-/// dot-completion after `#Table.` (and row records) offers labelled columns
-/// without ever leaking raw column ids (`FR-AUTO-228`).
 pub(super) fn complete_with_labels(
     expression: &str,
     cursor: usize,
@@ -104,10 +73,6 @@ pub(super) fn complete_with_labels(
         expression, cursor, env, expected, catalog, changes, None, labels, 0,
     )
 }
-
-/// [`complete_with`] in `rule` (DR-0071, FR-AUTO-170): the change's
-/// functions offered only where they are in scope, each only for a value
-/// that has that part.
 pub(super) fn complete_rule_with_labels(
     expression: &str,
     cursor: usize,
@@ -139,9 +104,6 @@ pub(super) fn complete_rule_with_labels(
         0,
     )
 }
-
-/// [`complete_with`], inside `depth` templates, offering the change's
-/// functions `changes`.
 #[expect(
     clippy::too_many_arguments,
     reason = "recursive template completion passes context through unchanged"
@@ -161,11 +123,7 @@ fn complete_in(
     let end = chars.index(cursor);
     let before = chars.chars.get(..end).unwrap_or_default();
     match place(&Chars::new(&before.iter().collect::<String>())) {
-        // Nothing in text or a comment.
         Place::Text => return Vec::new(),
-        // FR-AUTO-119 (DR-0070): a template's `${…}` is code, completed as
-        // an expression of its own, with the parameters of the lambdas
-        // around the template.
         Place::Interpolation { template, code } => {
             if depth >= MAX_TEMPLATE_DEPTH {
                 return Vec::new();
@@ -210,7 +168,6 @@ fn complete_in(
         .iter()
         .collect();
     if fragment.starts_with(|c: char| c.is_ascii_digit()) {
-        // A number.
         return Vec::new();
     }
     let (from, to) = (chars.offset(start), chars.offset(end));
@@ -233,7 +190,6 @@ fn complete_in(
     if let Some(offers) = field_names(&chars.chars, start, expected) {
         return place(offers);
     }
-    // FR-AUTO-075: inside a lambda, its parameters are names too.
     let scoped = lambda_scope(before, env, catalog, rule);
     let env = &scoped;
     let offers = match dot {
@@ -257,12 +213,7 @@ fn complete_in(
     };
     place(offers)
 }
-
-/// Where a field's name is written in an object literal (after its `#{`
-/// or a `,`) of the expected object type: the type's fields the literal
-/// does not have yet. `None` when the cursor is not at such a place.
 fn field_names(chars: &[char], start: usize, expected: Option<&Type>) -> Option<Vec<Offer>> {
-    // The brackets open at the cursor, strings skipped.
     let mut open: Vec<usize> = Vec::new();
     let mut index = 0;
     while index < start {
@@ -298,9 +249,6 @@ fn field_names(chars: &[char], start: usize, expected: Option<&Type>) -> Option<
     if before != innermost + 1 && char_at(chars, before.checked_sub(1)?) != Some(',') {
         return None;
     }
-    // The type each literal must have, from the expression's down: the
-    // outermost literal is the whole expression, an inner one a field's
-    // value.
     let opening = chars.iter().position(|c| !c.is_whitespace())?;
     let mut ty = expected.filter(|_| open.first() == Some(&(opening + 1)));
     for brace in open.iter().skip(1) {
@@ -317,7 +265,6 @@ fn field_names(chars: &[char], start: usize, expected: Option<&Type>) -> Option<
     Some(
         fields
             .iter()
-            // A column is picked with `#` (DR-0070), never offered by its id.
             .filter(|(name, _)| !written.contains(*name) && column_chip(name).is_none())
             .map(|(name, ty)| Offer {
                 label: name.clone(),
@@ -337,8 +284,6 @@ fn field_names(chars: &[char], start: usize, expected: Option<&Type>) -> Option<
             .collect(),
     )
 }
-
-/// The key written before `name: #{` whose `#` is at `hash`.
 fn key_before(chars: &[char], hash: usize) -> Option<String> {
     let mut index = hash;
     while index > 0 && char_at(chars, index - 1).is_some_and(char::is_whitespace) {
@@ -365,8 +310,6 @@ fn key_before(chars: &[char], hash: usize) -> Option<String> {
     }
     (start < end).then(|| chars.get(start..end).unwrap_or_default().iter().collect())
 }
-
-/// The keys an object literal whose `{` is at `brace` already has.
 fn written_keys(chars: &[char], brace: usize) -> Vec<String> {
     let mut keys = Vec::new();
     let mut depth = 0_usize;
@@ -375,7 +318,6 @@ fn written_keys(chars: &[char], brace: usize) -> Vec<String> {
     while let Some(c) = char_at(chars, index) {
         match c {
             '"' | '\'' | '`' if depth == 0 => {
-                // A quoted key: its text.
                 index += 1;
                 while let Some(inner) = char_at(chars, index) {
                     if inner == c {
@@ -400,9 +342,6 @@ fn written_keys(chars: &[char], brace: usize) -> Vec<String> {
     }
     keys
 }
-
-/// The index of the `.` before `start` (spaces between), unless it is part
-/// of a range (`..`).
 fn dot_before(chars: &[char], start: usize) -> Option<usize> {
     let mut index = start;
     while index > 0 && char_at(chars, index - 1).is_some_and(char::is_whitespace) {
@@ -412,13 +351,8 @@ fn dot_before(chars: &[char], start: usize) -> Option<usize> {
     let range = dot > 0 && char_at(chars, dot - 1) == Some('.');
     (char_at(chars, dot) == Some('.') && !range).then_some(dot)
 }
-
-/// `env` with the parameters of every lambda the end of `before` is inside
-/// (DR-0065): one given to `.filter(`, `.map(`, … whose `|params|` is
-/// written, each typed from the list it is given to, outer ones first.
 fn lambda_scope(before: &[char], env: &Env, catalog: &PluginCatalog, rule: Option<&Rule>) -> Env {
     let mut scope = env.clone();
-    // The brackets still open, strings skipped.
     let mut open: Vec<usize> = Vec::new();
     let mut index = 0;
     while let Some(c) = char_at(before, index) {
@@ -447,7 +381,6 @@ fn lambda_scope(before: &[char], env: &Env, catalog: &PluginCatalog, rule: Optio
         if char_at(before, paren) != Some('(') {
             continue;
         }
-        // `receiver.name(`, a list function.
         let mut name_start = paren;
         while name_start > 0 && char_at(before, name_start - 1).is_some_and(is_name_char) {
             name_start -= 1;
@@ -471,8 +404,6 @@ fn lambda_scope(before: &[char], env: &Env, catalog: &PluginCatalog, rule: Optio
             .unwrap_or_default()
             .iter()
             .collect();
-        // The argument the end is in: after the last comma at this depth,
-        // past a lambda's `|a, b|`.
         let mut depth = 0usize;
         let mut argument = paren + 1;
         let mut at = paren + 1;
@@ -530,8 +461,6 @@ fn lambda_scope(before: &[char], env: &Env, catalog: &PluginCatalog, rule: Optio
     }
     scope
 }
-
-/// For each closing bracket or quote, the index of the one it closes.
 fn openings(chars: &[char]) -> Vec<Option<usize>> {
     let mut opening = vec![None; chars.len()];
     let mut open = Vec::new();
@@ -566,10 +495,6 @@ fn openings(chars: &[char]) -> Vec<Option<usize>> {
     }
     opening
 }
-
-/// Where the receiver of the `.` at `dot` starts: the longest postfix chain
-/// ending there (names, `.field`, `.call(...)`, literals, a bracketed
-/// expression, indexing).
 fn receiver_start(chars: &[char], dot: usize) -> usize {
     let opening = openings(chars);
     let opening_of = |index: usize| opening.get(index).copied().flatten();
@@ -595,7 +520,6 @@ fn receiver_start(chars: &[char], dot: usize) -> usize {
             }
             _ => return end,
         };
-        // A call's name, or what is indexed, belongs to the chain.
         if matches!(char_at(chars, last), Some(')' | ']'))
             && start > 0
             && char_at(chars, start - 1).is_some_and(|c| is_name_char(c) || matches!(c, ')' | ']'))
@@ -615,11 +539,6 @@ fn receiver_start(chars: &[char], dot: usize) -> usize {
         }
     }
 }
-
-/// After a `.`: a record's fields (each with its doc in `docs`, a plugin's
-/// result's), a table list's labelled columns for column projection
-/// (`FR-AUTO-228`), then every function whose first parameter takes the
-/// receiver.
 fn members(
     receiver: &Typed,
     docs: &BTreeMap<String, String>,
@@ -633,9 +552,6 @@ fn members(
         Type::Record { fields } => {
             for (name, ty) in fields {
                 if column_chip(name).is_some() {
-                    // Offer columns only by display label (never raw id),
-                    // replacing from `.` with `.v_col_<id>` so `import` lifts
-                    // it into a `<column/>` chip (`FR-AUTO-228`).
                     if let Some(display) = labels.get(name).filter(|label| !label.is_empty()) {
                         offers.push(Offer {
                             label: display.clone(),
@@ -687,8 +603,6 @@ fn members(
         }
         _ => {}
     }
-    // FR-AUTO-107, FR-AUTO-113: a user and an old value are written by
-    // themselves, never as a method.
     for function in
         calls().filter(|function| function.id != USER && !CHANGES.contains(&function.id))
     {
@@ -722,8 +636,6 @@ fn members(
     }
     offers
 }
-
-/// After `time.`: the package's units, then its functions.
 fn package_members() -> Vec<Offer> {
     time_members()
         .map(|function| {
@@ -752,13 +664,6 @@ fn package_members() -> Vec<Offer> {
         })
         .collect()
 }
-
-/// Where a name may be written: the automation's values, the names every
-/// expression has, `true`, `false`, `if`, `time`, then every function;
-/// `user(` first where `expected` is a user. The change's functions are
-/// offered only as `old(`, `added(`, `removed(`, and `edited(`, and only
-/// those of `changes` (FR-AUTO-113, FR-AUTO-170): the field picks the
-/// value with `#` (DR-0070, package 3); `old.<name>` is still read.
 fn names(
     env: &Env,
     expected: Option<&Type>,
@@ -772,8 +677,6 @@ fn names(
             builtin(name).is_none()
                 && name.as_str() != TIME
                 && name.as_str() != engine::OLD
-                // A chip is picked with `#` and shown by its value's name
-                // (DR-0070), never offered by its ids.
                 && value_chip(name).is_none()
         })
         .map(|(name, ty)| Offer {
@@ -849,9 +752,6 @@ fn names(
         from_dot: false,
         gives: Type::Any,
     });
-    // FR-AUTO-130 (DR-0073, DR-0095): each installed plugin by display name,
-    // inserting its generated UUID chip `v_plugin_<uuid>` which the document
-    // field lifts into `<plugin id="<uuid>"/>`.
     for plugin in &catalog.plugins {
         let members_summary: Vec<&str> = plugin
             .functions
@@ -877,8 +777,6 @@ fn names(
             gives: Type::Any,
         });
     }
-    // FR-AUTO-113 (DR-0070): `old(` is offered, which the field follows
-    // with the values to pick; a value itself is written by typing `#`.
     for function in
         calls().filter(|function| !CHANGES.contains(&function.id) || changes.contains(&function.id))
     {
@@ -898,8 +796,6 @@ fn names(
             from_dot: false,
             gives: result(function, &args),
         };
-        // FR-AUTO-107: where a user is expected, `user(` comes first; the
-        // ranking keeps the order of offers it ranks alike.
         if function.id == USER && expected == Some(&Type::User) {
             offers.insert(0, offer);
         } else {
@@ -908,16 +804,10 @@ fn names(
     }
     offers
 }
-
-/// The plugin `receiver` names, when it is a plugin UUID chip (`v_plugin_<uuid>`)
-/// present in `catalog` (`DR-0095`).
 fn plugin_receiver<'a>(receiver: &str, catalog: &'a PluginCatalog) -> Option<&'a CatalogPlugin> {
     let installation_id = super::scan::plugin_chip(receiver)?;
     catalog.plugin(&installation_id)
 }
-
-/// After `alias.`: the plugin's functions, each with its types and what
-/// it does (FR-AUTO-130).
 fn plugin_members(plugin: &CatalogPlugin) -> Vec<Offer> {
     plugin
         .functions
@@ -953,9 +843,6 @@ fn plugin_members(plugin: &CatalogPlugin) -> Vec<Offer> {
         })
         .collect()
 }
-
-/// A type in a line, an object with its first fields (FR-AUTO-100):
-/// `{ high: number, low: number }`, `[]{ high: number, … }`, `place`.
 fn brief(ty: &Type) -> String {
     const SHOWN: usize = 3;
     match ty {
@@ -974,10 +861,6 @@ fn brief(ty: &Type) -> String {
         other => other.label(),
     }
 }
-
-/// The docs of the fields of what `receiver` gives, by field, when it is a
-/// plugin's call, a plugin trigger payload (`trigger`), or a nested field of
-/// one (DR-0072, DR-0093).
 fn field_docs(
     receiver: &str,
     catalog: &PluginCatalog,
@@ -1064,10 +947,6 @@ fn calls() -> impl Iterator<Item = &'static Function> {
         .iter()
         .filter(|function| function.form == Form::Call)
 }
-
-/// The offers `fragment` matches, those it starts first (case aside), then
-/// those holding it; within each, those that give the `expected` type
-/// first; at most [`MAX_COMPLETIONS`].
 fn ranked(offers: Vec<Offer>, fragment: &str, expected: Option<&Type>) -> Vec<Offer> {
     let fragment = fragment.to_lowercase();
     let mut ranked: Vec<(bool, bool, Offer)> = offers
@@ -1150,9 +1029,6 @@ mod tests {
             .find(|completion| completion.label == label)
             .unwrap_or_else(|| panic!("no {label} in {:?}", labels(completions)))
     }
-
-    // FR-AUTO-075 (DR-0065): inside a lambda, its parameter is a name, and
-    // after it, its item's fields; nested lambdas see the outer ones.
     #[test]
     fn inside_a_lambda_its_parameters_and_their_fields() {
         let offered = at_end("tasks.filter(|t| t.", None);
@@ -1165,7 +1041,6 @@ mod tests {
         assert_eq!(labels(&offered)[..2], ["checked", "label"]);
         let offered = at_end("tasks.any(|t| tags.any(|tag| tag.", None);
         assert!(labels(&offered).contains(&"contains"));
-        // Once the lambda is closed, its parameter is gone.
         let offered = at_end("tasks.filter(|t| t.checked).count() + ", None);
         assert!(!labels(&offered).contains(&"t"));
     }
@@ -1182,7 +1057,6 @@ mod tests {
                 "is_set",
                 "text",
                 "to_string",
-                // FR-AUTO-189, FR-AUTO-190: any value is a condition.
                 "choose",
                 "truthy"
             ]
@@ -1310,18 +1184,13 @@ mod tests {
         let offered = at_end("tags.", None);
         assert_eq!(find(&offered, "has").detail, "text → a boolean");
         assert_eq!(find(&offered, "first").detail, "→ text");
-        // FR-AUTO-108: a list's `contains` is `has`.
         assert_eq!(find(&offered, "contains").detail, "text → a boolean");
         assert!(labels(&at_end("(progress + 1).", None)).contains(&"round"));
         assert!(labels(&at_end("trigger.kind.", None)).contains(&"contains"));
-        // What the checker does not read may be anything.
         let anything = at_end("tags[0].", None);
         assert!(labels(&anything).contains(&"count"));
         assert!(labels(&anything).contains(&"contains"));
     }
-
-    // FR-AUTO-100: a completion names a list's type as `[]` and its
-    // item's: a list's own, and what a list function takes and gives.
     #[test]
     fn a_lists_type_reads_brackets_and_its_item() {
         let all = at_end("", None);
@@ -1341,10 +1210,6 @@ mod tests {
             "([]anything) → a whole number"
         );
     }
-
-    // FR-AUTO-101: after a list, the aggregates that read its items, with
-    // the type they give; by a lambda, what the lambda may give; inside the
-    // lambda, its item and its fields.
     #[test]
     fn list_aggregates_are_offered_with_their_types() {
         let offered = at_end("[1, 2].", None);
@@ -1375,9 +1240,6 @@ mod tests {
             ["checked", "label"]
         );
     }
-
-    // FR-AUTO-103: median and percentile after a list, p first in the
-    // detail; inside a percentile's lambda, its item and fields.
     #[test]
     fn medians_and_percentiles_are_offered_with_their_types() {
         let offered = at_end("[1, 2].", None);
@@ -1399,9 +1261,6 @@ mod tests {
             ["checked", "label"]
         );
     }
-
-    // FR-AUTO-104: after a number, the number helpers with their types;
-    // after text, none.
     #[test]
     fn number_helpers_are_offered_after_a_number() {
         let offered = at_end("(progress + 1).", None);
@@ -1420,9 +1279,6 @@ mod tests {
             assert!(!text.iter().any(|offer| offer.label == label), "{label}");
         }
     }
-
-    // FR-AUTO-105: after a list, the functions that shape it, giving its
-    // own type; inside sort_by's lambda, its item and fields.
     #[test]
     fn list_shaping_is_offered_after_a_list() {
         let offered = at_end("tags.", None);
@@ -1443,9 +1299,6 @@ mod tests {
                 .any(|offer| offer.label == "sort")
         );
     }
-
-    // FR-AUTO-139–FR-AUTO-141: after a list, append with its item's type,
-    // append_all with its own, and join only after a list of text.
     #[test]
     fn appending_and_joining_are_offered_after_a_list() {
         let offered = at_end("tags.", None);
@@ -1498,9 +1351,7 @@ mod tests {
         let contains = find(&all, "contains");
         assert_eq!(contains.insert, "contains(");
         assert_eq!(contains.detail, "(text, text) → a boolean");
-        // Members of `time` are reached through it, not at the top.
         assert!(!labels(&all).iter().any(|label| label.starts_with("time.")));
-        // An empty fragment: the cursor is where the completion goes.
         assert!(
             all.iter()
                 .all(|completion| (completion.from, completion.to) == (0, 0))
@@ -1512,9 +1363,6 @@ mod tests {
                 .all(|completion| (completion.from, completion.to) == (4, 4))
         );
     }
-
-    // FR-AUTO-107: where a user is expected, `user(` comes first; it is
-    // never offered after a `.`. FR-AUTO-108: a list offers `contains`.
     #[test]
     fn a_user_is_offered_by_their_id_first_where_one_is_expected() {
         let offered = at_end("", Some(&Type::User));
@@ -1524,7 +1372,6 @@ mod tests {
         assert_eq!(offered[0].detail, "(text) → a user");
         let offered = at_end("us", Some(&Type::User));
         assert_eq!(offered[0].label, "user");
-        // Elsewhere it waits its turn among the functions.
         let anywhere = at_end("", None);
         let position = anywhere
             .iter()
@@ -1544,10 +1391,6 @@ mod tests {
             assert!(contains.detail.ends_with("→ a boolean"), "{receiver}");
         }
     }
-
-    // FR-AUTO-113 (DR-0070): `old` is offered only as `old(`, once the
-    // field picks what follows it (`OFFER_OLD_CALL`); `value(` never, and
-    // neither after a `.`; `old.<name>` is still read.
     #[test]
     fn old_is_offered_and_value_never() {
         let mut env = env();
@@ -1571,10 +1414,8 @@ mod tests {
         for offers in [&on, &off] {
             assert!(!offers.iter().any(|offer| offer.label == "value"));
         }
-        // What the field is offered now.
         let offered = complete("ol", 2, &env, None);
         assert_eq!(labels(&offered).contains(&"old"), OFFER_OLD_CALL);
-        // Off until package 3 of DR-0070 turns it on.
         const { assert!(!OFFER_OLD_CALL) };
         assert!(!labels(&complete("val", 3, &env, None)).contains(&"value"));
         for receiver in ["status.", "tags.", "\"a\"."] {
@@ -1583,13 +1424,8 @@ mod tests {
                 assert!(!labels(&offered).contains(&label), "{receiver} {label}");
             }
         }
-        // `old.<name>` of a stored automation.
         assert_eq!(labels(&complete("old.", 4, &env, None))[0], "status");
     }
-
-    // FR-AUTO-112 (DR-0070): after a chip, what its type takes, the
-    // documents giving its type; a row's columns are chips too, offered by
-    // their ids after a `.`.
     #[test]
     fn after_a_chip_its_type() {
         let doc = "v_0190a000_0000_7000_8000_00000000d0c1";
@@ -1638,8 +1474,6 @@ mod tests {
         let starts = find(&offered, "starts_with");
         let end = typing.encode_utf16().count();
         assert_eq!((starts.from, starts.to), (end - 2, end));
-        // A row's column is picked with `#` (package 3), never offered by
-        // its id, after a `.` or as an object's key.
         let offered = at(&format!("{rows}.map(|r| r."));
         assert!(
             !labels(&offered).contains(&column),
@@ -1655,7 +1489,6 @@ mod tests {
         let literal = "#{ ";
         let keys = complete(literal, literal.len(), &keyed, Some(&row));
         assert!(!labels(&keys).contains(&column), "{:?}", labels(&keys));
-        // A chip is picked with `#`, never offered by its ids.
         assert!(
             !labels(&at("v_"))
                 .iter()
@@ -1670,7 +1503,6 @@ mod tests {
         assert_eq!(at_end("x(\"a\") + \"b", None), []);
         assert!(!at_end("status == \"a\" && ta", None).is_empty());
         assert_eq!(at_end("12", None), []);
-        // Nor in a template's text, a character, or a comment.
         assert_eq!(at_end("`done st", None), []);
         assert_eq!(at_end("`${status}` + `a", None), []);
         assert_eq!(at_end("`\\${st", None), []);
@@ -1679,10 +1511,6 @@ mod tests {
         assert_eq!(at_end("status /* st", None), []);
         assert!(!at_end("/* a */ st", None).is_empty());
     }
-
-    // FR-AUTO-119 (DR-0070): a template's `${…}` is code: names, fields
-    // after a `.`, and the parameters of the lambdas around it, each placed
-    // where it is written in the whole expression.
     #[test]
     fn inside_an_interpolation_code_is_completed() {
         let expression = "`😀 ${st";
@@ -1690,12 +1518,10 @@ mod tests {
         let status = find(&offered, "status");
         assert_eq!((status.from, status.to), (6, 8));
         assert_eq!(status.insert, "status");
-        // After a `.`, the receiver's fields and functions.
         let offered = at_end("`a ${b} ${task.", None);
         assert_eq!(labels(&offered)[..2], ["checked", "label"]);
         let checked = find(&offered, "checked");
         assert_eq!((checked.from, checked.to), (15, 15));
-        // A lambda's parameter, around the template and inside it.
         let offered = at_end("tasks.map(|t| `${t.", None);
         assert_eq!(labels(&offered)[..2], ["checked", "label"]);
         let offered = at_end(
@@ -1705,16 +1531,13 @@ mod tests {
         assert!(!labels(&offered).contains(&"t"), "{:?}", labels(&offered));
         let offered = at_end("tags.map(|g| `${ tasks.filter(|t| g", None);
         assert_eq!(find(&offered, "g").detail, "text");
-        // A template inside a template's `${…}`.
         let offered = at_end("`${ `${ta", None);
         let tags = find(&offered, "tags");
         assert_eq!((tags.from, tags.to), (7, 9));
-        // In the middle of an expression, up to the cursor.
         let expression = "`${prog} done`";
         let offered = complete(expression, 7, &env(), None);
         let progress = find(&offered, "progress");
         assert_eq!((progress.from, progress.to), (3, 7));
-        // Too deep.
         let deep = format!("{}st", "`${".repeat(40));
         assert_eq!(at_end(&deep, None), []);
     }
@@ -1770,7 +1593,6 @@ mod tests {
             fields: BTreeMap::from([("due date".to_owned(), Type::Time)]),
         };
         assert_eq!(at_end("#{ ", Some(&spaced))[0].insert, "\"due date\": ");
-        // No object type, or not where a field's name goes: no fields.
         assert_eq!(at_end("#{ ", None), []);
         assert!(labels(&at_end("#{ checked: ", Some(&task))).contains(&"true"));
     }
@@ -1803,8 +1625,6 @@ mod plugin_tests {
             &fixture(),
         )
     }
-
-    // FR-AUTO-130, FR-AUTO-282
     #[test]
     fn plugins_are_offered_by_display_name_then_their_functions_then_their_results_fields() {
         let weather_chip = plugin_name(WEATHER_ID);

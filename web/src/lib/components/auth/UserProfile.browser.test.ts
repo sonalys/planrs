@@ -11,14 +11,6 @@ import type {
   UserMentionEntry,
 } from '@/lib/models/types'
 
-/*
- * Requirements: FR-PROFILE-001, FR-PROFILE-005, FR-PROFILE-007.
- * Verifies desktop two-column spacing keeps right-column panels (`Created`,
- * `Tagged in`, `Commented on`) tightly spaced regardless of `Recent activity`
- * height (`css-layout`), and `.profile-entry:focus-visible` renders a visible
- * keyboard focus ring (`accessibility`).
- */
-
 const alice = userId('0190a000-0000-7000-8000-00000000a001')
 
 function summary(suffix: string, title: string): DocumentSummary {
@@ -32,13 +24,15 @@ function summary(suffix: string, title: string): DocumentSummary {
 }
 
 describe('UserProfile layout and keyboard focus in a real browser', () => {
-  // FR-PROFILE-001, FR-PROFILE-005, FR-PROFILE-007
   it('keeps right-column panel gaps locked at 28px when Recent activity is tall and shows a focus-visible ring', async () => {
     await page.viewport(1280, 900)
     const activityItems: UserActivityEntry[] = Array.from(
       { length: 12 },
       (_, index) => ({
-        document: summary(String(index + 10).padStart(2, '0'), `Edited page ${index + 1}`),
+        document: summary(
+          String(index + 10).padStart(2, '0'),
+          `Edited page ${index + 1}`,
+        ),
         last_activity_at: '2026-12-12T09:00:00Z',
         activity_count: index + 1,
       }),
@@ -82,10 +76,6 @@ describe('UserProfile layout and keyboard focus in a real browser', () => {
     const createdRect = created.getBoundingClientRect()
     const taggedRect = tagged.getBoundingClientRect()
     const commentedRect = commented.getBoundingClientRect()
-
-    // Right column stays beside Recent activity (two-column desktop layout)
-    // and keeps ~28px gaps rather than stretching to match Recent activity's
-    // height across grid rows.
     const activityRect = screen
       .getByRole('region', { name: 'Recent activity' })
       .getBoundingClientRect()
@@ -94,9 +84,6 @@ describe('UserProfile layout and keyboard focus in a real browser', () => {
     expect(taggedRect.top - createdRect.bottom).toBeLessThanOrEqual(34)
     expect(commentedRect.top - taggedRect.bottom).toBeGreaterThanOrEqual(24)
     expect(commentedRect.top - taggedRect.bottom).toBeLessThanOrEqual(34)
-
-    // Keyboard navigation into the Commented on entry triggers :focus-visible
-    // with a visible outline ring (accessibility).
     await userEvent.tab()
     let guard = 0
     while (document.activeElement !== entry && guard < 25) {

@@ -110,7 +110,6 @@ export function resolveWiredTransformPort(
   }
 }
 
-/** Finds table columns or checklist fields available on a list source ref. */
 export function fieldsOfTransformSource(
   source: ValueRef | null,
   graph: FlowGraph,
@@ -118,7 +117,6 @@ export function fieldsOfTransformSource(
   catalog: PluginCatalog | null,
 ): SourceFieldOption[] {
   if (!source) return []
-  // Unwrap filter_rows and loop_item (Map List item) to find underlying table/checklist block.
   let rootRef: ValueRef | null = source
   const seen = new Set<string>()
   while (rootRef) {
@@ -135,7 +133,8 @@ export function fieldsOfTransformSource(
         rootRef = listSlot.kind === 'ref' ? listSlot.ref : null
       } else {
         rootRef =
-          upstream?.kind === 'transform' && upstream.config.kind === 'filter_rows'
+          upstream?.kind === 'transform' &&
+          upstream.config.kind === 'filter_rows'
             ? effectiveTransformSource(graph, upstream)
             : null
       }

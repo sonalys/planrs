@@ -5,9 +5,6 @@ use std::{
 };
 
 use crate::model::{DirectTypeRef, Model, RelationDefinition, Rewrite};
-
-/// Borrowed lookup key for `(type_name, relation)` maps so lookups avoid
-/// allocating two `String`s per frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct TypeRelationKey {
     pub(super) type_name: String,
@@ -148,11 +145,6 @@ impl Analysis {
         let recursive: Vec<bool> = (0..nodes.len())
             .map(|start| reaches_self(start, &edges))
             .collect();
-
-        // Effective features propagate through computed relations. A relation
-        // is safe to resolve with a flat tuple lookup only when neither it nor
-        // any computed relation it reads has usersets, TTU, exclusions, or
-        // intersections.
         let mut compatible: Vec<bool> = nodes
             .iter()
             .map(|(type_name, relation)| {
@@ -199,10 +191,6 @@ impl Analysis {
                 break;
             }
         }
-
-        // Precompute which concrete subject types each (type, relation) may
-        // yield, recursing through direct userset types (`group#member`),
-        // computed relations, and TTU links via least-fixpoint iteration.
         let mut yielded: Vec<HashSet<String>> = vec![HashSet::new(); nodes.len()];
         loop {
             let mut changed = false;
@@ -227,9 +215,6 @@ impl Analysis {
                 break;
             }
         }
-
-        // Precompute reachable `(type, relation)` pairs for every relation
-        // (used to prune unreachable userset filters in `list_subjects`).
         let mut reachable_relations = HashMap::with_capacity(nodes.len());
         for (start, (type_name, relation_name)) in nodes.iter().enumerate() {
             let mut reachable = HashSet::new();

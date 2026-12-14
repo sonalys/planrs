@@ -1,7 +1,3 @@
-//! The plugin service (`plugins.spec.md`) with the in-memory store, a fake
-//! transport serving a signed index of the test plugin, and the example
-//! index read from disk. No test reaches the network.
-
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly")]
 
 use std::collections::HashMap;
@@ -19,32 +15,23 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::adapters::memory::plugins::InMemoryPluginRepository;
-
-/// The test plugin, packed (`make plugins`).
 pub(crate) const FIXTURE: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/plugins/fixture/dist/fixture.wasm"
 ));
-/// The deterministic background test plugin, packed (`make plugins`).
 pub(crate) const FIXTURE_BACKGROUND: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/plugins/fixture-background/dist/fixture-background.wasm"
 ));
-/// The example healthcheck monitor plugin, packed (`make plugins`).
 const HEALTHCHECK: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/plugins/index/healthcheck-0.1.0.wasm"
 ));
 pub(crate) const INDEX_URL: &str = "https://plugins.test/index.json";
 const FIXTURE_URL: &str = "https://plugins.test/fixture.wasm";
-/// The example developer secret key committed for tests (`plugins/index/dev-signing-key.txt`).
 pub(crate) const DEV_SIGNING_KEY: &str = "2qKWUbcrZ53+bsxmVuIj9x22K30JwjAqzJibR9UC588=";
-/// The public key of the example developer (`plugins/index/README.md`).
 pub(crate) const EXAMPLE_KEY: &str = "Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk=";
 pub(crate) const SECRET: &str = "s3cret-token-value";
-
-/// Serves files by URL, or by the start of their URL; anything else is a
-/// 404. Keeps every URL asked for.
 #[derive(Default)]
 pub(crate) struct FakeTransport {
     files: Mutex<HashMap<String, Vec<u8>>>,
@@ -59,8 +46,6 @@ impl FakeTransport {
             .unwrap()
             .insert(url.to_owned(), bytes.into());
     }
-
-    /// Answers every URL starting with `prefix` with `bytes`.
     pub(crate) fn put_prefix(&self, prefix: &str, bytes: impl Into<Vec<u8>>) {
         self.prefixes
             .lock()
@@ -109,13 +94,9 @@ impl Transport for FakeTransport {
         })
     }
 }
-
-/// An index of the test plugin whose file has `sha256` and developer signature.
 pub(crate) fn index_bytes(sha256: &str) -> Vec<u8> {
     fixture_index(sha256).to_json()
 }
-
-/// [`index_bytes`], before it is written.
 fn fixture_index(sha256: &str) -> Index {
     let signature = sign_artifact(FIXTURE, DEV_SIGNING_KEY).unwrap();
     Index {
@@ -143,16 +124,12 @@ fn fixture_index(sha256: &str) -> Index {
         }],
     }
 }
-
-/// Strips the trailing `planrs-plugin` custom section from [`FIXTURE`] and
-/// repacks it with a modified TOML manifest for upgrade tests.
 fn repack_fixture(manifest_toml: &str) -> Vec<u8> {
     let marker = b"\x0dplanrs-plugin";
     let pos = FIXTURE
         .windows(marker.len())
         .rposition(|window| window == marker)
         .expect("fixture has a planrs-plugin custom section");
-    // Walk back over the custom section id (0x00) and LEB128 section length.
     let mut start = pos - 1;
     while start > 0 && FIXTURE[start] != 0x00 {
         start -= 1;
@@ -170,8 +147,6 @@ struct World {
 }
 
 impl World {
-    /// A server with a format-v2 index of the developer-signed test plugin at
-    /// [`INDEX_URL`].
     fn new(with_secret_key: bool, file_indexes: bool) -> Self {
         let transport = Arc::new(FakeTransport::default());
         let index = index_bytes(&sha256_hex(FIXTURE));
@@ -187,15 +162,11 @@ impl World {
             secret_key,
         }
     }
-
-    /// Serves at [`INDEX_URL`] the test plugin's index as `change` makes it.
     fn serve_index(&self, change: impl FnOnce(&mut Index)) {
         let mut index = fixture_index(&sha256_hex(FIXTURE));
         change(&mut index);
         self.transport.put(INDEX_URL, index.to_json());
     }
-
-    /// Another server on the same store, as after a restart.
     fn server(
         repository: &Arc<InMemoryPluginRepository>,
         transport: &Arc<FakeTransport>,
@@ -232,8 +203,6 @@ impl World {
             .await
             .unwrap()
     }
-
-    /// Installs the test plugin with display `name`, with `extra` fields.
     async fn install(
         &self,
         index: &IndexView,
@@ -282,8 +251,6 @@ fn fields(error: PluginError) -> Vec<String> {
 fn none() -> CallContext {
     CallContext::default()
 }
-
-// FR-PLUGIN-002
 #[tokio::test]
 async fn an_index_is_added_by_url_only_when_it_is_valid_format_v2() {
     let world = World::new(true, false);
@@ -295,8 +262,6 @@ async fn an_index_is_added_by_url_only_when_it_is_valid_format_v2() {
             None,
         )
     };
-
-    // Invalid URL and legacy format 1 are refused.
     assert_eq!(fields(add("not a url").await.unwrap_err()), ["url"]);
     world.transport.put(
         "https://plugins.test/v1.json",
@@ -305,8 +270,6 @@ async fn an_index_is_added_by_url_only_when_it_is_valid_format_v2() {
     let legacy_err = problems(add("https://plugins.test/v1.json").await.unwrap_err());
     assert_eq!(legacy_err[0].field, "url");
     assert!(legacy_err[0].message.contains("format 1"), "{legacy_err:?}");
-
-    // Broken JSON is refused.
     world
         .transport
         .put("https://plugins.test/broken.json", b"{".to_vec());
@@ -318,11 +281,8 @@ async fn an_index_is_added_by_url_only_when_it_is_valid_format_v2() {
     let added = add(INDEX_URL).await.unwrap();
     assert_eq!(added.name, "Test plugins");
     assert_eq!(world.plugins.indexes().await.unwrap(), [added]);
-    // Duplicate URL is refused.
     assert_eq!(fields(add(INDEX_URL).await.unwrap_err()), ["url"]);
 }
-
-// FR-PLUGIN-003, FR-PLUGIN-010, FR-PLUGIN-080, FR-PLUGIN-081
 #[tokio::test]
 async fn a_file_index_is_read_only_when_allowed() {
     let url = format!(
@@ -361,8 +321,6 @@ async fn a_file_index_is_read_only_when_allowed() {
     assert!(!inspected.functions.is_empty());
     assert!(on.transport.asked().is_empty(), "nothing was downloaded");
 }
-
-// FR-PLUGIN-004, FR-PLUGIN-005
 #[tokio::test]
 async fn the_store_lists_each_plugin_and_its_installations() {
     let world = World::new(true, false);
@@ -392,8 +350,6 @@ async fn the_store_lists_each_plugin_and_its_installations() {
     let kept = world.plugins.installations().await.unwrap().installations;
     assert_eq!(kept.len(), 1, "removing an index keeps its installations");
 }
-
-// FR-PLUGIN-010, FR-PLUGIN-011, FR-PLUGIN-012
 #[tokio::test]
 async fn inspecting_types_the_functions_and_refuses_a_changed_file() {
     let world = World::new(true, false);
@@ -417,8 +373,6 @@ async fn inspecting_types_the_functions_and_refuses_a_changed_file() {
         "{names:?}"
     );
     assert_eq!(world.repository.artifact_count(), 1, "kept on the server");
-
-    // Another file at the URL the index names.
     let other = World::new(true, false);
     let index = other.add_index().await;
     let mut changed = FIXTURE.to_vec();
@@ -443,8 +397,6 @@ async fn inspecting_types_the_functions_and_refuses_a_changed_file() {
         .unwrap_err();
     assert_eq!(fields(error), ["plugin"]);
 }
-
-// FR-PLUGIN-011, FR-PLUGIN-013
 #[tokio::test]
 async fn a_file_that_is_not_the_one_its_index_entry_names_is_refused() {
     struct Case {
@@ -469,7 +421,6 @@ async fn a_file_that_is_not_the_one_its_index_entry_names_is_refused() {
             field: "plugin",
             mentions: "host",
         },
-        // Another plugin's file, or another version's.
         Case {
             change: |index| index.plugins[0].id = "planrs-test.other".to_owned(),
             plugin_id: "planrs-test.other",
@@ -518,14 +469,10 @@ async fn a_file_that_is_not_the_one_its_index_entry_names_is_refused() {
             .unwrap_err();
         assert_eq!(fields(error), [case.field]);
     }
-
-    // The same index as the test plugin's file says installs.
     let world = World::new(true, false);
     world.serve_index(|_| {});
     world.installed("fixture").await;
 }
-
-// FR-PLUGIN-002
 #[tokio::test]
 async fn an_index_url_with_a_query_is_fetched_directly() {
     let world = World::new(true, false);
@@ -540,13 +487,10 @@ async fn an_index_url_with_a_query_is_fetched_directly() {
     assert_eq!(added.name, "Test plugins");
     assert_eq!(world.transport.asked(), [url]);
 }
-
-// FR-PLUGIN-015, FR-PLUGIN-016, FR-PLUGIN-101, FR-PLUGIN-102
 #[tokio::test]
 async fn installing_checks_the_display_name_settings_and_grants_and_renaming_preserves_revision() {
     let world = World::new(true, false);
     let index = world.add_index().await;
-    // Omitting `name` defaults to the manifest's plugin name (FR-PLUGIN-101).
     let defaulted = world
         .plugins
         .install(
@@ -563,9 +507,6 @@ async fn installing_checks_the_display_name_settings_and_grants_and_renaming_pre
     assert_eq!(defaulted.name, "Fixture");
     assert_eq!(defaulted.plugin_name, "Fixture");
     assert_eq!(defaulted.limits.memory_mib, 16, "the manifest's request");
-
-    // Multiple installations may share human-readable names, spaces, punctuation,
-    // or words that used to be reserved aliases (FR-PLUGIN-101).
     let second = world
         .install(&index, "  Office Weather (EU)  ", json!({}))
         .await
@@ -575,15 +516,10 @@ async fn installing_checks_the_display_name_settings_and_grants_and_renaming_pre
     let duplicate_name = world.install(&index, "Fixture", json!({})).await.unwrap();
     assert_eq!(duplicate_name.name, "Fixture");
     assert_ne!(duplicate_name.id, defaulted.id);
-
-    // Invalid display names are rejected on `name` (empty, > 80 chars, control chars).
     for bad in ["", "   ", &"x".repeat(81), "bad\nname"] {
         let error = world.install(&index, bad, json!({})).await.unwrap_err();
         assert_eq!(fields(error), ["name"], "{bad:?}");
     }
-
-    // Renaming updates display name, refreshes catalog, writes host log, and
-    // keeps `id` and `revision` unchanged (FR-PLUGIN-102).
     let renamed = world
         .plugins
         .update(
@@ -611,7 +547,6 @@ async fn installing_checks_the_display_name_settings_and_grants_and_renaming_pre
         }),
         "{log:?}"
     );
-    // Reject invalid rename without mutating.
     let bad_rename = world
         .plugins
         .update(
@@ -670,8 +605,6 @@ async fn installing_checks_the_display_name_settings_and_grants_and_renaming_pre
         capped.limits.request_timeout_ms,
         Limits::MAX.request_timeout_ms
     );
-
-    // FR-PLUGIN-103: API install and PATCH update enforce `Limits::MIN` floors and persist `request_timeout_ms`.
     let floored = world
         .install(
             &index,
@@ -706,8 +639,6 @@ async fn installing_checks_the_display_name_settings_and_grants_and_renaming_pre
         .unwrap();
     assert_eq!(patched.limits.request_timeout_ms, 2500);
 }
-
-// FR-PLUGIN-031, FR-PLUGIN-032, FR-PLUGIN-033, FR-PLUGIN-034
 #[tokio::test]
 async fn secrets_are_encrypted_never_answered_and_hidden_in_logs() {
     let world = World::new(true, false);
@@ -770,8 +701,6 @@ async fn secrets_are_encrypted_never_answered_and_hidden_in_logs() {
     assert_eq!(fields(error), ["secrets.token"]);
     assert!(!keyless.plugins.installations().await.unwrap().secret_key);
 }
-
-// FR-PLUGIN-020, FR-PLUGIN-021, FR-PLUGIN-022, FR-PLUGIN-023, NFR-PLUGIN-002
 #[tokio::test]
 async fn a_plugin_that_cannot_load_is_turned_off_and_on_again() {
     let world = World::new(true, false);
@@ -812,8 +741,6 @@ async fn a_plugin_that_cannot_load_is_turned_off_and_on_again() {
         .await
         .unwrap_err();
     assert_eq!(refused, "fixture is off");
-
-    // Still off with the new reason while the file is wrong.
     let still = restarted
         .update(
             installed.id,
@@ -849,8 +776,6 @@ async fn a_plugin_that_cannot_load_is_turned_off_and_on_again() {
     );
     assert_eq!(restarted.load_all().await.loaded, 1);
 }
-
-// FR-PLUGIN-021, NFR-PLUGIN-002
 #[tokio::test]
 async fn a_panic_while_loading_turns_off_that_installation_only() {
     let world = World::new(true, false);
@@ -879,8 +804,6 @@ async fn a_panic_while_loading_turns_off_that_installation_only() {
         Ok(json!(1))
     );
 }
-
-// FR-PLUGIN-021, FR-PLUGIN-024
 #[tokio::test]
 async fn a_failed_load_turns_off_only_the_revision_that_failed() {
     let world = World::new(true, false);
@@ -891,8 +814,6 @@ async fn a_failed_load_turns_off_only_the_revision_that_failed() {
         .await
         .unwrap()
         .unwrap();
-    // A newer revision is saved, and loaded, while the old one is still
-    // loading; then the old one fails.
     let changed = world
         .plugins
         .update(
@@ -923,8 +844,6 @@ async fn a_failed_load_turns_off_only_the_revision_that_failed() {
             .any(|line| line.message.contains("was not turned off")),
         "{log:?}"
     );
-
-    // The revision that failed is turned off.
     let current = world
         .repository
         .get_installation(installed.id)
@@ -937,8 +856,6 @@ async fn a_failed_load_turns_off_only_the_revision_that_failed() {
     assert_eq!(off.disabled_reason, Some(DisabledReason::LoadFailed));
     assert_eq!(off.load_error.unwrap().step, "start");
 }
-
-// FR-PLUGIN-018, FR-PLUGIN-024
 #[tokio::test]
 async fn a_change_raises_the_revision_and_every_server_uses_it() {
     let world = World::new(true, false);
@@ -988,8 +905,6 @@ async fn a_change_raises_the_revision_and_every_server_uses_it() {
     let off = world.plugins.installation(installed.id).await.unwrap();
     assert_eq!(off.disabled_reason, Some(DisabledReason::Admin));
 }
-
-// FR-PLUGIN-057, FR-PLUGIN-058, FR-PLUGIN-060
 #[tokio::test]
 async fn a_call_keeps_its_writes_and_is_logged() {
     let world = World::new(true, false);
@@ -1014,8 +929,6 @@ async fn a_call_keeps_its_writes_and_is_logged() {
         .unwrap()
         .storage;
     assert!(used.used > 0 && used.limit == 1024, "{used:?}");
-
-    // A failing call keeps nothing it wrote.
     let failed = world
         .plugins
         .call(installed.id, "fail", vec![json!("broken")], &from)
@@ -1048,8 +961,6 @@ async fn a_call_keeps_its_writes_and_is_logged() {
         Ok(json!(1))
     );
 }
-
-// FR-PLUGIN-040, FR-PLUGIN-046
 #[tokio::test]
 async fn a_request_without_a_grant_is_denied_and_logged_without_its_path() {
     let world = World::new(true, false);
@@ -1084,8 +995,6 @@ async fn a_request_without_a_grant_is_denied_and_logged_without_its_path() {
         "{log:?}"
     );
 }
-
-// FR-PLUGIN-070
 #[tokio::test]
 async fn the_catalog_lists_the_enabled_installations() {
     let world = World::new(true, false);
@@ -1127,8 +1036,6 @@ async fn the_catalog_lists_the_enabled_installations() {
             .is_empty()
     );
 }
-
-// FR-PLUGIN-017, FR-PLUGIN-064
 #[tokio::test]
 async fn removing_an_installation_removes_its_store_and_log() {
     let world = World::new(true, false);
@@ -1190,14 +1097,10 @@ async fn removing_an_installation_removes_its_store_and_log() {
         Err(PluginError::NotFound)
     ));
 }
-
-// FR-PLUGIN-011, FR-PLUGIN-080: developer signature & expected key verification.
 #[tokio::test]
 async fn developer_signature_and_expected_key_are_enforced_on_inspect_and_install() {
     let world = World::new(true, false);
     let index = world.add_index().await;
-
-    // Optional expected_public_key mismatch is refused on inspect and install.
     let (_, wrong_pub) = generate_keypair();
     let mismatch = world
         .plugins
@@ -1223,8 +1126,6 @@ async fn developer_signature_and_expected_key_are_enforced_on_inspect_and_instal
         .await
         .unwrap_err();
     assert_eq!(fields(err), ["expected_public_key"]);
-
-    // Wrong signature in index is refused.
     let (other_secret, _) = generate_keypair();
     let bad_sig = sign_artifact(FIXTURE, &other_secret).unwrap();
     world.serve_index(|idx| {
@@ -1246,16 +1147,11 @@ async fn developer_signature_and_expected_key_are_enforced_on_inspect_and_instal
         "{refused:?}"
     );
 }
-
-// FR-PLUGIN-082, FR-PLUGIN-083, FR-PLUGIN-084: update detection, pinned
-// developer key enforcement, breaking-change alert & acknowledgement, and
-// in-place upgrade preserving id/name/storage/logs/key.
 #[tokio::test]
 async fn updates_detect_breaking_changes_enforce_pinned_key_and_upgrade_in_place() {
     let world = World::new(true, false);
     let (index, installed) = world.installed("Office Fixture").await;
     assert_eq!(installed.public_key, EXAMPLE_KEY);
-    // Write to storage so we can prove upgrade preserves storage.
     world
         .plugins
         .call(installed.id, "count", Vec::new(), &none())
@@ -1263,9 +1159,6 @@ async fn updates_detect_breaking_changes_enforce_pinned_key_and_upgrade_in_place
         .unwrap();
     let before_storage = world.repository.storage_used(installed.id).await.unwrap();
     assert!(before_storage > 0);
-
-    // Build a v2.0.0 fixture with a new required setting (`region`) and a
-    // removed capability / major bump -> guaranteed breaking changes!
     let v2_toml = include_str!("../../../plugins/fixture/planrs-plugin.toml")
         .replace(r#"version = "0.1.0""#, r#"version = "2.0.0""#)
         + r#"
@@ -1292,8 +1185,6 @@ required = true
             signature: v2_sig.clone(),
         });
     });
-
-    // Store detects the newer version automatically (FR-PLUGIN-082).
     let store = world.plugins.store().await.unwrap();
     assert_eq!(store.updates.len(), 1);
     assert_eq!(store.updates[0].installation_id, installed.id);
@@ -1301,8 +1192,6 @@ required = true
     assert_eq!(store.updates[0].latest_version, "2.0.0");
     assert!(store.updates[0].major_bump);
     assert!(!store.updates[0].key_mismatch);
-
-    // Inspecting the update verifies the signature and reports breaking changes (FR-PLUGIN-083).
     let preview = world
         .plugins
         .inspect_update(
@@ -1330,8 +1219,6 @@ required = true
             .iter()
             .any(|c| c.code == "major_version_bump")
     );
-
-    // Upgrading without acknowledge_breaking is refused (FR-PLUGIN-083).
     let unacked = world
         .plugins
         .upgrade(
@@ -1349,8 +1236,6 @@ required = true
         .await
         .unwrap_err();
     assert_eq!(fields(unacked), ["acknowledge_breaking"]);
-
-    // Key substitution in index is refused both in store update flags and inspect/upgrade (FR-PLUGIN-080, FR-PLUGIN-083).
     let (attacker_secret, attacker_pub) = generate_keypair();
     let attacker_toml = v2_toml.replace(EXAMPLE_KEY, &attacker_pub);
     let attacker_bytes = repack_fixture(&attacker_toml);
@@ -1387,8 +1272,6 @@ required = true
         refused_update.problems[0].contains("different developer key"),
         "{refused_update:?}"
     );
-
-    // Restore legitimate v2 index and confirm upgrade with acknowledge_breaking = true (FR-PLUGIN-084).
     world.serve_index(|idx| {
         idx.plugins[0].versions.push(IndexVersion {
             version: "2.0.0".to_owned(),
@@ -1423,9 +1306,7 @@ required = true
     assert_eq!(upgraded.settings["region"], "eu");
     assert_eq!(upgraded.storage.used, before_storage);
     assert!(upgraded.enabled);
-    // Unreferenced v0.1.0 artifact was pruned.
     assert_eq!(world.repository.artifact_count(), 1);
-    // Still callable after upgrade, preserving storage counter!
     let next_count = world
         .plugins
         .call(installed.id, "count", Vec::new(), &none())
@@ -1502,8 +1383,6 @@ pub(crate) fn background_index_bytes() -> Vec<u8> {
     }
     .to_json()
 }
-
-// FR-PLUGIN-092, FR-PLUGIN-094, FR-PLUGIN-096, FR-PLUGIN-097, NFR-PLUGIN-003
 #[tokio::test]
 async fn background_supervisor_enforces_single_lease_catalog_gating_circuit_breaker_and_restart() {
     use crate::ports::plugins::BackgroundStatus;
@@ -1568,8 +1447,6 @@ async fn background_supervisor_enforces_single_lease_catalog_gating_circuit_brea
     assert!(installed.limits.background_allowed);
     assert_eq!(installed.triggers.len(), 2);
     assert!(installed.background.is_some());
-
-    // Member catalog exposes triggers while background_allowed is true (FR-PLUGIN-092, FR-PLUGIN-097).
     let catalog = node_a.catalog_from_db().await.unwrap();
     assert_eq!(catalog.plugins[0].triggers.len(), 2);
 
@@ -1584,8 +1461,6 @@ async fn background_supervisor_enforces_single_lease_catalog_gating_circuit_brea
         max_consecutive_failures: 5,
         shutdown_wait: Duration::from_secs(2),
     };
-
-    // Start two supervisors sharing the same DB: only one may claim the lease (FR-PLUGIN-094).
     let disp_a = Arc::new(RecordingDispatcher::default());
     let disp_b = Arc::new(RecordingDispatcher::default());
     let sup_a = PluginBackgroundSupervisor::spawn(node_a.clone(), disp_a.clone(), fast_config);
@@ -1604,9 +1479,6 @@ async fn background_supervisor_enforces_single_lease_catalog_gating_circuit_brea
     assert_eq!(bg.status, BackgroundStatus::Running);
     assert!(bg.events_emitted >= 2);
     assert!(bg.last_event_at.is_some());
-
-    // FR-PLUGIN-102: renaming while background activity is running keeps the
-    // revision unchanged and does not restart or interrupt the background task.
     let renamed = node_a
         .update(
             installed.id,
@@ -1632,12 +1504,8 @@ async fn background_supervisor_enforces_single_lease_catalog_gating_circuit_brea
         after_rename_bg.restarts, 0,
         "pure rename must not restart the running background activity"
     );
-
-    // Stop node A cleanly -> lease is released immediately and node B takes over (FR-PLUGIN-094).
     sup_a.stop().await;
     disp_b.wait_for(2, Duration::from_secs(3)).await;
-
-    // Revoking background_allowed omits triggers from catalog and stops activity (FR-PLUGIN-092).
     let revoked = node_b
         .update(
             installed.id,
@@ -1658,8 +1526,6 @@ async fn background_supervisor_enforces_single_lease_catalog_gating_circuit_brea
     );
     let catalog_revoked = node_b.catalog_from_db().await.unwrap();
     assert!(catalog_revoked.plugins[0].triggers.is_empty());
-
-    // Re-allow with `mode = "crash"` -> trips 5-failure circuit breaker (`BackgroundStatus::Failed`, FR-PLUGIN-096).
     node_b
         .update(
             installed.id,
@@ -1700,8 +1566,6 @@ async fn background_supervisor_enforces_single_lease_catalog_gating_circuit_brea
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-
-    // Switch back to `mode = "normal"` and restart -> clears failure state and resumes running (FR-PLUGIN-096).
     node_b
         .update(
             installed.id,
@@ -1738,10 +1602,6 @@ async fn background_supervisor_enforces_single_lease_catalog_gating_circuit_brea
         BackgroundStatus::Stopped
     );
 }
-
-// FR-PLUGIN-035, FR-PLUGIN-098: plugin-defined `planrs:plugin/validation`
-// runs in an offline sandbox before saving on install and settings update,
-// surfacing field-scoped problems under `settings.<key>` without mutating state.
 #[tokio::test]
 async fn plugin_validation_hook_blocks_invalid_settings_on_install_and_update() {
     let world = World::new(true, false);
@@ -1776,8 +1636,6 @@ async fn plugin_validation_hook_blocks_invalid_settings_on_install_and_update() 
         });
     });
     let index = world.add_index().await;
-
-    // Install with invalid comma-separated status codes is refused before saving.
     let err = world
         .plugins
         .install(
@@ -1817,8 +1675,6 @@ async fn plugin_validation_hook_blocks_invalid_settings_on_install_and_update() 
             .installations
             .is_empty()
     );
-
-    // Valid comma-separated status codes install cleanly.
     let installed = world
         .plugins
         .install(
@@ -1842,8 +1698,6 @@ async fn plugin_validation_hook_blocks_invalid_settings_on_install_and_update() 
         .await
         .unwrap();
     assert_eq!(installed.revision, 1);
-
-    // Updating to an invalid status list is refused without bumping revision.
     let update_err = world
         .plugins
         .update(
@@ -1870,8 +1724,6 @@ async fn plugin_validation_hook_blocks_invalid_settings_on_install_and_update() 
             .revision,
         1
     );
-
-    // Updating to valid comma-separated status codes succeeds and bumps revision.
     let updated = world
         .plugins
         .update(

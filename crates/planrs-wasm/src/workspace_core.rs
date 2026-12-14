@@ -1,9 +1,3 @@
-//! Unified local workspace core.
-//!
-//! One WebAssembly module owns the CRDT documents, the portable SQL
-//! projection, the access model, and the GraphQL engine. JavaScript only
-//! supplies network updates, opaque snapshots, and UI queries.
-
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use planrs_api::{
@@ -17,11 +11,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use planrs_crdt::{CrdtDocument, PAGES_BY_ID, STRUCTURAL_PROPERTY_KEYS};
-
-/// The keys of a blob's row that only the row holds, kept when the row is
-/// rebuilt from the document beside the structural keys: who refers to it
-/// and what the server recorded of its bytes (`FR-BLOB-004`,
-/// `FR-BLOB-007`). Another document's row keeps only the structural keys.
 const BLOB_ROW_KEYS: [&str; 7] = [
     "referrers",
     "path",
@@ -31,26 +20,13 @@ const BLOB_ROW_KEYS: [&str; 7] = [
     "sha256",
     "name",
 ];
-
-/// Leading bytes of a core snapshot. They sit outside the codec, so bytes in
-/// any other layout are refused before anything is decoded.
 const CORE_SNAPSHOT_MAGIC: &[u8] = b"planrs-core\0";
-
-/// Version of the layout that follows the magic bytes. Raise it when
-/// [`CoreSnapshot`] or its codec changes. The snapshot is a cache of server
-/// state, so an older one is discarded, not migrated.
 const CORE_SNAPSHOT_VERSION: u32 = 5;
 
 pub struct WorkspaceCore {
-    /// Whether a page's document is declared one, reading its properties by
-    /// id (DR-0068 (l)): [`PAGES_BY_ID`], which a test turns on for a core
-    /// of its own.
     pages_by_id: bool,
     graphql: LocalGraphql,
     documents: HashMap<String, CrdtDocument>,
-    /// The documents held whose rows an import replaced since their last
-    /// update: the next update rebuilds the row from the document, whatever
-    /// it changed.
     rows_replaced: HashSet<String>,
     relations: Vec<ApiAccessRelation>,
     access: AccessControl,
@@ -110,10 +86,6 @@ impl WorkspaceCore {
         let is_public = principal.is_public();
         let was_authenticated = !self.principal.is_public();
         let filtered = filter_documents(&documents, &offline_set, !is_public);
-        // Drop local CRDT state for documents that disappeared from the
-        // server projection (for example after the 30-day trash purge) or that
-        // are no longer part of the offline set. Pending edits are stored
-        // separately and replayed when the socket reconnects.
         let live_documents = filtered
             .iter()
             .map(|document| document.id.to_string())
@@ -121,10 +93,6 @@ impl WorkspaceCore {
         self.documents.retain(|id, _| live_documents.contains(id));
 
         if is_public {
-            // FR-THEME-020, FR-GRAPHQL-030, FR-GRAPHQL-034, FR-PLUGIN-070,
-            // FR-AUTO-025: public mode must never serve a prior authenticated
-            // principal's directories, preferences, plugin catalog, or private
-            // document metadata.
             self.graphql
                 .clear_private_caches(was_authenticated, &live_documents)?;
         } else {
@@ -148,16 +116,8 @@ impl WorkspaceCore {
             })
             .collect::<Vec<_>>();
         self.graphql.replace_documents(document_inputs)?;
-        // Every row was replaced by the server's: the next update of a
-        // document held rebuilds its row from it, even one that changes no
-        // property.
         self.rows_replaced = self.documents.keys().cloned().collect();
         self.redeclare_documents()?;
-
-        // The projection stores document/folder grants plus non-public system
-        // workspace admin grants so offline relation reads preserve admin status
-        // (`FR-ACCESS-016`). Unknown future relation kinds still feed the
-        // access model below without failing the import (`FR-SYNC-003`).
         let relation_inputs = relations
             .iter()
             .filter(|relation| projection_accepts(relation))
@@ -179,8 +139,6 @@ impl WorkspaceCore {
             let is_trashed = document.deleted_at.is_some();
             if is_trashed {
                 trashed.insert(document.id);
-                // FR-TRASH-005: trashed documents are invisible to public
-                // principals and must not grant blob/child read access.
                 if is_public {
                     continue;
                 }
@@ -194,10 +152,6 @@ impl WorkspaceCore {
         let _ = self.graphql.take_access_dirty();
         Ok(())
     }
-
-    /// Builds again, from its state, each document held whose declaration
-    /// its row no longer gives (DR-0068 6a-3b): a row whose content type
-    /// changed is declared as it is now, or no longer.
     fn redeclare_documents(&mut self) -> Result<(), String> {
         for (id, document) in &mut self.documents {
             let row = row_properties(self.graphql.document(id)?.as_ref());
@@ -205,7 +159,6 @@ impl WorkspaceCore {
             {
                 continue;
             }
-            // Its own state, so applied as it is, unchecked.
             let mut fresh = CrdtDocument::rebuild(&document.encode_state());
             fresh
                 .declare_from_row(
@@ -214,7 +167,6 @@ impl WorkspaceCore {
                     row.get("content_type").and_then(Value::as_str),
                 )
                 .map_err(|error| error.to_string())?;
-            // The row is rebuilt at the next update (`rows_replaced`).
             fresh.take_properties_changed();
             *document = fresh;
         }
@@ -225,8 +177,6 @@ impl WorkspaceCore {
         let output = self.graphql.execute(query, variables_json, None);
         let (access_dirty, relations_dirty) = self.graphql.take_access_dirty();
         if relations_dirty && let Ok(rows) = self.graphql.all_relations() {
-            // Keep any non-projected future relation kinds from `import_workspace`,
-            // while replacing projected rows with the mutated GraphQL table.
             let unprojected: Vec<ApiAccessRelation> = self
                 .relations
                 .iter()
@@ -266,11 +216,6 @@ impl WorkspaceCore {
         document
             .apply_update(update)
             .map_err(|error| error.to_string())?;
-        // The row is rebuilt only when the properties changed, or an import
-        // replaced it: the keys only the row holds (the structural keys, a
-        // blob's referrers and metadata), then the properties as the
-        // document reads them by name, so a property removed or renamed
-        // leaves the row (DR-0068 6a-3a).
         let changed = document.take_properties_changed();
         let replaced = self.rows_replaced.remove(document_id);
         let properties_json = if changed || replaced {
@@ -363,7 +308,6 @@ impl WorkspaceCore {
             if document.apply_update(&state).is_err() {
                 return false;
             }
-            // The row already holds what the state reads.
             document.take_properties_changed();
             documents.insert(id, document);
         }
@@ -458,20 +402,12 @@ impl Default for WorkspaceCore {
         Self::new()
     }
 }
-
-/// The properties a document's row in the projection holds; none when it
-/// has no row or they are no JSON object.
 fn row_properties(document: Option<&GraphqlDocument>) -> serde_json::Map<String, Value> {
     match document.and_then(|document| serde_json::from_str(&document.properties).ok()) {
         Some(Value::Object(row)) => row,
         _ => serde_json::Map::new(),
     }
 }
-
-/// A new copy of the document `id`: declared the page it is when
-/// `pages_by_id` and its row's content type is `page` (DR-0068 (l)), so its
-/// properties are read by id while it holds no `source`; any other
-/// document keeps its properties by name (FR-PROP-101).
 fn new_document(
     pages_by_id: bool,
     id: &str,
@@ -487,13 +423,6 @@ fn new_document(
         .map_err(|error| error.to_string())?;
     Ok(document)
 }
-
-/// Whether the local projection stores this relation: a `viewer`, `editor`,
-/// `owner`, or `none` relation on a document or folder (including
-/// `inherit = none`, where only documents have owners and the public subject
-/// only reads or revokes), or a non-public `system` admin grant so offline
-/// relation queries preserve workspace admin status (`FR-ACCESS-016`,
-/// `FR-ACCESS-017`, `FR-ACCESS-018`, DR-0103).
 fn projection_accepts(relation: &ApiAccessRelation) -> bool {
     let public = relation.subject_id.is_public();
     if relation.subject_id.is_inherit() {
@@ -527,9 +456,6 @@ fn filter_documents(
         .iter()
         .filter_map(|id| DocumentId::parse(id).ok())
         .collect::<HashSet<_>>();
-    // FR-SYNC-020, FR-REL-050 (DR-0111): keep trashed rows for authenticated
-    // principals regardless of the active rotating offline set so offline
-    // `documents(trashed: true)` queries paginate through `WorkspaceCore`.
     if keep_trashed {
         for document in documents {
             if document.deleted_at.is_some() {

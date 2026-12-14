@@ -5,10 +5,6 @@ const BLANK_IMAGE =
 
 let blank: HTMLImageElement | null = null
 
-/**
- * Browsers only replace their own drag image with a rendered node, so the
- * native image is reduced to a transparent pixel.
- */
 function blankDragImage(): HTMLImageElement {
   if (!blank?.isConnected) {
     blank = document.createElement('img')
@@ -21,14 +17,6 @@ function blankDragImage(): HTMLImageElement {
   return blank
 }
 
-/**
- * Use the dragged element as the preview, anchored at the pointer.
- *
- * Both drag paths render the cloned surface themselves: a synthetic touch drag
- * has no browser image at all, and the native image is positioned from offsets
- * that some platforms scale by the display factor, which leaves it far from the
- * pointer on tall surfaces.
- */
 export function setDragPreview(
   event: DragEvent,
   element: HTMLElement | null,
@@ -44,8 +32,6 @@ export function setDragPreview(
     try {
       dataTransfer.setDragImage(blankDragImage(), 0, 0)
     } catch {
-      // The overlay still follows the pointer, but without a suppressed native
-      // image the user would see two previews.
       if (!synthetic) hideDragPreview()
       return synthetic
     }

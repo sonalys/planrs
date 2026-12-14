@@ -6,13 +6,6 @@ import { newDocumentId } from '@/lib/models/ids'
 import ChecklistBlock from './ChecklistBlock.svelte'
 import { checklistDocument } from '@/test/checklistLabels'
 
-/*
- * Requirements: each rich text editor owns a floating formatting toolbar, but
- * a page must show at most one of them. Selecting in one checklist entry while
- * the selection bridge keeps focus outside the previous entry must not leave
- * the previous entry's toolbar on screen.
- */
-
 function item(label: string, key: string): ChecklistItemState {
   const targetId = newDocumentId()
   return {
@@ -104,7 +97,6 @@ function pointer(type: 'pointerdown' | 'pointerup', target: Element): void {
 }
 
 describe('ChecklistBlock rich text toolbar', () => {
-  // FR-EDITOR-004
   it('keeps one toolbar while selecting in different entries', async () => {
     const { editors } = setup()
     await waitFor(() => expect(editors()).toHaveLength(2))
@@ -121,8 +113,6 @@ describe('ChecklistBlock rich text toolbar', () => {
     pointer('pointerup', document.body)
     await waitFor(() => expect(attachedToolbars()).toHaveLength(1))
   })
-
-  // FR-EDITOR-005
   it('closes the toolbar when the pointer presses outside it', async () => {
     const { editors } = setup()
     await waitFor(() => expect(editors()).toHaveLength(2))
@@ -143,9 +133,6 @@ describe('ChecklistBlock rich text toolbar', () => {
     await waitFor(() => expect(attachedToolbars()).toHaveLength(0))
     outside.remove()
   })
-  // FR-EDITOR-011
-  // Firefox extends a double click in a label's empty tail to the whole label,
-  // so that gesture never creates an empty selection there.
   it.skipIf(navigator.userAgent.includes('Firefox'))(
     'does not show a toolbar for an empty label selection',
     async () => {

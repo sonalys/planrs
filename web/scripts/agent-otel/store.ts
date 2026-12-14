@@ -1,14 +1,3 @@
-/**
- * Ephemeral SQLite WAL + FTS5 storage and OTLP/HTTP JSON ingestion for
- * `scripts/agent-env.sh` (DR-0088).
- *
- * Uses Node's built-in `node:sqlite` (`DatabaseSync`), which runs natively in
- * both Bun and Node 22+ with zero external dependencies. Hot `planrs` fields
- * are promoted to indexed columns on ingest so L0/L1/L2 agent queries run in
- * milliseconds directly against the read-only DB file (including inside
- * no-network sandboxes).
- */
-
 import { chmodSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -268,36 +257,27 @@ export function openTelemetryDb(
   if (!existed) {
     try {
       chmodSync(dbPath, 0o600)
-    } catch {
-      // Best-effort owner-only permissions on systems that support chmod.
-    }
+    } catch {}
   }
   return db
 }
 
-/** Normalize an OTLP hex or base64 trace/span ID into lowercase hex. */
 export function normalizeOtlpId(raw: unknown, expectedBytes: number): string {
   if (typeof raw !== 'string') return ''
   const trimmed = raw.trim()
   if (!trimmed) return ''
   const expectedHexLen = expectedBytes * 2
-  if (
-    trimmed.length === expectedHexLen &&
-    /^[0-9a-fA-F]+$/.test(trimmed)
-  ) {
+  if (trimmed.length === expectedHexLen && /^[0-9a-fA-F]+$/.test(trimmed)) {
     const lower = trimmed.toLowerCase()
     return /^0+$/.test(lower) ? '' : lower
   }
-  // Standard OTLP JSON may encode bytes as base64 in some SDKs.
   try {
     const decoded = Buffer.from(trimmed, 'base64')
     if (decoded.length === expectedBytes) {
       const hex = decoded.toString('hex')
       return /^0+$/.test(hex) ? '' : hex
     }
-  } catch {
-    // Ignore invalid base64.
-  }
+  } catch {}
   return trimmed.toLowerCase()
 }
 
@@ -333,7 +313,6 @@ export function flattenAttributes(
   return out
 }
 
-/** Parse an OTLP nanosecond timestamp with exact BigInt precision. */
 function parseUnixNano(raw: string | number | undefined): bigint {
   if (typeof raw === 'string' && /^\d+$/.test(raw)) {
     const val = BigInt(raw)
@@ -345,7 +324,6 @@ function parseUnixNano(raw: string | number | undefined): bigint {
   return BigInt(Date.now()) * 1_000_000n
 }
 
-/** Convert Unix nanoseconds to JS-safe integer microseconds (~1.7e15 < MAX_SAFE_INTEGER). */
 function nsToUs(ns: bigint): number {
   return Number(ns / 1_000n)
 }
@@ -374,7 +352,10 @@ function parseBoolNullable(value: unknown): number | null {
   return null
 }
 
-function isErrorStatus(status: OtlpSpan['status'], httpStatus: number): boolean {
+function isErrorStatus(
+  status: OtlpSpan['status'],
+  httpStatus: number,
+): boolean {
   if (httpStatus >= 500) return true
   if (!status) return false
   if (status.code === 2 || status.code === 'STATUS_CODE_ERROR') return true
@@ -401,13 +382,16 @@ export function normalizeSpanKind(kind: number | string | undefined): string {
   }
 }
 
-/** Classify a span into one of `planrs`'s token-efficient aspect lenses. */
 export function classifyAspect(
   name: string,
   service: string,
   attrs: Record<string, unknown>,
 ): Aspect {
-  if (service === 'planrs-web' || name.startsWith('browser.') || name.startsWith('web.')) {
+  if (
+    service === 'planrs-web' ||
+    name.startsWith('browser.') ||
+    name.startsWith('web.')
+  ) {
     return 'frontend'
   }
   if (
@@ -446,7 +430,6 @@ export function classifyAspect(
   return 'other'
 }
 
-/** Identify periodic idle background ticks so L0/L1 views hide them by default. */
 export function isIdleBackgroundSpan(
   name: string,
   attrs: Record<string, unknown>,
@@ -466,10 +449,6 @@ export function isIdleBackgroundSpan(
   return false
 }
 
-/**
- * Normalize a log/error message for incident clustering by replacing UUIDs,
- * long hex IDs, numbers, and quoted dynamic fragments.
- */
 export function fingerprintMessage(target: string, body: string): string {
   const normalized = body
     .replace(
@@ -780,9 +759,6 @@ export class TelemetryStore {
       if (r.aspect === 'crdt') crdtMs += r.duration_ms
       if (r.aspect === 'auth') authMs += r.duration_ms
     }
-
-    // A background tick trace (e.g. idle automations.tick or document_cache.flush)
-    // is idle whenever its root span reported zero work and no error occurred.
     const isIdle = root.is_idle === 1 && hasError === 0 ? 1 : 0
 
     let maxDupSql = 0

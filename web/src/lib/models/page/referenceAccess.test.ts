@@ -7,9 +7,9 @@ describe('referenceAccessKind', () => {
   it('distinguishes missing metadata from a denial', () => {
     expect(referenceAccessKind(null, TARGET)).toBe('unknown')
     expect(referenceAccessKind(undefined, TARGET)).toBe('unavailable')
-    expect(referenceAccessKind({ canReadDocumentById: () => true }, TARGET)).toBe(
-      'readable',
-    )
+    expect(
+      referenceAccessKind({ canReadDocumentById: () => true }, TARGET),
+    ).toBe('readable')
     expect(
       referenceAccessKind({ canReadDocumentById: () => false }, TARGET),
     ).toBe('unreadable')
@@ -35,8 +35,6 @@ describe('referenceVisibility', () => {
       referenceVisibility('unknown', { denied: false, online: true }),
     ).toEqual({ visible: false, request: true, offline: false })
   })
-
-  // FR-ACCESS-012: hidden, but as not available offline, not redacted.
   it('fails closed offline for an unknown target, as not available offline', () => {
     expect(
       referenceVisibility('unknown', { denied: false, online: false }),
@@ -50,7 +48,6 @@ describe('referenceVisibility', () => {
     expect(
       referenceVisibility('unknown', { denied: true, online: true }),
     ).toEqual({ visible: false, request: false, offline: false })
-    // FR-ACCESS-014: a denial stays a denial offline.
     expect(
       referenceVisibility('unknown', { denied: true, online: false }),
     ).toEqual({ visible: false, request: false, offline: false })
@@ -60,7 +57,6 @@ describe('referenceVisibility', () => {
     expect(
       referenceVisibility('unreadable', { denied: false, online: true }),
     ).toEqual({ visible: false, request: false, offline: false })
-    // FR-ACCESS-014: the local model saying no is a denial offline too.
     expect(
       referenceVisibility('unreadable', { denied: false, online: false }),
     ).toEqual({ visible: false, request: false, offline: false })

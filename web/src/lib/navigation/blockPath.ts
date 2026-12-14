@@ -2,10 +2,6 @@ import { isCanvasObjectBlock } from '@/lib/models/canvas/canvasBlock'
 import type { CanvasObjectId } from '@/lib/models/ids'
 import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 
-/**
- * Result of resolving a single block UUID within an open page's CRDT hierarchy
- * (`FR-NAV-016`, `FR-CANVAS-241`, DR-0097).
- */
 export type ResolvedPageBlock =
   | {
       kind: 'section'
@@ -54,12 +50,6 @@ export type ResolvedPageBlock =
 
 const MAX_BLOCK_DEPTH = 16
 
-/**
- * Walk the open page's CRDT block tree (`sections` + `inside`) upward from a
- * single `blockId` to recover its owning top-level section and, for canvas
- * objects or blocks nested inside a canvas-hosted checklist or table, its
- * owning canvas block and hosting canvas object (`FR-NAV-016`, `FR-CANVAS-241`).
- */
 export function resolvePageBlock(
   sections: readonly PageSectionEntry[],
   inside: Readonly<Record<string, readonly CoreBlock[]>> | undefined,
@@ -191,10 +181,6 @@ export function resolvePageBlock(
   }
 }
 
-/**
- * Owning canvas block UUID for a resolved page block, or `null` when the block
- * is not a canvas or inside one.
- */
 export function owningCanvasSectionId(
   resolved: ResolvedPageBlock | null,
 ): string | null {

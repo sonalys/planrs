@@ -14,11 +14,6 @@
   color: var(--text);
 }
 
-/* FR-TABLE-085, FR-TABLE-086: the table spans the page column, lined up with
-   the text around it, and the row grips hang in a gutter past its right edge,
-   in the page margin. When the table overflows horizontally, `.is-scrollable`
-   drops the right gutter so the scroll box aligns flush with `+ Add row`, and
-   `.data-table-shell` overlays subtle edge fades to signal off-screen columns. */
 .data-table-shell {
   position: relative;
   width: 100%;
@@ -115,17 +110,11 @@
   vertical-align: top;
 }
 
-/* A column never gets narrower than a short word. Past that the table grows
-   wider than its wrapper, which scrolls, instead of squeezing the columns and
-   the row tools into nothing. */
 .data-table th:not(.table-tools-head),
 .data-table td:not(.table-tools-cell) {
   min-width: 120px;
 }
 
-/* Once a column has a remembered width the table lays its columns out from
-   those widths alone, so content can no longer push a column wider than it
-   was dragged (FR-TABLE-041). Content that does not fit wraps instead. */
 .data-table.fixed-columns {
   table-layout: fixed;
 }
@@ -141,15 +130,11 @@
   overflow-wrap: anywhere;
 }
 
-/* Keep page title links wrapping at word boundaries (with leading icon glued
-   via NBSP) instead of breaking short words mid-token in narrow columns. */
 .data-table .property-display-link {
   overflow-wrap: break-word;
   word-break: normal;
 }
 
-/* A chip is one value: in a column too narrow for it, it is cut short rather
-   than broken across lines letter by letter. */
 .data-table.fixed-columns .property-display-list {
   min-width: 0;
   max-width: 100%;
@@ -163,7 +148,6 @@
   white-space: nowrap;
 }
 
-/* The right edge of a column header resizes the column. */
 .table-column-resizer {
   position: absolute;
   top: 0;
@@ -201,8 +185,6 @@
   background: var(--accent);
 }
 
-/* The last column's edge stays inside the table, or it would add a strip the
-   wrapper scrolls to and hide half the handle. */
 .data-table thead th:last-child .table-column-resizer {
   right: 0;
 }
@@ -212,7 +194,6 @@
   left: auto;
 }
 
-/* Says what a keyboard resize did; it is read out, never shown. */
 .table-width-status {
   position: absolute;
   width: 1px;
@@ -227,7 +208,6 @@
   user-select: none;
 }
 
-/* A finger needs a wider edge to catch than a cursor does. */
 @media (hover: none), (pointer: coarse) {
   .table-column-resizer {
     right: -10px;
@@ -368,7 +348,6 @@
   outline: none;
 }
 
-/* The highlight above is a background, which forced colors drop. */
 @media (forced-colors: active) {
   .table-column-menu button:focus-visible {
     outline: 2px solid;
@@ -376,7 +355,6 @@
   }
 }
 
-/* A header that is not a control does not look like one. */
 div.table-column-button {
   cursor: default;
 }
@@ -408,14 +386,11 @@ div.table-column-button:hover {
   background: transparent;
 }
 
-/* A value left over from before the column's type changed. */
 .table-cell.type-mismatch:not(.is-editing) {
   box-shadow: inset 2px 0 0 var(--warn);
   background: var(--warn-bg);
 }
 
-/* FR-TABLE-082: a cell to link before it takes a value, as opposed to an
-   empty one. Text and an icon carry it, not the colour alone. */
 .table-cell-unlinked {
   display: inline-flex;
   align-items: center;
@@ -448,19 +423,23 @@ div.table-column-button:hover {
   outline-offset: -2px;
 }
 
-/* FR-SECTION-143: focused table block highlights its frame border alongside
-   the focused cell/header outline, strictly distinct from the selection tint. */
-.table-block > .page-block-content:not([data-in-selection]) .data-table:focus-within {
+.table-block
+  > .page-block-content:not([data-in-selection])
+  .data-table:focus-within {
   border-color: var(--accent);
 }
 
 .table-block > .page-block-content[data-in-selection] .table-cell:focus,
-.table-block > .page-block-content[data-in-selection] .table-column-button:focus-visible {
+.table-block
+  > .page-block-content[data-in-selection]
+  .table-column-button:focus-visible {
   outline: none;
 }
 
 @media (forced-colors: active) {
-  .table-block > .page-block-content:not([data-in-selection]) .data-table:focus-within {
+  .table-block
+    > .page-block-content:not([data-in-selection])
+    .data-table:focus-within {
     border-color: Highlight;
   }
 
@@ -471,8 +450,6 @@ div.table-column-button:hover {
   }
 }
 
-/* Cell-level presence: a remote viewer has this cell focused without editing
-   it. Text selections inside the cell render their own overlays instead. */
 .table-cell.remote-cell-focus:not(.is-editing) {
   background: color-mix(
     in srgb,
@@ -483,8 +460,6 @@ div.table-column-button:hover {
     color-mix(in srgb, var(--cell-focus-color, var(--accent)) 45%, transparent);
 }
 
-/* A remote selection that only covers opaque reference parts has no text range
-   to mirror, so tint the cell instead of drawing a "reference" tag. */
 .table-cell.remote-selection-tint:not(.is-editing) {
   background: color-mix(
     in srgb,
@@ -503,9 +478,6 @@ div.table-column-button:hover {
   overflow: hidden;
 }
 
-/* The open editor is a surface laid over its cell. `floatCellEditor` sizes and
-   places it, so a narrow column does not decide how much room there is to
-   edit in (FR-TABLE-033, FR-TABLE-034, FR-THEME-036). */
 .table-cell-editor.floating {
   position: fixed;
   inset: auto;
@@ -592,16 +564,10 @@ div.table-column-button:hover {
 
 .data-table tbody td {
   position: relative;
-  /* A definite cell height lets the cell wrapper below fill the whole row even
-     when a sibling cell is taller, so the blank area is still part of the
-     clickable cell. Table layout stretches the cell to the row height. */
+
   height: 1px;
 }
 
-/* Firefox sizes a row from that 1px instead of from the wrapped content, so a
-   cell taller than one line would spill over the rows below it. There the
-   same fill comes from a percentage height resolved against a table that has
-   a height of its own; the table still grows to its content (FR-TABLE-040). */
 @supports (-moz-appearance: none) {
   .data-table {
     height: 1px;
@@ -612,17 +578,10 @@ div.table-column-button:hover {
   }
 }
 
-/* Zebra rows keep wide tables readable; drop placeholders and the header stay
-   unstyled so the inserted slot reads as a gap rather than a row. The low
-   specificity lets hover, selection, and drag states win over the stripe. */
 :where(.data-table tbody tr:nth-child(even):not(.table-drop-placeholder)) > td {
   background: var(--table-stripe);
 }
 
-/* FR-TABLE-099: defer off-screen layout and paint only for rows past the first
-   30-row fold, paired with a remembered intrinsic block size. Focused, editing,
-   dragged, and placeholder rows stay rendered immediately so keyboard
-   navigation, inline editors, and drag feedback never clip or skip. */
 .data-table
   tbody
   > tr:nth-child(n + 31):not(.table-drop-placeholder):not(.dragging):not(
@@ -704,19 +663,15 @@ div.table-column-button:hover {
   right: calc(-1 * var(--row-handle-gutter));
   bottom: 0;
   z-index: 2;
-  /* Offset past the trailing block-end caret (`3px..5px`, z-index 4) so the
-     row grip never overlaps it while still sitting in the right margin. */
+
   width: var(--row-handle-width);
   height: auto;
   border: 1px solid var(--border);
   border-radius: 5px;
-  /* Keep the hidden handle hoverable so entering its gutter slot reveals it,
-     even though the pointer is outside the table row. */
+
   pointer-events: auto;
 }
 
-/* When a wide table scrolls horizontally, tuck the row grip inside the tools
-   cell so the scroll viewport aligns flush with `+ Add row`. */
 .data-table-wrap.is-scrollable .table-row-drag-outside {
   right: 2px;
   width: 18px;
@@ -759,8 +714,6 @@ div.table-column-button:hover {
   touch-action: none;
 }
 
-/* Touch devices hold a section, row, or header to drag it, so the grips only
-   get in the way. */
 @media (hover: none), (pointer: coarse) {
   .checklist,
   .data-table-wrap {
@@ -799,8 +752,6 @@ div.table-column-button:hover {
 }
 
 @media (hover: hover) and (pointer: fine) {
-  /* The row tools cell is mostly blank space. Only the visible icon should
-     own a click; clicking the surrounding gap must not remove the row. */
   .table-tools-cell .table-row-delete {
     inset: auto;
     top: 50%;
@@ -852,7 +803,6 @@ div.table-column-button:hover {
   padding-right: 28px;
 }
 
-/* The surface can be much taller than one row; the action stays on the first. */
 .table-cell-editor.floating .table-cell-link-action {
   top: 5px;
   transform: none;
@@ -919,8 +869,6 @@ div.table-column-button:hover {
   cursor: pointer;
 }
 
-/* Sits under the table, as wide as it (FR-TABLE-085); the row handle gutter
-   is out in the page margin. */
 .table-add-row {
   width: 100%;
   margin-top: -4px;
@@ -946,7 +894,6 @@ div.table-column-button:hover {
   backdrop-filter: var(--popover-backdrop);
 }
 
-/* The form only exists for submit; the panel keeps laying out its fields. */
 .table-column-editor form {
   display: contents;
 }
@@ -977,7 +924,6 @@ div.table-column-button:hover {
   outline: none;
 }
 
-/* FR-TABLE-070: what happens to a column's values when its type changes. */
 .table-column-values {
   display: flex;
   flex-direction: column;

@@ -1,7 +1,3 @@
-<!--
-  @component
-  Object compose / list / update / unpack transform category subform.
--->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
   import Icon from '@/lib/components/common/Icon.svelte'

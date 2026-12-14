@@ -49,7 +49,6 @@ import { closeShare } from './share.svelte'
 import { refreshUserDirectory } from './workspaceLoad'
 
 class MembersState {
-  // Hydrated through `WorkspaceClient` (`WorkspaceCore` offline, GraphQL online).
   managedUsers = $state<UserSummary[]>([])
   userDirectory = $state<UserDirectoryEntry[]>([])
   usersLoading = $state(false)
@@ -68,7 +67,7 @@ class MembersState {
   createdInvitationLink = $state('')
   editingUser = $state<UserEditState | null>(null)
   savingUser = $state(false)
-  /** The group request in flight; every group action waits for it. */
+
   groupBusy = $state<GroupAction | null>(null)
   groupsError = $state('')
   groupNotice = $state('')
@@ -76,11 +75,6 @@ class MembersState {
 
 export const membersState = new MembersState()
 
-/**
- * FR-AUTH-019: merge user identities already disclosed by a readable document's
- * activity (author, last editor, deleted-by) into the in-memory directory
- * without overwriting richer member records or persisting to local storage.
- */
 export function mergeKnownActivityPeople(
   people: ReadonlyArray<ActivityPerson | null | undefined>,
 ): void {
@@ -102,9 +96,6 @@ export function mergeKnownActivityPeople(
   if (next) membersState.userDirectory = next
 }
 
-/**
- * FR-AUTH-019: drop guest-resolved activity identities when leaving public mode.
- */
 export function resetGuestUserDirectory(): void {
   membersState.userDirectory = []
   membersState.managedUsers = []
@@ -120,10 +111,6 @@ function accountOnline(): boolean {
   )
 }
 
-/**
- * Own-profile account saves resolve to `null` on success or to the reason
- * shown in the change form; they never throw (FR-PROFILE-041).
- */
 export async function saveProfileName(
   username: string,
 ): Promise<string | null> {
@@ -136,8 +123,6 @@ export async function saveProfileName(
     if (handleUnauthorized(error)) return SIGNED_OUT_REASON
     return errorText(error)
   }
-  // The server accepted the change; a local refresh problem is not a
-  // rejection.
   applyUserSummary(updated)
   void refreshUserDirectory()
   return null
@@ -154,7 +139,6 @@ export async function saveProfilePassword(
     if (handleUnauthorized(error)) return SIGNED_OUT_REASON
     return errorText(error)
   }
-  // FR-PROFILE-034: the offline sign-in follows the new password.
   saveLocalAuth(password)
   return null
 }
@@ -164,9 +148,6 @@ function setManagedUsers(next: UserSummary[], persist = false): void {
   membersState.userDirectory = next
   if (persist) void workspace.syncCachedUsers(next)
 }
-
-/// Keep every cached representation of the user in sync after a rename so the
-/// profile route, mentions, and management list update without a reload.
 function applyUserSummary(updated: UserSummary): void {
   const hadManaged = membersState.managedUsers.length > 0
   const nextManaged = replaceManagedUser(membersState.managedUsers, updated)
@@ -210,7 +191,6 @@ async function loadUsers(): Promise<void> {
       )
     ) {
       const fresh = await graphqlMe()
-      // FR-SESSION-010: no account, or another one, ended this member's session.
       if (!endsMemberSession(fresh) && fresh) {
         authState.session = fresh
         cacheJson('session', fresh)
@@ -229,11 +209,6 @@ async function loadUsers(): Promise<void> {
   }
 }
 
-/**
- * Share dialogs are available to document owners as well as admins. Both users
- * and groups are served through `WorkspaceClient` (GraphQL online,
- * `WorkspaceCore` offline; FR-REL-042, FR-REL-046, FR-GRAPHQL-034).
- */
 export async function loadShareUsers(): Promise<void> {
   membersState.usersLoading = true
   membersState.usersError = ''
@@ -251,7 +226,6 @@ export async function loadShareUsers(): Promise<void> {
       )
     ) {
       const fresh = await graphqlMe()
-      // FR-SESSION-010: no account, or another one, ended this member's session.
       if (!endsMemberSession(fresh) && fresh) {
         authState.session = fresh
         cacheJson('session', fresh)
@@ -269,8 +243,6 @@ export async function loadShareUsers(): Promise<void> {
     membersState.usersLoading = false
   }
 }
-
-/// Show a group list and keep the invitation form on groups that still exist.
 function setGroups(next: GroupSummary[], persist = false): void {
   membersState.groups = next
   if (persist) void workspace.syncCachedGroups(next)
@@ -293,8 +265,6 @@ export async function loadGroups(): Promise<void> {
       closeSettings()
       return
     }
-    // Group options fall back to admin/member; invitations still validate
-    // groups on the server.
   }
 }
 
@@ -324,10 +294,6 @@ export function loadMembers(): void {
   void Promise.all([loadUsers(), loadGroups(), loadInvitations()])
 }
 
-/**
- * How many loaded members belong to each group, for the settings group list
- * (FR-MEMBER-011).
- */
 export function groupMemberCounts(
   users: readonly UserSummary[],
 ): Map<string, number> {
@@ -343,7 +309,6 @@ export function groupMemberCounts(
 const GROUP_NAME_RULE =
   'Use lowercase letters, numbers, hyphens, and underscores.'
 
-/** Why the server would refuse a new group name, or `null` (FR-MEMBER-008). */
 function newGroupProblem(name: string): string | null {
   if (name === '') return 'Enter a group name.'
   if (!/^[a-z0-9_-]+$/.test(name)) return GROUP_NAME_RULE
@@ -354,10 +319,6 @@ function newGroupProblem(name: string): string | null {
   return null
 }
 
-/**
- * Run one group request at a time, online only, and show its rejection in the
- * group list. Resolves to whether the server accepted it.
- */
 async function runGroupAction(
   action: GroupAction,
   verb: string,
@@ -385,12 +346,10 @@ async function runGroupAction(
   } finally {
     membersState.groupBusy = null
   }
-  // The server's list may also hold groups single sign-on created meanwhile.
   void loadGroups()
   return true
 }
 
-/** FR-MEMBER-008: resolves to whether the group was created. */
 export async function createGroup(rawName: string): Promise<boolean> {
   const name = rawName.trim()
   const problem = newGroupProblem(name)
@@ -416,7 +375,6 @@ export async function createGroup(rawName: string): Promise<boolean> {
   )
 }
 
-/** FR-MEMBER-010: delete a custom group nobody holds, after a confirmation. */
 export function deleteGroup(group: GroupSummary): void {
   if (group.builtin) {
     membersState.groupsError = 'Built-in groups cannot be deleted.'

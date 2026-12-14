@@ -34,7 +34,6 @@
   }
 </script>
 
-<!-- FR-EDITOR-045, FR-ASSISTIVE-023: alignment choices hosted on FloatingMenu. -->
 <div class="rich-text-align-control">
   <button
     type="button"

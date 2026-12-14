@@ -1,109 +1,90 @@
 <script lang="ts">
-  import type { CellContext, HeaderContext } from '@tanstack/svelte-table'
-  import PageTableColumnHeader from '@/lib/components/app/PageTableColumnHeader.svelte'
-  import PageViewTableCell from '@/lib/components/app/PageViewTableCell.svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
-  import ChecklistBlock from '@/lib/components/checklist/ChecklistBlock.svelte'
-  import LinkedTableView from '@/lib/components/table/LinkedTableView.svelte'
-  import ViewBlockPreview from '@/lib/components/app/view/ViewBlockPreview.svelte'
-  import ViewTextContent from '@/lib/components/page/ViewTextContent.svelte'
-  import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
-  import type { TableRowConfig, TableSectionConfig } from '@/lib/models/types'
-  import { authState } from '@/lib/app/core/auth.svelte'
+  import type { CellContext, HeaderContext } from "@tanstack/svelte-table";
+  import PageTableColumnHeader from "@/lib/components/app/PageTableColumnHeader.svelte";
+  import PageViewTableCell from "@/lib/components/app/PageViewTableCell.svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
+  import ChecklistBlock from "@/lib/components/checklist/ChecklistBlock.svelte";
+  import LinkedTableView from "@/lib/components/table/LinkedTableView.svelte";
+  import ViewBlockPreview from "@/lib/components/app/view/ViewBlockPreview.svelte";
+  import ViewTextContent from "@/lib/components/page/ViewTextContent.svelte";
+  import type { CanvasEmbedContext } from "@/lib/models/canvas/canvasBlock";
+  import type { TableRowConfig, TableSectionConfig } from "@/lib/models/types";
+  import { authState } from "@/lib/app/core/auth.svelte";
   import {
     blockChecklistForSection,
     blockChecklistItems,
-  } from '@/lib/app/page/blockChecklists.svelte'
+  } from "@/lib/app/page/blockChecklists.svelte";
   import {
     closeCanvasViewPicker,
     openCanvasViewPicker,
-  } from '@/lib/app/canvas/canvasViewObjects.svelte'
-  import { keepWheelInContent } from './embedScroll'
-  import { checklistItemsState } from '@/lib/app/page/checklistItems.svelte'
-  import { membersState } from '@/lib/app/workspace/members.svelte'
+  } from "@/lib/app/canvas/canvasViewObjects.svelte";
+  import { keepWheelInContent } from "./embedScroll";
+  import { checklistItemsState } from "@/lib/app/page/checklistItems.svelte";
+  import { membersState } from "@/lib/app/workspace/members.svelte";
   import {
     collaborationFor,
     pageDocumentState,
-  } from '@/lib/app/page/pageDocument.svelte'
+  } from "@/lib/app/page/pageDocument.svelte";
   import {
     loadReferenceTarget,
     referencesState,
     resolveReferencePropertyValue,
     resolveReferenceValue,
-  } from '@/lib/app/page/references.svelte'
+  } from "@/lib/app/page/references.svelte";
   import {
     openDocumentReference,
     openUserProfile,
-  } from '@/lib/app/core/routing.svelte'
-  import { tableFeatureSet } from '@/lib/app/page/tableCells.svelte'
-  import { tableDataState } from '@/lib/app/page/tableData.svelte'
-  import { resolveViewTarget } from '@/lib/app/page/viewSource.svelte'
-  import { retainViewSource } from '@/lib/app/page/viewSources.svelte'
+  } from "@/lib/app/core/routing.svelte";
+  import { tableFeatureSet } from "@/lib/app/page/tableCells.svelte";
+  import { tableDataState } from "@/lib/app/page/tableData.svelte";
+  import { resolveViewTarget } from "@/lib/app/page/viewSource.svelte";
+  import { retainViewSource } from "@/lib/app/page/viewSources.svelte";
 
-  /**
-   * The content of a view block object on a canvas (FR-CANVAS-183,
-   * DR-0057): one block of another page, read only and live, drawn as a view
-   * block draws it (FR-SECTION-077). The object is keyed by its document id
-   * wherever a view block is keyed by its section id. Until a block is
-   * chosen, a writer gets the view's block picker (FR-SECTION-078); nothing
-   * here changes anything for a reader (FR-CANVAS-188).
-   */
-  let { ctx }: { ctx: CanvasEmbedContext } = $props()
+  let { ctx }: { ctx: CanvasEmbedContext } = $props();
 
-  type Features = typeof tableFeatureSet
+  type Features = typeof tableFeatureSet;
 
-  const view = $derived(ctx.block.type === 'view' ? ctx.block.view : null)
-  const writable = $derived(ctx.canWrite && !ctx.inView)
-  const target = $derived(view ? resolveViewTarget(view) : null)
-  /** The viewed checklist's live entries, once they are read. */
+  const view = $derived(ctx.block.type === "view" ? ctx.block.view : null);
+  const writable = $derived(ctx.canWrite && !ctx.inView);
+  const target = $derived(view ? resolveViewTarget(view) : null);
+
   const checklist = $derived(
-    target?.status === 'ready' && target.block.type === 'checklist'
+    target?.status === "ready" && target.block.type === "checklist"
       ? blockChecklistForSection(ctx.objectId)
       : null,
-  )
-
-  // FR-SECTION-079: the source page stays live while the object shows it,
-  // in a view of the canvas on another page too.
+  );
   $effect(() => {
-    const page = view?.$ref
-    if (!page) return
-    return retainViewSource(page)
-  })
-
-  // Capture the object id inside an effect cleanup instead of reading the
-  // `ctx` prop derived during destruction.
+    const page = view?.$ref;
+    if (!page) return;
+    return retainViewSource(page);
+  });
   $effect(() => {
-    const id = ctx.objectId
-    return () => closeCanvasViewPicker(id)
-  })
+    const id = ctx.objectId;
+    return () => closeCanvasViewPicker(id);
+  });
 
   function choose(): void {
-    if (!writable) return
-    openCanvasViewPicker(ctx.objectId, view)
+    if (!writable) return;
+    openCanvasViewPicker(ctx.objectId, view);
   }
 
   function ignore(): void {}
 </script>
 
 {#snippet headerSnippet(args: {
-  config: TableSectionConfig
-  context: HeaderContext<Features, TableRowConfig, unknown>
+  config: TableSectionConfig;
+  context: HeaderContext<Features, TableRowConfig, unknown>;
 })}
   <PageTableColumnHeader config={args.config} context={args.context} readOnly />
 {/snippet}
 
 {#snippet cellSnippet(args: {
-  config: TableSectionConfig
-  context: CellContext<Features, TableRowConfig, unknown>
+  config: TableSectionConfig;
+  context: CellContext<Features, TableRowConfig, unknown>;
 })}
   <PageViewTableCell config={args.config} context={args.context} />
 {/snippet}
 
-
-<!-- FR-CANVAS-242: click-focusable embed container (`tabindex="-1"`, not an
-     extra Tab stop) so clicking anywhere inside a canvas view (including
-     viewed canvas previews, headings, or padding) puts this view object's
-     block UUID in the deep URL. -->
 <div
   class="canvas-view-embed"
   data-canvas-embed="view"
@@ -126,23 +107,20 @@
     {/if}
   {:else}
     <div class="canvas-view-content" use:keepWheelInContent>
-      {#if !target || target.status === 'loading'}
+      {#if !target || target.status === "loading"}
         <div class="canvas-view-loading skeleton" aria-hidden="true"></div>
-      {:else if target.status === 'error'}
-        <!-- FR-SECTION-081: say why there is nothing to show. -->
-        <p class="canvas-view-message" role="status">{target.message}</p>
-      {:else if target.block.type === 'table'}
+      {:else if target.status === "error"}
+                <p class="canvas-view-message" role="status">{target.message}</p>
+      {:else if target.block.type === "table"}
         <LinkedTableView
           config={tableDataState.viewTableConfigs[ctx.objectId] ?? null}
-          status={tableDataState.viewTableStatuses[ctx.objectId] ?? 'ready'}
-          error={tableDataState.viewTableErrors[ctx.objectId] ?? ''}
+          status={tableDataState.viewTableStatuses[ctx.objectId] ?? "ready"}
+          error={tableDataState.viewTableErrors[ctx.objectId] ?? ""}
           tableId={ctx.objectId}
           {headerSnippet}
           {cellSnippet}
         />
-      {:else if target.block.type === 'checklist' && checklist}
-        <!-- FR-CHECK-046: a view of another page's checklist is read-only
-             for everyone. -->
+      {:else if target.block.type === "checklist" && checklist}
         <ChecklistBlock
           items={blockChecklistItems(ctx.objectId)}
           draft={null}
@@ -183,28 +161,24 @@
           onSlotDrop={ignore}
           onReorderKeydown={ignore}
         />
-      {:else if target.block.type === 'text' || target.block.type === 'heading'}
-        <!-- FR-SECTION-080: a text block or heading of another page,
-             read-only, set in from the frame (FR-CANVAS-197). -->
+      {:else if target.block.type === "text" || target.block.type === "heading"}
         <div class="canvas-view-text" class:beside-change={writable}>
-        <ViewTextContent
-          content={target.content}
-          editorProps={{
-            referenceValues: referencesState.referenceValues,
-            resolveReferenceValue,
-            resolveReferencePropertyValue,
-            openDocumentReference,
-            openUser: openUserProfile,
-            loadReferenceTarget,
-            users: membersState.userDirectory,
-            currentUser: authState.currentUserSummary,
-            linkOptions: referencesState.linkOptions,
-          }}
-        />
+          <ViewTextContent
+            content={target.content}
+            editorProps={{
+              referenceValues: referencesState.referenceValues,
+              resolveReferenceValue,
+              resolveReferencePropertyValue,
+              openDocumentReference,
+              openUser: openUserProfile,
+              loadReferenceTarget,
+              users: membersState.userDirectory,
+              currentUser: authState.currentUserSummary,
+              linkOptions: referencesState.linkOptions,
+            }}
+          />
         </div>
       {:else}
-        <!-- A kind drawn live only on its own page (a canvas), or a
-             checklist whose entries are still being read: its miniature. -->
         <div class="canvas-view-preview">
           <ViewBlockPreview pageId={view.$ref} block={target.block} />
         </div>
@@ -286,14 +260,11 @@
     color: var(--muted);
   }
 
-  /* FR-CANVAS-197: text is set in from the frame's edges, as page text is
-     from the page's; the background still fills the frame. */
   .canvas-view-text {
     box-sizing: border-box;
     padding: var(--canvas-text-inset, 10px 14px);
   }
 
-  /* The text flows around the change button in the corner, never under it. */
   .canvas-view-text.beside-change::before {
     content: "";
     float: right;

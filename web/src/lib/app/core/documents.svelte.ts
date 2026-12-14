@@ -31,8 +31,6 @@ class DocumentsState {
   documents = $state<DocumentSummary[]>(
     readJsonArray<DocumentSummary>('documents'),
   )
-  // True only while `documents` mirrors a full online list. The offline view
-  // is deliberately filtered and must not replace the cached full list.
   documentsComplete = $state(false)
   documentMetadata = $state<Record<DocumentId, DocumentSummary>>({})
   documentDeletedAt = $state<Record<DocumentId, string | null>>({})
@@ -96,8 +94,6 @@ export function documentSummary(
       : null)
   )
 }
-
-// DR-0068 6a-3c: the loaders declare a page's copy from its row.
 knowContentTypes(
   (id) => documentSummary(id as DocumentId)?.properties.content_type,
 )
@@ -118,21 +114,15 @@ export function pageTitle(id: DocumentId): string {
     : 'Untitled'
 }
 
-/** The directory entry for a member, with their name and picture. */
 export function directoryUser(id: UserId): UserDirectoryEntry | null {
   return coreLifecycle.getUserDirectory().find((user) => user.id === id) ?? null
 }
 
-/** A member's username, or their id when the directory does not have them. */
 export function userUsername(id: UserId): string {
   if (id === '') return ''
   return directoryUser(id)?.username ?? id
 }
 
-/**
- * The name the app shows for a member (FR-PROFILE-060), or their id when the
- * directory does not have them.
- */
 export function userLabel(id: UserId): string {
   if (id === '') return ''
   const user = directoryUser(id)
@@ -156,10 +146,6 @@ function activityPerson(id: UserId): ActivityPerson {
   return { id, username: username?.trim() || null }
 }
 
-/**
- * Keep the visible page metadata current from the subscription instead of
- * asking the server for the activity again after every persisted update.
- */
 export function applySubscriptionActivity(event: DocumentEventMessage): void {
   if (!event.actor_id) return
   const actor = tryUserId(event.actor_id)
@@ -180,8 +166,6 @@ export async function fetchAllPages(
   requireComplete = false,
 ): Promise<DocumentSummary[]> {
   const pages: DocumentSummary[] = []
-  // Cleanup must never prune based on a truncated list, so it asks for a much
-  // higher bound and skips pruning when the workspace exceeds it.
   const maxPages = requireComplete ? 1000 : 20
   let cursor: DocumentId | null = null
   for (let page = 0; page < maxPages; page += 1) {
@@ -209,12 +193,7 @@ async function loadAllPagesIntoState(): Promise<DocumentSummary[]> {
   const all = await fetchAllPages({ content_type: PAGE_CONTENT_TYPE })
   documentsState.documents = all
   documentsSyncedAt = Date.now()
-  // WorkspaceClient switches to the local adapter (and flips
-  // `networkOnline`) when the remote list fails, so only a still-online
-  // result is a complete server snapshot.
   documentsState.documentsComplete = connectionState.networkOnline
-  // A local fallback may have returned only the offline subset; never
-  // overwrite the full cache with it.
   if (documentsState.documentsComplete) cacheJson('documents', all)
   if (documentsState.documentsComplete) syncPageTitles(all)
   rebuildAccessControl()
@@ -227,11 +206,6 @@ async function loadAllPagesIntoState(): Promise<DocumentSummary[]> {
   return all
 }
 
-/**
- * Reuse the documents already in memory; only hit the list endpoint when the
- * caller asks for fresh data or the cache is older than a short window. This
- * keeps routine tree re-resolves (each local mutation) off the network.
- */
 export async function syncDocuments(force = false): Promise<DocumentSummary[]> {
   if (
     !force &&
@@ -249,9 +223,6 @@ export async function syncDocuments(force = false): Promise<DocumentSummary[]> {
 
 export function syncPageTitles(items: DocumentSummary[]): void {
   if (!connectionState.networkOnline) return
-  // Titles are already projected into the document summaries returned by the
-  // list endpoint. Seed them directly instead of opening one long-lived
-  // metadata WebSocket per page, which does not scale with workspace size.
   const next = { ...documentsState.pageTitles }
   for (const document of items) {
     const title =
@@ -335,10 +306,6 @@ function ensurePageMetadata(id: DocumentId): DocumentSocket {
   return metadataSocket
 }
 
-/**
- * Re-read page activity after a reconnect or resync. Normal edits update the
- * last editor from the subscription event instead of asking the server.
- */
 export function schedulePageMetaRefresh(): void {
   if (!routingState.selectedId) return
   if (documentsState.pageMetaRefreshTimer)
@@ -354,8 +321,6 @@ export function schedulePageMetaRefresh(): void {
 export async function loadPageActivity(id: DocumentId): Promise<void> {
   try {
     const activity = await workspace.documentActivity(id)
-    // FR-AUTH-019: resolve authors/editors already disclosed by this readable
-    // document without requesting the private user directory.
     coreLifecycle.mergeKnownActivityPeople([
       activity.author,
       activity.last_editor,

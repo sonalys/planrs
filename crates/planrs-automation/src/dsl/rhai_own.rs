@@ -1,31 +1,12 @@
-//! Whether the engine has a function of a name the catalog lacks.
-//!
-//! Rhai lists the names of its functions only under its `metadata`
-//! feature, and looks a function up by a hash of its name and argument
-//! types it keeps to itself, so the engine is asked the one way it answers:
-//! the name is called with every kind of value an expression holds
-//! (nothing, a whole number, a number, a boolean, text, a list, an object),
-//! up to three arguments. Anything but "function not found" for that name
-//! means the engine has one, whatever it then gives. The engine's limits
-//! bound every call, and none of its functions acts outside the call. What
-//! is found is remembered.
-
 use std::collections::BTreeMap;
 use std::sync::{LazyLock, Mutex};
 
 use crate::engine::{self, Bindings};
-
-/// One value of every kind an expression holds.
 const SAMPLES: [&str; 7] = ["()", "1", "1.5", "true", "\"a\"", "[1]", "#{}"];
-/// The most arguments a call is tried with.
 const MAX_ARGS: usize = 3;
-/// How many names are remembered before they are all forgotten.
 const MAX_REMEMBERED: usize = 256;
 
 static REMEMBERED: LazyLock<Mutex<BTreeMap<String, bool>>> = LazyLock::new(Mutex::default);
-
-/// Whether the engine has a function called `name`, with any number of
-/// arguments up to [`MAX_ARGS`].
 pub(super) fn is_rhai_function(name: &str) -> bool {
     let remembered = REMEMBERED
         .lock()
@@ -47,8 +28,6 @@ pub(super) fn is_rhai_function(name: &str) -> bool {
 fn ask(name: &str) -> bool {
     let mut bindings = Bindings::names(std::iter::empty());
     for count in 0..=MAX_ARGS {
-        // Every choice of `count` samples, as the digits of a number in
-        // base `SAMPLES.len()`.
         let mut choice = vec![0_usize; count];
         loop {
             let args: Vec<&str> = choice
@@ -65,8 +44,6 @@ fn ask(name: &str) -> bool {
     }
     false
 }
-
-/// Moves `choice` to the next choice of samples; `false` after the last.
 fn next(choice: &mut [usize]) -> bool {
     for digit in choice.iter_mut().rev() {
         *digit += 1;
@@ -77,8 +54,6 @@ fn next(choice: &mut [usize]) -> bool {
     }
     false
 }
-
-/// Whether the call `expression` finds a function `name`.
 fn answers(bindings: &mut Bindings, name: &str, expression: &str) -> bool {
     let Ok(ast) = engine::compile(bindings, expression) else {
         return false;
@@ -88,9 +63,6 @@ fn answers(bindings: &mut Bindings, name: &str, expression: &str) -> bool {
         Err(message) => !not_found(&message, name),
     }
 }
-
-/// Whether `message` is Rhai's "Function not found: name (types)" for
-/// `name` itself, not for a function it calls.
 fn not_found(message: &str, name: &str) -> bool {
     message
         .strip_prefix("Function not found: ")

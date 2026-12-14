@@ -1,16 +1,3 @@
-//! PostgreSQL storage helpers.
-//!
-//! The engine itself is storage agnostic. This module defines a small snapshot
-//! schema and loads it into a [`MemoryStore`], which is the same store the
-//! browser uses. The server can refresh the snapshot when tuples change.
-//!
-//! ```text
-//! let engine = authz::postgres::load_engine(&pool).await?;
-//! let allowed = engine
-//!     .sql()
-//!     .check_permission("user", "123", "viewer", "document", "456")?;
-//! ```
-
 pub use sqlx;
 
 use sqlx::{Executor, PgPool, Postgres, Row};
@@ -22,8 +9,6 @@ use crate::{
     store::{MemoryStore, Tuple},
     types::{Object, RelationshipTuple, Subject},
 };
-
-/// Idempotent DDL for the snapshot tables.
 pub const SCHEMA_SQL: &str = r"
 CREATE TABLE IF NOT EXISTS authz_tuples (
     subject_type      TEXT NOT NULL,
@@ -44,8 +29,6 @@ CREATE TABLE IF NOT EXISTS authz_models (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ";
-
-/// Create the snapshot tables if they do not exist.
 pub async fn migrate(pool: &PgPool) -> Result<()> {
     for statement in SCHEMA_SQL.split(';') {
         let statement = statement.trim();
@@ -59,8 +42,6 @@ pub async fn migrate(pool: &PgPool) -> Result<()> {
     }
     Ok(())
 }
-
-/// Load the stored model.
 pub async fn load_model(pool: &PgPool) -> Result<Model> {
     load_model_with(pool).await
 }
@@ -79,8 +60,6 @@ where
         .map_err(|error| Error::store(format!("invalid authz model column: {error}")))?;
     Model::from_json(&json)
 }
-
-/// Persist the model (replacing the previous one).
 pub async fn save_model(pool: &PgPool, model: &Model) -> Result<()> {
     model.validate()?;
     sqlx::query(
@@ -95,8 +74,6 @@ pub async fn save_model(pool: &PgPool, model: &Model) -> Result<()> {
     .map_err(|error| Error::store(format!("failed to save authz model: {error}")))?;
     Ok(())
 }
-
-/// Load all tuples from PostgreSQL into a [`MemoryStore`].
 pub async fn load_store(pool: &PgPool) -> Result<MemoryStore> {
     load_store_with(pool).await
 }
@@ -156,9 +133,6 @@ where
 
     Ok(store)
 }
-
-/// Load the model and tuples from a single read-only repeatable-read snapshot
-/// and build a ready-to-use engine.
 pub async fn load_engine(pool: &PgPool) -> Result<Engine> {
     let mut transaction = pool
         .begin()
@@ -180,8 +154,6 @@ pub async fn load_engine(pool: &PgPool) -> Result<Engine> {
         .map_err(|error| Error::store(format!("failed to finish read transaction: {error}")))?;
     Engine::from_memory(model, store)
 }
-
-/// Replace all tuples in the snapshot table.
 pub async fn replace_tuples(
     pool: &PgPool,
     tuples: impl IntoIterator<Item = RelationshipTuple>,

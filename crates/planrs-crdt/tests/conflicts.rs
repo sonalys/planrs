@@ -1,25 +1,3 @@
-//! Conflict-resolution scenarios for the collaborative document model.
-//!
-//! The front end keeps list membership and ordering separate from the values
-//! shown in each row: a checklist entry (or table cell) points at another
-//! document, while the list/cell configuration lives in the page document.
-//! These tests exercise that split against Yrs so concurrent, offline edits
-//! either merge or resolve deterministically without losing unrelated work.
-//!
-//! Checklist requirements: new checklist pages use an `array` section whose
-//! entries carry their own label/checked property mapping
-//! (`{"$ref":...,"properties":{"label":"title","done":"done"}}`). Linked
-//! checklist labels live in `checklist:<item-id>` Yjs fragments. Legacy
-//! checklist pages use a `view` section with a `content_type` and typed child
-//! sections. Removing an entry added from an existing page does not delete that
-//! page.
-//!
-//! Table requirements: columns have no sources; a row is either a linked page
-//! document or a `local-row:<uuid>` key. Document-less rows are created
-//! immediately, and a page document is created only when **New page** is used
-//! from a cell's link panel. Each cell independently links the attribute it
-//! displays, so one row can surface properties from several documents. There is
-//! no implicit row-title column.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -158,9 +136,6 @@ fn clone_document(document: &CrdtDocument) -> CrdtDocument {
     clone.apply_update(&document.encode_state()).unwrap();
     clone
 }
-
-/// Exchanges the complete state of two replicas, as if both reconnected after
-/// editing offline.
 fn sync(left: &mut CrdtDocument, right: &mut CrdtDocument) {
     let left_state = left.encode_state();
     let right_state = right.encode_state();
@@ -221,9 +196,6 @@ fn table_columns_of(document: &CrdtDocument) -> Vec<String> {
 fn table_cell(document: &CrdtDocument, row: &str, column: &str) -> Value {
     table_config(document)["cells"][format!("{row}|{column}")].clone()
 }
-
-/// Rebuilds the table page section with a different row order while keeping
-/// its columns and cell links exactly as they are on this replica.
 fn table_section_with_rows(document: &CrdtDocument, rows: &[&str]) -> Value {
     let config = table_config(document);
     table_section(
@@ -232,9 +204,6 @@ fn table_section_with_rows(document: &CrdtDocument, rows: &[&str]) -> Value {
         config["cells"].clone(),
     )
 }
-
-/// Rebuilds the table page section with a different column order while keeping
-/// its rows and cell links exactly as they are on this replica.
 fn table_section_with_columns(document: &CrdtDocument, columns: &[(&str, &str)]) -> Value {
     let config = table_config(document);
     table_section(
@@ -262,15 +231,8 @@ fn checking_a_checklist_item_while_another_replica_reorders_it_keeps_both_change
     let mut checking_item = clone_document(&item);
     let mut reordering_page = clone_document(&page);
     let mut reordering_item = clone_document(&item);
-
-    // Offline client 1 marks the second checkbox.
     checking_item.set_property("done", &json!(true)).unwrap();
-
-    // Offline client 2 drags that same entry to the first position.
     set_checklist(&mut reordering_page, &[ITEM_B, ITEM_A, ITEM_C]);
-
-    // The check lives on the item document and the order lives on the page
-    // document, so neither update can overwrite the other.
     sync(&mut checking_page, &mut reordering_page);
     sync(&mut checking_item, &mut reordering_item);
 
@@ -299,9 +261,6 @@ fn offline_incremental_updates_merge_without_full_state_transfer() {
 
     let item_update = checking_item.encode_state_since(&item_state);
     let page_update = moving_page.encode_state_since(&page_state);
-
-    // Replay only the incremental updates the clients would have queued while
-    // offline, instead of exchanging complete snapshots.
     moving_item.apply_update(&item_update).unwrap();
     checking_page.apply_update(&page_update).unwrap();
 
@@ -321,11 +280,7 @@ fn checking_a_checklist_item_and_deleting_it_keeps_the_deletion_and_does_not_res
     let mut checking_page = clone_document(&page);
     let mut checking_item = clone_document(&item);
     let mut deleting_page = clone_document(&page);
-
-    // One replica marks the second entry complete.
     checking_item.set_property("done", &json!(true)).unwrap();
-
-    // The other replica removes the entry from the list while offline.
     set_checklist(&mut deleting_page, &[ITEM_A, ITEM_C]);
 
     let page_update = deleting_page.encode_state();
@@ -333,9 +288,6 @@ fn checking_a_checklist_item_and_deleting_it_keeps_the_deletion_and_does_not_res
     deleting_page
         .apply_update(&checking_item.encode_state())
         .unwrap();
-
-    // Removing an entry only removes its reference; it never resurrects a
-    // stale array value and the item's own state remains valid.
     assert_eq!(checklist_refs(&checking_page), [ITEM_A, ITEM_C]);
     assert_eq!(checklist_refs(&deleting_page), [ITEM_A, ITEM_C]);
     assert_eq!(item_property(&checking_item, "done"), Some(json!(true)));
@@ -352,8 +304,6 @@ fn checking_a_checklist_item_and_deleting_it_keeps_the_deletion_and_does_not_res
 
 #[test]
 fn checking_a_linked_checklist_item_while_reordering_the_source_keeps_both_changes() {
-    // A view block stores only a reference to the source page. Both the check
-    // and the reorder still land in independent documents.
     let source = checklist_page(&[ITEM_A, ITEM_B, ITEM_C]);
     let item = item_document("Buy milk", false);
 
@@ -411,9 +361,6 @@ fn concurrent_checked_edits_on_the_same_item_converge_regardless_of_update_order
     let mut right_then_left = clone_document(&item);
     right_then_left.apply_update(&right_update).unwrap();
     right_then_left.apply_update(&left_update).unwrap();
-
-    // Last-writer-wins is deterministic: both delivery orders pick the same
-    // value, and neither replica keeps a half-merged state.
     let resolved = item_property(&left_then_right, "done").unwrap();
     assert!(resolved == json!(true) || resolved == json!(false));
     assert_eq!(item_property(&right_then_left, "done"), Some(resolved));
@@ -437,13 +384,9 @@ fn changing_a_table_cell_while_reordering_rows_keeps_both_changes() {
     let mut changing_cell = clone_document(&row);
     let mut reordering_page = clone_document(&page);
     let mut reordering_row = clone_document(&row);
-
-    // Client 1 edits the linked row document.
     changing_cell
         .set_property("Status", &json!("In progress"))
         .unwrap();
-
-    // Client 2 reorders rows in the table configuration on the page document.
     let reordered = table_section_with_rows(&reordering_page, &[ITEM_B, ITEM_A, ITEM_C]);
     reordering_page.set_page_block(0, &reordered).unwrap();
 
@@ -569,12 +512,8 @@ fn removing_a_table_row_while_editing_its_cell_keeps_the_row_removed() {
     let mut removing_page = clone_document(&page);
     let mut editing_row = clone_document(&row);
     let mut editing_page = clone_document(&page);
-
-    // One replica removes Beta from the table.
     let without_beta = table_section_with_rows(&removing_page, &[ITEM_A]);
     removing_page.set_page_block(0, &without_beta).unwrap();
-
-    // The other replica edits Beta's cell while offline.
     editing_row.set_property("Status", &json!("Done")).unwrap();
 
     let page_update = removing_page.encode_state();
@@ -737,9 +676,6 @@ fn three_replicas_with_check_reorder_and_rename_converge_in_any_order() {
 
     let item_updates = [first_item.encode_state(), third_item.encode_state()];
     let page_update = second_page.encode_state();
-
-    // Build two fresh replicas that receive the same updates in opposite
-    // orders.
     let mut page_a = clone_document(&page);
     let mut item_a = clone_document(&item);
     let mut page_b = clone_document(&page);
@@ -788,10 +724,6 @@ fn three_replicas_editing_cells_rows_and_columns_converge_in_any_order() {
         &[(OWNER_COLUMN, "Owner"), (STATUS_COLUMN, "Status")],
     );
     column_mover.set_page_block(0, &moved_columns).unwrap();
-
-    // Row order and column order both rewrite the same page section, so apply
-    // them in two orders to prove the result is deterministic even though the
-    // two configuration edits are concurrent.
     let row_update = row_mover.encode_state();
     let column_update = column_mover.encode_state();
     let mut page_a = clone_document(&page);
@@ -820,9 +752,6 @@ fn three_replicas_editing_cells_rows_and_columns_converge_in_any_order() {
         .iter()
         .map(|column| column["id"].as_str().unwrap().to_string())
         .collect();
-
-    // The last-writer-wins section resolves to one complete configuration from
-    // one writer, never a mixture of both row and column edits.
     let row_editor_won = resolved_rows == [ITEM_B, ITEM_A, ITEM_C]
         && resolved_columns == [STATUS_COLUMN, OWNER_COLUMN];
     let column_editor_won = resolved_rows == [ITEM_A, ITEM_B, ITEM_C]
@@ -871,10 +800,6 @@ fn concurrent_rewrites_of_the_same_checklist_section_are_last_writer_wins_withou
     let page = checklist_page(&[ITEM_A, ITEM_B, ITEM_C]);
     let mut deleting_page = clone_document(&page);
     let mut reordering_page = clone_document(&page);
-
-    // Same-section edits cannot merge structurally, so the section resolves as
-    // one complete array. The important guarantee is that a stale array never
-    // appends duplicates or interleaves entries from both writers.
     set_checklist(&mut deleting_page, &[ITEM_A, ITEM_C]);
     set_checklist(&mut reordering_page, &[ITEM_B, ITEM_A, ITEM_C]);
 
@@ -915,7 +840,6 @@ fn an_unchecked_item_update_does_not_reintroduce_a_removed_reference() {
     let mut stale_item = item_document("Buy milk", true);
 
     set_checklist(&mut removing_page, &[ITEM_A, ITEM_C]);
-    // A late offline update changes the detached item's checked state.
     stale_item.set_property("done", &json!(false)).unwrap();
 
     removing_page
@@ -935,12 +859,7 @@ fn adding_a_checklist_entry_while_checking_another_one_keeps_both_changes() {
     let mut checking_page = clone_document(&page);
     let mut checking_item = clone_document(&item_c);
     let mut adding_item = clone_document(&item_c);
-
-    // Client 1 appends a fourth entry to the list.
     set_checklist(&mut adding_page, &[ITEM_A, ITEM_B, ITEM_C, ITEM_D]);
-
-    // Client 2 checks the third item. The new entry and the check target
-    // different documents, so both survive.
     checking_item.set_property("done", &json!(true)).unwrap();
 
     sync(&mut adding_page, &mut checking_page);
@@ -990,9 +909,6 @@ fn concurrent_table_configuration_rewrites_resolve_to_one_consistent_configurati
     renaming_page.set_page_block(0, &renamed_columns).unwrap();
 
     sync(&mut removing_page, &mut renaming_page);
-
-    // Both edits rewrite the same page section, so one complete configuration
-    // wins. The merged value must be internally consistent either way.
     let config = table_config(&removing_page);
     let row_refs: Vec<String> = config["rows"]
         .as_array()
@@ -1039,9 +955,6 @@ fn conflicting_shapes_are_rejected_by_at_least_the_losing_replica() {
 
     let left_result = left.apply_update(&right_update);
     let right_result = right.apply_update(&left_update);
-
-    // Yrs picks one shape as the winner. The replica whose local shape lost
-    // must reject the remote update rather than silently switching shapes.
     assert!(
         matches!(left_result, Err(CrdtError::ShapeConflict(_)))
             || matches!(right_result, Err(CrdtError::ShapeConflict(_))),
@@ -1057,21 +970,12 @@ fn conflicting_shapes_are_rejected_by_at_least_the_losing_replica() {
     );
 }
 
-// Properties by id (DR-0068 (l)). Two devices' writes merge whatever the
-// order Yjs gives them; the outcomes that follow that order are in
-// `src/crdt/property_ids/tests.rs`.
-
 const PAGE: &str = "01a24223-0aeb-76e9-8b37-c011d5f64fcc";
-
-/// The properties a copy reads by id, by id.
 fn properties_by_id(document: &CrdtDocument) -> Vec<PropertyById> {
     let mut read = document.properties_by_id().unwrap();
     read.sort_by(|left, right| left.id.cmp(&right.id));
     read
 }
-
-/// A page holding the property "Status" (`"Open"`), its id, and two
-/// devices on it.
 fn page_with_status() -> (String, CrdtDocument, CrdtDocument) {
     let mut page = CrdtDocument::new();
     let id = page
@@ -1079,8 +983,6 @@ fn page_with_status() -> (String, CrdtDocument, CrdtDocument) {
         .unwrap();
     (id, clone_document(&page), clone_document(&page))
 }
-
-// FR-PROP-089, FR-COLLAB-066
 #[test]
 fn two_devices_creating_one_name_at_once_hold_one_property() {
     let page = CrdtDocument::new();
@@ -1099,7 +1001,6 @@ fn two_devices_creating_one_name_at_once_hold_one_property() {
     let merged = properties_by_id(&left);
     assert_eq!(merged, properties_by_id(&right));
     assert_eq!(merged.len(), 1);
-    // Name, creation time, and value are one device's.
     assert_eq!(merged[0].name, "Status");
     assert!(
         (merged[0].created, &merged[0].value) == (Some(10.0), &json!("left"))
@@ -1107,8 +1008,6 @@ fn two_devices_creating_one_name_at_once_hold_one_property() {
         "{merged:?}"
     );
 }
-
-// FR-PROP-088, FR-COLLAB-070
 #[test]
 fn a_rename_and_a_concurrent_value_edit_both_stay() {
     let (id, mut renaming, mut editing) = page_with_status();
@@ -1132,8 +1031,6 @@ fn a_rename_and_a_concurrent_value_edit_both_stay() {
         );
     }
 }
-
-// FR-COLLAB-071, FR-COLLAB-073: the value alone is not read.
 #[test]
 fn a_removal_meeting_a_concurrent_rename_keeps_the_property_removed() {
     let (id, mut removing, mut renaming) = page_with_status();
@@ -1146,8 +1043,6 @@ fn a_removal_meeting_a_concurrent_rename_keeps_the_property_removed() {
         assert!(copy.project_by_name().unwrap().is_empty());
     }
 }
-
-// FR-COLLAB-071, FR-COLLAB-073: the names entry alone is not read.
 #[test]
 fn a_removal_meeting_a_concurrent_value_edit_keeps_the_property_removed() {
     let (id, mut removing, mut editing) = page_with_status();
@@ -1160,10 +1055,6 @@ fn a_removal_meeting_a_concurrent_value_edit_keeps_the_property_removed() {
         assert!(copy.project_by_name().unwrap().is_empty());
     }
 }
-
-// FR-COLLAB-071, FR-COLLAB-073: a removal meeting a rename and a value edit
-// from one device stays removed, or the property comes back with that
-// device's name and value, by Yjs's order of the two devices; never a mix.
 #[test]
 fn a_removal_meeting_a_rename_and_a_value_edit_from_one_device_ends_one_of_two_ways() {
     for _ in 0..8 {
@@ -1188,9 +1079,6 @@ fn a_removal_meeting_a_rename_and_a_value_edit_from_one_device_ends_one_of_two_w
         );
     }
 }
-
-// FR-PROP-094: two ids carrying one name are both kept; the listing by name
-// reads the older on both devices.
 #[test]
 fn a_rename_onto_a_name_another_device_creates_keeps_both_properties() {
     let mut page = CrdtDocument::new();
@@ -1216,9 +1104,6 @@ fn a_rename_onto_a_name_another_device_creates_keeps_both_properties() {
         );
     }
 }
-
-// FR-PROP-098: a value written for a removed property, merged after the
-// name was created again, lands under the removed id and is never read.
 #[test]
 fn a_value_written_for_a_removed_property_never_lands_in_its_successor() {
     let (id, mut removing, mut offline) = page_with_status();
@@ -1242,11 +1127,6 @@ fn a_value_written_for_a_removed_property_never_lands_in_its_successor() {
         );
     }
 }
-
-// Properties by id on declared pages (DR-0068 package 6a-3a): what the
-// devices read by name, the projection, converges with the writes.
-
-/// `document` as a device holds the page: a copy, declared.
 fn declared(document: &CrdtDocument) -> CrdtDocument {
     let mut copy = clone_document(document);
     copy.declare_page(PAGE).unwrap();
@@ -1273,10 +1153,6 @@ fn property_write(name: &str, value: Option<Value>) -> planrs_automation::Write 
         set_poll_closed: false,
     }
 }
-
-// FR-PROP-088, FR-PROP-097 (DR-0068 6a-3a): on declared pages a rename and
-// a concurrent value edit both stay in what each device reads by name, in
-// `get_properties` and its snapshot, the system keys as before.
 #[test]
 fn declared_pages_read_a_rename_and_a_concurrent_value_edit_by_name() {
     let mut page = CrdtDocument::new();
@@ -1298,10 +1174,6 @@ fn declared_pages_read_a_rename_and_a_concurrent_value_edit_by_name() {
         assert_eq!(snapshot.properties_by_id, properties_by_id(copy));
     }
 }
-
-// FR-PROP-089, FR-COLLAB-066 (DR-0068 6a-3a): automations on two declared
-// devices writing a name neither page shows each create it under the
-// derived id, and the devices hold one property.
 #[test]
 fn automations_creating_one_name_on_two_declared_devices_hold_one_property() {
     let page = CrdtDocument::new();
@@ -1322,10 +1194,6 @@ fn automations_creating_one_name_on_two_declared_devices_hold_one_property() {
             || left.get_properties().unwrap() == by_name(&[("Flag", json!(false))])
     );
 }
-
-// FR-PROP-088, FR-COLLAB-070 (DR-0068 6a-3a): an automation's write of a
-// name lands in the property by its id, so a rename on another device and
-// the automation's value both stay.
 #[test]
 fn an_automation_write_and_a_concurrent_rename_both_stay() {
     let mut page = CrdtDocument::new();
@@ -1350,9 +1218,6 @@ fn an_automation_write_and_a_concurrent_rename_both_stay() {
         );
     }
 }
-
-// FR-PROP-101 (DR-0068 6a-3a): a declared page whose `source` names a
-// table is a table row, read and written by name on every device.
 #[test]
 fn a_declared_table_row_stays_by_name_across_devices() {
     let mut row = CrdtDocument::new();

@@ -2,13 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { newSectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
 
-/*
- * Requirements (DR-0099, FR-MATH-006, FR-EMBED-005): single-record rich blocks
- * (`math`, `embed`) persist normalized configs as one undoable step through
- * the page editor when mounted or via page history otherwise, and reject
- * read-only or invalid writes.
- */
-
 const fake = vi.hoisted(() => ({
   canWrite: true,
   sections: [] as PageSectionEntry[],
@@ -55,8 +48,6 @@ describe('richBlocks', () => {
     fake.history = []
     fake.touched = 0
   })
-
-  // FR-MATH-006
   it('writes normalized math config with undo/redo', async () => {
     const id = newSectionId()
     fake.sections = [{ id, type: 'math', math: { latex: '' } }]
@@ -84,18 +75,12 @@ describe('richBlocks', () => {
     expect(fake.sections[0]?.math).toEqual({ latex: '' })
     await fake.history[0]?.redo()
     expect(fake.sections[0]?.math).toEqual({ latex: 'E = mc^2' })
-
-    // No-op when unchanged and rejected when read-only.
     expect(
       await setMathBlockConfig(id, { latex: 'E = mc^2' }, () => null),
     ).toBe(false)
     fake.canWrite = false
-    expect(
-      await setMathBlockConfig(id, { latex: 'x' }, () => null),
-    ).toBe(false)
+    expect(await setMathBlockConfig(id, { latex: 'x' }, () => null)).toBe(false)
   })
-
-  // FR-EMBED-005
   it('writes normalized embed config and rejects invalid non-https configs', async () => {
     const id = newSectionId()
     fake.sections = [{ id, type: 'embed' }]

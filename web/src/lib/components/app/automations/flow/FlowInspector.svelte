@@ -1,25 +1,14 @@
-<!--
-  @component
-  Right slide-over Node Inspector (DR-0077, FR-AUTO-229, FR-AUTO-233,
-  FR-AUTO-234, FR-AUTO-236, FR-AUTO-237). Docked sidebar on desktop (>=1024px)
-  and modal-like sheet overlay on narrow viewports (<1024px) with Escape dismiss.
-  - Wire-first inputs: no `Available Data` pill wall; every data input port
-    spawns/connects canvas Value blocks via pull-to-spawn wires or its inline
-    `Connect a value…` button.
-  - Singular-action block forms across Trigger, Value Source, Condition, Logic
-    Gate, Transform/Plugin Query, and Action nodes.
--->
 <script lang="ts">
-  import { onMount, tick } from 'svelte'
-  import type { PluginCatalog } from '@/lib/api/plugins'
-  import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
-  import Icon from '@/lib/components/common/Icon.svelte'
+  import { onMount, tick } from "svelte";
+  import type { PluginCatalog } from "@/lib/api/plugins";
+  import type { ExpressionValues } from "@/lib/models/automations/expressionValues";
+  import Icon from "@/lib/components/common/Icon.svelte";
   import type {
     AutomationProblem,
     DslType,
     SchedulePreview,
     ScheduleTrigger,
-  } from '@/lib/models/automations/automations'
+  } from "@/lib/models/automations/automations";
   import {
     availableDataPills,
     canMoveActionNode,
@@ -54,50 +43,57 @@
     upstreamTriggerIds,
     type ValueRef,
     valueSourceDisplayLabel,
-  } from '@/lib/models/automations/flowGraph'
-  import ActionNodeForm from './ActionNodeForm.svelte'
-  import ConditionNodeForm from './ConditionNodeForm.svelte'
-  import FlowIcon, { type FlowIconName } from './FlowIcon.svelte'
-  import FlowRefText from './FlowRefText.svelte'
-  import LogicGateNodeForm from './LogicGateNodeForm.svelte'
-  import TransformNodeForm from './TransformNodeForm.svelte'
-  import TriggerNodeForm from './TriggerNodeForm.svelte'
-  import ValueSourceNodeForm from './ValueSourceNodeForm.svelte'
-  import WiredPortField from './WiredPortField.svelte'
+  } from "@/lib/models/automations/flowGraph";
+  import ActionNodeForm from "./ActionNodeForm.svelte";
+  import ConditionNodeForm from "./ConditionNodeForm.svelte";
+  import FlowIcon, { type FlowIconName } from "./FlowIcon.svelte";
+  import FlowRefText from "./FlowRefText.svelte";
+  import LogicGateNodeForm from "./LogicGateNodeForm.svelte";
+  import TransformNodeForm from "./TransformNodeForm.svelte";
+  import TriggerNodeForm from "./TriggerNodeForm.svelte";
+  import ValueSourceNodeForm from "./ValueSourceNodeForm.svelte";
+  import WiredPortField from "./WiredPortField.svelte";
 
   interface Props {
-    getWorkspace?: () => HTMLElement | null
-    node: FlowNode | null
-    graph: FlowGraph
-    values: ExpressionValues
-    catalog: PluginCatalog | null
-    problems: readonly AutomationProblem[]
-    onhoverproblem?: (problem: AutomationProblem | null) => void
-    canEdit: boolean
-    preview?: (trigger: ScheduleTrigger) => SchedulePreview
-    onupdate: (nodeId: string, updater: (node: FlowNode) => FlowNode) => void
-    onremove: (nodeId: string) => void
-    onmoveaction: (nodeId: string, direction: -1 | 1) => void
-    onrebindvalue: (nodeId: string, ref: ValueRef) => void
-    onsetgateop: (nodeId: string, op: LogicGateOp) => void
-    onopenmap?: (mapNodeId: string) => void
-    onclosemap?: () => void
-    onrenamepassinput?: (mapNodeId: string, passInputId: string, name: string) => void
-    onremovepassinput?: (mapNodeId: string, passInputId: string) => void
-    onflipfilterend?: (endNodeId: string, targetPort: 'keep' | 'discard') => void
+    getWorkspace?: () => HTMLElement | null;
+    node: FlowNode | null;
+    graph: FlowGraph;
+    values: ExpressionValues;
+    catalog: PluginCatalog | null;
+    problems: readonly AutomationProblem[];
+    onhoverproblem?: (problem: AutomationProblem | null) => void;
+    canEdit: boolean;
+    preview?: (trigger: ScheduleTrigger) => SchedulePreview;
+    onupdate: (nodeId: string, updater: (node: FlowNode) => FlowNode) => void;
+    onremove: (nodeId: string) => void;
+    onmoveaction: (nodeId: string, direction: -1 | 1) => void;
+    onrebindvalue: (nodeId: string, ref: ValueRef) => void;
+    onsetgateop: (nodeId: string, op: LogicGateOp) => void;
+    onopenmap?: (mapNodeId: string) => void;
+    onclosemap?: () => void;
+    onrenamepassinput?: (
+      mapNodeId: string,
+      passInputId: string,
+      name: string,
+    ) => void;
+    onremovepassinput?: (mapNodeId: string, passInputId: string) => void;
+    onflipfilterend?: (
+      endNodeId: string,
+      targetPort: "keep" | "discard",
+    ) => void;
     onrequestvalue?: (
       targetNodeId: string,
       targetPortId: string,
       anchor?: HTMLElement,
-    ) => void
-    ondisconnectedge: (edgeId: string) => void
-    onaddconditiontogate: (gateNodeId: string) => void
-    onsplittrigger: (triggerNodeId: string) => void
-    onselectnode: (nodeId: string) => void
-    onconvertformula?: () => void
-    /** Returns keyboard focus to the active canvas node card on `Escape` (`FR-AUTO-270`). */
-    onreturnfocus?: (nodeId: string) => void
-    onclose: () => void
+    ) => void;
+    ondisconnectedge: (edgeId: string) => void;
+    onaddconditiontogate: (gateNodeId: string) => void;
+    onsplittrigger: (triggerNodeId: string) => void;
+    onselectnode: (nodeId: string) => void;
+    onconvertformula?: () => void;
+
+    onreturnfocus?: (nodeId: string) => void;
+    onclose: () => void;
   }
 
   let {
@@ -128,402 +124,413 @@
     onconvertformula,
     onreturnfocus,
     onclose,
-  }: Props = $props()
+  }: Props = $props();
 
-  const uid = $props.id()
+  const uid = $props.id();
 
-  let narrowViewport = $state(false)
-  let asideEl = $state<HTMLElement | null>(null)
-  let bodyEl = $state<HTMLDivElement | null>(null)
-  let floatingLeft = $state<number | null>(null)
-  let floatingTop = $state<number | null>(null)
+  let narrowViewport = $state(false);
+  let asideEl = $state<HTMLElement | null>(null);
+  let bodyEl = $state<HTMLDivElement | null>(null);
+  let floatingLeft = $state<number | null>(null);
+  let floatingTop = $state<number | null>(null);
 
   const FOCUSABLE_SELECTOR =
-    'input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"], button:not([disabled]):not([aria-disabled="true"]), [tabindex]:not([tabindex="-1"]):not([disabled])'
+    'input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"], button:not([disabled]):not([aria-disabled="true"]), [tabindex]:not([tabindex="-1"]):not([disabled])';
 
   function isVisibleFocusable(el: HTMLElement): boolean {
-    if (el.closest('[hidden], [inert]')) return false
-    if (el.hasAttribute('disabled')) return false
-    if (el.getAttribute('aria-hidden') === 'true') return false
-    return true
+    if (el.closest("[hidden], [inert]")) return false;
+    if (el.hasAttribute("disabled")) return false;
+    if (el.getAttribute("aria-hidden") === "true") return false;
+    return true;
   }
 
-  /** Moves keyboard focus into the inspector's first editable control (`FR-AUTO-270`). */
   export function focusFirstControl(): void {
-    const body = bodyEl
+    const body = bodyEl;
     if (body) {
-      const all = [...body.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
-        isVisibleFocusable,
-      )
-      const formControl = all.find((el) => !el.closest('.flow-validation-banner'))
+      const all = [
+        ...body.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+      ].filter(isVisibleFocusable);
+      const formControl = all.find(
+        (el) => !el.closest(".flow-validation-banner"),
+      );
       if (formControl) {
-        formControl.focus()
-        return
+        formControl.focus();
+        return;
       }
       if (all[0]) {
-        all[0].focus()
-        return
+        all[0].focus();
+        return;
       }
     }
     const headerBtn = asideEl?.querySelector<HTMLElement>(
-      '.flow-inspector-header button:not([disabled])',
-    )
+      ".flow-inspector-header button:not([disabled])",
+    );
     if (headerBtn) {
-      headerBtn.focus()
-      return
+      headerBtn.focus();
+      return;
     }
-    asideEl?.focus()
+    asideEl?.focus();
   }
 
   function handleInspectorKeyDown(event: KeyboardEvent): void {
-    if (!node || event.key !== 'Escape' || event.defaultPrevented) return
+    if (!node || event.key !== "Escape" || event.defaultPrevented) return;
     if (
       (event.target instanceof HTMLElement &&
         event.target.closest('dialog, [role="listbox"], [role="menu"]')) ||
       document.querySelector(
-        'dialog[open], .flow-palette-popover, .flow-value-picker-popover',
+        "dialog[open], .flow-palette-popover, .flow-value-picker-popover",
       )
     ) {
-      return
+      return;
     }
-    event.preventDefault()
-    event.stopPropagation()
+    event.preventDefault();
+    event.stopPropagation();
     if (narrowViewport) {
-      onclose()
+      onclose();
     } else if (onreturnfocus) {
-      onreturnfocus(node.id)
+      onreturnfocus(node.id);
     } else {
-      onclose()
+      onclose();
     }
   }
 
   const uniqueProblems = $derived.by(() => {
-    const seen = new Set<string>()
-    const out: AutomationProblem[] = []
+    const seen = new Set<string>();
+    const out: AutomationProblem[] = [];
     for (const p of problems) {
-      const key = p.message.trim().toLowerCase()
-      if (seen.has(key)) continue
-      seen.add(key)
-      out.push(p)
+      const key = p.message.trim().toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(p);
     }
-    return out
-  })
+    return out;
+  });
 
   onMount(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
-    const mq = window.matchMedia('(max-width: 639px)')
-    narrowViewport = mq.matches
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    )
+      return;
+    const mq = window.matchMedia("(max-width: 639px)");
+    narrowViewport = mq.matches;
     const onChange = (event: MediaQueryListEvent) => {
-      narrowViewport = event.matches
-    }
-    mq.addEventListener('change', onChange)
-    return () => mq.removeEventListener('change', onChange)
-  })
-
-  // FR-AUTO-309: position the floating node inspector anchored beside its
-  // selected canvas card using smart four-quadrant placement (right of card
-  // when space allows, flipping left near the right edge, growing upward near
-  // the bottom, matching Canvas/Map floating inspectors).
+      narrowViewport = event.matches;
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  });
   $effect(() => {
-    const activeNodeId = node?.id ?? null
-    const el = asideEl
+    const activeNodeId = node?.id ?? null;
+    const el = asideEl;
     if (!activeNodeId || !el || narrowViewport) {
-      floatingLeft = null
-      floatingTop = null
-      return
+      floatingLeft = null;
+      floatingTop = null;
+      return;
     }
-    const workspace = getWorkspace?.() ?? el.closest<HTMLElement>('.flow-workspace')
-    if (!workspace) return
+    const workspace =
+      getWorkspace?.() ?? el.closest<HTMLElement>(".flow-workspace");
+    if (!workspace) return;
 
-    let rafId: number | null = null
+    let rafId: number | null = null;
 
     const place = (): void => {
-      rafId = null
-      const width = el.offsetWidth || 360
-      const height = el.offsetHeight || 320
-      const margin = 10
-      const gap = 12
-      const wsRect = workspace.getBoundingClientRect()
-      const hasWsLayout = wsRect.width > 0 || wsRect.height > 0
-      const wsWidth = hasWsLayout ? wsRect.width : window.innerWidth || 1280
-      const wsHeight = hasWsLayout ? wsRect.height : window.innerHeight || 800
-      const boundLeft = margin
-      const boundRight = Math.max(boundLeft, wsWidth - margin)
-      const minTop = 8
-      const maxTop = Math.max(minTop, wsHeight - height - margin)
+      rafId = null;
+      const width = el.offsetWidth || 360;
+      const height = el.offsetHeight || 320;
+      const margin = 10;
+      const gap = 12;
+      const wsRect = workspace.getBoundingClientRect();
+      const hasWsLayout = wsRect.width > 0 || wsRect.height > 0;
+      const wsWidth = hasWsLayout ? wsRect.width : window.innerWidth || 1280;
+      const wsHeight = hasWsLayout ? wsRect.height : window.innerHeight || 800;
+      const boundLeft = margin;
+      const boundRight = Math.max(boundLeft, wsWidth - margin);
+      const minTop = 8;
+      const maxTop = Math.max(minTop, wsHeight - height - margin);
       const cardEl = workspace.querySelector<HTMLElement>(
         `[data-node-id="${CSS.escape(activeNodeId)}"]`,
-      )
+      );
       if (cardEl) {
-        const rect = cardEl.getBoundingClientRect()
-        const hasLayout = rect.width > 0 || rect.height > 0
+        const rect = cardEl.getBoundingClientRect();
+        const hasLayout = rect.width > 0 || rect.height > 0;
         if (hasLayout) {
-          const relLeft = hasWsLayout ? rect.left - wsRect.left : rect.left
-          const relRight = hasWsLayout ? rect.right - wsRect.left : rect.right
-          const relTop = hasWsLayout ? rect.top - wsRect.top : rect.top
-          const relBottom = hasWsLayout ? rect.bottom - wsRect.top : rect.bottom
+          const relLeft = hasWsLayout ? rect.left - wsRect.left : rect.left;
+          const relRight = hasWsLayout ? rect.right - wsRect.left : rect.right;
+          const relTop = hasWsLayout ? rect.top - wsRect.top : rect.top;
+          const relBottom = hasWsLayout
+            ? rect.bottom - wsRect.top
+            : rect.bottom;
           const inView =
             !hasWsLayout ||
-            (relBottom > 0 && relTop < wsHeight && relRight > 0 && relLeft < wsWidth)
+            (relBottom > 0 &&
+              relTop < wsHeight &&
+              relRight > 0 &&
+              relLeft < wsWidth);
           if (inView) {
-            const rightCandidate = relRight + gap
-            const leftCandidate = relLeft - gap - width
-            const rightRoom = boundRight - rightCandidate
-            const leftRoom = relLeft - gap - boundLeft
-            let left: number
+            const rightCandidate = relRight + gap;
+            const leftCandidate = relLeft - gap - width;
+            const rightRoom = boundRight - rightCandidate;
+            const leftRoom = relLeft - gap - boundLeft;
+            let left: number;
             if (rightRoom >= width) {
-              left = rightCandidate
+              left = rightCandidate;
             } else if (leftRoom >= width) {
-              left = leftCandidate
+              left = leftCandidate;
             } else if (rightRoom >= leftRoom) {
-              left = rightCandidate
+              left = rightCandidate;
             } else {
-              left = leftCandidate
+              left = leftCandidate;
             }
-            const maxLeft = Math.max(boundLeft, boundRight - width)
-            left = Math.max(boundLeft, Math.min(left, maxLeft))
+            const maxLeft = Math.max(boundLeft, boundRight - width);
+            left = Math.max(boundLeft, Math.min(left, maxLeft));
 
-            const bottomRoom = wsHeight - margin - relTop
-            const topRoom = relBottom - minTop
-            const preferUp = bottomRoom < height && topRoom > bottomRoom
-            const rawTop = preferUp ? relBottom - height : relTop
-            const top = Math.max(minTop, Math.min(rawTop, maxTop))
+            const bottomRoom = wsHeight - margin - relTop;
+            const topRoom = relBottom - minTop;
+            const preferUp = bottomRoom < height && topRoom > bottomRoom;
+            const rawTop = preferUp ? relBottom - height : relTop;
+            const top = Math.max(minTop, Math.min(rawTop, maxTop));
 
-            floatingLeft = Math.round(left)
-            floatingTop = Math.round(top)
-            return
+            floatingLeft = Math.round(left);
+            floatingTop = Math.round(top);
+            return;
           }
         }
       }
-
-      // Fallback when card layout is unavailable (e.g. jsdom or panned/resized off-screen):
-      // float cleanly near the top-right inside the workspace.
-      const fallbackLeft = Math.max(boundLeft, boundRight - width)
-      const fallbackTop = Math.max(minTop, Math.min(minTop + 4, maxTop))
-      floatingLeft = Math.round(fallbackLeft)
-      floatingTop = Math.round(fallbackTop)
-    }
+      const fallbackLeft = Math.max(boundLeft, boundRight - width);
+      const fallbackTop = Math.max(minTop, Math.min(minTop + 4, maxTop));
+      floatingLeft = Math.round(fallbackLeft);
+      floatingTop = Math.round(fallbackTop);
+    };
 
     const schedulePlace = (): void => {
-      if (rafId !== null) return
-      rafId = requestAnimationFrame(place)
-    }
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(place);
+    };
 
-    place()
+    place();
 
     const resizeObserver =
-      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedulePlace) : null
-    resizeObserver?.observe(el)
-    resizeObserver?.observe(workspace)
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(schedulePlace)
+        : null;
+    resizeObserver?.observe(el);
+    resizeObserver?.observe(workspace);
 
     const mutationObserver =
-      typeof MutationObserver !== 'undefined' ? new MutationObserver(schedulePlace) : null
-    const worldEl = workspace.querySelector<HTMLElement>('.flow-world')
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(schedulePlace)
+        : null;
+    const worldEl = workspace.querySelector<HTMLElement>(".flow-world");
     if (worldEl) {
       mutationObserver?.observe(worldEl, {
         attributes: true,
-        attributeFilter: ['style'],
-      })
+        attributeFilter: ["style"],
+      });
     }
     const cardEl = workspace.querySelector<HTMLElement>(
       `[data-node-id="${CSS.escape(activeNodeId)}"]`,
-    )
+    );
     if (cardEl) {
       mutationObserver?.observe(cardEl, {
         attributes: true,
-        attributeFilter: ['style'],
-      })
+        attributeFilter: ["style"],
+      });
     }
 
-    window.addEventListener('resize', schedulePlace)
-    window.addEventListener('scroll', schedulePlace, true)
-
-    // FR-AUTO-309: close the floating node inspector on outside press or when
-    // focus leaves the inspector, its anchored node card, and owned popovers.
+    window.addEventListener("resize", schedulePlace);
+    window.addEventListener("scroll", schedulePlace, true);
     const isOwnedTarget = (target: Node | null): boolean => {
-      if (!target) return false
-      if (el.contains(target)) return true
+      if (!target) return false;
+      if (el.contains(target)) return true;
       const currentCard = workspace.querySelector<HTMLElement>(
         `[data-node-id="${CSS.escape(activeNodeId)}"]`,
-      )
-      if (currentCard?.contains(target)) return true
-      const targetEl = target instanceof Element ? target : target.parentElement
+      );
+      if (currentCard?.contains(target)) return true;
+      const targetEl =
+        target instanceof Element ? target : target.parentElement;
       if (
         targetEl?.closest(
-          'dialog, [popover], .floating-menu, .flow-value-picker-popover, .flow-palette-popover, .flow-ref-autocomplete',
+          "dialog, [popover], .floating-menu, .flow-value-picker-popover, .flow-palette-popover, .flow-ref-autocomplete",
         )
       ) {
-        return true
+        return true;
       }
-      return false
-    }
+      return false;
+    };
 
-    let cancelled = false
-    let readyForBlur = false
+    let cancelled = false;
+    let readyForBlur = false;
     queueMicrotask(() => {
-      if (!cancelled) readyForBlur = true
-    })
+      if (!cancelled) readyForBlur = true;
+    });
 
     const onWindowPointerDown = (event: PointerEvent): void => {
-      if (cancelled || !node) return
-      const target = event.target as Node | null
-      if (!target || isOwnedTarget(target)) return
-      const targetEl = target instanceof Element ? target : target.parentElement
-      // Let canvas card clicks switch selection directly instead of closing first.
-      if (targetEl?.closest('.flow-node')) return
-      onclose()
-    }
+      if (cancelled || !node) return;
+      const target = event.target as Node | null;
+      if (!target || isOwnedTarget(target)) return;
+      const targetEl =
+        target instanceof Element ? target : target.parentElement;
+      if (targetEl?.closest(".flow-node")) return;
+      onclose();
+    };
 
     const onDocumentFocusIn = (event: FocusEvent): void => {
-      if (cancelled || !readyForBlur || !node) return
-      const target = event.target as Node | null
-      if (!target || isOwnedTarget(target)) return
-      onclose()
-    }
+      if (cancelled || !readyForBlur || !node) return;
+      const target = event.target as Node | null;
+      if (!target || isOwnedTarget(target)) return;
+      onclose();
+    };
 
     const onInspectorFocusOut = (event: FocusEvent): void => {
-      if (cancelled || !readyForBlur || !node) return
-      const next = event.relatedTarget as Node | null
+      if (cancelled || !readyForBlur || !node) return;
+      const next = event.relatedTarget as Node | null;
       if (next !== null) {
-        if (isOwnedTarget(next)) return
-        onclose()
-        return
+        if (isOwnedTarget(next)) return;
+        onclose();
+        return;
       }
       void tick().then(() => {
-        if (cancelled || !readyForBlur || !node) return
-        const active = document.activeElement
+        if (cancelled || !readyForBlur || !node) return;
+        const active = document.activeElement;
         if (active && active !== document.body && !isOwnedTarget(active)) {
-          onclose()
+          onclose();
         }
-      })
-    }
+      });
+    };
 
-    window.addEventListener('pointerdown', onWindowPointerDown, true)
-    document.addEventListener('focusin', onDocumentFocusIn, true)
-    el.addEventListener('focusout', onInspectorFocusOut)
+    window.addEventListener("pointerdown", onWindowPointerDown, true);
+    document.addEventListener("focusin", onDocumentFocusIn, true);
+    el.addEventListener("focusout", onInspectorFocusOut);
 
     return () => {
-      cancelled = true
-      if (rafId !== null) cancelAnimationFrame(rafId)
-      resizeObserver?.disconnect()
-      mutationObserver?.disconnect()
-      window.removeEventListener('resize', schedulePlace)
-      window.removeEventListener('scroll', schedulePlace, true)
-      window.removeEventListener('pointerdown', onWindowPointerDown, true)
-      document.removeEventListener('focusin', onDocumentFocusIn, true)
-      el.removeEventListener('focusout', onInspectorFocusOut)
-    }
-  })
-
-  // Escape closes the narrow-screen overlay drawer.
+      cancelled = true;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+      window.removeEventListener("resize", schedulePlace);
+      window.removeEventListener("scroll", schedulePlace, true);
+      window.removeEventListener("pointerdown", onWindowPointerDown, true);
+      document.removeEventListener("focusin", onDocumentFocusIn, true);
+      el.removeEventListener("focusout", onInspectorFocusOut);
+    };
+  });
   $effect(() => {
-    if (!node || !narrowViewport) return
+    if (!node || !narrowViewport) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (event.key !== "Escape" || event.defaultPrevented) return;
       if (
-        (event.target instanceof HTMLElement && event.target.closest('dialog')) ||
-        document.querySelector('dialog[open]')
+        (event.target instanceof HTMLElement &&
+          event.target.closest("dialog")) ||
+        document.querySelector("dialog[open]")
       ) {
-        return
+        return;
       }
-      event.preventDefault()
-      onclose()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  })
+      event.preventDefault();
+      onclose();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  });
 
-  const pills = $derived(node ? availableDataPills(graph, node.id, values, catalog) : [])
+  const pills = $derived(
+    node ? availableDataPills(graph, node.id, values, catalog) : [],
+  );
 
   const sharedBranch = $derived.by(() => {
-    if (!node) return false
-    if (node.kind === 'trigger') {
-      return triggerBranchMeta.isShared && !triggerBranchMeta.sharedSingleValue
+    if (!node) return false;
+    if (node.kind === "trigger") {
+      return triggerBranchMeta.isShared && !triggerBranchMeta.sharedSingleValue;
     }
-    return isSharedTriggerBranch(graph, node.id) && !triggerScopeOf(graph, node.id, values)
-  })
+    return (
+      isSharedTriggerBranch(graph, node.id) &&
+      !triggerScopeOf(graph, node.id, values)
+    );
+  });
 
-  /** Graph-First reachability for Trigger inspector metadata (shared branches, plugin calls, event caps). */
   const triggerBranchMeta = $derived.by(() => {
-    if (node?.kind !== 'trigger') {
+    if (node?.kind !== "trigger") {
       return {
         hasPluginCall: false,
         branchEventCount: 0,
         canSplit: false,
         isShared: false,
         sharedSingleValue: false,
-      }
+      };
     }
-    // BFS downstream along `bool` (`When`) edges from this trigger
-    const downstream = new Set<string>()
-    const queue = [node.id]
+    const downstream = new Set<string>();
+    const queue = [node.id];
     while (queue.length > 0) {
-      const cur = queue.shift()
-      if (cur === undefined) break
+      const cur = queue.shift();
+      if (cur === undefined) break;
       for (const e of graph.edges) {
-        if (isControlFlowEdge(graph, e) && e.fromNodeId === cur && !downstream.has(e.toNodeId)) {
-          downstream.add(e.toNodeId)
-          queue.push(e.toNodeId)
+        if (
+          isControlFlowEdge(graph, e) &&
+          e.fromNodeId === cur &&
+          !downstream.has(e.toNodeId)
+        ) {
+          downstream.add(e.toNodeId);
+          queue.push(e.toNodeId);
         }
       }
     }
-    const peerTriggerIds = new Set<string>([node.id])
-    let hasPluginCall = false
+    const peerTriggerIds = new Set<string>([node.id]);
+    let hasPluginCall = false;
     for (const nid of downstream) {
-      const target = graph.nodes[nid]
-      if (!target) continue
+      const target = graph.nodes[nid];
+      if (!target) continue;
       for (const tid of upstreamTriggerIds(graph, nid)) {
-        peerTriggerIds.add(tid)
+        peerTriggerIds.add(tid);
       }
       if (
-        target.kind === 'call' ||
-        (target.kind === 'transform' && target.config.kind === 'plugin_query')
+        target.kind === "call" ||
+        (target.kind === "transform" && target.config.kind === "plugin_query")
       ) {
-        hasPluginCall = true
+        hasPluginCall = true;
       }
     }
-    // Also detect any plugin_query transform feeding downstream actions (including inside Map List scopes)
     if (!hasPluginCall && downstream.size > 0) {
-      const seenData = new Set<string>()
-      const dataQueue = [...downstream]
+      const seenData = new Set<string>();
+      const dataQueue = [...downstream];
       while (dataQueue.length > 0) {
-        const cur = dataQueue.shift()
-        if (cur === undefined || seenData.has(cur)) continue
-        seenData.add(cur)
-        const n = graph.nodes[cur]
-        if (n?.kind === 'transform' && n.config.kind === 'plugin_query') {
-          hasPluginCall = true
-          break
+        const cur = dataQueue.shift();
+        if (cur === undefined || seenData.has(cur)) continue;
+        seenData.add(cur);
+        const n = graph.nodes[cur];
+        if (n?.kind === "transform" && n.config.kind === "plugin_query") {
+          hasPluginCall = true;
+          break;
         }
         if (isLoopContainerNode(n)) {
           for (const bid of n.bodyNodeIds) {
-            if (!seenData.has(bid)) dataQueue.push(bid)
+            if (!seenData.has(bid)) dataQueue.push(bid);
           }
         }
         for (const e of graph.edges) {
           if (e.toNodeId === cur && !seenData.has(e.fromNodeId)) {
-            dataQueue.push(e.fromNodeId)
+            dataQueue.push(e.fromNodeId);
           }
         }
       }
     }
 
-    let branchEventCount = 0
+    let branchEventCount = 0;
     for (const tid of peerTriggerIds) {
-      const tn = graph.nodes[tid]
-      if (tn?.kind === 'trigger') {
-        branchEventCount += tn.events.length
+      const tn = graph.nodes[tid];
+      if (tn?.kind === "trigger") {
+        branchEventCount += tn.events.length;
       }
     }
     const hasOutgoingWhen = graph.edges.some(
       (e) => isControlFlowEdge(graph, e) && e.fromNodeId === node.id,
-    )
-    const canSplit = peerTriggerIds.size > 1 && hasOutgoingWhen
-    let sharedSingleValue = false
+    );
+    const canSplit = peerTriggerIds.size > 1 && hasOutgoingWhen;
+    let sharedSingleValue = false;
     if (peerTriggerIds.size > 1 && downstream.size > 0) {
-      const firstDownstream = [...downstream][0]
+      const firstDownstream = [...downstream][0];
       if (firstDownstream) {
-        sharedSingleValue = triggerScopeOf(graph, firstDownstream, values) !== null
+        sharedSingleValue =
+          triggerScopeOf(graph, firstDownstream, values) !== null;
       }
     }
     return {
@@ -532,222 +539,242 @@
       canSplit,
       isShared: peerTriggerIds.size > 1,
       sharedSingleValue,
-    }
-  })
+    };
+  });
 
   const canDeleteNode = $derived.by(() => {
-    if (!canEdit || !node) return false
+    if (!canEdit || !node) return false;
     if (
-      node.kind === 'formula_source' ||
-      node.kind === 'loop_start' ||
-      node.kind === 'loop_end' ||
-      node.kind === 'map_input'
+      node.kind === "formula_source" ||
+      node.kind === "loop_start" ||
+      node.kind === "loop_end" ||
+      node.kind === "map_input"
     ) {
-      return false
+      return false;
     }
-    if (node.kind === 'trigger') {
+    if (node.kind === "trigger") {
       const rootCount = Object.values(graph.nodes).filter(
-        (n) => n.kind === 'trigger' || n.kind === 'formula_source',
-      ).length
-      return rootCount > 1
+        (n) => n.kind === "trigger" || n.kind === "formula_source",
+      ).length;
+      return rootCount > 1;
     }
-    return true
-  })
+    return true;
+  });
 
   const moveState = $derived.by(() => {
-    if (!canEdit || !node) return { movable: false, canEarlier: false, canLater: false }
-    const canEarlier = canMoveActionNode(graph, node.id, -1)
-    const canLater = canMoveActionNode(graph, node.id, 1)
+    if (!canEdit || !node)
+      return { movable: false, canEarlier: false, canLater: false };
+    const canEarlier = canMoveActionNode(graph, node.id, -1);
+    const canLater = canMoveActionNode(graph, node.id, 1);
     return {
       movable: canEarlier || canLater,
       canEarlier,
       canLater,
-    }
-  })
+    };
+  });
 
   function iconFor(n: FlowNode | null): FlowIconName {
-    if (!n) return 'trigger'
+    if (!n) return "trigger";
     switch (n.kind) {
-      case 'trigger':
+      case "trigger":
         return n.events.some(
           (e) =>
-            e.kind === 'schedule' ||
-            (e.kind === 'value_change' && e.event === 'deadline'),
+            e.kind === "schedule" ||
+            (e.kind === "value_change" && e.event === "deadline"),
         )
-          ? 'schedule'
-          : n.events.some((e) => e.kind === 'plugin_trigger')
-            ? 'plugin'
-            : 'trigger'
-      case 'formula_source':
-        return 'formula'
-      case 'value_source':
+          ? "schedule"
+          : n.events.some((e) => e.kind === "plugin_trigger")
+            ? "plugin"
+            : "trigger";
+      case "formula_source":
+        return "formula";
+      case "value_source":
         if (isReferenceWriteGate(graph, n, values)) {
-          return referenceWriteActionKind(graph, n) === 'append' ? 'append' : 'set'
+          return referenceWriteActionKind(graph, n) === "append"
+            ? "append"
+            : "set";
         }
-        return n.value?.kind === 'template' ? 'text' : 'value'
-      case 'condition':
-        return 'condition'
-      case 'logic_gate':
-        return 'gate'
-      case 'transform':
-        return n.config.kind === 'plugin_query'
-          ? 'plugin'
-          : n.config.kind === 'date_calc'
-            ? 'schedule'
-            : n.config.kind === 'string_op'
-              ? 'text'
-              : 'transform'
-      case 'map_list':
-      case 'filter_list':
-        return 'transform'
-      case 'loop_start':
-        return 'play'
-      case 'loop_end':
-        return 'transform'
-      case 'map_input':
-        return 'value'
-      case 'set':
-        return 'set'
-      case 'append':
-        return 'append'
-      case 'call':
-        return 'plugin'
+        return n.value?.kind === "template" ? "text" : "value";
+      case "condition":
+        return "condition";
+      case "logic_gate":
+        return "gate";
+      case "transform":
+        return n.config.kind === "plugin_query"
+          ? "plugin"
+          : n.config.kind === "date_calc"
+            ? "schedule"
+            : n.config.kind === "string_op"
+              ? "text"
+              : "transform";
+      case "map_list":
+      case "filter_list":
+        return "transform";
+      case "loop_start":
+        return "play";
+      case "loop_end":
+        return "transform";
+      case "map_input":
+        return "value";
+      case "set":
+        return "set";
+      case "append":
+        return "append";
+      case "call":
+        return "plugin";
     }
   }
 
   function titleFor(n: FlowNode | null): string {
-    if (!n) return ''
+    if (!n) return "";
     switch (n.kind) {
-      case 'trigger':
-        return 'Trigger'
-      case 'formula_source':
-        return 'Formula Inputs'
-      case 'value_source': {
-        const label = valueSourceDisplayLabel(n, values, graph)
+      case "trigger":
+        return "Trigger";
+      case "formula_source":
+        return "Formula Inputs";
+      case "value_source": {
+        const label = valueSourceDisplayLabel(n, values, graph);
         if (isReferenceWriteGate(graph, n, values)) {
-          return referenceWriteActionKind(graph, n) === 'append'
+          return referenceWriteActionKind(graph, n) === "append"
             ? `Add to ${label}`
-            : `Set ${label}`
+            : `Set ${label}`;
         }
-        return label
+        return label;
       }
-      case 'condition':
-        return 'Condition'
-      case 'logic_gate':
-        return n.op === 'and'
-          ? 'Match All (AND)'
-          : n.op === 'or'
-            ? 'Match Any (OR)'
-            : 'NOT Gate'
-      case 'transform':
-        if (n.config.kind === 'plugin_query') {
+      case "condition":
+        return "Condition";
+      case "logic_gate":
+        return n.op === "and"
+          ? "Match All (AND)"
+          : n.op === "or"
+            ? "Match Any (OR)"
+            : "NOT Gate";
+      case "transform":
+        if (n.config.kind === "plugin_query") {
           return (
             n.label?.trim() ||
             (n.config.pluginInstallationId && n.config.functionName
               ? `${pluginDisplayName(n.config.pluginInstallationId, catalog)}.${n.config.functionName}`
-              : 'Plugin Query')
-          )
+              : "Plugin Query")
+          );
         }
-        if (n.config.kind === 'conditional') {
-          return n.label?.trim() || 'If / Else'
+        if (n.config.kind === "conditional") {
+          return n.label?.trim() || "If / Else";
         }
-        return n.label?.trim() || 'Data Transform'
-      case 'map_list':
-        return 'Map List'
-      case 'filter_list':
-        return 'Filter List'
-      case 'loop_start':
-        return 'Each item'
-      case 'loop_end':
-        return graph.nodes[n.parentLoopId]?.kind === 'filter_list'
-          ? 'Keep or Discard'
-          : 'Mapped item'
-      case 'map_input': {
-        const parent = graph.nodes[n.parentLoopId]
+        return n.label?.trim() || "Data Transform";
+      case "map_list":
+        return "Map List";
+      case "filter_list":
+        return "Filter List";
+      case "loop_start":
+        return "Each item";
+      case "loop_end":
+        return graph.nodes[n.parentLoopId]?.kind === "filter_list"
+          ? "Keep or Discard"
+          : "Mapped item";
+      case "map_input": {
+        const parent = graph.nodes[n.parentLoopId];
         const pass = isLoopContainerNode(parent)
           ? (parent.passInputs ?? []).find((p) => p.id === n.inputId)
-          : undefined
-        return pass?.key.trim() || 'Input'
+          : undefined;
+        return pass?.key.trim() || "Input";
       }
-      case 'set':
-        return 'Set Value'
-      case 'append':
-        return 'Add to List'
-      case 'call':
-        return 'Plugin Call'
+      case "set":
+        return "Set Value";
+      case "append":
+        return "Add to List";
+      case "call":
+        return "Plugin Call";
     }
   }
 
   function wiredInputInfo(
     targetNodeId: string,
     portId: string,
-  ): { edgeId: string; fromNodeId: string; label: string; type: DslType } | null {
-    const edge = incomingDataEdge(graph, targetNodeId, portId)
-    if (!edge) return null
-    const src = graph.nodes[edge.fromNodeId]
-    if (!src) return null
-    const slot = edgeSourceSlot(graph, edge)
+  ): {
+    edgeId: string;
+    fromNodeId: string;
+    label: string;
+    type: DslType;
+  } | null {
+    const edge = incomingDataEdge(graph, targetNodeId, portId);
+    if (!edge) return null;
+    const src = graph.nodes[edge.fromNodeId];
+    if (!src) return null;
+    const slot = edgeSourceSlot(graph, edge);
     const outType =
       resolvePortOutputType(src, edge.fromPortId, graph, values, catalog) ??
-      (slot ? resolveSlotValueType(slot, graph, values, catalog) : { type: 'any' as const })
-    let label: string
-    if (src.kind === 'value_source') {
-      label = valueSourceDisplayLabel(src, values, graph)
-    } else if (src.kind === 'transform') {
-      label = src.label?.trim() || transformDefaultLabel(src, values, graph, undefined, catalog)
+      (slot
+        ? resolveSlotValueType(slot, graph, values, catalog)
+        : { type: "any" as const });
+    let label: string;
+    if (src.kind === "value_source") {
+      label = valueSourceDisplayLabel(src, values, graph);
+    } else if (src.kind === "transform") {
+      label =
+        src.label?.trim() ||
+        transformDefaultLabel(src, values, graph, undefined, catalog);
     } else if (isLoopContainerNode(src)) {
-      label = mapListDefaultLabel(src, values, graph)
-    } else if (src.kind === 'map_input') {
-      const parent = graph.nodes[src.parentLoopId]
+      label = mapListDefaultLabel(src, values, graph);
+    } else if (src.kind === "map_input") {
+      const parent = graph.nodes[src.parentLoopId];
       const pass = isLoopContainerNode(parent)
         ? (parent.passInputs ?? []).find((p) => p.id === src.inputId)
-        : undefined
-      label = pass?.key.trim() || src.inputId
-    } else if (src.kind === 'loop_start') {
-      const parent = graph.nodes[src.parentLoopId]
-      const itemName = isLoopContainerNode(parent) ? loopContainerItemName(parent) : 'item'
-      label = slot && slot.kind === 'ref' ? slotShortSummary(slot, values, graph) : itemName
-    } else if (src.kind === 'call') {
+        : undefined;
+      label = pass?.key.trim() || src.inputId;
+    } else if (src.kind === "loop_start") {
+      const parent = graph.nodes[src.parentLoopId];
+      const itemName = isLoopContainerNode(parent)
+        ? loopContainerItemName(parent)
+        : "item";
+      label =
+        slot && slot.kind === "ref"
+          ? slotShortSummary(slot, values, graph)
+          : itemName;
+    } else if (src.kind === "call") {
       label =
         src.as.trim() ||
-        `${pluginDisplayName(src.pluginInstallationId, catalog)}.${src.functionName}`
+        `${pluginDisplayName(src.pluginInstallationId, catalog)}.${src.functionName}`;
     } else if (slot) {
-      label = slotShortSummary(slot, values, graph)
+      label = slotShortSummary(slot, values, graph);
     } else {
-      label = edge.fromNodeId
+      label = edge.fromNodeId;
     }
     return {
       edgeId: edge.id,
       fromNodeId: src.id,
       label,
       type: outType,
-    }
+    };
   }
 
   function wiredBoolInputInfo(
     targetNodeId: string,
     portId: string,
   ): { edgeId: string; fromNodeId: string; label: string } | null {
-    const edge = incomingBoolEdges(graph, targetNodeId).find((e) => e.toPortId === portId)
-    if (!edge) return null
-    const src = graph.nodes[edge.fromNodeId]
-    if (!src) return null
-    let label: string
-    if (src.kind === 'condition') {
-      label = edge.fromPortId === 'else' ? 'Condition (Not match)' : 'Condition'
-    } else if (src.kind === 'loop_start' && edge.fromPortId === 'always') {
-      label = 'Always (Each item)'
-    } else if (src.kind === 'logic_gate') {
+    const edge = incomingBoolEdges(graph, targetNodeId).find(
+      (e) => e.toPortId === portId,
+    );
+    if (!edge) return null;
+    const src = graph.nodes[edge.fromNodeId];
+    if (!src) return null;
+    let label: string;
+    if (src.kind === "condition") {
       label =
-        src.op === 'and'
-          ? 'Match All (AND)'
-          : src.op === 'or'
-            ? 'Match Any (OR)'
-            : 'NOT Gate'
+        edge.fromPortId === "else" ? "Condition (Not match)" : "Condition";
+    } else if (src.kind === "loop_start" && edge.fromPortId === "always") {
+      label = "Always (Each item)";
+    } else if (src.kind === "logic_gate") {
+      label =
+        src.op === "and"
+          ? "Match All (AND)"
+          : src.op === "or"
+            ? "Match Any (OR)"
+            : "NOT Gate";
     } else {
-      label = titleFor(src)
+      label = titleFor(src);
     }
-    return { edgeId: edge.id, fromNodeId: src.id, label }
+    return { edgeId: edge.id, fromNodeId: src.id, label };
   }
 </script>
 
@@ -761,15 +788,18 @@
     ></button>
   {/if}
 
-  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <aside
+    <aside
     class="flow-inspector"
-    role={narrowViewport ? 'dialog' : undefined}
-    aria-modal={narrowViewport ? 'true' : undefined}
+    role={narrowViewport ? "dialog" : undefined}
+    aria-modal={narrowViewport ? "true" : undefined}
     aria-label={`Inspector: ${titleFor(node)}`}
     tabindex="-1"
-    style:left={!narrowViewport && floatingLeft !== null ? `${floatingLeft}px` : undefined}
-    style:top={!narrowViewport && floatingTop !== null ? `${floatingTop}px` : undefined}
+    style:left={!narrowViewport && floatingLeft !== null
+      ? `${floatingLeft}px`
+      : undefined}
+    style:top={!narrowViewport && floatingTop !== null
+      ? `${floatingTop}px`
+      : undefined}
     bind:this={asideEl}
     onkeydown={handleInspectorKeyDown}
   >
@@ -826,10 +856,17 @@
 
     <div class="flow-inspector-body" bind:this={bodyEl}>
       {#if uniqueProblems.length > 0}
-        <div class="flow-validation-banner" style="border-radius: var(--radius-md);">
+        <div
+          class="flow-validation-banner"
+          style="border-radius: var(--radius-md);"
+        >
           <strong>
             <Icon name="alert-circle" size={14} />
-            <span>{uniqueProblems.length === 1 ? '1 issue on this step' : `${uniqueProblems.length} issues on this step`}</span>
+            <span>
+              {uniqueProblems.length === 1
+                ? "1 issue on this step"
+                : `${uniqueProblems.length} issues on this step`}
+            </span>
           </strong>
           <ul class="flow-validation-list" style="margin: 0;">
             {#each uniqueProblems as problem, idx (idx)}
@@ -855,13 +892,15 @@
         <div class="flow-shared-branch-note" role="note">
           <FlowIcon name="info" size={13} />
           <span>
-            Shared trigger branch: single-trigger outputs (<code>old</code>, <code>added</code>,
-            <code>removed</code>, <code>edited</code>) require an exclusive trigger branch.
+            Shared trigger branch: single-trigger outputs (<code>old</code>,
+            <code>added</code>,
+            <code>removed</code>, <code>edited</code>) require an exclusive
+            trigger branch.
           </span>
         </div>
       {/if}
 
-      {#if node.kind === 'trigger'}
+      {#if node.kind === "trigger"}
         <TriggerNodeForm
           {node}
           {graph}
@@ -882,12 +921,12 @@
             ? () => onsplittrigger(node.id)
             : undefined}
         />
-      {:else if node.kind === 'formula_source'}
+      {:else if node.kind === "formula_source"}
         <div class="flow-inspector-section">
           <span class="flow-inspector-label">Formula Mode</span>
           <p class="muted small" style="margin: 0;">
-            A formula watches every value its steps read and recalculates automatically offline
-            whenever any of them change.
+            A formula watches every value its steps read and recalculates
+            automatically offline whenever any of them change.
           </p>
           {#if node.watches.length > 0}
             <ul class="flow-event-chips" aria-label="Auto-watched values">
@@ -898,13 +937,17 @@
           {/if}
           {#if canEdit && onconvertformula}
             <div>
-              <button type="button" class="secondary small" onclick={onconvertformula}>
+              <button
+                type="button"
+                class="secondary small"
+                onclick={onconvertformula}
+              >
                 Convert to Triggered Flow
               </button>
             </div>
           {/if}
         </div>
-      {:else if node.kind === 'value_source'}
+      {:else if node.kind === "value_source"}
         <ValueSourceNodeForm
           {node}
           {graph}
@@ -920,21 +963,24 @@
             ? (portId, anchor) => onrequestvalue(node.id, portId, anchor)
             : undefined}
         />
-      {:else if node.kind === 'condition'}
+      {:else if node.kind === "condition"}
         <ConditionNodeForm
           {node}
           {graph}
           {values}
           {catalog}
           disabled={!canEdit}
-          onchange={(row) => onupdate(node.id, (n) => (n.kind === 'condition' ? { ...n, row } : n))}
+          onchange={(row) =>
+            onupdate(node.id, (n) =>
+              n.kind === "condition" ? { ...n, row } : n,
+            )}
           ondisconnect={ondisconnectedge}
           {onselectnode}
           onrequestvalue={onrequestvalue
             ? (portId, anchor) => onrequestvalue(node.id, portId, anchor)
             : undefined}
         />
-      {:else if node.kind === 'logic_gate'}
+      {:else if node.kind === "logic_gate"}
         <LogicGateNodeForm
           {node}
           {graph}
@@ -946,7 +992,7 @@
           onaddcondition={() => onaddconditiontogate(node.id)}
           {onselectnode}
         />
-      {:else if node.kind === 'transform'}
+      {:else if node.kind === "transform"}
         <TransformNodeForm
           {node}
           {graph}
@@ -960,12 +1006,19 @@
             ? (portId, anchor) => onrequestvalue(node.id, portId, anchor)
             : undefined}
         />
-      {:else if node.kind === 'map_list' || node.kind === 'filter_list'}
-        {@const isFilter = node.kind === 'filter_list'}
-        {@const containerTitle = isFilter ? 'Filter List' : 'Map List'}
-        {@const openCanvasLabel = isFilter ? 'Open Filter Canvas' : 'Open Map Canvas'}
-        {@const wiredList = wiredInputInfo(node.id, 'list')}
-        {@const mapOutType = resolveMapListOutputType(node, graph, values, catalog)}
+      {:else if node.kind === "map_list" || node.kind === "filter_list"}
+        {@const isFilter = node.kind === "filter_list"}
+        {@const containerTitle = isFilter ? "Filter List" : "Map List"}
+        {@const openCanvasLabel = isFilter
+          ? "Open Filter Canvas"
+          : "Open Map Canvas"}
+        {@const wiredList = wiredInputInfo(node.id, "list")}
+        {@const mapOutType = resolveMapListOutputType(
+          node,
+          graph,
+          values,
+          catalog,
+        )}
         {@const openable = canOpenMapList(node, graph, values, catalog)}
         {@const passInputs = node.passInputs ?? []}
         <div class="flow-inspector-section">
@@ -974,12 +1027,14 @@
               <button
                 type="button"
                 class="secondary small flow-map-inspector-open-btn"
-                aria-disabled={!openable ? 'true' : undefined}
-                aria-describedby={!openable ? `${uid}-map-open-hint` : undefined}
-                title={!openable ? 'Connect a list first' : openCanvasLabel}
+                aria-disabled={!openable ? "true" : undefined}
+                aria-describedby={!openable
+                  ? `${uid}-map-open-hint`
+                  : undefined}
+                title={!openable ? "Connect a list first" : openCanvasLabel}
                 onclick={() => {
-                  if (!openable) return
-                  onopenmap(node.id)
+                  if (!openable) return;
+                  onopenmap(node.id);
                 }}
               >
                 <span>{openCanvasLabel}</span>
@@ -996,12 +1051,12 @@
           <WiredPortField
             label="List"
             wired={wiredList}
-            expectedType={{ type: 'list' }}
+            expectedType={{ type: "list" }}
             disabled={!canEdit}
             {onselectnode}
             ondisconnect={ondisconnectedge}
             onconnect={onrequestvalue
-              ? (anchor) => onrequestvalue(node.id, 'list', anchor)
+              ? (anchor) => onrequestvalue(node.id, "list", anchor)
               : undefined}
           />
 
@@ -1013,7 +1068,11 @@
                   type="button"
                   class="secondary small"
                   onclick={(event) =>
-                    onrequestvalue(node.id, 'pass:__add__', event.currentTarget)}
+                    onrequestvalue(
+                      node.id,
+                      "pass:__add__",
+                      event.currentTarget,
+                    )}
                 >
                   <Icon name="plus" size={12} /> Connect input
                 </button>
@@ -1021,16 +1080,25 @@
             </div>
             {#if passInputs.length === 0}
               <p class="muted small" style="margin: 0;">
-                Drop an outer value onto <strong>+ Drop input</strong> to create a separate
-                <strong>Input</strong> block inside this {isFilter ? 'filter' : 'map'}.
+                Drop an outer value onto <strong>+ Drop input</strong> to create
+                a separate
+                <strong>Input</strong> block inside this {isFilter
+                  ? "filter"
+                  : "map"}.
               </p>
             {:else}
               <div class="flow-object-fields">
                 {#each passInputs as pass (pass.id)}
-                  {@const wiredPass = wiredInputInfo(node.id, `pass:${pass.id}`)}
+                  {@const wiredPass = wiredInputInfo(
+                    node.id,
+                    `pass:${pass.id}`,
+                  )}
                   <div class="flow-object-field-card">
                     <div class="flow-object-field-head">
-                      <label for={`${uid}-pass-${pass.id}`} class="visually-hidden">
+                      <label
+                        for={`${uid}-pass-${pass.id}`}
+                        class="visually-hidden"
+                      >
                         Pass-through input name
                       </label>
                       <input
@@ -1043,20 +1111,22 @@
                         value={pass.key}
                         aria-label={`Pass-through input name for ${pass.key || pass.id}`}
                         oninput={(e) => {
-                          const nextName = e.currentTarget.value
+                          const nextName = e.currentTarget.value;
                           if (onrenamepassinput) {
-                            onrenamepassinput(node.id, pass.id, nextName)
+                            onrenamepassinput(node.id, pass.id, nextName);
                           } else {
                             onupdate(node.id, (n) =>
                               isLoopContainerNode(n)
                                 ? {
                                     ...n,
                                     passInputs: (n.passInputs ?? []).map((p) =>
-                                      p.id === pass.id ? { ...p, key: nextName } : p,
+                                      p.id === pass.id
+                                        ? { ...p, key: nextName }
+                                        : p,
                                     ),
                                   }
                                 : n,
-                            )
+                            );
                           }
                         }}
                       />
@@ -1080,8 +1150,11 @@
                           onclick={() => onselectnode(wiredPass.fromNodeId)}
                         >
                           <FlowRefText text={wiredPass.label} />
-                          {#if wiredPass.type.type !== 'any'}
-                            <span class="flow-type-badge" title={flowTypeLabel(wiredPass.type)}>
+                          {#if wiredPass.type.type !== "any"}
+                            <span
+                              class="flow-type-badge"
+                              title={flowTypeLabel(wiredPass.type)}
+                            >
                               {compactTypeLabel(wiredPass.type)}
                             </span>
                           {/if}
@@ -1104,7 +1177,11 @@
                           type="button"
                           class="secondary small"
                           onclick={(event) =>
-                            onrequestvalue(node.id, `pass:${pass.id}`, event.currentTarget)}
+                            onrequestvalue(
+                              node.id,
+                              `pass:${pass.id}`,
+                              event.currentTarget,
+                            )}
                         >
                           <Icon name="plus" size={12} /> Connect outer value
                         </button>
@@ -1127,10 +1204,10 @@
               disabled={!canEdit}
               value={node.itemName}
               oninput={(e) => {
-                const nextName = e.currentTarget.value
+                const nextName = e.currentTarget.value;
                 onupdate(node.id, (n) =>
                   isLoopContainerNode(n) ? { ...n, itemName: nextName } : n,
-                )
+                );
               }}
             />
           </div>
@@ -1142,27 +1219,37 @@
                 {compactTypeLabel(mapOutType)}
               </span>
               {#if isFilter}
-                <span class="muted small">Same item shape as {containerTitle} input</span>
+                <span class="muted small">
+                  Same item shape as {containerTitle} input
+                </span>
               {/if}
             </div>
           </div>
         </div>
-      {:else if node.kind === 'map_input'}
+      {:else if node.kind === "map_input"}
         {@const parent = graph.nodes[node.parentLoopId]}
         {@const mapParent = isLoopContainerNode(parent) ? parent : null}
-        {@const parentTitle = mapParent?.kind === 'filter_list' ? 'Filter List' : 'Map List'}
+        {@const parentTitle =
+          mapParent?.kind === "filter_list" ? "Filter List" : "Map List"}
         {@const passDef = mapParent
           ? (mapParent.passInputs ?? []).find((p) => p.id === node.inputId)
           : undefined}
         {@const inputType = mapParent
-          ? resolveMapInputType(mapParent.id, node.inputId, graph, values, catalog)
-          : ({ type: 'any' } as DslType)}
+          ? resolveMapInputType(
+              mapParent.id,
+              node.inputId,
+              graph,
+              values,
+              catalog,
+            )
+          : ({ type: "any" } as DslType)}
         {@const fieldOutputs = mapParent
           ? mapInputFieldOutputs(node, graph, values, catalog)
           : []}
         <div class="flow-inspector-section">
           <p class="muted small" style="margin: 0;">
-            Pass-through value from the enclosing canvas. Manage its source wire on the outer
+            Pass-through value from the enclosing canvas. Manage its source wire
+            on the outer
             <strong>{parentTitle}</strong> card.
           </p>
           {#if mapParent && passDef}
@@ -1177,9 +1264,9 @@
                 disabled={!canEdit}
                 value={passDef.key}
                 oninput={(e) => {
-                  const nextName = e.currentTarget.value
+                  const nextName = e.currentTarget.value;
                   if (onrenamepassinput) {
-                    onrenamepassinput(mapParent.id, passDef.id, nextName)
+                    onrenamepassinput(mapParent.id, passDef.id, nextName);
                   }
                 }}
               />
@@ -1196,11 +1283,17 @@
           {#if fieldOutputs.length > 0}
             <div class="flow-field">
               <span class="flow-field-label">Available fields</span>
-              <ul class="flow-event-chips" aria-label="Pass-through input field outputs">
+              <ul
+                class="flow-event-chips"
+                aria-label="Pass-through input field outputs"
+              >
                 {#each fieldOutputs as fo (fo.portId)}
                   <li class="flow-event-chip">
                     <span>{fo.label}</span>
-                    <span class="flow-type-badge" title={flowTypeLabel(fo.type)}>
+                    <span
+                      class="flow-type-badge"
+                      title={flowTypeLabel(fo.type)}
+                    >
                       {compactTypeLabel(fo.type)}
                     </span>
                   </li>
@@ -1214,8 +1307,8 @@
                 type="button"
                 class="secondary small"
                 onclick={() => {
-                  if (onclosemap) onclosemap()
-                  else onselectnode(mapParent.id)
+                  if (onclosemap) onclosemap();
+                  else onselectnode(mapParent.id);
                 }}
               >
                 Back to {parentTitle}
@@ -1223,12 +1316,14 @@
             </div>
           {/if}
         </div>
-      {:else if node.kind === 'loop_start'}
+      {:else if node.kind === "loop_start"}
         {@const parent = graph.nodes[node.parentLoopId]}
         {@const mapParent = isLoopContainerNode(parent) ? parent : null}
-        {@const isFilter = mapParent?.kind === 'filter_list'}
-        {@const parentTitle = isFilter ? 'Filter List' : 'Map List'}
-        {@const itemName = mapParent ? loopContainerItemName(mapParent) : 'item'}
+        {@const isFilter = mapParent?.kind === "filter_list"}
+        {@const parentTitle = isFilter ? "Filter List" : "Map List"}
+        {@const itemName = mapParent
+          ? loopContainerItemName(mapParent)
+          : "item"}
         {@const itemType = mapParent
           ? resolveLoopItemType(mapParent, graph, values, catalog)
           : undefined}
@@ -1238,12 +1333,13 @@
         <div class="flow-inspector-section">
           <p class="muted small" style="margin: 0;">
             {#if isFilter}
-              Entry anchor for this Filter List. <strong>Always</strong> keeps every item by default;
-              click <strong>+</strong> on the wire or connect <code>{itemName}</code> or its fields
-              through conditions into <strong>Keep</strong> or <strong>Discard</strong>.
+              Entry anchor for this Filter List. <strong>Always</strong> keeps
+              every item by default; click <strong>+</strong> on the wire or
+              connect <code>{itemName}</code> or its fields through conditions
+              into <strong>Keep</strong> or <strong>Discard</strong>.
             {:else}
-              Entry anchor for this Map List. Wire <code>{itemName}</code> or its fields through
-              transforms into <strong>Mapped item</strong>.
+              Entry anchor for this Map List. Wire <code>{itemName}</code> or
+              its fields through transforms into <strong>Mapped item</strong>.
             {/if}
           </p>
           <div class="flow-field">
@@ -1252,9 +1348,9 @@
               <code>{itemName}</code>
               <span
                 class="flow-type-badge"
-                title={flowTypeLabel(itemType ?? { type: 'any' })}
+                title={flowTypeLabel(itemType ?? { type: "any" })}
               >
-                {compactTypeLabel(itemType ?? { type: 'any' })}
+                {compactTypeLabel(itemType ?? { type: "any" })}
               </span>
             </div>
           </div>
@@ -1265,7 +1361,10 @@
                 {#each fieldOutputs as fo (fo.portId)}
                   <li class="flow-event-chip">
                     <span>{fo.label}</span>
-                    <span class="flow-type-badge" title={flowTypeLabel(fo.type)}>
+                    <span
+                      class="flow-type-badge"
+                      title={flowTypeLabel(fo.type)}
+                    >
                       {compactTypeLabel(fo.type)}
                     </span>
                   </li>
@@ -1279,8 +1378,8 @@
                 type="button"
                 class="secondary small"
                 onclick={() => {
-                  if (onclosemap) onclosemap()
-                  else onselectnode(mapParent.id)
+                  if (onclosemap) onclosemap();
+                  else onselectnode(mapParent.id);
                 }}
               >
                 Back to {parentTitle}
@@ -1288,18 +1387,20 @@
             </div>
           {/if}
         </div>
-      {:else if node.kind === 'loop_end'}
+      {:else if node.kind === "loop_end"}
         {@const parent = graph.nodes[node.parentLoopId]}
         {@const mapParent = isLoopContainerNode(parent) ? parent : null}
-        {@const isFilter = mapParent?.kind === 'filter_list'}
-        {@const parentTitle = isFilter ? 'Filter List' : 'Map List'}
+        {@const isFilter = mapParent?.kind === "filter_list"}
+        {@const parentTitle = isFilter ? "Filter List" : "Map List"}
         {#if isFilter}
-          {@const wiredKeep = wiredBoolInputInfo(node.id, 'keep')}
-          {@const wiredDiscard = wiredBoolInputInfo(node.id, 'discard')}
+          {@const wiredKeep = wiredBoolInputInfo(node.id, "keep")}
+          {@const wiredDiscard = wiredBoolInputInfo(node.id, "discard")}
           <div class="flow-inspector-section">
             <p class="muted small" style="margin: 0;">
-              Exit anchor for this Filter List. Connect a Condition or Logic Gate to either
-              <strong>Keep</strong> (retain matching items) or <strong>Discard</strong> (remove matching items).
+              Exit anchor for this Filter List. Connect a Condition or Logic
+              Gate to either
+              <strong>Keep</strong> (retain matching items) or
+              <strong>Discard</strong> (remove matching items).
             </p>
             <div class="flow-field">
               <span class="flow-field-label">Keep</span>
@@ -1329,7 +1430,7 @@
                     <button
                       type="button"
                       class="secondary small"
-                      onclick={() => onflipfilterend(node.id, 'discard')}
+                      onclick={() => onflipfilterend(node.id, "discard")}
                     >
                       Switch to Discard
                     </button>
@@ -1367,7 +1468,7 @@
                     <button
                       type="button"
                       class="secondary small"
-                      onclick={() => onflipfilterend(node.id, 'keep')}
+                      onclick={() => onflipfilterend(node.id, "keep")}
                     >
                       Switch to Keep
                     </button>
@@ -1383,8 +1484,8 @@
                   type="button"
                   class="secondary small"
                   onclick={() => {
-                    if (onclosemap) onclosemap()
-                    else onselectnode(mapParent.id)
+                    if (onclosemap) onclosemap();
+                    else onselectnode(mapParent.id);
                   }}
                 >
                   Back to {parentTitle}
@@ -1393,10 +1494,11 @@
             {/if}
           </div>
         {:else}
-          {@const wiredOutput = wiredInputInfo(node.id, 'result')}
+          {@const wiredOutput = wiredInputInfo(node.id, "result")}
           <div class="flow-inspector-section">
             <p class="muted small" style="margin: 0;">
-              Exit anchor for this Map List. Connect the transformed value for each item to
+              Exit anchor for this Map List. Connect the transformed value for
+              each item to
               <strong>Output</strong>.
             </p>
             <WiredPortField
@@ -1406,7 +1508,7 @@
               {onselectnode}
               ondisconnect={ondisconnectedge}
               onconnect={onrequestvalue
-                ? (anchor) => onrequestvalue(node.id, 'result', anchor)
+                ? (anchor) => onrequestvalue(node.id, "result", anchor)
                 : undefined}
             />
             {#if mapParent}
@@ -1415,8 +1517,8 @@
                   type="button"
                   class="secondary small"
                   onclick={() => {
-                    if (onclosemap) onclosemap()
-                    else onselectnode(mapParent.id)
+                    if (onclosemap) onclosemap();
+                    else onselectnode(mapParent.id);
                   }}
                 >
                   Back to {parentTitle}

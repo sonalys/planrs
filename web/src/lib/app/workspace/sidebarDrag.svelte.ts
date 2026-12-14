@@ -32,8 +32,6 @@ export const sidebarDragState = new SidebarDragState()
 
 export function beginPageDrag(event: DragEvent, pageId: DocumentId): void {
   if (authState.isGuest) return
-  // Dragging must not select the row it starts from; it only reuses an
-  // existing selection when the pressed page is already part of it.
   const ids = sidebarDragIds(sidebarSelectionState.selectedPageIds, pageId)
   sidebarDragState.dragging = { kind: 'pages', ids }
   sidebarDragState.dropTargetId = null
@@ -48,8 +46,6 @@ export function beginPageDrag(event: DragEvent, pageId: DocumentId): void {
 
 export function beginFolderDrag(event: DragEvent, folderId: string): void {
   if (authState.isGuest) return
-  // Dragging must not select the row it starts from; it only reuses an
-  // existing selection when the pressed folder is already part of it.
   const ids = sidebarDragIds(sidebarSelectionState.selectedFolderIds, folderId)
   sidebarDragState.dragging = { kind: 'folders', ids }
   sidebarDragState.dropTargetId = null
@@ -84,9 +80,6 @@ export function dragOverFolder(event: DragEvent, folderId: string): void {
   if (!sidebarDragState.dragging) return
   event.preventDefault()
   sidebarDragState.dropTargetId = folderId
-  // Folders can be nested by dropping on the middle of a row, or reordered
-  // among siblings by dropping near its top or bottom edge. Pages always
-  // move into the folder.
   sidebarDragState.dropPosition =
     sidebarDragState.dragging.kind === 'folders' ? dropEdgeAt(event) : 'inside'
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
@@ -149,11 +142,6 @@ export function dropOnRoot(event: DragEvent): void {
   void moveFoldersToRoot(ids)
 }
 
-/**
- * Reorder folders among the siblings of the target folder. The target's
- * current tree position decides the insertion point; a folder can never be
- * moved into its own subtree.
- */
 async function reorderFolders(
   folderIds: string[],
   targetId: string,
@@ -173,8 +161,6 @@ async function reorderFolders(
   )
   const moving = ordered.flatMap((id) => shown.get(id) ?? [])
   if (moving.length === 0) return
-  // FR-INDEX-019: the target, its parent, and its siblings as the person
-  // saw them, named by block id.
   const target = findFolderById(workspaceIndexState.pageTree, targetId)
   if (!target?.blockId) return
   const parentPath = targetId.includes('.')
@@ -185,7 +171,6 @@ async function reorderFolders(
     : null
   if (parentPath !== null && !parent?.blockId) return
   const siblings = parent?.children ?? workspaceIndexState.pageTree
-  // Before the target, or before its next sibling that is not moving.
   const movingPaths = new Set(ordered)
   const before = after
     ? (siblings
@@ -198,10 +183,6 @@ async function reorderFolders(
   )
 }
 
-/**
- * Reorder pages inside a folder. Dropping a page from another folder first
- * moves it into the target folder, then applies the manual order.
- */
 async function reorderPages(
   pageIds: DocumentId[],
   targetPageId: DocumentId,
@@ -221,8 +202,6 @@ async function reorderPages(
   if (targetOrder.length === 0) return
   if (!targetOrder.includes(targetPageId)) return
   const moving = targetOrder.filter((id) => pageIds.includes(id))
-  // FR-INDEX-021: only the moved pages, and the unlisted pages above the
-  // drop point, are written to the one page order.
   const placement = pageOrderPlacement(
     targetOrder,
     workspaceIndexState.indexTree.pageOrder,

@@ -1,5 +1,3 @@
-//! Inline text diffing, mark-change calculation, and plain-text unit scanning.
-
 use std::collections::BTreeMap;
 
 use crate::canonical::{conform_inline, conform_marks, read_marks_all};
@@ -11,8 +9,6 @@ use crate::xml::{is_forbidden, spell};
 
 use super::align::common_ends;
 use super::{Flat, MarkChanges, child_path};
-
-/// The characters of a text, each with the run it lies in.
 fn characters(text: &Text) -> impl Iterator<Item = (&Run, char)> {
     text.runs
         .iter()
@@ -24,27 +20,17 @@ enum Content {
     Char(char),
     Atom(String),
 }
-
-/// A position of a stored text block, as it reads.
 struct OldUnit<'a> {
     pos: usize,
-    /// The bytes it takes: among the block's children for a character of
-    /// the block's own runs, inside its owner for a character of an
-    /// element the format does not list; an atom takes one.
     size: usize,
     content: Content,
-    /// The marks of a character of a run of the block itself.
     marks: Option<&'a Marks>,
-    /// The element the format does not list this character is the text of.
     owner: Option<usize>,
 }
-
-/// An element the format does not list, read as its text.
 struct Owner {
     pos: usize,
     first: usize,
     end: usize,
-    /// It holds only runs, so its text is edited inside it.
     editable: bool,
 }
 
@@ -69,8 +55,6 @@ pub(super) fn diff_inline(
         match node {
             Node::Text(text) => {
                 for (run, c) in characters(text) {
-                    // A character readers leave out is no unit: it stays
-                    // unless the change around it removes it.
                     if !is_forbidden(c) {
                         units.push(OldUnit {
                             pos,
@@ -158,8 +142,6 @@ pub(super) fn diff_inline(
         }
     }
     charge(units.len() + fresh.len());
-    // A character of an element the format does not list reads without
-    // marks, so it matches only a character without marks.
     let (prefix, suffix) = common_ends(&units, &fresh, |a, b| {
         a.content == b.content && (a.owner.is_none() || b.marks.is_none_or(Marks::is_empty))
     });
@@ -268,10 +250,6 @@ pub(super) fn diff_inline(
     edits.extend(middle);
     edits.extend(formats(kept_before, path));
 }
-
-/// New units as nodes: runs of characters with equal marks, and elements.
-/// Characters of one source run share its marks, so marks are compared and
-/// copied once per run, not once per character.
 fn runs(units: &[NewUnit<'_>]) -> Vec<Node> {
     let mut nodes: Vec<Node> = Vec::new();
     let mut source: Option<&Marks> = None;
@@ -310,11 +288,6 @@ fn runs(units: &[NewUnit<'_>]) -> Vec<Node> {
     }
     nodes
 }
-
-/// The formatting that makes kept characters carry the new marks: one
-/// edit per run of positions with the same change. The change is worked
-/// out once per span of characters that share their stored and their new
-/// marks.
 fn formats<'o, 'n>(
     pairs: impl Iterator<Item = (&'o OldUnit<'o>, &'n NewUnit<'n>)>,
     path: &[usize],
@@ -336,8 +309,6 @@ fn formats<'o, 'n>(
         spans.push((stored, wanted, old.pos, old.size));
     }
     let mut out: Vec<Flat> = Vec::new();
-    // How a stored run's marks read, once per run however many spans it
-    // meets.
     let mut read: Option<(&Marks, StoredMarks)> = None;
     for (stored, wanted, at, len) in spans {
         if !read
@@ -375,10 +346,6 @@ fn formats<'o, 'n>(
     out.reverse();
     out
 }
-
-/// How a stored run's marks read: every mark of the format they hold with
-/// a value of the right type (what shows once a `code` among them is
-/// gone), and the stored keys of each mark, suffixed ones included.
 struct StoredMarks {
     read: Marks,
     keys: BTreeMap<&'static str, Vec<String>>,
@@ -398,20 +365,10 @@ impl StoredMarks {
         }
     }
 }
-
-/// What to set and remove so stored marks read as `wanted`; a key the
-/// format does not list is left as it is. With `code` wanted, it is set
-/// and the marks that showed until then are removed; otherwise
-/// each mark is set or removed (every stored key that reads as it, and a
-/// `code` that hid it) so what then shows is what is wanted. Nothing
-/// changes when it already reads so. The stored marks are read once, by
-/// [`StoredMarks`], however many spans they meet.
 fn mark_changes(stored: &StoredMarks, wanted: &Marks) -> MarkChanges {
     charge(MARK_ORDER.len());
     let mut changes = MarkChanges::new();
     if let Some(code) = wanted.get("code") {
-        // Only `code` shows: set it, and remove the marks that showed until
-        // now (the ones a stored `code` already hid stay as stored).
         if stored.read.get("code") == Some(code) {
             return changes;
         }
@@ -443,17 +400,9 @@ fn mark_changes(stored: &StoredMarks, wanted: &Marks) -> MarkChanges {
     }
     changes
 }
-
-// ---------------------------------------------------------------------------
-// Plain-text units inside an inline text block.
-
-/// A position of a text block, and the characters of the plain text it
-/// reads as.
 pub(super) struct PlainUnit<'a> {
     pub(super) pos: usize,
-    /// The marks of a character of the block's own runs.
     marks: Option<&'a Marks>,
-    /// The bytes it takes among the block's children.
     pub(super) size: usize,
     pub(super) from: usize,
     pub(super) len: usize,
@@ -464,19 +413,13 @@ pub(super) struct PlainUnit<'a> {
 pub(super) enum PlainKind {
     Char,
     Atom,
-    /// An element the format does not list that holds only runs.
-    Inside {
-        child: usize,
-    },
+    Inside { child: usize },
 }
 
 impl PlainUnit<'_> {
     pub(super) fn to(&self) -> usize {
         self.from + self.len
     }
-
-    /// Whether changing `[from, to)` of the plain text changes what this
-    /// unit shows.
     pub(super) fn overlaps(&self, from: usize, to: usize) -> bool {
         if self.len == 0 {
             from < self.from && self.from < to
@@ -534,8 +477,6 @@ pub(super) fn plain_units(element: &Element) -> Vec<PlainUnit<'_>> {
     }
     units
 }
-
-/// The marks a character inserted after unit `index - 1` takes.
 pub(super) fn marks_before(units: &[PlainUnit<'_>], index: usize) -> Marks {
     index
         .checked_sub(1)
@@ -543,15 +484,11 @@ pub(super) fn marks_before(units: &[PlainUnit<'_>], index: usize) -> Marks {
         .and_then(|unit| unit.marks)
         .map_or_else(Marks::new, conform_marks)
 }
-
-/// The byte offset of character `chars` of a text.
 pub(super) fn byte_at(text: &str, chars: usize) -> usize {
     text.char_indices()
         .nth(chars)
         .map_or(text.len(), |(byte, _)| byte)
 }
-
-/// The marks of the character before byte `at` of runs.
 pub(super) fn marks_in_runs(children: &[Node], at: usize) -> Marks {
     let mut seen = 0;
     for node in children {

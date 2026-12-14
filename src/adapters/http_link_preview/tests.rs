@@ -19,16 +19,12 @@ use std::{
 use tokio::net::TcpListener;
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR not really a picture";
-/// Filler for an image body that never ends.
 static ZEROES: [u8; 64 * 1024] = [0; 64 * 1024];
-
-/// What the local site saw.
 #[derive(Default)]
 struct Seen {
     requests: Mutex<Vec<(Method, String, HeaderMap)>>,
     active: AtomicUsize,
     most_active: AtomicUsize,
-    /// Bytes an endless body produced.
     produced: AtomicUsize,
 }
 
@@ -41,8 +37,6 @@ fn html(body: &'static str) -> AxumResponse {
 fn redirect(location: &str) -> AxumResponse {
     (StatusCode::FOUND, [(LOCATION, location.to_string())]).into_response()
 }
-
-/// A body of `filler` repeated without end, counting what it produced.
 fn endless(site: &Site, start: &'static [u8], filler: &'static [u8]) -> Body {
     let site = site.clone();
     let first = stream::once(async move { Ok::<_, std::io::Error>(Bytes::from_static(start)) });
@@ -52,8 +46,6 @@ fn endless(site: &Site, start: &'static [u8], filler: &'static [u8]) -> Body {
     });
     Body::from_stream(futures_util::StreamExt::chain(first, rest))
 }
-
-/// Notes every request the site receives.
 async fn record(State(site): State<Site>, request: Request, next: Next) -> AxumResponse {
     site.requests.lock().unwrap().push((
         request.method().clone(),
@@ -179,7 +171,6 @@ fn router(site: Site) -> Router {
                         bytes.resize(limit + 1, 0);
                         png(bytes)
                     }
-                    // No length: only counting the bytes tells.
                     "streamed-too-large.png" => (
                         [(CONTENT_TYPE, "image/png")],
                         endless(&site, PNG, &ZEROES),
@@ -221,9 +212,6 @@ fn router(site: Site) -> Router {
         .layer(from_fn_with_state(site.clone(), record))
         .with_state(site)
 }
-
-/// A local site on a loopback port, and a fetcher whose every host name
-/// is that site.
 async fn site_with(fake: FakeLookup, timeout: Duration) -> (Site, HttpLinkPreviewFetcher) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -250,8 +238,6 @@ async fn site() -> (Site, HttpLinkPreviewFetcher) {
 fn link(path: &str) -> PreviewableLink {
     PreviewableLink::parse(&format!("https://site.example.com{path}")).unwrap()
 }
-
-// FR-UNFURL-001, FR-UNFURL-021, FR-UNFURL-023, FR-UNFURL-030
 #[tokio::test]
 async fn a_page_and_its_image_are_fetched() {
     let (_, fetcher) = site().await;
@@ -270,12 +256,9 @@ async fn a_page_and_its_image_are_fetched() {
     assert_eq!(image.media_type, "image/png");
     assert_eq!(&image.bytes[..], PNG);
 }
-
-// FR-UNFURL-010
 #[tokio::test]
 async fn requests_are_plain_gets_without_cookies_or_credentials() {
     let (site, fetcher) = site().await;
-    // The redirects set a cookie; it is never sent back.
     let preview = fetcher.fetch(&link("/redirect/2")).await.unwrap();
     assert_eq!(preview.metadata.title, "The page");
     fetcher.fetch(&link("/redirect/1")).await.unwrap();
@@ -312,8 +295,6 @@ async fn requests_are_plain_gets_without_cookies_or_credentials() {
         }
     }
 }
-
-// FR-UNFURL-011
 #[tokio::test]
 async fn the_resolver_refuses_names_with_any_address_that_is_not_public() {
     assert!(public_only([SocketAddr::from(([93, 184, 215, 14], 0))]).is_ok());
@@ -326,8 +307,6 @@ async fn the_resolver_refuses_names_with_any_address_that_is_not_public() {
         ])
         .is_err()
     );
-
-    // The system resolver's answer is checked too.
     let resolver = GuardedResolver::default();
     let refused = resolver.resolve("localhost".parse().unwrap()).await;
     assert!(matches!(refused, Err(ref error) if error.is::<AddressRefused>()));
@@ -358,8 +337,6 @@ async fn the_resolver_refuses_names_with_any_address_that_is_not_public() {
         assert!(site.requests.lock().unwrap().is_empty());
     }
 }
-
-// FR-UNFURL-012
 #[tokio::test]
 async fn at_most_five_redirects_are_followed() {
     let (_, fetcher) = site().await;
@@ -370,13 +347,9 @@ async fn at_most_five_redirects_are_followed() {
         LinkPreviewError::Redirect
     );
 }
-
-// FR-UNFURL-012, FR-UNFURL-023
 #[tokio::test]
 async fn redirects_go_only_to_previewable_links() {
     let (_, fetcher) = site().await;
-    // Another previewable link, without its fragment; relative links in
-    // the page resolve against where it ended up.
     let preview = fetcher.fetch(&link("/elsewhere")).await.unwrap();
     assert_eq!(
         preview.metadata.image.unwrap().as_str(),
@@ -391,8 +364,6 @@ async fn redirects_go_only_to_previewable_links() {
         );
     }
 }
-
-// FR-UNFURL-013
 #[tokio::test]
 async fn pages_that_cannot_be_previewed_fail() {
     let (_, fetcher) = site().await;
@@ -409,15 +380,11 @@ async fn pages_that_cannot_be_previewed_fail() {
         );
     }
 }
-
-// FR-UNFURL-020, NFR-UNFURL-004
 #[tokio::test]
 async fn the_page_is_read_to_the_end_of_its_head_or_the_html_limit() {
     let (site, fetcher) = site().await;
     let preview = fetcher.fetch(&link("/endless-after-head")).await.unwrap();
     assert_eq!(preview.metadata.title, "Endless");
-
-    // A head that never ends is read up to the limit, then dropped.
     assert_eq!(
         fetcher.fetch(&link("/endless-head")).await.unwrap_err(),
         LinkPreviewError::NoTitle
@@ -425,8 +392,6 @@ async fn the_page_is_read_to_the_end_of_its_head_or_the_html_limit() {
     let produced = site.produced.load(Ordering::Relaxed);
     assert!(produced < 16 * 1024 * 1024, "{produced}");
 }
-
-// FR-UNFURL-030, NFR-UNFURL-004
 #[tokio::test]
 async fn only_images_within_the_limit_that_their_bytes_confirm_are_kept() {
     let (_, fetcher) = site().await;
@@ -443,7 +408,6 @@ async fn only_images_within_the_limit_that_their_bytes_confirm_are_kept() {
     let largest = image("largest.png").await.unwrap();
     assert_eq!(largest.bytes.len(), MAX_IMAGE_BYTES);
     assert_eq!(largest.media_type, "image/png");
-    // The bytes decide, not the header.
     let gif = image("gif-as-text.txt").await.unwrap();
     assert_eq!(gif.media_type, "image/gif");
     assert_eq!(
@@ -461,8 +425,6 @@ async fn only_images_within_the_limit_that_their_bytes_confirm_are_kept() {
         assert!(image(name).await.is_none(), "{name}");
     }
 }
-
-// NFR-UNFURL-001
 #[tokio::test]
 async fn a_preview_has_a_time_limit_and_a_slow_image_is_left_out() {
     let (_, fetcher) = site_with(
@@ -483,8 +445,6 @@ async fn a_preview_has_a_time_limit_and_a_slow_image_is_left_out() {
     assert!(preview.image.is_none());
     assert!(started.elapsed() < Duration::from_secs(5));
 }
-
-// NFR-UNFURL-002
 #[tokio::test]
 async fn at_most_eight_previews_are_fetched_at_once() {
     let (site, fetcher) = site().await;

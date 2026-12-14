@@ -8,10 +8,7 @@ import {
   revealCaretInView,
   type ScrollDirection,
 } from '@/lib/navigation/caretScroll'
-import {
-  focusBlockEnd,
-  focusTableCell,
-} from '@/lib/navigation/focusNavigation'
+import { focusBlockEnd, focusTableCell } from '@/lib/navigation/focusNavigation'
 import { requestColumnWidthReset } from '@/lib/table/columnResize.svelte'
 import {
   type TableColumnTypeChangeChoice,
@@ -44,8 +41,6 @@ import { refocusInTable } from './tableRows.svelte'
 
 class TableColumnsState {
   tableColumnEditor = $state<TableColumnEditorState | null>(null)
-  // The column whose header menu is open (FR-TABLE-049). The widths are read
-  // from the header when the menu opens: they belong to the table block.
   tableColumnMenu = $state<{
     columnId: ColumnId
     anchor: string
@@ -113,10 +108,6 @@ function tableColumnHeaderSelector(columnId: ColumnId): string {
   return `[data-table-column="${CSS.escape(columnId)}"]`
 }
 
-/**
- * Open the menu of a column header, or close it when it is already open.
- * `enter` moves focus to the first action, as a keyboard open does.
- */
 export function toggleTableColumnMenu(
   header: HTMLElement,
   columnId: ColumnId,
@@ -124,7 +115,6 @@ export function toggleTableColumnMenu(
 ): void {
   if (!accessState.pageCanWrite) return
   if (tableColumnsState.tableColumnMenu?.columnId === columnId) {
-    // Focus is inside the menu that is going away.
     closeTableColumnMenu(true)
     return
   }
@@ -139,9 +129,6 @@ export function toggleTableColumnMenu(
       header.closest('table')?.classList.contains('fixed-columns') === true,
   }
 }
-
-// A menu whose column is gone, or whose page can no longer be written, has
-// nothing left to act on.
 export function closeStaleTableColumnMenu() {
   const menu = tableColumnsState.tableColumnMenu
   if (!menu) return
@@ -155,19 +142,12 @@ export function closeStaleTableColumnMenu() {
   }
 }
 
-/**
- * Close the column dialog from inside it (Cancel or Escape) and hand focus
- * back to the control it was opened from. A dialog that closed because
- * focus already went elsewhere leaves focus there.
- */
 export function dismissTableColumnEditor(): void {
   const editor = tableColumnsState.tableColumnEditor
   const inside = document.activeElement?.closest('.table-column-editor') != null
   closeTableColumnEditor()
   if (!editor || !inside) return
   const anchor = editor.anchor
-  // Once the dialog is gone: moving focus while it is still there would
-  // run its own focus handling against state that was just cleared.
   void tick().then(() => {
     document.querySelector<HTMLElement>(anchor)?.focus()
   })
@@ -181,11 +161,6 @@ export function closeTableColumnMenu(restoreFocus: boolean): void {
   }
 }
 
-/**
- * Perform an action chosen from the column menu (FR-TABLE-051). The menu
- * closes first and hands focus back to the header, so a dialog the action
- * opens, or the focus it moves, comes last.
- */
 export function runTableColumnMenuAction(action: ColumnMenuAction): void {
   const menu = tableColumnsState.tableColumnMenu
   if (!menu) return
@@ -253,8 +228,6 @@ export function handleTableColumnHeaderKeydown(
   if (!column) return
   switch (event.key) {
     case 'Enter': {
-      // FR-TABLE-090: Enter edits the column; Space and a press still open
-      // its menu (FR-TABLE-049).
       event.preventDefault()
       if (event.repeat || !accessState.pageCanWrite) return
       tableColumnsState.tableColumnMenu = null
@@ -265,15 +238,12 @@ export function handleTableColumnHeaderKeydown(
     }
     case 'ArrowLeft':
     case 'ArrowRight': {
-      // FR-TABLE-089: across the header row, stopping at its ends.
       event.preventDefault()
       const next = columns[index + (event.key === 'ArrowLeft' ? -1 : 1)]
       if (next) focusTableColumnHeader(next.id, sectionId, 0)
       return
     }
     case 'ArrowDown': {
-      // FR-TABLE-089: down into the column's first cell; a table without
-      // rows is left as from its last row (FR-SECTION-029).
       event.preventDefault()
       const first = config.rows[0]
       if (first) {
@@ -284,18 +254,12 @@ export function handleTableColumnHeaderKeydown(
       return
     }
     case 'ArrowUp':
-      // FR-TABLE-089: the header is the table's top; up leaves the block.
       event.preventDefault()
       if (sectionId) focusAdjacentPageSection(sectionId, -1)
       return
   }
 }
 
-/**
- * Focus a column's header control in the table block `sectionId` (the first
- * one on the page without it). Returns false when the column shows none, as
- * for a reader (FR-TABLE-055).
- */
 export function focusTableColumnHeader(
   columnId: ColumnId,
   sectionId?: string | null,
@@ -343,8 +307,6 @@ export async function saveTableColumn(): Promise<void> {
   const existing = config.columns.find(
     (current) => current.id === editor.columnId,
   )
-  // FR-TABLE-021: keep column display names unique (case-insensitively),
-  // allowing an unchanged existing name so its other settings stay editable.
   const conflict =
     existing?.name.trim().toLowerCase() === name.toLowerCase()
       ? null
@@ -364,8 +326,6 @@ export async function saveTableColumn(): Promise<void> {
     }
     const choices = tableColumnTypeChangeChoices(config, nextColumn)
     const change = tableColumnTypeChangeChosen(choices, editor.change)
-    // FR-TABLE-105: update column metadata and convert/clear row cells
-    // synchronously in one atomic page update and one history step.
     const unchanged =
       existing.name === name && tableColumnType(existing.type) === editor.type
     if (unchanged) {
@@ -382,7 +342,10 @@ export async function saveTableColumn(): Promise<void> {
     savedColumnId = newColumnId()
     const index = Math.max(
       0,
-      Math.min(editor.insertIndex ?? config.columns.length, config.columns.length),
+      Math.min(
+        editor.insertIndex ?? config.columns.length,
+        config.columns.length,
+      ),
     )
     const beforeColumnId = config.columns[index]?.id ?? null
     const write = addTableColumnBlock(
@@ -400,11 +363,6 @@ export async function saveTableColumn(): Promise<void> {
   void refocusInTable(sectionId, tableColumnHeaderSelector(savedColumnId))
 }
 
-/**
- * What the column dialog asks about the column's values (`FR-TABLE-070`,
- * `FR-TABLE-105`): nothing for a new column, an unchanged type, or a column
- * whose rows hold no value for it.
- */
 export function tableColumnTypeChangeChoicesFor(
   editor: TableColumnEditorState,
 ): TableColumnTypeChangeChoice[] {
@@ -430,8 +388,6 @@ export function removeTableColumn(
   if (!columnId || !section) return
   const config = blockTableConfig(section.id)
   if (config.columns.length <= 1) {
-    // DR-0057: a table object stays on its canvas; the object itself is
-    // taken off the canvas, as any object is.
     if (isCanvasSection(section.id)) {
       showWarning('A table needs at least one column.')
       return
@@ -441,8 +397,6 @@ export function removeTableColumn(
       message:
         'A table needs at least one column. Removing the last column removes the table from the page.',
       confirmLabel: 'Remove table',
-      // FR-TABLE-103: removing a table records a page history step that
-      // restores the table with its columns, rows, and cells on undo.
       action: () => removeBlockAtEnd(section.id),
     })
     return
@@ -463,8 +417,6 @@ export function removeTableColumn(
       if (tableCellsState.tableCellEdit?.columnId === columnId) {
         tableCellsState.tableCellEdit = null
       }
-      // The header the confirmation would return focus to is gone with its
-      // column; the column that took its place gets it instead.
       if (neighbor) {
         setTimeout(() => {
           void refocusInTable(section.id, tableColumnHeaderSelector(neighbor))
@@ -505,7 +457,6 @@ export function beginTableColumnDrag(
   ) {
     return
   }
-  // A menu left open would stay where its header was.
   tableColumnsState.tableColumnMenu = null
   tableColumnsState.tableColumnDrag = columnId
   tableColumnsState.tableColumnDrop = null

@@ -1,13 +1,3 @@
-//! Automation values (JSON) to component values and back, by the shape of
-//! the function's WIT types (DR-0072's table).
-//!
-//! Records are JSON objects with `snake_case` keys; `option`'s none is
-//! `null`; an `enum` is the text of its case; `json` is the value its text
-//! holds; a `time` is whole milliseconds since the Unix epoch; a `place` is
-//! `{ "lat", "lng" }`. An answer is held to the automation language's limits
-//! (the same as `planrs-automation`'s engine): texts of 16 KiB, lists of
-//! 1,000 items, objects of 256 keys, 32 levels deep.
-
 use std::collections::BTreeMap;
 
 use planrs_automation::plugins::canonical_trigger_inputs;
@@ -16,30 +6,15 @@ use wasmtime::component::Val;
 
 use crate::manifest::SettingProblem;
 use crate::shape::{Param, Returns, Shape};
-
-/// The longest text an answer may hold, in bytes.
 const MAX_STRING_BYTES: usize = 16 * 1024;
-/// The most items a list of an answer may hold.
 const MAX_LIST_ITEMS: usize = 1_000;
-/// The most keys an object of an answer may hold.
 const MAX_OBJECT_KEYS: usize = 256;
-/// The deepest an answer may nest.
 const MAX_DEPTH: usize = 32;
-/// The longest `json` text an answer may hold, in bytes; a longer one is
-/// refused before it is parsed (NFR-PLUGIN-001).
 const MAX_JSON_BYTES: usize = 1024 * 1024;
-/// The largest serialized JSON payload a single trigger emission may carry
-/// (`FR-PLUGIN-095`): 64 KiB.
 pub(crate) const MAX_TRIGGER_PAYLOAD_BYTES: usize = 64 * 1024;
-/// Maximum number of problems returned by `validation.validate-settings`
-/// (`FR-PLUGIN-035`).
 const MAX_VALIDATION_PROBLEMS: usize = 32;
-/// Maximum UTF-8 byte length of a validation problem key (`FR-PLUGIN-035`).
 const MAX_VALIDATION_KEY_BYTES: usize = 128;
-/// Maximum UTF-8 byte length of a validation problem message (`FR-PLUGIN-035`).
 const MAX_VALIDATION_MESSAGE_BYTES: usize = 512;
-
-/// The arguments of a call, checked against its parameters.
 pub(crate) fn arguments(params: &[Param], args: &[Value]) -> Result<Vec<Val>, String> {
     if args.len() != params.len() {
         return Err(format!(
@@ -54,8 +29,6 @@ pub(crate) fn arguments(params: &[Param], args: &[Value]) -> Result<Vec<Val>, St
         .map(|(param, arg)| to_val(&param.shape, arg, &param.name))
         .collect()
 }
-
-/// `value` as a component value of `shape`; `path` names it in an error.
 fn to_val(shape: &Shape, value: &Value, path: &str) -> Result<Val, String> {
     let wrong = |what: &str| Err(format!("`{path}` must be {what}."));
     match shape {
@@ -168,8 +141,6 @@ fn to_val(shape: &Shape, value: &Value, path: &str) -> Result<Val, String> {
         }
     }
 }
-
-/// A whole number from `min` to `max`.
 fn integer(value: &Value, path: &str, min: i128, max: i128) -> Result<i128, String> {
     let number = value
         .as_i64()
@@ -202,10 +173,6 @@ fn finite(value: &Value, path: &str) -> Result<f64, String> {
         .filter(|number| number.is_finite())
         .ok_or_else(|| format!("`{path}` must be a number."))
 }
-
-/// What a call answered, as an automation reads it, or why it failed: the
-/// error a `result` gave (its text, or its JSON when it is not text), or why
-/// the answer cannot be read.
 pub(crate) fn answer(returns: &Returns, results: &[Val]) -> Result<Value, String> {
     let unreadable = |why: String| format!("The plugin's answer cannot be read: {why}");
     match (returns, results.first()) {
@@ -228,10 +195,6 @@ pub(crate) fn answer(returns: &Returns, results: &[Val]) -> Result<Value, String
         _ => Err(unreadable("it is not of the function's type".to_owned())),
     }
 }
-
-/// Decodes a trigger function's component parameters into canonical
-/// `inputs_json` (leading input parameters, `FR-PLUGIN-099`) and bounded JSON
-/// record payload (`FR-PLUGIN-090`, `FR-PLUGIN-095`).
 pub(crate) fn trigger_emission(
     param_shapes: &[Param],
     payload_shape: Option<&Shape>,
@@ -272,8 +235,6 @@ pub(crate) fn trigger_emission(
     }
     Ok((inputs_json, payload))
 }
-
-/// Decodes the return value of `background.run: func() -> result<_, string>`.
 pub(crate) fn background_result(results: &[Val]) -> Result<(), String> {
     let returns = Returns::Result {
         ok: None,
@@ -281,10 +242,6 @@ pub(crate) fn background_result(results: &[Val]) -> Result<(), String> {
     };
     answer(&returns, results).map(|_| ())
 }
-
-/// Decodes the return value of
-/// `planrs:plugin/validation.validate-settings: func() -> list<setting-problem>`
-/// (`FR-PLUGIN-035`).
 pub(crate) fn validation_result(results: &[Val]) -> Result<Vec<SettingProblem>, String> {
     let [Val::List(items)] = results else {
         return Err("The plugin's validation answer is not a list of setting problems.".to_owned());
@@ -331,8 +288,6 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
     }
     &text[..end]
 }
-
-/// A component value of `shape` as JSON, within the language's limits.
 fn to_json(shape: &Shape, val: &Val, depth: usize) -> Result<Value, String> {
     if depth > MAX_DEPTH {
         return Err(format!("it nests deeper than {MAX_DEPTH} levels"));
@@ -426,8 +381,6 @@ fn text_value(text: &str) -> Result<Value, String> {
     }
     Ok(Value::String(text.to_owned()))
 }
-
-/// Whether parsed JSON keeps to the language's limits.
 fn check_limits(value: &Value, depth: usize) -> Result<(), String> {
     if depth > MAX_DEPTH {
         return Err(format!("it nests deeper than {MAX_DEPTH} levels"));
@@ -462,19 +415,15 @@ fn check_limits(value: &Value, depth: usize) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // NFR-PLUGIN-001
     #[test]
     fn a_json_answer_longer_than_its_limit_is_refused_before_it_is_parsed() {
         let json = |text: String| answer(&Returns::Value(Shape::Json), &[Val::String(text)]);
-        // Not JSON at all: refused for its length, so never parsed.
         assert_eq!(
             json("{".repeat(MAX_JSON_BYTES + 1)),
             Err(format!(
                 "The plugin's answer cannot be read: it holds `json` longer than {MAX_JSON_BYTES} bytes"
             ))
         );
-        // At the limit it is parsed.
         assert_eq!(
             json("{".repeat(MAX_JSON_BYTES)),
             Err("The plugin's answer cannot be read: it holds `json` that is not JSON".to_owned())

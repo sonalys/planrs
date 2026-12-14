@@ -8,17 +8,6 @@ import type { LinkBlockConfig } from '@/lib/models/types'
 import LinkBlock from './LinkBlock.svelte'
 import { LONG_PRESS_MS } from '@/lib/utils/longPress'
 
-/*
- * Requirements: in the side layout the image is at the start of the line,
- * as tall as the text after it (FR-LINK-016), and goes on top when the card
- * is narrow (FR-LINK-019); in the stacked layout it is on top, across the
- * card (FR-LINK-017); a card without an image is the same in both
- * (FR-LINK-018). Where nothing can hover, a writer's actions always show
- * after the card's text, covering none of it (FR-LINK-026), and using one
- * never opens the link (FR-LINK-027). The thumbnail blob is answered through
- * the browser's network layer, so the card loads it as it does in the app.
- */
-
 const BLOB = documentId('0190a000-0000-7000-8000-0000000000f1')
 const preview = {
   title: 'Example article',
@@ -30,7 +19,6 @@ const preview = {
 type Paused = { requestId: string }
 let listener: ((event: Paused) => void) | null = null
 
-/** The browser's DevTools session; its type is only declared for the provider. */
 function devtools(): {
   send: (method: string, params?: object) => Promise<unknown>
   on: (event: string, listener: (event: Paused) => void) => void
@@ -39,7 +27,6 @@ function devtools(): {
   return cdp() as unknown as ReturnType<typeof devtools>
 }
 
-/** A PNG of the shape most page previews have (1.91:1), as base64. */
 function thumbnail(): string {
   const canvas = document.createElement('canvas')
   canvas.width = 191
@@ -76,27 +63,27 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-/*
- * The browser these tests run in is a touch device (`hover: none`), and its
- * pointer cannot be emulated as one that hovers; FR-LINK-024 and
- * FR-LINK-025 are checked in the running app (see the spec).
- */
 function expectTouchDevice(): void {
   expect(matchMedia('(hover: none)').matches).toBe(true)
 }
 
-/** What the pointer reaches at the middle of `element`. */
 function pointAt(element: Element): Element | null {
   const box = element.getBoundingClientRect()
-  return document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+  return document.elementFromPoint(
+    box.left + box.width / 2,
+    box.top + box.height / 2,
+  )
 }
 
-/** Render a writer's link block in a column `width` pixels wide. */
 async function card(
   link: LinkBlockConfig,
   width: number,
   props: Partial<ComponentProps<typeof LinkBlock>> = {},
-): Promise<{ article: HTMLElement; image: HTMLImageElement; title: HTMLElement }> {
+): Promise<{
+  article: HTMLElement
+  image: HTMLImageElement
+  title: HTMLElement
+}> {
   const column = document.createElement('div')
   column.style.inlineSize = `${width}px`
   document.body.append(column)
@@ -123,7 +110,6 @@ async function card(
 }
 
 describe('link card layouts', () => {
-  // FR-LINK-016
   it('puts the image before the text, as tall as the card, when wide', async () => {
     const { article, image, title } = await card(
       { href: 'https://example.com/a', preview },
@@ -133,7 +119,6 @@ describe('link card layouts', () => {
     const picture = image.getBoundingClientRect()
     const text = title.getBoundingClientRect()
     expect(article.dataset.layout).toBe('side')
-    // At the start of the line, reaching the card's edges inside its border.
     expect(picture.left).toBeCloseTo(box.left + 1, 0)
     expect(picture.top).toBeCloseTo(box.top + 1, 0)
     expect(picture.bottom).toBeCloseTo(box.bottom - 1, 0)
@@ -141,8 +126,6 @@ describe('link card layouts', () => {
     expect(picture.width).toBeLessThan(box.width / 2)
     expect(text.top).toBeLessThan(picture.top + 20)
   })
-
-  // FR-LINK-019: too narrow for both, the image goes above the text.
   it('puts the image on top when the card is narrow', async () => {
     const { article, image, title } = await card(
       { href: 'https://example.com/a', preview },
@@ -150,11 +133,11 @@ describe('link card layouts', () => {
     )
     const box = article.getBoundingClientRect()
     const picture = image.getBoundingClientRect()
-    expect(picture.bottom).toBeLessThanOrEqual(title.getBoundingClientRect().top)
+    expect(picture.bottom).toBeLessThanOrEqual(
+      title.getBoundingClientRect().top,
+    )
     expect(picture.width).toBeCloseTo(box.width - 2, 0)
   })
-
-  // FR-LINK-017
   it('puts the image across the top in the stacked layout', async () => {
     const { article, image, title } = await card(
       { href: 'https://example.com/a', preview, layout: 'stacked' },
@@ -167,15 +150,14 @@ describe('link card layouts', () => {
     expect(picture.left).toBeCloseTo(box.left + 1, 0)
     expect(picture.width).toBeCloseTo(box.width - 2, 0)
     expect(picture.width / picture.height).toBeCloseTo(1.91, 1)
-    expect(picture.bottom).toBeLessThanOrEqual(title.getBoundingClientRect().top)
+    expect(picture.bottom).toBeLessThanOrEqual(
+      title.getBoundingClientRect().top,
+    )
   })
-
-  // FR-LINK-018: without an image, both layouts place the text alike.
   it('shows a card without an image the same in both layouts', async () => {
     const { image: _, ...textOnly } = preview
     const shapes: string[] = []
     for (const layout of ['side', 'stacked'] as const) {
-      // Wider than a stacked card with an image may grow.
       const column = document.createElement('div')
       column.style.inlineSize = '600px'
       document.body.append(column)
@@ -210,8 +192,6 @@ describe('link card layouts', () => {
     }
     expect(shapes[1]).toBe(shapes[0])
   })
-
-  // FR-LINK-026, FR-LINK-057, FR-LINK-060: alignment too is in the sheet.
   it('shows only More after the text where nothing can hover', async () => {
     expectTouchDevice()
     for (const layout of ['side', 'stacked'] as const) {
@@ -228,63 +208,68 @@ describe('link card layouts', () => {
       const actions = article.querySelector<HTMLElement>('.link-card-actions')
       const more = actions?.querySelector<HTMLButtonElement>('.link-card-more')
       if (!actions || !more) throw new Error('More missing')
-      // The other actions are in the sheet, not on the card.
       const shown = [...actions.children].filter(
         (part) => getComputedStyle(part).display !== 'none',
       )
       expect(shown).toEqual([more])
       const box = article.getBoundingClientRect()
       const button = more.getBoundingClientRect()
-      // A thumb's size, after the text at the end of the line, covering none
-      // of it, and what the finger reaches there.
       expect(button.width).toBeGreaterThanOrEqual(44)
       expect(button.height).toBeGreaterThanOrEqual(44)
       for (const part of article.querySelectorAll('p')) {
-        expect(button.top).toBeGreaterThanOrEqual(part.getBoundingClientRect().bottom - 8)
+        expect(button.top).toBeGreaterThanOrEqual(
+          part.getBoundingClientRect().bottom - 8,
+        )
         expect(overlaps(button, part.getBoundingClientRect())).toBe(false)
       }
       expect(button.right).toBeGreaterThan(box.right - 16)
       expect(button.bottom).toBeLessThanOrEqual(box.bottom)
       expect(more.contains(pointAt(more))).toBe(true)
-      // The side layout's image still reaches the card's bottom edge.
       if (layout === 'side') {
-        expect(image.getBoundingClientRect().bottom).toBeCloseTo(box.bottom - 1, 0)
+        expect(image.getBoundingClientRect().bottom).toBeCloseTo(
+          box.bottom - 1,
+          0,
+        )
       }
       article.closest('.link-section')?.parentElement?.remove()
     }
   })
-
-  // FR-LINK-027, FR-LINK-026: More does not follow the card's link.
   it('does not open the link when More is used', async () => {
     const opened = vi.fn()
     const follow = (event: MouseEvent): void => {
-      if (!(event.target instanceof Element) || !event.target.closest('a')) return
+      if (!(event.target instanceof Element) || !event.target.closest('a'))
+        return
       event.preventDefault()
       opened()
     }
     document.addEventListener('click', follow)
     try {
       expectTouchDevice()
-      const { article } = await card({ href: 'https://example.com/a', preview }, 400)
+      const { article } = await card(
+        { href: 'https://example.com/a', preview },
+        400,
+      )
       const more = article.querySelector<HTMLButtonElement>('.link-card-more')
       if (!more) throw new Error('More missing')
       await userEvent.click(more)
       const sheet = await openSheet()
       expect(opened).not.toHaveBeenCalled()
       await userEvent.click(within(sheet, 'Close'))
-      await waitFor(() => expect(document.querySelector('dialog.link-sheet')).toBeNull())
+      await waitFor(() =>
+        expect(document.querySelector('dialog.link-sheet')).toBeNull(),
+      )
     } finally {
       document.removeEventListener('click', follow)
     }
   })
 })
 
-/** Whether two boxes share any area. */
 function overlaps(a: DOMRect, b: DOMRect): boolean {
-  return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+  return (
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+  )
 }
 
-/** The open action sheet. */
 function openSheet(): Promise<HTMLDialogElement> {
   return waitFor(() => {
     const found = document.querySelector<HTMLDialogElement>('dialog.link-sheet')
@@ -293,12 +278,12 @@ function openSheet(): Promise<HTMLDialogElement> {
   })
 }
 
-/** A sheet row's label: its first text that is not a drawing. */
 function rowLabel(row: Element): string | undefined {
-  return row.querySelector(':scope > span:not([aria-hidden="true"])')?.textContent?.trim()
+  return row
+    .querySelector(':scope > span:not([aria-hidden="true"])')
+    ?.textContent?.trim()
 }
 
-/** The sheet's button named `name`, by its label or its text. */
 function within(sheet: HTMLElement, name: string): HTMLButtonElement {
   const found = [...sheet.querySelectorAll<HTMLButtonElement>('button')].find(
     (button) => button.ariaLabel === name || rowLabel(button) === name,
@@ -307,7 +292,6 @@ function within(sheet: HTMLElement, name: string): HTMLButtonElement {
   return found
 }
 
-/** A finger on `element`: down now, and up (with its click) when released. */
 function touch(element: Element, at = { dx: 0, dy: 0 }) {
   const box = element.getBoundingClientRect()
   const point = {
@@ -322,7 +306,9 @@ function touch(element: Element, at = { dx: 0, dy: 0 }) {
     cancelable: true,
     ...point,
   }
-  element.dispatchEvent(new PointerEvent('pointerdown', { ...init, buttons: 1 }))
+  element.dispatchEvent(
+    new PointerEvent('pointerdown', { ...init, buttons: 1 }),
+  )
   return {
     move(dx: number, dy: number): void {
       element.dispatchEvent(
@@ -334,7 +320,7 @@ function touch(element: Element, at = { dx: 0, dy: 0 }) {
         }),
       )
     },
-    /** Lift the finger; whether the click it makes was let through. */
+
     release(): boolean {
       element.dispatchEvent(new PointerEvent('pointerup', init))
       return element.dispatchEvent(
@@ -352,8 +338,6 @@ describe('holding a link card', () => {
   afterEach(() => {
     document.querySelector<HTMLDialogElement>('dialog.link-sheet')?.close()
   })
-
-  // FR-LINK-050, FR-LINK-052, FR-LINK-053
   it('opens the action sheet without following the link', async () => {
     const onLayoutChange = vi.fn()
     const { title } = await card(
@@ -364,17 +348,18 @@ describe('holding a link card', () => {
     const link = title.querySelector('a')
     if (!link) throw new Error('link missing')
     const finger = touch(link)
-    // The browser's own menu is called off.
-    const menu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+    const menu = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+    })
     await pause(LONG_PRESS_MS + 100)
     const sheet = await openSheet()
     expect(link.dispatchEvent(menu)).toBe(false)
     expect(finger.release()).toBe(false)
-
-    // Named by the link's title; rows a thumb can hit, with the layout in
-    // use marked.
     expect(sheet.querySelector('h1')?.textContent).toBe('Example article')
-    const rows = [...sheet.querySelectorAll<HTMLButtonElement>('.link-sheet-row')]
+    const rows = [
+      ...sheet.querySelectorAll<HTMLButtonElement>('.link-sheet-row'),
+    ]
     expect(rows.map((row) => row.querySelector('span')?.textContent)).toEqual([
       'Open link',
       'Copy link',
@@ -385,21 +370,22 @@ describe('holding a link card', () => {
     for (const row of rows) {
       expect(row.getBoundingClientRect().height).toBeGreaterThanOrEqual(44)
     }
-    expect(within(sheet, 'Image beside text').getAttribute('aria-pressed')).toBe('true')
-    // Along the bottom of the screen, once it has slid up.
+    expect(
+      within(sheet, 'Image beside text').getAttribute('aria-pressed'),
+    ).toBe('true')
     await waitFor(() =>
-      expect(sheet.getBoundingClientRect().bottom).toBeCloseTo(window.innerHeight, 0),
+      expect(sheet.getBoundingClientRect().bottom).toBeCloseTo(
+        window.innerHeight,
+        0,
+      ),
     )
 
     await userEvent.click(within(sheet, 'Image on top'))
     expect(onLayoutChange).toHaveBeenCalledExactlyOnceWith('stacked')
-    await waitFor(() => expect(document.querySelector('dialog.link-sheet')).toBeNull())
+    await waitFor(() =>
+      expect(document.querySelector('dialog.link-sheet')).toBeNull(),
+    )
   })
-
-  // FR-LINK-060, FR-LINK-058, FR-LINK-053: a writer of a page's block finds
-  // the three alignments in the sheet, the one in force marked; choosing it
-  // again stores nothing, another reaches the block, and either closes the
-  // sheet.
   it('offers a writer the alignments with the one in force marked', async () => {
     const onAlignChange = vi.fn()
     const { article } = await card(
@@ -411,7 +397,9 @@ describe('holding a link card', () => {
     await pause(LONG_PRESS_MS + 100)
     let sheet = await openSheet()
     finger.release()
-    const rows = [...sheet.querySelectorAll<HTMLButtonElement>('.link-sheet-row')]
+    const rows = [
+      ...sheet.querySelectorAll<HTMLButtonElement>('.link-sheet-row'),
+    ]
     expect(rows.map(rowLabel)).toEqual([
       'Open link',
       'Copy link',
@@ -425,17 +413,23 @@ describe('holding a link card', () => {
     for (const row of rows) {
       expect(row.getBoundingClientRect().height).toBeGreaterThanOrEqual(44)
     }
-    const align = sheet.querySelector<HTMLElement>('[role="group"]:has(.align-glyph)')
+    const align = sheet.querySelector<HTMLElement>(
+      '[role="group"]:has(.align-glyph)',
+    )
     expect(align?.querySelector('h2')?.textContent).toBe('Align')
     expect(
       ['Align left', 'Align centre', 'Align right'].map((name) =>
         within(sheet, name).getAttribute('aria-pressed'),
       ),
     ).toEqual(['false', 'true', 'false'])
-    expect(within(sheet, 'Align centre').querySelector('.link-sheet-current')).not.toBeNull()
+    expect(
+      within(sheet, 'Align centre').querySelector('.link-sheet-current'),
+    ).not.toBeNull()
 
     await userEvent.click(within(sheet, 'Align centre'))
-    await waitFor(() => expect(document.querySelector('dialog.link-sheet')).toBeNull())
+    await waitFor(() =>
+      expect(document.querySelector('dialog.link-sheet')).toBeNull(),
+    )
     expect(onAlignChange).not.toHaveBeenCalled()
 
     finger = touch(article)
@@ -444,16 +438,17 @@ describe('holding a link card', () => {
     finger.release()
     await userEvent.click(within(sheet, 'Align right'))
     expect(onAlignChange).toHaveBeenCalledExactlyOnceWith('right')
-    await waitFor(() => expect(document.querySelector('dialog.link-sheet')).toBeNull())
+    await waitFor(() =>
+      expect(document.querySelector('dialog.link-sheet')).toBeNull(),
+    )
   })
-
-  // FR-LINK-055: a quick tap, or a finger that moves, opens no sheet.
   it('opens nothing for a tap or a moving finger', async () => {
-    const { title } = await card({ href: 'https://example.com/a', preview }, 400)
+    const { title } = await card(
+      { href: 'https://example.com/a', preview },
+      400,
+    )
     const link = title.querySelector('a')
     if (!link) throw new Error('link missing')
-    // Their clicks reach the link as before; the test keeps them from
-    // leaving the page.
     let reached = 0
     const leave = (event: Event): void => {
       reached += 1
@@ -475,9 +470,6 @@ describe('holding a link card', () => {
       link.removeEventListener('click', leave)
     }
   })
-
-  // FR-LINK-052, FR-LINK-053, FR-LINK-049: a reader can open and copy, and
-  // nothing more; Copy link says it copied, then the sheet closes.
   it('offers a reader Open link and Copy link', async () => {
     const copied: string[] = []
     setClipboardAccess({
@@ -497,20 +489,31 @@ describe('holding a link card', () => {
       await pause(LONG_PRESS_MS + 100)
       let sheet = await openSheet()
       finger.release()
-      // FR-LINK-060: no alignments for a reader either.
       const rows = [...sheet.querySelectorAll('.link-sheet-row')]
       expect(rows.map(rowLabel)).toEqual(['Open link', 'Copy link'])
       await userEvent.click(within(sheet, 'Copy link'))
-      await waitFor(() => expect(sheet.querySelector('[role="status"]')?.textContent).toBe('Copied'))
+      await waitFor(() =>
+        expect(sheet.querySelector('[role="status"]')?.textContent).toBe(
+          'Copied',
+        ),
+      )
       expect(copied).toEqual(['https://example.com/a'])
-      await waitFor(() => expect(document.querySelector('dialog.link-sheet')).toBeNull())
+      await waitFor(() =>
+        expect(document.querySelector('dialog.link-sheet')).toBeNull(),
+      )
 
       touch(article)
       await pause(LONG_PRESS_MS + 100)
       sheet = await openSheet()
       await userEvent.click(within(sheet, 'Open link'))
-      expect(open).toHaveBeenCalledWith('https://example.com/a', '_blank', 'noopener,noreferrer')
-      await waitFor(() => expect(document.querySelector('dialog.link-sheet')).toBeNull())
+      expect(open).toHaveBeenCalledWith(
+        'https://example.com/a',
+        '_blank',
+        'noopener,noreferrer',
+      )
+      await waitFor(() =>
+        expect(document.querySelector('dialog.link-sheet')).toBeNull(),
+      )
     } finally {
       setClipboardAccess(null)
     }
@@ -518,7 +521,6 @@ describe('holding a link card', () => {
 })
 
 describe('link card action strip', () => {
-  // FR-ASSISTIVE-026
   it('rounds only outer ends of .link-card-actions and keeps middle layout buttons square even while Alignment is open', async () => {
     const { article } = await card(
       { href: 'https://example.com/a', preview, align: 'center' },
@@ -526,13 +528,15 @@ describe('link card action strip', () => {
       { onLayoutChange: vi.fn(), onAlignChange: vi.fn() },
     )
     const actions = article.querySelector<HTMLElement>('.link-card-actions')
-    const copyBtn = actions?.querySelector<HTMLButtonElement>('.link-copy-button')
+    const copyBtn =
+      actions?.querySelector<HTMLButtonElement>('.link-copy-button')
     const layoutBtns = [
       ...(actions?.querySelectorAll<HTMLButtonElement>(
         '.link-layout-choice button',
       ) ?? []),
     ]
-    const alignBtn = actions?.querySelector<HTMLButtonElement>('.link-align-toggle')
+    const alignBtn =
+      actions?.querySelector<HTMLButtonElement>('.link-align-toggle')
     if (!copyBtn || layoutBtns.length < 2 || !alignBtn) {
       throw new Error('missing link-card-actions controls')
     }
@@ -560,8 +564,6 @@ describe('link card action strip', () => {
     }
 
     expectActionRadii()
-    // Browser harness emulates hover: none (where hover actions are hidden), so
-    // invoke the DOM click directly to mount .link-align-panel as a trailing child.
     alignBtn.click()
     await waitFor(() =>
       expect(article.querySelector('.link-align-panel')).not.toBeNull(),

@@ -1,10 +1,3 @@
-/**
- * Graph-First Visual Automation Flow barrel (`DR-0077`,
- * `FR-AUTO-229`–`FR-AUTO-237`): re-exports catalog definitions, localized
- * mutations, wire splicing, wire-drop creation, data pills, diagnostics, and
- * card summaries.
- */
-
 export * from './flowCatalog'
 export {
   availableDataPills,

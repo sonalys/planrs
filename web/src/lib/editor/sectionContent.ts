@@ -11,12 +11,10 @@ import {
   SECTION_NODE,
 } from './storedNames'
 
-/** A heading's level: 1 to 6, the format's (DR-0068 (a)). */
 type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6
 
 export type { SectionContent }
 
-/** A heading block's record level, 1 to 6, or null for anything else. */
 function recordHeadingLevel(value: unknown): HeadingLevel | null {
   const level = Number(value)
   return Number.isInteger(level) && level >= 1 && level <= 6
@@ -24,7 +22,6 @@ function recordHeadingLevel(value: unknown): HeadingLevel | null {
     : null
 }
 
-/** The top-level text or heading section with `id` in a page's text. */
 function flowSection(body: Y.XmlFragment, id: string): Y.XmlElement | null {
   for (const node of body.toArray()) {
     if (
@@ -38,7 +35,6 @@ function flowSection(body: Y.XmlFragment, id: string): Y.XmlElement | null {
   return null
 }
 
-/** The characters of a node, without the tags its marks are written as. */
 function plainText(node: Y.XmlElement | Y.XmlText | Y.XmlHook): string {
   if (node instanceof Y.XmlText) {
     return (node.toDelta() as Array<{ insert?: unknown }>)
@@ -54,8 +50,6 @@ function plainText(node: Y.XmlElement | Y.XmlText | Y.XmlHook): string {
 function textDocument(section: Y.XmlElement): JSONContent {
   let content: JSONContent[] = []
   try {
-    // A section's children are blocks, so none of them is a bare text run;
-    // flattening only keeps a malformed one from nesting an array.
     content = yXmlFragmentToProsemirrorJSON(
       section,
     ).content.flat() as JSONContent[]
@@ -68,7 +62,6 @@ function textDocument(section: Y.XmlElement): JSONContent {
   }
 }
 
-/** A text or heading block as `page_blocks` stored it. */
 function storedSectionContent(
   block: PageSectionEntry | undefined,
 ): SectionContent | null {
@@ -85,17 +78,6 @@ function storedSectionContent(
   return null
 }
 
-/**
- * The content of the text or heading block `id`, read from the page's text
- * (`body`, the `PAGE_BODY_ROOT` fragment, DR-0019).
- *
- * `page_blocks` is not rewritten when text is edited, so the fragment is what
- * the block holds now. A page whose text has never been opened in an editor
- * has an empty fragment; its `blocks` are the only copy then, as they are for
- * a block the fragment does not hold yet.
- *
- * Null when the page has no text or heading block with that id.
- */
 export function sectionContent(
   body: Y.XmlFragment,
   id: string,
@@ -105,13 +87,10 @@ export function sectionContent(
     storedSectionContent(blocks.find((block) => block.id === id))
   if (body.length === 0) return stored()
   const section = flowSection(body, id)
-  // A block the text does not hold yet (its structure has not reached the
-  // fragment) shows what the block list stores for it.
   if (!section) return stored()
   if (section.getAttribute('kind') === 'heading') {
     const children = section.toArray()
     const first = children[0]
-    // The level is the `h`'s, 1 when it holds none (DR-0068 (d)).
     return {
       kind: 'heading',
       level: storedHeadingLevel(

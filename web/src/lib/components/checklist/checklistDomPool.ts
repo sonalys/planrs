@@ -24,9 +24,6 @@ import {
 } from './checklistRowState.svelte'
 
 type RichTextEditorProps = ComponentProps<typeof RichTextEditor>
-
-// FR-CHECK-098: defer off-screen layout/paint only for rows strictly below
-// the initial fold (41st entry onward; entries 1–40 stay uncontained).
 const DEFERRED_ROW_START_INDEX = 40
 
 interface ChecklistPoolSnapshot {
@@ -55,7 +52,9 @@ interface ChecklistDomPoolHost {
   onDraftBlur: (html: string, key: string) => void
   onDraftNavigate: (direction: -1 | 1) => void
   onDraftIndent: (direction: -1 | 1) => void
-  readonly onBackspaceEmptyItem: ((item: ChecklistItemState) => void) | undefined
+  readonly onBackspaceEmptyItem:
+    | ((item: ChecklistItemState) => void)
+    | undefined
   readonly onDraftBackspace: (() => void) | undefined
   onReferencesChange: (
     item: ChecklistItemState,
@@ -94,7 +93,6 @@ interface ChecklistDomPool {
   destroyRows: () => void
 }
 
-/** What a row last showed, so an update writes only what changed. */
 interface ShownRow {
   item: ChecklistItemState
   writable: boolean
@@ -105,13 +103,14 @@ interface ShownRow {
   checkbox: HTMLInputElement | null
 }
 
-/** Insert the draft after the entry and all of its indented descendants. */
 function draftAfterIndex(
   items: ChecklistItemState[],
   draft: ChecklistDraft | null,
 ): number {
   if (!draft?.afterTargetId) return -1
-  const anchor = items.findIndex((item) => item.targetId === draft.afterTargetId)
+  const anchor = items.findIndex(
+    (item) => item.targetId === draft.afterTargetId,
+  )
   if (anchor < 0) return -1
   const base = items[anchor]?.indent ?? 0
   let end = anchor + 1
@@ -129,18 +128,13 @@ export function createChecklistDomPool(
   const rowStates = new Map<string, ChecklistRowState>()
   const rowInstances = new Map<string, unknown>()
   const rowElements = new Map<string, HTMLLIElement>()
-  // Optimistic indents for rapid Tab / Shift+Tab presses arriving before
-  // `items` refreshes from the store; cleared whenever `items` updates.
   const pendingIndents = new Map<string, number>()
-  /** Rows drawn as a placeholder, with what each was drawn for. */
+
   const placeholderRows = new WeakMap<
     HTMLLIElement,
     { item: ChecklistItemState; writable: boolean }
   >()
   const shownRows = new WeakMap<HTMLLIElement, ShownRow>()
-  // Desktop row actions ignore the pointer so a press in their area starts a
-  // text selection like the rest of the row. Clicks are routed to the action
-  // whose bounds contain the release point, and a drag never triggers one.
   const rowPresses = new WeakMap<HTMLElement, { x: number; y: number }>()
 
   let slots: Array<{ element: HTMLLIElement; index: number }> = []
@@ -192,7 +186,9 @@ export function createChecklistDomPool(
     slot.setAttribute('role', 'presentation')
     slot.setAttribute('aria-hidden', 'true')
     slot.dataset.dropProxy = ''
-    slot.addEventListener('dragover', (event) => host.onSlotDragOver(event, index))
+    slot.addEventListener('dragover', (event) =>
+      host.onSlotDragOver(event, index),
+    )
     slot.addEventListener('drop', (event) => host.onSlotDrop(event, index))
     slots.push({ element: slot, index })
     return slot
@@ -205,10 +201,7 @@ export function createChecklistDomPool(
     rowPresses.set(row, { x: event.clientX, y: event.clientY })
   }
 
-  function handleRowClick(
-    event: MouseEvent,
-    item: ChecklistItemState,
-  ): void {
+  function handleRowClick(event: MouseEvent, item: ChecklistItemState): void {
     const row = event.currentTarget
     if (!(row instanceof HTMLElement)) return
     const press = rowPresses.get(row)
@@ -249,10 +242,12 @@ export function createChecklistDomPool(
   }
 
   function reorderKeydown(event: KeyboardEvent, key: string): void {
-    if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) {
+    if (
+      !event.altKey ||
+      (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')
+    ) {
       return
     }
-    // FR-CHECK-020: a view's entries are not reordered from the view.
     if (!latest.reorderable) return
     event.preventDefault()
     event.stopPropagation()
@@ -343,12 +338,6 @@ export function createChecklistDomPool(
     li.addEventListener('keydown', (event) => reorderKeydown(event, item.key))
   }
 
-  /**
-   * FR-CHECK-074, FR-CHECK-075: a row drawn as a placeholder naming its
-   * block's type, with Remove for a writer: a block inside the checklist that
-   * is no entry, or a row that threw while it was drawn. It has no tick or
-   * label, keeps its place among the rows, and moves with Alt+↑/↓.
-   */
   function placeholderRow(
     item: ChecklistItemState,
     reason: 'failed' | 'foreign',
@@ -392,12 +381,6 @@ export function createChecklistDomPool(
     return li
   }
 
-  /**
-   * Draw a row the list has not shown yet. A block that is no entry is a
-   * placeholder; so is a row whose drawing, its mounted label editor
-   * included, throws: the other rows are drawn, and the error is logged once
-   * (FR-CHECK-075).
-   */
   function drawRow(
     li: HTMLLIElement,
     item: ChecklistItemState,
@@ -423,9 +406,6 @@ export function createChecklistDomPool(
     const dragging = latest.dragKey === item.key
     const deferred = index >= DEFERRED_ROW_START_INDEX
     const shown = shownRows.get(li)
-    // FR-CHECK-062: every row is updated whenever any row changes; one
-    // that shows the same item as before is left alone, but for a box a
-    // click toggled ahead of its entry.
     if (
       shown?.item === item &&
       shown.writable === writable &&
@@ -498,11 +478,6 @@ export function createChecklistDomPool(
     }
   }
 
-  /**
-   * Update a row the list shows. Returns the row to show: the same one, a
-   * placeholder when its update throws (FR-CHECK-075), or null when it must
-   * be drawn again, as a placeholder row is once what it shows has changed.
-   */
   function refreshRow(
     li: HTMLLIElement,
     item: ChecklistItemState,
@@ -510,8 +485,6 @@ export function createChecklistDomPool(
   ): HTMLLIElement | null {
     const placeholder = placeholderRows.get(li)
     if (placeholder) {
-      // A block that is no entry shows only its type; a row that threw is
-      // tried again once its item changes.
       const same =
         placeholder.item === item ||
         (item.foreign !== undefined &&
@@ -621,9 +594,6 @@ export function createChecklistDomPool(
 
   function renderSignature(): string {
     const keys = latest.items.map((item) => item.key).join('|')
-    // FR-CHECK-027: the row follows its anchor. An entry made from the row
-    // joins the list before the row moves on to it, so the anchor is part
-    // of what is drawn; without it the row stayed above the newest entry.
     const nextDraftKey =
       latest.draft && latest.canWriteSource
         ? `${latest.draft.key}@${latest.draft.afterTargetId ?? ''}`
@@ -716,10 +686,7 @@ export function createChecklistDomPool(
       return
     }
     const isTab =
-      event.key === 'Tab' &&
-      !event.altKey &&
-      !event.ctrlKey &&
-      !event.metaKey
+      event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey
     const isAltIndent =
       (event.key === 'ArrowLeft' || event.key === 'ArrowRight') &&
       event.altKey &&
@@ -731,7 +698,6 @@ export function createChecklistDomPool(
     }
     const target = event.target
     if (!(target instanceof Element)) return
-    // Do not intercept keys inside inline pickers or popups mounted inside a row.
     if (
       target.closest(
         '[role="dialog"], [role="menu"], [role="listbox"], .mention-picker, .reference-picker',
@@ -759,12 +725,8 @@ export function createChecklistDomPool(
       if (!draft || !latest.canWriteSource || !latest.reorderable) return
       const previousIndex = draftAfterIndex(items, draft)
       const previous = previousIndex >= 0 ? items[previousIndex] : items.at(-1)
-      const max = Math.min(
-        (previous?.indent ?? -1) + 1,
-        MAX_CHECKLIST_INDENT,
-      )
+      const max = Math.min((previous?.indent ?? -1) + 1, MAX_CHECKLIST_INDENT)
       if (isAltIndent) {
-        // FR-CHECK-103: suppress browser history Back/Forward even at indent limits.
         event.preventDefault()
         event.stopPropagation()
       }
@@ -776,10 +738,6 @@ export function createChecklistDomPool(
       host.onDraftIndent(direction)
       return
     }
-    // FR-CHECK-036: Tab indents from the label only. On the checkbox or a row
-    // button it is plain focus navigation, so walking the list with Tab does
-    // not restructure it. FR-CHECK-103: Alt+ArrowLeft/Right has no focus
-    // navigation role and works from anywhere on a writable entry row.
     if (isTab && !target.closest('.check-row .rich-text-editor')) return
     if (!latest.reorderable) return
     const key = row.getAttribute('data-checklist-key')
@@ -787,16 +745,12 @@ export function createChecklistDomPool(
     const item = itemIndex >= 0 ? items[itemIndex] : null
     if (!item || item.foreign || !itemEditable(item)) return
     if (isAltIndent) {
-      // FR-CHECK-103: suppress browser history Back/Forward even at indent 0 or max depth.
       event.preventDefault()
       event.stopPropagation()
     }
     const indentOf = (entry: ChecklistItemState): number =>
       pendingIndents.get(entry.key) ?? entry.indent
     const currentIndent = indentOf(item)
-    // Compute subtree end using effective indents so rapid Tab / Shift+Tab /
-    // Alt+Arrow presses update the row and its descendants consistently before
-    // `items` flushes.
     let subtreeEnd = itemIndex + 1
     let deepest = currentIndent
     for (let at = itemIndex + 1; at < items.length; at += 1) {
@@ -823,7 +777,11 @@ export function createChecklistDomPool(
         (previous ? indentOf(previous) : -1) + 1,
         MAX_CHECKLIST_INDENT,
       )
-      if (!previous || currentIndent >= max || deepest >= MAX_CHECKLIST_INDENT) {
+      if (
+        !previous ||
+        currentIndent >= max ||
+        deepest >= MAX_CHECKLIST_INDENT
+      ) {
         return
       }
     }
@@ -836,7 +794,10 @@ export function createChecklistDomPool(
       if (!entry || entry.foreign) continue
       pendingIndents.set(
         entry.key,
-        Math.max(0, Math.min(MAX_CHECKLIST_INDENT, indentOf(entry) + direction)),
+        Math.max(
+          0,
+          Math.min(MAX_CHECKLIST_INDENT, indentOf(entry) + direction),
+        ),
       )
     }
     host.onIndent(item, direction)

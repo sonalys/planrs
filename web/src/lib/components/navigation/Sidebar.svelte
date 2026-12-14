@@ -1,165 +1,162 @@
 <script lang="ts">
-  import { tick } from 'svelte'
-  import Chip from '@/lib/components/common/Chip.svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
-  import InlineForm from '@/lib/components/forms/InlineForm.svelte'
-  import SidebarFolderRow from './SidebarFolderRow.svelte'
-  import SidebarFooter from './SidebarFooter.svelte'
-  import SidebarMenuButton from './SidebarMenuButton.svelte'
+  import { tick } from "svelte";
+  import Chip from "@/lib/components/common/Chip.svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
+  import InlineForm from "@/lib/components/forms/InlineForm.svelte";
+  import SidebarFolderRow from "./SidebarFolderRow.svelte";
+  import SidebarFooter from "./SidebarFooter.svelte";
+  import SidebarMenuButton from "./SidebarMenuButton.svelte";
   import {
     createSidebarFocusController,
     handleSidebarRowsKeydown,
-  } from './sidebarKeyboard'
-  import type { ContextTarget } from '@/lib/models/workspace/contextTarget'
-  import { formatTime } from '@/lib/utils/format'
-  import { splitTitleEmoji } from '@/lib/models/page/pageModel'
-  import type { ResolvedFolder, SidebarRow } from '@/lib/models/workspace/folders'
-  import type { DocumentId, UserId } from '@/lib/models/ids'
-  import type { SettingsTab } from '@/lib/navigation/router'
-  import type { DocumentSummary, WhoAmI } from '@/lib/models/types'
-  import type { ResolvedTheme } from '@/lib/storage/jsonCache'
+  } from "./sidebarKeyboard";
+  import type { ContextTarget } from "@/lib/models/workspace/contextTarget";
+  import { formatTime } from "@/lib/utils/format";
+  import { splitTitleEmoji } from "@/lib/models/page/pageModel";
+  import type {
+    ResolvedFolder,
+    SidebarRow,
+  } from "@/lib/models/workspace/folders";
+  import type { DocumentId, UserId } from "@/lib/models/ids";
+  import type { SettingsTab } from "@/lib/navigation/router";
+  import type { DocumentSummary, WhoAmI } from "@/lib/models/types";
+  import type { ResolvedTheme } from "@/lib/storage/jsonCache";
 
-  const TRASH_RETENTION_DAYS = 30
+  const TRASH_RETENTION_DAYS = 30;
 
   interface TrashGroup {
-    key: string
-    label: string
-    items: DocumentSummary[]
-    restorableIds?: ReadonlySet<DocumentId>
+    key: string;
+    label: string;
+    items: DocumentSummary[];
+    restorableIds?: ReadonlySet<DocumentId>;
   }
 
   type DragState =
-    | { kind: 'pages'; ids: DocumentId[] }
-    | { kind: 'folders'; ids: string[] }
-    | null
+    | { kind: "pages"; ids: DocumentId[] }
+    | { kind: "folders"; ids: string[] }
+    | null;
 
   interface Props {
-    mobileSidebarOpen: boolean
-    documentSearchQuery: string
-    connectionDetail: string
-    connectionLabel: string
-    connectionMenuOpen: boolean
-    connectionOnline: boolean
-    collapsedFolderIds: string[]
-    dragging: DragState
-    dropTargetId: string | null
-    dropPosition: 'inside' | 'before' | 'after'
-    indexError: string
-    indexReady: boolean
-    isAdmin: boolean
-    pendingSyncLabel: string
-    /**
-     * The popover's live status: the unsent-change label once it has
-     * settled (FR-SIDEBAR-074).
-     */
-    pendingSyncStatus: string
-    publicMode: boolean
-    renamingFolderId: string | null
-    renamingPageId: DocumentId | null
-    searchActive: boolean
-    selectedFolderId: string | null
-    selectedFolderIds: string[]
-    selectedId: DocumentId | null
-    selectedPageIds: DocumentId[]
-    session: WhoAmI | null
-    /** Currently rendered color scheme for the guest theme toggle (FR-SIDEBAR-085). */
-    resolvedTheme?: ResolvedTheme
-    /** Toggle between the current scheme and its opposite (FR-SIDEBAR-085). */
-    onToggleTheme?: () => void
-    /** Whether the device can reach the server to sign out (FR-SESSION-002). */
-    signOutAvailable: boolean
-    signingOut?: boolean
-    /** Why the last sign-out failed (FR-SESSION-005), or empty. */
-    signOutError?: string
-    sidebarRows: SidebarRow[]
-    sidebarWidth: number
-    /**
-     * Whether the sync indicator is a ring because unsent changes are
-     * waiting (FR-SIDEBAR-067), rather than the dot.
-     */
-    syncRing?: boolean
-    /** How far the sync ring is filled, from 0 to 1 (FR-SIDEBAR-068). */
-    syncProgress?: number
-    transportDetail: string
-    trashDocuments: DocumentSummary[]
-    trashError: string
-    trashGroups: TrashGroup[]
-    trashLoading: boolean
-    trashOpen: boolean
-    treeResolving: boolean
-    workspaceTitle: string
-    beginFolderDrag: (event: DragEvent, folderId: string) => void
-    beginPageDrag: (event: DragEvent, pageId: DocumentId) => void
-    beginSidebarResize: (event: PointerEvent) => void
-    cancelFolderEdit: () => void
-    cancelPageRename: () => void
+    mobileSidebarOpen: boolean;
+    documentSearchQuery: string;
+    connectionDetail: string;
+    connectionLabel: string;
+    connectionMenuOpen: boolean;
+    connectionOnline: boolean;
+    collapsedFolderIds: string[];
+    dragging: DragState;
+    dropTargetId: string | null;
+    dropPosition: "inside" | "before" | "after";
+    indexError: string;
+    indexReady: boolean;
+    isAdmin: boolean;
+    pendingSyncLabel: string;
+
+    pendingSyncStatus: string;
+    publicMode: boolean;
+    renamingFolderId: string | null;
+    renamingPageId: DocumentId | null;
+    searchActive: boolean;
+    selectedFolderId: string | null;
+    selectedFolderIds: string[];
+    selectedId: DocumentId | null;
+    selectedPageIds: DocumentId[];
+    session: WhoAmI | null;
+
+    resolvedTheme?: ResolvedTheme;
+
+    onToggleTheme?: () => void;
+
+    signOutAvailable: boolean;
+    signingOut?: boolean;
+
+    signOutError?: string;
+    sidebarRows: SidebarRow[];
+    sidebarWidth: number;
+
+    syncRing?: boolean;
+
+    syncProgress?: number;
+    transportDetail: string;
+    trashDocuments: DocumentSummary[];
+    trashError: string;
+    trashGroups: TrashGroup[];
+    trashLoading: boolean;
+    trashOpen: boolean;
+    treeResolving: boolean;
+    workspaceTitle: string;
+    beginFolderDrag: (event: DragEvent, folderId: string) => void;
+    beginPageDrag: (event: DragEvent, pageId: DocumentId) => void;
+    beginSidebarResize: (event: PointerEvent) => void;
+    cancelFolderEdit: () => void;
+    cancelPageRename: () => void;
     canWriteReference: (
       id: DocumentId | null | undefined,
       parentId?: DocumentId,
-    ) => boolean
-    clearDocumentSearch: () => void
-    clearSelection: () => void
-    closeContextMenu: () => void
-    createFolder: (parentId: string, draftName: string) => Promise<void>
-    displayUsername: () => string
-    documentDisplayTitle: (document: DocumentSummary) => string
-    dragOverFolder: (event: DragEvent, folderId: string) => void
-    dragOverPage: (event: DragEvent, pageId: DocumentId) => void
-    dragOverRoot: (event: DragEvent) => void
-    dropOnFolder: (event: DragEvent, folder: ResolvedFolder) => void
+    ) => boolean;
+    clearDocumentSearch: () => void;
+    clearSelection: () => void;
+    closeContextMenu: () => void;
+    createFolder: (parentId: string, draftName: string) => Promise<void>;
+    displayUsername: () => string;
+    documentDisplayTitle: (document: DocumentSummary) => string;
+    dragOverFolder: (event: DragEvent, folderId: string) => void;
+    dragOverPage: (event: DragEvent, pageId: DocumentId) => void;
+    dragOverRoot: (event: DragEvent) => void;
+    dropOnFolder: (event: DragEvent, folder: ResolvedFolder) => void;
     dropOnPage: (
       event: DragEvent,
       pageId: DocumentId,
       folderId: string,
-    ) => void
-    dropOnRoot: (event: DragEvent) => void
-    endSidebarResize: (event: PointerEvent) => void
-    folderMenuVisible: (folder: ResolvedFolder) => boolean
-    handleConnectionToggle: (next: boolean | Event) => void
+    ) => void;
+    dropOnRoot: (event: DragEvent) => void;
+    endSidebarResize: (event: PointerEvent) => void;
+    folderMenuVisible: (folder: ResolvedFolder) => boolean;
+    handleConnectionToggle: (next: boolean | Event) => void;
     handleFolderClick: (
       event: MouseEvent | KeyboardEvent,
       folder: ResolvedFolder,
-    ) => void
+    ) => void;
     handlePageClick: (
       event: MouseEvent,
       pageId: DocumentId,
       folderId: string,
-    ) => void
-    handleSidebarResizeKeydown: (event: KeyboardEvent) => void
-    leavePublicMode: () => void
-    moveSidebarResize: (event: PointerEvent) => void
-    openContextMenu: (event: MouseEvent, target: ContextTarget) => void
-    openFolderContextMenu: (event: MouseEvent, folderId: string) => void
+    ) => void;
+    handleSidebarResizeKeydown: (event: KeyboardEvent) => void;
+    leavePublicMode: () => void;
+    moveSidebarResize: (event: PointerEvent) => void;
+    openContextMenu: (event: MouseEvent, target: ContextTarget) => void;
+    openFolderContextMenu: (event: MouseEvent, folderId: string) => void;
     openFolderIconPicker: (
       event: Event,
       folderId: string,
       fallbackOpener?: HTMLElement | null,
-    ) => void
+    ) => void;
     openPageIconPicker?: (
       event: Event,
       pageId: DocumentId,
       fallbackOpener?: HTMLElement | null,
-    ) => void
+    ) => void;
     openPageContextMenu: (
       event: MouseEvent,
       pageId: DocumentId,
       folderId: string,
-    ) => void
-    openSettings: (tab: SettingsTab) => void
-    onSignOut: () => void
-    openTrashedPage: (page: DocumentSummary) => Promise<void>
-    openUserProfile: (userId: UserId | null | undefined) => void
-    pageMenuVisible: (pageId: DocumentId, folderId: string) => boolean
-    pageTitle: (id: DocumentId) => string
-    resetSidebarWidth: () => void
-    restoreTrashedPage: (id: DocumentId) => Promise<void>
-    saveFolderRename: (draftName: string) => Promise<void>
-    savePageRename: (draftTitle: string) => Promise<void>
-    startCreateFolder: (parentId: string) => void
-    startFolderRename: (folder: ResolvedFolder) => void
-    startPageRename: (id: DocumentId) => void
-    toggleFolderCollapsed: (folderId: string) => void
-    toggleTrash: () => Promise<void>
+    ) => void;
+    openSettings: (tab: SettingsTab) => void;
+    onSignOut: () => void;
+    openTrashedPage: (page: DocumentSummary) => Promise<void>;
+    openUserProfile: (userId: UserId | null | undefined) => void;
+    pageMenuVisible: (pageId: DocumentId, folderId: string) => boolean;
+    pageTitle: (id: DocumentId) => string;
+    resetSidebarWidth: () => void;
+    restoreTrashedPage: (id: DocumentId) => Promise<void>;
+    saveFolderRename: (draftName: string) => Promise<void>;
+    savePageRename: (draftTitle: string) => Promise<void>;
+    startCreateFolder: (parentId: string) => void;
+    startFolderRename: (folder: ResolvedFolder) => void;
+    startPageRename: (id: DocumentId) => void;
+    toggleFolderCollapsed: (folderId: string) => void;
+    toggleTrash: () => Promise<void>;
   }
 
   let {
@@ -187,11 +184,11 @@
     selectedId,
     selectedPageIds,
     session,
-    resolvedTheme = 'light',
+    resolvedTheme = "light",
     onToggleTheme,
     signOutAvailable,
     signingOut = false,
-    signOutError = '',
+    signOutError = "",
     sidebarRows,
     sidebarWidth,
     syncRing = false,
@@ -250,33 +247,32 @@
     startPageRename,
     toggleFolderCollapsed,
     toggleTrash,
-  }: Props = $props()
+  }: Props = $props();
 
   function rowIndent(depth: number): string {
-    return `padding-left: ${6 + depth * 20}px`
+    return `padding-left: ${6 + depth * 20}px`;
   }
 
   function folderExpanded(folderId: string): boolean {
-    return !collapsedFolderIds.includes(folderId)
+    return !collapsedFolderIds.includes(folderId);
   }
 
-  let sidebar = $state<HTMLElement | null>(null)
+  let sidebar = $state<HTMLElement | null>(null);
 
   const focusController = createSidebarFocusController({
     getSidebar: () => sidebar,
     setMobileOpen: (open) => {
-      mobileSidebarOpen = open
+      mobileSidebarOpen = open;
     },
     hasSelection: () =>
       selectedPageIds.length > 0 || selectedFolderIds.length > 0,
     clearSelection: () => clearSelection(),
     afterOpen: () => tick(),
-  })
+  });
 </script>
 
 <svelte:window onkeydown={focusController.handleWindowKeydown} />
 
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegated selection clearing for the whole sidebar) -->
 <aside
   id="primary-sidebar"
   class="sidebar"
@@ -293,8 +289,8 @@
     class="sidebar-mobile-close"
     aria-label="Close sidebar"
     onclick={() => {
-      clearSelection()
-      mobileSidebarOpen = false
+      clearSelection();
+      mobileSidebarOpen = false;
     }}
   >
     <Icon name="close" />
@@ -316,16 +312,16 @@
           value={documentSearchQuery}
           oninput={(event) => (documentSearchQuery = event.currentTarget.value)}
           onkeydown={(event) => {
-            if (event.key === 'Escape') {
-              event.preventDefault()
-              clearDocumentSearch()
+            if (event.key === "Escape") {
+              event.preventDefault();
+              clearDocumentSearch();
             }
           }}
           placeholder="Search pages and folders"
           aria-label="Search pages and folders"
           autocomplete="off"
         />
-        {#if documentSearchQuery !== ''}
+        {#if documentSearchQuery !== ""}
           <button
             type="button"
             class="sidebar-search-clear"
@@ -340,19 +336,18 @@
 
     <div
       class="sidebar-section-header"
-      class:drop-target-root={dropTargetId === 'root'}
+      class:drop-target-root={dropTargetId === "root"}
       role="group"
       aria-label="Pages"
-      title={dragging?.kind === 'folders'
-        ? 'Drop here to move the folders to the top level'
+      title={dragging?.kind === "folders"
+        ? "Drop here to move the folders to the top level"
         : undefined}
       ondragover={dragOverRoot}
       ondrop={dropOnRoot}
-      oncontextmenu={(event) =>
-        openContextMenu(event, { kind: 'root' })}
+      oncontextmenu={(event) => openContextMenu(event, { kind: "root" })}
     >
       <span class="sidebar-section-label">
-        {dragging?.kind === 'folders' ? 'Drop for top level' : 'Pages'}
+        {dragging?.kind === "folders" ? "Drop for top level" : "Pages"}
       </span>
       {#if isAdmin}
         <button
@@ -360,7 +355,7 @@
           class="sidebar-icon-action"
           title="New folder"
           aria-label="New folder"
-          onclick={() => startCreateFolder('root')}
+          onclick={() => startCreateFolder("root")}
           disabled={!indexReady}
         >
           +
@@ -372,8 +367,7 @@
       aria-label="Pages"
       onkeydown={(event) => handleSidebarRowsKeydown(event, sidebar)}
       onscroll={closeContextMenu}
-      oncontextmenu={(event) =>
-        openContextMenu(event, { kind: 'root' })}
+      oncontextmenu={(event) => openContextMenu(event, { kind: "root" })}
     >
       {#if indexError}
         <div class="sidebar-placeholder error-text">{indexError}</div>
@@ -382,8 +376,8 @@
       {:else if !sidebarRows.some((row) => !row.hidden)}
         <div class="sidebar-placeholder">
           {searchActive
-            ? 'No readable pages match.'
-            : 'The page index has no folders.'}
+            ? "No readable pages match."
+            : "The page index has no folders."}
         </div>
       {:else}
         {#each sidebarRows as row (row.id)}
@@ -392,7 +386,7 @@
             class:hidden={row.hidden}
             inert={row.hidden}
           >
-            {#if row.kind === 'folder'}
+            {#if row.kind === "folder"}
               <SidebarFolderRow
                 folder={row.folder}
                 indentStyle={rowIndent(row.depth)}
@@ -400,7 +394,7 @@
                 renaming={renamingFolderId === row.folder.id}
                 selected={row.folder.id === selectedFolderId}
                 checked={selectedFolderIds.includes(row.folder.id)}
-                dragging={dragging?.kind === 'folders' &&
+                dragging={dragging?.kind === "folders" &&
                   dragging.ids.includes(row.folder.id)}
                 dropPosition={dropTargetId === row.folder.id
                   ? dropPosition
@@ -418,7 +412,7 @@
                 onOpenIconPicker={openFolderIconPicker}
                 onOpenContextMenu={openFolderContextMenu}
               />
-            {:else if row.kind === 'new-folder'}
+            {:else if row.kind === "new-folder"}
               <InlineForm
                 initialValue="📁 "
                 ariaLabel="New folder name"
@@ -452,18 +446,17 @@
                 class:has-emoji-trigger={canPickEmoji}
                 class:selected={row.page.id === selectedId}
                 class:checked={selectedPageIds.includes(row.page.id)}
-                class:dragging={dragging?.kind === 'pages' &&
+                class:dragging={dragging?.kind === "pages" &&
                   dragging.ids.includes(row.page.id)}
                 class:drop-before={dropTargetId === row.page.id &&
-                  dropPosition === 'before'}
+                  dropPosition === "before"}
                 class:drop-after={dropTargetId === row.page.id &&
-                  dropPosition === 'after'}
+                  dropPosition === "after"}
                 style={rowIndent(row.depth)}
                 role="group"
                 aria-label={title}
                 ondragover={(event) => dragOverPage(event, row.page.id)}
-                ondrop={(event) =>
-                  dropOnPage(event, row.page.id, row.folderId)}
+                ondrop={(event) => dropOnPage(event, row.page.id, row.folderId)}
                 oncontextmenu={(event) =>
                   openPageContextMenu(event, row.page.id, row.folderId)}
               >
@@ -474,18 +467,18 @@
                     title="Change page emoji"
                     aria-label={`Change emoji for ${title}`}
                     onclick={(event) => {
-                      event.preventDefault()
-                      event.stopPropagation()
+                      event.preventDefault();
+                      event.stopPropagation();
                       const rowButton = (
                         event.currentTarget as HTMLElement
                       ).parentElement?.querySelector<HTMLElement>(
-                        '.page-list-item',
-                      )
-                      openPageIconPicker(event, row.page.id, rowButton ?? null)
+                        ".page-list-item",
+                      );
+                      openPageIconPicker(event, row.page.id, rowButton ?? null);
                     }}
                     ondblclick={(event) => {
-                      event.preventDefault()
-                      event.stopPropagation()
+                      event.preventDefault();
+                      event.stopPropagation();
                     }}
                   >
                     {parts.emoji}
@@ -496,12 +489,12 @@
                   class="page-list-item page-main"
                   data-sidebar-page-id={row.page.id}
                   aria-label={title}
-                  aria-current={row.page.id === selectedId ? 'page' : undefined}
+                  aria-current={row.page.id === selectedId ? "page" : undefined}
                   draggable={writable}
                   ondragstart={(event) => beginPageDrag(event, row.page.id)}
                   ondblclick={() => {
                     if (writable) {
-                      startPageRename(row.page.id)
+                      startPageRename(row.page.id);
                     }
                   }}
                   onclick={(event) =>
@@ -532,8 +525,7 @@
       {/if}
     </nav>
 
-    <!-- FR-SIDEBAR-083: guests never see workspace trash or restore controls. -->
-    {#if session}
+        {#if session}
       <div class="sidebar-trash" class:expanded={trashOpen}>
         <button
           type="button"
@@ -549,7 +541,9 @@
           {#if trashLoading}
             <Chip size="sm" tabular class="trash-count">…</Chip>
           {:else if trashDocuments.length > 0}
-            <Chip size="sm" tabular class="trash-count">{trashDocuments.length}</Chip>
+            <Chip size="sm" tabular class="trash-count">
+              {trashDocuments.length}
+            </Chip>
           {/if}
           <Icon name="chevron-down" class="trash-chevron" />
         </button>
@@ -586,11 +580,10 @@
                         <span class="trash-row-meta">
                           {page.deleted_at
                             ? `Deleted ${formatTime(page.deleted_at)}`
-                            : 'Deleted'}
+                            : "Deleted"}
                         </span>
                       </button>
-                      <!-- FR-SIDEBAR-084: restore shows only with write access. -->
-                      {#if group.restorableIds ? group.restorableIds.has(page.id) : isAdmin || canWriteReference(page.id)}
+                                            {#if group.restorableIds ? group.restorableIds.has(page.id) : isAdmin || canWriteReference(page.id)}
                         <button
                           type="button"
                           class="tree-action trash-restore"

@@ -1,5 +1,3 @@
-//! WebSocket CRDT sync, commands, chunk reassembly, and update acknowledgement tests.
-
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
@@ -28,18 +26,12 @@ use crate::{
     crdt::CrdtDocument,
     ports::repository::{DocumentUpdate, RepositoryError},
 };
-
-/// The 16-byte document id that starts a test's binary message.
 const DOCUMENT_ID_BYTES: usize = 16;
-
-// FR-COLLAB-017
 #[tokio::test]
 async fn a_subscription_relays_only_updates_after_its_first_state() {
     let state = test_state();
     let document_id = DocumentId::new();
     let (events_tx, mut events) = tokio::sync::mpsc::channel(8);
-    // The subscriber listens first, then reads a state that holds every
-    // update up to 5.
     let task = spawn_subscription_task(
         events_tx,
         document_id,
@@ -68,21 +60,16 @@ async fn a_subscription_relays_only_updates_after_its_first_state() {
     assert_eq!(event.id, 6);
     task.abort();
 }
-
-// FR-COLLAB-017
 #[tokio::test]
 async fn a_resync_moves_the_point_a_subscription_relays_from() {
     let mut subscription = Subscription::for_test(5);
     assert!(subscription.already_holds(5));
     assert!(!subscription.already_holds(6));
-    // A resync sent the state through 10; updates the relay queued while it
-    // lagged are older and are skipped.
     subscription.holds_through(10);
     for queued in 6..=10 {
         assert!(subscription.already_holds(queued));
     }
     assert!(!subscription.already_holds(11));
-    // An older resync never lowers it.
     subscription.holds_through(8);
     assert!(subscription.already_holds(10));
 }
@@ -110,12 +97,6 @@ fn text_with_reference(section_id: &str, target_id: &str, label: &str) -> Value 
         )
     })
 }
-
-// Requirement: after a binary update is persisted, the sending socket
-// receives `{"type":"update_ack","document_id":...,"id":<event-id>}` so
-// clients can clear queued offline updates; an update that was not stored
-// gets `update_rejected` (FR-COLLAB-018). Invalid commands are returned as
-// `{"type":"error","document_id":...,"message":"..."}`.
 #[tokio::test]
 async fn websocket_commands_are_persisted_as_incremental_updates() {
     let state = test_state();
@@ -202,11 +183,6 @@ async fn websocket_commands_are_persisted_as_incremental_updates() {
         2
     );
 }
-
-// Requirement: FR-COLLAB-011 — re-subscribing to the same document and
-// mode on one transport still acknowledges the subscription and replays
-// the current state. A logical socket may re-subscribe after closing a
-// previous one before the server processes its unsubscribe.
 #[tokio::test]
 async fn websocket_duplicate_stream_subscribe_replays_initial_state() {
     let server = TestServer::start().await;
@@ -230,9 +206,6 @@ async fn websocket_duplicate_stream_subscribe_replays_initial_state() {
         "a duplicate subscription must replay the full current state"
     );
 }
-
-// Requirement: FR-COLLAB-007 — a `document` subscription event carries the
-// actor and server timestamp of the persisted update it announces.
 #[tokio::test]
 async fn websocket_document_events_carry_actor_and_timestamp() {
     let server = TestServer::start().await;
@@ -284,10 +257,6 @@ async fn websocket_document_events_carry_actor_and_timestamp() {
     );
     assert!(!receive_binary(&mut socket).await.is_empty());
 }
-
-// NFR-RELIABILITY-018: section commands sent over the WebSocket are made on
-// the repository's own copy of the document, so two of them are stored under
-// one CRDT client; a subscriber still receives each change.
 #[tokio::test]
 async fn websocket_section_commands_are_stored_under_one_crdt_client() {
     let server = TestServer::start().await;
@@ -367,15 +336,6 @@ async fn websocket_section_commands_are_stored_under_one_crdt_client() {
     assert_eq!(clients[0].len(), 1, "{clients:?}");
     assert_eq!(clients[0], clients[1], "one client made both commands");
 }
-
-// Requirement: open one authenticated WebSocket at `/api/ws` and subscribe
-// with `mode`:
-//   {"kind":"stream"}                       binary Yrs updates
-//   {"kind":"document"}                     document_event before each delta
-//   {"kind":"sections","sections":[...]}    section_event for those sections
-// The server replies `{"type":"subscribed",...}` and then the initial state
-// (full Yrs state, or the selected section values). Repeated subscriptions
-// to the same document and mode are refcounted by the client hub.
 #[tokio::test]
 async fn websocket_subscriptions_emit_document_and_selected_section_events() {
     let state = test_state();
@@ -633,13 +593,6 @@ async fn websocket_persists_and_recovers_binary_yrs_updates() {
         "note"
     );
 }
-
-// Requirement: every binary frame starts with the 16-byte document UUID.
-// The rest is a raw Yrs update or a `YRSCHNK1` chunk: 8-byte magic,
-// 16-byte transfer UUID, zero-based chunk index (u32 big-endian), chunk
-// count (u32), total update length (u64), then up to 256 KiB of payload.
-// Transfers are limited to 256 MiB; the hub routes by document id and
-// reassembles chunks per document.
 #[test]
 fn chunk_assembler_reassembles_large_yrs_updates() {
     let transfer_id = Uuid::now_v7();
@@ -673,9 +626,6 @@ fn chunk_assembler_rejects_out_of_order_chunks() {
     frame.push(1);
     assert!(assembler.push(&frame).is_err());
 }
-
-// FR-COLLAB-018: a connection holds a document's transfer only while it is
-// in progress, so frames naming any number of documents leave nothing behind.
 #[test]
 fn a_connection_keeps_only_transfers_in_progress() {
     let mut assemblers = std::collections::HashMap::new();
@@ -684,8 +634,6 @@ fn a_connection_keeps_only_transfers_in_progress() {
         assert_eq!(update, Some(vec![0, 0]));
     }
     assert!(assemblers.is_empty());
-
-    // A chunked transfer is kept until its last chunk, and not after.
     let document = DocumentId::new();
     let transfer = Uuid::now_v7();
     let total = WS_CHUNK_SIZE as u64 + 1;
@@ -702,8 +650,6 @@ fn a_connection_keeps_only_transfers_in_progress() {
             .is_some()
     );
     assert!(assemblers.is_empty());
-
-    // Nor does a transfer that breaks off.
     assert_eq!(
         assemble_update(&mut assemblers, document, &first).unwrap(),
         None
@@ -712,14 +658,9 @@ fn a_connection_keeps_only_transfers_in_progress() {
     assert!(assemble_update(&mut assemblers, document, &stray).is_err());
     assert!(assemblers.is_empty());
 }
-
-/// The id an answer names an update by (FR-COLLAB-018).
 fn update_id_of(update: &[u8]) -> Value {
     json!(crate::crdt::update_id(update).unwrap())
 }
-
-/// Two title edits made one after the other on a copy of the server's
-/// state, as a client sends them.
 async fn consecutive_title_updates(
     state: &AppState,
     document_id: DocumentId,
@@ -746,8 +687,6 @@ async fn consecutive_title_updates(
     };
     (edit(first), edit(second))
 }
-
-// FR-COLLAB-018
 #[tokio::test]
 async fn binary_updates_get_one_answer_each_in_order() {
     let server = TestServer::start().await;
@@ -772,9 +711,6 @@ async fn binary_updates_get_one_answer_each_in_order() {
     consume_initial_access(&mut socket).await;
     let _page_state = subscribe_stream(&mut socket, page.id).await;
     let _notes_state = subscribe_stream(&mut socket, notes.id).await;
-
-    // A stored update, one the member may not make, and another stored
-    // one, sent back to back on one connection.
     let (first, second) = consecutive_title_updates(&server.state, page.id, "One", "Two").await;
     let refused = queued_title_update(&server.state, notes.id, "Hacked").await;
     send_binary_frame(&mut socket, page.id, &first).await;
@@ -786,7 +722,6 @@ async fn binary_updates_get_one_answer_each_in_order() {
         next_update_answer(&mut socket).await,
         next_update_answer(&mut socket).await,
     ];
-    // Each answer names its update by the id computed from its bytes.
     assert_eq!(answers[0]["type"], json!("update_ack"), "{}", answers[0]);
     assert_eq!(answers[0]["document_id"], json!(page.id));
     assert_eq!(answers[0]["update_id"], update_id_of(&first));
@@ -813,23 +748,17 @@ async fn binary_updates_get_one_answer_each_in_order() {
         server.snapshot_section(notes.id, "title").await,
         Some(json!("Read only"))
     );
-
-    // The refusal left the subscription open: a later update of the
-    // document still reaches the connection.
     let later = queued_title_update(&server.state, notes.id, "Edited elsewhere").await;
     persist_update(&server.state, notes.id, UserId::new(), &later)
         .await
         .unwrap();
     loop {
-        // Echoes of the page's own updates may come first.
         let frame = receive_binary(&mut socket).await;
         if frame[..DOCUMENT_ID_BYTES] == *notes.id.as_uuid().as_bytes() {
             break;
         }
     }
 }
-
-// FR-COLLAB-018
 #[tokio::test]
 async fn update_rejected_says_whether_to_retry() {
     let server = TestServer::start().await;
@@ -868,16 +797,11 @@ async fn update_rejected_says_whether_to_retry() {
     .await;
     assert_eq!(watching["type"], json!("subscribed"));
     let refusal = |answer: Value| (answer["message"].clone(), answer["retry"].clone());
-
-    // Final: the member may only read the document.
     let update = queued_title_update(&server.state, readable, "Hacked").await;
     send_binary_frame(&mut socket, readable, &update).await;
     let rejected = expect_update_rejected(&mut socket).await;
     assert_eq!(rejected["update_id"], update_id_of(&update));
     assert_eq!(refusal(rejected), (json!("Forbidden"), json!(false)));
-
-    // Final: the update cannot be applied. Bytes that are no update are
-    // named by their hash.
     send_binary_frame(&mut socket, editable, &[1, 2, 3]).await;
     let rejected = expect_update_rejected(&mut socket).await;
     assert_eq!(
@@ -893,10 +817,6 @@ async fn update_rejected_says_whether_to_retry() {
         "{message}"
     );
     assert_eq!(retry, json!(false));
-
-    // Final: the document is in the trash. Depending on whether the
-    // connection rechecked its grant first, the server says so or that the
-    // member may no longer write.
     let update = queued_title_update(&server.state, trashed, "Too late").await;
     assert!(
         server
@@ -914,9 +834,6 @@ async fn update_rejected_says_whether_to_retry() {
         "{message}"
     );
     assert_eq!(retry, json!(false));
-
-    // Retryable: the connection holds no stream or document subscription
-    // to the document, whatever the member's grant.
     for document_id in [watched, unsubscribed] {
         let update = queued_title_update(&server.state, document_id, "Early").await;
         send_binary_frame(&mut socket, document_id, &update).await;
@@ -925,9 +842,6 @@ async fn update_rejected_says_whether_to_retry() {
             (json!("No writable subscription"), json!(true))
         );
     }
-
-    // A refused chunked transfer is collected to its last chunk and
-    // answered once, then, naming the whole update.
     let long_title = "x".repeat(WS_CHUNK_SIZE + 1024);
     let large = queued_title_update(&server.state, readable, &long_title).await;
     assert!(large.len() > WS_CHUNK_SIZE);
@@ -935,15 +849,12 @@ async fn update_rejected_says_whether_to_retry() {
     let rejected = expect_update_rejected(&mut socket).await;
     assert_eq!(rejected["update_id"], update_id_of(&large));
     assert_eq!(refusal(rejected), (json!("Forbidden"), json!(false)));
-    // And a stored one is acknowledged by the same id.
     let large = queued_title_update(&server.state, editable, &long_title).await;
     send_update(&mut socket, editable, &large).await;
     let answer = next_update_answer(&mut socket).await;
     assert_eq!(answer["type"], json!("update_ack"), "{answer}");
     assert_eq!(answer["update_id"], update_id_of(&large));
     let total = WS_CHUNK_SIZE as u64 + 1;
-
-    // Final: a transfer over the size limit.
     let over_limit = 256 * 1024 * 1024 + 1_u64;
     let chunk_count = u32::try_from(over_limit.div_ceil(WS_CHUNK_SIZE as u64)).unwrap();
     let transfer = Uuid::now_v7();
@@ -959,7 +870,6 @@ async fn update_rejected_says_whether_to_retry() {
         &chunk_frame(transfer, chunk_count - 1, chunk_count, over_limit, &[0]),
     )
     .await;
-    // No complete update arrived: there is no id to name it by.
     let rejected = expect_update_rejected(&mut socket).await;
     assert_eq!(rejected["update_id"], Value::Null);
     let (message, retry) = refusal(rejected);
@@ -968,8 +878,6 @@ async fn update_rejected_says_whether_to_retry() {
         "{message}"
     );
     assert_eq!(retry, json!(false));
-
-    // Retryable: a chunked transfer that broke off.
     send_binary_frame(
         &mut socket,
         editable,
@@ -985,18 +893,12 @@ async fn update_rejected_says_whether_to_retry() {
             json!(true)
         )
     );
-
-    // Each refusal above was the only answer to its update: the next
-    // answer belongs to the next update.
     let update = queued_title_update(&server.state, editable, "Stored").await;
     send_binary_frame(&mut socket, editable, &update).await;
     let answer = next_update_answer(&mut socket).await;
     assert_eq!(answer["type"], json!("update_ack"), "{answer}");
     assert_eq!(answer["document_id"], json!(editable));
     assert_eq!(answer["update_id"], update_id_of(&update));
-
-    // Retryable: the server could not store the update. Final: the
-    // document is gone or the update was refused for what it is.
     let storage = RepositoryError::storage::<String>("Failed to append update")("disk full".into());
     assert_eq!(
         UpdateRefusal::from_error(storage.into()),
@@ -1013,13 +915,10 @@ async fn update_rejected_says_whether_to_retry() {
     assert!(
         !UpdateRefusal::from_error(RepositoryError::InvalidUpdate("truncated".into()).into()).retry
     );
-    // Only the frame that ends an update is answered.
     assert!(ends_update(&[1, 2, 3]));
     assert!(!ends_update(&chunk_frame(transfer, 0, 2, total, &[])));
     assert!(ends_update(&chunk_frame(transfer, 1, 2, total, &[])));
 }
-
-/// The ids of a document's stored events, newest first.
 async fn stored_event_ids(state: &AppState, document_id: DocumentId) -> Vec<i64> {
     state
         .dependencies
@@ -1032,8 +931,6 @@ async fn stored_event_ids(state: &AppState, document_id: DocumentId) -> Vec<i64>
         .map(|event| event.id)
         .collect()
 }
-
-// FR-COLLAB-020
 #[tokio::test]
 async fn a_replayed_update_is_acknowledged_without_being_stored_or_relayed() {
     let server = TestServer::start().await;
@@ -1068,10 +965,6 @@ async fn a_replayed_update_is_acknowledged_without_being_stored_or_relayed() {
         assert_eq!(answer["type"], json!("update_ack"), "{answer}");
     }
     let stored = stored_event_ids(&server.state, page.id).await;
-
-    // The first update again, as a client that missed its acknowledgement
-    // sends it: acknowledged by its own id with the document's newest
-    // event, and stored nowhere.
     send_binary_frame(&mut socket, page.id, &first).await;
     assert_eq!(
         next_update_answer(&mut socket).await,
@@ -1087,9 +980,6 @@ async fn a_replayed_update_is_acknowledged_without_being_stored_or_relayed() {
         server.snapshot_section(page.id, "title").await,
         Some(json!("Two"))
     );
-
-    // The other subscriber was sent each stored update and nothing for the
-    // replay: the update stored after it is the next frame it receives.
     let marker = queued_title_update(&server.state, page.id, "Three").await;
     send_binary_frame(&mut socket, page.id, &marker).await;
     let answer = next_update_answer(&mut socket).await;
@@ -1121,8 +1011,6 @@ async fn a_replayed_update_is_acknowledged_without_being_stored_or_relayed() {
         );
     }
 }
-
-// FR-COLLAB-021
 #[tokio::test]
 async fn an_update_missing_its_predecessors_is_rejected_for_now() {
     let server = TestServer::start().await;
@@ -1144,8 +1032,6 @@ async fn an_update_missing_its_predecessors_is_rejected_for_now() {
     consume_initial_access(&mut socket).await;
     let _state = subscribe_stream(&mut socket, page.id).await;
     let stored = stored_event_ids(&server.state, page.id).await;
-
-    // The second of two edits arrives without the first.
     let (first, second) = consecutive_title_updates(&server.state, page.id, "One", "Two").await;
     send_binary_frame(&mut socket, page.id, &second).await;
     assert_eq!(
@@ -1167,8 +1053,6 @@ async fn an_update_missing_its_predecessors_is_rejected_for_now() {
         UpdateRefusal::from_error(RepositoryError::MissingPredecessors.into()).retry,
         "it may be stored once what it depends on arrives"
     );
-
-    // Sent again after what it depends on, it is stored.
     for update in [&first, &second] {
         send_binary_frame(&mut socket, page.id, update).await;
         let answer = next_update_answer(&mut socket).await;
@@ -1180,11 +1064,8 @@ async fn an_update_missing_its_predecessors_is_rejected_for_now() {
         Some(json!("Two"))
     );
 }
-
-// FR-COLLAB-024
 #[tokio::test]
 async fn an_update_under_another_members_crdt_client_is_refused() {
-    /// An update that sets a property, written under `client` on `state`.
     fn edit_as(client: u64, state: &[u8], name: &str) -> Vec<u8> {
         use yrs::{Map as _, ReadTxn as _, Transact as _};
         let peer = yrs::Doc::with_client_id(client);
@@ -1220,8 +1101,6 @@ async fn an_update_under_another_members_crdt_client_is_refused() {
     let mut bob = server.connect(&bob_token).await;
     consume_initial_access(&mut bob).await;
     let _ = subscribe_stream(&mut bob, page.id).await;
-
-    // Ann writes under client 41.
     let first = edit_as(41, &state, "ann");
     send_binary_frame(&mut ann, page.id, &first).await;
     assert_eq!(
@@ -1230,9 +1109,6 @@ async fn an_update_under_another_members_crdt_client_is_refused() {
     );
     next_relayed_update(&mut bob, page.id).await;
     let stored = stored_event_ids(&server.state, page.id).await;
-
-    // Bob writing under it, as her next clocks, is refused finally, and
-    // the subscription stays.
     let mut held = CrdtDocument::restore(&state, &[]).unwrap();
     held.apply_update(&first).unwrap();
     let spoofed = edit_as(41, &held.encode_state(), "bob");
@@ -1245,8 +1121,6 @@ async fn an_update_under_another_members_crdt_client_is_refused() {
         json!("The update writes under another editing session's identity")
     );
     assert_eq!(stored_event_ids(&server.state, page.id).await, stored);
-
-    // Under a client of his own it is stored, and Ann goes on under hers.
     send_binary_frame(&mut bob, page.id, &edit_as(42, &held.encode_state(), "bob")).await;
     assert_eq!(
         next_update_answer(&mut bob).await["type"],
@@ -1263,8 +1137,6 @@ async fn an_update_under_another_members_crdt_client_is_refused() {
         json!("update_ack")
     );
 }
-
-// FR-COLLAB-023
 #[tokio::test]
 async fn a_subscription_naming_what_the_device_holds_gets_only_the_rest() {
     use base64::Engine as _;
@@ -1286,8 +1158,6 @@ async fn a_subscription_naming_what_the_device_holds_gets_only_the_rest() {
         .await;
     let mut socket = server.connect(&bob_token).await;
     consume_initial_access(&mut socket).await;
-
-    // The device takes the whole state once.
     let whole = subscribe_stream(&mut socket, page.id).await[16..].to_vec();
     let device = CrdtDocument::restore(&whole, &[]).unwrap();
     let held = base64::engine::general_purpose::STANDARD.encode(device.state_vector().encode_v1());
@@ -1296,8 +1166,6 @@ async fn a_subscription_naming_what_the_device_holds_gets_only_the_rest() {
         json!({"type": "unsubscribe", "document_id": page.id, "mode": {"kind": "stream"}}),
     )
     .await;
-
-    // Someone edits; the device subscribes again, naming what it holds.
     let (first, _) = consecutive_title_updates(&server.state, page.id, "One", "Two").await;
     persist_update(&server.state, page.id, bob_id, &first)
         .await
@@ -1321,7 +1189,6 @@ async fn a_subscription_naming_what_the_device_holds_gets_only_the_rest() {
         rest.len(),
         whole.len()
     );
-    // What it held plus the rest is what the server holds.
     let mut merged = CrdtDocument::restore(&whole, &[]).unwrap();
     merged.apply_update(rest).unwrap();
     assert_eq!(
@@ -1329,16 +1196,11 @@ async fn a_subscription_naming_what_the_device_holds_gets_only_the_rest() {
         server.snapshot_section(page.id, "title").await
     );
     assert_eq!(merged.get_section("title").unwrap(), Some(json!("One")));
-
-    // Bytes that are no state vector are answered the whole state.
     send_json(
         &mut socket,
         json!({"type": "unsubscribe", "document_id": page.id, "mode": {"kind": "stream"}}),
     )
     .await;
-    // So is a vector that holds nothing of the document, and one that
-    // holds what the server never stored: a difference would leave that on
-    // the device unnoticed.
     let mut ahead = CrdtDocument::restore(&whole, &[]).unwrap();
     ahead.set_property("local", &json!("only")).unwrap();
     let ahead = base64::engine::general_purpose::STANDARD.encode(ahead.state_vector().encode_v1());
@@ -1356,8 +1218,6 @@ async fn a_subscription_naming_what_the_device_holds_gets_only_the_rest() {
         .await;
     }
 }
-
-// NFR-RELIABILITY-022
 #[tokio::test]
 async fn an_update_nested_too_deep_is_refused_and_the_connection_goes_on() {
     let server = TestServer::start().await;
@@ -1378,9 +1238,6 @@ async fn an_update_nested_too_deep_is_refused_and_the_connection_goes_on() {
     consume_initial_access(&mut socket).await;
     let _state = subscribe_stream(&mut socket, page.id).await;
     let stored = stored_event_ids(&server.state, page.id).await;
-
-    // One value of 50,000 nested lists: a decoder that recurses would
-    // overflow its stack, and the process with it.
     let mut deep = vec![1, 1, 1, 0, 8 | 0x20, 1, 10];
     deep.extend_from_slice(b"properties");
     deep.extend([1, b'k', 1]);
@@ -1395,8 +1252,6 @@ async fn an_update_nested_too_deep_is_refused_and_the_connection_goes_on() {
         "named by its bytes: it was never decoded"
     );
     assert_eq!(stored_event_ids(&server.state, page.id).await, stored);
-
-    // The connection, its subscription, and the document still work.
     let (first, _) = consecutive_title_updates(&server.state, page.id, "One", "Two").await;
     send_binary_frame(&mut socket, page.id, &first).await;
     let answer = next_update_answer(&mut socket).await;
@@ -1406,8 +1261,6 @@ async fn an_update_nested_too_deep_is_refused_and_the_connection_goes_on() {
         Some(json!("One"))
     );
 }
-
-// NFR-RELIABILITY-043
 #[tokio::test]
 async fn websocket_pool_demand_tracks_live_sessions_only() {
     use crate::ports::pool_demand::PoolDemand;
@@ -1470,8 +1323,6 @@ async fn websocket_pool_demand_tracks_live_sessions_only() {
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let url = format!("ws://{address}/api/ws");
-
-    // Wire-version mismatch closes immediately without triggering pool demand.
     let (mut mismatch_socket, _) = connect_async(format!("{url}?wire=999")).await.unwrap();
     let mismatch_frame = timeout(Duration::from_secs(5), mismatch_socket.next())
         .await
@@ -1485,9 +1336,6 @@ async fn websocket_pool_demand_tracks_live_sessions_only() {
     ));
     assert_eq!(demand.opened.load(Ordering::Acquire), 0);
     assert_eq!(demand.active.load(Ordering::Acquire), 0);
-
-    // An ended/unknown session cookie is rejected before entering a live WS
-    // session and does not trigger pool demand.
     let mut ended_socket = connect_client(&url, "revoked-or-unknown-token").await;
     let ended_frame = timeout(Duration::from_secs(5), ended_socket.raw().next())
         .await
@@ -1501,8 +1349,6 @@ async fn websocket_pool_demand_tracks_live_sessions_only() {
     ));
     assert_eq!(demand.opened.load(Ordering::Acquire), 0);
     assert_eq!(demand.active.load(Ordering::Acquire), 0);
-
-    // Valid upgraded sessions increment demand on open and decrement on close.
     let mut first = connect_client(&url, alice_token).await;
     consume_initial_access(&mut first).await;
     assert_eq!(demand.opened.load(Ordering::Acquire), 1);

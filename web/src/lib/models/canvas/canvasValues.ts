@@ -38,16 +38,6 @@ import {
   propertyLabel,
 } from '@/lib/models/page/properties'
 
-/**
- * Linked property resolution, serialization, grouping, and canvas list order
- * (FR-CANVAS, DR-0029, DR-0031, DR-0057).
- */
-
-/**
- * FR-CANVAS-167: a remembered style read back from the device. Storage can
- * hold anything, from an older build or edited by hand, so each look is
- * checked and one that is not a choice the panel offers is the default.
- */
 export function readCanvasStyle(raw: unknown): CanvasStyle {
   const stored =
     raw && typeof raw === 'object' && !Array.isArray(raw)
@@ -74,11 +64,6 @@ const NUMERIC = new Set<CanvasProperty>([
   'scale',
 ])
 
-/**
- * FR-CANVAS-211, FR-CANVAS-231, FR-CANVAS-232: whether a document property of
- * `fieldType` can be linked to canvas `property` without breaking how the
- * canvas reads or writes it. Position and size properties cannot be linked.
- */
 export function isCompatibleCanvasPropertyType(
   property: CanvasProperty,
   fieldType: string,
@@ -95,7 +80,6 @@ export function isCompatibleCanvasPropertyType(
   return fieldType === 'string'
 }
 
-/** The reference a canvas property holds, if it is read from elsewhere. */
 export function canvasLink(raw: unknown): CanvasLink | null {
   const entry = propertyEntry(raw)
   if (entry.type !== 'reference') return null
@@ -115,11 +99,11 @@ export function canvasLinkValue(link: CanvasLink): unknown {
   }
 }
 
-/** The value inside a typed property, whatever its type is called. */
 function storedValue(raw: unknown): unknown {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     const record = raw as Record<string, unknown>
-    if (typeof record.type === 'string' && 'value' in record) return record.value
+    if (typeof record.type === 'string' && 'value' in record)
+      return record.value
   }
   return raw
 }
@@ -133,10 +117,6 @@ function readNumber(value: unknown): number | null {
   return null
 }
 
-/**
- * What a stored property value means for a canvas property, or null when it
- * holds nothing the canvas can draw with.
- */
 export function readCanvasValue<P extends CanvasProperty>(
   property: P,
   raw: unknown,
@@ -164,12 +144,10 @@ export function readCanvasValue<P extends CanvasProperty>(
     if (raw === undefined || raw === null) return null
     return canvasPlainText(raw) as Value
   }
-  // FR-CANVAS-144, FR-CANVAS-145: an ink's name; anything else is the default.
   if (property === 'fill' && value === 'transparent') return value as Value
   return isCanvasInk(value) ? (value as Value) : null
 }
 
-/** Whether a stored value is plain text, which the canvas edits in place. */
 export function isPlainTextValue(raw: unknown): boolean {
   if (raw === undefined || raw === null || typeof raw === 'string') return true
   if (typeof raw !== 'object' || Array.isArray(raw)) return false
@@ -182,12 +160,6 @@ export function isPlainTextValue(raw: unknown): boolean {
   )
 }
 
-/**
- * A plain reading of any stored value, for the accessible name of an object
- * and wherever a value has to be one line of text: list items joined by
- * commas, dictionary entries as `key: value`, never JSON. A reference or a
- * user without anything to look its name up in reads as nothing.
- */
 export function canvasPlainText(raw: unknown): string {
   const entry = propertyEntry(raw)
   const value = entry.value
@@ -224,7 +196,6 @@ export function canvasPlainText(raw: unknown): string {
   }
 }
 
-/** How a canvas property is stored in the object's own document. */
 export function canvasStoredValue(
   property: CanvasProperty,
   value: CanvasValues[CanvasProperty],
@@ -232,20 +203,13 @@ export function canvasStoredValue(
   if (property === 'stroke_width') {
     return { type: 'integer', value: Math.round(Number(value)) }
   }
-  // FR-CANVAS-200: a scale is kept between 25% and 400%.
   if (property === 'scale') {
     return { type: 'float', value: clampCanvasScale(Number(value)) }
   }
   if (NUMERIC.has(property)) return { type: 'float', value: Number(value) }
-  // FR-CANVAS-144: an ink is stored by its name, as text.
   return { type: 'string', value: String(value) }
 }
 
-/**
- * How a canvas value is stored in the property another document already
- * holds, keeping that property's type. `undefined` when the property cannot
- * hold it, so the canvas leaves it alone.
- */
 export function linkedStoredValue(
   property: CanvasProperty,
   value: CanvasValues[CanvasProperty],
@@ -255,7 +219,6 @@ export function linkedStoredValue(
     return canvasStoredValue(property, value)
   }
   const numeric = NUMERIC.has(property)
-  // FR-CANVAS-200: a scale is kept between 25% and 400%.
   const number =
     property === 'scale' ? clampCanvasScale(Number(value)) : Number(value)
   const typed =
@@ -267,7 +230,6 @@ export function linkedStoredValue(
     if (typeof existing === 'number' && numeric) return number
     return undefined
   }
-  // A colour property cannot hold an ink's name (FR-CANVAS-055).
   const type = (existing as { type: string }).type
   const entry = { type }
   if (entry.type === 'string' && !numeric) {
@@ -287,11 +249,6 @@ export interface CanvasLinkTarget {
   writable: boolean
 }
 
-/**
- * The object a canvas draws for a canvas object block. A property that is a
- * reference takes its value from the referenced document; a value that is
- * missing or not usable falls back to the default.
- */
 export function resolveCanvasObject(
   id: CanvasObjectId,
   properties: Record<string, unknown>,
@@ -308,8 +265,6 @@ export function resolveCanvasObject(
     if (!link) {
       const value = readCanvasValue(property, raw)
       if (value !== null) values[property] = value
-      // FR-CANVAS-184: a list or dictionary of the object's own is shown and
-      // edited as the type it is, as a linked one is.
       if (property === 'text' && isCollectionValue(raw)) textValue = raw
       if (!writable) locked.push(property)
       continue
@@ -320,7 +275,6 @@ export function resolveCanvasObject(
     const value = readCanvasValue(property, linked)
     if (value !== null) values[property] = value
     if (property === 'text' && !isPlainTextValue(linked)) {
-      // FR-CANVAS-130: shown and edited as the type it is.
       textValue = linked
       if (!source?.writable) locked.push(property)
       continue
@@ -333,8 +287,6 @@ export function resolveCanvasObject(
       locked.push(property)
     }
   }
-  // FR-CANVAS-229: a text object without an explicit `text_color` falls back
-  // to its stored `stroke` ink if one was written (e.g. older text objects).
   if (
     values.shape === 'text' &&
     properties.text_color === undefined &&
@@ -342,20 +294,16 @@ export function resolveCanvasObject(
   ) {
     values.text_color = values.stroke
   }
-  // FR-CANVAS-165: an arrow always has a line.
   if (values.shape === 'arrow') {
     values.stroke_style = arrowLineStyle(
       values.stroke_style as CanvasValues['stroke_style'],
     )
   }
-  // FR-CANVAS-175: a block object whose value cannot be read is drawn as a
-  // rectangle, so it can still be seen, moved, and removed.
   const block =
     values.shape === 'block'
       ? readCanvasBlock(properties[CANVAS_BLOCK_PROPERTY])
       : null
   if (values.shape === 'block' && !block) values.shape = 'rectangle'
-  // FR-CANVAS-200: only a block object is drawn at a scale.
   if (values.shape !== 'block') values.scale = 1
   return {
     ...(values as unknown as CanvasValues),
@@ -378,19 +326,10 @@ export function resolveCanvasObject(
   }
 }
 
-/**
- * FR-CANVAS-191: whether a block object's name is kept apart from its text:
- * the text of a list or a dictionary is its value, not its name.
- */
 export function canvasBlockNamedApart(block: CanvasBlockValue): boolean {
   return block.type === 'list' || block.type === 'dict'
 }
 
-/**
- * FR-CANVAS-175, FR-CANVAS-191: the title in a block object's top bar. A
- * list or a dictionary is named by its title, else by the property its value
- * is read from, else by its kind; any other kind by its text, else its kind.
- */
 export function canvasBlockTitle(
   object: Pick<CanvasObject, 'text' | 'title' | 'links'>,
   block: CanvasBlockValue,
@@ -404,10 +343,11 @@ export function canvasBlockTitle(
       ? linkLabel(object.links.text)
       : CANVAS_BLOCK_LABELS[block.type]
   }
-  return object.text.trim() === '' ? CANVAS_BLOCK_LABELS[block.type] : object.text
+  return object.text.trim() === ''
+    ? CANVAS_BLOCK_LABELS[block.type]
+    : object.text
 }
 
-/** Whether a stored value is a typed list or dictionary. */
 function isCollectionValue(raw: unknown): boolean {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
   const type = (raw as { type?: unknown }).type
@@ -419,10 +359,6 @@ function readGroup(raw: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null
 }
 
-/**
- * FR-CANVAS-110: a selection always holds whole groups. Adds to `ids` every
- * object that shares a group with one of them, in list order.
- */
 export function withGroups<T extends { id: string; group: string | null }>(
   objects: readonly T[],
   ids: readonly string[],
@@ -465,7 +401,6 @@ function readPoints(raw: unknown): Point[] {
   return points
 }
 
-/** How the dots of an arrow are stored: a flat list of x and y. */
 export function pointsStoredValue(points: readonly Point[]): unknown {
   return {
     type: 'list',
@@ -477,11 +412,6 @@ export function pointsStoredValue(points: readonly Point[]): unknown {
   }
 }
 
-/**
- * FR-CANVAS-095: the ends of a copied arrow that have to be rewritten so it
- * joins the copies of its objects. Empty for anything that is not an arrow
- * between copied objects.
- */
 export function remappedArrowEnds(
   properties: Record<string, unknown>,
   copyOf: (id: CanvasObjectId) => CanvasObjectId | undefined,
@@ -495,30 +425,19 @@ export function remappedArrowEnds(
   return next
 }
 
-/**
- * FR-CANVAS-236 (DR-0060 stage 4): how the object at one end of an arrow is
- * stored — a plain sibling block ID string (never `{ $ref }`), so offline link
- * prefetching treats no arrow endpoint as an external document.
- */
 export function objectRefStoredValue(id: CanvasObjectId): unknown {
   return id
 }
 
-/** An unknown or missing anchor attaches the end without a point. */
 function readAnchor(raw: unknown): CanvasAnchor | null {
   const value = storedValue(raw)
   return isCanvasAnchor(value) ? value : null
 }
 
-/** How the connection point at one end of an arrow is stored. */
 export function anchorStoredValue(anchor: CanvasAnchor): unknown {
   return { type: 'string', value: anchor }
 }
 
-/**
- * Move the selected objects in the stacking order, which is listed bottom to
- * top. The selected objects keep their order among themselves.
- */
 export function reorderCanvasObjects<T>(
   order: readonly T[],
   selected: ReadonlySet<T>,

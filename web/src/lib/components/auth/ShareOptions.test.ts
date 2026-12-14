@@ -4,16 +4,6 @@ import { describe, expect, it, vi } from 'vitest'
 import ShareOptions from './ShareOptions.svelte'
 import { userId } from '@/lib/models/ids'
 
-/*
- * Requirements: each direct grant can be set to Remove access (fall back to
- * inherited folder or parent access), Can view (read-only), or Can edit (read
- * and write). Folder grants inherit to descendant folders and to pages with
- * that folder property. A direct grant on a page takes precedence over
- * inherited access, so it can reduce or raise the effective role. New pages in
- * a folder and new subfolders inherit those folder relations. Checklist
- * documents carry a `parent` document id and inherit the parent page.
- */
-
 const alice = userId('0190a000-0000-7000-8000-000000000301')
 const bob = userId('0190a000-0000-7000-8000-000000000302')
 const carol = userId('0190a000-0000-7000-8000-000000000303')
@@ -64,8 +54,6 @@ describe('ShareOptions', () => {
     await fireEvent.change(publicSelect, { target: { value: 'viewer' } })
     expect(onPublicChange).toHaveBeenCalledWith('viewer')
   })
-
-  // FR-SHARE-039
   it('offers read-only public links and shows a legacy editor grant as viewer', () => {
     setup({ publicRelation: 'editor' })
 
@@ -149,9 +137,7 @@ describe('ShareOptions', () => {
       relations: { [bob]: 'editor', [carol]: 'viewer' },
     })
 
-    expect(
-      screen.getByText('People with direct access'),
-    ).toBeInTheDocument()
+    expect(screen.getByText('People with direct access')).toBeInTheDocument()
     expect(screen.getByText('bob')).toBeInTheDocument()
     expect(screen.getByText('carol')).toBeInTheDocument()
     expect(screen.queryByText('alice')).toBeNull()
@@ -191,9 +177,7 @@ describe('ShareOptions', () => {
       screen.getByRole('combobox', { name: 'Access for new people' }),
       'editor',
     )
-    await userEvent.click(
-      screen.getByRole('button', { name: 'Search people' }),
-    )
+    await userEvent.click(screen.getByRole('button', { name: 'Search people' }))
     await userEvent.type(
       screen.getByRole('combobox', { name: 'Search people' }),
       'car',
@@ -209,9 +193,7 @@ describe('ShareOptions', () => {
   it('explains when a search has no matches', async () => {
     setup({ relations: { [bob]: 'viewer' } })
 
-    await userEvent.click(
-      screen.getByRole('button', { name: 'Search people' }),
-    )
+    await userEvent.click(screen.getByRole('button', { name: 'Search people' }))
     await userEvent.type(
       screen.getByRole('combobox', { name: 'Search people' }),
       'zed',
@@ -219,8 +201,6 @@ describe('ShareOptions', () => {
 
     expect(await screen.findByText('No matching people.')).toBeInTheDocument()
   })
-
-  // FR-PROFILE-060
   it('names people by their full name and still finds them by username', async () => {
     const named = [
       { id: alice, username: 'alice', groups: ['admin'] },
@@ -252,9 +232,7 @@ describe('ShareOptions', () => {
       screen.getByRole('combobox', { name: 'Access for Robert Zane' }),
     ).toHaveValue('editor')
 
-    await userEvent.click(
-      screen.getByRole('button', { name: 'Search people' }),
-    )
+    await userEvent.click(screen.getByRole('button', { name: 'Search people' }))
     await userEvent.type(
       screen.getByRole('combobox', { name: 'Search people' }),
       'carol',
@@ -279,8 +257,6 @@ describe('ShareOptions', () => {
       }),
     ).toHaveValue('viewer')
   })
-
-  // FR-SHARE-024, FR-SHARE-029, FR-SHARE-038, FR-SHARE-039
   it('supports No access overrides, inherited public restriction, and excludes inherited/owner subjects', async () => {
     const { onPublicChange, onUserChange } = setup({
       ownerId: alice,
@@ -299,8 +275,6 @@ describe('ShareOptions', () => {
         'group:member': 'none',
       },
     })
-
-    // Inherited public link overridden to Restricted (`none`).
     const publicSelect = screen.getByRole('combobox', {
       name: 'General access',
     })
@@ -310,9 +284,6 @@ describe('ShareOptions', () => {
     ).toBeInTheDocument()
     await fireEvent.change(publicSelect, { target: { value: '' } })
     expect(onPublicChange).toHaveBeenCalledWith('')
-
-    // `inherit`, `bob` (inherited), and `group:member` (inherited) are omitted
-    // from direct lists, while direct `carol: none` stays visible and editable.
     expect(
       screen.queryByRole('combobox', { name: 'Access for bob' }),
     ).toBeNull()

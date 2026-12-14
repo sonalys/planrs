@@ -1,7 +1,4 @@
-import {
-  queuedImageStatus,
-  watchBlobQueue,
-} from '@/lib/api/blobQueue'
+import { queuedImageStatus, watchBlobQueue } from '@/lib/api/blobQueue'
 import { ApiError } from '@/lib/api/client'
 import { requirePageWrite } from '@/lib/app/core/access.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
@@ -78,7 +75,7 @@ class BlobPickerState {
   loadingMore = $state(false)
   offlineMode = $state(false)
   error = $state<string | null>(null)
-  /** Upload validation message (e.g. dropping non-images in `/image` mode). */
+
   uploadError = $state<string | null>(null)
 }
 
@@ -123,7 +120,9 @@ function listFailureMessage(error: unknown): string {
     if (error.status >= 500 || error.code === 'INTERNAL') {
       return `Could not load your uploads (server error ${error.status}).`
     }
-    return error.message || `Could not load your uploads (error ${error.status}).`
+    return (
+      error.message || `Could not load your uploads (error ${error.status}).`
+    )
   }
   return 'Could not load your uploads. Try again.'
 }
@@ -161,7 +160,10 @@ function appendDeduplicated(
 async function fetchPage(before: string | null): Promise<void> {
   const target = blobPickerState.open
   if (!target) return
-  if (before !== null && (blobPickerState.loading || blobPickerState.loadingMore)) {
+  if (
+    before !== null &&
+    (blobPickerState.loading || blobPickerState.loadingMore)
+  ) {
     return
   }
 
@@ -234,10 +236,6 @@ function handleQueueEvent(
   })
 }
 
-/**
- * FR-IMAGE-001, FR-FILE-001, FR-IMAGE-067, FR-FILE-017: open the uploaded-blob
- * picker portal for `/image` or `/file` at the captured insertion site.
- */
 export function openBlobPicker(
   mode: BlobPickerMode,
   sectionId: PageSectionKey,
@@ -265,12 +263,10 @@ export function openBlobPicker(
   void fetchPage(null)
 }
 
-/** Dismiss an upload validation error banner in the open portal. */
 export function clearBlobPickerUploadError(): void {
   blobPickerState.uploadError = null
 }
 
-/** Close the picker portal without inserting anything. */
 export function closeBlobPicker(): void {
   clearTimersAndRequests()
   stopWatchingQueue()
@@ -285,7 +281,6 @@ export function closeBlobPicker(): void {
   blobPickerState.uploadError = null
 }
 
-/** Update the search query and fetch matching uploads (debounced online). */
 export function setBlobPickerQuery(query: string, immediate = false): void {
   blobPickerState.query = query
   blobPickerState.uploadError = null
@@ -304,7 +299,6 @@ export function setBlobPickerQuery(query: string, immediate = false): void {
   }, SEARCH_DEBOUNCE_MS)
 }
 
-/** Load the next keyset-paginated batch of uploads. */
 export function loadMoreBlobs(): void {
   if (
     !blobPickerState.open ||
@@ -316,7 +310,6 @@ export function loadMoreBlobs(): void {
   void fetchPage(blobPickerState.nextCursor)
 }
 
-/** Refresh from the first page (used on retry or reconnect). */
 export function refreshBlobPicker(): void {
   if (!blobPickerState.open) return
   void fetchPage(null)
@@ -330,10 +323,6 @@ function normalizedDimensions(
   return width !== undefined && height !== undefined ? { width, height } : null
 }
 
-/**
- * FR-IMAGE-066, FR-FILE-016: insert an existing uploaded blob as an `image` or
- * `file` block without re-uploading bytes, and register the page as a referrer.
- */
 export async function selectExistingBlob(
   item: BlobPickerItem,
   dimensions?: { width: number; height: number } | null,
@@ -402,7 +391,9 @@ export async function selectExistingBlob(
             name: item.name?.trim() || 'Untitled file',
             mediaType: item.media_type || 'application/octet-stream',
             size: item.size,
-            ...(isImageFile({ mediaType: item.media_type }) && dims ? dims : {}),
+            ...(isImageFile({ mediaType: item.media_type }) && dims
+              ? dims
+              : {}),
           },
         }
 
@@ -435,10 +426,6 @@ export async function selectExistingBlob(
   }
 }
 
-/**
- * FR-IMAGE-001, FR-FILE-001: upload new files chosen inside or dropped onto
- * the picker portal through the existing online/offline upload pipelines.
- */
 export function uploadNewFromPicker(files: readonly File[]): void {
   const target = blobPickerState.open
   if (!target || files.length === 0) return
@@ -451,7 +438,12 @@ export function uploadNewFromPicker(files: readonly File[]): void {
       return
     }
     closeBlobPicker()
-    pasteImageFiles(target.sectionId, images, target.replaceEmpty, target.insert)
+    pasteImageFiles(
+      target.sectionId,
+      images,
+      target.replaceEmpty,
+      target.insert,
+    )
     return
   }
 
@@ -459,11 +451,6 @@ export function uploadNewFromPicker(files: readonly File[]): void {
   uploadFileBlocks(target.sectionId, files, target.replaceEmpty, target.insert)
 }
 
-/**
- * Best-effort background warm-up after workspace boot when online and signed
- * in so recent uploads are already mirrored in `WorkspaceCore` before going
- * offline (`FR-IMAGE-068`, `FR-FILE-018`).
- */
 export function warmUserBlobCatalog(): Promise<void> {
   return workspace.warmUploadedBlobs()
 }

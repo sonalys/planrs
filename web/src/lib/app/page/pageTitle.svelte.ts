@@ -20,7 +20,10 @@ import {
   savePageProperties,
 } from './pageProperties.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
-import { workspaceIndexState, writeIndex } from '@/lib/app/workspace/workspaceIndex.svelte'
+import {
+  workspaceIndexState,
+  writeIndex,
+} from '@/lib/app/workspace/workspaceIndex.svelte'
 import { renamePage } from '@/lib/app/workspace/workspaceTree.svelte'
 
 class PageTitleState {
@@ -65,9 +68,6 @@ function scheduleTitleCommit(): void {
 }
 
 export function saveTitle(): void {
-  // FR-SECTION-155: opening the emoji drawer (e.g. via `:` shortcut) blurs the
-  // title input to focus the picker search box; keep the active draft intact
-  // (including trailing whitespace or an empty value) until the drawer closes.
   if (
     emojiDrawer.open?.target.kind === 'page' &&
     emojiDrawer.open.target.pageId === routingState.selectedId
@@ -148,12 +148,6 @@ export function openFolderIconPicker(
   emojiDrawer.openFor(anchor, { kind: 'folder', folderId }, fallbackOpener)
 }
 
-/**
- * Whether the emoji drawer should show the **Remove emoji** control for
- * `target` (FR-ASSISTIVE-021, FR-INDEX-015). Hidden when inserting mid-title,
- * when no leading emoji exists, or when removing a folder's emoji would leave
- * an empty folder name.
- */
 export function canRemoveEmojiForTarget(target: EmojiTarget): boolean {
   if (target.kind === 'page') {
     if (target.mode === 'insert') return false
@@ -179,9 +173,7 @@ async function setPageEmoji(
   if (!canWritePageTitle(id)) return
   const isOpen =
     id === routingState.selectedId && pageDocumentState.initialLoaded
-  const base = isOpen
-    ? pageTitleState.titleDraft.value
-    : pageTitle(id)
+  const base = isOpen ? pageTitleState.titleDraft.value : pageTitle(id)
 
   let next: string
   let nextCaret: number | null = null
@@ -205,7 +197,8 @@ async function setPageEmoji(
     await savePageProperties({ title: next })
     if (nextCaret !== null && typeof document !== 'undefined') {
       await tick()
-      const input = document.querySelector<HTMLInputElement>('.page-title-input')
+      const input =
+        document.querySelector<HTMLInputElement>('.page-title-input')
       if (input && document.activeElement === input) {
         input.setSelectionRange(nextCaret, nextCaret)
       }
@@ -217,11 +210,9 @@ async function setPageEmoji(
 
 async function setFolderEmoji(folderId: string, emoji: string): Promise<void> {
   if (!authState.isAdmin) return
-  // FR-INDEX-019: the folder the person saw, named by its block id.
   const folder = findFolderById(workspaceIndexState.pageTree, folderId)
   if (!folder?.blockId) return
   const next = setTitleEmoji(folder.name, emoji)
-  // FR-INDEX-015: a folder block without a non-empty name is invalid and skipped.
   if (next.trim() === '' || folder.name === next) return
   const blockId = folder.blockId
   await writeIndex((document) =>

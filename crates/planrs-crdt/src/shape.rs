@@ -1,5 +1,3 @@
-//! Document shapes, sections, properties, snapshots, and snapshot validation.
-
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
@@ -15,32 +13,11 @@ use crate::{
 };
 
 pub(crate) const SHAPE_DEFINITION: &str = "definition";
-
-/// Reserved Yrs root map for document properties. It is intentionally outside
-/// the shaped content sections so properties can be edited per key and merge
-/// while offline.
 pub const PROPERTIES_SECTION: &str = "properties";
-
-/// Structural properties remain REST-only so permission checks and folder
-/// moves stay server-authoritative. Every other property comes from the CRDT
-/// `properties` section.
 pub const STRUCTURAL_PROPERTY_KEYS: [&str; 3] = ["content_type", "folder", "parent"];
-
-/// The keys a writer sets by name on a page read by id (DR-0068 (l)): the
-/// system keys that are not structural. Every other property of the page
-/// is written by its id.
 pub const PAGE_KEYS_BY_NAME: [&str; 3] = ["title", "source", "path"];
-
-/// The root that holds a document's shape. The name of every root starts
-/// with its kind (`map:`, `list:`, `text:`; DR-0058); these are the roots
-/// the core reads, and the only ones it knows by name.
 pub const SHAPE_ROOT: &str = "map:shape";
-
-/// The root that holds a document's sections, by name.
 pub const SECTIONS_ROOT: &str = "map:sections";
-
-/// The root that holds a document's properties, by name; a page's user
-/// properties by id from DR-0068 package 6a (`property_ids`).
 pub const PROPERTIES_ROOT: &str = "map:properties";
 
 pub fn crdt_properties(value: &Value) -> Option<serde_json::Map<String, Value>> {
@@ -312,23 +289,14 @@ pub struct ObjectShape {
 pub struct CrdtSnapshot {
     pub shape: Option<ObjectShape>,
     pub sections: BTreeMap<String, Value>,
-    /// The properties by name: on a page read by id, the projection
-    /// (DR-0068 (l)); otherwise as stored.
     #[serde(default)]
     pub properties: serde_json::Map<String, Value>,
-    /// On a page read by id, its properties by id, oldest first (DR-0068
-    /// (l)); empty otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub properties_by_id: Vec<PropertyById>,
-    /// The page's blocks: the shown blocks at the top, in display order,
-    /// each read whole (FR-COLLAB-034, FR-COLLAB-036).
     #[serde(default)]
     pub blocks: Vec<Value>,
-    /// The parent of each shown block that lies inside another (DR-0060).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parents: BTreeMap<String, String>,
-    /// The shown blocks that lie inside another, by the block they lie
-    /// inside, each in display order and read whole (FR-COLLAB-035).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub inside: BTreeMap<String, Vec<Value>>,
 }
@@ -364,7 +332,6 @@ impl CrdtDocument {
         let value = yrs::encoding::serde::to_any(&shape)
             .map_err(|error| CrdtError::Serialization(error.to_string()))?;
         check_js_integers(&value, "the shape")?;
-        // An unchanged value makes no update (NFR-RELIABILITY-021).
         self.shape
             .try_update(&mut self.doc.transact_mut(), SHAPE_DEFINITION, value);
         Ok(shape)
@@ -399,7 +366,6 @@ impl CrdtDocument {
 
         let value = json_to_any(&operation.value)?;
         check_js_integers(&value, &format!("section '{}'", operation.section))?;
-        // An unchanged value makes no update (NFR-RELIABILITY-021).
         self.sections.try_update(
             &mut self.doc.transact_mut(),
             operation.section.as_str(),
@@ -418,37 +384,19 @@ impl CrdtDocument {
             .map(|value| any_to_json(value.to_json(&txn)))
             .transpose()
     }
-
-    /// Properties live in a reserved Yrs map outside the shaped sections so
-    /// they can be edited per key and merged offline.
-    /// On a page read by id, only the system keys a writer sets
-    /// ([`PAGE_KEYS_BY_NAME`]) are written here; a user property is written
-    /// by its id (DR-0068 (l)).
     pub fn set_property(&mut self, name: &str, value: &Value) -> Result<(), CrdtError> {
         let name = self.writable_property_name(name)?;
         let value = json_to_any(value)?;
         check_js_integers(&value, &format!("property '{name}'"))?;
-        // An unchanged value makes no update (NFR-RELIABILITY-021), and
-        // runs no automation (FR-AUTO-010). A change is this copy's own,
-        // with the value before it (FR-AUTO-053).
         self.properties
             .try_update(&mut self.doc.transact_mut(), name, value);
         Ok(())
     }
-
-    /// On a page read by id, as [`Self::set_property`], only a system key
-    /// a writer sets.
     pub fn remove_property(&mut self, name: &str) -> Result<(), CrdtError> {
         let name = self.writable_property_name(name)?;
         self.properties.remove(&mut self.doc.transact_mut(), name);
         Ok(())
     }
-
-    /// `name` trimmed, as a key [`Self::set_property`] and
-    /// [`Self::remove_property`] write: refused when empty or structural,
-    /// and, on a page read by id, when it is no key of
-    /// [`PAGE_KEYS_BY_NAME`], so a writer still naming a user property by
-    /// its name fails loudly (DR-0068 (l)).
     fn writable_property_name<'a>(&self, name: &'a str) -> Result<&'a str, CrdtError> {
         let name = name.trim();
         if name.is_empty() {
@@ -462,9 +410,6 @@ impl CrdtDocument {
         }
         Ok(name)
     }
-
-    /// The properties by name: on a page read by id, the projection
-    /// ([`Self::project_by_name`], DR-0068 (l)); otherwise as stored.
     pub fn get_properties(&self) -> Result<serde_json::Map<String, Value>, CrdtError> {
         if self.reads_properties_by_id() {
             return self.project_by_name();
@@ -473,9 +418,6 @@ impl CrdtDocument {
         let value = any_to_json(self.properties.to_json(&txn))?;
         Ok(value.as_object().cloned().unwrap_or_default())
     }
-
-    /// The document's shape, decoded from Yrs only when the `shape` root
-    /// changed since it was last read.
     pub(crate) fn shape_snapshot(&self) -> Result<Option<ObjectShape>, CrdtError> {
         let mut cached = lock(&self.shape_cache);
         if self.shape_stale.swap(false, Ordering::Relaxed) {
@@ -522,27 +464,17 @@ impl CrdtDocument {
     pub fn snapshot(&self) -> Result<CrdtSnapshot, CrdtError> {
         self.read_snapshot(false)
     }
-
-    /// The snapshot of an update's result, refused when the `shape`,
-    /// `sections` or `properties` root holds an integer no JavaScript
-    /// number holds exactly (NFR-RELIABILITY-020). A stored document is
-    /// not refused for one when it is loaded.
     pub(crate) fn checked_snapshot(&self) -> Result<CrdtSnapshot, CrdtError> {
         self.read_snapshot(true)
     }
 
     fn read_snapshot(&self, check_integers: bool) -> Result<CrdtSnapshot, CrdtError> {
         let shape = self.shape_snapshot()?;
-        // A page read by id gives the projection and its properties by id
-        // (DR-0068 (l)); what is checked below is the stored map, whose
-        // system keys the projection keeps under their names.
         let by_id = self
             .reads_properties_by_id()
             .then(|| Ok::<_, CrdtError>((self.project_by_name()?, self.properties_by_id()?)))
             .transpose()?;
         let txn = self.doc.transact();
-        // Maps hold plain values: a shared type is never an entry (DR-0058).
-        // Read entry by entry, so nothing is serialized by recursion first.
         for (map, what) in [
             (&self.shape, "the shape"),
             (&self.sections, "a section"),

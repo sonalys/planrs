@@ -1,8 +1,3 @@
-/**
- * Automation schedule blocks, cron preset encoding/decoding, weekday/date
- * formatting, and validation (DR-0064, `FR-AUTO-069`, `FR-AUTO-070`).
- */
-
 import type { ScheduleTrigger } from './automationTypes'
 
 export type ScheduleUnit = 'minutes' | 'hours' | 'days'
@@ -13,7 +8,6 @@ const UNIT_MINUTES: Record<ScheduleUnit, number> = {
   days: 1440,
 }
 
-/** How the editor builds a schedule (FR-AUTO-070). */
 export type ScheduleMode =
   | 'interval'
   | 'daily'
@@ -22,14 +16,6 @@ export type ScheduleMode =
   | 'once'
   | 'cron'
 
-/**
- * A schedule as the editor holds it: one way of building it, with that
- * way's fields (FR-AUTO-070). All but the interval run in an IANA time
- * zone. A time is `HH:MM`, a date `YYYY-MM-DD`, a day of the week 0
- * (Sunday) to 6 (Saturday), and a day of the month `1`–`31` or `L`, its
- * last. Every day, the days of a week, and a day of a month are stored as
- * cron patterns (DR-0064).
- */
 export type ScheduleBlock = { kind: 'schedule' } & (
   | { mode: 'interval'; every: string; unit: ScheduleUnit }
   | { mode: 'daily'; time: string; time_zone: string }
@@ -39,7 +25,6 @@ export type ScheduleBlock = { kind: 'schedule' } & (
   | { mode: 'cron'; cron: string; time_zone: string }
 )
 
-/** Reads an interval back in the largest unit it fills. */
 function intervalBlock(minutes: number): ScheduleBlock {
   if (minutes > 0 && minutes % UNIT_MINUTES.days === 0)
     return {
@@ -63,7 +48,6 @@ function intervalBlock(minutes: number): ScheduleBlock {
   }
 }
 
-/** The minutes an interval runs every; 0 when it says none. */
 export function scheduleMinutes(block: {
   every: string
   unit: ScheduleUnit
@@ -74,7 +58,6 @@ export function scheduleMinutes(block: {
     : 0
 }
 
-/** The writer's time zone, which a new schedule starts in (FR-AUTO-070). */
 function localTimeZone(): string {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
@@ -83,7 +66,6 @@ function localTimeZone(): string {
   }
 }
 
-/** A new schedule: every day at 09:00, in the writer's time zone. */
 export function newScheduleBlock(
   timeZone: string = localTimeZone(),
 ): ScheduleBlock {
@@ -93,13 +75,11 @@ export function newScheduleBlock(
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/
 
-/** The hour and minute of a `HH:MM` time, or `null` when it is none. */
 function timeParts(time: string): { hour: number; minute: number } | null {
   const match = TIME.exec(time)
   return match ? { hour: Number(match[1]), minute: Number(match[2]) } : null
 }
 
-/** Days of the week as cron writes them: in order, three or more in a row as a range. */
 function dayList(days: readonly number[]): string {
   const sorted = [...new Set(days)]
     .filter((day) => Number.isInteger(day) && day >= 0 && day <= 6)
@@ -116,7 +96,6 @@ function dayList(days: readonly number[]): string {
   return parts.join(',')
 }
 
-/** The days a cron day-of-week field names (7 is Sunday too), or `null`. */
 function readDayList(field: string): number[] | null {
   const days = new Set<number>()
   for (const part of field.split(',')) {
@@ -135,7 +114,6 @@ type PresetBlock = Extract<
   { mode: 'daily' | 'weekly' | 'monthly' }
 >
 
-/** The cron pattern a preset is stored as; empty without a time. */
 function presetCron(block: PresetBlock): string {
   const time = timeParts(block.time)
   if (!time) return ''
@@ -152,10 +130,6 @@ function presetCron(block: PresetBlock): string {
 
 const pad = (value: string): string => value.padStart(2, '0')
 
-/**
- * The preset a stored cron pattern is, when the editor writes exactly that
- * pattern for it (DR-0064); `null` for any other pattern.
- */
 function presetFromCron(pattern: string, timeZone: string): PresetBlock | null {
   const fields = pattern.split(' ')
   if (fields.length !== 5) return null
@@ -191,7 +165,6 @@ function presetFromCron(pattern: string, timeZone: string): PresetBlock | null {
   return block && presetCron(block) === pattern ? block : null
 }
 
-/** How the editor shows a stored schedule (FR-AUTO-070). */
 export function scheduleFromTrigger(trigger: ScheduleTrigger): ScheduleBlock {
   if (typeof trigger.every_minutes === 'number')
     return intervalBlock(trigger.every_minutes)
@@ -218,7 +191,6 @@ export function scheduleFromTrigger(trigger: ScheduleTrigger): ScheduleBlock {
   return { kind: 'schedule', mode: 'interval', every: '', unit: 'hours' }
 }
 
-/** The schedule as the core stores it (DR-0064). */
 export function scheduleTrigger(block: ScheduleBlock): ScheduleTrigger {
   switch (block.mode) {
     case 'interval':
@@ -244,11 +216,9 @@ export function scheduleTrigger(block: ScheduleBlock): ScheduleTrigger {
   }
 }
 
-/** The date a day after `now` in `timeZone`, as `YYYY-MM-DD`. */
 function tomorrowIn(timeZone: string, now: number): string {
   const at = now + 86_400_000
   try {
-    // en-CA writes a date as YYYY-MM-DD.
     return new Intl.DateTimeFormat('en-CA', {
       timeZone,
       year: 'numeric',
@@ -260,10 +230,6 @@ function tomorrowIn(timeZone: string, now: number): string {
   }
 }
 
-/**
- * The schedule built another way, keeping what carries over: its time and
- * time zone, and a pattern's days and time when the pattern is that preset.
- */
 export function scheduleInMode(
   block: ScheduleBlock,
   mode: ScheduleMode,
@@ -313,11 +279,10 @@ export function scheduleInMode(
   }
 }
 
-/** The days of the week, by their cron number. */
 const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
-/** The order a week is read in. */
+
 export const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0] as const
-/** Monday to Friday. */
+
 export const WORKING_DAYS = [1, 2, 3, 4, 5] as const
 const MONTH_NAMES = [
   'Jan',
@@ -334,7 +299,6 @@ const MONTH_NAMES = [
   'Dec',
 ]
 
-/** The short name of a day of the week: `Mon`. */
 export function weekdayName(day: number): string {
   return WEEKDAY_NAMES[day] ?? String(day)
 }
@@ -353,14 +317,12 @@ function daysLabel(days: readonly number[]): string {
     .join(', ')
 }
 
-/** A `YYYY-MM-DD` date as people read it: `15 Jan 2027`, wherever they are. */
 function dateLabel(date: string): string {
   const match = DATE.exec(date)
   if (!match) return date || 'no date'
   return `${Number(match[3])} ${MONTH_NAMES[Number(match[2]) - 1] ?? match[2]} ${match[1]}`
 }
 
-/** When a schedule runs, in words (FR-AUTO-030, FR-AUTO-070). */
 export function scheduleDescription(
   schedule: ScheduleTrigger | ScheduleBlock,
 ): string {
@@ -384,11 +346,6 @@ export function scheduleDescription(
   }
 }
 
-/**
- * A time the server runs a schedule (a UTC instant), as people read it in
- * the schedule's time zone (the browser's for an interval or a zone it does
- * not know): `Mon 7 Dec, 09:00`, with the year when it is not this one.
- */
 export function formatRunTime(
   instant: string,
   timeZone?: string | null,
@@ -417,12 +374,10 @@ export function formatRunTime(
   try {
     return format(timeZone || undefined)
   } catch {
-    // A time zone this browser does not know.
     return format()
   }
 }
 
-/** What keeps a schedule from being stored, before the core reads it. */
 export function scheduleProblem(block: ScheduleBlock): string | null {
   switch (block.mode) {
     case 'interval':
@@ -440,7 +395,6 @@ export function scheduleProblem(block: ScheduleBlock): string | null {
   }
 }
 
-/** How often a schedule runs, in words. */
 export function scheduleLabel(minutes: number): string {
   if (minutes === 1) return 'every minute'
   if (minutes % 1440 === 0) {

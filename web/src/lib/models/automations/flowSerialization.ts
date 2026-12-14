@@ -1,8 +1,3 @@
-/**
- * Lossless `StoredFlowGraph` serialization and deserialization (`DR-0077`,
- * `FR-AUTO-237`).
- */
-
 import {
   type ConcurrencyPolicy,
   type DslType,
@@ -60,10 +55,6 @@ import {
   type StoredFlowNode,
   sanitizeFlowGraph,
 } from './rulesDraft'
-
-// ---------------------------------------------------------------------------
-// Lossless `StoredFlowGraph` Serialization & Deserialization (DR-0077)
-// ---------------------------------------------------------------------------
 
 function normalizePos(pos: NodePosition): NodePosition {
   const clamp = (n: number): number => {
@@ -146,11 +137,6 @@ function serializeNodeData(node: FlowNode): Record<string, unknown> {
   }
 }
 
-/**
- * Serializes a `FlowGraph` into the bounded `StoredFlowGraph` persistence
- * contract (`DR-0077`, `FR-AUTO-237`), preserving exact node IDs, positions,
- * payloads, and explicit port-to-port edges.
- */
 export function serializeFlowGraph(
   graph: FlowGraph,
 ): StoredFlowGraph | undefined {
@@ -361,10 +347,6 @@ function deserializeNode(entry: StoredFlowNode): FlowNode | null {
   }
 }
 
-/**
- * Deserializes a persisted `StoredFlowGraph` directly into an interactive
- * `FlowGraph` with ZERO code-to-graph reconstruction (`DR-0077`, `FR-AUTO-237`).
- */
 export function deserializeFlowGraph(
   stored: StoredFlowGraph,
   id: string,
@@ -388,9 +370,6 @@ export function deserializeFlowGraph(
     const num = nodeNumericId(parsed.id)
     if (Number.isFinite(num) && num > maxId) maxId = num
   }
-
-  // Validate recursive `map_list` / `filter_list` parent chains (depth <= MAX_FLOW_NESTING_DEPTH,
-  // acyclic, and every parentLoopId names a `map_list` or `filter_list` node; `FR-AUTO-261`, `FR-AUTO-273`).
   const isValidParentChain = (node: FlowNode): boolean => {
     if (!node.parentLoopId) return true
     const seen = new Set<string>([node.id])
@@ -422,7 +401,6 @@ export function deserializeFlowGraph(
       }
     }
   }
-  // Remove any `map_input` whose `inputId` no longer exists on its parent container
   for (const node of Object.values(nodes)) {
     if (node.kind === 'map_input') {
       const parent = nodes[node.parentLoopId]
@@ -466,8 +444,6 @@ export function deserializeFlowGraph(
       }
     }
   }
-
-  // Guarantee at least one root trigger/formula node if the stored graph was empty
   const hasRoot = Object.values(nodes).some(
     (n) => n.kind === 'trigger' || n.kind === 'formula_source',
   )
@@ -498,7 +474,6 @@ export function deserializeFlowGraph(
     const fromN = nodes[e.fromNodeId]
     const toN = nodes[e.toNodeId]
     if (!fromN || !toN) continue
-    // Migrate legacy persisted `'exec'` wires seamlessly to unified `'bool'` (`When`) wires.
     let kind: 'bool' | 'data'
     let fromPortId = e.fromPortId
     let toPortId = e.toPortId
@@ -524,9 +499,6 @@ export function deserializeFlowGraph(
       toPortId,
     })
   }
-
-  // Enforce 1 trigger event per Trigger block: if an older persisted `flow` stored >1
-  // event on one Trigger node, split extra events into sibling Trigger blocks wired identically.
   for (const node of Object.values(nodes)) {
     if (node.kind !== 'trigger' || node.events.length <= 1) continue
     const extraEvents = node.events.slice(1)
@@ -563,10 +535,6 @@ export function deserializeFlowGraph(
       }
     })
   }
-
-  // Ensure every `for_each` and `map_list` container has anchored `loop_start` and
-  // `loop_end` child nodes; synthesize them for legacy stored flows (`FR-AUTO-253`,
-  // `FR-AUTO-254`) and wire the default inner chain when synthesized.
   const pushSynthEdge = (
     kind: 'bool' | 'data',
     fromNodeId: string,
@@ -622,8 +590,6 @@ export function deserializeFlowGraph(
       }
       nodes[endId] = endNode
     }
-
-    // Ensure each attached pass-through input has a separate `map_input` block (`FR-AUTO-262`).
     ;(container.passInputs ?? []).forEach((inp, idx) => {
       if (!findMapInputNode({ nodes }, container.id, inp.id)) {
         maxId += 1
@@ -655,11 +621,6 @@ export function deserializeFlowGraph(
       pushSynthEdge('bool', startNode.id, 'always', endNode.id, 'keep')
     }
   }
-
-  // FR-AUTO-268 (DR-0090): migrate legacy standalone root-canvas `set` and
-  // `append` action cards onto writable page reference `ValueSourceNode` write
-  // gates, merging dedicated target-only reference cards cleanly while keeping
-  // shared-read reference cards untouched.
   const actionNodes = Object.values(nodes)
     .filter((n) => !n.parentLoopId && (n.kind === 'set' || n.kind === 'append'))
     .sort((a, b) => compareNodeIds(a.id, b.id))
@@ -699,9 +660,7 @@ export function deserializeFlowGraph(
     const targetPort = action.kind
     const hasValueWire = edges.some(
       (e) =>
-        e.kind === 'data' &&
-        e.toNodeId === action.id &&
-        e.toPortId === 'value',
+        e.kind === 'data' && e.toNodeId === action.id && e.toPortId === 'value',
     )
     nodes[action.id] = {
       id: action.id,
@@ -721,7 +680,11 @@ export function deserializeFlowGraph(
         edges.splice(i, 1)
         continue
       }
-      if (e.kind === 'data' && e.toNodeId === action.id && e.toPortId === 'value') {
+      if (
+        e.kind === 'data' &&
+        e.toNodeId === action.id &&
+        e.toPortId === 'value'
+      ) {
         edges[i] = { ...e, toPortId: targetPort }
       }
     }
@@ -737,10 +700,6 @@ export function deserializeFlowGraph(
       }
     }
   }
-
-  // FR-AUTO-266: upgrade any legacy inline `object_transform` field value
-  // (`mode !== 'extract'`, `!row.fromField && !row.fromColumn`) into a visible
-  // wired canvas block plugged into `field:<id>` so no field port hides a value.
   const objectTransforms = Object.values(nodes)
     .filter(
       (n) =>
@@ -750,7 +709,10 @@ export function deserializeFlowGraph(
     )
     .sort((a, b) => compareNodeIds(a.id, b.id))
   for (const txNode of objectTransforms) {
-    if (txNode.kind !== 'transform' || txNode.config.kind !== 'object_transform')
+    if (
+      txNode.kind !== 'transform' ||
+      txNode.config.kind !== 'object_transform'
+    )
       continue
     const scopeKey = txNode.parentLoopId ?? ''
     const parentMap = txNode.parentLoopId
@@ -777,7 +739,9 @@ export function deserializeFlowGraph(
       const portId = `field:${row.id}`
       const hasFieldWire = edges.some(
         (e) =>
-          e.kind === 'data' && e.toNodeId === txNode.id && e.toPortId === portId,
+          e.kind === 'data' &&
+          e.toNodeId === txNode.id &&
+          e.toPortId === portId,
       )
       if (hasFieldWire) {
         return row.value.kind === 'empty'
@@ -819,7 +783,9 @@ export function deserializeFlowGraph(
             category: 'value_source',
             kind: 'value_source',
             pos: placeFreeSourcePos(rowIdx),
-            ...(txNode.parentLoopId ? { parentLoopId: txNode.parentLoopId } : {}),
+            ...(txNode.parentLoopId
+              ? { parentLoopId: txNode.parentLoopId }
+              : {}),
             ref: val.ref,
           }
           if (isLoopContainerNode(parentMap)) {
@@ -829,7 +795,6 @@ export function deserializeFlowGraph(
           return { ...row, value: { kind: 'empty' as const } }
         }
       }
-      // Literal, template, record, clear, or fallback ref -> visible constant ValueSourceNode
       maxId += 1
       const sourceId = `n${maxId}`
       nodes[sourceId] = {
@@ -862,17 +827,8 @@ export function deserializeFlowGraph(
     nodes,
     edges,
   }
-
-  // FR-AUTO-273 (DR-0091): idempotently migrate legacy `filter_rows` transforms
-  // into first-class `Filter List` sub-canvas blocks.
   migrateLegacyFilterRows(graph)
-
-  // FR-AUTO-267 (DR-0089): idempotently migrate pre-DR-0089 non-causal flows
-  // into explicit root-canvas `When` -> `Then` chains without touching
-  // already-causal graphs or unconnected draft blocks.
   migrateLegacyCausality(graph)
-
-  // Refresh derived `outputType` on Transform, MapList, and FilterList nodes when live schema or catalog is available
   if (values || catalog) {
     for (const node of Object.values(graph.nodes)) {
       if (node.kind === 'transform') {
@@ -925,12 +881,6 @@ function rewriteLegacyFilterItemLoopId(
   return slot
 }
 
-/**
- * Losslessly upgrades legacy `filter_rows` `TransformNode`s (from persisted
- * pre-DR-0091 `StoredFlowGraph`s or decoded `.filter(|item| ...)` Rhai rules)
- * in-place into first-class `FilterListNode` sub-canvas blocks (`FR-AUTO-273`,
- * `DR-0091`).
- */
 export function migrateLegacyFilterRows(graph: FlowGraph): void {
   const candidates = Object.values(graph.nodes)
     .filter((n) => n.kind === 'transform' && n.config.kind === 'filter_rows')
@@ -963,7 +913,8 @@ export function migrateLegacyFilterRows(graph: FlowGraph): void {
     const endId = alloc()
 
     const wiredSourceEdge = graph.edges.find(
-      (e) => e.kind === 'data' && e.toNodeId === tx.id && e.toPortId === 'source',
+      (e) =>
+        e.kind === 'data' && e.toNodeId === tx.id && e.toPortId === 'source',
     )
     if (wiredSourceEdge) {
       wiredSourceEdge.toPortId = 'list'
@@ -1017,7 +968,14 @@ export function migrateLegacyFilterRows(graph: FlowGraph): void {
       toPortId: string,
     ): void => {
       graph.edges.push({
-        id: makeEdgeId(kind, fromNodeId, fromPortId, toNodeId, toPortId, graph.edges),
+        id: makeEdgeId(
+          kind,
+          fromNodeId,
+          fromPortId,
+          toNodeId,
+          toPortId,
+          graph.edges,
+        ),
         kind,
         fromNodeId,
         fromPortId,
@@ -1222,21 +1180,6 @@ function directDataInputsOfNode(graph: FlowGraph, nodeId: string): string[] {
   return [...out]
 }
 
-/**
- * Idempotently upgrades pre-`DR-0089` persisted or hydrated `FlowGraph`s to
- * strict root-canvas `When` → `Then` causality (`FR-AUTO-267`):
- * 1. Connects `When`-wired legacy `Plugin Query` blocks lacking a `Then` wire
- *    to downstream root-canvas targets lacking a flow root.
- * 2. Wires upstream flow predecessors into floating pure `Condition` /
- *    `Logic Gate` guards (and `If / Else` predicate conditions) instead of
- *    bypassing them directly into consumers.
- * 3. Splices floating root-canvas `Transform` / `Map List` blocks (with zero
- *    control-flow wires) into the `When` → `Then` chain ahead of the causally
- *    active consumer(s) reading their output.
- *
- * Already-causal graphs and unconnected draft blocks are left completely
- * untouched.
- */
 export function migrateLegacyCausality(graph: FlowGraph): void {
   const pushBoolEdge = (
     fromNodeId: string,
@@ -1309,8 +1252,6 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
     }
     return [...leaves].sort(compareNodeIds)
   }
-
-  // Phase 1: Legacy FR-AUTO-257 `Plugin Query` with `When` wired and 0 outgoing `Then` wires
   const rootPluginQueries = Object.values(graph.nodes)
     .filter(
       (n) =>
@@ -1376,9 +1317,6 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
   const maxPasses = Object.keys(graph.nodes).length + 6
   for (let pass = 0; pass < maxPasses; pass += 1) {
     let changed = false
-
-    // Phase 2a: Legacy floating pure `Condition` / `LogicGate` guards entering a
-    // flow-rooted consumer alongside a direct bypass flow edge.
     const rootNodes = Object.values(graph.nodes)
       .filter((n) => !n.parentLoopId)
       .sort((a, b) => compareNodeIds(a.id, b.id))
@@ -1426,8 +1364,6 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
         changed = true
       }
     }
-
-    // Phase 2b: Legacy mixed `AND` logic gate (`Trigger -> AND.in:0`, floating `Cond -> AND.in:1`)
     for (const gate of rootNodes) {
       if (gate.kind !== 'logic_gate' || gate.op !== 'and') continue
       if (!nodeHasUpstreamFlowRoot(graph, gate.id)) continue
@@ -1462,7 +1398,6 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
       }
       if (addedAny) {
         removeEdges(new Set(nonCondFlowIn.map((e) => e.id)))
-        // Compact remaining `in:N` ports sequentially
         const remaining = graph.edges
           .filter(
             (e) =>
@@ -1481,9 +1416,6 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
         changed = true
       }
     }
-
-    // Phase 2c: Root-canvas `If / Else` (`conditional`) whose `Condition` (`when`)
-    // predicate comes from an untriggered `Condition` / `LogicGate` tree.
     for (const node of rootNodes) {
       if (
         node.kind !== 'transform' ||
@@ -1515,9 +1447,6 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
         }
       }
     }
-
-    // Phase 3: Legacy floating root-canvas `transform` / `map_list` blocks
-    // (0 incoming & 0 outgoing control-flow edges) feeding causally wired consumers.
     const wiredConsumers = rootNodes.filter(
       (n) =>
         (n.kind === 'condition' ||
@@ -1528,9 +1457,6 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
           isReferenceWriteGate(graph, n)) &&
         nodeHasUpstreamFlowRoot(graph, n.id),
     )
-
-    // Order consumers causally earliest-first so a shared transform splices
-    // before the earliest consumer on a chain.
     const orderedConsumers = [...wiredConsumers].sort((a, b) => {
       if (canReachControlFlow(graph, a.id, b.id)) return -1
       if (canReachControlFlow(graph, b.id, a.id)) return 1
@@ -1549,7 +1475,10 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
           visited.add(srcId)
           const src = graph.nodes[srcId]
           if (!src || src.parentLoopId) continue
-          if (src.kind === 'value_source' && !isReferenceWriteGate(graph, src)) {
+          if (
+            src.kind === 'value_source' &&
+            !isReferenceWriteGate(graph, src)
+          ) {
             queue.push(src.id)
           } else if (isCausalOperationNode(src) && !hasAnyCtrlEdge(src.id)) {
             floating.add(src.id)
@@ -1568,7 +1497,6 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
         inDeg.set(id, 0)
         nextOf.set(id, [])
       }
-      // Edge `u -> v` inside `ids` whenever `v` reads data from `u` (possibly via `value_source`)
       for (const v of list) {
         const seen = new Set<string>([v])
         const q = [v]
@@ -1580,7 +1508,10 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
             seen.add(srcId)
             const src = graph.nodes[srcId]
             if (!src || src.parentLoopId) continue
-            if (src.kind === 'value_source' && !isReferenceWriteGate(graph, src)) {
+            if (
+              src.kind === 'value_source' &&
+              !isReferenceWriteGate(graph, src)
+            ) {
               q.push(srcId)
             } else if (ids.has(srcId)) {
               const adj = nextOf.get(srcId)
@@ -1680,8 +1611,6 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
     for (const consumer of orderedConsumers) {
       const floatingSet = floatingUpstreamOf(consumer.id)
       if (floatingSet.size === 0) continue
-
-      // Check whether other unordered consumers also read from `floatingSet`
       const parallelPeers = orderedConsumers
         .filter((other) => {
           if (other.id === consumer.id) return false

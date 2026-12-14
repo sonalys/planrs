@@ -38,7 +38,6 @@ describe('rulesDraft (DR-0074 package P3)', () => {
     expect(stored.rules).toEqual([
       {
         if: [header],
-        // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0071); a stored rule is no thenable.
         then: [
           {
             kind: 'set',
@@ -50,13 +49,11 @@ describe('rulesDraft (DR-0074 package P3)', () => {
       {
         on: header,
         if: [],
-        // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0071); a stored rule is no thenable.
         then: [
           {
             kind: 'for_each',
             list: '<expression v="1"/>',
             item: 'item',
-            // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0071); a stored rule is no thenable.
             then: [],
           },
         ],
@@ -120,9 +117,6 @@ describe('rulesDraft (DR-0074 package P3)', () => {
       { kind: 'for_each', list: '', item: 't', actions: [] },
     ])
   })
-
-  // FR-AUTO-240, FR-AUTO-241: round-trip structured `if`/`else`, `invoke`, and `functions[]`
-  // plus `withTargetsOnly` / `untargeted` filtering across nested branches and helper functions.
   it('stores, reads back, and filters targets inside structured if/else actions and helper functions', () => {
     const cond = `<expression v="1"><value doc="${DOC}" property="${STATUS}"/> == &quot;Open&quot;</expression>`
     const draft = newRulesDraft('dag')
@@ -168,10 +162,6 @@ describe('rulesDraft (DR-0074 package P3)', () => {
       },
     ])
   })
-
-  // FR-AUTO-288, FR-AUTO-289 (DR-0096): round-trip `let`, `trace`, `trigger_nodes`,
-  // `condition_nodes`, and structured `ConditionExpr` (`leaf`/`and`/`or`/`not`),
-  // plus `withTargetsOnly` / `untargeted` handling of `let` bindings.
   it('round-trips let actions, trace metadata, triggerNodes, and structured ConditionExpr trees', () => {
     const condA = `<expression v="1"><value doc="${DOC}" property="${STATUS}"/> == &quot;Open&quot;</expression>`
     const condB = `<expression v="1"><value doc="${DOC}" property="${STATUS}"/> != &quot;Closed&quot;</expression>`
@@ -187,7 +177,11 @@ describe('rulesDraft (DR-0074 package P3)', () => {
             value,
             trace: { node_id: 'n9', kind: 'transform', label: 'Temp' },
           },
-          { kind: 'set', target: null, value: '<expression v="1">_n9</expression>' },
+          {
+            kind: 'set',
+            target: null,
+            value: '<expression v="1">_n9</expression>',
+          },
         ],
       },
     ]
@@ -235,13 +229,14 @@ describe('rulesDraft (DR-0074 package P3)', () => {
 
     const stored = automationFromRulesDraft(draft)
     expect(rulesDraftFromAutomation('traced', stored)).toEqual(draft)
-    // `let` actions are never flagged as untargeted; only the invoke into `branch_only_let` is.
     expect(untargeted(draft)).toEqual([{ rule: 0, index: 2 }])
 
     const filtered = withTargetsOnly(draft)
-    // Helper function whose only write was untargeted is dropped even though it had a `let`.
     expect(filtered.functions).toBeUndefined()
-    expect(filtered.rules[0]?.actions.map((a) => a.kind)).toEqual(['let', 'set'])
+    expect(filtered.rules[0]?.actions.map((a) => a.kind)).toEqual([
+      'let',
+      'set',
+    ])
   })
 
   it('keeps condition_nodes 1:1 aligned with if when empty conditions are filtered (FR-AUTO-288)', () => {
@@ -262,7 +257,9 @@ describe('rulesDraft (DR-0074 package P3)', () => {
           { node_id: 'c2', label: 'Cond 2' },
           { node_id: 'c3', label: 'Cond 3' },
         ],
-        actions: [{ kind: 'set', target: { doc: DOC, property: STATUS }, value }],
+        actions: [
+          { kind: 'set', target: { doc: DOC, property: STATUS }, value },
+        ],
       },
     ]
 
@@ -277,9 +274,12 @@ describe('rulesDraft (DR-0074 package P3)', () => {
       { node_id: 'c2', label: 'Cond 2' },
       { node_id: 'c3', label: 'Cond 3' },
     ])
-
-    // When all remaining entries have null metadata, condition_nodes is omitted cleanly.
-    draft.rules[0].conditionNodes = [{ node_id: 'empty_only' }, null, null, null]
+    draft.rules[0].conditionNodes = [
+      { node_id: 'empty_only' },
+      null,
+      null,
+      null,
+    ]
     const storedWithoutMeta = automationFromRulesDraft(draft) as unknown as {
       rules: Array<{ condition_nodes?: unknown }>
     }

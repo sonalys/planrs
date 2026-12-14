@@ -34,11 +34,6 @@ function mustStep<T>(value: T | null | undefined, label: string): T {
   return value
 }
 
-/**
- * Builds the `ExpressionValues` catalog for the seeded gallery page directly
- * from the written CRDT document so every `<value>` chip uses the actual
- * DR-0068 property IDs and local block IDs (`FR-SEED-022`, `FR-SEED-025`).
- */
 function buildGalleryExpressionValues(
   document: WasmCrdtDocument,
   galleryId: DocumentId,
@@ -121,11 +116,6 @@ function buildGalleryExpressionValues(
   }
 }
 
-/**
- * FR-SEED-025 (Automation 1): `#Score` changed -> `#Score >= 80 && #Approved`
- * -> `Math` (`#Score * #Multiplier`, `round`), `Template`, and `Compose Object`
- * -> `Set #Summary` and `Set #Meta`.
- */
 function buildConditionsGatesTransformsFlow(
   galleryId: DocumentId,
   values: ExpressionValues,
@@ -279,8 +269,6 @@ function buildConditionsGatesTransformsFlow(
     }),
     'composeNode',
   )
-
-  // FR-AUTO-268: reference blocks `#Summary` and `#Meta` serve directly as causal write gates.
   const vSummary = mustStep(
     addNode(composeNode.graph, 'value_source', {
       ref: {
@@ -301,9 +289,6 @@ function buildConditionsGatesTransformsFlow(
     }),
     'vMeta',
   )
-
-  // FR-AUTO-267, FR-AUTO-268: strict `When` -> `Then` causality spine:
-  // Trigger -> (cScore, cApproved) -> AND -> mulNode -> roundNode -> composeNode -> #Summary (Set) -> #Meta (Set)
   graph = connectPorts(vMeta.graph, 'n1', 'out', cScore.nodeId, 'gate', values)
   graph = connectPorts(graph, 'n1', 'out', cApproved.nodeId, 'gate', values)
   graph = connectPorts(
@@ -438,11 +423,6 @@ function buildConditionsGatesTransformsFlow(
   return tidyFlowLayout(graph, values)
 }
 
-/**
- * FR-SEED-025 (Automation 2): Daily schedule (`0 9 * * *`, `Europe/Berlin`) ->
- * `Map List` over `#Tags` with `Map Start` -> `Uppercase` -> `Map End` ->
- * `Set #Normalized tags`.
- */
 function buildMapListFlow(
   galleryId: DocumentId,
   values: ExpressionValues,
@@ -518,9 +498,6 @@ function buildMapListFlow(
     'result',
     values,
   )
-
-  // FR-AUTO-268, FR-AUTO-269: `#Normalized tags` reference block acts directly as the Set write gate
-  // (`connectPorts` auto-connects `mapNode.then -> vNormalizedTags.gate` when wiring `out -> set`).
   const vNormalizedTags = mustStep(
     addNode(graph, 'value_source', {
       ref: {
@@ -544,12 +521,6 @@ function buildMapListFlow(
   return tidyFlowLayout(graph, values)
 }
 
-/**
- * FR-SEED-025 (Automation 3): `#Status` changed -> `#Status == "Complete"` ->
- * Pure Replace-Only `Map List` over the gallery's local checklist (`Each item`
- * -> `Update Object (checked: true)` -> `Mapped item`) -> `Set Value` replacing
- * the local checklist (`DR-0087`).
- */
 function buildChecklistMapReplaceFlow(
   galleryId: DocumentId,
   checklistId: string,
@@ -685,9 +656,6 @@ function buildChecklistMapReplaceFlow(
     'result',
     values,
   )
-
-  // FR-AUTO-268, FR-AUTO-269: separate downstream write-gate reference block for `#Local checklist`
-  // keeps causality strictly acyclic (read old checklist -> Map List -> write new checklist).
   const vChecklistWrite = mustStep(
     addNode(graph, 'value_source', {
       ref: {
@@ -735,12 +703,6 @@ function buildChecklistMapReplaceFlow(
   return tidyFlowLayout(graph, values)
 }
 
-/**
- * Seeds the three non-conflicting shape-2 visual flow automations on the
- * **All features** gallery page (`FR-SEED-025`). Shape-2 rules reference
- * page properties by DR-0068 UUID (`FR-SEED-022`), so seeding runs whenever
- * the page is declared with properties by id (the default).
- */
 export function seedGalleryAutomations(
   document: WasmCrdtDocument,
   galleryId: DocumentId,

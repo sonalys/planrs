@@ -15,13 +15,6 @@ import {
 } from './storedNames'
 import { flowDocumentJSON } from './virtualSections'
 
-/*
- * FR-EDITOR-070 (DR-0068 5d-2): what Tiptap's own paste paths build under its
- * names is built under the format's: a numbered list pasted as plain text, a
- * Google Docs or Word list's numbering written as CSS, and code copied from
- * VS Code with its language.
- */
-
 const editors: Editor[] = []
 
 beforeAll(async () => {
@@ -87,7 +80,6 @@ function boundEditor({
   return { editor: current, unit }
 }
 
-/** A paste event carrying `data` (jsdom has no ClipboardEvent). */
 function paste(data: Record<string, string>): ClipboardEvent {
   const event = new Event('paste') as ClipboardEvent
   Object.defineProperty(event, 'clipboardData', {
@@ -241,9 +233,7 @@ describe("paste under the format's names (FR-EDITOR-070)", () => {
       }),
     )
     expect(
-      withHtml
-        .getJSON()
-        .content?.every((node) => node.type === PARAGRAPH_NODE),
+      withHtml.getJSON().content?.every((node) => node.type === PARAGRAPH_NODE),
     ).toBe(true)
   })
 
@@ -267,8 +257,6 @@ describe("paste under the format's names (FR-EDITOR-070)", () => {
       attrs: { start: 3, type: 'a' },
       content: listItems('one', ''),
     })
-
-    // Pasting into a non-empty paragraph keeps surrounding text.
     const inlineEditor = editor('<p>beforeafter</p>')
     inlineEditor.commands.setTextSelection(7)
     inlineEditor.view.pasteText(
@@ -331,24 +319,16 @@ describe("paste under the format's names (FR-EDITOR-070)", () => {
     expect(firstSection.firstChild?.type.name).toBe(ORDERED_LIST_NODE)
     expect(firstSection.firstChild?.attrs).toEqual({ start: 3, type: 'a' })
     expect(isCanonicalV1(JSON.stringify(storedOf(unit)), 'body')).toBe(true)
-
-    // Inside a heading section, FormatOrderedList does not replace the heading with an ol.
     const headingSection = flowEditor.state.doc.child(1)
-    const headingStart =
-      flowEditor.state.doc.child(0).nodeSize + 2
+    const headingStart = flowEditor.state.doc.child(0).nodeSize + 2
     flowEditor.commands.setTextSelection(
       headingStart + (headingSection.firstChild?.content.size ?? 0),
     )
-    flowEditor.view.pasteText(
-      '1. one',
-      paste({ 'text/plain': '1. one' }),
-    )
+    flowEditor.view.pasteText('1. one', paste({ 'text/plain': '1. one' }))
     expect(flowEditor.state.doc.child(1).firstChild?.type.name).toBe(
       HEADING_NODE,
     )
     expect(isCanonicalV1(JSON.stringify(storedOf(unit)), 'body')).toBe(true)
-
-    // Across two sections, the flow section guard rejects the cross-section replacement.
     const before = flowEditor.state.doc.toJSON()
     const firstText = Selection.findFrom(
       flowEditor.state.doc.resolve(1),

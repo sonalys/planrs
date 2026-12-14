@@ -1,44 +1,40 @@
-<!--
-  @component
-  First-class plugin query transform subform (`FR-AUTO-292`, `FR-AUTO-294`):
-  - Configured plugin queries display plugin + query statically (create a new
-    block to call a different query).
-  - Parameters are strictly wired from visible canvas blocks (`WiredPortField`).
-  - Record outputs display their schema with the shared `SchemaBlock` formatter
-    and decompose via `Unpack Fields` blocks.
--->
 <script lang="ts">
-  import type { PluginCatalog } from '@/lib/api/plugins'
-  import Icon from '@/lib/components/common/Icon.svelte'
-  import SchemaBlock, { prettySchemaLines } from '@/lib/components/common/SchemaBlock.svelte'
-  import Select from '@/lib/components/forms/Select.svelte'
-  import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
+  import type { PluginCatalog } from "@/lib/api/plugins";
+  import Icon from "@/lib/components/common/Icon.svelte";
+  import SchemaBlock, {
+    prettySchemaLines,
+  } from "@/lib/components/common/SchemaBlock.svelte";
+  import Select from "@/lib/components/forms/Select.svelte";
+  import type { ExpressionValues } from "@/lib/models/automations/expressionValues";
   import {
     type FlowGraph,
     incomingBoolEdges,
     isTypeCompatible,
     pluginDisplayName,
     type TransformConfig,
-  } from '@/lib/models/automations/flowGraph'
-  import FlowRefText from './FlowRefText.svelte'
-  import WiredPortField from './WiredPortField.svelte'
-  import { edgeEndLabel } from './flowCanvasPresentation'
-  import { type QueryPluginOption, resolveWiredTransformPort } from './transformFormHelpers'
+  } from "@/lib/models/automations/flowGraph";
+  import FlowRefText from "./FlowRefText.svelte";
+  import WiredPortField from "./WiredPortField.svelte";
+  import { edgeEndLabel } from "./flowCanvasPresentation";
+  import {
+    type QueryPluginOption,
+    resolveWiredTransformPort,
+  } from "./transformFormHelpers";
 
-  type PluginQueryConfig = Extract<TransformConfig, { kind: 'plugin_query' }>
+  type PluginQueryConfig = Extract<TransformConfig, { kind: "plugin_query" }>;
 
   interface Props {
-    nodeId: string
-    config: PluginQueryConfig
-    graph: FlowGraph
-    values: ExpressionValues
-    catalog: PluginCatalog | null
-    queryPlugins: readonly QueryPluginOption[]
-    disabled?: boolean
-    onchange: (next: PluginQueryConfig) => void
-    ondisconnect?: (edgeId: string) => void
-    onselectnode?: (nodeId: string) => void
-    onrequestvalue?: (portId: string, anchor?: HTMLElement) => void
+    nodeId: string;
+    config: PluginQueryConfig;
+    graph: FlowGraph;
+    values: ExpressionValues;
+    catalog: PluginCatalog | null;
+    queryPlugins: readonly QueryPluginOption[];
+    disabled?: boolean;
+    onchange: (next: PluginQueryConfig) => void;
+    ondisconnect?: (edgeId: string) => void;
+    onselectnode?: (nodeId: string) => void;
+    onrequestvalue?: (portId: string, anchor?: HTMLElement) => void;
   }
 
   let {
@@ -53,20 +49,28 @@
     ondisconnect,
     onselectnode,
     onrequestvalue,
-  }: Props = $props()
+  }: Props = $props();
 
-  const uid = $props.id()
-  const activePlugin = $derived(queryPlugins.find((p) => p.id === config.pluginInstallationId))
-  const activeFn = $derived(activePlugin?.queries.find((f) => f.name === config.functionName))
-  const missingPlugin = $derived(Boolean(config.pluginInstallationId && !activePlugin))
-  const isConfiguredQuery = $derived(Boolean(config.pluginInstallationId && config.functionName))
+  const uid = $props.id();
+  const activePlugin = $derived(
+    queryPlugins.find((p) => p.id === config.pluginInstallationId),
+  );
+  const activeFn = $derived(
+    activePlugin?.queries.find((f) => f.name === config.functionName),
+  );
+  const missingPlugin = $derived(
+    Boolean(config.pluginInstallationId && !activePlugin),
+  );
+  const isConfiguredQuery = $derived(
+    Boolean(config.pluginInstallationId && config.functionName),
+  );
   const queryPluginOptions = $derived.by(() => {
-    const nameCounts = new Map<string, number>()
+    const nameCounts = new Map<string, number>();
     for (const plugin of queryPlugins) {
-      nameCounts.set(plugin.name, (nameCounts.get(plugin.name) ?? 0) + 1)
+      nameCounts.set(plugin.name, (nameCounts.get(plugin.name) ?? 0) + 1);
     }
     return [
-      { value: '', label: 'Choose a plugin' },
+      { value: "", label: "Choose a plugin" },
       ...queryPlugins.map((plugin) => ({
         value: plugin.id,
         label:
@@ -74,53 +78,56 @@
             ? `${plugin.name} (${plugin.id.slice(0, 8)})`
             : plugin.name,
       })),
-    ]
-  })
-  const queryNode = $derived(graph.nodes[nodeId])
+    ];
+  });
+  const queryNode = $derived(graph.nodes[nodeId]);
   const showWhenSection = $derived(
-    Boolean(queryNode && !queryNode.parentLoopId && graph.mode !== 'formula'),
-  )
+    Boolean(queryNode && !queryNode.parentLoopId && graph.mode !== "formula"),
+  );
   const incomingWhenWires = $derived.by(() => {
-    if (!showWhenSection) return []
+    if (!showWhenSection) return [];
     return incomingBoolEdges(graph, nodeId)
-      .filter((e) => e.toPortId === 'gate')
+      .filter((e) => e.toPortId === "gate")
       .map((edge) => ({
         edgeId: edge.id,
         fromNodeId: edge.fromNodeId,
-        label: edgeEndLabel(graph, values, graph.nodes[edge.fromNodeId], catalog),
-      }))
-  })
+        label: edgeEndLabel(
+          graph,
+          values,
+          graph.nodes[edge.fromNodeId],
+          catalog,
+        ),
+      }));
+  });
   const returnSchemaLines = $derived(
-    activeFn && activeFn.returns.type === 'record'
+    activeFn && activeFn.returns.type === "record"
       ? prettySchemaLines(activeFn.returns, activeFn.fields)
       : [],
-  )
+  );
 
   function selectQueryPlugin(installationId: string): void {
-    const plugin = queryPlugins.find((p) => p.id === installationId)
-    // Auto-select only when the plugin exposes a single query; otherwise keep
-    // functionName empty so authors can choose among all queries before locking in.
+    const plugin = queryPlugins.find((p) => p.id === installationId);
     const fn =
-      plugin && plugin.queries.length === 1 ? plugin.queries[0] : undefined
+      plugin && plugin.queries.length === 1 ? plugin.queries[0] : undefined;
     onchange({
-      kind: 'plugin_query',
+      kind: "plugin_query",
       pluginInstallationId: installationId,
-      functionName: fn?.name ?? '',
-      args: (fn?.params ?? []).map(() => ({ kind: 'empty' as const })),
+      functionName: fn?.name ?? "",
+      args: (fn?.params ?? []).map(() => ({ kind: "empty" as const })),
       field: undefined,
-    })
+    });
   }
 
   function selectQueryFunction(installationId: string, fnName: string): void {
-    const plugin = queryPlugins.find((p) => p.id === installationId)
-    const fn = plugin?.queries.find((f) => f.name === fnName)
+    const plugin = queryPlugins.find((p) => p.id === installationId);
+    const fn = plugin?.queries.find((f) => f.name === fnName);
     onchange({
-      kind: 'plugin_query',
+      kind: "plugin_query",
       pluginInstallationId: installationId,
       functionName: fnName,
-      args: (fn?.params ?? []).map(() => ({ kind: 'empty' as const })),
+      args: (fn?.params ?? []).map(() => ({ kind: "empty" as const })),
       field: undefined,
-    })
+    });
   }
 </script>
 
@@ -154,7 +161,8 @@
       </ul>
     {:else}
       <p class="muted small" style="margin: 0;">
-        Wire a scheduled Trigger or upstream step into <strong>When</strong>, and connect <strong>Then</strong> to downstream steps.
+        Wire a scheduled Trigger or upstream step into <strong>When</strong>,
+        and connect <strong>Then</strong> to downstream steps.
       </p>
     {/if}
   </div>
@@ -205,7 +213,7 @@
         value={config.functionName}
         options={[
           ...(activePlugin.queries.length > 1
-            ? [{ value: '', label: 'Choose a query' }]
+            ? [{ value: "", label: "Choose a query" }]
             : []),
           ...activePlugin.queries.map((fn) => ({
             value: fn.name,
@@ -236,11 +244,15 @@
       portLabel={param.name}
       wired={wiredArg}
       expectedType={param.type}
-      incompatible={Boolean(wiredArg && !isTypeCompatible(wiredArg.type, param.type))}
+      incompatible={Boolean(
+        wiredArg && !isTypeCompatible(wiredArg.type, param.type),
+      )}
       {disabled}
       {onselectnode}
       {ondisconnect}
-      onconnect={onrequestvalue ? (anchor) => onrequestvalue(`arg:${paramIdx}`, anchor) : undefined}
+      onconnect={onrequestvalue
+        ? (anchor) => onrequestvalue(`arg:${paramIdx}`, anchor)
+        : undefined}
     />
   {/each}
 
@@ -249,7 +261,8 @@
       <span class="flow-field-label">Result output</span>
       <SchemaBlock lines={returnSchemaLines} ariaLabel="Query result schema" />
       <p class="muted small" style="margin: 0;">
-        Wire this output into an <strong>Unpack Fields</strong> block to access individual fields.
+        Wire this output into an <strong>Unpack Fields</strong> block to access individual
+        fields.
       </p>
     </div>
   {/if}

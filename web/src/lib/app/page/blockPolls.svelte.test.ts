@@ -123,8 +123,6 @@ describe('blockPolls CRDT mutations (DR-0099)', () => {
     authState.session = { user_id: ALICE, username: 'alice' }
     referencesState.referenceValues = {}
   })
-
-  // FR-POLL-003, FR-POLL-005
   it('switches single-choice votes atomically and unvotes when clicking the chosen option', async () => {
     const { replica, pollId, optionIds } = seedPollPage()
     const [opt1, opt2] = optionIds
@@ -140,8 +138,6 @@ describe('blockPolls CRDT mutations (DR-0099)', () => {
       { id: opt1, label: 'Ramen', voters: [ALICE] },
       { id: opt2, label: 'Tacos', voters: [] },
     ])
-
-    // Switching option clears the previous vote and sets the new one in a single update.
     replica.sent.length = 0
     expect(await togglePollVote(pollId, opt2)).toBe(true)
     expect(replica.sent).toHaveLength(1)
@@ -149,16 +145,12 @@ describe('blockPolls CRDT mutations (DR-0099)', () => {
       { id: opt1, label: 'Ramen', voters: [] },
       { id: opt2, label: 'Tacos', voters: [ALICE] },
     ])
-
-    // Clicking the already-chosen option withdraws the vote.
     expect(await togglePollVote(pollId, opt2)).toBe(true)
     expect(blockPollOptions(pollId)).toEqual([
       { id: opt1, label: 'Ramen', voters: [] },
       { id: opt2, label: 'Tacos', voters: [] },
     ])
   })
-
-  // FR-POLL-004, FR-POLL-005
   it('toggles multi-choice votes independently without clearing other options', async () => {
     const { pollId, optionIds } = seedPollPage({
       question: 'Best days?',
@@ -180,22 +172,16 @@ describe('blockPolls CRDT mutations (DR-0099)', () => {
       { id: opt2, label: 'Tacos', voters: [ALICE] },
     ])
   })
-
-  // FR-POLL-005, FR-POLL-009
   it('merges concurrent votes by distinct members and concurrent option renames cleanly', async () => {
     const { replica: first, pollId, optionIds } = seedPollPage()
     const [opt1] = optionIds
     if (!opt1) throw new Error('missing option id')
 
     const second = cloneReplica(first)
-
-    // Alice votes and renames on replica 1.
     openReplica(first)
     authState.session = { user_id: ALICE, username: 'alice' }
     expect(await togglePollVote(pollId, opt1)).toBe(true)
     expect(await renamePollOption(pollId, opt1, 'Spicy Ramen')).toBe(true)
-
-    // Concurrently, Bob votes on the same option on replica 2.
     openReplica(second)
     authState.session = { user_id: BOB, username: 'bob' }
     expect(await togglePollVote(pollId, opt1)).toBe(true)
@@ -216,8 +202,6 @@ describe('blockPolls CRDT mutations (DR-0099)', () => {
       voters: [ALICE, BOB],
     })
   })
-
-  // FR-POLL-008, FR-POLL-009, FR-POLL-010
   it('adds, renames (preserving votes), and removes poll options with undo/redo', async () => {
     const { pollId, optionIds } = seedPollPage()
     const [opt1, opt2] = optionIds
@@ -245,8 +229,6 @@ describe('blockPolls CRDT mutations (DR-0099)', () => {
 
     expect(await removePollOption(pollId, opt3)).toBe(true)
     expect(blockPollOptions(pollId).map((o) => o.id)).toEqual([opt1, opt2])
-
-    // Undo restores the removed option along with its label and voters.
     await stepPageHistory('undo')
     expect(blockPollOptions(pollId)[2]).toEqual({
       id: opt3,
@@ -254,9 +236,6 @@ describe('blockPolls CRDT mutations (DR-0099)', () => {
       voters: [ALICE],
     })
   })
-
-  // FR-POLL-008, FR-COLLAB-038: adding an option whose field exceeds CRDT limits
-  // fails atomically with zero updates and zero orphan child blocks.
   it('leaves no orphan poll_option child block when addPollOption exceeds field limits', async () => {
     const { replica, pollId, optionIds } = seedPollPage()
     replica.sent.length = 0
@@ -267,8 +246,6 @@ describe('blockPolls CRDT mutations (DR-0099)', () => {
       optionIds,
     )
   })
-
-  // FR-POLL-011, FR-POLL-012, FR-POLL-013
   it('updates poll config and locks voting when closed or past deadline', async () => {
     const { replica, pollId, optionIds } = seedPollPage()
     const [opt1] = optionIds
@@ -286,12 +263,8 @@ describe('blockPolls CRDT mutations (DR-0099)', () => {
       multiple: true,
       closed: true,
     })
-
-    // Manually closed poll rejects votes.
     expect(await togglePollVote(pollId, opt1)).toBe(false)
     expect(blockPollOptions(pollId)[0]?.voters).toEqual([])
-
-    // Reopening with a past deadline still locks voting.
     expect(
       await updatePollConfig(pollId, {
         question: 'Team outing?',
@@ -300,8 +273,6 @@ describe('blockPolls CRDT mutations (DR-0099)', () => {
       }),
     ).toBe(true)
     expect(await togglePollVote(pollId, opt1)).toBe(false)
-
-    // Extending deadline to the future unlocks voting.
     expect(
       await updatePollConfig(pollId, {
         question: 'Team outing?',
@@ -312,8 +283,6 @@ describe('blockPolls CRDT mutations (DR-0099)', () => {
     expect(await togglePollVote(pollId, opt1)).toBe(true)
     expect(blockPollOptions(pollId)[0]?.voters).toEqual([ALICE])
   })
-
-  // FR-POLL-016, FR-POLL-017, FR-POLL-018, FR-POLL-019
   it('enforces live linked deadlineRef voting locks, supports fail-open states, and round-trips unlink with undo/redo', async () => {
     const remoteDoc = newDocumentId()
     const { replica, pollId, optionIds } = seedPollPage()
@@ -321,8 +290,6 @@ describe('blockPolls CRDT mutations (DR-0099)', () => {
     if (!opt1) throw new Error('missing option id')
 
     const refKey = referenceValueKey(remoteDoc, null, 'due')
-
-    // Linking a remote property stores deadlineRef without static deadline.
     expect(
       await updatePollConfig(pollId, {
         question: 'Linked poll',
@@ -333,13 +300,9 @@ describe('blockPolls CRDT mutations (DR-0099)', () => {
       question: 'Linked poll',
       deadlineRef: { $ref: remoteDoc, property: 'due' },
     })
-
-    // Expired linked date locks voting.
     referencesState.referenceValues = { [refKey]: '2020-01-01' }
     expect(await togglePollVote(pollId, opt1)).toBe(false)
     expect(blockPollOptions(pollId)[0]?.voters).toEqual([])
-
-    // Redacted, offline, and missing linked values fail open for voting.
     referencesState.referenceValues = { [refKey]: REDACTED_REFERENCE }
     expect(await togglePollVote(pollId, opt1)).toBe(true)
     expect(blockPollOptions(pollId)[0]?.voters).toEqual([ALICE])
@@ -347,8 +310,6 @@ describe('blockPolls CRDT mutations (DR-0099)', () => {
     referencesState.referenceValues = { [refKey]: OFFLINE_REFERENCE }
     expect(await togglePollVote(pollId, opt1)).toBe(true)
     expect(blockPollOptions(pollId)[0]?.voters).toEqual([])
-
-    // Future linked date allows voting; unlinking snapshots static deadline and supports undo.
     referencesState.referenceValues = { [refKey]: '2099-06-15' }
     expect(await togglePollVote(pollId, opt1)).toBe(true)
     expect(blockPollOptions(pollId)[0]?.voters).toEqual([ALICE])
@@ -369,9 +330,6 @@ describe('blockPolls CRDT mutations (DR-0099)', () => {
       question: 'Linked poll',
       deadlineRef: { $ref: remoteDoc, property: 'due' },
     })
-
-    // Same-page property reference reads live page properties first, even if
-    // referencesState.referenceValues still holds a stale cached future date.
     replica.document.setProperty(
       'due',
       JSON.stringify({ type: 'date', value: '2020-01-01' }),
@@ -388,8 +346,6 @@ describe('blockPolls CRDT mutations (DR-0099)', () => {
     ).toBe(true)
     expect(await togglePollVote(pollId, opt1)).toBe(false)
   })
-
-  // FR-POLL-014
   it('refuses every poll mutation when the page is read-only or unsigned-in', async () => {
     const { pollId, optionIds } = seedPollPage()
     const [opt1] = optionIds
@@ -401,8 +357,6 @@ describe('blockPolls CRDT mutations (DR-0099)', () => {
     expect(await addPollOption(pollId, 'Extra')).toBeNull()
     expect(await renamePollOption(pollId, opt1, 'Nope')).toBe(false)
     expect(await removePollOption(pollId, opt1)).toBe(false)
-
-    // Also refuses voting when signed out even if pageCanWrite is true.
     accessState.pageCanWrite = true
     authState.session = null
     expect(await togglePollVote(pollId, opt1)).toBe(false)

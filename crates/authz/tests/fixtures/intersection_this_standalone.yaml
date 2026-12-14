@@ -1,7 +1,3 @@
-# Direct tuples that appear only inside an intersection must not grant on
-# their own. They did when the relation had a parent part inside the
-# intersection (`[user] and a from parent`), or an implied or parent path
-# outside it (`([user] and a) or c`). Found by TestOpenFGA_GeneratedNested.
 tests:
   - name: intersection_this_standalone
     stages:
@@ -27,7 +23,6 @@ tests:
           - user: user:carol
             relation: a
             object: folder:f1
-          # alice has only the direct tuples
           - user: user:alice
             relation: and_ttu
             object: document:d1
@@ -37,7 +32,6 @@ tests:
           - user: user:alice
             relation: and_or_ttu
             object: document:d1
-          # bob has the direct tuples and a on the document
           - user: user:bob
             relation: and_or_implied
             object: document:d1
@@ -47,7 +41,6 @@ tests:
           - user: user:bob
             relation: a
             object: document:d1
-          # carol has the direct tuple and a on the parent folder
           - user: user:carol
             relation: and_ttu
             object: document:d1

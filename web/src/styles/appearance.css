@@ -1,5 +1,3 @@
-/* Settings → Appearance, Theme Gallery, Theme Studio, and Theme Store (DR-0105) */
-
 .appearance-stack {
   display: flex;
   flex-direction: column;
@@ -35,8 +33,6 @@
   border-color: var(--accent);
 }
 
-/* Gallery & Store card grid */
-
 .theme-gallery-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
@@ -54,7 +50,9 @@
   border-radius: var(--radius-card);
   box-shadow: var(--card-shadow);
   overflow: hidden;
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease;
 }
 
 .theme-card::before {
@@ -70,7 +68,9 @@
 
 .theme-card.active {
   border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent), var(--card-shadow);
+  box-shadow:
+    0 0 0 1px var(--accent),
+    var(--card-shadow);
 }
 
 .theme-store-version-select {
@@ -117,8 +117,6 @@
   margin-top: auto;
   padding-top: 8px;
 }
-
-/* Miniature pure-CSS planrs workspace preview */
 
 .theme-preview-frame {
   width: 100%;
@@ -283,8 +281,6 @@
   background: var(--pv-accent);
 }
 
-/* Declarative Theme Options */
-
 .theme-options-form {
   display: flex;
   flex-direction: column;
@@ -343,7 +339,9 @@
   color: var(--text);
   font-size: 0.82rem;
   cursor: pointer;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
 }
 
 .theme-swatch-pill:hover:not(:disabled):not(.selected) {
@@ -518,8 +516,6 @@
   border-top: 1px solid var(--border);
 }
 
-/* Cross-browser accessible pill switch matching PluginDetailView (`switch` guide) */
-
 .theme-switch-label {
   display: inline-flex;
   align-items: center;
@@ -575,11 +571,10 @@
 }
 
 .theme-switch-input:focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--accent));
+  outline: var(--focus-ring-width, 2px) solid
+    var(--focus-ring-color, var(--accent));
   outline-offset: 2px;
 }
-
-/* Theme Studio */
 
 .appearance-empty-studio {
   display: flex;
@@ -691,8 +686,6 @@
   border-top: 1px solid var(--border);
   flex-wrap: wrap;
 }
-
-/* Store, Detail, Install & Sources */
 
 .theme-hero {
   display: flex;

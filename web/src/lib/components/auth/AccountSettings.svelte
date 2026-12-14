@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { tick } from 'svelte'
-  import Chip from '@/lib/components/common/Chip.svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
+  import { tick } from "svelte";
+  import Chip from "@/lib/components/common/Chip.svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
   import {
     groupLabel,
     isAdminGroup,
@@ -9,158 +9,153 @@
     sortGroups,
     validUsername,
     type AccountControls,
-  } from '@/lib/models/workspace/users'
-  import { focusFirstInvalidField } from './authForm'
+  } from "@/lib/models/workspace/users";
+  import { focusFirstInvalidField } from "./authForm";
 
   interface Props extends AccountControls {
-    username: string
+    username: string;
   }
 
-  type Panel = 'username' | 'password'
+  type Panel = "username" | "password";
 
   let { username, groups, online, onSaveUsername, onSavePassword }: Props =
-    $props()
+    $props();
 
-  const uid = $props.id()
-  const MIN_PASSWORD_LENGTH = 8
+  const uid = $props.id();
+  const MIN_PASSWORD_LENGTH = 8;
   const accountGroups = $derived.by(() => {
-    const ordered = sortGroups(groups)
-    return ordered.length > 0 ? ordered : [MEMBER_GROUP]
-  })
+    const ordered = sortGroups(groups);
+    return ordered.length > 0 ? ordered : [MEMBER_GROUP];
+  });
 
-  let openPanel = $state<Panel | null>(null)
-  let saving = $state(false)
-  // The confirmation stays in its row until the next change starts, so the
-  // live region it sits in is updated rather than inserted.
-  let confirmed = $state<Panel | null>(null)
-  let formError = $state('')
+  let openPanel = $state<Panel | null>(null);
+  let saving = $state(false);
+  let confirmed = $state<Panel | null>(null);
+  let formError = $state("");
 
-  let usernameDraft = $state('')
-  let usernameError = $state('')
-  let password = $state('')
-  let passwordConfirm = $state('')
-  let passwordError = $state('')
-  let passwordConfirmError = $state('')
-  let passwordVisible = $state(false)
+  let usernameDraft = $state("");
+  let usernameError = $state("");
+  let password = $state("");
+  let passwordConfirm = $state("");
+  let passwordError = $state("");
+  let passwordConfirmError = $state("");
+  let passwordVisible = $state(false);
 
-  let usernameTrigger = $state<HTMLButtonElement>()
-  let passwordTrigger = $state<HTMLButtonElement>()
-  let usernameInput = $state<HTMLInputElement>()
-  let passwordInput = $state<HTMLInputElement>()
+  let usernameTrigger = $state<HTMLButtonElement>();
+  let passwordTrigger = $state<HTMLButtonElement>();
+  let usernameInput = $state<HTMLInputElement>();
+  let passwordInput = $state<HTMLInputElement>();
 
   function resetDrafts(): void {
-    formError = ''
-    usernameDraft = username
-    usernameError = ''
-    password = ''
-    passwordConfirm = ''
-    passwordError = ''
-    passwordConfirmError = ''
-    passwordVisible = false
+    formError = "";
+    usernameDraft = username;
+    usernameError = "";
+    password = "";
+    passwordConfirm = "";
+    passwordError = "";
+    passwordConfirmError = "";
+    passwordVisible = false;
   }
 
   async function open(panel: Panel): Promise<void> {
-    if (saving) return
-    resetDrafts()
-    confirmed = null
-    openPanel = panel
-    await tick()
-    if (panel === 'username') {
-      usernameInput?.focus()
-      usernameInput?.select()
+    if (saving) return;
+    resetDrafts();
+    confirmed = null;
+    openPanel = panel;
+    await tick();
+    if (panel === "username") {
+      usernameInput?.focus();
+      usernameInput?.select();
     } else {
-      passwordInput?.focus()
+      passwordInput?.focus();
     }
   }
 
   async function close(): Promise<void> {
-    if (saving) return
-    const panel = openPanel
-    // Only take focus back when closing would otherwise drop it: the user may
-    // have moved on to something else while a save was pending.
-    const active = document.activeElement
+    if (saving) return;
+    const panel = openPanel;
+    const active = document.activeElement;
     const focusWouldBeLost =
       active === null ||
       active === document.body ||
-      active.closest('.account-form') !== null
-    openPanel = null
-    resetDrafts()
-    await tick()
-    if (!focusWouldBeLost) return
-    if (panel === 'username') usernameTrigger?.focus()
-    else if (panel === 'password') passwordTrigger?.focus()
+      active.closest(".account-form") !== null;
+    openPanel = null;
+    resetDrafts();
+    await tick();
+    if (!focusWouldBeLost) return;
+    if (panel === "username") usernameTrigger?.focus();
+    else if (panel === "password") passwordTrigger?.focus();
   }
 
   function toggle(panel: Panel): void {
-    void (openPanel === panel ? close() : open(panel))
+    void (openPanel === panel ? close() : open(panel));
   }
 
-  /** Escape anywhere inside a change form cancels it (FR-PROFILE-013). */
   function escapeCancels(form: HTMLFormElement): { destroy: () => void } {
     const onKeydown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' || event.isComposing) return
-      event.preventDefault()
-      event.stopPropagation()
-      void close()
-    }
-    form.addEventListener('keydown', onKeydown)
-    return { destroy: () => form.removeEventListener('keydown', onKeydown) }
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void close();
+    };
+    form.addEventListener("keydown", onKeydown);
+    return { destroy: () => form.removeEventListener("keydown", onKeydown) };
   }
 
   async function save(
     panel: Panel,
     request: () => Promise<string | null>,
   ): Promise<void> {
-    saving = true
-    formError = ''
-    let reason: string | null
+    saving = true;
+    formError = "";
+    let reason: string | null;
     try {
-      reason = await request()
+      reason = await request();
     } catch {
-      reason = 'Something went wrong. Try again.'
+      reason = "Something went wrong. Try again.";
     }
-    saving = false
+    saving = false;
     if (reason !== null) {
-      formError = reason
-      return
+      formError = reason;
+      return;
     }
-    await close()
-    confirmed = panel
+    await close();
+    confirmed = panel;
   }
 
   async function submitUsername(form: HTMLFormElement): Promise<void> {
-    if (saving) return
-    const next = usernameDraft.trim()
+    if (saving) return;
+    const next = usernameDraft.trim();
     usernameError =
-      next === ''
-        ? 'Enter a username.'
+      next === ""
+        ? "Enter a username."
         : validUsername(next)
-          ? ''
-          : 'Use only letters, numbers, hyphens, and underscores.'
-    if (usernameError !== '') {
-      await focusFirstInvalidField(form)
-      return
+          ? ""
+          : "Use only letters, numbers, hyphens, and underscores.";
+    if (usernameError !== "") {
+      await focusFirstInvalidField(form);
+      return;
     }
     if (next === username) {
-      await close()
-      return
+      await close();
+      return;
     }
-    await save('username', () => onSaveUsername(next))
+    await save("username", () => onSaveUsername(next));
   }
 
   async function submitPassword(form: HTMLFormElement): Promise<void> {
-    if (saving) return
+    if (saving) return;
     passwordError =
       password.length < MIN_PASSWORD_LENGTH
         ? `Use at least ${MIN_PASSWORD_LENGTH} characters.`
-        : ''
+        : "";
     passwordConfirmError =
-      password !== passwordConfirm ? 'Passwords do not match.' : ''
-    if (passwordError !== '' || passwordConfirmError !== '') {
-      await focusFirstInvalidField(form)
-      return
+      password !== passwordConfirm ? "Passwords do not match." : "";
+    if (passwordError !== "" || passwordConfirmError !== "") {
+      await focusFirstInvalidField(form);
+      return;
     }
-    await save('password', () => onSavePassword(password))
+    await save("password", () => onSavePassword(password));
   }
 </script>
 
@@ -171,7 +166,7 @@
   </header>
 
   <div class="account-card">
-    <div class="account-row" class:open={openPanel === 'username'}>
+    <div class="account-row" class:open={openPanel === "username"}>
       <div class="account-row-main">
         <span class="account-row-icon" aria-hidden="true">
           <Icon name="user" size={16} />
@@ -181,7 +176,7 @@
           <span class="account-row-value">{username}</span>
         </div>
         <span class="account-row-status" role="status">
-          {#if confirmed === 'username'}
+          {#if confirmed === "username"}
             <Icon name="check" size={13} />
             Username updated.
           {/if}
@@ -191,18 +186,18 @@
           type="button"
           class="secondary small"
           aria-label="Change username"
-          aria-expanded={openPanel === 'username'}
-          aria-controls={openPanel === 'username'
+          aria-expanded={openPanel === "username"}
+          aria-controls={openPanel === "username"
             ? `${uid}-username-form`
             : undefined}
           aria-describedby={online ? undefined : `${uid}-offline`}
           disabled={!online}
-          onclick={() => toggle('username')}
+          onclick={() => toggle("username")}
         >
           Change
         </button>
       </div>
-      {#if openPanel === 'username'}
+      {#if openPanel === "username"}
         <form
           id={`${uid}-username-form`}
           class="account-form"
@@ -210,8 +205,8 @@
           novalidate
           use:escapeCancels
           onsubmit={(event) => {
-            event.preventDefault()
-            void submitUsername(event.currentTarget)
+            event.preventDefault();
+            void submitUsername(event.currentTarget);
           }}
         >
           <div class="account-field">
@@ -231,12 +226,12 @@
               spellcheck="false"
               enterkeyhint="done"
               readonly={saving}
-              class:invalid={usernameError !== ''}
-              aria-invalid={usernameError !== ''}
+              class:invalid={usernameError !== ""}
+              aria-invalid={usernameError !== ""}
               aria-describedby={usernameError
                 ? `${uid}-username-hint ${uid}-username-error`
                 : `${uid}-username-hint`}
-              oninput={() => (usernameError = '')}
+              oninput={() => (usernameError = "")}
             />
             <p class="field-error" id={`${uid}-username-error`}>
               {usernameError}
@@ -247,7 +242,7 @@
           {/if}
           <div class="account-actions">
             <button type="submit" class="small" disabled={saving}>
-              {saving ? 'Saving…' : 'Save username'}
+              {saving ? "Saving…" : "Save username"}
             </button>
             <button
               type="button"
@@ -262,7 +257,7 @@
       {/if}
     </div>
 
-    <div class="account-row" class:open={openPanel === 'password'}>
+    <div class="account-row" class:open={openPanel === "password"}>
       <div class="account-row-main">
         <span class="account-row-icon" aria-hidden="true">
           <Icon name="lock" size={16} />
@@ -274,7 +269,7 @@
           </span>
         </div>
         <span class="account-row-status" role="status">
-          {#if confirmed === 'password'}
+          {#if confirmed === "password"}
             <Icon name="check" size={13} />
             Password updated.
           {/if}
@@ -284,18 +279,18 @@
           type="button"
           class="secondary small"
           aria-label="Change password"
-          aria-expanded={openPanel === 'password'}
-          aria-controls={openPanel === 'password'
+          aria-expanded={openPanel === "password"}
+          aria-controls={openPanel === "password"
             ? `${uid}-password-form`
             : undefined}
           aria-describedby={online ? undefined : `${uid}-offline`}
           disabled={!online}
-          onclick={() => toggle('password')}
+          onclick={() => toggle("password")}
         >
           Change
         </button>
       </div>
-      {#if openPanel === 'password'}
+      {#if openPanel === "password"}
         <form
           id={`${uid}-password-form`}
           class="account-form"
@@ -303,12 +298,11 @@
           novalidate
           use:escapeCancels
           onsubmit={(event) => {
-            event.preventDefault()
-            void submitPassword(event.currentTarget)
+            event.preventDefault();
+            void submitPassword(event.currentTarget);
           }}
         >
-          <!-- Lets a password manager file the new password under this account. -->
-          <input
+                    <input
             class="account-autofill-anchor"
             type="text"
             name="username"
@@ -329,22 +323,22 @@
                 bind:value={password}
                 id={`${uid}-password`}
                 name="new-password"
-                type={passwordVisible ? 'text' : 'password'}
+                type={passwordVisible ? "text" : "password"}
                 autocomplete="new-password"
                 autocapitalize="none"
                 autocorrect="off"
                 spellcheck="false"
                 enterkeyhint="next"
                 readonly={saving}
-                class:invalid={passwordError !== ''}
-                aria-invalid={passwordError !== ''}
+                class:invalid={passwordError !== ""}
+                aria-invalid={passwordError !== ""}
                 aria-describedby={passwordError
                   ? `${uid}-password-hint ${uid}-password-error`
                   : `${uid}-password-hint`}
                 oninput={(event) => {
-                  passwordError = ''
+                  passwordError = "";
                   if (event.currentTarget.value === passwordConfirm) {
-                    passwordConfirmError = ''
+                    passwordConfirmError = "";
                   }
                 }}
               />
@@ -356,7 +350,7 @@
                 disabled={saving}
                 onclick={() => (passwordVisible = !passwordVisible)}
               >
-                <Icon name={passwordVisible ? 'eye-off' : 'eye'} size={16} />
+                <Icon name={passwordVisible ? "eye-off" : "eye"} size={16} />
               </button>
             </div>
             <progress
@@ -376,19 +370,19 @@
               bind:value={passwordConfirm}
               id={`${uid}-password-confirm`}
               name="confirm-password"
-              type={passwordVisible ? 'text' : 'password'}
+              type={passwordVisible ? "text" : "password"}
               autocomplete="new-password"
               autocapitalize="none"
               autocorrect="off"
               spellcheck="false"
               enterkeyhint="done"
               readonly={saving}
-              class:invalid={passwordConfirmError !== ''}
-              aria-invalid={passwordConfirmError !== ''}
+              class:invalid={passwordConfirmError !== ""}
+              aria-invalid={passwordConfirmError !== ""}
               aria-describedby={passwordConfirmError
                 ? `${uid}-password-confirm-error`
                 : undefined}
-              oninput={() => (passwordConfirmError = '')}
+              oninput={() => (passwordConfirmError = "")}
             />
             <p class="field-error" id={`${uid}-password-confirm-error`}>
               {passwordConfirmError}
@@ -399,7 +393,7 @@
           {/if}
           <div class="account-actions">
             <button type="submit" class="small" disabled={saving}>
-              {saving ? 'Updating…' : 'Update password'}
+              {saving ? "Updating…" : "Update password"}
             </button>
             <button
               type="button"
@@ -428,10 +422,10 @@
         <div class="account-group-chips">
           {#each accountGroups as group (group)}
             <Chip
-              tone={isAdminGroup(group) ? 'accent' : 'neutral'}
+              tone={isAdminGroup(group) ? "accent" : "neutral"}
               size="sm"
               uppercase
-              class={isAdminGroup(group) ? 'group-badge admin' : 'group-badge'}
+              class={isAdminGroup(group) ? "group-badge admin" : "group-badge"}
             >
               {groupLabel(group)}
             </Chip>
@@ -545,8 +539,6 @@
     font-weight: 500;
   }
 
-  /* An empty status stays in the accessibility tree so its text is announced
-     when it arrives; this only cancels the flex gap it would add. */
   .account-row-status:empty {
     margin-inline-start: -12px;
   }
@@ -560,7 +552,7 @@
     flex-direction: column;
     gap: 10px;
     max-width: 460px;
-    /* Lines the fields up with the row text, past the icon column. */
+
     padding: 2px 16px 16px 60px;
     animation: account-form-in 160ms ease-out;
   }
@@ -634,7 +626,7 @@
   }
 
   .account-reveal:hover,
-  .account-reveal[aria-pressed='true'] {
+  .account-reveal[aria-pressed="true"] {
     background: var(--hover);
     color: var(--text);
   }
@@ -693,8 +685,6 @@
       white-space: normal;
     }
 
-    /* The confirmation takes its own line under the text instead of
-       squeezing it against the button. */
     .account-row-main {
       flex-wrap: wrap;
       row-gap: 0;
@@ -715,7 +705,6 @@
     }
   }
 
-  /* iOS zooms the page when a focused field's text is under 16px. */
   @media (pointer: coarse) {
     .account-field input {
       height: 44px;

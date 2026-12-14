@@ -1,7 +1,3 @@
-//! Index fetching, per-plugin developer signature verification, store and
-//! update detection, downloads, inspection, install, edit, and in-place
-//! upgrade operations (DR-0072, DR-0084).
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,12 +31,7 @@ use crate::ports::{
         StoredLogLine,
     },
 };
-
-/// How long one download may take.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Validates and trims an installation's editable human-readable display name
-/// (`FR-PLUGIN-101`, `FR-PLUGIN-102`, `DR-0095`).
 fn validate_display_name(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -56,9 +47,6 @@ fn validate_display_name(raw: &str) -> Result<String, String> {
     }
     Ok(trimmed.to_owned())
 }
-
-/// A plugin file downloaded and cryptographically verified against its
-/// developer's ed25519 key and index entry, or why it was refused.
 enum Download {
     File {
         bytes: Vec<u8>,
@@ -73,9 +61,6 @@ enum Download {
 }
 
 impl Plugins {
-    // Indexes (FR-PLUGIN-002–005).
-
-    /// The indexes added.
     pub async fn indexes(&self) -> Result<Vec<IndexView>, PluginError> {
         Ok(self
             .repository
@@ -85,10 +70,6 @@ impl Plugins {
             .map(IndexView::from)
             .collect())
     }
-
-    /// Adds an index by URL alone (`FR-PLUGIN-002`); fetches and validates its
-    /// format-v2 JSON, reading a `file:` index only when allowed
-    /// (`FR-PLUGIN-003`).
     pub async fn add_index(
         &self,
         request: AddIndexRequest,
@@ -118,9 +99,6 @@ impl Plugins {
             Err(error) => Err(error.into()),
         }
     }
-
-    /// Removes an index, keeping the installations made from it
-    /// (`FR-PLUGIN-005`).
     pub async fn remove_index(&self, id: Uuid) -> Result<(), PluginError> {
         if self.repository.delete_index(id).await? {
             Ok(())
@@ -128,10 +106,6 @@ impl Plugins {
             Err(PluginError::NotFound)
         }
     }
-
-    /// Every index fetched again: its plugins (with bundled icons, developer
-    /// keys, capabilities, versions, and installed aliases), plus available
-    /// updates for every installed plugin (`FR-PLUGIN-004`, `FR-PLUGIN-082`).
     pub async fn store(&self) -> Result<StoreView, PluginError> {
         let records = self.repository.list_indexes().await?;
         let installations = self.repository.list_installations().await?;
@@ -215,8 +189,6 @@ impl Plugins {
         let updates = detect_updates(&installations, &indexes);
         Ok(StoreView { indexes, updates })
     }
-
-    /// The format-v2 index at `url`, or the problem (`FR-PLUGIN-002`).
     async fn fetch_index(&self, url: &str) -> Result<Index, Problem> {
         let parsed =
             Url::parse(url).map_err(|_| Problem::new("url", "The index's URL is not a URL."))?;
@@ -226,10 +198,6 @@ impl Plugins {
             .map_err(|why| Problem::new("url", format!("The index cannot be read: {why}.")))?;
         Index::from_json(&bytes).map_err(|error| Problem::new("url", error.to_string()))
     }
-
-    /// The bytes at `url`, at most `max`: over `https` through the
-    /// transport, to public addresses only; from a `file:` URL only when
-    /// allowed (`FR-PLUGIN-003`).
     async fn fetch(&self, url: &Url, max: usize) -> Result<Vec<u8>, String> {
         let bytes = match url.scheme() {
             "https" => {
@@ -280,11 +248,6 @@ impl Plugins {
         }
         Ok(bytes)
     }
-
-    /// Downloads a plugin version, verifies its SHA-256, byte size,
-    /// per-plugin developer ed25519 signature, manifest identity & developer
-    /// key match, and optional pinned / expected developer key
-    /// (`FR-PLUGIN-011`, `FR-PLUGIN-080`, `FR-PLUGIN-083`).
     async fn download(
         &self,
         index_id: Uuid,
@@ -416,13 +379,6 @@ impl Plugins {
             public_key: developer_key,
         })
     }
-
-    // Installing (FR-PLUGIN-010–018, FR-PLUGIN-080).
-
-    /// Downloads a plugin version, verifies its developer signature, and shows
-    /// its manifest, capabilities, developer key fingerprint, and typed
-    /// functions, or every problem that stops it from being installed
-    /// (`FR-PLUGIN-010`–`013`, `FR-PLUGIN-080`). Keeps the file when valid.
     pub async fn inspect(&self, request: InspectRequest) -> Result<InspectView, PluginError> {
         match self
             .download(
@@ -489,10 +445,6 @@ impl Plugins {
             }
         }
     }
-
-    /// Inspects a candidate update for an existing installation: verifies its
-    /// developer signature against the installation's pinned key and computes
-    /// the API & manifest breaking-change report (`FR-PLUGIN-083`).
     pub async fn inspect_update(
         &self,
         id: Uuid,
@@ -589,13 +541,6 @@ impl Plugins {
             }
         }
     }
-
-    /// Installs a plugin version with an immutable UUID and an editable
-    /// display name (`FR-PLUGIN-101`, `DR-0095`), verifies and pins its
-    /// developer key (`FR-PLUGIN-080`), saves settings, secrets (encrypted,
-    /// `FR-PLUGIN-032`), grants, and limits (capped, `FR-PLUGIN-016`), and
-    /// loads it when enabled. One that fails to load is kept, off, with why
-    /// (`FR-PLUGIN-021`).
     pub async fn install(
         &self,
         request: InstallRequest,
@@ -643,7 +588,6 @@ impl Plugins {
         let name = if let Some(valid) = explicit_name {
             valid
         } else if request.name.is_some() {
-            // Already recorded an invalid-name problem above.
             String::new()
         } else {
             let default_name = manifest.plugin.name.trim();
@@ -752,10 +696,6 @@ impl Plugins {
         self.notify_background();
         self.installation(id).await
     }
-
-    /// Upgrades an existing installation in place after verifying the
-    /// candidate artifact against its pinned developer key and checking for
-    /// breaking API/manifest changes (`FR-PLUGIN-083`, `FR-PLUGIN-084`).
     pub async fn upgrade(
         &self,
         id: Uuid,
@@ -824,8 +764,6 @@ impl Plugins {
         }
 
         let manifest = inspected.manifest;
-        // Carry over existing settings that still belong to the updated manifest
-        // unless the caller sent a replacement map.
         let mut next_settings = if let Some(settings) = request.settings {
             without_nulls(settings)
         } else {
@@ -840,12 +778,10 @@ impl Plugins {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect()
         };
-        // Strip keys removed by the new manifest so check_settings only checks valid ones.
         next_settings.retain(|key, _| manifest.setting(key).is_some());
 
         let mut next_secret_keys = existing_secret_keys;
         let mut secret_changes: Vec<SecretChange> = Vec::new();
-        // Automatically clear secrets removed by the updated manifest.
         let removed_secrets: Vec<String> = next_secret_keys
             .iter()
             .filter(|key| {
@@ -965,10 +901,6 @@ impl Plugins {
         self.notify_background();
         self.installation(id).await
     }
-
-    /// Decrypts existing secrets for `id` (kept to keys still declared in
-    /// `manifest`) and applies `edits` so plugin settings validation sees the
-    /// candidate secret values (`FR-PLUGIN-035`).
     async fn candidate_secrets_for(
         &self,
         id: Uuid,
@@ -1012,9 +944,6 @@ impl Plugins {
         }
         Ok(plain)
     }
-
-    /// Runs the plugin's optional `planrs:plugin/validation` hook before saving
-    /// updated settings or secrets on an existing installation (`FR-PLUGIN-035`).
     async fn validate_existing_installation_settings(
         &self,
         current: &Installation,
@@ -1071,8 +1000,6 @@ impl Plugins {
         }
         Ok(())
     }
-
-    /// Encrypts each secret for the installation `id`.
     fn seal(
         &self,
         id: Uuid,
@@ -1108,8 +1035,6 @@ impl Plugins {
             )
             .collect()
     }
-
-    /// Every installation, for administrators.
     pub async fn installations(&self) -> Result<InstallationsView, PluginError> {
         let installations = self.repository.list_installations().await?;
         let mut states: std::collections::HashMap<Uuid, _> = self
@@ -1130,8 +1055,6 @@ impl Plugins {
                 .collect(),
         })
     }
-
-    /// One installation, for administrators.
     pub async fn installation(&self, id: Uuid) -> Result<InstallationView, PluginError> {
         let installation = self
             .repository
@@ -1141,12 +1064,6 @@ impl Plugins {
         let state = self.repository.get_background_state(id).await?;
         Ok(InstallationView::from_installation(installation, state))
     }
-
-    /// Changes an installation's display name, settings, secrets, grants,
-    /// limits, or state. Runtime configuration changes raise its revision and
-    /// reload (`FR-PLUGIN-018`, `FR-PLUGIN-022`); a pure display-name rename
-    /// persists immediately and refreshes the catalog without bumping its
-    /// revision or interrupting a running background activity (`FR-PLUGIN-102`).
     pub async fn update(
         &self,
         id: Uuid,
@@ -1300,10 +1217,6 @@ impl Plugins {
         self.notify_background();
         self.installation(id).await
     }
-
-    /// Resets any background crash-loop circuit breaker and requests a clean
-    /// restart of the installation's single persistent background activity
-    /// (`FR-PLUGIN-096`).
     pub async fn restart_background(&self, id: Uuid) -> Result<InstallationView, PluginError> {
         let installation = self
             .repository
@@ -1344,9 +1257,6 @@ impl Plugins {
         self.notify_background();
         self.installation(id).await
     }
-
-    /// Removes an installation with its settings, secrets, store, and log
-    /// (`FR-PLUGIN-017`), and the plugin file when nothing else uses it.
     pub async fn remove(&self, id: Uuid) -> Result<(), PluginError> {
         if !self.repository.delete_installation(id).await? {
             return Err(PluginError::NotFound);
@@ -1357,8 +1267,6 @@ impl Plugins {
         self.notify_background();
         Ok(())
     }
-
-    /// Empties an installation's store (`FR-PLUGIN-058`).
     pub async fn clear_storage(&self, id: Uuid) -> Result<(), PluginError> {
         let installation = self
             .repository
@@ -1374,8 +1282,6 @@ impl Plugins {
         .await;
         Ok(())
     }
-
-    /// A page of an installation's log, oldest first (`FR-PLUGIN-064`).
     pub async fn logs(
         &self,
         id: Uuid,
@@ -1393,18 +1299,12 @@ impl Plugins {
         Ok(self.repository.log_page(id, &query).await?)
     }
 }
-
-/// Checks every installation against every loaded store index for a strictly
-/// newer semantic version (`FR-PLUGIN-082`).
 fn detect_updates(
     installations: &[Installation],
     indexes: &[StoreIndexView],
 ) -> Vec<AvailableUpdateView> {
     let mut updates = Vec::new();
     for installation in installations {
-        // Prefer the index the installation came from when it still lists the
-        // plugin, otherwise search all successfully loaded indexes and pick the
-        // highest newer semantic version.
         let mut best: Option<(&StoreIndexView, &StorePluginView, &StoreVersionView)> = None;
         let matching_indexes = indexes
             .iter()
@@ -1462,9 +1362,6 @@ fn detect_updates(
     }
     updates
 }
-
-/// The SHA-256 of `bytes` with the bytes, hashed on a blocking thread (a
-/// plugin file is up to [`MAX_PLUGIN_BYTES`]); `None` when hashing stopped.
 async fn sha256_blocking(bytes: Vec<u8>) -> Option<(Vec<u8>, String)> {
     tokio::task::spawn_blocking(move || {
         let digest = sha256_hex(&bytes);
@@ -1473,21 +1370,12 @@ async fn sha256_blocking(bytes: Vec<u8>) -> Option<(Vec<u8>, String)> {
     .await
     .ok()
 }
-
-/// [`planrs_plugins::inspect`] on a blocking thread: reading a component's
-/// types takes a while. A panic while reading it is a problem like any
-/// other (`FR-PLUGIN-013`).
 async fn inspect_blocking(bytes: &[u8]) -> Result<Inspected, Vec<String>> {
     let bytes: Arc<[u8]> = Arc::from(bytes);
     tokio::task::spawn_blocking(move || planrs_plugins::inspect(&bytes))
         .await
         .unwrap_or_else(|_| Err(vec![STOPPED_WHILE_LOADING.to_owned()]))
 }
-
-/// Why a plugin file is not the one its index entry names, if it is not:
-/// another size, another plugin, version, host, or developer public key than
-/// the entry's (`FR-PLUGIN-011`, `FR-PLUGIN-013`, `FR-PLUGIN-080`). A manifest
-/// that cannot be read is left to inspecting, which says why.
 fn entry_problem(
     plugin_id: &str,
     version: &str,
@@ -1549,18 +1437,12 @@ fn entry_problem(
     }
     None
 }
-
-/// `settings` without the keys set to `null`.
 fn without_nulls(settings: Map<String, Value>) -> Map<String, Value> {
     settings
         .into_iter()
         .filter(|(_, value)| !value.is_null())
         .collect()
 }
-
-/// Maps plugin-reported validation problems (`FR-PLUGIN-035`) to API fields:
-/// known manifest keys map to `settings.<key>` / `secrets.<key>`, and unknown
-/// or empty keys map to `settings` so a plugin cannot spoof unrelated fields.
 fn map_validation_problems(manifest: &Manifest, problems: Vec<SettingProblem>) -> Vec<Problem> {
     problems
         .into_iter()
@@ -1573,9 +1455,6 @@ fn map_validation_problems(manifest: &Manifest, problems: Vec<SettingProblem>) -
         })
         .collect()
 }
-
-/// The problems of `settings` and the secrets set against the manifest,
-/// each under `settings.<key>` or `secrets.<key>` (`FR-PLUGIN-015`).
 fn setting_problems(
     manifest: &Manifest,
     settings: &Map<String, Value>,
@@ -1593,8 +1472,6 @@ fn setting_problems(
         })
         .collect()
 }
-
-/// The problems of `grants`, each under `grants[<n>]`.
 fn grant_problems(grants: &[Grant]) -> Vec<Problem> {
     grants
         .iter()

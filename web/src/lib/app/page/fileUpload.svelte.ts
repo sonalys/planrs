@@ -28,14 +28,12 @@ import {
   pageSectionsState,
 } from './pageSections.svelte'
 
-/** How long the browser may take to read an image file's natural dimensions. */
 const SIZE_READ_TIMEOUT = 10_000
 
 const DEFAULT_FILE_NAME = 'Untitled file'
 const DEFAULT_MEDIA_TYPE = 'application/octet-stream'
 
 class FileUploadState {
-  /** FR-FILE-004: how many files are uploading right now. */
   uploading = $state(0)
 }
 
@@ -78,10 +76,6 @@ function tooLarge(file: File): string {
   )
 }
 
-/**
- * FR-FILE-004: human-readable upload error for refusals, server errors, or
- * unreadable answers.
- */
 function uploadFailure(file: File, error: unknown): string {
   const failed = `Could not upload ${fileLabel(file)}`
   if (error instanceof NetworkError) {
@@ -115,7 +109,7 @@ function queueFailure(file: File, error: unknown): string {
 interface StoredFileBlob {
   blob: DocumentId
   name: string
-  /** Raw filename from the server or file picker (null when unnamed). */
+
   rawName: string | null
   mediaType: string
   size: number
@@ -123,11 +117,6 @@ interface StoredFileBlob {
   queued: boolean
 }
 
-/**
- * FR-FILE-002, FR-FILE-005, FR-REL-047: upload the file online (and populate
- * the SHA-256 local blob cache), or fall back to queueing a pending blob
- * document and local bytes when offline or unreachable via `WorkspaceClient`.
- */
 async function storeFile(
   file: File,
   page: DocumentId,
@@ -152,10 +141,6 @@ async function storeFile(
   }
 }
 
-/**
- * Probe natural width and height for `image/*` files only, revoking the
- * temporary object URL as soon as the dimensions are read or timed out.
- */
 function naturalImageSize(
   file: File,
 ): Promise<{ width: number; height: number } | null> {
@@ -196,7 +181,6 @@ async function uploadOneFile(
   file: File,
   page: DocumentId,
 ): Promise<UploadedFileEntry | string> {
-  // FR-FILE-003: never send or queue a file over the 50 MiB limit.
   if (file.size > FILE_SIZE_LIMIT) return tooLarge(file)
   fileUploadState.uploading += 1
   try {
@@ -206,7 +190,6 @@ async function uploadOneFile(
     ])
     if (typeof stored === 'string') return stored
     if (!stored.queued) {
-      // FR-FILE-018, FR-IMAGE-068: record the uploaded file in the local GraphQL catalog.
       void workspace.rememberUploadedBlob?.({
         id: stored.blob,
         name: stored.rawName,
@@ -241,7 +224,6 @@ async function uploadOneFile(
   }
 }
 
-/** Collect file-block blob ids currently present in the open page. */
 function pageFileBlobs(): Set<string> {
   const blobs = new Set<string>()
   const doc = pageDocumentState.collabDoc
@@ -295,10 +277,6 @@ async function placeFileBlocks(
       )
 }
 
-/**
- * FR-FILE-001–FR-FILE-005: upload or offline-queue arbitrary files and insert
- * their `file` blocks into the open page, preserving picker order.
- */
 export function uploadFileBlocks(
   sectionId: string,
   files: readonly File[],

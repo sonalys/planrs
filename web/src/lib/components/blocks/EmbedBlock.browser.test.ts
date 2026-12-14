@@ -5,13 +5,6 @@ import type { SectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 
-/*
- * Requirement: FR-EMBED-014.
- * Real Chromium verification of neutral open-link icon color inside
- * `.rich-text-content` for EmbedBlock (matching edit button color, not blue
- * `--accent`, zero hover underline) in light and dark themes.
- */
-
 function setColorSchemeMeta(content: 'light' | 'dark' | null): void {
   const existing = document.head.querySelector('meta[name="color-scheme"]')
   if (content === null) {
@@ -37,8 +30,6 @@ describe('EmbedBlock browser behavior (FR-EMBED-014)', () => {
     cleanup()
     setColorSchemeMeta(null)
   })
-
-  // FR-EMBED-014: neutral open-link icon color inside `.rich-text-content` in light & dark themes (not blue `--accent`, no hover underline).
   it('renders EmbedBlock open-link icon in neutral muted/text colors inside .rich-text-content without blue accent override or hover underline', async () => {
     const textId = '0190a000-0000-7000-8000-00000000b101' as SectionId
     const embedId = '0190a000-0000-7000-8000-00000000b103' as SectionId

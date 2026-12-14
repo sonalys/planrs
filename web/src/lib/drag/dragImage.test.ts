@@ -45,8 +45,6 @@ describe('setDragPreview', () => {
     document.body.classList.remove('touch-dragging')
     document.body.replaceChildren()
   })
-
-  // FR-DRAG-013
   it('renders the element as a floating preview and drops the native image', () => {
     const { dataTransfer, setDragImage } = transfer()
     const node = element()
@@ -87,7 +85,11 @@ describe('setDragPreview', () => {
     expect(setDragPreview(dragEvent(dataTransfer, 40, 30), node)).toBe(true)
 
     expect(frame()).not.toBeNull()
-    expect(setDragImage).toHaveBeenCalledWith(expect.any(HTMLImageElement), 0, 0)
+    expect(setDragImage).toHaveBeenCalledWith(
+      expect.any(HTMLImageElement),
+      0,
+      0,
+    )
   })
 
   it('falls back when the drag cannot replace the native image', () => {

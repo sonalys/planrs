@@ -1,5 +1,3 @@
-//! In-memory fake for [`AccessRepository`].
-
 use std::{
     collections::HashSet,
     sync::atomic::{AtomicUsize, Ordering},
@@ -14,23 +12,16 @@ use crate::ports::repository::{
 #[derive(Default)]
 pub struct InMemoryAccessRepository {
     pub(super) relations: RelationStore,
-    /// Calls of `list_subject_relations` / `list_subjects_relations`, each one
-    /// query in PostgreSQL.
     subject_reads: AtomicUsize,
 }
 
 impl InMemoryAccessRepository {
-    /// An access repository over the same tuples as `users`, so group admin
-    /// grants written through the user repository reach access checks, as they
-    /// do in PostgreSQL's one `access_relations` table.
     pub fn sharing(users: &InMemoryUserRepository) -> Self {
         Self {
             relations: users.relations.clone(),
             subject_reads: AtomicUsize::new(0),
         }
     }
-
-    /// How many times a subject's grants were read (`NFR-WS-005`).
     pub fn subject_reads(&self) -> usize {
         self.subject_reads.load(Ordering::Relaxed)
     }

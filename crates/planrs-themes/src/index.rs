@@ -1,6 +1,3 @@
-//! Format-v1 theme store indexes and per-theme developer ed25519 signatures
-//! (DR-0105, `FR-THEME-011`, `FR-THEME-012`, `FR-THEME-013`).
-
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
@@ -11,13 +8,8 @@ use url::Url;
 
 use crate::manifest::{ThemePreview, ThemePreviewSwatches, ThemeSchemes};
 use crate::tokens::{validate_icon_data_uri, validate_token_value};
-
-/// Format version of theme store indexes.
 pub const INDEX_VERSION: u32 = 1;
-/// Largest theme store index read (2 MiB).
 pub const MAX_INDEX_BYTES: usize = 2 * 1024 * 1024;
-
-/// A theme store index fetched by URL alone (`FR-THEME-011`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemeIndex {
     pub version: u32,
@@ -27,8 +19,6 @@ pub struct ThemeIndex {
     #[serde(default)]
     pub themes: Vec<IndexTheme>,
 }
-
-/// One theme entry in a store index.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexTheme {
     pub id: String,
@@ -41,39 +31,26 @@ pub struct IndexTheme {
     pub homepage: String,
     #[serde(default)]
     pub license: String,
-    /// Developer's base64 ed25519 verifying key (`FR-THEME-013`).
     pub public_key: String,
-    /// Optional bundled icon data URI (`<= 32 KiB`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
-    /// Supported color schemes.
     pub schemes: ThemeSchemes,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
-    /// Optional compact swatch preview for instant store cards.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<ThemePreview>,
     #[serde(default)]
     pub versions: Vec<IndexVersion>,
 }
-
-/// One signed release version of a theme.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexVersion {
     pub version: String,
-    /// Absolute `https://` URL or relative to the index URL.
     pub url: String,
-    /// Lower-case hex SHA-256 of the exact theme JSON file bytes.
     pub sha256: String,
-    /// Exact byte length of the theme JSON file.
     pub size: u64,
-    /// Schema identifier (e.g. `planrs:theme@1`).
     pub schema: String,
-    /// Base64 64-byte ed25519 signature over the exact theme JSON bytes.
     pub signature: String,
 }
-
-/// Why a theme store index or developer signature was rejected.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IndexError {
     #[error("The public key is not the base64 of an ed25519 public key.")]
@@ -97,8 +74,6 @@ pub enum IndexError {
 }
 
 impl ThemeIndex {
-    /// Parses and validates a format-v1 theme store index JSON
-    /// (`FR-THEME-011`, `FR-THEME-012`, `NFR-THEME-001`).
     pub fn from_json(bytes: &[u8]) -> Result<Self, IndexError> {
         if bytes.len() > MAX_INDEX_BYTES {
             return Err(IndexError::TooLarge);
@@ -164,16 +139,12 @@ impl ThemeIndex {
         }
         Ok(index)
     }
-
-    /// Serializes the index as pretty-printed JSON with a trailing newline.
     #[must_use]
     pub fn to_json(&self) -> Vec<u8> {
         let mut bytes = serde_json::to_vec_pretty(self).unwrap_or_default();
         bytes.push(b'\n');
         bytes
     }
-
-    /// Finds `(theme, version)` inside this index.
     #[must_use]
     pub fn version(&self, id: &str, version: &str) -> Option<(&IndexTheme, &IndexVersion)> {
         let theme = self.themes.iter().find(|entry| entry.id == id)?;
@@ -222,9 +193,6 @@ fn decode_signature(signature_text: &str) -> Result<Signature, IndexError> {
         .map(|bytes| Signature::from_bytes(&bytes))
         .ok_or(IndexError::Signature)
 }
-
-/// Verifies that `signature_text` matches `artifact_bytes` under `public_key`
-/// (`FR-THEME-013`, `FR-THEME-015`).
 pub fn verify_artifact(
     artifact_bytes: &[u8],
     signature_text: &str,
@@ -235,14 +203,10 @@ pub fn verify_artifact(
     key.verify_strict(artifact_bytes, &signature)
         .map_err(|_| IndexError::NotVerified)
 }
-
-/// Signs exact theme JSON `artifact_bytes` with `secret_key`.
 pub fn sign_artifact(artifact_bytes: &[u8], secret_key: &str) -> Result<String, IndexError> {
     let signature = signing_key(secret_key)?.sign(artifact_bytes);
     Ok(BASE64.encode(signature.to_bytes()))
 }
-
-/// Decodes a base64 ed25519 verifying key.
 pub fn verifying_key(text: &str) -> Result<VerifyingKey, IndexError> {
     BASE64
         .decode(text.trim())
@@ -251,9 +215,6 @@ pub fn verifying_key(text: &str) -> Result<VerifyingKey, IndexError> {
         .and_then(|bytes| VerifyingKey::from_bytes(&bytes).ok())
         .ok_or(IndexError::PublicKey)
 }
-
-/// Short colon-separated SHA-256 fingerprint of a base64 ed25519 public key
-/// (`xxxx:xxxx:xxxx:xxxx`, matching DR-0084).
 pub fn key_fingerprint(public_key: &str) -> Result<String, IndexError> {
     let key = verifying_key(public_key)?;
     let digest = Sha256::digest(key.to_bytes());
@@ -271,13 +232,9 @@ fn signing_key(secret_key: &str) -> Result<SigningKey, IndexError> {
         .map(|bytes| SigningKey::from_bytes(&bytes))
         .ok_or(IndexError::SecretKey)
 }
-
-/// Derives the base64 public key for `secret_key`.
 pub fn public_key_of(secret_key: &str) -> Result<String, IndexError> {
     Ok(BASE64.encode(signing_key(secret_key)?.verifying_key().to_bytes()))
 }
-
-/// Generates a new `(secret_key_base64, public_key_base64)` ed25519 key pair.
 #[must_use]
 pub fn generate_keypair() -> (String, String) {
     let mut seed = [0_u8; 32];
@@ -288,9 +245,6 @@ pub fn generate_keypair() -> (String, String) {
         BASE64.encode(key.verifying_key().to_bytes()),
     )
 }
-
-/// Resolves a version `url` against `index_url`; `file:` artifacts are
-/// permitted only when the index itself is `file:`.
 pub fn resolve_artifact_url(index_url: &str, version_url: &str) -> Result<Url, IndexError> {
     let index = Url::parse(index_url)
         .map_err(|_| IndexError::Url(index_url.to_owned(), "it is not a URL."))?;

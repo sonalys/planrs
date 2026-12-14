@@ -1,5 +1,3 @@
-//! Block-level rich-text diffing and plain-text leaf edits.
-
 use crate::canonical::{conform_item_unit, conform_unit, known_attrs};
 use crate::cost::charge;
 use crate::read::{self, Leaf, LeafKind, block_units, inline_text, text_nodes};
@@ -14,9 +12,6 @@ use super::inline::{
     PlainKind, PlainUnit, byte_at, diff_inline, marks_before, marks_in_runs, plain_units,
 };
 use super::{Flat, Path, child_path};
-
-// ---------------------------------------------------------------------------
-// Rich text over rich text.
 
 pub(super) fn diff_blocks(
     old: &[Node],
@@ -34,7 +29,6 @@ pub(super) fn diff_blocks(
         } else {
             conform_unit(&unit, depth)
         };
-        // A block that reads as nothing is not aligned, and stays.
         if !read.is_empty() {
             let key = spell(&read);
             charge(key.len());
@@ -95,15 +89,9 @@ pub(super) fn diff_blocks(
         }
     }
 }
-
-/// An unknown block: it is never removed by a diff (FR-COLLAB-050).
 fn is_unknown(node: &Node) -> bool {
     node.name().is_some_and(vocab::is_unknown_block)
 }
-
-/// Removes flat positions `[from, to)` of `children` (those of the element
-/// at `parent`), but for the elements the format does not list there:
-/// those are emptied, so they read as nothing, and kept.
 fn delete_keeping_unknown(
     children: &[Node],
     parent: &[usize],
@@ -153,10 +141,6 @@ fn delete_keeping_unknown(
 }
 
 fn pair(unit: &read::Unit<'_>, new: &Node, parent: &[usize], depth: usize, edits: &mut Vec<Flat>) {
-    // An element the format does not list is never removed by a diff
-    // (FR-COLLAB-050): one that holds only runs takes a paragraph of one
-    // line of plain text inside; otherwise it is emptied, and the new block
-    // follows it.
     if let Some(old) = unit.element()
         && vocab::is_unknown_block(&old.name)
     {
@@ -262,8 +246,6 @@ fn pair(unit: &read::Unit<'_>, new: &Node, parent: &[usize], depth: usize, edits
         }
     }
 }
-
-/// The text of an element the format does not list that holds only runs.
 fn only_runs(element: &Element) -> Option<String> {
     if !vocab::is_unknown_block(&element.name) || !read::only_clean_runs(&element.children) {
         return None;
@@ -272,9 +254,6 @@ fn only_runs(element: &Element) -> Option<String> {
     inline_text(&element.children, 1, &mut text);
     Some(text)
 }
-
-/// The text of a paragraph that holds only text without marks and no
-/// attributes.
 fn plain_paragraph(element: &Element) -> Option<String> {
     if element.name != "p" || !element.attrs.is_empty() {
         return None;
@@ -293,14 +272,6 @@ fn plain_paragraph(element: &Element) -> Option<String> {
     }
     Some(text)
 }
-
-/// Rewrites an element the format does not list that holds only runs
-/// (text `old`, at position `start` of `parent`) so that it, and a
-/// paragraph after it when needed, read as `text` followed by `rest`,
-/// without removing it (FR-COLLAB-050). When all of it is one line of
-/// plain text, it is written inside; otherwise the element keeps the text
-/// before the first line break (or is emptied, when there is none) and a
-/// `p` after it takes what follows.
 fn rewrite_runs(
     old: &str,
     text: &str,
@@ -337,9 +308,6 @@ fn rewrite_runs(
         nodes: vec![Node::element("p", Attrs::new(), inline)],
     });
 }
-
-/// Edits runs, whose text is `old`, so that it reads `new`: the common
-/// start and end kept, the rest removed and inserted without marks.
 fn edit_runs(old: &str, new: &str, path: &[usize], edits: &mut Vec<Flat>) {
     let old_chars: Vec<char> = old.chars().collect();
     let new_chars: Vec<char> = new.chars().collect();
@@ -362,9 +330,6 @@ fn edit_runs(old: &str, new: &str, path: &[usize], edits: &mut Vec<Flat>) {
         });
     }
 }
-
-// ---------------------------------------------------------------------------
-// Plain text over rich text.
 
 pub(super) fn plain_edits(old: &[Node], new: &str) -> Vec<Flat> {
     let leaves = read::leaves(old);
@@ -407,8 +372,6 @@ pub(super) fn plain_edits(old: &[Node], new: &str) -> Vec<Flat> {
         join_leaves(old, first_leaf, from, last_leaf, to, &middle)
     }
 }
-
-/// The leaf a position of the joined text lies in, and its offset there.
 fn locate(starts: &[usize], at: usize) -> (usize, usize) {
     let index = starts
         .partition_point(|start| *start <= at)
@@ -428,8 +391,6 @@ fn edit_leaf(leaf: &Leaf<'_>, from: usize, to: usize, middle: &str) -> Vec<Flat>
         chars_between(&chars, 0, from),
         chars_between(&chars, to, chars.len())
     );
-    // An element the format does not list is edited inside, and never
-    // removed (FR-COLLAB-050).
     if matches!(leaf.kind, LeafKind::Runs) {
         let mut edits = Vec::new();
         rewrite_runs(
@@ -461,8 +422,6 @@ fn edit_leaf(leaf: &Leaf<'_>, from: usize, to: usize, middle: &str) -> Vec<Flat>
         let Some(Node::Element(owner)) = element.children.get(child) else {
             return Vec::new();
         };
-        // The owner holds only runs: a character offset of its text is a
-        // byte offset among its children.
         let mut text = String::new();
         inline_text(&owner.children, 1, &mut text);
         let at = byte_at(&text, from - unit.from);
@@ -549,9 +508,6 @@ fn edit_leaf(leaf: &Leaf<'_>, from: usize, to: usize, middle: &str) -> Vec<Flat>
     }
     edits
 }
-
-/// Replaces a leaf that is not a text block with a paragraph of `text`
-/// followed by `rest` (a list item's paragraph inside a list).
 fn replace_opaque(leaf: &Leaf<'_>, text: &str, rest: Vec<Node>) -> Vec<Flat> {
     let mut inline = text_nodes(text, &Marks::new(), false);
     inline.extend(rest);
@@ -560,8 +516,6 @@ fn replace_opaque(leaf: &Leaf<'_>, text: &str, rest: Vec<Node>) -> Vec<Flat> {
     if matches!(leaf.kind, LeafKind::Opaque { list: true, .. }) {
         node = Node::element("li", Attrs::new(), vec![node]);
     }
-    // An element the format does not list is emptied and kept, with the
-    // paragraph after it (FR-COLLAB-050).
     if let LeafKind::Opaque {
         element: Some(element),
         ..
@@ -607,8 +561,6 @@ fn join_leaves(
 ) -> Vec<Flat> {
     let first_chars: Vec<char> = first.text.chars().collect();
     let last_chars: Vec<char> = last.text.chars().collect();
-    // What the last leaf keeps after the range, and the characters the
-    // range takes from it beyond `to` (the rest of an atom it cuts).
     let (tail, rest) = match last.kind {
         LeafKind::Editable { element, .. } => {
             let units = plain_units(element);
@@ -696,10 +648,6 @@ fn join_leaves(
     }
     edits
 }
-
-/// The removals of everything between two leaves, the last included: the
-/// blocks the range covers. An ancestor of the last leaf that holds more
-/// after it is kept, with what it holds before the leaf removed.
 fn removal(old: &[Node], first: &Leaf<'_>, last: &Leaf<'_>) -> Vec<Flat> {
     let first_path = child_path(&first.parent, first.start);
     let last_path = child_path(&last.parent, last.start);
@@ -756,8 +704,6 @@ fn removal(old: &[Node], first: &Leaf<'_>, last: &Leaf<'_>) -> Vec<Flat> {
     }
     edits
 }
-
-/// The nodes in positions `[from, to)`, runs cut where they cross.
 fn slice(nodes: &[Node], from: usize, to: usize) -> Vec<Node> {
     let mut out = Vec::new();
     let mut at = 0;
