@@ -24,16 +24,25 @@ import type {
   AccessGrant,
   AccessRelation,
   DocumentActivity,
+  DocumentGroupBy,
+  DocumentQueryOptions,
+  DocumentSortBy,
   DocumentSummary,
   GroupSummary,
   HistoryEvent,
   Page,
+  SortDirection,
   UploadedBlobItem,
   UploadedBlobsQueryOptions,
   UserActivityEntry,
   UserCommentEntry,
+  UserFavorite,
+  UserFavoriteInput,
+  UserFavoriteTargetType,
   UserMentionEntry,
   UserSummary,
+  UserViewPreference,
+  ViewMode,
 } from '@/lib/models/types'
 import { ApiError } from './client'
 import { graphqlRequest } from './graphql'
@@ -50,10 +59,13 @@ import {
 import {
   workspaceCoreAddBlobReference,
   workspaceCoreReplaceGroups,
+  workspaceCoreReplaceMyViewPreferences,
   workspaceCoreReplaceUsers,
   workspaceCoreSetDocumentActivity,
   workspaceCoreSetDocumentAutomations,
   workspaceCoreSetMyAppearance,
+  workspaceCoreSetMyFavorites,
+  workspaceCoreSetMyViewPreference,
   workspaceCoreSetPluginCatalog,
   workspaceCoreSetThemeCatalog,
   workspaceCoreSetUserActivityPage,
@@ -1000,5 +1012,171 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
     await workspaceCoreAddBlobReference(blobId, documentId).catch(
       () => undefined,
     )
+  }
+
+  async queryDocuments(
+    options: DocumentQueryOptions,
+  ): Promise<Page<DocumentSummary>> {
+    const data = await graphqlRequest<{
+      queryDocuments: GraphqlDocumentPage
+    }>(
+      `query QueryDocuments(
+        $folder: String
+        $filterRulesJson: String
+        $sortBy: String
+        $sortDir: String
+        $groupBy: String
+        $cursor: String
+        $limit: Int
+      ) {
+        queryDocuments(
+          folder: $folder
+          filterRulesJson: $filterRulesJson
+          sortBy: $sortBy
+          sortDir: $sortDir
+          groupBy: $groupBy
+          cursor: $cursor
+          limit: $limit
+        ) {
+          items { ${DOCUMENT_FIELDS} }
+          nextCursor
+        }
+      }`,
+      {
+        folder: options.folder ?? null,
+        filterRulesJson: options.filter ? JSON.stringify(options.filter) : null,
+        sortBy: options.sortBy ?? null,
+        sortDir: options.sortDir ?? null,
+        groupBy: options.groupBy ?? null,
+        cursor: options.cursor ?? null,
+        limit: options.limit ?? null,
+      },
+      'QueryDocuments',
+      options.signal ? { signal: options.signal } : undefined,
+    )
+    return fromGraphqlPage(data.queryDocuments)
+  }
+
+  async myFavorites(persist = true): Promise<UserFavorite[]> {
+    const data = await graphqlRequest<{
+      myFavorites: Array<{
+        targetType: string
+        targetId: string
+        position: number
+      }>
+    }>(`query MyFavorites { myFavorites { targetType targetId position } }`)
+    const items: UserFavorite[] = data.myFavorites.map((entry) => ({
+      target_type: entry.targetType as UserFavoriteTargetType,
+      target_id: entry.targetId,
+      position: entry.position,
+    }))
+    if (persist) {
+      await workspaceCoreSetMyFavorites(items).catch(() => undefined)
+    }
+    return items
+  }
+
+  async setMyFavorites(
+    items: readonly UserFavoriteInput[],
+    persist = true,
+  ): Promise<UserFavorite[]> {
+    const data = await graphqlRequest<{
+      setMyFavorites: Array<{
+        targetType: string
+        targetId: string
+        position: number
+      }>
+    }>(
+      `mutation SetMyFavorites($items: [UserFavoriteInput!]!) {
+        setMyFavorites(items: $items) { targetType targetId position }
+      }`,
+      {
+        items: items.map((item) => ({
+          targetType: item.target_type,
+          targetId: item.target_id,
+        })),
+      },
+    )
+    const saved: UserFavorite[] = data.setMyFavorites.map((entry) => ({
+      target_type: entry.targetType as UserFavoriteTargetType,
+      target_id: entry.targetId,
+      position: entry.position,
+    }))
+    if (persist) {
+      await workspaceCoreSetMyFavorites(saved).catch(() => undefined)
+    }
+    return saved
+  }
+
+  async myViewPreferences(persist = true): Promise<UserViewPreference[]> {
+    const data = await graphqlRequest<{
+      myViewPreferences: Array<{
+        scopeKey: string
+        viewMode: string
+        sortBy: string
+        sortDir: string
+        groupBy: string
+      }>
+    }>(
+      `query MyViewPreferences {
+        myViewPreferences { scopeKey viewMode sortBy sortDir groupBy }
+      }`,
+    )
+    const items: UserViewPreference[] = data.myViewPreferences.map((entry) => ({
+      scope_key: entry.scopeKey,
+      view_mode: entry.viewMode as ViewMode,
+      sort_by: entry.sortBy as DocumentSortBy,
+      sort_dir: entry.sortDir as SortDirection,
+      group_by: entry.groupBy as DocumentGroupBy,
+    }))
+    if (persist) {
+      await workspaceCoreReplaceMyViewPreferences(items).catch(() => undefined)
+    }
+    return items
+  }
+
+  async setMyViewPreference(
+    input: UserViewPreference,
+    persist = true,
+  ): Promise<UserViewPreference> {
+    const data = await graphqlRequest<{
+      setMyViewPreference: {
+        scopeKey: string
+        viewMode: string
+        sortBy: string
+        sortDir: string
+        groupBy: string
+      }
+    }>(
+      `mutation SetMyViewPreference($input: UserViewPreferenceInput!) {
+        setMyViewPreference(input: $input) {
+          scopeKey
+          viewMode
+          sortBy
+          sortDir
+          groupBy
+        }
+      }`,
+      {
+        input: {
+          scopeKey: input.scope_key,
+          viewMode: input.view_mode,
+          sortBy: input.sort_by,
+          sortDir: input.sort_dir,
+          groupBy: input.group_by,
+        },
+      },
+    )
+    const saved: UserViewPreference = {
+      scope_key: data.setMyViewPreference.scopeKey,
+      view_mode: data.setMyViewPreference.viewMode as ViewMode,
+      sort_by: data.setMyViewPreference.sortBy as DocumentSortBy,
+      sort_dir: data.setMyViewPreference.sortDir as SortDirection,
+      group_by: data.setMyViewPreference.groupBy as DocumentGroupBy,
+    }
+    if (persist) {
+      await workspaceCoreSetMyViewPreference(saved).catch(() => undefined)
+    }
+    return saved
   }
 }

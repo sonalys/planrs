@@ -4,7 +4,12 @@ import {
   type DocumentId,
   type FolderKey,
 } from '@/lib/models/ids'
-import type { IndexNode, ResolvedFolder } from './indexTree'
+import { matchesCollectionFilter } from './collectionRules'
+import {
+  isCollectionNode,
+  type IndexNode,
+  type ResolvedFolder,
+} from './indexTree'
 import type { DocumentSummary } from '@/lib/models/types'
 
 export type { ResolvedFolder }
@@ -20,6 +25,27 @@ export function findFolderById(
     if (found) return found
   }
   return null
+}
+
+export function findNodeByBlockId(
+  folders: ResolvedFolder[],
+  blockId: string | null,
+): ResolvedFolder | null {
+  if (!blockId) return null
+  for (const folder of folders) {
+    if (folder.blockId === blockId) return folder
+    const found = findNodeByBlockId(folder.children, blockId)
+    if (found) return found
+  }
+  return null
+}
+
+export function findCollectionByBlockId(
+  folders: ResolvedFolder[],
+  blockId: string | null,
+): ResolvedFolder | null {
+  const node = findNodeByBlockId(folders, blockId)
+  return node && isCollectionNode(node) ? node : null
 }
 
 export function folderTrail(
@@ -39,7 +65,9 @@ export function firstFolderWithFilter(
   folders: ResolvedFolder[],
 ): ResolvedFolder | null {
   for (const folder of folders) {
-    if (Object.keys(folder.filter).length > 0) return folder
+    if (!isCollectionNode(folder) && Object.keys(folder.filter).length > 0) {
+      return folder
+    }
     const found = firstFolderWithFilter(folder.children)
     if (found) return found
   }
@@ -81,6 +109,20 @@ function resolveFolderNodes(
   for (let index = 0; index < nodes.length; index += 1) {
     const node = nodes[index]
     const id = `${prefix}${index}`
+    if (isCollectionNode(node)) {
+      folders.push({
+        id,
+        blockId: node.id,
+        kind: 'collection',
+        name: node.name,
+        depth,
+        filter: {},
+        collectionFilter: node.collectionFilter,
+        pages: [],
+        children: [],
+      })
+      continue
+    }
     const pages = allPages.filter(
       (page) => !seen.has(page.id) && matchesFolderFilter(page, node.filter),
     )
@@ -120,6 +162,26 @@ function resolveFolderNodes(
   return folders
 }
 
+function populateCollectionNodes(
+  folders: ResolvedFolder[],
+  allPages: DocumentSummary[],
+): void {
+  for (const folder of folders) {
+    if (isCollectionNode(folder)) {
+      folder.pages = allPages
+        .filter((page) =>
+          matchesCollectionFilter(page, folder.collectionFilter),
+        )
+        .sort(
+          (left, right) =>
+            Date.parse(right.updated_at) - Date.parse(left.updated_at),
+        )
+    } else if (folder.children.length > 0) {
+      populateCollectionNodes(folder.children, allPages)
+    }
+  }
+}
+
 function rankOf(order: readonly string[]): Map<string, number> {
   const rank = new Map<string, number>()
   order.forEach((id, index) => {
@@ -148,6 +210,7 @@ export function resolveFolderTree(
     allPages,
     rankOf(pageOrder),
   )
+  populateCollectionNodes(folders, allPages)
   return {
     folders,
     folderMap,
@@ -190,14 +253,22 @@ export type SidebarRow =
     }
   | {
       kind: 'page'
-      id: DocumentId
+      id: string
       depth: number
       folderId: string
       page: DocumentSummary
+      fromCollection?: boolean
       hidden?: boolean
     }
   | {
       kind: 'new-folder'
+      id: string
+      depth: number
+      parentId: string
+      hidden?: boolean
+    }
+  | {
+      kind: 'new-collection'
       id: string
       depth: number
       parentId: string
@@ -210,10 +281,12 @@ export function buildSidebarRows(
   topLevel = true,
   collapsedFolderIds: ReadonlySet<string> = new Set(),
   includeHidden = false,
+  creatingCollectionParentId: string | null = null,
 ): SidebarRow[] {
   return buildSidebarRowsFrom(
     folders,
     creatingFolderParentId,
+    creatingCollectionParentId,
     topLevel,
     collapsedFolderIds,
     includeHidden,
@@ -224,6 +297,7 @@ export function buildSidebarRows(
 function buildSidebarRowsFrom(
   folders: ResolvedFolder[],
   creatingFolderParentId: string | null,
+  creatingCollectionParentId: string | null,
   topLevel: boolean,
   collapsedFolderIds: ReadonlySet<string>,
   includeHidden: boolean,
@@ -238,7 +312,16 @@ function buildSidebarRowsFrom(
       parentId: 'root',
     })
   }
+  if (topLevel && creatingCollectionParentId === 'root') {
+    rows.push({
+      kind: 'new-collection',
+      id: 'new-collection:root',
+      depth: 0,
+      parentId: 'root',
+    })
+  }
   for (const folder of folders) {
+    const collection = isCollectionNode(folder)
     rows.push({
       kind: 'folder',
       id: folder.id,
@@ -246,10 +329,19 @@ function buildSidebarRowsFrom(
       folder,
       hidden: parentHidden || undefined,
     })
-    if (creatingFolderParentId === folder.id) {
+    if (!collection && creatingFolderParentId === folder.id) {
       rows.push({
         kind: 'new-folder',
         id: `new-folder:${folder.id}`,
+        depth: folder.depth + 1,
+        parentId: folder.id,
+        hidden: parentHidden || undefined,
+      })
+    }
+    if (!collection && creatingCollectionParentId === folder.id) {
+      rows.push({
+        kind: 'new-collection',
+        id: `new-collection:${folder.id}`,
         depth: folder.depth + 1,
         parentId: folder.id,
         hidden: parentHidden || undefined,
@@ -260,23 +352,27 @@ function buildSidebarRowsFrom(
     for (const page of folder.pages) {
       rows.push({
         kind: 'page',
-        id: page.id,
+        id: collection ? `collection:${folder.blockId}:${page.id}` : page.id,
         depth: folder.depth + 1,
         folderId: folder.id,
         page,
+        ...(collection ? { fromCollection: true } : {}),
         hidden: hidden || undefined,
       })
     }
-    rows.push(
-      ...buildSidebarRowsFrom(
-        folder.children,
-        creatingFolderParentId,
-        false,
-        collapsedFolderIds,
-        includeHidden,
-        hidden,
-      ),
-    )
+    if (!collection) {
+      rows.push(
+        ...buildSidebarRowsFrom(
+          folder.children,
+          creatingFolderParentId,
+          creatingCollectionParentId,
+          false,
+          collapsedFolderIds,
+          includeHidden,
+          hidden,
+        ),
+      )
+    }
   }
   return rows
 }
@@ -284,7 +380,7 @@ function buildSidebarRowsFrom(
 export function folderRouteKey(
   folder: ResolvedFolder | null,
 ): FolderKey | null {
-  if (!folder) return null
+  if (!folder || isCollectionNode(folder)) return null
   const key = folder.filter.folder
   return tryFolderKey(
     typeof key === 'string' && key.trim() !== '' ? key : `node~${folder.id}`,

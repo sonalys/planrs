@@ -510,4 +510,74 @@ describe('collapsible sidebar folders', () => {
       rows.map((row) => `${row.kind}:${row.hidden ? 'hidden' : 'shown'}`),
     ).toEqual(['folder:shown', 'page:hidden', 'folder:hidden', 'page:hidden'])
   })
+
+  it('resolves collections dynamically without claiming folder ownership and emits unique composite sidebar keys', () => {
+    const page1: DocumentSummary = {
+      id: documentId('0190a000-0000-7000-8000-000000000801'),
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-10T00:00:00Z',
+      deleted_at: null,
+      properties: {
+        content_type: 'page',
+        folder: '0190a000-0000-7000-8000-000000000000',
+        title: 'Sprint Plan',
+        Status: 'Active',
+      },
+    }
+    const page2: DocumentSummary = {
+      id: documentId('0190a000-0000-7000-8000-000000000802'),
+      created_at: '2026-12-02T00:00:00Z',
+      updated_at: '2026-12-09T00:00:00Z',
+      deleted_at: null,
+      properties: {
+        content_type: 'page',
+        folder: '0190a000-0000-7000-8000-000000000000',
+        title: 'Done Spec',
+        Status: 'Archived',
+      },
+    }
+
+    const { folders, folderMap, resolvedPageIds } = resolveFolderTree(
+      [
+        {
+          id: 'col-1',
+          kind: 'collection',
+          name: '✨ Active',
+          filter: {},
+          collectionFilter: {
+            match: 'all',
+            rules: [
+              { property: 'Status', operator: 'equals', value: 'Active' },
+            ],
+          },
+          children: [],
+        },
+        {
+          id: 'folder-1',
+          name: '🏠 Workspace',
+          filter: { folder: '0190a000-0000-7000-8000-000000000000' },
+          children: [],
+        },
+      ],
+      [page1, page2],
+    )
+
+    expect(folders[0].kind).toBe('collection')
+    expect(folders[0].pages.map((p) => p.id)).toEqual([page1.id])
+    expect(folders[1].pages.map((p) => p.id)).toEqual([page1.id, page2.id])
+    expect(folderMap[page1.id]).toBe('1')
+    expect(resolvedPageIds).toEqual([page1.id, page2.id])
+
+    const rows = buildSidebarRows(folders, null)
+    const ids = rows.map((r) => r.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    const collectionPageRow = rows.find(
+      (r) => r.kind === 'page' && r.fromCollection,
+    )
+    expect(collectionPageRow).toMatchObject({
+      kind: 'page',
+      id: `collection:col-1:${page1.id}`,
+      fromCollection: true,
+    })
+  })
 })

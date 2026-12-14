@@ -1,4 +1,5 @@
 import { withDocumentSocket } from '@/lib/api/documentSockets'
+import { workspaceCoreUpdateDocumentProperties } from '@/lib/api/workspaceCore'
 import {
   removePageProperty,
   writePageProperty,
@@ -107,6 +108,13 @@ function showWrittenProperties(
   documentsState.documents = documentsState.documents.map((document) =>
     document.id === pageId ? apply(document) : document,
   )
+  const updatedDoc = documentsState.documents.find((d) => d.id === pageId)
+  if (updatedDoc) {
+    void workspaceCoreUpdateDocumentProperties(
+      pageId,
+      updatedDoc.properties,
+    ).catch(() => undefined)
+  }
   if (documentsState.documentMetadata[pageId]) {
     documentsState.documentMetadata = {
       ...documentsState.documentMetadata,

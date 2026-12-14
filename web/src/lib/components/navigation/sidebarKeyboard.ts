@@ -29,7 +29,7 @@ function keyboardRows(sidebar: HTMLElement | null): HTMLElement[] {
   if (!sidebar) return []
   return [
     ...sidebar.querySelectorAll<HTMLElement>(
-      '.page-list .sidebar-row-collapse:not(.hidden):not([inert]) .page-list-item',
+      '.favorites-list .page-list-item, .page-list .sidebar-row-collapse:not(.hidden):not([inert]) .page-list-item',
     ),
   ]
 }

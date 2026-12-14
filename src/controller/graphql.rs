@@ -56,12 +56,16 @@ use planrs_api::graphql::{
     PluginCatalog as GraphqlPluginCatalog, ThemeCatalog as GraphqlThemeCatalog,
     UploadedBlob as GraphqlUploadedBlob, UploadedBlobPage as GraphqlUploadedBlobPage,
     UserActivityEntry as GraphqlUserActivityEntry, UserActivityPage as GraphqlUserActivityPage,
-    UserAppearance as GraphqlUserAppearance,
+    UserAppearance as GraphqlUserAppearance, UserFavorite as GraphqlUserFavorite,
+    UserFavoriteInput as GraphqlUserFavoriteInput, UserViewPreference as GraphqlUserViewPreference,
+    UserViewPreferenceInput as GraphqlUserViewPreferenceInput,
 };
 use planrs_api::{
-    AccessRelation as ApiAccessRelation, DeleteRelationInput, DocumentFilter,
+    AccessRelation as ApiAccessRelation, CollectionFilterGroup, DeleteRelationInput,
+    DocumentFilter, DocumentGroupBy, DocumentQuery, DocumentSortBy,
     DocumentSummary as ApiDocumentSummary, DocumentsQuery, Page as ApiPage, SetRelationInput,
-    UploadedBlobsQuery, UserPageQuery, WorkspaceBackend, WorkspaceError, clamp_blob_limit,
+    SortDirection, UploadedBlobsQuery, UserFavoriteRecord, UserPageQuery, UserViewPreferenceRecord,
+    WorkspaceBackend, WorkspaceError, clamp_blob_limit, clamp_query_limit, validate_favorites,
 };
 use serde_json::Value;
 use std::{
@@ -673,6 +677,94 @@ impl GraphqlQuery {
             .await
             .map_err(graphql_error)?;
         Ok(graphql_page(page))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn query_documents(
+        context: &GraphqlContext,
+        folder: Option<String>,
+        filter_rules_json: Option<String>,
+        sort_by: Option<String>,
+        sort_dir: Option<String>,
+        group_by: Option<String>,
+        cursor: Option<String>,
+        limit: Option<i32>,
+    ) -> FieldResult<GraphqlDocumentPage> {
+        let filter = filter_rules_json
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .map(CollectionFilterGroup::parse_json)
+            .transpose()
+            .map_err(graphql_message)?;
+        let sort_by = DocumentSortBy::parse(sort_by.as_deref()).map_err(graphql_message)?;
+        let sort_dir =
+            SortDirection::parse(sort_dir.as_deref(), sort_by).map_err(graphql_message)?;
+        let group_by = DocumentGroupBy::parse(group_by.as_deref()).map_err(graphql_message)?;
+        let page = graphql_backend(context)
+            .query_documents(DocumentQuery {
+                folder,
+                filter,
+                sort_by,
+                sort_dir,
+                group_by,
+                cursor,
+                limit: Some(clamp_query_limit(limit)),
+            })
+            .await
+            .map_err(graphql_error)?;
+        Ok(graphql_page(page))
+    }
+
+    async fn my_favorites(context: &GraphqlContext) -> FieldResult<Vec<GraphqlUserFavorite>> {
+        let Some(user) = context.user.as_ref() else {
+            return Err(graphql_field_error(
+                "Unauthorized",
+                GraphqlErrorCode::Forbidden,
+            ));
+        };
+        let favorites = context
+            .state
+            .dependencies
+            .user_repository
+            .list_user_favorites(user.user_id)
+            .await
+            .map_err(graphql_repository_error)?;
+        Ok(favorites
+            .into_iter()
+            .map(|entry| GraphqlUserFavorite {
+                target_type: entry.target_type,
+                target_id: entry.target_id,
+                position: entry.position,
+            })
+            .collect())
+    }
+
+    async fn my_view_preferences(
+        context: &GraphqlContext,
+    ) -> FieldResult<Vec<GraphqlUserViewPreference>> {
+        let Some(user) = context.user.as_ref() else {
+            return Err(graphql_field_error(
+                "Unauthorized",
+                GraphqlErrorCode::Forbidden,
+            ));
+        };
+        let prefs = context
+            .state
+            .dependencies
+            .user_repository
+            .list_user_view_preferences(user.user_id)
+            .await
+            .map_err(graphql_repository_error)?;
+        Ok(prefs
+            .into_iter()
+            .map(|entry| GraphqlUserViewPreference {
+                scope_key: entry.scope_key,
+                view_mode: entry.view_mode.as_str().to_string(),
+                sort_by: entry.sort_by.as_str().to_string(),
+                sort_dir: entry.sort_dir.as_str().to_string(),
+                group_by: entry.group_by.as_str().to_string(),
+            })
+            .collect())
     }
 
     async fn document(
@@ -1492,6 +1584,74 @@ impl GraphqlMutation {
         upgrade_theme_op(&context.state, context.user.as_ref(), &id, &input_json)
             .await
             .map_err(graphql_op_error)
+    }
+
+    async fn set_my_favorites(
+        context: &GraphqlContext,
+        items: Vec<GraphqlUserFavoriteInput>,
+    ) -> FieldResult<Vec<GraphqlUserFavorite>> {
+        let Some(user) = context.user.as_ref() else {
+            return Err(graphql_field_error(
+                "Unauthorized",
+                GraphqlErrorCode::Forbidden,
+            ));
+        };
+        let validated: Vec<UserFavoriteRecord> = validate_favorites(
+            items
+                .into_iter()
+                .map(|item| (item.target_type, item.target_id))
+                .collect(),
+        )
+        .map_err(graphql_message)?;
+        let saved = context
+            .state
+            .dependencies
+            .user_repository
+            .replace_user_favorites(user.user_id, &validated)
+            .await
+            .map_err(graphql_repository_error)?;
+        Ok(saved
+            .into_iter()
+            .map(|entry| GraphqlUserFavorite {
+                target_type: entry.target_type,
+                target_id: entry.target_id,
+                position: entry.position,
+            })
+            .collect())
+    }
+
+    async fn set_my_view_preference(
+        context: &GraphqlContext,
+        input: GraphqlUserViewPreferenceInput,
+    ) -> FieldResult<GraphqlUserViewPreference> {
+        let Some(user) = context.user.as_ref() else {
+            return Err(graphql_field_error(
+                "Unauthorized",
+                GraphqlErrorCode::Forbidden,
+            ));
+        };
+        let record = UserViewPreferenceRecord::validate_parts(
+            &input.scope_key,
+            &input.view_mode,
+            &input.sort_by,
+            &input.sort_dir,
+            &input.group_by,
+        )
+        .map_err(graphql_message)?;
+        let saved = context
+            .state
+            .dependencies
+            .user_repository
+            .set_user_view_preference(user.user_id, &record)
+            .await
+            .map_err(graphql_repository_error)?;
+        Ok(GraphqlUserViewPreference {
+            scope_key: saved.scope_key,
+            view_mode: saved.view_mode.as_str().to_string(),
+            sort_by: saved.sort_by.as_str().to_string(),
+            sort_dir: saved.sort_dir.as_str().to_string(),
+            group_by: saved.group_by.as_str().to_string(),
+        })
     }
 }
 

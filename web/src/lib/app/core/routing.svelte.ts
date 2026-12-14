@@ -1,12 +1,14 @@
 import { tick } from 'svelte'
 import { readCachedState } from '@/lib/api/offline'
 import {
+  findCollectionByBlockId,
   findFolderByFilterKey,
   findFolderById,
   folderRouteKey,
   folderTrail,
   type ResolvedFolder,
 } from '@/lib/models/workspace/folders'
+import { isCollectionNode } from '@/lib/models/workspace/indexTree'
 import type { DocumentId, UserId } from '@/lib/models/ids'
 import { tryUuid } from '@/lib/models/ids'
 import { LINK_UNAVAILABLE } from '@/lib/models/page/references'
@@ -187,6 +189,11 @@ export function copyPageLink(): void {
 }
 
 export function copyFolderLink(folder: ResolvedFolder): void {
+  if (isCollectionNode(folder)) {
+    const hash = routeHash(null, null, null, null, folder.blockId)
+    void copyLinkHash(hash, 'Collection link copied.')
+    return
+  }
   const hash = routeHash(folderRouteKey(folder), null)
   void copyLinkHash(hash, 'Folder link copied.')
 }
@@ -234,6 +241,9 @@ export function currentRouteHash(): string {
     coreLifecycle.getPageTree(),
     routingState.selectedFolderId,
   )
+  if (folder && isCollectionNode(folder)) {
+    return routeHash(null, null, null, null, folder.blockId)
+  }
   return routeHash(folderRouteKey(folder), null)
 }
 
@@ -261,7 +271,10 @@ export function pushRoute(
   routingState.profileReturnHash = null
   coreLifecycle.showAutomations(null)
   const folder = findFolderById(coreLifecycle.getPageTree(), folderId)
-  const hash = routeHash(folderRouteKey(folder), pageId, focus)
+  const hash =
+    !pageId && isCollectionNode(folder)
+      ? routeHash(null, null, null, null, folder!.blockId)
+      : routeHash(folderRouteKey(folder), pageId, focus)
   if (hash !== location.hash) window.history.pushState(null, '', hash)
   routingState.lastAppliedHash = hash
   cacheRoute(hash)
@@ -363,6 +376,24 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
     if (routingState.selectedId) closeOpenPage()
     routingState.profileUserId = route.profileId
     routingState.selectedFolderId = null
+    routingState.focusedSectionKey = null
+    return true
+  }
+  if (route.collectionId) {
+    if (authState.publicMode && !authState.session) {
+      coreLifecycle.leavePublicModeWithoutReturn()
+      authState.loginError = LINK_UNAVAILABLE
+      return false
+    }
+    const collection = findCollectionByBlockId(
+      coreLifecycle.getPageTree(),
+      route.collectionId,
+    )
+    if (!collection) return false
+    routingState.profileUserId = null
+    routingState.profileReturnHash = null
+    if (routingState.selectedId) closeOpenPage()
+    routingState.selectedFolderId = collection.id
     routingState.focusedSectionKey = null
     return true
   }

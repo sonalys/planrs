@@ -6,8 +6,8 @@ pub mod documents;
 pub use self::access::{AccessRepository, DeleteRelationOutcome};
 pub use self::accounts::{
     GroupDeletion, GroupSummary, Invitation, InvitationRepository, OnboardingRepository,
-    SessionRepository, User, UserProfile, UserRepository, UserSummary, is_builtin_group,
-    normalize_groups,
+    SessionRepository, User, UserFavoriteRecord, UserProfile, UserRepository, UserSummary,
+    UserViewPreferenceRecord, is_builtin_group, normalize_groups,
 };
 pub use self::batch::{
     DocumentBatchEntry, DocumentBatchError, DocumentBatchSource, DocumentBatchWriter,
@@ -18,8 +18,8 @@ pub use self::documents::{
     DocumentComment, DocumentMention, DocumentRepository, DocumentSectionChange, DocumentSummary,
     DocumentUpdate, DueAutomation, DuePollDeadline, LoadedDocument, MAX_DOCUMENT_STATE_BYTES,
     NextRun, PluginTriggerInvocation, PollDeadlineCandidate, ProjectedPollDeadline,
-    ScheduledAutomation, ScheduledRun, UpdateOutcome, UploadedBlobSummary, UploadedBlobsQuery,
-    UserDocumentActivity,
+    RepoDocumentQuery, ScheduledAutomation, ScheduledRun, UpdateOutcome, UploadedBlobSummary,
+    UploadedBlobsQuery, UserDocumentActivity,
 };
 pub use super::error::{BoxError, RepositoryError, RepositoryResult};
 pub use crate::auth::AccessRelation;

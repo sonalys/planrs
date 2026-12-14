@@ -1,22 +1,22 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { onMount, untrack } from 'svelte'
   import {
     canCreateFolderKey,
     resetReferenceAccessOnChange,
-  } from "@/lib/app/core/access.svelte";
+  } from '@/lib/app/core/access.svelte'
   import {
     applyAppUpdate,
     appUpdateState,
     dismissAppUpdate,
-  } from "@/lib/app/core/appUpdate.svelte";
-  import { keepArrangeModeValid } from "@/lib/app/page/arrange.svelte";
+  } from '@/lib/app/core/appUpdate.svelte'
+  import { keepArrangeModeValid } from '@/lib/app/page/arrange.svelte'
   import {
     authState,
     joinWithInvitation,
     leaveInvitation,
     login,
     submitSetup,
-  } from "@/lib/app/core/auth.svelte";
+  } from '@/lib/app/core/auth.svelte'
   import {
     automationsShown,
     automationsState,
@@ -46,27 +46,28 @@
     setAutomationEnabled,
     setAutomationMapPath,
     showAutomationList,
-  } from "@/lib/app/automations/automations.svelte";
-  import { pageVariables } from "@/lib/app/automations/automationValues";
-  import { installPageLifecycle, startApp } from "@/lib/app/boot";
-  import { unbindDeletedCanvasLinks } from "@/lib/app/canvas/canvas.svelte";
-  import { unbindDeletedMapLinks } from "@/lib/app/map/map.svelte";
-  import { focusChecklistDraft } from "@/lib/app/page/checklistEntries.svelte";
-  import { watchClipboardPaste } from "@/lib/app/page/checklistPaste";
+  } from '@/lib/app/automations/automations.svelte'
+  import { pageVariables } from '@/lib/app/automations/automationValues'
+  import { installPageLifecycle, startApp } from '@/lib/app/boot'
+  import { unbindDeletedCanvasLinks } from '@/lib/app/canvas/canvas.svelte'
+  import { unbindDeletedMapLinks } from '@/lib/app/map/map.svelte'
+  import { focusChecklistDraft } from '@/lib/app/page/checklistEntries.svelte'
+  import { watchClipboardPaste } from '@/lib/app/page/checklistPaste'
   import {
     connectionState,
     scheduleWorkspaceCache,
     syncTransportWithNetwork,
     watchSyncProgress,
     workspace,
-  } from "@/lib/app/core/connection.svelte";
+  } from '@/lib/app/core/connection.svelte'
   import {
     directoryUser,
+    documentsState,
     pageTitle,
     userLabel,
     userUsername,
-  } from "@/lib/app/core/documents.svelte";
-  import { layoutState } from "@/lib/app/core/layout.svelte";
+  } from '@/lib/app/core/documents.svelte'
+  import { layoutState } from '@/lib/app/core/layout.svelte'
   import {
     archiveInvitation,
     cancelInvitation,
@@ -77,7 +78,7 @@
     removeUser,
     saveUserEdit,
     startUserEdit,
-  } from "@/lib/app/workspace/members.svelte";
+  } from '@/lib/app/workspace/members.svelte'
   import {
     confirmClearOfflinePages,
     loadOfflineStorage,
@@ -87,22 +88,16 @@
     setOfflineLimit,
     setOfflinePolicy,
     trackOfflineDependencies,
-  } from "@/lib/app/core/offline.svelte";
-  import {
-    newPage,
-    pageCreateState,
-  } from "@/lib/app/workspace/pageCreate.svelte";
+  } from '@/lib/app/core/offline.svelte'
+  import { newPage, pageCreateState } from '@/lib/app/workspace/pageCreate.svelte'
   import {
     displayUsername,
     watchOpenPageRow,
-  } from "@/lib/app/page/pageDocument.svelte";
-  import { ensureMinimumPageSection } from "@/lib/app/page/pageSections.svelte";
-  import { openFolderIconPicker } from "@/lib/app/page/pageTitle.svelte";
-  import {
-    paintRemoteSectionFocus,
-    restoreFocusKey,
-  } from "@/lib/app/page/presence";
-  import { trackPagePropertyReferences } from "@/lib/app/page/references.svelte";
+  } from '@/lib/app/page/pageDocument.svelte'
+  import { ensureMinimumPageSection } from '@/lib/app/page/pageSections.svelte'
+  import { openFolderIconPicker } from '@/lib/app/page/pageTitle.svelte'
+  import { paintRemoteSectionFocus, restoreFocusKey } from '@/lib/app/page/presence'
+  import { trackPagePropertyReferences } from '@/lib/app/page/references.svelte'
   import {
     closeUserProfile,
     copyFolderLink,
@@ -113,55 +108,78 @@
     routingState,
     syncRouteHash,
     syncTabTitle,
-  } from "@/lib/app/core/routing.svelte";
+  } from '@/lib/app/core/routing.svelte'
   import {
     handlePageDragOver,
     handlePageDrop,
     pageDragActive,
-  } from "@/lib/app/page/sectionDrag.svelte";
+  } from '@/lib/app/page/sectionDrag.svelte'
   import {
     discardOtherAccountChanges,
     endedSignInNotice,
     requestSignOut,
     sessionState,
     signOutKeepingDeviceData,
-  } from "@/lib/app/core/session.svelte";
+  } from '@/lib/app/core/session.svelte'
   import {
     closeSettings,
     setAppearanceRoute,
     setPluginsRoute,
     setSettingsTab,
     settingsState,
-  } from "@/lib/app/workspace/settings.svelte";
-  import { shareFolder } from "@/lib/app/workspace/share.svelte";
-  import { confirmDeleteFolder } from "@/lib/app/workspace/sidebarActions.svelte";
-  import { openFolder } from "@/lib/app/workspace/sidebarSelection.svelte";
-  import { startSso } from "@/lib/app/core/sso";
-  import { closeStaleTableColumnMenu } from "@/lib/app/page/tableColumns.svelte";
+  } from '@/lib/app/workspace/settings.svelte'
+  import { shareFolder } from '@/lib/app/workspace/share.svelte'
+  import { confirmDeleteFolder } from '@/lib/app/workspace/sidebarActions.svelte'
+  import { openFolder } from '@/lib/app/workspace/sidebarSelection.svelte'
+  import { startSso } from '@/lib/app/core/sso'
+  import { closeStaleTableColumnMenu } from '@/lib/app/page/tableColumns.svelte'
   import {
     stopTableDataOnPageChange,
     syncTableData,
-  } from "@/lib/app/page/tableData.svelte";
-  import { syncPageViews } from "@/lib/app/page/viewSource.svelte";
-  import { workspaceIndexState } from "@/lib/app/workspace/workspaceIndex.svelte";
+  } from '@/lib/app/page/tableData.svelte'
+  import { syncPageViews } from '@/lib/app/page/viewSource.svelte'
+  import { workspaceIndexState } from '@/lib/app/workspace/workspaceIndex.svelte'
   import {
     retryMissingWorkspaceIndex,
     seedDemoWorkspace,
     workspaceSeedState,
-  } from "@/lib/app/workspace/workspaceSeed.svelte";
+  } from '@/lib/app/workspace/workspaceSeed.svelte'
   import {
     focusFirstFolderDocument,
+    saveCollectionFilter,
     workspaceTreeState,
-  } from "@/lib/app/workspace/workspaceTree.svelte";
-  import AppOverlays from "@/lib/components/app/AppOverlays.svelte";
-  import AppSidebar from "@/lib/components/app/AppSidebar.svelte";
-  import AppTopbar from "@/lib/components/app/AppTopbar.svelte";
-  import LazyRouteFallback from "@/lib/components/app/LazyRouteFallback.svelte";
-  import MainScrollbarProxy from "@/lib/components/navigation/MainScrollbarProxy.svelte";
+  } from '@/lib/app/workspace/workspaceTree.svelte'
+  import {
+    isFavorited,
+    toggleFavorite,
+  } from '@/lib/app/workspace/favorites.svelte'
+  import {
+    abortFolderQuery,
+    folderQueryState,
+    loadMoreFolderQuery,
+    needsIndexedQuery,
+    runFolderQuery,
+  } from '@/lib/app/workspace/folderQuery.svelte'
+  import {
+    getViewPreference,
+    updateViewPreference,
+  } from '@/lib/app/workspace/viewPreferences.svelte'
+  import { discoverWorkspaceProperties } from '@/lib/models/workspace/collectionRules'
+  import { flattenFolders } from '@/lib/models/workspace/folders'
+  import { isCollectionNode } from '@/lib/models/workspace/indexTree'
+  import {
+    collectionScopeKey,
+    folderScopeKey,
+  } from '@/lib/models/workspace/viewPreferences'
+  import AppOverlays from '@/lib/components/app/AppOverlays.svelte'
+  import AppSidebar from '@/lib/components/app/AppSidebar.svelte'
+  import AppTopbar from '@/lib/components/app/AppTopbar.svelte'
+  import LazyRouteFallback from '@/lib/components/app/LazyRouteFallback.svelte'
+  import MainScrollbarProxy from '@/lib/components/navigation/MainScrollbarProxy.svelte'
   import {
     createViewChrome,
     setViewChrome,
-  } from "@/lib/components/navigation/viewChrome.svelte";
+  } from '@/lib/components/navigation/viewChrome.svelte'
   import {
     lazyAutomationsPage,
     lazyEmptyWorkspace,
@@ -173,90 +191,162 @@
     lazyUserProfile,
     prefetchOfflineViews,
     retryFailedLazyRoutes,
-  } from "@/lib/components/app/lazyRoutes";
-  import PageView from "@/lib/components/app/PageView.svelte";
-  import WindowEvents from "@/lib/components/app/WindowEvents.svelte";
-  import SignInScreen from "@/lib/components/auth/SignInScreen.svelte";
-  import NoticeStack from "@/lib/components/app/NoticeStack.svelte";
-  import { handleFolderDocumentKeydown } from "@/lib/navigation/folderNavigation";
-  import { syncMainScrollOnViewChange } from "@/lib/navigation/viewScroll";
-  import { avatarColor } from "@/lib/utils/avatar";
+  } from '@/lib/components/app/lazyRoutes'
+  import PageView from '@/lib/components/app/PageView.svelte'
+  import WindowEvents from '@/lib/components/app/WindowEvents.svelte'
+  import SignInScreen from '@/lib/components/auth/SignInScreen.svelte'
+  import NoticeStack from '@/lib/components/app/NoticeStack.svelte'
+  import {
+    handleFolderDocumentKeydown,
+  } from '@/lib/navigation/folderNavigation'
+  import { syncMainScrollOnViewChange } from '@/lib/navigation/viewScroll'
+  import { avatarColor } from '@/lib/utils/avatar'
 
-  let mainElement = $state<HTMLElement | null>(null);
-  setViewChrome(createViewChrome());
+  let mainElement = $state<HTMLElement | null>(null)
+  setViewChrome(createViewChrome())
+
   const activeViewKey = $derived(
     authState.booting
-      ? "boot"
+      ? 'boot'
       : authState.setupRequired
-        ? "setup"
+        ? 'setup'
         : authState.invitationCode
-          ? "invite"
+          ? 'invite'
           : sessionState.otherAccount
-            ? "other-account"
+            ? 'other-account'
             : !authState.session && !authState.publicMode
-              ? "sign-in"
+              ? 'sign-in'
               : settingsState.settingsOpen
                 ? `settings:${settingsState.settingsTab}`
                 : routingState.profileUserId
                   ? `profile:${routingState.profileUserId}`
                   : !routingState.selectedId &&
                       (workspaceSeedState.empty || workspaceSeedState.seeding)
-                    ? "empty"
+                    ? 'empty'
                     : !routingState.selectedId
-                      ? `folder:${routingState.selectedFolderId ?? ""}`
+                      ? `folder:${routingState.selectedFolderId ?? ''}`
                       : automationsShown()
-                        ? `automations:${routingState.selectedId}:${automationsState.creating ? "new" : (automationsState.rules?.id ?? automationsState.draft?.id ?? "list")}`
+                        ? `automations:${routingState.selectedId}:${automationsState.creating ? 'new' : (automationsState.rules?.id ?? automationsState.draft?.id ?? 'list')}`
                         : `page:${routingState.selectedId}`,
-  );
-  let lastViewKey: string | null = null;
+  )
+  let lastViewKey: string | null = null
   $effect(() => {
-    const nextKey = activeViewKey;
-    const focusedKey = untrack(() => routingState.focusedSectionKey);
+    const nextKey = activeViewKey
+    const focusedKey = untrack(() => routingState.focusedSectionKey)
     syncMainScrollOnViewChange(
       mainElement,
       lastViewKey,
       nextKey,
       focusedKey,
       (key) => restoreFocusKey(key, 0, false),
-    );
-    lastViewKey = nextKey;
-  });
+    )
+    lastViewKey = nextKey
+  })
 
-  $effect(syncTransportWithNetwork);
-  $effect(syncTabTitle);
-  $effect(watchSyncProgress);
-  $effect(trackOfflineDependencies);
-  $effect(focusFirstFolderDocument);
-  $effect(retryMissingWorkspaceIndex);
-  $effect(resetReferenceAccessOnChange);
-  $effect(syncRouteHash);
-  $effect(ensureMinimumPageSection);
-  $effect(keepArrangeModeValid);
-  $effect(scheduleWorkspaceCache);
-  $effect(paintRemoteSectionFocus);
-  $effect(watchOpenPageRow);
-  installPageLifecycle(prefetchOfflineViews);
-  let wasNetworkOnline = untrack(() => connectionState.networkOnline);
+  $effect(syncTransportWithNetwork)
+  $effect(syncTabTitle)
+  $effect(watchSyncProgress)
+  $effect(trackOfflineDependencies)
+  $effect(focusFirstFolderDocument)
+  $effect(retryMissingWorkspaceIndex)
+  $effect(resetReferenceAccessOnChange)
+  $effect(syncRouteHash)
+  $effect(ensureMinimumPageSection)
+  $effect(keepArrangeModeValid)
+  $effect(scheduleWorkspaceCache)
+  $effect(paintRemoteSectionFocus)
+  $effect(watchOpenPageRow)
+  installPageLifecycle(prefetchOfflineViews)
+  let wasNetworkOnline = untrack(() => connectionState.networkOnline)
   $effect(() => {
-    const online = connectionState.networkOnline;
+    const online = connectionState.networkOnline
     if (online && !wasNetworkOnline) {
       untrack(() => {
-        retryFailedLazyRoutes();
-        prefetchOfflineViews();
-      });
+        retryFailedLazyRoutes()
+        prefetchOfflineViews()
+      })
     }
-    wasNetworkOnline = online;
-  });
-  $effect(focusChecklistDraft);
-  $effect(syncTableData);
-  $effect(stopTableDataOnPageChange);
-  $effect(unbindDeletedCanvasLinks);
-  $effect(unbindDeletedMapLinks);
-  $effect(syncPageViews);
-  $effect(closeStaleTableColumnMenu);
-  $effect(trackPagePropertyReferences);
-  onMount(watchClipboardPaste);
-  onMount(startApp);
+    wasNetworkOnline = online
+  })
+  const activeFolder = $derived(workspaceTreeState.selectedFolder ?? null)
+  const activeFolderIsCollection = $derived(isCollectionNode(activeFolder))
+  const activeFolderScopeKey = $derived(
+    activeFolder
+      ? activeFolderIsCollection
+        ? collectionScopeKey(activeFolder.blockId)
+        : folderScopeKey(activeFolder.blockId)
+      : 'folder:none',
+  )
+  const activeFolderViewPreference = $derived(
+    getViewPreference(activeFolderScopeKey, activeFolderIsCollection),
+  )
+  const discoveredCollectionProperties = $derived(
+    activeFolderIsCollection
+      ? discoverWorkspaceProperties(documentsState.documents)
+      : [],
+  )
+  const workspaceFolderOptions = $derived(
+    flattenFolders(workspaceIndexState.pageTree)
+      .filter(
+        (node) =>
+          !isCollectionNode(node) && typeof node.filter.folder === 'string',
+      )
+      .map((node) => ({ key: node.filter.folder, label: node.name })),
+  )
+  const folderNameMap = $derived(
+    new Map(workspaceFolderOptions.map((item) => [item.key, item.label])),
+  )
+  const isIndexedFolderQuery = $derived(
+    needsIndexedQuery(activeFolder, activeFolderViewPreference),
+  )
+  const folderViewDocuments = $derived(
+    isIndexedFolderQuery
+      ? folderQueryState.items
+      : (activeFolder?.pages ?? []),
+  )
+
+  $effect(() => {
+    if (
+      routingState.selectedId ||
+      routingState.profileUserId ||
+      settingsState.settingsOpen ||
+      authState.authMode
+    ) {
+      untrack(abortFolderQuery)
+      return
+    }
+    const folder = activeFolder
+    const _blockId = folder?.blockId ?? ''
+    const _folderKey = folder?.filter.folder ?? ''
+    const _sortBy = activeFolderViewPreference.sort_by
+    const _sortDir = activeFolderViewPreference.sort_dir
+    const _groupBy = activeFolderViewPreference.group_by
+    const _docsVersion = documentsState.documents
+    const _filterKey = folder?.collectionFilter
+      ? JSON.stringify(folder.collectionFilter)
+      : ''
+    void _blockId
+    void _folderKey
+    void _sortBy
+    void _sortDir
+    void _groupBy
+    void _docsVersion
+    void _filterKey
+    untrack(() => {
+      void runFolderQuery(folder, activeFolderViewPreference)
+    })
+  })
+
+  $effect(focusChecklistDraft)
+  $effect(syncTableData)
+  $effect(stopTableDataOnPageChange)
+  $effect(unbindDeletedCanvasLinks)
+  $effect(unbindDeletedMapLinks)
+  $effect(syncPageViews)
+  $effect(closeStaleTableColumnMenu)
+  $effect(trackPagePropertyReferences)
+  onMount(watchClipboardPaste)
+  onMount(startApp)
 </script>
 
 <WindowEvents />
@@ -326,9 +416,7 @@
           bind:invitationPasswordConfirm={authState.invitationPasswordConfirm}
           bind:invitationUsernameError={authState.invitationUsernameError}
           bind:invitationPasswordError={authState.invitationPasswordError}
-          bind:invitationPasswordConfirmError={
-            authState.invitationPasswordConfirmError
-          }
+          bind:invitationPasswordConfirmError={authState.invitationPasswordConfirmError}
           invitationUsernamePinned={authState.invitationUsernamePinned}
           invitationLoading={authState.invitationLoading}
           invitationError={authState.invitationError}
@@ -457,8 +545,7 @@
           <UserProfile
             userId={routingState.profileUserId}
             username={ownProfile
-              ? authState.session?.username?.trim() ||
-                routingState.profileUserId
+              ? authState.session?.username?.trim() || routingState.profileUserId
               : userUsername(routingState.profileUserId)}
             displayName={ownProfile
               ? displayUsername()
@@ -467,7 +554,7 @@
               ? authState.session?.avatar_url
               : directoryUser(routingState.profileUserId)?.avatar_url}
             color={avatarColor(routingState.profileUserId)}
-            {workspace}
+            workspace={workspace}
             onOpenDocument={(id) => void openDocumentReference(id)}
             onBack={() => void closeUserProfile()}
             backTitle={profileBackTitle()}
@@ -503,15 +590,48 @@
       {@const FolderView = lazyFolderView.get()}
       {#if FolderView}
         <FolderView
-          folder={workspaceTreeState.selectedFolder ?? null}
+          folder={activeFolder}
+          indexReady={workspaceIndexState.indexReady}
+          documents={folderViewDocuments}
+          loadingDocuments={isIndexedFolderQuery && folderQueryState.loading}
+          loadingMoreDocuments={isIndexedFolderQuery && folderQueryState.loadingMore}
+          hasMoreDocuments={isIndexedFolderQuery && folderQueryState.nextCursor !== null}
+          queryError={isIndexedFolderQuery ? folderQueryState.error : ''}
+          onLoadMore={() =>
+            void loadMoreFolderQuery(activeFolder, activeFolderViewPreference)}
+          viewPreference={activeFolderViewPreference}
+          onChangeViewPreference={(patch) =>
+            void updateViewPreference(
+              activeFolderScopeKey,
+              patch,
+              activeFolderIsCollection,
+            )}
           showNewPage={authState.session !== null}
           creatingPage={pageCreateState.creatingPage}
-          canCreatePage={workspaceTreeState.selectedFolder
-            ? canCreateFolderKey(
-                workspaceTreeState.selectedFolder.filter.folder,
-              )
+          canCreatePage={activeFolder && !activeFolderIsCollection
+            ? canCreateFolderKey(activeFolder.filter.folder)
             : false}
           canEditFolder={authState.isAdmin}
+          canFavorite={authState.session !== null}
+          folderFavorited={activeFolder
+            ? isFavorited(
+                activeFolderIsCollection ? 'collection' : 'folder',
+                activeFolder.blockId,
+              )
+            : false}
+          onToggleFolderFavorite={(target) =>
+            void toggleFavorite(
+              isCollectionNode(target) ? 'collection' : 'folder',
+              target.blockId,
+            )}
+          isPageFavorited={(id) => isFavorited('document', id)}
+          onTogglePageFavorite={(id) => void toggleFavorite('document', id)}
+          discoveredProperties={discoveredCollectionProperties}
+          folderOptions={workspaceFolderOptions}
+          folderNameByKey={(key) => (key ? (folderNameMap.get(key) ?? null) : null)}
+          userOptions={membersState.userDirectory}
+          onSaveCollectionFilter={(target, filter) =>
+            void saveCollectionFilter(target, filter)}
           indexError={workspaceIndexState.indexError}
           treeError={workspaceIndexState.treeError}
           {pageTitle}
@@ -532,17 +652,17 @@
         />
       {/if}
     {:else if automationsShown()}
-            {@const AutomationsPage = lazyAutomationsPage.get()}
+      {@const AutomationsPage = lazyAutomationsPage.get()}
       {#if AutomationsPage}
         <AutomationsPage
-          pageTitle={pageTitle(routingState.selectedId) || "Untitled"}
+          pageTitle={pageTitle(routingState.selectedId) || 'Untitled'}
           automations={pageAutomations()}
           draft={automationsState.draft}
           rules={automationsState.rules}
           mapPath={automationsState.mapPath}
           onmappathchange={setAutomationMapPath}
           onbreadcrumbtrail={setAutomationBreadcrumbTrail}
-          page={routingState.selectedId ?? ""}
+          page={routingState.selectedId ?? ''}
           analyzeRules={reportForRules}
           {rulesContext}
           onsaverules={saveRules}

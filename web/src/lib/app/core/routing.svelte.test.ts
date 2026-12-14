@@ -751,4 +751,42 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
       dispose()
     }
   })
+
+  it('renders Collection breadcrumbs and tab titles when a Collection route is selected', () => {
+    authState.session = {
+      user_id: AUTHOR_ID,
+      username: 'admin',
+      groups: ['admin'],
+    }
+    const collectionNode = {
+      id: '0',
+      blockId: '0190a000-0000-7000-8000-000000000ccc',
+      kind: 'collection' as const,
+      name: '✨ Active Sprint',
+      depth: 0,
+      filter: {},
+      collectionFilter: { match: 'all' as const, rules: [] },
+      pages: [],
+      children: [],
+    }
+    const dispose = registerCoreLifecycle({
+      getPageTree: () => [collectionNode],
+      getSelectedFolder: () => collectionNode,
+    })
+    try {
+      routingState.selectedId = null
+      routingState.selectedFolderId = '0'
+      expect(
+        routingState.breadcrumbItems.map((item) => ({
+          id: item.id,
+          label: item.label,
+        })),
+      ).toEqual([{ id: 'folder:0', label: '✨ Active Sprint' }])
+      syncTabTitle()
+      expect(document.title).toBe('✨ Active Sprint · planrs')
+    } finally {
+      routingState.selectedFolderId = null
+      dispose()
+    }
+  })
 })

@@ -21,8 +21,8 @@ use crate::{
         AutomationSchedule, BlobKindFilter, DocumentActivity, DocumentCommand, DocumentComment,
         DocumentId, DocumentMention, DocumentRepository, DocumentSummary, DocumentUpdate,
         DueAutomation, DuePollDeadline, LoadedDocument, NextRun, PollDeadlineCandidate,
-        RepositoryError, RepositoryResult, ScheduledAutomation, ScheduledRun, UpdateOutcome,
-        UploadedBlobSummary, UploadedBlobsQuery, UserDocumentActivity, UserId,
+        RepoDocumentQuery, RepositoryError, RepositoryResult, ScheduledAutomation, ScheduledRun,
+        UpdateOutcome, UploadedBlobSummary, UploadedBlobsQuery, UserDocumentActivity, UserId,
     },
     services::planning::{
         clone_properties, commented_members, learnt_schedule, next_scheduled_run, reread_schedule,
@@ -43,6 +43,401 @@ fn escape_like_pattern(token: &str) -> String {
     }
     pattern.push('%');
     pattern
+}
+
+fn escape_like_prefix_folder(prefix: &str) -> String {
+    let mut pattern = String::with_capacity(prefix.len() + 2);
+    for character in prefix.chars() {
+        if matches!(character, '\\' | '%' | '_') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    pattern.push_str("/%");
+    pattern
+}
+
+fn push_collection_rule_sql(
+    qb: &mut QueryBuilder<sqlx::Postgres>,
+    rule: &planrs_api::CollectionFilterRule,
+) {
+    use planrs_api::{
+        CollectionFilterOperator as Op, TimestampRuleTarget, parse_timestamp_rule_bounds,
+    };
+
+    const TRIM_WS: &str = "E' \\t\\n\\r\\f\\v\\u00A0'";
+    const NUMERIC_EPSILON: f64 = 1e-12;
+
+    let key_lower = rule.property.trim().to_lowercase();
+    let raw_val = rule.value.as_deref().unwrap_or("");
+    let trimmed = raw_val.trim();
+    let val_lower = trimmed.to_lowercase();
+
+    match key_lower.as_str() {
+        "title" => match rule.operator {
+            Op::Exists | Op::IsNotEmpty => {
+                qb.push("btrim(COALESCE(d.properties->>'title', ''), ")
+                    .push(TRIM_WS)
+                    .push(") <> ''");
+            }
+            Op::NotExists | Op::IsEmpty => {
+                qb.push("btrim(COALESCE(d.properties->>'title', ''), ")
+                    .push(TRIM_WS)
+                    .push(") = ''");
+            }
+            Op::Equals => {
+                qb.push("lower(btrim(COALESCE(d.properties->>'title', ''), ")
+                    .push(TRIM_WS)
+                    .push(")) = ")
+                    .push_bind(val_lower);
+            }
+            Op::NotEquals => {
+                qb.push("lower(btrim(COALESCE(d.properties->>'title', ''), ")
+                    .push(TRIM_WS)
+                    .push(")) <> ")
+                    .push_bind(val_lower);
+            }
+            Op::Contains => {
+                if val_lower.is_empty() {
+                    qb.push("FALSE");
+                } else {
+                    qb.push("lower(COALESCE(d.properties->>'title', '')) LIKE ")
+                        .push_bind(escape_like_pattern(&val_lower));
+                }
+            }
+            Op::NotContains => {
+                if val_lower.is_empty() {
+                    qb.push("TRUE");
+                } else {
+                    qb.push("lower(COALESCE(d.properties->>'title', '')) NOT LIKE ")
+                        .push_bind(escape_like_pattern(&val_lower));
+                }
+            }
+            _ => {
+                qb.push("FALSE");
+            }
+        },
+        "folder" => {
+            let expected = trimmed.trim_matches('/').to_string();
+            match rule.operator {
+                Op::Exists | Op::IsNotEmpty => {
+                    qb.push("btrim(COALESCE(d.properties->>'folder', ''), ")
+                        .push(TRIM_WS)
+                        .push(") <> ''");
+                }
+                Op::NotExists | Op::IsEmpty => {
+                    qb.push("btrim(COALESCE(d.properties->>'folder', ''), ")
+                        .push(TRIM_WS)
+                        .push(") = ''");
+                }
+                Op::Equals => {
+                    qb.push("COALESCE(d.properties->>'folder', '') = ")
+                        .push_bind(expected);
+                }
+                Op::NotEquals => {
+                    qb.push("COALESCE(d.properties->>'folder', '') <> ")
+                        .push_bind(expected);
+                }
+                Op::Contains | Op::Includes => {
+                    if expected.is_empty() {
+                        qb.push("FALSE");
+                    } else {
+                        let prefix = escape_like_prefix_folder(&expected);
+                        qb.push("(COALESCE(d.properties->>'folder', '') = ")
+                            .push_bind(expected)
+                            .push(" OR COALESCE(d.properties->>'folder', '') LIKE ")
+                            .push_bind(prefix)
+                            .push(")");
+                    }
+                }
+                Op::NotContains | Op::NotIncludes => {
+                    if expected.is_empty() {
+                        qb.push("TRUE");
+                    } else {
+                        let prefix = escape_like_prefix_folder(&expected);
+                        qb.push("NOT (COALESCE(d.properties->>'folder', '') = ")
+                            .push_bind(expected)
+                            .push(" OR COALESCE(d.properties->>'folder', '') LIKE ")
+                            .push_bind(prefix)
+                            .push(")");
+                    }
+                }
+                _ => {
+                    qb.push("FALSE");
+                }
+            }
+        }
+        "created_at" | "updated_at" => {
+            let col = if key_lower == "created_at" {
+                "d.created_at"
+            } else {
+                "d.updated_at"
+            };
+            match rule.operator {
+                Op::Exists | Op::IsNotEmpty => {
+                    qb.push("TRUE");
+                }
+                Op::NotExists | Op::IsEmpty => {
+                    qb.push("FALSE");
+                }
+                _ => {
+                    let Some(target) = parse_timestamp_rule_bounds(trimmed) else {
+                        qb.push("FALSE");
+                        return;
+                    };
+                    match target {
+                        TimestampRuleTarget::DayRange {
+                            start,
+                            end_exclusive,
+                        } => match rule.operator {
+                            Op::Equals => {
+                                qb.push("(")
+                                    .push(col)
+                                    .push(" >= ")
+                                    .push_bind(start)
+                                    .push(" AND ")
+                                    .push(col)
+                                    .push(" < ")
+                                    .push_bind(end_exclusive)
+                                    .push(")");
+                            }
+                            Op::NotEquals => {
+                                qb.push("(")
+                                    .push(col)
+                                    .push(" < ")
+                                    .push_bind(start)
+                                    .push(" OR ")
+                                    .push(col)
+                                    .push(" >= ")
+                                    .push_bind(end_exclusive)
+                                    .push(")");
+                            }
+                            Op::Gt => {
+                                qb.push(col).push(" >= ").push_bind(end_exclusive);
+                            }
+                            Op::Gte => {
+                                qb.push(col).push(" >= ").push_bind(start);
+                            }
+                            Op::Lt => {
+                                qb.push(col).push(" < ").push_bind(start);
+                            }
+                            Op::Lte => {
+                                qb.push(col).push(" < ").push_bind(end_exclusive);
+                            }
+                            _ => {
+                                qb.push("FALSE");
+                            }
+                        },
+                        TimestampRuleTarget::Exact(ts) => match rule.operator {
+                            Op::Equals => {
+                                qb.push(col).push(" = ").push_bind(ts);
+                            }
+                            Op::NotEquals => {
+                                qb.push(col).push(" <> ").push_bind(ts);
+                            }
+                            Op::Gt => {
+                                qb.push(col).push(" > ").push_bind(ts);
+                            }
+                            Op::Gte => {
+                                qb.push(col).push(" >= ").push_bind(ts);
+                            }
+                            Op::Lt => {
+                                qb.push(col).push(" < ").push_bind(ts);
+                            }
+                            Op::Lte => {
+                                qb.push(col).push(" <= ").push_bind(ts);
+                            }
+                            _ => {
+                                qb.push("FALSE");
+                            }
+                        },
+                    }
+                }
+            }
+        }
+        _ => match rule.operator {
+            Op::Exists => {
+                qb.push(
+                    "EXISTS (SELECT 1 FROM document_property_values p \
+                     WHERE p.document_id = d.id AND p.prop_name_lower COLLATE \"C\" = ",
+                )
+                .push_bind(key_lower)
+                .push(")");
+            }
+            Op::NotExists => {
+                qb.push(
+                    "NOT EXISTS (SELECT 1 FROM document_property_values p \
+                     WHERE p.document_id = d.id AND p.prop_name_lower COLLATE \"C\" = ",
+                )
+                .push_bind(key_lower)
+                .push(")");
+            }
+            Op::IsNotEmpty => {
+                qb.push(
+                    "EXISTS (SELECT 1 FROM document_property_values p \
+                     WHERE p.document_id = d.id AND p.prop_name_lower COLLATE \"C\" = ",
+                )
+                .push_bind(key_lower)
+                .push(" AND NOT p.is_empty)");
+            }
+            Op::IsEmpty => {
+                qb.push(
+                    "NOT EXISTS (SELECT 1 FROM document_property_values p \
+                     WHERE p.document_id = d.id AND p.prop_name_lower COLLATE \"C\" = ",
+                )
+                .push_bind(key_lower)
+                .push(" AND NOT p.is_empty)");
+            }
+            Op::Equals | Op::NotEquals => {
+                if rule.operator == Op::NotEquals {
+                    qb.push("NOT ");
+                }
+                qb.push(
+                    "EXISTS (SELECT 1 FROM document_property_values p \
+                     WHERE p.document_id = d.id AND p.prop_name_lower COLLATE \"C\" = ",
+                )
+                .push_bind(key_lower)
+                .push(" AND (");
+                if val_lower == "true" || val_lower == "false" {
+                    let bool_val = val_lower == "true";
+                    qb.push("(p.bool_val IS NOT NULL AND p.bool_val = ")
+                        .push_bind(bool_val)
+                        .push(
+                            ") OR (p.bool_val IS NULL AND p.num_val IS NULL AND p.date_val IS NULL AND (\
+                             (p.ref_val IS NOT NULL AND (p.ref_val COLLATE \"C\" = ",
+                        )
+                        .push_bind(trimmed.to_string())
+                        .push(" OR (p.text_val_lower IS NOT NULL AND p.text_val_lower COLLATE \"C\" = ")
+                        .push_bind(val_lower.clone())
+                        .push("))) OR (p.ref_val IS NULL AND p.text_val_lower IS NOT NULL AND p.text_val_lower COLLATE \"C\" = ")
+                        .push_bind(val_lower)
+                        .push(")))");
+                } else if let Ok(num) = trimmed.parse::<f64>()
+                    && num.is_finite()
+                {
+                    let lo = num - NUMERIC_EPSILON;
+                    let hi = num + NUMERIC_EPSILON;
+                    qb.push("(p.num_val IS NOT NULL AND p.num_val >= ")
+                        .push_bind(lo)
+                        .push(" AND p.num_val <= ")
+                        .push_bind(hi)
+                        .push(
+                            ") OR (p.bool_val IS NULL AND p.num_val IS NULL AND (\
+                             (p.date_val IS NOT NULL AND p.date_val COLLATE \"C\" = ",
+                        )
+                        .push_bind(trimmed.to_string())
+                        .push(") OR (p.date_val IS NULL AND p.ref_val IS NOT NULL AND (p.ref_val COLLATE \"C\" = ")
+                        .push_bind(trimmed.to_string())
+                        .push(" OR (p.text_val_lower IS NOT NULL AND p.text_val_lower COLLATE \"C\" = ")
+                        .push_bind(val_lower.clone())
+                        .push("))) OR (p.date_val IS NULL AND p.ref_val IS NULL AND p.text_val_lower IS NOT NULL AND p.text_val_lower COLLATE \"C\" = ")
+                        .push_bind(val_lower)
+                        .push(")))");
+                } else {
+                    qb.push(
+                        "p.bool_val IS NULL AND p.num_val IS NULL AND (\
+                         (p.date_val IS NOT NULL AND p.date_val COLLATE \"C\" = ",
+                    )
+                    .push_bind(trimmed.to_string())
+                    .push(") OR (p.date_val IS NULL AND p.ref_val IS NOT NULL AND (p.ref_val COLLATE \"C\" = ")
+                    .push_bind(trimmed.to_string())
+                    .push(" OR (p.text_val_lower IS NOT NULL AND p.text_val_lower COLLATE \"C\" = ")
+                    .push_bind(val_lower.clone())
+                    .push("))) OR (p.date_val IS NULL AND p.ref_val IS NULL AND p.text_val_lower IS NOT NULL AND p.text_val_lower COLLATE \"C\" = ")
+                    .push_bind(val_lower)
+                    .push("))");
+                }
+                qb.push("))");
+            }
+            Op::Contains | Op::NotContains => {
+                if val_lower.is_empty() {
+                    qb.push(if rule.operator == Op::Contains {
+                        "FALSE"
+                    } else {
+                        "TRUE"
+                    });
+                } else {
+                    if rule.operator == Op::NotContains {
+                        qb.push("NOT ");
+                    }
+                    let pattern = escape_like_pattern(&val_lower);
+                    qb.push(
+                        "EXISTS (SELECT 1 FROM document_property_values p \
+                         WHERE p.document_id = d.id AND p.prop_name_lower COLLATE \"C\" = ",
+                    )
+                    .push_bind(key_lower)
+                    .push(" AND ((p.text_val_lower IS NOT NULL AND p.text_val_lower LIKE ")
+                    .push_bind(pattern.clone())
+                    .push(") OR (p.list_vals IS NOT NULL AND EXISTS (SELECT 1 FROM unnest(p.list_vals) AS item WHERE item LIKE ")
+                    .push_bind(pattern)
+                    .push("))))");
+                }
+            }
+            Op::Includes | Op::NotIncludes => {
+                if val_lower.is_empty() {
+                    qb.push(if rule.operator == Op::Includes {
+                        "FALSE"
+                    } else {
+                        "TRUE"
+                    });
+                } else {
+                    if rule.operator == Op::NotIncludes {
+                        qb.push("NOT ");
+                    }
+                    qb.push(
+                        "EXISTS (SELECT 1 FROM document_property_values p \
+                         WHERE p.document_id = d.id AND p.prop_name_lower COLLATE \"C\" = ",
+                    )
+                    .push_bind(key_lower)
+                    .push(" AND p.list_vals @> ARRAY[")
+                    .push_bind(val_lower)
+                    .push("]::text[])");
+                }
+            }
+            Op::Gt | Op::Gte | Op::Lt | Op::Lte => {
+                let sql_op = match rule.operator {
+                    Op::Gt => ">",
+                    Op::Gte => ">=",
+                    Op::Lt => "<",
+                    Op::Lte => "<=",
+                    _ => unreachable!(),
+                };
+                if let Ok(num) = trimmed.parse::<f64>()
+                    && num.is_finite()
+                {
+                    qb.push(
+                        "EXISTS (SELECT 1 FROM document_property_values p \
+                         WHERE p.document_id = d.id AND p.prop_name_lower COLLATE \"C\" = ",
+                    )
+                    .push_bind(key_lower)
+                    .push(" AND ((p.num_val IS NOT NULL AND p.num_val ")
+                    .push(sql_op)
+                    .push(" ")
+                    .push_bind(num)
+                    .push(
+                        ") OR (p.num_val IS NULL AND p.date_val IS NOT NULL AND p.date_val <> '' AND p.date_val COLLATE \"C\" ",
+                    )
+                    .push(sql_op)
+                    .push(" ")
+                    .push_bind(trimmed.to_string())
+                    .push(")))");
+                } else if !trimmed.is_empty() {
+                    qb.push(
+                        "EXISTS (SELECT 1 FROM document_property_values p \
+                         WHERE p.document_id = d.id AND p.prop_name_lower COLLATE \"C\" = ",
+                    )
+                    .push_bind(key_lower)
+                    .push(" AND p.date_val IS NOT NULL AND p.date_val <> '' AND p.date_val COLLATE \"C\" ")
+                    .push(sql_op)
+                    .push(" ")
+                    .push_bind(trimmed.to_string())
+                    .push(")");
+                } else {
+                    qb.push("FALSE");
+                }
+            }
+        },
+    }
 }
 
 fn uploaded_blob_from_row(row: &PgRow) -> RepositoryResult<UploadedBlobSummary> {
@@ -1066,6 +1461,178 @@ impl DocumentRepository for PostgresRepository {
             .into_iter()
             .map(|row| document_summary_from_row(&row))
             .collect::<RepositoryResult<Vec<_>>>()?)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn query_documents(
+        &self,
+        query: &RepoDocumentQuery,
+    ) -> RepositoryResult<Vec<DocumentSummary>> {
+        use planrs_api::{
+            CollectionMatchMode, DocumentQueryCursor as Cur, QueryOrdering as Ord,
+            SortDirection as Dir,
+        };
+
+        if let Some(filter) = &query.filter
+            && filter.rules.is_empty()
+        {
+            return Ok(Vec::new());
+        }
+
+        let mut qb = QueryBuilder::<sqlx::Postgres>::new(
+            "SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties \
+             FROM documents d \
+             WHERE d.deleted_at IS NULL \
+               AND d.properties->>'content_type' = 'page' \
+               AND NULLIF(d.properties->>'parent', '') IS NULL",
+        );
+
+        if let Some(folder) = &query.folder {
+            qb.push(" AND d.properties->>'folder' = ").push_bind(folder);
+        } else {
+            qb.push(" AND NULLIF(d.properties->>'folder', '') IS NOT NULL");
+        }
+
+        if let Some(filter) = &query.filter {
+            let joiner = match filter.match_mode {
+                CollectionMatchMode::All => " AND ",
+                CollectionMatchMode::Any => " OR ",
+            };
+            qb.push(" AND (");
+            for (index, rule) in filter.rules.iter().enumerate() {
+                if index > 0 {
+                    qb.push(joiner);
+                }
+                push_collection_rule_sql(&mut qb, rule);
+            }
+            qb.push(")");
+        }
+
+        if let Some(cursor) = &query.cursor {
+            match (query.ordering, cursor) {
+                (Ord::UpdatedAt(dir), Cur::Timestamp { at, id }) => {
+                    let cmp = if dir == Dir::Asc { ">" } else { "<" };
+                    qb.push(" AND (d.updated_at, d.id) ")
+                        .push(cmp)
+                        .push(" (")
+                        .push_bind(*at)
+                        .push(", ")
+                        .push_bind(id.as_uuid())
+                        .push(")");
+                }
+                (Ord::CreatedAt(dir), Cur::Timestamp { at, id }) => {
+                    let cmp = if dir == Dir::Asc { ">" } else { "<" };
+                    qb.push(" AND (d.created_at, d.id) ")
+                        .push(cmp)
+                        .push(" (")
+                        .push_bind(*at)
+                        .push(", ")
+                        .push_bind(id.as_uuid())
+                        .push(")");
+                }
+                (Ord::Name(dir), Cur::Name { sort_name, id }) => {
+                    let cmp = if dir == Dir::Asc { ">" } else { "<" };
+                    qb.push(" AND (d.sort_name COLLATE \"C\", d.id) ")
+                        .push(cmp)
+                        .push(" (")
+                        .push_bind(sort_name)
+                        .push(", ")
+                        .push_bind(id.as_uuid())
+                        .push(")");
+                }
+                (
+                    Ord::NameGroupThenName(dir),
+                    Cur::NameGroupName {
+                        group,
+                        sort_name,
+                        id,
+                    },
+                ) => {
+                    let cmp = if dir == Dir::Asc { ">" } else { "<" };
+                    qb.push(
+                        " AND (d.sort_name_group COLLATE \"C\", d.sort_name COLLATE \"C\", d.id) ",
+                    )
+                    .push(cmp)
+                    .push(" (")
+                    .push_bind(group)
+                    .push(", ")
+                    .push_bind(sort_name)
+                    .push(", ")
+                    .push_bind(id.as_uuid())
+                    .push(")");
+                }
+                (Ord::NameGroupThenUpdatedAt(dir), Cur::NameGroupTimestamp { group, at, id }) => {
+                    let cmp = if dir == Dir::Asc { ">" } else { "<" };
+                    qb.push(" AND (d.sort_name_group COLLATE \"C\" > ")
+                        .push_bind(group)
+                        .push(" OR (d.sort_name_group COLLATE \"C\" = ")
+                        .push_bind(group)
+                        .push(" AND (d.updated_at, d.id) ")
+                        .push(cmp)
+                        .push(" (")
+                        .push_bind(*at)
+                        .push(", ")
+                        .push_bind(id.as_uuid())
+                        .push(")))");
+                }
+                (Ord::NameGroupThenCreatedAt(dir), Cur::NameGroupTimestamp { group, at, id }) => {
+                    let cmp = if dir == Dir::Asc { ">" } else { "<" };
+                    qb.push(" AND (d.sort_name_group COLLATE \"C\" > ")
+                        .push_bind(group)
+                        .push(" OR (d.sort_name_group COLLATE \"C\" = ")
+                        .push_bind(group)
+                        .push(" AND (d.created_at, d.id) ")
+                        .push(cmp)
+                        .push(" (")
+                        .push_bind(*at)
+                        .push(", ")
+                        .push_bind(id.as_uuid())
+                        .push(")))");
+                }
+                _ => {
+                    return Ok(Vec::new());
+                }
+            }
+        }
+
+        match query.ordering {
+            Ord::UpdatedAt(Dir::Desc) => qb.push(" ORDER BY d.updated_at DESC, d.id DESC"),
+            Ord::UpdatedAt(Dir::Asc) => qb.push(" ORDER BY d.updated_at ASC, d.id ASC"),
+            Ord::CreatedAt(Dir::Desc) => qb.push(" ORDER BY d.created_at DESC, d.id DESC"),
+            Ord::CreatedAt(Dir::Asc) => qb.push(" ORDER BY d.created_at ASC, d.id ASC"),
+            Ord::Name(Dir::Asc) => qb.push(" ORDER BY d.sort_name COLLATE \"C\" ASC, d.id ASC"),
+            Ord::Name(Dir::Desc) => qb.push(" ORDER BY d.sort_name COLLATE \"C\" DESC, d.id DESC"),
+            Ord::NameGroupThenName(Dir::Asc) => qb.push(
+                " ORDER BY d.sort_name_group COLLATE \"C\" ASC, d.sort_name COLLATE \"C\" ASC, d.id ASC",
+            ),
+            Ord::NameGroupThenName(Dir::Desc) => qb.push(
+                " ORDER BY d.sort_name_group COLLATE \"C\" DESC, d.sort_name COLLATE \"C\" DESC, d.id DESC",
+            ),
+            Ord::NameGroupThenUpdatedAt(Dir::Desc) => qb.push(
+                " ORDER BY d.sort_name_group COLLATE \"C\" ASC, d.updated_at DESC, d.id DESC",
+            ),
+            Ord::NameGroupThenUpdatedAt(Dir::Asc) => qb.push(
+                " ORDER BY d.sort_name_group COLLATE \"C\" ASC, d.updated_at ASC, d.id ASC",
+            ),
+            Ord::NameGroupThenCreatedAt(Dir::Desc) => qb.push(
+                " ORDER BY d.sort_name_group COLLATE \"C\" ASC, d.created_at DESC, d.id DESC",
+            ),
+            Ord::NameGroupThenCreatedAt(Dir::Asc) => qb.push(
+                " ORDER BY d.sort_name_group COLLATE \"C\" ASC, d.created_at ASC, d.id ASC",
+            ),
+        };
+
+        qb.push(" LIMIT ").push_bind(query.limit.max(0));
+
+        let rows = qb
+            .build()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(RepositoryError::storage("Failed to query documents"))?;
+
+        rows.into_iter()
+            .map(|row| document_summary_from_row(&row))
+            .collect()
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]

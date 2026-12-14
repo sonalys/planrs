@@ -61,6 +61,7 @@ export type AutomationsRoute =
 
 export interface AppRoute {
   folderKey: FolderKey | null
+  collectionId?: string | null
   pageId: DocumentId | null
   focus: string | null
   profileId?: UserId | null
@@ -258,6 +259,14 @@ export function parseRoute(hash: string): AppRoute | null {
       ? { folderKey: null, pageId: null, focus: null, profileId }
       : null
   }
+  if (raw.startsWith('/c/')) {
+    const rest = raw.slice(3)
+    if (rest === '' || rest.includes('/')) return null
+    const collectionId = tryUuid(safeDecode(rest))
+    return collectionId
+      ? { folderKey: null, collectionId, pageId: null, focus: null }
+      : null
+  }
   if (raw.startsWith('/p/')) {
     const page = parsePageAndFocus(raw.slice(3))
     return page.pageId
@@ -392,11 +401,16 @@ export function invitationLink(code: string, origin: string): string {
   return `${origin.replace(/\/$/, '')}/${invitationRouteHash(code)}`
 }
 
+function collectionRouteHash(collectionId: string): string {
+  return `#/c/${encodeURIComponent(collectionId)}`
+}
+
 export function routeHash(
   folderKey: FolderKey | null,
   pageId: DocumentId | null,
   focus: string | null = null,
   automations: AutomationsRoute | null = null,
+  collectionId: string | null = null,
 ): string {
   if (pageId) {
     if (automations) {
@@ -407,6 +421,7 @@ export function routeHash(
       ? `#/p/${encodeURIComponent(pageId)}/b/${encodeURIComponent(blockId)}`
       : `#/p/${encodeURIComponent(pageId)}`
   }
+  if (collectionId) return collectionRouteHash(collectionId)
   if (folderKey) return `#/w/${encodeFolderKey(folderKey)}`
   return '#/'
 }

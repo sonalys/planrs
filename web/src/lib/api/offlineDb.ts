@@ -382,6 +382,8 @@ const WORKSPACE_RESET_KEYS = [
   ...LEGACY_WORKSPACE_KEYS,
   'propertyPatches',
   'appearancePatch',
+  'favoritesOutbox',
+  'viewPreferencesOutbox',
   'userSummaries',
   'session',
   'localAuth',
@@ -405,6 +407,7 @@ export async function resetWorkspaceCaches(): Promise<void> {
     localStorage.removeItem('planrs:theme-boot')
     localStorage.removeItem('planrs:theme-catalog')
     localStorage.removeItem('planrs:theme-appearance')
+    localStorage.removeItem('planrs:guestViewPreferences')
     localStorage.removeItem('planrs:route')
   }
   await deleteOfflineDatabase()

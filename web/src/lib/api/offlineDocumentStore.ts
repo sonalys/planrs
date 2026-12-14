@@ -1,6 +1,10 @@
 import * as Y from 'yjs'
 import { isDocumentId, type DocumentId } from '@/lib/models/ids'
-import type { Snapshot } from '@/lib/models/types'
+import type {
+  Snapshot,
+  UserFavoriteInput,
+  UserViewPreference,
+} from '@/lib/models/types'
 import {
   areDeviceWritesStopped,
   cacheJson,
@@ -55,6 +59,8 @@ import { WasmCrdtDocument, initWasm, normalizeSnapshot } from './wasm'
 
 const PROPERTY_PATCHES_KEY = 'propertyPatches'
 const APPEARANCE_PATCH_KEY = 'appearancePatch'
+const FAVORITES_OUTBOX_KEY = 'favoritesOutbox'
+const VIEW_PREFERENCES_OUTBOX_KEY = 'viewPreferencesOutbox'
 
 const OFFLINE_RECENT_KEY = 'offlineRecent'
 const OFFLINE_DOCUMENTS_KEY = 'offlineDocuments'
@@ -72,7 +78,6 @@ export interface PendingUpdate {
   id: string
   update: Uint8Array
   createdAt: number
-
   requires?: string[]
 }
 
@@ -80,7 +85,6 @@ export interface PropertyPatch {
   id: DocumentId
   properties: Record<string, unknown>
   queuedAt: number
-
   seq?: number
 }
 
@@ -88,7 +92,6 @@ interface DocumentRecord {
   id: string
   state: Uint8Array
   updatedAt: number
-
   rolledBackFrom?: string
 }
 
@@ -234,7 +237,8 @@ async function flushState(id: string): Promise<void> {
         if (commented) clearCommentersCacheEntry(id, commented)
       }
     })
-  } catch {}
+  } catch {
+  }
 }
 
 async function flushCachedStates(): Promise<void> {
@@ -257,9 +261,7 @@ if (typeof window !== 'undefined') {
 
 interface MergedState {
   state: Uint8Array
-
   members: string[] | null
-
   commenters: string[] | null
 }
 
@@ -289,7 +291,6 @@ export function readCachedState(id: string): Promise<Uint8Array | null> {
 export interface CachedInitial {
   state: Uint8Array
   pending: PendingUpdate[]
-
   reset: boolean
 }
 
@@ -885,12 +886,9 @@ export async function pruneSyncedOfflineDocuments(
 export interface DocumentMutation {
   kind: 'create' | 'clone'
   id: DocumentId
-
   sourceId?: DocumentId
   properties: Record<string, unknown>
-
   batch?: string
-
   update?: string
   queuedAt: number
 }
@@ -1052,7 +1050,6 @@ export function removePropertyPatch(patch: PropertyPatch): void {
 export interface QueuedAppearancePatch {
   patch: UpdateAppearancePayload
   queuedAt: number
-
   revision: number
 }
 
@@ -1129,6 +1126,174 @@ export function clearAppearancePatch(): void {
 
 export function hasQueuedAppearancePatch(): boolean {
   return readAppearancePatch() !== null
+}
+
+export interface QueuedFavorites {
+  items: UserFavoriteInput[]
+  queuedAt: number
+  revision: number
+}
+
+let favoritesRevisionCounter = 0
+
+export function readQueuedFavorites(): QueuedFavorites | null {
+  const stored = readJson<unknown>(FAVORITES_OUTBOX_KEY, null)
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) {
+    return null
+  }
+  const record = stored as {
+    items?: unknown
+    queuedAt?: unknown
+    revision?: unknown
+  }
+  if (!Array.isArray(record.items)) return null
+  const items: UserFavoriteInput[] = []
+  for (const entry of record.items) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const obj = entry as Record<string, unknown>
+    const target_type = obj.target_type
+    const target_id = obj.target_id
+    if (
+      (target_type === 'document' ||
+        target_type === 'folder' ||
+        target_type === 'collection') &&
+      typeof target_id === 'string' &&
+      target_id.trim() !== ''
+    ) {
+      items.push({ target_type, target_id })
+    }
+  }
+  const queuedAt =
+    typeof record.queuedAt === 'number' && Number.isFinite(record.queuedAt)
+      ? record.queuedAt
+      : 0
+  const revision =
+    typeof record.revision === 'number' && Number.isFinite(record.revision)
+      ? record.revision
+      : queuedAt
+  return { items, queuedAt, revision }
+}
+
+export function queueFavorites(
+  items: readonly UserFavoriteInput[],
+): QueuedFavorites {
+  const existing = readQueuedFavorites()
+  favoritesRevisionCounter =
+    Math.max(favoritesRevisionCounter, existing?.revision ?? 0) + 1
+  const next: QueuedFavorites = {
+    items: items.map((item) => ({
+      target_type: item.target_type,
+      target_id: item.target_id,
+    })),
+    queuedAt: Date.now(),
+    revision: favoritesRevisionCounter,
+  }
+  cacheJson(FAVORITES_OUTBOX_KEY, next)
+  notifyUnsentChange()
+  return next
+}
+
+export function clearQueuedFavorites(): void {
+  if (readQueuedFavorites() === null) return
+  removeJson(FAVORITES_OUTBOX_KEY)
+  notifyUnsentChange()
+}
+
+export function hasQueuedFavorites(): boolean {
+  return readQueuedFavorites() !== null
+}
+
+export interface QueuedViewPreferenceEntry {
+  preference: UserViewPreference
+  queuedAt: number
+  revision: number
+}
+
+let viewPrefRevisionCounter = 0
+
+export function readQueuedViewPreferences(): Record<
+  string,
+  QueuedViewPreferenceEntry
+> {
+  const stored = readJson<unknown>(VIEW_PREFERENCES_OUTBOX_KEY, null)
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) {
+    return {}
+  }
+  const result: Record<string, QueuedViewPreferenceEntry> = {}
+  for (const [scopeKey, value] of Object.entries(
+    stored as Record<string, unknown>,
+  )) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue
+    const record = value as {
+      preference?: unknown
+      queuedAt?: unknown
+      revision?: unknown
+    }
+    if (
+      !record.preference ||
+      typeof record.preference !== 'object' ||
+      Array.isArray(record.preference)
+    ) {
+      continue
+    }
+    const pref = record.preference as UserViewPreference
+    if (typeof pref.scope_key !== 'string' || pref.scope_key.trim() === '') {
+      continue
+    }
+    const queuedAt =
+      typeof record.queuedAt === 'number' && Number.isFinite(record.queuedAt)
+        ? record.queuedAt
+        : 0
+    const revision =
+      typeof record.revision === 'number' && Number.isFinite(record.revision)
+        ? record.revision
+        : queuedAt
+    result[scopeKey] = { preference: pref, queuedAt, revision }
+  }
+  return result
+}
+
+export function queueViewPreference(
+  preference: UserViewPreference,
+): QueuedViewPreferenceEntry {
+  const existing = readQueuedViewPreferences()
+  const maxExisting = Object.values(existing).reduce(
+    (max, entry) => Math.max(max, entry.revision),
+    0,
+  )
+  viewPrefRevisionCounter = Math.max(viewPrefRevisionCounter, maxExisting) + 1
+  const entry: QueuedViewPreferenceEntry = {
+    preference: { ...preference },
+    queuedAt: Date.now(),
+    revision: viewPrefRevisionCounter,
+  }
+  existing[preference.scope_key] = entry
+  cacheJson(VIEW_PREFERENCES_OUTBOX_KEY, existing)
+  notifyUnsentChange()
+  return entry
+}
+
+export function removeQueuedViewPreference(
+  scopeKey: string,
+  expectedRevision?: number,
+): void {
+  const existing = readQueuedViewPreferences()
+  const current = existing[scopeKey]
+  if (!current) return
+  if (expectedRevision !== undefined && current.revision !== expectedRevision) {
+    return
+  }
+  delete existing[scopeKey]
+  if (Object.keys(existing).length === 0) {
+    removeJson(VIEW_PREFERENCES_OUTBOX_KEY)
+  } else {
+    cacheJson(VIEW_PREFERENCES_OUTBOX_KEY, existing)
+  }
+  notifyUnsentChange()
+}
+
+export function hasQueuedViewPreferences(): boolean {
+  return Object.keys(readQueuedViewPreferences()).length > 0
 }
 
 onDeviceDataClear(() => {

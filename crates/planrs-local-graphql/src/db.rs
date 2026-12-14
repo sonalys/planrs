@@ -3,8 +3,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chrono::{DateTime, SecondsFormat, Utc};
 use gluesql::prelude::{Glue, MemoryStorage, Payload, Value};
 use planrs_api::{
-    BlobKindFilter, DocumentId, ObjectId, SubjectId, clamp_blob_limit, format_blob_cursor,
-    matches_blob_search, parse_blob_cursor, parse_blob_kind, parse_blob_search_tokens,
+    BlobKindFilter, CollectionFilterGroup, DocumentGroupBy, DocumentId, DocumentQueryCursor,
+    DocumentSortBy, MAX_USER_VIEW_PREFERENCES, ObjectId, QueryOrdering, SortDirection, SubjectId,
+    UserViewPreferenceRecord, clamp_blob_limit, clamp_query_limit, compare_documents,
+    cursor_for_document, format_blob_cursor, is_after_cursor, is_standalone_workspace_page,
+    matches_blob_search, matches_collection_filter, parse_blob_cursor, parse_blob_kind,
+    parse_blob_search_tokens, validate_favorites,
 };
 use planrs_auth::{
     AccessControl, AccessRelation as AuthAccessRelation, BLOB_CONTENT_TYPE, MAX_BLOB_REFERRERS,
@@ -17,8 +21,9 @@ use crate::{
     DocumentAutomationStatus, DocumentInput, DocumentPage, GroupSummary, GroupSummaryInput,
     LocalUploadedBlobMeta, PluginCatalog, RelationInput, SNAPSHOT_VERSION, ThemeCatalog,
     UploadedBlob, UploadedBlobInput, UploadedBlobPage, UserActivityPage, UserAppearance,
-    migrations,
+    UserFavorite, UserFavoriteInput, UserViewPreference, UserViewPreferenceInput, migrations,
 };
+
 pub(crate) fn normalize_folder_key(key: &str) -> Option<String> {
     valid_folder_key(key)
 }
@@ -210,6 +215,313 @@ impl LocalDatabase {
             items: documents,
             next_cursor,
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn query_documents(
+        &mut self,
+        folder: Option<&str>,
+        filter_rules_json: Option<&str>,
+        sort_by: Option<&str>,
+        sort_dir: Option<&str>,
+        group_by: Option<&str>,
+        cursor: Option<&str>,
+        limit: Option<i32>,
+    ) -> Result<DocumentPage, String> {
+        struct Candidate {
+            doc: Document,
+            id: DocumentId,
+            created_at: DateTime<Utc>,
+            updated_at: DateTime<Utc>,
+            title: Option<String>,
+        }
+
+        let folder = folder
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| {
+                normalize_folder_key(value).ok_or_else(|| "Invalid folder key".to_string())
+            })
+            .transpose()?;
+        let filter = filter_rules_json
+            .filter(|value| !value.trim().is_empty())
+            .map(CollectionFilterGroup::parse_json)
+            .transpose()?;
+        let sort_by = DocumentSortBy::parse(sort_by).map_err(str::to_string)?;
+        let sort_dir = SortDirection::parse(sort_dir, sort_by).map_err(str::to_string)?;
+        let group_by = DocumentGroupBy::parse(group_by).map_err(str::to_string)?;
+        let ordering = QueryOrdering::resolve(group_by, sort_by, sort_dir);
+        let parsed_cursor = cursor
+            .filter(|value| !value.trim().is_empty())
+            .map(|raw| DocumentQueryCursor::parse(raw, ordering).map_err(str::to_string))
+            .transpose()?;
+        let limit = usize::try_from(clamp_query_limit(limit)).unwrap_or(50);
+
+        if let Some(group) = &filter
+            && group.rules.is_empty()
+        {
+            return Ok(DocumentPage {
+                items: Vec::new(),
+                next_cursor: None,
+            });
+        }
+
+        let rows = self.select_rows(
+            "SELECT id, created_at, updated_at, deleted_at, deleted_by, properties \
+             FROM documents",
+        )?;
+
+        let mut candidates: Vec<Candidate> = Vec::new();
+        for row in &rows {
+            let Some(doc) = document_from_row(row) else {
+                continue;
+            };
+            if doc.deleted_at.is_some() {
+                continue;
+            }
+            let Ok(id) = DocumentId::parse(&doc.id) else {
+                continue;
+            };
+            let props: JsonValue =
+                serde_json::from_str(&doc.properties).unwrap_or_else(|_| json!({}));
+            if !is_standalone_workspace_page(&props) {
+                continue;
+            }
+            if let Some(expected_folder) = folder.as_deref()
+                && props.get("folder").and_then(JsonValue::as_str) != Some(expected_folder)
+            {
+                continue;
+            }
+            let created_at = parse_timestamp(&doc.created_at);
+            let updated_at = parse_timestamp(&doc.updated_at);
+            if let Some(group) = &filter
+                && !matches_collection_filter(&props, created_at, updated_at, group)
+            {
+                continue;
+            }
+            let title = props
+                .get("title")
+                .and_then(JsonValue::as_str)
+                .map(str::to_string);
+            if let Some(cur) = &parsed_cursor
+                && !is_after_cursor(ordering, cur, id, created_at, updated_at, title.as_deref())
+            {
+                continue;
+            }
+            candidates.push(Candidate {
+                doc,
+                id,
+                created_at,
+                updated_at,
+                title,
+            });
+        }
+
+        candidates.sort_by(|left, right| {
+            compare_documents(
+                ordering,
+                left.id,
+                left.created_at,
+                left.updated_at,
+                left.title.as_deref(),
+                right.id,
+                right.created_at,
+                right.updated_at,
+                right.title.as_deref(),
+            )
+        });
+
+        let has_more = candidates.len() > limit;
+        candidates.truncate(limit);
+        let next_cursor = has_more
+            .then(|| {
+                candidates.last().map(|last| {
+                    cursor_for_document(
+                        ordering,
+                        last.id,
+                        last.created_at,
+                        last.updated_at,
+                        last.title.as_deref(),
+                    )
+                    .format()
+                })
+            })
+            .flatten();
+
+        Ok(DocumentPage {
+            items: candidates.into_iter().map(|c| c.doc).collect(),
+            next_cursor,
+        })
+    }
+
+    pub(crate) fn my_favorites(&mut self) -> Result<Vec<UserFavorite>, String> {
+        let rows = self.select_rows(
+            "SELECT target_type, target_id, position FROM user_favorites ORDER BY position ASC",
+        )?;
+        let mut items: Vec<UserFavorite> = rows
+            .into_iter()
+            .filter_map(|row| {
+                Some(UserFavorite {
+                    target_type: text(row.first()?)?,
+                    target_id: text(row.get(1)?)?,
+                    position: row.get(2).and_then(int_i32).unwrap_or(0),
+                })
+            })
+            .collect();
+        items.sort_by_key(|entry| entry.position);
+        Ok(items)
+    }
+
+    pub(crate) fn set_my_favorites(
+        &mut self,
+        items: Vec<UserFavoriteInput>,
+    ) -> Result<Vec<UserFavorite>, String> {
+        let validated = validate_favorites(
+            items
+                .into_iter()
+                .map(|entry| (entry.target_type, entry.target_id))
+                .collect(),
+        )?;
+        self.glue
+            .execute("DELETE FROM user_favorites")
+            .map_err(|error| error.to_string())?;
+        for entry in &validated {
+            let key = format!("{}|{}", entry.target_type, entry.target_id);
+            self.glue
+                .execute_with_params(
+                    "INSERT INTO user_favorites (key, target_type, target_id, position) \
+                     VALUES ($1, $2, $3, $4)",
+                    gluesql::params![
+                        key,
+                        entry.target_type.clone(),
+                        entry.target_id.clone(),
+                        i64::from(entry.position)
+                    ],
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(validated
+            .into_iter()
+            .map(|entry| UserFavorite {
+                target_type: entry.target_type,
+                target_id: entry.target_id,
+                position: entry.position,
+            })
+            .collect())
+    }
+
+    pub(crate) fn my_view_preferences(&mut self) -> Result<Vec<UserViewPreference>, String> {
+        let rows = self.select_rows(
+            "SELECT scope_key, view_mode, sort_by, sort_dir, group_by \
+             FROM user_view_preferences ORDER BY scope_key ASC",
+        )?;
+        let mut prefs: Vec<UserViewPreference> = rows
+            .into_iter()
+            .filter_map(|row| {
+                Some(UserViewPreference {
+                    scope_key: text(row.first()?)?,
+                    view_mode: text(row.get(1)?)?,
+                    sort_by: text(row.get(2)?)?,
+                    sort_dir: text(row.get(3)?)?,
+                    group_by: text(row.get(4)?)?,
+                })
+            })
+            .collect();
+        prefs.sort_by(|left, right| left.scope_key.cmp(&right.scope_key));
+        Ok(prefs)
+    }
+
+    pub(crate) fn set_my_view_preference(
+        &mut self,
+        input: &UserViewPreferenceInput,
+    ) -> Result<UserViewPreference, String> {
+        let record = UserViewPreferenceRecord::validate_parts(
+            &input.scope_key,
+            &input.view_mode,
+            &input.sort_by,
+            &input.sort_dir,
+            &input.group_by,
+        )?;
+        let existing = self.my_view_preferences()?;
+        if !existing
+            .iter()
+            .any(|pref| pref.scope_key == record.scope_key)
+            && existing.len() >= MAX_USER_VIEW_PREFERENCES
+        {
+            return Err(format!(
+                "At most {MAX_USER_VIEW_PREFERENCES} view preferences may be saved"
+            ));
+        }
+        self.glue
+            .execute_with_params(
+                "DELETE FROM user_view_preferences WHERE scope_key = $1",
+                gluesql::params![record.scope_key.clone()],
+            )
+            .map_err(|error| error.to_string())?;
+        let out = UserViewPreference {
+            scope_key: record.scope_key,
+            view_mode: record.view_mode.as_str().to_string(),
+            sort_by: record.sort_by.as_str().to_string(),
+            sort_dir: record.sort_dir.as_str().to_string(),
+            group_by: record.group_by.as_str().to_string(),
+        };
+        self.glue
+            .execute_with_params(
+                "INSERT INTO user_view_preferences \
+                     (scope_key, view_mode, sort_by, sort_dir, group_by) \
+                 VALUES ($1, $2, $3, $4, $5)",
+                gluesql::params![
+                    out.scope_key.clone(),
+                    out.view_mode.clone(),
+                    out.sort_by.clone(),
+                    out.sort_dir.clone(),
+                    out.group_by.clone()
+                ],
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(out)
+    }
+
+    pub(crate) fn replace_my_view_preferences(
+        &mut self,
+        inputs: Vec<UserViewPreferenceInput>,
+    ) -> Result<(), String> {
+        let mut deduped = BTreeMap::new();
+        for input in inputs {
+            let record = UserViewPreferenceRecord::validate_parts(
+                &input.scope_key,
+                &input.view_mode,
+                &input.sort_by,
+                &input.sort_dir,
+                &input.group_by,
+            )?;
+            deduped.insert(record.scope_key.clone(), record);
+        }
+        if deduped.len() > MAX_USER_VIEW_PREFERENCES {
+            return Err(format!(
+                "At most {MAX_USER_VIEW_PREFERENCES} view preferences may be saved"
+            ));
+        }
+        self.glue
+            .execute("DELETE FROM user_view_preferences")
+            .map_err(|error| error.to_string())?;
+        for record in deduped.into_values() {
+            self.glue
+                .execute_with_params(
+                    "INSERT INTO user_view_preferences \
+                         (scope_key, view_mode, sort_by, sort_dir, group_by) \
+                     VALUES ($1, $2, $3, $4, $5)",
+                    gluesql::params![
+                        record.scope_key,
+                        record.view_mode.as_str().to_string(),
+                        record.sort_by.as_str().to_string(),
+                        record.sort_dir.as_str().to_string(),
+                        record.group_by.as_str().to_string()
+                    ],
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
     }
 
     pub(crate) fn document(&mut self, id: &str) -> Result<Option<Document>, String> {
@@ -1006,6 +1318,8 @@ impl LocalDatabase {
             "DELETE FROM document_activities",
             "DELETE FROM user_activity_pages",
             "DELETE FROM user_document_pages",
+            "DELETE FROM user_favorites",
+            "DELETE FROM user_view_preferences",
         ] {
             self.glue.execute(sql).map_err(|error| error.to_string())?;
         }

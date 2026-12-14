@@ -4,8 +4,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use chacha20poly1305::aead::{Aead as _, AeadCore as _, KeyInit as _, OsRng, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+
 pub const REDACTED: &str = "[secret]";
 pub const MIN_REDACTED_CHARS: usize = 4;
+
 #[derive(Clone)]
 pub struct SecretKey(XChaCha20Poly1305);
 
@@ -14,6 +16,7 @@ impl fmt::Debug for SecretKey {
         formatter.write_str("SecretKey(..)")
     }
 }
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Sealed {
     pub nonce: Vec<u8>,
@@ -29,6 +32,7 @@ impl fmt::Debug for Sealed {
             .finish()
     }
 }
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SecretError {
     #[error("The secret key is not the base64 of 32 bytes.")]
@@ -50,6 +54,7 @@ impl SecretKey {
             .map(Self)
             .map_err(|_| SecretError::Key)
     }
+
     pub fn parse(text: &str) -> Result<Self, SecretError> {
         let text = text.trim();
         if text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -63,9 +68,17 @@ impl SecretKey {
         }
         Self::from_base64(text)
     }
+
+    pub fn generate() -> Self {
+        Self(XChaCha20Poly1305::new(&XChaCha20Poly1305::generate_key(
+            &mut OsRng,
+        )))
+    }
+
     pub fn generate_base64() -> String {
         BASE64.encode(XChaCha20Poly1305::generate_key(&mut OsRng))
     }
+
     pub fn encrypt(
         &self,
         installation_id: &str,
@@ -89,6 +102,7 @@ impl SecretKey {
             ciphertext,
         })
     }
+
     pub fn decrypt(
         &self,
         installation_id: &str,
@@ -117,6 +131,7 @@ impl SecretKey {
 fn associated_data(installation_id: &str, key: &str) -> String {
     format!("planrs-plugin-secret:{installation_id}:{key}")
 }
+
 pub fn redact(text: &str, secrets: &[String]) -> String {
     let mut secrets = secrets
         .iter()

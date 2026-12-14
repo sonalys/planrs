@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use super::{DocumentId, RepositoryResult, UserId};
 use crate::crdt::{AutomationRun, CrdtDocument, CrdtError, SectionType, SetSection};
+
 #[derive(Debug, Clone, Copy)]
 pub struct PluginTriggerInvocation<'a> {
     pub installation_id: &'a str,
@@ -48,6 +49,10 @@ pub trait DocumentRepository: Sync + Send {
         limit: i64,
         properties: &BTreeMap<String, String>,
         trashed: bool,
+    ) -> RepositoryResult<Vec<DocumentSummary>>;
+    async fn query_documents(
+        &self,
+        query: &RepoDocumentQuery,
     ) -> RepositoryResult<Vec<DocumentSummary>>;
     async fn load_document(&self, id: DocumentId) -> RepositoryResult<Option<LoadedDocument>>;
     async fn load_documents_since(
@@ -322,6 +327,7 @@ pub trait DocumentRepository: Sync + Send {
         id: DocumentId,
     ) -> RepositoryResult<Vec<AutomationSchedule>>;
 }
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectedPollDeadline {
     pub block_id: String,
@@ -330,6 +336,7 @@ pub struct ProjectedPollDeadline {
     pub source_property: Option<String>,
     pub closed: bool,
 }
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DuePollDeadline {
     pub due: DueAutomation,
@@ -338,11 +345,13 @@ pub struct DuePollDeadline {
     pub source_document_id: Option<DocumentId>,
     pub source_property: Option<String>,
 }
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PollDeadlineCandidate {
     pub deadline_at: DateTime<Utc>,
     pub source_document_id: Option<DocumentId>,
 }
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScheduledAutomation {
     pub id: String,
@@ -352,11 +361,13 @@ pub struct ScheduledAutomation {
     pub plugin_trigger_subscriptions: Vec<String>,
     pub poll_deadlines: Vec<ProjectedPollDeadline>,
 }
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NextRun {
     pub at: Option<DateTime<Utc>>,
     pub error: Option<String>,
 }
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DueAutomation {
     pub document_id: DocumentId,
@@ -365,11 +376,13 @@ pub struct DueAutomation {
     pub name: String,
     pub concurrency: ConcurrencyPolicy,
 }
+
 #[derive(Clone, Debug)]
 pub struct ScheduledRun {
     pub outcome: UpdateOutcome,
     pub run: AutomationRun,
 }
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct AutomationSchedule {
     pub automation: String,
@@ -384,7 +397,17 @@ pub struct AutomationSchedule {
     pub poll_deadlines: Vec<PollDeadlineCandidate>,
 }
 
-pub use planrs_api::BlobKindFilter;
+pub use planrs_api::{BlobKindFilter, CollectionFilterGroup, DocumentQueryCursor, QueryOrdering};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoDocumentQuery {
+    pub folder: Option<String>,
+    pub filter: Option<CollectionFilterGroup>,
+    pub ordering: QueryOrdering,
+    pub cursor: Option<DocumentQueryCursor>,
+    pub limit: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct UploadedBlobSummary {
     pub id: DocumentId,
@@ -394,6 +417,7 @@ pub struct UploadedBlobSummary {
     pub sha256: String,
     pub created_at: DateTime<Utc>,
 }
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UploadedBlobsQuery {
     pub owner_id: UserId,
@@ -426,16 +450,21 @@ pub struct UserDocumentActivity {
     pub activity_count: i64,
     pub last_event_id: i64,
 }
+
 pub struct DocumentMention {
     pub document: DocumentSummary,
     pub mentioned_at: DateTime<Utc>,
 }
+
 pub struct DocumentComment {
     pub document: DocumentSummary,
     pub commented_at: DateTime<Utc>,
 }
+
 pub type ClientOwners = HashMap<u64, Option<UserId>>;
+
 pub const MAX_DOCUMENT_STATE_BYTES: usize = 256 * 1024 * 1024;
+
 pub struct LoadedDocument {
     state: Arc<[u8]>,
     document: OnceLock<CrdtDocument>,
@@ -454,6 +483,7 @@ impl LoadedDocument {
             page: page.map(str::to_owned),
         }
     }
+
     pub(crate) fn since(update: Vec<u8>, last_event_id: i64) -> Self {
         Self {
             state: update.into(),
@@ -463,6 +493,7 @@ impl LoadedDocument {
             page: None,
         }
     }
+
     fn rebuilt(&self) -> CrdtDocument {
         let mut document = CrdtDocument::rebuild(&self.state);
         if let Some(page) = &self.page
@@ -472,9 +503,11 @@ impl LoadedDocument {
         }
         document
     }
+
     pub fn is_since(&self) -> bool {
         self.since
     }
+
     #[cfg(test)]
     pub(crate) fn from_document(document: CrdtDocument, last_event_id: i64) -> Self {
         Self {
@@ -485,18 +518,22 @@ impl LoadedDocument {
             since: false,
         }
     }
+
     pub fn state(&self) -> &[u8] {
         &self.state
     }
+
     pub fn document(&self) -> &CrdtDocument {
         debug_assert!(!self.since, "a partial state is not a document");
         self.document.get_or_init(|| self.rebuilt())
     }
+
     pub fn into_document(self) -> CrdtDocument {
         let mut loaded = self;
         loaded.document.take().unwrap_or_else(|| loaded.rebuilt())
     }
 }
+
 #[derive(Clone, Debug)]
 pub enum DocumentCommand {
     DefineShape {
@@ -525,6 +562,7 @@ pub struct DocumentUpdate {
     pub update: Vec<u8>,
     pub section_changes: Vec<DocumentSectionChange>,
 }
+
 #[derive(Clone, Debug)]
 pub enum UpdateOutcome {
     Stored(DocumentUpdate),
@@ -538,6 +576,7 @@ impl UpdateOutcome {
             Self::Unchanged { last_event_id } => *last_event_id,
         }
     }
+
     pub fn stored(self) -> Option<DocumentUpdate> {
         match self {
             Self::Stored(event) => Some(event),
@@ -559,6 +598,7 @@ mod tests {
     use super::*;
 
     const PAGE: &str = "01a24223-0aeb-76e9-8b37-c011d5f64fcc";
+
     fn page_state() -> Arc<[u8]> {
         let mut device = CrdtDocument::new();
         device.set_property("title", &json!("Plan")).unwrap();
@@ -568,6 +608,7 @@ mod tests {
             .unwrap();
         device.encode_state().into()
     }
+
     #[test]
     fn a_loaded_document_is_declared_as_its_copy_was() {
         let declared = LoadedDocument::new(page_state(), 1, Some(PAGE));

@@ -61,6 +61,8 @@ import {
 } from '@/lib/app/core/session.svelte'
 import { settingsState } from './settings.svelte'
 import { clearTrashState, loadTrash } from './trash.svelte'
+import { clearFavoritesState, loadFavorites } from './favorites.svelte'
+import { loadViewPreferences } from './viewPreferences.svelte'
 import {
   connectIndex,
   ensureIndexDocument,
@@ -68,6 +70,7 @@ import {
   WorkspaceIndexMissingError,
   workspaceIndexState,
 } from './workspaceIndex.svelte'
+
 let danglingWorkspaceCleanupStarted = false
 
 export async function refreshWorkspace(): Promise<void> {
@@ -76,6 +79,8 @@ export async function refreshWorkspace(): Promise<void> {
 
 export async function loadPublicWorkspace(): Promise<void> {
   clearTrashState()
+  clearFavoritesState()
+  void loadViewPreferences(false)
   void loadThemes({ signedIn: false })
   routingState.publicReturnHash = null
   workspaceIndexState.indexId = null
@@ -106,7 +111,8 @@ export async function refreshUserDirectory(): Promise<void> {
     membersState.managedUsers = users
     membersState.userDirectory = users
     membersState.groups = groups
-  } catch {}
+  } catch {
+  }
 }
 
 export async function loadWorkspace(): Promise<void> {
@@ -114,6 +120,13 @@ export async function loadWorkspace(): Promise<void> {
   void refreshUserDirectory()
   void refreshPluginCatalog()
   void loadThemes({ signedIn: true })
+  if (authState.session) {
+    void loadFavorites()
+    void loadViewPreferences(true)
+  } else {
+    clearFavoritesState()
+    void loadViewPreferences(false)
+  }
   try {
     const indexInfo = await ensureIndexDocument()
     workspaceIndexState.indexMissing = false
@@ -170,7 +183,8 @@ async function cleanupDanglingWorkspaceData(): Promise<void> {
     )
     await pruneWorkspaceCaches({ keepDocumentIds, folderKeys })
     refreshLocalWorkspaceState(keepDocumentIds, folderKeys)
-  } catch {}
+  } catch {
+  }
 }
 
 function refreshLocalWorkspaceState(
@@ -290,6 +304,7 @@ export function leavePublicMode(): void {
 export function leavePublicModeWithoutReturn(): void {
   exitPublicMode(false)
 }
+
 export function resetDeviceStateForSetup(): void {
   teardownActiveWorkspace()
   routingState.pendingRoute = null
@@ -337,6 +352,7 @@ export function resetDeviceStateForSetup(): void {
   }
   routingState.lastAppliedHash = '#/'
 }
+
 export async function finishSignIn(
   user: WhoAmI,
   password?: string,

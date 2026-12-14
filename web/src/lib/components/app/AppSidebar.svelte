@@ -22,9 +22,18 @@
     openFolderIconPicker,
     openSidebarPageEmojiPicker,
   } from '@/lib/app/page/pageTitle.svelte'
-  import { openUserProfile, routingState } from '@/lib/app/core/routing.svelte'
+  import {
+    openDocumentReference,
+    openUserProfile,
+    routingState,
+  } from '@/lib/app/core/routing.svelte'
   import { requestSignOut, sessionState } from '@/lib/app/core/session.svelte'
   import { themeState, toggleThemePreference } from '@/lib/app/core/theme.svelte'
+  import {
+    favoritesState,
+    reorderFavorites,
+    toggleFavoritesCollapsed,
+  } from '@/lib/app/workspace/favorites.svelte'
   import { openSettings, settingsState } from '@/lib/app/workspace/settings.svelte'
   import {
     beginFolderDrag,
@@ -43,6 +52,7 @@
     folderMenuVisible,
     handleFolderClick,
     handlePageClick,
+    openFolder,
     openFolderContextMenu,
     openPageContextMenu,
     pageMenuVisible,
@@ -60,15 +70,38 @@
   import {
     cancelFolderEdit,
     cancelPageRename,
+    createCollection,
     createFolder,
     saveFolderRename,
     savePageRename,
+    startCreateCollection,
     startCreateFolder,
     startFolderRename,
     startPageRename,
     toggleSidebarFolder,
     workspaceTreeState,
   } from '@/lib/app/workspace/workspaceTree.svelte'
+  import type { SidebarFavoriteItem } from '@/lib/components/navigation/SidebarFavorites.svelte'
+
+  const favoriteItems = $derived<SidebarFavoriteItem[]>(
+    favoritesState.resolved.map((entry) =>
+      entry.targetType === 'document'
+        ? {
+            key: entry.key,
+            targetType: 'document',
+            targetId: entry.targetId,
+            label: entry.label,
+            documentId: entry.targetId,
+          }
+        : {
+            key: entry.key,
+            targetType: entry.targetType,
+            targetId: entry.targetId,
+            label: entry.label,
+            folder: entry.folder,
+          },
+    ),
+  )
 </script>
 
 <Sidebar
@@ -154,6 +187,25 @@
   {saveFolderRename}
   {savePageRename}
   {startCreateFolder}
+  {startCreateCollection}
+  {createCollection}
+  favorites={favoriteItems}
+  favoritesCollapsed={favoritesState.collapsed}
+  onToggleFavoritesCollapsed={toggleFavoritesCollapsed}
+  onOpenFavoriteDocument={(id) => {
+    layoutState.mobileSidebarOpen = false
+    void openDocumentReference(id)
+  }}
+  onOpenFavoriteFolder={(folder) => openFolder(folder)}
+  onReorderFavorites={(fromKey, toKey, after) =>
+    void reorderFavorites(fromKey, toKey, after)}
+  onOpenFavoriteContextMenu={(event, item) =>
+    openContextMenu(event, {
+      kind: 'favorite',
+      targetType: item.targetType,
+      targetId: item.targetId,
+      label: item.label,
+    })}
   {startFolderRename}
   {startPageRename}
   collapsedFolderIds={workspaceTreeState.sidebarCollapsedFolders}

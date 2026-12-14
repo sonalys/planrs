@@ -14,12 +14,15 @@ export function handleFolderDocumentKeydown(
   if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
   const buttons = Array.from(
     document.querySelectorAll<HTMLElement>(
-      '.folder-document-list .folder-document',
+      '.folder-section .folder-document, .folder-document-list .folder-document',
     ),
-  )
+  ).filter((button) => !button.closest('details:not([open])'))
   if (buttons.length === 0) return
   event.preventDefault()
+  const activeEl = event.currentTarget as HTMLElement | null
+  const currentIndex = activeEl ? buttons.indexOf(activeEl) : -1
+  const resolvedIndex = currentIndex >= 0 ? currentIndex : index
   const offset = event.key === 'ArrowDown' ? 1 : -1
-  const next = nextFolderDocumentIndex(index, buttons.length, offset)
+  const next = nextFolderDocumentIndex(resolvedIndex, buttons.length, offset)
   if (next >= 0) buttons[next]?.focus()
 }

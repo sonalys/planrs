@@ -14,6 +14,7 @@ import type {
   AccessGrant,
   AccessRelation,
   DocumentActivity,
+  DocumentQueryOptions,
   DocumentSummary,
   GroupSummary,
   HistoryEvent,
@@ -23,8 +24,11 @@ import type {
   UploadedBlobsQueryOptions,
   UserActivityEntry,
   UserCommentEntry,
+  UserFavorite,
+  UserFavoriteInput,
   UserMentionEntry,
   UserSummary,
+  UserViewPreference,
 } from '@/lib/models/types'
 import {
   cacheBlobData,
@@ -45,8 +49,11 @@ import {
 } from './client'
 import {
   clearAppearancePatch,
+  clearQueuedFavorites,
   hasQueuedAppearancePatch,
   hasQueuedCreations,
+  hasQueuedFavorites,
+  hasQueuedViewPreferences,
   isNetworkError,
   isUnsyncedDocument,
   listQueuedBlobUploads,
@@ -54,9 +61,12 @@ import {
   readAppearancePatch,
   readDocumentMutations,
   readPropertyPatches,
+  readQueuedFavorites,
+  readQueuedViewPreferences,
   readTrashMutations,
   removeDocumentMutation,
   removePropertyPatch,
+  removeQueuedViewPreference,
   removeTrashMutation,
   type DocumentMutation,
 } from './offline'
@@ -80,8 +90,11 @@ import {
   readOwnedCachedBlob,
   workspaceCoreReconcileUploadedBlobs,
   workspaceCoreReplaceGroups,
+  workspaceCoreReplaceMyViewPreferences,
   workspaceCoreReplaceUsers,
   workspaceCoreSetMyAppearance,
+  workspaceCoreSetMyFavorites,
+  workspaceCoreSetMyViewPreference,
   workspaceCoreUploadedBlobMeta,
   workspaceCoreUpsertUploadedBlobs,
 } from './workspaceCore'
@@ -112,7 +125,6 @@ function isServerFailure(error: unknown): boolean {
 
 const CREATION_RETRY_BASE_MS = 2_000
 const CREATION_RETRY_MAX_MS = 60_000
-
 const CREATION_FAILURES_TO_REPORT = 3
 
 export interface StoredBlob {
@@ -121,49 +133,36 @@ export interface StoredBlob {
   media_type: string
   size: number
   sha256: string | null
-
   queued: boolean
 }
 
 export interface WorkspaceClientOptions {
   isOnline: () => boolean
-
   canReplay?: () => boolean
-
   isDeviceDataOnHold?: () => boolean
   onOffline?: () => void
   onMutationRejected?: (error: unknown) => void
-
   onDocumentSynced?: (id: DocumentId) => void
-
   onDocumentUpdated?: (document: DocumentSummary) => void
-
   onPropertyPatchRejected?: (id: DocumentId, error: unknown) => void
-
   onAppearanceSynced?: (appearance: UserAppearance) => void
-
   onAppearanceRejected?: (error: unknown) => void
-
+  onFavoritesSynced?: (favorites: UserFavorite[]) => void
+  onViewPreferenceSynced?: (preference: UserViewPreference) => void
   onTrashRejected?: (
     id: DocumentId,
     action: 'delete' | 'restore',
     error: unknown,
   ) => void
-
   onDocumentRejected?: (
     id: DocumentId,
     error: unknown,
     refusedKeys: readonly string[],
   ) => void
-
   onCreationsStuck?: (error: unknown) => void
-
   deviceOwner?: () => string | null
-
   activeOwner?: () => string | null
-
   fallbackBlob?: (blob: DocumentId) => Blob | undefined
-
   onBlobsRejected?: (rejected: RejectedBlob[]) => void
 }
 
@@ -175,17 +174,17 @@ export class WorkspaceClient implements WorkspaceSocket {
   private postFlush: Promise<void> = Promise.resolve()
   private appearanceFlush: Promise<boolean> | null = null
   private appearanceEpoch = 0
-
+  private favoritesFlush: Promise<boolean> | null = null
+  private favoritesEpoch = 0
+  private viewPrefsFlush: Promise<boolean> | null = null
+  private viewPrefsEpoch = new Map<string, number>()
+  private viewPrefsReadEpoch = 0
   private documentFlushAgain = false
-
   private documentFlushStopped = false
   private creationRetryTimer: ReturnType<typeof setTimeout> | null = null
   private creationRetryDelay = CREATION_RETRY_BASE_MS
-
   private creationFailures = 0
-
   private readonly syncedAwaitingContent: DocumentId[] = []
-
   private readonly syncedDocumentsForBlobs: DocumentId[] = []
 
   constructor(private readonly options: WorkspaceClientOptions) {
@@ -356,6 +355,14 @@ export class WorkspaceClient implements WorkspaceSocket {
     return hasQueuedAppearancePatch() ? 1 : 0
   }
 
+  pendingFavorites(): number {
+    return hasQueuedFavorites() ? 1 : 0
+  }
+
+  pendingViewPreferences(): number {
+    return Object.keys(readQueuedViewPreferences()).length
+  }
+
   flushDocumentMutations(): Promise<boolean> {
     if (this.documentFlush) {
       this.documentFlushAgain = true
@@ -385,7 +392,11 @@ export class WorkspaceClient implements WorkspaceSocket {
           .then(() => this.reconcileSyncedCreations())
           .then(() => this.flushBlobQueue())
           .catch(() => undefined)
-        void this.postFlush.then(() => this.flushAppearancePatch())
+        void this.postFlush.then(async () => {
+          await this.flushAppearancePatch()
+          await this.flushFavorites()
+          await this.flushViewPreferences()
+        })
       }
     })
     return this.documentFlush
@@ -402,7 +413,14 @@ export class WorkspaceClient implements WorkspaceSocket {
       return documentChanged
     }
     const appearanceChanged = await this.flushAppearancePatch()
-    return documentChanged || appearanceChanged
+    const favoritesChanged = await this.flushFavorites()
+    const viewPrefsChanged = await this.flushViewPreferences()
+    return (
+      documentChanged ||
+      appearanceChanged ||
+      favoritesChanged ||
+      viewPrefsChanged
+    )
   }
 
   private releaseHeldContent(): Promise<void> {
@@ -605,7 +623,8 @@ export class WorkspaceClient implements WorkspaceSocket {
                 entry.id,
                 await discardUpdatesRequiring(entry.id, message),
               )
-            } catch {}
+            } catch {
+            }
           }
           for (const entry of group) {
             removeDocumentMutation(entry.id)
@@ -997,6 +1016,7 @@ export class WorkspaceClient implements WorkspaceSocket {
     if (!fromServer) {
       return { page: value, fromServer: false }
     }
+
     if (owner && this.canReplay()) {
       const records: UploadedBlobRecord[] = value.items.map((item) => ({
         id: item.id,
@@ -1078,7 +1098,8 @@ export class WorkspaceClient implements WorkspaceSocket {
         })),
         page.next_cursor !== null,
       )
-    } catch {}
+    } catch {
+    }
   }
 
   listUsers(): Promise<UserSummary[]> {
@@ -1273,6 +1294,282 @@ export class WorkspaceClient implements WorkspaceSocket {
       size: file.size,
       sha256: null,
       queued: true,
+    }
+  }
+
+  queryDocuments(
+    options: DocumentQueryOptions,
+  ): Promise<Page<DocumentSummary>> {
+    return this.call(
+      () => this.remote.queryDocuments(options),
+      () => this.local.queryDocuments(options),
+    )
+  }
+
+  flushFavorites(): Promise<boolean> {
+    if (this.favoritesFlush) return this.favoritesFlush
+    if (!this.canReplay()) return Promise.resolve(false)
+    const queued = readQueuedFavorites()
+    if (!queued) return Promise.resolve(false)
+    const epoch = this.favoritesEpoch
+    this.favoritesFlush = (async () => {
+      try {
+        const saved = await this.remote.setMyFavorites(queued.items, false)
+        const stillCurrent =
+          this.favoritesEpoch === epoch &&
+          readQueuedFavorites()?.revision === queued.revision
+        if (stillCurrent) {
+          clearQueuedFavorites()
+          await workspaceCoreSetMyFavorites(saved).catch(() => undefined)
+          this.options.onFavoritesSynced?.(saved)
+        }
+        return true
+      } catch (error) {
+        if (isNetworkError(error)) {
+          this.options.onOffline?.()
+          return false
+        }
+        if (isSessionEndedError(error)) {
+          reportSessionEnded()
+          return false
+        }
+        if (isServerFailure(error)) return false
+        const stillCurrent =
+          this.favoritesEpoch === epoch &&
+          readQueuedFavorites()?.revision === queued.revision
+        if (stillCurrent) {
+          clearQueuedFavorites()
+          const serverState = await this.remote
+            .myFavorites(false)
+            .catch(() => null)
+          if (
+            serverState &&
+            this.favoritesEpoch === epoch &&
+            !hasQueuedFavorites()
+          ) {
+            await workspaceCoreSetMyFavorites(serverState).catch(
+              () => undefined,
+            )
+            this.options.onFavoritesSynced?.(serverState)
+          }
+        }
+        return false
+      }
+    })().finally(() => {
+      this.favoritesFlush = null
+      if (hasQueuedFavorites() && this.canReplay()) {
+        const latest = readQueuedFavorites()
+        if (latest && latest.revision !== queued.revision) {
+          void this.flushFavorites()
+        }
+      }
+    })
+    return this.favoritesFlush
+  }
+
+  async myFavorites(): Promise<UserFavorite[]> {
+    if (hasQueuedFavorites()) {
+      if (this.canReplay()) {
+        await this.flushFavorites()
+      }
+      if (hasQueuedFavorites()) {
+        return this.local.myFavorites()
+      }
+    }
+    const epoch = this.favoritesEpoch
+    const { value, fromServer } = await this.callFrom(
+      () => this.remote.myFavorites(false),
+      () => this.local.myFavorites(),
+    )
+    if (fromServer) {
+      if (this.favoritesEpoch !== epoch || hasQueuedFavorites()) {
+        return this.local.myFavorites()
+      }
+      await workspaceCoreSetMyFavorites(value).catch(() => undefined)
+    }
+    return value
+  }
+
+  async setMyFavorites(
+    items: readonly UserFavoriteInput[],
+  ): Promise<UserFavorite[]> {
+    const epoch = ++this.favoritesEpoch
+    const queued = readQueuedFavorites()
+    if (!this.options.isOnline() || (queued !== null && !this.canReplay())) {
+      return this.local.setMyFavorites(items)
+    }
+    const beforeRevision = queued?.revision ?? null
+    try {
+      const saved = await this.remote.setMyFavorites(items, false)
+      const stillCurrent =
+        this.favoritesEpoch === epoch &&
+        (readQueuedFavorites()?.revision ?? null) === beforeRevision
+      if (!stillCurrent) {
+        return this.local.myFavorites()
+      }
+      clearQueuedFavorites()
+      await workspaceCoreSetMyFavorites(saved).catch(() => undefined)
+      return saved
+    } catch (error) {
+      if (isSessionEndedError(error)) {
+        const current =
+          this.favoritesEpoch === epoch
+            ? await this.local.setMyFavorites(items)
+            : await this.local.myFavorites()
+        reportSessionEnded()
+        return current
+      }
+      if (!isNetworkError(error)) throw error
+      this.options.onOffline?.()
+      return this.favoritesEpoch === epoch
+        ? this.local.setMyFavorites(items)
+        : this.local.myFavorites()
+    }
+  }
+
+  flushViewPreferences(): Promise<boolean> {
+    if (this.viewPrefsFlush) return this.viewPrefsFlush
+    if (!this.canReplay()) return Promise.resolve(false)
+    const queuedEntries = Object.values(readQueuedViewPreferences())
+    if (queuedEntries.length === 0) return Promise.resolve(false)
+    this.viewPrefsFlush = (async () => {
+      let syncedAny = false
+      for (const entry of queuedEntries) {
+        if (!this.canReplay()) break
+        const scopeKey = entry.preference.scope_key
+        const epoch = this.viewPrefsEpoch.get(scopeKey) ?? 0
+        try {
+          const saved = await this.remote.setMyViewPreference(
+            entry.preference,
+            false,
+          )
+          const latest = readQueuedViewPreferences()[scopeKey]
+          if (
+            (this.viewPrefsEpoch.get(scopeKey) ?? 0) === epoch &&
+            latest?.revision === entry.revision
+          ) {
+            removeQueuedViewPreference(scopeKey, entry.revision)
+            await workspaceCoreSetMyViewPreference(saved).catch(() => undefined)
+            this.options.onViewPreferenceSynced?.(saved)
+          }
+          syncedAny = true
+        } catch (error) {
+          if (isNetworkError(error)) {
+            this.options.onOffline?.()
+            break
+          }
+          if (isSessionEndedError(error)) {
+            reportSessionEnded()
+            break
+          }
+          if (isServerFailure(error)) break
+          removeQueuedViewPreference(scopeKey, entry.revision)
+        }
+      }
+      return syncedAny
+    })().finally(() => {
+      this.viewPrefsFlush = null
+      if (hasQueuedViewPreferences() && this.canReplay()) {
+        const remaining = Object.values(readQueuedViewPreferences())
+        const progressed = remaining.some(
+          (entry) =>
+            !queuedEntries.some(
+              (prev) =>
+                prev.preference.scope_key === entry.preference.scope_key &&
+                prev.revision === entry.revision,
+            ),
+        )
+        if (progressed) {
+          void this.flushViewPreferences()
+        }
+      }
+    })
+    return this.viewPrefsFlush
+  }
+
+  async myViewPreferences(): Promise<UserViewPreference[]> {
+    if (hasQueuedViewPreferences() && this.canReplay()) {
+      await this.flushViewPreferences()
+    }
+    const epochBefore = this.viewPrefsReadEpoch
+    const pendingBefore = readQueuedViewPreferences()
+    const { value, fromServer } = await this.callFrom(
+      () => this.remote.myViewPreferences(false),
+      () => this.local.myViewPreferences(),
+    )
+    if (fromServer) {
+      const pendingNow = readQueuedViewPreferences()
+      if (this.viewPrefsReadEpoch !== epochBefore) {
+        const localNow = await this.local.myViewPreferences()
+        const merged = new Map<string, UserViewPreference>()
+        for (const pref of value) merged.set(pref.scope_key, pref)
+        for (const pref of localNow) merged.set(pref.scope_key, pref)
+        for (const entry of Object.values(pendingNow)) {
+          merged.set(entry.preference.scope_key, entry.preference)
+        }
+        return [...merged.values()]
+      }
+      const merged = new Map<string, UserViewPreference>()
+      for (const pref of value) merged.set(pref.scope_key, pref)
+      for (const entry of Object.values(pendingNow)) {
+        merged.set(entry.preference.scope_key, entry.preference)
+      }
+      const next = [...merged.values()]
+      if (
+        Object.keys(pendingBefore).length === 0 &&
+        Object.keys(pendingNow).length === 0
+      ) {
+        await workspaceCoreReplaceMyViewPreferences(next).catch(() => undefined)
+      }
+      return next
+    }
+    return value
+  }
+
+  async setMyViewPreference(
+    input: UserViewPreference,
+  ): Promise<UserViewPreference> {
+    this.viewPrefsReadEpoch += 1
+    const scopeKey = input.scope_key
+    const epoch = (this.viewPrefsEpoch.get(scopeKey) ?? 0) + 1
+    this.viewPrefsEpoch.set(scopeKey, epoch)
+    const queued = readQueuedViewPreferences()[scopeKey]
+    if (
+      !this.options.isOnline() ||
+      (queued !== undefined && !this.canReplay())
+    ) {
+      return this.local.setMyViewPreference(input)
+    }
+    const beforeRevision = queued?.revision
+    try {
+      const saved = await this.remote.setMyViewPreference(input, false)
+      const latest = readQueuedViewPreferences()[scopeKey]
+      const stillCurrent =
+        (this.viewPrefsEpoch.get(scopeKey) ?? 0) === epoch &&
+        latest?.revision === beforeRevision
+      if (!stillCurrent) {
+        const local = await this.local.myViewPreferences()
+        return local.find((p) => p.scope_key === scopeKey) ?? saved
+      }
+      if (beforeRevision !== undefined) {
+        removeQueuedViewPreference(scopeKey, beforeRevision)
+      }
+      await workspaceCoreSetMyViewPreference(saved).catch(() => undefined)
+      return saved
+    } catch (error) {
+      if (isSessionEndedError(error)) {
+        const current =
+          (this.viewPrefsEpoch.get(scopeKey) ?? 0) === epoch
+            ? await this.local.setMyViewPreference(input)
+            : input
+        reportSessionEnded()
+        return current
+      }
+      if (!isNetworkError(error)) throw error
+      this.options.onOffline?.()
+      return (this.viewPrefsEpoch.get(scopeKey) ?? 0) === epoch
+        ? this.local.setMyViewPreference(input)
+        : input
     }
   }
 }

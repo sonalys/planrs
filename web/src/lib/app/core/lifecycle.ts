@@ -6,6 +6,8 @@ import type {
   Snapshot,
   TableSectionConfig,
   UserDirectoryEntry,
+  UserFavorite,
+  UserViewPreference,
   WhoAmI,
 } from '@/lib/models/types'
 import type { ResolvedFolder } from '@/lib/models/workspace/folders'
@@ -45,6 +47,9 @@ export interface CoreLifecycleHooks {
   ) => Array<{ id: DocumentId; label: string }>
   openFolder: (folder: ResolvedFolder) => void
   resolvePageTree: (force?: boolean) => Promise<void>
+  onFavoritesSynced: (favorites: UserFavorite[]) => void
+  onViewPreferenceSynced: (preference: UserViewPreference) => void
+
   loadWorkspace: () => Promise<void>
   loadPublicWorkspace: () => Promise<void>
   finishSignIn: (user: WhoAmI, password?: string) => Promise<void>
@@ -67,6 +72,7 @@ export interface CoreLifecycleHooks {
   ) => void
   saveProfileName: (username: string) => Promise<string | null>
   saveProfilePassword: (password: string) => Promise<string | null>
+
   isPageInitialLoaded: () => boolean
   hasPageBlocks: () => boolean
   connectDocument: (id: DocumentId) => Promise<void>
@@ -89,6 +95,7 @@ export interface CoreLifecycleHooks {
   pageSectionFocusKey: (section: string) => string | null
   openPageProperties: () => void
   getPagePropertyKey: (name: string) => string
+
   getAutomationsRoute: () => AutomationsRoute | null
   getAutomationBreadcrumbs: () => ReadonlyArray<LifecycleBreadcrumb>
   showAutomations: (route: AutomationsRoute | null) => void
@@ -107,6 +114,8 @@ const DEFAULT_CORE_LIFECYCLE: CoreLifecycleHooks = {
   getFolderDocuments: () => [],
   openFolder: () => {},
   resolvePageTree: async () => {},
+  onFavoritesSynced: () => {},
+  onViewPreferenceSynced: () => {},
 
   loadWorkspace: async () => {},
   loadPublicWorkspace: async () => {},

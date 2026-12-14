@@ -145,4 +145,89 @@ describe('FolderView', () => {
     ).toBeVisible()
     expect(screen.queryByRole('button', { name: '+ New page' })).toBeNull()
   })
+
+  it('switches between Table, Grid, and Card views, sorts columns with aria-sort, groups in collapsible details, announces changes, and toggles favorites', async () => {
+    const onToggleFolderFavorite = vi.fn()
+    const onTogglePageFavorite = vi.fn()
+    const alpha = {
+      ...firstPage,
+      created_at: '2026-12-01T08:00:00Z',
+      updated_at: '2026-12-10T08:00:00Z',
+      properties: { title: 'Alpha', Status: 'Active' },
+    }
+    const beta = {
+      ...secondPage,
+      created_at: '2026-12-05T08:00:00Z',
+      updated_at: '2026-12-02T08:00:00Z',
+      properties: { title: 'Beta', Status: 'Draft' },
+    }
+
+    const { container } = setup(folder({ pages: [beta, alpha] }), {
+      pageTitle: (id: DocumentId) => (id === alpha.id ? 'Alpha' : 'Beta'),
+      canFavorite: true,
+      folderFavorited: false,
+      onToggleFolderFavorite,
+      isPageFavorited: () => false,
+      onTogglePageFavorite,
+    })
+
+    expect(container.querySelector('table.folder-table')).not.toBeNull()
+    const nameSortBtn = screen.getByRole('button', { name: 'Name' })
+    expect(nameSortBtn.getAttribute('aria-description')).toBe('Sortable')
+    expect(nameSortBtn.closest('th')?.getAttribute('aria-sort')).toBeNull()
+
+    await fireEvent.click(nameSortBtn)
+    expect(nameSortBtn.closest('th')?.getAttribute('aria-sort')).toBe(
+      'ascending',
+    )
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Sorted by Name, ascending.',
+    )
+
+    const gridBtn = screen.getByRole('button', { name: 'Grid' })
+    await fireEvent.click(gridBtn)
+    expect(gridBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(container.querySelector('.folder-doc-grid')).not.toBeNull()
+
+    const cardBtn = screen.getByRole('button', { name: 'Card' })
+    await fireEvent.click(cardBtn)
+    expect(cardBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(container.querySelector('.folder-doc-cards')).not.toBeNull()
+    expect(screen.getByText('Active')).toBeVisible()
+
+    await fireEvent.change(screen.getByLabelText('Group documents by'), {
+      target: { value: 'name' },
+    })
+    const summaries = container.querySelectorAll(
+      'details.folder-group > summary',
+    )
+    expect(summaries.length).toBe(2)
+    expect(summaries[0].querySelector('h1,h2,h3,h4,h5,h6')).toBeNull()
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Add Alpha to Favorites' }),
+    )
+    expect(onTogglePageFavorite).toHaveBeenCalledWith(alpha.id)
+  })
+
+  it('renders a Collection with empty-rule prompt and hides New page', () => {
+    const collection = folder({
+      id: 'col-path',
+      blockId: '0190a000-0000-7000-8000-00000000c001',
+      kind: 'collection',
+      name: '✨ Active',
+      filter: {},
+      collectionFilter: { match: 'all', rules: [] },
+      pages: [],
+    })
+    setup(collection, { canEditFolder: true })
+
+    expect(screen.queryByRole('button', { name: '+ New page' })).toBeNull()
+    expect(
+      screen.getByText(
+        /Add a property filter rule above to dynamically include matching documents/i,
+      ),
+    ).toBeVisible()
+    expect(screen.getByRole('button', { name: '+ Add rule' })).toBeVisible()
+  })
 })

@@ -6,7 +6,10 @@ import {
   topLevelFolderIds,
 } from '@/lib/models/workspace/folders'
 import type { DocumentId } from '@/lib/models/ids'
-import { pageOrderPlacement } from '@/lib/models/workspace/indexTree'
+import {
+  isCollectionNode,
+  pageOrderPlacement,
+} from '@/lib/models/workspace/indexTree'
 import { sidebarDragIds } from '@/lib/drag/sidebarDrag'
 import { authState } from '@/lib/app/core/auth.svelte'
 import {
@@ -78,18 +81,41 @@ function dropEdgeAt(event: DragEvent): 'before' | 'inside' | 'after' {
 
 export function dragOverFolder(event: DragEvent, folderId: string): void {
   if (!sidebarDragState.dragging) return
+  const target = findFolderById(workspaceIndexState.pageTree, folderId)
+  const collection = isCollectionNode(target)
+  if (collection && sidebarDragState.dragging.kind === 'pages') {
+    sidebarDragState.dropTargetId = null
+    return
+  }
   event.preventDefault()
   sidebarDragState.dropTargetId = folderId
-  sidebarDragState.dropPosition =
-    sidebarDragState.dragging.kind === 'folders' ? dropEdgeAt(event) : 'inside'
+  if (collection) {
+    const element = event.currentTarget as HTMLElement | null
+    const rect = element?.getBoundingClientRect()
+    const after =
+      rect && rect.height > 0
+        ? (event.clientY - rect.top) / rect.height >= 0.5
+        : false
+    sidebarDragState.dropPosition = after ? 'after' : 'before'
+  } else {
+    sidebarDragState.dropPosition =
+      sidebarDragState.dragging.kind === 'folders'
+        ? dropEdgeAt(event)
+        : 'inside'
+  }
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
 }
 
 export function dropOnFolder(event: DragEvent, folder: ResolvedFolder): void {
   if (!sidebarDragState.dragging) return
-  event.preventDefault()
+  const collection = isCollectionNode(folder)
   const current = sidebarDragState.dragging
   const position = sidebarDragState.dropPosition
+  if (collection && (current.kind === 'pages' || position === 'inside')) {
+    endDrag()
+    return
+  }
+  event.preventDefault()
   endDrag()
   if (position === 'inside') {
     if (current.kind === 'pages') {
@@ -190,7 +216,7 @@ async function reorderPages(
   after: boolean,
 ): Promise<void> {
   const folder = findFolderById(workspaceIndexState.pageTree, folderId)
-  if (!folder) return
+  if (!folder || isCollectionNode(folder)) return
   const moved = pageIds.filter(
     (id) => workspaceIndexState.pageFolderMap[id] !== folderId,
   )

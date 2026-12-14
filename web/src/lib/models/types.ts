@@ -512,3 +512,72 @@ export type ViewTarget =
 
       content: SectionContent | null
     }
+
+export type UserFavoriteTargetType = 'document' | 'folder' | 'collection'
+
+export interface UserFavorite {
+  target_type: UserFavoriteTargetType
+  target_id: string
+  position: number
+}
+
+export interface UserFavoriteInput {
+  target_type: UserFavoriteTargetType
+  target_id: string
+}
+
+export type ViewMode = 'table' | 'grid' | 'card'
+
+export type DocumentSortBy = 'manual' | 'created_at' | 'updated_at' | 'name'
+
+export type SortDirection = 'asc' | 'desc'
+
+export type DocumentGroupBy = 'none' | 'created_at' | 'updated_at' | 'name'
+
+export interface UserViewPreference {
+  scope_key: string
+  view_mode: ViewMode
+  sort_by: DocumentSortBy
+  sort_dir: SortDirection
+  group_by: DocumentGroupBy
+}
+
+export type CollectionMatchMode = 'all' | 'any'
+
+export type CollectionFilterOperator =
+  | 'equals'
+  | 'not_equals'
+  | 'contains'
+  | 'not_contains'
+  | 'includes'
+  | 'not_includes'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'exists'
+  | 'not_exists'
+  | 'is_empty'
+  | 'is_not_empty'
+
+export interface CollectionFilterRule {
+  property: string
+  operator: CollectionFilterOperator
+  value?: string | null
+}
+
+export interface CollectionFilterGroup {
+  match: CollectionMatchMode
+  rules: CollectionFilterRule[]
+}
+
+export interface DocumentQueryOptions {
+  folder?: string | null
+  filter?: CollectionFilterGroup | null
+  sortBy?: DocumentSortBy
+  sortDir?: SortDirection
+  groupBy?: DocumentGroupBy
+  cursor?: string | null
+  limit?: number
+  signal?: AbortSignal
+}

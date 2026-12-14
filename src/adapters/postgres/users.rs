@@ -501,6 +501,183 @@ impl UserRepository for PostgresRepository {
             .await
             .map_err(RepositoryError::storage(CONTEXT))
     }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_user_favorites(
+        &self,
+        user_id: UserId,
+    ) -> RepositoryResult<Vec<crate::ports::repository::UserFavoriteRecord>> {
+        let rows = sqlx::query(
+            "SELECT target_type, target_id, position \
+             FROM user_favorites \
+             WHERE user_id = $1 \
+             ORDER BY position ASC, created_at ASC",
+        )
+        .bind(user_id.as_uuid())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to list user favorites"))?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(crate::ports::repository::UserFavoriteRecord {
+                    target_type: column(&row, "target_type")?,
+                    target_id: column(&row, "target_id")?,
+                    position: column(&row, "position")?,
+                })
+            })
+            .collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn replace_user_favorites(
+        &self,
+        user_id: UserId,
+        favorites: &[crate::ports::repository::UserFavoriteRecord],
+    ) -> RepositoryResult<Vec<crate::ports::repository::UserFavoriteRecord>> {
+        const CONTEXT: &str = "Failed to save user favorites";
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
+            .bind("user_favorites")
+            .bind(user_id.as_uuid().to_string())
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        sqlx::query("DELETE FROM user_favorites WHERE user_id = $1")
+            .bind(user_id.as_uuid())
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        if !favorites.is_empty() {
+            let types: Vec<&str> = favorites.iter().map(|f| f.target_type.as_str()).collect();
+            let ids: Vec<&str> = favorites.iter().map(|f| f.target_id.as_str()).collect();
+            let positions: Vec<i32> = favorites.iter().map(|f| f.position).collect();
+            sqlx::query(
+                "INSERT INTO user_favorites (user_id, target_type, target_id, position) \
+                 SELECT $1, entry.target_type, entry.target_id, entry.position \
+                 FROM unnest($2::text[], $3::text[], $4::integer[]) \
+                      AS entry(target_type, target_id, position)",
+            )
+            .bind(user_id.as_uuid())
+            .bind(&types)
+            .bind(&ids)
+            .bind(&positions)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        }
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        Ok(favorites.to_vec())
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_user_view_preferences(
+        &self,
+        user_id: UserId,
+    ) -> RepositoryResult<Vec<crate::ports::repository::UserViewPreferenceRecord>> {
+        let rows = sqlx::query(
+            "SELECT scope_key, view_mode, sort_by, sort_dir, group_by \
+             FROM user_view_preferences \
+             WHERE user_id = $1 \
+             ORDER BY scope_key ASC",
+        )
+        .bind(user_id.as_uuid())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to list user view preferences",
+        ))?;
+        rows.into_iter()
+            .map(|row| {
+                let scope_key: String = column(&row, "scope_key")?;
+                let view_mode: String = column(&row, "view_mode")?;
+                let sort_by: String = column(&row, "sort_by")?;
+                let sort_dir: String = column(&row, "sort_dir")?;
+                let group_by: String = column(&row, "group_by")?;
+                crate::ports::repository::UserViewPreferenceRecord::validate_parts(
+                    &scope_key, &view_mode, &sort_by, &sort_dir, &group_by,
+                )
+                .map_err(RepositoryError::corrupt(
+                    "Stored user view preference is invalid",
+                ))
+            })
+            .collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn set_user_view_preference(
+        &self,
+        user_id: UserId,
+        preference: &crate::ports::repository::UserViewPreferenceRecord,
+    ) -> RepositoryResult<crate::ports::repository::UserViewPreferenceRecord> {
+        const CONTEXT: &str = "Failed to save user view preference";
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
+            .bind("user_view_preferences")
+            .bind(user_id.as_uuid().to_string())
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM user_view_preferences WHERE user_id = $1 AND scope_key = $2 \
+             )",
+        )
+        .bind(user_id.as_uuid())
+        .bind(&preference.scope_key)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        if !exists {
+            let count: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM user_view_preferences WHERE user_id = $1")
+                    .bind(user_id.as_uuid())
+                    .fetch_one(&mut *transaction)
+                    .await
+                    .map_err(RepositoryError::storage(CONTEXT))?;
+            if count >= i64::try_from(planrs_api::MAX_USER_VIEW_PREFERENCES).unwrap_or(500) {
+                return Err(RepositoryError::InvalidCommand(format!(
+                    "At most {} view preferences may be saved",
+                    planrs_api::MAX_USER_VIEW_PREFERENCES
+                )));
+            }
+        }
+        sqlx::query(
+            "INSERT INTO user_view_preferences \
+                 (user_id, scope_key, view_mode, sort_by, sort_dir, group_by, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, now()) \
+             ON CONFLICT (user_id, scope_key) DO UPDATE SET \
+                 view_mode = EXCLUDED.view_mode, \
+                 sort_by = EXCLUDED.sort_by, \
+                 sort_dir = EXCLUDED.sort_dir, \
+                 group_by = EXCLUDED.group_by, \
+                 updated_at = now()",
+        )
+        .bind(user_id.as_uuid())
+        .bind(&preference.scope_key)
+        .bind(preference.view_mode.as_str())
+        .bind(preference.sort_by.as_str())
+        .bind(preference.sort_dir.as_str())
+        .bind(preference.group_by.as_str())
+        .execute(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        Ok(preference.clone())
+    }
 }
 
 #[async_trait::async_trait]

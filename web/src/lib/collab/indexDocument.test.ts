@@ -9,6 +9,7 @@ import {
 import {
   type FolderBlock,
   type IndexNode,
+  newCollectionBlock,
   workspaceChildKey,
 } from '@/lib/models/workspace/indexTree'
 import {
@@ -507,5 +508,51 @@ describe('the index changed on two devices at once', () => {
       'Workspace/Renamed',
       'Workspace/Y',
     ])
+  })
+
+  it('adds, updates filter rules on, reorders, and removes collection blocks via CRDT updates', () => {
+    const doc = new WasmCrdtDocument()
+    seedIndex(doc)
+    const rootId = readIndex(doc).nodes[0].id
+    const col = newCollectionBlock('✨ Active Work', {
+      match: 'all',
+      rules: [{ property: 'Status', operator: 'equals', value: 'Active' }],
+    })
+
+    expect(addFolders(doc, [{ block: col, parent: rootId }]).length).toBe(1)
+    let tree = readIndex(doc)
+    const added = tree.nodes[0].children?.find((n) => n.id === col.id)
+    expect(added).toMatchObject({
+      id: col.id,
+      kind: 'collection',
+      name: '✨ Active Work',
+      collectionFilter: {
+        match: 'all',
+        rules: [{ property: 'Status', operator: 'equals', value: 'Active' }],
+      },
+    })
+
+    expect(
+      updateFolder(doc, col.id, {
+        name: '✨ Urgent',
+        collectionFilter: {
+          match: 'any',
+          rules: [{ property: 'Tags', operator: 'includes', value: 'urgent' }],
+        },
+      }).length,
+    ).toBe(1)
+    tree = readIndex(doc)
+    expect(tree.nodes[0].children?.find((n) => n.id === col.id)).toMatchObject({
+      name: '✨ Urgent',
+      collectionFilter: {
+        match: 'any',
+        rules: [{ property: 'Tags', operator: 'includes', value: 'urgent' }],
+      },
+    })
+
+    expect(removeFolders(doc, [col.id]).length).toBe(1)
+    tree = readIndex(doc)
+    expect(tree.nodes[0].children?.map((n) => n.id)).not.toContain(col.id)
+    expect(tree.nodes[0].children?.length).toBe(2)
   })
 })

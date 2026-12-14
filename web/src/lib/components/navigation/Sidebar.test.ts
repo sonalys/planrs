@@ -721,4 +721,73 @@ describe('Sidebar keyboard', () => {
       'projects',
     )
   })
+
+  it('renders collapsible Favorites above Pages for signed-in members and exposes New collection for admins', async () => {
+    const onToggleFavoritesCollapsed = vi.fn()
+    const onOpenFavoriteDocument = vi.fn()
+    const onOpenFavoriteFolder = vi.fn()
+    const onReorderFavorites = vi.fn()
+    const onOpenFavoriteContextMenu = vi.fn()
+    const startCreateCollection = vi.fn()
+    const col: ResolvedFolder = {
+      id: 'col',
+      blockId: '0190a000-0000-7000-8000-00000000c009',
+      kind: 'collection',
+      name: '✨ Urgent',
+      depth: 0,
+      filter: {},
+      collectionFilter: { match: 'all', rules: [] },
+      pages: [],
+      children: [],
+    }
+
+    const { container } = render(
+      Sidebar,
+      keyboardProps({
+        isAdmin: true,
+        startCreateCollection,
+        favorites: [
+          {
+            key: `document:${alpha}`,
+            targetType: 'document',
+            targetId: alpha,
+            label: 'Alpha',
+            documentId: alpha,
+          },
+          {
+            key: `collection:${col.blockId}`,
+            targetType: 'collection',
+            targetId: col.blockId,
+            label: col.name,
+            folder: col,
+          },
+        ],
+        favoritesCollapsed: false,
+        onToggleFavoritesCollapsed,
+        onOpenFavoriteDocument,
+        onOpenFavoriteFolder,
+        onReorderFavorites,
+        onOpenFavoriteContextMenu,
+      }),
+    )
+
+    const favEl = container.querySelector('.sidebar-favorites')
+    const pagesNav = container.querySelector('.page-list')
+    expect(favEl).not.toBeNull()
+    expect(pagesNav).not.toBeNull()
+    expect(
+      favEl!.compareDocumentPosition(pagesNav!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Collapse Favorites' }),
+    )
+    expect(onToggleFavoritesCollapsed).toHaveBeenCalledOnce()
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'New collection' }),
+    )
+    expect(startCreateCollection).toHaveBeenCalledWith('root')
+  })
 })
