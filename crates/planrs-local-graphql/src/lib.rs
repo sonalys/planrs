@@ -1,4 +1,5 @@
 mod db;
+mod migrations;
 mod schema;
 #[cfg(test)]
 mod tests;

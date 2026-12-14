@@ -17,6 +17,7 @@ use crate::{
     DocumentAutomationStatus, DocumentInput, DocumentPage, GroupSummary, GroupSummaryInput,
     LocalUploadedBlobMeta, PluginCatalog, RelationInput, SNAPSHOT_VERSION, ThemeCatalog,
     UploadedBlob, UploadedBlobInput, UploadedBlobPage, UserActivityPage, UserAppearance,
+    migrations,
 };
 pub(crate) fn normalize_folder_key(key: &str) -> Option<String> {
     valid_folder_key(key)
@@ -25,71 +26,6 @@ pub(crate) fn normalize_folder_key(key: &str) -> Option<String> {
 fn canonical_document_id(id: &str) -> String {
     DocumentId::parse(id).map_or_else(|_| id.to_string(), |parsed| parsed.to_string())
 }
-
-const SCHEMA_STATEMENTS: &[&str] = &[
-    "CREATE TABLE IF NOT EXISTS documents (\
-        id TEXT PRIMARY KEY, \
-        created_at TEXT, \
-        updated_at TEXT, \
-        deleted_at TEXT, \
-        deleted_by TEXT, \
-        properties TEXT\
-    )",
-    "CREATE TABLE IF NOT EXISTS relations (\
-        key TEXT PRIMARY KEY, \
-        subject_id TEXT, \
-        object_type TEXT, \
-        object_id TEXT, \
-        relation TEXT\
-    )",
-    "CREATE TABLE IF NOT EXISTS uploaded_blobs (\
-        id TEXT PRIMARY KEY, \
-        owner_id TEXT, \
-        name TEXT, \
-        media_type TEXT, \
-        size INT, \
-        sha256 TEXT, \
-        created_at TEXT, \
-        width INT, \
-        height INT\
-    )",
-    "CREATE TABLE IF NOT EXISTS users (\
-        id TEXT PRIMARY KEY, \
-        username TEXT, \
-        groups_json TEXT, \
-        first_name TEXT, \
-        last_name TEXT, \
-        avatar_url TEXT\
-    )",
-    "CREATE TABLE IF NOT EXISTS groups (\
-        name TEXT PRIMARY KEY, \
-        builtin TEXT\
-    )",
-    "CREATE TABLE IF NOT EXISTS singleton_cache (\
-        key TEXT PRIMARY KEY, \
-        payload TEXT\
-    )",
-    "CREATE TABLE IF NOT EXISTS document_automations (\
-        document_id TEXT PRIMARY KEY, \
-        payload TEXT\
-    )",
-    "CREATE TABLE IF NOT EXISTS document_activities (\
-        document_id TEXT PRIMARY KEY, \
-        payload TEXT\
-    )",
-    "CREATE TABLE IF NOT EXISTS user_activity_pages (\
-        key TEXT PRIMARY KEY, \
-        user_id TEXT, \
-        cursor_key TEXT, \
-        payload TEXT\
-    )",
-    "CREATE TABLE IF NOT EXISTS user_document_pages (\
-        key TEXT PRIMARY KEY, \
-        user_id TEXT, \
-        cursor_key TEXT, \
-        payload TEXT\
-    )",
-];
 
 const CACHE_KEY_THEME_CATALOG: &str = "theme_catalog";
 const CACHE_KEY_MY_APPEARANCE: &str = "my_appearance";
@@ -203,10 +139,8 @@ pub(crate) struct LocalDatabase {
 impl LocalDatabase {
     pub(crate) fn new() -> Self {
         let mut glue = Glue::new(MemoryStorage::default());
-        for statement in SCHEMA_STATEMENTS {
-            if let Err(error) = glue.execute(statement) {
-                panic!("local schema initialization failed: {error}");
-            }
+        if let Err(error) = migrations::migrate(&mut glue) {
+            panic!("local schema migration failed: {error}");
         }
         Self {
             glue,
@@ -223,8 +157,10 @@ impl LocalDatabase {
                 "local graphql snapshot version {version} is not supported"
             ));
         }
+        let mut glue = Glue::new(storage);
+        migrations::migrate(&mut glue)?;
         Ok(Self {
-            glue: Glue::new(storage),
+            glue,
             access_dirty: false,
             relations_dirty: false,
         })
