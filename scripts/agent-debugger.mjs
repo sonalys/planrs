@@ -1,5 +1,7 @@
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const web = createRequire(new URL('../web/package.json', import.meta.url))
 
@@ -10,7 +12,17 @@ export async function launch(options = {}) {
         options.executablePath ??
         process.env.CHROMIUM_PATH ??
         (existsSync(system) ? system : undefined)
-    const browser = await chromium.launch({ executablePath })
+    const xdgDir = join(
+        tmpdir(),
+        `planrs-chromium-${process.getuid?.() ?? 'user'}`,
+    )
+    const env = {
+        ...process.env,
+        XDG_CONFIG_HOME: join(xdgDir, 'config'),
+        XDG_DATA_HOME: join(xdgDir, 'data'),
+        XDG_CACHE_HOME: join(xdgDir, 'cache'),
+    }
+    const browser = await chromium.launch({ executablePath, env })
     const context = await browser.newContext({
         viewport: options.viewport ?? { width: 1200, height: 900 },
     })

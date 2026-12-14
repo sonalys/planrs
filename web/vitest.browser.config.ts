@@ -1,13 +1,26 @@
 import { existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
 import { playwright } from '@vitest/browser-playwright'
 import { defineConfig } from 'vitest/config'
+
 const chromiumPath =
   process.env.CHROMIUM_PATH ??
   (existsSync('/usr/bin/chromium-browser')
     ? '/usr/bin/chromium-browser'
     : undefined)
+const chromiumXdgDir = join(
+  tmpdir(),
+  `planrs-chromium-${process.getuid?.() ?? 'user'}`,
+)
+const chromiumEnv = {
+  ...process.env,
+  XDG_CONFIG_HOME: join(chromiumXdgDir, 'config'),
+  XDG_DATA_HOME: join(chromiumXdgDir, 'data'),
+  XDG_CACHE_HOME: join(chromiumXdgDir, 'cache'),
+}
 
 export default defineConfig({
   plugins: [svelte()],
@@ -32,6 +45,7 @@ export default defineConfig({
         launchOptions: {
           executablePath: chromiumPath,
           args: ['--no-sandbox'],
+          env: chromiumEnv,
         },
         contextOptions: {
           hasTouch: true,
