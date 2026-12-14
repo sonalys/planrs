@@ -44,19 +44,11 @@ export interface CollaborationConfig {
   doc: Y.Doc
   section: string
   awareness: Awareness
-  /** Published as the awareness `user`: shown name and picture (FR-PRESENCE-018). */
+
   user: AwarenessUser
-  /**
-   * FR-EDITOR-048: the shared text holds what this build cannot represent,
-   * so whoever owns the document must stop writing to it as well.
-   */
+
   onSchemaBlocked?: () => void
-  /**
-   * DR-0068 (d), 5d-1: the element to bind in place of the section's
-   * root: an entry's label's `doc` in `text:labels` (Collaboration's
-   * `fragment` option). Nothing is seeded into it, and `section` only
-   * names it for the carets.
-   */
+
   fragment?: Y.XmlElement | null
 }
 
@@ -64,11 +56,6 @@ function collaborationSchemaExtensions(flow = false, heading = flow) {
   return editorSchemaExtensions({ flow, heading })
 }
 
-/**
- * Parse one section's stored HTML without wrapping it in a flowSection.
- * Page text can hold native headings even though the section itself is a
- * text block, so this parser must keep heading nodes.
- */
 export function flowContentExtensions() {
   return collaborationSchemaExtensions(false, true)
 }
@@ -120,11 +107,6 @@ export const HardBreakFill = Extension.create({
   },
 })
 
-/**
- * Reference and mention atoms keep their own content and attributes.
- * Formatting a range that includes one only marks the text around it, so
- * strip any mark that a mark command attaches to the atom itself.
- */
 export const OpaqueInlineMarks = Extension.create({
   name: 'opaqueInlineMarks',
   addProseMirrorPlugins() {
@@ -157,7 +139,6 @@ export const OpaqueInlineMarks = Extension.create({
   },
 })
 
-/** Whether `unit`, or an element holding it, has been removed. */
 export function unitRemoved(unit: Y.XmlElement): boolean {
   let item: Y.Item | null = unit._item
   while (item) {
@@ -205,9 +186,6 @@ export async function seedCollaborationFragment(
     meta.set(flag, true)
     return
   }
-
-  // Claim the seed so two clients opening an uncollaborative page at the
-  // same time cannot both insert the legacy content.
   const token = `${config.doc.clientID}:${Math.random().toString(36).slice(2)}`
   meta.set(flag, token)
   if (meta.get(flag) !== token) return
@@ -225,10 +203,6 @@ export async function seedCollaborationFragment(
       typeof content === 'string'
         ? generateJSON(normalizeRichText(content), extensions)
         : content
-    // FR-EDITOR-042: the fill is not an edit. Written under the editor
-    // binding's own origin it would be the first undo step, and one Ctrl+Z
-    // on a page opened for the first time would empty it. A transaction
-    // with another origin stays out of every editor's history.
     config.doc.transact(() => {
       prosemirrorJSONToYXmlFragment(seedSchema, json, fragment)
       meta.set(flag, true)
@@ -261,11 +235,6 @@ function editorPartPayload(
   }
 }
 
-/**
- * The stock collaboration cursor reads one `cursor` field. The app now
- * publishes one ordered report, so merge the parts scoped to this editor into
- * the cursor pair the decoration builder expects.
- */
 function selectionAwareness(awareness: Awareness, scope: string): Awareness {
   const stateFor = (
     state: Record<string, unknown>,
@@ -285,9 +254,6 @@ function selectionAwareness(awareness: Awareness, scope: string): Awareness {
       : []
     const first = parts[0]
     const last = parts[parts.length - 1]
-    // Put the remote caret at the start of this editor's slice. The name tag
-    // rides on the caret, so a multi-block selection labels its topmost part
-    // instead of the boundary with the next block.
     const cursor =
       first && last
         ? { anchor: last.payload.head, head: first.payload.anchor }
@@ -311,9 +277,6 @@ function selectionAwareness(awareness: Awareness, scope: string): Awareness {
       if (property === 'getStates') {
         return () => {
           const entries = [...target.getStates()]
-          // One person can have several tabs. Keep the newest report for a
-          // member (by user id, or by name for a guest) so the editor does
-          // not draw a second caret or name tag (FR-PRESENCE-002).
           const owners = new Map<string, { client: number; updated: number }>()
           for (const [client, state] of entries) {
             if (client === target.clientID) continue
@@ -358,10 +321,7 @@ function selectionAwareness(awareness: Awareness, scope: string): Awareness {
       }
       if (property === 'getLocalState') {
         return () => {
-          const state = target.getLocalState() as Record<
-            string,
-            unknown
-          > | null
+          const state = target.getLocalState() as Record<string, unknown> | null
           return state ? stateFor(state) : null
         }
       }
@@ -543,11 +503,6 @@ function widgetFrameAt(
   return frame && view.dom.contains(frame) ? frame : null
 }
 
-/**
- * A cross-block selection can start or end inside an opaque widget frame,
- * which is not part of the ProseMirror document. Map such a boundary to the
- * widget atom edge: after it for a start, before it for an end.
- */
 function editorPosition(
   view: EditorView,
   node: globalThis.Node,
@@ -658,10 +613,6 @@ function serializeEditorSelection(
   return parts.slice(0, MAX_SELECTION_PARTS)
 }
 
-/**
- * A rich-text editor owns only its own block parts; the app publisher calls
- * this serializer and remains the single writer of the selection report.
- */
 function collaborationCursorPlugin(
   awareness: Awareness,
   cursorSection: string,
@@ -760,8 +711,6 @@ export function collaborationCaret(config: CollaborationConfig, flow: boolean) {
             cursor.classList.add('collaboration-caret')
             cursor.style.setProperty('--collab-caret-color', color)
             cursor.appendChild(document.createTextNode('\u2060'))
-            // Only the topmost block of a continuous report shows the name
-            // tag; later blocks draw the selection without a duplicate label.
             if (user.showLabel !== false) {
               const label = document.createElement('span')
               label.className = 'collaboration-caret-label'

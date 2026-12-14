@@ -1,8 +1,3 @@
-/**
- * CRDT-projected automation execution trace ledger types, parsers, and
- * `ConditionExpr` helpers (`DR-0096`, `FR-AUTO-284`–`FR-AUTO-291`).
- */
-
 type TraceOrigin = 'client' | 'server'
 
 export type TraceTriggerKind =
@@ -32,25 +27,14 @@ export type TraceStepKind =
 
 export type TraceStepStatus = 'ok' | 'skipped' | 'error'
 
-type TraceBranch =
-  | 'then'
-  | 'else'
-  | 'true'
-  | 'false'
-  | 'ran'
-  | 'already_ran'
+type TraceBranch = 'then' | 'else' | 'true' | 'false' | 'ran' | 'already_ran'
 
-/**
- * Optional trace attribution metadata attached to compiled shape-2 rules and
- * actions (`DR-0096`, `FR-AUTO-288`).
- */
 export interface TraceMeta {
   node_id: string
   kind?: string
   label?: string
 }
 
-/** One block-level execution step in an {@link AutomationTrace} (`FR-AUTO-289`). */
 export interface TraceStep {
   index: number
   node_id?: string
@@ -65,7 +49,6 @@ export interface TraceStep {
   error?: string
 }
 
-/** One bounded execution trace record persisted in `map:automation-traces` (`FR-AUTO-284`). */
 export interface AutomationTrace {
   v: 1
   run_id: string
@@ -80,10 +63,6 @@ export interface AutomationTrace {
   steps: TraceStep[]
 }
 
-/**
- * CRDT-projected summary and bounded newest-first ledger (at most 10 runs)
- * for one automation (`FR-AUTO-284`, `FR-AUTO-287`).
- */
 export interface AutomationTraceSummary {
   automation_id: string
   last_run_at: number | null
@@ -93,11 +72,6 @@ export interface AutomationTraceSummary {
   traces: AutomationTrace[]
 }
 
-/**
- * Structured boolean condition tree stored in shape-2 `rule.if` and
- * `RuleAction::If.condition` for per-condition and per-logic-gate tracing
- * (`DR-0096`, `FR-AUTO-288`).
- */
 export type ConditionExprNode =
   | { op: 'leaf'; node_id: string; expr: string; label?: string }
   | {
@@ -108,7 +82,6 @@ export type ConditionExprNode =
     }
   | { op: 'not'; node_id: string; item: ConditionExpr; label?: string }
 
-/** Plain `<expression v="1">` XML string or structured {@link ConditionExprNode}. */
 export type ConditionExpr = string | ConditionExprNode
 
 const MAX_TRACE_NODE_ID_BYTES = 128
@@ -159,7 +132,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
-/** Truncates `value` to at most `maxBytes` UTF-8 bytes without splitting code points. */
 export function truncateUtf8(value: string, maxBytes: number): string {
   const clean = value.replaceAll('\0', '')
   if (encoder.encode(clean).length <= maxBytes) return clean
@@ -174,7 +146,6 @@ export function truncateUtf8(value: string, maxBytes: number): string {
   return out
 }
 
-/** Sanitizes a {@link TraceMeta} value to the Rust core's exact field bounds. */
 export function sanitizeTraceMeta(raw: unknown): TraceMeta | undefined {
   if (!isRecord(raw) || typeof raw.node_id !== 'string') return undefined
   const nodeId = raw.node_id.trim()
@@ -197,7 +168,6 @@ export function sanitizeTraceMeta(raw: unknown): TraceMeta | undefined {
   return meta
 }
 
-/** Returns whether `value` is a structured {@link ConditionExprNode}. */
 export function isConditionExprNode(
   value: unknown,
 ): value is ConditionExprNode {
@@ -209,7 +179,6 @@ export function isConditionExprNode(
   return false
 }
 
-/** Returns every leaf `<expression v="1">` XML string inside `expr`, in order. */
 export function conditionExprXmlValues(expr: ConditionExpr): string[] {
   if (typeof expr === 'string') return [expr]
   if (expr.op === 'leaf') return [expr.expr]
@@ -217,10 +186,6 @@ export function conditionExprXmlValues(expr: ConditionExpr): string[] {
   return expr.items.flatMap(conditionExprXmlValues)
 }
 
-/**
- * Strips the outer `<expression v="1">...</expression>` wrapper from `xml`,
- * returning its inner Rhai/XML markup or `''` when empty.
- */
 function unwrapExpressionInner(xml: string): string {
   const trimmed = xml.trim()
   if (trimmed === '' || trimmed === '<expression v="1"/>') return ''
@@ -250,11 +215,6 @@ function flattenConditionInner(expr: ConditionExpr): string {
   return parts.join(op)
 }
 
-/**
- * Flattens a {@link ConditionExpr} (plain XML or structured tree) into a single
- * `<expression v="1">...</expression>` XML string for legacy hydrators and
- * diagnostic helpers.
- */
 export function flattenConditionExprToXml(expr: ConditionExpr): string {
   if (typeof expr === 'string') return expr
   if (expr.op === 'leaf') return expr.expr
@@ -262,7 +222,6 @@ export function flattenConditionExprToXml(expr: ConditionExpr): string {
   return inner === '' ? '' : `<expression v="1">${inner}</expression>`
 }
 
-/** Empty CRDT trace summary for an automation with no recorded runs. */
 export function emptyTraceSummary(
   automationId: string,
 ): AutomationTraceSummary {
@@ -343,10 +302,6 @@ function normalizeTimestampMs(value: unknown): number | null {
   return value
 }
 
-/**
- * Formats a Unix epoch timestamp in milliseconds as an ISO-8601 string without
- * ever throwing `RangeError` on out-of-range values (`NFR-AUTO-003`).
- */
 export function safeIsoTimestamp(ms: number): string {
   const valid = normalizeTimestampMs(ms)
   if (valid === null) return ''
@@ -354,7 +309,6 @@ export function safeIsoTimestamp(ms: number): string {
   return Number.isNaN(date.getTime()) ? '' : date.toISOString()
 }
 
-/** Parses one raw JSON trace object into a normalized {@link AutomationTrace}. */
 function parseAutomationTrace(raw: unknown): AutomationTrace | null {
   if (!isRecord(raw)) return null
   if (raw.v !== 1) return null
@@ -408,10 +362,6 @@ function parseAutomationTrace(raw: unknown): AutomationTrace | null {
   return trace
 }
 
-/**
- * Parses the JSON object returned by `WasmCrdtDocument.automationTraces()`
- * into normalized per-automation {@link AutomationTraceSummary} records.
- */
 export function parseAutomationTraces(
   json: string,
 ): Record<string, AutomationTraceSummary> {
@@ -431,7 +381,7 @@ export function parseAutomationTraces(
           .filter((trace): trace is AutomationTrace => trace !== null)
       : []
     const lastRunAt =
-      normalizeTimestampMs(entry.last_run_at) ?? (traces[0]?.started_at ?? null)
+      normalizeTimestampMs(entry.last_run_at) ?? traces[0]?.started_at ?? null
     const lastStatus =
       typeof entry.last_status === 'string' &&
       VALID_STATUSES.has(entry.last_status as TraceStatus)
@@ -460,7 +410,6 @@ export function parseAutomationTraces(
   return out
 }
 
-/** Formats a microsecond trace duration cleanly for timeline labels and badges. */
 export function formatTraceDuration(durationUs: number): string {
   if (!Number.isFinite(durationUs) || durationUs <= 0) return '0 µs'
   if (durationUs < 1_000) return `${Math.max(1, Math.round(durationUs))} µs`
@@ -471,7 +420,6 @@ export function formatTraceDuration(durationUs: number): string {
   return `${s.toFixed(s < 10 ? 2 : 1)} s`
 }
 
-/** Formats a microsecond offset from run start cleanly (`'+0 µs'`, `'+120 µs'`, `'+1.4 ms'`). */
 export function formatTraceOffset(offsetUs: number): string {
   if (!Number.isFinite(offsetUs) || offsetUs <= 0) return '+0 µs'
   return `+${formatTraceDuration(offsetUs)}`

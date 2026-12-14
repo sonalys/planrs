@@ -1,17 +1,17 @@
 <script lang="ts">
-  import Chip from '@/lib/components/common/Chip.svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
-  import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
-  import GroupChipInput from '@/lib/components/auth/GroupChipInput.svelte'
-  import GroupManager from '@/lib/components/auth/GroupManager.svelte'
+  import Chip from "@/lib/components/common/Chip.svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
+  import MemberAvatar from "@/lib/components/common/MemberAvatar.svelte";
+  import GroupChipInput from "@/lib/components/auth/GroupChipInput.svelte";
+  import GroupManager from "@/lib/components/auth/GroupManager.svelte";
   import {
     createGroup,
     deleteGroup,
     groupMemberCounts,
     membersState,
-  } from '@/lib/app/workspace/members.svelte'
-  import { avatarColor } from '@/lib/utils/avatar'
-  import type { GroupSummary, UserSummary, WhoAmI } from '@/lib/models/types'
+  } from "@/lib/app/workspace/members.svelte";
+  import { avatarColor } from "@/lib/utils/avatar";
+  import type { GroupSummary, UserSummary, WhoAmI } from "@/lib/models/types";
   import {
     ADMIN_GROUP,
     groupLabel,
@@ -21,23 +21,23 @@
     memberDisplayName,
     sortGroups,
     type UserEditState,
-  } from '@/lib/models/workspace/users'
+  } from "@/lib/models/workspace/users";
 
   interface Props {
-    session: WhoAmI | null
-    networkOnline: boolean
-    groupOptions: GroupSummary[]
-    invitedGroups: ReadonlySet<string>
-    managedUsers: UserSummary[]
-    usersLoading: boolean
-    usersError: string
-    editingUser?: UserEditState | null
-    savingUser: boolean
-    onOpenUserProfile: (id: UserSummary['id']) => void
-    onStartUserEdit: (user: UserSummary) => void
-    onCancelUserEdit: () => void
-    onSaveUserEdit: () => void
-    onRemoveUser: (user: UserSummary) => void
+    session: WhoAmI | null;
+    networkOnline: boolean;
+    groupOptions: GroupSummary[];
+    invitedGroups: ReadonlySet<string>;
+    managedUsers: UserSummary[];
+    usersLoading: boolean;
+    usersError: string;
+    editingUser?: UserEditState | null;
+    savingUser: boolean;
+    onOpenUserProfile: (id: UserSummary["id"]) => void;
+    onStartUserEdit: (user: UserSummary) => void;
+    onCancelUserEdit: () => void;
+    onSaveUserEdit: () => void;
+    onRemoveUser: (user: UserSummary) => void;
   }
 
   let {
@@ -55,22 +55,20 @@
     onCancelUserEdit,
     onSaveUserEdit,
     onRemoveUser,
-  }: Props = $props()
+  }: Props = $props();
 
-  const uid = $props.id()
+  const uid = $props.id();
 
   const settingsUsers = $derived(
     managedUsers.toSorted((left, right) => {
-      const leftSelf = left.id === session?.user_id
-      const rightSelf = right.id === session?.user_id
-      if (leftSelf !== rightSelf) return leftSelf ? -1 : 1
-      return left.username.localeCompare(right.username)
+      const leftSelf = left.id === session?.user_id;
+      const rightSelf = right.id === session?.user_id;
+      if (leftSelf !== rightSelf) return leftSelf ? -1 : 1;
+      return left.username.localeCompare(right.username);
     }),
-  )
-
-  // FR-MEMBER-011: how many loaded members belong to each group.
-  const memberCounts = $derived(groupMemberCounts(managedUsers))
-  const adminCount = $derived(memberCounts.get(ADMIN_GROUP) ?? 0)
+  );
+  const memberCounts = $derived(groupMemberCounts(managedUsers));
+  const adminCount = $derived(memberCounts.get(ADMIN_GROUP) ?? 0);
 </script>
 
 <section class="card settings-card settings-members">
@@ -120,10 +118,12 @@
                 {/if}
                 {#each userGroups as group (group)}
                   <Chip
-                    tone={isAdminGroup(group) ? 'accent' : 'neutral'}
+                    tone={isAdminGroup(group) ? "accent" : "neutral"}
                     size="sm"
                     uppercase
-                    class={isAdminGroup(group) ? 'group-badge admin' : 'group-badge'}
+                    class={isAdminGroup(group)
+                      ? "group-badge admin"
+                      : "group-badge"}
                   >
                     {groupLabel(group)}
                   </Chip>
@@ -170,7 +170,7 @@
                         editingUser = {
                           ...editingUser,
                           username: event.currentTarget.value,
-                        }
+                        };
                       }
                     }}
                   />
@@ -185,7 +185,7 @@
                         editingUser = {
                           ...editingUser,
                           password: event.currentTarget.value,
-                        }
+                        };
                       }
                     }}
                     type="password"
@@ -199,20 +199,18 @@
                 label="Groups"
                 hint={adminLocked
                   ? isSelf
-                    ? 'You cannot remove yourself from the admin group.'
-                    : 'At least one administrator must remain in the admin group.'
+                    ? "You cannot remove yourself from the admin group."
+                    : "At least one administrator must remain in the admin group."
                   : editingUser.groups.length === 0
-                    ? 'Select at least one group.'
-                    : ''}
+                    ? "Select at least one group."
+                    : ""}
                 groups={groupOptions}
                 selected={editingUser.groups}
-                lockedGroups={adminLocked
-                  ? new Set([ADMIN_GROUP])
-                  : new Set()}
+                lockedGroups={adminLocked ? new Set([ADMIN_GROUP]) : new Set()}
                 disabled={savingUser}
                 onchange={(next) => {
                   if (editingUser) {
-                    editingUser = { ...editingUser, groups: next }
+                    editingUser = { ...editingUser, groups: next };
                   }
                 }}
               />
@@ -223,7 +221,7 @@
                   onclick={() => void onSaveUserEdit()}
                   disabled={savingUser || editingUser.groups.length === 0}
                 >
-                  {savingUser ? 'Saving…' : 'Save changes'}
+                  {savingUser ? "Saving…" : "Save changes"}
                 </button>
                 <button
                   type="button"

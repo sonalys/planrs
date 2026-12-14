@@ -51,26 +51,19 @@ import {
   type MapStyle,
 } from './mapTypes'
 
-/**
- * Tolerant CRDT reading, linked-property resolution & write-through
- * serialization, color/icon validation, and endpoint remapping for canvas-style
- * map blocks (`FR-MAP-003`, `FR-MAP-028`–`FR-MAP-035`, DR-0104).
- */
-
 export function isMapObjectBlock(block: CoreBlock): boolean {
   return block.type === MAP_OBJECT_BLOCK_TYPE
 }
 
-/** The value inside a typed property, whatever its type is called. */
 function storedValue(raw: unknown): unknown {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     const record = raw as Record<string, unknown>
-    if (typeof record.type === 'string' && 'value' in record) return record.value
+    if (typeof record.type === 'string' && 'value' in record)
+      return record.value
   }
   return raw
 }
 
-/** The reference a map object field holds, if read from a page property. */
 export function mapPropertyLink(raw: unknown): MapPropertyLink | null {
   const entry = propertyEntry(raw)
   if (entry.type !== 'reference') return null
@@ -92,10 +85,6 @@ export function mapPropertyLinkValue(link: MapPropertyLink): unknown {
   }
 }
 
-/**
- * FR-MAP-029, FR-CANVAS-236: read a sibling pin UUID reference stored as a
- * plain block ID string (never `{ $ref }`).
- */
 export function readMapObjectRef(raw: unknown): MapObjectId | null {
   if (typeof raw === 'string') return tryMapObjectId(raw)
   const value = storedValue(raw)
@@ -103,14 +92,10 @@ export function readMapObjectRef(raw: unknown): MapObjectId | null {
   return null
 }
 
-/** Store a sibling pin UUID as a plain string (never `{ $ref }`). */
 export function mapObjectRefStoredValue(id: MapObjectId): string {
   return id
 }
 
-/**
- * FR-MAP-034: rewrite `start`/`end` sibling IDs on a copied link object.
- */
 export function remappedMapLinkEnds(
   fields: Record<string, unknown>,
   copyOf: (id: MapObjectId) => MapObjectId | undefined,
@@ -139,7 +124,6 @@ function firstGrapheme(text: string): { grapheme: string; single: boolean } {
   return { grapheme: chars[0] ?? '', single: chars.length === 1 }
 }
 
-/** Whether `value` is a single emoji grapheme suitable for a pin badge. */
 export function isEmojiPinIcon(value: string): boolean {
   const trimmed = value.trim()
   if (trimmed === '' || trimmed.length > 32) return false
@@ -147,7 +131,6 @@ export function isEmojiPinIcon(value: string): boolean {
   return single && PICTOGRAPHIC_RE.test(grapheme)
 }
 
-/** Read a pin icon: either a curated built-in icon ID or a single emoji. */
 export function readMapIcon(raw: unknown): string | null {
   const value = storedValue(raw)
   if (typeof value !== 'string') return null
@@ -159,7 +142,6 @@ export function readMapIcon(raw: unknown): string | null {
   return null
 }
 
-/** Read a pin or link color: either a Canvas named ink or a `#rrggbb` hex color. */
 export function readMapColor(raw: unknown): MapColor | null {
   const value = storedValue(raw)
   if (typeof value !== 'string') return null
@@ -171,17 +153,14 @@ export function readMapColor(raw: unknown): MapColor | null {
   return null
 }
 
-/** CSS color value for a pin or link color (`--ink-<name>-stroke` or hex). */
 export function mapColorCss(color: MapColor): string {
   return isCanvasInk(color) ? `var(--ink-${color}-stroke)` : color
 }
 
-/** Resolve a `MapColor` to a `#rrggbb` hex string when writing to a `color` property. */
 export function mapColorHex(color: MapColor): `#${string}` {
   return isCanvasInk(color) ? MAP_INK_HEX[color] : color
 }
 
-/** Read geographic coordinates from typed `coordinates`, `{ lat, lng }`, or string input. */
 export function readMapCoordinates(raw: unknown): MapCoordinates | null {
   const value = storedValue(raw)
   if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -227,10 +206,6 @@ function readMapArrow(raw: unknown): MapLinkArrow | null {
     : null
 }
 
-/**
- * FR-MAP-030: whether a document property option is compatible with linking
- * to `property`.
- */
 export function isCompatibleMapPropertyType(
   property: MapProperty,
   fieldType: string,
@@ -256,7 +231,6 @@ export function isCompatibleMapPropertyType(
   return false
 }
 
-/** How a map object field is stored in its own `map_object` block. */
 export function mapStoredValue(property: MapProperty, value: unknown): unknown {
   if (property === 'coordinates') {
     if (value === null || value === undefined) {
@@ -298,11 +272,6 @@ export function mapStoredValue(property: MapProperty, value: unknown): unknown {
   }
 }
 
-/**
- * FR-MAP-031: serialize an edit made on the map back into a linked page
- * property while preserving that property's stored type. Returns `undefined`
- * when the target property cannot hold the edited value (or no longer exists).
- */
 export function linkedMapStoredValue(
   property: MapLinkableProperty,
   value: unknown,
@@ -328,7 +297,8 @@ export function linkedMapStoredValue(
     }
     if (property === 'name') return normalizeMapLabel(value) ?? ''
     if (property === 'icon') return readMapIcon(value) ?? MAP_PIN_DEFAULTS.icon
-    if (property === 'color') return readMapColor(value) ?? MAP_PIN_DEFAULTS.color
+    if (property === 'color')
+      return readMapColor(value) ?? MAP_PIN_DEFAULTS.color
     return undefined
   }
 
@@ -392,7 +362,6 @@ export function leastUsedMapInk(objects: readonly MapObject[]): CanvasInk {
   return least
 }
 
-/** Read and validate device-remembered style preferences (`mapStyle`). */
 export function readMapStyle(raw: unknown): MapStyle {
   const stored =
     raw && typeof raw === 'object' && !Array.isArray(raw)
@@ -427,8 +396,6 @@ function resolvePin(
 ): MapPinObject {
   const links: Partial<Record<MapLinkableProperty, MapPropertyLink>> = {}
   const locked: MapLinkableProperty[] = []
-
-  // Coordinates
   let coordinates: MapCoordinates | null = null
   let coordinatesStatus: MapPinCoordinatesStatus = 'invalid'
   const coordRaw = fields.coordinates
@@ -478,8 +445,6 @@ function resolvePin(
       }
     }
   }
-
-  // Name
   let name: string = MAP_PIN_DEFAULTS.name
   const nameLink = mapPropertyLink(fields.name)
   if (!nameLink) {
@@ -493,13 +458,12 @@ function resolvePin(
     if (resolved !== null) name = resolved
     if (
       !source?.writable ||
-      linkedMapStoredValue('name', name, linked, nameLink.property) === undefined
+      linkedMapStoredValue('name', name, linked, nameLink.property) ===
+        undefined
     ) {
       locked.push('name')
     }
   }
-
-  // Icon
   let icon: string = MAP_PIN_DEFAULTS.icon
   const iconLink = mapPropertyLink(fields.icon)
   if (!iconLink) {
@@ -513,13 +477,12 @@ function resolvePin(
     if (resolved !== null) icon = resolved
     if (
       !source?.writable ||
-      linkedMapStoredValue('icon', icon, linked, iconLink.property) === undefined
+      linkedMapStoredValue('icon', icon, linked, iconLink.property) ===
+        undefined
     ) {
       locked.push('icon')
     }
   }
-
-  // Color
   let color: MapColor = MAP_PIN_DEFAULTS.color
   const colorLink = mapPropertyLink(fields.color)
   if (!colorLink) {
@@ -581,7 +544,8 @@ function resolveLink(
     if (resolved !== null) name = resolved
     if (
       !source?.writable ||
-      linkedMapStoredValue('name', name, linked, nameLink.property) === undefined
+      linkedMapStoredValue('name', name, linked, nameLink.property) ===
+        undefined
     ) {
       locked.push('name')
     }
@@ -625,11 +589,6 @@ function resolveLink(
   }
 }
 
-/**
- * DR-0067, FR-MAP-003: tolerantly resolve all `map_object` child blocks inside
- * a `map` block into ordered pins and links. Broken or self-referential links
- * and non-`map_object` children are safely skipped without mutating stored data.
- */
 export function resolveMapObjects(
   blocks: readonly CoreBlock[],
   writable: boolean,

@@ -1,38 +1,19 @@
 #!/usr/bin/env bash
-# Local FIFO merge queue for parallel agent worktrees (DR-0080).
-#
-# Serializes branch landings onto `main` across all worktrees sharing a git
-# repository, paired with the content-addressed affected-check runner
-# (scripts/check-cache.sh):
-#
-# 1. Pre-flight runs OUTSIDE the queue: rebases onto the current target branch
-#    and runs affected checks to warm the per-check content cache and fail fast
-#    without blocking other worktrees.
-# 2. Enqueues a FIFO ticket under <git-common-dir>/planrs-merge-queue/ and
-#    waits for queue head (automatically pruning dead/crashed waiters via
-#    /proc/<pid>/stat start-time checks).
-# 3. At the queue head: if the target branch moved while waiting, rebases once
-#    and runs only affected checks (hitting cache immediately for checks whose
-#    relevant directories/files were not touched by intervening merges), then
-#    merges --no-ff into the main checkout atomically before releasing the queue.
-#
-# Usage:
-#   scripts/merge-queue.sh land [--target BRANCH] [--ff-only] [--all-checks]
-#                               [--no-cache] [--timeout SECS] [--dry-run]
-#                               [--prune]
-#   scripts/merge-queue.sh status
-#   scripts/merge-queue.sh clear-stale
-
 set -euo pipefail
 shopt -s nullglob
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-# Note: when invoked from a linked worktree via `bash scripts/merge-queue.sh`,
-# BASH_SOURCE[0] resolves inside that worktree, so `$root` is the worktree root.
 cd "$root"
 
 usage() {
-  sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  cat <<'EOF'
+Usage:
+  scripts/merge-queue.sh land [--target BRANCH] [--ff-only] [--all-checks]
+                              [--no-cache] [--timeout SECS] [--dry-run]
+                              [--prune]
+  scripts/merge-queue.sh status
+  scripts/merge-queue.sh clear-stale
+EOF
 }
 
 git_common_dir() {
@@ -54,8 +35,6 @@ queue_base_dir() {
   common=$(git_common_dir)
   printf '%s/planrs-merge-queue\n' "$common"
 }
-
-# Process start time in clock ticks since boot; rejects zombies and recycled PIDs.
 proc_start_ticks() {
   local pid=${1:-} line
   local -a fields
@@ -97,8 +76,6 @@ with_queue_lock() {
   exec {fd}>&-
   return "$rc"
 }
-
-# Must be called under queue lock.
 prune_dead_entries_locked() {
   local f pid start branch
   for f in "$entries_dir"/*.entry; do
@@ -117,8 +94,6 @@ append_history_locked() {
   local msg=$1
   printf '%s %s\n' "$(date -Is)" "$msg" >>"$history_file"
 }
-
-# Globals for active waiter cleanup.
 my_entry=''
 my_seq=''
 my_branch=''
@@ -181,8 +156,6 @@ cleanup_waiter() {
   fi
   exit "$rc"
 }
-
-# Inspect queue position under lock; sets q_is_head, q_pos, q_total, q_head_desc.
 check_position_locked() {
   prune_dead_entries_locked
   q_is_head=0
@@ -334,8 +307,6 @@ cmd_land() {
       $( ((no_cache)) && printf '%s' --no-cache )
     return 0
   fi
-
-  # --- Phase 1: Speculative pre-flight OUTSIDE the queue ---
   echo "merge-queue: pre-flight for '$my_branch' against '$target' (outside queue)"
   if ! git merge-base --is-ancestor "$target" HEAD; then
     echo "merge-queue: rebasing '$my_branch' onto '$target' before entering queue"
@@ -352,16 +323,12 @@ cmd_land() {
   local preflight_head preflight_target
   preflight_head=$(git rev-parse HEAD)
   preflight_target=$(git rev-parse "$target")
-
-  # --- Phase 2: Enqueue (FIFO) and wait for queue head ---
   init_queue_dirs
   my_target=$target
   my_start=$(proc_start_ticks $$)
   trap cleanup_waiter EXIT INT TERM HUP
   with_queue_lock enqueue_locked
   wait_for_head "$timeout"
-
-  # --- Phase 3: Critical section at queue head ---
   verify_main_checkout "$main_root" "$target"
 
   local current_target rebased=0
@@ -382,9 +349,6 @@ cmd_land() {
   if [[ $current_head != "$preflight_head" || $current_target != "$preflight_target" ]]; then
     set_state verifying
     echo "merge-queue: verifying rebased '$my_branch' (unchanged checks hit cache)"
-    # Use cache here even if --no-cache was passed to pre-flight: pre-flight
-    # just freshly verified all unchanged inputs moments ago, and any input
-    # altered by the new target commits has a new content hash and re-runs.
     bash "$root/scripts/check-cache.sh" run "${check_args[@]}"
   else
     echo "merge-queue: '$target' did not move since pre-flight; skipping duplicate check run"

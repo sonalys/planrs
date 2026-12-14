@@ -1,15 +1,3 @@
-//! Reading a plugin file (FR-PLUGIN-010, FR-PLUGIN-013, FR-PLUGIN-071,
-//! FR-PLUGIN-090, FR-PLUGIN-091): its SHA-256, its manifest, the imports it
-//! needs, its typed automation functions, its optional single persistent
-//! background activity, and its typed automation triggers.
-//!
-//! A plugin exports at most three interfaces of its own package (`queries`,
-//! `commands`, and at most one `background` with a single `run` entrypoint)
-//! plus the optional host `planrs:plugin/validation@0.1.0` settings-validation
-//! interface (`FR-PLUGIN-035`), and imports only what the host provides
-//! (`planrs:plugin/*@0.1.x`, locked-down WASI 0.2, and at most one own-package
-//! `triggers` interface when declaring `[sandbox.background]`).
-
 use std::collections::BTreeSet;
 
 use planrs_automation::plugins::{PluginFunction, PluginFunctionKind, PluginParam, PluginTrigger};
@@ -23,65 +11,38 @@ use crate::runtime::LoadStep;
 use crate::shape::{
     Param, Returns, Shape, Signature, TriggerSignature, returns_of, shape_of, snake,
 };
-
-/// The host interfaces a plugin may import from `planrs:plugin@0.1.x`.
 const HOST_INTERFACES: &[&str] = &["types", "config", "storage", "log", "http", "background"];
-/// The WASI 0.2 packages linked, locked down.
 const WASI_PACKAGES: &[&str] = &["cli", "io", "clocks", "random", "filesystem", "sockets"];
-
-/// A plugin file that may be installed.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Inspected {
-    /// The file's SHA-256, lower-case hex.
     pub sha256: String,
     pub manifest: Manifest,
-    /// Its functions, queries first, in the order its WIT declares them.
     pub functions: Vec<PluginFunction>,
-    /// Its typed triggers, in the order its WIT `triggers` import declares them
-    /// (`FR-PLUGIN-090`).
     pub triggers: Vec<PluginTrigger>,
-    /// Whether this plugin exports a single persistent background activity
-    /// (`FR-PLUGIN-090`, `FR-PLUGIN-091`).
     pub has_background: bool,
-    /// Whether this plugin exports `planrs:plugin/validation@0.1.0` to validate
-    /// candidate settings before saving (`FR-PLUGIN-035`).
     pub has_validation: bool,
-    /// What the runtime needs to call functions.
     #[serde(skip)]
     pub(crate) signatures: Vec<Signature>,
-    /// What the runtime needs to dynamically link the plugin's `triggers`
-    /// import interface.
     #[serde(skip)]
     pub(crate) trigger_signatures: Vec<TriggerSignature>,
-    /// Full WIT name of the exported `background` interface, if any.
     #[serde(skip)]
     pub(crate) background_interface: Option<String>,
-    /// Full WIT name of the exported `planrs:plugin/validation` interface, if any.
     #[serde(skip)]
     pub(crate) validation_interface: Option<String>,
 }
-
-/// A problem that stops a file from loading, and the load step it belongs
-/// to.
 pub(crate) struct Problem {
     pub(crate) step: LoadStep,
     pub(crate) message: String,
 }
-
-/// The SHA-256 of `bytes` in lower-case hex.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     Sha256::digest(bytes)
         .iter()
         .fold(String::with_capacity(64), |mut hex, byte| {
-            // Writing to a String does not fail.
             let _ = write!(hex, "{byte:02x}");
             hex
         })
 }
-
-/// Reads a plugin file, or says every problem that stops it from being
-/// installed (FR-PLUGIN-013, FR-PLUGIN-090, FR-PLUGIN-091).
 pub fn inspect(bytes: &[u8]) -> Result<Inspected, Vec<String>> {
     inspect_steps(bytes).map_err(|problems| {
         problems
@@ -90,8 +51,6 @@ pub fn inspect(bytes: &[u8]) -> Result<Inspected, Vec<String>> {
             .collect()
     })
 }
-
-/// [`inspect`], with each problem's load step.
 #[expect(
     clippy::too_many_lines,
     reason = "validates manifest, host imports, own-package triggers, exports, and background transparency in one pass"
@@ -311,8 +270,6 @@ pub(crate) fn inspect_steps(bytes: &[u8]) -> Result<Inspected, Vec<Problem>> {
             WorldItem::Type { .. } => {}
         }
     }
-
-    // Queries first; within each interface, the WIT's order.
     signatures.sort_by_key(|signature| signature.kind == PluginFunctionKind::Command);
     let mut names = BTreeSet::new();
     for signature in &signatures {
@@ -338,8 +295,6 @@ pub(crate) fn inspect_steps(bytes: &[u8]) -> Result<Inspected, Vec<Problem>> {
             ));
         }
     }
-
-    // Strict manifest <-> WIT background transparency (`FR-PLUGIN-090`, `FR-PLUGIN-091`).
     let uses_background_wit =
         background_interface.is_some() || imports_host_background || triggers_interface.is_some();
     if uses_background_wit && !manifest.has_background() {
@@ -405,9 +360,6 @@ enum ImportKind {
     },
     Refused(String),
 }
-
-/// An interface's full name (`ns:package/name@version`), or the name it is
-/// imported or exported under when it has none of its own.
 fn interface_name(resolve: &Resolve, id: wit_parser::InterfaceId, key: &WorldKey) -> String {
     let interface = &resolve.interfaces[id];
     match (interface.package, interface.name.as_deref(), key) {
@@ -416,8 +368,6 @@ fn interface_name(resolve: &Resolve, id: wit_parser::InterfaceId, key: &WorldKey
         _ => "an unnamed interface".to_owned(),
     }
 }
-
-/// Classifies an import into allowed host/WASI/own-triggers or a refusal reason.
 fn classify_import(resolve: &Resolve, key: &WorldKey, item: &WorldItem) -> ImportKind {
     match item {
         WorldItem::Interface { id, .. } => {
@@ -470,11 +420,6 @@ fn classify_import(resolve: &Resolve, key: &WorldKey, item: &WorldItem) -> Impor
         WorldItem::Type { .. } => ImportKind::Type,
     }
 }
-
-/// Validates an exported `planrs:plugin/validation@0.1.0` interface
-/// (`FR-PLUGIN-035`): must expose strictly one freestanding function
-/// `validate-settings: func() -> list<setting-problem>` where `setting-problem`
-/// is `record { key: string, message: string }`.
 fn check_validation_interface(
     resolve: &Resolve,
     interface: &wit_parser::Interface,
@@ -520,9 +465,6 @@ fn check_validation_interface(
     }
     Ok(())
 }
-
-/// Validates an exported `background` interface (`FR-PLUGIN-090`): must expose
-/// strictly one freestanding function `run: func() -> result<_, string>`.
 fn check_background_interface(
     resolve: &Resolve,
     interface: &wit_parser::Interface,
@@ -558,10 +500,6 @@ fn check_background_interface(
     }
     Ok(())
 }
-
-/// Validates one imported trigger function (`FR-PLUGIN-090`): freestanding,
-/// returns nothing, and takes 0 parameters or 1 `record` parameter mapped to
-/// automation types.
 fn trigger_signature(
     resolve: &Resolve,
     interface: &str,
@@ -629,8 +567,6 @@ fn trigger_signature(
         payload,
     })
 }
-
-/// The signature of one exported function, or why its types do not map.
 fn signature(
     resolve: &Resolve,
     interface: &str,
@@ -667,8 +603,6 @@ fn signature(
         returns,
     })
 }
-
-/// The catalog entry of one function, with the manifest's docs.
 fn catalog_function(manifest: &Manifest, signature: &Signature) -> PluginFunction {
     let docs = manifest.docs.functions.get(&signature.wit_name);
     PluginFunction {
@@ -692,8 +626,6 @@ fn catalog_function(manifest: &Manifest, signature: &Signature) -> PluginFunctio
         fields: docs.map_or_default(|docs| docs.fields.clone()),
     }
 }
-
-/// The catalog entry of one trigger, with the manifest's docs.
 fn catalog_trigger(manifest: &Manifest, trigger: &TriggerSignature) -> PluginTrigger {
     let docs = manifest.docs.triggers.get(&trigger.wit_name);
     PluginTrigger {

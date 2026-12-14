@@ -211,7 +211,6 @@ function contextFor(): {
   }
 }
 
-/** Realistic Graph-First v3 graph (DR-0077): Cron Trigger + text/number Value Sources -> 2 atomic Conditions -> AND Gate -> Set Value. */
 function buildPostmanMultiPortGraph() {
   let graph = createEmptyFlowGraph('geom-v3', 'rules')
   const triggerNode = Object.values(graph.nodes).find(
@@ -376,7 +375,6 @@ function buildPostmanMultiPortGraph() {
   }
 }
 
-/** Parses start `(x0, y0)` and end `(x1, y1)` points from an SVG cubic bezier `d` path (including multi-segment detours and horizontal lead-in `L` stubs). */
 function parseCubicEndpoints(d: string): {
   start: { x: number; y: number }
   end: { x: number; y: number }
@@ -391,7 +389,6 @@ function parseCubicEndpoints(d: string): {
   }
 }
 
-/** Converts an SVG world-space point inside `.flow-edges-svg` to viewport CSS pixels. */
 function svgPointToClient(
   svg: SVGSVGElement,
   point: { x: number; y: number },
@@ -445,13 +442,10 @@ afterEach(async () => {
 })
 
 describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', () => {
-  // FR-AUTO-229, FR-AUTO-231: Zero "Rule 1" labels, distinct data-type colors (text vs number),
-  // every multi-port SVG wire locked within <= 1.5px, and optical icon/text vertical alignment.
   it('renders distinct text vs number data colors and aligns every multi-port SVG wire, + splice button, and toolbar icon within <= 1.5px', async () => {
     await page.viewport(1400, 860)
 
-    const { graph, textValueId, numberValueId } =
-      buildPostmanMultiPortGraph()
+    const { graph, textValueId, numberValueId } = buildPostmanMultiPortGraph()
     const layout = computeFlowLayout(graph, VALUES, CATALOG)
 
     const host = createHost(1400, 820)
@@ -471,12 +465,8 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     })
 
     await nextFrame()
-
-    // 1. ZERO "Rule 1" / "Rule 2" / "Add rule" labels anywhere on the canvas
     expect(container.querySelector('.flow-lane-band')).toBeNull()
     expect(container.textContent).not.toMatch(/Rule 1|Rule 2|Add rule/i)
-
-    // Value Sources, atomic Conditions, AND Logic Gate, and Set Value all rendered
     expect(
       container.querySelectorAll('[data-category="value_source"]').length,
     ).toBe(2)
@@ -486,8 +476,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     expect(
       container.querySelectorAll('[data-category="logic_gate"]').length,
     ).toBe(1)
-
-    // 1b. Distinct computed RGB colors for `text` vs `number` Value cards and data wires
     const textCard = container.querySelector<HTMLElement>(
       `[data-node-id="${textValueId}"]`,
     )
@@ -519,16 +507,11 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     expect(numEdge.getAttribute('marker-end')).toMatch(
       /^url\(#.+-arrow-data-number\)$/,
     )
-
-    // 1c. Strictly 1 Tidy layout button in Canvas Controls (zero duplicates), zero floating `+ Add step`
-    // buttons, and zero legacy `exec` (`Run`) wires!
     expect(
       container.querySelectorAll('button[aria-label="Tidy layout"]').length,
     ).toBe(1)
     expect(container.querySelectorAll('.flow-add-step-btn').length).toBe(0)
     expect(container.querySelectorAll('.flow-edge-exec').length).toBe(0)
-
-    // 1d. Condition / `When` (`bool`) wires stay amber/yellow in BOTH resting and highlighted states (never green!)
     const boolEdge = container.querySelector<SVGPathElement>(
       'path.flow-edge-bool',
     )
@@ -551,9 +534,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     const [restR, restG, restB] = parseRgb(resolveEdgeColor(boolEdge))
     expect(restR).toBeGreaterThan(restG)
     expect(restR).toBeGreaterThan(restB)
-
-    // FR-AUTO-292: Hovering this arrow highlights it in amber WITHOUT popping up `+`/`×`;
-    // clicking the wire (mouse or touch) or focusing either connected card reveals `+`/`×`!
     const actionPills = [
       ...container.querySelectorAll<HTMLElement>('.flow-edge-actions'),
     ]
@@ -585,8 +565,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     expect(hiR).toBeGreaterThan(hiB)
     expect(targetActions.classList.contains('visible')).toBe(false)
     expect(getComputedStyle(targetActions).pointerEvents).toBe('none')
-
-    // Clicking the wire reveals ONLY that wire's `+`/`×` controls, and clicking outside dismisses it
     hitPath.dispatchEvent(
       new PointerEvent('pointerdown', {
         bubbles: true,
@@ -608,8 +586,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     )
     await nextFrame()
     expect(targetActions.classList.contains('visible')).toBe(false)
-
-    // Touching a wire also reveals ONLY that wire's controls and tapping outside dismisses it!
     hitPath.dispatchEvent(
       new PointerEvent('pointerleave', { bubbles: true, pointerType: 'mouse' }),
     )
@@ -627,8 +603,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     )
     await nextFrame()
     expect(targetActions.classList.contains('visible')).toBe(false)
-
-    // Focusing either connected card reveals its arrow's `+`/`×` controls
     const fromCardId = boolEdge.dataset.fromNode
     const fromCard = fromCardId
       ? container.querySelector<HTMLElement>(`[data-node-id="${fromCardId}"]`)
@@ -640,8 +614,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     fromCard.blur()
     await nextFrame()
     expect(targetActions.classList.contains('visible')).toBe(false)
-
-    // 1e. Real pixel vertical center alignment (<= 1.5px) for bottom bar `+ Trigger`
     const triggerBarBtn = container.querySelector<HTMLButtonElement>(
       '.flow-block-bar button[aria-label="Add Trigger"]',
     )
@@ -659,8 +631,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
           (barLabelRect.top + barLabelRect.height / 2),
       ),
     ).toBeLessThanOrEqual(1.5)
-
-    // 2. Every edge's SVG start/end X & Y matches its exact rendered named .flow-port center within <= 1.5px
     const svg = container.querySelector<SVGSVGElement>('.flow-edges-svg')
     if (!svg) throw new Error('expected .flow-edges-svg')
     const edgePaths = [
@@ -701,8 +671,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       expect(Math.abs(screenStart.x - fromCenterX)).toBeLessThanOrEqual(1.5)
       expect(Math.abs(screenEnd.x - toCenterX)).toBeLessThanOrEqual(1.5)
     }
-
-    // 3. Inline '+' wire splice buttons remain centered on their edge midpoints within <= 1.5px
     const insertButtons = [
       ...container.querySelectorAll<HTMLButtonElement>('.flow-edge-insert-btn'),
     ]
@@ -721,9 +689,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       ).toBeLessThanOrEqual(1.5)
     }
   })
-
-  // FR-AUTO-231, FR-AUTO-261, FR-AUTO-262: Compact Map List multi-port alignment
-  // (list, pass-through input, out) on root canvas & inner anchor/card alignment in Hero scope.
   it('aligns compact Map List multi-port wires (list, pass-through, out) and Hero-expanded inner cards within 1.5px', async () => {
     await page.viewport(1400, 900)
 
@@ -811,8 +776,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         Math.abs(screenEnd.y - (toRect.top + toRect.height / 2)),
       ).toBeLessThanOrEqual(1.5)
     }
-
-    // Compact Map List card renders with Open pill and hollow data-input port above SVG wires
     const mapEl = container.querySelector<HTMLElement>(
       `[data-node-id="${mapRes.nodeId}"]`,
     )
@@ -845,9 +808,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       `expected mapListPort on top of SVG wire but hit ${portHit?.tagName}.${portHit?.className}`,
     ).toBe(true)
   })
-
-  // User request: zero accidental text selection during canvas pan & node card drag,
-  // while inspector inputs and Rhai drawer remain selectable!
   it('prevents accidental text selection while panning canvas and dragging cards while keeping inspector & Rhai selectable', async () => {
     await page.viewport(1280, 800)
 
@@ -892,7 +852,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     const card = container.querySelector<HTMLElement>('.flow-node-card')
     const header = card?.querySelector<HTMLElement>('.flow-node-header')
     const blockBar = container.querySelector<HTMLElement>('.flow-block-bar')
-    // Existing automations keep the side inspector closed on load (`FR-AUTO-292`); click a card to open it.
     expect(container.querySelector('.flow-inspector')).toBeNull()
     if (!shell || !surface || !card || !header || !blockBar) {
       throw new Error('expected canvas chrome elements')
@@ -903,15 +862,11 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     if (!inspector) {
       throw new Error('expected inspector after selecting card')
     }
-
-    // CSS user-select enforcement on canvas elements vs selectable inspector
     expect(getComputedStyle(shell).userSelect).toBe('none')
     expect(getComputedStyle(surface).userSelect).toBe('none')
     expect(getComputedStyle(card).userSelect).toBe('none')
     expect(getComputedStyle(blockBar).userSelect).toBe('none')
     expect(getComputedStyle(inspector).userSelect).toBe('text')
-
-    // Drag across canvas surface to pan -> zero text selected
     const sRect = surface.getBoundingClientRect()
     surface.dispatchEvent(
       new PointerEvent('pointerdown', {
@@ -940,8 +895,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     )
     await nextFrame()
     expect(window.getSelection()?.toString() ?? '').toBe('')
-
-    // Drag across card header -> zero text selected
     const hRect = header.getBoundingClientRect()
     header.dispatchEvent(
       new PointerEvent('pointerdown', {
@@ -970,15 +923,10 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     )
     await nextFrame()
     expect(window.getSelection()?.toString() ?? '').toBe('')
-
-    // FR-AUTO-292: Rhai & Diagnostics tab is removed while inspector inputs remain selectable.
     expect(
       screen.queryByRole('button', { name: /Rhai & Diagnostics/ }),
     ).toBeNull()
   })
-
-  // FR-AUTO-234 + User request: Calm new-automation onboarding (Trigger inspector open immediately,
-  // 0 error badges until Save) + non-overlapping desktop inspector + preserving empty nodes.
   it('opens brand-new automation calmly with Trigger inspector open, 0 error badges, non-overlapping desktop inspector, and preserves empty nodes', async () => {
     await page.viewport(1280, 800)
 
@@ -1000,9 +948,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     })
 
     await nextFrame()
-
-    // 1. FR-AUTO-309: Trigger inspector opens as a floating card anchored beside
-    // the Trigger node without overlapping the Trigger card itself.
     const triggerCard = container.querySelector<HTMLElement>(
       '[data-category="trigger"]',
     )
@@ -1018,8 +963,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     expect(
       inspBox.left >= trigBox.right - 1 || inspBox.right <= trigBox.left + 1,
     ).toBe(true)
-
-    // 2. ZERO red error badges or .has-error cards on mount; calm onboarding copy in Trigger inspector.
     expect(container.querySelectorAll('.has-error').length).toBe(0)
     expect(container.querySelectorAll('.flow-status-badge.error').length).toBe(
       0,
@@ -1027,9 +970,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     expect(inspector).toHaveTextContent(
       'Watch a value change or run on a schedule.',
     )
-
-    // 2c. DR-0077 regression check (P1-1): Inspector `.secondary.small` icon+text buttons
-    // keep SVG and text horizontally side-by-side AND vertically centered (never stacked vertically!)
     const inspectorIconBtns = [
       ...inspector.querySelectorAll<HTMLButtonElement>(
         'button.secondary.small',
@@ -1046,9 +986,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         Math.abs(sr.top + sr.height / 2 - (br.top + br.height / 2)),
       ).toBeLessThanOrEqual(1.5)
     }
-
-    // 2a. Pressing Enter in the focused Name input renames calmly without submitting or showing errors,
-    // and clicking/focusing Name after selecting a card blurs and closes the floating inspector (FR-AUTO-309)!
     await userEvent.click(triggerCard)
     await nextFrame()
     expect(container.querySelector('.flow-inspector')).not.toBeNull()
@@ -1060,13 +997,8 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     expect(screen.queryByRole('alert')).toBeNull()
     expect(container.querySelectorAll('.has-error').length).toBe(0)
     expect(container.querySelector('.flow-inspector')).toBeNull()
-    // Clear back so step 4 still verifies Save validation on empty name
     await userEvent.clear(nameInput)
     await nextFrame()
-
-    // 2b. DR-0077 + FR-AUTO-292: Empty unconfigured Trigger hides `+ Add step`, strictly 1 Tidy button in DOM,
-    // Back sits right-aligned on the row above Name + Cancel/Save, Enabled/Parallelism sit below,
-    // and Fullscreen floats at top-right inside `.flow-canvas-shell` matching Diagram Canvas!
     expect(container.querySelectorAll('.flow-add-step-btn').length).toBe(0)
     expect(
       container.querySelectorAll('button[aria-label="Tidy layout"]').length,
@@ -1095,19 +1027,20 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       )
     }
     const backRect = (backBtn as HTMLButtonElement).getBoundingClientRect()
-    const saveRect = actionButtons[actionButtons.length - 1].getBoundingClientRect()
-    // Back sits one row above Name + Save, right-aligned directly above Save
+    const saveRect =
+      actionButtons[actionButtons.length - 1].getBoundingClientRect()
     expect(backRect.bottom).toBeLessThanOrEqual(saveRect.top + 1)
     expect(Math.abs(backRect.right - saveRect.right)).toBeLessThanOrEqual(2)
-    // Expand button floats near top-right of the flow canvas shell
     const canvasShellRect = (
       container.querySelector('.flow-canvas-shell') as HTMLElement
     ).getBoundingClientRect()
     const expandRect = (expandBtn as HTMLButtonElement).getBoundingClientRect()
-    expect(Math.abs(expandRect.right - canvasShellRect.right)).toBeLessThanOrEqual(16)
-    expect(Math.abs(expandRect.top - canvasShellRect.top)).toBeLessThanOrEqual(16)
-
-    // 3. Adding an empty Condition via bottom Block Add Bar keeps immutable ID across inspector close
+    expect(
+      Math.abs(expandRect.right - canvasShellRect.right),
+    ).toBeLessThanOrEqual(16)
+    expect(Math.abs(expandRect.top - canvasShellRect.top)).toBeLessThanOrEqual(
+      16,
+    )
     const blockBar = screen.getByRole('toolbar', { name: 'Add blocks' })
     await userEvent.click(
       within(blockBar).getByRole('button', { name: 'Add Condition' }),
@@ -1118,9 +1051,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     )
     if (!condCard?.dataset.nodeId) throw new Error('expected Condition card')
     const condId = condCard.dataset.nodeId
-
-    // 3b. Real Chromium mouse click on unconnected Condition Input port opens Connect-a-Value
-    // (proving handlePortPointerDown defers pointer capture until >= 4px drag) AND stays inside canvas!
     const condInputPort = condCard.querySelector<HTMLButtonElement>(
       '.flow-port-in[data-port-id="left"]',
     )
@@ -1131,15 +1061,14 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       name: 'Connect a value',
     })
     expect(valuePickerDialog).toBeInTheDocument()
-    const canvasSurface = container.querySelector('.flow-canvas-surface') as HTMLElement
+    const canvasSurface = container.querySelector(
+      '.flow-canvas-surface',
+    ) as HTMLElement
     expect(valuePickerDialog.getBoundingClientRect().right).toBeLessThanOrEqual(
       canvasSurface.getBoundingClientRect().right + 2,
     )
     await userEvent.keyboard('{Escape}')
     await nextFrame()
-
-    // 3c. Dragging a wire from Trigger `When` (`out`) output into empty canvas space opens Connect new block
-    // clamped inside the canvas surface, spawns Set Value, and wires it without moving Trigger!
     const trigCard = container.querySelector<HTMLElement>(
       '[data-category="trigger"]',
     )
@@ -1207,7 +1136,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     expect(container.querySelectorAll('[data-category="action"]').length).toBe(
       1,
     )
-    // Reference write gate inspector omits Available Data wall & inline If/Else toggle (FR-AUTO-268)
     const setInspector = screen.getByRole('complementary', {
       name: /Inspector: Set Page value/,
     })
@@ -1215,8 +1143,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     expect(
       within(setInspector).queryByRole('button', { name: 'If / Else value' }),
     ).toBeNull()
-
-    // 3d. Fit to view frames every node strictly ABOVE the floating bottom bar and INSIDE the canvas surface
     await userEvent.click(
       screen.getByRole('button', { name: 'Fit flow to view' }),
     )
@@ -1236,14 +1162,10 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         expect(cr.bottom).toBeLessThanOrEqual(bottomBarRect.top + 2)
       }
     }
-
-    // Clicking Fit blurred the canvas selection, closing the floating inspector while preserving the empty Condition card (FR-AUTO-309)
     expect(container.querySelector('.flow-inspector')).toBeNull()
     expect(
       container.querySelector(`[data-node-id="${condId}"]`),
     ).toBeInTheDocument()
-
-    // 4. Clicking Save without completing trigger/name reveals contextual error badges without a redundant banner
     const saveBtn = screen.getByRole('button', { name: 'Save automation' })
     await userEvent.click(saveBtn)
     await nextFrame()
@@ -1257,10 +1179,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       container.querySelectorAll('.has-error').length,
     ).toBeGreaterThanOrEqual(1)
   })
-
-  // FR-AUTO-253, FR-AUTO-254, FR-AUTO-261: Real Chromium pixel alignment (<= 1.5px)
-  // and hollow-port-above-wires verification for compact Map List on root canvas
-  // and Hero-expanded inner scope (Map Start -> inner transform -> Map End).
   it('FR-AUTO-253, FR-AUTO-254, FR-AUTO-261: aligns compact and Hero-expanded Map List wires within 1.5px and keeps hollow ports above wires', async () => {
     await page.viewport(1440, 900)
 
@@ -1285,8 +1203,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       VALUES,
       CATALOG,
     )
-
-    // Map List over Expenses with Each item (#Amount) -> Math -> Mapped item + pass-through Input block (`FR-AUTO-261`, `FR-AUTO-262`)
     const mapRes = addNode(graph, 'map_list', {
       values: VALUES,
       catalog: CATALOG,
@@ -1379,13 +1295,9 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
 
     const svg = container.querySelector<SVGSVGElement>('.flow-edges-svg')
     if (!svg) throw new Error('expected .flow-edges-svg')
-
-    // Breadcrumb scope bar sits cleanly at top with aria-current="page"
     const scopeBar = container.querySelector<HTMLElement>('.flow-map-scope-bar')
     expect(scopeBar).not.toBeNull()
     expect(scopeBar?.querySelector('[aria-current="page"]')).not.toBeNull()
-
-    // Every inner edge (Each item -> Math -> Mapped item) aligns <= 1.5px
     expect(innerLayout.edges.length).toBeGreaterThanOrEqual(2)
     for (const laid of innerLayout.edges) {
       const path = container.querySelector<SVGPathElement>(
@@ -1421,8 +1333,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         Math.abs(screenEnd.y - (toRect.top + toRect.height / 2)),
       ).toBeLessThanOrEqual(1.5)
     }
-
-    // Hollow data-input port on Mapped item sits strictly above SVG wires with opaque fill
     const svgZ = Number.parseInt(getComputedStyle(svg).zIndex || '0', 10)
     const hollowPort = container.querySelector<HTMLElement>(
       `[data-port-node-id="${mapEnd.id}"][data-port-side="in"][data-port-id="result"]`,
@@ -1437,8 +1347,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       'rgba(0, 0, 0, 0)',
     )
   })
-
-  // FR-AUTO-257, FR-AUTO-258, FR-AUTO-259, FR-AUTO-260
   it('Chromium: wires Plugin Query When, attaches & renames Text template inputs with rich-text #References, and deduplicates duplicate wire drops silently', async () => {
     await page.viewport(1440, 900)
     const weatherCatalog: PluginCatalog = {
@@ -1559,8 +1467,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       },
     })
     await nextFrame()
-
-    // Helper: pointer-drag from an output port to an input port in real Chromium
     async function dragWire(
       fromNodeId: string,
       fromPortId: string,
@@ -1636,53 +1542,33 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       await nextFrame()
       await nextFrame()
     }
-
-    // 1. FR-AUTO-257: Wire Schedule Trigger -> Plugin Query `When` (`gate`) port
     await dragWire('n1', 'out', pq.nodeId, 'gate')
-    expect(
-      container.querySelectorAll('path.flow-edge-path').length,
-    ).toBe(1)
-
-    // 2. FR-AUTO-258: Drag #Release Status wire onto Text template `+ Drop input`
+    expect(container.querySelectorAll('path.flow-edge-path').length).toBe(1)
     await dragWire(statusVal.nodeId, 'out', tpl.nodeId, 'input:__add__')
-    expect(
-      container.querySelectorAll('path.flow-edge-path').length,
-    ).toBe(2)
+    expect(container.querySelectorAll('path.flow-edge-path').length).toBe(2)
     expect(
       container.querySelector(
         `[data-port-node-id="${tpl.nodeId}"][data-port-id="input:i1"]`,
       ),
     ).not.toBeNull()
-
-    // 3. FR-AUTO-260: Dragging the SAME wire onto Text template `+ Drop input` again is a silent no-op!
     await dragWire(statusVal.nodeId, 'out', tpl.nodeId, 'input:__add__')
-    expect(
-      container.querySelectorAll('path.flow-edge-path').length,
-    ).toBe(2)
+    expect(container.querySelectorAll('path.flow-edge-path').length).toBe(2)
     expect(
       container.querySelector(
         `[data-port-node-id="${tpl.nodeId}"][data-port-id="input:i2"]`,
       ),
     ).toBeNull()
     expect(container.querySelector('.flow-wire-notice')).toBeNull()
-
-    // Same deduplication for Compose `+ Drop field`
     await dragWire(statusVal.nodeId, 'out', compose.nodeId, 'field:__add__')
-    expect(
-      container.querySelectorAll('path.flow-edge-path').length,
-    ).toBe(3)
+    expect(container.querySelectorAll('path.flow-edge-path').length).toBe(3)
     await dragWire(statusVal.nodeId, 'out', compose.nodeId, 'field:__add__')
-    expect(
-      container.querySelectorAll('path.flow-edge-path').length,
-    ).toBe(3)
+    expect(container.querySelectorAll('path.flow-edge-path').length).toBe(3)
     expect(
       container.querySelector(
         `[data-port-node-id="${compose.nodeId}"][data-port-id="field:f2"]`,
       ),
     ).toBeNull()
     expect(container.querySelector('.flow-wire-notice')).toBeNull()
-
-    // 4. FR-AUTO-259: Select Text template, type `Release: #` in the single ProseMirror rich-text editor, pick from `#` popover!
     const tplEl = container.querySelector<HTMLElement>(
       `[data-node-id="${tpl.nodeId}"]`,
     )
@@ -1713,20 +1599,13 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         name: 'Remove #today',
       }),
     ).toBeTruthy()
-
-    // Inline rename on canvas card updates `#today` chip live in ProseMirror!
-    const inlineInput = within(tplEl).getByLabelText(
-      /Input name for today/i,
-    )
+    const inlineInput = within(tplEl).getByLabelText(/Input name for today/i)
     await userEvent.clear(inlineInput)
     await userEvent.type(inlineInput, 'stage')
     await nextFrame()
     expect(
       within(inspector).getByRole('button', { name: 'Remove #stage' }),
     ).toBeTruthy()
-
-    // Closing and reopening the side panel on an already-visible card keeps the viewport still,
-    // while clicking a right-edge card pans it into view and closing the side panel rolls back!
     const world = container.querySelector<HTMLElement>('.flow-world')
     if (!world) throw new Error('expected flow world')
     const transformOpen = world.style.transform
@@ -1742,10 +1621,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     await nextFrame()
     await nextFrame()
     expect(world.style.transform).toBe(transformOpen)
-
-    // Close inspector again, then click the far-right Compose card:
-    // FR-AUTO-309 floating inspector flips cleanly to the LEFT of the card
-    // instead of covering it or squeezing the canvas viewport.
     await userEvent.click(
       screen.getByRole('button', { name: /Close inspector/i }),
     )
@@ -1755,7 +1630,9 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       `[data-node-id="${compose.nodeId}"]`,
     )
     if (!composeEl) throw new Error('expected compose card')
-    const surfaceEl = container.querySelector<HTMLElement>('.flow-canvas-surface')
+    const surfaceEl = container.querySelector<HTMLElement>(
+      '.flow-canvas-surface',
+    )
     if (!surfaceEl) throw new Error('expected surface')
     const surfBox = surfaceEl.getBoundingClientRect()
     const compBox = composeEl.getBoundingClientRect()
@@ -1773,8 +1650,10 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     await userEvent.click(composeEl)
     await nextFrame()
     await nextFrame()
-    const composeInspector = container.querySelector<HTMLElement>('.flow-inspector')
-    if (!composeInspector) throw new Error('expected floating compose inspector')
+    const composeInspector =
+      container.querySelector<HTMLElement>('.flow-inspector')
+    if (!composeInspector)
+      throw new Error('expected floating compose inspector')
     expect(composeInspector.getBoundingClientRect().right).toBeLessThanOrEqual(
       composeEl.getBoundingClientRect().left + 1,
     )
@@ -1783,10 +1662,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     )
     await nextFrame()
   })
-
-  // FR-AUTO-267 (DR-0089): Real Chromium wire-drag and pixel-geometry verification
-  // for root-canvas `Trigger -> Plugin Query (When/Then) -> Math (When/Then) -> Set Value`
-  // and `If / Else` (`Condition` predicate label vs `When` causality port).
   it('wires When -> Then causality across Plugin Query, Math, and Set Value in real Chromium with 0px port drift (FR-AUTO-267)', async () => {
     await page.viewport(1440, 900)
     const weatherCatalog: PluginCatalog = {
@@ -1902,8 +1777,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       await userEvent.click(btn)
       await nextFrame()
     }
-
-    // Wire full causality spine via visible ports: n1 -> PQ (When/Then) -> Math (When/Then) -> Set (When)
     await clickPort('n1', 'out', 'out')
     await clickPort(pq.nodeId, 'in', 'gate')
     await clickPort(pq.nodeId, 'out', 'then')
@@ -1922,8 +1795,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         `[data-edge-id*="bool:${math.nodeId}:then->${setAct.nodeId}:gate"]`,
       ),
     ).not.toBeNull()
-
-    // Root-canvas `If / Else` renders separate `When` (`gate`) and `Condition` (`when`) input ports
     const ifGate = container.querySelector<HTMLElement>(
       `[data-port-node-id="${ifElse.nodeId}"][data-port-side="in"][data-port-id="gate"]`,
     )
@@ -1937,15 +1808,11 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     expect(ifPred).not.toBeNull()
     expect(ifThenOut).not.toBeNull()
     expect(ifPred?.getAttribute('aria-label')).toContain('Condition')
-    // `When` sits strictly above `Condition`
     if (ifGate && ifPred) {
       expect(ifGate.getBoundingClientRect().top).toBeLessThan(
         ifPred.getBoundingClientRect().top,
       )
     }
-
-    // FR-AUTO-270: Keyboard-only editing — Enter on focused block card focuses FlowInspector,
-    // Escape returns focus to the canvas card so Arrow keys can move across blocks.
     const pqCard = container.querySelector<HTMLElement>(
       `[data-node-id="${pq.nodeId}"]`,
     )
@@ -1971,12 +1838,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       (document.activeElement as HTMLElement | null)?.dataset.nodeId,
     ).toBeTruthy()
   })
-
-  // FR-AUTO-272, FR-AUTO-273, FR-AUTO-274 (DR-0091):
-  // - Filter List starts connected end-to-end (`Each item:Always -> Keep`) with <= 1.5px SVG wire alignment
-  // - Nested scope bar sits completely flush under `.flow-topbar` (0px vertical gap, no form gap leak)
-  // - Single contextual Back button in `.flow-topbar` (no duplicate Back button in `.flow-map-scope-bar`)
-  // - Topbar Parallelism select aligns vertically with Save at 28px
   it('renders flush nested Filter List scope bar with single Back button, aligned Always->Keep wire, and 28px Parallelism select (FR-AUTO-272, FR-AUTO-273, FR-AUTO-274)', async () => {
     await page.viewport(1400, 900)
     const { default: AutomationFlowEditor } = await import(
@@ -2035,7 +1896,8 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     const draft = compileFlowToRules(g, VALUES, CATALOG)
 
     const host = document.createElement('div')
-    host.style.cssText = 'position:fixed;inset:0;display:flex;flex-direction:column;'
+    host.style.cssText =
+      'position:fixed;inset:0;display:flex;flex-direction:column;'
     document.body.appendChild(host)
     try {
       const { container } = render(AutomationFlowEditor, {
@@ -2065,8 +1927,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       })
       await nextFrame()
       await nextFrame()
-
-      // Topbar Parallelism select aligns vertically with Save at 28px
       const topbar = container.querySelector<HTMLElement>('.flow-topbar')
       const parallelism = container.querySelector<HTMLSelectElement>(
         'select[aria-label="Parallelism"]',
@@ -2086,8 +1946,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       expect(parallelism.getBoundingClientRect().top).toBeGreaterThanOrEqual(
         saveBtn.getBoundingClientRect().bottom - 1,
       )
-
-      // Open Filter List sub-canvas -> verify 0px gap between .flow-topbar bottom and .flow-map-scope-bar top
       const openBtn = container.querySelector<HTMLButtonElement>(
         `[data-node-id="${flt.nodeId}"] .flow-map-open-btn`,
       )
@@ -2096,21 +1954,20 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       await nextFrame()
       await nextFrame()
 
-      const scopeBar = container.querySelector<HTMLElement>('.flow-map-scope-bar')
+      const scopeBar = container.querySelector<HTMLElement>(
+        '.flow-map-scope-bar',
+      )
       if (!scopeBar) throw new Error('expected .flow-map-scope-bar')
       const topGap =
-        scopeBar.getBoundingClientRect().top - topbar.getBoundingClientRect().bottom
+        scopeBar.getBoundingClientRect().top -
+        topbar.getBoundingClientRect().bottom
       expect(Math.abs(topGap)).toBeLessThanOrEqual(1)
-
-      // Exactly 1 Back button in the topbar/scope header (zero duplicate Back buttons in .flow-map-scope-bar)
       expect(container.querySelector('.flow-map-scope-back')).toBeNull()
       expect(
         container.querySelectorAll(
           '.flow-topbar button[aria-label^="Back"], .flow-map-scope-bar button[aria-label^="Back"]',
         ).length,
       ).toBe(1)
-
-      // Default end-to-end Always -> Keep wire is rendered and aligns <= 1.5px to both ports
       const svg = container.querySelector<SVGSVGElement>('.flow-edges-svg')
       const defaultPath = container.querySelector<SVGPathElement>(
         'path.flow-edge-path[data-edge-id*=":always->"][data-edge-id$=":keep"]',
@@ -2120,7 +1977,10 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       }
       const total = defaultPath.getTotalLength()
       const screenStart = svgPointToClient(svg, defaultPath.getPointAtLength(0))
-      const screenEnd = svgPointToClient(svg, defaultPath.getPointAtLength(total))
+      const screenEnd = svgPointToClient(
+        svg,
+        defaultPath.getPointAtLength(total),
+      )
       const fromPort = container.querySelector<HTMLElement>(
         '[data-port-side="out"][data-port-id="always"]',
       )
@@ -2148,10 +2008,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       host.remove()
     }
   })
-
-  // FR-AUTO-288, FR-AUTO-290, FR-AUTO-291: Temporal-inspired 3-pane Runs & Timeline dock
-  // at desktop (1280x800) & mobile (414x896), dark & light schemes, pointer resize, path
-  // highlighting without port drift, and bidirectional step-to-node focus.
   it('renders resizable Temporal Runs & Timeline dock across desktop/mobile and light/dark themes with path highlighting and zero port drift', async () => {
     await page.viewport(1280, 800)
 
@@ -2176,7 +2032,10 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
           : n,
       VALUES,
     )
-    const cond = addNode(g, 'condition', { afterNodeId: trigId, values: VALUES })
+    const cond = addNode(g, 'condition', {
+      afterNodeId: trigId,
+      values: VALUES,
+    })
     if (!cond) throw new Error('expected condition')
     g = updateNode(
       cond.graph,
@@ -2187,7 +2046,10 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
               ...n,
               left: {
                 kind: 'ref',
-                ref: { kind: 'page_value', attrs: { doc: DOC, property: STATUS_PROP } },
+                ref: {
+                  kind: 'page_value',
+                  attrs: { doc: DOC, property: STATUS_PROP },
+                },
               },
               operator: 'equals',
               right: { kind: 'literal', valueType: 'string', value: 'Ready' },
@@ -2195,7 +2057,10 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
           : n,
       VALUES,
     )
-    const setThen = addNode(g, 'set', { afterNodeId: cond.nodeId, values: VALUES })
+    const setThen = addNode(g, 'set', {
+      afterNodeId: cond.nodeId,
+      values: VALUES,
+    })
     if (!setThen) throw new Error('expected setThen')
     g = updateNode(
       setThen.graph,
@@ -2205,14 +2070,25 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
           ? {
               ...n,
               target: { doc: DOC, property: SUMMARY_PROP },
-              value: { kind: 'literal', valueType: 'string', value: 'Launched' },
+              value: {
+                kind: 'literal',
+                valueType: 'string',
+                value: 'Launched',
+              },
             }
           : n,
       VALUES,
     )
     const setElse = addNode(g, 'set', { values: VALUES })
     if (!setElse) throw new Error('expected setElse')
-    g = connectPorts(setElse.graph, cond.nodeId, 'else', setElse.nodeId, 'gate', VALUES)
+    g = connectPorts(
+      setElse.graph,
+      cond.nodeId,
+      'else',
+      setElse.nodeId,
+      'gate',
+      VALUES,
+    )
     g = updateNode(
       g,
       setElse.nodeId,
@@ -2309,9 +2185,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       })
       await nextFrame()
       await nextFrame()
-
-      // FR-AUTO-292: Back sits right-aligned above the stretching Name + Cancel/Save row,
-      // Enabled/Parallelism/Offline sit on the row below, and NO topbar last-run chip!
       const topbar = container.querySelector<HTMLElement>('.flow-topbar')
       const nameInput = container.querySelector<HTMLInputElement>(
         'input.flow-name-input',
@@ -2336,11 +2209,13 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       expect(backBox.bottom).toBeLessThanOrEqual(nameBox.top + 1)
       expect(Math.abs(backBox.right - saveBox.right)).toBeLessThanOrEqual(2)
       expect(Math.abs(nameBox.top - saveBox.top)).toBeLessThanOrEqual(8)
-      expect(nameBox.width).toBeGreaterThan(topbar.getBoundingClientRect().width * 0.55)
+      expect(nameBox.width).toBeGreaterThan(
+        topbar.getBoundingClientRect().width * 0.55,
+      )
       expect(secondaryBox.top).toBeGreaterThanOrEqual(nameBox.bottom - 1)
-
-      // Expand Runs & Timeline dock, then pick the run to inspect its trace
-      const runsTabBtn = container.querySelector<HTMLElement>('[data-dock-tab="runs"]')
+      const runsTabBtn = container.querySelector<HTMLElement>(
+        '[data-dock-tab="runs"]',
+      )
       if (!runsTabBtn) throw new Error('expected Runs & Timeline tab')
       await userEvent.click(runsTabBtn)
       await nextFrame()
@@ -2351,13 +2226,12 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       await userEvent.click(runBtn)
       await nextFrame()
       await nextFrame()
-
-      // Desktop 3-pane Temporal layout: runs (left) < timeline (center) < detail (right)
       const runsPane = container.querySelector<HTMLElement>('.trace-runs-pane')
       const timelinePane = container.querySelector<HTMLElement>(
         '.trace-timeline-pane',
       )
-      const detailPane = container.querySelector<HTMLElement>('.trace-detail-pane')
+      const detailPane =
+        container.querySelector<HTMLElement>('.trace-detail-pane')
       if (!runsPane || !timelinePane || !detailPane) {
         throw new Error('expected 3-pane trace layout')
       }
@@ -2366,11 +2240,10 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       const detailBox = detailPane.getBoundingClientRect()
       expect(runsBox.right).toBeLessThanOrEqual(timeBox.left + 1)
       expect(timeBox.right).toBeLessThanOrEqual(detailBox.left + 1)
-
-      // Pointer drag on top-edge resize separator increases dock body height
       const dockBody = container.querySelector<HTMLElement>('.flow-dock-body')
       const resizer = container.querySelector<HTMLElement>('.flow-dock-resizer')
-      if (!dockBody || !resizer) throw new Error('expected dock body and resizer')
+      if (!dockBody || !resizer)
+        throw new Error('expected dock body and resizer')
       const beforeHeight = dockBody.getBoundingClientRect().height
       const resizerRect = resizer.getBoundingClientRect()
       resizer.dispatchEvent(
@@ -2402,8 +2275,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       expect(dockBody.getBoundingClientRect().height).toBeGreaterThan(
         beforeHeight + 30,
       )
-
-      // Path highlighting: visited vs untaken cards & edges + zero port/wire drift
       const thenCard = container.querySelector<HTMLElement>(
         `[data-node-id="${setThen.nodeId}"]`,
       )
@@ -2429,8 +2300,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         )
       })
       expect(thenCard.querySelector('.flow-trace-badge')).not.toBeNull()
-
-      // Clicking step 2 focuses setThen on canvas
       const step2Row = container.querySelector<HTMLButtonElement>(
         '[data-step-index="2"]',
       )
@@ -2439,8 +2308,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       await nextFrame()
       expect(thenCard).toHaveClass('trace-focused')
       expect(detailPane.textContent).toContain('"Launched"')
-
-      // Dark mode verification (tokens flip cleanly via meta color-scheme override)
       if (schemeMeta) {
         schemeMeta.setAttribute('content', 'dark')
       } else {
@@ -2454,8 +2321,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         container.querySelector('.flow-bottom-dock') as HTMLElement,
       ).backgroundColor
       expect(darkBg).not.toBe('rgb(255, 255, 255)')
-
-      // Mobile viewport (414x896): 3 panes stack cleanly without overflowing host width, and dock header tabs remain legible alongside Exit trace
       host.style.width = '414px'
       host.style.height = '896px'
       await page.viewport(414, 896)
@@ -2484,10 +2349,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       const exitBox = exitBtn.getBoundingClientRect()
       expect(runsLabelBox.right).toBeLessThanOrEqual(actionsBox.left + 1)
       expect(exitBox.right).toBeLessThanOrEqual(416)
-      // Runs & Timeline tab label stays substantially visible beside Exit trace on 414px
       expect(runsLabelBox.width).toBeGreaterThanOrEqual(80)
-
-      // Exit trace clears canvas overlay and minimizes the trace panel
       await userEvent.click(exitBtn)
       await vi.waitFor(() => {
         expect(thenCard.querySelector('.flow-trace-badge')).toBeNull()
@@ -2506,11 +2368,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       host.remove()
     }
   })
-
-  // FR-AUTO-292, FR-AUTO-296, FR-CANVAS-233:
-  // Shared HistoryControls stacked directly above ZoomControl, responsive + Add collapse
-  // inside `.flow-canvas-shell` container when narrow or inspector is docked (zero right overflow),
-  // and non-overlapping trace timeline axis ticks.
   it('stacks Undo/Redo above Zoom, collapses Add blocks cleanly into + Add without overflow when tight, and keeps trace ruler ticks non-overlapping', async () => {
     await page.viewport(1280, 800)
     const host = createHost(1020, 760)
@@ -2574,36 +2431,30 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       const shell = container.querySelector<HTMLElement>('.flow-canvas-shell')
       const zoomGroup = screen.getByRole('group', { name: 'Zoom' })
       if (!shell) throw new Error('expected .flow-canvas-shell')
-
-      // FR-AUTO-297: Undo/Redo is hidden while history is empty, then appears stacked directly above Zoom after an edit.
       expect(screen.queryByRole('group', { name: 'History' })).toBeNull()
-      await userEvent.click(screen.getByRole('button', { name: 'Add Condition' }))
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Add Condition' }),
+      )
       await nextFrame()
       await nextFrame()
       const historyGroup = screen.getByRole('group', { name: 'History' })
-
-      // Undo/Redo sits directly above Zoom (aligned on left edge)
       const histRect = historyGroup.getBoundingClientRect()
       const zoomRect = zoomGroup.getBoundingClientRect()
       expect(histRect.bottom).toBeLessThanOrEqual(zoomRect.top + 1)
       expect(Math.abs(histRect.left - zoomRect.left)).toBeLessThanOrEqual(8)
-
-      // At 640px canvas width (> 590px, < 820px), full Add blocks bar stays
-      // EXPANDED cleanly on a second row UNDER the Zoom/Fit/Tidy toolbar with
-      // ZERO right overflow!
       host.style.width = '640px'
       await nextFrame()
       await nextFrame()
       const shellRect = shell.getBoundingClientRect()
-      const controlsBar = screen.getByRole('toolbar', { name: 'Canvas controls' })
+      const controlsBar = screen.getByRole('toolbar', {
+        name: 'Canvas controls',
+      })
       const blockBar = screen.getByRole('toolbar', { name: 'Add blocks' })
       const controlsRect = controlsBar.getBoundingClientRect()
       const blockBarRect = blockBar.getBoundingClientRect()
       expect(blockBarRect.width).toBeGreaterThan(0)
       expect(blockBarRect.top).toBeGreaterThanOrEqual(controlsRect.bottom - 1)
       expect(blockBarRect.right).toBeLessThanOrEqual(shellRect.right + 1)
-
-      // No visible bottom-bar button overflows past the canvas shell's right edge
       const bottomButtons = [
         ...container.querySelectorAll<HTMLButtonElement>(
           '.flow-canvas-bottom-bar button',
@@ -2614,9 +2465,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
           shellRect.right + 1,
         )
       }
-
-      // Narrow / mobile width (390px): close the mobile inspector drawer first, then verify
-      // `+ Add` (A) sits cleanly beside controls with 0 inner padding and zero right overflow
       const closeInspectorBtn = container.querySelector<HTMLButtonElement>(
         '.flow-inspector-header button[aria-label="Close inspector"]',
       )
@@ -2633,7 +2481,9 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         '.flow-block-add-compact',
       )
       const compactTrigger = screen.getByRole('button', { name: 'Add block' })
-      expect(getComputedStyle(compactIsland as HTMLElement).paddingTop).toBe('0px')
+      expect(getComputedStyle(compactIsland as HTMLElement).paddingTop).toBe(
+        '0px',
+      )
       expect(compactTrigger.getBoundingClientRect().width).toBeGreaterThan(0)
       for (const btn of [
         ...container.querySelectorAll<HTMLButtonElement>(
@@ -2644,8 +2494,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
           mobileShellRect.right + 1,
         )
       }
-
-      // Clicking `+ Add` opens the block list popover cleanly
       await userEvent.click(compactTrigger)
       await nextFrame()
       const compactPopover = container.querySelector<HTMLElement>(
@@ -2654,9 +2502,9 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       expect(compactPopover?.getBoundingClientRect().height).toBeGreaterThan(80)
       await userEvent.keyboard('{Escape}')
       await nextFrame()
-
-      // Pressing `A` on the canvas surface also opens the compact `+ Add` menu
-      const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
+      const surface = container.querySelector<HTMLElement>(
+        '.flow-canvas-surface',
+      )
       surface?.focus()
       await nextFrame()
       await userEvent.keyboard('a')
@@ -2664,35 +2512,41 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       const reopenedCompactPopover = container.querySelector<HTMLElement>(
         '.flow-compact-add-popover',
       )
-      expect(reopenedCompactPopover?.getBoundingClientRect().height).toBeGreaterThan(80)
+      expect(
+        reopenedCompactPopover?.getBoundingClientRect().height,
+      ).toBeGreaterThan(80)
       await userEvent.keyboard('{Escape}')
       await nextFrame()
-
-      // Trace header bar stretches 100% width (including chevron) so clicking anywhere
-      // expands/collapses it WITHOUT auto-entering a trace until a run is clicked, and
-      // timeline axis ticks never overlap in 3-pane desktop layout (1020px)
       host.style.width = '1020px'
       await page.viewport(1280, 800)
       await nextFrame()
-      const runsTab = container.querySelector<HTMLElement>('[data-dock-tab="runs"]')
-      const dockHeader = container.querySelector<HTMLElement>('.flow-dock-header')
-      const dockCollapse = container.querySelector<HTMLElement>('.flow-dock-collapse')
+      const runsTab = container.querySelector<HTMLElement>(
+        '[data-dock-tab="runs"]',
+      )
+      const dockHeader =
+        container.querySelector<HTMLElement>('.flow-dock-header')
+      const dockCollapse = container.querySelector<HTMLElement>(
+        '.flow-dock-collapse',
+      )
       if (!runsTab || !dockHeader || !dockCollapse) {
         throw new Error('expected dock header elements')
       }
-      expect(Math.abs(runsTab.getBoundingClientRect().width - dockHeader.getBoundingClientRect().width)).toBeLessThanOrEqual(1)
+      expect(
+        Math.abs(
+          runsTab.getBoundingClientRect().width -
+            dockHeader.getBoundingClientRect().width,
+        ),
+      ).toBeLessThanOrEqual(1)
       expect(runsTab.querySelector('.flow-dock-chevron')).not.toBeNull()
       expect(dockCollapse).not.toHaveClass('expanded')
       await userEvent.click(runsTab)
       await nextFrame()
       await nextFrame()
       expect(dockCollapse).toHaveClass('expanded')
-      // Expanding the tab must NOT auto-enter trace mode
       expect(screen.queryByRole('button', { name: 'Exit trace' })).toBeNull()
       expect(container.querySelector('.flow-canvas-shell')).not.toHaveClass(
         'trace-active',
       )
-      // Selecting a run enters trace mode and shows non-overlapping ruler ticks
       const runOption = container.querySelector<HTMLElement>(
         `[data-run-id="${sampleTrace.run_id}"]`,
       )
@@ -2700,7 +2554,9 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       await userEvent.click(runOption)
       await nextFrame()
       await nextFrame()
-      expect(screen.getByRole('button', { name: 'Exit trace' })).toBeInTheDocument()
+      expect(
+        screen.getByRole('button', { name: 'Exit trace' }),
+      ).toBeInTheDocument()
       const visibleTicks = [
         ...container.querySelectorAll<HTMLElement>('.trace-axis-tick'),
       ]
@@ -2710,7 +2566,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       for (let i = 1; i < visibleTicks.length; i += 1) {
         expect(visibleTicks[i - 1].right).toBeLessThan(visibleTicks[i].left)
       }
-      // Clicking the trace tab again collapses it smoothly
       await userEvent.click(runsTab)
       await nextFrame()
       expect(dockCollapse).not.toHaveClass('expanded')
@@ -2718,10 +2573,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       host.remove()
     }
   })
-
-  // FR-AUTO-292: multiple object arrows spanning intermediate cards route cleanly
-  // around every obstructing card in distinct non-overlapping lanes so BOTH
-  // hover tooltips and `+`/`×` wire buttons never collide with any card.
   it('routes multiple object arrows around intermediate cards with clear hover tooltips and +/x buttons', async () => {
     await page.viewport(1400, 860)
 
@@ -2790,7 +2641,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     if (!targetCard) throw new Error('expected targetCard')
 
     graph = targetCard.graph
-    // Wire scalar fields so both compose nodes have full record types `{ score: int, ... }`
     const numConst = addNode(graph, 'value_source', {
       ref: { kind: 'page_value', attrs: { doc: DOC, property: CONF_PROP } },
       values: VALUES,
@@ -2804,31 +2654,101 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     graph = strConst.graph
 
     graph = connectPorts(graph, 'n1', 'out', composeA.nodeId, 'gate', VALUES)
-    graph = connectPorts(graph, composeA.nodeId, 'then', middleCard.nodeId, 'gate', VALUES)
-    graph = connectPorts(graph, middleCard.nodeId, 'then', targetCard.nodeId, 'gate', VALUES)
-    graph = connectPorts(graph, numConst.nodeId, 'out', composeA.nodeId, 'field:f1', VALUES)
-    graph = connectPorts(graph, strConst.nodeId, 'out', composeA.nodeId, 'field:f2', VALUES)
-    graph = connectPorts(graph, strConst.nodeId, 'out', composeB.nodeId, 'field:f1', VALUES)
-    graph = connectPorts(graph, numConst.nodeId, 'out', composeB.nodeId, 'field:f2', VALUES)
-    // Two object arrows crossing directly over `middleCard` on the same horizontal row!
-    graph = connectPorts(graph, composeA.nodeId, 'out', targetCard.nodeId, 'field:f1', VALUES)
-    graph = connectPorts(graph, composeB.nodeId, 'out', targetCard.nodeId, 'field:f2', VALUES)
-
-    // Place composeA, middleCard, targetCard on y = 80 and composeB right beneath composeA
+    graph = connectPorts(
+      graph,
+      composeA.nodeId,
+      'then',
+      middleCard.nodeId,
+      'gate',
+      VALUES,
+    )
+    graph = connectPorts(
+      graph,
+      middleCard.nodeId,
+      'then',
+      targetCard.nodeId,
+      'gate',
+      VALUES,
+    )
+    graph = connectPorts(
+      graph,
+      numConst.nodeId,
+      'out',
+      composeA.nodeId,
+      'field:f1',
+      VALUES,
+    )
+    graph = connectPorts(
+      graph,
+      strConst.nodeId,
+      'out',
+      composeA.nodeId,
+      'field:f2',
+      VALUES,
+    )
+    graph = connectPorts(
+      graph,
+      strConst.nodeId,
+      'out',
+      composeB.nodeId,
+      'field:f1',
+      VALUES,
+    )
+    graph = connectPorts(
+      graph,
+      numConst.nodeId,
+      'out',
+      composeB.nodeId,
+      'field:f2',
+      VALUES,
+    )
+    graph = connectPorts(
+      graph,
+      composeA.nodeId,
+      'out',
+      targetCard.nodeId,
+      'field:f1',
+      VALUES,
+    )
+    graph = connectPorts(
+      graph,
+      composeB.nodeId,
+      'out',
+      targetCard.nodeId,
+      'field:f2',
+      VALUES,
+    )
     graph = {
       ...graph,
       nodes: {
         ...graph.nodes,
         n1: { ...graph.nodes.n1, pos: { x: 40, y: 80 } },
-        [composeA.nodeId]: { ...graph.nodes[composeA.nodeId], pos: { x: 400, y: 80 } },
-        [middleCard.nodeId]: { ...graph.nodes[middleCard.nodeId], pos: { x: 760, y: 80 } },
-        [targetCard.nodeId]: { ...graph.nodes[targetCard.nodeId], pos: { x: 1120, y: 80 } },
-        [composeB.nodeId]: { ...graph.nodes[composeB.nodeId], pos: { x: 400, y: 360 } },
-        [numConst.nodeId]: { ...graph.nodes[numConst.nodeId], pos: { x: 40, y: 360 } },
-        [strConst.nodeId]: { ...graph.nodes[strConst.nodeId], pos: { x: 40, y: 540 } },
+        [composeA.nodeId]: {
+          ...graph.nodes[composeA.nodeId],
+          pos: { x: 400, y: 80 },
+        },
+        [middleCard.nodeId]: {
+          ...graph.nodes[middleCard.nodeId],
+          pos: { x: 760, y: 80 },
+        },
+        [targetCard.nodeId]: {
+          ...graph.nodes[targetCard.nodeId],
+          pos: { x: 1120, y: 80 },
+        },
+        [composeB.nodeId]: {
+          ...graph.nodes[composeB.nodeId],
+          pos: { x: 400, y: 360 },
+        },
+        [numConst.nodeId]: {
+          ...graph.nodes[numConst.nodeId],
+          pos: { x: 40, y: 360 },
+        },
+        [strConst.nodeId]: {
+          ...graph.nodes[strConst.nodeId],
+          pos: { x: 40, y: 540 },
+        },
       },
     }
-    // Also place a 2nd intermediate card right across composeB -> targetCard!
     const middleCard2 = addNode(graph, 'value_source', {
       ref: { kind: 'page_value', attrs: { doc: DOC, property: STATUS_PROP } },
       values: VALUES,
@@ -2900,11 +2820,12 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       if (!pathEl || !hitEl || !actionsEl) {
         throw new Error(`missing DOM elements for ${edgeId}`)
       }
-
-      // 1. Sampled curve points must NEVER pass behind intermediate cards
       const total = pathEl.getTotalLength()
       for (let i = 2; i < 40; i += 1) {
-        const pt = svgPointToClient(svg, pathEl.getPointAtLength((total * i) / 40))
+        const pt = svgPointToClient(
+          svg,
+          pathEl.getPointAtLength((total * i) / 40),
+        )
         for (const card of cardRects) {
           if (!intermediateIds.includes(card.id)) continue
           const inside =
@@ -2918,8 +2839,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
           ).toBe(false)
         }
       }
-
-      // 2. Hovering the wire shows the object tooltip cleanly outside every card
       hitEl.dispatchEvent(
         new PointerEvent('pointerenter', {
           bubbles: true,
@@ -2941,8 +2860,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
           ).toBe(false)
         }
       }
-
-      // 3. Clicking the wire shows `+`/`×` cleanly outside every card and centered on `mid`
       hitEl.dispatchEvent(
         new PointerEvent('pointerdown', {
           bubbles: true,
@@ -2973,8 +2890,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
           Math.abs(btnRect.top + btnRect.height / 2 - midScreen.y),
         ).toBeLessThanOrEqual(2)
       }
-
-      // Dismiss before testing the second object arrow
       hitEl.dispatchEvent(
         new PointerEvent('pointerleave', {
           bubbles: true,

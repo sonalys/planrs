@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
@@ -6,14 +12,11 @@ import PageMeta from './PageMeta.svelte'
 import PageProperties from '@/lib/components/properties/PageProperties.svelte'
 import PagePropertiesHarness from '@/test/PagePropertiesHarness.svelte'
 import { documentId, userId } from '@/lib/models/ids'
-import type { ActivityPerson, DocumentActivity, WhoAmI } from '@/lib/models/types'
-
-/*
- * Requirements: the page meta line shows who created/updated the page, marks
- * trashed pages read-only with a restore action, and offers the section
- * arrangement toggle. The properties table lists user properties, opens the
- * editor on click, and exposes the new-property row for writers only.
- */
+import type {
+  ActivityPerson,
+  DocumentActivity,
+  WhoAmI,
+} from '@/lib/models/types'
 
 const session: WhoAmI = {
   user_id: userId('0190a000-0000-7000-8000-0000000000aa'),
@@ -22,9 +25,15 @@ const session: WhoAmI = {
 }
 
 const activity: DocumentActivity = {
-  author: { id: userId('0190a000-0000-7000-8000-000000000001'), username: 'ana' },
+  author: {
+    id: userId('0190a000-0000-7000-8000-000000000001'),
+    username: 'ana',
+  },
   author_at: '2026-11-26T09:00:00Z',
-  last_editor: { id: userId('0190a000-0000-7000-8000-000000000002'), username: 'bo' },
+  last_editor: {
+    id: userId('0190a000-0000-7000-8000-000000000002'),
+    username: 'bo',
+  },
   last_editor_at: '2026-11-27T10:00:00Z',
   deleted_by: null,
   deleted_at: null,
@@ -77,8 +86,6 @@ describe('PageMeta', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Restore' }))
     expect(restoreTrashedPage).toHaveBeenCalledOnce()
   })
-
-  // FR-SECTION-148
   it('renders page actions after the updated line and invokes each handler', async () => {
     const onsharepage = vi.fn()
     const onopenautomations = vi.fn()
@@ -107,7 +114,6 @@ describe('PageMeta', () => {
       updated.compareDocumentPosition(actions) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
-    // FR-SECTION-149: Copy link appears first in the page action icon row.
     const actionButtons = within(actions).getAllByRole('button')
     expect(actionButtons[0]).toHaveAccessibleName('Copy link to page')
 
@@ -128,8 +134,6 @@ describe('PageMeta', () => {
     expect(onopenofflinemenu).toHaveBeenCalledOnce()
     expect(ontrashpage).toHaveBeenCalledOnce()
   })
-
-  // FR-SECTION-148
   it('omits destructive page actions without write access and hides automations/offline on trashed pages', () => {
     const { unmount } = render(
       PageMeta,
@@ -171,8 +175,6 @@ describe('PageMeta', () => {
       screen.getByRole('button', { name: 'Copy link to page' }),
     ).toBeVisible()
   })
-
-  // FR-AUTO-288
   it('shows a failed-run error indicator on the Automations action when any page automation errored', () => {
     const { container, rerender } = render(
       PageMeta,
@@ -257,8 +259,6 @@ describe('PageProperties', () => {
     render(PageProperties, propertyProps({ pageCanWrite: false }))
     expect(screen.queryByLabelText('New property name')).toBeNull()
   })
-
-  // FR-PROP-013
   it('adds a drafted property on Enter without an add button', async () => {
     const addPageProperty = vi.fn().mockResolvedValue(undefined)
     render(PageProperties, propertyProps({ addPageProperty }))
@@ -269,10 +269,6 @@ describe('PageProperties', () => {
     await fireEvent.keyDown(name, { key: 'Enter' })
     expect(addPageProperty).toHaveBeenCalledOnce()
   })
-
-  // FR-PROP-104: an Enter that confirms an input method's composition
-  // (isComposing, or Safari's key code 229 after it ended) adds, saves,
-  // and renames nothing; the next Enter does.
   it('leaves an Enter that confirms a composition to the input method', async () => {
     const addPageProperty = vi.fn().mockResolvedValue(undefined)
     const renamePageProperty = vi.fn().mockResolvedValue(undefined)
@@ -300,7 +296,9 @@ describe('PageProperties', () => {
         newPropertyType: 'boolean',
       }),
     )
-    const checkbox = screen.getByRole('checkbox', { name: 'New property value' })
+    const checkbox = screen.getByRole('checkbox', {
+      name: 'New property value',
+    })
     await fireEvent.keyDown(checkbox, { key: 'Enter', keyCode: 229 })
     expect(addPageProperty).toHaveBeenCalledOnce()
     const rename = screen.getByLabelText('Property name Status')
@@ -310,8 +308,6 @@ describe('PageProperties', () => {
     await fireEvent.keyDown(rename, { key: 'Enter' })
     expect(renamePageProperty).toHaveBeenCalledWith('Status', 'Status', true)
   })
-
-  // FR-PROP-011
   it('adds the drafted property when focus leaves the new property row', async () => {
     const addPageProperty = vi.fn().mockResolvedValue(undefined)
     render(PageProperties, propertyProps({ addPageProperty }))
@@ -322,8 +318,6 @@ describe('PageProperties', () => {
 
     expect(addPageProperty).toHaveBeenCalledOnce()
   })
-
-  // FR-PROP-032, FR-PROP-057
   it('describes the colour button with the reason a drafted colour is refused', async () => {
     const addPageProperty = vi.fn().mockResolvedValue(undefined)
     render(
@@ -359,23 +353,18 @@ describe('PageProperties', () => {
 })
 
 describe('PageProperties keyboard and errors', () => {
-  // FR-PROP-014
   it('does not add the draft while focus only moves inside the row', async () => {
     const addPageProperty = vi.fn().mockResolvedValue(undefined)
     render(PageProperties, propertyProps({ addPageProperty }))
 
     const name = screen.getByLabelText('New property name')
     await fireEvent.input(name, { target: { value: 'Related' } })
-    // A control removed from the row loses focus to nowhere before the next
-    // control takes it.
     await fireEvent.focusOut(name, { relatedTarget: null })
     screen.getByLabelText('New property value').focus()
     await new Promise((resolve) => setTimeout(resolve, 0))
 
     expect(addPageProperty).not.toHaveBeenCalled()
   })
-
-  // FR-PROP-014
   it('keeps the draft while its reference is being chosen', async () => {
     const user = userEvent.setup()
     const onadd = vi.fn()
@@ -401,8 +390,6 @@ describe('PageProperties keyboard and errors', () => {
       }),
     )
   })
-
-  // FR-PROP-011
   it('adds the draft when focus is lost to the page', async () => {
     const addPageProperty = vi.fn().mockResolvedValue(undefined)
     render(PageProperties, propertyProps({ addPageProperty }))
@@ -413,8 +400,6 @@ describe('PageProperties keyboard and errors', () => {
 
     await waitFor(() => expect(addPageProperty).toHaveBeenCalledOnce())
   })
-
-  // FR-PROP-028
   it('returns to the name field after Enter adds a property', async () => {
     const user = userEvent.setup()
     const onadd = vi.fn()
@@ -428,8 +413,6 @@ describe('PageProperties keyboard and errors', () => {
       expect(screen.getByLabelText('New property name')).toHaveFocus(),
     )
   })
-
-  // FR-PROP-029
   it('adds a boolean property on Enter from its checkbox', async () => {
     const user = userEvent.setup()
     const onadd = vi.fn()
@@ -450,8 +433,6 @@ describe('PageProperties keyboard and errors', () => {
       }),
     )
   })
-
-  // FR-PROP-032, FR-PROP-107
   it('shows a draft problem on the field at fault and suppresses duplicate toast', async () => {
     const user = userEvent.setup()
     const addPageProperty = vi.fn().mockResolvedValue(undefined)
@@ -462,7 +443,6 @@ describe('PageProperties keyboard and errors', () => {
 
     expect(name).toHaveAttribute('aria-invalid', 'true')
     expect(name).toHaveAccessibleDescription('That property already exists.')
-    // The page still validates the draft itself, with duplicate toast suppressed.
     expect(addPageProperty).toHaveBeenCalledExactlyOnceWith({
       suppressValidationNotice: true,
     })
@@ -471,8 +451,6 @@ describe('PageProperties keyboard and errors', () => {
     expect(name).not.toHaveAttribute('aria-invalid')
     expect(screen.queryByText('That property already exists.')).toBeNull()
   })
-
-  // FR-PROP-107
   it('shows an explicit Add button for new list and dict properties and type-specific placeholders', async () => {
     const user = userEvent.setup()
     const addPageProperty = vi.fn().mockResolvedValue(undefined)
@@ -509,7 +487,6 @@ describe('PageProperties keyboard and errors', () => {
     )
     const addButton = screen.getByRole('button', { name: 'Add' })
     expect(addButton).toBeVisible()
-    // Clicking Add with an empty name focuses the name field instead of doing nothing.
     await user.click(addButton)
     expect(screen.getByLabelText('New property name')).toHaveFocus()
     expect(addPageProperty).not.toHaveBeenCalled()
@@ -524,8 +501,6 @@ describe('PageProperties keyboard and errors', () => {
     await user.click(screen.getByRole('button', { name: 'Add' }))
     expect(addPageProperty).toHaveBeenCalledOnce()
   })
-
-  // FR-PROP-032
   it('marks an invalid drafted value', async () => {
     const user = userEvent.setup()
     render(PagePropertiesHarness, {})
@@ -542,8 +517,6 @@ describe('PageProperties keyboard and errors', () => {
     expect(value).toHaveAccessibleDescription('Enter a number')
     expect(screen.getByLabelText('New property name')).toHaveValue('Count')
   })
-
-  // FR-PROP-016
   it('keeps the property name when Escape cancels a rename', async () => {
     const renamePageProperty = vi.fn().mockResolvedValue(undefined)
     const finishPropertyEdit = vi.fn()
@@ -561,13 +534,10 @@ describe('PageProperties keyboard and errors', () => {
     await fireEvent.input(name, { target: { value: 'Total' } })
     await fireEvent.keyDown(name, { key: 'Escape' })
     expect(finishPropertyEdit).toHaveBeenCalled()
-    // Closing the row removes the field, which loses focus as it goes.
     await fireEvent.focusOut(name, { relatedTarget: null })
 
     expect(renamePageProperty).toHaveBeenCalledWith('Status', 'Status', false)
   })
-
-  // FR-PROP-015, FR-PROP-020
   it('closes an edited value on Escape without saving and focuses its edit button', async () => {
     const user = userEvent.setup()
     render(PagePropertiesHarness, {
@@ -583,8 +553,6 @@ describe('PageProperties keyboard and errors', () => {
     await waitFor(() => expect(edit).toHaveFocus())
     expect(screen.getByText('draft')).toBeVisible()
   })
-
-  // FR-PROP-020
   it('saves an edited value on Enter and focuses its edit button', async () => {
     const user = userEvent.setup()
     render(PagePropertiesHarness, {
@@ -600,8 +568,6 @@ describe('PageProperties keyboard and errors', () => {
     await waitFor(() => expect(edit).toHaveFocus())
     expect(screen.getByText('drafted')).toBeVisible()
   })
-
-  // FR-PROP-017
   it('keeps the row open on a value that cannot be saved without trapping focus', async () => {
     const user = userEvent.setup()
     render(PagePropertiesHarness, {
@@ -622,9 +588,6 @@ describe('PageProperties keyboard and errors', () => {
     expect(value).toHaveAttribute('aria-invalid', 'true')
     expect(value).not.toHaveFocus()
   })
-
-  // FR-PROP-103: a property with no name is labelled "Unnamed property",
-  // never by its id, on the row and in the names of its controls.
   it('labels a property with no name without its id', async () => {
     const id = '3bc97b97-d2d8-5c47-b0c6-48f98cb33459'
     const unnamed = [{ key: id, name: id, value: 'x', unnamed: true }]
@@ -639,18 +602,15 @@ describe('PageProperties keyboard and errors', () => {
     ).toBeVisible()
     expect(screen.queryByText(id)).toBeNull()
 
-    await rerender(
-      propertyProps({ properties: unnamed, editingProperty: id }),
-    )
-    expect(screen.getByLabelText('Property name Unnamed property')).toBeVisible()
+    await rerender(propertyProps({ properties: unnamed, editingProperty: id }))
+    expect(
+      screen.getByLabelText('Property name Unnamed property'),
+    ).toBeVisible()
     expect(
       screen.getByRole('button', { name: 'Delete property Unnamed property' }),
     ).toBeVisible()
     expect(document.body.innerHTML).not.toContain(`Edit ${id}`)
   })
-
-  // FR-PROP-103: two properties with no name are told apart, in the
-  // table's order: "Unnamed property", then "Unnamed property 2".
   it('numbers the properties with no name so their controls differ', () => {
     const first = '3bc97b97-d2d8-5c47-b0c6-48f98cb33459'
     const second = '0190a000-0000-7000-8000-0000000000aa'
@@ -676,8 +636,6 @@ describe('PageProperties keyboard and errors', () => {
     expect(new Set(edits).size).toBe(edits.length)
     expect(screen.getByText('Unnamed property 2')).toBeVisible()
   })
-
-  // FR-PROP-018
   it('exposes the full property name as a tooltip', () => {
     const long = 'x'.repeat(120)
     render(

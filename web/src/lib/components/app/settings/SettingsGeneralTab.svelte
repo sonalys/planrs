@@ -1,33 +1,33 @@
 <script lang="ts">
-  import Chip from '@/lib/components/common/Chip.svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
-  import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
+  import Chip from "@/lib/components/common/Chip.svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
+  import MemberAvatar from "@/lib/components/common/MemberAvatar.svelte";
   import SegmentedControl, {
     type SegmentedOption,
-  } from '@/lib/components/forms/SegmentedControl.svelte'
-  import { setThemePreference, themeState } from '@/lib/app/core/theme.svelte'
-  import { avatarColor } from '@/lib/utils/avatar'
-  import type { ThemePreference } from '@/lib/storage/jsonCache'
-  import type { SettingsTab } from '@/lib/navigation/router'
-  import type { UserSummary, WhoAmI } from '@/lib/models/types'
+  } from "@/lib/components/forms/SegmentedControl.svelte";
+  import { setThemePreference, themeState } from "@/lib/app/core/theme.svelte";
+  import { avatarColor } from "@/lib/utils/avatar";
+  import type { ThemePreference } from "@/lib/storage/jsonCache";
+  import type { SettingsTab } from "@/lib/navigation/router";
+  import type { UserSummary, WhoAmI } from "@/lib/models/types";
   import {
     groupLabel,
     isAdminGroup,
     MEMBER_GROUP,
     memberDisplayName,
     sortGroups,
-  } from '@/lib/models/workspace/users'
+  } from "@/lib/models/workspace/users";
 
   interface Props {
-    session: WhoAmI
-    isAdmin: boolean
-    networkOnline: boolean
-    displayUsername: () => string
-    signingOut?: boolean
-    signOutError?: string
-    onOpenUserProfile: (id: UserSummary['id']) => void
-    onSelectTab: (tab: SettingsTab) => void
-    onSignOut: () => void
+    session: WhoAmI;
+    isAdmin: boolean;
+    networkOnline: boolean;
+    displayUsername: () => string;
+    signingOut?: boolean;
+    signOutError?: string;
+    onOpenUserProfile: (id: UserSummary["id"]) => void;
+    onSelectTab: (tab: SettingsTab) => void;
+    onSignOut: () => void;
   }
 
   let {
@@ -36,39 +36,33 @@
     networkOnline,
     displayUsername,
     signingOut = false,
-    signOutError = '',
+    signOutError = "",
     onOpenUserProfile,
     onSelectTab,
     onSignOut,
-  }: Props = $props()
+  }: Props = $props();
 
-  const uid = $props.id()
-  const signOutNoteId = `${uid}-sign-out-note`
+  const uid = $props.id();
+  const signOutNoteId = `${uid}-sign-out-note`;
 
-  /** FR-SESSION-002: an unavailable Sign out stays focusable but does nothing. */
   function handleSignOut(): void {
-    if (!networkOnline || signingOut) return
-    onSignOut()
+    if (!networkOnline || signingOut) return;
+    onSignOut();
   }
-
-  // FR-PROFILE-060: the user tab names the signed-in member by their full
-  // name when the account has one.
-  const sessionUsername = $derived(session.username?.trim() ?? '')
+  const sessionUsername = $derived(session.username?.trim() ?? "");
   const sessionName = $derived(
     memberDisplayName({ ...session, username: sessionUsername }) ||
       displayUsername(),
-  )
+  );
   const sessionGroups = $derived.by(() => {
-    const groups = sortGroups(session.groups ?? [])
-    return groups.length > 0 ? groups : [MEMBER_GROUP]
-  })
-
-  // FR-ASSISTIVE-016: three-state appearance control in Settings > User.
+    const groups = sortGroups(session.groups ?? []);
+    return groups.length > 0 ? groups : [MEMBER_GROUP];
+  });
   const themeOptions = $derived<readonly SegmentedOption<ThemePreference>[]>([
-    { value: 'system', label: `System (${themeState.systemTheme})` },
-    { value: 'light', label: 'Light' },
-    { value: 'dark', label: 'Dark' },
-  ])
+    { value: "system", label: `System (${themeState.systemTheme})` },
+    { value: "light", label: "Light" },
+    { value: "dark", label: "Dark" },
+  ]);
 </script>
 
 <section class="settings-profile">
@@ -82,15 +76,15 @@
   <div class="settings-profile-info">
     <h3>{sessionName}</h3>
     <div class="settings-profile-meta">
-      {#if sessionUsername !== '' && sessionName !== sessionUsername}
+      {#if sessionUsername !== "" && sessionName !== sessionUsername}
         <span class="muted small">@{sessionUsername}</span>
       {/if}
       {#each sessionGroups as group (group)}
         <Chip
-          tone={isAdminGroup(group) ? 'accent' : 'neutral'}
+          tone={isAdminGroup(group) ? "accent" : "neutral"}
           size="sm"
           uppercase
-          class={isAdminGroup(group) ? 'group-badge admin' : 'group-badge'}
+          class={isAdminGroup(group) ? "group-badge admin" : "group-badge"}
         >
           {groupLabel(group)}
         </Chip>
@@ -109,17 +103,15 @@
       <Icon name="user" size={13} />
       Edit profile
     </button>
-    <!-- FR-SESSION-001, FR-SESSION-002: offline, Sign out stays
-         reachable and says why it does nothing. -->
     <button
       type="button"
       class="secondary small button-with-icon settings-profile-action"
-      aria-disabled={!networkOnline || signingOut ? 'true' : undefined}
+      aria-disabled={!networkOnline || signingOut ? "true" : undefined}
       aria-describedby={networkOnline ? undefined : signOutNoteId}
       onclick={handleSignOut}
     >
       <Icon name="log-out" size={13} />
-      {signingOut ? 'Signing out…' : 'Sign out'}
+      {signingOut ? "Signing out…" : "Sign out"}
     </button>
     {#if !networkOnline}
       <p id={signOutNoteId} class="muted small settings-profile-hint">
@@ -134,7 +126,6 @@
   </div>
 </section>
 
-<!-- FR-ASSISTIVE-016: three-state Appearance control in Settings > User. -->
 <section class="card settings-card">
   <div class="settings-card-head">
     <div>
@@ -158,7 +149,7 @@
       <button
         type="button"
         class="secondary small"
-        onclick={() => onSelectTab('appearance')}
+        onclick={() => onSelectTab("appearance")}
       >
         Themes
       </button>
@@ -173,7 +164,7 @@
       <button
         type="button"
         class="secondary small"
-        onclick={() => onSelectTab('users')}
+        onclick={() => onSelectTab("users")}
       >
         Manage members
       </button>
@@ -185,10 +176,10 @@
       <div class="settings-group-chips">
         {#each sessionGroups as group (group)}
           <Chip
-            tone={isAdminGroup(group) ? 'accent' : 'neutral'}
+            tone={isAdminGroup(group) ? "accent" : "neutral"}
             size="sm"
             uppercase
-            class={isAdminGroup(group) ? 'group-badge admin' : 'group-badge'}
+            class={isAdminGroup(group) ? "group-badge admin" : "group-badge"}
           >
             {groupLabel(group)}
           </Chip>
@@ -198,7 +189,7 @@
     <div class="settings-row">
       <span>Connection</span>
       <span class="settings-status" class:online={networkOnline}>
-        {networkOnline ? 'Online' : 'Offline — edits sync later'}
+        {networkOnline ? "Online" : "Offline — edits sync later"}
       </span>
     </div>
   </div>

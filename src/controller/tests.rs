@@ -1,48 +1,3 @@
-//! Server behavior requirements.
-//!
-//! These tests are the specification for the HTTP, GraphQL, REST, and
-//! WebSocket surfaces. Among other things they pin:
-//!
-//! - REST `/api/setup`, `/api/login`, `/api/users`, and `/api/invitations`.
-//!   A fresh workspace requires the first visitor to create the
-//!   administrator from the setup screen; setup grants the admin role and
-//!   creates no documents (the web client adds the demo content).
-//!   Invitations are single-use, expire, carry an administrator-chosen
-//!   role, and can be cancelled before use. Login sets the session cookie
-//!   only after password verification. Passwords are bcrypt-hashed and
-//!   never returned; user ids are `UUIDv7`. User deletion is soft: the row,
-//!   grants, document ownership, and activity are retained, sessions are
-//!   invalidated, and the user disappears from listings and login. A
-//!   deleted username may be reused. A user cannot remove itself and the
-//!   last remaining user cannot be removed.
-//! - GraphQL `POST /api/graphql` covers documents, property filters,
-//!   cursor-paginated events and member activity, access relations, `me`,
-//!   and the workspace user directory. Login and user administration stay
-//!   REST.
-//! - Documents carry a JSONB `properties` object. `content_type`, `folder`,
-//!   and `parent` are structural metadata outside the CRDT and change only
-//!   through `updateDocumentProperties`. Deletes are soft, trashed
-//!   documents are read-only but still visitable, and unreadable documents
-//!   look missing (`404`) instead of revealing their existence.
-//! - The WebSocket at `/api/ws` carries CRDT updates, awareness, document
-//!   events, and access snapshots; it does not carry general API queries or
-//!   mutations. Subscriptions support `stream`, `document`, and `sections`
-//!   modes and are refcounted per document and mode. Writes require a
-//!   subscription and a current write grant, rechecked at most every two
-//!   seconds and revalidated when relations change. Every binary update is
-//!   answered once, in order: `update_ack` when it was stored,
-//!   `update_rejected` with `retry` when it was not. Invalid commands and
-//!   frames that name no document produce an `error`.
-//!
-//! Audit events are emitted on the `audit` target for domain mutations:
-//! `user.created`, `user.updated`, `user.deleted`, `document.created`,
-//! `document.updated`, `document.deleted`,
-//! `document.restored`, `access.relation_set`,
-//! `access.relation_deleted`, `auth.login_succeeded`, and
-//! `auth.login_failed`. Session lifecycle events are emitted on the
-//! `session` target when an auth session opens or closes and when a
-//! WebSocket connection opens or closes.
-
 mod auth_users;
 mod awareness;
 mod batches;
@@ -88,8 +43,6 @@ use crate::{
     },
     services::{password, seed::WORKSPACE_FOLDER},
 };
-
-/// A member account whose password is `password`.
 fn test_user(username: String, password: &str) -> User {
     User::new(username, password::hash_blocking(password).unwrap())
 }
@@ -200,10 +153,6 @@ async fn subscribe_stream(socket: &mut ClientSocket, document_id: DocumentId) ->
     }
     receive_binary(socket).await
 }
-
-/// Builds the incremental update an offline client would queue locally:
-/// it is based on the last state the client saw, before any authorization
-/// change, and only touches the page title.
 async fn queued_title_update(state: &AppState, document_id: DocumentId, value: &str) -> Vec<u8> {
     let mut document = state
         .dependencies
@@ -222,17 +171,12 @@ async fn queued_title_update(state: &AppState, document_id: DocumentId, value: &
         .unwrap();
     document.encode_state_since(&before)
 }
-
-/// For servers whose test never writes a document batch.
 fn detached_batch_writer() -> Arc<InMemoryDocumentBatchWriter> {
     Arc::new(InMemoryDocumentBatchWriter::new(
         Arc::new(InMemoryDocumentRepository::default()),
         Arc::new(InMemoryAccessRepository::default()),
     ))
 }
-
-/// A blob store in a fresh temporary directory, created only when a test
-/// stores something in it.
 pub(super) fn test_blob_store() -> Arc<FilesystemBlobStore> {
     Arc::new(FilesystemBlobStore::new(
         std::env::temp_dir().join(format!("planrs-test-blobs-{}", Uuid::now_v7())),
@@ -242,19 +186,14 @@ pub(super) fn test_blob_store() -> Arc<FilesystemBlobStore> {
 pub(super) fn test_state() -> Arc<AppState> {
     test_state_with(Arc::new(InMemoryDocumentRepository::default()))
 }
-
-/// [`test_state`] over `documents`, for tests that look at what it served.
 pub(super) fn test_state_with(documents: Arc<InMemoryDocumentRepository>) -> Arc<AppState> {
     test_state_with_plugins(documents, None)
 }
-
-/// [`test_state_with`], with `plugins`.
 pub(super) fn test_state_with_plugins(
     documents: Arc<InMemoryDocumentRepository>,
     plugins: Option<Arc<crate::services::plugins::Plugins>>,
 ) -> Arc<AppState> {
     let users = Arc::new(InMemoryUserRepository::new());
-    // Group grants written through the users fake reach access checks.
     let access = Arc::new(InMemoryAccessRepository::sharing(&users));
     Arc::new(AppState::new(Dependencies {
         user_repository: users.clone(),
@@ -272,18 +211,11 @@ pub(super) fn test_state_with_plugins(
         pool_demand: None,
     }))
 }
-
-/// Grants the same relation capabilities a real admin role receives at
-/// setup, so tests do not rely on a code-level admin bypass.
 async fn grant_admin_relations(state: &AppState) {
     crate::services::seed::grant_admin_access(state.dependencies.access_repository.as_ref())
         .await
         .unwrap();
 }
-
-/// Live server backed by the in-memory repositories. Keeping the state
-/// handle lets tests publish access events and inspect persisted CRDT
-/// state exactly as the running server would.
 struct TestServer {
     state: Arc<AppState>,
     documents: Arc<InMemoryDocumentRepository>,
@@ -370,8 +302,6 @@ impl TestServer {
             .set_relation(subject, object_type, object_id, relation)
             .await
             .unwrap();
-        // Mirrors the admin API: live sessions receive a new relation
-        // snapshot instead of waiting for their next authorization check.
         publish_subject_relations(&self.state, subject)
             .await
             .unwrap();
@@ -472,9 +402,6 @@ async fn subscribe_outcome(
 async fn expect_error(socket: &mut ClientSocket) -> Value {
     next_text_of_type(socket, "error").await
 }
-
-/// The next answer to a binary update: `update_ack` or `update_rejected`.
-/// A refused update is never answered with `error` (FR-COLLAB-018).
 async fn next_update_answer(socket: &mut ClientSocket) -> Value {
     loop {
         let message = next_text_message(socket).await;
@@ -484,8 +411,6 @@ async fn next_update_answer(socket: &mut ClientSocket) -> Value {
         }
     }
 }
-
-/// The next answer to a binary update, which must be a refusal.
 async fn expect_update_rejected(socket: &mut ClientSocket) -> Value {
     let answer = next_update_answer(socket).await;
     assert_eq!(answer["type"], json!("update_rejected"), "{answer}");
@@ -500,8 +425,6 @@ async fn send_binary_frame(socket: &mut ClientSocket, document_id: DocumentId, p
         .await
         .unwrap();
 }
-
-/// A command in its serde shape, addressed to `document_id`.
 fn command(document_id: DocumentId, mut request: Value) -> WsClientMessage {
     request["document_id"] = json!(document_id);
     serde_json::from_value(request).unwrap()
@@ -528,10 +451,6 @@ async fn seed_page_shape(state: &AppState, document_id: DocumentId, title: &str)
             .unwrap();
     }
 }
-
-/// The update a client sends after setting one property on a copy of
-/// the stored document `id`: on a page read by id, a user property is
-/// created by id (DR-0068 (l)).
 async fn edit_update(state: &AppState, id: DocumentId, name: &str, value: Value) -> Vec<u8> {
     let mut document = state
         .dependencies
@@ -550,9 +469,6 @@ async fn edit_update(state: &AppState, id: DocumentId, name: &str, value: Value)
     }
     document.encode_state_since(&before)
 }
-
-/// A `YRSCHNK1` frame: chunk `index` of `chunk_count` of a transfer that
-/// announces `total_len` bytes.
 fn chunk_frame(
     transfer: Uuid,
     index: u32,
@@ -569,9 +485,6 @@ fn chunk_frame(
     frame.extend_from_slice(payload);
     frame
 }
-
-/// Sends an update as the client does: whole, or in chunks of
-/// `WS_CHUNK_SIZE` when it is larger.
 async fn send_update(socket: &mut ClientSocket, document_id: DocumentId, update: &[u8]) {
     if update.len() <= WS_CHUNK_SIZE {
         send_binary_frame(socket, document_id, update).await;
@@ -591,8 +504,6 @@ async fn send_update(socket: &mut ClientSocket, document_id: DocumentId, update:
         send_binary_frame(socket, document_id, &frame).await;
     }
 }
-
-/// Every message of the next frame the server sends.
 async fn next_frame(socket: &mut ClientSocket) -> Vec<WsServerMessage> {
     loop {
         let message = timeout(Duration::from_secs(5), socket.raw().next())
@@ -607,8 +518,6 @@ async fn next_frame(socket: &mut ClientSocket) -> Vec<WsServerMessage> {
         }
     }
 }
-
-/// Reads the reader's frames until the relayed update arrives.
 async fn next_relayed_update(socket: &mut ClientSocket, document_id: DocumentId) {
     loop {
         if next_frame(socket).await.iter().any(|message| {

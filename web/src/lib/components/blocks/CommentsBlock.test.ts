@@ -68,7 +68,6 @@ describe('CommentsBlock', () => {
   beforeEach(() => {
     localStorage.clear()
   })
-  // FR-COMMENT-001
   it('renders default title, count, and empty state when there are no comments', () => {
     const { container } = render(CommentsBlock, {
       commentsConfig: {},
@@ -80,8 +79,6 @@ describe('CommentsBlock', () => {
     expect(screen.getByText('No comments yet.')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /resolved/i })).toBeNull()
   })
-
-  // FR-COMMENT-001, FR-COMMENT-002
   it('lets a writer edit the section title inline and cancel with Escape', async () => {
     const onUpdateConfig = vi.fn()
     render(CommentsBlock, {
@@ -97,14 +94,10 @@ describe('CommentsBlock', () => {
     )
     const input = screen.getByLabelText('Section title') as HTMLInputElement
     expect(input.value).toBe('Review Notes')
-
-    // Escape cancels without saving.
     await fireEvent.input(input, { target: { value: 'Discarded' } })
     await fireEvent.keyDown(input, { key: 'Escape' })
     expect(onUpdateConfig).not.toHaveBeenCalled()
     expect(screen.getByRole('heading', { name: 'Review Notes' })).toBeTruthy()
-
-    // Re-open, ignore IME-composing Enter, then submit normally.
     await fireEvent.click(
       screen.getByRole('button', { name: 'Edit section title' }),
     )
@@ -118,8 +111,6 @@ describe('CommentsBlock', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(onUpdateConfig).toHaveBeenCalledWith({ title: 'Final Notes' })
-
-    // Saving a blank title omits `title`.
     await fireEvent.click(
       screen.getByRole('button', { name: 'Edit section title' }),
     )
@@ -128,8 +119,6 @@ describe('CommentsBlock', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(onUpdateConfig).toHaveBeenLastCalledWith({})
   })
-
-  // FR-COMMENT-005, FR-COMMENT-006, FR-COMMENT-007
   it('renders chronological comments with avatars, display names, fallback author, timestamps, edited marker, and author profile clicks', async () => {
     const onOpenUser = vi.fn()
     const c1 = makeComment({
@@ -165,19 +154,13 @@ describe('CommentsBlock', () => {
       '2026-12-11T09:00:00.000Z',
       '2026-12-11T10:00:00.000Z',
     ])
-
-    // Alice's avatar image is rendered via MemberAvatar outside the author button.
     const avatarImg = container.querySelector('img.member-avatar-picture')
     expect(avatarImg?.getAttribute('src')).toBe('https://example.com/alice.png')
     const authorBtn = screen.getByRole('button', { name: 'Alice Chen' })
     expect(avatarImg && authorBtn.contains(avatarImg)).toBe(false)
-
-    // Clicking author invokes onOpenUser with their UserId.
     await fireEvent.click(authorBtn)
     expect(onOpenUser).toHaveBeenCalledWith(ALICE_ID)
   })
-
-  // FR-COMMENT-003, FR-COMMENT-011
   it('hides resolved comments by default, remembers the toggle preference, and syncs across tabs', async () => {
     const openComment = makeComment({
       author: ALICE_ID,
@@ -196,14 +179,10 @@ describe('CommentsBlock', () => {
       users: USERS,
       canWrite: false,
     })
-
-    // Hidden by default on fresh storage.
     expect(screen.getByText('Still open')).toBeTruthy()
     expect(screen.queryByText('Already done')).toBeNull()
     const showBtn = screen.getByRole('button', { name: 'Show resolved (1)' })
     expect(showBtn.getAttribute('aria-pressed')).toBe('false')
-
-    // Toggling reveals resolved comments and persists the choice.
     await fireEvent.click(showBtn)
     expect(screen.getByText('Already done')).toBeTruthy()
     expect(screen.getByText('Resolved')).toBeTruthy()
@@ -213,8 +192,6 @@ describe('CommentsBlock', () => {
     const hideBtn = screen.getByRole('button', { name: 'Hide resolved (1)' })
     expect(hideBtn.getAttribute('aria-pressed')).toBe('true')
     unmount()
-
-    // Remounting restores the persisted preference (`showResolved = true`).
     render(CommentsBlock, {
       commentsConfig: {},
       comments: [openComment, resolvedComment],
@@ -225,8 +202,6 @@ describe('CommentsBlock', () => {
     expect(
       screen.getByRole('button', { name: 'Hide resolved (1)' }),
     ).toBeTruthy()
-
-    // Storage event from another tab syncs immediately.
     cacheJson('commentsShowResolved', false)
     window.dispatchEvent(
       new StorageEvent('storage', {
@@ -237,8 +212,6 @@ describe('CommentsBlock', () => {
       expect(screen.queryByText('Already done')).toBeNull()
     })
   })
-
-  // FR-COMMENT-003
   it('shows an all-resolved message by default when every entry is resolved', async () => {
     const onlyResolved = makeComment({
       author: ALICE_ID,
@@ -263,8 +236,6 @@ describe('CommentsBlock', () => {
     )
     expect(screen.getByText('All comments are resolved.')).toBeTruthy()
   })
-
-  // FR-COMMENT-008, FR-COMMENT-009
   it('submits composer via Post button and IME-safe Enter, while allowing Shift+Enter and blocking IME confirmation', async () => {
     const onAddComment = vi.fn()
     render(CommentsBlock, {
@@ -279,51 +250,33 @@ describe('CommentsBlock', () => {
     const textarea = screen.getByLabelText(
       'Add a comment',
     ) as HTMLTextAreaElement
-
-    // Enter on an empty composer is a quiet no-op (no premature error after `/comments` + Enter).
     await fireEvent.keyDown(textarea, { key: 'Enter' })
     expect(onAddComment).not.toHaveBeenCalled()
     expect(textarea.getAttribute('aria-invalid')).toBeNull()
-
-    // Explicit blank Post submission does not call onAddComment and shows inline feedback.
     await fireEvent.click(screen.getByRole('button', { name: 'Post' }))
     expect(onAddComment).not.toHaveBeenCalled()
     expect(textarea.getAttribute('aria-invalid')).toBe('true')
-
-    // Typing clears error; Shift+Enter does not submit.
     await fireEvent.input(textarea, { target: { value: 'Hello world' } })
     expect(textarea.getAttribute('aria-invalid')).toBeNull()
     await fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: true })
     expect(onAddComment).not.toHaveBeenCalled()
-
-    // IME composition Enter (isComposing: true) must NOT submit.
     await fireEvent.keyDown(textarea, { key: 'Enter', isComposing: true })
     expect(onAddComment).not.toHaveBeenCalled()
-
-    // Safari IME composition fallback (keyCode: 229) must NOT submit.
     await fireEvent.keyDown(textarea, { key: 'Enter', keyCode: 229 })
     expect(onAddComment).not.toHaveBeenCalled()
-
-    // Non-composing Enter submits and clears composer.
     await fireEvent.keyDown(textarea, { key: 'Enter' })
     expect(onAddComment).toHaveBeenCalledTimes(1)
     expect(onAddComment).toHaveBeenCalledWith('Hello world')
     await vi.waitFor(() => expect(textarea.value).toBe(''))
-
-    // Explicit Post button submits too.
     await fireEvent.input(textarea, { target: { value: '  Second post  ' } })
     await fireEvent.click(screen.getByRole('button', { name: 'Post' }))
     expect(onAddComment).toHaveBeenCalledWith('Second post')
-
-    // Preserves draft when onAddComment returns null (refused write).
     onAddComment.mockResolvedValueOnce(null)
     await fireEvent.input(textarea, { target: { value: 'Keep my draft' } })
     await fireEvent.click(screen.getByRole('button', { name: 'Post' }))
     await vi.waitFor(() => expect(onAddComment).toHaveBeenCalledTimes(3))
     expect(textarea.value).toBe('Keep my draft')
   })
-
-  // FR-COMMENT-010, FR-COMMENT-011, FR-COMMENT-012
   it('provides disambiguated Edit, Resolve/Reopen, and Delete actions for writers', async () => {
     const onEditComment = vi.fn()
     const onToggleResolved = vi.fn()
@@ -343,21 +296,14 @@ describe('CommentsBlock', () => {
       onToggleResolved,
       onDeleteComment,
     })
-
-    // Resolve button has disambiguated accessible name.
     await fireEvent.click(
       screen.getByRole('button', { name: 'Resolve comment by Alice Chen' }),
     )
     expect(onToggleResolved).toHaveBeenCalledWith(comment.id)
-
-    // Delete button has disambiguated accessible name.
     await fireEvent.click(
       screen.getByRole('button', { name: 'Delete comment by Alice Chen' }),
     )
     expect(onDeleteComment).toHaveBeenCalledWith(comment.id)
-
-    // Inline edit opens labeled textarea, ignores IME Escape, cancels on Escape
-    // (stopping propagation and restoring focus), and saves on submit.
     await fireEvent.click(
       screen.getByRole('button', { name: 'Edit comment by Alice Chen' }),
     )
@@ -387,12 +333,9 @@ describe('CommentsBlock', () => {
       'Edit comment',
     ) as HTMLTextAreaElement
     await fireEvent.input(editArea2, { target: { value: '  Edited text  ' } })
-    // Guard IME Enter during edit too.
     await fireEvent.keyDown(editArea2, { key: 'Enter', isComposing: true })
     await fireEvent.keyDown(editArea2, { key: 'Enter', keyCode: 229 })
     expect(onEditComment).not.toHaveBeenCalled()
-
-    // Non-composing Enter saves inline edit and restores focus to Edit button.
     await fireEvent.keyDown(editArea2, { key: 'Enter' })
     expect(onEditComment).toHaveBeenCalledWith(comment.id, 'Edited text')
     await vi.waitFor(() =>
@@ -401,8 +344,6 @@ describe('CommentsBlock', () => {
       ),
     )
   })
-
-  // FR-COMMENT-013: losing write access closes open title and comment edit forms
   it('closes open title and comment edit forms when write permission is revoked', async () => {
     const comment = makeComment({ author: ALICE_ID, body: 'Being edited' })
     const { rerender } = render(CommentsBlock, {
@@ -437,8 +378,6 @@ describe('CommentsBlock', () => {
     expect(screen.getByRole('heading', { name: 'Notes' })).toBeTruthy()
     expect(screen.getByText('Being edited')).toBeTruthy()
   })
-
-  // FR-COMMENT-011
   it('exposes Reopen label when a resolved comment is shown', async () => {
     const onToggleResolved = vi.fn()
     const resolved = makeComment({
@@ -464,8 +403,6 @@ describe('CommentsBlock', () => {
     await fireEvent.click(reopenBtn)
     expect(onToggleResolved).toHaveBeenCalledWith(resolved.id)
   })
-
-  // FR-COMMENT-016: 1-level thread replies and inline reply composer
   it('renders indented 1-level thread replies, supports inline reply submit/Escape, and hides replies under a resolved parent', async () => {
     const onAddComment = vi.fn()
     const parent = makeComment({
@@ -491,14 +428,13 @@ describe('CommentsBlock', () => {
 
     const repliesList = container.querySelector('ol.comments-replies')
     expect(repliesList).not.toBeNull()
-    expect(repliesList?.querySelectorAll('li.comments-reply-item')).toHaveLength(1)
+    expect(
+      repliesList?.querySelectorAll('li.comments-reply-item'),
+    ).toHaveLength(1)
     expect(screen.getByText('Threaded reply')).toBeTruthy()
-    // Replies do not get a nested Reply button (1-level threads only).
     expect(
       screen.queryByRole('button', { name: 'Reply to comment by bob' }),
     ).toBeNull()
-
-    // Clicking Reply opens inline reply form; Escape cancels and restores focus.
     const replyTrigger = screen.getByRole('button', {
       name: 'Reply to comment by Alice Chen',
     })
@@ -509,8 +445,6 @@ describe('CommentsBlock', () => {
     await fireEvent.keyDown(replyArea, { key: 'Escape' })
     expect(screen.queryByLabelText('Write a reply')).toBeNull()
     expect(document.activeElement).toBe(replyTrigger)
-
-    // Re-open and submit a reply -> passes parent.id as replyTo.
     await fireEvent.click(replyTrigger)
     const replyArea2 = screen.getByLabelText(
       'Write a reply',
@@ -518,8 +452,6 @@ describe('CommentsBlock', () => {
     await fireEvent.input(replyArea2, { target: { value: 'Second reply' } })
     await fireEvent.keyDown(replyArea2, { key: 'Enter' })
     expect(onAddComment).toHaveBeenCalledWith('Second reply', parent.id)
-
-    // When parent is resolved and resolved comments are hidden, both parent and replies are hidden.
     await rerender({
       commentsConfig: {},
       comments: [{ ...parent, resolved: true }, reply],
@@ -531,8 +463,6 @@ describe('CommentsBlock', () => {
     expect(screen.queryByText('Parent discussion')).toBeNull()
     expect(screen.queryByText('Threaded reply')).toBeNull()
   })
-
-  // FR-COMMENT-018, FR-COMMENT-019: thumbs-up/down, emoji reaction pills, quick strip, EmojiPicker, and read-only pills
   it('supports interactive thumbs-up/down and emoji reactions for writers, full EmojiPicker via More…, and accessible static pills for viewers', async () => {
     const onToggleLike = vi.fn()
     const onToggleDislike = vi.fn()
@@ -576,8 +506,6 @@ describe('CommentsBlock', () => {
     expect(rocketPill.getAttribute('aria-pressed')).toBe('true')
     await fireEvent.click(rocketPill)
     expect(onToggleReaction).toHaveBeenCalledWith(comment.id, '🚀')
-
-    // 1-click on Add reaction directly opens EmojiPicker anchored near the button (no intermediate strip).
     const addReactBtn = screen.getByRole('button', {
       name: 'Add reaction to comment by Alice Chen',
     })
@@ -601,14 +529,11 @@ describe('CommentsBlock', () => {
       name: 'Choose a reaction emoji',
     })
     expect(pickerDialog).toBeTruthy()
-    // Portaled to document.body and anchored near the button's viewport rect.
     expect(pickerDialog.closest('.emoji-picker-portal')?.parentElement).toBe(
       document.body,
     )
     expect(pickerDialog.style.left).toBe('120px')
     expect(pickerDialog.style.top).toBe('130px')
-
-    // Pick an emoji from EmojiPicker (native custom event `emoji-click`).
     const emojiEl = pickerDialog.querySelector('emoji-picker')
     expect(emojiEl).not.toBeNull()
     emojiEl?.dispatchEvent(
@@ -622,8 +547,6 @@ describe('CommentsBlock', () => {
       expect(addReactBtn.getAttribute('aria-expanded')).toBe('false')
       expect(document.activeElement).toBe(addReactBtn)
     })
-
-    // Re-open Add reaction and verify Escape closes the picker and restores focus.
     await fireEvent.click(addReactBtn)
     const pickerDialog2 = await screen.findByRole('dialog', {
       name: 'Choose a reaction emoji',
@@ -635,9 +558,6 @@ describe('CommentsBlock', () => {
       ).toBeNull()
       expect(document.activeElement).toBe(addReactBtn)
     })
-
-    // Read-only viewer sees static pills with visually-hidden text (zero roleless aria-label)
-    // and zero interactive reaction buttons.
     await rerender({
       commentsConfig: {},
       comments: [comment],
@@ -662,8 +582,6 @@ describe('CommentsBlock', () => {
       expect(pill.getAttribute('aria-label')).toBeNull()
     }
   })
-
-  // FR-COMMENT-015, FR-COMMENT-016: defaultPrevented Escape (e.g. closing @/# picker) preserves edit & reply drafts
   it('does not discard edit or reply drafts when Escape is already defaultPrevented', async () => {
     const comment = makeComment({ author: ALICE_ID, body: 'Draft safety' })
     render(CommentsBlock, {
@@ -675,8 +593,6 @@ describe('CommentsBlock', () => {
       onAddComment: vi.fn(),
       onEditComment: vi.fn(),
     })
-
-    // Open inline edit and dispatch a pre-prevented Escape event inside the form.
     await fireEvent.click(
       screen.getByRole('button', { name: 'Edit comment by Alice Chen' }),
     )
@@ -689,8 +605,6 @@ describe('CommentsBlock', () => {
     preventedEditEsc.preventDefault()
     editArea.closest('form')?.dispatchEvent(preventedEditEsc)
     expect(screen.getByLabelText('Edit comment')).toBeTruthy()
-
-    // Cancel edit normally, then test reply form with defaultPrevented Escape.
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     await fireEvent.click(
       screen.getByRole('button', { name: 'Reply to comment by Alice Chen' }),
@@ -705,8 +619,6 @@ describe('CommentsBlock', () => {
     replyArea.closest('form')?.dispatchEvent(preventedReplyEsc)
     expect(screen.getByLabelText('Write a reply')).toBeTruthy()
   })
-
-  // FR-COMMENT-013
   it('hides composer, title edit, and per-comment mutation buttons for readers', () => {
     const comment = makeComment({ author: ALICE_ID, body: 'Read-only view' })
     render(CommentsBlock, {
@@ -733,8 +645,6 @@ describe('CommentsBlock', () => {
     ).toBeNull()
     expect(screen.queryByRole('button', { name: /Delete comment/i })).toBeNull()
   })
-
-  // FR-COMMENT-020: prominent 16px reaction icons on both writable buttons and read-only pills
   it('renders 16px reaction icons on writable buttons and read-only pills', async () => {
     const comment = makeComment({
       author: ALICE_ID,
@@ -783,12 +693,11 @@ describe('CommentsBlock', () => {
       expect(svg?.getAttribute('height')).toBe('16')
     }
     expect(
-      container.querySelector('.comments-reaction-pill .comments-reaction-emoji')
+      container
+        .querySelector('.comments-reaction-pill .comments-reaction-emoji')
         ?.textContent?.trim(),
     ).toBe('🔥')
   })
-
-  // FR-COMMENT-022: liked/disliked icons use strokeless filled variants matching outline geometry
   it('renders strokeless filled thumbs-up/down icons for active votes and read-only pills, and outline icons when inactive', async () => {
     const comment = makeComment({
       author: ALICE_ID,
@@ -805,8 +714,6 @@ describe('CommentsBlock', () => {
       onToggleLike: vi.fn(),
       onToggleDislike: vi.fn(),
     })
-
-    // Alice liked, did not dislike: like is strokeless filled, dislike is outline.
     const activeLikeSvg = container.querySelector('.comments-like-btn svg')
     const inactiveDislikeSvg = container.querySelector(
       '.comments-dislike-btn svg',
@@ -820,8 +727,6 @@ describe('CommentsBlock', () => {
     expect(inactiveDislikeSvg?.getAttribute('fill')).toBe('none')
     expect(inactiveDislikeSvg?.getAttribute('stroke')).toBe('currentColor')
     expect(inactiveDislikeSvg?.getAttribute('viewBox')).toBe('0 0 16 16')
-
-    // Switch Alice's vote to dislike: like becomes outline, dislike becomes strokeless filled.
     await rerender({
       commentsConfig: {},
       comments: [{ ...comment, likes: [BOB_ID], dislikes: [ALICE_ID] }],
@@ -843,8 +748,6 @@ describe('CommentsBlock', () => {
     expect(activeDislikeSvg?.getAttribute('stroke')).toBe('none')
     expect(activeDislikeSvg?.querySelector('rect')).not.toBeNull()
     expect(activeDislikeSvg?.querySelector('path')).not.toBeNull()
-
-    // Read-only viewer pills render strokeless filled icons for both likes and dislikes.
     await rerender({
       commentsConfig: {},
       comments: [comment],

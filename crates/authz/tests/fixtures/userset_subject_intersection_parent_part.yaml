@@ -1,9 +1,4 @@
-# A userset subject (group:eng#member) holds a relation through a direct
-# userset grant only when the grant is a standalone path. When the relation's
-# direct assignment is part of an intersection ([user, group#member] and
-# member from owner), the userset must also hold the other parts.
 tests:
-  # The userset is not a member of the owner, so it is not a viewer.
   - name: userset_subject_intersection_parent_part
     stages:
       - model: |
@@ -40,9 +35,6 @@ tests:
               filters:
                 - group#member
             expectation: []
-
-  # The userset holds both parts, and group:eng#owner holds them through the
-  # group's closure (owner satisfies member).
   - name: userset_subject_intersection_parent_part_held
     stages:
       - model: |
@@ -89,9 +81,6 @@ tests:
               relation: viewer
               object: parent:p
             expectation: false
-
-  # Through an implied relation: approver's userset grant needs a, and
-  # editor's needs not blocked, so neither makes the userset a viewer.
   - name: userset_subject_constrained_implied_relation
     stages:
       - model: |
@@ -144,8 +133,6 @@ tests:
               relation: reader
               object: document:d
             expectation: true
-
-  # Wrappers over constrained relations.
   - name: userset_subject_constrained_wrappers
     stages:
       - model: |
@@ -198,8 +185,6 @@ tests:
               relation: view_pair
               object: document:d
             expectation: false
-
-  # A wildcard grants every object of its type, never a userset.
   - name: userset_subject_wildcard_operands
     stages:
       - model: |
@@ -266,8 +251,6 @@ tests:
               relation: open
               object: document:d
             expectation: true
-
-  # A top-level exclusion's wildcard doesn't exclude a userset subject.
   - name: userset_subject_wildcard_exclusion
     stages:
       - model: |
@@ -306,8 +289,6 @@ tests:
               relation: viewer
             expectation:
               - document:d
-
-  # A nested group's wildcard member doesn't make a userset a member.
   - name: userset_subject_wildcard_selfref_list
     stages:
       - model: |

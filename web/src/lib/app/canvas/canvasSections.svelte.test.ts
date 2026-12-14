@@ -16,17 +16,6 @@ import {
 } from '@/lib/models/ids'
 import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 
-/*
- * Requirements (DR-0060 stage 3): a table, checklist, or view object on a
- * canvas is a virtual section whose id is the object's id (DR-0057). Looking
- * it up finds it and saving a view writes the object's block value, refused
- * for a canvas another page's view shows (FR-CANVAS-188). A canvas table's
- * columns and rows live as blocks inside the page document (FR-CANVAS-181),
- * zero row documents or per-row sockets are opened (FR-TABLE-100), and a
- * view object's table reads live from the viewed page's child blocks
- * (FR-CANVAS-183, FR-SECTION-133).
- */
-
 const fake = vi.hoisted(() => ({
   objects: (() => []) as () => Array<{
     sectionId: string
@@ -97,7 +86,9 @@ const reactiveSources = $state<{
 }>({ inside: {} })
 
 vi.mock('@/lib/app/page/viewSources.svelte', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/app/page/viewSources.svelte')>()),
+  ...(await importOriginal<
+    typeof import('@/lib/app/page/viewSources.svelte')
+  >()),
   viewSourceBlock: (pageId: string, blockId: string) =>
     fake.sources[pageId]?.find((block) => block.id === blockId) ?? null,
   viewSourceBlocksInside: (pageId: string, blockId: string) =>
@@ -108,7 +99,9 @@ vi.mock('@/lib/app/page/viewSources.svelte', async (importOriginal) => ({
       : null,
 }))
 
-const { blockChecklistItems } = await import('@/lib/app/page/blockChecklists.svelte')
+const { blockChecklistItems } = await import(
+  '@/lib/app/page/blockChecklists.svelte'
+)
 const { blockTableConfig } = await import('@/lib/app/page/blockTables.svelte')
 const { canvasSectionEntry, canvasVirtualSections } = await import(
   './canvasSections.svelte'
@@ -123,7 +116,9 @@ const {
   savePageSection,
 } = await import('@/lib/app/page/pageSections.svelte')
 const { routingState } = await import('@/lib/app/core/routing.svelte')
-const { syncTableData, tableDataState } = await import('@/lib/app/page/tableData.svelte')
+const { syncTableData, tableDataState } = await import(
+  '@/lib/app/page/tableData.svelte'
+)
 
 fake.objects = () =>
   pageSectionsState.pageSections.flatMap((section) =>
@@ -312,7 +307,6 @@ beforeEach(() => {
 })
 
 describe('virtual sections of block objects', () => {
-  // FR-CANVAS-181, FR-CANVAS-182, FR-CANVAS-183
   it('makes a section of each table, checklist, and chosen view object, keyed by its id', () => {
     const s = setup()
     const sections = canvasVirtualSections()
@@ -335,8 +329,6 @@ describe('virtual sections of block objects', () => {
     expect(pageSectionsState.pageSections).toHaveLength(3)
     expect(pageSectionsState.pageAndCanvasSections).toHaveLength(9)
   })
-
-  // DR-0057, FR-CANVAS-181
   it('keeps its sections while no object block changes', () => {
     const s = setup()
     const sections = canvasVirtualSections()
@@ -354,8 +346,6 @@ describe('virtual sections of block objects', () => {
     expect(canvasVirtualSections()).toBe(sections)
     expect(pageSectionsState.pageAndCanvasSections).toBe(walked)
     expect(canvasSectionEntry(s.checklist)).toBe(checklist)
-
-    // Changing the view object's target replaces only its entry.
     const nextTarget = { $ref: newDocumentId(), block: newSectionId() }
     pageDocumentState.snapshot.inside = {
       ...pageDocumentState.snapshot.inside,
@@ -371,8 +361,6 @@ describe('virtual sections of block objects', () => {
     expect(findPageSection(s.view)?.view).toEqual(nextTarget)
     expect(canvasSectionEntry(s.checklist)).toBe(checklist)
   })
-
-  // FR-CANVAS-141, FR-CANVAS-188
   it('reads only block objects of a canvas a view shows', () => {
     const s = setup()
     reactiveSources.inside = {
@@ -382,7 +370,12 @@ describe('virtual sections of block objects', () => {
           reactiveSources.inside[s.otherPage]?.[s.otherCanvas] ?? []
         ).map((child) =>
           child.id === s.viewedCanvasTable
-            ? blockObject(s.viewedCanvasTable, s.otherCanvas, { type: 'table' }, 'rect')
+            ? blockObject(
+                s.viewedCanvasTable,
+                s.otherCanvas,
+                { type: 'table' },
+                'rect',
+              )
             : child,
         ),
       },
@@ -392,8 +385,6 @@ describe('virtual sections of block objects', () => {
     expect(isReadOnlyView(s.viewedCanvasChecklist)).toBe(true)
     expect(isReadOnlyView(s.checklist)).toBe(false)
   })
-
-  // DR-0057
   it('finds a virtual section by its object id and leaves the page blocks alone', () => {
     const s = setup()
     expect(findPageSection(s.table)).toMatchObject({
@@ -404,8 +395,6 @@ describe('virtual sections of block objects', () => {
     expect(pageSectionIndex(s.table)).toBe(-1)
     expect(findPageSection(newDocumentId())).toBeNull()
   })
-
-  // FR-CANVAS-174, FR-CANVAS-183
   it('saves a virtual view section as its object block value, once', async () => {
     const s = setup()
     const view = { $ref: newDocumentId(), block: newSectionId() }
@@ -415,15 +404,11 @@ describe('virtual sections of block objects', () => {
     expect(fake.saved).toEqual([
       { objectId: s.view, value: { type: 'view', view } },
     ])
-
-    // Nothing changed for the table block value: nothing written.
     fake.saved = []
     await expect(
       savePageSection({ id: s.table as never, type: 'table' }),
     ).resolves.toBe(true)
     expect(fake.saved).toEqual([])
-
-    // A refused write is reported as one.
     fake.saved = []
     fake.saveResult = false
     const anotherView = { $ref: newDocumentId(), block: newSectionId() }
@@ -431,8 +416,6 @@ describe('virtual sections of block objects', () => {
       savePageSection({ id: s.view as never, type: 'view', view: anotherView }),
     ).resolves.toBe(false)
   })
-
-  // FR-CANVAS-188
   it('refuses to save an object of a canvas another page view shows', async () => {
     const s = setup()
     await expect(
@@ -453,7 +436,6 @@ describe('virtual sections of block objects', () => {
 })
 
 describe('a table object and a view object', () => {
-  // FR-CANVAS-181, FR-TABLE-100, FR-TABLE-106
   it('opens zero row sockets for a canvas table and reads legacy block.table as empty', () => {
     const s = setup()
     const legacyRow = newDocumentId()
@@ -466,7 +448,11 @@ describe('a table object and a view object', () => {
             child.id === s.table
               ? blockObject(s.table, s.canvas, {
                   type: 'table',
-                  table: { columns: [], rows: [{ $ref: legacyRow }], cells: {} },
+                  table: {
+                    columns: [],
+                    rows: [{ $ref: legacyRow }],
+                    cells: {},
+                  },
                 })
               : child,
         ),
@@ -476,8 +462,6 @@ describe('a table object and a view object', () => {
     expect(fake.sockets.has(legacyRow)).toBe(false)
     expect(blockTableConfig(s.table)).toEqual({ columns: [], rows: [] })
   })
-
-  // FR-CANVAS-183, FR-SECTION-133
   it('shows its source table under the view object id from viewSourceBlocksInside', () => {
     const s = setup()
     expect(tableDataState.viewTableConfigs[s.view]).toEqual({
@@ -494,7 +478,6 @@ describe('a table object and a view object', () => {
 })
 
 describe('a checklist object', () => {
-  // FR-CANVAS-182, FR-CHECK-090
   it('reads no list document an object names', async () => {
     const s = setup()
     expect(blockChecklistItems(s.checklist)).toEqual([])

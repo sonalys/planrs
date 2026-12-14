@@ -1,4 +1,3 @@
-/* FR-SECTION-077: a view of another page's text block or heading. */
 .view-text-content.view-heading > :is(h1, h2, h3) {
   margin: 0;
 }
@@ -56,14 +55,10 @@
   padding-bottom: 0;
 }
 
-/* Virtual text/heading sections share one ProseMirror contenteditable. */
 .flow-run {
   position: relative;
 }
 
-/* Markdown-style heading spacing also applies to the first heading of a run
-   that follows a checklist, table, or view. The generic first-child rule in
-   .rich-text-content otherwise trims that gap to the preceding block margin. */
 .page-block:not(.flow-run)
   + .page-section-dropzone
   + .flow-run
@@ -82,8 +77,6 @@
   padding-bottom: 0;
 }
 
-/* The run's own bottom margin spaces it from the next section; the trailing
-   virtual section must not add a second gap. */
 .rich-text-content > .flow-section:last-child {
   margin-bottom: 0;
 }
@@ -207,8 +200,6 @@
     transform 0.12s ease;
 }
 
-/* Bridge the gap between the trigger and the menu so moving the pointer down
-   does not briefly leave the hover target and close the menu. */
 .heading-level-options::before {
   content: "";
   position: absolute;
@@ -312,16 +303,9 @@
   position: relative;
 }
 
-/* A selection bridge can temporarily make an opaque frame editable. Tiptap's
-   editor CSS only resets `white-space` on `[contenteditable="false"]`, so the
-   editable frame would inherit `break-spaces` and render the whitespace text
-   nodes between widget elements as line boxes. That inflates table and
-   checklist rows as soon as a gesture starts. Widgets are custom UI, not prose,
-   so they keep normal whitespace in both states. */
 .page-section-widget-frame {
   white-space: normal;
-  /* FR-EDITOR-073: prevent browsers from painting a stray text caret on
-     non-editable chrome inside opaque widgets mounted in the flow editor. */
+
   caret-color: transparent;
 }
 
@@ -329,23 +313,15 @@
   outline: none;
 }
 
-/* FR-EDITOR-073: restore native text carets on genuine editable controls
-   nested inside opaque widgets (inputs, textareas, contenteditable editors,
-   and block start/end caret hosts). */
 .page-section-widget-frame :is(input, textarea, [contenteditable="true"]) {
   caret-color: auto;
 }
 
 .page-section-widget-frame .rich-text-section {
-  /* In an editable context the template's whitespace text nodes between the
-     toolbar and the editor would render as line boxes and inflate a checklist
-     row; a flex column drops whitespace-only anonymous items. */
   display: flex;
   flex-direction: column;
 }
 
-/* The menu moves to body when shown. While parked in an opaque widget it
-   must not contribute a fixed-position rect to a cross-section selection. */
 .page-section-widget-frame .rich-text-toolbar {
   display: none;
 }
@@ -391,7 +367,6 @@
   border-radius: 2px;
 }
 
-/* Remote text selections inside plain inputs and rendered content. */
 .heading-field > .remote-text-selections {
   font-weight: 700;
   letter-spacing: -0.2px;
@@ -545,8 +520,6 @@
   opacity: 0.88;
 }
 
-/* Section-level presence for editors that are not ProseMirror documents
-   (headings, table cells, checklists, and views). */
 [data-focus-key].section-remote-focus {
   position: relative;
 }
@@ -659,9 +632,6 @@
   position: relative;
 }
 
-/* FR-EDITOR-045: the alignment choices open above the floating toolbar so they
-   do not obscure the selected text below it, flipping below only near the top
-   edge of the viewport. */
 .floating-menu.rich-text-aligns {
   display: flex;
   gap: 4px;
@@ -848,8 +818,6 @@
   outline: none;
 }
 
-/* A hard break at the end of a block has no following line box, so browsers
-   collapse it. This widget keeps the new line visible before the user types. */
 .rich-text-content .hard-break-fill {
   pointer-events: none;
   user-select: none;
@@ -941,9 +909,6 @@
   background: none;
 }
 
-/* Zero-specificity container wrapper so prose link defaults do not override
-   styled anchor controls inside embedded rich opaque blocks (FR-EMBED-014,
-   FR-MAP-028). */
 :where(.rich-text-content) a {
   color: var(--accent);
   text-decoration: none;
@@ -964,9 +929,7 @@
   text-decoration: none;
   text-underline-offset: 2px;
   cursor: pointer;
-  /* References are part of the surrounding prose: the native selection
-     highlight must cover them and drags must pass through into the next
-     section instead of stopping at the atom. */
+
   -webkit-user-select: text;
   user-select: text;
 }
@@ -1094,7 +1057,7 @@
   white-space: nowrap;
 }
 
-.expression-text .expression-chip[data-missing='true'] {
+.expression-text .expression-chip[data-missing="true"] {
   background: var(--bad-bg);
   color: var(--bad);
 }
@@ -1111,8 +1074,6 @@
   }
 }
 
-/* FR-EDITOR-065: keep [Redacted] as real DOM text (WCAG F87) rather than
-   hiding text with font-size: 0 and rendering CSS ::after generated content. */
 .rich-text-content .document-reference.reference-redacted {
   padding: 0 3px;
   border-radius: var(--radius-xs);
@@ -1128,11 +1089,9 @@
   text-decoration: underline dotted;
 }
 
-/* FR-ACCESS-012: not available offline keeps its label as the element's own
-   text (no generated content), muted rather than the redacted look. */
 .rich-text-content .document-reference.reference-offline {
   background: transparent;
-  /* FR-ACCESS-012: muted, but at least 4.5:1 on the page in both themes. */
+
   color: color-mix(in oklab, var(--muted), var(--text) 20%);
   cursor: help;
 }

@@ -1,22 +1,9 @@
-//! Translating flat changes into Yrs-addressed [`Edit`]s and applying them.
-
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::cost::charge;
 use crate::tree::{Element, Node, Run, Text, merge_runs, width};
 
 use super::{ApplyError, Edit, Flat, Path};
-
-// ---------------------------------------------------------------------------
-// Edits as Yrs addresses nodes.
-
-/// Translates flat changes, in order, into edits addressed as Yrs
-/// addresses nodes, performing each on a copy of the tree so the next is
-/// read against what the earlier ones left. A parent's place and spans are
-/// read once and kept while nothing changes them, and formatting is
-/// performed a text at a time, so the work is linear in the changes and
-/// what they touch. A change that does not fit the tree is an error, never
-/// left out.
 pub(super) fn addressed(old: &[Node], flat: Vec<Flat>) -> Result<Vec<Edit>, ApplyError> {
     let mut tree = old.to_vec();
     let mut locator = Locator::default();
@@ -44,8 +31,6 @@ pub(super) fn addressed(old: &[Node], flat: Vec<Flat>) -> Result<Vec<Edit>, Appl
     }
     Ok(out)
 }
-
-/// The index of the element at flat position `pos` among nodes.
 fn element_index(children: &[Node], pos: usize) -> Option<usize> {
     let mut at = 0;
     for (index, node) in children.iter().enumerate() {
@@ -59,8 +44,6 @@ fn element_index(children: &[Node], pos: usize) -> Option<usize> {
     }
     None
 }
-
-/// The child indexes of the element at a flat path, and its children.
 pub(super) fn locate_flat<'a>(nodes: &'a [Node], flat: &[usize]) -> Option<(Path, &'a [Node])> {
     let mut path = Vec::with_capacity(flat.len());
     let mut current = nodes;
@@ -71,13 +54,9 @@ pub(super) fn locate_flat<'a>(nodes: &'a [Node], flat: &[usize]) -> Option<(Path
     }
     Some((path, current))
 }
-
-/// How many flat positions the children of the element at `path` take.
 pub(super) fn children_width(nodes: &[Node], path: &[usize]) -> usize {
     locate_flat(nodes, path).map_or(0, |(_, children)| width(children))
 }
-
-/// The children of the element at a path of child indexes.
 fn children_at<'a>(nodes: &'a [Node], path: &[usize]) -> Option<&'a [Node]> {
     let mut current = nodes;
     for &index in path {
@@ -85,25 +64,16 @@ fn children_at<'a>(nodes: &'a [Node], path: &[usize]) -> Option<&'a [Node]> {
     }
     Some(current)
 }
-
-/// A parent's child indexes and the flat positions its first children
-/// span (as many as lookups have needed).
 struct Located {
     path: Path,
     spans: Vec<(usize, usize)>,
 }
-
-/// Where flat parents lie and what their children span, read as far as a
-/// change needs and kept while no change touches it. Changes come right to
-/// left, so after a change at a position the spans before it still hold.
 #[derive(Default)]
 struct Locator {
     known: BTreeMap<Path, Located>,
 }
 
 impl Locator {
-    /// The parent at a flat path, its spans read through every child that
-    /// starts at or before `upto`.
     fn ensure(&mut self, tree: &[Node], flat: &[usize], upto: usize) -> Option<&Located> {
         if !self.known.contains_key(flat) {
             let path = match flat.split_last() {
@@ -138,10 +108,6 @@ impl Locator {
         }
         self.known.get(flat)
     }
-
-    /// Forgets what a change at position `at` of a parent may have moved:
-    /// the spans of its children from the one that ends at `at` on, and
-    /// the parents below it at or after `at`.
     fn invalidate(&mut self, flat: &[usize], at: usize) {
         if let Some(located) = self.known.get_mut(flat) {
             let keep = located.spans.partition_point(|(_, stop)| *stop < at);
@@ -159,8 +125,6 @@ impl Locator {
         }
     }
 }
-
-/// The child indexes of the element at a flat path.
 fn element_path(tree: &[Node], locator: &mut Locator, flat: &[usize]) -> Option<Path> {
     let (&pos, parent) = flat.split_last()?;
     let up = locator.ensure(tree, parent, pos)?;
@@ -169,17 +133,12 @@ fn element_path(tree: &[Node], locator: &mut Locator, flat: &[usize]) -> Option<
     path.push(index);
     Some(path)
 }
-
-/// The index of the element at flat position `pos`, by binary search.
 fn element_at(children: &[Node], spans: &[(usize, usize)], pos: usize) -> Option<usize> {
     let from = spans.partition_point(|(start, _)| *start < pos);
     (from..children.len())
         .take_while(|index| spans.get(*index).is_some_and(|(start, _)| *start == pos))
         .find(|index| matches!(children.get(*index), Some(Node::Element(_))))
 }
-
-/// The children of `spans` that overlap `[at, end)`, and those of no width
-/// at its start.
 fn overlapping(spans: &[(usize, usize)], at: usize, end: usize) -> std::ops::Range<usize> {
     let first = spans.partition_point(|(_, stop)| *stop < at);
     let last = spans.partition_point(|(start, _)| *start < end);
@@ -204,7 +163,6 @@ fn translate(tree: &[Node], locator: &mut Locator, change: Flat) -> Result<Vec<E
             let path = &located.path;
             let end = at + len;
             let mut edits = Vec::new();
-            // From the last child back, so earlier indexes hold.
             let mut whole: Option<(usize, usize)> = None;
             for index in overlapping(&located.spans, at, end).rev() {
                 let &(start, stop) = located.spans.get(index).ok_or(missing)?;
@@ -303,11 +261,6 @@ fn insert_runs(edits: &mut Vec<Edit>, text: &Path, at: usize, runs: Vec<Run>) {
         offset += size;
     }
 }
-
-/// The edits that insert nodes at flat position `at` among children, by
-/// the rule of the module: characters join the text that ends there, else
-/// the one that starts there, else make a text; an element inside a text
-/// splits it.
 fn insert_at(
     path: &Path,
     children: &[Node],
@@ -317,8 +270,6 @@ fn insert_at(
 ) -> Vec<Edit> {
     let mut nodes = nodes;
     merge_runs(&mut nodes);
-    // The leading runs, the elements and what lies between them, and the
-    // trailing runs.
     let mut middle: VecDeque<Node> = nodes.into();
     let lead = match middle.front() {
         Some(Node::Text(_)) => match middle.pop_front() {
@@ -336,7 +287,6 @@ fn insert_at(
     };
     let middle: Vec<Node> = middle.into();
     let mut edits = Vec::new();
-    // Strictly inside a text: the last child that starts before `at`.
     let before_at = spans.partition_point(|(start, _)| *start < at);
     if let Some(index) = before_at.checked_sub(1)
         && let Some(&(start, stop)) = spans.get(index)
@@ -378,7 +328,6 @@ fn insert_at(
         });
         return edits;
     }
-    // At a boundary: the first child at or after `at`.
     let index = before_at;
     let before = index
         .checked_sub(1)
@@ -431,8 +380,6 @@ fn insert_at(
     });
     edits
 }
-
-/// The runs of a text in bytes `[from, to)`.
 fn slice_text(text: &Text, from: usize, to: usize) -> Vec<Run> {
     let mut runs = Vec::new();
     let mut offset = 0;
@@ -452,16 +399,9 @@ fn slice_text(text: &Text, from: usize, to: usize) -> Vec<Run> {
     }
     runs
 }
-
-// ---------------------------------------------------------------------------
-// Performing edits.
-
-/// Performs edits on a tree, in order. Runs are cut where an offset falls
-/// inside one; adjacent runs and texts are left for [`crate::normalize`].
 pub fn apply(nodes: &mut Vec<Node>, edits: &[Edit]) -> Result<(), ApplyError> {
     let mut index = 0;
     while let Some(edit) = edits.get(index) {
-        // Formatting of one text, edit after edit, is done in one pass.
         if let Edit::Format { text, .. } = edit {
             let batch = edits
                 .get(index..)
@@ -483,10 +423,6 @@ pub fn apply(nodes: &mut Vec<Node>, edits: &[Edit]) -> Result<(), ApplyError> {
     }
     Ok(())
 }
-
-/// Performs Format edits of one text in one pass: every offset checked
-/// first, so a refused batch changes nothing, the runs cut at every offset
-/// in one sweep, and each edit's runs found by binary search.
 fn format_text(text: &mut Text, formats: &[Edit]) -> Result<(), ApplyError> {
     let mut cuts = Vec::with_capacity(formats.len() * 2);
     for edit in formats {
@@ -498,7 +434,6 @@ fn format_text(text: &mut Text, formats: &[Edit]) -> Result<(), ApplyError> {
     cuts.sort_unstable();
     cuts.dedup();
     charge(text.runs.len() + cuts.len());
-    // Check every cut: within the text, and not inside a character.
     let mut offset = 0;
     let mut next = cuts.iter().peekable();
     for run in &text.runs {
@@ -517,7 +452,6 @@ fn format_text(text: &mut Text, formats: &[Edit]) -> Result<(), ApplyError> {
     if next.peek().is_some_and(|cut| **cut > offset) {
         return Err(ApplyError::OutOfRange);
     }
-    // Cut the runs at every cut.
     let mut runs = Vec::with_capacity(text.runs.len() + cuts.len());
     let mut starts = Vec::with_capacity(runs.capacity());
     let mut offset = 0;
@@ -600,9 +534,6 @@ fn element_mut<'a>(
         Node::Text(_) => Err(ApplyError::NoSuchNode),
     }
 }
-
-/// Whether byte `at` is an offset of a text: at most its length, and not
-/// inside a character.
 fn is_offset(text: &Text, at: usize) -> bool {
     charge(text.runs.len());
     let mut offset = 0;
@@ -614,9 +545,6 @@ fn is_offset(text: &Text, at: usize) -> bool {
     }
     at == offset
 }
-
-/// A text and the end of `[at, at + len)` in it, both offsets checked
-/// before anything is cut, so a refused edit changes nothing.
 fn text_range<'a>(
     nodes: &'a mut Vec<Node>,
     path: &[usize],
@@ -631,9 +559,6 @@ fn text_range<'a>(
         Err(ApplyError::OutOfRange)
     }
 }
-
-/// The index of the first run at byte `at` of a text, cutting the run that
-/// spans it.
 fn split_run(text: &mut Text, at: usize) -> Result<usize, ApplyError> {
     let mut offset = 0;
     let mut index = 0;

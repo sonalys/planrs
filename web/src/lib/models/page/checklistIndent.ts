@@ -1,28 +1,18 @@
-import { MAX_REFERENCE_INDENT, type ReferenceAnnotation } from '@/lib/models/types'
+import {
+  MAX_REFERENCE_INDENT,
+  type ReferenceAnnotation,
+} from '@/lib/models/types'
 
-/**
- * Maximum visual nesting depth for one checklist row. The data model stores a
- * flat annotation array with a per-entry indent, so a cap keeps the page
- * readable and the drag/drop targets predictable.
- */
 export const MAX_CHECKLIST_INDENT = MAX_REFERENCE_INDENT
 
-/**
- * A row of a checklist as the list writers read it. `foreign` marks a block
- * inside a checklist block that is no entry (FR-CHECK-074): it has no indent
- * and takes no part in indenting the rows around it, so an entry after it is
- * indented against the entry before it.
- */
 export interface ChecklistRowAnnotation extends ReferenceAnnotation {
   foreign?: true
 }
 
-/** FR-CHECK-074: whether a row is a block inside the checklist that is no entry. */
 function isForeignChecklistRow(value: ReferenceAnnotation): boolean {
   return (value as ChecklistRowAnnotation).foreign === true
 }
 
-/** The nearest row before `index` that is an entry, if any. */
 function entryBefore(
   list: readonly ReferenceAnnotation[],
   index: number,
@@ -34,7 +24,6 @@ function entryBefore(
   return undefined
 }
 
-/** Read the stored indent, treating missing or invalid values as top level. */
 export function checklistIndent(value: ReferenceAnnotation): number {
   return typeof value.indent === 'number' &&
     Number.isInteger(value.indent) &&
@@ -43,7 +32,6 @@ export function checklistIndent(value: ReferenceAnnotation): number {
     : 0
 }
 
-/** Set or clear the indent without mutating the annotation. */
 export function withChecklistIndent(
   value: ReferenceAnnotation,
   indent: number,
@@ -55,17 +43,11 @@ export function withChecklistIndent(
   return { ...value, indent: Math.min(indent, MAX_CHECKLIST_INDENT) }
 }
 
-/**
- * Clamp every entry to at most one level deeper than the entry before it. A
- * pasted or concurrently edited list can otherwise jump two levels and render
- * a row under a parent that does not exist.
- */
 export function normalizeChecklistIndents(
   list: readonly ReferenceAnnotation[],
 ): ReferenceAnnotation[] {
   let previous = -1
   return list.map((entry) => {
-    // FR-CHECK-074: a row that is no entry is left out.
     if (isForeignChecklistRow(entry)) return entry
     const max = Math.min(previous + 1, MAX_CHECKLIST_INDENT)
     const indent = Math.min(checklistIndent(entry), max)
@@ -74,11 +56,6 @@ export function normalizeChecklistIndents(
   })
 }
 
-/**
- * End index (exclusive) of the entry and every row indented beneath it. A
- * row that is no entry among them goes with them; one after the last of
- * them does not (FR-CHECK-074), and has none beneath it.
- */
 export function checklistSubtreeEnd(
   list: readonly ReferenceAnnotation[],
   index: number,
@@ -97,10 +74,6 @@ export function checklistSubtreeEnd(
   return Math.min(end, list.length)
 }
 
-/**
- * Indent or outdent one entry and its descendants. Returns null when the move
- * is not allowed (first row, already at the maximum, or already top level).
- */
 export function indentChecklistEntries(
   list: readonly ReferenceAnnotation[],
   index: number,
@@ -136,11 +109,6 @@ export function indentChecklistEntries(
   )
 }
 
-/**
- * Move an entry with its indented descendants. The destination indent is
- * clamped to the row before it, and the whole list is normalized so a drop
- * never creates a level that has no parent.
- */
 export function moveChecklistSubtree(
   list: readonly ReferenceAnnotation[],
   sourceIndex: number,
@@ -169,14 +137,15 @@ export function moveChecklistSubtree(
   if (!root) return null
   const rootIndent = checklistIndent(root)
   const delta = rootIndent - allowed
-  const shifted = delta > 0
-    ? next.map((entry, entryIndex) =>
-        entryIndex >= at &&
-        entryIndex < at + subtree.length &&
-        !isForeignChecklistRow(entry)
-          ? withChecklistIndent(entry, checklistIndent(entry) - delta)
-          : entry,
-      )
-    : next
+  const shifted =
+    delta > 0
+      ? next.map((entry, entryIndex) =>
+          entryIndex >= at &&
+          entryIndex < at + subtree.length &&
+          !isForeignChecklistRow(entry)
+            ? withChecklistIndent(entry, checklistIndent(entry) - delta)
+            : entry,
+        )
+      : next
   return normalizeChecklistIndents(shifted)
 }

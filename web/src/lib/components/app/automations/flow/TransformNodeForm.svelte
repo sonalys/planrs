@@ -1,11 +1,3 @@
-<!--
-  @component
-  Data Transform, Stage 3 Column Op, Pure If / Else, & First-Class Plugin Query
-  Inspector form (DR-0077, DR-0073, DR-0087, FR-AUTO-130–138, FR-AUTO-227,
-  FR-AUTO-230, FR-AUTO-236, FR-AUTO-263, FR-AUTO-294):
-  Dispatches to focused per-category subforms with fixed card types (create a
-  new block from the toolbar to switch transform kinds).
--->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
   import type { ExpressionValues } from '@/lib/models/automations/expressionValues'

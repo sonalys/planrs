@@ -1,14 +1,3 @@
-# Regression: list_objects with a userset subject on a self-referential userset
-# relation. group:inner#member is a member of inner (self-candidate) and of every
-# group that nests inner#member, transitively. The self-ref strategy added the
-# self-candidate after its recursive expansion and had no userset-subject match,
-# so it returned inner but never outer or top, while check allowed both.
-#
-# top <- outer#member, outer <- inner#member. owner implies member, so
-# inner#owner reaches the same groups. member_x adds an exclusion.
-#
-# Test names are prefixed with "authz/" by the loader.
-
 tests:
   - name: selfref_userset_subject_listobjects
     stages:
@@ -51,16 +40,28 @@ tests:
             object: group:other
         checkAssertions:
           - name: inner_member_in_outer
-            tuple: { user: group:inner#member, relation: member, object: group:outer }
+            tuple:
+              {
+                user: group:inner#member,
+                relation: member,
+                object: group:outer,
+              }
             expectation: true
           - name: inner_member_in_top
-            tuple: { user: group:inner#member, relation: member, object: group:top }
+            tuple:
+              { user: group:inner#member, relation: member, object: group:top }
             expectation: true
           - name: inner_member_not_in_other
-            tuple: { user: group:inner#member, relation: member, object: group:other }
+            tuple:
+              {
+                user: group:inner#member,
+                relation: member,
+                object: group:other,
+              }
             expectation: false
           - name: inner_owner_in_top
-            tuple: { user: group:inner#owner, relation: member, object: group:top }
+            tuple:
+              { user: group:inner#owner, relation: member, object: group:top }
             expectation: true
           - name: alice_member_x_top_banned
             tuple: { user: user:alice, relation: member_x, object: group:top }
@@ -74,21 +75,13 @@ tests:
             expectation: [group:top]
           - request: { user: group:inner#owner, type: group, relation: member }
             expectation: [group:inner, group:outer, group:top]
-          - request: { user: group:inner#member_x, type: group, relation: member_x }
+          - request:
+              { user: group:inner#member_x, type: group, relation: member_x }
             expectation: [group:inner, group:outer, group:top]
           - request: { user: user:alice, type: group, relation: member }
             expectation: [group:inner, group:outer, group:top]
           - request: { user: user:alice, type: group, relation: member_x }
             expectation: [group:inner, group:outer]
-
-  # Regression: list_objects with a userset subject on a recursive TTU relation.
-  # group:g#member is granted viewer on root, so it views root and every
-  # descendant; folder:root#viewer views root (self-candidate) and descendants.
-  # The recursive strategy's base case only matched plain subjects and added the
-  # self-candidate after the recursive walk, so it returned nothing for g#member
-  # and only root for root#viewer, while check allowed every folder. doc.reader
-  # composes folder.viewer and inherited the gap. folder_viewer does not satisfy
-  # the TTU target, so a #folder_viewer self-candidate must not propagate.
   - name: ttu_userset_subject_listobjects
     stages:
       - model: |
@@ -130,23 +123,36 @@ tests:
             object: group:g
         checkAssertions:
           - name: g_member_viewer_grandchild
-            tuple: { user: group:g#member, relation: viewer, object: folder:grandchild }
+            tuple:
+              {
+                user: group:g#member,
+                relation: viewer,
+                object: folder:grandchild,
+              }
             expectation: true
           - name: root_viewer_viewer_child
-            tuple: { user: folder:root#viewer, relation: viewer, object: folder:child }
+            tuple:
+              {
+                user: folder:root#viewer,
+                relation: viewer,
+                object: folder:child,
+              }
             expectation: true
           - name: g_member_reader_d1
             tuple: { user: group:g#member, relation: reader, object: doc:d1 }
             expectation: true
           - name: root_viewer_reader_d1
-            tuple: { user: folder:root#viewer, relation: reader, object: doc:d1 }
+            tuple:
+              { user: folder:root#viewer, relation: reader, object: doc:d1 }
             expectation: true
         listObjectsAssertions:
           - request: { user: group:g#member, type: folder, relation: viewer }
             expectation: [folder:root, folder:child, folder:grandchild]
-          - request: { user: folder:root#viewer, type: folder, relation: viewer }
+          - request:
+              { user: folder:root#viewer, type: folder, relation: viewer }
             expectation: [folder:root, folder:child, folder:grandchild]
-          - request: { user: folder:child#viewer, type: folder, relation: viewer }
+          - request:
+              { user: folder:child#viewer, type: folder, relation: viewer }
             expectation: [folder:child, folder:grandchild]
           - request: { user: group:g#member, type: doc, relation: reader }
             expectation: [doc:d1]
@@ -154,7 +160,13 @@ tests:
             expectation: [doc:d1]
           - request: { user: user:alice, type: folder, relation: viewer }
             expectation: [folder:root, folder:child, folder:grandchild]
-          - request: { user: folder:root#viewer, type: folder, relation: can_view }
+          - request:
+              { user: folder:root#viewer, type: folder, relation: can_view }
             expectation: [folder:root, folder:child, folder:grandchild]
-          - request: { user: folder:root#folder_viewer, type: folder, relation: can_view }
+          - request:
+              {
+                user: folder:root#folder_viewer,
+                type: folder,
+                relation: can_view,
+              }
             expectation: [folder:root]

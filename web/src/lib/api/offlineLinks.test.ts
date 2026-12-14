@@ -8,14 +8,6 @@ import {
 import { linkedDocumentIds } from './offlineLinks'
 import type { Snapshot } from '@/lib/models/types'
 
-/*
- * Requirements: linked documents stay in the offline cache even when they are
- * not in the sidebar rotation. The app follows reference targets, inline
- * rich-text links, view sources, checklist entries, and table rows/cells,
- * downloads their state while online, and keeps them in the persisted access
- * snapshot.
- */
-
 const INLINE = documentId('0190a000-0000-7000-8000-000000000301')
 const SECTIONS = documentId('0190a000-0000-7000-8000-000000000302')
 const CHECKLIST = documentId('0190a000-0000-7000-8000-000000000303')
@@ -68,14 +60,7 @@ describe('linkedDocumentIds', () => {
     }
 
     expect(new Set(linkedDocumentIds(snapshot))).toEqual(
-      new Set([
-        INLINE,
-        SECTIONS,
-        CHECKLIST,
-        VIEW,
-        CELL,
-        PROPERTY,
-      ]),
+      new Set([INLINE, SECTIONS, CHECKLIST, VIEW, CELL, PROPERTY]),
     )
   })
 
@@ -98,8 +83,6 @@ describe('linkedDocumentIds', () => {
       ),
     ).toEqual([INLINE])
   })
-
-  // FR-CHECK-090, FR-TABLE-106, FR-CANVAS-234, FR-CANVAS-235, FR-MAP-003
   it('skips unread legacy canvas, table, checklist, and map payloads while keeping active links and views', () => {
     const legacyCanvasObj = documentId('0190a000-0000-7000-8000-000000000311')
     const legacyRow = documentId('0190a000-0000-7000-8000-000000000312')
@@ -118,17 +101,29 @@ describe('linkedDocumentIds', () => {
           id: canvasId,
           type: 'canvas',
           canvas: { objects: [{ $ref: legacyCanvasObj }] },
-        } as unknown as Snapshot['blocks'] extends readonly (infer B)[] | undefined ? B : never,
+        } as unknown as Snapshot['blocks'] extends
+          | readonly (infer B)[]
+          | undefined
+          ? B
+          : never,
         {
           id: newSectionId(),
           type: 'table',
           table: { columns: [], rows: [{ $ref: legacyRow }] },
-        } as unknown as Snapshot['blocks'] extends readonly (infer B)[] | undefined ? B : never,
+        } as unknown as Snapshot['blocks'] extends
+          | readonly (infer B)[]
+          | undefined
+          ? B
+          : never,
         {
           id: mapId,
           type: 'map',
           map: { ref: { $ref: legacyMapRef, property: 'location' } },
-        } as unknown as Snapshot['blocks'] extends readonly (infer B)[] | undefined ? B : never,
+        } as unknown as Snapshot['blocks'] extends
+          | readonly (infer B)[]
+          | undefined
+          ? B
+          : never,
       ],
       inside: {
         [canvasId]: [
@@ -151,7 +146,10 @@ describe('linkedDocumentIds', () => {
             type: 'canvas_object',
             parent: canvasId,
             shape: 'block',
-            block: { type: 'view', view: { $ref: VIEW, block: newSectionId() } },
+            block: {
+              type: 'view',
+              view: { $ref: VIEW, block: newSectionId() },
+            },
           },
         ],
         [mapId]: [

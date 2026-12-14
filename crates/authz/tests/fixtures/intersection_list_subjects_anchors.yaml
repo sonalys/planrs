@@ -1,12 +1,4 @@
-# Listing the subjects of an intersection enumerates candidates from one part
-# of each AND group (an anchor) and checks each candidate. A group's anchor can
-# be a relation on the object, the relation's own direct tuples ([user] and
-# ...), or a parent relation (x from y), whose subjects come from the parent
-# type's list function for each linked object. These cases cover each anchor
-# kind, groups with only a parent relation, and the parts that cannot anchor
-# (direct grants through usersets or wildcards, parents that can return '*').
 tests:
-  # [user] and member from owner: the direct tuples anchor the group.
   - name: intersection_subjects_direct_and_parent_member
     stages:
       - model: |
@@ -44,9 +36,6 @@ tests:
                 - user
             expectation:
               - user:alice
-
-  # (viewer and member) or viewer from parent or cable_admin: the second
-  # group is a parent relation alone, so it can only anchor itself.
   - name: intersection_subjects_parent_only_group
     stages:
       - model: |
@@ -102,8 +91,6 @@ tests:
               - user:mia
               - user:paula
               - user:ada
-
-  # A parent relation reached through two linking types.
   - name: intersection_subjects_parent_anchor_two_linking_types
     stages:
       - model: |
@@ -156,9 +143,6 @@ tests:
             expectation:
               - user:olga
               - user:tom
-
-  # [user, group#member] and member from owner: the direct tuples can't anchor
-  # (a group grant lists no users), so the parent relation does.
   - name: intersection_subjects_direct_userset_not_anchor
     stages:
       - model: |
@@ -206,9 +190,6 @@ tests:
             expectation:
               - user:gus
               - user:dee
-
-  # [user:*] and member from owner: a wildcard grant can't anchor, and the
-  # parent relation anchors instead.
   - name: intersection_subjects_direct_wildcard_not_anchor
     stages:
       - model: |
@@ -244,9 +225,6 @@ tests:
             expectation:
               - user:wes
               - user:wyn
-
-  # viewer from parent and [user]: the parent relation can return '*', so it
-  # can't anchor, and the direct tuples do.
   - name: intersection_subjects_wildcard_parent_not_anchor
     stages:
       - model: |
@@ -278,10 +256,6 @@ tests:
                 - user
             expectation:
               - user:rae
-
-  # folder.viewer has no direct wildcard but reaches one through public from
-  # org, so its list returns '*': it can't anchor, and the per-part blocks
-  # supply alice.
   - name: intersection_subjects_parent_reaches_wildcard
     stages:
       - model: |
@@ -325,9 +299,6 @@ tests:
                 - user
             expectation:
               - user:alice
-
-  # A direct userset grant outside the AND group: only the userset expansion
-  # lists alice.
   - name: intersection_subjects_userset_grant_outside_groups
     stages:
       - model: |

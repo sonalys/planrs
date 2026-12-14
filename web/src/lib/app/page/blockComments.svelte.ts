@@ -40,16 +40,6 @@ import {
 import { pushPageHistory } from './pageHistory'
 import { removeRichTextReferences } from './references.svelte'
 
-/*
- * DR-0099: a `comments` block stores section metadata (`title?`) under record
- * key `comments` in `map:blocks` and each comment as a child `comment` block
- * (`parent` = comments block id) whose fields (`author`, `body`, `createdAt`,
- * `editedAt?`, `resolved?`, `replyTo?`, `mentions?`, `like:<userId>`,
- * `react:<emoji>:<userId>`) live in `map:fields`, so concurrent posts,
- * replies, likes, reactions, and edits merge without loss online and offline
- * (`FR-COMMENT-004`, `FR-COMMENT-016`–`FR-COMMENT-019`).
- */
-
 const COMMENTS_BLOCK_TYPE = 'comments'
 
 class BlockCommentsState {
@@ -66,10 +56,6 @@ class BlockCommentsState {
 
 const blockCommentsState = new BlockCommentsState()
 
-/**
- * Reactive list of normalized, chronologically ordered comments inside
- * `sectionId` (`FR-COMMENT-004`, `FR-COMMENT-005`).
- */
 export function blockComments(sectionId: string): CommentEntryState[] {
   return blockCommentsState.bySection[sectionId] ?? []
 }
@@ -103,9 +89,6 @@ function addCommentBlocks(
   if (entries.length === 0) return
   const container = readBlock(document, sectionId)
   if (!container || container.type !== COMMENTS_BLOCK_TYPE) return
-  // Pass all fields directly inside `addBlocks` so `all_fields_in_map` routes
-  // them to `map:fields` in one atomic CRDT update and rejects oversized
-  // payloads without committing an orphan block (DR-0099, FR-COMMENT-004).
   made(
     document.addBlocks(
       JSON.stringify(
@@ -142,18 +125,11 @@ function resolveTopLevelReplyTarget(
   return rootId
 }
 
-function mentionsFieldValue(
-  body: string,
-): Array<{ $user: UserId }> | null {
+function mentionsFieldValue(body: string): Array<{ $user: UserId }> | null {
   const ids = extractCommentMentionIds(body)
   return ids.length > 0 ? ids.map((id) => ({ $user: id })) : null
 }
 
-/**
- * Updates the section metadata (`title?`) on a `comments` block
- * (`FR-COMMENT-002`, `FR-COMMENT-013`). Resolves to `true` when a CRDT update
- * was sent.
- */
 export async function updateCommentsConfig(
   sectionId: SectionId,
   next: CommentsBlockConfig,
@@ -193,12 +169,6 @@ export async function updateCommentsConfig(
   return write.sent
 }
 
-/**
- * Appends a new child `comment` block (or 1-level reply when `replyTo` is
- * given) inside `sectionId` authored by the signed-in member, indexing any
- * `@` mentions in `map:fields` (`FR-COMMENT-004`, `FR-COMMENT-008`,
- * `FR-COMMENT-013`, `FR-COMMENT-015`–`FR-COMMENT-017`).
- */
 export async function addComment(
   sectionId: SectionId,
   body: string,
@@ -272,11 +242,6 @@ export async function addComment(
   return write.sent ? commentId : null
 }
 
-/**
- * Updates `body`, `editedAt`, and `mentions` on an existing child `comment`
- * block (`FR-COMMENT-004`, `FR-COMMENT-010`, `FR-COMMENT-013`,
- * `FR-COMMENT-015`, `FR-COMMENT-017`).
- */
 export async function editComment(
   sectionId: SectionId,
   commentId: SectionId,
@@ -307,7 +272,9 @@ export async function editComment(
     previousEditedAt =
       typeof existing.editedAt === 'string' ? existing.editedAt : null
     previousMentions =
-      existing.mentions !== undefined ? structuredClone(existing.mentions) : null
+      existing.mentions !== undefined
+        ? structuredClone(existing.mentions)
+        : null
     made(
       setBlockFields(document, commentId, {
         body: trimmed,
@@ -350,10 +317,6 @@ export async function editComment(
   return write.sent
 }
 
-/**
- * Toggles the `resolved` field on an existing child `comment` block
- * (`FR-COMMENT-004`, `FR-COMMENT-011`, `FR-COMMENT-013`).
- */
 export async function toggleCommentResolved(
   sectionId: SectionId,
   commentId: SectionId,
@@ -408,12 +371,6 @@ export async function toggleCommentResolved(
   return write.sent
 }
 
-/**
- * Toggles the signed-in member's like (`like:<userId>`) or dislike
- * (`dislike:<userId>`) on a comment or reply atomically in `map:fields`
- * (`FR-COMMENT-018`, `FR-COMMENT-013`). Turning one on atomically clears the
- * opposite vote for the same user in the same `setBlockFields` call.
- */
 async function toggleCommentVote(
   sectionId: SectionId,
   commentId: SectionId,
@@ -486,10 +443,6 @@ async function toggleCommentVote(
   return write.sent
 }
 
-/**
- * Toggles the signed-in member's thumbs-up like (`like:<userId>`) on a comment
- * or reply, clearing any active dislike atomically (`FR-COMMENT-018`).
- */
 export async function toggleCommentLike(
   sectionId: SectionId,
   commentId: SectionId,
@@ -497,10 +450,6 @@ export async function toggleCommentLike(
   return toggleCommentVote(sectionId, commentId, 'like')
 }
 
-/**
- * Toggles the signed-in member's thumbs-down dislike (`dislike:<userId>`) on a
- * comment or reply, clearing any active like atomically (`FR-COMMENT-018`).
- */
 export async function toggleCommentDislike(
   sectionId: SectionId,
   commentId: SectionId,
@@ -508,11 +457,6 @@ export async function toggleCommentDislike(
   return toggleCommentVote(sectionId, commentId, 'dislike')
 }
 
-/**
- * Toggles the signed-in member's emoji reaction (`react:<emoji>:<userId>`) on
- * a comment or reply atomically in `map:fields` (`FR-COMMENT-019`,
- * `FR-COMMENT-013`), enforcing `MAX_COMMENT_REACTIONS_PER_COMMENT`.
- */
 export async function toggleCommentReaction(
   sectionId: SectionId,
   commentId: SectionId,
@@ -586,12 +530,6 @@ export async function toggleCommentReaction(
   return write.sent
 }
 
-/**
- * Removes a child `comment` block (and any child replies when deleting a
- * top-level comment) and all of their fields atomically from the page CRDT
- * with full undo/redo (`FR-COMMENT-004`, `FR-COMMENT-012`, `FR-COMMENT-013`,
- * `FR-COMMENT-016`).
- */
 export async function deleteComment(
   sectionId: SectionId,
   commentId: SectionId,

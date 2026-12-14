@@ -1,7 +1,6 @@
 import type { IconDefinition } from './types'
 
 export const canvasIcons = {
-  // FR-CANVAS-196: an image fitted whole inside its box, and one filling it.
   'image-fit': {
     viewBox: '0 0 20 20',
     width: 16,
@@ -24,7 +23,6 @@ export const canvasIcons = {
       { type: 'circle', cx: 13, cy: 6.5, r: 1.5 },
     ],
   },
-  // Canvas tools (FR-CANVAS-020), on a 20 unit grid.
   hand: {
     viewBox: '0 0 20 20',
     width: 18,
@@ -72,7 +70,6 @@ export const canvasIcons = {
     strokeWidth: 1.5,
     shapes: [{ type: 'path', d: 'M4 16L16 4m-6 0h6v6' }],
   },
-  // FR-CANVAS-228: straight, curved, and elbow arrow bend icons.
   'arrow-straight': {
     viewBox: '0 0 20 20',
     width: 18,
@@ -85,7 +82,12 @@ export const canvasIcons = {
     width: 18,
     height: 18,
     strokeWidth: 1.5,
-    shapes: [{ type: 'path', d: 'M3.5 15.5C3.5 9.5 9.5 4.5 16 4.5m-4.5-2L16 4.5l-2 4.5' }],
+    shapes: [
+      {
+        type: 'path',
+        d: 'M3.5 15.5C3.5 9.5 9.5 4.5 16 4.5m-4.5-2L16 4.5l-2 4.5',
+      },
+    ],
   },
   'arrow-elbow': {
     viewBox: '0 0 20 20',
@@ -101,8 +103,6 @@ export const canvasIcons = {
     strokeWidth: 1.5,
     shapes: [{ type: 'path', d: 'M4.5 6V4.5h11V6M10 4.5v11m-2 0h4' }],
   },
-  // Canvas border and corner choices (FR-CANVAS-160): each draws what the
-  // choice does, on a 20 unit grid. Dashes are bars, dots are round.
   'border-none': {
     viewBox: '0 0 20 20',
     width: 18,
@@ -172,7 +172,6 @@ export const canvasIcons = {
     strokeWidth: 1.6,
     shapes: [{ type: 'path', d: 'M8 3v5H3m14 0h-5V3M3 12h5v5m4 0v-5h5' }],
   },
-  // Shared fit-to-view icon matching FlowIcon (`fit`) for map and flow controls.
   fit: {
     viewBox: '0 0 16 16',
     width: 15,
@@ -196,7 +195,6 @@ export const canvasIcons = {
     stroke: 'none',
     shapes: [{ type: 'path', d: 'M2 1l11 6.5-5 1.2L6 14z' }],
   },
-  // Canvas block objects (FR-CANVAS-173), on a 24 unit grid.
   insert: {
     viewBox: '0 0 24 24',
     width: 16,

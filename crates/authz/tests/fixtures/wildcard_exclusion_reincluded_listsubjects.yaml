@@ -1,13 +1,3 @@
-# A wildcard grant minus a nested exclusion (`everyone but not (member but not
-# banned)`): the subtract names its base users and re-includes the ones its own
-# exclusion removes. OpenFGA lists those users beside user:*, so a caller can
-# tell alice (re-included) from bob (subtracted). The upstream cases
-# base_pure_wildcard_exclusion_includes_user and
-# nested_exclusion_base_wildcard_granted_by_other_parent (OpenFGA 1.23.0) pin
-# the same behaviour.
-#
-# One case per list_subjects strategy, then the shapes where OpenFGA lists
-# user:* alone. Every expectation was validated with MELANGE_OPENFGA_ORACLE=1.
 tests:
   - name: wildcard_exclusion_reincluded_direct
     stages:
@@ -295,8 +285,6 @@ tests:
             expectation:
               - user:*
               - user:alice
-
-  # A relation that implies the exclusion lists the same users.
   - name: wildcard_exclusion_reincluded_implied
     stages:
       - model: |
@@ -332,9 +320,6 @@ tests:
             expectation:
               - user:*
               - user:alice
-
-  # Not re-included: carol is only named by the nested subtract, dave by an
-  # unrelated relation, and the intersection in the last subtract negates no one.
   - name: wildcard_exclusion_reincluded_only_named_base
     stages:
       - model: |
@@ -377,9 +362,6 @@ tests:
                 - user
             expectation:
               - user:*
-
-  # A union in the subtract drops the users its operands report as removed:
-  # zed is a banned member and not an admin, but is not listed.
   - name: wildcard_exclusion_reincluded_not_through_union
     stages:
       - model: |
@@ -431,8 +413,6 @@ tests:
                 - user
             expectation:
               - user:*
-
-  # Without a wildcard tuple a re-included user has no grant: only erin is listed.
   - name: wildcard_exclusion_reincluded_needs_wildcard
     stages:
       - model: |

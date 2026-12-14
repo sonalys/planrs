@@ -34,18 +34,6 @@ import {
 } from '@/lib/navigation/pageSectionFocus'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 
-/*
- * Requirements (FR-SECTION-134–FR-SECTION-142, FR-CHECK-101, FR-CHECK-102,
- * DR-0085): an arrow key and its opposite bring the caret back where it was,
- * wherever it was: in text, in a block's field, before or after a block, or in
- * the page title and properties table. Moving between editors places the caret
- * directly at its destination without transiently visiting position 0.
- *
- * The block kinds come from `BlockType`: `FIXTURES` must name a fixture for
- * each (`satisfies Record<BlockType, …>`), and a view is built for every kind
- * of block it can show, so a new block kind is covered as soon as it compiles.
- */
-
 const SOURCE = documentId('0190a000-0000-7000-8000-00000000e000')
 
 let blockCounter = 0
@@ -56,11 +44,10 @@ function nextBlockId(): SectionId {
 }
 
 interface Fixture {
-  /** Shown in the test name. */
   name: string
-  /** A new block of this kind, with an id of its own. */
+
   create: () => PageSectionEntry
-  /** For a view: the block it shows. */
+
   shows?: PageSectionEntry
 }
 
@@ -88,7 +75,6 @@ function tableConfig(): TableSectionConfig {
   }
 }
 
-/** The blocks of each kind; a view gets one per kind of block it shows. */
 const BLOCKS = {
   [BlockType.Text]: () => ({
     id: nextBlockId(),
@@ -171,7 +157,6 @@ const BLOCKS = {
   }),
 } satisfies Record<BlockType, () => PageSectionEntry>
 
-/** A view of a block of `kind` on another page. */
 function viewOf(kind: BlockType): Fixture {
   const shows = BLOCKS[kind]()
   return {
@@ -225,7 +210,6 @@ const OPPOSITE = {
 type ArrowKey = keyof typeof OPPOSITE
 const ARROWS = Object.keys(OPPOSITE) as ArrowKey[]
 
-/** Where the caret is: the focused element and the caret inside it. */
 interface Spot {
   element: Element | null
   node: Node | null
@@ -239,7 +223,6 @@ function where(): Spot {
   if (!element || !node || !element.contains(node)) {
     return { element, node: null, offset: null }
   }
-  // The same position, whether it names an element or the text inside it.
   const leaf = leafPoint(node, selection?.focusOffset ?? 0)
   return { element, node: leaf.node, offset: leaf.offset }
 }
@@ -265,18 +248,14 @@ function sameSpot(a: Spot, b: Spot): boolean {
   return a.element === b.element && a.node === b.node && a.offset === b.offset
 }
 
-/** Let the editors take the selection change the last step made. */
 function settle(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()))
 }
 
-/** A table cell that takes focus and leaves its table as the app's does. */
 function tableCell(sections: () => PageSectionEntry[]) {
   return createRawSnippet(() => ({
     render: () => '<div class="table-cell" tabindex="0">cell</div>',
     setup: (cell: Element) => {
-      // FR-TABLE-027: Up and Down leave the table from its only row; Left and
-      // Right stay in its only column.
       cell.addEventListener('keydown', (event) => {
         const key = (event as KeyboardEvent).key
         if (key !== 'ArrowUp' && key !== 'ArrowDown') return
@@ -326,7 +305,6 @@ function isFlowBlock(block: PageSectionEntry): boolean {
   return block.type === 'text' || block.type === 'heading'
 }
 
-/** How many fields a block of each kind renders here, once it is ready. */
 function fieldsOf(block: PageSectionEntry, shown?: PageSectionEntry): number {
   switch (block.type) {
     case 'checklist':
@@ -336,17 +314,12 @@ function fieldsOf(block: PageSectionEntry, shown?: PageSectionEntry): number {
     case 'image':
       return 1
     case 'view':
-      // A view of text holds its text as one field (FR-SECTION-139).
       return shown ? (isFlowBlock(shown) ? 1 : fieldsOf(shown)) : 0
     default:
       return 0
   }
 }
 
-/**
- * Whether a block has rendered what the caret moves through: the text of a
- * text block, or every field of another block (label editors load lazily).
- */
 function isReady(block: PageSectionEntry, shown?: PageSectionEntry): boolean {
   const wrapper = document.querySelector(`[data-page-section="${block.id}"]`)
   if (!wrapper) return false
@@ -396,7 +369,6 @@ async function renderPair(from: Fixture, to: Fixture) {
     checklistItems: entries,
     checklistSupported: true,
     realCanvas: true,
-    // Keep map, embed, and file blocks offline so browser tests make zero external requests.
     networkOnline: false,
     resolveView,
     ...tables,
@@ -417,7 +389,6 @@ async function renderPair(from: Fixture, to: Fixture) {
   return { blocks, container }
 }
 
-/** Put the caret at the start or end of a text block of the page text. */
 function placeInText(block: PageSectionEntry, atEnd: boolean): boolean {
   const flow = document
     .querySelector(`[data-page-section="${block.id}"]`)
@@ -432,14 +403,16 @@ function placeInText(block: PageSectionEntry, atEnd: boolean): boolean {
   return true
 }
 
-/** Put the caret at character `offset` inside flow text/heading block `id`. */
 function placeInTextAt(id: string, offset: number): void {
   const host = document.querySelector<HTMLElement>(
     `[data-flow-editor] [data-page-section="${id}"] :is(p, h1, h2, h3)`,
   )
   const textNode = host?.firstChild
   if (!host || !textNode) throw new Error(`text node missing for ${id}`)
-  const clamped = Math.max(0, Math.min(offset, textNode.textContent?.length ?? 0))
+  const clamped = Math.max(
+    0,
+    Math.min(offset, textNode.textContent?.length ?? 0),
+  )
   const detail = { node: textNode, offset: clamped, placed: false }
   host.dispatchEvent(
     new CustomEvent('planrs-place-caret', { detail, bubbles: true }),
@@ -447,12 +420,14 @@ function placeInTextAt(id: string, offset: number): void {
   if (!detail.placed) throw new Error(`failed to place caret in ${id}`)
 }
 
-/** Put the caret at character `offset` inside a rich-text element. */
 function placeInElementAt(element: HTMLElement, offset: number): void {
   const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
   const textNode = walker.nextNode()
   if (!textNode) throw new Error('element text node missing')
-  const clamped = Math.max(0, Math.min(offset, textNode.textContent?.length ?? 0))
+  const clamped = Math.max(
+    0,
+    Math.min(offset, textNode.textContent?.length ?? 0),
+  )
   const detail = { node: textNode, offset: clamped, placed: false }
   element.dispatchEvent(
     new CustomEvent('planrs-place-caret', { detail, bubbles: true }),
@@ -464,7 +439,6 @@ function placeInElementAt(element: HTMLElement, offset: number): void {
   }
 }
 
-/** Put the caret on a position; false when the page has no such position. */
 type Placer = () => boolean
 
 function focusIfThere(selector: string): boolean {
@@ -513,7 +487,6 @@ function boundaryPlaces(
   return places
 }
 
-/** The label editor of entry `index` in the checklist block `id`. */
 function label(id: string, index: number): HTMLElement {
   const found = document.querySelectorAll<HTMLElement>(
     `[data-page-section="${id}"] .check-row .rich-text-content`,
@@ -530,7 +503,6 @@ function caretBeside(side: 'start' | 'end', id: string): HTMLElement {
   return found
 }
 
-/** The caret's text offset in `element`, or null when it is not there. */
 function offsetIn(element: HTMLElement): number | null {
   const selection = window.getSelection()
   if (
@@ -548,7 +520,6 @@ function offsetIn(element: HTMLElement): number | null {
   return range.toString().length
 }
 
-/** The caret's text offset in the page text block `id`, or null. */
 function offsetInText(id: string): number | null {
   const paragraph = document.querySelector<HTMLElement>(
     `[data-flow-editor] [data-page-section="${id}"] :is(p, h1, h2, h3)`,
@@ -622,8 +593,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
     await settle()
     return container
   }
-
-  // FR-CHECK-101
   it('moves Left from the start of an entry to the end of the one above, and back', async () => {
     const checklist = BLOCKS[BlockType.Checklist]()
     await renderPage([BLOCKS[BlockType.Text](), checklist])
@@ -636,8 +605,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
     await press('ArrowRight')
     expect(offsetIn(label(checklist.id, 1))).toBe(0)
   })
-
-  // FR-CHECK-101, FR-SECTION-135, FR-SECTION-136
   it('moves Right from the last entry after the checklist, then to the start of the heading below', async () => {
     const checklist = BLOCKS[BlockType.Checklist]()
     const heading = BLOCKS[BlockType.Heading]()
@@ -650,17 +617,11 @@ describe('single arrow steps between checklist entries and their neighbors', () 
 
     await press('ArrowRight')
     expect(offsetInText(heading.id)).toBe(0)
-
-    // Back the same way: before the heading's first character is after the
-    // checklist (FR-SECTION-026), and Left from there is the end of the last
-    // entry.
     await press('ArrowLeft')
     expect(document.activeElement).toBe(caretBeside('end', checklist.id))
     await press('ArrowLeft')
     expect(offsetIn(label(checklist.id, 1))).toBe('second entry'.length)
   })
-
-  // FR-CHECK-101, FR-SECTION-092
   it('moves Left from the first entry before the checklist, then to the end of the text above', async () => {
     const text = BLOCKS[BlockType.Text]()
     const checklist = BLOCKS[BlockType.Checklist]()
@@ -673,15 +634,11 @@ describe('single arrow steps between checklist entries and their neighbors', () 
 
     await press('ArrowLeft')
     expect(offsetInText(text.id)).toBe('plain text words'.length)
-
-    // FR-SECTION-093, FR-SECTION-092: and Right walks back into the entry.
     await press('ArrowRight')
     expect(document.activeElement).toBe(caretBeside('start', checklist.id))
     await press('ArrowRight')
     expect(offsetIn(label(checklist.id, 0))).toBe(0)
   })
-
-  // FR-SECTION-136, FR-SECTION-137
   it('moves Right from after a block to before the opaque block below, and Left across a fieldless block', async () => {
     const first = BLOCKS[BlockType.Checklist]()
     const second = BLOCKS[BlockType.Link]()
@@ -697,8 +654,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
     await press('ArrowLeft')
     expect(document.activeElement).toBe(caretBeside('start', second.id))
   })
-
-  // FR-CHECK-102, FR-SECTION-139, FR-SECTION-140
   it('moves a read-only caret through a checklist view as through a checklist', async () => {
     const above = BLOCKS[BlockType.Text]()
     const shown = BLOCKS[BlockType.Checklist]()
@@ -711,24 +666,18 @@ describe('single arrow steps between checklist entries and their neighbors', () 
     await renderPage([above, view, below], new Map([[shown.id, shown]]))
     placeInText(above, true)
     await settle()
-
-    // Up and Down walk the entries and leave the view at its end.
     await press('ArrowDown')
     expect(offsetIn(label(view.id, 0))).not.toBeNull()
     await press('ArrowDown')
     expect(offsetIn(label(view.id, 1))).not.toBeNull()
     await press('ArrowDown')
     expect(offsetInText(below.id)).not.toBeNull()
-
-    // Left and Right move character by character, and from one entry's
-    // start to the end of the entry above, as in an editable entry.
     focusSectionTarget(label(view.id, 1), 1)
     await press('ArrowRight')
     expect(offsetIn(label(view.id, 1))).toBe(1)
     focusSectionTarget(label(view.id, 1), 1)
     await press('ArrowLeft')
     expect(offsetIn(label(view.id, 0))).toBe('first entry'.length)
-    // And the caret is drawn there, though the browser draws none.
     await settle()
     expect(label(view.id, 0).hasAttribute('data-read-only-caret')).toBe(true)
 
@@ -736,8 +685,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
     await press('ArrowLeft')
     expect(document.activeElement).toBe(caretBeside('start', view.id))
   })
-
-  // FR-SECTION-138, FR-SECTION-139
   it('moves the caret into, through, and out of a view of text as through text', async () => {
     const above = BLOCKS[BlockType.Text]()
     const shown = BLOCKS[BlockType.Text]()
@@ -750,9 +697,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
     await renderPage([above, view, below], new Map([[shown.id, shown]]))
     const viewed = blockFields(view.id)[0]
     if (!viewed) throw new Error('viewed text missing')
-
-    // No caret before or after it: Right from the end of the text above is
-    // its first character.
     expect(document.querySelector(`[data-block-start="${view.id}"]`)).toBeNull()
     expect(document.querySelector(`[data-block-end="${view.id}"]`)).toBeNull()
     placeInText(above, true)
@@ -761,22 +705,15 @@ describe('single arrow steps between checklist entries and their neighbors', () 
     expect(offsetIn(viewed)).toBe(0)
     await press('ArrowRight')
     expect(offsetIn(viewed)).toBe(1)
-
-    // Its last character, then the start of the text below.
     fieldEdge(view.id, 'last')
     await settle()
     await press('ArrowRight')
     expect(offsetInText(below.id)).toBe(0)
-    // And Left from there is its end again.
     placeInText(below, false)
     await settle()
     await press('ArrowLeft')
     expect(offsetIn(viewed)).toBe('plain text words'.length)
   })
-
-  // FR-SECTION-142, FR-SECTION-134: regression test for the "Canvas" ->
-  // "Check the redacted private reference" pos-0 flicker and 20 ms stale-caret
-  // snap-back.
   it('moves from heading Canvas into checklist entry without transiently jumping to pos 0 or snapping back', async () => {
     const checklist = BLOCKS[BlockType.Checklist]()
     const heading: PageSectionEntry = {
@@ -803,10 +740,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
     }))
     await renderPage([checklist, heading], undefined, items)
     const targetLabel = label(checklist.id, 1)
-
-    // Pre-seed a stale ProseMirror selection at offset 18 inside the target
-    // checklist entry so ProseMirror's 20 ms focus sync would snap back if
-    // `view.state.selection` were not updated before focusing.
     placeInElementAt(targetLabel, 18)
     await settle()
     expect(offsetIn(targetLabel)).toBe(18)
@@ -819,7 +752,10 @@ describe('single arrow steps between checklist entries and their neighbors', () 
       const observedOffsets: number[] = []
       const recordIfInside = (): void => {
         const selection = window.getSelection()
-        if (!selection?.focusNode || !targetLabel.contains(selection.focusNode)) {
+        if (
+          !selection?.focusNode ||
+          !targetLabel.contains(selection.focusNode)
+        ) {
           return
         }
         const range = document.createRange()
@@ -839,7 +775,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
         recordIfInside()
         await settle()
       }
-      // Wait past ProseMirror's 20 ms focus sync timer.
       await new Promise((resolve) => setTimeout(resolve, 45))
       recordIfInside()
 
@@ -848,30 +783,19 @@ describe('single arrow steps between checklist entries and their neighbors', () 
 
       const finalOffset = offsetIn(targetLabel)
       expect(finalOffset).not.toBeNull()
-      // Never transiently visit pos 0 when the destination offset is non-zero,
-      // and never snap back to the stale offset (18) when landing at pos 0 or
-      // any other offset.
       if (finalOffset !== 0) {
         expect(observedOffsets).not.toContain(0)
       }
       expect(new Set(observedOffsets)).toEqual(new Set([finalOffset]))
-
-      // Symmetric return: ArrowDown returns to the exact starting offset in Canvas.
       await press('ArrowDown')
       expect(offsetInText(heading.id)).toBe(startOffset)
     }
-
-    // Immediate ArrowLeft to offset 0 within 200 ms of entering a checklist
-    // editor must not be snapped back to offset 1 by ProseMirror's focus guard.
     placeInElementAt(targetLabel, 1)
     await settle()
     expect(offsetIn(targetLabel)).toBe(1)
     await press('ArrowLeft')
     expect(offsetIn(targetLabel)).toBe(0)
   })
-
-  // FR-SECTION-134, FR-SECTION-141: moving between textual blocks returns to
-  // the exact same caret offset in both directions.
   it('preserves exact caret position on Up/Down, Down/Up, Left/Right, and Right/Left between textual blocks', async () => {
     const para: PageSectionEntry = {
       id: nextBlockId(),
@@ -901,8 +825,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
     )
     const viewed = blockFields(viewText.id)[0]
     if (!viewed) throw new Error('viewed text missing')
-
-    // Paragraph <-> Heading (Down/Up and Up/Down at multiple offsets)
     for (const pos of [0, 3, 10, 'First paragraph line'.length]) {
       placeInTextAt(para.id, pos)
       await settle()
@@ -919,8 +841,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
       await press('ArrowDown')
       expect(offsetInText(heading.id)).toBe(pos)
     }
-
-    // Heading <-> Checklist first entry (Down/Up and Up/Down)
     for (const pos of [0, 3, 6]) {
       placeInTextAt(heading.id, pos)
       await settle()
@@ -929,8 +849,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
       await press('ArrowUp')
       expect(offsetInText(heading.id)).toBe(pos)
     }
-
-    // Checklist entry 1 <-> Checklist entry 2 (Down/Up and Up/Down)
     for (const pos of [0, 4, 'first entry'.length]) {
       placeInElementAt(label(checklist.id, 0), pos)
       await settle()
@@ -939,8 +857,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
       await press('ArrowUp')
       expect(offsetIn(label(checklist.id, 0))).toBe(pos)
     }
-
-    // Checklist last entry <-> Viewed text (Down/Up and Up/Down)
     for (const pos of [0, 5, 'second entry'.length]) {
       placeInElementAt(label(checklist.id, 1), pos)
       await settle()
@@ -949,8 +865,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
       await press('ArrowUp')
       expect(offsetIn(label(checklist.id, 1))).toBe(pos)
     }
-
-    // Left/Right and Right/Left across textual block boundaries
     placeInTextAt(para.id, 'First paragraph line'.length)
     await settle()
     await press('ArrowRight')
@@ -965,11 +879,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
     await press('ArrowRight')
     expect(offsetInText(heading.id)).toBe(0)
   })
-
-  // FR-SECTION-145: Up, Right, Down (and Down, Right, Up) between textual
-  // blocks preserves the shifted horizontal column instead of snapping to pos 0
-  // or the end of the line, including headings with tight line-height and
-  // off-screen targets.
   it('preserves shifted horizontal column on Up/Right/Down across headings, paragraphs, checklists, and views', async () => {
     const abovePara: PageSectionEntry = {
       id: nextBlockId(),
@@ -1039,15 +948,12 @@ describe('single arrow steps between checklist entries and their neighbors', () 
       new Map([[shownText.id, shownText]]),
       items,
     )
-
-    // Give headings a tight line-height matching editor.css (`line-height: 1.2`)
-    // where glyph boxes can exceed the element box in Firefox.
-    for (const h2 of document.querySelectorAll<HTMLElement>('[data-flow-editor] h2')) {
+    for (const h2 of document.querySelectorAll<HTMLElement>(
+      '[data-flow-editor] h2',
+    )) {
       h2.style.lineHeight = '1.2'
       h2.style.fontSize = '1.4375rem'
     }
-
-    // 1. Heading <-> Paragraph above: Up, Right, Down keeps shifted column (not 0)
     for (const startPos of [3, 6, 8]) {
       placeInTextAt(heading.id, startPos)
       await settle()
@@ -1059,8 +965,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
       expect(landed).not.toBeNull()
       expect(landed).toBeGreaterThanOrEqual(startPos)
     }
-
-    // 2. Paragraph below -> Heading above -> Back: Up, Right, Down keeps column
     for (const startPos of [4, 10]) {
       placeInTextAt(belowPara.id, startPos)
       await settle()
@@ -1075,8 +979,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
       expect(landed).not.toBeNull()
       expect(landed).toBeGreaterThan(startPos - 1)
     }
-
-    // 3. Heading below editable checklist: Up, Right, Down keeps column (not 0)
     for (const startPos of [3, 6, 9]) {
       placeInTextAt(headingBelowChecklist.id, startPos)
       await settle()
@@ -1088,8 +990,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
       expect(landed).not.toBeNull()
       expect(landed).toBeGreaterThan(0)
     }
-
-    // 4. Heading below read-only text view: Up, Right, Down keeps column (not 0)
     for (const startPos of [3, 6, 9]) {
       placeInTextAt(headingBelowView.id, startPos)
       await settle()
@@ -1103,15 +1003,12 @@ describe('single arrow steps between checklist entries and their neighbors', () 
       expect(landed).not.toBeNull()
       expect(landed).toBeGreaterThan(0)
     }
-
-    // 5. Off-screen flow section targeted by planrs-focus-section keeps column
     const flow = document.querySelector<HTMLElement>('[data-flow-editor]')
     const canvasHeadingEl = document.querySelector<HTMLElement>(
       `[data-page-section="${headingBelowView.id}"] h2`,
     )
     if (!flow || !canvasHeadingEl) throw new Error('flow or heading missing')
     const h2Left = canvasHeadingEl.getBoundingClientRect().left
-    // Push the heading far below the viewport so caretRangeFromPoint returns null.
     const spacer = document.createElement('div')
     spacer.style.height = '4000px'
     document.body.prepend(spacer)
@@ -1138,10 +1035,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
       spacer.remove()
     }
   })
-
-  // FR-SECTION-146, FR-SECTION-134, FR-SECTION-141: arrow trail and vertical
-  // goal column stay intact across inline atoms (mentions), inline mark
-  // boundaries, undone horizontal detours, and soft-wrapped line starts.
   it('keeps arrow trail and column across inline atoms, mark boundaries, horizontal detours, and soft wraps', async () => {
     const topPara: PageSectionEntry = {
       id: nextBlockId(),
@@ -1179,8 +1072,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
       wrappedPara,
       headingAfterWrap,
     ])
-
-    // 1. Up, Right (onto @admin NodeSelection), Left, Down retraces cleanly!
     const atomEl = document.querySelector<HTMLElement>(
       `[data-page-section="${atomAndMarkPara.id}"] [data-user-id]`,
     )
@@ -1190,8 +1081,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
       `[data-page-section="${headingBelow.id}"] h2`,
     )
     if (!headingEl) throw new Error('heading below missing')
-    // Start in the heading just left of @admin so ArrowUp lands right before
-    // @admin and ArrowRight selects the @admin NodeSelection.
     const startRange = document.createRange()
     const hText = headingEl.firstChild as Text
     let nearAtomOffset = 0
@@ -1199,7 +1088,9 @@ describe('single arrow steps between checklist entries and their neighbors', () 
     for (let i = 0; i <= hText.length; i += 1) {
       startRange.setStart(hText, i)
       startRange.setEnd(hText, i)
-      const dist = Math.abs(startRange.getBoundingClientRect().left - (atomLeft - 4))
+      const dist = Math.abs(
+        startRange.getBoundingClientRect().left - (atomLeft - 4),
+      )
       if (dist < bestDist) {
         bestDist = dist
         nearAtomOffset = i
@@ -1208,7 +1099,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
     placeInTextAt(headingBelow.id, nearAtomOffset)
     await settle()
     await press('ArrowUp')
-    // Step right until the mention chip is selected via NodeSelection.
     let rightSteps = 0
     while (
       !document.querySelector('.ProseMirror-selectednode') &&
@@ -1218,15 +1108,11 @@ describe('single arrow steps between checklist entries and their neighbors', () 
       rightSteps += 1
     }
     expect(document.querySelector('.ProseMirror-selectednode')).toBe(atomEl)
-    // Reverse every Right step, then Down: must return to exact starting offset!
     for (let i = 0; i < rightSteps; i += 1) {
       await press('ArrowLeft')
     }
     await press('ArrowDown')
     expect(offsetInText(headingBelow.id)).toBe(nearAtomOffset)
-
-    // 2. Up, Right, Left, Up across an inline <code> mark boundary preserves
-    // the vertical run's goal column instead of dropping it after the detour.
     const codeEl = document.querySelector<HTMLElement>(
       `[data-page-section="${atomAndMarkPara.id}"] code`,
     )
@@ -1246,7 +1132,8 @@ describe('single arrow steps between checklist entries and their neighbors', () 
     placeInTextAt(headingBelow.id, nearCodeOffset)
     await settle()
     const startSel = window.getSelection()
-    if (!startSel || startSel.rangeCount === 0) throw new Error('selection missing')
+    if (!startSel || startSel.rangeCount === 0)
+      throw new Error('selection missing')
     const startX = startSel.getRangeAt(0).getBoundingClientRect().left
     await press('ArrowUp')
     await press('ArrowRight')
@@ -1254,12 +1141,10 @@ describe('single arrow steps between checklist entries and their neighbors', () 
     await press('ArrowUp')
     expect(offsetInText(topPara.id)).not.toBeNull()
     const topSel = window.getSelection()
-    if (!topSel || topSel.rangeCount === 0) throw new Error('top selection missing')
+    if (!topSel || topSel.rangeCount === 0)
+      throw new Error('top selection missing')
     const topX = topSel.getRangeAt(0).getBoundingClientRect().left
     expect(Math.abs(topX - startX)).toBeLessThan(20)
-
-    // 3. Soft-wrap line-2 start: pressing ArrowDown lands near pos 0 of the
-    // heading below, never teleporting to the end of line 1.
     container.style.maxWidth = '240px'
     await settle()
     const wrapP = document.querySelector<HTMLElement>(
@@ -1273,8 +1158,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
     charRange.setStart(wrapText, 0)
     charRange.setEnd(wrapText, 1)
     const firstLineTop = charRange.getBoundingClientRect().top
-    // Find the first offset after a space whose following character sits on the
-    // last visual line.
     let lastLineStartOffset = -1
     let maxTop = firstLineTop
     for (let i = 0; i < wrapText.length; i += 1) {
@@ -1293,9 +1176,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
     await press('ArrowDown')
     expect(offsetInText(headingAfterWrap.id)).toBe(0)
   })
-
-  // FR-SECTION-134, FR-SECTION-108, FR-SECTION-109: page header stops retrace
-  // cleanly with the arrow trail installed on `.page`.
   it('retraces ArrowDown/ArrowUp across PageTitle, PageProperties, and the first block without changing caret offset', async () => {
     const first = BLOCKS[BlockType.Text]()
     const blocks = [first]
@@ -1362,11 +1242,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
       pageArticle.remove()
     }
   })
-
-  // FR-SECTION-152: plain ArrowUp and ArrowDown across text blocks, headings,
-  // multi-line text views, heading views, checklist views, and retraced
-  // arrow-trail steps synchronously keep the caret below the overlaying topbar
-  // without scrolling downward on ArrowUp or upward on ArrowDown.
   it('synchronously keeps the caret below the overlaying topbar across text blocks, views, and headings without reversing scroll direction', async () => {
     await page.viewport(900, 700)
     const topHeading: PageSectionEntry = {
@@ -1511,7 +1386,8 @@ describe('single arrow steps between checklist entries and their neighbors', () 
       'grid-column: 1; grid-row: 1; padding-top: 44px; overflow-y: auto; height: 340px; box-sizing: border-box; scroll-padding-top: 52px; scroll-padding-bottom: 16px;'
     const pageArticle = document.createElement('article')
     pageArticle.className = 'page'
-    pageArticle.style.cssText = 'width: 440px; margin: 0 auto; padding: 36px 24px 80px;'
+    pageArticle.style.cssText =
+      'width: 440px; margin: 0 auto; padding: 36px 24px 80px;'
     main.append(pageArticle)
     shell.append(topbar, main)
     document.body.append(shell)
@@ -1571,9 +1447,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
       const mainBottom = main.getBoundingClientRect().bottom
       expect(topbarBottom).toBe(44)
       expect(main.scrollHeight).toBeGreaterThan(main.clientHeight + 250)
-
-      // 1. Fresh ArrowUp run from bottom to top across text, headings,
-      // checklist view, multi-line text view, and heading view.
       main.scrollTop = main.scrollHeight - main.clientHeight
       placeInTextAt(tailText.id, 10)
       await settle()
@@ -1584,14 +1457,11 @@ describe('single arrow steps between checklist entries and their neighbors', () 
         await userEvent.keyboard('{ArrowUp}')
         await settle()
         const afterScroll = main.scrollTop
-        // Moving UP must never scroll the page DOWN.
         expect(afterScroll).toBeLessThanOrEqual(prevScroll + 1)
 
         const rect = activeCaretRect()
         expect(rect).not.toBeNull()
         if (rect) {
-          // A target shorter than the scrollport fits fully below the topbar;
-          // a tall canvas view reveals its entering edge below the topbar.
           const visibleBand = mainBottom - topbarBottom
           if (rect.bottom - rect.top <= visibleBand) {
             expect(rect.top).toBeGreaterThanOrEqual(topbarBottom - 1)
@@ -1609,9 +1479,8 @@ describe('single arrow steps between checklist entries and their neighbors', () 
               ? selectionNode
               : selectionNode.parentElement
             : active
-        const secId =
-          probe?.closest<HTMLElement>('[data-page-section]')?.dataset
-            .pageSection
+        const secId = probe?.closest<HTMLElement>('[data-page-section]')
+          ?.dataset.pageSection
         if (secId) visitedIds.add(secId)
         if (secId === topHeading.id) break
       }
@@ -1624,18 +1493,12 @@ describe('single arrow steps between checklist entries and their neighbors', () 
       expect(visitedIds.has(midHeading.id)).toBe(true)
       expect(visitedIds.has(headingView.id)).toBe(true)
       expect(visitedIds.has(topHeading.id)).toBe(true)
-
-      // 2. Move DOWN through topHeading -> topText -> headingView -> midHeading
-      // -> midText -> textView -> lowerHeading -> lowerText, then retrace UP
-      // through arrowTrail without ever scrolling downward on ArrowUp or
-      // letting the caret slip behind the topbar.
       let downSteps = 0
       for (let step = 0; step < 26; step += 1) {
         const prevScroll = main.scrollTop
         await userEvent.keyboard('{ArrowDown}')
         await settle()
         const afterScroll = main.scrollTop
-        // Moving DOWN must never scroll the page UP.
         expect(afterScroll).toBeGreaterThanOrEqual(prevScroll - 1)
         const rect = activeCaretRect()
         expect(rect).not.toBeNull()
@@ -1652,14 +1515,11 @@ describe('single arrow steps between checklist entries and their neighbors', () 
               ? selectionNode
               : selectionNode.parentElement
             : active
-        const secId =
-          probe?.closest<HTMLElement>('[data-page-section]')?.dataset
-            .pageSection
+        const secId = probe?.closest<HTMLElement>('[data-page-section]')
+          ?.dataset.pageSection
         if (secId === lowerText.id) break
       }
       expect(downSteps).toBeGreaterThan(6)
-
-      // Retrace every ArrowDown step with ArrowUp (exercises arrowTrail!).
       for (let step = 0; step < downSteps; step += 1) {
         const prevScroll = main.scrollTop
         await userEvent.keyboard('{ArrowUp}')
@@ -1681,11 +1541,6 @@ describe('single arrow steps between checklist entries and their neighbors', () 
   })
 })
 
-/**
- * Where the caret is, by its place on the page rather than by element: the
- * block's index, then a text position (`field:offset`, a text block being one
- * field) or the caret before or after the block.
- */
 function pagePlace(blocks: PageSectionEntry[]): string {
   const active = document.activeElement
   if (!active) return 'nowhere'
@@ -1723,16 +1578,9 @@ function pagePlace(blocks: PageSectionEntry[]): string {
 }
 
 describe('a view moves the caret exactly as the block it shows', () => {
-  // FR-SECTION-139, FR-SECTION-141: the same keys over a block and over a view
-  // of a block of the same kind, between the same neighbors, visit the same
-  // places.
   it.each(VIEWABLE_BLOCK_TYPES.map((kind) => [kind]))(
     'a view of %s',
     async (kind) => {
-      // The neighbors' lines reach past every block's content, so a run of
-      // ArrowUp or ArrowDown from either end of them keeps a column at the
-      // start or past the end of each line it crosses: the walk compares
-      // where the keys go, not how far a view's frame indents its text.
       await page.viewport(1024, 768)
       const LONG =
         'a line of page text that reaches well past the content of every block'
@@ -1810,7 +1658,11 @@ describe('a view moves the caret exactly as the block it shows', () => {
             places.push(`${key} ${pagePlace(blocks)}`)
           }
         }
-        await run(() => placeInText(above, false), 'ArrowRight', LONG.length + 40)
+        await run(
+          () => placeInText(above, false),
+          'ArrowRight',
+          LONG.length + 40,
+        )
         await run(() => placeInText(below, true), 'ArrowLeft', LONG.length + 40)
         await run(() => placeInText(above, false), 'ArrowDown', 6)
         await run(() => placeInText(below, true), 'ArrowUp', 6)
@@ -1835,8 +1687,6 @@ describe('arrow keys and their opposites across every pair of blocks', () => {
       FIXTURES[BlockType.View].map((fixture) => fixture.shows?.type),
     ).toEqual(VIEWABLE_BLOCK_TYPES)
   })
-
-  // FR-SECTION-134, FR-SECTION-135–140, FR-CHECK-101, FR-CHECK-102
   it.each(PAIRS)('%s', async (_name, from, to) => {
     const { blocks } = await renderPair(from, to)
     const [first, second] = blocks
@@ -1844,15 +1694,12 @@ describe('arrow keys and their opposites across every pair of blocks', () => {
     const failures: string[] = []
     for (const [place, put] of boundaryPlaces(first, second)) {
       for (const key of ARROWS) {
-        // A position this pair does not have: no field, or no caret beside a
-        // block (a view of text has none).
         if (!put()) break
         await settle()
         const start = where()
         await userEvent.keyboard(`{${key}}`)
         await settle()
         const moved = where()
-        // FR-SECTION-134 holds for a key that moved the caret.
         if (sameSpot(moved, start)) continue
         await userEvent.keyboard(`{${OPPOSITE[key]}}`)
         await settle()

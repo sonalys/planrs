@@ -97,18 +97,8 @@ import {
   type RelationMutation,
 } from './workspaceQueue'
 
-/**
- * HTTP answers that say "not now" rather than "no": a timeout, too early,
- * or too many requests.
- */
 const TRANSIENT_STATUSES = new Set([408, 425, 429])
 
-/**
- * FR-SYNC-038: the server failed to store a request, or could not take it
- * now, rather than refusing it: an HTTP server error or transient status,
- * or a GraphQL error whose `extensions.code` says the server failed
- * (`INTERNAL`).
- */
 function isServerFailure(error: unknown): boolean {
   if (error !== null && typeof error === 'object') {
     const { status, code } = error as { status?: unknown; code?: unknown }
@@ -120,92 +110,63 @@ function isServerFailure(error: unknown): boolean {
   return false
 }
 
-/** FR-SYNC-038: a creation the server failed to store is tried again. */
 const CREATION_RETRY_BASE_MS = 2_000
 const CREATION_RETRY_MAX_MS = 60_000
-/** After this many failures in a row the member is told, once. */
+
 const CREATION_FAILURES_TO_REPORT = 3
 
-/** Result of `WorkspaceClient.uploadBlob` (FR-REL-047, DR-0111). */
 export interface StoredBlob {
   id: DocumentId
   name: string | null
   media_type: string
   size: number
   sha256: string | null
-  /** True when the bytes were queued on this device to upload later. */
+
   queued: boolean
 }
 
 export interface WorkspaceClientOptions {
   isOnline: () => boolean
-  /**
-   * FR-SESSION-020: whether the queued changes may be sent now. They belong
-   * to the device owner and wait until that account is confirmed.
-   */
+
   canReplay?: () => boolean
-  /**
-   * FR-SESSION-012, FR-SESSION-014: whether the device holds a previous
-   * owner's data on hold; public refreshes must not overwrite `WorkspaceCore`
-   * caches while true.
-   */
+
   isDeviceDataOnHold?: () => boolean
   onOffline?: () => void
   onMutationRejected?: (error: unknown) => void
-  /** The server accepted a document that was made on this device. */
+
   onDocumentSynced?: (id: DocumentId) => void
-  /** The server accepted a queued structural property patch (FR-REL-049). */
+
   onDocumentUpdated?: (document: DocumentSummary) => void
-  /** The server permanently refused a queued structural property patch (FR-REL-049). */
+
   onPropertyPatchRejected?: (id: DocumentId, error: unknown) => void
-  /** The server accepted a queued appearance update on replay (FR-REL-044). */
+
   onAppearanceSynced?: (appearance: UserAppearance) => void
-  /** The server permanently refused a queued appearance update on replay (FR-REL-044). */
+
   onAppearanceRejected?: (error: unknown) => void
-  /** The server did not apply a trash change that was made offline. */
+
   onTrashRejected?: (
     id: DocumentId,
     action: 'delete' | 'restore',
     error: unknown,
   ) => void
-  /**
-   * The server refused one; the local copy cannot be kept. `refusedKeys`
-   * are this tab's updates refused with it (FR-SYNC-038): its own, and the
-   * writes that named it. This is the one place the member is told.
-   */
+
   onDocumentRejected?: (
     id: DocumentId,
     error: unknown,
     refusedKeys: readonly string[],
   ) => void
-  /**
-   * FR-SYNC-038: the server kept failing to store a queued creation, so
-   * every change made on this device waits behind it. Told once per run of
-   * failures; the creation is still tried again.
-   */
+
   onCreationsStuck?: (error: unknown) => void
-  /**
-   * The device owner's user id, stamped on queued images and references;
-   * one queued by another account is never sent (FR-IMAGE-034).
-   */
+
   deviceOwner?: () => string | null
-  /**
-   * The signed-in active owner allowed to read/reconcile owner-scoped local
-   * blob metadata and cached bytes (`FR-IMAGE-069`, `FR-FILE-019`,
-   * `FR-SESSION-011`, `FR-SESSION-020`). Returns `null` when signed out, in
-   * public mode, or while `deviceDataOnHold()` is active.
-   */
+
   activeOwner?: () => string | null
-  /** Optional in-memory blob fallback for resyncing cleaned-up blobs (DR-0092). */
+
   fallbackBlob?: (blob: DocumentId) => Blob | undefined
-  /** Queued images and references the server refused and that were dropped. */
+
   onBlobsRejected?: (rejected: RejectedBlob[]) => void
 }
 
-/**
- * Chooses the remote or local adapter and falls back when a request discovers
- * the network is gone. Callers never branch on connectivity themselves.
- */
 export class WorkspaceClient implements WorkspaceSocket {
   private readonly remote = new RemoteWorkspaceSocket()
   private readonly local: LocalWorkspaceSocket
@@ -214,24 +175,17 @@ export class WorkspaceClient implements WorkspaceSocket {
   private postFlush: Promise<void> = Promise.resolve()
   private appearanceFlush: Promise<boolean> | null = null
   private appearanceEpoch = 0
-  /** A flush was asked for while one ran: its queue may have grown since. */
+
   private documentFlushAgain = false
-  /** The last flush stopped on a failure, not on an empty queue. */
+
   private documentFlushStopped = false
   private creationRetryTimer: ReturnType<typeof setTimeout> | null = null
   private creationRetryDelay = CREATION_RETRY_BASE_MS
-  /** Server failures in a row of the creation at the head of the queue. */
+
   private creationFailures = 0
-  /**
-   * Documents the server took while other creations were still queued: what
-   * was written to them is sent once none is (FR-SYNC-011).
-   */
+
   private readonly syncedAwaitingContent: DocumentId[] = []
-  /**
-   * FR-IMAGE-063: non-blob documents created/cloned/batched offline that were
-   * accepted by the server and should have their referenced blobs verified
-   * once held content has been released.
-   */
+
   private readonly syncedDocumentsForBlobs: DocumentId[] = []
 
   constructor(private readonly options: WorkspaceClientOptions) {
@@ -242,31 +196,20 @@ export class WorkspaceClient implements WorkspaceSocket {
     return this.options.isOnline() ? 'remote' : 'local'
   }
 
-  /** The device owner's user id, or null when unowned. */
   deviceOwner(): string | null {
     return this.options.deviceOwner?.() ?? null
   }
 
-  /**
-   * The active signed-in owner permitted to access owner-scoped local blob
-   * data (`FR-IMAGE-069`, `FR-FILE-019`, `FR-SESSION-020`). Falls back to
-   * `deviceOwner()` when the caller did not supply a separate session gate.
-   */
   private activeOwner(): string | null {
     return this.options.activeOwner
       ? this.options.activeOwner()
       : this.deviceOwner()
   }
 
-  /** Online, and the queued changes' owner is confirmed (FR-SESSION-020). */
   private canReplay(): boolean {
     return this.options.isOnline() && (this.options.canReplay?.() ?? true)
   }
 
-  /**
-   * Authoritative relation snapshots are transport-level, but exposing them
-   * here keeps feature code on the workspace abstraction.
-   */
   subscribeAccess(
     handler: (
       relations: AccessRelation[],
@@ -283,12 +226,6 @@ export class WorkspaceClient implements WorkspaceSocket {
     return (await this.callFrom(remote, local)).value
   }
 
-  /**
-   * As `call`, and whether the server gave the answer. A fallback to the
-   * device's copy reads it after the request failed, and the connection may
-   * be back by the time it answers, so the caller cannot tell from the
-   * connection state alone (FR-ACCESS-011).
-   */
   private async callFrom<T>(
     remote: () => Promise<T>,
     local: () => Promise<T>,
@@ -324,11 +261,6 @@ export class WorkspaceClient implements WorkspaceSocket {
     )
   }
 
-  /**
-   * FR-ACCESS-011: a document's summary, and whether the server gave it. A
-   * null from the server means missing or unreadable; a null from the
-   * device's copy only means the device knows nothing of it.
-   */
   lookupDocument(
     id: DocumentId,
   ): Promise<{ document: DocumentSummary | null; fromServer: boolean }> {
@@ -338,11 +270,6 @@ export class WorkspaceClient implements WorkspaceSocket {
     ).then(({ value, fromServer }) => ({ document: value, fromServer }))
   }
 
-  /**
-   * A document whose parent, source, or referrer (a pending blob document's
-   * page, FR-BLOB-019) exists only on this device cannot be made on the
-   * server yet: it joins the queue behind it.
-   */
   private dependsOnUnsynced(
     properties: Record<string, unknown>,
     sourceId?: DocumentId,
@@ -417,30 +344,19 @@ export class WorkspaceClient implements WorkspaceSocket {
     return this.call(() => this.remote.applyDocumentBatch(operations), local)
   }
 
-  /** Documents made on this device that the server has not been told about. */
   pendingDocuments(): number {
     return readDocumentMutations().length + readTrashMutations().length
   }
 
-  /** Structural document property patches waiting for the server (FR-REL-049). */
   pendingPropertyPatches(): number {
     return readPropertyPatches().length
   }
 
-  /** Queued appearance preference patch waiting for the server (FR-REL-044). */
   pendingAppearance(): number {
     return hasQueuedAppearancePatch() ? 1 : 0
   }
 
-  /**
-   * DR-0022, DR-0111: tell the server about queued document creations,
-   * structural property patches, and trash changes in order, then release held
-   * CRDT updates, drain queued blobs, and flush any queued appearance patch.
-   */
   flushDocumentMutations(): Promise<boolean> {
-    // A second caller waits for the flush under way: what it does next (list
-    // the workspace, send content) must come after the creations too. What
-    // it queued after that flush read the queue is sent by one more.
     if (this.documentFlush) {
       this.documentFlushAgain = true
       return this.documentFlush
@@ -461,14 +377,9 @@ export class WorkspaceClient implements WorkspaceSocket {
           return
         }
       }
-      // FR-SYNC-011: content was held while any creation was queued; with
-      // none left it goes now. A flush cut short keeps holding it.
       const content = hasQueuedCreations()
         ? Promise.resolve()
         : this.releaseHeldContent()
-      // FR-IMAGE-032, FR-IMAGE-063, FR-REL-044: reconcile blobs referenced by
-      // newly synced offline documents, drain queued uploads/references, and
-      // replay any queued appearance update unless this flush was cut short.
       if (!this.documentFlushStopped) {
         this.postFlush = content
           .then(() => this.reconcileSyncedCreations())
@@ -480,12 +391,6 @@ export class WorkspaceClient implements WorkspaceSocket {
     return this.documentFlush
   }
 
-  /**
-   * DR-0022, DR-0111: replay all queued workspace mutations sequentially
-   * (creations -> property patches -> trash -> held CRDT updates -> blob
-   * reconciliation/uploads -> appearance patch), returning whether anything
-   * synced.
-   */
   async flushAllQueues(): Promise<boolean> {
     if (!this.canReplay()) return false
     const documentChanged = await this.flushDocumentMutations()
@@ -500,7 +405,6 @@ export class WorkspaceClient implements WorkspaceSocket {
     return documentChanged || appearanceChanged
   }
 
-  /** FR-SYNC-011: send the content held while creations were queued. */
   private releaseHeldContent(): Promise<void> {
     for (const id of this.syncedAwaitingContent.splice(0)) {
       this.options.onDocumentSynced?.(id)
@@ -508,7 +412,6 @@ export class WorkspaceClient implements WorkspaceSocket {
     return replayPendingContent()
   }
 
-  /** FR-IMAGE-063: enqueue blob checks for offline-created documents just synced. */
   private async reconcileSyncedCreations(): Promise<void> {
     if (!this.canReplay() || hasQueuedCreations()) return
     const ids = this.syncedDocumentsForBlobs.splice(0)
@@ -519,10 +422,6 @@ export class WorkspaceClient implements WorkspaceSocket {
     }
   }
 
-  /**
-   * FR-IMAGE-063: verify blobs referenced by a synced offline document and
-   * drain the blob queue if any locally cached blob needs checking or resync.
-   */
   async reconcileDocumentBlobs(documentId: DocumentId): Promise<void> {
     if (!this.canReplay() || hasQueuedCreations()) return
     const queued = await reconcileDocumentBlobs(
@@ -533,13 +432,6 @@ export class WorkspaceClient implements WorkspaceSocket {
     if (queued) await this.flushBlobQueue()
   }
 
-  /**
-   * FR-IMAGE-030, FR-IMAGE-035: keep an image on this device under a new id
-   * and make its pending blob document for `page` (FR-BLOB-019), through the
-   * document queue (DR-0022) so the server has it before the page change
-   * that shows the block. Rejects, keeping nothing, when the device cannot
-   * store the image or the document is refused.
-   */
   async queueBlobUpload(
     file: Blob & { name?: string },
     page: DocumentId,
@@ -555,7 +447,6 @@ export class WorkspaceClient implements WorkspaceSocket {
     return blob
   }
 
-  /** FR-IMAGE-033: send the reference of `blob` by `document` later. */
   queueBlobReference(blob: DocumentId, document: DocumentId): Promise<void> {
     return queueBlobReference({
       blob,
@@ -564,11 +455,6 @@ export class WorkspaceClient implements WorkspaceSocket {
     })
   }
 
-  /**
-   * FR-IMAGE-032–FR-IMAGE-034, FR-REL-047: send the queued images and GraphQL
-   * references once the owner is confirmed and every document made on this
-   * device before them is on the server.
-   */
   flushBlobQueue(): Promise<void> {
     if (!this.canReplay() || hasQueuedCreations()) {
       return Promise.resolve()
@@ -581,20 +467,12 @@ export class WorkspaceClient implements WorkspaceSocket {
         this.remote.addBlobReference(blob, document),
       onOffline: () => this.options.onOffline?.(),
       onRejected: (rejected) => this.options.onBlobsRejected?.(rejected),
-      // After a server error, or another tab's drain: through these checks
-      // again, so nothing goes while offline, signed out, or behind a
-      // queued creation.
       retry: () => {
         void this.flushBlobQueue()
       },
     })
   }
 
-  /**
-   * FR-REL-044, FR-THEME-023: replay a queued appearance patch once online and
-   * owner-confirmed. Preserves the patch across network errors, ended sessions,
-   * and transient server failures; drops and reverts on permanent refusal.
-   */
   flushAppearancePatch(): Promise<boolean> {
     if (this.appearanceFlush) return this.appearanceFlush
     if (!this.canReplay()) return Promise.resolve(false)
@@ -657,7 +535,6 @@ export class WorkspaceClient implements WorkspaceSocket {
     return this.appearanceFlush
   }
 
-  /** FR-SYNC-038: flush the creation queue again after a wait that doubles. */
   private scheduleCreationRetry(): void {
     if (this.creationRetryTimer) return
     const delay = this.creationRetryDelay
@@ -668,11 +545,9 @@ export class WorkspaceClient implements WorkspaceSocket {
     }, delay)
   }
 
-  /** Resolves true when the server took at least one queued change. */
   private async replayDocumentMutations(): Promise<boolean> {
     let applied = false
     {
-      // Entries of one bulk operation are replayed as one request.
       const groups: DocumentMutation[][] = []
       for (const entry of readDocumentMutations()) {
         const last = groups.at(-1)
@@ -707,19 +582,14 @@ export class WorkspaceClient implements WorkspaceSocket {
             this.options.onOffline?.()
             return applied
           }
-          // FR-SESSION-011: an ended session refuses every entry. Keep this
-          // one and the rest until the member signs in again.
           if (isSessionEndedError(error)) {
             this.documentFlushStopped = true
             reportSessionEnded()
             return applied
           }
-          // FR-SYNC-038: the server could not store it, which says nothing
-          // about the creation. Kept, with the rest, and tried again later.
           if (isServerFailure(error)) {
             this.documentFlushStopped = true
             this.creationFailures += 1
-            // Everything made on this device waits behind it: say so once.
             if (this.creationFailures === CREATION_FAILURES_TO_REPORT) {
               this.options.onCreationsStuck?.(error)
             }
@@ -728,9 +598,6 @@ export class WorkspaceClient implements WorkspaceSocket {
           }
           this.creationFailures = 0
           const message = error instanceof Error ? error.message : String(error)
-          // FR-SYNC-038: what this device wrote naming a refused document is
-          // refused with it. Discarded while the creation is still queued,
-          // so nothing holding it back (FR-SYNC-011) lets it go first.
           const refusedKeys = new Map<DocumentId, string[]>()
           for (const entry of group) {
             try {
@@ -738,10 +605,7 @@ export class WorkspaceClient implements WorkspaceSocket {
                 entry.id,
                 await discardUpdatesRequiring(entry.id, message),
               )
-            } catch {
-              // Offline storage failed: the records stay, and the server
-              // decides on them.
-            }
+            } catch {}
           }
           for (const entry of group) {
             removeDocumentMutation(entry.id)
@@ -756,7 +620,6 @@ export class WorkspaceClient implements WorkspaceSocket {
         for (const entry of group) {
           removeDocumentMutation(entry.id)
           documentSynced(entry.id)
-          // Its content waits for the rest of the queue (FR-SYNC-011).
           this.syncedAwaitingContent.push(entry.id)
           if (entry.properties.content_type !== 'blob') {
             this.syncedDocumentsForBlobs.push(entry.id)
@@ -766,8 +629,6 @@ export class WorkspaceClient implements WorkspaceSocket {
         this.creationFailures = 0
         applied = true
       }
-      // Structural property patches made offline, in order, once every
-      // created document exists (FR-REL-049, DR-0111).
       for (const patch of readPropertyPatches()) {
         if (
           isUnsyncedDocument(patch.id) ||
@@ -799,13 +660,10 @@ export class WorkspaceClient implements WorkspaceSocket {
             this.scheduleCreationRetry()
             return applied
           }
-          // Permanently refused (e.g. target trashed or access revoked): drop
-          // the patch and report so later queued changes continue.
           removePropertyPatch(patch)
           this.options.onPropertyPatchRejected?.(patch.id, error)
         }
       }
-      // Trash changes made offline, in order, once every document exists.
       for (const entry of readTrashMutations()) {
         try {
           if (entry.action === 'delete') {
@@ -824,8 +682,6 @@ export class WorkspaceClient implements WorkspaceSocket {
             reportSessionEnded()
             return applied
           }
-          // Already in that state, gone, or no longer permitted: either way
-          // the server has the final say and the queue must move on.
           removeTrashMutation(entry)
           this.options.onTrashRejected?.(entry.id, entry.action, error)
           continue
@@ -905,8 +761,6 @@ export class WorkspaceClient implements WorkspaceSocket {
       () => this.remote.relations(),
       () => this.local.relations(),
     )
-    // Pending offline grants/revokes stay visible until the server accepts
-    // them and pushes an authoritative snapshot.
     return mergeQueuedMutations(relations)
   }
 
@@ -1001,9 +855,6 @@ export class WorkspaceClient implements WorkspaceSocket {
       await this.remote.applyRelationChanges(changes)
       for (const change of changes) updateObjectRelationsCache(change)
     } catch (error) {
-      // FR-REL-034, FR-SESSION-011: a refusal because the session ended is
-      // not the server's verdict on the edits; queue them for the next
-      // sign-in.
       if (isSessionEndedError(error)) {
         queueLocally()
         reportSessionEnded()
@@ -1019,7 +870,6 @@ export class WorkspaceClient implements WorkspaceSocket {
     return pendingMutationCount()
   }
 
-  /** Replay queued relation edits in order; the server validates each one. */
   async flushMutations(): Promise<void> {
     if (this.flushing || !this.canReplay()) return
     this.flushing = true
@@ -1033,13 +883,10 @@ export class WorkspaceClient implements WorkspaceSocket {
             this.options.onOffline?.()
             return
           }
-          // FR-SESSION-011: keep the queue until the member signs in again.
           if (isSessionEndedError(error)) {
             reportSessionEnded()
             return
           }
-          // The server rejected this edit (for example the user lost admin
-          // rights). Drop it and let the caller refresh authoritative state.
           removeMutation(entry.id)
           this.options.onMutationRejected?.(error)
         }
@@ -1061,8 +908,6 @@ export class WorkspaceClient implements WorkspaceSocket {
         this.options.onOffline?.()
         return
       }
-      // FR-REL-034, FR-SESSION-011: the edit stays queued for the next
-      // sign-in.
       if (isSessionEndedError(error)) {
         reportSessionEnded()
         return
@@ -1113,10 +958,6 @@ export class WorkspaceClient implements WorkspaceSocket {
     )
   }
 
-  /**
-   * FR-PROFILE-005, FR-PROFILE-006: the server's list while online; the
-   * device's when offline or the request finds the network gone.
-   */
   userMentions(
     userId: UserId,
     before: string | null,
@@ -1128,10 +969,6 @@ export class WorkspaceClient implements WorkspaceSocket {
     )
   }
 
-  /**
-   * FR-PROFILE-007, FR-PROFILE-008: the server's list while online; the
-   * device's when offline or the request finds the network gone.
-   */
   userComments(
     userId: UserId,
     before: string | null,
@@ -1143,21 +980,12 @@ export class WorkspaceClient implements WorkspaceSocket {
     )
   }
 
-  /**
-   * FR-BLOB-050–052, FR-IMAGE-067–068, FR-FILE-017–018, DR-0110: list,
-   * search, and cursor-paginate uploaded blobs via GraphQL (server online,
-   * local WASM GraphQL offline or on network fallback).
-   */
   async listUploadedBlobs(
     options: UploadedBlobsQueryOptions = {},
   ): Promise<Page<UploadedBlobItem>> {
     return (await this.queryUploadedBlobs(options)).page
   }
 
-  /**
-   * As `listUploadedBlobs`, and whether the server answered so the picker UI
-   * can surface offline mode when it falls back to local WASM GraphQL.
-   */
   async queryUploadedBlobs(
     options: UploadedBlobsQueryOptions = {},
   ): Promise<{ page: Page<UploadedBlobItem>; fromServer: boolean }> {
@@ -1169,10 +997,6 @@ export class WorkspaceClient implements WorkspaceSocket {
     if (!fromServer) {
       return { page: value, fromServer: false }
     }
-
-    // FR-SESSION-020: only write server results into `WorkspaceCore` once the
-    // active owner is confirmed so a switched session never stamps another
-    // account's blobs under the previous device owner.
     if (owner && this.canReplay()) {
       const records: UploadedBlobRecord[] = value.items.map((item) => ({
         id: item.id,
@@ -1213,12 +1037,10 @@ export class WorkspaceClient implements WorkspaceSocket {
     }
   }
 
-  /** Record a stored uploaded blob in the local WASM GraphQL catalog (FR-IMAGE-068). */
   rememberUploadedBlob(record: UploadedBlobRecord): Promise<void> {
     return workspaceCoreUpsertUploadedBlobs([record])
   }
 
-  /** Look up locally remembered image dimensions for a mirrored upload. */
   async uploadedBlobDimensions(
     id: DocumentId,
   ): Promise<{ width: number; height: number } | null> {
@@ -1228,19 +1050,10 @@ export class WorkspaceClient implements WorkspaceSocket {
       : null
   }
 
-  /**
-   * FR-IMAGE-069, FR-FILE-019, DR-0110: read locally cached bytes strictly
-   * when `WorkspaceCore` confirms the active signed-in device owner uploaded `id`.
-   */
   readOwnedCachedBlob(id: DocumentId): Promise<Blob | null> {
     return readOwnedCachedBlob(id, this.activeOwner())
   }
 
-  /**
-   * Best-effort background warm-up after workspace boot when online and owner
-   * is confirmed so recent uploads are mirrored in `WorkspaceCore` before going
-   * offline (`FR-IMAGE-068`, `FR-SESSION-020`).
-   */
   async warmUploadedBlobs(): Promise<void> {
     if (!this.canReplay()) return
     const owner = this.activeOwner()
@@ -1265,9 +1078,7 @@ export class WorkspaceClient implements WorkspaceSocket {
         })),
         page.next_cursor !== null,
       )
-    } catch {
-      // Best-effort offline catalog warm-up.
-    }
+    } catch {}
   }
 
   listUsers(): Promise<UserSummary[]> {
@@ -1284,12 +1095,10 @@ export class WorkspaceClient implements WorkspaceSocket {
     )
   }
 
-  /** Keep the cached directory aligned after online-only admin GraphQL edits. */
   async syncCachedUsers(users: readonly UserSummary[]): Promise<void> {
     await workspaceCoreReplaceUsers(users).catch(() => undefined)
   }
 
-  /** Keep the cached groups aligned after online-only admin GraphQL edits. */
   async syncCachedGroups(groups: readonly GroupSummary[]): Promise<void> {
     await workspaceCoreReplaceGroups(groups).catch(() => undefined)
   }
@@ -1302,12 +1111,6 @@ export class WorkspaceClient implements WorkspaceSocket {
     )
   }
 
-  /**
-   * FR-REL-044, FR-THEME-023: never let stale server state overwrite pending
-   * offline appearance edits; flush queued changes first when replay is
-   * allowed, and return the optimistic local appearance while anything remains
-   * queued or raced in flight.
-   */
   async myAppearance(): Promise<UserAppearance> {
     if (hasQueuedAppearancePatch()) {
       if (this.canReplay()) {
@@ -1383,12 +1186,6 @@ export class WorkspaceClient implements WorkspaceSocket {
     )
   }
 
-  /**
-   * FR-REL-047, FR-IMAGE-033, FR-IMAGE-062: register `documentId` as a
-   * referrer of `blobId` over GraphQL, queueing automatically when offline,
-   * when `documentId` is unsynced, when `blobId` still has a queued upload, or
-   * when the session ended; attempts local-cache resync on `NOT_FOUND`.
-   */
   async addBlobReference(
     blobId: DocumentId,
     documentId: DocumentId,
@@ -1431,10 +1228,6 @@ export class WorkspaceClient implements WorkspaceSocket {
     }
   }
 
-  /**
-   * FR-IMAGE-065, FR-REL-047: one-shot restore attempt for a missing blob using
-   * local cached bytes and GraphQL `Mutation.addBlobReference`.
-   */
   restoreMissingBlob(
     blobId: DocumentId,
     documentId: DocumentId,
@@ -1448,12 +1241,6 @@ export class WorkspaceClient implements WorkspaceSocket {
     )
   }
 
-  /**
-   * FR-REL-047, FR-IMAGE-005, FR-IMAGE-030, FR-FILE-002, FR-FILE-005: upload
-   * binary bytes over REST `POST /api/blobs` while online (caching locally for
-   * 404 resync), falling back to `queueBlobUpload` when offline, when `page`
-   * is unsynced, or when the upload receives no answer (`NetworkError`).
-   */
   async uploadBlob(
     file: Blob & { name?: string },
     page: DocumentId,
@@ -1461,7 +1248,6 @@ export class WorkspaceClient implements WorkspaceSocket {
     if (this.options.isOnline() && !isUnsyncedDocument(page)) {
       try {
         const uploaded = await uploadBlobRest(file, { document: page })
-        // FR-IMAGE-061: keep a local hash-deduplicated copy for offline resync.
         void cacheBlobData(uploaded.id, file, {
           name: uploaded.name ?? file.name ?? '',
           mediaType: uploaded.media_type,
@@ -1476,7 +1262,6 @@ export class WorkspaceClient implements WorkspaceSocket {
           queued: false,
         }
       } catch (error) {
-        // FR-IMAGE-007: only an upload that got no answer is queued.
         if (!(error instanceof NetworkError)) throw error
       }
     }

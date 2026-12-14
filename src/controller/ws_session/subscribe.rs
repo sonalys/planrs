@@ -1,6 +1,3 @@
-//! Batched WebSocket subscriptions (DR-0053), relay tasks, resync, and
-//! hub-event delivery for one connection.
-
 use super::{
     Subscription, WsSession,
     writes::{apply_access_relations, revalidate_document_access},
@@ -35,9 +32,6 @@ use std::{
     time::Instant,
 };
 use tokio::sync::broadcast;
-
-/// Relays subject-level access events and session revocations onto the
-/// session's event channel.
 pub(super) fn spawn_access_task(
     state: Arc<AppState>,
     principal: &AccessPrincipal,
@@ -67,7 +61,6 @@ pub(super) fn spawn_access_task(
                     if keep_session.is_some()
                         && keep_session.as_deref()
                             == session.as_ref().map(|SessionHash(hash)| hash.as_str()) => {}
-                // Another session of the account signed out (FR-AUTH-015).
                 Ok(AccessEvent::SessionEnded { session: ended })
                     if session
                         .as_ref()
@@ -77,9 +70,6 @@ pub(super) fn spawn_access_task(
                     break;
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    // A revocation may have been among the dropped events:
-                    // end the connection unless its session still resolves
-                    // to the same account with the same groups.
                     if let Some(SessionHash(hash)) = &session {
                         let current = state
                             .dependencies
@@ -97,9 +87,6 @@ pub(super) fn spawn_access_task(
                             break;
                         }
                     }
-                    // The relay fell behind and dropped snapshots, so read
-                    // the current relations. When that fails, send nothing:
-                    // an empty list would tell the client it lost all access.
                     let relations =
                         match effective_relations_for(&state, &access_subject, &access_principal)
                             .await
@@ -132,10 +119,6 @@ pub(super) fn spawn_access_task(
 }
 
 impl WsSession<'_> {
-    /// Answers consecutive `subscribe` messages of one frame as one batch
-    /// (FR-WS-015, NFR-WS-005): every request is answered as if it came
-    /// alone, in order, and the answers share frames. Returns whether the
-    /// connection stays open.
     pub(super) async fn activate_subscriptions(
         &mut self,
         socket: &mut WebSocket,
@@ -161,7 +144,6 @@ impl WsSession<'_> {
         {
             Ok(loaded) => loaded,
             Err(error) => {
-                // A failed read fails every request not refused before it.
                 let message = error.into_client_message();
                 refuse(&mut requests, |_| true, &message);
                 HashMap::new()
@@ -266,8 +248,6 @@ impl WsSession<'_> {
                 if !self.subscriptions.contains_key(&key) {
                     return true;
                 }
-                // FR-ACCESS-006: revalidate read access before resyncing full
-                // document state after a lagged broadcast channel.
                 if let Err(error) = revalidate_document_access(
                     self.state,
                     socket,
@@ -330,20 +310,12 @@ impl WsSession<'_> {
         }
     }
 }
-
-/// One `subscribe` of a batch (FR-WS-015).
 struct SubscribeRequest {
     document_id: DocumentId,
     mode: WsSubscriptionMode,
-    /// The state vector of what the subscriber holds of the document, or
-    /// no bytes (`FR-COLLAB-023`).
     state_vector: Bytes,
-    /// The text of the `error` it is answered with, once it is refused.
     refusal: Option<String>,
 }
-
-/// Refuses with `message` every request not refused yet that `refused`
-/// picks.
 fn refuse(
     requests: &mut [SubscribeRequest],
     refused: impl Fn(&SubscribeRequest) -> bool,
@@ -355,8 +327,6 @@ fn refuse(
         }
     }
 }
-
-/// Why a subscription cannot be served as asked, before anything is read.
 fn invalid_subscription(mode: &WsSubscriptionMode) -> Option<String> {
     let WsSubscriptionMode::Sections { sections } = mode else {
         return None;
@@ -369,20 +339,11 @@ fn invalid_subscription(mode: &WsSubscriptionMode) -> Option<String> {
         .any(|section| section.trim().is_empty())
         .then(|| "Section name must not be empty".to_string())
 }
-
-/// What a readable document of a batch is subscribed with.
 struct Readable {
     metas: Vec<DocumentMeta>,
     can_write: bool,
     deleted: bool,
 }
-
-/// Reads what the requests of a batch need, a fixed number of reads for any
-/// number of them (NFR-WS-005), and starts the subscriptions that are new.
-/// A request that cannot be served is refused with the text a lone
-/// subscription gets: an unknown or unreadable document is not found, and
-/// one whose state cannot be loaded gets its own load error. Returns the
-/// documents loaded, by id; an error fails the read of the whole batch.
 async fn start_subscriptions(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -435,14 +396,6 @@ async fn start_subscriptions(
         |request| !readable.contains_key(&request.document_id),
         "Document not found",
     );
-    // Listen before reading the state. An update stored between the two
-    // would otherwise be in neither the state sent below nor the stream that
-    // follows it, and the client could not tell (FR-COLLAB-017). A logical
-    // subscriber may re-subscribe on the same transport before its previous
-    // unsubscribe is processed, or twice in one frame: the subscription
-    // already there keeps its task, and the request is still answered with
-    // the acknowledgement and current state the new subscriber waits for
-    // (FR-COLLAB-011).
     let mut listening = HashMap::new();
     for request in requests.iter().filter(|request| request.refusal.is_none()) {
         let key = (request.document_id, request.mode.clone());
@@ -463,14 +416,8 @@ async fn start_subscriptions(
         .into_iter()
         .filter(|id| readable.contains_key(id))
         .collect();
-    // A document that cannot be read, such as one whose stored state does
-    // not decode, fails alone with the text a lone subscription to it gets;
-    // the rest of the batch is served (FR-WS-015).
     let mut loaded = HashMap::with_capacity(readable_ids.len());
     let mut failed = HashMap::new();
-    // FR-COLLAB-023: a document every request of the batch names a state
-    // vector for, the same one, is read as what that vector lacks. A
-    // `sections` request reads values, so it needs the whole document.
     let mut known: HashMap<DocumentId, Option<&Bytes>> = HashMap::new();
     for request in requests.iter().filter(|request| request.refusal.is_none()) {
         let named = (!request.state_vector.is_empty()
@@ -526,7 +473,6 @@ async fn start_subscriptions(
             events_tx.clone(),
             document_id,
             mode.clone(),
-            // The state already holds every update up to this one.
             document.last_event_id,
             updates,
             awareness,
@@ -550,10 +496,6 @@ async fn start_subscriptions(
     }
     Ok(loaded)
 }
-
-/// A subscription's acknowledgement with its first state or its section
-/// values (FR-WS-008): one frame, or the frames of the state's chunks when
-/// it is over 256 KiB, the first holding the acknowledgement (FR-WS-007).
 fn subscription_frames(
     document_id: DocumentId,
     mode: &WsSubscriptionMode,
@@ -571,7 +513,6 @@ fn subscription_frames(
         since: loaded.is_since(),
     })?;
     match mode {
-        // NFR-RELIABILITY-019: the state the repository encoded once.
         WsSubscriptionMode::Stream | WsSubscriptionMode::Document => {
             frames_with_update(head, document_id, loaded.state())
         }
@@ -597,9 +538,6 @@ pub(in crate::controller) fn spawn_subscription_task(
         loop {
             tokio::select! {
                 event = updates.recv() => match event {
-                    // Part of the state the subscriber started from. Sending
-                    // it again would put an older section value after a
-                    // newer one.
                     Ok(event) if event.id <= after_event_id => {}
                     Ok(event) => {
                         if events
@@ -628,9 +566,6 @@ pub(in crate::controller) fn spawn_subscription_task(
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
-                // Awareness is presence, not document content. Relay it for
-                // read-only subscriptions too so viewers can see selections
-                // and carets without gaining write access.
                 message = awareness.recv() => match message {
                     Ok(event) => {
                         if events
@@ -658,8 +593,6 @@ pub(in crate::controller) fn spawn_subscription_task(
                             break;
                         }
                     }
-                    // Subject-relation events are delivered by the session's
-                    // own access relay, not the per-document channel.
                     Ok(
                         AccessEvent::Relations(_)
                         | AccessEvent::Revoked { .. }
@@ -671,9 +604,6 @@ pub(in crate::controller) fn spawn_subscription_task(
         }
     })
 }
-
-/// Sends the current state of a document to a subscription that fell behind,
-/// and returns the newest update it holds.
 async fn resync(
     state: &AppState,
     socket: &mut WebSocket,
@@ -688,7 +618,6 @@ async fn resync(
         .ok_or_else(|| "Document not found".to_string())?;
     let mut head = FrameWriter::new();
     let frames = match mode {
-        // NFR-RELIABILITY-019: the state the repository encoded once.
         WsSubscriptionMode::Stream => frames_with_update(head, document_id, loaded.state())?,
         WsSubscriptionMode::Document => {
             head.message(&WsServerMessage::DocumentEvent {
@@ -722,13 +651,10 @@ async fn relay_hub_event(socket: &mut WebSocket, event: HubEvent) -> Result<(), 
             mode,
             event,
         } => match mode {
-            // NFR-WS-002: encoded once, by the first subscriber to send it.
             WsSubscriptionMode::Stream => Ok(send_frames(socket, event.stream_frames()?).await?),
-            // FR-WS-009: the event travels with its update.
             WsSubscriptionMode::Document => {
                 Ok(send_frames(socket, event.document_frames()?).await?)
             }
-            // FR-WS-010: one frame for the section events of one update.
             WsSubscriptionMode::Sections { sections } => {
                 let mut writer = FrameWriter::new();
                 for change in event
@@ -750,7 +676,6 @@ async fn relay_hub_event(socket: &mut WebSocket, event: HubEvent) -> Result<(), 
             }
         },
         HubEvent::Awareness { document_id, event } => match event {
-            // NFR-WS-002: the same frame for every subscriber.
             AwarenessEvent::Update(frame) => Ok(send_frame(socket, frame).await?),
             AwarenessEvent::Request => Ok(send_ws_message(
                 socket,
@@ -758,8 +683,6 @@ async fn relay_hub_event(socket: &mut WebSocket, event: HubEvent) -> Result<(), 
             )
             .await?),
         },
-        // Resyncs need the store, and access events the subscription map;
-        // both are handled before this.
         HubEvent::Resync { .. } | HubEvent::AccessChanged { .. } | HubEvent::Revoked => Ok(()),
     }
 }
@@ -774,9 +697,6 @@ pub(in crate::controller) fn initial_section_values(
         if !seen.insert(section.clone()) {
             continue;
         }
-        // Unknown shaped sections are reported as absent. This lets a
-        // subscription include property paths that may live in the
-        // unshaped `properties` map without failing the whole subscription.
         values.push(DocumentSectionChange {
             section: section.clone(),
             value: document

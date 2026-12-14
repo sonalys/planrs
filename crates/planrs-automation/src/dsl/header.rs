@@ -1,37 +1,3 @@
-//! A rule's header (DR-0071 decision 2, package T1): its events, read from
-//! the Rhai its document generates (DR-0074), on the checker's own reader.
-//!
-//! ```text
-//! header   := event ("," event)*                     at most 8, counted once each
-//! event    := CHIP ".changed"                         any change of the value
-//!           | CHIP "." FIELD ".changed"               that field of any entry or row
-//!           | CHIP ("." KEY)+ ".changed"              a value inside a dictionary
-//!           | CHIP ".added" | CHIP ".removed"         entries, rows, items, or keys
-//!           | "schedule(" STRING ("," ZONE)? ")"      a cron pattern (DR-0064)
-//!           | "every(" DURATION ("," ZONE)? ")"       an interval on the clock
-//!           | "at(" STRING ("," ZONE)? ")"            "2026-12-24 10:00", once
-//! FIELD    := "checked" | "label" | COLUMN            a checklist's field, a table's column chip
-//! KEY      := NAME                                    a dictionary property's key
-//! DURATION := (INT "*")? "time." ("minute" | "hour" | "day" | "week")
-//!           | "time.duration(" STRING ")"             whole minutes, 1 to 525,600
-//! ZONE     := STRING                                  an IANA name; UTC when left out
-//! ```
-//!
-//! A chip is DR-0070's name of ids, which a `value` node generates. An
-//! event names a value of the automation's own page only
-//! (`FR-AUTO-155`); what a value's kind has decides its events
-//! (`FR-AUTO-156`): a checklist or a table (a list of objects) has its
-//! entries' or rows' fields and `.added` and `.removed`, a list or a
-//! dictionary property `.added` and `.removed` (a dictionary also its
-//! keys), and a single value only `.changed`. The value's type is the one
-//! the checker is given for its chip ([`Env`]); a chip it lacks is a
-//! missing value (`FR-AUTO-123`).
-//!
-//! [`read_header`] reads generated Rhai, its problems in its UTF-16 units;
-//! [`check_header`] reads a document, its problems in the document's
-//! positions (DR-0074 decision 3), through the span map, after the limits
-//! and the two-way check.
-
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -48,53 +14,37 @@ use crate::dsl::{Diagnostic, Env, Severity, Type};
 use crate::model::{BlockEventKind, poll_deadline_payload_type};
 use crate::plugins::PluginCatalog;
 use crate::schedule::{AT_FORMAT, MAX_SCHEDULE_MINUTES, MIN_SCHEDULE_MINUTES, Schedule};
-
-/// How many events a header holds at most, each counted once
-/// (`FR-AUTO-152`).
 pub const MAX_EVENTS: usize = 8;
-
-/// The minutes of a day, which an interval shorter than one must divide
-/// and one longer must be a whole number of (`FR-AUTO-178`).
 const DAY_MINUTES: u32 = 1_440;
-
-/// One event of a header.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// The value reads otherwise: all of it, one field of its entries or
-    /// rows (`checked`, `label`, or a column chip), or the value inside a
-    /// dictionary at its keys.
     Changed {
         value: String,
         field: Option<String>,
         keys: Vec<String>,
     },
-    /// The value gained entries, rows, items, or keys.
-    Added { value: String },
-    /// The value lost entries, rows, items, or keys.
-    Removed { value: String },
-    /// A schedule.
+    Added {
+        value: String,
+    },
+    Removed {
+        value: String,
+    },
     Schedule(Timing),
-    /// A trigger emitted by a plugin's persistent background activity
-    /// (`DR-0093`, `DR-0095`, `FR-AUTO-275`, `FR-AUTO-280`).
     Plugin {
         installation_id: String,
         trigger: String,
-        /// Generated Rhai expressions for each declared trigger input
-        /// parameter, in parameter order (`FR-AUTO-280`).
         args: Vec<String>,
     },
-    /// A domain event on an own-page `comments` or `poll` block (`DR-0102`).
     BlockEvent {
         value: String,
         event: BlockEventKind,
     },
-    /// A poll block's deadline arriving on the server (`DR-0102`, `FR-AUTO-306`).
-    PollDeadline { value: String },
+    PollDeadline {
+        value: String,
+    },
 }
 
 impl Event {
-    /// The value (its generated name) an event of a value is on; none for
-    /// a schedule, plugin trigger, or server poll deadline.
     #[must_use]
     pub fn value(&self) -> Option<&str> {
         match self {
@@ -105,9 +55,6 @@ impl Event {
             Self::Schedule(_) | Self::Plugin { .. } | Self::PollDeadline { .. } => None,
         }
     }
-
-    /// Typed `trigger` payload schema emitted by this event, when it carries
-    /// one (`DR-0093`, `DR-0102`).
     fn payload_type(&self, plugins: Plugins<'_>) -> Option<Type> {
         match self {
             Self::Plugin {
@@ -129,9 +76,6 @@ impl Event {
         }
     }
 }
-
-/// Whether `ty` is the resolved `Type` of an own-page `comments` block
-/// (`DR-0102`, `FR-AUTO-300`).
 #[must_use]
 pub(crate) fn is_comments_type(ty: &Type) -> bool {
     matches!(
@@ -147,9 +91,6 @@ pub(crate) fn is_comments_type(ty: &Type) -> bool {
             )
     )
 }
-
-/// Whether `ty` is the resolved `Type` of an own-page `poll` block
-/// (`DR-0102`, `FR-AUTO-303`).
 #[must_use]
 pub(crate) fn is_poll_type(ty: &Type) -> bool {
     matches!(
@@ -161,84 +102,58 @@ pub(crate) fn is_poll_type(ty: &Type) -> bool {
                 && fields.contains_key("total_votes")
     )
 }
-
-/// When a schedule of a header is due, and the zone it is read in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Timing {
     pub when: When,
-    /// The IANA zone it names; none for UTC, left out (`FR-AUTO-176`).
     pub zone: Option<String>,
 }
-
-/// What a schedule names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum When {
-    /// A five-field cron pattern (DR-0064).
     Cron(String),
-    /// Every so many minutes on the clock of the zone (`FR-AUTO-177`).
     Every(u32),
-    /// Once, at a local date and time ([`AT_FORMAT`]).
     At(String),
 }
 
 impl Timing {
-    /// Whether it is read in a zone other than UTC (`FR-AUTO-201`).
     #[must_use]
     pub fn zoned(&self) -> bool {
         self.zone.as_deref().is_some_and(|zone| zone != "UTC")
     }
 }
-
-/// A header, read: its distinct events, in the order written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header {
     pub events: Vec<Event>,
 }
 
 impl Header {
-    /// The value every event is on, when there is one: its scope
-    /// (DR-0071 decision 4); none when it names two values or a schedule.
     #[must_use]
     pub fn scope(&self) -> Option<&str> {
         let mut values = self.events.iter().map(Event::value);
         let first = values.next()??;
         values.all(|value| value == Some(first)).then_some(first)
     }
-
-    /// Whether a schedule is among its events.
     #[must_use]
     pub fn has_schedule(&self) -> bool {
         self.events
             .iter()
             .any(|event| matches!(event, Event::Schedule(_)))
     }
-
-    /// Whether a plugin trigger is among its events (`FR-AUTO-275`).
     #[must_use]
     pub fn has_plugin_trigger(&self) -> bool {
         self.events
             .iter()
             .any(|event| matches!(event, Event::Plugin { .. }))
     }
-
-    /// Whether a server poll-deadline trigger is among its events (`FR-AUTO-306`).
     #[must_use]
     pub fn has_poll_deadline(&self) -> bool {
         self.events
             .iter()
             .any(|event| matches!(event, Event::PollDeadline { .. }))
     }
-
-    /// Whether a server-only event (schedule, plugin trigger, or poll deadline)
-    /// is among its events (`FR-AUTO-275`, `FR-AUTO-306`).
     #[must_use]
     pub fn has_server_trigger(&self) -> bool {
         self.has_schedule() || self.has_plugin_trigger() || self.has_poll_deadline()
     }
-
-    /// Common payload type across all events in this header when every event
-    /// emits a typed `trigger` payload (plugin triggers, comments/poll block
-    /// events, and poll deadlines; `FR-AUTO-276`, `FR-AUTO-308`).
     fn common_payload(&self, plugins: Plugins<'_>) -> Option<Type> {
         if self.events.is_empty() {
             return None;
@@ -258,11 +173,6 @@ impl Header {
         }
         Some(common.map_or(Type::Dict, |fields| Type::Record { fields }))
     }
-
-    /// The rule its body is checked in (DR-0071 decision 4, DR-0093, DR-0102):
-    /// its scope, whether it holds a schedule/plugin/poll-deadline trigger,
-    /// whether one is in a zone other than UTC, and its typed `trigger`
-    /// payload when every event emits one.
     #[must_use]
     pub(crate) fn rule_with(&self, plugins: Plugins<'_>) -> Rule {
         let plugin_triggers: Vec<(String, String)> = self
@@ -291,9 +201,6 @@ impl Header {
             plugin_triggers,
         }
     }
-
-    /// The rule its body is checked in, resolving plugin trigger payload types
-    /// against `catalog`.
     #[must_use]
     pub fn rule_in(&self, catalog: &PluginCatalog) -> Rule {
         self.rule_with(Plugins {
@@ -301,9 +208,6 @@ impl Header {
             lenient: false,
         })
     }
-
-    /// The rule its body is checked in (DR-0071 decision 4), using the global
-    /// plugin catalog (`crate::plugins::catalog()`).
     #[must_use]
     pub fn rule(&self) -> Rule {
         let catalog = crate::plugins::catalog();
@@ -313,20 +217,12 @@ impl Header {
         })
     }
 }
-
-/// What a header is read with: the values' types by their generated
-/// names, the automation's page, the clock (ms since the epoch) an
-/// `at` is compared with (`FR-AUTO-180`), and the plugin catalog for plugin
-/// triggers (`FR-AUTO-275`).
 #[derive(Clone, Copy, Debug)]
 pub struct HeaderContext<'a> {
     pub env: &'a Env,
-    /// The id of the automation's page, with its hyphens.
     pub page: &'a str,
     pub now: i64,
     pub plugins: Option<&'a PluginCatalog>,
-    /// When true, `<alias>.<trigger>` is accepted even if the plugin is not
-    /// currently in `plugins` (for stored automations while a plugin is off).
     pub lenient_plugins: bool,
 }
 
@@ -335,23 +231,15 @@ impl<'a> HeaderContext<'a> {
         self.plugins.map(|catalog| (catalog, self.lenient_plugins))
     }
 }
-
-/// What [`read_header`] and [`check_header`] find: the header when it is
-/// sound, and the problems and warnings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeaderCheck {
     pub header: Option<Header>,
     pub diagnostics: Vec<Diagnostic>,
 }
-
-/// The forms an event takes, for a refusal (`FR-AUTO-153`, `FR-AUTO-275`).
 const FORMS: &str = "an event is a value's .changed, .added, or .removed, a field's \
                      .changed (#Tasks.checked.changed), a dictionary's value by its keys \
                      (#Meta.owner.changed), schedule(\"<pattern>\"), every(<interval>), \
                      at(\"<date> <time>\"), or a plugin trigger (<plugin>.<trigger>)";
-
-/// Reads the header `rhai` (generated, or written), each problem in its
-/// UTF-16 units.
 #[must_use]
 pub fn read_header(rhai: &str, context: HeaderContext<'_>) -> HeaderCheck {
     let mut diagnostics = Vec::new();
@@ -373,7 +261,6 @@ pub fn read_header(rhai: &str, context: HeaderContext<'_>) -> HeaderCheck {
             diagnostics,
         };
     }
-    // The events are read as the items of a list, one unit to the right.
     let wrapped = format!("[{rhai}]");
     let Some(Expr {
         kind: Kind::List(items),
@@ -404,7 +291,6 @@ pub fn read_header(rhai: &str, context: HeaderContext<'_>) -> HeaderCheck {
                         message,
                     });
                 }
-                // FR-AUTO-154: counted once, warned at the second.
                 if events.contains(&event) {
                     diagnostics.push(Diagnostic {
                         from: at.start,
@@ -450,10 +336,6 @@ pub fn read_header(rhai: &str, context: HeaderContext<'_>) -> HeaderCheck {
         diagnostics,
     }
 }
-
-/// Checks a header's document (DR-0074): its limits, the two-way check of
-/// its nodes, then [`read_header`] on its Rhai, every problem in its
-/// positions. A header is code: a template is no header.
 #[must_use]
 pub fn check_header(document: &Expression, context: HeaderContext<'_>) -> HeaderCheck {
     let refused = |message: String| HeaderCheck {
@@ -482,8 +364,6 @@ pub fn check_header(document: &Expression, context: HeaderContext<'_>) -> Header
             message: problem.kind.message(),
         })
         .collect();
-    // DR-0074 decision 8: a header holds code text, values, and columns
-    // only; each other node is refused at it.
     if let Expression::Code(pieces) = document {
         let nodes = pieces
             .iter()
@@ -519,9 +399,6 @@ pub fn check_header(document: &Expression, context: HeaderContext<'_>) -> Header
         diagnostics,
     }
 }
-
-/// [`check_header`], each message naming values and columns as the writer
-/// knows them (`labels`, DR-0074 decision 9).
 #[must_use]
 pub fn check_header_with(
     document: &Expression,
@@ -542,9 +419,6 @@ pub fn check_header_with(
         ..checked
     }
 }
-
-/// `diagnostics` of `generated`'s Rhai in its document's positions, less
-/// those at a place one of `known` already tells.
 pub(super) fn placed(
     generated: &Generated,
     diagnostics: Vec<Diagnostic>,
@@ -565,11 +439,7 @@ pub(super) fn placed(
         })
         .collect()
 }
-
-/// A refusal of an event: where (the whole event when none), and why.
 type Refusal = (Option<Range<usize>>, String);
-
-/// Slices `text` by UTF-16 code-unit range `[range.start..range.end)`.
 fn slice_utf16(text: &str, range: Range<usize>) -> String {
     let mut out = String::new();
     let mut offset = 0usize;
@@ -585,9 +455,6 @@ fn slice_utf16(text: &str, range: Range<usize>) -> String {
     }
     out
 }
-
-/// Validates that a trigger input expression reads only own-page values and
-/// does not depend on `now` or `today` (`FR-AUTO-280`).
 fn check_trigger_arg_expr(expr: &Expr, page: &str) -> Result<(), Refusal> {
     match &expr.kind {
         Kind::Name(ident) => {
@@ -643,10 +510,6 @@ fn check_trigger_arg_expr(expr: &Expr, page: &str) -> Result<(), Refusal> {
         Kind::Int(_) | Kind::Float(_) | Kind::Str(_) | Kind::Bool(_) | Kind::Unit => Ok(()),
     }
 }
-
-/// Resolves `<plugin id="<uuid>"/>.<trigger>` or
-/// `<plugin id="<uuid>"/>.<trigger>(<arg>, …)` against the active
-/// `PluginCatalog` (`FR-AUTO-275`, `FR-AUTO-280`, `DR-0095`).
 fn plugin_trigger_event(
     wrapped: &str,
     plugin_ident: &super::parser::Ident,
@@ -793,8 +656,6 @@ fn plugin_trigger_event(
         "This plugin is not installed or is turned off".to_owned(),
     )))
 }
-
-/// One event of a header, with a warning when it has one.
 fn event(
     item: &Expr,
     wrapped: &str,
@@ -803,7 +664,6 @@ fn event(
     let whole = || (None, format!("This is no event: {FORMS}"));
     match &item.kind {
         Kind::Field { receiver, field } => {
-            // FR-AUTO-275: `<alias>.<trigger>` for a plugin's background trigger.
             if let Kind::Name(alias) = &receiver.kind
                 && let Some(resolved) =
                     plugin_trigger_event(wrapped, alias, field, &[], false, context)
@@ -811,8 +671,6 @@ fn event(
                 return resolved;
             }
             let kind = field.text.as_str();
-            // DR-0102 (`FR-AUTO-301`, `FR-AUTO-302`, `FR-AUTO-304`–`306`):
-            // domain events on own-page `comments` and `poll` block chips.
             if let Kind::Name(chip) = &receiver.kind
                 && (kind == "deadline" || BlockEventKind::parse(kind).is_some())
             {
@@ -895,7 +753,6 @@ fn event(
             if !matches!(kind, "changed" | "added" | "removed") {
                 return Err(whole());
             }
-            // The chip, and the names after it, in order.
             let mut path = Vec::new();
             let mut at = receiver.as_ref();
             while let Kind::Field { receiver, field } = &at.kind {
@@ -910,8 +767,6 @@ fn event(
                 return Err(whole());
             };
             let chip_at = Some(chip.from..chip.to);
-            // A page not known (empty) refuses no value for its page: a
-            // header is then read for its events alone, never run.
             if !context.page.is_empty() && address.document != context.page {
                 return Err((
                     chip_at,
@@ -1017,9 +872,6 @@ fn event(
                         None,
                     ))
                 }
-                // A value whose type is not known, or a list whose items' is
-                // not, has every part: a field of its entries, or a value at
-                // its keys, is refused of it no more (the T1 review).
                 (_, Type::Any | Type::List { item: None }) => {
                     if kind != "changed" {
                         return Err((
@@ -1055,7 +907,6 @@ fn event(
             args,
             method: true,
         } => {
-            // FR-AUTO-280: `<alias>.<trigger>(<arg>, …)` for parameterized plugin triggers.
             if let Some((receiver, call_args)) = args.split_first()
                 && let Kind::Name(alias) = &receiver.kind
                 && let Some(resolved) =
@@ -1076,17 +927,12 @@ fn event(
         _ => Err(whole()),
     }
 }
-
-/// The text of a string literal.
 fn literal(arg: &Expr) -> Option<&str> {
     match &arg.kind {
         Kind::Str(text) => Some(text),
         _ => None,
     }
 }
-
-/// A schedule's event, with a warning for an `at` already past
-/// (`FR-AUTO-180`).
 fn schedule(
     function: &str,
     args: &[Expr],
@@ -1111,9 +957,6 @@ fn schedule(
                     "A time zone is written as text: \"Europe/Lisbon\"".to_owned(),
                 ));
             };
-            // The zone is read as a pattern's is, trimmed; UTC is the one
-            // left out (`FR-AUTO-176`), so it is stored as none (the T1
-            // review).
             let name = name.trim();
             Schedule {
                 cron: Some("* * * * *".to_owned()),
@@ -1174,8 +1017,6 @@ fn schedule(
                     ),
                 ));
             }
-            // FR-AUTO-178: on the clock, so within a day it divides a day,
-            // and past one it is whole days.
             let fits = if minutes < DAY_MINUTES {
                 DAY_MINUTES.is_multiple_of(minutes)
             } else {
@@ -1194,7 +1035,6 @@ fn schedule(
         }
     };
     let warning = match &when {
-        // FR-AUTO-180: an `at` already past never runs.
         When::At(local) => {
             let once = Schedule {
                 at: Some(local.clone()),
@@ -1209,9 +1049,6 @@ fn schedule(
     };
     Ok((Timing { when, zone }, warning))
 }
-
-/// The minutes of `[n *] time.<unit>`, `time.<unit> * n`, or
-/// `time.duration("…")` of whole minutes.
 fn minutes(expr: &Expr) -> Option<u32> {
     let unit = |expr: &Expr| -> Option<i64> {
         let Kind::Field { receiver, field } = &expr.kind else {
@@ -1269,9 +1106,6 @@ mod tests {
             lenient_plugins: false,
         }
     }
-
-    /// The header written as Rhai, read as a document: its chips lifted
-    /// into `value` and `column` nodes.
     fn checked(rhai: &str, page: &Page) -> HeaderCheck {
         let document = import(rhai, None).unwrap_or_else(|error| panic!("{rhai}: {error:?}"));
         check_header(&document, context(page))
@@ -1288,8 +1122,6 @@ mod tests {
         );
         found.header.map_or_else(Vec::new, |header| header.events)
     }
-
-    /// The one error of a header, by its message and its positions.
     fn refused(rhai: &str, page: &Page) -> (String, Range<usize>) {
         let found = checked(rhai, page);
         assert_eq!(found.header, None, "{rhai}");
@@ -1317,11 +1149,6 @@ mod tests {
             zone: zone.map(str::to_owned),
         })
     }
-
-    // FR-AUTO-153: a header's events, each form, a value's by its chip, a
-    // field by its name or a column's chip, a dictionary's value by its
-    // keys, and schedules with their zones; a table's `.added` and
-    // `.removed` (DR-0071 question 1).
     #[test]
     fn headers_read_their_events() {
         let p = page();
@@ -1400,8 +1227,6 @@ mod tests {
                 }),
             ]
         );
-        // A zone is trimmed, and UTC, the one left out, is stored as none
-        // (the T1 review).
         assert_eq!(
             events(
                 "every(time.hour, \" Asia/Tokyo \"), schedule(\"0 9 * * *\", \"UTC\")",
@@ -1415,9 +1240,6 @@ mod tests {
                 }),
             ]
         );
-        // Anything else, at the event, with the forms an event takes; a
-        // header with no event at the header. A code document starts at
-        // position 1, and a node is one position.
         for (rhai, at) in [
             (status.clone(), 1..2),
             (format!("{status}.changed, {status} + 1"), 12..17),
@@ -1441,13 +1263,11 @@ mod tests {
                 .0
                 .contains("not read")
         );
-        // At most 8 events, each counted once (FR-AUTO-152).
         let nine: Vec<String> = [1, 2, 3, 4, 5, 6, 8, 10, 12]
             .iter()
             .map(|n| format!("every({n} * time.minute)"))
             .collect();
         assert!(refused(&nine.join(", "), &p).0.contains("at most 8 events"));
-        // A header's scope: every event on one value, no schedule.
         let scope = |rhai: &str| {
             checked(rhai, &p)
                 .header
@@ -1470,9 +1290,6 @@ mod tests {
             Some((true, false))
         );
     }
-
-    // FR-AUTO-154: an event written twice is counted once, warned at the
-    // second.
     #[test]
     fn an_event_written_twice_counts_once() {
         let p = page();
@@ -1491,10 +1308,6 @@ mod tests {
             }]
         );
     }
-
-    // FR-AUTO-155: a value of another page is refused at its chip: read in
-    // the rule, never watched. A chip the documents no longer hold is a
-    // missing value (FR-AUTO-123).
     #[test]
     fn a_header_names_its_own_pages_values_only() {
         let p = page();
@@ -1509,10 +1322,6 @@ mod tests {
         assert!(message.contains("missing"), "{message}");
         assert_eq!(at, 1..2);
     }
-
-    // FR-AUTO-156: `.added` and `.removed` of what gains and loses nothing,
-    // a field of what has no entries or rows, and one its entries lack, are
-    // refused at the event's part, saying which events the value has.
     #[test]
     fn an_event_the_value_lacks_is_refused() {
         let p = page();
@@ -1559,10 +1368,6 @@ mod tests {
             assert_eq!(place, at, "{rhai}: {message}");
         }
     }
-
-    // FR-AUTO-178: `every` on the clock: within a day an interval that
-    // divides a day, past one whole days; others refused at the interval
-    // with a cron pattern offered instead.
     #[test]
     fn every_takes_intervals_on_the_clock() {
         let p = page();
@@ -1607,13 +1412,9 @@ mod tests {
         assert!(message.starts_with("The time zone"), "{message}");
         assert_eq!(at, 17..31);
     }
-
-    // FR-AUTO-180: an `at` already past is warned at the event, read in
-    // its zone against the clock the checker is handed.
     #[test]
     fn an_at_already_past_is_warned() {
         let p = page();
-        // NOON is 2026-12-03 12:00 UTC; 12:30 in Tokyo is 03:30 UTC.
         for (rhai, past) in [
             ("at(\"2026-12-03 12:30\")", false),
             ("at(\"2026-12-03 11:59\")", true),
@@ -1644,9 +1445,6 @@ mod tests {
         let (message, _) = refused("at(\"tomorrow\")", &p);
         assert!(message.contains("no date and time"), "{message}");
     }
-
-    // FR-AUTO-153: a header is code; a template is none, and a document
-    // past its limits is refused before anything is read.
     #[test]
     fn a_header_is_code() {
         let p = page();

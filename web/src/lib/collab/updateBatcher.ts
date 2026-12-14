@@ -1,14 +1,5 @@
 import * as Y from 'yjs'
 
-/**
- * A burst of typing arrives as many tiny Yjs updates. Forwarding each one
- * creates one update-log row, one offline-cache entry, and one WebSocket frame
- * per keystroke. Coalesce them into a single merged update per flush window
- * instead; `Y.mergeUpdates` preserves every change in the burst.
- *
- * The debounce restarts on each push, so a continuous typist is flushed after a
- * short pause. `maxWaitMs` bounds how long an unbroken burst can stay local.
- */
 export const UPDATE_DEBOUNCE_MS = 150
 export const UPDATE_MAX_WAIT_MS = 800
 
@@ -37,7 +28,6 @@ export class UpdateBatcher {
     this.maxWaitMs = maxWaitMs
   }
 
-  /** Number of merged-source updates waiting for the next flush. */
   get pending(): number {
     return this.buffer.length
   }
@@ -58,7 +48,6 @@ export class UpdateBatcher {
     }, this.debounceMs)
   }
 
-  /** Send everything buffered now. Safe to call with no pending updates. */
   flush(): void {
     this.clearTimers()
     const updates = this.buffer
@@ -72,13 +61,10 @@ export class UpdateBatcher {
     try {
       this.onFlush(Y.mergeUpdates(updates))
     } catch {
-      // A merge failure must not drop local edits. Forward them individually;
-      // the receiver still converges because each update is complete.
       for (const update of updates) this.onFlush(update)
     }
   }
 
-  /** Drop buffered work and ignore later pushes. */
   dispose(): void {
     this.disposed = true
     this.clearTimers()

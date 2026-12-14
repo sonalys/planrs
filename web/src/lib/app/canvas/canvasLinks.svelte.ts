@@ -1,7 +1,11 @@
 import { untrack } from 'svelte'
 import { readPageState } from '@/lib/api/documentSockets'
 import { loadedCopy } from '@/lib/api/pageDeclaration'
-import { type BlockFieldsUpdate, errorText, parseSnapshot } from '@/lib/api/wasm'
+import {
+  type BlockFieldsUpdate,
+  errorText,
+  parseSnapshot,
+} from '@/lib/api/wasm'
 import {
   accessState,
   canReadReference,
@@ -53,15 +57,9 @@ import {
 } from './canvas.svelte'
 import { requestCanvasSelection } from './canvasViewport'
 
-/**
- * Canvas property link editor, linked/typed text writes, and deleted-target
- * unbinding (FR-CANVAS-050–FR-CANVAS-056, FR-CANVAS-130–FR-CANVAS-131,
- * FR-CANVAS-184–FR-CANVAS-185, FR-CANVAS-211, FR-CANVAS-218).
- */
-
 export interface CanvasLinkEditor {
   sectionId: string
-  /** The object whose property is linked; null while adding a new object. */
+
   objectId: CanvasObjectId | null
   property: CanvasProperty
   anchor: string
@@ -70,16 +68,14 @@ export interface CanvasLinkEditor {
   fields: Array<{ path: string; label: string; type: string }>
   loading: boolean
   error: string
-  /** Where a new object is placed, in canvas coordinates. */
+
   at: { x: number; y: number }
-  /** FR-CANVAS-166, FR-CANVAS-168: the looks a new object starts with. */
+
   init: Partial<CanvasStyle>
 }
 
 class CanvasLinkState {
   editor = $state<CanvasLinkEditor | null>(null)
-  // Plain getters track the underlying state inside each caller's reactive
-  // scope without creating class-level `$derived` nodes that can become inert.
   get docOptions(): Array<{ id: DocumentId; title: string }> {
     const editor = this.editor
     if (!editor) return []
@@ -98,11 +94,6 @@ class CanvasLinkState {
 
 export const canvasLinkState = new CanvasLinkState()
 
-/**
- * FR-CANVAS-185: where a block object added from a page goes. `at` is the
- * top left corner the link form was given for an object of the default
- * size, centred in the view; the block object keeps that centre.
- */
 function canvasBlockAt(
   kind: 'list' | 'dict',
   at: { x: number; y: number },
@@ -134,8 +125,6 @@ async function loadLinkFields(docId: DocumentId | null): Promise<void> {
   try {
     const details = await loadReferenceTarget(docId)
     if (canvasLinkState.editor !== editor) return
-    // FR-CANVAS-211: only properties whose type is compatible with the target
-    // canvas property are offered.
     editor.fields = details.properties
       .filter((field) => !field.path.includes('.'))
       .filter((field) =>
@@ -167,11 +156,6 @@ async function loadLinkFields(docId: DocumentId | null): Promise<void> {
   }
 }
 
-/**
- * FR-CANVAS-050: open the form that picks the document and property a
- * canvas property is read from. Without an object it adds a new one whose
- * text is read from the chosen document (FR-CANVAS-054).
- */
 export function openCanvasLinkEditor(
   sectionId: string,
   objectId: CanvasObjectId | null,
@@ -181,7 +165,6 @@ export function openCanvasLinkEditor(
   init: Partial<CanvasStyle> = {},
 ): void {
   if (!requirePageWrite()) return
-  // FR-CANVAS-232: position and size properties cannot be linked.
   if (!isLinkableCanvasProperty(property)) return
   const current = canvasLinkState.editor
   if (
@@ -242,7 +225,6 @@ export function canvasLinkEditorLinked(): boolean {
   )
 }
 
-/** FR-CANVAS-051, FR-CANVAS-054: store the chosen reference. */
 export async function saveCanvasLink(): Promise<CanvasObjectId | null> {
   const editor = canvasLinkState.editor
   if (!editor) return null
@@ -256,8 +238,6 @@ export async function saveCanvasLink(): Promise<CanvasObjectId | null> {
   }
   const stored = canvasLinkValue({ $ref: editor.docId, property: editor.path })
   if (!editor.objectId) {
-    // FR-CANVAS-185: a list or a dictionary is added as a block object that
-    // shows it as the type it is; anything else as a shape with its text.
     const path = editor.path
     const type = editor.fields.find((field) => field.path === path)?.type
     const kind =
@@ -286,7 +266,6 @@ export async function saveCanvasLink(): Promise<CanvasObjectId | null> {
       return null
     }
     if (canvasLinkState.editor === editor) canvasLinkState.editor = null
-    // FR-CANVAS-218: select the newly added linked object on the canvas.
     requestCanvasSelection(editor.sectionId, [id])
     return id
   }
@@ -315,11 +294,6 @@ export async function saveCanvasLink(): Promise<CanvasObjectId | null> {
   return objectId
 }
 
-/**
- * Store `next` in one property of an external document, as one step of the
- * page's history; nothing is written for a document the viewer cannot write,
- * or when the value is the same.
- */
 async function writeExternalTextValue(
   target: DocumentId,
   path: string,
@@ -335,11 +309,6 @@ async function writeExternalTextValue(
   await writeProperties(target, { [path]: next })
 }
 
-/**
- * FR-CANVAS-131: store a value edited on the canvas in the property the
- * object's text is read from, as the typed value the editor gave it. Nothing
- * is written for a document the viewer cannot write.
- */
 export async function setLinkedCanvasText(
   objectId: CanvasObjectId,
   next: unknown,
@@ -351,13 +320,6 @@ export async function setLinkedCanvasText(
   await writeExternalTextValue(link.$ref, link.property, next)
 }
 
-/**
- * Stores a typed value as an object's text: in the object's own `text`
- * field, or through its link in the referenced property (FR-CANVAS-052),
- * as one step of the page's history (FR-CANVAS-184, FR-CANVAS-185). Nothing
- * is stored for an object the open page's canvases do not hold, or in a
- * document the viewer cannot write (FR-CANVAS-188).
- */
 export async function setCanvasTextValue(
   objectId: CanvasObjectId,
   value: unknown,
@@ -384,10 +346,6 @@ export async function setCanvasTextValue(
   })
 }
 
-/**
- * FR-CANVAS-053: stop reading a property from another document. The object
- * keeps the value it showed, now as its own.
- */
 export async function unlinkCanvasProperty(
   sectionId: string,
   objectId: CanvasObjectId,
@@ -421,10 +379,6 @@ export async function unlinkCanvasProperty(
     },
   })
 }
-
-// What is known about the documents canvas properties are read from, for the
-// page that is open. `seen` is what the app knew when the answer was given:
-// a document found alive is asked about again only when that changes.
 type TrashVerdict =
   | { state: 'checking' | 'failed' }
   | { state: 'live'; seen: string }
@@ -432,14 +386,6 @@ type TrashVerdict =
 const trashVerdicts = new Map<DocumentId, TrashVerdict>()
 let trashVerdictsPage: DocumentId | null = null
 
-/**
- * FR-CANVAS-056: when the document a canvas property is read from has been
- * deleted, the object stops reading it and keeps the value it last had. A
- * document in the trash can still be read, so the value is taken from it,
- * and its values keep arriving: what gives it away is that the list of
- * documents, which holds no deleted ones, does not have it. Registered as an
- * effect of the open page.
- */
 export function unbindDeletedCanvasLinks(): void {
   const pageId = routingState.selectedId
   if (!accessState.pageCanWrite || !pageId) return
@@ -487,8 +433,8 @@ export function unbindDeletedCanvasLinks(): void {
       }
       continue
     }
-    if (verdict && !(verdict.state === 'live' && verdict.seen !== seen)) continue
-    // A listed, readable document that is not marked deleted is alive.
+    if (verdict && !(verdict.state === 'live' && verdict.seen !== seen))
+      continue
     if (seen === 'true|false|false') {
       trashVerdicts.set(target, { state: 'live', seen })
       continue
@@ -498,7 +444,6 @@ export function unbindDeletedCanvasLinks(): void {
       let next: TrashVerdict = { state: 'live', seen }
       try {
         const summary = await workspace.getDocument(target)
-        // Missing or not readable is not the same as deleted: leave it.
         if (summary && summary.deleted_at != null) {
           const document = loadedCopy(
             await readPageState(target),
@@ -508,7 +453,6 @@ export function unbindDeletedCanvasLinks(): void {
           next = { state: 'deleted', last: parseSnapshot(document).properties }
         }
       } catch {
-        // Asked again the next time the page is opened.
         next = { state: 'failed' }
       }
       if (routingState.selectedId !== pageId) return

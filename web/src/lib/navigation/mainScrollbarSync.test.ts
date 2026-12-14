@@ -42,7 +42,6 @@ function mockScrollElement(metrics: {
 }
 
 describe('bindMainScrollbarProxy (FR-NAV-020)', () => {
-  // FR-NAV-020
   it('sizes spacer for exact 1:1 scroll range and syncs bidirectionally without echo loops', () => {
     const main = mockScrollElement({ clientHeight: 800, scrollHeight: 3000 })
     const proxy = mockScrollElement({ clientHeight: 756, scrollHeight: 756 })
@@ -51,22 +50,18 @@ describe('bindMainScrollbarProxy (FR-NAV-020)', () => {
 
     const syncProxyHeight = () => {
       const parsed = Number.parseFloat(spacer.style.height) || 0
-      proxy.setMetrics({ scrollHeight: Math.max(proxy.el.clientHeight, parsed) })
+      proxy.setMetrics({
+        scrollHeight: Math.max(proxy.el.clientHeight, parsed),
+      })
     }
 
     const handle = bindMainScrollbarProxy(main.el, proxy.el, spacer)
     syncProxyHeight()
-
-    // maxScroll = 3000 - 800 = 2200 -> spacer = 756 + 2200 = 2956 -> proxyMax = 2200
     expect(spacer.style.height).toBe('2956px')
     expect(proxy.el.classList.contains('inactive')).toBe(false)
-
-    // Scrolling main syncs proxy 1:1
     main.el.scrollTop = 640
     main.el.dispatchEvent(new Event('scroll'))
     expect(proxy.el.scrollTop).toBe(640)
-
-    // Async echo scroll event from proxy does not fight main
     let mainScrollWrites = 0
     const origScrollTop = Object.getOwnPropertyDescriptor(main.el, 'scrollTop')
     Object.defineProperty(main.el, 'scrollTop', {
@@ -79,26 +74,18 @@ describe('bindMainScrollbarProxy (FR-NAV-020)', () => {
     })
     proxy.el.dispatchEvent(new Event('scroll'))
     expect(mainScrollWrites).toBe(0)
-
-    // User dragging proxy syncs main 1:1 all the way to bottom
     proxy.el.scrollTop = 2200
     proxy.el.dispatchEvent(new Event('scroll'))
     expect(main.el.scrollTop).toBe(2200)
     expect(mainScrollWrites).toBe(1)
-
-    // Async echo from main does not fight proxy
     main.el.dispatchEvent(new Event('scroll'))
     expect(proxy.el.scrollTop).toBe(2200)
-
-    // Dynamic content shrinking below viewport hides the proxy
     main.setMetrics({ scrollHeight: 700 })
     handle.sync()
     syncProxyHeight()
     expect(proxy.el.classList.contains('inactive')).toBe(true)
     expect(spacer.style.height).toBe('0px')
     expect(proxy.el.scrollTop).toBe(0)
-
-    // Hidden proxy (e.g. auth-mode / pointer: coarse where clientHeight === 0) stays inactive
     main.setMetrics({ scrollHeight: 3000 })
     proxy.setMetrics({ clientHeight: 0 })
     handle.sync()
@@ -106,7 +93,6 @@ describe('bindMainScrollbarProxy (FR-NAV-020)', () => {
     expect(spacer.style.height).toBe('0px')
 
     handle.destroy()
-    // After destroy, scroll events no longer mutate proxy
     proxy.setMetrics({ clientHeight: 756, scrollHeight: 2956 })
     main.el.scrollTop = 500
     main.el.dispatchEvent(new Event('scroll'))

@@ -43,42 +43,24 @@ import { tableFromBlocks } from '@/lib/models/page/tableView'
 import { memberDisplayName } from '@/lib/models/workspace/users'
 import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 
-/**
- * FR-SECTION-078: the small, read-only previews of a page's blocks shown by
- * a view's source picker. Table rows, canvas objects, and the entries of a
- * checklist that names a list document live in documents of their own, so a
- * preview reads a few of them, at most its limits each (a view's few lines,
- * or as many as the value picker draws, FR-AUTO-098), and never writes
- * anything. A checklist's entries that are blocks of its page (DR-0060) are
- * read with the page.
- */
-
 const TEXT_PREVIEW_LINES = 3
 const CANVAS_PREVIEW_OBJECTS = 60
 
-/** How much of a checklist or a table a preview shows. */
 export interface PreviewLimits {
   entries: number
   rows: number
   columns: number
 }
 
-/** A view's preview: a few lines of a block (FR-SECTION-078). */
 const VIEW_PREVIEW_LIMITS: PreviewLimits = { entries: 4, rows: 3, columns: 5 }
 
-/**
- * FR-AUTO-098: the part of a block a preview marks, the one the value
- * picker's tree has in focus: an entry (by the id its preview gives it), or
- * one of its fields; a row (by its document), or one of its cells (by its
- * column).
- */
 export interface PreviewMark {
   entry?: string
   field?: 'checked' | 'label'
   row?: string
   column?: string
 }
-/** How long a document read for a preview is reused before it is read again. */
+
 const PREVIEW_TTL_MS = 30_000
 
 interface DocumentValues {
@@ -100,16 +82,12 @@ async function readDocumentValues(
   return { sections: snapshot.sections, properties: snapshot.properties }
 }
 
-/**
- * Whether a preview may read a document. A row's cell or a canvas object can
- * point at any page, so it is judged by its own metadata; an unknown one is
- * asked for and stays hidden until the answer comes (as table cells are,
- * `syncTableData`).
- */
 function previewAccess(id: DocumentId): 'readable' | 'offline' | 'hidden' {
-  const { visible, request, offline } = referenceVisible(id, referenceAccess(id))
+  const { visible, request, offline } = referenceVisible(
+    id,
+    referenceAccess(id),
+  )
   if (request) ensureReferenceMetadata(id)
-  // FR-ACCESS-012: unknown while offline is not available offline.
   return visible ? 'readable' : offline ? 'offline' : 'hidden'
 }
 
@@ -117,18 +95,12 @@ function previewReadable(id: DocumentId): boolean {
   return previewAccess(id) === 'readable'
 }
 
-/**
- * A document's sections and properties, or null when the viewer cannot read
- * it. Reads are shared and kept for a while, so every preview of a session
- * that shows the same document reads it once.
- */
 function previewDocument(id: DocumentId): Promise<DocumentValues | null> {
   if (!previewReadable(id)) return Promise.resolve(null)
   const now = Date.now()
   const cached = documents.get(id)
   if (cached && now - cached.at < PREVIEW_TTL_MS) return cached.values
   const values = readDocumentValues(id).catch(() => {
-    // A failed read is not kept: the next preview asks again.
     if (documents.get(id)?.values === values) documents.delete(id)
     return null
   })
@@ -152,10 +124,6 @@ function blockLines(node: JSONContent): string[] {
   return children.flatMap(blockLines)
 }
 
-/**
- * The first lines of a text block: a ProseMirror document, or the HTML a
- * block stores while its page's text has never been opened in an editor.
- */
 export function textPreviewLines(
   doc: JSONContent | string,
   max = TEXT_PREVIEW_LINES,
@@ -176,7 +144,6 @@ export function textPreviewLines(
   return text.slice(0, max)
 }
 
-/** A property value as a short line of text; empty when it has none. */
 function previewValueText(value: unknown): string {
   const entry = propertyEntry(value)
   const inner = entry.value
@@ -212,7 +179,6 @@ function previewValueText(value: unknown): string {
 }
 
 interface ChecklistPreviewEntry {
-  /** The entry's document, or its block for an entry of the page (DR-0060). */
   id: string
   label: string
   done: boolean
@@ -220,16 +186,10 @@ interface ChecklistPreviewEntry {
 
 export interface ChecklistPreview {
   entries: ChecklistPreviewEntry[]
-  /** Every entry of the list, the ones not previewed included. */
+
   total: number
 }
 
-/**
- * FR-SECTION-117: the first entries of a checklist whose entries are blocks
- * of its page (DR-0060), as that page holds them (`viewSourceBlocksInside`):
- * each entry's label and tick. An entry stored pointing at a page reads as
- * one of the page's own (FR-CHECK-092).
- */
 export function loadEntryChecklistPreview(
   blocks: readonly CoreBlock[],
   limits: PreviewLimits = VIEW_PREVIEW_LIMITS,
@@ -245,21 +205,16 @@ export function loadEntryChecklistPreview(
 
 export interface TablePreview {
   columns: string[]
-  /** The first rows' cells as text, one per shown column. */
+
   rows: string[][]
-  /** The shown rows' block ids and columns' ids, to mark one (FR-AUTO-098). */
+
   rowIds?: string[]
   columnIds?: string[]
-  /** Total columns and rows held by the table, including those past limits. */
+
   totalColumns?: number
   totalRows?: number
 }
 
-/**
- * FR-SECTION-133, FR-TABLE-100, FR-TABLE-106 (DR-0060 stage 3): read a table
- * block's preview synchronously from its child `column` and `row` blocks
- * (`inside`), with zero network reads and leaving legacy `block.table` unread.
- */
 export function loadTablePreview(
   blocks: readonly CoreBlock[],
   limits: PreviewLimits = VIEW_PREVIEW_LIMITS,
@@ -284,31 +239,23 @@ interface CanvasPreviewShape extends Rect {
   shape: CanvasShape
   fill: CanvasValues['fill']
   stroke: CanvasValues['stroke']
-  /** FR-CANVAS-158: whether the shape is drawn with an outline. */
+
   outline: boolean
   text: string
-  /** An arrow's line; null for every other shape. */
+
   path: Point[] | null
-  /**
-   * FR-CANVAS-190: the kind of a block object, drawn as a frame with a top
-   * bar and its kind's name; null for every other object.
-   */
+
   block: CanvasBlockKind | null
 }
 
 export interface CanvasPreview {
   shapes: CanvasPreviewShape[]
-  /** What the shapes cover together, or null when nothing is drawn. */
+
   bounds: Rect | null
-  /** Total objects held by the canvas, including any past preview cap. */
+
   total?: number
 }
 
-/**
- * FR-SECTION-078, FR-CANVAS-234 (DR-0060 stage 4): a canvas block's object
- * blocks read directly from `inside`, bottom to top, and the area they cover.
- * Only external linked property targets are fetched via `previewDocument`.
- */
 export async function loadCanvasPreview(
   blocks: readonly CoreBlock[],
 ): Promise<CanvasPreview> {
@@ -348,8 +295,6 @@ export async function loadCanvasPreview(
   })
   const outlines = new Map(objects.map((object) => [object.id, object]))
   const shapes = objects.flatMap((object): CanvasPreviewShape[] => {
-    // FR-CANVAS-190: an object is a block when its `block` value reads as
-    // one, whatever its shape says.
     const block = readCanvasBlock(byId.get(object.id)?.[CANVAS_BLOCK_PROPERTY])
     const path =
       !block && object.shape === 'arrow' ? arrowPath(object, outlines) : null
@@ -381,7 +326,6 @@ export async function loadCanvasPreview(
   return { shapes, bounds, total: all.length }
 }
 
-/** What a block is, as the picker names it. */
 export function blockKindLabel(block: PageSectionEntry): string {
   switch (block.type) {
     case 'heading':
@@ -419,12 +363,6 @@ function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`
 }
 
-/**
- * How much a block holds, shown beside its kind: "3 columns · 12 rows".
- * `entries` is a checklist's entry count, `tableCounts` is a table's column
- * and row counts, and `canvasObjects` is a canvas's object count once read
- * from `inside`.
- */
 export function blockCountLabel(
   block: PageSectionEntry,
   entries: number | null = null,
@@ -443,7 +381,9 @@ export function blockCountLabel(
         ].join(' · ')
   }
   if (block.type === 'canvas') {
-    return canvasObjects === null ? '' : plural(canvasObjects, 'object', 'objects')
+    return canvasObjects === null
+      ? ''
+      : plural(canvasObjects, 'object', 'objects')
   }
   return ''
 }

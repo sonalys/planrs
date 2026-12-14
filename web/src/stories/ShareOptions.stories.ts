@@ -111,9 +111,7 @@ export const SearchesPeopleToAdd: Story = {
       canvas.getByRole('combobox', { name: 'Access for new people' }),
       'editor',
     )
-    await userEvent.click(
-      canvas.getByRole('button', { name: 'Search people' }),
-    )
+    await userEvent.click(canvas.getByRole('button', { name: 'Search people' }))
     await userEvent.type(
       canvas.getByRole('combobox', { name: 'Search people' }),
       'bob',

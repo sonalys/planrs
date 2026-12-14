@@ -1,6 +1,3 @@
--- DR-0095: Replace mutable plugin installation `alias` strings with editable
--- human-readable display `name` values while referencing installations
--- canonically by their immutable UUID `id`.
 
 ALTER TABLE plugin_installations
     ADD COLUMN name TEXT;
@@ -17,7 +14,6 @@ ALTER TABLE plugin_installations
 ALTER TABLE plugin_installations
     DROP COLUMN alias;
 
--- Clear any pre-DR-0095 alias-keyed trigger projections (reseeded cleanly).
 UPDATE document_automations
 SET plugin_triggers = '{}'::text[],
     plugin_trigger_subscriptions = '{}'::text[];

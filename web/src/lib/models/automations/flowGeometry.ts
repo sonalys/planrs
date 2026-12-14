@@ -1,9 +1,3 @@
-/**
- * Graph-First visual flow geometry constants, 20px grid snapping, SVG cubic
- * bezier curve routing, and explicit named port layout (`DR-0077`,
- * `FR-AUTO-229`, `FR-AUTO-231`, `FR-AUTO-237`).
- */
-
 import type { Point, Rect } from '@/lib/models/canvas/canvas'
 import type { DslType, PluginCatalog } from './automations'
 import type { ExpressionValues } from './expressionValues'
@@ -72,7 +66,6 @@ function clampCoord(n: number): number {
   return Math.max(MIN_UI_COORD, Math.min(MAX_UI_COORD, n))
 }
 
-/** Snaps any canvas coordinate to the 20px dot grid (matching `CanvasBlock`). */
 export function snapToFlowGrid(pos: NodePosition): NodePosition {
   const snap = (v: number): number => {
     const s = Math.round(clampCoord(v) / FLOW_GRID_SIZE) * FLOW_GRID_SIZE
@@ -278,8 +271,12 @@ function buildForwardDetourCandidate(
   let hits = 0
 
   for (let round = 0; round < 4; round += 1) {
-    enterX = r(Math.max(from.x + 16, Math.min(entryX - 16, obsLeft - DETOUR_SIDE_PAD)))
-    exitX = r(Math.min(entryX - 16, Math.max(enterX, obsRight + DETOUR_SIDE_PAD)))
+    enterX = r(
+      Math.max(from.x + 16, Math.min(entryX - 16, obsLeft - DETOUR_SIDE_PAD)),
+    )
+    exitX = r(
+      Math.min(entryX - 16, Math.max(enterX, obsRight + DETOUR_SIDE_PAD)),
+    )
 
     if (usedChannels && usedChannels.length > 0) {
       let nudges = 0
@@ -317,7 +314,9 @@ function buildForwardDetourCandidate(
 
     const sampled = [
       ...sampleCubicPoints(from, p1, p2, enterPt, 18),
-      ...(exitX > enterX ? sampleSegmentPoints(enterPt, exitPt, 18) : [enterPt]),
+      ...(exitX > enterX
+        ? sampleSegmentPoints(enterPt, exitPt, 18)
+        : [enterPt]),
       ...sampleCubicPoints(exitPt, q1, q2, entryPt, 18),
     ]
     const roundHits = collectHitRects(sampled, obstacles, OBSTACLE_HIT_PAD)
@@ -342,20 +341,6 @@ function buildForwardDetourCandidate(
   return { d, mid, enterX, exitX, detourY: r(detourY), hits, cost, dir }
 }
 
-/**
- * Smooth horizontal cubic bezier curve between two ports (`from` -> `to`) plus
- * an obstacle-free midpoint on the curve and tooltip placement (`above` or
- * `below`).
- *
- * When intermediate node cards (`obstacles`) obstruct the default cubic path,
- * routes a G1-continuous 3-segment curve cleanly around those cards so the
- * wire remains continuously visible, never hides behind intermediate cards,
- * and places its `+`/`×` controls and hover tooltip on the unobstructed span.
- *
- * Always finishes with an 18px horizontal lead-in segment (`L to.x to.y`)
- * whose tangent matches the final Bezier entry control point so SVG arrowheads
- * lock dead-center onto the target port even on steep or detoured wires.
- */
 export function cubicBezierPath(
   from: Point,
   to: Point,
@@ -438,8 +423,6 @@ export function cubicBezierPath(
         ),
       }
     }
-
-    // Fallback for tight/diagonal/backward wires whose `+`/`×` pill overlaps an obstacle
     const allBlocking = obstacles ?? relevantObstacles
     const midBoxHits = allBlocking.filter((rect) =>
       rectsIntersect(actionBoxAt(mid), rect),
@@ -474,21 +457,6 @@ export function cubicBezierPath(
   }
 }
 
-/**
- * Computes the exact Postman Flows-style named ports and vertical pixel
- * `offsetY` positions for any `FlowNode` (`DR-0077`).
- *
- * - Unified `When` (`bool`) flow replaces the separate `Run` (`exec`) arrow:
- *   Triggers and Formula Sources emit `When` (`out`), Conditions optionally
- *   accept `When` (`gate`) and emit `Match` (`out`), Logic Gates combine `bool`
- *   inputs (`in:0..N`), and Actions accept `When` (`gate`) and emit `Then` (`then`).
- * - `condition.left` resolves its live `valueType` from its incoming `data`
- *   edge (or inline ref) so the port dot tints with the connected type accent.
- * - `condition.right` (`Compare to`) appears whenever `operatorSpec.takesRight`
- *   (or wired) so a 2nd Value block can plug in directly.
- * - `logic_gate` shows `inputCount` input ports (`in:0..inputCount-1`) plus
- *   `in:add` for `and`/`or` (`in:0` for `not`).
- */
 export function computeNodePorts(
   node: FlowNode,
   graph: FlowGraph,
@@ -528,7 +496,6 @@ export function computeNodePorts(
       ) {
         const ev = node.events[0]
         const info = resolvePluginTriggerPayload(node, catalog)
-        // FR-AUTO-280: expose typed left-hand input ports (`arg:0..N`) for parameterized plugin triggers.
         let maxWiredArg = -1
         for (const e of graph.edges) {
           if (e.kind !== 'data' || e.toNodeId !== node.id) continue
@@ -550,10 +517,6 @@ export function computeNodePorts(
             offsetY: portRowCenter(leftPorts.length),
           })
         }
-
-        // FR-AUTO-293: plugin triggers expose a single typed `trigger` object
-        // output port rather than duplicating every record property as an extra
-        // port (fields are decomposed via `Unpack Fields` when needed).
         const payloadType = info?.trigger.payload ?? { type: 'any' as const }
         if (payloadType.type !== 'nothing') {
           rightPorts.push({
@@ -565,8 +528,6 @@ export function computeNodePorts(
             offsetY: portRowCenter(rightPorts.length),
           })
         }
-        // Preserve already-wired legacy `field_out:*` edges so pre-existing saved
-        // graphs keep valid data ports rather than falling back to boolean `When`.
         const seenLegacyFields = new Set<string>(rightPorts.map((p) => p.id))
         for (const e of graph.edges) {
           if (
@@ -583,10 +544,15 @@ export function computeNodePorts(
             side: 'out',
             kind: 'data',
             label: e.fromPortId.slice('field_out:'.length),
-            valueType:
-              resolvePortOutputType(node, e.fromPortId, graph, values, catalog) ?? {
-                type: 'any',
-              },
+            valueType: resolvePortOutputType(
+              node,
+              e.fromPortId,
+              graph,
+              values,
+              catalog,
+            ) ?? {
+              type: 'any',
+            },
             offsetY: portRowCenter(rightPorts.length),
           })
         }
@@ -933,9 +899,6 @@ export function computeNodePorts(
       const cfg = node.config
       const hasCausality = !node.parentLoopId
       const leftPorts: NodePort[] = []
-      // FR-AUTO-267 (DR-0089): every root-canvas transform (including Plugin Query and If / Else)
-      // accepts `When` (`gate`) at Row 0 and passes causality out via `Then` (`then`) at Row 0;
-      // `Map List` interiors remain pure data-flow.
       if (hasCausality) {
         leftPorts.push({
           id: 'gate',
@@ -1014,7 +977,6 @@ export function computeNodePorts(
               offsetY: portRowCenter(leftPorts.length),
             })
           }
-          // Persistent topmost drop-in input: connecting any wire spawns a new field/item port below while leaving this port unchanged (FR-AUTO-246).
           leftPorts.push({
             id: 'field:__add__',
             side: 'in',
@@ -1281,8 +1243,6 @@ export function computeNodePorts(
         })
       })
       if (cfg.kind === 'plugin_query') {
-        // Preserve already-wired legacy `field_out:*` edges on saved Plugin Query
-        // cards so they keep valid data ports rather than attaching to `Then`.
         const seenLegacyFields = new Set<string>(rightPorts.map((p) => p.id))
         for (const e of graph.edges) {
           if (
@@ -1299,10 +1259,15 @@ export function computeNodePorts(
             side: 'out',
             kind: 'data',
             label: e.fromPortId.slice('field_out:'.length),
-            valueType:
-              resolvePortOutputType(node, e.fromPortId, graph, values, catalog) ?? {
-                type: 'any',
-              },
+            valueType: resolvePortOutputType(
+              node,
+              e.fromPortId,
+              graph,
+              values,
+              catalog,
+            ) ?? {
+              type: 'any',
+            },
             offsetY: portRowCenter(rightPorts.length),
           })
         }
@@ -1573,7 +1538,6 @@ export function computeNodePorts(
           })
         }
       }
-      // Preserve existing wired field_out/col_out ports when schema (`values`) is unavailable or untyped
       if (!values || !itemType || itemType.type === 'any') {
         for (const e of graph.edges) {
           if (e.kind !== 'data' || e.fromNodeId !== node.id) continue
@@ -1639,19 +1603,9 @@ export function computeNodePorts(
       }
       let resultType: DslType | null = null
       if (values) {
-        const resSlot = effectivePortSlot(
-          graph,
-          node.id,
-          'result',
-          node.result,
-        )
+        const resSlot = effectivePortSlot(graph, node.id, 'result', node.result)
         if (resSlot.kind !== 'empty') {
-          const resolved = resolveSlotValueType(
-            resSlot,
-            graph,
-            values,
-            catalog,
-          )
+          const resolved = resolveSlotValueType(resSlot, graph, values, catalog)
           if (resolved.type !== 'any') resultType = resolved
         }
       }

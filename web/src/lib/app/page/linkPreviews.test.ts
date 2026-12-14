@@ -2,15 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type DocumentId, newDocumentId } from '@/lib/models/ids'
 import type { LinkPreview } from '@/lib/models/page/link'
 
-/*
- * Requirements: a `url` value saved with a new `href` is stored without a
- * preview at once; its preview is asked for with the document holding it and
- * stored only while the value still has that `href`. Offline, or when the
- * server has no preview, the value stays as it is and nothing is reported
- * (FR-PROP-068, FR-LINK-004). A link pasted with a preview image lets the
- * readers of the document it lands in read that image (FR-PROP-070).
- */
-
 const client = vi.hoisted(() => ({
   requestLinkPreview: vi.fn(),
   addBlobReference: vi.fn(),
@@ -47,7 +38,6 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-/** One stored value and the update that `storeLinkPreview` writes through. */
 function storedValue(initial: unknown) {
   const place = { value: initial, writes: 0 }
   const update = (apply: (current: unknown) => unknown): void => {
@@ -72,8 +62,6 @@ describe('storeLinkPreview', () => {
   afterEach(() => {
     vi.restoreAllMocks()
   })
-
-  // FR-PROP-068
   it('asks with the document holding the link and stores the answer', async () => {
     client.requestLinkPreview.mockResolvedValue(PREVIEW)
     const { place, update } = storedValue({
@@ -91,12 +79,13 @@ describe('storeLinkPreview', () => {
       value: { href: HREF, display: 'preview', preview: PREVIEW },
     })
   })
-
-  // FR-PROP-068
   it('stores nothing once the value has another href', async () => {
     const answer = deferred<LinkPreview | null>()
     client.requestLinkPreview.mockReturnValue(answer.promise)
-    const { place, update } = storedValue({ type: 'url', value: { href: HREF } })
+    const { place, update } = storedValue({
+      type: 'url',
+      value: { href: HREF },
+    })
 
     const stored = storeLinkPreview(HREF, document, key, update)
     place.value = { type: 'url', value: { href: 'https://other.test/' } }
@@ -109,8 +98,6 @@ describe('storeLinkPreview', () => {
       value: { href: 'https://other.test/' },
     })
   })
-
-  // FR-PROP-068
   it('stores nothing once the value is no longer a link', async () => {
     client.requestLinkPreview.mockResolvedValue(PREVIEW)
     for (const current of [
@@ -125,11 +112,12 @@ describe('storeLinkPreview', () => {
       expect(place.writes).toBe(0)
     }
   })
-
-  // FR-PROP-068, FR-LINK-004
   it('keeps the link without a preview when the server has none', async () => {
     client.requestLinkPreview.mockResolvedValue(null)
-    const { place, update } = storedValue({ type: 'url', value: { href: HREF } })
+    const { place, update } = storedValue({
+      type: 'url',
+      value: { href: HREF },
+    })
 
     await expect(storeLinkPreview(HREF, document, key, update)).resolves.toBe(
       false,
@@ -137,11 +125,12 @@ describe('storeLinkPreview', () => {
     expect(place.writes).toBe(0)
     expect(linkPreviewPending(key)).toBe(false)
   })
-
-  // FR-PROP-068, FR-LINK-004
   it('does not ask while offline', async () => {
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
-    const { place, update } = storedValue({ type: 'url', value: { href: HREF } })
+    const { place, update } = storedValue({
+      type: 'url',
+      value: { href: HREF },
+    })
 
     await expect(storeLinkPreview(HREF, document, key, update)).resolves.toBe(
       false,
@@ -149,8 +138,6 @@ describe('storeLinkPreview', () => {
     expect(client.requestLinkPreview).not.toHaveBeenCalled()
     expect(place.writes).toBe(0)
   })
-
-  // FR-PROP-068: a failed write is not reported either.
   it('reports nothing when the value cannot be written', async () => {
     client.requestLinkPreview.mockResolvedValue(PREVIEW)
     const update = vi.fn(async () => {
@@ -162,13 +149,14 @@ describe('storeLinkPreview', () => {
     )
     expect(linkPreviewPending(key)).toBe(false)
   })
-
-  // FR-PROP-068
   it('shows the place as loading until the preview is stored', async () => {
     const answer = deferred<LinkPreview | null>()
     client.requestLinkPreview.mockReturnValue(answer.promise)
     const write = deferred<void>()
-    const { place, update } = storedValue({ type: 'url', value: { href: HREF } })
+    const { place, update } = storedValue({
+      type: 'url',
+      value: { href: HREF },
+    })
     let pendingWhileWriting: boolean | null = null
 
     const stored = storeLinkPreview(HREF, document, key, async (apply) => {
@@ -186,8 +174,6 @@ describe('storeLinkPreview', () => {
     expect(place.writes).toBe(1)
     expect(linkPreviewPending(key)).toBe(false)
   })
-
-  // FR-PROP-068
   it('keeps the place loading while a later save still waits', async () => {
     const first = deferred<LinkPreview | null>()
     const second = deferred<LinkPreview | null>()
@@ -213,18 +199,17 @@ describe('storeLinkPreview', () => {
 
 describe('newLinkHref', () => {
   const link = { type: 'url', value: { href: HREF } }
-
-  // FR-PROP-068
   it('asks for a link whose href is new', () => {
     expect(newLinkHref(undefined, link)).toBe(HREF)
     expect(newLinkHref({ type: 'url', value: null }, link)).toBe(HREF)
     expect(
-      newLinkHref({ type: 'url', value: { href: 'https://other.test/' } }, link),
+      newLinkHref(
+        { type: 'url', value: { href: 'https://other.test/' } },
+        link,
+      ),
     ).toBe(HREF)
     expect(newLinkHref({ type: 'string', value: HREF }, link)).toBe(HREF)
   })
-
-  // FR-PROP-068
   it('does not ask again for the same href', () => {
     expect(
       newLinkHref(
@@ -233,8 +218,6 @@ describe('newLinkHref', () => {
       ),
     ).toBeNull()
   })
-
-  // FR-PROP-070: a pasted link keeps the preview it came with.
   it('does not ask for a link that comes with a preview', () => {
     expect(
       newLinkHref(undefined, {
@@ -243,8 +226,6 @@ describe('newLinkHref', () => {
       }),
     ).toBeNull()
   })
-
-  // FR-PROP-064
   it('does not ask for anything that is not a link', () => {
     expect(newLinkHref(undefined, { type: 'url', value: null })).toBeNull()
     expect(newLinkHref(undefined, { type: 'string', value: HREF })).toBeNull()
@@ -256,8 +237,6 @@ describe('shareLinkImagesWith', () => {
   beforeEach(() => {
     client.addBlobReference.mockReset()
   })
-
-  // FR-PROP-070
   it('adds the document as a referrer of each image once', async () => {
     client.addBlobReference.mockResolvedValue(undefined)
     const document = newDocumentId()
@@ -272,8 +251,6 @@ describe('shareLinkImagesWith', () => {
     expect(client.addBlobReference).toHaveBeenCalledWith(first, document)
     expect(client.addBlobReference).toHaveBeenCalledWith(second, document)
   })
-
-  // FR-PROP-070
   it('reports a reference that could not be added', async () => {
     client.addBlobReference
       .mockResolvedValueOnce(undefined)
@@ -283,8 +260,6 @@ describe('shareLinkImagesWith', () => {
       shareLinkImagesWith([newDocumentId(), newDocumentId()], newDocumentId()),
     ).resolves.toBe(false)
   })
-
-  // FR-PROP-070
   it('asks for nothing without images', async () => {
     await expect(shareLinkImagesWith([], newDocumentId())).resolves.toBe(true)
     expect(client.addBlobReference).not.toHaveBeenCalled()
@@ -292,7 +267,6 @@ describe('shareLinkImagesWith', () => {
 })
 
 describe('propertyLinkImages', () => {
-  // FR-PROP-071
   it('lists the thumbnails of url values and url list items', () => {
     const value = newDocumentId()
     const item = newDocumentId()

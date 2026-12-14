@@ -1,9 +1,3 @@
-# A "but not" inside an "and" must keep every part of the difference.
-# The parser used to keep only the outermost subtract, and only when it
-# was a plain relation, and dropped the whole operand when the base was
-# not a plain relation. Each dropped piece widened access. Excluding a
-# tuple-to-userset inside an "and" is rejected instead (see
-# pkg/parser/normalize_test.go).
 tests:
   - name: intersection_difference_parts
     stages:
@@ -88,7 +82,6 @@ tests:
             relation: d
             object: document:1
         checkAssertions:
-          # ((a but not b) but not c) and d
           - tuple:
               user: user:alice
               relation: nested_diff
@@ -104,7 +97,6 @@ tests:
               relation: nested_diff
               object: document:1
             expectation: true
-          # (a but not (b or c)) and d
           - tuple:
               user: user:alice
               relation: union_subtract
@@ -120,7 +112,6 @@ tests:
               relation: union_subtract
               object: document:1
             expectation: true
-          # (a but not (b and c)) and d
           - tuple:
               user: user:dave
               relation: and_subtract
@@ -131,7 +122,6 @@ tests:
               relation: and_subtract
               object: document:1
             expectation: true
-          # (viewer from parent but not b) and d
           - tuple:
               user: user:carol
               relation: ttu_base
@@ -142,7 +132,6 @@ tests:
               relation: ttu_base
               object: document:1
             expectation: true
-          # ([user] but not b) and d
           - tuple:
               user: user:carol
               relation: this_base
@@ -153,7 +142,6 @@ tests:
               relation: this_base
               object: document:1
             expectation: true
-          # ((a or e) but not b) and d
           - tuple:
               user: user:carol
               relation: union_base
@@ -169,7 +157,6 @@ tests:
               relation: union_base
               object: document:1
             expectation: false
-          # d and (a and (b or c))
           - tuple:
               user: user:bob
               relation: nested_and_union
@@ -185,8 +172,6 @@ tests:
               relation: nested_and_union
               object: document:1
             expectation: false
-  # A self-referencing userset (document:1#r) holds r on document:1, also
-  # when r is reached through an intersection part.
   - name: intersection_difference_parts_selfref
     stages:
       - model: |

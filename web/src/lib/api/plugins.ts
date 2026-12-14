@@ -1,11 +1,3 @@
-/**
- * The plugins' GraphQL surface (`src/controller/plugins.spec.md`,
- * `FR-GRAPHQL-064`, DR-0072, DR-0084, DR-0111): the administrator's store
- * sources (URL-only), auto-loaded store and update checks, per-plugin
- * developer signature inspection, pre-update breaking-change diffing, in-place
- * upgrades, installations, and logs. The member catalog lives on
- * `WorkspaceClient` (`Query.pluginCatalog`, FR-PLUGIN-070).
- */
 import {
   ApiError,
   graphqlErrorStatus,
@@ -21,10 +13,6 @@ import type {
 
 export type { PluginCatalog, PluginFunction, PluginTrigger }
 
-// ---------------------------------------------------------------------------
-// The manifest (`crates/planrs-plugins/src/manifest.rs`)
-// ---------------------------------------------------------------------------
-
 type SettingKind =
   | 'text'
   | 'secret'
@@ -35,7 +23,6 @@ type SettingKind =
   | 'choice'
   | 'texts'
 
-/** One setting a plugin asks for (FR-PLUGIN-030). */
 export interface PluginSetting {
   key: string
   kind: SettingKind
@@ -51,13 +38,11 @@ export interface PluginSetting {
   group?: string
 }
 
-/** A destination a plugin asks to reach: a URL, or the origin of a link setting. */
 interface NetworkRequest {
   url?: string
   from_config?: string
 }
 
-/** Singular persistent background activity declaration (`[sandbox.background]`, FR-PLUGIN-090). */
 interface BackgroundRequest {
   summary: string
   requests_per_minute?: number
@@ -93,11 +78,6 @@ export interface PluginManifest {
   docs?: unknown
 }
 
-// ---------------------------------------------------------------------------
-// Installations, store, updates, and compatibility diffs
-// ---------------------------------------------------------------------------
-
-/** A destination an installation may send web requests to (FR-PLUGIN-040). */
 export interface Grant {
   scheme: string
   host: string
@@ -118,7 +98,6 @@ export interface Limits {
 
 export type NumericLimitKey = Exclude<keyof Limits, 'background_allowed'>
 
-/** The server's minima (FR-PLUGIN-103). */
 export const LIMIT_MINIMA: Record<NumericLimitKey, number> = {
   memory_mib: 1,
   call_timeout_ms: 100,
@@ -129,7 +108,6 @@ export const LIMIT_MINIMA: Record<NumericLimitKey, number> = {
   background_events_per_minute: 0,
 }
 
-/** The server's maxima (FR-PLUGIN-052–056, FR-PLUGIN-092, FR-PLUGIN-103). */
 export const LIMIT_MAXIMA: Limits = {
   memory_mib: 256,
   call_timeout_ms: 60_000,
@@ -141,7 +119,6 @@ export const LIMIT_MAXIMA: Limits = {
   background_events_per_minute: 300,
 }
 
-/** What a limit is when neither the plugin nor the administrator sets it (FR-PLUGIN-103). */
 export const LIMIT_DEFAULTS: Limits = {
   memory_mib: 32,
   call_timeout_ms: 10_000,
@@ -153,7 +130,6 @@ export const LIMIT_DEFAULTS: Limits = {
   background_events_per_minute: 30,
 }
 
-/** Live operational state of an installation's persistent background activity (FR-PLUGIN-097). */
 export type BackgroundStatus =
   | 'running'
   | 'restarting'
@@ -184,9 +160,9 @@ export interface Installation {
   id: string
   index_id?: string | null
   plugin_id: string
-  /** Editable human-readable display name for this installation (FR-PLUGIN-101, FR-PLUGIN-102). */
+
   name: string
-  /** Original plugin name declared in the manifest (FR-PLUGIN-101). */
+
   plugin_name: string
   summary: string
   version: string
@@ -200,7 +176,7 @@ export interface Installation {
   load_error: LoadError | null
   revision: number
   settings: Record<string, SettingValue>
-  /** Whether each secret is set; never its value (FR-PLUGIN-033). */
+
   secrets: Record<string, boolean>
   grants: Grant[]
   limits: Limits
@@ -213,13 +189,12 @@ export interface Installation {
   updated_at: string
 }
 
-/** A store index added by URL (FR-PLUGIN-002). */
 export interface PluginIndex {
   id: string
   url: string
   name?: string | null
   added_at?: string
-  /** Why it could not be read the last time it was (FR-PLUGIN-004). */
+
   last_error?: string | null
 }
 
@@ -231,7 +206,6 @@ interface StoreVersion {
   signature?: string
 }
 
-/** One installed instance listed on a store plugin card (FR-PLUGIN-004, DR-0095). */
 interface StoreInstalledPlugin {
   id: string
   name: string
@@ -249,22 +223,20 @@ export interface StorePlugin {
   icon?: string | null
   capabilities?: string[]
   versions: StoreVersion[]
-  /** The installations of this plugin already present in the workspace (FR-PLUGIN-004, DR-0095). */
+
   installed: StoreInstalledPlugin[]
 }
 
-/** One index in the store (`StoreIndexView`, FR-PLUGIN-004). */
 export interface StoreIndex {
   id: string
   url: string
   name?: string | null
   description?: string
-  /** Why it cannot be read now. */
+
   error: string | null
   plugins: StorePlugin[]
 }
 
-/** An available update detected for an installed plugin (FR-PLUGIN-082, DR-0095). */
 export interface AvailableUpdate {
   installation_id: string
   name: string
@@ -285,7 +257,13 @@ export interface StoreResponse {
 }
 
 type ChangeSeverity = 'breaking' | 'warning' | 'info'
-type ChangeCategory = 'version' | 'host' | 'capability' | 'api' | 'config' | 'sandbox'
+type ChangeCategory =
+  | 'version'
+  | 'host'
+  | 'capability'
+  | 'api'
+  | 'config'
+  | 'sandbox'
 
 export interface CompatibilityChange {
   severity: ChangeSeverity
@@ -302,7 +280,6 @@ interface CompatibilityReport {
   changes: CompatibilityChange[]
 }
 
-/** What inspecting a version found (FR-PLUGIN-010, FR-PLUGIN-080). */
 export interface Inspection {
   sha256: string
   public_key: string
@@ -315,7 +292,6 @@ export interface Inspection {
   problems: string[]
 }
 
-/** What inspecting a candidate update found (FR-PLUGIN-083). */
 export interface UpdateInspection extends Inspection {
   compatibility: CompatibilityReport | null
 }
@@ -324,7 +300,7 @@ export interface InstallRequest {
   index_id: string
   plugin_id: string
   version: string
-  /** Optional custom display name; defaults to the manifest's plugin name (FR-PLUGIN-101). */
+
   name?: string
   expected_public_key?: string
   settings: Record<string, SettingValue>
@@ -334,7 +310,6 @@ export interface InstallRequest {
   enabled: boolean
 }
 
-/** A secret's `null` clears it; one left out stays (FR-PLUGIN-031, FR-PLUGIN-102). */
 export interface InstallationPatch {
   name?: string
   settings?: Record<string, SettingValue>
@@ -374,17 +349,11 @@ export interface LogQuery {
   limit?: number
 }
 
-// ---------------------------------------------------------------------------
-// Errors
-// ---------------------------------------------------------------------------
-
-/** One thing the server refused, at the field it is about (FR-PLUGIN-015). */
 export interface FieldProblem {
   field: string
   message: string
 }
 
-/** A 422 that names what is wrong, field by field. */
 export class PluginProblemsError extends ApiError {
   readonly problems: FieldProblem[]
 
@@ -395,7 +364,6 @@ export class PluginProblemsError extends ApiError {
   }
 }
 
-/** Plugins are turned off on the server (FR-PLUGIN-001): every endpoint is 404. */
 export class PluginsOffError extends ApiError {
   constructor() {
     super(404, 'Plugins are turned off on this server.')
@@ -421,11 +389,7 @@ async function pluginGraphql<T>(
           })),
         )
       }
-      const status = graphqlErrorStatus(
-        error.code,
-        error.message,
-        error.status,
-      )
+      const status = graphqlErrorStatus(error.code, error.message, error.status)
       throw new ApiError(status, error.message, error.code, error.problems)
     }
     throw new NetworkError(error)
@@ -443,12 +407,7 @@ function parsePluginJson<T>(raw: unknown): T {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Endpoints (`FR-GRAPHQL-064`, DR-0111)
-// ---------------------------------------------------------------------------
-
 export const pluginsApi = {
-  /** FR-PLUGIN-023: every installation with its state. */
   async installations(): Promise<{
     secret_key: boolean
     installations: Installation[]
@@ -479,7 +438,6 @@ export const pluginsApi = {
     return Array.isArray(answer?.indexes) ? answer.indexes : []
   },
 
-  /** FR-PLUGIN-002: added by URL only (no index public key). */
   async addIndex(url: string): Promise<PluginIndex> {
     const data = await pluginGraphql<{ addPluginIndex: string }>(
       `mutation AddPluginIndex($inputJson: String!) {
@@ -490,7 +448,6 @@ export const pluginsApi = {
     return parsePluginJson<PluginIndex>(data.addPluginIndex)
   },
 
-  /** FR-PLUGIN-005: the installations made from it stay. */
   async removeIndex(id: string): Promise<void> {
     await pluginGraphql<{ removePluginIndex: boolean }>(
       `mutation RemovePluginIndex($id: String!) {
@@ -500,7 +457,6 @@ export const pluginsApi = {
     )
   },
 
-  /** FR-PLUGIN-004, FR-PLUGIN-082: every index read again plus available updates. */
   async store(): Promise<StoreResponse> {
     const data = await pluginGraphql<{ adminPluginStore: string }>(
       `query AdminPluginStore { adminPluginStore }`,
@@ -514,7 +470,6 @@ export const pluginsApi = {
     }
   },
 
-  /** FR-PLUGIN-010, FR-PLUGIN-080. */
   async inspect(
     indexId: string,
     pluginId: string,
@@ -551,7 +506,6 @@ export const pluginsApi = {
     }
   },
 
-  /** FR-PLUGIN-083: verifies candidate update against pinned key & computes breaking diff. */
   async inspectUpdate(
     id: string,
     indexId: string,
@@ -582,7 +536,6 @@ export const pluginsApi = {
     }
   },
 
-  /** Throws `PluginProblemsError` for settings that do not fit (FR-PLUGIN-015). */
   async install(body: InstallRequest): Promise<Installation> {
     const data = await pluginGraphql<{ installPlugin: string }>(
       `mutation InstallPlugin($inputJson: String!) {
@@ -593,7 +546,6 @@ export const pluginsApi = {
     return parsePluginJson<Installation>(data.installPlugin)
   },
 
-  /** FR-PLUGIN-083, FR-PLUGIN-084: upgrades an installation in place. */
   async upgrade(id: string, body: UpgradeRequest): Promise<Installation> {
     const data = await pluginGraphql<{ upgradePlugin: string }>(
       `mutation UpgradePlugin($id: String!, $inputJson: String!) {
@@ -604,7 +556,6 @@ export const pluginsApi = {
     return parsePluginJson<Installation>(data.upgradePlugin)
   },
 
-  /** FR-PLUGIN-018, FR-PLUGIN-022. */
   async update(id: string, patch: InstallationPatch): Promise<Installation> {
     const data = await pluginGraphql<{ updatePlugin: string }>(
       `mutation UpdatePlugin($id: String!, $patchJson: String!) {
@@ -615,7 +566,6 @@ export const pluginsApi = {
     return parsePluginJson<Installation>(data.updatePlugin)
   },
 
-  /** FR-PLUGIN-017. */
   async remove(id: string): Promise<void> {
     await pluginGraphql<{ removePlugin: boolean }>(
       `mutation RemovePlugin($id: String!) { removePlugin(id: $id) }`,
@@ -623,7 +573,6 @@ export const pluginsApi = {
     )
   },
 
-  /** FR-PLUGIN-058. */
   async emptyStorage(id: string): Promise<void> {
     await pluginGraphql<{ clearPluginStorage: boolean }>(
       `mutation ClearPluginStorage($id: String!) {
@@ -633,7 +582,6 @@ export const pluginsApi = {
     )
   },
 
-  /** FR-PLUGIN-097: resets failure state and requests immediate restart of the background activity. */
   async restartBackground(id: string): Promise<Installation> {
     const data = await pluginGraphql<{ restartPluginBackground: string }>(
       `mutation RestartPluginBackground($id: String!) {
@@ -644,7 +592,6 @@ export const pluginsApi = {
     return parsePluginJson<Installation>(data.restartPluginBackground)
   },
 
-  /** FR-PLUGIN-064: oldest first; without `after`, the newest page. */
   async logs(id: string, query: LogQuery = {}): Promise<LogLine[]> {
     const data = await pluginGraphql<{ adminPluginLogs: string }>(
       `query AdminPluginLogs(

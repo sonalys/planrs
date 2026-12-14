@@ -1,5 +1,3 @@
-//! Atomic document batch creation, cloning, and replay tests.
-
 use std::collections::BTreeMap;
 
 use axum::{Json, body::to_bytes, extract::State, http::StatusCode};
@@ -41,8 +39,6 @@ pub(super) fn batch_clone(
         update: None,
     }
 }
-
-/// The update a client sends for a new document whose title it has set.
 fn titled_update(title: &str) -> Vec<u8> {
     let mut document = CrdtDocument::new();
     document
@@ -85,9 +81,6 @@ async fn stored_title(state: &AppState, id: DocumentId) -> Option<Value> {
         .get("title")
         .cloned()
 }
-
-/// A page owned by `author` that `caller` can edit, and two entry
-/// documents by `author` that `caller` can only read.
 async fn batch_fixture(
     state: &AppState,
     author_id: UserId,
@@ -157,8 +150,6 @@ async fn batch_fixture(
     }
     (page, entries.try_into().unwrap())
 }
-
-// FR-SYNC-014, FR-SYNC-016
 #[tokio::test]
 async fn document_batch_creates_a_list_and_clones_entries_into_it() {
     let state = test_state();
@@ -210,9 +201,6 @@ async fn document_batch_creates_a_list_and_clones_entries_into_it() {
             .unwrap();
         assert_eq!(stored.properties, document.properties);
     }
-
-    // The update is stored as the caller's edit and projected to the
-    // summary, with the structural keys left as requested.
     assert_eq!(
         stored_title(&state, list_id).await,
         Some(json!("Groceries"))
@@ -260,8 +248,6 @@ async fn document_batch_creates_a_list_and_clones_entries_into_it() {
             .unwrap();
         assert_eq!(activity.author_id, Some(author_id));
         assert_eq!(activity.last_editor_id, Some(author_id));
-
-        // The clone carries its source's direct grants and nothing else.
         let mut mirrored = document_relations(&state, *clone_id)
             .await
             .into_iter()
@@ -279,8 +265,6 @@ async fn document_batch_creates_a_list_and_clones_entries_into_it() {
         assert!(mirrored.contains(&(caller_id.to_string(), "viewer".to_string())));
     }
 }
-
-// FR-SYNC-014
 #[tokio::test]
 async fn document_batch_clones_an_earlier_operation() {
     let state = test_state();
@@ -317,8 +301,6 @@ async fn document_batch_clones_an_earlier_operation() {
                 template_id,
                 json!({ "parent": template_id.to_string() }),
             ),
-            // A clone of a document the caller can write is a valid
-            // parent for a later operation.
             batch_create(
                 child_id,
                 json!({ "content_type": "checklist-item", "parent": copy_id.to_string() }),
@@ -327,9 +309,6 @@ async fn document_batch_clones_an_earlier_operation() {
     )
     .await
     .unwrap();
-
-    // The copy starts from the template as the batch left it, update
-    // included, and is placed where it was asked to be.
     assert_eq!(documents[1].id, copy_id);
     assert_eq!(documents[1].properties["title"], json!("Template"));
     assert_eq!(documents[1].properties["content_type"], json!("page"));
@@ -347,16 +326,12 @@ async fn document_batch_clones_an_earlier_operation() {
         .unwrap()
         .unwrap();
     assert_eq!(activity.author_id, Some(caller_id));
-
-    // It mirrors the relations the earlier operation produced.
     let relations = document_relations(&state, copy_id).await;
     assert_eq!(relations.len(), 1);
     assert_eq!(relations[0].subject_id, SubjectId::user(caller_id));
     assert_eq!(relations[0].relation, "owner");
     assert_eq!(documents[2].id, child_id);
 }
-
-// FR-SYNC-015
 #[tokio::test]
 async fn document_batch_stores_nothing_when_an_operation_is_refused() {
     let state = test_state();
@@ -364,7 +339,6 @@ async fn document_batch_stores_nothing_when_an_operation_is_refused() {
     let caller_id = UserId::new();
     let caller = member_principal(caller_id);
     let (page, entries) = batch_fixture(&state, author_id, caller_id).await;
-    // A document the caller cannot read at all.
     let hidden = create_document_service(
         &state,
         &member_principal(author_id),
@@ -386,13 +360,10 @@ async fn document_batch_stores_nothing_when_an_operation_is_refused() {
     let clone_id = DocumentId::new();
     let tail_id = DocumentId::new();
     let refused = [
-        // The clone source is unreadable.
         (
             batch_clone(tail_id, hidden.id, json!({ "parent": list_id.to_string() })),
             "Not found",
         ),
-        // The parent is a clone of a read-only source, so it is not
-        // writable by the caller.
         (
             batch_create(
                 tail_id,
@@ -400,7 +371,6 @@ async fn document_batch_stores_nothing_when_an_operation_is_refused() {
             ),
             "Forbidden",
         ),
-        // The caller cannot create in the folder.
         (
             batch_create(
                 tail_id,
@@ -408,7 +378,6 @@ async fn document_batch_stores_nothing_when_an_operation_is_refused() {
             ),
             "Forbidden",
         ),
-        // The last update does not decode.
         (
             DocumentBatchOperation {
                 id: tail_id,
@@ -475,9 +444,6 @@ async fn document_batch_stores_nothing_when_an_operation_is_refused() {
         );
     }
 }
-
-/// A page by `author` and the documents that are part of it: a checklist
-/// with two entries, and a table row.
 struct PageWithParts {
     page: DocumentId,
     list: DocumentId,
@@ -496,9 +462,6 @@ impl PageWithParts {
         ]
     }
 }
-
-/// `reader` can read the page and each of its parts, write none of them,
-/// and create documents in the resources folder.
 async fn read_only_page_fixture(
     state: &AppState,
     author_id: UserId,
@@ -577,8 +540,6 @@ async fn read_only_page_fixture(
         row: ids[4],
     }
 }
-
-// FR-SYNC-030, FR-SYNC-032
 #[tokio::test]
 async fn document_batch_deep_copies_a_read_only_page() {
     let state = test_state();
@@ -592,9 +553,6 @@ async fn document_batch_deep_copies_a_read_only_page() {
         entries: [DocumentId::new(), DocumentId::new()],
         row: DocumentId::new(),
     };
-
-    // The copies refer to each other, not to the parts of the original:
-    // the page and the list are rewritten by the reader as they are made.
     let page_parts = json!([copy.list.to_string(), copy.row.to_string()]);
     let list_entries = json!([copy.entries[0].to_string(), copy.entries[1].to_string()]);
     let mut page = batch_clone(
@@ -652,8 +610,6 @@ async fn document_batch_deep_copies_a_read_only_page() {
 
     let repository = &state.dependencies.document_repository;
     for (copy_id, source_id) in copy.ids().into_iter().zip(source.ids()) {
-        // Every copy mirrors its own source's direct grants, so the
-        // reader owns none of them and can write none of them.
         let pairs = |relations: Vec<crate::auth::AccessRelation>| {
             let mut pairs = relations
                 .into_iter()
@@ -675,8 +631,6 @@ async fn document_batch_deep_copies_a_read_only_page() {
             .unwrap()
             .unwrap();
         assert!(access.can_read() && !access.can_write(), "{copy_id}");
-
-        // Created by the source's author, as any clone is.
         let activity = repository
             .get_document_activity(copy_id)
             .await
@@ -684,9 +638,6 @@ async fn document_batch_deep_copies_a_read_only_page() {
             .unwrap();
         assert_eq!(activity.author_id, Some(author_id));
     }
-
-    // The updates are stored although the reader cannot write the
-    // copies, as the reader's edits on top of the author's content.
     for (copy_id, title, name, value) in [
         (copy.page, "Page", "parts", &page_parts),
         (copy.list, "Groceries", "entries", &list_entries),
@@ -720,8 +671,6 @@ async fn document_batch_deep_copies_a_read_only_page() {
         stored_title(&state, copy.entries[1]).await,
         Some(json!("Bread"))
     );
-
-    // The original is as it was.
     let original = repository
         .load_document(source.page)
         .await
@@ -742,8 +691,6 @@ async fn document_batch_deep_copies_a_read_only_page() {
         1
     );
 }
-
-// FR-SYNC-015, FR-SYNC-031
 #[tokio::test]
 async fn document_batch_refuses_a_creation_under_a_read_only_copy() {
     let state = test_state();
@@ -751,7 +698,6 @@ async fn document_batch_refuses_a_creation_under_a_read_only_copy() {
     let reader_id = UserId::new();
     let reader = member_principal(reader_id);
     let source = read_only_page_fixture(&state, author_id, reader_id).await;
-    // A document the reader cannot read at all.
     let hidden = create_document_service(
         &state,
         &member_principal(author_id),
@@ -773,17 +719,12 @@ async fn document_batch_refuses_a_creation_under_a_read_only_copy() {
     let last = DocumentId::new();
     let item = |parent: DocumentId| json!({ "content_type": "checklist-item", "parent": parent.to_string() });
     let refused = [
-        // A new document would be the reader's own, inside a page the
-        // reader cannot write.
         (batch_create(last, item(page_copy)), "Forbidden"),
         (batch_create(last, item(list_copy)), "Forbidden"),
-        // Only what the reader can read is copied.
         (
             batch_clone(last, hidden.id, json!({ "parent": page_copy.to_string() })),
             "Not found",
         ),
-        // The stored original is still not a place for the reader's
-        // copies.
         (
             batch_clone(
                 last,
@@ -841,8 +782,6 @@ async fn document_batch_refuses_a_creation_under_a_read_only_copy() {
         );
     }
 }
-
-// FR-SYNC-017
 #[tokio::test]
 async fn replaying_a_document_batch_returns_the_stored_documents() {
     async fn stored_event_count(state: &AppState, id: DocumentId) -> usize {
@@ -926,9 +865,6 @@ async fn replaying_a_document_batch_returns_the_stored_documents() {
         ],
         relations_before
     );
-
-    // Someone else cannot take the batch over, even with access to the
-    // page it was created under.
     let other_id = UserId::new();
     state
         .dependencies
@@ -945,9 +881,6 @@ async fn replaying_a_document_batch_returns_the_stored_documents() {
         apply_document_batch_service(&state, &member_principal(other_id), batch()).await,
         Err(ServiceError::Forbidden)
     ));
-
-    // A stored first document with a missing later one is not a replay
-    // of this batch.
     let mut longer = batch();
     longer.push(batch_create(
         DocumentId::new(),
@@ -959,8 +892,6 @@ async fn replaying_a_document_batch_returns_the_stored_documents() {
     ));
     assert_eq!(stored_document_count(&state).await, documents_before);
 }
-
-// FR-SYNC-014, FR-SYNC-016, FR-SYNC-018
 #[tokio::test]
 async fn document_batch_rejects_malformed_requests() {
     let state = test_state();
@@ -1027,8 +958,6 @@ async fn document_batch_rejects_malformed_requests() {
         );
     }
     assert_eq!(stored_document_count(&state).await, 0);
-
-    // The limit itself is accepted.
     let documents = apply_document_batch_service(
         &state,
         &caller,
@@ -1040,8 +969,6 @@ async fn document_batch_rejects_malformed_requests() {
     .unwrap();
     assert_eq!(documents.len(), MAX_DOCUMENT_BATCH_OPERATIONS);
 }
-
-// FR-SYNC-014, FR-SYNC-016
 #[tokio::test]
 async fn graphql_applies_a_document_batch() {
     let state = test_state();
@@ -1090,7 +1017,6 @@ async fn graphql_applies_a_document_batch() {
         body["errors"][0]["message"],
         "Invalid update: not valid base64"
     );
-    // FR-SYNC-038: a refusal says it is one, so a device drops what it queued.
     assert_eq!(body["errors"][0]["extensions"]["code"], "BAD_REQUEST");
     assert_eq!(stored_document_count(&state).await, 0);
 
@@ -1112,9 +1038,6 @@ async fn graphql_applies_a_document_batch() {
     assert_eq!(documents[1]["title"], "Batch page");
     assert_eq!(stored_document_count(&state).await, 2);
 }
-
-// Batch authorization loads effective relations and external ancestor chains
-// once per batch instead of repeating them per operation.
 #[tokio::test]
 async fn apply_document_batch_authorizes_in_fixed_queries() {
     let server = TestServer::start().await;
@@ -1154,7 +1077,5 @@ async fn apply_document_batch_authorizes_in_fixed_queries() {
         .unwrap();
     assert_eq!(created.len(), 25);
     assert_eq!(server.access.subject_reads() - before_subjects, 1);
-    // 1 summary read to check replay on the first id + 1 recursive ancestor
-    // read for all external parents.
     assert_eq!(server.documents.summary_reads() - before_summaries, 2);
 }

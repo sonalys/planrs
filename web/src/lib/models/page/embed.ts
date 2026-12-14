@@ -1,15 +1,3 @@
-/**
- * Pure domain model for Sandboxed HTTPS Embed (`embed`) blocks (DR-0099,
- * DR-0067, DR-0083).
- *
- * Security invariants:
- * - Only credential-free `https:` URLs parsed with `new URL()` are accepted.
- * - Provider detection uses exact parsed `url.hostname` set membership (never
- *   substring or prefix checks, per `validate-origins`).
- * - Pasted `<iframe>` snippets are parsed strictly via linear-time regex
- *   attribute extraction — never injected into or parsed by live DOM APIs.
- */
-
 export type EmbedAspectRatio = '16:9' | '4:3' | '1:1' | 'auto'
 
 export type EmbedProvider =
@@ -21,9 +9,8 @@ export type EmbedProvider =
   | 'generic'
 
 export interface EmbedBlockConfig {
-  /** Original user-provided `https:` URL. */
   url: string
-  /** Normalized `https:` URL rendered inside the sandboxed `<iframe>`. */
+
   embedUrl: string
   provider?: EmbedProvider
   title?: string
@@ -85,13 +72,7 @@ const PROVIDER_LABELS: Record<EmbedProvider, string> = {
   figma: 'Figma',
   generic: 'Embed',
 }
-
-// Catch empty userinfo authority forms like `https://@example.com` or
-// `https://:@example.com` where URL.username and URL.password are empty.
 const AUTHORITY_USERINFO_PATTERN = /^https:\/\/[^/?#]*@/i
-
-// Disallow ASCII control characters before passing strings to `new URL()`,
-// since the WHATWG URL parser silently strips tabs and newlines.
 function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i)
@@ -105,9 +86,6 @@ const DIGITS_PATTERN = /^\d{1,20}$/
 const ALPHANUMERIC_PATTERN = /^[A-Za-z0-9]{1,64}$/
 const CODEPEN_SEGMENT_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/
 const CODEPEN_TAB_PATTERN = /^[a-z]+(?:,[a-z]+)*$/i
-
-// Linear-time `<iframe ...>` opening tag matcher: mutually exclusive branches
-// inside the repetition avoid catastrophic backtracking.
 const IFRAME_TAG_PATTERN = /<iframe(?=\s|\/?>)((?:[^>"']|"[^"]*"|'[^']*')*)>/i
 const HTML_ATTR_PATTERN =
   /(?:^|\s)([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
@@ -489,14 +467,6 @@ function normalizeFigma(
   }
 }
 
-/**
- * Tolerantly parse a stored or untrusted `embed` block record (DR-0067).
- *
- * Returns `undefined` if `url` or `embedUrl` is missing or not a
- * credential-free `https:` URL. Drops invalid optional fields (`provider`,
- * `aspectRatio`, `height` outside 160–900, or blank/`> 200`-char `title`)
- * without mutating `raw`.
- */
 export function parseEmbedConfig(raw: unknown): EmbedBlockConfig | undefined {
   if (!isRecord(raw)) return undefined
 
@@ -547,12 +517,6 @@ interface OriginConstructor {
   from(value: unknown): OriginInstance
 }
 
-/**
- * Check whether `candidate` shares the exact `(scheme, host, port)` origin of
- * `hostOrigin` (defaulting to the current window origin), per `validate-origins`:
- * uses `Origin.from(...).isSameOrigin(...)` when available and falls back to
- * `new URL()` while rejecting opaque `"null"` origins.
- */
 export function isSameOriginUrl(
   candidate: string,
   hostOrigin?: string,
@@ -566,9 +530,8 @@ export function isSameOriginUrl(
 
   try {
     if ('Origin' in globalThis) {
-      const originCtor = (
-        globalThis as { Origin?: Partial<OriginConstructor> }
-      ).Origin
+      const originCtor = (globalThis as { Origin?: Partial<OriginConstructor> })
+        .Origin
       if (typeof originCtor?.from === 'function') {
         return originCtor
           .from(candidate)
@@ -587,10 +550,6 @@ export function isSameOriginUrl(
   }
 }
 
-/**
- * Validate and normalize user input (a raw `https:` URL or a pasted `<iframe>`
- * snippet) into an `EmbedBlockConfig` (FR-EMBED-001–FR-EMBED-003).
- */
 export function normalizeEmbedInput(
   input: string,
 ): { ok: true; config: EmbedBlockConfig } | { ok: false; error: string } {
@@ -653,7 +612,6 @@ export function normalizeEmbedInput(
   }
 }
 
-/** The hostname of `url` without a leading `www.`, or `url` itself. */
 export function embedHost(url: string): string {
   try {
     return new URL(url).hostname.replace(/^www\./, '')
@@ -662,7 +620,6 @@ export function embedHost(url: string): string {
   }
 }
 
-/** Human-readable provider badge label for an embed block. */
 export function embedProviderLabel(provider?: EmbedProvider): string {
   return provider && provider in PROVIDER_LABELS
     ? PROVIDER_LABELS[provider]

@@ -55,7 +55,10 @@ import {
 import { refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
 import { loadThemes } from '@/lib/app/core/theme.svelte'
 import { currentRouteHash, routingState } from '@/lib/app/core/routing.svelte'
-import { confirmSignedInAccount, sessionState } from '@/lib/app/core/session.svelte'
+import {
+  confirmSignedInAccount,
+  sessionState,
+} from '@/lib/app/core/session.svelte'
 import { settingsState } from './settings.svelte'
 import { clearTrashState, loadTrash } from './trash.svelte'
 import {
@@ -65,9 +68,6 @@ import {
   WorkspaceIndexMissingError,
   workspaceIndexState,
 } from './workspaceIndex.svelte'
-
-// One cleanup per module load keeps repeated logins from re-listing the
-// whole workspace.
 let danglingWorkspaceCleanupStarted = false
 
 export async function refreshWorkspace(): Promise<void> {
@@ -75,9 +75,7 @@ export async function refreshWorkspace(): Promise<void> {
 }
 
 export async function loadPublicWorkspace(): Promise<void> {
-  // FR-SIDEBAR-083: guests never carry or request workspace trash.
   clearTrashState()
-  // FR-THEME-020: public visitors apply only the enabled workspace default theme.
   void loadThemes({ signedIn: false })
   routingState.publicReturnHash = null
   workspaceIndexState.indexId = null
@@ -85,7 +83,6 @@ export async function loadPublicWorkspace(): Promise<void> {
   workspaceIndexState.treeError = ''
   workspaceIndexState.indexTitle = 'planrs'
   workspaceIndexState.indexReady = true
-  // A synthetic folder: no index document holds it.
   workspaceIndexState.indexTree = {
     nodes: [
       {
@@ -109,23 +106,18 @@ export async function refreshUserDirectory(): Promise<void> {
     membersState.managedUsers = users
     membersState.userDirectory = users
     membersState.groups = groups
-  } catch {
-    // Keep the cached directory so offline mentions and share still resolve.
-  }
+  } catch {}
 }
 
 export async function loadWorkspace(): Promise<void> {
   routingState.publicReturnHash = null
   void refreshUserDirectory()
-  // FR-AUTO-134: the plugins automations may call, stored for offline.
   void refreshPluginCatalog()
-  // FR-THEME-020, FR-THEME-021: enabled workspace themes and user preferences.
   void loadThemes({ signedIn: true })
   try {
     const indexInfo = await ensureIndexDocument()
     workspaceIndexState.indexMissing = false
     await connectIndex(documentId(indexInfo.id))
-    // FR-SIDEBAR-083: only signed-in members load workspace trash.
     if (authState.session) void loadTrash()
     else clearTrashState()
     void cleanupDanglingWorkspaceData()
@@ -141,17 +133,8 @@ export async function loadWorkspace(): Promise<void> {
   }
 }
 
-/**
- * Drop local state that references documents, folders, or relations that no
- * longer exist on the server. Both the active and trashed lists are fetched:
- * a trashed document is still readable/restorable and must keep its local
- * CRDT state and sharing relations. The cleanup runs at most once per app
- * load and never blocks boot when the server cannot answer.
- */
 async function cleanupDanglingWorkspaceData(): Promise<void> {
   if (danglingWorkspaceCleanupStarted) return
-  // An ended session's lists are not the member's; never prune from them
-  // (FR-SESSION-012).
   if (
     authState.publicMode ||
     !authState.session ||
@@ -166,8 +149,6 @@ async function cleanupDanglingWorkspaceData(): Promise<void> {
       fetchAllPages({}, false, true),
       fetchAllPages({}, true, true),
     ])
-    // WorkspaceClient falls back to the local cache on a network error. Never
-    // prune from that partial snapshot, nor after the session ended.
     if (
       !connectionState.networkOnline ||
       !authState.session ||
@@ -181,9 +162,7 @@ async function cleanupDanglingWorkspaceData(): Promise<void> {
     if (workspaceIndexState.indexId)
       keepDocumentIds.add(workspaceIndexState.indexId)
     if (routingState.selectedId) keepDocumentIds.add(routingState.selectedId)
-    // Not on the server yet, so absent from its list; they are not stale.
     for (const id of unsyncedDocumentIds()) keepDocumentIds.add(id)
-    // FR-SESSION-011: queued changes keep their document until they are sent.
     for (const { id } of [...readTrashMutations(), ...readPropertyPatches()])
       keepDocumentIds.add(id)
     const folderKeys = new Set(
@@ -191,13 +170,9 @@ async function cleanupDanglingWorkspaceData(): Promise<void> {
     )
     await pruneWorkspaceCaches({ keepDocumentIds, folderKeys })
     refreshLocalWorkspaceState(keepDocumentIds, folderKeys)
-  } catch {
-    // Cleanup is opportunistic; offline fallbacks and partial caches must
-    // keep working when the server cannot answer.
-  }
+  } catch {}
 }
 
-/** Mirror the cleaned caches into the reactive state used by the UI. */
 function refreshLocalWorkspaceState(
   keepDocumentIds: ReadonlySet<string>,
   folderKeys: ReadonlySet<string>,
@@ -272,9 +247,7 @@ function teardownActiveWorkspace(): void {
 }
 
 function exitPublicMode(preserveReturn: boolean): void {
-  const currentHash = preserveReturn
-    ? currentRouteHash() || location.hash
-    : ''
+  const currentHash = preserveReturn ? currentRouteHash() || location.hash : ''
   const parsedReturn = currentHash ? parseRoute(currentHash) : null
   const returnHash =
     preserveReturn &&
@@ -282,8 +255,6 @@ function exitPublicMode(preserveReturn: boolean): void {
     (parsedReturn.pageId || parsedReturn.folderKey)
       ? currentHash
       : null
-  // FR-NAV-009: tear down open page subscriptions, timers, metadata sockets,
-  // and transient public workspace state before showing the sign-in screen.
   teardownActiveWorkspace()
   authState.publicMode = false
   authState.loginError = ''
@@ -319,10 +290,6 @@ export function leavePublicMode(): void {
 export function leavePublicModeWithoutReturn(): void {
   exitPublicMode(false)
 }
-
-/// A fresh server must not inherit cached workspace state from a previous
-/// database on the same origin. IndexedDB is cleared by
-/// `resetWorkspaceCaches`; this mirrors that reset in reactive state.
 export function resetDeviceStateForSetup(): void {
   teardownActiveWorkspace()
   routingState.pendingRoute = null
@@ -370,14 +337,10 @@ export function resetDeviceStateForSetup(): void {
   }
   routingState.lastAppliedHash = '#/'
 }
-
-/// Shared sign-in continuation for setup, invitation redemption, and login.
 export async function finishSignIn(
   user: WhoAmI,
   password?: string,
 ): Promise<void> {
-  // FR-SESSION-020, FR-SESSION-021: nothing replays or loads before the
-  // account is known to own the device data.
   if ((await confirmSignedInAccount(user)) === 'blocked') return
   routingState.publicReturnHash = null
   authState.session = user

@@ -44,9 +44,7 @@ describe('SearchPicker in a real browser', () => {
       onchange,
     })
 
-    await userEvent.click(
-      screen.getByRole('button', { name: 'Search pages' }),
-    )
+    await userEvent.click(screen.getByRole('button', { name: 'Search pages' }))
 
     const menu = await screen.findByRole('listbox')
     const options = screen.getAllByRole('option')
@@ -54,10 +52,6 @@ describe('SearchPicker in a real browser', () => {
       'Roadmap',
       'Release tracker',
     ])
-
-    // The option must be the topmost element at its own centre. A stale
-    // overlay or a menu stacked under the trigger would make the click land
-    // somewhere else even though the option exists in the DOM.
     const tracker = screen.getByRole('option', { name: 'Release tracker' })
     expect(menu).toContainElement(tracker)
     expect(topElementAt(tracker)?.closest('[role="option"]')).toBe(tracker)

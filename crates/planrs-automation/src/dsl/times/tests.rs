@@ -76,7 +76,6 @@ fn durations_are_written_and_read_as_go_does() {
 
 #[test]
 fn every_layout_token_is_written() {
-    // Thursday 3 December 2026, 09:05:07.123 UTC: day 337 of the year.
     let morning = time("2026-12-03T09:05:07.123Z");
     for (layout, written) in [
         ("2006-01-02 15:04:05", "2026-12-03 09:05:07"),
@@ -112,7 +111,6 @@ fn every_layout_token_is_written() {
         format(time("2026-12-03T00:30:00Z"), "3:04PM").unwrap(),
         "12:30AM"
     );
-    // Trailing zeros of `.999` go, the point with them when all are.
     assert_eq!(format(afternoon, "05.999").unwrap(), "00");
     assert_eq!(
         format(time("2026-12-03T00:00:00.1Z"), ".999").unwrap(),
@@ -149,9 +147,7 @@ fn truncate_and_round_as_go_does() {
     let now = time("2026-12-03T12:00:00Z");
     let day = Duration(DAY);
     assert_eq!(now.to_multiple(day, false).unwrap().written(), "2026-12-03");
-    // Halfway rounds up.
     assert_eq!(now.to_multiple(day, true).unwrap().written(), "2026-12-04");
-    // Go's zero time is a Monday: weeks start on Mondays.
     assert_eq!(
         now.to_multiple(Duration(7 * DAY), false).unwrap().written(),
         "2026-11-30"
@@ -172,7 +168,6 @@ fn truncate_and_round_as_go_does() {
         Duration(i64::MAX).round(Duration(HOUR)),
         Duration(i64::MAX - 775_807)
     );
-    // Rounding up past the longest duration stops there.
     assert_eq!(
         Duration(i64::MAX).round(Duration(i64::MAX / 2 + 1)),
         Duration(i64::MAX)
@@ -363,8 +358,6 @@ fn missing_values_give_nothing_or_no() {
     ] {
         assert!(fails(wrong), "{wrong}");
     }
-    // FR-AUTO-100: a list given where a time is needed is named
-    // `[]anything`.
     let wrong = run("time.since([1])", &[]).unwrap_err();
     assert!(wrong.contains("takes a time, not []anything"), "{wrong}");
 }
@@ -376,7 +369,6 @@ fn stored_values_reach_scripts_and_come_back() {
     assert_eq!(from_script(&date).unwrap(), json!("2026-12-01"));
     let moment = to_script(&json!("2026-12-01T09:30:00Z"), &Type::Time).unwrap();
     assert_eq!(from_script(&moment).unwrap(), json!("2026-12-01T09:30:00Z"));
-    // Text that is no time stays text; nothing is nothing.
     let text = to_script(&json!("soon"), &Type::Time).unwrap();
     assert_eq!(text.into_string().unwrap(), "soon");
     assert!(to_script(&Value::Null, &Type::Time).unwrap().is_unit());

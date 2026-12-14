@@ -1,17 +1,3 @@
-//! Times and durations as Go's `time` package has them (DR-0063).
-//!
-//! A [`Time`] is a moment in UTC, to the millisecond; a [`Duration`] a
-//! length of time in milliseconds; [`Package`] is the value of the name
-//! `time`, which holds the run's now. A date property is a time at
-//! midnight. Everything is UTC, so there are no locations.
-//!
-//! Every function takes a value that is not there (`()`): one that gives
-//! a boolean then gives false, any other nothing. Text where a time is taken
-//! is read as one (`2026-12-04`, RFC 3339, `2026-12-04 09:30`); text that
-//! does not read as a time counts as not there. Arithmetic is checked: what
-//! overflows, or leaves the times chrono can write, is an error, as is a
-//! division by zero; nothing panics.
-
 use chrono::{
     DateTime, Datelike as _, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, Timelike as _,
 };
@@ -23,9 +9,7 @@ const SECOND: i64 = 1_000;
 const MINUTE: i64 = 60 * SECOND;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
-/// Go's zero time, 1 January of year 1, in milliseconds since 1970.
 const ZERO_TIME: i64 = -62_135_596_800_000;
-/// The longest layout `format` takes, in bytes: it bounds what it writes.
 const MAX_LAYOUT_BYTES: usize = 128;
 
 const MONTHS: [&str; 12] = [
@@ -51,26 +35,16 @@ const WEEKDAYS: [&str; 7] = [
     "Friday",
     "Saturday",
 ];
-
-/// A moment in UTC, to the millisecond; always one chrono holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct Time(DateTime<chrono::Utc>);
-
-/// A length of time in milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct Duration(i64);
-
-/// The value of `time`, as Go's package, with the run's now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Package {
     now: Time,
 }
-
-/// A named function of a time's parts.
 type Part = (&'static str, fn(Time) -> INT);
-/// A named test of two times.
 type Test = (&'static str, fn(Time, Time) -> bool);
-/// An ordering operator and what it holds of an ordering.
 type Order = (&'static str, fn(std::cmp::Ordering) -> bool);
 
 fn fail<T>(message: impl Into<String>) -> Outcome<T> {
@@ -107,9 +81,6 @@ impl Time {
     fn sub(self, other: Self) -> Outcome<Duration> {
         Duration::checked(self.millis().checked_sub(other.millis()))
     }
-
-    /// Go's `AddDate`: years and months move the month, days the day, and
-    /// what overflows carries over (31 October plus a month is 1 December).
     fn add_date(self, years: INT, months: INT, days: INT) -> Outcome<Self> {
         let moved = (|| {
             let naive = self.naive();
@@ -128,9 +99,6 @@ impl Time {
         })();
         Self::checked(moved)
     }
-
-    /// Go's `Truncate` and `Round`: to a multiple of `step` since the zero
-    /// time; a step of zero or less leaves the time.
     fn to_multiple(self, step: Duration, round: bool) -> Outcome<Self> {
         if step.0 <= 0 {
             return Ok(self);
@@ -145,9 +113,6 @@ impl Time {
         };
         Self::checked(i64::try_from(since + i128::from(ZERO_TIME)).ok())
     }
-
-    /// `2026-12-04` at midnight, else RFC 3339 (`2026-12-04T09:30:00Z`,
-    /// with milliseconds when there are any).
     fn written(self) -> String {
         let naive = self.naive();
         let date = format!(
@@ -175,12 +140,9 @@ impl Time {
 }
 
 impl Duration {
-    /// A duration of `millis` milliseconds.
     pub(super) const fn from_millis(millis: i64) -> Self {
         Self(millis)
     }
-
-    /// The duration in milliseconds.
     pub(super) const fn millis(self) -> i64 {
         self.0
     }
@@ -196,23 +158,17 @@ impl Duration {
     fn in_units(self, unit: i64) -> FLOAT {
         self.0 as FLOAT / unit as FLOAT
     }
-
-    /// Go's `Duration.Truncate`: toward zero to a multiple of `step`.
     const fn truncate(self, step: Self) -> Self {
         if step.0 <= 0 {
             return self;
         }
         Self(self.0 - self.0 % step.0)
     }
-
-    /// Go's `Duration.Round`: to the nearest multiple of `step`, halves
-    /// away from zero, the longest duration when that overflows.
     fn round(self, step: Self) -> Self {
         if step.0 <= 0 {
             return self;
         }
         let rest = (self.0 % step.0).abs();
-        // Less than half a step, as Go's `lessThanHalf`, without overflow.
         if rest < step.0 - rest {
             return Self(if self.0 < 0 {
                 self.0 + rest
@@ -227,8 +183,6 @@ impl Duration {
             Self(self.0.checked_add(away).unwrap_or(i64::MAX))
         }
     }
-
-    /// Go's `Duration.String`: `1h30m0s`, `1.5s`, `250ms`, `0s`.
     fn written(self) -> String {
         if self.0 == 0 {
             return "0s".to_owned();
@@ -256,8 +210,6 @@ impl Duration {
         }
     }
 }
-
-/// A time written `2026-12-04`, in RFC 3339, or `2026-12-04 09:30`.
 pub(super) fn parse_time(text: &str) -> Option<Time> {
     if let Some(date) = parse_date(text) {
         return Time::new(date.and_time(NaiveTime::MIN).and_utc().timestamp_millis());
@@ -283,8 +235,6 @@ pub(super) fn parse_time(text: &str) -> Option<Time> {
     )?;
     Time::new(date.and_time(clock).and_utc().timestamp_millis())
 }
-
-/// A date written `YYYY-MM-DD`, and only that.
 fn parse_date(text: &str) -> Option<NaiveDate> {
     let bytes = text.as_bytes();
     let shaped = bytes.len() == 10
@@ -301,10 +251,6 @@ fn parse_date(text: &str) -> Option<NaiveDate> {
         text.get(8..10)?.parse().ok()?,
     )
 }
-
-/// Go's `ParseDuration`: a sign, then numbers with units (`ns`, `us`, `µs`,
-/// `ms`, `s`, `m`, `h`), as `1h30m` or `-1.5s`; within Go's range, to the
-/// millisecond (toward zero).
 pub(super) fn parse_duration(text: &str) -> Option<Duration> {
     let mut rest = text.as_bytes();
     let negative = rest.first() == Some(&b'-');
@@ -332,7 +278,6 @@ pub(super) fn parse_duration(text: &str) -> Option<Duration> {
             rest = rest.get(1..)?;
             fraction_digits = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
             for byte in rest.get(..fraction_digits)? {
-                // Digits past nanoseconds change nothing.
                 if scale < 1_000_000_000_000_000_000 {
                     fraction = fraction * 10 + i128::from(byte - b'0');
                     scale *= 10;
@@ -367,8 +312,6 @@ pub(super) fn parse_duration(text: &str) -> Option<Duration> {
     let millis = i64::try_from(nanos / 1_000_000).ok()?;
     Some(Duration(if negative { -millis } else { millis }))
 }
-
-/// One piece of a Go layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Chunk {
     LongMonth,
@@ -394,17 +337,10 @@ enum Chunk {
     Pm,
     LowerPm,
     Zone,
-    /// `Z07:00` and its kinds: `Z` for UTC.
     IsoZone,
-    /// `-07:00` and its kinds, written for UTC.
     NumZone(&'static str),
-    /// `.000` (zeros kept) or `.999` (trailing zeros dropped), with its
-    /// separator and digit count.
     Fraction(u8, bool, usize),
 }
-
-/// The layout chunk `rest` starts with and its length in bytes, longest
-/// first, as Go's `nextStdChunk` reads them.
 fn chunk(rest: &[u8]) -> Option<(Chunk, usize)> {
     let starts = |prefix: &[u8]| rest.starts_with(prefix);
     Some(match rest.first()? {
@@ -427,7 +363,6 @@ fn chunk(rest: &[u8]) -> Option<(Chunk, usize)> {
         b'1' => (Chunk::NumMonth, 1),
         b'2' if starts(b"2006") => (Chunk::LongYear, 4),
         b'2' => (Chunk::Day, 1),
-        // `_2006` is `_` and the year.
         b'_' if starts(b"_2006") => return None,
         b'_' if starts(b"_2") => (Chunk::UnderDay, 2),
         b'_' if starts(b"__2") => (Chunk::UnderYearDay, 3),
@@ -456,7 +391,6 @@ fn chunk(rest: &[u8]) -> Option<(Chunk, usize)> {
                 .skip(1)
                 .take_while(|byte| **byte == digit)
                 .count();
-            // Only a run of digits that ends there is a fraction.
             if rest.get(count + 1).is_some_and(u8::is_ascii_digit) {
                 return None;
             }
@@ -465,8 +399,6 @@ fn chunk(rest: &[u8]) -> Option<(Chunk, usize)> {
         _ => return None,
     })
 }
-
-/// `time` written with Go's reference layout (`2006-01-02 15:04:05`).
 fn format(time: Time, layout: &str) -> Outcome<String> {
     if layout.len() > MAX_LAYOUT_BYTES {
         return fail(format!("a layout holds at most {MAX_LAYOUT_BYTES} bytes"));
@@ -541,8 +473,6 @@ fn format(time: Time, layout: &str) -> Outcome<String> {
     }
     Ok(written)
 }
-
-/// How a value reads in a message.
 pub(super) fn kind(value: &Dynamic) -> String {
     if value.is::<Time>() {
         return "a time".to_owned();
@@ -568,9 +498,6 @@ pub(super) fn kind(value: &Dynamic) -> String {
 fn wrong<T>(name: &str, takes: &str, value: &Dynamic) -> Outcome<T> {
     fail(format!("‘{name}’ takes {takes}, not {}", kind(value)))
 }
-
-/// A time argument: a time, or text that reads as one; `None` for one
-/// that is not there or does not read.
 fn time_arg(name: &str, value: &Dynamic) -> Outcome<Option<Time>> {
     if value.is_unit() {
         return Ok(None);
@@ -617,8 +544,6 @@ fn text_arg(name: &str, value: &Dynamic) -> Outcome<Option<ImmutableString>> {
 fn some<T: Clone + Send + Sync + 'static>(value: Option<T>) -> Dynamic {
     value.map_or(Dynamic::UNIT, Dynamic::from)
 }
-
-/// Adds times, durations, and the `time` package to `engine`.
 pub(super) fn register(engine: &mut Engine) {
     engine.register_type_with_name::<Time>("time");
     engine.register_type_with_name::<Duration>("duration");
@@ -661,7 +586,6 @@ fn register_package(engine: &mut Engine) {
             }
         },
     );
-    // Go's `Until`; `until` is a word Rhai keeps for its loops.
     engine.register_fn(
         "till",
         |package: Package, time: Dynamic| -> Outcome<Dynamic> {
@@ -719,9 +643,6 @@ fn register_package(engine: &mut Engine) {
         },
     );
 }
-
-/// `time.date`: a time of a year, month, day, hour, and minute; nothing
-/// when there is no such day or time.
 fn date_of_parts(name: &str, parts: [&Dynamic; 5]) -> Outcome<Dynamic> {
     let mut numbers = [0_i64; 5];
     for (number, part) in numbers.iter_mut().zip(parts) {
@@ -822,7 +743,6 @@ fn register_times(engine: &mut Engine) {
             }
         },
     );
-    // `truncate` and `round` take a time or a duration.
     for (name, round) in [("truncate", false), ("round", true)] {
         engine.register_fn(
             name,
@@ -858,7 +778,6 @@ fn register_durations(engine: &mut Engine) {
             duration_arg("milliseconds", &duration)?.map(|duration| duration.0),
         ))
     });
-    // Rhai's own `abs` takes numbers; this takes the rest.
     engine.register_fn("abs", |duration: Dynamic| -> Outcome<Dynamic> {
         Ok(some(duration_arg("abs", &duration)?.map(|duration| {
             Duration(duration.0.checked_abs().unwrap_or(i64::MAX))
@@ -890,8 +809,6 @@ fn register_operators(engine: &mut Engine) {
     engine.register_fn("+", |a: Duration, b: Duration| {
         Duration::checked(a.0.checked_add(b.0))
     });
-    // Text that reads as a time moves as one; other text is followed by the
-    // duration written out, as Rhai joins text and a value.
     engine.register_fn(
         "+",
         |text: ImmutableString, duration: Duration| -> Outcome<Dynamic> {
@@ -977,7 +894,6 @@ fn register_operators(engine: &mut Engine) {
             Ok(duration.in_units(other.0))
         },
     );
-    // A time or a duration next to a value that is not there gives nothing.
     for operator in ["+", "-", "*", "/"] {
         engine.register_fn(operator, |_: Time, (): ()| Dynamic::UNIT);
         engine.register_fn(operator, |(): (), _: Time| Dynamic::UNIT);
@@ -993,8 +909,6 @@ fn register_operators(engine: &mut Engine) {
         ("!=", std::cmp::Ordering::is_ne),
     ];
     for (operator, holds) in orders {
-        // Text that does not read as a time is in no order with a time,
-        // and not equal to it.
         let unreadable = operator == "!=";
         engine.register_fn(operator, move |a: Time, b: Time| holds(a.cmp(&b)));
         engine.register_fn(operator, move |a: Duration, b: Duration| holds(a.cmp(&b)));

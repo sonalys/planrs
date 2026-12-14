@@ -16,15 +16,9 @@ import {
   selectionOffsetWithin,
 } from './textSelection'
 
-/**
- * A collaborative editor contributes the parts of the native selection that
- * live inside its own document. The app stays the only awareness writer; this
- * registry lets an editor describe a slice it alone can encode accurately.
- */
 export interface SelectionBlockSerializer {
-  /** True when this serializer owns the given `[data-selection-key]` holder. */
   handles(holder: HTMLElement): boolean
-  /** Ordered parts for the part of `selection` inside this serializer. */
+
   serialize(selection: Selection): AwarenessSelectionPart[]
 }
 
@@ -149,7 +143,6 @@ function holderSelectionParts(
   } catch {
     return []
   }
-  // No overlap in either direction.
   if (endPoint < 0 || startPoint > 0) return []
 
   const local = selectionRange.cloneRange()
@@ -185,10 +178,6 @@ function holderSelectionParts(
       const atomRange = document.createRange()
       atomRange.selectNode(atom)
       try {
-        // `compareBoundaryPoints` compares the source boundary to this range's
-        // boundary. A collapsed caret only selects a reference when it sits
-        // inside it; a range selects it when the two ranges overlap, so a
-        // boundary exactly before or after the atom is not enough.
         intersects = local.collapsed
           ? false
           : local.compareBoundaryPoints(Range.END_TO_START, atomRange) < 0 &&
@@ -219,8 +208,6 @@ function selectionHolders(): HTMLElement[] {
   ].filter((holder) => (holder.dataset.selectionKey ?? '').trim() !== '')
 }
 
-
-
 function orderSelectionParts(
   parts: readonly AwarenessSelectionPart[],
 ): AwarenessSelectionPart[] {
@@ -231,7 +218,8 @@ function orderSelectionParts(
     for (const candidate of document.querySelectorAll<HTMLElement>(
       '[data-selection-key], [data-page-section]',
     )) {
-      const key = candidate.dataset.selectionKey ?? candidate.dataset.pageSection
+      const key =
+        candidate.dataset.selectionKey ?? candidate.dataset.pageSection
       if (key === block) {
         found = candidate
         break
@@ -256,11 +244,6 @@ function orderSelectionParts(
     .map(({ part }) => part)
 }
 
-/**
- * Build the one ordered selection report for the current native selection.
- * Registered editors contribute their own block parts; plain holders are
- * serialized here with reference-free offsets and binary opaque parts.
- */
 export function buildSelectionReport(
   selection: Selection | null,
 ): AwarenessSelectionReport | null {
@@ -270,9 +253,6 @@ export function buildSelectionReport(
     active instanceof HTMLTextAreaElement
   ) {
     const range = selection?.rangeCount ? selection.getRangeAt(0) : null
-    // A table or view cell can keep an input focused while the page selection
-    // bridge owns a range that crosses several blocks. Prefer that visible
-    // range; otherwise the report would collapse to the focused input.
     const selectionOutsideInput =
       range !== null &&
       !range.collapsed &&
@@ -280,20 +260,14 @@ export function buildSelectionReport(
       !active.contains(range.endContainer)
     if (!selectionOutsideInput) {
       const inputPart = inputSelectionPart(active)
-      // A focused text field owns the selection. If it cannot expose one, do
-      // not fall back to a stale document range from a previous gesture.
       if (!inputPart) return null
       return {
         parts: [inputPart],
-        ...(active.selectionDirection === 'backward'
-          ? { backward: true }
-          : {}),
+        ...(active.selectionDirection === 'backward' ? { backward: true } : {}),
       }
     }
   }
   if (!selection || selection.rangeCount === 0) return null
-  // The caret beside a block (FR-SECTION-097) sits in an empty editing host
-  // that only shows it; there is no text selection to report.
   if (isBlockCaret(selection.anchorNode)) return null
   const range = selection.getRangeAt(0)
   const parts: AwarenessSelectionPart[] = []

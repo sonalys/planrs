@@ -1,10 +1,4 @@
-# A listing whose grant ends a parent chain through one more resolution step
-# (a userset to expand, or a parent lookup into another type) counts that step
-# toward the depth limit, as OpenFGA's ListObjects and ListUsers do: 23 parent
-# hops plus the step list fine, 24 plus the step fail with 2002. (OpenFGA's
-# Check limit depends on its resolver choice, so these cases assert lists only.)
 tests:
-  # a group#member grant at the end of 23 parent hops
   - name: list_depth_group_grant_after_23_hops
     stages:
       - model: |
@@ -143,7 +137,6 @@ tests:
               relation: editor
             expectation:
               - group:g#member
-  # a group#member grant at the end of 24 parent hops
   - name: list_depth_group_grant_after_24_hops
     stages:
       - model: |
@@ -259,7 +252,6 @@ tests:
               object: folder:f24
               relation: editor
             errorCode: 2002
-  # a viewer from org lookup at the end of 23 parent hops
   - name: list_depth_org_grant_after_23_hops
     stages:
       - model: |
@@ -391,7 +383,6 @@ tests:
               relation: editor
             expectation:
               - user:bob
-  # a viewer from org lookup at the end of 24 parent hops
   - name: list_depth_org_grant_after_24_hops
     stages:
       - model: |
@@ -501,7 +492,6 @@ tests:
               object: folder:f24
               relation: editor
             errorCode: 2002
-  # A filter the relation cannot grant lists nothing, however deep the chain.
   - name: list_depth_unreachable_filter_after_24_hops
     stages:
       - model: |

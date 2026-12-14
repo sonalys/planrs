@@ -1,9 +1,4 @@
-import {
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from '@testing-library/svelte'
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import InlineForm from './InlineForm.svelte'
@@ -73,14 +68,10 @@ describe('InlineForm', () => {
   it('cancels from the cancel button', async () => {
     const { oncancel } = setup()
 
-    await userEvent.click(
-      screen.getByRole('button', { name: 'Cancel name' }),
-    )
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel name' }))
 
     expect(oncancel).toHaveBeenCalledOnce()
   })
-
-  // FR-SIDEBAR-090
   it('places the caret at the end of a pre-filled emoji prefix so typing appends and Backspace deletes it', async () => {
     const { input, onsubmit } = setup('📁 ')
     await waitFor(() => expect(input).toHaveFocus())
@@ -90,8 +81,6 @@ describe('InlineForm', () => {
     await userEvent.type(input, 'Roadmap{Enter}')
     expect(onsubmit).toHaveBeenCalledWith('📁 Roadmap')
   })
-
-  // FR-SIDEBAR-090
   it('ignores Enter while an IME composition is active', async () => {
     const { input, onsubmit } = setup('Alpha')
     const composing = new KeyboardEvent('keydown', {

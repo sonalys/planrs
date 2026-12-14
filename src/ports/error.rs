@@ -1,9 +1,3 @@
-//! The error every repository port returns.
-//!
-//! Adapters keep their own error types (a database driver's, a decoder's) out
-//! of the port signatures: the cause travels as a boxed `source`, and callers
-//! branch on the variant instead of on message text.
-
 use planrs_api::DocumentId;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
@@ -18,57 +12,32 @@ pub enum RepositoryError {
     DocumentIdTaken(DocumentId),
     #[error("Document is in the trash")]
     DocumentTrashed,
-    /// The change would leave no live account belonging to the built-in
-    /// `admin` group.
     #[error("At least one admin is required")]
     LastAdministrator,
-    /// The account already has an identity from that provider, or the
-    /// identity already belongs to another live account (`FR-OIDC-020`).
     #[error("The account is already linked to another identity")]
     IdentityTaken,
-    /// A client-supplied CRDT update does not decode or apply.
     #[error("Invalid document update: {0}")]
     InvalidUpdate(String),
-    /// A client-supplied CRDT update builds on changes the stored document
-    /// does not have. Nothing was stored; the client may send it again once
-    /// it has sent what it depends on (`FR-COLLAB-021`).
     #[error("The update depends on changes the server does not have")]
     MissingPredecessors,
-    /// A client's document command the document refused, such as a value
-    /// of the wrong type for its section. Nothing was stored; the text is
-    /// the document's reason.
     #[error("{0}")]
     InvalidCommand(String),
-    /// A client's change would make the document's stored state larger
-    /// than the server can send a subscriber (`FR-COLLAB-022`). Nothing was
-    /// stored.
     #[error("The document would be larger than a document may be")]
     DocumentTooLarge,
-    /// A client's update adds items under a CRDT client id that another
-    /// member, or nobody, writes under (`FR-COLLAB-024`). Nothing was
-    /// stored.
     #[error("The update writes under another editing session's identity")]
     ForeignClient,
-    /// The plugin index is already added (`FR-PLUGIN-002`).
     #[error("This index is already added")]
     PluginIndexTaken,
-    /// The theme store index is already added (`FR-THEME-011`).
     #[error("This theme store source is already added")]
     ThemeIndexTaken,
-    /// A plugin call's writes would make its installation's store larger
-    /// than its limit; nothing was written (`FR-PLUGIN-056`,
-    /// `FR-PLUGIN-057`).
     #[error("The plugin's store is full")]
     PluginStorageFull,
-    /// Stored data failed to decode; a bug or corruption, never the caller's
-    /// fault.
     #[error("{context}")]
     Corrupt {
         context: &'static str,
         #[source]
         source: BoxError,
     },
-    /// The backing store failed.
     #[error("{context}")]
     Storage {
         context: &'static str,
@@ -78,25 +47,18 @@ pub enum RepositoryError {
 }
 
 impl RepositoryError {
-    /// Wraps a backing-store failure, for `map_err`:
-    /// `.map_err(RepositoryError::storage("Failed to lock document"))`.
     pub fn storage<E: Into<BoxError>>(context: &'static str) -> impl FnOnce(E) -> Self {
         move |source| Self::Storage {
             context,
             source: source.into(),
         }
     }
-
-    /// Wraps a failure to decode stored data, for `map_err`.
     pub fn corrupt<E: Into<BoxError>>(context: &'static str) -> impl FnOnce(E) -> Self {
         move |source| Self::Corrupt {
             context,
             source: source.into(),
         }
     }
-
-    /// True when the caller caused the error and its `Display` text is safe
-    /// to show them. Everything else may describe the store's internals.
     pub fn is_caller_error(&self) -> bool {
         matches!(
             self,
@@ -115,10 +77,6 @@ impl RepositoryError {
                 | Self::PluginStorageFull
         )
     }
-
-    /// The error for a client-supplied update the document refused: one
-    /// missing its predecessors keeps its own variant (`FR-COLLAB-021`),
-    /// any other is invalid.
     pub fn from_update_error(error: crate::crdt::CrdtError) -> Self {
         match error {
             crate::crdt::CrdtError::MissingPredecessors => Self::MissingPredecessors,
@@ -179,9 +137,6 @@ mod tests {
             assert!(error.is_caller_error());
         }
     }
-
-    // FR-COLLAB-021: an update missing its predecessors is told apart from
-    // an invalid one.
     #[test]
     fn a_refused_update_keeps_why_it_was_refused() {
         assert!(matches!(

@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from 'vitest'
 import ColorPicker from './ColorPicker.svelte'
 
 describe('ColorPicker', () => {
-  // FR-PROP-052
   it('emits the preset that is pressed and marks the current one', async () => {
     const onchange = vi.fn()
     const { container } = render(ColorPicker, {
@@ -23,13 +22,9 @@ describe('ColorPicker', () => {
 
     await userEvent.click(other)
     expect(onchange).toHaveBeenCalledExactlyOnceWith('#a5d8ff', 'preset')
-
-    // Pressing the colour already chosen writes nothing.
     await userEvent.click(current)
     expect(onchange).toHaveBeenCalledTimes(1)
   })
-
-  // FR-PROP-052
   it('shows the presets it is given, in lowercase', () => {
     render(ColorPicker, {
       value: '',
@@ -43,8 +38,6 @@ describe('ColorPicker', () => {
       screen.getAllByRole('button').map((button) => button.ariaLabel),
     ).toEqual(['Stroke #ff0000', 'Stroke #00ff00'])
   })
-
-  // FR-PROP-052
   it('offers transparent unless told not to', async () => {
     const onchange = vi.fn()
     const { unmount } = render(ColorPicker, {
@@ -65,10 +58,10 @@ describe('ColorPicker', () => {
       allowTransparent: false,
       onchange,
     })
-    expect(screen.queryByRole('button', { name: 'Fill transparent' })).toBeNull()
+    expect(
+      screen.queryByRole('button', { name: 'Fill transparent' }),
+    ).toBeNull()
   })
-
-  // FR-PROP-052
   it('marks transparent as the current choice', () => {
     render(ColorPicker, {
       value: 'transparent',
@@ -80,8 +73,6 @@ describe('ColorPicker', () => {
       screen.getByRole('button', { name: 'Fill transparent' }),
     ).toHaveAttribute('aria-pressed', 'true')
   })
-
-  // FR-PROP-053
   it('emits a custom colour when the native picker settles, not while it moves', async () => {
     const onchange = vi.fn()
     render(ColorPicker, { value: '#ffc9c9', ariaLabel: 'Fill', onchange })
@@ -97,8 +88,6 @@ describe('ColorPicker', () => {
     await fireEvent.change(custom, { target: { value: '#778899' } })
     expect(onchange).toHaveBeenCalledExactlyOnceWith('#778899', 'custom')
   })
-
-  // FR-PROP-053
   it('shows black in the native picker for a value it cannot hold', () => {
     for (const value of ['', 'transparent', '#abc', '#11223344']) {
       const { unmount } = render(ColorPicker, {
@@ -110,8 +99,6 @@ describe('ColorPicker', () => {
       unmount()
     }
   })
-
-  // FR-PROP-054
   it('emits a typed hex colour on Enter, once', async () => {
     const onchange = vi.fn()
     render(ColorPicker, { value: '', ariaLabel: 'Fill', onchange })
@@ -121,13 +108,9 @@ describe('ColorPicker', () => {
     expect(onchange).not.toHaveBeenCalled()
     await fireEvent.keyDown(hex, { key: 'Enter' })
     expect(onchange).toHaveBeenCalledExactlyOnceWith('#a5d8ff', 'text')
-
-    // The blur that follows Enter must not save the same text again.
     await fireEvent.blur(hex)
     expect(onchange).toHaveBeenCalledTimes(1)
   })
-
-  // FR-PROP-054
   it('emits a typed hex colour on blur', async () => {
     const onchange = vi.fn()
     render(ColorPicker, { value: '#ffc9c9', ariaLabel: 'Fill', onchange })
@@ -141,8 +124,6 @@ describe('ColorPicker', () => {
     await fireEvent.blur(hex)
     expect(onchange).toHaveBeenCalledExactlyOnceWith('#abcd', 'text')
   })
-
-  // FR-PROP-054
   it('clears the colour when the hex text is emptied', async () => {
     const onchange = vi.fn()
     render(ColorPicker, { value: '#ffc9c9', ariaLabel: 'Fill', onchange })
@@ -152,8 +133,6 @@ describe('ColorPicker', () => {
     await fireEvent.keyDown(hex, { key: 'Enter' })
     expect(onchange).toHaveBeenCalledExactlyOnceWith('', 'text')
   })
-
-  // FR-PROP-054
   it('keeps text that is not a colour, marked invalid, and emits nothing', async () => {
     const onchange = vi.fn()
     render(ColorPicker, { value: '#ffc9c9', ariaLabel: 'Fill', onchange })
@@ -167,8 +146,6 @@ describe('ColorPicker', () => {
     await fireEvent.blur(hex)
     expect(hex).toHaveAttribute('aria-invalid', 'true')
     expect(onchange).not.toHaveBeenCalled()
-
-    // Typing again clears the mark until the text is next committed.
     await fireEvent.input(hex, { target: { value: '#12' } })
     expect(hex).not.toHaveAttribute('aria-invalid')
 
@@ -177,8 +154,6 @@ describe('ColorPicker', () => {
     await fireEvent.blur(hex)
     expect(onchange).not.toHaveBeenCalled()
   })
-
-  // FR-PROP-052
   it('disables every control', async () => {
     const onchange = vi.fn()
     render(ColorPicker, {
@@ -196,8 +171,6 @@ describe('ColorPicker', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Fill #a5d8ff' }))
     expect(onchange).not.toHaveBeenCalled()
   })
-
-  // FR-PROP-052
   it('follows a value changed from outside', async () => {
     const { rerender } = render(ColorPicker, {
       value: '#ffc9c9',
@@ -218,7 +191,6 @@ describe('ColorPicker', () => {
 })
 
 describe('ColorPicker expanded', () => {
-  // FR-PROP-059
   it('shows a colour area and hue slider instead of the native control', () => {
     const { container } = render(ColorPicker, {
       value: '#ff0000',
@@ -231,17 +203,17 @@ describe('ColorPicker expanded', () => {
     const area = screen.getByRole('slider', {
       name: 'Fill saturation and brightness',
     })
-    expect(area).toHaveAttribute('aria-valuetext', 'Saturation 100%, brightness 100%')
+    expect(area).toHaveAttribute(
+      'aria-valuetext',
+      'Saturation 100%, brightness 100%',
+    )
     const hue = screen.getByRole('slider', { name: 'Fill hue' })
     expect(hue).toHaveValue('0')
     expect(hue).toHaveAttribute('aria-valuetext', '0 degrees')
-    // A cell editor starts in the hex field (FR-PROP-063).
     expect(screen.getByLabelText('Fill hex')).toHaveAttribute(
       'data-editor-start',
     )
   })
-
-  // FR-PROP-053
   it('saves an arrow-key move on the colour area once, when the key is let go', async () => {
     const onchange = vi.fn()
     render(ColorPicker, {
@@ -258,14 +230,15 @@ describe('ColorPicker expanded', () => {
     await fireEvent.keyDown(area, { key: 'ArrowDown', shiftKey: true })
     await fireEvent.keyDown(area, { key: 'ArrowLeft' })
     expect(onchange).not.toHaveBeenCalled()
-    expect(area).toHaveAttribute('aria-valuetext', 'Saturation 99%, brightness 80%')
+    expect(area).toHaveAttribute(
+      'aria-valuetext',
+      'Saturation 99%, brightness 80%',
+    )
     expect(screen.getByLabelText('Fill hex')).toHaveValue('#cc0202')
 
     await fireEvent.keyUp(area, { key: 'ArrowLeft' })
     expect(onchange).toHaveBeenCalledExactlyOnceWith('#cc0202', 'custom')
   })
-
-  // FR-PROP-053
   it('saves a hue once it is set, not while it moves', async () => {
     const onchange = vi.fn()
     render(ColorPicker, {
@@ -284,8 +257,6 @@ describe('ColorPicker expanded', () => {
     await fireEvent.change(hue, { target: { value: '120' } })
     expect(onchange).toHaveBeenCalledExactlyOnceWith('#00ff00', 'custom')
   })
-
-  // FR-PROP-053
   it('saves a hue moved by a held key once, when the key is let go', async () => {
     const onchange = vi.fn()
     render(ColorPicker, {
@@ -294,8 +265,6 @@ describe('ColorPicker expanded', () => {
       expanded: true,
       onchange,
     })
-
-    // A native range input sends input and change for every step a key takes.
     const hue = screen.getByRole('slider', { name: 'Fill hue' })
     for (const value of ['1', '2', '3']) {
       await fireEvent.keyDown(hue, { key: 'ArrowRight' })
@@ -308,8 +277,6 @@ describe('ColorPicker expanded', () => {
     expect(onchange).toHaveBeenCalledOnce()
     expect(onchange.mock.calls[0][1]).toBe('custom')
   })
-
-  // FR-PROP-053
   it('takes saturation to its ends and brightness by tens with the paging keys', async () => {
     const onchange = vi.fn()
     render(ColorPicker, {
@@ -323,15 +290,19 @@ describe('ColorPicker expanded', () => {
       name: 'Fill saturation and brightness',
     })
     await fireEvent.keyDown(area, { key: 'Home' })
-    expect(area).toHaveAttribute('aria-valuetext', 'Saturation 0%, brightness 100%')
+    expect(area).toHaveAttribute(
+      'aria-valuetext',
+      'Saturation 0%, brightness 100%',
+    )
     await fireEvent.keyDown(area, { key: 'End' })
     await fireEvent.keyDown(area, { key: 'PageDown' })
-    expect(area).toHaveAttribute('aria-valuetext', 'Saturation 100%, brightness 90%')
+    expect(area).toHaveAttribute(
+      'aria-valuetext',
+      'Saturation 100%, brightness 90%',
+    )
     await fireEvent.keyUp(area, { key: 'PageDown' })
     expect(onchange).toHaveBeenCalledExactlyOnceWith('#e60000', 'custom')
   })
-
-  // FR-PROP-054
   it('clears a refused hex mark once the colour area moves', async () => {
     render(ColorPicker, {
       value: '#ff0000',
@@ -352,8 +323,6 @@ describe('ColorPicker expanded', () => {
     expect(hex).not.toHaveAttribute('aria-invalid')
     expect(hex).toHaveValue('#ff0303')
   })
-
-  // FR-PROP-053
   it('keeps the alpha of the stored colour and the hue of a grey', async () => {
     const onchange = vi.fn()
     const { rerender } = render(ColorPicker, {
@@ -366,13 +335,9 @@ describe('ColorPicker expanded', () => {
     const hue = screen.getByRole('slider', { name: 'Fill hue' })
     await fireEvent.change(hue, { target: { value: '240' } })
     expect(onchange).toHaveBeenLastCalledWith('#0000ff80', 'custom')
-
-    // A grey has no hue of its own; the slider stays where it was.
     await rerender({ value: '#808080' })
     expect(hue).toHaveValue('240')
   })
-
-  // FR-PROP-052
   it('disables the colour area and hue slider for a reader', async () => {
     const onchange = vi.fn()
     render(ColorPicker, {

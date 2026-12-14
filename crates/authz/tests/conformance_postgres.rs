@@ -1,9 +1,3 @@
-//! Conformance suite against the PostgreSQL storage adapter.
-//!
-//! The test is skipped unless `AUTHZ_POSTGRES_URL` or `DATABASE_URL` points at
-//! a PostgreSQL database. It creates a throwaway schema, loads the same
-//! fixtures used by the in-memory and gluesql tests, and drops the schema at
-//! the end.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

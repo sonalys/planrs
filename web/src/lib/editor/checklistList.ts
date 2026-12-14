@@ -6,11 +6,6 @@ import { TaskItem, TaskList } from '@tiptap/extension-list'
 import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import { MAX_CHECKLIST_INDENT } from '@/lib/models/page/checklistIndent'
 
-/**
- * Task items in a checklist list carry the referenced document id and the row
- * key as attributes. The markup is native Tiptap task-list HTML; each row's
- * label editor is mounted into the item content by ChecklistBlock.
- */
 const ChecklistTaskItem = TaskItem.extend({
   addAttributes() {
     return {
@@ -46,7 +41,6 @@ const ChecklistTaskList = TaskList.configure({
   HTMLAttributes: { class: 'checklist-list' },
 })
 
-/** Build one native task list from the block's reference-backed items. */
 function checklistListContent(
   items: readonly ChecklistItemState[],
 ): Record<string, unknown> {
@@ -64,8 +58,6 @@ function checklistListContent(
             ref: item.targetId,
             indent: Math.min(item.indent, MAX_CHECKLIST_INDENT),
           },
-          // The stock paragraph of this private schema (`listExtensions`):
-          // the HTML a checklist is drawn with, never stored text.
           content: [{ type: 'paragraph' }],
         })),
       },
@@ -81,7 +73,6 @@ const listExtensions = [
   ChecklistTaskItem,
 ]
 
-/** Render the native Tiptap task list markup for the block's items. */
 export function checklistListHTML(
   items: readonly ChecklistItemState[],
 ): string {

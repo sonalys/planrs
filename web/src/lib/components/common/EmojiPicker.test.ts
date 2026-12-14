@@ -25,7 +25,6 @@ vi.mock('emoji-picker-element-data/en/emojibase/data.json?url', () => ({
 import EmojiPicker from './EmojiPicker.svelte'
 
 describe('EmojiPicker', () => {
-  // FR-ASSISTIVE-017
   it('focuses the shadow-DOM search input on open', async () => {
     render(EmojiPicker, {
       x: 16,
@@ -42,8 +41,6 @@ describe('EmojiPicker', () => {
       expect(picker?.shadowRoot?.activeElement).toBe(search)
     })
   })
-
-  // FR-ASSISTIVE-017, FR-ASSISTIVE-021
   it('offers a Remove emoji action that emits an empty emoji string', async () => {
     const onpick = vi.fn()
     render(EmojiPicker, {
@@ -56,8 +53,6 @@ describe('EmojiPicker', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Remove emoji' }))
     expect(onpick).toHaveBeenCalledExactlyOnceWith('')
   })
-
-  // FR-ASSISTIVE-017
   it('closes on Escape without letting Escape bubble past the dialog', async () => {
     const onclose = vi.fn()
     const outsideKeydown = vi.fn()
@@ -81,8 +76,6 @@ describe('EmojiPicker', () => {
   afterEach(() => {
     document.head.querySelector('meta[name="color-scheme"]')?.remove()
   })
-
-  // FR-COMMENT-019: portal escapes container-type: inline-size ancestors and syncs color-scheme theme class.
   it('portals into document.body and syncs light/dark theme class from color-scheme meta', async () => {
     const meta = document.createElement('meta')
     meta.name = 'color-scheme'
@@ -109,7 +102,6 @@ describe('EmojiPicker', () => {
       const dialog = screen.getByRole('dialog', {
         name: 'Choose a reaction emoji',
       })
-      // Portaled directly under document.body, outside the inline-size container host.
       expect(host.contains(dialog)).toBe(false)
       expect(dialog.closest('.emoji-picker-portal')?.parentElement).toBe(
         document.body,
@@ -119,8 +111,6 @@ describe('EmojiPicker', () => {
       const picker = document.querySelector('fake-emoji-picker')
       expect(picker?.classList.contains('light')).toBe(true)
       expect(picker?.classList.contains('dark')).toBe(false)
-
-      // Switching explicit app theme meta updates picker class reactively.
       meta.content = 'dark'
       await waitFor(() => {
         expect(picker?.classList.contains('dark')).toBe(true)

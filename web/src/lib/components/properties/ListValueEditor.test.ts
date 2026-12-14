@@ -19,7 +19,6 @@ const item = (position: number) =>
   screen.getByRole('textbox', { name: `List item ${position}` })
 
 describe('ListValueEditor', () => {
-  // FR-PROP-035
   it('shows one field per item and one for the next item', () => {
     setup(list('string', ['alpha', 'beta']))
 
@@ -28,8 +27,6 @@ describe('ListValueEditor', () => {
     expect(draft()).toHaveValue('')
     expect(screen.queryByRole('textbox', { name: 'List item 3' })).toBeNull()
   })
-
-  // FR-PROP-036
   it('appends the draft on Enter and keeps focus in the emptied field', async () => {
     const { onchange, user } = setup(list('string', ['alpha']))
 
@@ -43,8 +40,6 @@ describe('ListValueEditor', () => {
     expect(draft()).toHaveFocus()
     expect(item(3)).toHaveValue('gamma')
   })
-
-  // FR-PROP-036
   it('appends the draft from the add control', async () => {
     const { onchange, user } = setup(list('integer', [1]))
 
@@ -55,8 +50,6 @@ describe('ListValueEditor', () => {
     expect(onchange).toHaveBeenCalledWith(list('integer', [1, 2]))
     expect(draft()).toHaveFocus()
   })
-
-  // FR-PROP-036
   it('keeps a draft the item type cannot read, with the reason', async () => {
     const oninvalid = vi.fn()
     const { onchange, user } = setup(list('integer', [1]), { oninvalid })
@@ -74,8 +67,6 @@ describe('ListValueEditor', () => {
     expect(onchange).toHaveBeenCalledWith(list('integer', [1, 2]))
     expect(screen.queryByRole('alert')).toBeNull()
   })
-
-  // FR-PROP-037
   it('appends one item per pasted line', async () => {
     const { onchange, user } = setup(list('string', ['alpha']))
 
@@ -88,8 +79,6 @@ describe('ListValueEditor', () => {
     )
     expect(draft()).toHaveValue('')
   })
-
-  // FR-PROP-037
   it('appends nothing when a pasted line is not valid', async () => {
     const { onchange, user } = setup(list('integer', [1]))
 
@@ -99,8 +88,6 @@ describe('ListValueEditor', () => {
     expect(onchange).not.toHaveBeenCalled()
     expect(screen.getByRole('alert')).toHaveTextContent('Enter a number: three')
   })
-
-  // FR-PROP-038
   it('appends the draft when the field is left', async () => {
     const { onchange, user } = setup(list('string', []))
 
@@ -109,8 +96,6 @@ describe('ListValueEditor', () => {
 
     expect(onchange).toHaveBeenCalledWith(list('string', ['alpha']))
   })
-
-  // FR-PROP-039
   it('removes an item whose text was cleared', async () => {
     const { onchange, user } = setup(list('string', ['alpha', 'beta', 'gamma']))
 
@@ -118,12 +103,9 @@ describe('ListValueEditor', () => {
     await user.click(item(3))
 
     expect(onchange).toHaveBeenCalledWith(list('string', ['alpha', 'gamma']))
-    // The field the writer moved to is still theirs.
     expect(screen.getByRole('textbox', { name: 'List item 2' })).toHaveFocus()
     expect(item(2)).toHaveValue('gamma')
   })
-
-  // FR-PROP-039
   it('removes an empty item on Backspace and keeps focus in the list', async () => {
     const { onchange, user } = setup(list('string', ['alpha', '']))
 
@@ -134,8 +116,6 @@ describe('ListValueEditor', () => {
     expect(onchange).toHaveBeenCalledWith(list('string', ['alpha']))
     expect(item(1)).toHaveFocus()
   })
-
-  // FR-PROP-039
   it('saves once and keeps focus when Enter removes a cleared item', async () => {
     const { onchange, user } = setup(list('string', ['alpha', 'beta']))
 
@@ -146,8 +126,6 @@ describe('ListValueEditor', () => {
     expect(onchange).toHaveBeenCalledWith(list('string', ['alpha']))
     expect(item(1)).toHaveFocus()
   })
-
-  // FR-PROP-039
   it('keeps focus in the list when a cleared item is left for its own remove control', async () => {
     const { onchange, user } = setup(list('string', ['alpha', 'beta', 'gamma']))
 
@@ -157,12 +135,10 @@ describe('ListValueEditor', () => {
     expect(onchange).toHaveBeenCalledOnce()
     expect(onchange).toHaveBeenCalledWith(list('string', ['alpha', 'gamma']))
     expect(document.activeElement).not.toBe(document.body)
-    expect(
-      screen.getByRole('group', { name: 'List items' }),
-    ).toContainElement(document.activeElement as HTMLElement)
+    expect(screen.getByRole('group', { name: 'List items' })).toContainElement(
+      document.activeElement as HTMLElement,
+    )
   })
-
-  // FR-PROP-039
   it('keeps the field a writer moved to when the save takes a round trip', async () => {
     const { user } = setup(list('string', ['alpha', 'beta']), { delayed: true })
 
@@ -178,8 +154,6 @@ describe('ListValueEditor', () => {
     expect(kept).toHaveFocus()
     expect(item(1)).toBe(kept)
   })
-
-  // FR-PROP-036
   it('keeps the reason for a refused item while another item is saved', async () => {
     const { onchange, user } = setup(list('integer', [1, 2]))
 
@@ -195,12 +169,8 @@ describe('ListValueEditor', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Enter a number')
     expect(item(1)).toHaveAttribute('aria-invalid', 'true')
   })
-
-  // FR-PROP-034
   it('saves nothing for text that reads as the stored item', async () => {
-    const { onchange, user } = setup(
-      list('coordinates', [{ lat: 1, lng: 2 }]),
-    )
+    const { onchange, user } = setup(list('coordinates', [{ lat: 1, lng: 2 }]))
 
     await user.clear(item(1))
     await user.type(item(1), '1,2')
@@ -209,8 +179,6 @@ describe('ListValueEditor', () => {
     expect(onchange).not.toHaveBeenCalled()
     expect(item(1)).toHaveValue('1, 2')
   })
-
-  // FR-PROP-041
   it('leaves Alt and an arrow to move by a word where they do that', async () => {
     const platform = vi
       .spyOn(navigator, 'platform', 'get')
@@ -225,8 +193,6 @@ describe('ListValueEditor', () => {
     expect(onchange).toHaveBeenCalledWith(list('string', ['beta', 'two words']))
     platform.mockRestore()
   })
-
-  // FR-PROP-039
   it('removes an item from its remove control', async () => {
     const { onchange, user } = setup(list('string', ['alpha', 'beta']))
 
@@ -235,8 +201,6 @@ describe('ListValueEditor', () => {
     expect(onchange).toHaveBeenCalledWith(list('string', ['beta']))
     expect(item(1)).toHaveValue('beta')
   })
-
-  // FR-PROP-040
   it('moves focus to the last item on Backspace in the empty draft', async () => {
     const { onchange, user } = setup(list('string', ['alpha', 'beta']))
 
@@ -246,24 +210,18 @@ describe('ListValueEditor', () => {
     expect(item(2)).toHaveFocus()
     expect(onchange).not.toHaveBeenCalled()
   })
-
-  // FR-PROP-040
   it('moves between item fields with the arrows at the ends of the text', async () => {
     const { onchange, user } = setup(list('string', ['ab', 'cd']))
 
     await user.click(item(2))
     await user.keyboard('{Home}{ArrowLeft}')
     expect(item(1)).toHaveFocus()
-
-    // The caret arrives at the end, so the first Right arrow already leaves.
     await user.keyboard('{ArrowRight}')
     expect(item(2)).toHaveFocus()
     await user.keyboard('{End}{ArrowRight}')
     expect(draft()).toHaveFocus()
     expect(onchange).not.toHaveBeenCalled()
   })
-
-  // FR-PROP-040
   it('keeps the arrows inside the text until the caret reaches its end', async () => {
     const { user } = setup(list('string', ['ab', 'cd']))
 
@@ -272,8 +230,6 @@ describe('ListValueEditor', () => {
 
     expect(item(2)).toHaveFocus()
   })
-
-  // FR-PROP-041
   it('moves an item with Alt and an arrow and keeps focus on it', async () => {
     const { onchange, user } = setup(list('string', ['alpha', 'beta', 'gamma']))
 
@@ -295,8 +251,6 @@ describe('ListValueEditor', () => {
     await user.keyboard('{Alt>}{ArrowRight}{/Alt}')
     expect(onchange).toHaveBeenCalledTimes(2)
   })
-
-  // FR-PROP-047
   it('reports done on Enter in the empty draft', async () => {
     const ondone = vi.fn()
     const { onchange, user } = setup(list('string', ['alpha']), { ondone })
@@ -307,8 +261,6 @@ describe('ListValueEditor', () => {
     expect(ondone).toHaveBeenCalledOnce()
     expect(onchange).not.toHaveBeenCalled()
   })
-
-  // FR-PROP-036
   it('drops the draft on Escape', async () => {
     const { onchange, user } = setup(list('string', ['alpha']))
 
@@ -318,8 +270,6 @@ describe('ListValueEditor', () => {
 
     expect(onchange).not.toHaveBeenCalled()
   })
-
-  // FR-PROP-007
   it('adds an unchecked item to a list of booleans', async () => {
     const { onchange, user } = setup(list('boolean', [true]))
 
@@ -329,8 +279,6 @@ describe('ListValueEditor', () => {
     expect(onchange).toHaveBeenCalledWith(list('boolean', [true, false]))
     expect(screen.getByRole('checkbox', { name: 'List item 2' })).toHaveFocus()
   })
-
-  // FR-PROP-005
   it('offers nothing to add or remove to a reader', () => {
     setup(list('string', ['alpha']), { readOnly: true })
 
@@ -339,8 +287,6 @@ describe('ListValueEditor', () => {
     expect(screen.queryByRole('button', { name: 'Add item' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Remove item 1' })).toBeNull()
   })
-
-  // FR-PROP-108
   it('renders only one remove control per reference chip without a duplicate clear button', () => {
     setup(list('reference', [{ $ref: 'doc-1' }]), {
       documents: [{ id: 'doc-1', title: 'Roadmap' }],
@@ -349,8 +295,6 @@ describe('ListValueEditor', () => {
     expect(
       screen.getByRole('button', { name: 'Remove item 1' }),
     ).toBeInTheDocument()
-    expect(
-      screen.queryByRole('button', { name: 'Clear reference' }),
-    ).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Clear reference' })).toBeNull()
   })
 })

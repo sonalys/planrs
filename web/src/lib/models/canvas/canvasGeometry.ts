@@ -15,11 +15,6 @@ import {
   type Viewport,
 } from './canvasTypes'
 
-/**
- * Canvas viewport math, hit testing, anchors, allocation-free arrow routing
- * (DR-0034, NFR-CANVAS-004), shape geometry, and resize/scale helpers.
- */
-
 const CANVAS_MIN_ZOOM = 0.1
 const CANVAS_MAX_ZOOM = 4
 
@@ -34,7 +29,6 @@ export function toCanvasPoint(viewport: Viewport, screen: Point): Point {
   }
 }
 
-/** Change the zoom while the canvas point under `screen` stays under it. */
 export function zoomAt(
   viewport: Viewport,
   screen: Point,
@@ -49,10 +43,6 @@ export function zoomAt(
   }
 }
 
-/**
- * FR-CANVAS-074: the viewport that keeps the point at the centre of a view
- * at its centre when the view changes size from `from` to `to`.
- */
 export function recenter(
   viewport: Viewport,
   from: { width: number; height: number },
@@ -65,10 +55,6 @@ export function recenter(
   }
 }
 
-/**
- * FR-CANVAS-064: what a viewer is looking at: the canvas point at the centre
- * of a view of a size, and the zoom.
- */
 export function viewOf(
   viewport: Viewport,
   size: { width: number; height: number },
@@ -84,10 +70,6 @@ export function viewOf(
   }
 }
 
-/**
- * FR-CANVAS-065: the viewport of a view of a size that looks at what another
- * viewer looks at: their centre point at its centre, at their zoom.
- */
 export function followViewport(
   view: { x: number; y: number; zoom: number },
   size: { width: number; height: number },
@@ -100,17 +82,12 @@ export function followViewport(
   }
 }
 
-/**
- * FR-CANVAS-194: the viewport of a view of a size that shows `bounds` at its
- * centre, zooming out (never in) until they fit inside `margin` pixels of
- * each edge, within the zoom limits.
- */
 export function revealViewport(
   viewport: Viewport,
   bounds: Rect,
   size: { width: number; height: number },
   margin = 32,
-  /** The height at the top of the view that controls cover (the toolbar). */
+
   top = 0,
 ): Viewport {
   const height = Math.max(1, size.height - top)
@@ -126,7 +103,6 @@ export function revealViewport(
   }
 }
 
-/** The next zoom level a zoom button moves to, in steps of ten percent. */
 export function stepZoom(zoom: number, direction: 1 | -1): number {
   const steps = Math.round(zoom * 10)
   return clampZoom((steps + direction) / 10)
@@ -189,10 +165,6 @@ function shapeContains(
 
 type Outline = Rect & { shape: CanvasShape }
 
-/**
- * The topmost object under a point; objects are listed bottom to top. An
- * arrow is under the point when its path passes within `reach` of it.
- */
 export function canvasObjectAt<T extends Outline & { id: string }>(
   objects: readonly T[],
   point: Point,
@@ -216,10 +188,8 @@ function centerOf(rect: Rect): Point {
   return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
 }
 
-/** FR-CANVAS-099: how near, in screen pixels, a dragged end catches a point. */
 export const CANVAS_ANCHOR_REACH = 16
 
-/** The side of a shape a line leaves or reaches it through. */
 type Side = 'n' | 'e' | 's' | 'w'
 
 const SIDE_STEP: Record<Side, Point> = {
@@ -231,7 +201,6 @@ const SIDE_STEP: Record<Side, Point> = {
 
 const OPPOSITE: Record<Side, Side> = { n: 's', e: 'w', s: 'n', w: 'e' }
 
-/** A corner point may be left along either of the sides it joins. */
 const ANCHOR_SIDES: Record<CanvasAnchor, readonly Side[]> = {
   n: ['n'],
   ne: ['n', 'e'],
@@ -243,7 +212,6 @@ const ANCHOR_SIDES: Record<CanvasAnchor, readonly Side[]> = {
   nw: ['n', 'w'],
 }
 
-/** Which way an anchor faces: -1, 0, or 1 along each axis. */
 function anchorFacing(anchor: CanvasAnchor): Point {
   return {
     x: anchor.endsWith('e') ? 1 : anchor.endsWith('w') ? -1 : 0,
@@ -251,11 +219,6 @@ function anchorFacing(anchor: CanvasAnchor): Point {
   }
 }
 
-/**
- * FR-CANVAS-097: where a connection point lies on a shape's outline. The
- * points between the four sides are the corners of a rectangle, the middles
- * of a diamond's sides, and the points of an ellipse halfway round.
- */
 export function anchorPoint(object: Outline, anchor: CanvasAnchor): Point {
   const facing = anchorFacing(anchor)
   let { x, y } = facing
@@ -282,11 +245,6 @@ function isExcluded(
   return typeof exclude === 'string' ? id === exclude : exclude.has(id)
 }
 
-/**
- * Whether `point` lies inside any non-arrow object stacked above `index` in
- * bottom-to-top display order (FR-CANVAS-244). When `ignore` is given, objects
- * in `ignore` do not count as occluders at `point`.
- */
 function isOccludedAbove(
   objects: readonly (Outline & { id: string })[],
   index: number,
@@ -302,10 +260,6 @@ function isOccludedAbove(
   return false
 }
 
-/**
- * Whether `point` lies inside any non-arrow object stacked above `objectId` in
- * bottom-to-top display order (FR-CANVAS-244).
- */
 export function isPointOccludedAbove(
   objects: readonly (Outline & { id: string })[],
   objectId: string,
@@ -316,12 +270,6 @@ export function isPointOccludedAbove(
   return isOccludedAbove(objects, index, point)
 }
 
-/**
- * FR-CANVAS-099, FR-CANVAS-244: the connection point nearest to a point,
- * within `reach`, of the shapes that are not arrows and not excluded; the
- * topmost shape wins a tie, and objects or connection points hidden beneath a
- * higher non-arrow object are skipped.
- */
 export function nearestAnchor<T extends Outline & { id: string }>(
   objects: readonly T[],
   point: Point,
@@ -348,14 +296,6 @@ export function nearestAnchor<T extends Outline & { id: string }>(
   return found
 }
 
-/**
- * FR-CANVAS-227, FR-CANVAS-244: when hovering near the outline of an
- * unselected shape with the selection tool, proposes the nearest connection
- * point directly on the shape's border without getting in the way of
- * clicking/dragging the shape's interior, skipping objects or connection points
- * hidden beneath a higher non-arrow object (even when the covering object is
- * in `exclude`).
- */
 export function nearestBorderHover<T extends Outline & { id: string }>(
   objects: readonly T[],
   point: Point,
@@ -377,10 +317,11 @@ export function nearestBorderHover<T extends Outline & { id: string }>(
     }
     if (isOccludedAbove(objects, index, point)) continue
     const inside = shapeContains(object, point)
-    // Inside a shape, only trigger near the outer border so the interior
-    // stays free for selecting, dragging, and text editing.
     const innerReach = inside
-      ? Math.min(reach, Math.max(8, Math.min(object.width, object.height) * 0.28))
+      ? Math.min(
+          reach,
+          Math.max(8, Math.min(object.width, object.height) * 0.28),
+        )
       : reach
     let bestAnchor: CanvasAnchor | null = null
     let bestDist = Number.POSITIVE_INFINITY
@@ -398,8 +339,6 @@ export function nearestBorderHover<T extends Outline & { id: string }>(
     if (bestDist <= innerReach) {
       candidateDist = bestDist
     } else if (!inside) {
-      // Hovering just outside a shape's edge (e.g. halfway between corners)
-      // still proposes the nearest border connection point when close to the edge.
       const clampedX = Math.max(
         object.x,
         Math.min(point.x, object.x + object.width),
@@ -413,20 +352,15 @@ export function nearestBorderHover<T extends Outline & { id: string }>(
         if (edgeDist <= reach) candidateDist = edgeDist
       }
     }
-    if (
-      candidateDist !== null &&
-      (!winner || candidateDist < winner.dist)
-    ) {
+    if (candidateDist !== null && (!winner || candidateDist < winner.dist)) {
       winner = { object, anchor: bestAnchor, dist: candidateDist }
     }
   }
   return winner ? { object: winner.object, anchor: winner.anchor } : null
 }
 
-/** One end of an arrow: an object and its point, or a free point. */
 export type ArrowEnd = { object: Outline; anchor: CanvasAnchor | null } | Point
 
-/** A place a route may start or finish, and the side it must pass. */
 interface Port {
   point: Point
   side: Side | null
@@ -438,10 +372,6 @@ function moved(point: Point, side: Side, distance: number): Point {
   return { x: point.x + step.x * distance, y: point.y + step.y * distance }
 }
 
-/**
- * The ends touch the outline at their point. An end without a point may use
- * the middle of any side.
- */
 function portsOf(end: ArrowEnd): Port[] {
   if (!('object' in end)) return [{ point: end, side: null, owner: null }]
   const anchors = end.anchor ? [end.anchor] : (['n', 'e', 's', 'w'] as const)
@@ -453,10 +383,6 @@ function portsOf(end: ArrowEnd): Port[] {
     })),
   )
 }
-
-// How far a line runs straight out of a side before it may turn, how far a
-// route keeps from the arrow's objects, what a turn costs in length, and what
-// a route that breaks FR-CANVAS-098 costs.
 const ROUTE_STUB = 20
 const ROUTE_CLEAR = 12
 const ROUTE_TURN = 24
@@ -469,7 +395,6 @@ function sideOf(a: Point, b: Point): Side | null {
   return b.y > a.y ? 's' : 'n'
 }
 
-/** Drops repeated points and the middle of three in line one way. */
 function simplified(route: readonly Point[]): Point[] {
   const kept: Point[] = []
   for (const point of route) {
@@ -485,10 +410,6 @@ function simplified(route: readonly Point[]): Point[] {
   return kept
 }
 
-/**
- * Whether a horizontal or vertical stretch passes through a shape grown by
- * `margin` on every side. Touching the outline does not count.
- */
 function crosses(a: Point, b: Point, object: Outline, margin: number): boolean {
   const halfWidth = object.width / 2 + margin
   const halfHeight = object.height / 2 + margin
@@ -509,7 +430,6 @@ function crosses(a: Point, b: Point, object: Outline, margin: number): boolean {
   return to > middle - reach + slack && from < middle + reach - slack
 }
 
-/** Every route of the shapes DR-0034 allows between two ports. */
 function candidateRoutes(a: Port, b: Port, around: Rect | null): Point[][] {
   const aOut = a.side ? moved(a.point, a.side, ROUTE_STUB) : a.point
   const bOut = b.side ? moved(b.point, b.side, ROUTE_STUB) : b.point
@@ -539,7 +459,6 @@ function candidateRoutes(a: Port, b: Port, around: Rect | null): Point[][] {
   return routes
 }
 
-/** FR-CANVAS-098: what a route costs; lower is better. */
 function routeCost(
   route: readonly Point[],
   a: Port,
@@ -548,7 +467,6 @@ function routeCost(
   incoming: Side | null,
 ): number {
   const count = route.length - 1
-  // A route with nothing to draw loses to any route that can be seen.
   if (count < 1) return ROUTE_FAULT * 10
   let cost = ROUTE_TURN * (count - 1)
   let previous: Side | null = incoming
@@ -564,7 +482,6 @@ function routeCost(
     if (previous && side === OPPOSITE[previous]) cost += ROUTE_FAULT
     previous = side
     for (const object of obstacles) {
-      // A stretch that leaves or reaches an object starts on its outline.
       if (index === 0 && object === a.owner) continue
       if (index === count - 1 && object === b.owner) continue
       if (crosses(from, to, object, 0)) cost += ROUTE_FAULT
@@ -598,28 +515,25 @@ function bestRoute(
   return best ?? [from, tos[0]?.point ?? from]
 }
 
-/** One draggable midpoint on a routed arrow leg/stretch. */
 interface ArrowMidpoint {
   point: Point
   leg: number
   span: number
 }
 
-/**
- * The line of an arrow, and for each of its stretches the index of the dot
- * it runs to (the number of dots for the stretches after the last one), so a
- * dot pulled out of a stretch is put in the right place.
- */
 export interface ArrowRoute {
   path: Point[]
   legs: number[]
-  /** Smooth SVG path string for curved arrows; omitted for straight/elbow arrows. */
+
   svgPath?: string
-  /** Draggable midpoints for adding waypoints. */
+
   midpoints: ArrowMidpoint[]
 }
 
-function directAnchorPort(end: ArrowEnd, toward: Point): {
+function directAnchorPort(
+  end: ArrowEnd,
+  toward: Point,
+): {
   point: Point
   dir: Point | null
 } {
@@ -671,16 +585,8 @@ function cubicPoint(
   const uuu = uu * u
   const ttt = tt * t
   return {
-    x:
-      uuu * p0.x +
-      3 * uu * t * c1.x +
-      3 * u * tt * c2.x +
-      ttt * p3.x,
-    y:
-      uuu * p0.y +
-      3 * uu * t * c1.y +
-      3 * u * tt * c2.y +
-      ttt * p3.y,
+    x: uuu * p0.x + 3 * uu * t * c1.x + 3 * u * tt * c2.x + ttt * p3.x,
+    y: uuu * p0.y + 3 * uu * t * c1.y + 3 * u * tt * c2.y + ttt * p3.y,
   }
 }
 
@@ -693,7 +599,6 @@ function routeStraightArrow(
   const lastTarget = dots[dots.length - 1] ?? endReferencePoint(start)
   let a = directAnchorPort(start, firstTarget).point
   let b = directAnchorPort(end, lastTarget).point
-  // When both ends are unanchored with no dots, pick the shortest cardinal pair.
   if (
     dots.length === 0 &&
     'object' in start &&
@@ -804,7 +709,6 @@ function routeCurvedArrow(
       span: dist,
     })
   } else {
-    // Catmull-Rom to cubic Bézier spline passing through every waypoint.
     for (let leg = 0; leg < pts.length - 1; leg += 1) {
       const p0 = pts[Math.max(0, leg - 1)] as Point
       const p1 = pts[leg] as Point
@@ -848,10 +752,6 @@ function routeCurvedArrow(
   return { path, legs, svgPath: commands.join(' '), midpoints }
 }
 
-/**
- * FR-CANVAS-097, FR-CANVAS-098, FR-CANVAS-228: the route of an arrow from one
- * end, through its dots, to the other (`elbow`, `straight`, or `curved`).
- */
 export function routeArrow(
   start: ArrowEnd,
   dots: readonly Point[],
@@ -895,10 +795,6 @@ export function routeArrow(
   return { path, legs, midpoints }
 }
 
-/**
- * FR-CANVAS-090, FR-CANVAS-228: the route an arrow draws between its two
- * objects. Null while either object is not on the canvas.
- */
 export function arrowRoute(
   arrow: {
     start: string | null
@@ -923,16 +819,12 @@ export function arrowRoute(
   )
 }
 
-/** FR-CANVAS-090: the line an arrow draws, as a list of points. */
 export function arrowPath(
   arrow: Parameters<typeof arrowRoute>[0],
   objects: ReadonlyMap<string, Outline>,
 ): Point[] | null {
   return arrowRoute(arrow, objects)?.path ?? null
 }
-
-// FR-CANVAS-090, FR-CANVAS-098, NFR-CANVAS-004: structural arrow route cache
-// so drags reroute only affected arrows without serializing dependencies.
 interface CachedEndDeps {
   shape: CanvasShape
   x: number
@@ -1018,11 +910,6 @@ function snapshotEndDeps(end: Outline | undefined): CachedEndDeps | null {
     : null
 }
 
-/**
- * NFR-CANVAS-004: resolves all arrow routes on a canvas while reusing cached
- * routes whenever an arrow's endpoint geometry, anchors, and waypoints match
- * structurally (zero JSON serialization).
- */
 export function resolveCachedArrowRoutes(
   cache: ArrowRouteCache,
   objects: readonly Pick<
@@ -1096,10 +983,9 @@ export function distanceToPath(path: readonly Point[], point: Point): number {
   return nearest
 }
 
-/** One straight piece of a path, as a line to place and turn. */
 export interface PathSegment extends Point {
   length: number
-  /** Degrees, clockwise from pointing right. */
+
   angle: number
 }
 
@@ -1118,7 +1004,6 @@ export function pathSegments(path: readonly Point[]): PathSegment[] {
   return segments
 }
 
-/** The two strokes of the head at the end of a path. */
 export function arrowHead(
   path: readonly Point[],
   strokeWidth: number,
@@ -1140,7 +1025,6 @@ export function pathBounds(path: readonly Point[]): Rect | null {
   return boundsOf(path.map((point) => ({ ...point, width: 0, height: 0 })))
 }
 
-/** The corners of a diamond of a size, clockwise from the top. */
 export function diamondCorners(rect: Rect, inset = 0): Point[] {
   const a = rect.width / 2
   const b = rect.height / 2
@@ -1155,12 +1039,6 @@ export function diamondCorners(rect: Rect, inset = 0): Point[] {
   ]
 }
 
-/**
- * The CSS clip paths that draw a diamond of a size with an even stroke: the
- * band between the outline and the same outline moved in by the stroke
- * width, and what is left inside it. `fill` is null when the stroke leaves
- * nothing inside.
- */
 export function diamondClipPaths(
   width: number,
   height: number,
@@ -1178,7 +1056,6 @@ export function diamondClipPaths(
   ]
   const outer = outline({ x: 0, y: 0 })
   const side = Math.hypot(a, b)
-  // Moving an edge in by the stroke width moves each corner along its axis.
   const inset =
     a > 0 && b > 0
       ? { x: (strokeWidth * side) / b, y: (strokeWidth * side) / a }
@@ -1196,11 +1073,6 @@ export function diamondClipPaths(
   }
 }
 
-/**
- * Drag a resize handle of `rect` by a distance. The opposite edge stays
- * where it is and the rectangle never gets smaller than the minimum size.
- * With `keepAspect` a corner handle keeps the rectangle's proportions.
- */
 export function resizeRect(
   rect: Rect,
   handle: CanvasHandle,
@@ -1215,7 +1087,8 @@ export function resizeRect(
   if (handle.includes('w')) left = Math.min(left + dx, right - CANVAS_MIN_SIZE)
   if (handle.includes('e')) right = Math.max(right + dx, left + CANVAS_MIN_SIZE)
   if (handle.includes('n')) top = Math.min(top + dy, bottom - CANVAS_MIN_SIZE)
-  if (handle.includes('s')) bottom = Math.max(bottom + dy, top + CANVAS_MIN_SIZE)
+  if (handle.includes('s'))
+    bottom = Math.max(bottom + dy, top + CANVAS_MIN_SIZE)
   if (keepAspect && handle.length === 2 && rect.width > 0 && rect.height > 0) {
     const scale = Math.max(
       (right - left) / rect.width,
@@ -1231,10 +1104,6 @@ export function resizeRect(
   return { x: left, y: top, width: right - left, height: bottom - top }
 }
 
-/**
- * FR-CANVAS-177: `rect` made at least `min` in size. The edges the handle
- * moves give way; the opposite edges stay where they are.
- */
 export function atLeastSize(
   rect: Rect,
   min: { width: number; height: number },
@@ -1252,12 +1121,6 @@ export function atLeastSize(
   return next
 }
 
-/**
- * FR-CANVAS-200: drag a corner handle of a box holding block objects at
- * `scales` by a distance. The box keeps its proportions and the opposite
- * corner stays where it is; `factor` is what the box and every scale are
- * multiplied by, and stops where a scale would leave 25%–400%.
- */
 export function scaleBlockRect(
   rect: Rect,
   handle: CanvasHandle,
@@ -1286,7 +1149,6 @@ export function scaleBlockRect(
   }
 }
 
-/** Where `rect` lands when the box `from` around it is stretched to `to`. */
 export function scaleRectInto(rect: Rect, from: Rect, to: Rect): Rect {
   const scaleX = from.width > 0 ? to.width / from.width : 1
   const scaleY = from.height > 0 ? to.height / from.height : 1
@@ -1298,12 +1160,6 @@ export function scaleRectInto(rect: Rect, from: Rect, to: Rect): Rect {
   }
 }
 
-/**
- * FR-CANVAS-161, FR-CANVAS-162: a box of a new size that keeps the point
- * its text is aligned to where it was: the left, centre, or right of the box
- * across, and its top, middle, or bottom down. A box of no size is that
- * point itself.
- */
 export function fitTextBox(
   box: Rect,
   size: { width: number; height: number },

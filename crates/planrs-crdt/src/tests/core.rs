@@ -137,10 +137,6 @@ fn property_changes_are_reported_as_the_reserved_section() {
         Some(serde_json::json!({"status": "Draft"}))
     );
 }
-
-// Requirement: structural metadata (`content_type`, `folder`, `parent`) is
-// deliberately not part of the CRDT properties map, so folder moves and
-// permission checks stay server-authoritative.
 #[test]
 fn structural_properties_are_rejected_by_the_crdt() {
     let mut document = CrdtDocument::new();
@@ -159,10 +155,6 @@ fn structural_properties_are_rejected_by_the_crdt() {
         ));
     }
 }
-
-// Requirement: a reference points at the latest state of a document. It
-// may select one section or several; the server preserves the annotation
-// without fetching or verifying the target.
 #[test]
 fn reference_sections_allow_a_document_or_section_target_only() {
     let mut document = CrdtDocument::new();
@@ -276,9 +268,6 @@ fn reference_sections_allow_a_document_or_section_target_only() {
         assert!(matches!(result, Err(CrdtError::InvalidValue { .. })));
     }
 }
-
-// Requirement: arrays contain scalar values or reference annotations, not
-// nested objects or arrays.
 #[test]
 fn arrays_do_not_embed_objects_or_nested_arrays() {
     let mut document = CrdtDocument::new();
@@ -305,11 +294,6 @@ fn arrays_do_not_embed_objects_or_nested_arrays() {
         Err(CrdtError::InvalidValue { .. })
     ));
 }
-
-// Requirement: a `view` section renders a list of referenced documents. It
-// declares a content type for the front end and the child sections the view
-// needs. A missing child section is treated as its zero value (`false` for
-// booleans, `""` for strings) and may be set later.
 #[test]
 fn view_sections_reference_documents_with_selected_sections() {
     let view = SectionType::View {
@@ -399,10 +383,6 @@ fn view_sections_reference_documents_with_selected_sections() {
         assert!(serde_json::from_value::<SectionType>(invalid).is_err());
     }
 }
-
-// Requirement: dates use `YYYY-MM-DD`; timezone-aware datetimes use RFC
-// 3339 (for example `2026-11-24T21:00:00+01:00`). `null` is not a section
-// type.
 #[test]
 fn dates_require_calendar_dates_and_timezone_aware_datetimes() {
     let mut document = CrdtDocument::new();
@@ -438,9 +418,6 @@ fn dates_require_calendar_dates_and_timezone_aware_datetimes() {
     }
     assert!(serde_json::from_value::<SectionType>(Value::String("null".into())).is_err());
 }
-
-// FR-COLLAB-039: a member mentioned in an entry's label is a member the
-// document tags; one spelled in a field is no mention.
 #[test]
 fn a_mention_in_an_entrys_label_tags_the_member() {
     let mention = |id: &str| {
@@ -462,9 +439,6 @@ fn a_mention_in_an_entrys_label_tags_the_member() {
     );
     assert!(document.reconcile_mentions());
     assert_eq!(document.mentions(), ["ann", "bob"]);
-
-    // The entry goes: so does its label's mention. A mention spelled in
-    // a field's text is no mention.
     document.remove_block_trees(&["e1".into()]).unwrap();
     document
         .set_block_fields(
@@ -475,9 +449,6 @@ fn a_mention_in_an_entrys_label_tags_the_member() {
     assert!(document.reconcile_mentions());
     assert_eq!(document.mentions(), ["bob"]);
 }
-
-// FR-COLLAB-028: a document registers what it depends on by the
-// target's id, so two people registering one target leave one entry.
 #[cfg(feature = "server")]
 #[test]
 fn a_document_registers_what_it_depends_on_once() {
@@ -497,8 +468,6 @@ fn a_document_registers_what_it_depends_on_once() {
             ("row".to_owned(), ReferenceNeed::Properties),
         ]
     );
-
-    // The need it has writes nothing; a change of the register is told.
     let vector = left.state_vector();
     left.set_reference("list", ReferenceNeed::All).unwrap();
     assert_eq!(left.state_vector(), vector);
@@ -519,8 +488,6 @@ fn a_document_registers_what_it_depends_on_once() {
         server.references(),
         [("list".to_owned(), ReferenceNeed::All)]
     );
-
-    // A value that is no need is not followed.
     let (peer, _) = raw_peer(&server);
     let before = peer.transact().state_vector();
     peer.get_or_insert_map(REFERENCES_ROOT)
@@ -529,9 +496,6 @@ fn a_document_registers_what_it_depends_on_once() {
     apply_delta(&mut server, &odd).unwrap();
     assert_eq!(server.references().len(), 1);
 }
-
-// FR-COLLAB-030: a document registers the members it tags by the
-// member's id, and the server knows when an update changed who they are.
 #[cfg(feature = "server")]
 #[test]
 fn a_document_registers_the_members_it_tags_once() {
@@ -543,15 +507,10 @@ fn a_document_registers_the_members_it_tags_once() {
     sync(&mut left, &mut right);
     assert_eq!(left.mentions(), right.mentions());
     assert_eq!(left.mentions(), ["ann", "bob"]);
-
-    // A member it tags already writes nothing.
     let vector = left.state_vector();
     left.set_mention("ann").unwrap();
     assert_eq!(left.state_vector(), vector);
     assert!(left.set_mention("").is_err());
-
-    // The server is told by an update that changes who is tagged, and
-    // by no other: not one that registers a reference.
     let mut server = CrdtDocument::restore(&left.encode_state(), &[]).unwrap();
     right.enable_update_recording();
     right.set_reference("page", ReferenceNeed::All).unwrap();
@@ -567,8 +526,6 @@ fn a_document_registers_the_members_it_tags_once() {
     assert!(server.take_mentions_changed());
     assert!(!server.take_references_changed());
     assert_eq!(server.mentions(), ["ann", "cid"]);
-
-    // A value that is not a tag is no mention.
     let (peer, _) = raw_peer(&server);
     let before = peer.transact().state_vector();
     peer.get_or_insert_map(MENTIONS_ROOT)
@@ -577,10 +534,6 @@ fn a_document_registers_the_members_it_tags_once() {
     apply_delta(&mut server, &odd).unwrap();
     assert_eq!(server.mentions(), ["ann", "cid"]);
 }
-
-// FR-COLLAB-032: the register follows the members a document mentions,
-// in rich text and in plain values at any depth, and a register already
-// in line writes nothing.
 #[cfg(feature = "server")]
 #[test]
 fn the_register_follows_the_members_a_document_mentions() {
@@ -588,9 +541,6 @@ fn the_register_follows_the_members_a_document_mentions() {
     let mut document = CrdtDocument::new();
     document.enable_update_recording();
     assert!(!document.reconcile_mentions());
-
-    // A peer's editor mentions ann in a paragraph of a rich-text root,
-    // and the document holds bob as a property's value, nested.
     let (peer, _) = raw_peer(&document);
     let body = peer.get_or_insert_xml_fragment(BODY_ROOT);
     let before = peer.transact().state_vector();
@@ -617,18 +567,11 @@ fn the_register_follows_the_members_a_document_mentions() {
     document.take_recorded_update().unwrap();
     assert!(document.reconcile_mentions());
     assert_eq!(document.mentions(), ["ann", "bob"]);
-
-    // In line already: nothing is written.
     let vector = document.state_vector();
     assert!(!document.reconcile_mentions());
     assert_eq!(document.state_vector(), vector);
-
-    // The server learns who is tagged from the reconciling update.
     let mut server = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
     assert_eq!(server.mentions(), ["ann", "bob"]);
-
-    // The peer deletes the mention: ann leaves the register, bob stays,
-    // and the server is told the register changed.
     let before = peer.transact().state_vector();
     paragraph.remove_range(&mut peer.transact_mut(), 0, 1);
     let unmentioned = peer.transact().encode_state_as_update_v1(&before);
@@ -643,9 +586,6 @@ fn the_register_follows_the_members_a_document_mentions() {
     assert!(server.take_mentions_changed());
     assert_eq!(server.mentions(), ["bob"]);
 }
-
-// FR-COLLAB-088: a document registers the members who have commented by the
-// member's id, and the server knows when an update changed who they are.
 #[cfg(feature = "server")]
 #[test]
 fn a_document_registers_the_members_who_commented_once() {
@@ -657,15 +597,10 @@ fn a_document_registers_the_members_who_commented_once() {
     sync(&mut left, &mut right);
     assert_eq!(left.commenters(), right.commenters());
     assert_eq!(left.commenters(), ["ann", "bob"]);
-
-    // A member already registered writes nothing; empty ids are refused.
     let vector = left.state_vector();
     left.set_commenter("ann").unwrap();
     assert_eq!(left.state_vector(), vector);
     assert!(left.set_commenter("").is_err());
-
-    // The server is told by an update that changes who commented, and by no
-    // other: not one that registers a mention or reference.
     let mut server = CrdtDocument::restore(&left.encode_state(), &[]).unwrap();
     right.enable_update_recording();
     right.set_mention("ann").unwrap();
@@ -681,10 +616,6 @@ fn a_document_registers_the_members_who_commented_once() {
     assert!(server.take_commenters_changed());
     assert!(!server.take_mentions_changed());
     assert_eq!(server.commenters(), ["ann", "cid"]);
-
-    // Non-true values in `map:commenters` are ignored, `map:commenters` is
-    // never scanned by `mentioned_members()`, and a `map:commenters`-only
-    // update does not mark structure_changed in `merge_trusted_update`.
     let (peer, _) = raw_peer(&server);
     let before = peer.transact().state_vector();
     peer.get_or_insert_map(COMMENTERS_ROOT)
@@ -706,12 +637,6 @@ fn a_document_registers_the_members_who_commented_once() {
     assert!(trusted.take_commenters_changed());
     assert_eq!(trusted.commenters(), ["ann", "cid", "dan"]);
 }
-
-// FR-COLLAB-090: `map:commenters` follows active `comment` blocks under
-// active top-level `comments` blocks (including replies and resolved
-// comments), ignores votes/reactions, malformed/empty comments, deleted
-// comments, removed `comments` blocks, and concurrently orphaned comments,
-// and writes nothing when already in line.
 #[cfg(feature = "server")]
 #[test]
 fn the_register_follows_active_comments_and_ignores_deleted_or_orphaned_ones() {
@@ -769,8 +694,6 @@ fn the_register_follows_active_comments_and_ignores_deleted_or_orphaned_ones() {
                 before: None,
                 label: None,
             },
-            // Malformed comments: empty author, empty body, invalid timestamp,
-            // or parent that is not a `comments` block must be ignored.
             NewBlock {
                 block: json!({
                     "id": "bad-author",
@@ -821,9 +744,6 @@ fn the_register_follows_active_comments_and_ignores_deleted_or_orphaned_ones() {
             },
         ])
         .unwrap();
-
-    // Only active valid comment authors (ann, bob, cid) are detected — never
-    // voters/reactors (dave, erin, frank) or malformed/wrong-parent comments.
     assert_eq!(
         document.commented_members(),
         BTreeSet::from(["ann".to_string(), "bob".to_string(), "cid".to_string()])
@@ -831,17 +751,11 @@ fn the_register_follows_active_comments_and_ignores_deleted_or_orphaned_ones() {
     document.take_recorded_update().unwrap();
     assert!(document.reconcile_commenters());
     assert_eq!(document.commenters(), ["ann", "bob", "cid"]);
-
-    // Already in line: writes nothing.
     let vector = document.state_vector();
     assert!(!document.reconcile_commenters());
     assert_eq!(document.state_vector(), vector);
-
-    // Server learns commenters from the synced state.
     let mut server = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
     assert_eq!(server.commenters(), ["ann", "bob", "cid"]);
-
-    // Deleting bob's comment removes bob after reconcile.
     document.take_recorded_update().unwrap();
     assert_eq!(document.remove_block_trees(&["c2".into()]).unwrap(), 1);
     let removed_c2 = document.take_recorded_update().unwrap();
@@ -853,10 +767,6 @@ fn the_register_follows_active_comments_and_ignores_deleted_or_orphaned_ones() {
     apply_delta(&mut server, &reconciled).unwrap();
     assert!(server.take_commenters_changed());
     assert_eq!(server.commenters(), ["ann", "cid"]);
-
-    // Concurrent deletion of parent `cmts2` while another peer posts a comment
-    // `c4` inside `cmts2` leaves `c4` orphaned; `commented_members()` ignores
-    // both `c3` and orphaned `c4`.
     let mut peer = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
     peer.enable_update_recording();
     peer.add_blocks(&[NewBlock {
@@ -882,9 +792,6 @@ fn the_register_follows_active_comments_and_ignores_deleted_or_orphaned_ones() {
     );
     assert!(document.reconcile_commenters());
     assert_eq!(document.commenters(), ["ann"]);
-
-    // Retyping an active `comment` block (e.g. to `text`) drops its author;
-    // retyping an active parent `comments` block drops all remaining children.
     let mut retype_child = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
     retype_child
         .set_block(
@@ -906,18 +813,11 @@ fn the_register_follows_active_comments_and_ignores_deleted_or_orphaned_ones() {
     assert!(retype_parent.commented_members().is_empty());
     assert!(retype_parent.reconcile_commenters());
     assert!(retype_parent.commenters().is_empty());
-
-    // Removing the last comments block clears the register completely.
     assert_eq!(document.remove_block_trees(&["cmts1".into()]).unwrap(), 5);
     assert!(document.commented_members().is_empty());
     assert!(document.reconcile_commenters());
     assert!(document.commenters().is_empty());
 }
-
-// DR-0068 5d-2: the names the core reads stored rich text by are the
-// format's, spelled here as stored (the web's `storedNames.test.ts`
-// holds `storedNames.ts` to these constants), and each is one the
-// vocabulary lists.
 #[test]
 fn the_stored_names_the_core_reads_are_the_formats() {
     assert_eq!(MENTION_NODE, "mention");
@@ -930,10 +830,6 @@ fn the_stored_names_the_core_reads_are_the_formats() {
         assert!(names["roots"][root].is_object(), "{root}");
     }
 }
-
-// FR-COLLAB-032, DR-0068 (h): of the rich-text roots, only the body and
-// the labels are read for mentions; a root stored before package 5, in
-// the editor's old names or the new, mentions nobody.
 #[cfg(feature = "server")]
 #[test]
 fn mentions_are_read_only_from_the_body_and_the_labels() {
@@ -992,10 +888,6 @@ fn counter_document() -> CrdtDocument {
         .unwrap();
     document
 }
-
-// NFR-RELIABILITY-021: writing the value a key already holds, locally
-// or received from a peer, makes no update: nothing to record, store or
-// relay. A different value still does.
 #[cfg(feature = "server")]
 #[test]
 fn writing_the_value_a_key_holds_makes_no_update() {
@@ -1035,15 +927,10 @@ fn writing_the_value_a_key_holds_makes_no_update() {
     assert_ne!(document.take_recorded_update().unwrap(), EMPTY_UPDATE);
     assert_eq!(document.get_section("title").unwrap(), Some(json!("other")));
 }
-
-// NFR-RELIABILITY-020: an integer Yrs would encode as a big integer,
-// which a Yjs peer reads as a JavaScript `bigint`, is refused: written
-// locally (before anything is written) or carried by a peer's update.
-// Integers a float holds exactly, floats, `undefined` and NaN are not.
 #[cfg(feature = "server")]
 #[test]
 fn integers_no_javascript_number_holds_are_refused() {
-    const UNSAFE: i64 = 9_007_199_254_740_993; // 2^53 + 1
+    const UNSAFE: i64 = 9_007_199_254_740_993;
 
     let mut document = counter_document();
     document.enable_update_recording();
@@ -1084,8 +971,6 @@ fn integers_no_javascript_number_holds_are_refused() {
     for value in [json!(1_i64 << 53), json!(1e18), json!(-7)] {
         document.set_section(&count(value)).unwrap();
     }
-
-    // A peer writing Yrs directly.
     let peer_update = |document: &CrdtDocument, key: &str, value: Any| {
         let (peer, _) = raw_peer(document);
         let properties = peer.get_or_insert_map(PROPERTIES_ROOT);
@@ -1139,10 +1024,6 @@ fn integers_no_javascript_number_holds_are_refused() {
     assert_eq!(properties["nan"], Value::Null);
     assert_eq!(properties["undefined"], Value::Null);
 }
-
-// The shape is decoded once and read again only after the `shape` root
-// changes: a shape a peer defines is seen, a conflicting one is still
-// refused, and other updates leave the answers as they were.
 #[cfg(feature = "server")]
 #[test]
 fn the_cached_shape_follows_updates_to_the_shape() {
@@ -1167,8 +1048,6 @@ fn the_cached_shape_follows_updates_to_the_shape() {
             Err(CrdtError::InvalidValue { .. })
         ));
     }
-
-    // Typing and a property leave the shape root alone.
     let (peer, _) = raw_peer(&server);
     let properties = peer.get_or_insert_map(PROPERTIES_ROOT);
     let before = peer.transact().state_vector();
@@ -1188,9 +1067,6 @@ fn the_cached_shape_follows_updates_to_the_shape() {
             Err(CrdtError::UnknownSection { .. })
         ));
     }
-
-    // A peer redefining the shape is refused, even when the sections
-    // still fit the new one.
     let (rival, _) = raw_peer(&server);
     let shape_root = rival.get_or_insert_map(SHAPE_ROOT);
     let before = rival.transact().state_vector();
@@ -1230,9 +1106,6 @@ fn title_number() -> SetSection {
         value: json!(7),
     }
 }
-
-// JSON values become Yrs values without a detour through text: an
-// integer stays an integer, a float a float, nesting is kept.
 #[test]
 fn json_values_keep_integers_floats_and_nesting() {
     let mut document = counter_document();

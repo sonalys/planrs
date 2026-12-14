@@ -46,17 +46,6 @@ import {
 import { initWasm, parseSnapshot, updateId, WasmCrdtDocument } from './wasm'
 import { WorkspaceClient } from './workspaceSocket'
 
-/*
- * Requirements (DR-0051): app code writes through long-lived replicas. A
- * write applies to the local copy at once, shows in every other view of the
- * document in the tab (FR-SYNC-039), and reports the server's durable
- * answer. A final refusal rolls the copy back to the server's state
- * (FR-SYNC-037); a refused creation takes every write that requires it
- * along (FR-SYNC-038). A document made on the device is usable at once and
- * holds back every write that names it until the server has it
- * (FR-SYNC-011).
- */
-
 class FakeWebSocket {
   static readonly CONNECTING = 0
   static readonly OPEN = 1
@@ -81,7 +70,6 @@ class FakeWebSocket {
     })
   }
 
-  /** A copy, as `WebSocket.send` takes one: the view it gets is reused. */
   send(data: unknown): void {
     this.sent.push(data instanceof Uint8Array ? data.slice() : data)
   }
@@ -89,7 +77,9 @@ class FakeWebSocket {
   close(): void {
     if (this.readyState === FakeWebSocket.CLOSED) return
     this.readyState = FakeWebSocket.CLOSED
-    this.onclose?.(new CloseEvent('close', { code: 1000, reason: 'client closed' }))
+    this.onclose?.(
+      new CloseEvent('close', { code: 1000, reason: 'client closed' }),
+    )
   }
 
   receiveJSON(message: { type: string } & Record<string, unknown>): void {
@@ -112,10 +102,6 @@ class FakeWebSocket {
 
   private readonly answered = new Map<string, number>()
 
-  /**
-   * FR-COLLAB-018: the update id of the oldest update of the document not
-   * answered yet, computed as the server does; it answers in order.
-   */
   nextUpdateId(id: string): string {
     const prefix = [...documentIdBytes(id)].join()
     const frames = this.binaryFrames().filter(
@@ -146,7 +132,9 @@ function binaryFrame(id: string, update: Uint8Array): ArrayBuffer {
 }
 
 async function openedSocket(): Promise<FakeWebSocket> {
-  await vi.waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0))
+  await vi.waitFor(() =>
+    expect(FakeWebSocket.instances.length).toBeGreaterThan(0),
+  )
   const socket = FakeWebSocket.instances.at(-1)
   if (!socket) throw new Error('WebSocket was not created')
   await vi.waitFor(() => expect(socket.readyState).toBe(FakeWebSocket.OPEN))
@@ -162,11 +150,13 @@ function block(id: string, value: string): Record<string, unknown> {
   return { id, type: 'text', value }
 }
 
-/** State A: a title and two text blocks. */
 function stateA(): Uint8Array {
   const document = new WasmCrdtDocument()
   document.setPageBlocks(
-    JSON.stringify([block(FIRST_BLOCK, 'First'), block(SECOND_BLOCK, 'Second')]),
+    JSON.stringify([
+      block(FIRST_BLOCK, 'First'),
+      block(SECOND_BLOCK, 'Second'),
+    ]),
   )
   document.setProperty('title', JSON.stringify('A'))
   return document.encodeState()
@@ -178,12 +168,10 @@ function copyOf(state: Uint8Array): WasmCrdtDocument {
   return document
 }
 
-/** The client an update adds items for (FR-COLLAB-018 ids name it). */
 function clientOf(update: Uint8Array): string {
   return updateId(update).split(':')[0] ?? ''
 }
 
-/** Whether a server holding `state` can apply `update` whole. */
 function acceptedOn(state: Uint8Array, update: Uint8Array): boolean {
   const document = new Y.Doc()
   Y.applyUpdate(document, state)
@@ -206,8 +194,17 @@ function contentOf(document: WasmCrdtDocument | null) {
 
 let eventId = 500
 
-function acknowledge(transport: FakeWebSocket, id: string, scope = 'stream'): void {
-  transport.receiveJSON({ type: 'subscribed', document_id: id, scope, last_event_id: 0 })
+function acknowledge(
+  transport: FakeWebSocket,
+  id: string,
+  scope = 'stream',
+): void {
+  transport.receiveJSON({
+    type: 'subscribed',
+    document_id: id,
+    scope,
+    last_event_id: 0,
+  })
 }
 
 function ack(transport: FakeWebSocket, id: string): void {
@@ -241,7 +238,6 @@ describe('replicas', () => {
     return replica
   }
 
-  /** A replica of a document the server holds as `state`. */
   async function loaded(
     id: ReturnType<typeof documentId>,
     state = stateA(),
@@ -273,18 +269,20 @@ describe('replicas', () => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
-
-  // FR-SYNC-039
   it('shows a write at once in the replica and in another view of the document', async () => {
     const id = documentId('0190a000-0000-7000-8000-000000000401')
     const { replica, transport } = await loaded(id)
     const other: { doc: WasmCrdtDocument | null } = { doc: null }
-    const view = new DocumentSocket(id, { kind: 'stream' }, {
-      onInitial: (state) => {
-        other.doc = copyOf(state)
+    const view = new DocumentSocket(
+      id,
+      { kind: 'stream' },
+      {
+        onInitial: (state) => {
+          other.doc = copyOf(state)
+        },
+        onUpdate: (update) => other.doc?.applyUpdate(update),
       },
-      onUpdate: (update) => other.doc?.applyUpdate(update),
-    })
+    )
     sockets.push(view)
     view.connect()
     await view.waitForInitial()
@@ -294,36 +292,32 @@ describe('replicas', () => {
     })
 
     const written = replica.write((doc) => doc.setProperty('title', '"Now"'))
-
-    // Before anything is awaited or answered.
     expect(told).toBe(1)
     expect(contentOf(replica.current()).properties.title).toBe('Now')
     expect(contentOf(other.doc).properties.title).toBe('Now')
     expect(transport.binaryFrames()).toHaveLength(1)
     const { key } = await written
-    expect((await readPendingUpdates(id)).map((entry) => entry.key)).toEqual([key])
+    expect((await readPendingUpdates(id)).map((entry) => entry.key)).toEqual([
+      key,
+    ])
   })
-
-  // FR-COLLAB-032
   it('registers the members a write leaves the document mentioning, in the same update', async () => {
     const id = documentId('0190a000-0000-7000-8000-00000000040f')
     const { replica, transport } = await loaded(id)
     const member = '0190a000-0000-7000-8000-0000000004aa'
 
     await replica.write((doc) =>
-      doc.setProperty('owner', JSON.stringify({ type: 'user', value: { $user: member } })),
+      doc.setProperty(
+        'owner',
+        JSON.stringify({ type: 'user', value: { $user: member } }),
+      ),
     )
 
     expect(JSON.parse(replica.current()?.mentions() ?? '[]')).toEqual([member])
-    // One update carries the write and the register.
     expect(transport.binaryFrames()).toHaveLength(1)
-
-    // Taking the value out takes the member out.
     await replica.write((doc) => doc.removeProperty('owner'))
     expect(JSON.parse(replica.current()?.mentions() ?? '[]')).toEqual([])
   })
-
-  // FR-COLLAB-090
   it('registers the members with active comments, in the same update', async () => {
     const id = documentId('0190a000-0000-7000-8000-000000000410')
     const { replica, transport } = await loaded(id)
@@ -349,16 +343,13 @@ describe('replicas', () => {
       ),
     ])
 
-    expect(JSON.parse(replica.current()?.commenters() ?? '[]')).toEqual([member])
-    // One update carries the comment and the commenters register.
+    expect(JSON.parse(replica.current()?.commenters() ?? '[]')).toEqual([
+      member,
+    ])
     expect(transport.binaryFrames()).toHaveLength(1)
-
-    // Deleting the comment removes the member from the register.
     await replica.write((doc) => doc.removeBlockTrees(JSON.stringify(['c1'])))
     expect(JSON.parse(replica.current()?.commenters() ?? '[]')).toEqual([])
   })
-
-  // FR-SYNC-037
   it('reports stored on an ack and refused on a final refusal', async () => {
     const id = documentId('0190a000-0000-7000-8000-000000000402')
     const { replica, transport } = await loaded(id)
@@ -374,22 +365,23 @@ describe('replicas', () => {
 
     const refused = await replica.write((doc) => doc.setProperty('second', '2'))
     reject(transport, id)
-    // At once, from the confirmed state: the stored write stays, the
-    // refused one goes, and nothing is asked of the server.
     expect(contentOf(replica.current()).properties.second).toBeUndefined()
     expect(contentOf(replica.current()).properties.first).toBe(1)
     expect(await refused.outcome).toBe('refused')
     expect(transport.subscribes(id)).toBe(1)
-    await vi.waitFor(async () => expect(await readPendingUpdates(id)).toEqual([]))
+    await vi.waitFor(async () =>
+      expect(await readPendingUpdates(id)).toEqual([]),
+    )
   })
 
-  /**
-   * FR-SYNC-037: the replica holds A, writes B, receives another member's
-   * C, and then B is refused finally. Every view ends with A + C (+ D).
-   */
   async function rejectAfterRemote(
     id: ReturnType<typeof documentId>,
-    options: { sameList?: boolean; before?: boolean; after?: boolean; echo?: boolean },
+    options: {
+      sameList?: boolean
+      before?: boolean
+      after?: boolean
+      echo?: boolean
+    },
   ): Promise<void> {
     const A = stateA()
     const server = copyOf(A)
@@ -398,10 +390,14 @@ describe('replicas', () => {
     stops.push(onUpdatesRefused((event) => refused.push(event.documentId)))
     const { replica, transport } = await loaded(id, A)
     const sections: unknown[] = []
-    const watcher = new DocumentSocket(id, { kind: 'sections', sections: ['properties'] }, {
-      canWrite: () => false,
-      onSectionEvent: (event) => sections.push(event.value),
-    })
+    const watcher = new DocumentSocket(
+      id,
+      { kind: 'sections', sections: ['properties'] },
+      {
+        canWrite: () => false,
+        onSectionEvent: (event) => sections.push(event.value),
+      },
+    )
     sockets.push(watcher)
     watcher.connect()
     await vi.waitFor(() => expect(transport.subscribes(id)).toBe(2))
@@ -424,7 +420,12 @@ describe('replicas', () => {
       refusedUpdate = Y.mergeUpdates([
         doc.setProperty('local', '"B"'),
         ...(options.sameList
-          ? [doc.insertPageBlock(1, JSON.stringify(block(LOCAL_BLOCK, 'Local')))]
+          ? [
+              doc.insertPageBlock(
+                1,
+                JSON.stringify(block(LOCAL_BLOCK, 'Local')),
+              ),
+            ]
           : []),
       ])
       return refusedUpdate
@@ -432,7 +433,11 @@ describe('replicas', () => {
     const B2 = options.before
       ? await replica.write((doc) => doc.setProperty('local', '"B2"'))
       : null
-    await vi.waitFor(() => expect(sections.at(-1)).toMatchObject({ local: options.before ? 'B2' : 'B' }))
+    await vi.waitFor(() =>
+      expect(sections.at(-1)).toMatchObject({
+        local: options.before ? 'B2' : 'B',
+      }),
+    )
 
     const C = remote.setProperty('remote', '"C"')
     const list = options.sameList
@@ -446,9 +451,6 @@ describe('replicas', () => {
     expect(contentOf(replica.current()).properties.remote).toBe('C')
 
     reject(transport, id)
-
-    // In the frame the refusal arrives: the replica is what the server
-    // stored (A + C, and B0), rebuilt from the confirmed state.
     const stored = contentOf(server)
     expect(stored.properties.local).toBeUndefined()
     expect(stored.properties.remote).toBe('C')
@@ -461,16 +463,14 @@ describe('replicas', () => {
     expect(transport.subscribes(id)).toBe(2)
     expect(await B.outcome).toBe('refused')
     await vi.waitFor(() => expect(sections.at(-1)).toEqual(stored.properties))
-    await vi.waitFor(async () => expect(await readPendingUpdates(id)).toEqual([]))
-    // B2, sent on top of B, is refused for its missing predecessors.
+    await vi.waitFor(async () =>
+      expect(await readPendingUpdates(id)).toEqual([]),
+    )
     if (B2) {
       reject(transport, id)
       expect(await B2.outcome).toBe('refused')
     }
     if (kept) expect(await kept.outcome).toBe('stored')
-
-    // The rebuilt copy writes under a new client id, which the server's
-    // state takes.
     let next: Uint8Array = new Uint8Array()
     const written = await replica.write((doc) => {
       next = doc.setProperty('next', '"E"')
@@ -500,25 +500,23 @@ describe('replicas', () => {
     expect(transport.subscribes(id)).toBe(2)
     expect(refused).toEqual([id])
   }
-
-  // FR-SYNC-037
   it('rolls back a refused write after a remote update arrived, keeping the remote one', async () => {
-    await rejectAfterRemote(documentId('0190a000-0000-7000-8000-000000000403'), {})
+    await rejectAfterRemote(
+      documentId('0190a000-0000-7000-8000-000000000403'),
+      {},
+    )
   })
-
-  // FR-SYNC-037
   it('rolls back a refused write that interleaved with a remote one, with later, earlier, and repeated updates', async () => {
-    await rejectAfterRemote(documentId('0190a000-0000-7000-8000-000000000404'), {
-      sameList: true,
-      before: true,
-      after: true,
-      echo: true,
-    })
+    await rejectAfterRemote(
+      documentId('0190a000-0000-7000-8000-000000000404'),
+      {
+        sameList: true,
+        before: true,
+        after: true,
+        echo: true,
+      },
+    )
   })
-
-  // FR-COLLAB-018, FR-SYNC-037: a final refusal naming no update (a
-  // transfer over the size limit, which never completed) settles the
-  // chunked update sent first, like any final refusal.
   it('refuses the chunked update a final refusal without an id answers', async () => {
     const id = documentId('0190a000-0000-7000-8000-00000000040b')
     const { replica, transport } = await loaded(id)
@@ -538,10 +536,10 @@ describe('replicas', () => {
     expect(await large.outcome).toBe('refused')
     expect(contentOf(replica.current()).properties.notes).toBeUndefined()
     expect(transport.subscribes(id)).toBe(1)
-    await vi.waitFor(async () => expect(await readPendingUpdates(id)).toEqual([]))
+    await vi.waitFor(async () =>
+      expect(await readPendingUpdates(id)).toEqual([]),
+    )
   })
-
-  // FR-SYNC-038
   it('rolls back a write that requires a document whose creation is refused', async () => {
     const listId = documentId('0190a000-0000-7000-8000-000000000405')
     const entry = documentId('0190a000-0000-7000-8000-000000000406')
@@ -558,18 +556,16 @@ describe('replicas', () => {
     )
     await made
     expect(contentOf(list.current()).properties.entries).toEqual([entry])
-    // And a change to the new document itself.
-    const own = await hold(entry).write((doc) => doc.setProperty('done', 'true'))
-    await vi.waitFor(async () => expect(await readPendingUpdates(entry)).toHaveLength(1))
-
-    // While the dependent write is discarded, the refused creation is still
-    // queued, so nothing holding content back lets the write go first.
+    const own = await hold(entry).write((doc) =>
+      doc.setProperty('done', 'true'),
+    )
+    await vi.waitFor(async () =>
+      expect(await readPendingUpdates(entry)).toHaveLength(1),
+    )
     const queuedMeanwhile: boolean[] = []
     void written.outcome.then(() => {
       queuedMeanwhile.push(isUnsyncedDocument(entry) && hasQueuedCreations())
     })
-    // One notice tells of the refused creation; the rollback it causes is
-    // not told again.
     const heard: unknown[] = []
     stops.push(onUpdatesRefused((event) => heard.push(event)))
     vi.mocked(graphqlRequest).mockRejectedValueOnce(
@@ -582,49 +578,43 @@ describe('replicas', () => {
     expect(heard).toEqual([])
     expect(isUnsyncedDocument(entry)).toBe(false)
     expect(await written.outcome).toBe('refused')
-    // The refused document's own changes are discarded with it.
     expect(await own.outcome).toBe('refused')
     expect(await readPendingUpdates(entry)).toEqual([])
     expect(await readPendingUpdates(listId)).toEqual([])
-    // The list is shown as the server has it at once, from its confirmed
-    // state; nothing is asked of the server.
     expect(contentOf(list.current()).properties.entries).toBeUndefined()
     expect(transport.subscribes(listId)).toBe(1)
-    // Nothing that named the refused document ever reached the server.
     expect(transport.binaryFrames()).toHaveLength(0)
   })
-
-  // FR-SYNC-037
   it('refuses every write once the server dropped the document, also after it loaded', async () => {
     const id = documentId('0190a000-0000-7000-8000-00000000040a')
     const { replica, transport } = await loaded(id)
     await replica.write((doc) => doc.setProperty('before', '1'))
 
-    transport.receiveJSON({ type: 'error', document_id: id, message: 'Forbidden' })
+    transport.receiveJSON({
+      type: 'error',
+      document_id: id,
+      message: 'Forbidden',
+    })
 
     await expect(
       replica.write((doc) => doc.setProperty('after', '1')),
     ).rejects.toThrow('The document is no longer available')
     expect(transport.binaryFrames()).toHaveLength(1)
   })
-
-  // FR-SYNC-010, DR-0051
   it('makes a document that is usable at once, also offline', async () => {
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
     const flush = vi.fn(async () => false)
     setCreationFlush(flush)
     const id = documentId('0190a000-0000-7000-8000-000000000407')
-
-    // A document read by name: a page writes its user properties by id
-    // (DR-0068 (l)).
     const made = createLocalDocument(
       { content_type: 'note' },
-      (doc) => [doc.setProperty('title', '"Milk"'), doc.setProperty('done', 'false')],
+      (doc) => [
+        doc.setProperty('title', '"Milk"'),
+        doc.setProperty('done', 'false'),
+      ],
       id,
     )
     const replica = hold(id)
-
-    // Before anything is stored: no server, no wait.
     expect(isUnsyncedDocument(id)).toBe(true)
     expect(contentOf(replica.current()).properties).toMatchObject({
       title: 'Milk',
@@ -639,14 +629,16 @@ describe('replicas', () => {
     expect(await readCachedState(id)).not.toBeNull()
     expect(flush).toHaveBeenCalledTimes(1)
 
-    const { key } = await replica.write((doc) => doc.setProperty('done', 'true'))
+    const { key } = await replica.write((doc) =>
+      doc.setProperty('done', 'true'),
+    )
     expect(contentOf(replica.current()).properties.done).toBe(true)
     await vi.waitFor(async () =>
-      expect((await readPendingUpdates(id)).map((entry) => entry.key)).toEqual([key]),
+      expect((await readPendingUpdates(id)).map((entry) => entry.key)).toEqual([
+        key,
+      ]),
     )
   })
-
-  // FR-SYNC-011, FR-SYNC-038
   it('a write that names a document created in the same tick is held until the creation is stored', async () => {
     const listId = documentId('0190a000-0000-7000-8000-000000000408')
     const entry = documentId('0190a000-0000-7000-8000-000000000409')
@@ -659,7 +651,6 @@ describe('replicas', () => {
       (doc) => [doc.setProperty('title', '"Milk"')],
       entry,
     )
-    // Queued before anything was awaited.
     expect(isUnsyncedDocument(entry)).toBe(true)
     expect(hasQueuedCreations()).toBe(true)
     const written = list.write(
@@ -675,8 +666,6 @@ describe('replicas', () => {
     expect(await readPendingUpdates(listId)).toMatchObject([
       { key, requires: [entry] },
     ])
-
-    // The server stores the creation, as the creation queue's flush does.
     removeDocumentMutation(entry)
     documentSynced(entry)
     await replayPendingContent()
@@ -688,9 +677,6 @@ describe('replicas', () => {
     ack(transport, listId)
     expect(await updateOutcome(key ?? '')).toBe('stored')
   })
-
-  // FR-COLLAB-090: creating a document with an active comment reconciles
-  // `map:commenters` inside the creation update (`buildContent`).
   it('reconciles map:commenters when creating a document with initial comments', async () => {
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
     setCreationFlush(vi.fn(async () => false))

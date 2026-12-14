@@ -62,14 +62,13 @@ interface PageBlockClipboardDeps {
   commentsFor: (sectionId: string) => readonly CommentEntryState[]
   resolveView: (view: ViewBlockConfig) => ViewTarget
   blobUrl: (id: DocumentId) => string
-  getReadQueuedImage: () => ((id: DocumentId) => Promise<Blob | null>) | undefined
+  getReadQueuedImage: () =>
+    | ((id: DocumentId) => Promise<Blob | null>)
+    | undefined
   registerPageCutUndo: (undo: () => void) => void
 }
 
-/** Whether a focused element takes a paste of text itself. */
 function takesTextPaste(element: Element): boolean {
-  // A caret position beside a block is editable only to show the caret; a
-  // paste there is the page's (FR-SECTION-089).
   if (isBlockCaret(element)) return false
   if (element instanceof HTMLElement && element.isContentEditable) return true
   if (element instanceof HTMLTextAreaElement) return true
@@ -90,15 +89,6 @@ function takesTextPaste(element: Element): boolean {
   )
 }
 
-/**
- * The plain text of a selection, image blocks left out. An image has no
- * text of its own: a shown one adds none to a selection's text, and a block
- * that shows a message in its place (one redacted, or still uploading)
- * adds none either. While the page is editable for a drag (the selection
- * bridge), the browser counts text it is told not to select, so those
- * messages would be copied; laid out without the image blocks for this
- * one read, they are not. Nothing is painted in between.
- */
 function plainTextWithoutImages(
   bridge: HTMLElement | null,
   selection: Selection,
@@ -112,7 +102,6 @@ function plainTextWithoutImages(
     hidden.push([block, block.style.display])
     block.style.display = 'none'
   }
-  // FR-ACCESS-012: the not-available-offline text is not copied either.
   for (const placeholder of offlinePlaceholdersIn(bridge, range)) {
     hidden.push([placeholder, placeholder.style.display])
     placeholder.style.display = 'none'
@@ -124,14 +113,9 @@ function plainTextWithoutImages(
   }
 }
 
-/**
- * The visible text of a table or view block, one line per row. An image
- * block has none (`plainTextWithoutImages`).
- */
 function renderedBlockText(frame: HTMLElement | null): string {
   if (!frame || frame.querySelector('.image-section')) return ''
   const rows = [...frame.querySelectorAll('tr, .check-row')]
-  // FR-ACCESS-012: without the not-available-offline text.
   if (rows.length === 0) return textWithoutOfflinePlaceholders(frame).trim()
   return rows
     .map((row) => {
@@ -146,10 +130,6 @@ function renderedBlockText(frame: HTMLElement | null): string {
     .join('\n')
 }
 
-/**
- * Clone the rendered selection into clean HTML for clipboard copy, stripping
- * editor controls, node IDs, redacted reference chrome, and offline placeholders.
- */
 function cleanCopiedSelectionHtml(range: Range): string {
   const contents = document.createElement('div')
   contents.append(range.cloneContents())
@@ -175,8 +155,6 @@ function cleanCopiedSelectionHtml(range: Range): string {
   for (const reference of contents.querySelectorAll('.reference-redacted')) {
     reference.replaceWith(reference.textContent ?? '')
   }
-  // FR-ACCESS-012: a reference not available offline keeps its target
-  // and loses the placeholder; other placeholders go entirely.
   stripOfflinePlaceholders(contents)
   return contents.innerHTML
 }
@@ -192,21 +170,14 @@ function checklistEntriesInRange(
   return detail.entries
 }
 
-/**
- * Multi-block selection collection, copy/cut/paste, rendered-text extraction,
- * and offline placeholder stripping for `PageSections.svelte`.
- */
 export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
-  // The page editor that should take focus at its own caret after a cut.
   let cutCaretHandle: RichTextSelectionHandle | null = null
 
-  /** Whether a view shows a checklist, whose entries copy on their own. */
   function viewShowsChecklist(view: ViewBlockConfig): boolean {
     const target = deps.resolveView(view)
     return target.status === 'ready' && target.block.type === 'checklist'
   }
 
-  /** Whether the page may cut entries out of the checklist in this frame. */
   function ownsChecklistIn(frame: HTMLElement): boolean {
     const owner = deps
       .getPageSections()
@@ -214,12 +185,6 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
     return owner?.type === 'checklist'
   }
 
-  /**
-   * The blocks a selection that crosses opaque blocks covers, in page order.
-   * Page text comes from the page editor. A checklist gives the entries inside
-   * the selection, whether the selection covers it or only reaches into it; a
-   * table or a view is copied only when the selection covers it wholly.
-   */
   function pageSelectionBlocks(range: Range): {
     blocks: PageClipboardBlock[]
     rendered: (index: number) => string
@@ -240,8 +205,6 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
       widget: part.widget !== undefined,
       whole: true,
     }))
-    // An end of the selection inside a block is not part of the page text;
-    // that block is only partly selected.
     const startId = widgetFrameId(range.startContainer)
     const endId = widgetFrameId(range.endContainer)
     if (startId) {
@@ -269,23 +232,23 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
         continue
       }
       if (section.type === 'image') {
-        // FR-IMAGE-021: an image copies as its block, naming the same blob.
         if (!part.whole || !section.image) continue
         blocks.push({ type: 'image', image: section.image })
         frames.push(frame)
         continue
       }
       if (section.type === 'link') {
-        // FR-LINK-031: a link block copies its link and stored preview.
         if (!part.whole || !section.link) continue
         blocks.push({ type: 'link', link: section.link })
         frames.push(frame)
         continue
       }
       if (section.type === 'canvas') {
-        // FR-CANVAS-041, FR-CANVAS-239: a canvas is copied whole or not at all.
         if (!part.whole) continue
-        blocks.push({ type: 'canvas', canvas: deps.canvasConfigFor(section.id) })
+        blocks.push({
+          type: 'canvas',
+          canvas: deps.canvasConfigFor(section.id),
+        })
         frames.push(frame)
         continue
       }
@@ -304,7 +267,6 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
         continue
       }
       if (section.type === 'map') {
-        // FR-MAP-034 (DR-0104): a map is copied whole with its child objects.
         if (!part.whole) continue
         blocks.push({
           type: 'map',
@@ -368,12 +330,8 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
         continue
       }
       if (section.type !== 'checklist' && section.type !== 'view') continue
-      // FR-CHECK-054: a checklist block copies as its entries, so a paste
-      // makes a new list; only a view copies as a link to its source.
       const view = section.type === 'view' ? section.view : undefined
       if (view && (part.whole || !viewShowsChecklist(view))) {
-        // A view is a link: copying the whole block copies the link, which
-        // names the same block of the same page (DR-0037).
         if (!part.whole) continue
         blocks.push({ type: 'view', view })
         frames.push(frame)
@@ -390,12 +348,6 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
     }
   }
 
-  /**
-   * FR-SECTION-068: a range that reaches into a checklist of the page from
-   * outside and holds every entry of it covers that block, though it ends
-   * inside it. Widen the range over the block, so the block goes as one
-   * (FR-SECTION-058) and is not left without entries.
-   */
   function widenOverCoveredChecklists(range: Range): Element[] {
     const widened: Element[] = []
     for (const end of ['start', 'end'] as const) {
@@ -405,7 +357,6 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
       )?.closest<HTMLElement>('[data-section-widget-frame]')
       const checklist = frame?.querySelector('.checklist')
       if (!frame || !checklist || !ownsChecklistIn(frame)) continue
-      // A selection inside one checklist is that checklist's own to cut.
       const other = end === 'start' ? range.endContainer : range.startContainer
       if (frame.contains(other)) continue
       const detail: PageCoversDetail = { range, covered: false }
@@ -418,11 +369,6 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
     return widened
   }
 
-  /**
-   * Remove a cut selection that crosses opaque blocks. Page text belongs to
-   * the page editor and checklist entries to their checklist. A table or a
-   * view has no partial cut: it goes only when the selection covers it wholly.
-   */
   function cutBridgedSelection(selection: Selection): void {
     const selected = selection.getRangeAt(0).cloneRange()
     const range = selected.cloneRange()
@@ -432,9 +378,6 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
     const handle = [...deps.getFlowSelectionHandles().values()].find(
       (entry) => entry.dom === pageEditor,
     )
-    // A block the selection wholly covers goes as one block, with everything
-    // in it (FR-SECTION-058). Its entries are not also cut one by one: that
-    // would be a second step to undo, taken from a block that is gone.
     const wholeBlocks = new Set(
       handle?.cutPageRange
         ? (handle.copyPageRange?.(range) ?? [])
@@ -450,8 +393,6 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
       if (!frame || wholeBlocks.has(frame.dataset.sectionWidgetFrame ?? '')) {
         continue
       }
-      // A view mirrors entries that another checklist owns; a cut that merely
-      // passes over it must not remove them there.
       if (!ownsChecklistIn(frame)) continue
       checklist.dispatchEvent(
         new CustomEvent(PAGE_CUT_EVENT, { detail: { range } }),
@@ -461,18 +402,12 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
     if (undo) {
       deps.registerPageCutUndo(undo)
     } else if (wholeBlocks.size > 0) {
-      // The page removed nothing, so no block went with it: the entries of a
-      // checklist the range was widened over are still that checklist's to
-      // cut.
       for (const checklist of widened) {
         checklist.dispatchEvent(
           new CustomEvent(PAGE_CUT_EVENT, { detail: { range: selected } }),
         )
       }
     }
-    // Leave one caret where the cut started, as a cut inside one editor does.
-    // The page editor already holds it when the cut started in page text; the
-    // rendered range cannot be trusted once the cut content is gone.
     const startElement =
       range.startContainer instanceof Element
         ? range.startContainer
@@ -485,10 +420,6 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
     }
   }
 
-  /**
-   * Copy or cut a selection that crosses blocks the page editor does not
-   * hold. False leaves the selection to the checklist or editor it is in.
-   */
   function copyPageSelection({ target, cut, data }: CopyRequest): boolean {
     const bridge = deps.getBridgeElement()
     const selection = window.getSelection()
@@ -501,8 +432,6 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
       selection &&
       opaqueSelectionBoundary(bridge, selection)
     ) {
-      // FR-SECTION-057: keep the block boundaries of the selection, so a
-      // paste rebuilds the same blocks. Read them before a cut removes them.
       const copied = pageSelectionBlocks(selection.getRangeAt(0))
       const [first] = copied.blocks
       const image =
@@ -512,8 +441,6 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
       const plain = plainTextWithoutImages(bridge, selection)
       data.setData(
         'text/plain',
-        // FR-IMAGE-025: text next to an image makes other applications paste
-        // the text instead of the image.
         image
           ? ''
           : plain.trim() === ''
@@ -521,14 +448,9 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
             : plain,
       )
       if (pageClipboardHasStructure(copied.blocks)) {
-        data.setData(
-          PAGE_CLIPBOARD_MIME,
-          serializePageClipboard(copied.blocks),
-        )
+        data.setData(PAGE_CLIPBOARD_MIME, serializePageClipboard(copied.blocks))
       }
       if (image) {
-        // FR-IMAGE-025: one image block goes as the image too, for other
-        // applications, as a browser copies an image.
         const blob = image.blob
         data.setData(
           'text/html',
@@ -537,9 +459,6 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
             new URL(deps.blobUrl(blob), location.href).href,
           ),
         )
-        // From the bytes the block shows, or the copy queued on this device;
-        // never a new download (DR-0046). A block that shows nothing has no
-        // queued copy either, and the write goes on without the image.
         const shown = shownImage(blob)
         const readQueuedImage = deps.getReadQueuedImage()
         data.setImage(
@@ -554,17 +473,14 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
                   : Promise.reject(new Error('The block shows no image')),
         )
       } else if (!cut) {
-        // The page document can't serialize the contents of its widget atoms.
-        // Use the rendered selection, leaving out editor controls and node IDs.
-        data.setData('text/html', cleanCopiedSelectionHtml(selection.getRangeAt(0)))
+        data.setData(
+          'text/html',
+          cleanCopiedSelectionHtml(selection.getRangeAt(0)),
+        )
       }
-      // The browser must not delete DOM across independently owned editors;
-      // each owner removes its own part of the range instead.
       taken = true
       if (cut && deps.isPageCanWrite()) cutBridgedSelection(selection)
     }
-    // Whoever copies or cuts next needs the selection intact. Drop the
-    // editable ancestor once that is done, before the next interaction.
     const anchor = deps.getBridgeAnchor()
     setTimeout(() => {
       if (deps.getBridgeAnchor() === anchor) deps.deactivateBridge(true)
@@ -574,16 +490,6 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
     return taken
   }
 
-  /**
-   * A paste while the caret is not in the page text: nothing has focus, or
-   * a block of the page such as an image or a table does. Image files are
-   * added right after that block, or at the end of the page (FR-IMAGE-027);
-   * blocks copied in planrs pasted while a block has focus go there too
-   * (FR-IMAGE-026). The page text and text fields take their own pastes. A
-   * focused checklist checkbox is its checklist's focus, but copied checklist
-   * entries stay the checklist's to paste (FR-CHECK). A paste as plain text
-   * (Shift) is text only: no blocks and no images.
-   */
   function pasteOutsidePageText({ data, event, plain }: PasteRequest): boolean {
     const bridge = deps.getBridgeElement()
     const handle = pageEditorHandle(deps.getFlowSelectionHandles())
@@ -593,10 +499,7 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
     const active = document.activeElement
     const at = active && active !== document.body ? active : document.body
     if (takesTextPaste(at)) return false
-    // FR-CANVAS-179, FR-CANVAS-180: a canvas, and the block objects on it,
-    // take their own pastes.
     if (at.closest('[data-canvas-paste]')) return false
-    // A paste elsewhere in the app, such as the sidebar, is not the page's.
     const inPage = bridge.contains(at)
     if (!inPage && !at.contains(bridge)) return false
     if (
@@ -617,7 +520,6 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
       ? (at.closest<HTMLElement>('[data-page-section]')?.dataset.pageSection ??
         null)
       : null
-    // Before a block (FR-SECTION-089) is right after the block above it.
     if (block !== null && at.matches('[data-block-start]')) {
       const sections = deps.getPageSections()
       const index = sections.findIndex((section) => section.id === block)

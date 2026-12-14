@@ -18,17 +18,6 @@ import {
   tableCellValue,
 } from '@/lib/table/tableCells'
 
-/*
- * Regression for: an admin sees `[Redacted]` in a table reference cell until
- * a reload (`FR-TABLE-006`, `FR-TABLE-108`, `FR-ACCESS-012`).
- *
- * With DR-0060 stage 3, table rows are plain blocks holding typed values
- * directly in their fields; a `reference`-typed cell stores `{ type:
- * 'reference', value: { $ref, property? } }`. Unknown targets are requested
- * on demand while hidden until the server confirms the page, and unknown
- * targets while offline show as not available offline instead of redacted.
- */
-
 const ROW_ID = newRowId()
 const LINKED_PAGE = documentId('0190a000-0000-7000-8000-000000000202')
 const column: TableColumnConfig = {
@@ -37,7 +26,6 @@ const column: TableColumnConfig = {
   type: 'reference',
 }
 
-/** The local snapshot has no metadata for the linked page. */
 function staleTarget(online: boolean, denied = false) {
   const kind = referenceAccessKind(null, LINKED_PAGE)
   return {
@@ -46,7 +34,6 @@ function staleTarget(online: boolean, denied = false) {
   }
 }
 
-/** The linked page after the on-demand fetch confirmed it. */
 function resolvedTarget() {
   const kind = referenceAccessKind(
     { canReadDocumentById: () => true },
@@ -78,7 +65,6 @@ function referenceTableConfig(property?: string): TableSectionConfig {
 }
 
 describe('table reference redaction with a stale document list', () => {
-  // FR-TABLE-006, FR-TABLE-108
   it('keeps a reference cell hidden until the target metadata resolves', () => {
     const pending = staleTarget(true)
     expect(pending).toEqual({
@@ -98,7 +84,9 @@ describe('table reference redaction with a stale document list', () => {
     render(PropertyValueDisplay, {
       value,
       documents: [],
-      referenceValues: { [referenceValueKey(LINKED_PAGE, null, 'owner')]: 'Alice' },
+      referenceValues: {
+        [referenceValueKey(LINKED_PAGE, null, 'owner')]: 'Alice',
+      },
       referenceAccess: () => 'unknown',
       onOpenDocument: vi.fn(),
     })
@@ -106,8 +94,6 @@ describe('table reference redaction with a stale document list', () => {
     expect(screen.getByText(REDACTED_REFERENCE)).toBeInTheDocument()
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
   })
-
-  // FR-TABLE-006, FR-TABLE-108
   it('shows the reference cell once the on-demand fetch confirms the page', async () => {
     const resolved = resolvedTarget()
     expect(resolved).toEqual({
@@ -125,7 +111,9 @@ describe('table reference redaction with a stale document list', () => {
     const rendered = render(PropertyValueDisplay, {
       value,
       documents: [],
-      referenceValues: { [referenceValueKey(LINKED_PAGE, null, 'owner')]: 'Alice' },
+      referenceValues: {
+        [referenceValueKey(LINKED_PAGE, null, 'owner')]: 'Alice',
+      },
       referenceAccess: () => 'unknown',
       onOpenDocument: vi.fn(),
     })
@@ -134,7 +122,9 @@ describe('table reference redaction with a stale document list', () => {
     await rendered.rerender({
       value,
       documents: [{ id: LINKED_PAGE, title: 'Roadmap' }],
-      referenceValues: { [referenceValueKey(LINKED_PAGE, null, 'owner')]: 'Alice' },
+      referenceValues: {
+        [referenceValueKey(LINKED_PAGE, null, 'owner')]: 'Alice',
+      },
       referenceAccess: () => 'readable',
       onOpenDocument: vi.fn(),
     })
@@ -142,8 +132,6 @@ describe('table reference redaction with a stale document list', () => {
     expect(screen.queryByText(REDACTED_REFERENCE)).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Alice' })).toBeInTheDocument()
   })
-
-  // FR-TABLE-104, FR-TABLE-108
   it('shows a plain string cell as text with no reference target or redaction', () => {
     const textCol: TableColumnConfig = {
       id: newColumnId(),
@@ -153,7 +141,10 @@ describe('table reference redaction with a stale document list', () => {
     const config: TableSectionConfig = {
       columns: [textCol],
       rows: [
-        { id: ROW_ID, cells: { [textCol.id]: { type: 'string', value: 'Alice' } } },
+        {
+          id: ROW_ID,
+          cells: { [textCol.id]: { type: 'string', value: 'Alice' } },
+        },
       ],
     }
     const value = tableCellValue(config, ROW_ID, textCol.id)
@@ -169,8 +160,6 @@ describe('table reference redaction with a stale document list', () => {
     expect(screen.getByText('Alice')).toBeInTheDocument()
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
   })
-
-  // FR-TABLE-006
   it('shows a reference value once its target metadata resolves', async () => {
     const value = tableCellValue(referenceTableConfig(), ROW_ID, column.id)
     const rendered = render(PropertyValueDisplay, {
@@ -191,8 +180,6 @@ describe('table reference redaction with a stale document list', () => {
     expect(screen.queryByText(REDACTED_REFERENCE)).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Roadmap' })).toBeInTheDocument()
   })
-
-  // FR-ACCESS-012, FR-TABLE-108
   it('shows an unknown reference target while offline as not available offline', () => {
     const pending = staleTarget(false)
     expect(pending).toEqual({
@@ -205,7 +192,9 @@ describe('table reference redaction with a stale document list', () => {
     render(PropertyValueDisplay, {
       value: tableCellValue(referenceTableConfig('owner'), ROW_ID, column.id),
       documents: [{ id: LINKED_PAGE, title: 'Roadmap' }],
-      referenceValues: { [referenceValueKey(LINKED_PAGE, null, 'owner')]: 'Alice' },
+      referenceValues: {
+        [referenceValueKey(LINKED_PAGE, null, 'owner')]: 'Alice',
+      },
       referenceAccess: () => 'offline',
       onOpenDocument: vi.fn(),
     })
@@ -218,14 +207,18 @@ describe('table reference redaction with a stale document list', () => {
     expect(screen.queryByText('Alice')).not.toBeInTheDocument()
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
   })
-
-  // FR-ACCESS-012, FR-ACCESS-007
   it('resolves the reference target once the connection returns and redacts on denial', async () => {
-    const value = tableCellValue(referenceTableConfig('owner'), ROW_ID, column.id)
+    const value = tableCellValue(
+      referenceTableConfig('owner'),
+      ROW_ID,
+      column.id,
+    )
     const offline = render(PropertyValueDisplay, {
       value,
       documents: [{ id: LINKED_PAGE, title: 'Roadmap' }],
-      referenceValues: { [referenceValueKey(LINKED_PAGE, null, 'owner')]: 'Alice' },
+      referenceValues: {
+        [referenceValueKey(LINKED_PAGE, null, 'owner')]: 'Alice',
+      },
       referenceAccess: () => 'offline',
       onOpenDocument: vi.fn(),
     })
@@ -238,7 +231,9 @@ describe('table reference redaction with a stale document list', () => {
     await offline.rerender({
       value,
       documents: [{ id: LINKED_PAGE, title: 'Roadmap' }],
-      referenceValues: { [referenceValueKey(LINKED_PAGE, null, 'owner')]: 'Alice' },
+      referenceValues: {
+        [referenceValueKey(LINKED_PAGE, null, 'owner')]: 'Alice',
+      },
       referenceAccess: () => 'readable',
       onOpenDocument: vi.fn(),
     })

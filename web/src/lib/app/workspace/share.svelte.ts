@@ -15,7 +15,11 @@ import {
   type UserId,
 } from '@/lib/models/ids'
 import type { AccessRelation, InheritedAccess } from '@/lib/models/types'
-import { ADMIN_GROUP, MEMBER_GROUP, sortGroups } from '@/lib/models/workspace/users'
+import {
+  ADMIN_GROUP,
+  MEMBER_GROUP,
+  sortGroups,
+} from '@/lib/models/workspace/users'
 import {
   accessState,
   applyAccessRelations,
@@ -132,15 +136,15 @@ async function loadInheritedAccess(target: {
   if (target.kind === 'folder' && !target.id.includes('/')) {
     return []
   }
-  // FR-SHARE-011, DR-0103: one `inheritedRelations` query serves both admins
-  // and non-admin document owners with nearest-ancestor precedence and
-  // private-folder cut-offs resolved identically on server and offline WASM.
   const relations = await workspace.inheritedRelations(target.kind, target.id)
   return relations
     .filter(
       (
         relation,
-      ): relation is Extract<AccessRelation, { object_type: 'document' | 'folder' }> =>
+      ): relation is Extract<
+        AccessRelation,
+        { object_type: 'document' | 'folder' }
+      > =>
         relation.object_type === 'folder' &&
         (relation.relation === 'viewer' || relation.relation === 'editor'),
     )
@@ -182,8 +186,6 @@ async function openShare(target: {
     applyShareRelations(relations)
     shareState.shareInherited = inherited
     if (!connectionState.networkOnline) {
-      // An empty cache is not the same as an empty share list, so say which
-      // one the dialog is showing instead of looking silently inaccessible.
       shareState.shareNotice =
         relations.length === 0
           ? 'Offline — no sharing details cached for this item yet. Changes are saved on this device.'
@@ -312,7 +314,6 @@ export async function saveShareChanges(): Promise<void> {
       closeShare()
       return
     }
-    // One request for the whole dialog save; the server validates each edit.
     await workspace.applyRelationChanges(mutations)
     const applied = { ...shareRelations }
     for (const mutation of mutations) {

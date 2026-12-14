@@ -19,14 +19,6 @@ import { type DocumentId, newDocumentId } from '@/lib/models/ids'
 import { copiedContent } from '@/test/clipboard'
 import ChecklistBlock from './ChecklistBlock.svelte'
 
-/*
- * Requirements: in write mode one native selection can start in one checklist
- * label and end in another. Copying carries one value per selected entry and
- * keeps references nested inside a label. Cutting removes an entry when its
- * whole label was cut, while a partial cut only removes the selected text. A
- * pasted checklist payload recreates entries instead of flattening them.
- */
-
 function item(label: string, key: string): ChecklistItemState {
   const targetId = newDocumentId()
   return {
@@ -136,13 +128,11 @@ function clipEvent(type: 'copy' | 'cut' | 'paste'): {
 } {
   const data = new DataTransfer()
   const event = new ClipboardEvent(type, { bubbles: true, cancelable: true })
-  // Firefox ignores `clipboardData` in the init dictionary.
   Object.defineProperty(event, 'clipboardData', { value: data })
   return { data, event }
 }
 
 describe('ChecklistBlock read-only affordance', () => {
-  // FR-CHECK-001
   it('does not show a pointer cursor for a disabled checkbox', () => {
     const { container } = setup({ itemCanWrite: false })
     const checkbox = container.querySelector<HTMLInputElement>(
@@ -156,7 +146,6 @@ describe('ChecklistBlock read-only affordance', () => {
 })
 
 describe('ChecklistBlock selection bridge', () => {
-  // FR-CHECK-002
   it('selects text across checklist labels in write mode', async () => {
     const { editors } = setup({})
     await waitFor(() => expect(editors()).toHaveLength(2))
@@ -191,8 +180,6 @@ describe('ChecklistBlock selection bridge', () => {
     expect(selected).toContain('beta gamma')
     expect(selected).toContain('second')
   })
-
-  // FR-CHECK-002
   it('still accepts typing in a label after a native click', async () => {
     const { editors } = setup({})
     await waitFor(() => expect(editors()).toHaveLength(2))
@@ -207,7 +194,6 @@ describe('ChecklistBlock selection bridge', () => {
 })
 
 describe('ChecklistBlock copy and cut', () => {
-  // FR-CHECK-003
   it('copies one value per entry and keeps a nested reference', async () => {
     const innerReference = newDocumentId()
     const first = item('alpha', 'checklist:a')
@@ -237,8 +223,6 @@ describe('ChecklistBlock copy and cut', () => {
     expect(entries?.[1]?.html).toContain(`data-doc-ref="${innerReference}"`)
     expect(entries?.[0]?.html).not.toContain('data-doc-ref')
   })
-
-  // FR-CHECK-003
   it('copies a partial label as one value entry', async () => {
     const { editors } = setup({})
     await waitFor(() => expect(editors()).toHaveLength(2))
@@ -258,8 +242,6 @@ describe('ChecklistBlock copy and cut', () => {
     expect(entries).toHaveLength(1)
     expect(entries?.[0]?.text).toBe('alpha')
   })
-
-  // FR-CHECK-004
   it('removes an entry whose whole label was cut', async () => {
     const { editors, items, onRemove } = setup({})
     await waitFor(() => expect(editors()).toHaveLength(2))
@@ -278,8 +260,6 @@ describe('ChecklistBlock copy and cut', () => {
     expect(onRemove).toHaveBeenCalledWith(items[0])
     expect(labelText(second)).toBe('ond entry text')
   })
-
-  // FR-CHECK-004
   it('keeps an entry when only part of its label was cut', async () => {
     const { editors, onRemove } = setup({})
     await waitFor(() => expect(editors()).toHaveLength(2))
@@ -299,7 +279,6 @@ describe('ChecklistBlock copy and cut', () => {
 })
 
 describe('ChecklistBlock paste', () => {
-  // FR-CHECK-005
   it('recreates copied entries after the entry that received the paste', async () => {
     const { editors, items, onPasteEntries } = setup({})
     await waitFor(() => expect(editors()).toHaveLength(2))
@@ -319,16 +298,12 @@ describe('ChecklistBlock paste', () => {
     second.dispatchEvent(event)
 
     expect(onPasteEntries).toHaveBeenCalledOnce()
-    // FR-SECTION-063: the labels arrive as the editor schema holds them, one
-    // line of inline content each, not as the clipboard spelled them.
     expect(onPasteEntries).toHaveBeenCalledWith(items[1], [
       { html: 'Copied one', text: 'Copied one' },
       { html: 'Copied two', text: 'Copied two' },
     ])
     expect(labelText(second)).toBe('second entry text')
   })
-
-  // FR-CHECK-004, FR-CHECK-051, FR-CHECK-095
   it('cleans up the selection bridge without stamping contenteditable=false and supports post-drag whole-label cut', async () => {
     const { container, items, editors, onRemove } = setup({})
     await waitFor(() => expect(editors()).toHaveLength(2))
@@ -341,7 +316,6 @@ describe('ChecklistBlock paste', () => {
 
     const start = first.getBoundingClientRect()
     const end = second.getBoundingClientRect()
-    // Drag across two entries to open the checklist's selection bridge.
     first.dispatchEvent(
       new PointerEvent('pointerdown', {
         bubbles: true,
@@ -370,13 +344,8 @@ describe('ChecklistBlock paste', () => {
         pointerType: 'mouse',
       }),
     )
-
-    // While the multi-entry selection stands, focus must not drop to BODY.
     expect(checklist.getAttribute('contenteditable')).toBe('true')
     expect(document.activeElement).not.toBe(document.body)
-
-    // Clicking the second entry closes the bridge cleanly before placing focus
-    // and removes transient `contenteditable` attributes instead of setting "false".
     await userEvent.click(second)
     await waitFor(() => {
       expect(checklist.hasAttribute('contenteditable')).toBe(false)
@@ -385,11 +354,14 @@ describe('ChecklistBlock paste', () => {
     for (const row of list.querySelectorAll('li')) {
       expect(row.hasAttribute('contenteditable')).toBe(false)
     }
-
-    // Selecting the whole second entry label and cutting removes that entry.
     const secondText = second.querySelector('p')?.firstChild
     if (!secondText) throw new Error('second label text missing')
-    selectBetween(secondText, 0, secondText, secondText.textContent?.length ?? 0)
+    selectBetween(
+      secondText,
+      0,
+      secondText,
+      secondText.textContent?.length ?? 0,
+    )
     const { event } = clipEvent('cut')
     second.dispatchEvent(event)
     expect(event.defaultPrevented).toBe(true)
@@ -397,11 +369,6 @@ describe('ChecklistBlock paste', () => {
   })
 })
 
-/*
- * DR-0068 5d-1: a cut that wholly covers one entry and part of the next
- * removes the first and trims the second in its label in `text:labels`, as
- * its editor writes it (FR-CHECK-087).
- */
 describe('ChecklistBlock cut with labels in text:labels', () => {
   async function cutAcross(labels: Array<[string, string]>) {
     await initWasm()
@@ -415,7 +382,11 @@ describe('ChecklistBlock cut with labels in text:labels', () => {
       doc,
       [
         { ...entryRow(first, 'alpha beta gamma'), key: 'checklist:a' },
-        { ...entryRow(second as DocumentId, 'second entry text'), key: 'checklist:b', index: 1 },
+        {
+          ...entryRow(second as DocumentId, 'second entry text'),
+          key: 'checklist:b',
+          index: 1,
+        },
       ],
       { onCutSelection },
     )

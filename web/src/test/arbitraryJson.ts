@@ -1,18 +1,3 @@
-/**
- * DR-0067: a deterministic generator of arbitrary JSON for tests that feed
- * the readers of blocks whatever a writer may store. The same seed always
- * yields the same values, so a failure names the seed and repeats.
- *
- * Values: null, booleans, numbers (zero, small whole numbers, negative,
- * fractional, the largest and smallest a JavaScript number holds, whole
- * numbers beyond the safe range; never NaN or an infinity, which JSON cannot
- * hold), texts (empty, blank, HTML with handlers, mentions, block and field
- * names, and random Unicode, never a lone surrogate), arrays, and objects
- * with the names blocks use (`__proto__` included, as an own name), nested
- * up to `depth`.
- */
-
-/** A seeded source of numbers in [0, 1) (mulberry32). */
 export function seededRandom(seed: number): () => number {
   let state = seed >>> 0
   return () => {
@@ -25,13 +10,12 @@ export function seededRandom(seed: number): () => number {
 }
 
 export interface ArbitraryJsonOptions {
-  /** How deep arrays and objects nest; 0 yields scalars only. Default 3. */
   depth?: number
-  /** The most items an array or object holds. Default 4. */
+
   width?: number
-  /** Texts to draw from besides the built-in ones, such as ids a test made. */
+
   texts?: readonly string[]
-  /** Object names to draw from besides the built-in ones. */
+
   keys?: readonly string[]
 }
 
@@ -153,13 +137,11 @@ function pick<T>(random: () => number, items: readonly T[]): T {
   return items[Math.floor(random() * items.length)] as T
 }
 
-/** A code point of any plane, never a surrogate on its own. */
 function codePoint(random: () => number): string {
   const point = Math.floor(random() * 0x110000)
   return point >= 0xd800 && point <= 0xdfff ? '<' : String.fromCodePoint(point)
 }
 
-/** One arbitrary JSON value drawn from `random`. */
 export function arbitraryJson(
   random: () => number,
   options: ArbitraryJsonOptions = {},
@@ -177,7 +159,6 @@ export function arbitraryJson(
       case 2:
         return pick(random, NUMBERS)
       case 3:
-        // A finite number of any size and sign.
         return (random() - 0.5) * 10 ** Math.floor(random() * 40 - 10)
       case 4:
         return Math.floor((random() - 0.5) * 200)
@@ -192,7 +173,6 @@ export function arbitraryJson(
           value(left - 1),
         )
       default:
-        // An own name for each, `__proto__` included.
         return Object.fromEntries(
           Array.from({ length: Math.floor(random() * (width + 1)) }, () => [
             pick(random, keys),
@@ -204,7 +184,6 @@ export function arbitraryJson(
   return value(depth)
 }
 
-/** `count` arbitrary JSON values from `seed`. */
 export function arbitraryJsonValues(
   seed: number,
   count: number,

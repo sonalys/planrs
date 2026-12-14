@@ -16,9 +16,6 @@ use crate::{
 };
 
 use super::{Engine, Limits, SubjectFilter, TraceEvidence, TraceNode};
-
-/// Borrowed lookup key for `(object_type, object_id, relation, depth)` memos so
-/// cache hits allocate zero `String`s.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct DepthMemoKey {
     object_type: String,
@@ -84,20 +81,6 @@ impl Hash for dyn DepthMemoRef + '_ {
         self.parts().hash(state);
     }
 }
-
-/// Finite or cofinite concrete subject set for a single subject type during
-/// `list_subjects`.
-///
-/// Invariants:
-/// * `users` and `excluded` are always disjoint.
-/// * When `wildcard == true`, concrete subject `u` is a member iff
-///   `!excluded.contains(u)`. `users` holds concrete subjects explicitly named
-///   or re-included beside `type:*`.
-/// * When `wildcard == false`, concrete subject `u` is a member iff
-///   `users.contains(u)`. `excluded` records concrete subjects explicitly
-///   removed by a top-level `Difference` so an enclosing wildcard `Difference`
-///   can list re-included users beside `type:*` (`OpenFGA` v1.23.0 / Melange
-///   v0.11.1 #154).
 #[derive(Clone, Debug, Default)]
 struct SubjectSet {
     wildcard: bool,
@@ -160,9 +143,6 @@ impl SubjectSet {
                 .into_iter()
                 .filter(|u| !users.contains(u))
                 .collect(),
-            // OpenFGA: a non-wildcard union drops per-operand `excluded`
-            // markers so users removed from one branch are not re-included
-            // through an enclosing wildcard exclusion.
             (false, false) => BTreeSet::new(),
         };
         users.retain(|u| !excluded.contains(u));
@@ -264,26 +244,11 @@ pub(super) struct Resolver<'a> {
     context: &'a [Tuple],
     context_by_object: Option<HashMap<ObjectRelationKey, Vec<Tuple>>>,
     limits: Limits,
-    /// List-subject walks count the final userset grant as a step, unlike
-    /// checks and list-object walks.
     count_terminal_userset: bool,
-    /// Nested resolution calls in progress. See [`MAX_CHECK_FRAMES`].
     frames: Cell<usize>,
-    /// Subject currently cached in `check_memo`.
     check_memo_subject: RefCell<Option<Subject>>,
-    /// Cycle-safe memoization table for `check_at`, keyed by
-    /// `(object_type, object_id, relation, depth)`. Entries are only stored
-    /// when evaluation succeeded (`Ok`) without encountering any active cycle.
     check_memo: RefCell<HashMap<DepthMemoKey, bool>>,
 }
-
-/// Hard bound on nested checks, whatever the model analysis says about a
-/// relation. `Limits` counts resolution steps the way the reference
-/// implementation does, and a step is only recorded for relations the model
-/// marks as recursive. Tuples that do not conform to the model (a userset
-/// stored on a relation that declares none) recurse without recording steps;
-/// this bound turns that into `ResolutionTooComplex` instead of a stack
-/// overflow. It is far above what a conforming resolution needs.
 const MAX_CHECK_FRAMES: usize = 512;
 
 impl<'a> Resolver<'a> {
@@ -388,12 +353,6 @@ impl Resolver<'_> {
         let Some(definition) = self.engine.relation_definition(&object.type_name, relation) else {
             return Ok(false);
         };
-
-        // A userset subject on the object itself holds any relation its
-        // userset relation positively implies (without a `Difference` guard).
-        // `document:1#editor` is a viewer of document:1 when
-        // `viewer: ... or editor ...`, without a tuple. Reflexive identity
-        // (`subject_relation == relation`) always holds per OpenFGA semantics.
         if let Some(subject_relation) = &subject.relation
             && subject.type_name() == object.type_name
             && subject.id() == object.id
@@ -407,10 +366,6 @@ impl Resolver<'_> {
                 return Ok(true);
             }
         }
-
-        // A userset grant resolved inline is a step in the reference
-        // implementation: at the last step a userset grant makes the whole
-        // resolution fail, even when another branch would allow it.
         if depth >= self.limits.inline_depth && self.has_inline_userset_grant(object, relation) {
             return Err(Error::ResolutionTooComplex);
         }
@@ -467,10 +422,6 @@ impl Resolver<'_> {
                 } else {
                     depth
                 };
-                // Separate cycle tracking from depth counting: even when
-                // `allow_extend` is false (inside `Difference::subtract`),
-                // recursive TTUs must still record the current node on `active`
-                // so parent cycles terminate immediately.
                 if recursive {
                     active.push(ObjectRelationKey::new(
                         object.type_name.as_str(),
@@ -557,7 +508,6 @@ impl Resolver<'_> {
                 )? {
                     return Ok(false);
                 }
-                // Exclusions never add a resolution step of their own.
                 let excluded = self.eval(
                     subtract, subject, object, relation, recursive, depth, active, false, hit_cycle,
                 )?;
@@ -576,9 +526,6 @@ impl Resolver<'_> {
         hit_cycle: &mut bool,
     ) -> Result<bool> {
         let tuples = self.tuples_for_object(object, relation);
-
-        // Pass 1: evaluate direct and wildcard matches before recursing into
-        // userset tuples so tuple order cannot turn Ok(true) into Err(2002).
         for tuple in &tuples {
             if tuple.subject == *subject {
                 if self.count_terminal_userset
@@ -597,8 +544,6 @@ impl Resolver<'_> {
                 return Ok(true);
             }
         }
-
-        // Pass 2: recurse into userset tuples.
         for tuple in &tuples {
             let Some(target_relation) = &tuple.subject.relation else {
                 continue;
@@ -633,9 +578,6 @@ impl Resolver<'_> {
         }
         Ok(false)
     }
-
-    /// Whether holding `subject_relation` as a userset on an object positively
-    /// implies `target_relation` on the same object without inspecting tuples.
     fn userset_implies(
         &self,
         type_name: &str,
@@ -674,11 +616,6 @@ impl Resolver<'_> {
             Rewrite::Computed { relation } => {
                 self.userset_implies(type_name, subject_relation, relation, visiting)
             }
-            // The relation itself is always satisfied by its own userset; any
-            // other relation name is not a direct match. A userset subject
-            // does not inherit through a parent link either, and `Difference`
-            // must evaluate stored/contextual tuples so exclusions are
-            // respected.
             Rewrite::This | Rewrite::TupleToUserset { .. } | Rewrite::Difference { .. } => false,
             Rewrite::Union { children } => children.iter().any(|child| {
                 self.userset_rewrite_implies(type_name, subject_relation, child, visiting)
@@ -765,7 +702,6 @@ impl Resolver<'_> {
                 .filter(|tuple| tuple.object.type_name == object_type)
                 .map(|tuple| tuple.object.id.clone()),
         );
-        // A userset subject satisfies its own relation on its own object.
         if subject.type_name() == object_type && subject.relation.is_some() {
             candidates.push(subject.id().to_string());
         }
@@ -831,8 +767,6 @@ impl Resolver<'_> {
 
         for filter in &filters {
             if let Some(subject_relation) = &filter.relation {
-                // A userset form the relation can never grant lists nothing,
-                // however deep the tuple graph is.
                 if !reachable.is_some_and(|set| {
                     set.contains(&(filter.type_name.clone(), subject_relation.clone()))
                 }) {
@@ -900,10 +834,6 @@ impl Resolver<'_> {
         }
         Ok(accessible)
     }
-
-    // ------------------------------------------------------------------
-    // Concrete subject-set evaluation (`list_subjects`)
-    // ------------------------------------------------------------------
 
     #[allow(clippy::too_many_arguments)]
     fn eval_subject_set_relation(
@@ -1145,8 +1075,6 @@ impl Resolver<'_> {
             }
         }
     }
-
-    /// Every known object id of a type, from both subject and object positions.
     fn ids_of_type(&self, type_name: &str) -> Vec<String> {
         let mut ids = BTreeSet::new();
         for id in self.engine.store.object_ids(type_name) {
@@ -1288,10 +1216,6 @@ impl Resolver<'_> {
         }
     }
 
-    // ------------------------------------------------------------------
-    // Trace / explain
-    // ------------------------------------------------------------------
-
     pub(super) fn trace_root(
         &self,
         subject: &Subject,
@@ -1408,7 +1332,6 @@ impl Resolver<'_> {
                 self.trace_direct_into(
                     &mut node, subject, object, relation, depth, active, frames, budget,
                 );
-                // Keep authoritative result (e.g. userset self-identity).
                 node.result = result;
             }
             Rewrite::Computed { relation: computed } => {
@@ -1713,9 +1636,6 @@ fn active_contains(
             && entry.relation == relation
     })
 }
-
-/// Canonical `list_subjects` ordering: wildcards first, then canonical string
-/// ascending.
 fn cmp_subject_order(left: &Subject, right: &Subject) -> Ordering {
     right
         .is_wildcard()

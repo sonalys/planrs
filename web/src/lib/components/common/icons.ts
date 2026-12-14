@@ -1,11 +1,3 @@
-/**
- * Single source of truth for the application's line icons.
- *
- * `Icon.svelte` renders these definitions, and places that need raw SVG (for
- * example TipTap tooltips) can call `iconMarkup` so they reuse the exact same
- * artwork instead of embedding their own copy.
- */
-
 import { canvasIcons } from '@/lib/components/common/icons/canvas'
 import { editorIcons } from '@/lib/components/common/icons/editor'
 import { mapIcons } from '@/lib/components/common/icons/map'
@@ -63,7 +55,6 @@ function shapeMarkup(shape: IconShape): string {
   return `<${shape.type} ${attributes} />`
 }
 
-/** Renders an icon definition as a standalone SVG string. */
 export function iconMarkup(
   name: IconName,
   options: { size?: number; className?: string } = {},

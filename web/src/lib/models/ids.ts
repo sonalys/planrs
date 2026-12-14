@@ -8,49 +8,35 @@ declare const rowIdBrand: unique symbol
 declare const canvasObjectIdBrand: unique symbol
 declare const mapObjectIdBrand: unique symbol
 
-/** A canonical hyphenated UUID string. */
 export type Uuid = string & { readonly [uuidBrand]: true }
 
-/** Stable identifier of a workspace user. */
 export type UserId = Uuid & { readonly [userIdBrand]: true }
 
-/** Stable identifier of a document (page or blob). */
 export type DocumentId = Uuid & { readonly [documentIdBrand]: true }
 
-/** Client-generated identifier of a page section. */
 export type SectionId = Uuid & { readonly [sectionIdBrand]: true }
 
-/** Client-generated identifier of a table column. */
 export type ColumnId = Uuid & { readonly [columnIdBrand]: true }
 
-/** Client-generated identifier of a table row block (DR-0060 stage 3). */
 export type RowId = Uuid & { readonly [rowIdBrand]: true }
 
-/** Client-generated identifier of a canvas object block (DR-0060 stage 4). */
 export type CanvasObjectId = Uuid & { readonly [canvasObjectIdBrand]: true }
 
-/** Client-generated identifier of a map object block (DR-0104). */
 export type MapObjectId = Uuid & { readonly [mapObjectIdBrand]: true }
 
-/** A folder path of UUID segments such as `<root-uuid>/<folder-uuid>`. */
 export type FolderKey = string & { readonly [folderKeyBrand]: true }
 
-/** Fixed workspace root folder key. App-created folder paths start with this UUID. */
 export const WORKSPACE_FOLDER_KEY =
   '0190a000-0000-7000-8000-000000000001' as FolderKey
 
-/** A table row key: the UUID of a plain `row` block in the page document. */
 export type TableRowKey = RowId
 
-/** A workspace group grant applies to every user who belongs to that group. */
 export type GroupSubject = `group:${string}`
 
-/** Synthetic policy subject marking disabled parent-folder inheritance (DR-0103). */
 export type InheritSubject = 'inherit'
 
 export const INHERIT_SUBJECT: InheritSubject = 'inherit'
 
-/** Access relation subjects are user ids, workspace groups, public, or inheritance policy. */
 export type SubjectId = UserId | GroupSubject | '*' | InheritSubject
 
 const UUID_PATTERN =
@@ -60,7 +46,6 @@ function isUuid(value: unknown): value is Uuid {
   return typeof value === 'string' && UUID_PATTERN.test(value)
 }
 
-/** A folder key is one or more UUID segments separated by `/`. */
 export function isUuidFolderPath(value: string): boolean {
   const trimmed = value.trim().replace(/^\/+|\/+$/g, '')
   return trimmed !== '' && trimmed.split('/').every(isUuid)
@@ -149,10 +134,6 @@ export function tryFolderKey(value: unknown): FolderKey | null {
   return isFolderKey(normalized) ? normalized : null
 }
 
-/**
- * Generate a time-ordered UUIDv7 using the current millisecond timestamp and
- * cryptographically random bits for the remaining fields.
- */
 export function uuidv7(): Uuid {
   const bytes = new Uint8Array(16)
   crypto.getRandomValues(bytes)
@@ -219,12 +200,6 @@ export function subjectId(value: string): SubjectId {
   return userId(value)
 }
 
-/**
- * Relation object ids are document UUIDs, folder UUID paths, or system
- * resources such as `workspace`. Folder permission checks still validate the
- * key themselves, so legacy and system ids can pass through without granting
- * access.
- */
 export function accessObjectId(value: string): DocumentId | FolderKey {
   return tryDocumentId(value) ?? tryFolderKey(value) ?? (value as FolderKey)
 }

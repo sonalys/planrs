@@ -1,13 +1,3 @@
-//! Supervises each installation's single persistent WebAssembly background
-//! activity (`DR-0093`, `FR-PLUGIN-094`–`097`, `NFR-PLUGIN-003`).
-//!
-//! At most one instance of an installation's background activity runs locally
-//! and cluster-wide across servers sharing one database via a leased
-//! `plugin_background_state` row. Crashes back off exponentially up to a
-//! 5-failure circuit breaker; configuration changes, toggles, upgrades, and
-//! explicit admin restarts raise the installation's revision and converge
-//! cleanly.
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -25,40 +15,22 @@ use crate::ports::{
     error::RepositoryError,
     plugins::{BackgroundStatus, Installation, NewLogLine, PluginRepository, StorageChange},
 };
-
-/// Default cluster lease duration for an active background instance (`DR-0093`).
 pub const DEFAULT_LEASE_TTL: Duration = Duration::from_secs(30);
-/// Default heartbeat interval renewing the cluster lease.
 pub const DEFAULT_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
-/// Default periodic reconciliation interval catching changes made by other servers.
 pub const DEFAULT_RECONCILE_INTERVAL: Duration = Duration::from_secs(5);
-/// Default initial retry backoff after a failure (`FR-PLUGIN-096`).
 pub const DEFAULT_INITIAL_BACKOFF: Duration = Duration::from_secs(1);
-/// Default maximum retry backoff (`FR-PLUGIN-096`).
 pub const DEFAULT_MAX_BACKOFF: Duration = Duration::from_secs(60);
-/// Healthy runtime threshold after which consecutive failure counts reset.
 pub const DEFAULT_HEALTHY_RESET_AFTER: Duration = Duration::from_secs(60);
-/// Consecutive rapid failures before tripping the circuit breaker (`FR-PLUGIN-096`).
 pub const DEFAULT_MAX_CONSECUTIVE_FAILURES: u32 = 5;
-/// How long shutdown waits for a single background activity to stop cooperatively
-/// before aborting its task.
 pub const DEFAULT_SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
-
-/// Receives typed trigger events emitted by running plugin background activities
-/// and supplies deduplicated active subscriptions to them
-/// (`FR-PLUGIN-099`, `FR-AUTO-277`, `FR-AUTO-280`, `DR-0095`).
 #[async_trait::async_trait]
 pub trait TriggerDispatcher: Send + Sync {
     async fn dispatch(&self, installation_id: Uuid, event: EmittedTrigger);
-    /// Returns deduplicated active trigger subscriptions for `installation_id`.
     async fn subscriptions(&self, installation_id: Uuid) -> Vec<TriggerSubscription> {
         let _ = installation_id;
         Vec::new()
     }
 }
-
-/// Tuning parameters for [`PluginBackgroundSupervisor`]; production uses
-/// [`SupervisorConfig::default`], while tests can shorten intervals.
 #[derive(Debug, Clone, Copy)]
 pub struct SupervisorConfig {
     pub lease_ttl: Duration,
@@ -87,17 +59,12 @@ impl Default for SupervisorConfig {
         }
     }
 }
-
-/// Handle to a running [`PluginBackgroundSupervisor`].
 pub struct PluginBackgroundHandle {
     stop: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl PluginBackgroundHandle {
-    /// Signals all supervised background activities to stop, waits for clean
-    /// exits and database lease releases, and joins the supervisor loop
-    /// (`NFR-PLUGIN-003`).
     pub async fn stop(self) {
         let _ = self.stop.send(true);
         if let Err(error) = self.task.await {
@@ -142,13 +109,9 @@ struct RetryState {
     tripped: bool,
     completed: bool,
 }
-
-/// Supervises all enabled background plugin installations on a server.
 pub struct PluginBackgroundSupervisor;
 
 impl PluginBackgroundSupervisor {
-    /// Spawns the supervisor loop and returns a handle to stop it cleanly on
-    /// server shutdown.
     pub fn spawn(
         plugins: Arc<Plugins>,
         dispatcher: Arc<dyn TriggerDispatcher>,
@@ -242,8 +205,6 @@ async fn run_supervisor(
             }
         }
     }
-
-    // Graceful shutdown: stop all active tasks concurrently and release leases.
     futures_util::future::join_all(active.drain().map(|(id, task)| {
         let repository = plugins.repository().clone();
         async move {
@@ -390,8 +351,6 @@ async fn reconcile(
         .into_iter()
         .map(|installation| (installation.id, installation))
         .collect();
-
-    // 1. Stop tasks whose installation was removed, disabled, revoked, or changed revision.
     let to_stop: Vec<(Uuid, Option<BackgroundStatus>)> = active
         .iter()
         .filter_map(|(&id, task)| match by_id.get(&id) {
@@ -425,17 +384,11 @@ async fn reconcile(
             .await;
         }
     }
-
-    // 2. Drop stale retry/circuit-breaker states when an installation was removed
-    //    or updated to a new revision (FR-PLUGIN-096).
     retries.retain(|id, state| {
         by_id
             .get(id)
             .is_some_and(|installation| installation.revision == state.revision)
     });
-
-    // 3. Read current DB background states once to respect persisted circuit-breakers
-    //    and avoid redundant claim attempts while another replica holds a live lease.
     let db_states: HashMap<Uuid, _> = match repository.list_background_states().await {
         Ok(states) => states
             .into_iter()
@@ -473,11 +426,9 @@ async fn reconcile(
             }
         }
         if let Some(record) = db_states.get(&installation.id) {
-            // Persisted circuit-breaker survives server restarts until admin intervenes.
             if record.status == BackgroundStatus::Failed && record.owner_id.is_none() {
                 continue;
             }
-            // Another server holds a live lease; skip load/claim until it expires.
             if record.owner_id.is_some_and(|holder| holder != owner_id)
                 && record.lease_until.is_some_and(|until| until > now_utc)
             {
@@ -589,8 +540,6 @@ async fn run_background_task(ctx: BackgroundTaskContext) {
 
     let (runner_stop_tx, runner_stop_rx) = watch::channel(*ctx.stop_rx.borrow());
     let lost_lease = Arc::new(std::sync::atomic::AtomicBool::new(false));
-
-    // Forward external supervisor stop signals into the runner's stop watch.
     let mut external_stop = ctx.stop_rx.clone();
     let forward_tx = runner_stop_tx.clone();
     let forward_stop = tokio::spawn(async move {
@@ -606,8 +555,6 @@ async fn run_background_task(ctx: BackgroundTaskContext) {
         }
         let _ = forward_tx.send(true);
     });
-
-    // Periodically renew the cluster lease and reset failure counts after sustained health.
     let hb_repo = repository.clone();
     let hb_stop_tx = runner_stop_tx.clone();
     let hb_lost = Arc::clone(&lost_lease);
@@ -619,7 +566,6 @@ async fn run_background_task(ctx: BackgroundTaskContext) {
     let heartbeat = tokio::spawn(async move {
         let mut interval = tokio::time::interval(hb_config.heartbeat_interval);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // Consume the immediate first tick; lease was just claimed.
         interval.tick().await;
         let mut marked_healthy = false;
         loop {

@@ -1,5 +1,3 @@
-//! Atomic batch document creation and cloning orchestration (DR-0022).
-
 use super::placement::{
     PendingParent, PlacementCache, refuse_blob_source, stored_creation_properties,
     validate_document_placement_among, validate_requested_document_id,
@@ -22,11 +20,8 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 pub(crate) const MAX_DOCUMENT_BATCH_OPERATIONS: usize = 500;
-
-/// One operation of `applyDocumentBatch`, with its arguments parsed.
 pub(crate) struct DocumentBatchOperation {
     pub(crate) id: DocumentId,
-    /// `Some` clones that document; `None` creates an empty one.
     pub(crate) source_id: Option<DocumentId>,
     pub(crate) properties: Value,
     pub(crate) update: Option<Vec<u8>>,
@@ -40,10 +35,6 @@ pub(crate) fn validate_document_batch_size(operations: usize) -> Result<(), Serv
     }
     Ok(())
 }
-
-/// A batch whose first document exists was applied before, because batches
-/// are stored whole. Answer the replay with the stored documents, provided
-/// the caller is who a first application would have made them for.
 async fn replayed_document_batch(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -108,14 +99,6 @@ async fn replayed_document_batch(
     }
     Ok(documents)
 }
-
-/// Create and clone several documents as one unit (DR-0022): every document,
-/// its content, and its access relations are stored, or none are. Operations
-/// apply in order, and a later one may name an earlier one as its parent or
-/// clone source. Each operation has the effect of `createDocument` or
-/// `cloneDocument`, optionally followed by one content update from the caller,
-/// with one addition: a clone may be placed under an earlier clone the caller
-/// cannot write, so a read-only page can be copied with its parts.
 #[tracing::instrument(
     name = "workspace.apply_document_batch",
     skip_all,
@@ -126,7 +109,6 @@ pub(crate) async fn apply_document_batch_service(
     principal: &AccessPrincipal,
     operations: Vec<DocumentBatchOperation>,
 ) -> Result<Vec<DocumentSummary>, ServiceError> {
-    // Every document records an owner, so creation requires a real user.
     let Some(actor_id) = principal.subject_id.user_id() else {
         return Err(ServiceError::Forbidden);
     };
@@ -153,10 +135,6 @@ pub(crate) async fn apply_document_batch_service(
     {
         return replayed_document_batch(state, principal, &operations).await;
     }
-
-    // Prefetch the principal's effective relations, all referenced external
-    // documents with their ancestor chains, and all external clone sources'
-    // direct relations in parallel fixed queries instead of per operation.
     let mut seen_earlier = HashSet::with_capacity(operations.len());
     let mut external_ids = Vec::new();
     let mut seen_external = HashSet::new();
@@ -197,8 +175,6 @@ pub(crate) async fn apply_document_batch_service(
         }
         seen_earlier.insert(operation.id);
     }
-    // `MAX_ANCESTORS + 1` covers both a clone source's own ancestor chain and
-    // its inherited parent's full `MAX_ANCESTORS` chain in one recursive query.
     let (mut effective, summaries, direct_rows) = tokio::try_join!(
         effective_relations(state, principal),
         async {
@@ -242,20 +218,11 @@ pub(crate) async fn apply_document_batch_service(
         }
     }
     let cache = PlacementCache::new(principal, effective, summaries);
-
-    // Authorize the whole batch before anything is written. For each earlier
-    // operation, keep what it is as a parent and which direct relations it
-    // will carry, so later operations can use it as a parent or as a clone
-    // source.
     let mut pending = HashMap::new();
     let mut relations: HashMap<DocumentId, Vec<(SubjectId, String)>> = HashMap::new();
-    // What each earlier operation stores as its properties, so a clone of it
-    // is placed by what it will hold.
     let mut stored_properties: HashMap<DocumentId, Value> = HashMap::new();
     let mut entries = Vec::with_capacity(operations.len());
     for operation in operations {
-        // A clone mirrors its source's direct grants, so it is writable
-        // exactly when the source is.
         let source = match operation.source_id {
             None => None,
             Some(source_id) => Some(
@@ -264,8 +231,6 @@ pub(crate) async fn apply_document_batch_service(
                     relations.get(&source_id),
                     stored_properties.get(&source_id),
                 ) {
-                    // A pending blob made earlier in the batch is copied no
-                    // more than a stored one (FR-BLOB-021).
                     refuse_blob_source(properties)?;
                     (*parent, direct.clone(), properties.clone())
                 } else {
@@ -294,8 +259,6 @@ pub(crate) async fn apply_document_batch_service(
                 },
             ),
         };
-        // A copy is stored with its source's properties under the requested
-        // ones, so that is what is placed (FR-DOC-013).
         let properties = match &source {
             None => operation.properties.clone(),
             Some((_, _, source_properties)) => {
@@ -313,9 +276,6 @@ pub(crate) async fn apply_document_batch_service(
         .await?;
         let is_blob =
             properties.get("content_type").and_then(Value::as_str) == Some(BLOB_CONTENT_TYPE);
-        // A blob document's properties are the server's: a content update
-        // would replace them with whatever its CRDT says, `state` and `path`
-        // included (FR-BLOB-019, FR-BLOB-020).
         if is_blob && operation.update.is_some() {
             return Err(ServiceError::BadRequest(
                 "A blob document has no content to update".to_string(),
@@ -323,8 +283,6 @@ pub(crate) async fn apply_document_batch_service(
         }
         let (parent, direct) = match source {
             None => {
-                // The caller owns what they create. Administrators write a
-                // workspace index through their level alone (FR-ACCESS-005).
                 let direct = vec![(principal.subject_id.clone(), "owner".to_string())];
                 let parent = if is_blob {
                     PendingParent::Blob
@@ -349,11 +307,6 @@ pub(crate) async fn apply_document_batch_service(
             id: operation.id,
             source: operation.source_id,
             properties: entry_properties,
-            // Applied whether or not the caller can write the copy: a copy
-            // refers to the copies of its parts only once its references are
-            // rewritten. Placing the document already took create access,
-            // the update is recorded as the caller's edit, and ownership and
-            // grants still come from the source.
             update: operation.update,
             relations: direct,
             uploaded_blob: None,
@@ -369,16 +322,12 @@ pub(crate) async fn apply_document_batch_service(
             ports::repository::DocumentBatchError::InvalidUpdate { index, message } => {
                 ServiceError::BadRequest(format!("Invalid update for operation {index}: {message}"))
             }
-            // Someone else's document, or a concurrent request that took the
-            // id first: do not say more than "no".
             ports::repository::DocumentBatchError::IdTaken(_) => ServiceError::Forbidden,
             ports::repository::DocumentBatchError::SourceMissing(_) => ServiceError::NotFound,
             ports::repository::DocumentBatchError::Storage(error) => service_backend(error),
         })?;
 
     principal.invalidate_relations();
-    // The batch is committed. A failed notification must not report it as
-    // failed: the caller would retry something that is already stored.
     let mut notified = HashSet::new();
     for (subject_id, _) in entries.iter().flat_map(|entry| &entry.relations) {
         if !subject_id.is_inherit()

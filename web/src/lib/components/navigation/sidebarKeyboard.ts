@@ -25,18 +25,15 @@ function isNarrowSidebar(): boolean {
   return window.matchMedia('(max-width: 860px)').matches
 }
 
-/** The page and folder rows the keyboard can reach, in order. */
 function keyboardRows(sidebar: HTMLElement | null): HTMLElement[] {
   if (!sidebar) return []
   return [
     ...sidebar.querySelectorAll<HTMLElement>(
-      // Rows of a collapsed folder are hidden and inert.
       '.page-list .sidebar-row-collapse:not(.hidden):not([inert]) .page-list-item',
     ),
   ]
 }
 
-/** The current page's row, else the selected folder's, else the first. */
 function currentSidebarRow(sidebar: HTMLElement | null): HTMLElement | null {
   const rows = keyboardRows(sidebar)
   return (
@@ -47,10 +44,6 @@ function currentSidebarRow(sidebar: HTMLElement | null): HTMLElement | null {
   )
 }
 
-/**
- * The narrow-screen drawer slides in from `visibility: hidden`, and a hidden
- * element takes no focus: wait the few frames until it shows.
- */
 async function waitForRowVisible(
   row: HTMLElement,
   maxFrames = 30,
@@ -64,7 +57,6 @@ async function waitForRowVisible(
   }
 }
 
-/** Fallback when the captured focus target is gone: page text, else title. */
 function focusSidebarFallback(): void {
   const fallback =
     document.querySelector<HTMLElement>('.main [data-flow-editor]') ??
@@ -72,10 +64,6 @@ function focusSidebarFallback(): void {
   fallback?.focus({ preventScroll: true })
 }
 
-/**
- * FR-SIDEBAR-013: menus, dialogs, and the selection toolbar render outside the
- * sidebar but act on its selection, so moving focus there keeps the selection.
- */
 function isSidebarOverlayTarget(next: EventTarget | null): boolean {
   return (
     next instanceof Element &&
@@ -88,16 +76,9 @@ function isSidebarOverlayTarget(next: EventTarget | null): boolean {
   )
 }
 
-/**
- * FR-SIDEBAR-076, FR-SIDEBAR-010, FR-SIDEBAR-012, FR-SIDEBAR-013:
- * manages Ctrl+[ entry/return, Escape clearing/return, and focusout selection
- * cleanup for the sidebar.
- */
 export function createSidebarFocusController(
   options: SidebarFocusOptions,
 ): SidebarFocusController {
-  // FR-SIDEBAR-076: where focus and the caret were before Ctrl+[ moved
-  // focus into the sidebar, to go back to.
   let returnFocus: FocusReturn | null = null
 
   async function enterSidebar(): Promise<void> {
@@ -111,7 +92,6 @@ export function createSidebarFocusController(
     row.focus()
   }
 
-  /** Focus where the member was, or else the page text or title. */
   function leaveSidebar(): void {
     const saved = returnFocus
     returnFocus = null
@@ -123,7 +103,6 @@ export function createSidebarFocusController(
   function handleWindowKeydown(event: KeyboardEvent): void {
     const sidebar = options.getSidebar()
     if (!isCtrlBracket(event, '[') || !sidebar) return
-    // Signed out, the shell hides the sidebar.
     if (getComputedStyle(sidebar).display === 'none') return
     event.preventDefault()
     const active = document.activeElement
@@ -134,8 +113,6 @@ export function createSidebarFocusController(
   function handleSidebarKeydown(event: KeyboardEvent): void {
     if (event.key !== 'Escape' || event.defaultPrevented) return
     event.preventDefault()
-    // FR-SIDEBAR-010 first: Escape clears a multi-selection. With none, it
-    // goes back to where Ctrl+[ came from (FR-SIDEBAR-076).
     const selecting = options.hasSelection()
     options.clearSelection()
     if (!selecting && returnFocus) leaveSidebar()
@@ -152,7 +129,6 @@ export function createSidebarFocusController(
       return
     }
     if (isSidebarOverlayTarget(next)) return
-    // Leaving by hand ends the way back.
     if (next !== null) returnFocus = null
     options.clearSelection()
   }
@@ -164,7 +140,6 @@ export function createSidebarFocusController(
   }
 }
 
-/** FR-SIDEBAR-077: ArrowUp, ArrowDown, Home, and End move between shown rows. */
 export function handleSidebarRowsKeydown(
   event: KeyboardEvent,
   sidebar: HTMLElement | null,
@@ -179,7 +154,6 @@ export function handleSidebarRowsKeydown(
   return true
 }
 
-/** FR-SIDEBAR-078: ArrowRight opens a closed folder, ArrowLeft closes an open one. */
 export function handleFolderArrowKey(
   event: KeyboardEvent,
   folder: ResolvedFolder,

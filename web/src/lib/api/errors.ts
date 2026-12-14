@@ -1,15 +1,8 @@
 export class ApiError extends Error {
   readonly status: number
-  /**
-   * The GraphQL error's `extensions.code` (`INTERNAL`, `BAD_REQUEST`,
-   * `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`, `UNPROCESSABLE_ENTITY`,
-   * `PLUGINS_OFF`), when the server named one.
-   */
+
   readonly code: string | undefined
-  /**
-   * Field-level validation problems from `extensions.problems` (e.g. plugin or
-   * theme manifest validation over GraphQL, FR-PLUGIN-015, FR-THEME-023).
-   */
+
   readonly problems:
     | ReadonlyArray<{ field: string; message: string }>
     | undefined
@@ -28,7 +21,6 @@ export class ApiError extends Error {
   }
 }
 
-/** The request got no answer: no connection, or the server is unreachable. */
 export class NetworkError extends Error {
   constructor(cause: unknown) {
     super('No connection to the server', { cause })
@@ -36,7 +28,6 @@ export class NetworkError extends Error {
   }
 }
 
-/** The server accepted the request but answered with something unexpected. */
 export class UnexpectedResponseError extends Error {
   constructor(message: string) {
     super(message)
@@ -44,11 +35,6 @@ export class UnexpectedResponseError extends Error {
   }
 }
 
-/**
- * Formats a non-2xx HTTP response body into a human-readable error message
- * (`FR-PLUGIN-105`), suppressing raw HTML error pages from reverse proxies
- * (such as HTTP 502/503/504 gateway pages).
- */
 export function httpErrorMessage(response: Response, text: string): string {
   const trimmed = text.trim()
   const contentType = response.headers?.get('content-type')?.toLowerCase() ?? ''
@@ -75,10 +61,6 @@ export function httpErrorMessage(response: Response, text: string): string {
   return trimmed || response.statusText || `HTTP ${response.status}`
 }
 
-/**
- * Maps a GraphQL `extensions.code` returned over HTTP 200 to its HTTP-equivalent
- * status code while preserving non-2xx HTTP transport statuses (e.g. 401, 502).
- */
 export function graphqlErrorStatus(
   code: string | undefined,
   message: string,

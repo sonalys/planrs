@@ -1,11 +1,6 @@
 import { CANVAS_INKS, type CanvasInk } from '@/lib/models/canvas/canvas'
 import type { DocumentId, MapObjectId } from '@/lib/models/ids'
 
-/**
- * Pure domain types, constants, icon catalog, and ink palette for canvas-style
- * Map blocks (`map` + `map_object` child blocks, DR-0104).
- */
-
 export const MAP_OBJECT_BLOCK_TYPE = 'map_object' as const
 
 export interface MapCoordinates {
@@ -63,7 +58,6 @@ export interface MapPropertyLink {
   property: string
 }
 
-/** Curated built-in vector pin icons (mapped to `pin-*` definitions in `icons/map.ts`). */
 export const MAP_PIN_ICONS = [
   { id: 'pin', label: 'Pin', icon: 'pin-dot' },
   { id: 'star', label: 'Star', icon: 'pin-star' },
@@ -96,7 +90,6 @@ export function builtinMapPinIconName(
   return BUILTIN_PIN_ICON_MAP.get(icon) ?? null
 }
 
-/** Named inks shared with Canvas (DR-0044), plus hex `#rrggbb` when linked. */
 export const MAP_COLORS = CANVAS_INKS
 export type MapInk = CanvasInk
 export type MapColor = CanvasInk | `#${string}`
@@ -107,10 +100,6 @@ export function isCanvasInk(value: unknown): value is CanvasInk {
   return typeof value === 'string' && CANVAS_INK_NAMES.has(value)
 }
 
-/**
- * Light-scheme hex equivalents of `CANVAS_INKS` used when writing a named ink
- * back into a linked page `color` property (`#rrggbb`, FR-MAP-031).
- */
 export const MAP_INK_HEX: Record<CanvasInk, `#${string}`> = {
   ink: '#1e1e1e',
   grey: '#495057',
@@ -192,7 +181,6 @@ export interface MapLinkInit {
   arrow?: MapLinkArrow
 }
 
-/** Style remembered on the device for new pins and links (never stored in page). */
 export interface MapStyle {
   pinIcon: string
   pinColor: CanvasInk
@@ -237,11 +225,6 @@ export const EMPTY_MAP_VIEW = {
   zoom: 2,
 } as const
 
-/**
- * Monotonic display scale factors matching `CanvasBlock`'s `10%`–`400%` zoom
- * percentage UX (`FR-MAP-021`) for integer map zoom levels `1..19`, with
- * `DEFAULT_MAP_ZOOM` (`13`) anchored at `1.0` (`100%`).
- */
 export const MAP_ZOOM_SCALES: readonly number[] = [
   0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.25, 1.5,
   2, 2.5, 3, 4,

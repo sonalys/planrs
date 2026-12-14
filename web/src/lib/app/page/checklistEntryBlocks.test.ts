@@ -22,18 +22,6 @@ import {
 } from '@/lib/models/ids'
 import type { CoreBlock } from '@/lib/models/types'
 
-/*
- * Requirements (DR-0060 stage 2): a checklist's entries are blocks of the
- * page inside the checklist block. Adding, ticking, relabelling, indenting,
- * and reordering entries on two devices at once merge (FR-CHECK-067); an
- * entry one person removed while another changed it stays removed
- * (FR-CHECK-068); every change of an entry is one step of the page's undo
- * (FR-CHECK-069); a new checklist keeps its entries in the page, with no
- * document of their own (FR-CHECK-070). The app's own writers run on the
- * page's WASM copy; only the server is left out.
- */
-
-// No document is made for an entry: these would say so.
 const made = vi.hoisted(() => ({ local: 0, batches: 0 }))
 vi.mock('@/lib/api/replicas', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/replicas')>()),
@@ -43,8 +31,12 @@ vi.mock('@/lib/api/replicas', async (importOriginal) => ({
   },
 }))
 
-const { pageDocumentState, refreshSnapshot, writePageBlocks, writePageBlocksOutcome } =
-  await import('./pageDocument.svelte')
+const {
+  pageDocumentState,
+  refreshSnapshot,
+  writePageBlocks,
+  writePageBlocksOutcome,
+} = await import('./pageDocument.svelte')
 const { routingState } = await import('@/lib/app/core/routing.svelte')
 const { accessState } = await import('@/lib/app/core/access.svelte')
 const {
@@ -56,17 +48,21 @@ const {
 const { checklistEntriesState, handleChecklistDraftEnter } = await import(
   './checklistEntries.svelte'
 )
-const { removeChecklistItem, toggleChecklist } =
-  await import('./checklistItems.svelte')
+const { removeChecklistItem, toggleChecklist } = await import(
+  './checklistItems.svelte'
+)
 const { handleChecklistReorderKeydown, indentChecklistItem } = await import(
   './checklistReorder.svelte'
 )
 const { stepPageHistory } = await import('./pageHistory')
 const { workspace } = await import('@/lib/app/core/connection.svelte')
-const { newChecklistBlock, pasteChecklistEntries } = await import('./checklistPaste')
-const { noticesState, clearNotices } = await import('@/lib/app/core/notices.svelte')
+const { newChecklistBlock, pasteChecklistEntries } = await import(
+  './checklistPaste'
+)
+const { noticesState, clearNotices } = await import(
+  '@/lib/app/core/notices.svelte'
+)
 
-/** One device's copy of the page, and the updates it sent. */
 interface Copy {
   document: WasmCrdtDocument
   sent: Uint8Array[]
@@ -87,7 +83,6 @@ function copyOf(document: WasmCrdtDocument): Copy {
   }
 }
 
-/** Show `copy` as the open page, as the device that holds it does. */
 function open(copy: Copy): void {
   routingState.selectedId = page
   pageDocumentState.crdt = copy.document
@@ -95,11 +90,13 @@ function open(copy: Copy): void {
   refreshSnapshot()
 }
 
-/** A page holding one checklist block with the entries `labels`. */
 function checklistPage(labels: string[]): Copy {
   const document = new WasmCrdtDocument()
   document.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
-  document.insertPageBlock(0, JSON.stringify({ id: checklist, type: 'checklist' }))
+  document.insertPageBlock(
+    0,
+    JSON.stringify({ id: checklist, type: 'checklist' }),
+  )
   document.addBlocks(
     JSON.stringify(
       labels.map((label, at) => ({
@@ -113,14 +110,12 @@ function checklistPage(labels: string[]): Copy {
   return copy
 }
 
-/** A second device's copy of what `copy` holds now. */
 function secondCopy(copy: Copy): Copy {
   const document = new WasmCrdtDocument()
   document.loadSnapshot(copy.document.encodeState())
   return copyOf(document)
 }
 
-/** Hand what each copy sent to the other one, as the server would. */
 function exchange(first: Copy, second: Copy): void {
   const fromFirst = first.sent.splice(0)
   const fromSecond = second.sent.splice(0)
@@ -137,7 +132,9 @@ function labels(copy: Copy): unknown[] {
 }
 
 function row(id: string): ChecklistItemState {
-  const item = blockChecklistItems(checklist).find((entry) => entry.targetId === id)
+  const item = blockChecklistItems(checklist).find(
+    (entry) => entry.targetId === id,
+  )
   if (!item) throw new Error(`no row for ${id}`)
   return item
 }
@@ -161,7 +158,6 @@ beforeEach(() => {
 })
 
 describe('a checklist whose entries are blocks of the page', () => {
-  // FR-CHECK-070, FR-CHECK-056
   it('shows the entries the page holds, and adds typed ones inside the block at once', async () => {
     const copy = checklistPage(['<p>One</p>'])
     const rows = () => blockChecklistItems(checklist)
@@ -184,15 +180,12 @@ describe('a checklist whose entries are blocks of the page', () => {
     expect(labels(copy)).toEqual(['<p>One</p>', 'Two', 'Three'])
     expect(entries(copy).map((entry) => entry.indent ?? 0)).toEqual([0, 1, 1])
     expect(rows().every((item) => item.loaded)).toBe(true)
-    // One update of the page each, and no document of their own.
     expect(copy.sent).toHaveLength(2)
     expect(made.local).toBe(0)
     expect(checklistEntriesState.checklistDraft?.afterTargetId).toBe(
       rows()[2]?.targetId,
     )
   })
-
-  // FR-CHECK-070
   it('makes a new checklist as a block alone, without a list document', () => {
     checklistPage([])
     const batch = vi
@@ -206,9 +199,6 @@ describe('a checklist whose entries are blocks of the page', () => {
     expect(made.batches).toBe(0)
     batch.mockRestore()
   })
-
-  // FR-CHECK-058: a tick is shown at once and stored as the entry's field;
-  // its label, written through the core, lies in `text:labels`.
   it('ticks an entry as its field and relabels it in its label', async () => {
     const copy = checklistPage(['One'])
     await toggleChecklist(row('e1'), checklist)
@@ -226,7 +216,6 @@ describe('a checklist whose entries are blocks of the page', () => {
 })
 
 describe('a checklist of a list document stored before', () => {
-  // FR-CHECK-090, FR-CHECK-089
   it('shows the entry blocks inside it, none at first, adds one inside it, and makes no document', async () => {
     const document = new WasmCrdtDocument()
     document.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
@@ -264,18 +253,10 @@ describe('a checklist of a list document stored before', () => {
 })
 
 describe('a canvas checklist object', () => {
-  /**
-   * FR-CANVAS-182, FR-CANVAS-234: a page holding a canvas whose checklist
-   * object is a `checklist` block inside the canvas block carrying its canvas
-   * fields in `map:fields` (zero object documents).
-   */
   function canvasPage(object: CanvasObjectId, canvas: string): Copy {
     const document = new WasmCrdtDocument()
     document.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
-    document.insertPageBlock(
-      0,
-      JSON.stringify({ id: canvas, type: 'canvas' }),
-    )
+    document.insertPageBlock(0, JSON.stringify({ id: canvas, type: 'canvas' }))
     document.addBlocks(
       JSON.stringify([
         {
@@ -306,22 +287,17 @@ describe('a canvas checklist object', () => {
     }
     handleChecklistDraftEnter(object, label)
   }
-
-  // FR-CANVAS-182, FR-CANVAS-205, FR-CANVAS-234, FR-CHECK-089, FR-CHECK-090
   it('keeps its entries in its checklist block inside the canvas, and two concurrent first entries merge', async () => {
     const object = newCanvasObjectId()
     const canvas = newSectionId()
     const first = canvasPage(object, canvas)
     const second = secondCopy(first)
-    // A legacy list ref inside `block` is not read: no entries yet.
     expect(blockChecklistItems(object)).toEqual([])
 
     addFirst(object, '<p>Mine</p>')
     await vi.waitFor(() =>
       expect(readBlocksInside(first.document, object)).toHaveLength(1),
     )
-    // Entry written in one update inside the checklist block inside the canvas,
-    // with zero page blocks or documents created.
     expect(first.sent).toHaveLength(1)
     expect(readBlock(first.document, object)).toMatchObject({
       type: 'checklist',
@@ -334,8 +310,6 @@ describe('a canvas checklist object', () => {
     expect(blockChecklistItems(object).map((item) => item.label)).toEqual([
       'Mine',
     ])
-
-    // The other device adds its own first entry before it has this one.
     open(second)
     addFirst(object, '<p>Theirs</p>')
     await vi.waitFor(() =>
@@ -343,9 +317,9 @@ describe('a canvas checklist object', () => {
     )
     exchange(first, second)
     for (const copy of [first, second]) {
-      expect(readBlocksInside(copy.document, canvas).map((block) => block.id)).toEqual([
-        object,
-      ])
+      expect(
+        readBlocksInside(copy.document, canvas).map((block) => block.id),
+      ).toEqual([object])
       expect(
         readBlocksInside(copy.document, object)
           .map((entry) => entry.label)
@@ -356,14 +330,10 @@ describe('a canvas checklist object', () => {
       readBlocksInside(second.document, object),
     )
   })
-
-  // FR-CANVAS-207, FR-CANVAS-234
   it('refuses an entry into a removed canvas or removed canvas checklist without recreating a zombie block', async () => {
     const object = newCanvasObjectId()
     const canvas = newSectionId()
     const first = canvasPage(object, canvas)
-    // Another person removed the canvas: the device's copy no longer holds
-    // it, while the screen still shows it.
     first.document.removeBlockTrees(JSON.stringify([canvas]))
 
     addFirst(object, '<p>Late</p>')
@@ -373,9 +343,6 @@ describe('a canvas checklist object', () => {
     )
     expect(first.sent).toHaveLength(0)
     expect(readBlock(first.document, object)).toBeNull()
-
-    // Removing just the checklist object while the canvas stays also refuses
-    // cleanly without recreating a bare `checklist` container block.
     clearNotices()
     const secondObject = newCanvasObjectId()
     const secondCanvas = newSectionId()
@@ -393,31 +360,35 @@ describe('a canvas checklist object', () => {
 })
 
 describe('entries changed on two devices at once', () => {
-  // FR-CHECK-067
   it('keeps an entry added, ticked, relabelled, indented, and moved on either device', async () => {
     const first = checklistPage(['<p>A</p>', '<p>B</p>', '<p>C</p>'])
     const second = secondCopy(first)
-
-    // This device ticks A, indents B under A, and pastes D after C.
     await toggleChecklist(row('e1'), checklist)
     await indentChecklistItem(row('e2'), 1, checklist)
     pasteChecklistEntries(row('e3'), [{ html: '', text: 'D' }], checklist)
     const pasted = entries(first).at(-1)
-
-    // The other relabels A, moves C to the top, and adds E first.
     open(second)
     setChecklistEntryFields('e1', { label: 'Alpha' })
     handleChecklistReorderKeydown(altArrow('ArrowUp'), row('e3').key, checklist)
     handleChecklistReorderKeydown(altArrow('ArrowUp'), row('e3').key, checklist)
     await vi.waitFor(() =>
-      expect(entries(second).map((entry) => entry.id)).toEqual(['e3', 'e1', 'e2']),
+      expect(entries(second).map((entry) => entry.id)).toEqual([
+        'e3',
+        'e1',
+        'e2',
+      ]),
     )
 
     exchange(first, second)
 
     const merged = entries(first)
     expect(entries(second)).toEqual(merged)
-    expect(merged.map((entry) => entry.id)).toEqual(['e3', 'e1', 'e2', pasted?.id])
+    expect(merged.map((entry) => entry.id)).toEqual([
+      'e3',
+      'e1',
+      'e2',
+      pasted?.id,
+    ])
     expect(merged[1]).toMatchObject({ label: 'Alpha', checked: true })
     expect(merged[2]?.indent).toBe(1)
     expect(pasted).toMatchObject({ label: 'D', checked: false })
@@ -426,8 +397,6 @@ describe('entries changed on two devices at once', () => {
       merged.map((entry) => entry.id),
     )
   })
-
-  // FR-CHECK-067: two devices adding entries at once both succeed.
   it('keeps the entries two devices add at once', async () => {
     const first = checklistPage(['<p>A</p>'])
     const second = secondCopy(first)
@@ -458,8 +427,6 @@ describe('entries changed on two devices at once', () => {
     expect(entries(first)).toEqual(entries(second))
     expect(labels(first).toSorted()).toEqual(['<p>A</p>', 'Mine', 'Theirs'])
   })
-
-  // FR-CHECK-068
   it('keeps an entry removed while the other device ticks, relabels, and moves it', async () => {
     const first = checklistPage(['<p>A</p>', '<p>B</p>', '<p>C</p>'])
     const second = secondCopy(first)
@@ -471,7 +438,11 @@ describe('entries changed on two devices at once', () => {
     setChecklistEntryFields('e2', { label: 'Bee' })
     handleChecklistReorderKeydown(altArrow('ArrowUp'), row('e2').key, checklist)
     await vi.waitFor(() =>
-      expect(entries(second).map((entry) => entry.id)).toEqual(['e2', 'e1', 'e3']),
+      expect(entries(second).map((entry) => entry.id)).toEqual([
+        'e2',
+        'e1',
+        'e3',
+      ]),
     )
 
     exchange(first, second)
@@ -485,16 +456,12 @@ describe('entries changed on two devices at once', () => {
 describe('labels in text:labels (DR-0068 5d-1, 5d-2)', () => {
   const RICH = '<rich-text v="1"><p>Buy <b>milk</b></p></rich-text>'
 
-  /** Writes `RICH` over the label of the shown entry `id`, as an add does. */
   function writeRichLabel(document: WasmCrdtDocument, id: string): void {
     const shown = readBlock(document, id)
     if (!shown) throw new Error(`no entry ${id}`)
     const { parent, ...block } = shown
     document.addBlocks(JSON.stringify([{ block, parent, label: RICH }]))
   }
-
-  // FR-CHECK-080: one step takes the entry and its label, and its undo puts
-  // both back, the label with its formatting.
   it('undoes the removal of an entry with its label as it was', async () => {
     const copy = checklistPage(['A', 'B'])
     writeRichLabel(copy.document, 'e1')
@@ -514,7 +481,6 @@ describe('labels in text:labels (DR-0068 5d-1, 5d-2)', () => {
 })
 
 describe('the page history of entries', () => {
-  // FR-CHECK-069, FR-CHECK-039
   it('undoes and redoes an added entry', async () => {
     const copy = checklistPage(['<p>A</p>'])
     checklistEntriesState.checklistDraft = {
@@ -539,31 +505,38 @@ describe('the page history of entries', () => {
     expect(labels(copy)).toEqual(['<p>A</p>', 'Buy milk'])
     expect(readLabelRichText(copy.document, addedId)).toBe(richLabel)
   })
-
-  // FR-CHECK-069: a tick is a step of the page's history; a relabel is the
-  // label editor's steps (`RichTextEditor.roots.collab.test.ts`).
   it('undoes and redoes a tick', async () => {
     const copy = checklistPage(['A'])
     await toggleChecklist(row('e1'), checklist)
 
     await stepPageHistory('undo')
-    expect(readBlock(copy.document, 'e1')).toMatchObject({ label: 'A', checked: false })
+    expect(readBlock(copy.document, 'e1')).toMatchObject({
+      label: 'A',
+      checked: false,
+    })
     await stepPageHistory('redo')
-    expect(readBlock(copy.document, 'e1')).toMatchObject({ label: 'A', checked: true })
+    expect(readBlock(copy.document, 'e1')).toMatchObject({
+      label: 'A',
+      checked: true,
+    })
   })
-
-  // FR-CHECK-069: a removed entry comes back whole, where it was.
   it('undoes and redoes the removal of an entry', async () => {
     const copy = checklistPage(['<p>A</p>', '<p>B</p>', '<p>C</p>'])
     await toggleChecklist(row('e2'), checklist)
     await indentChecklistItem(row('e2'), 1, checklist)
     await removeChecklistItem(row('e2'), checklist)
     expect(labels(copy)).toEqual(['<p>A</p>', '<p>C</p>'])
-    // The removal's step lands once its batch is gathered.
     await Promise.resolve()
 
     await stepPageHistory('undo')
-    expect(entries(copy).map(({ id, label, checked, indent }) => ({ id, label, checked, indent }))).toEqual([
+    expect(
+      entries(copy).map(({ id, label, checked, indent }) => ({
+        id,
+        label,
+        checked,
+        indent,
+      })),
+    ).toEqual([
       { id: 'e1', label: '<p>A</p>', checked: false, indent: 0 },
       { id: 'e2', label: '<p>B</p>', checked: true, indent: 1 },
       { id: 'e3', label: '<p>C</p>', checked: false, indent: 0 },
@@ -571,8 +544,6 @@ describe('the page history of entries', () => {
     await stepPageHistory('redo')
     expect(labels(copy)).toEqual(['<p>A</p>', '<p>C</p>'])
   })
-
-  // FR-CHECK-069, FR-CHECK-034: a reorder moves the entry and back.
   it('undoes and redoes a reorder and an indent', async () => {
     const copy = checklistPage(['<p>A</p>', '<p>B</p>', '<p>C</p>'])
     const ids = () => entries(copy).map((entry) => entry.id)
@@ -591,17 +562,19 @@ describe('the page history of entries', () => {
 })
 
 describe('an entry stored pointing at a page', () => {
-  // FR-CHECK-092: an entry block stored before FR-CHECK-091 that points at
-  // a page reads as a plain entry of the page, with its own tick and label
-  // or empty; ticking it writes a field of its block, and the page it
-  // pointed at is neither registered nor written, and no document is made.
   it('is shown and ticked as a plain entry, the page it pointed at untouched', async () => {
     const copy = checklistPage(['<p>One</p>'])
     const page = { $ref: newDocumentId(), label: 'title', done: 'done' }
     copy.document.addBlocks(
       JSON.stringify([
         {
-          block: { id: 'e2', type: 'entry', checked: true, label: '<p>Own</p>', page },
+          block: {
+            id: 'e2',
+            type: 'entry',
+            checked: true,
+            label: '<p>Own</p>',
+            page,
+          },
           parent: checklist,
         },
         { block: { id: 'e3', type: 'entry', page }, parent: checklist },
@@ -631,10 +604,6 @@ describe('an entry stored pointing at a page', () => {
 })
 
 describe('one action is one update of the page', () => {
-  /**
-   * An automation of the page that counts its runs in `Runs` whenever the
-   * checklist's members change: they are got, lost, or moved.
-   */
   function countRuns(copy: Copy): () => unknown {
     const document = copy.document
     document.setProperty('Runs', JSON.stringify({ type: 'integer', value: 0 }))
@@ -648,23 +617,28 @@ describe('one action is one update of the page', () => {
             kind: 'list',
             block: checklist,
             in_page: true,
-            fields: { checked: { name: 'checked', type: 'boolean' }, label: { name: 'label', type: 'string' } },
+            fields: {
+              checked: { name: 'checked', type: 'boolean' },
+              label: { name: 'label', type: 'string' },
+            },
           },
           runs: { kind: 'property', name: 'Runs', type: 'integer' },
         },
         when: [{ kind: 'changed', handle: 'tasks' }],
         if: [],
-        // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
         then: [{ kind: 'set', handle: 'runs', value: 'runs + 1' }],
       }),
     )
     document.takeAutomationRuns()
     document.takeLocalChanges()
     refreshSnapshot()
-    return () => (parseSnapshot(document).properties.Runs as { value?: unknown } | undefined)?.value
+    return () =>
+      (
+        parseSnapshot(document).properties.Runs as
+          | { value?: unknown }
+          | undefined
+      )?.value
   }
-
-  // FR-CHECK-076
   it('pastes several entries and moves an entry with the ones under it, each as one update that runs a watching automation once', async () => {
     const copy = checklistPage(['<p>One</p>', '<p>Two</p>'])
     const runs = countRuns(copy)
@@ -682,8 +656,6 @@ describe('one action is one update of the page', () => {
     expect(entries(copy).map((entry) => entry.indent)).toEqual([0, 0, 1, 1, 0])
     expect(copy.sent).toHaveLength(1)
     expect(runs()).toBe(1)
-
-    // A with B and C under it goes after Two.
     const list = checklistListFor(checklist)
     const moved = moveChecklistSubtree(list, 1, list.length)
     if (!moved) throw new Error('no move')
@@ -698,16 +670,16 @@ describe('a write of the page that changes nothing, or is refused in part', () =
   it('is no failure and no step when it changes nothing', async () => {
     const copy = checklistPage(['<p>One</p>', '<p>Two</p>'])
     clearNotices()
-    expect(writePageBlocksOutcome(() => {})).toEqual({ sent: false, refused: null })
+    expect(writePageBlocksOutcome(() => {})).toEqual({
+      sent: false,
+      refused: null,
+    })
     expect(writePageBlocks(() => {})).toBe(false)
-    // Fields that hold these values already: success, nothing sent.
     expect(setChecklistEntryFields('e1', { checked: false })).toBe(true)
-    // Writing what a field holds after a change sends nothing more.
     expect(setChecklistEntryFields('e2', { checked: true })).toBe(true)
     expect(setChecklistEntryFields('e2', { checked: true })).toBe(true)
     expect(copy.sent).toHaveLength(1)
     expect(noticesState.editorError).toBe('')
-    // A forced undo of a tick the entry holds already reports success.
     await toggleChecklist(row('e1'), checklist)
     expect(row('e1').done).toBe(true)
     expect(setChecklistEntryFields('e1', { checked: true })).toBe(true)
@@ -725,8 +697,6 @@ describe('a write of the page that changes nothing, or is refused in part', () =
     expect(copy.sent).toHaveLength(1)
     expect(readBlock(copy.document, 'e1')?.checked).toBe(true)
     expect(noticesState.editorError).toContain('the core refused the rest')
-    // A page this device may not write is refused, not a write that changed
-    // nothing.
     accessState.pageCanWrite = false
     expect(writePageBlocksOutcome(() => {}).refused).not.toBeNull()
     expect(setChecklistEntryFields('e1', { checked: false })).toBe(false)
@@ -735,7 +705,6 @@ describe('a write of the page that changes nothing, or is refused in part', () =
 })
 
 describe('entries the app does not wholly read', () => {
-  /** The fields of block `id` as the page stores them, read from a copy of it. */
   function storedFields(copy: Copy, id: string): Record<string, unknown> {
     const doc = new Y.Doc()
     Y.applyUpdate(doc, copy.document.encodeState())
@@ -745,8 +714,6 @@ describe('entries the app does not wholly read', () => {
     }
     return fields
   }
-
-  // FR-CHECK-073, FR-CHECK-100
   it('an entry whose fields hold another type', async () => {
     const copy = checklistPage(['One'])
     copy.document.setBlockFields(
@@ -754,46 +721,61 @@ describe('entries the app does not wholly read', () => {
       JSON.stringify({ checked: 'yes', label: 7, indent: 1.5, color: 'red' }),
     )
     refreshSnapshot()
-    // A label of another kind writes nothing: the label is not a field, and
-    // reads as it was (DR-0068 (d)).
-    expect([row('e1').done, row('e1').label, row('e1').indent]).toEqual([false, 'One', 0])
-
-    // A tick stores the tick, as a boolean, and nothing else.
+    expect([row('e1').done, row('e1').label, row('e1').indent]).toEqual([
+      false,
+      'One',
+      0,
+    ])
     await toggleChecklist(row('e1'), checklist)
-    expect(storedFields(copy, 'e1')).toEqual({ checked: true, indent: 1.5, color: 'red' })
+    expect(storedFields(copy, 'e1')).toEqual({
+      checked: true,
+      indent: 1.5,
+      color: 'red',
+    })
     expect(row('e1').done).toBe(true)
-
-    // A new label is written in its label, and no field.
     expect(setChecklistEntryFields('e1', { label: 'Named' })).toBe(true)
     refreshSnapshot()
-    expect(storedFields(copy, 'e1')).toEqual({ checked: true, indent: 1.5, color: 'red' })
+    expect(storedFields(copy, 'e1')).toEqual({
+      checked: true,
+      indent: 1.5,
+      color: 'red',
+    })
     expect(row('e1').label).toBe('Named')
     expect(noticesState.editorError).toBe('')
   })
-
-  // FR-CHECK-074
   it('keeps a block that is no entry in its place, removes it when asked, and undo puts it back', async () => {
     const copy = checklistPage(['<p>One</p>', '<p>Two</p>'])
     copy.document.addBlocks(
-      JSON.stringify([{ block: { id: 'v1', type: 'view', note: 'kept' }, parent: checklist, before: 'e2' }]),
+      JSON.stringify([
+        {
+          block: { id: 'v1', type: 'view', note: 'kept' },
+          parent: checklist,
+          before: 'e2',
+        },
+      ]),
     )
     refreshSnapshot()
     const ids = () => entries(copy).map(({ id }) => id)
     expect(ids()).toEqual(['e1', 'v1', 'e2'])
     expect(row('v1').foreign).toEqual({ type: 'view' })
-
-    // Moving the entries around it keeps it, in its place among them.
     handleChecklistReorderKeydown(altArrow('ArrowUp'), row('e2').key, checklist)
     await vi.waitFor(() => expect(ids()).toEqual(['e1', 'e2', 'v1']))
-    // It has no tick to write.
     await toggleChecklist(row('v1'), checklist)
-    expect(readBlock(copy.document, 'v1')).toMatchObject({ id: 'v1', type: 'view', note: 'kept' })
+    expect(readBlock(copy.document, 'v1')).toMatchObject({
+      id: 'v1',
+      type: 'view',
+      note: 'kept',
+    })
 
     await removeChecklistItem(row('v1'), checklist)
     expect(ids()).toEqual(['e1', 'e2'])
     await stepPageHistory('undo')
     expect(ids()).toEqual(['e1', 'e2', 'v1'])
-    expect(readBlock(copy.document, 'v1')).toMatchObject({ id: 'v1', type: 'view', note: 'kept' })
+    expect(readBlock(copy.document, 'v1')).toMatchObject({
+      id: 'v1',
+      type: 'view',
+      note: 'kept',
+    })
     expect(row('v1').foreign).toEqual({ type: 'view' })
   })
 })

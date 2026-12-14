@@ -1,15 +1,3 @@
-# Recursive parent walks: the depth limit and deduplication.
-#
-# OpenFGA fails ListObjects and ListUsers with "resolution too complex" (2002)
-# once a parent chain reaches 25 hops and succeeds at 24; authz's
-# breadth-first walks raise M2002 at the same point instead of returning
-# truncated lists. OpenFGA's Check resolves 25 hops and fails at 26, counting
-# parent lookups and userset hops as steps; so does authz's check (see
-# checkDepthLimit).
-#
-# The walk expands each object once, so cycles and objects reachable by
-# several paths must still list every object exactly once, and an exclusion
-# that gates the walk must hold whichever path reaches an object.
 tests:
   - name: recursive_ttu_depth_limit_24_hops
     stages:
@@ -320,10 +308,6 @@ tests:
               define parent: [folder]
               define blocked: [user]
               define viewer: ([user] or viewer from parent) but not blocked
-        # root -> mid -> leaf -> deep, plus a shortcut root -> leaf. alice is
-        # granted at root and again at mid, and blocked on mid only: mid is
-        # excluded (and passes nothing down), but leaf is still reached
-        # through the shortcut and passes viewer on to deep.
         tuples:
           - user: user:alice
             relation: viewer
@@ -374,10 +358,6 @@ tests:
               - folder:root
               - folder:leaf
               - folder:deep
-  # Two linking relations ("v from parent" through v, "r1 from owner" through
-  # r1): the walk follows both from every object and check_permission keeps
-  # only the objects that are really accessible. A long chain the subject's
-  # grant cannot use must not raise; a long chain it can use must.
   - name: recursive_walk_mixed_links_useless_long_chain
     stages:
       - model: |
@@ -611,9 +591,6 @@ tests:
               type: document
               relation: r2
             errorCode: 2002
-  # The final relation's exclusion does not stop the walk relation: blocked
-  # objects at the limit still pass r1 (or v) on to unblocked descendants
-  # deeper than the limit, so the request must fail rather than stop there.
   - name: recursive_walk_mixed_links_blocked_frontier
     stages:
       - model: |
@@ -1290,8 +1267,6 @@ tests:
               relation: member
               object: group:g26
             errorCode: 2002
-  # A one-hop lookup on the same type ("editor from parent" with editor not
-  # recursive) reads only the direct parent, however deep the chain is.
   - name: same_type_one_hop_on_deep_chain
     stages:
       - model: |
@@ -1426,10 +1401,6 @@ tests:
               relation: viewer
             expectation:
               - folder:f1
-  # folder.parent also allows ancestor, whose editor recurses; folder.editor
-  # does not, so over an all-folder chain viewer reads only the direct parent's
-  # editors. The walk must follow parent chains only where grants flow down on
-  # the listed type, or the deep chain would raise.
   - name: mixed_type_parent_one_hop_on_deep_chain
     stages:
       - model: |
@@ -1565,8 +1536,6 @@ tests:
             expectation:
               - user:alice
               - user:carol
-  # A computed relation is not a step, as in OpenFGA: viewer -> editor over a
-  # parent chain resolves 25 hops and fails at 26 like editor itself.
   - name: computed_relation_chain_25_hops_check
     stages:
       - model: |
@@ -1762,9 +1731,6 @@ tests:
               relation: viewer
               object: folder:f26
             errorCode: 2002
-  # A userset hop check resolves inline (group.member is direct) is still a step:
-  # 25 parent hops in, following the group grant would take a 26th step, so the
-  # check fails for everyone, as in OpenFGA, even for alice's direct grant.
   - name: inline_userset_hop_at_depth_limit_check
     stages:
       - model: |
@@ -1879,7 +1845,6 @@ tests:
               relation: editor
               object: folder:f25
             errorCode: 2002
-  # A recursive relation's computed call is not a step either.
   - name: computed_call_in_recursive_relation_check
     stages:
       - model: |
@@ -1976,7 +1941,6 @@ tests:
               relation: viewer
               object: folder:f25
             expectation: true
-  # An intersection operand is not a step.
   - name: intersection_operand_depth_check
     stages:
       - model: |
@@ -2088,9 +2052,6 @@ tests:
               relation: viewer
               object: folder:f26
             errorCode: 2002
-  # The parent lookup inside an exclusion is not a step: 26 levels deep, alice
-  # is still allowed. (OpenFGA resolves deeper still here, because it finds no
-  # blocked tuple for alice without walking the chain; authz raises from 27.)
   - name: exclusion_parent_lookup_depth_check
     stages:
       - model: |

@@ -17,7 +17,6 @@ afterEach(() => {
 })
 
 describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR-THEME-022)', () => {
-  // FR-THEME-001, FR-THEME-002, FR-THEME-022
   it('preserves Default tokens untouched and overrides :root and .canvas-root via @layer theme', () => {
     setThemePreference('light')
     const fixture = document.createElement('div')
@@ -31,8 +30,6 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
     const root = document.documentElement
     const sidebar = fixture.querySelector<HTMLElement>('.sidebar')!
     const canvas = fixture.querySelector<HTMLElement>('.canvas-root')!
-
-    // Default Light tokens match built-in values verbatim
     expect(getComputedStyle(document.body).backgroundColor).toBe(
       'rgb(245, 245, 242)',
     )
@@ -71,16 +68,11 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
     expect(
       getComputedStyle(canvas).getPropertyValue('--canvas-paper').trim(),
     ).toBe('#f4f8ff')
-
-    // Clearing restores built-in Default tokens
     clearThemePreview()
     expect(getComputedStyle(root).getPropertyValue('--accent').trim()).toBe(
       'light-dark(#1a6fc7, #6ea8ff)',
     )
   })
-
-  // FR-THEME-002, FR-THEME-022: pre-paint boot stylesheet prepended BEFORE app
-  // stylesheets still preserves `tokens < theme` cascade order.
   it('wins over @layer tokens even when injected before app stylesheets as #planrs-theme-boot', () => {
     setThemePreference('light')
     const manifest: ThemeManifest = {
@@ -105,9 +97,6 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
         .trim(),
     ).toBe('#ff2d55')
   })
-
-  // FR-THEME-002: painting --main-backdrop on sibling .main-backdrop keeps
-  // position: fixed fullscreen canvas/map overlays anchored to the full viewport.
   it('does not trap position:fixed fullscreen overlays inside .main under glass backdrop-filter', async () => {
     await page.viewport(1280, 800)
     const shell = document.createElement('div')
@@ -153,10 +142,6 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
     expect(rect.width).toBeCloseTo(window.innerWidth, 0)
     expect(rect.height).toBeCloseTo(window.innerHeight, 0)
   })
-
-  // FR-NAV-005, FR-THEME-002: integrated floating-pane topbar hugs .main-backdrop's
-  // inner rim concentrically and covers the page scroller's full inner width
-  // (including over its scrollbar) without leaving a floating card gap.
   it('tucks an integrated floating-pane topbar flush inside .main-backdrop over the scrollbar', async () => {
     await page.viewport(1280, 800)
     const shell = document.createElement('div')
@@ -230,16 +215,12 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
       barRect.bottom + 80,
     )
     expect(main.contains(belowBar)).toBe(true)
-
-    // Narrow mobile viewports flatten floating panes and topbar back to 0px corners.
     await page.viewport(390, 800)
     const mobileBarStyle = getComputedStyle(topbar)
     const mobileBackdropStyle = getComputedStyle(backdrop)
     expect(mobileBarStyle.borderTopLeftRadius).toBe('0px')
     expect(mobileBarStyle.borderTopRightRadius).toBe('0px')
     expect(mobileBackdropStyle.borderTopLeftRadius).toBe('0px')
-
-    // Detached custom topbar (--topbar-margin > 0) keeps symmetric corners on desktop.
     await page.viewport(1280, 800)
     setThemePreview(
       {
@@ -260,8 +241,6 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
     const detachedStyle = getComputedStyle(topbar)
     expect(detachedStyle.borderTopLeftRadius).toBe('4px')
     expect(detachedStyle.borderBottomLeftRadius).toBe('4px')
-
-    // Clearing restores built-in Default flush geometry and native UA scrollbar (FR-THEME-001).
     clearThemePreview()
     setThemePreference('light')
     const defaultBarRect = topbar.getBoundingClientRect()
@@ -272,10 +251,6 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
     expect(defaultMainStyle.borderRightWidth).toBe('0px')
     expect(defaultMainStyle.scrollbarWidth).toBe('auto')
   })
-
-  // DR-0108, FR-THEME-035, FR-THEME-001: customizing built-in Default updates
-  // computed accent, oklab surface tint, and floating layout; resetting
-  // restores native light-dark() defaults verbatim.
   it('applies customized Default hue, oklab tint, and floating layout in Chromium and restores FR-THEME-001 on reset', () => {
     setThemePreference('light')
     const root = document.documentElement
@@ -301,14 +276,10 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
     expect(
       getComputedStyle(root).getPropertyValue('--radius-card').trim(),
     ).toBe('16px')
-
-    // Clearing restores exact built-in Default tokens untouched (FR-THEME-001).
     clearThemePreview()
     expect(getComputedStyle(root).getPropertyValue('--accent').trim()).toBe(
       'light-dark(#1a6fc7, #6ea8ff)',
     )
-
-    // Hue range slider meets WCAG 2.5.8 minimum >= 24px target height.
     const hueInput = document.createElement('input')
     hueInput.type = 'range'
     hueInput.className = 'theme-hue-range'

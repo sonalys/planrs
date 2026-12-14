@@ -61,8 +61,6 @@ function matchesFolderFilter(
 ): boolean {
   const keys = Object.keys(filter)
   if (keys.length === 0) {
-    // A synthetic public folder has no filter. It must list only standalone
-    // pages. A checklist entry or a table row is placed under its page.
     return typeof page.properties?.parent !== 'string'
   }
   return Object.entries(filter).every(
@@ -122,7 +120,6 @@ function resolveFolderNodes(
   return folders
 }
 
-/** Each id's first place in an order list. */
 function rankOf(order: readonly string[]): Map<string, number> {
   const rank = new Map<string, number>()
   order.forEach((id, index) => {
@@ -131,13 +128,6 @@ function rankOf(order: readonly string[]): Map<string, number> {
   return rank
 }
 
-/**
- * Turn the index tree into the sidebar folder tree. Callers pass only the
- * documents the session may read, so no page outside that set can appear.
- * A folder's pages that `pageOrder` lists come first, in its order
- * (FR-INDEX-006); the rest follow, most recently updated first
- * (FR-INDEX-007).
- */
 export function resolveFolderTree(
   nodes: IndexNode[],
   allPages: DocumentSummary[],
@@ -214,12 +204,6 @@ export type SidebarRow =
       hidden?: boolean
     }
 
-/**
- * Flatten the folder tree into sidebar rows. Collapsed folders hide their
- * descendants, unless `includeHidden` is set: then every row is returned with
- * `hidden` marking the ones inside a collapsed branch, so the UI can animate
- * them closed instead of removing them from the DOM.
- */
 export function buildSidebarRows(
   folders: ResolvedFolder[],
   creatingFolderParentId: string | null,
@@ -297,7 +281,6 @@ function buildSidebarRowsFrom(
   return rows
 }
 
-/** Route identity for a folder: its filter path, or a node id for synthetic folders. */
 export function folderRouteKey(
   folder: ResolvedFolder | null,
 ): FolderKey | null {
@@ -319,7 +302,6 @@ export function firstPageInTree(
   return null
 }
 
-/** Folder keys from `start` up to the workspace root, nearest first. */
 export function folderShareChain(
   start: string,
   includeStart: boolean,
@@ -340,7 +322,6 @@ export function folderShareChain(
   return chain
 }
 
-/** Drop folder ids that are nested under another id in the same selection. */
 export function topLevelFolderIds(ids: string[]): string[] {
   const unique = [...new Set(ids)]
   return unique.filter(
@@ -348,7 +329,6 @@ export function topLevelFolderIds(ids: string[]): string[] {
   )
 }
 
-/** Build the properties for a cloned folder, clearing inherited filter keys. */
 export function copyFolderFilter(
   sourceFilter: Record<string, string>,
   targetFilter: Record<string, string>,

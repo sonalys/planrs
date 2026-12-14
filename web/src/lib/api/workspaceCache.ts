@@ -85,20 +85,10 @@ import {
   type RelationMutation,
 } from './workspaceQueue'
 
-/**
- * Transport-neutral workspace operations, local doc/relation cache helpers,
- * filter matching, and the offline `LocalWorkspaceSocket` implementation.
- */
-
 export interface DocumentFilter {
   [key: string]: string | undefined
 }
 
-/**
- * One step of a bulk document operation (FR-SYNC-014): create an empty
- * document, or clone `sourceId`, under the chosen `id`, then apply `update`
- * to it. A later step may name an earlier one as its parent or its source.
- */
 export interface DocumentBatchOperation {
   id: DocumentId
   sourceId?: DocumentId
@@ -124,37 +114,24 @@ export interface WorkspaceSocket {
     trashed?: boolean,
   ): Promise<Page<DocumentSummary>>
   getDocument(id: DocumentId): Promise<DocumentSummary | null>
-  /**
-   * `id` is chosen by the client so the same creation can be replayed after a
-   * dropped connection, or made offline and synced later (DR-0022).
-   */
+
   createDocument(
     properties: Record<string, unknown>,
     id?: DocumentId,
   ): Promise<DocumentSummary>
-  /**
-   * Copy a document's state while keeping the source author as the clone's
-   * creator and mirroring the source's access grants.
-   */
+
   cloneDocument(
     sourceId: DocumentId,
     properties: Record<string, unknown>,
     id?: DocumentId,
   ): Promise<DocumentSummary>
-  /**
-   * Clone several documents in one request, each with the same properties.
-   * The result has one entry per source, in order; a source that could not be
-   * cloned (gone, or not readable) is null.
-   */
+
   cloneDocuments(
     sourceIds: readonly DocumentId[],
     properties: Record<string, unknown>,
     ids?: readonly DocumentId[],
   ): Promise<Array<DocumentSummary | null>>
-  /**
-   * Create and clone several documents as one all-or-nothing operation
-   * (FR-SYNC-014). Resolves with one summary per operation, in order.
-   */
+
   applyDocumentBatch(
     operations: readonly DocumentBatchOperation[],
   ): Promise<DocumentSummary[]>
@@ -191,7 +168,7 @@ export interface WorkspaceSocket {
     objectType: 'document' | 'folder',
     objectId: DocumentId | FolderKey,
   ): Promise<void>
-  /** Applies several relation edits in one request where the transport allows it. */
+
   applyRelationChanges(changes: RelationMutation[]): Promise<void>
   userActivity(
     userId: UserId,
@@ -203,49 +180,38 @@ export interface WorkspaceSocket {
     before: string | null,
     limit: number,
   ): Promise<Page<DocumentSummary>>
-  /**
-   * FR-PROFILE-005, FR-PROFILE-006: the documents that tag the member and
-   * that the signed-in member may read, most recently tagged first.
-   */
+
   userMentions(
     userId: UserId,
     before: string | null,
     limit: number,
   ): Promise<Page<UserMentionEntry>>
-  /**
-   * FR-PROFILE-007, FR-PROFILE-008: the documents where the member has an
-   * active comment and that the signed-in member may read, most recently
-   * commented first.
-   */
+
   userComments(
     userId: UserId,
     before: string | null,
     limit: number,
   ): Promise<Page<UserCommentEntry>>
-  /**
-   * FR-BLOB-050–052, FR-IMAGE-067–068, FR-FILE-017–018, DR-0110: list,
-   * search, and cursor-paginate uploaded blobs via GraphQL (server online,
-   * `planrs-local-graphql` offline).
-   */
+
   listUploadedBlobs(
     options?: UploadedBlobsQueryOptions,
     ownerId?: string | null,
   ): Promise<Page<UploadedBlobItem>>
-  /** FR-REL-042, FR-REL-046: workspace user directory (members + admins, or all accounts for admins). */
+
   listUsers(): Promise<UserSummary[]>
-  /** FR-REL-046, FR-GRAPHQL-034: workspace group catalog (built-in and custom). */
+
   listGroups(): Promise<GroupSummary[]>
-  /** FR-REL-044, FR-GRAPHQL-035: enabled workspace theme catalog. */
+
   themeCatalog(): Promise<ThemeCatalog>
-  /** FR-REL-044, FR-GRAPHQL-036: signed-in member's synced appearance preferences. */
+
   myAppearance(): Promise<UserAppearance>
-  /** FR-REL-044, FR-THEME-023: update the signed-in member's appearance preferences. */
+
   updateMyAppearance(patch: UpdateAppearancePayload): Promise<UserAppearance>
-  /** FR-REL-045, FR-GRAPHQL-037: enabled member plugin catalog. */
+
   pluginCatalog(): Promise<PluginCatalog>
-  /** FR-REL-048, FR-GRAPHQL-038: scheduled automation statuses for one document. */
+
   documentAutomations(id: DocumentId): Promise<AutomationServerStatus[]>
-  /** FR-REL-047, FR-GRAPHQL-057: register `documentId` as a referrer of `blobId`. */
+
   addBlobReference(blobId: DocumentId, documentId: DocumentId): Promise<void>
 }
 
@@ -267,18 +233,12 @@ function matchesFilter(
   )
 }
 
-/** The trash list as last returned by the server; see `listDocuments`. */
 export const TRASH_CACHE_KEY = 'trashDocuments'
 
 function cachedDocuments(): DocumentSummary[] {
   return readJsonArray<DocumentSummary>('documents')
 }
 
-/**
- * Record a document made on this device: list it with the cached documents
- * and queue its creation. `requested` is what the server is asked for when
- * that differs from the summary shown meanwhile (a clone's own properties).
- */
 function rememberLocalDocument(
   local: Pick<
     DocumentMutation,
@@ -311,14 +271,6 @@ function rememberLocalDocument(
   return summary
 }
 
-/**
- * DR-0051: make a document on this device with its first content, through
- * the creation queue (DR-0022), online too. Synchronous: once it returns,
- * the document is unsynced and every content update is held behind it
- * (FR-SYNC-011). `state` is the document's state with `update` applied; it
- * gives the listing the properties the content sets, as the server does.
- * The caller stores `state` as the device's copy.
- */
 export function queueLocalCreation(creation: {
   id: DocumentId
   properties: Record<string, unknown>
@@ -330,7 +282,6 @@ export function queueLocalCreation(creation: {
   return rememberLocalDocument({
     kind: 'create',
     id: creation.id,
-    // Replayed through the bulk operation, which carries the content.
     batch: newDocumentId(),
     ...(update ? { update: toBase64(update) } : {}),
     properties:
@@ -345,15 +296,10 @@ export function queueLocalCreation(creation: {
   })
 }
 
-/** Base64 of a content update, as a queued creation carries it. */
 export function encodeCreationContent(update: Uint8Array): string {
   return toBase64(update)
 }
 
-/**
- * Set or clear a cached document's trash state. `updated_at` moves with it:
- * the local core re-reads the cache only when that changes.
- */
 function setLocalTrashState(
   id: DocumentId,
   deletedAt: string | null,
@@ -391,14 +337,12 @@ export function fromBase64(value: string): Uint8Array {
 
 const STRUCTURAL_PROPERTIES = new Set(['content_type', 'folder', 'parent'])
 
-/** As the server does: listing properties follow the document's content. */
 function withContentProperties(
   id: string,
   properties: Record<string, unknown>,
   state: Uint8Array,
 ): Record<string, unknown> {
   try {
-    // DR-0068 6a-3c: a page's listing is the projection, as the server's.
     const document = loadedCopy(state, id, properties.content_type)
     const merged = { ...properties }
     for (const [name, value] of Object.entries(
@@ -412,16 +356,10 @@ function withContentProperties(
   }
 }
 
-/**
- * Restrict cached pages to the user's offline set (plus ancestors needed to
- * resolve inheritance). A missing set preserves the pre-existing behavior of
- * making every cached page available; a configured empty set exposes none.
- */
 function offlineDocuments(source: DocumentSummary[]): DocumentSummary[] {
   const selected = readOfflineDocumentIds()
   if (selected === null) return source
   const keep = new Set<DocumentId>(selected)
-  // Documents made on this device and not yet synced exist nowhere else.
   for (const document of source) {
     if (isUnsyncedDocument(document.id)) keep.add(document.id)
   }
@@ -461,7 +399,6 @@ function cachedRelations(): AccessRelation[] {
   return session ? readJsonArray<AccessRelation>('accessRelations') : []
 }
 
-/** The time and document of a `userMentions`/`userComments` cursor, `<time>|<id>`. */
 function documentTimeCursorParts(
   cursor: string | null,
 ): { at: string; id: string } | null {
@@ -471,7 +408,6 @@ function documentTimeCursorParts(
   return { at: cursor.slice(0, split), id: cursor.slice(split + 1) }
 }
 
-/** Whether a `(time, id)` pair comes after the cursor, newest first then by id. */
 function isAfterDocumentTimeCursor(
   time: string,
   id: string,
@@ -503,12 +439,9 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
         trashed,
       )
     } catch {
-      // Keep the pre-WASM fallback for browsers without WebAssembly or when
-      // the local module fails to initialize.
       const properties = compactFilter(filter)
       let documents: DocumentSummary[]
       if (trashed) {
-        // FR-TRASH-005: public visitors cannot read trashed documents.
         if (readJson('session', null) === null) {
           return { items: [], next_cursor: null }
         }
@@ -547,19 +480,12 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     try {
       await seedWorkspaceCore(documents, cachedRelations())
       const document = await workspaceCoreDocument(id)
-      // The core filters its list to the offline set, but references, views,
-      // and checklist items still need metadata for cached linked documents.
       return document ?? documents.find((entry) => entry.id === id) ?? null
     } catch {
       return documents.find((document) => document.id === id) ?? null
     }
   }
 
-  /**
-   * DR-0022: make the document on this device. It gets an empty CRDT state
-   * and a summary in the cached list, and its creation is queued for the
-   * server under the same id.
-   */
   async createDocument(
     properties: Record<string, unknown>,
     id: DocumentId,
@@ -569,11 +495,6 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     return rememberLocalDocument({ kind: 'create', id, properties })
   }
 
-  /**
-   * DR-0022: copy a document this device holds. The copy starts from the
-   * cached state of the source, and the server later makes the real clone
-   * under the same id, so authorship and access follow the clone rule.
-   */
   async cloneDocument(
     sourceId: DocumentId,
     properties: Record<string, unknown>,
@@ -586,8 +507,6 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
       )
     }
     await cacheDocumentInitial(id, state)
-    // As on the server: listing fields come from the source, and a requested
-    // placement replaces the source's.
     const source =
       cachedDocuments().find((document) => document.id === sourceId)
         ?.properties ?? {}
@@ -622,11 +541,6 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     return clones
   }
 
-  /**
-   * DR-0022: the bulk operation made on this device. Every step is checked
-   * before any is stored, so a source that is not cached leaves nothing
-   * behind, and the steps are queued as one batch for the server.
-   */
   async applyDocumentBatch(
     operations: readonly DocumentBatchOperation[],
   ): Promise<DocumentSummary[]> {
@@ -696,11 +610,6 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     return summaries
   }
 
-  /**
-   * FR-REL-049 (DR-0111): apply a structural property patch optimistically in
-   * both the cached document list and `WorkspaceCore`, and queue it for replay
-   * on reconnect so offline moves/reparenting survive reloads.
-   */
   async updateDocumentProperties(
     id: DocumentId,
     properties: Record<string, unknown>,
@@ -731,10 +640,7 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     try {
       await seedWorkspaceCore(cachedDocuments(), cachedRelations())
       coreUpdated = await workspaceCoreUpdateDocumentProperties(id, properties)
-    } catch {
-      // Fall back to the locally merged summary when WASM is unavailable or
-      // the document is not yet projected into the core.
-    }
+    } catch {}
     const result =
       coreUpdated ??
       optimistic ??
@@ -749,10 +655,6 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     return result
   }
 
-  /**
-   * DR-0022: move a cached document to the trash on this device. The cached
-   * list is what offline reads are served from, so the change shows at once.
-   */
   async deleteDocument(id: DocumentId): Promise<void> {
     setLocalTrashState(id, new Date().toISOString())
     queueTrashMutation(id, 'delete')
@@ -761,8 +663,6 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
   async restoreDocument(id: DocumentId): Promise<DocumentSummary> {
     let restored = setLocalTrashState(id, null)
     if (!restored) {
-      // Trashed before this device went offline: bring its summary back from
-      // the cached trash list.
       const trashed = readJsonArray<DocumentSummary>(TRASH_CACHE_KEY).find(
         (document) => document.id === id,
       )
@@ -788,9 +688,7 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     try {
       const cached = await workspaceCoreDocumentActivity(id)
       if (cached) return cached
-    } catch {
-      // Fall through to unavailable error when WASM is unavailable.
-    }
+    } catch {}
     throw new OfflineUnavailableError(
       'Document activity is not cached offline.',
     )
@@ -801,9 +699,7 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     _before: string | null,
     _limit: number,
   ): Promise<Page<HistoryEvent>> {
-    throw new OfflineUnavailableError(
-      'Document history is not cached offline.',
-    )
+    throw new OfflineUnavailableError('Document history is not cached offline.')
   }
 
   async relations(): Promise<AccessRelation[]> {
@@ -811,8 +707,6 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     try {
       await seedWorkspaceCore(cachedDocuments(), relations)
       const local = await workspaceCoreRelations()
-      // FR-ACCESS-016: never drop cached system grants (such as
-      // `system:workspace#admin`) if a core projection omits them.
       if (
         relations.some((relation) => relation.object_type === 'system') &&
         !local.some((relation) => relation.object_type === 'system')
@@ -832,8 +726,6 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     objectType: 'document' | 'folder',
     objectId: DocumentId | FolderKey,
   ): Promise<AccessRelation[]> {
-    // Keep multi-user per-object snapshots out of `WorkspaceCore`: the core's
-    // `AccessControl` treats every user UUID as the current principal.
     if (hasObjectRelationsCache(objectType, objectId)) {
       return readObjectRelationsCache(objectType, objectId)
     }
@@ -892,8 +784,6 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
         entry.mutation.object_type === 'folder' &&
         chainSet.has(entry.mutation.object_id),
     )
-    // Prefer authoritative per-folder snapshots where present so grants removed
-    // from a folder are never resurrected by an older `cachedInherited` entry.
     let folderRows: AccessRelation[] = []
     for (const key of chain) {
       if (hasObjectRelationsCache('folder', key)) {
@@ -969,9 +859,7 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     try {
       const cached = await workspaceCoreUserActivity(userId, before, limit)
       if (cached) return cached
-    } catch {
-      // Fall through to legacy localStorage fallback below.
-    }
+    } catch {}
     if (before === null) {
       const legacy = readJson<Page<UserActivityEntry> | null>(
         `profileActivity:${userId}`,
@@ -994,9 +882,7 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     try {
       const cached = await workspaceCoreUserDocuments(userId, before, limit)
       if (cached) return cached
-    } catch {
-      // Fall through to legacy localStorage fallback below.
-    }
+    } catch {}
     if (before === null) {
       const legacy = readJson<Page<DocumentSummary> | null>(
         `profileDocuments:${userId}`,
@@ -1011,13 +897,6 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     )
   }
 
-  /**
-   * FR-PROFILE-006, DR-0061: the documents this device holds that tag the
-   * member, among the summaries the server listed for the signed-in member
-   * (what they may read), leaving out the trash, most recently tagged first
-   * as the device saw it. Never unavailable: none is an empty page. The
-   * cursor is `<since>|<document id>`.
-   */
   async userMentions(
     userId: UserId,
     before: string | null,
@@ -1037,7 +916,11 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     const cursor = documentTimeCursorParts(before)
     const remaining = cursor
       ? entries.filter((entry) =>
-          isAfterDocumentTimeCursor(entry.mentioned_at, entry.document.id, cursor),
+          isAfterDocumentTimeCursor(
+            entry.mentioned_at,
+            entry.document.id,
+            cursor,
+          ),
         )
       : entries
     const size = Math.max(1, Math.floor(limit))
@@ -1052,13 +935,6 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     }
   }
 
-  /**
-   * FR-PROFILE-008, DR-0100: the documents this device holds where the member
-   * has an active comment, among the summaries the server listed for the
-   * signed-in member (what they may read), leaving out the trash, most
-   * recently recorded first as the device saw it. Never unavailable: none is
-   * an empty page. The cursor is `<since>|<document id>`.
-   */
   async userComments(
     userId: UserId,
     before: string | null,
@@ -1078,7 +954,11 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     const cursor = documentTimeCursorParts(before)
     const remaining = cursor
       ? entries.filter((entry) =>
-          isAfterDocumentTimeCursor(entry.commented_at, entry.document.id, cursor),
+          isAfterDocumentTimeCursor(
+            entry.commented_at,
+            entry.document.id,
+            cursor,
+          ),
         )
       : entries
     const size = Math.max(1, Math.floor(limit))
@@ -1093,11 +973,6 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     }
   }
 
-  /**
-   * FR-IMAGE-068, FR-FILE-018, DR-0110: query `uploadedBlobs` through the
-   * local WASM GraphQL engine merged with locally queued uploads on this
-   * device using exact keyset cursor continuity.
-   */
   async listUploadedBlobs(
     options: UploadedBlobsQueryOptions = {},
     ownerId: string | null = null,
@@ -1222,16 +1097,13 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
   }
 }
 
-/**
- * Parse an RFC 3339 timestamp to UTC nanoseconds (preserving sub-millisecond
- * precision from Postgres/Rust `SecondsFormat::AutoSi` cursors) so keyset
- * comparisons match the server and WASM engines identically.
- */
 function parseRfc3339Nanos(iso: string): bigint | null {
   const ms = Date.parse(iso)
   if (!Number.isFinite(ms)) return null
   const fracMatch = /\.(\d+)(?:Z|[+-]\d{2}:\d{2})$/i.exec(iso)
-  const extraDigits = fracMatch?.[1] ? fracMatch[1].slice(3, 9).padEnd(6, '0') : '0'
+  const extraDigits = fracMatch?.[1]
+    ? fracMatch[1].slice(3, 9).padEnd(6, '0')
+    : '0'
   return BigInt(Math.trunc(ms)) * 1_000_000n + BigInt(extraDigits)
 }
 
@@ -1260,11 +1132,6 @@ function compareBlobOrderDesc(
   return right.id > left.id ? 1 : -1
 }
 
-/**
- * Filter locally queued blob uploads (`BLOBS` store) using the same kind and
- * multi-token substring matching as `uploadedBlobs` (`FR-BLOB-051`,
- * `FR-BLOB-052`).
- */
 export function filterMatchingQueuedBlobs(
   queued: readonly QueuedBlobUploadSummary[],
   options: Pick<UploadedBlobsQueryOptions, 'q' | 'kind'>,

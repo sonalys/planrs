@@ -1,10 +1,3 @@
-/**
- * Pure `planrs:theme@1` manifest types, allowlisted CSS custom properties,
- * and client-side defensive validators (DR-0105, FR-THEME-003, NFR-THEME-001).
- *
- * Pure model layer — zero `@/lib/app`, `@/lib/api`, or component imports (DR-0083).
- */
-
 const THEME_SCHEMA = 'planrs:theme@1'
 const MAX_THEME_BYTES = 512 * 1024
 const MAX_ICON_BYTES = 32 * 1024
@@ -276,7 +269,6 @@ interface TokenSpec {
 }
 
 const ALLOWED_THEME_TOKENS: readonly TokenSpec[] = [
-  // Core semantic palette
   { name: '--bg', kind: 'color' },
   { name: '--sidebar', kind: 'color' },
   { name: '--page', kind: 'color' },
@@ -301,20 +293,17 @@ const ALLOWED_THEME_TOKENS: readonly TokenSpec[] = [
   { name: '--scrim', kind: 'color' },
   { name: '--skeleton', kind: 'color' },
   { name: '--skeleton-shine', kind: 'color' },
-  // Shell & layout geometry
   { name: '--shell-bg', kind: 'paint' },
   { name: '--shell-bg-image', kind: 'data-uri-image' },
   { name: '--shell-padding', kind: 'length', maxPx: 20 },
   { name: '--shell-gap', kind: 'length', maxPx: 20 },
   { name: '--shell-pane-radius', kind: 'length', maxPx: 32 },
-  // Sidebar material
   { name: '--sidebar-bg', kind: 'paint' },
   { name: '--sidebar-bg-opaque', kind: 'color' },
   { name: '--sidebar-border', kind: 'color' },
   { name: '--sidebar-backdrop', kind: 'backdrop' },
   { name: '--sidebar-shadow', kind: 'shadow' },
   { name: '--sidebar-radius', kind: 'length', maxPx: 32 },
-  // Topbar material
   { name: '--topbar-bg', kind: 'paint' },
   { name: '--topbar-bg-opaque', kind: 'color' },
   { name: '--topbar-border', kind: 'color' },
@@ -322,32 +311,27 @@ const ALLOWED_THEME_TOKENS: readonly TokenSpec[] = [
   { name: '--topbar-shadow', kind: 'shadow' },
   { name: '--topbar-radius', kind: 'length', maxPx: 32 },
   { name: '--topbar-margin', kind: 'length', maxPx: 16 },
-  // Main reading sheet material
   { name: '--main-bg', kind: 'paint' },
   { name: '--main-bg-opaque', kind: 'color' },
   { name: '--main-border', kind: 'color' },
   { name: '--main-backdrop', kind: 'backdrop' },
   { name: '--main-shadow', kind: 'shadow' },
   { name: '--main-radius', kind: 'length', maxPx: 32 },
-  // Card material
   { name: '--card-bg', kind: 'paint' },
   { name: '--card-bg-opaque', kind: 'color' },
   { name: '--card-border', kind: 'color' },
   { name: '--card-backdrop', kind: 'backdrop' },
   { name: '--card-shadow', kind: 'shadow' },
-  // Popover / menu / notice / floating toolbar material
   { name: '--popover-bg', kind: 'paint' },
   { name: '--popover-bg-opaque', kind: 'color' },
   { name: '--popover-border', kind: 'color' },
   { name: '--popover-backdrop', kind: 'backdrop' },
   { name: '--popover-shadow', kind: 'shadow' },
-  // Dialog material
   { name: '--dialog-bg', kind: 'paint' },
   { name: '--dialog-bg-opaque', kind: 'color' },
   { name: '--dialog-border', kind: 'color' },
   { name: '--dialog-backdrop', kind: 'backdrop' },
   { name: '--dialog-shadow', kind: 'shadow' },
-  // Controls, inputs, buttons, pills
   { name: '--input-bg', kind: 'paint' },
   { name: '--input-bg-opaque', kind: 'color' },
   { name: '--input-border', kind: 'color' },
@@ -364,7 +348,6 @@ const ALLOWED_THEME_TOKENS: readonly TokenSpec[] = [
   { name: '--pill-backdrop', kind: 'backdrop' },
   { name: '--pill-active-bg', kind: 'paint' },
   { name: '--pill-active-shadow', kind: 'shadow' },
-  // Elevation, focus, radii, typography, scrollbars
   { name: '--shadow', kind: 'shadow' },
   { name: '--shadow-xs', kind: 'shadow' },
   { name: '--shadow-sm', kind: 'shadow' },
@@ -388,7 +371,6 @@ const ALLOWED_THEME_TOKENS: readonly TokenSpec[] = [
   { name: '--font-display', kind: 'font-stack' },
   { name: '--scrollbar-thumb', kind: 'color' },
   { name: '--scrollbar-track', kind: 'color' },
-  // Optional canvas & map chrome overrides
   { name: '--canvas-paper', kind: 'color', canvasScope: true },
   { name: '--canvas-ink', kind: 'color', canvasScope: true },
   { name: '--canvas-muted', kind: 'color', canvasScope: true },
@@ -397,7 +379,6 @@ const ALLOWED_THEME_TOKENS: readonly TokenSpec[] = [
   { name: '--canvas-chip', kind: 'color', canvasScope: true },
   { name: '--canvas-grid-line', kind: 'color', canvasScope: true },
   { name: '--canvas-island-shadow', kind: 'shadow', canvasScope: true },
-  // Optional interactive map basemap & vector palette overrides (FR-THEME-034)
   { name: '--map-style', kind: 'map-style', canvasScope: true },
   { name: '--map-bg', kind: 'color', canvasScope: true },
   { name: '--map-water', kind: 'color', canvasScope: true },
@@ -405,7 +386,6 @@ const ALLOWED_THEME_TOKENS: readonly TokenSpec[] = [
   { name: '--map-building', kind: 'color', canvasScope: true },
   { name: '--map-road', kind: 'color', canvasScope: true },
   { name: '--map-label', kind: 'color', canvasScope: true },
-  // Optional automation flow chrome overrides
   { name: '--flow-canvas-bg', kind: 'paint' },
   { name: '--flow-grid-dot', kind: 'color' },
   { name: '--flow-card-bg', kind: 'paint' },
@@ -545,7 +525,9 @@ function validateSafeSvg(decoded: string): boolean {
   ) {
     return false
   }
-  const hrefs = lower.matchAll(/\b(?:xlink:)?href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)
+  const hrefs = lower.matchAll(
+    /\b(?:xlink:)?href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g,
+  )
   for (const m of hrefs) {
     const target = (m[1] ?? m[2] ?? m[3] ?? '').trim()
     if (!target.startsWith('#')) return false
@@ -560,7 +542,11 @@ function validateSafeSvg(decoded: string): boolean {
     .replaceAll('https://www.w3.org/2000/svg', '')
     .replaceAll('http://www.w3.org/1999/xlink', '')
     .replaceAll('https://www.w3.org/1999/xlink', '')
-  if (scrubbed.includes('http://') || scrubbed.includes('https://') || scrubbed.includes('//')) {
+  if (
+    scrubbed.includes('http://') ||
+    scrubbed.includes('https://') ||
+    scrubbed.includes('//')
+  ) {
     return false
   }
   return true
@@ -619,7 +605,8 @@ function validateColorVarRef(
   depth = 0,
 ): string | null {
   if (depth > 3) return `\`${name}\` var() nesting is too deep.`
-  if (!isSingleFunctionCall(value)) return `\`${name}\` must be a single CSS function.`
+  if (!isSingleFunctionCall(value))
+    return `\`${name}\` must be a single CSS function.`
   const inner = value.slice(4, -1)
   const parts = splitTopLevelCommas(inner)
   const refName = parts[0]?.trim() ?? ''
@@ -659,7 +646,11 @@ function validateThemeColorInternal(
   if (NON_FINITE_RE.test(value)) {
     return `\`${name}\` cannot contain non-finite numeric values.`
   }
-  if (value === 'transparent' || value === 'currentColor' || HEX_RE.test(value)) {
+  if (
+    value === 'transparent' ||
+    value === 'currentColor' ||
+    HEX_RE.test(value)
+  ) {
     return null
   }
   if (value.toLowerCase().startsWith('var(')) {
@@ -689,7 +680,8 @@ function validateThemePaintValue(
   if (
     layers.length > 0 &&
     layers.every(
-      (layer) => GRADIENT_FN_PREFIX_RE.test(layer) && isSingleFunctionCall(layer),
+      (layer) =>
+        GRADIENT_FN_PREFIX_RE.test(layer) && isSingleFunctionCall(layer),
     )
   ) {
     return null
@@ -697,15 +689,10 @@ function validateThemePaintValue(
   return `\`${name}\` must be a valid CSS color or gradient.`
 }
 
-/** Validates a standalone CSS color value (e.g. swatch or color option value). */
 export function validateThemeColor(rawValue: string): string | null {
   return validateThemeColorInternal('color', rawValue, 0)
 }
 
-/**
- * Parses a continuous hue option value (`"hue:<0..=360>"`, FR-THEME-035),
- * matching `parse_hue_option_value` in `crates/planrs-themes/src/manifest.rs`.
- */
 export function parseHueOptionValue(rawValue: string): number | null {
   if (!rawValue.startsWith('hue:')) return null
   const rest = rawValue.slice(4)
@@ -714,10 +701,6 @@ export function parseHueOptionValue(rawValue: string): number | null {
   return Number.isInteger(deg) && deg >= 0 && deg <= 360 ? deg : null
 }
 
-/**
- * Validates one CSS custom property name + value client-side before injecting
- * into `@layer theme` (`FR-THEME-003`, `NFR-THEME-001`).
- */
 export function validateThemeTokenValue(
   name: string,
   rawValue: string,
@@ -751,7 +734,8 @@ export function validateThemeTokenValue(
       if (!m) return `\`${name}\` must be a CSS length (px, rem, em, or 0).`
       const num = Number(m[1])
       const unit = (m[2] ?? '').toLowerCase()
-      if (!Number.isFinite(num) || num < 0) return `\`${name}\` cannot be negative.`
+      if (!Number.isFinite(num) || num < 0)
+        return `\`${name}\` cannot be negative.`
       if (num === 0 && unit === '') return null
       if (!unit) return `\`${name}\` requires a unit (px, rem, or em).`
       const px = unit === 'px' ? num : num * 16
@@ -771,7 +755,10 @@ export function validateThemeTokenValue(
     case 'backdrop': {
       if (value === 'none') return null
       const fns = value.match(/[a-z-]+\([^)]*\)/gi) ?? []
-      if (fns.length === 0 || fns.join(' ').replace(/\s+/g, ' ') !== value.replace(/\s+/g, ' ')) {
+      if (
+        fns.length === 0 ||
+        fns.join(' ').replace(/\s+/g, ' ') !== value.replace(/\s+/g, ' ')
+      ) {
         return `\`${name}\` must be \`none\` or backdrop-filter functions.`
       }
       for (const fn of fns) {
@@ -846,21 +833,30 @@ export function validateThemeManifest(manifest: ThemeManifest): ThemeProblem[] {
     for (const [token, value] of Object.entries(variant.tokens ?? {})) {
       const err = validateThemeTokenValue(token, value)
       if (err) {
-        problems.push({ field: `variants.${scheme}.tokens.${token}`, message: err })
+        problems.push({
+          field: `variants.${scheme}.tokens.${token}`,
+          message: err,
+        })
       }
     }
   }
 
   if (manifest.schemes === 'both' || manifest.schemes === 'light') {
     if (!manifest.variants?.light) {
-      problems.push({ field: 'variants.light', message: 'Light variant is required.' })
+      problems.push({
+        field: 'variants.light',
+        message: 'Light variant is required.',
+      })
     } else {
       checkVariant('light', manifest.variants.light)
     }
   }
   if (manifest.schemes === 'both' || manifest.schemes === 'dark') {
     if (!manifest.variants?.dark) {
-      problems.push({ field: 'variants.dark', message: 'Dark variant is required.' })
+      problems.push({
+        field: 'variants.dark',
+        message: 'Dark variant is required.',
+      })
     } else {
       checkVariant('dark', manifest.variants.dark)
     }
@@ -925,7 +921,10 @@ export function validateThemeManifest(manifest: ThemeManifest): ThemeProblem[] {
           opt.default,
         )
         if (defaultErr) {
-          problems.push({ field: `options[${idx}].default`, message: defaultErr })
+          problems.push({
+            field: `options[${idx}].default`,
+            message: defaultErr,
+          })
         }
       }
       for (const [tIdx, target] of (opt.target_tokens ?? []).entries()) {
@@ -1124,7 +1123,9 @@ export function parseThemeManifestJson(raw: string): {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return {
       manifest: null,
-      problems: [{ field: 'manifest', message: 'Theme file must be a JSON object.' }],
+      problems: [
+        { field: 'manifest', message: 'Theme file must be a JSON object.' },
+      ],
     }
   }
   const manifest = parsed as ThemeManifest

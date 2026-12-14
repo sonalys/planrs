@@ -1,80 +1,72 @@
 <script lang="ts" module>
-  import type { ChipTone } from './Chip.svelte'
-  import type { IconName } from './icons'
+  import type { ChipTone } from "./Chip.svelte";
+  import type { IconName } from "./icons";
 
   export interface TabChip {
-    label: string
-    tone?: ChipTone
-    icon?: IconName
-    title?: string
-    tabular?: boolean
+    label: string;
+    tone?: ChipTone;
+    icon?: IconName;
+    title?: string;
+    tabular?: boolean;
   }
 
   export interface TabItem<V extends string = string> {
-    value: V
-    label: string
-    id?: string
-    count?: number
-    chips?: readonly TabChip[]
+    value: V;
+    label: string;
+    id?: string;
+    count?: number;
+    chips?: readonly TabChip[];
   }
 </script>
 
 <script lang="ts" generics="T extends string = string">
-  /*
-   * Shared single-row accessible tab bar (`tabs` guide):
-   * - Renders `<button type="button" role="tab">` inside `role="tablist"`.
-   * - Styles active state directly from `[aria-selected='true']` using a
-   *   pseudo-element `border-block-end` underline (safe in forced-colors mode,
-   *   zero dimension shift on selection).
-   * - Supports ArrowLeft/ArrowRight/Home/End keyboard navigation with roving
-   *   tabindex and horizontal single-row scrolling.
-   */
-  import Chip from './Chip.svelte'
+  import Chip from "./Chip.svelte";
 
   interface Props {
-    value: T
-    items: readonly TabItem<T>[]
-    ariaLabel: string
-    onchange: (value: T) => void
+    value: T;
+    items: readonly TabItem<T>[];
+    ariaLabel: string;
+    onchange: (value: T) => void;
   }
 
-  let { value, items, ariaLabel, onchange }: Props = $props()
+  let { value, items, ariaLabel, onchange }: Props = $props();
 
-  const buttons = new Map<T, HTMLButtonElement>()
-  const hasMatch = $derived(items.some((item) => item.value === value))
+  const buttons = new Map<T, HTMLButtonElement>();
+  const hasMatch = $derived(items.some((item) => item.value === value));
 
   function registerTab(tabValue: T) {
     return (node: HTMLButtonElement) => {
-      buttons.set(tabValue, node)
+      buttons.set(tabValue, node);
       return () => {
-        if (buttons.get(tabValue) === node) buttons.delete(tabValue)
-      }
-    }
+        if (buttons.get(tabValue) === node) buttons.delete(tabValue);
+      };
+    };
   }
 
   export function focusTab(tabValue: T): void {
-    const button = buttons.get(tabValue)
-    button?.focus()
-    button?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    const button = buttons.get(tabValue);
+    button?.focus();
+    button?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }
 
   function select(tabValue: T, moveFocus = false): void {
-    onchange(tabValue)
-    const button = buttons.get(tabValue)
-    if (moveFocus) button?.focus()
-    button?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    onchange(tabValue);
+    const button = buttons.get(tabValue);
+    if (moveFocus) button?.focus();
+    button?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }
 
   function onKeyDown(event: KeyboardEvent, index: number): void {
-    if (items.length === 0) return
-    let nextIndex: number | null = null
-    if (event.key === 'ArrowRight') nextIndex = (index + 1) % items.length
-    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + items.length) % items.length
-    else if (event.key === 'Home') nextIndex = 0
-    else if (event.key === 'End') nextIndex = items.length - 1
-    if (nextIndex === null) return
-    event.preventDefault()
-    select(items[nextIndex].value, true)
+    if (items.length === 0) return;
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") nextIndex = (index + 1) % items.length;
+    else if (event.key === "ArrowLeft")
+      nextIndex = (index - 1 + items.length) % items.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = items.length - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    select(items[nextIndex].value, true);
   }
 </script>
 
@@ -126,7 +118,7 @@
     display: none;
   }
 
-  .tab-list [role='tab'] {
+  .tab-list [role="tab"] {
     position: relative;
     display: inline-flex;
     align-items: center;
@@ -145,36 +137,36 @@
     transition: color 120ms ease;
   }
 
-  .tab-list [role='tab']:hover {
+  .tab-list [role="tab"]:hover {
     background: transparent;
     color: var(--text);
     filter: none;
   }
 
-  .tab-list [role='tab']:focus-visible {
+  .tab-list [role="tab"]:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: -2px;
   }
 
-  .tab-list [role='tab'][aria-selected='true'] {
+  .tab-list [role="tab"][aria-selected="true"] {
     color: var(--accent);
   }
 
-  .tab-list [role='tab'][aria-selected='true']::after {
-    content: '';
+  .tab-list [role="tab"][aria-selected="true"]::after {
+    content: "";
     position: absolute;
     inset: auto 0 0;
     border-block-end: 2.5px solid var(--accent);
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .tab-list [role='tab'] {
+    .tab-list [role="tab"] {
       transition: none;
     }
   }
 
   @media (forced-colors: active) {
-    .tab-list [role='tab'][aria-selected='true']::after {
+    .tab-list [role="tab"][aria-selected="true"]::after {
       border-block-end-color: Highlight;
     }
   }

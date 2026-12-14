@@ -57,11 +57,6 @@ export function hideReferenceTooltips(): void {
   }
 }
 
-/**
- * FR-ACCESS-012, FR-EDITOR-065: show a reference's stored label, the
- * not-available-offline placeholder, or [Redacted] as real DOM text (never
- * hidden with font-size: 0 + CSS ::after generated content).
- */
 function showReferenceLabel(
   storedLabels: WeakMap<HTMLElement, string>,
   label: HTMLElement,
@@ -77,11 +72,6 @@ function showReferenceLabel(
   label.toggleAttribute(OFFLINE_PLACEHOLDER_ATTRIBUTE, mode === 'offline')
 }
 
-/**
- * FR-EDITOR-060: ProseMirror turns a click on an inline atom node into a
- * non-collapsed NodeSelection before the click event fires. Distinguish a
- * single click selecting only that atom from a real drag or text selection.
- */
 export function selectionCoversOnlyAtom(
   editor: Editor | null,
   selection: globalThis.Selection | null,
@@ -349,10 +339,6 @@ export function createDocumentReferenceExtension(
           pointerDown = { x: event.clientX, y: event.clientY }
         })
         dom.addEventListener('click', (event) => {
-          // FR-EDITOR-060: References are selectable text. A drag across text
-          // must keep the selection instead of navigating, while a single click
-          // on an atom (whose ProseMirror NodeSelection is non-collapsed)
-          // navigates cleanly.
           const hadPointerDown = pointerDown !== null
           const dragged =
             pointerDown !== null &&
@@ -445,8 +431,9 @@ export function createUserMentionExtension(host: UserMentionExtensionHost) {
               : ''
           const label =
             typeof current.attrs.label === 'string' ? current.attrs.label : ''
-          const username = host.getUsers().find((user) => user.id === id)
-            ?.username
+          const username = host
+            .getUsers()
+            .find((user) => user.id === id)?.username
           dom.textContent = `@${username || label || 'user'}`
           if (id === '') dom.removeAttribute('data-user-id')
           else dom.setAttribute('data-user-id', id)
@@ -556,8 +543,6 @@ export function syncReferenceLabels(
       next === undefined ||
       next === '' ||
       next === node.attrs.label ||
-      // FR-ACCESS-012: the placeholder is drawn by the node view, never
-      // stored in the page (it would be saved, synced, and copied).
       next === OFFLINE_REFERENCE
     ) {
       return
@@ -600,8 +585,6 @@ export function decorateReferenceLabels(
     const resolved = referenceValues[`${id}|${section}|${property}`]
     const redacted = resolved === REDACTED_REFERENCE
     const circular = resolved === CIRCULAR_REFERENCE
-    // FR-ACCESS-012: not available offline is not a redaction; its label
-    // stays the element's own text.
     const offline = resolved === OFFLINE_REFERENCE
     element.classList.toggle('reference-redacted', redacted)
     element.classList.toggle('reference-circular', circular)

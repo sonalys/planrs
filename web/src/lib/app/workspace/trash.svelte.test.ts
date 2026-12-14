@@ -17,13 +17,6 @@ import {
   trashState,
 } from './trash.svelte'
 
-/*
- * Requirements: guests never load or see workspace trash (FR-SIDEBAR-083);
- * sidebar trash lists only standalone trashed pages (omitting child table rows
- * and checklist entries) and exposes restore only for pages the member can
- * write (FR-SIDEBAR-084).
- */
-
 const WORKSPACE_FOLDER = '0190a000-0000-7000-8000-00000000f001'
 const SHARED_FOLDER = '0190a000-0000-7000-8000-00000000f002'
 const MEMBER_ID = userId('0190a000-0000-7000-8000-00000000a001')
@@ -62,7 +55,6 @@ afterEach(() => {
 })
 
 describe('workspace trash state', () => {
-  // FR-SIDEBAR-083
   it('clears trash and skips listing when no member is signed in', async () => {
     const stale = trashedSummary('0190a000-0000-7000-8000-000000001001', {
       folder: SHARED_FOLDER,
@@ -81,8 +73,6 @@ describe('workspace trash state', () => {
     expect(listDocuments).not.toHaveBeenCalled()
     expect(trashState.trashOpen).toBe(false)
   })
-
-  // FR-SIDEBAR-084
   it('omits child table-row documents and marks only writable pages restorable', async () => {
     authState.session = {
       user_id: MEMBER_ID,
@@ -94,10 +84,13 @@ describe('workspace trash state', () => {
       folder: WORKSPACE_FOLDER,
       title: 'Editable Page',
     })
-    const readOnlyPage = trashedSummary('0190a000-0000-7000-8000-000000001011', {
-      folder: SHARED_FOLDER,
-      title: 'Read-only Page',
-    })
+    const readOnlyPage = trashedSummary(
+      '0190a000-0000-7000-8000-000000001011',
+      {
+        folder: SHARED_FOLDER,
+        title: 'Read-only Page',
+      },
+    )
     const hiddenTableRow = trashedSummary(
       '0190a000-0000-7000-8000-000000001012',
       {
@@ -149,10 +142,6 @@ describe('workspace trash state', () => {
     expect(restorable.has(editablePage.id)).toBe(true)
     expect(restorable.has(readOnlyPage.id)).toBe(false)
   })
-
-  // FR-SIDEBAR-084, FR-ACCESS-004: trashGroups frees its temporary
-  // WasmAccessControl on every evaluation, skips allocation when trash is
-  // empty, and honors ReBAC direct-viewer overrides even for workspace admins.
   it('frees temporary WasmAccessControl instances and follows ReBAC for admins', () => {
     const freeSpy = vi.spyOn(WasmAccessControl.prototype, 'free')
     const writeByIdSpy = vi.spyOn(
@@ -199,12 +188,8 @@ describe('workspace trash state', () => {
     ]
     rebuildAccessControl()
     freeSpy.mockClear()
-
-    // Empty trash allocates and frees nothing.
     expect(trashState.trashGroups).toEqual([])
     expect(freeSpy).not.toHaveBeenCalled()
-
-    // Non-empty trash evaluates via canWriteDocumentById and frees the control.
     trashState.trashDocuments = [adminWritablePage, directViewerPage]
     const groups = trashState.trashGroups
     const restorable = new Set(
@@ -217,10 +202,6 @@ describe('workspace trash state', () => {
     expect(writeByIdSpy).toHaveBeenCalledTimes(2)
     expect(writeJsonSpy).not.toHaveBeenCalled()
   })
-
-  // FR-SIDEBAR-084: trashGroups tracks accessState.accessControl so a
-  // rebuildAccessControl() after WASM initialization recomputes restorableIds
-  // even when trashDocuments and accessRelations do not change.
   it('recomputes restorableIds when accessState.accessControl becomes ready', () => {
     authState.session = {
       user_id: MEMBER_ID,
@@ -256,23 +237,20 @@ describe('workspace trash state', () => {
       },
     ]
     trashState.trashDocuments = [adminWritablePage, directViewerPage]
-
-    // Simulate WASM unavailable during initial evaluation of accessControl and trashGroups.
     const stringifySpy = vi.spyOn(JSON, 'stringify').mockImplementation(() => {
       throw new Error('wasm not initialized')
     })
     rebuildAccessControl()
     expect(accessState.accessControl).toBeNull()
     expect(trashState.trashGroups[0]?.restorableIds).toBeUndefined()
-
-    // Once WASM is ready, rebuildAccessControl() updates accessState.accessControl
-    // without touching trashDocuments or accessRelations; trashGroups must recompute.
     stringifySpy.mockRestore()
     rebuildAccessControl()
     expect(accessState.accessControl).not.toBeNull()
 
     const restorable = new Set(
-      trashState.trashGroups.flatMap((group) => [...(group.restorableIds ?? [])]),
+      trashState.trashGroups.flatMap((group) => [
+        ...(group.restorableIds ?? []),
+      ]),
     )
     expect(restorable.has(adminWritablePage.id)).toBe(true)
     expect(restorable.has(directViewerPage.id)).toBe(false)

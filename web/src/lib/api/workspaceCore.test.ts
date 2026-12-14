@@ -1,4 +1,12 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 import {
   documentId,
   groupSubject,
@@ -68,8 +76,6 @@ describe('WorkspaceCore offline parity', () => {
   afterEach(() => {
     vi.restoreAllMocks()
   })
-
-  // FR-ACCESS-016
   it('preserves system:workspace admin relations across LocalWorkspaceSocket.relations()', async () => {
     const adminId = userId('0190a000-0000-7000-8000-00000000d001')
     const page = makePage(newDocumentId(), { title: 'Admin page' })
@@ -102,11 +108,7 @@ describe('WorkspaceCore offline parity', () => {
 
     const socket = new LocalWorkspaceSocket()
     const relations = await socket.relations()
-    expect(relations).toEqual(
-      expect.arrayContaining([systemAdmin, pageOwner]),
-    )
-
-    // Directly querying the WASM projection also retains system:workspace#admin.
+    expect(relations).toEqual(expect.arrayContaining([systemAdmin, pageOwner]))
     const coreRelations = await workspaceCoreRelations()
     expect(coreRelations).toEqual(expect.arrayContaining([systemAdmin]))
   })
@@ -115,8 +117,6 @@ describe('WorkspaceCore offline parity', () => {
     const priorAdmin = userId('0190a000-0000-7000-8000-00000000d002')
     const page = makePage(newDocumentId(), { title: 'Public page' })
     const importSpy = vi.spyOn(WorkspaceCore.prototype, 'importWorkspace')
-
-    // Case 1: initial public load with neither session nor offlineAccess.
     await seedWorkspaceCore([page], [], true)
     expect(importSpy).toHaveBeenLastCalledWith(
       expect.any(String),
@@ -124,9 +124,6 @@ describe('WorkspaceCore offline parity', () => {
       'null',
       expect.any(String),
     )
-
-    // Case 2: device data on hold with a prior admin's offlineAccess snapshot
-    // and no active session — must still seed 'null' (public), never ['admin']/['member'].
     cacheJson('session', null)
     cacheJson('offlineAccess', {
       userId: priorAdmin,
@@ -149,9 +146,6 @@ describe('WorkspaceCore offline parity', () => {
       'null',
       expect.any(String),
     )
-
-    // Case 3: signed-in member with a different user's stale offlineAccess
-    // snapshot uses the signed-in session's groups, not the stale admin groups.
     const memberId = userId('0190a000-0000-7000-8000-00000000d003')
     cacheJson('session', {
       user_id: memberId,
@@ -188,9 +182,6 @@ describe('WorkspaceCore offline parity', () => {
     if (!root) throw new Error('missing root id')
     expect(listedIds.has(root)).toBe(false)
   })
-
-  // FR-ACCESS-016: offline fallback inside refreshAccessRelations keeps
-  // `system:workspace#admin` in memory, authState.isAdmin, and localStorage.
   it('keeps workspace admin status and localStorage relations on offline fallback', async () => {
     const { accessState, rebuildAccessControl, refreshAccessRelations } =
       await import('@/lib/app/core/access.svelte')
@@ -269,8 +260,6 @@ describe('WorkspaceCore offline parity', () => {
       rebuildAccessControl()
     }
   })
-
-  // FR-REL-044, FR-THEME-023
   it('stores theme catalog and applies 3-state appearance updates in WorkspaceCore', async () => {
     const socket = new LocalWorkspaceSocket()
     await workspaceCoreSetThemeCatalog({
@@ -323,8 +312,6 @@ describe('WorkspaceCore offline parity', () => {
     expect(saved.theme_selection).toBe('custom')
     expect(saved.theme_installation_id).toBeNull()
     expect(saved.custom_theme?.id).toBe('custom.me')
-
-    // Clearing custom_theme explicitly with null preserves theme_options and selection.
     const cleared = await socket.updateMyAppearance({ custom_theme: null })
     expect(cleared.theme_selection).toBe('custom')
     expect(cleared.theme_installation_id).toBeNull()
@@ -332,8 +319,6 @@ describe('WorkspaceCore offline parity', () => {
     expect(cleared.custom_theme).toBeNull()
     expect((await socket.myAppearance()).custom_theme).toBeNull()
   })
-
-  // FR-REL-045, FR-PLUGIN-108
   it('caches and serves the member plugin catalog from WorkspaceCore', async () => {
     await workspaceCoreSetPluginCatalog({
       plugins: [
@@ -362,8 +347,6 @@ describe('WorkspaceCore offline parity', () => {
     expect(catalog.plugins[0]?.name).toBe('Weather')
     expect(catalog.plugins[0]?.functions[0]?.name).toBe('forecast')
   })
-
-  // FR-REL-046, FR-REL-042
   it('serves cached users and groups (including empty custom groups) from WorkspaceCore', async () => {
     const adaId = userId('0190a000-0000-7000-8000-00000000d021')
     await workspaceCoreReplaceUsers([
@@ -400,8 +383,6 @@ describe('WorkspaceCore offline parity', () => {
       ]),
     )
   })
-
-  // FR-REL-048, FR-AUTO-311
   it('caches and queries document scheduled automation statuses per document', async () => {
     const pageA = newDocumentId()
     const pageB = newDocumentId()
@@ -426,8 +407,6 @@ describe('WorkspaceCore offline parity', () => {
     expect(statusA[0]?.every_minutes).toBe(60)
     expect(statusB).toEqual([])
   })
-
-  // FR-REL-049
   it('applies structural property patches optimistically in both localStorage and WorkspaceCore', async () => {
     const memberId = userId('0190a000-0000-7000-8000-00000000d031')
     const parent = makePage(newDocumentId(), { title: 'Parent' })
@@ -446,14 +425,10 @@ describe('WorkspaceCore offline parity', () => {
     })
     expect(updated.properties.parent).toBe(parent.id)
     expect(updated.properties.done).toBe(true)
-
-    // Reading back via WorkspaceCore reflects the optimistic structural move.
     const reloaded = await socket.getDocument(child.id)
     expect(reloaded?.properties.parent).toBe(parent.id)
     expect(reloaded?.properties.done).toBe(true)
   })
-
-  // FR-REL-050, FR-TRASH-005
   it('paginates trashed documents through WorkspaceCore for members and hides them in public mode', async () => {
     const memberId = userId('0190a000-0000-7000-8000-00000000d041')
     const live = makePage(newDocumentId(), { title: 'Live' })
@@ -479,7 +454,6 @@ describe('WorkspaceCore offline parity', () => {
     })
     cacheJson('documents', [live])
     cacheJson('trashDocuments', [trash1, trash2, trash3])
-    // Active offline set only pins `live`; trashed rows must still be retained.
     writeOfflineDocumentIds([live.id])
 
     const socket = new LocalWorkspaceSocket()
@@ -498,14 +472,10 @@ describe('WorkspaceCore offline parity', () => {
     expect(
       [...firstPage.items, ...secondPage.items].map((d) => d.id).sort(),
     ).toEqual([trash1.id, trash2.id, trash3.id].sort())
-
-    // Public principal must never receive trashed rows (FR-TRASH-005).
     cacheJson('session', null)
     const publicTrash = await socket.listDocuments({}, null, 10, true)
     expect(publicTrash.items).toEqual([])
   })
-
-  // FR-REL-051
   it('serves cached documentActivity and paginated userActivity/userDocuments offline', async () => {
     const adaId = userId('0190a000-0000-7000-8000-00000000d051')
     const page1 = makePage(newDocumentId(), { title: 'First' })
@@ -578,10 +548,6 @@ describe('WorkspaceCore offline parity', () => {
     expect(docPage2.items.map((d) => d.id)).toEqual([page3.id])
     expect(docPage2.next_cursor).toBeNull()
   })
-
-  // FR-BLOB-050–052, FR-IMAGE-068–069, FR-FILE-018–019, DR-0110
-  // Kept last in this suite because it invokes `clearDeviceData()` +
-  // `vi.resetModules()` to simulate a post-sign-out reload.
   it('queries, searches, paginates, reconciles, merges queued uploads, and guards owned cache reads in WASM GraphQL', async () => {
     const b1 = newDocumentId()
     const b2 = newDocumentId()
@@ -631,8 +597,6 @@ describe('WorkspaceCore offline parity', () => {
         created_at: '2026-01-04T10:00:00.000Z',
       },
     ])
-
-    // Preserves cached dimensions when a subsequent server metadata sync omits them.
     await workspaceCoreUpsertUploadedBlobs([
       {
         id: b1,
@@ -650,8 +614,6 @@ describe('WorkspaceCore offline parity', () => {
       width: 800,
       height: 600,
     })
-
-    // Queue an offline upload owned by Ada (newest).
     await putQueuedBlob({
       key: newUpdateKey(),
       kind: 'upload',
@@ -689,8 +651,6 @@ describe('WorkspaceCore offline parity', () => {
       'u-ada',
     )
     expect(searched.items.map((item) => item.id)).toEqual([b2])
-
-    // Authoritative reconciliation prunes missing blobs without touching Bob's rows.
     await workspaceCoreReconcileUploadedBlobs(
       'u-ada',
       'all',
@@ -709,10 +669,6 @@ describe('WorkspaceCore offline parity', () => {
     )
     const afterReconcile = await socket.listUploadedBlobs({}, 'u-ada')
     expect(afterReconcile.items.map((item) => item.id)).toEqual([queuedId, b3])
-
-    // Exact AutoSi whole-second vs `.500Z` queued timestamp cursor continuity:
-    // a queued upload 500ms NEWER than a whole-second cursor (`:00Z`) must
-    // appear on page 1 and NEVER duplicate on page 2.
     const wholeSec = newDocumentId()
     const halfSecQueued = newDocumentId()
     await workspaceCoreUpsertUploadedBlobs([
@@ -748,11 +704,10 @@ describe('WorkspaceCore offline parity', () => {
       { before: autoSiPage1.next_cursor, limit: 10 },
       'u-ada',
     )
-    expect(autoSiPage2.items.map((item) => item.id)).not.toContain(halfSecQueued)
+    expect(autoSiPage2.items.map((item) => item.id)).not.toContain(
+      halfSecQueued,
+    )
     expect(autoSiPage2.items.map((item) => item.id)).toEqual([queuedId, b3])
-
-    // FR-IMAGE-069, FR-FILE-019: local cached bytes are served offline strictly
-    // when WorkspaceCore confirms ownership by the confirmed device owner.
     const raw = new Uint8Array([9, 8, 7, 6])
     await cacheLocalBlob({
       blob: b3,
@@ -774,8 +729,6 @@ describe('WorkspaceCore offline parity', () => {
     expect(await readOwnedCachedBlob(sharedOther, 'u-ada')).toBeNull()
 
     await clearDeviceData()
-    // Re-importing in a fresh session (simulating post-sign-out reload) finds
-    // no persisted uploaded blobs in `WorkspaceCore`.
     vi.resetModules()
     const freshCore = await import('./workspaceCore')
     const afterClear = await freshCore.workspaceCoreUploadedBlobs({

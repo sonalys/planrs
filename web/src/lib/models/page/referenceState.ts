@@ -14,10 +14,7 @@ export interface ReferenceState {
   eventId?: number
   error?: string
   redacted?: boolean
-  /**
-   * FR-ACCESS-012: hidden only because the device is offline and knows
-   * nothing of the target; resolved again once the connection returns.
-   */
+
   offline?: boolean
 }
 
@@ -26,19 +23,10 @@ type ReferencePlace = Pick<
   'sourceSection' | 'targetId' | 'sections' | 'property'
 >
 
-/** What a reference points at and from which section, without its position. */
 export function referenceIdentity(place: ReferencePlace): string {
   return `${place.sourceSection}|${place.targetId}|${JSON.stringify(place.sections)}|${place.property ?? ''}`
 }
 
-/**
- * The resolved references whose key is no longer in use, by identity.
- *
- * A reference key includes the entry's position, so inserting, removing, or
- * reordering an entry gives every entry after it a new key. Looking a re-keyed
- * entry up here lets it keep the values it already resolved instead of showing
- * a loading placeholder until its new subscription answers.
- */
 export function movedReferences(
   previous: readonly ReferenceState[],
   liveKeys: ReadonlySet<string> | ReadonlyMap<string, unknown>,

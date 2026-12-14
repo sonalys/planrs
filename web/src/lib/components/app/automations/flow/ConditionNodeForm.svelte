@@ -1,12 +1,3 @@
-<!--
-  @component
-  Atomic single-predicate Condition Node Inspector form (DR-0077, FR-AUTO-229,
-  FR-AUTO-230, FR-AUTO-236, FR-AUTO-294):
-  - Wire-only `Input` and `Compare to` ports (no hidden inline values or
-    expressions — every operand is a visible block on the canvas).
-  - Type-filtered Operator from `operatorsForType(leftType)`.
-  - Exposes 2 canvas outputs: `Match` (true) and `Not match` (false).
--->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
   import Select from '@/lib/components/forms/Select.svelte'

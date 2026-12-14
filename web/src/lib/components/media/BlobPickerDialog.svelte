@@ -1,56 +1,59 @@
 <script lang="ts">
-  import Icon from '@/lib/components/common/Icon.svelte'
-  import { modalDialog } from '@/lib/components/common/modalDialog'
-  import { type DocumentId } from '@/lib/models/ids'
+  import Icon from "@/lib/components/common/Icon.svelte";
+  import { modalDialog } from "@/lib/components/common/modalDialog";
+  import { type DocumentId } from "@/lib/models/ids";
   import {
     fileCategory,
     fileCategoryLabel,
     fileExtension,
     formatFileSize,
     isImageFile,
-  } from '@/lib/models/page/file'
+  } from "@/lib/models/page/file";
   import {
     defaultBlobUrl,
     imageDimension,
     type QueuedImageStatus,
-  } from '@/lib/models/page/image'
+  } from "@/lib/models/page/image";
 
-  export type BlobPickerMode = 'image' | 'file'
+  export type BlobPickerMode = "image" | "file";
 
   export interface BlobPickerOption {
-    id: DocumentId
-    name: string | null
-    media_type: string
-    size: number
-    created_at: string
-    width?: number
-    height?: number
-    queued: boolean
-    queueStatus: QueuedImageStatus | null
+    id: DocumentId;
+    name: string | null;
+    media_type: string;
+    size: number;
+    created_at: string;
+    width?: number;
+    height?: number;
+    queued: boolean;
+    queueStatus: QueuedImageStatus | null;
   }
 
   interface Props {
-    mode: BlobPickerMode
-    items: readonly BlobPickerOption[]
-    query: string
-    loading: boolean
-    loadingMore: boolean
-    hasMore: boolean
-    offlineMode: boolean
-    error: string | null
-    uploadError?: string | null
-    onDismissUploadError?: () => void
-    blobUrl?: (id: DocumentId) => string
-    readLocalPreview?: (id: DocumentId, queued: boolean) => Promise<Blob | null>
-    onQueryChange: (query: string, immediate?: boolean) => void
-    onLoadMore: () => void
-    onRetry: () => void
+    mode: BlobPickerMode;
+    items: readonly BlobPickerOption[];
+    query: string;
+    loading: boolean;
+    loadingMore: boolean;
+    hasMore: boolean;
+    offlineMode: boolean;
+    error: string | null;
+    uploadError?: string | null;
+    onDismissUploadError?: () => void;
+    blobUrl?: (id: DocumentId) => string;
+    readLocalPreview?: (
+      id: DocumentId,
+      queued: boolean,
+    ) => Promise<Blob | null>;
+    onQueryChange: (query: string, immediate?: boolean) => void;
+    onLoadMore: () => void;
+    onRetry: () => void;
     onSelect: (
       item: BlobPickerOption,
       dimensions: { width: number; height: number } | null,
-    ) => void
-    onUploadFiles: (files: File[]) => void
-    onClose: () => void
+    ) => void;
+    onUploadFiles: (files: File[]) => void;
+    onClose: () => void;
   }
 
   let {
@@ -72,184 +75,174 @@
     onSelect,
     onUploadFiles,
     onClose,
-  }: Props = $props()
+  }: Props = $props();
 
-  const uid = $props.id()
-  const isImageMode = $derived(mode === 'image')
-  const heading = $derived(isImageMode ? 'Insert image' : 'Insert file')
+  const uid = $props.id();
+  const isImageMode = $derived(mode === "image");
+  const heading = $derived(isImageMode ? "Insert image" : "Insert file");
   const searchLabel = $derived(
-    isImageMode ? 'Search uploaded images' : 'Search uploaded files',
-  )
+    isImageMode ? "Search uploaded images" : "Search uploaded files",
+  );
   const searchPlaceholder = $derived(
-    isImageMode ? 'Search your images…' : 'Search your files…',
-  )
-  const trimmedQuery = $derived(query.trim())
+    isImageMode ? "Search your images…" : "Search your files…",
+  );
+  const trimmedQuery = $derived(query.trim());
 
-  let fileInput = $state<HTMLInputElement | null>(null)
-  let resultsContainer = $state<HTMLElement | null>(null)
-  let sentinel = $state<HTMLElement | null>(null)
-  let dragDepth = $state(0)
-  let failedThumbs = $state<Record<string, boolean>>({})
-  let localPreviews = $state<Record<string, string>>({})
-  let announcement = $state('')
-  let activeIndex = $state(0)
+  let fileInput = $state<HTMLInputElement | null>(null);
+  let resultsContainer = $state<HTMLElement | null>(null);
+  let sentinel = $state<HTMLElement | null>(null);
+  let dragDepth = $state(0);
+  let failedThumbs = $state<Record<string, boolean>>({});
+  let localPreviews = $state<Record<string, string>>({});
+  let announcement = $state("");
+  let activeIndex = $state(0);
 
   const loadedDimensions = new Map<
     DocumentId,
     { width: number; height: number }
-  >()
-  const previewPending = new Set<string>()
-  const previewUrls = new Map<string, string>()
-  let currentActiveKeys = new Set<string>()
-  let unmounted = false
+  >();
+  const previewPending = new Set<string>();
+  const previewUrls = new Map<string, string>();
+  let currentActiveKeys = new Set<string>();
+  let unmounted = false;
 
-  const dropActive = $derived(dragDepth > 0)
+  const dropActive = $derived(dragDepth > 0);
 
-  const currentYear = new Date().getFullYear()
+  const currentYear = new Date().getFullYear();
 
   function formatUploadDate(iso: string): string {
-    const date = new Date(iso)
-    if (Number.isNaN(date.getTime())) return ''
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return "";
     try {
       return new Intl.DateTimeFormat(undefined, {
-        month: 'short',
-        day: 'numeric',
-        ...(date.getFullYear() !== currentYear ? { year: 'numeric' } : {}),
-      }).format(date)
+        month: "short",
+        day: "numeric",
+        ...(date.getFullYear() !== currentYear ? { year: "numeric" } : {}),
+      }).format(date);
     } catch {
-      return ''
+      return "";
     }
   }
 
   function displayName(item: BlobPickerOption): string {
-    const trimmed = item.name?.trim() ?? ''
-    if (trimmed !== '') return trimmed
+    const trimmed = item.name?.trim() ?? "";
+    if (trimmed !== "") return trimmed;
     return isImageFile({ mediaType: item.media_type })
-      ? 'Untitled image'
-      : 'Untitled file'
+      ? "Untitled image"
+      : "Untitled file";
   }
 
   function queueLabel(status: QueuedImageStatus | null): string {
-    return status === 'uploading' ? 'Uploading…' : 'Waiting to upload'
+    return status === "uploading" ? "Uploading…" : "Waiting to upload";
   }
 
   function isImageItem(item: BlobPickerOption): boolean {
-    return isImageFile({ mediaType: item.media_type })
+    return isImageFile({ mediaType: item.media_type });
   }
 
   function previewKey(item: BlobPickerOption): string {
-    return `${item.id}:${item.queued ? 'q' : 'c'}`
+    return `${item.id}:${item.queued ? "q" : "c"}`;
   }
 
   function thumbSrc(item: BlobPickerOption): string | null {
-    if (!isImageItem(item)) return null
+    if (!isImageItem(item)) return null;
     const candidate =
       item.queued || offlineMode
         ? (localPreviews[previewKey(item)] ?? null)
-        : blobUrl(item.id)
-    if (!candidate || failedThumbs[candidate]) return null
-    return candidate
+        : blobUrl(item.id);
+    if (!candidate || failedThumbs[candidate]) return null;
+    return candidate;
   }
 
   function noteImageLoad(id: DocumentId, event: Event): void {
-    const img = event.currentTarget
-    if (!(img instanceof HTMLImageElement)) return
-    const width = imageDimension(img.naturalWidth)
-    const height = imageDimension(img.naturalHeight)
+    const img = event.currentTarget;
+    if (!(img instanceof HTMLImageElement)) return;
+    const width = imageDimension(img.naturalWidth);
+    const height = imageDimension(img.naturalHeight);
     if (width !== undefined && height !== undefined) {
-      loadedDimensions.set(id, { width, height })
+      loadedDimensions.set(id, { width, height });
     }
   }
 
   function noteImageError(src: string): void {
-    failedThumbs = { ...failedThumbs, [src]: true }
+    failedThumbs = { ...failedThumbs, [src]: true };
   }
 
   function chooseItem(item: BlobPickerOption): void {
-    const loaded = loadedDimensions.get(item.id) ?? null
-    onSelect(item, loaded)
+    const loaded = loadedDimensions.get(item.id) ?? null;
+    onSelect(item, loaded);
   }
 
   function openSystemPicker(): void {
-    fileInput?.click()
+    fileInput?.click();
   }
 
   function handleFileInputChange(event: Event): void {
-    const input = event.currentTarget
-    if (!(input instanceof HTMLInputElement)) return
-    const files = input.files ? Array.from(input.files) : []
-    input.value = ''
-    if (files.length > 0) onUploadFiles(files)
+    const input = event.currentTarget;
+    if (!(input instanceof HTMLInputElement)) return;
+    const files = input.files ? Array.from(input.files) : [];
+    input.value = "";
+    if (files.length > 0) onUploadFiles(files);
   }
 
   function hasDroppedFiles(event: DragEvent): boolean {
-    const types = event.dataTransfer?.types
-    return types ? Array.from(types).includes('Files') : false
+    const types = event.dataTransfer?.types;
+    return types ? Array.from(types).includes("Files") : false;
   }
 
   function handleDragEnter(event: DragEvent): void {
-    if (!hasDroppedFiles(event)) return
-    event.preventDefault()
-    event.stopPropagation()
-    dragDepth += 1
+    if (!hasDroppedFiles(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepth += 1;
   }
 
   function handleDragOver(event: DragEvent): void {
-    if (!hasDroppedFiles(event)) return
-    event.preventDefault()
-    event.stopPropagation()
-    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+    if (!hasDroppedFiles(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
   }
 
   function handleDragLeave(event: DragEvent): void {
-    if (dragDepth <= 0) return
-    event.preventDefault()
-    event.stopPropagation()
-    dragDepth = Math.max(0, dragDepth - 1)
+    if (dragDepth <= 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepth = Math.max(0, dragDepth - 1);
   }
 
   function handleDrop(event: DragEvent): void {
-    if (!hasDroppedFiles(event)) return
-    event.preventDefault()
-    event.stopPropagation()
-    dragDepth = 0
+    if (!hasDroppedFiles(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepth = 0;
     const files = event.dataTransfer?.files
       ? Array.from(event.dataTransfer.files)
-      : []
-    if (files.length > 0) onUploadFiles(files)
+      : [];
+    if (files.length > 0) onUploadFiles(files);
   }
 
-  /**
-   * IME-safe Enter handling in the search input (`ime-safe-enter-submit` guide):
-   * avoids prematurely flushing search while an IME composition is active.
-   */
   function handleSearchKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Enter') {
-      event.preventDefault()
-      if (event.isComposing || event.keyCode === 229) return
-      onQueryChange(query, true)
-      return
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (event.isComposing || event.keyCode === 229) return;
+      onQueryChange(query, true);
+      return;
     }
-    if (event.key === 'ArrowDown') {
+    if (event.key === "ArrowDown") {
       const target =
         resultsContainer?.querySelector<HTMLButtonElement>(
           '.blob-picker-item[tabindex="0"]',
         ) ??
-        resultsContainer?.querySelector<HTMLButtonElement>('.blob-picker-item')
+        resultsContainer?.querySelector<HTMLButtonElement>(".blob-picker-item");
       if (target) {
-        event.preventDefault()
-        target.focus()
-        target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        event.preventDefault();
+        target.focus();
+        target.scrollIntoView({ block: "nearest", inline: "nearest" });
       }
     }
   }
 
-  /**
-   * 2D spatial arrow-key navigation over picker items (`spatial-navigation`
-   * guide): edge-based direction filtering from live bounding rects, aligned
-   * perpendicular overlap preferred before weighted fallback, leaving native
-   * scrolling untouched when no candidate lies in the pressed direction.
-   */
   function handleResultsKeydown(event: KeyboardEvent): void {
     if (
       event.defaultPrevented ||
@@ -258,74 +251,80 @@
       event.metaKey ||
       event.shiftKey
     ) {
-      return
+      return;
     }
     const direction =
-      event.key === 'ArrowUp' ||
-      event.key === 'ArrowDown' ||
-      event.key === 'ArrowLeft' ||
-      event.key === 'ArrowRight'
+      event.key === "ArrowUp" ||
+      event.key === "ArrowDown" ||
+      event.key === "ArrowLeft" ||
+      event.key === "ArrowRight"
         ? event.key
-        : null
-    if (!direction || !resultsContainer) return
-    const target = event.composedPath()[0]
+        : null;
+    if (!direction || !resultsContainer) return;
+    const target = event.composedPath()[0];
     if (
       !(target instanceof HTMLButtonElement) ||
-      !target.classList.contains('blob-picker-item')
+      !target.classList.contains("blob-picker-item")
     ) {
-      return
+      return;
     }
     if (
-      target.matches(':read-write, select, input[type="range"], [role="slider"]')
+      target.matches(
+        ':read-write, select, input[type="range"], [role="slider"]',
+      )
     ) {
-      return
+      return;
     }
 
     const candidates = Array.from(
-      resultsContainer.querySelectorAll<HTMLButtonElement>('.blob-picker-item'),
+      resultsContainer.querySelectorAll<HTMLButtonElement>(".blob-picker-item"),
     ).filter(
       (element) =>
         element !== target &&
-        (typeof element.checkVisibility !== 'function' ||
+        (typeof element.checkVisibility !== "function" ||
           element.checkVisibility()),
-    )
-    if (candidates.length === 0) return
+    );
+    if (candidates.length === 0) return;
 
-    const current = target.getBoundingClientRect()
-    const currentCenterX = current.left + current.width / 2
-    const currentCenterY = current.top + current.height / 2
-    const tolerance = 2
+    const current = target.getBoundingClientRect();
+    const currentCenterX = current.left + current.width / 2;
+    const currentCenterY = current.top + current.height / 2;
+    const tolerance = 2;
 
-    let bestAligned: { element: HTMLButtonElement; gap: number; offset: number } | null =
-      null
-    let bestFallback: { element: HTMLButtonElement; score: number } | null = null
+    let bestAligned: {
+      element: HTMLButtonElement;
+      gap: number;
+      offset: number;
+    } | null = null;
+    let bestFallback: { element: HTMLButtonElement; score: number } | null =
+      null;
 
     for (const candidate of candidates) {
-      const rect = candidate.getBoundingClientRect()
-      let gap: number
-      let overlaps: boolean
-      let perpOffset: number
+      const rect = candidate.getBoundingClientRect();
+      let gap: number;
+      let overlaps: boolean;
+      let perpOffset: number;
 
-      if (direction === 'ArrowRight') {
-        if (rect.left < current.right - tolerance) continue
-        gap = Math.max(0, rect.left - current.right)
-        overlaps = rect.bottom > current.top && rect.top < current.bottom
-        perpOffset = Math.abs(rect.top + rect.height / 2 - currentCenterY)
-      } else if (direction === 'ArrowLeft') {
-        if (rect.right > current.left + tolerance) continue
-        gap = Math.max(0, current.left - rect.right)
-        overlaps = rect.bottom > current.top && rect.top < current.bottom
-        perpOffset = Math.abs(rect.top + rect.height / 2 - currentCenterY)
-      } else if (direction === 'ArrowDown') {
-        if (rect.top < current.bottom - tolerance) continue
-        gap = Math.max(0, rect.top - current.bottom)
-        overlaps = rect.right > current.left && rect.left < current.right
-        perpOffset = Math.abs(rect.left + rect.width / 2 - currentCenterX)
+      if (direction === "ArrowRight") {
+        if (rect.left < current.right - tolerance) continue;
+        gap = Math.max(0, rect.left - current.right);
+        overlaps = rect.bottom > current.top && rect.top < current.bottom;
+        perpOffset = Math.abs(rect.top + rect.height / 2 - currentCenterY);
+      } else if (direction === "ArrowLeft") {
+        if (rect.right > current.left + tolerance) continue;
+        gap = Math.max(0, current.left - rect.right);
+        overlaps = rect.bottom > current.top && rect.top < current.bottom;
+        perpOffset = Math.abs(rect.top + rect.height / 2 - currentCenterY);
+      } else if (direction === "ArrowDown") {
+        if (rect.top < current.bottom - tolerance) continue;
+        gap = Math.max(0, rect.top - current.bottom);
+        overlaps = rect.right > current.left && rect.left < current.right;
+        perpOffset = Math.abs(rect.left + rect.width / 2 - currentCenterX);
       } else {
-        if (rect.bottom > current.top + tolerance) continue
-        gap = Math.max(0, current.top - rect.bottom)
-        overlaps = rect.right > current.left && rect.left < current.right
-        perpOffset = Math.abs(rect.left + rect.width / 2 - currentCenterX)
+        if (rect.bottom > current.top + tolerance) continue;
+        gap = Math.max(0, current.top - rect.bottom);
+        overlaps = rect.right > current.left && rect.left < current.right;
+        perpOffset = Math.abs(rect.left + rect.width / 2 - currentCenterX);
       }
 
       if (overlaps) {
@@ -334,90 +333,79 @@
           gap < bestAligned.gap ||
           (gap === bestAligned.gap && perpOffset < bestAligned.offset)
         ) {
-          bestAligned = { element: candidate, gap, offset: perpOffset }
+          bestAligned = { element: candidate, gap, offset: perpOffset };
         }
       } else {
-        const score = gap + 2.5 * perpOffset
+        const score = gap + 2.5 * perpOffset;
         if (!bestFallback || score < bestFallback.score) {
-          bestFallback = { element: candidate, score }
+          bestFallback = { element: candidate, score };
         }
       }
     }
 
-    const next = bestAligned?.element ?? bestFallback?.element ?? null
-    if (!next) return
-    event.preventDefault()
-    const nextIndex = Number(next.dataset.index)
+    const next = bestAligned?.element ?? bestFallback?.element ?? null;
+    if (!next) return;
+    event.preventDefault();
+    const nextIndex = Number(next.dataset.index);
     if (Number.isInteger(nextIndex) && nextIndex >= 0) {
-      activeIndex = nextIndex
+      activeIndex = nextIndex;
     }
-    next.focus()
-    next.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    next.focus();
+    next.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
-
-  // Clamp the roving tabindex when the item list shrinks or resets.
   $effect(() => {
     if (items.length === 0) {
-      activeIndex = 0
+      activeIndex = 0;
     } else if (activeIndex >= items.length) {
-      activeIndex = items.length - 1
+      activeIndex = items.length - 1;
     }
-  })
-
-  // Load local preview object URLs for queued uploads and offline owned images.
-  // Keep in-flight reads alive across item-list updates (e.g. pagination or
-  // live queue status transitions) and discard only when unmounted or no
-  // longer active.
+  });
   $effect(() => {
-    const reader = readLocalPreview
+    const reader = readLocalPreview;
     const needed = items.filter(
       (item) => isImageItem(item) && (item.queued || offlineMode),
-    )
-    const activeKeys = new Set(needed.map(previewKey))
-    currentActiveKeys = activeKeys
+    );
+    const activeKeys = new Set(needed.map(previewKey));
+    currentActiveKeys = activeKeys;
 
-    let changed = false
+    let changed = false;
     for (const [key, url] of [...previewUrls.entries()]) {
       if (!activeKeys.has(key)) {
-        URL.revokeObjectURL(url)
-        previewUrls.delete(key)
-        changed = true
+        URL.revokeObjectURL(url);
+        previewUrls.delete(key);
+        changed = true;
       }
     }
     if (changed) {
-      localPreviews = Object.fromEntries(previewUrls)
+      localPreviews = Object.fromEntries(previewUrls);
     }
 
-    if (!reader) return
+    if (!reader) return;
     for (const item of needed) {
-      const key = previewKey(item)
-      if (previewUrls.has(key) || previewPending.has(key)) continue
-      previewPending.add(key)
+      const key = previewKey(item);
+      if (previewUrls.has(key) || previewPending.has(key)) continue;
+      previewPending.add(key);
       void reader(item.id, item.queued)
         .then((blob) => {
-          previewPending.delete(key)
-          if (unmounted || !blob || !currentActiveKeys.has(key)) return
-          if (previewUrls.has(key)) return
-          const url = URL.createObjectURL(blob)
-          previewUrls.set(key, url)
-          localPreviews = Object.fromEntries(previewUrls)
+          previewPending.delete(key);
+          if (unmounted || !blob || !currentActiveKeys.has(key)) return;
+          if (previewUrls.has(key)) return;
+          const url = URL.createObjectURL(blob);
+          previewUrls.set(key, url);
+          localPreviews = Object.fromEntries(previewUrls);
         })
         .catch(() => {
-          previewPending.delete(key)
-        })
+          previewPending.delete(key);
+        });
     }
-  })
-
-  // Revoke all local preview object URLs when the dialog unmounts.
+  });
   $effect(() => () => {
-    unmounted = true
-    currentActiveKeys = new Set()
-    for (const url of previewUrls.values()) URL.revokeObjectURL(url)
-    previewUrls.clear()
-    previewPending.clear()
-  })
-
-  // Auto-load next page as the user scrolls near the bottom of the results.
+    unmounted = true;
+    currentActiveKeys = new Set();
+    for (const url of previewUrls.values()) URL.revokeObjectURL(url);
+    previewUrls.clear();
+    previewPending.clear();
+  });
   $effect(() => {
     if (
       !sentinel ||
@@ -426,34 +414,32 @@
       loading ||
       loadingMore ||
       error ||
-      typeof IntersectionObserver !== 'function'
+      typeof IntersectionObserver !== "function"
     ) {
-      return
+      return;
     }
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
-          onLoadMore()
+          onLoadMore();
         }
       },
-      { root: resultsContainer, rootMargin: '120px 0px' },
-    )
-    observer.observe(sentinel)
-    return () => observer.disconnect()
-  })
-
-  // Debounced polite screen-reader announcement for settled search/filter counts.
+      { root: resultsContainer, rootMargin: "120px 0px" },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  });
   $effect(() => {
-    if (loading || error) return
-    const count = items.length
-    const activeQuery = trimmedQuery
+    if (loading || error) return;
+    const count = items.length;
+    const activeQuery = trimmedQuery;
     const noun = isImageMode
       ? count === 1
-        ? 'image'
-        : 'images'
+        ? "image"
+        : "images"
       : count === 1
-        ? 'file'
-        : 'files'
+        ? "file"
+        : "files";
     const message =
       count === 0
         ? activeQuery
@@ -461,12 +447,12 @@
           : `No uploaded ${noun} yet.`
         : activeQuery
           ? `${count} matching ${noun} shown.`
-          : `${count} uploaded ${noun} shown.`
+          : `${count} uploaded ${noun} shown.`;
     const timer = setTimeout(() => {
-      announcement = message
-    }, 250)
-    return () => clearTimeout(timer)
-  })
+      announcement = message;
+    }, 250);
+    return () => clearTimeout(timer);
+  });
 </script>
 
 <dialog
@@ -500,8 +486,7 @@
       <span class="blob-picker-search-icon" aria-hidden="true">
         <Icon name="search" size={15} />
       </span>
-      <!-- svelte-ignore a11y_autofocus -->
-      <input
+            <input
         id={`${uid}-search`}
         class="blob-picker-search"
         type="search"
@@ -529,9 +514,9 @@
       type="file"
       hidden
       multiple
-      accept={isImageMode ? 'image/*' : undefined}
-      data-image-picker={isImageMode ? '' : undefined}
-      data-file-picker={!isImageMode ? '' : undefined}
+      accept={isImageMode ? "image/*" : undefined}
+      data-image-picker={isImageMode ? "" : undefined}
+      data-file-picker={!isImageMode ? "" : undefined}
       onchange={handleFileInputChange}
     />
   </div>
@@ -572,8 +557,7 @@
     </div>
   {/if}
 
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div
+    <div
     class="blob-picker-results"
     bind:this={resultsContainer}
     onkeydown={handleResultsKeydown}
@@ -583,14 +567,14 @@
         <progress
           class="image-upload-spinner"
           aria-label={isImageMode
-            ? 'Loading uploaded images'
-            : 'Loading uploaded files'}
+            ? "Loading uploaded images"
+            : "Loading uploaded files"}
         ></progress>
       </div>
     {:else if items.length === 0}
       <div class="blob-picker-empty">
         <div class="blob-picker-empty-icon" aria-hidden="true">
-          <Icon name={isImageMode ? 'image' : 'file'} size={28} />
+          <Icon name={isImageMode ? "image" : "file"} size={28} />
         </div>
         {#if trimmedQuery}
           <p class="blob-picker-empty-title">
@@ -599,27 +583,23 @@
           <button
             type="button"
             class="secondary small"
-            onclick={() => onQueryChange('', true)}
+            onclick={() => onQueryChange("", true)}
           >
             Clear search
           </button>
         {:else}
           <p class="blob-picker-empty-title">
-            {isImageMode ? 'No uploaded images yet' : 'No uploaded files yet'}
+            {isImageMode ? "No uploaded images yet" : "No uploaded files yet"}
           </p>
           <p class="blob-picker-empty-hint">
             {isImageMode
-              ? 'Upload an image or drop one here to reuse it across pages.'
-              : 'Upload a file or drop one here to reuse it across pages.'}
+              ? "Upload an image or drop one here to reuse it across pages."
+              : "Upload a file or drop one here to reuse it across pages."}
           </p>
         {/if}
       </div>
     {:else if isImageMode}
-      <ul
-        class="blob-picker-grid"
-        role="listbox"
-        aria-label="Uploaded images"
-      >
+      <ul class="blob-picker-grid" role="listbox" aria-label="Uploaded images">
         {#each items as item, index (item.id)}
           {@const label = displayName(item)}
           {@const src = thumbSrc(item)}
@@ -633,9 +613,11 @@
               class="blob-picker-item blob-picker-tile"
               data-blob={item.id}
               data-index={index}
-              data-queued={item.queued ? (item.queueStatus ?? 'waiting') : undefined}
+              data-queued={item.queued
+                ? (item.queueStatus ?? "waiting")
+                : undefined}
               onfocus={() => {
-                activeIndex = index
+                activeIndex = index;
               }}
               onclick={() => chooseItem(item)}
             >
@@ -665,7 +647,7 @@
               <span class="blob-picker-tile-info">
                 <span class="blob-picker-item-name" title={label}>{label}</span>
                 <span class="blob-picker-item-meta">
-                  {formatFileSize(item.size)}{date ? ` · ${date}` : ''}
+                  {formatFileSize(item.size)}{date ? ` · ${date}` : ""}
                 </span>
               </span>
             </button>
@@ -673,11 +655,7 @@
         {/each}
       </ul>
     {:else}
-      <ul
-        class="blob-picker-list"
-        role="listbox"
-        aria-label="Uploaded files"
-      >
+      <ul class="blob-picker-list" role="listbox" aria-label="Uploaded files">
         {#each items as item, index (item.id)}
           {@const label = displayName(item)}
           {@const imageItem = isImageItem(item)}
@@ -696,9 +674,11 @@
               data-blob={item.id}
               data-index={index}
               data-category={category}
-              data-queued={item.queued ? (item.queueStatus ?? 'waiting') : undefined}
+              data-queued={item.queued
+                ? (item.queueStatus ?? "waiting")
+                : undefined}
               onfocus={() => {
-                activeIndex = index
+                activeIndex = index;
               }}
               onclick={() => chooseItem(item)}
             >
@@ -715,7 +695,7 @@
                 />
               {:else}
                 <span class="blob-picker-row-icon" aria-hidden="true">
-                  <Icon name={imageItem ? 'image' : 'file'} size={18} />
+                  <Icon name={imageItem ? "image" : "file"} size={18} />
                   {#if ext}
                     <span class="blob-picker-row-ext">{ext}</span>
                   {/if}
@@ -750,10 +730,10 @@
           type="button"
           class="secondary small"
           disabled={loadingMore}
-          aria-busy={loadingMore ? 'true' : undefined}
+          aria-busy={loadingMore ? "true" : undefined}
           onclick={onLoadMore}
         >
-          {loadingMore ? 'Loading…' : 'Load more'}
+          {loadingMore ? "Loading…" : "Load more"}
         </button>
       </div>
     {/if}

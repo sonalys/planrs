@@ -1,20 +1,3 @@
-# Regression: list_subjects must apply an exclusion on every arm, in every
-# list strategy, and must not flatten a parent target's closure past an
-# exclusion boundary.
-#
-# m_dgp/m_gwp/m_all: an exclusion over a union mixing a userset, a TTU and a
-# direct or implied branch uses the recursive strategy. UseCTEExclusion made
-# its blocks drop their inline exclusion, but only the standard renderer emits
-# the compensating anti-join, so blocked direct grants leaked.
-#
-# a_via_parent: the TTU closure path looked up tuples on falias's satisfying
-# relations. Flattened, that leaked fblocked viewers; stopped at freader's
-# exclusion boundary, it dropped every viewer. It must evaluate falias.
-#
-# alice and mallory hold the same grants; mallory is blocked on every path.
-#
-# Test names are prefixed with "authz/" by the loader.
-
 tests:
   - name: exclusion_list_subjects_strategies
     stages:

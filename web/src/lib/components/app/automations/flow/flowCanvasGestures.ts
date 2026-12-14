@@ -101,11 +101,6 @@ function isEditableCanvasTarget(target: EventTarget | null): boolean {
   )
 }
 
-/**
- * Returns type-checked Condition operators when wiring a data-producing block
- * (`value_source` / `transform` / `map_list`) into a boolean input (`logic_gate`
- * `in:*` or top-level action `gate`), respecting `FR-AUTO-236` shared-trigger gating.
- */
 export function bridgeStepsBetween(
   graph: FlowGraph,
   values: ExpressionValues,
@@ -122,7 +117,6 @@ export function bridgeStepsBetween(
   if (!fromNode || !toNode) return null
   if (graph.mode === 'formula' && !fromNode.parentLoopId) return null
   if ((fromNode.parentLoopId ?? '') !== (toNode.parentLoopId ?? '')) return null
-  // FR-AUTO-269: never bridge backward into an ancestor to form a causality loop.
   if (canReachNode(graph.edges, toNodeId, fromNodeId)) return null
 
   let srcRef: ValueRef | null = null
@@ -138,7 +132,11 @@ export function bridgeStepsBetween(
       ? loopContainerItemName(parent)
       : 'item'
     if (fromPortId === 'item') {
-      srcRef = { kind: 'item_field', item: itemName, loopId: fromNode.parentLoopId }
+      srcRef = {
+        kind: 'item_field',
+        item: itemName,
+        loopId: fromNode.parentLoopId,
+      }
     } else if (fromPortId.startsWith('field_out:')) {
       srcRef = {
         kind: 'item_field',
@@ -203,8 +201,6 @@ export function bridgeStepsBetween(
   } else {
     return null
   }
-
-  // Never bridge trigger-specific outputs onto a branch without a single watched value scope (FR-AUTO-236).
   if (
     isTriggerSpecificRef(srcRef) &&
     upstreamTriggerIds(graph, toNodeId).length > 0 &&
@@ -363,8 +359,6 @@ function findPortAt(
     ? { nodeId: best.nodeId, portId: best.portId, snapCanvas: best.snapCanvas }
     : null
 }
-
-// Spatial keyboard navigation (`spatial-navigation` guide)
 export function findSpatialNeighbor(
   layout: FlowLayout,
   graph: FlowGraph,
@@ -540,10 +534,6 @@ export interface FlowCanvasGestureHost {
   closeValuePicker: (restoreFocus: boolean) => void
 }
 
-/**
- * Pointer, touch pinch, wheel zoom/pan, card drag, bidirectional wire drag,
- * click-to-connect, and canvas keyboard gesture controller for `FlowCanvas`.
- */
 export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
   let panStart: {
     pointerId: number
@@ -566,9 +556,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
   function capturePointer(pointerId: number): void {
     try {
       host.getSurface()?.setPointerCapture?.(pointerId)
-    } catch {
-      // Synthetic PointerEvents or released pointers throw NotFoundError in Chromium.
-    }
+    } catch {}
   }
 
   function releasePointer(pointerId: number): void {
@@ -577,9 +565,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
       if (surface?.hasPointerCapture?.(pointerId)) {
         surface.releasePointerCapture(pointerId)
       }
-    } catch {
-      // Capture may already have been lost.
-    }
+    } catch {}
   }
 
   function moveView(next: Viewport): void {
@@ -718,9 +704,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     const spaceHeld = host.getSpaceHeld()
     if (
       !spaceHeld &&
-      target.closest(
-        '.flow-node, .flow-port, button, .flow-canvas-bottom-bar',
-      )
+      target.closest('.flow-node, .flow-port, button, .flow-canvas-bottom-bar')
     ) {
       return
     }
@@ -786,9 +770,6 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
       })
       return
     }
-    // DR-0077: allow dragging OUT from ANY input port (`data`, `bool`, or `exec`) to reverse-connect
-    // or drop in empty canvas space to create & wire a new block!
-    // Defer `setPointerCapture` until movement >= 4px so clean clicks fire `onclick` on the port button in Chromium.
     if (port.side === 'in') {
       const anchorCanvas: Point = { x: rect.x, y: rect.y + port.offsetY }
       host.setWireDrag({
@@ -839,7 +820,6 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
       }
       return
     }
-    // Clicking an input port while `pendingConnect` is active completes, bridges, or rejects the wire
     if (pendingConnect) {
       const graph = host.getGraph()
       const values = host.getValues()
@@ -904,8 +884,6 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
       )
       return
     }
-
-    // DR-0077: clicking/Enter on any data input port (when not completing a wire) opens Connect-a-Value popover
     if (port.kind === 'data') {
       host.onSelect(nodeId)
       host.openValuePickerForPort(
@@ -1094,7 +1072,6 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
         x: draggingNode.originX + dx / viewport.zoom,
         y: draggingNode.originY + dy / viewport.zoom,
       }
-      // DR-0077: magnetically snap to 20px Canvas grid (`Alt` bypasses snap)
       host.onMoveNode(
         draggingNode.nodeId,
         event.altKey ? rawPos : snapToFlowGrid(rawPos),
@@ -1223,7 +1200,6 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
               event.clientY - drag.startClientY,
             ) >= 12
           ) {
-            // Pull-to-create: dragged an output wire into empty canvas space -> open contextual block creator
             host.openWireDropPalette(drag, dropCanvas, {
               left: event.clientX,
               top: event.clientY,
@@ -1232,7 +1208,6 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
             })
           }
         } else {
-          // Reverse drag from any input port (`data`, `bool`, or `exec`)
           const hit =
             findPortAt(
               layout,
@@ -1274,7 +1249,6 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
             ) >= 12
           ) {
             if (drag.portKind === 'data') {
-              // Pull-to-spawn: dropped data input wire in empty canvas space -> open searchable `Connect a value` popover
               const triggerEl =
                 surface.querySelector<HTMLElement>(
                   `[data-port-node-id="${CSS.escape(drag.anchorNodeId)}"][data-port-side="in"][data-port-id="${CSS.escape(drag.anchorPortId)}"]`,
@@ -1302,7 +1276,6 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
                 triggerEl,
               )
             } else if (host.hasCreateDropNode()) {
-              // Pull-to-create: dropped bool/exec input wire in empty canvas space -> open contextual block creator
               host.openWireDropPalette(drag, dropCanvas, {
                 left: event.clientX,
                 top: event.clientY,
@@ -1429,8 +1402,6 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     }
     if (host.isPaletteOpen() || host.isValuePickerOpen()) return
     if (isEditableCanvasTarget(event.target)) return
-
-    // Space+drag pan (skip when focus is on interactive buttons/links/gridcells so keyboard activation works)
     if (event.key === ' ' || event.code === 'Space') {
       if (
         !(event.target instanceof HTMLElement) ||
@@ -1456,7 +1427,6 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
       return
     }
     if (event.key === '+' || event.key === '=') {
-      // Note: on a focused gridcell, '+' opens inline add palette via handleNodeKeyDown
       if (
         event.key === '+' &&
         event.target instanceof HTMLElement &&

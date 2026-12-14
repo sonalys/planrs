@@ -34,24 +34,15 @@ export type PageSectionKey = string
 class PageSectionsState {
   sectionDrafts = createDraft<Record<string, string>>({}, sameRecord)
   headingDrafts = createDraft<Record<string, string>>({}, sameRecord)
-  // Bumped when an undo makes the section list authoritative again, so flow
-  // editors drop virtual section nodes the command left behind.
   flowRevision = $state(0)
   pageSections = $derived.by(() => {
     const blocks: unknown[] = pageDocumentState.snapshot.blocks ?? []
-    // DR-0067: each block read once into the shape the page draws, so one
-    // value of another type shows as its zero value instead of failing the
-    // page.
     return blocks.flatMap((raw) => {
       const block = normalizePageBlock(raw)
       return block ? [block] : []
     })
   })
-  /**
-   * DR-0057: the page's blocks, then the virtual sections of the table,
-   * checklist, and view objects on its canvases. What the table and
-   * checklist modules walk; the page itself draws only `pageSections`.
-   */
+
   pageAndCanvasSections = $derived.by(() => {
     const virtual = canvasSectionsState.sections
     return virtual.length === 0
@@ -80,23 +71,12 @@ export function pageSectionLabel(
   return PAGE_SECTION_LABELS[entry.type] ?? 'Text'
 }
 
-/**
- * FR-CHECK-046, DR-0037: a view presents another page's content and is
- * read-only for everyone, whatever their access to the source. A pasted or
- * unlinked checklist is a checklist block of this page (FR-CHECK-041) and
- * stays editable. FR-CANVAS-141, FR-CANVAS-188: so is a block object of a
- * canvas that a view of this page shows.
- */
 export function isReadOnlyView(sectionId: string | null | undefined): boolean {
   if (!sectionId) return false
   if (canvasSectionEntry(sectionId)?.viewed) return true
   return findPageSection(sectionId)?.type === 'view'
 }
 
-/**
- * The page block `id`, or the virtual section of a table, checklist, or view
- * object on one of the page's canvases whose document id is `id` (DR-0057).
- */
 export function findPageSection(id: string): PageSectionEntry | null {
   return (
     pageSectionsState.pageSections.find((section) => section.id === id) ??
@@ -111,16 +91,10 @@ export function pageSectionIndex(id: string): number {
   )
 }
 
-/**
- * The blobs of the image blocks in the open page's block list, read from the
- * replica the editor writes rather than the shown sections: a change a later
- * step reported as failed may have added blocks all the same.
- */
 export function pageImageBlobs(): Set<string> {
   const blobs = new Set<string>()
   const doc = pageDocumentState.collabDoc
   if (!doc) return blobs
-  // FR-SECTION-112, FR-FILE-015: each shown image or file block once.
   for (const shown of shownPageBlocks(doc)) {
     const block = shown as {
       type?: unknown
@@ -136,8 +110,6 @@ export function pageImageBlobs(): Set<string> {
       blobs.add(fileBlob)
     }
   }
-  // FR-CANVAS-237: image block objects inside the page's canvases hold blobs
-  // referred to by the page document.
   for (const blocks of shownBlocksInside(doc).values()) {
     for (const block of blocks) {
       const canvasBlock = readCanvasBlock(block[CANVAS_BLOCK_PROPERTY])
@@ -152,9 +124,6 @@ export function isPageSectionKey(key: string): boolean {
 }
 
 export function isFocusKeyAllowed(key: string): boolean {
-  // FR-NAV-016: only a single block UUID belonging to the open page stays in
-  // the URL (top-level section, canvas object, checklist entry, table row/col,
-  // or nested canvas checklist/table child).
   return (
     resolvePageBlock(
       pageSectionsState.pageSections,
@@ -164,19 +133,11 @@ export function isFocusKeyAllowed(key: string): boolean {
   )
 }
 
-/**
- * Move the caret into the block before or after `id`; above the first block
- * it goes up into the page title or the properties table (FR-SECTION-109).
- * Pass `blocksOnly` when the block is about to be removed (FR-SECTION-110)
- * or for a sideways move (FR-SECTION-111).
- */
 export function focusAdjacentPageSection(
   id: string,
   direction: -1 | 1,
   options: boolean | AdjacentSectionOptions = false,
 ): boolean {
-  // DR-0057: a block on a canvas has no neighbouring page block; the caret
-  // stays in it.
   if (canvasSectionEntry(id)) return false
   const resolved: AdjacentSectionOptions =
     typeof options === 'boolean' ? { blocksOnly: options } : options
@@ -188,11 +149,6 @@ export function focusAdjacentPageSection(
   )
 }
 
-/**
- * FR-SECTION-108, FR-PROP-072, FR-PROP-073: an arrow key on the page title
- * or a row of the properties table moves to the next stop, or into the
- * page's first block.
- */
 export function moveFromPageHeader(
   from: HTMLElement,
   direction: -1 | 1,
@@ -200,11 +156,6 @@ export function moveFromPageHeader(
   return moveFromHeader(pageSectionsState.pageSections, from, direction)
 }
 
-/**
- * FR-SECTION-023: the first block is "after" a section that is not there.
- * A page that was just created renders its first block a moment after its
- * title, so keep trying for a short while instead of giving up.
- */
 export function focusFirstPageSection(): void {
   const pageId = routingState.selectedId
   let attempts = 240
@@ -217,7 +168,6 @@ export function focusFirstPageSection(): void {
   attempt()
 }
 
-/** FR-SECTION-022: a new page starts with its placeholder title selected. */
 export function selectPageTitleText(): void {
   const input = document.querySelector<HTMLInputElement>('.page-title-input')
   if (!input || input.readOnly) return
@@ -228,9 +178,6 @@ export function selectPageTitleText(): void {
 let ensuringMinimumPageSection = false
 
 export function ensureMinimumPageSection() {
-  // A page is never allowed to have zero sections: recover pages that were
-  // created or edited before the invariant existed, or that lost their last
-  // section through a concurrent edit.
   if (
     !pageDocumentState.initialLoaded ||
     !pageSectionsState.isTemplatePage ||
@@ -251,9 +198,6 @@ export function ensureMinimumPageSection() {
 }
 
 async function persistSection(id: string, html: string): Promise<void> {
-  // Live pages keep authored text in the page's Yjs fragments. Writing the
-  // whole block value here would turn each pause or blur into a
-  // last-writer-wins rewrite of the entire block.
   if (pageDocumentState.collabDoc) return
   const value = isRichTextEmpty(html) ? '' : html
   const section = findPageSection(id)

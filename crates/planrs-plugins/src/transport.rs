@@ -1,14 +1,3 @@
-//! Sending a plugin's web request (DR-0072, FR-PLUGIN-041–047).
-//!
-//! The runtime decides whether a request may go (its grant, the call's
-//! request count) and hands it to a [`Transport`]. [`GuardedTransport`] is
-//! the server's: it resolves the host itself and refuses an answer with any
-//! address the grant does not allow, then connects only to the addresses it
-//! checked (reqwest dials what the resolver returns). It uses no proxy,
-//! follows no redirect, keeps no connection between requests, drops the
-//! headers a plugin may not set, and stops reading a body past its limit.
-//! Its failures never name the URL, which may hold a secret.
-
 use std::error::Error as _;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -22,16 +11,9 @@ use reqwest::{Client, Method};
 use url::Url;
 
 use crate::egress::{Grant, address_allowed_with, header_allowed};
-
-/// The largest response body a plugin may read (FR-PLUGIN-047).
 pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
-/// Upper bound on TCP/TLS connection establishment; each request is further
-/// bounded as a whole by `TransportLimits::timeout` (`FR-PLUGIN-103`).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-/// Says honestly what is asking.
 const USER_AGENT: &str = "planrs-plugin/0.1";
-
-/// The methods a plugin may use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpMethod {
     Get,
@@ -41,42 +23,29 @@ pub enum HttpMethod {
     Delete,
     Head,
 }
-
-/// A request a plugin sends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpRequest {
     pub method: HttpMethod,
     pub url: Url,
-    /// Its headers, without those a plugin may not set.
     pub headers: Vec<(String, String)>,
     pub body: Option<Vec<u8>>,
 }
-
-/// The whole response.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
-
-/// Why a request failed, as the plugin's `http.error` says it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HttpFailure {
-    /// Refused by the address rules; names the host and the rule.
     Denied(String),
     Timeout,
     TooLarge,
-    /// The connection or the protocol failed.
     Failed(String),
 }
-
-/// The limits of one request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransportLimits {
-    /// The time left for the whole request, body included.
     pub timeout: Duration,
-    /// The largest body read.
     pub max_body_bytes: usize,
 }
 
@@ -88,8 +57,6 @@ impl Default for TransportLimits {
         }
     }
 }
-
-/// Sends a request the runtime allowed under `grant`.
 #[async_trait]
 pub trait Transport: Send + Sync {
     async fn send(
@@ -99,9 +66,6 @@ pub trait Transport: Send + Sync {
         limits: &TransportLimits,
     ) -> Result<HttpResponse, HttpFailure>;
 }
-
-/// A transport that sends nothing: every request is refused. Used while a
-/// plugin is started at load, when no call is running.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoNetwork;
 
@@ -119,13 +83,9 @@ impl Transport for NoNetwork {
         )))
     }
 }
-
-/// A name resolved to an address the grant does not allow, or to none.
 #[derive(Debug, thiserror::Error)]
 #[error("the host resolves to an address this installation may not reach")]
 struct AddressRefused;
-
-/// The addresses of an answer when every one is allowed (FR-PLUGIN-041).
 fn allowed_only(
     addresses: impl IntoIterator<Item = SocketAddr>,
     allow_private: bool,
@@ -140,12 +100,8 @@ fn allowed_only(
     }
     Ok(addresses)
 }
-
-/// Resolves host names with the system resolver and refuses any answer with
-/// an address the grant does not allow.
 struct GuardedResolver {
     allow_private: bool,
-    /// Tests answer every name themselves, unchecked, to reach a local site.
     #[cfg(test)]
     fake: Option<Vec<IpAddr>>,
 }
@@ -162,7 +118,6 @@ impl Resolve for GuardedResolver {
         }
         let host = name.as_str().to_owned();
         Box::pin(async move {
-            // The lookup's own error could name the host; it is not kept.
             let addresses = tokio::net::lookup_host((host.as_str(), 0))
                 .await
                 .map_err(|_| AddressRefused)?;
@@ -178,18 +133,12 @@ fn client(resolver: GuardedResolver) -> reqwest::Result<Client> {
         .redirect(Policy::none())
         .referer(false)
         .connect_timeout(CONNECT_TIMEOUT)
-        // No idle connection is kept: each request connects again to
-        // addresses the resolver has just checked.
         .pool_max_idle_per_host(0)
         .user_agent(USER_AGENT)
         .build()
 }
-
-/// The server's transport (FR-PLUGIN-041–047).
 pub struct GuardedTransport {
-    /// For grants without private addresses.
     public: Client,
-    /// For grants that allow them.
     private: Client,
 }
 
@@ -208,10 +157,6 @@ impl GuardedTransport {
             })?,
         })
     }
-
-    /// A transport whose every host name resolves, unchecked, to
-    /// `addresses`, so tests reach a local site. Addresses in URLs are still
-    /// checked.
     #[cfg(test)]
     fn resolving_to(addresses: &[IpAddr]) -> Self {
         let resolver = || GuardedResolver {
@@ -231,7 +176,6 @@ impl GuardedTransport {
         limits: &TransportLimits,
     ) -> Result<HttpResponse, HttpFailure> {
         let host = request.url.host_str().unwrap_or_default().to_owned();
-        // A URL naming an address is not resolved, so it is checked here.
         let literal = host
             .trim_start_matches('[')
             .trim_end_matches(']')
@@ -330,8 +274,6 @@ impl Transport for GuardedTransport {
             .unwrap_or(Err(HttpFailure::Timeout))
     }
 }
-
-/// Why a request failed, without its URL.
 fn failure(error: &reqwest::Error, host: &str) -> HttpFailure {
     let mut source = error.source();
     while let Some(cause) = source {
@@ -358,9 +300,6 @@ mod tests {
     use std::sync::Mutex;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpListener;
-
-    /// A one-request-at-a-time HTTP site on a loopback port that answers
-    /// `answer` to every request and keeps what it received.
     async fn site(answer: Vec<u8>) -> (u16, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -408,8 +347,6 @@ mod tests {
             allow_private: false,
         }
     }
-
-    // FR-PLUGIN-044, FR-PLUGIN-045
     #[tokio::test]
     async fn headers_a_plugin_may_not_set_are_dropped_and_redirects_are_answers() {
         let (port, seen) = site(
@@ -458,8 +395,6 @@ mod tests {
             assert!(!received.contains(dropped), "{dropped}");
         }
     }
-
-    // FR-PLUGIN-047
     #[tokio::test]
     async fn a_body_past_the_limit_is_too_large() {
         let mut answer = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
@@ -476,8 +411,6 @@ mod tests {
             .unwrap_err();
         assert_eq!(failure, HttpFailure::TooLarge);
     }
-
-    // FR-PLUGIN-041
     #[test]
     fn an_answer_with_any_address_not_allowed_is_refused() {
         let public = SocketAddr::from(([93, 184, 215, 14], 0));

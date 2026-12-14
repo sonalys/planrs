@@ -6,20 +6,7 @@ import { newDocumentId } from '@/lib/models/ids'
 import ChecklistBlock from './ChecklistBlock.svelte'
 import { checklistDocument } from '@/test/checklistLabels'
 
-/*
- * Requirements: FR-CHECK-074, FR-CHECK-075, FR-SECTION-121 (DR-0067). A row
- * that cannot be drawn costs only itself. A block inside the checklist that
- * is no entry is a placeholder row naming its type, with Remove and no tick.
- * A row that throws while it is drawn, in the list or in its own label
- * editor, is a placeholder with Remove; the other rows are drawn, and the
- * error is logged once. A label is shown only through the editor's schema,
- * so markup with handlers stored in it never runs.
- */
-
 type Pwned = typeof globalThis & { __pwned?: unknown }
-
-// An element the page defines runs its code when an element of the page's
-// document is made from markup; a label parsed inertly makes none.
 if (!customElements.get('x-row-probe')) {
   customElements.define(
     'x-row-probe',
@@ -48,7 +35,6 @@ function entry(label: string, key: string): ChecklistItemState {
   }
 }
 
-/** A block inside the checklist that is no entry (W1's foreign row). */
 function foreign(type: string, key: string): ChecklistItemState {
   return {
     ...entry('', key),
@@ -57,7 +43,6 @@ function foreign(type: string, key: string): ChecklistItemState {
   }
 }
 
-/** An entry whose label throws when the list reads it to draw its row. */
 function throwing(key: string): ChecklistItemState {
   const item = entry('', key)
   Object.defineProperty(item, 'label', {
@@ -116,13 +101,10 @@ function setup(
   }
   const result = render(ChecklistBlock, props)
   const row = (key: string) =>
-    result.container.querySelector<HTMLElement>(
-      `[data-checklist-key="${key}"]`,
-    )
+    result.container.querySelector<HTMLElement>(`[data-checklist-key="${key}"]`)
   const editors = () => [
     ...result.container.querySelectorAll<HTMLElement>('.rich-text-content'),
   ]
-  // Items shown later get their labels first, as a page's would have.
   const rerender = (next: Parameters<typeof result.rerender>[0]) => {
     if (next.items) page.label(next.items)
     return result.rerender(next)
@@ -144,11 +126,13 @@ describe('ChecklistBlock resilience', () => {
     vi.restoreAllMocks()
     delete (globalThis as Pwned).__pwned
   })
-
-  // FR-CHECK-074
   it('draws a block that is no entry as a placeholder row with Remove', async () => {
     const odd = foreign('text', 'row:odd')
-    const items = [entry('<p>First</p>', 'row:a'), odd, entry('<p>Last</p>', 'row:b')]
+    const items = [
+      entry('<p>First</p>', 'row:a'),
+      odd,
+      entry('<p>Last</p>', 'row:b'),
+    ]
     const { row, editors, props } = setup(items)
 
     await waitFor(() => expect(editors()).toHaveLength(2))
@@ -156,7 +140,6 @@ describe('ChecklistBlock resilience', () => {
     expect(placeholder?.textContent).toContain(
       "A “text” block can't be shown in a checklist",
     )
-    // No tick and no label of its own; it keeps its place among the rows.
     expect(placeholder?.querySelector('input[type="checkbox"]')).toBeNull()
     expect(placeholder?.querySelector('.rich-text-content')).toBeNull()
     const order = [
@@ -169,8 +152,6 @@ describe('ChecklistBlock resilience', () => {
     expect(remove?.getAttribute('aria-label')).toBe('Remove text block')
     await userEvent.click(remove as HTMLButtonElement)
     expect(props.onRemove).toHaveBeenCalledWith(odd)
-
-    // It moves as a row: Alt+↓ on it reorders it.
     remove?.focus()
     await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}')
     expect(props.onReorderKeydown).toHaveBeenCalledWith(
@@ -178,12 +159,14 @@ describe('ChecklistBlock resilience', () => {
       'row:odd',
     )
   })
-
-  // FR-CHECK-075
   it('draws every other row when one throws in the list, and logs it once', async () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
     const broken = throwing('row:broken')
-    const items = [entry('<p>Above</p>', 'row:c'), broken, entry('<p>Below</p>', 'row:d')]
+    const items = [
+      entry('<p>Above</p>', 'row:c'),
+      broken,
+      entry('<p>Below</p>', 'row:d'),
+    ]
     const { row, editors, props, rerender } = setup(items)
 
     await waitFor(() => expect(editors()).toHaveLength(2))
@@ -196,8 +179,6 @@ describe('ChecklistBlock resilience', () => {
       row('row:broken')?.querySelector('button') as HTMLButtonElement,
     )
     expect(props.onRemove).toHaveBeenCalledWith(broken)
-
-    // The list changes and is drawn again; the row logs nothing more.
     await rerender({ items: [...items, entry('<p>New</p>', 'row:e')] })
     await waitFor(() => expect(editors()).toHaveLength(3))
     expect(row('row:broken')?.textContent).toContain(
@@ -205,11 +186,12 @@ describe('ChecklistBlock resilience', () => {
     )
     expect(loggedAbout(logged, broken)).toHaveLength(1)
   })
-
-  // FR-CHECK-075
   it('draws every other row when one throws in its own label editor', async () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const broken = { ...entry('<p>Shared label</p>', 'row:shared'), labelIsProperty: false }
+    const broken = {
+      ...entry('<p>Shared label</p>', 'row:shared'),
+      labelIsProperty: false,
+    }
     const items = [entry('<p>Kept</p>', 'row:f'), broken]
     const { row, editors } = setup(items, {
       collaborationFor: (key: string) => {
@@ -227,13 +209,10 @@ describe('ChecklistBlock resilience', () => {
     )
     expect(editors()).toHaveLength(1)
     expect(row('row:f')?.textContent).toContain('Kept')
-    // The row's tick is not offered beside its placeholder.
     const tick = row('row:shared')?.querySelector<HTMLElement>(':scope > label')
     if (tick) expect(getComputedStyle(tick).visibility).toBe('hidden')
     expect(loggedAbout(logged, broken)).toHaveLength(1)
   })
-
-  // FR-SECTION-121
   it('never runs handlers stored in an entry label', async () => {
     const hostile = entry(
       '<p>Plan <img src="x" onerror="window.__pwned=1">' +
@@ -245,7 +224,6 @@ describe('ChecklistBlock resilience', () => {
 
     await waitFor(() => expect(editors()).toHaveLength(2))
     expect(row('row:hostile')?.textContent).toContain('Plan')
-    // An image's error and a toggle would fire within a task or two.
     await new Promise((resolve) => setTimeout(resolve, 300))
     expect((globalThis as Pwned).__pwned).toBeUndefined()
     expect(

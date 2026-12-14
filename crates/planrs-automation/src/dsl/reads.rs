@@ -1,15 +1,3 @@
-//! What an expression reads of each value (DR-0071 decisions 7 and 9,
-//! package T1), at the grain a change can be told at: all of a value; a
-//! list's entries, rows, or items, which there are and in what order, and
-//! not what they hold (`#Tasks.count()`); the fields of its entries or
-//! rows a list function's lambda reads (`#Tasks.count(|t| t.checked)`
-//! reads `checked`); or a value inside a dictionary at its keys
-//! (`#Meta.owner`). Package T2 watches a formula's values (`FR-AUTO-183`)
-//! and finds the loop rules (`FR-AUTO-063`, `FR-AUTO-064`) by it.
-//!
-//! Read on the checker's tree of the Rhai a document generates; where the
-//! checker does not read it, each value is read whole.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use planrs_richtext::expression::Expression;
@@ -18,34 +6,16 @@ use super::document::{generate, value_name, values};
 use super::parser::{Expr, Kind, parse};
 use super::scan::{Address, At, column_chip, value_chip};
 use super::scope::children;
-
-/// How much of a value an expression reads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Watch {
-    /// All of it.
     pub whole: bool,
-    /// Which entries, rows, items, or keys it holds, and their order.
     pub entries: bool,
-    /// These fields of its entries or rows.
     pub fields: BTreeSet<String>,
-    /// The values inside it at these keys.
     pub keys: BTreeSet<Vec<String>>,
-    /// It for its truth alone (`if #Tasks`, `#A && #B`, `!#X`,
-    /// FR-AUTO-189): a list's entries, which there are; a single value
-    /// whole. Which it is, the value's type tells.
     pub truth: bool,
 }
-
-/// What an expression reads, by each value's generated name.
 pub type Reads = BTreeMap<String, Watch>;
-
-/// List functions that read only which items a list holds, not what
-/// they hold.
 const MEMBERSHIP: [&str; 4] = ["count", "length", "len", "is_empty"];
-
-/// What the Rhai `rhai` reads, in the For each whose item `item` (its
-/// name, and the value whose entries it goes through) is; none when the
-/// checker does not read it.
 #[must_use]
 pub fn reads(rhai: &str, item: Option<(&str, &str)>) -> Option<Reads> {
     let tree = parse(rhai)?;
@@ -59,10 +29,6 @@ pub fn reads(rhai: &str, item: Option<(&str, &str)>) -> Option<Reads> {
     walk.visit(&tree);
     Some(walk.reads)
 }
-
-/// What a document reads ([`reads`] on its Rhai), in the For each whose
-/// item is named `item`, going through the entries of the value named
-/// `list`; each of its values whole where the checker does not read it.
 #[must_use]
 pub fn reads_document(document: &Expression, item: Option<&str>, list: Option<&str>) -> Reads {
     let generated = generate(document, item);
@@ -85,8 +51,6 @@ pub fn reads_document(document: &Expression, item: Option<&str>, list: Option<&s
 
 struct Walk {
     reads: Reads,
-    /// Each item in scope, a lambda's parameter or the For each's item,
-    /// with the value whose entries it goes through.
     items: BTreeMap<String, String>,
 }
 
@@ -101,7 +65,6 @@ impl Walk {
                 if value_chip(&name.text).is_some() {
                     self.watch(&name.text).whole = true;
                 } else if let Some(value) = self.items.get(&name.text).cloned() {
-                    // An item read as itself reads every field of it.
                     self.watch(&value).whole = true;
                 }
             }
@@ -130,8 +93,6 @@ impl Walk {
                         ) && path.len() == 1
                             && column_chip(&path[0]).is_some() =>
                     {
-                        // FR-AUTO-228: `#Table.#Col` watches the table's rows
-                        // and that column.
                         let watch = self.watch(&name.text);
                         watch.entries = true;
                         watch.fields.insert(path[0].clone());
@@ -141,10 +102,6 @@ impl Walk {
                     }
                     _ => {
                         if let Some(value) = source(at) {
-                            // FR-AUTO-228: chained column/field projection
-                            // (e.g. `#Table.filter(...).#Col.sum()`) watches
-                            // entries, filter predicates, and the projected
-                            // column/field.
                             self.list(at, &value);
                             if let Some(field) = path.first() {
                                 self.watch(&value).fields.insert(field.clone());
@@ -155,8 +112,6 @@ impl Walk {
                     }
                 }
             }
-            // A value read for its truth (FR-AUTO-189): a list only for
-            // which entries it has (DR-0071 decision 7).
             Kind::If {
                 condition,
                 then,
@@ -201,8 +156,6 @@ impl Walk {
             }
         }
     }
-
-    /// `expr` read for its truth alone: a value's name is read so.
     fn truth(&mut self, expr: &Expr) {
         match &expr.kind {
             Kind::Name(name) if value_chip(&name.text).is_some() => {
@@ -211,10 +164,6 @@ impl Walk {
             _ => self.visit(expr),
         }
     }
-
-    /// A list gone through, the value whose entries it holds `value`:
-    /// which entries there are is read, and what a list function that
-    /// keeps its items reads of them.
     fn list(&mut self, expr: &Expr, value: &str) {
         self.watch(value).entries = true;
         if let Kind::Call {
@@ -226,9 +175,6 @@ impl Walk {
             self.arguments(rest, value);
         }
     }
-
-    /// The arguments of a list function of `value`'s entries: a lambda's
-    /// item (its last parameter, after `reduce`'s total) reads them.
     fn arguments(&mut self, args: &[Expr], value: &str) {
         for arg in args {
             match &arg.kind {
@@ -249,9 +195,6 @@ impl Walk {
         }
     }
 }
-
-/// The value whose entries the list `expr` holds: a chip, or a list
-/// function that keeps its items of one.
 fn source(expr: &Expr) -> Option<String> {
     match &expr.kind {
         Kind::Name(name) if value_chip(&name.text).is_some() => Some(name.text.clone()),
@@ -282,11 +225,6 @@ mod tests {
             truth: false,
         }
     }
-
-    // DR-0071 decision 7 (package T1, for FR-AUTO-183 in package T2): what
-    // an expression reads, at the grain of a list's entries and its
-    // entries' fields, and of a dictionary's keys; through a list function
-    // that keeps its items, a lambda's item, and the For each's item.
     #[test]
     fn reads_are_told_at_the_grain_of_fields() {
         let p = page();
@@ -334,7 +272,6 @@ mod tests {
                 .collect();
             assert_eq!(reads(&rhai, None), Some(expected), "{rhai}");
         }
-        // The For each's item reads the fields of its list's entries.
         let document = import("t.checked && !t.label.is_empty()", Some("t")).unwrap_or_default();
         assert_eq!(
             reads_document(&document, Some("t"), Some(tasks)),
@@ -343,17 +280,12 @@ mod tests {
                 watch(false, false, &["checked", "label"], &[])
             )])
         );
-        // Where the checker does not read the Rhai, each value whole.
         let document = import(&format!("\"a\" in {status}"), None).unwrap_or_default();
         assert_eq!(
             reads_document(&document, None, None),
             Reads::from([(status.clone(), watch(true, false, &[], &[]))])
         );
     }
-
-    // FR-AUTO-228: column projections (`#Table.#Amount`, chained
-    // `.filter(...).#Amount.sum()`, `.unique().join(...)`) watch `entries = true`
-    // and every projected/filtered column; a single row object still watches keys.
     #[test]
     fn column_projections_watch_entries_and_projected_fields() {
         let p = page();

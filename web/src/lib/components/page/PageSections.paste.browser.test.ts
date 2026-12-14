@@ -1,7 +1,10 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import { imageUploadState, pasteImageFiles } from '@/lib/app/page/imageUpload.svelte'
+import {
+  imageUploadState,
+  pasteImageFiles,
+} from '@/lib/app/page/imageUpload.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
 import {
   CHECKLIST_CLIPBOARD_MIME,
@@ -23,15 +26,6 @@ import {
 } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
 import PageStructureHarness from '@/test/PageStructureHarness.svelte'
-
-/*
- * Requirements: a paste while the caret is not in the page text goes right
- * after the block that has focus (FR-IMAGE-027): a checklist whose checkbox
- * has focus, a table whose cell is selected but not being edited, a canvas.
- * Copied checklist entries stay the checklist's to paste (FR-CHECK), and a
- * paste as plain text (Shift) puts no blocks or images on the page. The
- * upload is stubbed at `fetch`; everything above it is the app's own code.
- */
 
 const PAGE = documentId('0190a000-0000-7000-8000-0000000000e1')
 
@@ -160,7 +154,6 @@ function setup(): HTMLElement {
   return container
 }
 
-/** The page's blocks, as the page document holds them. */
 function kinds(): string[] {
   return blocks.map((block) =>
     block.type === 'text'
@@ -182,12 +175,6 @@ function within<T extends Element>(
   })
 }
 
-/**
- * The harness renders no table cells and no canvas surface; put in the
- * focusable element the app has there, as it is when selected and not being
- * edited: a cell is a focusable box (`ViewTableCell`), the canvas a focusable
- * application surface (`CanvasBlock`). Neither takes text.
- */
 async function standIn(
   container: HTMLElement,
   block: string,
@@ -211,7 +198,6 @@ function checkbox(container: HTMLElement): Promise<HTMLInputElement> {
 }
 
 describe('pasting on a page while a block has focus', () => {
-  // FR-IMAGE-027
   it('adds a pasted image right after a checklist whose checkbox has focus', async () => {
     const container = setup()
     const box = await checkbox(container)
@@ -233,8 +219,6 @@ describe('pasting on a page while a block has focus', () => {
     )
     expect(uploads).toHaveLength(1)
   })
-
-  // FR-IMAGE-027, FR-CHECK
   it('leaves copied checklist entries to the checklist whose checkbox has focus', async () => {
     const container = setup()
     const box = await checkbox(container)
@@ -253,19 +237,16 @@ describe('pasting on a page while a block has focus', () => {
         }),
       ),
     )
-
-    // The checklist takes it: only an entry's label pastes entries, so a
-    // paste on its checkbox is dropped there, not added to the page.
     expect(event.defaultPrevented).toBe(true)
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(blocks).toEqual([])
     expect(
-      container.querySelectorAll(`[data-page-section="${checklist}"] .check-row`),
+      container.querySelectorAll(
+        `[data-page-section="${checklist}"] .check-row`,
+      ),
     ).toHaveLength(2)
     expect(container.textContent).not.toContain('copied entry')
   })
-
-  // FR-IMAGE-027
   it('adds a pasted image right after a table whose cell is selected', async () => {
     const container = setup()
     const cell = await standIn(container, table, () => {
@@ -276,7 +257,6 @@ describe('pasting on a page while a block has focus', () => {
     })
     cell.focus()
     expect(document.activeElement).toBe(cell)
-    // Selected, not being edited: no text field has the caret.
     expect(cell.isContentEditable).toBe(false)
 
     const event = paste(cell, transfer([await png('shot.png')]))
@@ -293,8 +273,6 @@ describe('pasting on a page while a block has focus', () => {
       ]),
     )
   })
-
-  // FR-IMAGE-027
   it('adds a pasted image right after a canvas that has focus', async () => {
     const container = setup()
     const surface = await standIn(container, canvas, () => {
@@ -320,8 +298,6 @@ describe('pasting on a page while a block has focus', () => {
       ]),
     )
   })
-
-  // FR-IMAGE-027
   it('puts no images or blocks on the page for a paste as plain text', async () => {
     const container = setup()
     const box = await checkbox(container)
@@ -341,14 +317,9 @@ describe('pasting on a page while a block has focus', () => {
     } finally {
       await userEvent.keyboard('{/Shift}')
     }
-
-    // The page took neither: no image after the checklist, and not the
-    // copied blocks either.
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(uploads).toHaveLength(0)
     expect(blocks).toEqual([])
-
-    // With nothing focused, nothing at all takes it.
     box.blur()
     await userEvent.keyboard('{Shift>}')
     let prevented: boolean | null = null

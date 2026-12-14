@@ -1,5 +1,3 @@
-//! In-memory [`ThemeRepository`] fake for unit and controller tests (DR-0105).
-
 use std::collections::{BTreeMap, HashMap};
 
 use async_trait::async_trait;
@@ -22,8 +20,6 @@ struct State {
     installations: Vec<ThemeInstallation>,
     appearances: BTreeMap<Uuid, UserAppearanceRecord>,
 }
-
-/// In-memory test fake for [`ThemeRepository`].
 #[derive(Default)]
 pub struct InMemoryThemeRepository {
     state: Mutex<State>,

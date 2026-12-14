@@ -1,5 +1,3 @@
-//! Document lifecycle, listing pagination, cloning, trash, and structure tests.
-
 use std::collections::BTreeMap;
 
 use axum::{Json, body::to_bytes, extract::State, http::StatusCode};
@@ -27,8 +25,6 @@ use crate::{
         workspace::{MAX_PAGE_SCANS, PageScan, ServerWorkspaceBackend},
     },
 };
-
-/// Pages through `rows` the way the listings do, reading only even ones.
 fn scan_page(rows: &[u32], limit: u32, before: Option<u32>) -> (Vec<u32>, Option<u32>, usize) {
     let mut scan = PageScan::new(limit, before);
     let mut fetches = 0;
@@ -48,12 +44,8 @@ fn scan_page(rows: &[u32], limit: u32, before: Option<u32>) -> (Vec<u32>, Option
     let (page, next) = scan.finish();
     (page, next, fetches)
 }
-
-// FR-DOC-014
 #[test]
 fn a_listing_page_fills_past_rows_the_principal_cannot_read() {
-    // A long unreadable prefix, then readable rows: the first page used
-    // to come back empty, without a cursor.
     let rows: Vec<u32> = (0..40)
         .map(|row| row * 2 + 1)
         .chain([100, 102, 104])
@@ -63,9 +55,6 @@ fn a_listing_page_fills_past_rows_the_principal_cannot_read() {
     assert_eq!(next, Some(102));
     assert!(fetches > 1);
     assert_eq!(scan_page(&rows, 2, next), (vec![104], None, 1));
-
-    // An exactly full last page has no cursor, and nothing is skipped or
-    // repeated across pages.
     let rows: Vec<u32> = (1..=20).collect();
     let mut seen = Vec::new();
     let mut before = None;
@@ -78,21 +67,12 @@ fn a_listing_page_fills_past_rows_the_principal_cannot_read() {
         }
     }
     assert_eq!(seen, (1..=10).map(|row| row * 2).collect::<Vec<_>>());
-
-    // A listing with nothing readable ends, with a cursor to resume from
-    // once the scan budget is spent.
     let unreadable: Vec<u32> = (0..10_000).map(|row| row * 2 + 1).collect();
     let (page, next, fetches) = scan_page(&unreadable, 1, None);
     assert!(page.is_empty());
     assert_eq!(fetches, MAX_PAGE_SCANS);
     assert!(next.is_some());
 }
-
-// Requirement: create a document with properties (or no body for empty
-// properties), and change structural metadata through
-// `updateDocumentProperties`. Listing/reading is filtered to readable
-// documents. Delete is a soft delete; trashed documents disappear from
-// ordinary lists but remain in trash, and restore revives them.
 #[tokio::test]
 async fn graphql_documents_can_be_created_updated_trashed_and_restored() {
     let state = test_state();
@@ -255,14 +235,10 @@ async fn created_documents_inherit_folder_authorizations() {
     )
     .await
     .unwrap();
-
-    // The new document inherits the parent folder grant immediately.
     assert_eq!(
         document_access(&state, &viewer, &document).await.unwrap(),
         AccessLevel::Read
     );
-
-    // Changing a grant higher in the folder tree applies recursively.
     state
         .dependencies
         .access_repository
@@ -290,11 +266,6 @@ async fn created_documents_inherit_folder_authorizations() {
         AccessLevel::None
     );
 }
-
-// Requirement: FR-ACCESS — a clone keeps the source author as its creator
-// and copies the source's direct grants, so a reader cannot mint a copy
-// they own.
-// FR-SYNC-009
 #[tokio::test]
 async fn documents_can_be_created_and_cloned_under_client_chosen_ids() {
     let state = test_state();
@@ -319,22 +290,16 @@ async fn documents_can_be_created_and_cloned_under_client_chosen_ids() {
             .await
             .unwrap();
     assert_eq!(created.id, chosen);
-
-    // Replaying the queued creation returns the same document.
     let replayed =
         create_document_with_id_service(&state, &author, properties.clone(), Some(chosen))
             .await
             .unwrap();
     assert_eq!(replayed.id, chosen);
     assert_eq!(replayed.created_at, created.created_at);
-
-    // Another user cannot take over an id that is in use.
     assert!(matches!(
         create_document_with_id_service(&state, &other, properties.clone(), Some(chosen)).await,
         Err(ServiceError::Forbidden)
     ));
-
-    // Only time-ordered ids are accepted.
     let random = DocumentId::parse("3f2b1c9e-7a44-4d0e-9c1b-5a6d7e8f9a0b").unwrap();
     assert!(matches!(
         create_document_with_id_service(&state, &author, properties.clone(), Some(random)).await,
@@ -398,9 +363,6 @@ async fn cloning_preserves_source_author_and_direct_relations() {
             .await
             .unwrap();
     }
-
-    // The reader may place a child under a container they can edit, but
-    // cannot read the source yet.
     let container = create_document_service(
         &state,
         &author,
@@ -488,12 +450,6 @@ async fn cloning_preserves_source_author_and_direct_relations() {
         Some(json!("copied"))
     );
 }
-
-// Requirement: trashed documents can still be fetched and read, so a stale
-// link can show what was deleted, but every access check caps them at
-// read-only until restored. Deleting a page also trashes table-row and
-// checklist documents that declare it as `parent`; restoring the page
-// revives descendants trashed in the same operation.
 #[tokio::test]
 async fn trashed_documents_are_read_only_but_visitable() {
     let state = test_state();
@@ -592,12 +548,6 @@ async fn trashed_documents_are_read_only_but_visitable() {
         AccessLevel::Write
     );
 }
-
-// FR-TRASH-001, FR-TRASH-002, FR-TRASH-005: unauthenticated public-link
-// principals never list or read trashed documents, even when they live in a
-// publicly shared folder or carry a direct public grant. Authenticated members
-// with read access keep read-only visibility and still cannot restore without
-// write access.
 #[tokio::test]
 async fn public_principals_never_list_or_read_trashed_documents() {
     let state = test_state();
@@ -637,9 +587,6 @@ async fn public_principals_never_list_or_read_trashed_documents() {
         }))
         .await
         .unwrap();
-
-    // Share the public folder and the direct page with `*`, and grant an
-    // authenticated viewer read access to the public folder.
     for (subject, object_type, object_id) in [
         (SubjectId::public(), "folder", PUBLIC_FOLDER.to_string()),
         (
@@ -660,8 +607,6 @@ async fn public_principals_never_list_or_read_trashed_documents() {
             .await
             .unwrap();
     }
-
-    // Soft-delete both pages.
     for id in [trashed_in_public_folder.id, trashed_direct_public.id] {
         state
             .dependencies
@@ -685,9 +630,6 @@ async fn public_principals_never_list_or_read_trashed_documents() {
         .await
         .unwrap()
         .unwrap();
-
-    // Public principal gets empty trash listing, only live pages in ordinary
-    // listing, and None/AccessLevel::None for every trashed document.
     let anon_backend = ServerWorkspaceBackend {
         state: &state,
         principal: &anonymous,
@@ -742,9 +684,6 @@ async fn public_principals_never_list_or_read_trashed_documents() {
             .unwrap(),
         AccessLevel::None
     );
-
-    // GraphQL queries as anonymous see empty trash, null document, and Not
-    // found on activity.
     let response = execute_graphql(
         State(state.clone()),
         None,
@@ -792,9 +731,6 @@ async fn public_principals_never_list_or_read_trashed_documents() {
             .as_array()
             .is_some_and(|errors| !errors.is_empty())
     );
-
-    // Authenticated admin and read-only viewer still see trashed documents per
-    // FR-TRASH-001; viewer still cannot restore (FR-TRASH-002).
     let admin_backend = ServerWorkspaceBackend {
         state: &state,
         principal: &admin,
@@ -824,10 +760,6 @@ async fn public_principals_never_list_or_read_trashed_documents() {
         Err(ServiceError::Forbidden)
     ));
 }
-
-// Requirement: asking for a document the caller cannot read returns the
-// same `404` as a missing document, so API responses do not reveal whether
-// an unreadable page exists.
 #[tokio::test]
 async fn inaccessible_documents_look_missing() {
     let state = test_state();
@@ -879,8 +811,6 @@ async fn document_mutations_require_write_access_on_target_and_folder() {
         }))
         .await
         .unwrap();
-
-    // Without any grant mutations must look like a missing document.
     assert!(matches!(
         update_document_properties_service(&state, &member, page.id, json!({ "title": "Hacked" }))
             .await,
@@ -912,8 +842,6 @@ async fn document_mutations_require_write_access_on_target_and_folder() {
         create_document_service(&state, &member, json!({ "content_type": "page" })).await,
         Err(ServiceError::Forbidden)
     ));
-
-    // A viewer can read but never mutate or create inside the folder.
     state
         .dependencies
         .access_repository
@@ -952,8 +880,6 @@ async fn document_mutations_require_write_access_on_target_and_folder() {
         .await,
         Err(ServiceError::Forbidden)
     ));
-
-    // Trashed pages stay readable for history but are read-only.
     state
         .dependencies
         .document_repository
@@ -973,8 +899,6 @@ async fn document_mutations_require_write_access_on_target_and_folder() {
         restore_document_service(&state, &member, page.id).await,
         Err(ServiceError::Forbidden)
     ));
-
-    // Editors can restore, update, and create children.
     state
         .dependencies
         .access_repository
@@ -1014,8 +938,6 @@ async fn document_mutations_require_write_access_on_target_and_folder() {
         .await
         .is_ok()
     );
-
-    // Moving a writable document into an unwritable folder is rejected.
     assert!(matches!(
         update_document_properties_service(
             &state,
@@ -1026,8 +948,6 @@ async fn document_mutations_require_write_access_on_target_and_folder() {
         .await,
         Err(ServiceError::Forbidden)
     ));
-
-    // Index documents stay admin-only even with folder write access.
     assert!(matches!(
         create_document_service(
             &state,
@@ -1047,8 +967,6 @@ async fn document_mutations_require_write_access_on_target_and_folder() {
         .is_ok()
     );
 }
-
-// FR-DOC-012, FR-DOC-013
 #[tokio::test]
 async fn a_property_update_cannot_widen_access_through_structure() {
     let state = test_state();
@@ -1075,7 +993,6 @@ async fn a_property_update_cannot_widen_access_through_structure() {
     .await
     .unwrap()
     .id;
-    // A page the editor can neither read nor write.
     let private = create_document_service(
         &state,
         &admin,
@@ -1088,13 +1005,10 @@ async fn a_property_update_cannot_widen_access_through_structure() {
     let update = async |principal: &AccessPrincipal, properties: Value| {
         update_document_properties_service(&state, principal, page, properties).await
     };
-
-    // Every member reads the index, so becoming one publishes the page.
     assert!(matches!(
         update(&editor, json!({ "content_type": "workspace-index" })).await,
         Err(ServiceError::Forbidden)
     ));
-    // A root document, and a parentless checklist every member writes.
     assert!(matches!(
         update(&editor, json!({ "folder": null })).await,
         Err(ServiceError::Forbidden)
@@ -1107,7 +1021,6 @@ async fn a_property_update_cannot_widen_access_through_structure() {
         .await,
         Err(ServiceError::Forbidden)
     ));
-    // A parent the editor cannot write, or that is not a document.
     assert!(matches!(
         update(&editor, json!({ "parent": private.to_string() })).await,
         Err(ServiceError::NotFound)
@@ -1120,8 +1033,6 @@ async fn a_property_update_cannot_widen_access_through_structure() {
         update(&editor, json!({ "parent": "not-a-document" })).await,
         Err(ServiceError::BadRequest(_))
     ));
-
-    // What the editor could have created stays allowed.
     let sibling = create_document_service(
         &state,
         &editor,
@@ -1148,14 +1059,11 @@ async fn a_property_update_cannot_widen_access_through_structure() {
         .await
         .is_ok()
     );
-    // An administrator may do the rest.
     assert!(
         update(&admin, json!({ "parent": null })).await.is_ok(),
         "an administrator makes a root document"
     );
 }
-
-// FR-DOC-015
 #[tokio::test]
 async fn a_property_update_cannot_place_a_document_inside_itself() {
     let state = test_state();
@@ -1187,7 +1095,6 @@ async fn a_property_update_cannot_place_a_document_inside_itself() {
             "{inside} is inside the page"
         );
     }
-    // Moving under a document outside its own subtree is fine.
     assert!(
         update_document_properties_service(
             &state,
@@ -1199,8 +1106,6 @@ async fn a_property_update_cannot_place_a_document_inside_itself() {
         .is_ok()
     );
 }
-
-// FR-DOC-013
 #[tokio::test]
 async fn a_copy_of_a_system_document_needs_an_administrator() {
     let state = test_state();
@@ -1238,9 +1143,6 @@ async fn a_copy_of_a_system_document_needs_an_administrator() {
         )
         .await
         .unwrap();
-
-    // The request names only a folder the member may create in; the copy
-    // would still be an access index.
     let placement = json!({ "folder": PROJECTS_FOLDER });
     assert!(matches!(
         clone_document_service(&state, &member, system, placement.clone()).await,
@@ -1255,7 +1157,6 @@ async fn a_copy_of_a_system_document_needs_an_administrator() {
         .await,
         Err(ServiceError::Forbidden)
     ));
-    // A copy of a page there is the member's to make.
     let page = create_document_service(
         &state,
         &admin,
@@ -1281,9 +1182,6 @@ async fn folder_editors_can_create_pages_in_root_and_subfolders() {
     let root_editor = member_principal(root_editor_id);
     let nested_editor = member_principal(nested_editor_id);
     let viewer = member_principal(viewer_id);
-
-    // `editor` on the workspace root is the create permission for the root
-    // folder and every descendant folder.
     state
         .dependencies
         .access_repository
@@ -1307,9 +1205,6 @@ async fn folder_editors_can_create_pages_in_root_and_subfolders() {
                 .is_ok()
         );
     }
-
-    // An editor on one folder can create there and below it, but not in
-    // the root or a sibling folder.
     state
         .dependencies
         .access_repository
@@ -1357,8 +1252,6 @@ async fn folder_editors_can_create_pages_in_root_and_subfolders() {
         .await,
         Err(ServiceError::Forbidden)
     ));
-
-    // Read access alone never allows creation.
     state
         .dependencies
         .access_repository
@@ -1420,9 +1313,6 @@ async fn folder_keys_must_be_uuid_paths() {
         .await,
         Err(ServiceError::BadRequest(_))
     ));
-
-    // Relation grants are validated at the same boundary so an old
-    // name-based key cannot become a new folder permission.
     let backend = ServerWorkspaceBackend {
         state: &state,
         principal: &admin,
@@ -1457,9 +1347,6 @@ async fn folder_keys_must_be_uuid_paths() {
             .is_ok()
     );
 }
-
-// FR-TRASH-005: a trashed parent must not grant public read access to a live
-// child restored beneath it across direct reads or paged listings.
 #[tokio::test]
 async fn trashed_parent_never_grants_public_read_to_live_child() {
     let state = test_state();
@@ -1503,8 +1390,6 @@ async fn trashed_parent_never_grants_public_read_to_live_child() {
         document_access(&state, &public, &child).await.unwrap(),
         AccessLevel::Read
     );
-
-    // Trash parent (cascading to child), then restore child alone.
     state
         .dependencies
         .document_repository
@@ -1548,17 +1433,11 @@ async fn trashed_parent_never_grants_public_read_to_live_child() {
         .await
         .unwrap();
     assert!(listed.items.is_empty());
-
-    // Authenticated readers still retain read access per FR-TRASH-001.
     assert_eq!(
         document_access(&state, &member, &live_child).await.unwrap(),
         AccessLevel::Read
     );
 }
-
-// FR-DOC-014: filtering readable documents prefetches missing parent ancestors
-// so parent-inherited documents are never dropped when their parent is absent
-// from the current filter/page batch.
 #[tokio::test]
 async fn filter_readable_documents_preserves_parent_inherited_documents() {
     let documents = Arc::new(InMemoryDocumentRepository::default());
@@ -1655,10 +1534,6 @@ async fn filter_readable_documents_preserves_parent_inherited_documents() {
         std::collections::HashSet::from([readable_child.id, readable_grandchild.id])
     );
 }
-
-// FR-DOC-004, FR-TRASH-001, FR-WORKSPACE-007: non-string folder values and
-// over-deep folder paths are rejected on create and update, and repository
-// property updates refuse trashed documents.
 #[tokio::test]
 async fn folder_property_validation_and_trashed_property_update_guard() {
     let state = test_state();
@@ -1671,7 +1546,6 @@ async fn folder_property_validation_and_trashed_property_update_guard() {
     )
     .await
     .unwrap();
-    // Slashed folder keys are stored normalized.
     assert_eq!(doc.properties["folder"], json!(PROJECTS_FOLDER));
 
     for bad_folder in [json!(123), json!(true), json!([]), json!({})] {
@@ -1695,8 +1569,6 @@ async fn folder_property_validation_and_trashed_property_update_guard() {
             Err(ServiceError::BadRequest(_))
         ));
     }
-
-    // Folder depth > MAX_ANCESTORS (25) is rejected.
     let mut deep_segments = vec![WORKSPACE_FOLDER.to_string()];
     for _ in 0..crate::auth::MAX_ANCESTORS {
         deep_segments.push(DocumentId::new().to_string());
@@ -1716,8 +1588,6 @@ async fn folder_property_validation_and_trashed_property_update_guard() {
             .await,
         Err(ServiceError::BadRequest(_))
     ));
-
-    // Repository-level `update_document_properties` refuses trashed rows.
     state
         .dependencies
         .document_repository
@@ -1734,18 +1604,12 @@ async fn folder_property_validation_and_trashed_property_update_guard() {
             .is_none()
     );
 }
-
-// FR-WORKSPACE-007: cloning a document (via service or batch) normalizes both
-// requested and inherited slashed folder keys before persistence so exact
-// folder filters keep matching.
 #[tokio::test]
 async fn cloned_documents_normalize_folder_keys_across_service_and_batch() {
     let state = test_state();
     grant_admin_relations(&state).await;
     let admin = admin_principal(UserId::new());
     let slashed = format!("/{PROJECTS_FOLDER}/");
-
-    // 1. Direct clone with slashed requested folder.
     let source = create_document_service(
         &state,
         &admin,
@@ -1763,8 +1627,6 @@ async fn cloned_documents_normalize_folder_keys_across_service_and_batch() {
     .await
     .unwrap();
     assert_eq!(cloned.properties["folder"], json!(PROJECTS_FOLDER));
-
-    // 2. Direct clone inheriting a legacy slashed folder stored on the source.
     let legacy_source = state
         .dependencies
         .document_repository
@@ -1785,9 +1647,6 @@ async fn cloned_documents_normalize_folder_keys_across_service_and_batch() {
     .await
     .unwrap();
     assert_eq!(inherited_clone.properties["folder"], json!(PROJECTS_FOLDER));
-
-    // 3. Batch clone with slashed override, batch clone of legacy slashed
-    // source, and batch create+clone within the same batch.
     let batch_override_id = DocumentId::new();
     let batch_inherited_id = DocumentId::new();
     let batch_created_id = DocumentId::new();
@@ -1854,10 +1713,6 @@ async fn cloned_documents_normalize_folder_keys_across_service_and_batch() {
         assert!(listed_ids.contains(&expected));
     }
 }
-
-// FR-TRASH-005, FR-DOC-006: restoring a trashed public document as a public
-// visitor must return NotFound (not Forbidden) so trashed documents are
-// indistinguishable from missing or private ones.
 #[tokio::test]
 async fn restore_document_hides_trashed_public_documents_from_public_callers() {
     let state = test_state();
@@ -1893,8 +1748,6 @@ async fn restore_document_hides_trashed_public_documents_from_public_callers() {
     )
     .await
     .unwrap();
-
-    // While live, public can read it, so restoring is Forbidden.
     assert!(matches!(
         restore_document_service(&state, &public, page.id).await,
         Err(ServiceError::Forbidden)
@@ -1903,8 +1756,6 @@ async fn restore_document_hides_trashed_public_documents_from_public_callers() {
     delete_document_service(&state, &admin, page.id)
         .await
         .unwrap();
-
-    // Once trashed, public must see NotFound — matching a missing document.
     assert!(matches!(
         restore_document_service(&state, &public, page.id).await,
         Err(ServiceError::NotFound)
@@ -1933,8 +1784,6 @@ async fn restore_document_hides_trashed_public_documents_from_public_callers() {
         payload["errors"][0]["extensions"]["code"],
         json!("NOT_FOUND")
     );
-
-    // Authenticated viewer still observes read-only trash -> Forbidden; editor restores.
     assert!(matches!(
         restore_document_service(&state, &viewer, page.id).await,
         Err(ServiceError::Forbidden)
@@ -1944,11 +1793,6 @@ async fn restore_document_hides_trashed_public_documents_from_public_callers() {
         .unwrap();
     assert!(restored.deleted_at.is_none());
 }
-
-// FR-DOC-014, FR-BLOB-022, FR-TRASH-005: `filter_readable_documents` prefetches
-// off-page blob referrers (and their ancestor chains) so non-owner readers see
-// blobs consistently across pages while public visitors never inherit access
-// from trashed referrers or trashed referrer ancestors.
 #[tokio::test]
 async fn filter_readable_documents_prefetches_blob_referrers_and_respects_public_trash() {
     let documents = Arc::new(InMemoryDocumentRepository::default());
@@ -2016,8 +1860,6 @@ async fn filter_readable_documents_prefetches_blob_referrers_and_respects_public
         }))
         .await
         .unwrap();
-
-    // Neither `child_page` nor `parent_page` is in the input slice.
     let member_filtered = crate::controller::access::filter_readable_documents(
         &state,
         &member,
@@ -2050,8 +1892,6 @@ async fn filter_readable_documents_prefetches_blob_referrers_and_respects_public
         blob_page.items.iter().map(|doc| doc.id).collect::<Vec<_>>(),
         vec![readable_blob.id]
     );
-
-    // Public sees the blob while its off-page referrer chain is live.
     let public_live = crate::controller::access::filter_readable_documents(
         &state,
         &public,
@@ -2063,9 +1903,6 @@ async fn filter_readable_documents_prefetches_blob_referrers_and_respects_public
         public_live.iter().map(|doc| doc.id).collect::<Vec<_>>(),
         vec![readable_blob.id]
     );
-
-    // Trashing the referrer's ancestor blocks public listing of the live blob
-    // (FR-TRASH-005), while authenticated members retain read access (FR-TRASH-001).
     state
         .dependencies
         .document_repository

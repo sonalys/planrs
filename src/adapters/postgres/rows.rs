@@ -1,5 +1,3 @@
-//! Row-to-domain mappers for PostgreSQL queries.
-
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{postgres::PgRow, types::Json};
@@ -15,8 +13,6 @@ use crate::{
         UserSummary, normalize_groups,
     },
 };
-
-/// The interval of `every_minutes`, as stored, in the `u32` of the port.
 pub(super) fn every_minutes_from_row(row: &PgRow) -> RepositoryResult<Option<u32>> {
     column::<Option<i32>>(row, "every_minutes")?
         .map(|minutes| {
@@ -103,8 +99,6 @@ pub(super) fn document_summary_from_row(row: &PgRow) -> RepositoryResult<Documen
         properties: column::<Json<Value>>(row, "properties")?.0,
     })
 }
-
-/// One event of a document's log tail.
 pub(super) struct TailUpdate {
     id: i64,
     created_at: DateTime<Utc>,
@@ -118,11 +112,6 @@ pub(super) fn tail_update_from_row(row: &PgRow) -> RepositoryResult<TailUpdate> 
         update: column(row, "update_data")?,
     })
 }
-
-/// The document `id`'s row (`snapshot`, `snapshot_event_id`,
-/// `state_current`, `created_at`, `content_type`) with the events of its log
-/// after the snapshot, oldest first; with `pages_by_id`, a page's document
-/// is declared the page it is (DR-0068 6a-3b).
 pub(super) fn stored_document(
     row: &PgRow,
     id: DocumentId,
@@ -144,8 +133,6 @@ pub(super) fn stored_document(
             column::<Option<String>>(row, "content_type")?.as_deref(),
         )
         .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
-    // A load stores nothing (`NFR-RELIABILITY-006`); a snapshot behind the
-    // log is written back with the next flush.
     Ok(StoredDocument {
         document,
         created_at: column(row, "created_at")?,
@@ -156,10 +143,6 @@ pub(super) fn stored_document(
         clients: client_owners(&column::<Json<Value>>(row, "crdt_clients")?.0),
     })
 }
-
-/// The `crdt_clients` column: a client id, as decimal text, to the id of the
-/// member who writes under it, or null for the server (`FR-COLLAB-024`). An
-/// entry that does not read is nobody's.
 fn client_owners(stored: &Value) -> ClientOwners {
     stored
         .as_object()
@@ -174,8 +157,6 @@ fn client_owners(stored: &Value) -> ClientOwners {
         })
         .collect()
 }
-
-/// [`client_owners`] the other way, for the entries a change claims.
 pub(super) fn client_owners_json<'a>(
     claims: impl IntoIterator<Item = (&'a u64, &'a Option<UserId>)>,
 ) -> Value {

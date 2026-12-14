@@ -1,15 +1,4 @@
 #!/usr/bin/env bash
-# Create or reuse a linked git worktree under <main-checkout>/.worktrees/<slug>.
-#
-# Usage:
-#   scripts/worktree-new.sh <slug> [base-ref]
-#
-# - Places the worktree inside the workspace on the same filesystem as
-#   ~/.bun/install/cache (fast hardlinked node_modules) and inside agent
-#   sandboxes.
-# - Validates <slug> so container/target names (agent-env.sh, worktree-target.sh)
-#   always succeed.
-# - Prints the absolute worktree path on stdout.
 set -euo pipefail
 
 usage() {
@@ -38,8 +27,6 @@ common_dir=$(cd "$(git rev-parse --git-common-dir)" && pwd)
 main_root=$(dirname "$common_dir")
 wt_root="$main_root/.worktrees"
 wt_dir="$wt_root/$slug"
-
-# Idempotent reuse when this worktree already exists.
 if [[ -f $wt_dir/.git ]]; then
   printf '%s\n' "$wt_dir"
   exit 0

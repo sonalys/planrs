@@ -1,11 +1,3 @@
-//! Single sign-on through an `OpenID Connect` provider (DR-0038, DR-0094,
-//! `FR-OIDC` in `src/controller/oidc.spec.md`).
-//!
-//! This module holds the operator's configuration, the protocol client, and
-//! the rules that turn the provider's claims into a username, workspace
-//! groups, and a profile. The HTTP endpoints and the account changes are in
-//! `controller::oidc`.
-
 use std::{
     fmt,
     time::{Duration, Instant},
@@ -27,17 +19,10 @@ use serde_json::{Map, Value};
 use tokio::sync::Mutex;
 
 use crate::ports::repository::UserProfile;
-
-/// How long one request to the provider may take (`NFR-OIDC-001`).
 const PROVIDER_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long discovered metadata and signing keys are reused.
 const METADATA_LIFETIME: Duration = Duration::from_hours(1);
-/// The longest first or last name stored (`FR-OIDC-051`).
 pub const MAX_NAME_CHARS: usize = 100;
-/// The longest picture URL stored (`FR-OIDC-051`).
 pub const MAX_PICTURE_URL_BYTES: usize = 2048;
-
-/// An unusable single sign-on variable. Startup stops on it (`FR-OIDC-002`).
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{variable}: {problem}")]
 pub struct ConfigError {
@@ -53,17 +38,11 @@ impl ConfigError {
         }
     }
 }
-
-/// A provider-group-to-workspace-group translation from `PLANRS_OIDC_GROUP_MAP`.
-/// `workspace_group` is `None` for an entry such as `Everyone=`, which ignores
-/// that provider group.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupMapping {
     pub provider_group: String,
     pub workspace_group: Option<String>,
 }
-
-/// The operator's single sign-on settings, read from `PLANRS_OIDC_*`.
 #[derive(Clone)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -74,9 +53,7 @@ pub struct OidcConfig {
     pub client_id: String,
     client_secret: Option<String>,
     pub redirect_url: String,
-    /// Requested scopes besides `openid`, which is always requested.
     pub scopes: Vec<String>,
-    /// What the sign-in screen calls the provider.
     pub name: String,
     pub username_claim: String,
     pub groups_claim: String,
@@ -86,11 +63,8 @@ pub struct OidcConfig {
     pub group_sync: bool,
     pub default_group: String,
     pub group_map: Vec<GroupMapping>,
-    /// Only single sign-on signs anyone in (`FR-OIDC-060`).
     pub disable_password_login: bool,
 }
-
-/// The secret never reaches a log (`NFR-OIDC-002`).
 impl fmt::Debug for OidcConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -118,13 +92,9 @@ impl fmt::Debug for OidcConfig {
 }
 
 impl OidcConfig {
-    /// The configuration in the process environment; `None` when
-    /// `PLANRS_OIDC_ISSUER` is unset or blank (`FR-OIDC-001`).
     pub fn from_env() -> Result<Option<Self>, ConfigError> {
         Self::from_lookup(|name| std::env::var(name).ok())
     }
-
-    /// The configuration from any variable source, for tests.
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Option<Self>, ConfigError> {
         let value = |name: &str| {
             get(name)
@@ -147,11 +117,7 @@ impl OidcConfig {
             }
             return Ok(None);
         };
-        // The issuer is compared with the provider's own exactly, so it is
-        // kept as written.
         http_url("PLANRS_OIDC_ISSUER", &issuer)?;
-        // FR-OIDC-005: refuse the pre-DR-0094 role variables so an upgraded
-        // deployment cannot start silently without its group map or default.
         for (removed, replacement) in [
             ("PLANRS_OIDC_ROLE_MAP", "PLANRS_OIDC_GROUP_MAP"),
             ("PLANRS_OIDC_DEFAULT_ROLE", "PLANRS_OIDC_DEFAULT_GROUP"),
@@ -208,17 +174,6 @@ impl OidcConfig {
             disable_password_login,
         }))
     }
-
-    /// Workspace groups resolved directly from the provider's `claim_groups`
-    /// without applying `default_group` fallback (`FR-OIDC-031`, `FR-OIDC-032`,
-    /// `FR-OIDC-038`, DR-0094):
-    /// - every exact match in `group_map` whose target is non-empty (an empty
-    ///   target ignores that provider group);
-    /// - every unmapped provider group whose ASCII-lowercased name passes
-    ///   [`valid_group_name`] and is not `admin` (only `group_map` may grant
-    ///   `admin`).
-    ///
-    /// Returns a sorted, deduplicated list (possibly empty).
     pub fn resolve_claim_groups(&self, claim_groups: &[String]) -> Vec<String> {
         let mut resolved = Vec::<String>::new();
         for mapping in &self.group_map {
@@ -245,10 +200,6 @@ impl OidcConfig {
         resolved.dedup();
         resolved
     }
-
-    /// All workspace groups resolved from the provider's `claim_groups`,
-    /// falling back to `[self.default_group]` when no group resolves
-    /// (`FR-OIDC-031`–`FR-OIDC-033`, DR-0094).
     pub fn resolve_groups(&self, claim_groups: &[String]) -> Vec<String> {
         let mut resolved = self.resolve_claim_groups(claim_groups);
         if resolved.is_empty() {
@@ -257,12 +208,7 @@ impl OidcConfig {
         resolved
     }
 }
-
-/// The longest group name, so groups from provider claims stay readable.
 pub const MAX_GROUP_NAME_CHARS: usize = 64;
-
-/// Whether `name` can be a workspace group: what a `group:` access subject
-/// accepts, minus `public`, which stays reserved.
 pub fn valid_group_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_GROUP_NAME_CHARS
@@ -291,10 +237,6 @@ fn http_url(variable: &'static str, raw: &str) -> Result<Url, ConfigError> {
     }
     Ok(url)
 }
-
-/// `ProviderGroup=workspace_group` entries separated by commas, semicolons,
-/// or newlines. The workspace group follows the last `=`, so a provider group
-/// name may contain `=`; an empty right-hand side ignores that provider group.
 fn parse_group_map(raw: &str) -> Result<Vec<GroupMapping>, ConfigError> {
     const VARIABLE: &str = "PLANRS_OIDC_GROUP_MAP";
     let mut mappings = Vec::new();
@@ -331,10 +273,6 @@ fn parse_group_map(raw: &str) -> Result<Vec<GroupMapping>, ConfigError> {
     }
     Ok(mappings)
 }
-
-/// A claim by its exact name, or else by a dotted path into nested objects,
-/// so `realm_access.roles` reaches Keycloak's realm roles while an
-/// Auth0-style `https://example.com/groups` claim is still found as is.
 pub fn claim<'a>(claims: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
     claims.get(name).or_else(|| {
         let mut parts = name.split('.');
@@ -353,8 +291,6 @@ fn claim_text(claims: &Map<String, Value>, name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
         .map(str::to_string)
 }
-
-/// The groups in the configured claim: a list of strings or one string.
 pub fn groups(claims: &Map<String, Value>, name: &str) -> Vec<String> {
     match claim(claims, name) {
         Some(Value::Array(values)) => values
@@ -366,12 +302,6 @@ pub fn groups(claims: &Map<String, Value>, name: &str) -> Vec<String> {
         _ => Vec::new(),
     }
 }
-
-/// The username for a new account (`FR-OIDC-021`): the configured claim,
-/// else `email`, else `sub`, with every character the username rule does not
-/// allow replaced by `_`. A claim that would lose more than half of its
-/// characters that way, such as a name in another script, gives way to the
-/// next one.
 pub fn username(claims: &Map<String, Value>, name: &str) -> Option<String> {
     let mut fallback = None;
     for raw in [
@@ -401,20 +331,12 @@ pub fn username(claims: &Map<String, Value>, name: &str) -> Option<String> {
     }
     fallback
 }
-
-/// The configured username claim, when it already is a valid username as
-/// is. Only such a name may take over an existing account of that name
-/// (`FR-OIDC-023`): a name changed to fit, or one from the `email` or `sub`
-/// fallbacks, never does.
 pub fn exact_username(claims: &Map<String, Value>, name: &str) -> Option<String> {
     claim_text(claims, name).filter(|raw| {
         raw.chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
     })
 }
-
-/// The person's name and picture as the provider states them
-/// (`FR-OIDC-050`, `FR-OIDC-051`).
 pub fn profile(claims: &Map<String, Value>) -> UserProfile {
     UserProfile {
         first_name: claim_text(claims, "given_name").and_then(|name| bounded_name(&name)),
@@ -440,9 +362,6 @@ fn picture_url(raw: &str) -> Option<String> {
     let url = Url::parse(raw).ok()?;
     (matches!(url.scheme(), "http" | "https") && url.host_str().is_some()).then(|| url.to_string())
 }
-
-/// Why talking to the provider failed. Messages never carry a code, token,
-/// or secret (`NFR-OIDC-002`).
 #[derive(Debug, thiserror::Error)]
 pub enum OidcError {
     #[error("The identity provider's configuration could not be read")]
@@ -460,17 +379,12 @@ pub enum OidcError {
 }
 
 type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
-
-/// What starts one sign-in: where to send the browser, and the secrets the
-/// callback needs back from the pending-sign-in cookie.
 pub struct AuthorizationStart {
     pub url: String,
     pub state: String,
     pub nonce: String,
     pub pkce_verifier: String,
 }
-
-/// A verified identity and every claim the provider made about it.
 #[derive(Debug)]
 pub struct VerifiedIdentity {
     pub issuer: String,
@@ -482,8 +396,6 @@ struct CachedMetadata {
     metadata: CoreProviderMetadata,
     fetched: Instant,
 }
-
-/// The configured provider and its HTTP client.
 pub struct OidcProvider {
     config: OidcConfig,
     http: reqwest::Client,
@@ -492,8 +404,6 @@ pub struct OidcProvider {
 
 impl OidcProvider {
     pub fn new(config: OidcConfig) -> Result<Self, OidcError> {
-        // Following redirects would let the provider point the server
-        // anywhere (`NFR-OIDC-001`).
         let http = reqwest::ClientBuilder::new()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(PROVIDER_TIMEOUT)
@@ -509,11 +419,6 @@ impl OidcProvider {
     pub fn config(&self) -> &OidcConfig {
         &self.config
     }
-
-    /// The provider's metadata and keys, discovered on first use and again
-    /// after [`METADATA_LIFETIME`] or when `refresh` asks for it. A failed
-    /// discovery is not kept, so the next sign-in tries again
-    /// (`FR-OIDC-003`).
     async fn metadata(&self, refresh: bool) -> Result<CoreProviderMetadata, OidcError> {
         let mut cached = self.metadata.lock().await;
         if !refresh
@@ -542,9 +447,6 @@ impl OidcProvider {
     fn client_secret(&self) -> Option<ClientSecret> {
         self.config.client_secret.clone().map(ClientSecret::new)
     }
-
-    /// Starts a sign-in: PKCE, a new `state` and `nonce`, and the configured
-    /// scopes (`FR-OIDC-010`).
     pub async fn start(&self) -> Result<AuthorizationStart, OidcError> {
         let metadata = self.metadata(false).await?;
         let client = CoreClient::from_provider_metadata(
@@ -572,10 +474,6 @@ impl OidcProvider {
             pkce_verifier: verifier.secret().clone(),
         })
     }
-
-    /// Redeems the authorization code and verifies the ID token it brings
-    /// (`FR-OIDC-013`), then adds the userinfo claims it lacks
-    /// (`FR-OIDC-014`).
     pub async fn complete(
         &self,
         code: String,
@@ -608,7 +506,6 @@ impl OidcProvider {
             &nonce,
             token.access_token(),
         ) {
-            // The provider may have rotated its signing key since discovery.
             Err(VerifyError::UnknownKey) => {
                 let metadata = self.metadata(true).await?;
                 let client = CoreClient::from_provider_metadata(
@@ -626,8 +523,6 @@ impl OidcProvider {
             result => result,
         };
         let (issuer, subject) = verified.map_err(|error| OidcError::IdToken(error.into()))?;
-
-        // The token verified, so its payload is the provider's word.
         let mut claims = jwt_payload(&id_token.to_string())
             .ok_or_else(|| OidcError::IdToken("unreadable ID token payload".into()))?;
         if let Some(endpoint) = metadata.userinfo_endpoint() {
@@ -644,9 +539,6 @@ impl OidcProvider {
             claims,
         })
     }
-
-    /// The userinfo claims for the token's holder, refused when they are
-    /// about someone else.
     async fn userinfo(
         &self,
         endpoint: Url,
@@ -681,8 +573,6 @@ impl OidcProvider {
         Ok(claims)
     }
 }
-
-/// Whether the provider only takes the client secret in the request body.
 fn posts_client_secret(metadata: &CoreProviderMetadata) -> bool {
     metadata
         .token_endpoint_auth_methods_supported()
@@ -705,9 +595,6 @@ enum VerifyError {
     #[error("{0}")]
     Signing(String),
 }
-
-/// Verifies signature, issuer, audience, expiry, and nonce, and that the
-/// access token is the one the ID token was issued with.
 fn verify_id_token(
     id_token: &CoreIdToken,
     verifier: &CoreIdTokenVerifier<'_>,
@@ -734,9 +621,6 @@ fn verify_id_token(
     }
     Ok((claims.issuer().to_string(), claims.subject().to_string()))
 }
-
-/// The claims of a compact JWT, without checking anything: only for a token
-/// that already verified.
 fn jwt_payload(token: &str) -> Option<Map<String, Value>> {
     let payload = token.split('.').nth(1)?;
     let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;

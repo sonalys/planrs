@@ -1,10 +1,4 @@
-# Self-referential usersets (group#member on group.member): the depth limit and
-# deduplication. OpenFGA fails ListObjects and ListUsers with "resolution too
-# complex" (2002) once nesting reaches 25 levels and succeeds at 24; authz's
-# breadth-first walks raise M2002 at the same point instead of returning a
-# truncated list, and expand each group once, so cycles terminate.
 tests:
-  # 24 levels of nesting list fully.
   - name: nested_group_depth_limit_24_levels
     stages:
       - model: |
@@ -129,7 +123,6 @@ tests:
               relation: member
             expectation:
               - user:alice
-  # 25 levels fail with 2002, as in OpenFGA, rather than returning a truncated list.
   - name: nested_group_depth_limit_25_levels
     stages:
       - model: |
@@ -231,7 +224,6 @@ tests:
               object: group:g25
               relation: member
             errorCode: 2002
-  # Listing usersets past the limit fails too.
   - name: nested_group_userset_filter_too_deep
     stages:
       - model: |
@@ -342,7 +334,6 @@ tests:
               object: group:g30
               relation: member
             errorCode: 2002
-  # A nesting cycle lists each group and member once and terminates.
   - name: nested_group_cycle
     stages:
       - model: |
@@ -391,7 +382,6 @@ tests:
               - group:a#member
               - group:b#member
               - group:c#member
-  # A userset subject (group:g0#member) starts one level in: 25 levels still list.
   - name: nested_group_userset_subject_25_levels
     stages:
       - model: |
@@ -512,7 +502,6 @@ tests:
               - group:g23
               - group:g24
               - group:g25
-  # Listing usersets at the boundary: 24 levels list, 25 fail.
   - name: nested_group_userset_filter_24_levels
     stages:
       - model: |
@@ -725,8 +714,6 @@ tests:
               object: group:g25
               relation: member
             errorCode: 2002
-  # A userset is a member of its own object even when excluded there: OpenFGA
-  # lists group:g0 for group:g0#member although g0#member is blocked on g0.
   - name: nested_group_self_userset_not_excluded
     stages:
       - model: |

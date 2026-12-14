@@ -18,7 +18,10 @@ import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import { membersState } from '@/lib/app/workspace/members.svelte'
 import { pluginsState } from '@/lib/app/plugins/plugins.svelte'
 import { STORAGE_KEY, syncThemeFromStorage } from '@/lib/app/core/theme.svelte'
-import { resetThemesAdminState, themesAdminState } from '@/lib/app/themes/themes.svelte'
+import {
+  resetThemesAdminState,
+  themesAdminState,
+} from '@/lib/app/themes/themes.svelte'
 import { userId } from '@/lib/models/ids'
 import type { UserSummary } from '@/lib/models/types'
 
@@ -28,7 +31,9 @@ const carol = userId('0190a000-0000-7000-8000-000000000303')
 
 beforeEach(() => {
   vi.mocked(api.createGroup).mockReset()
-  vi.spyOn(workspace, 'listGroups').mockImplementation(async () => membersState.groups)
+  vi.spyOn(workspace, 'listGroups').mockImplementation(
+    async () => membersState.groups,
+  )
   connectionState.networkOnline = true
   membersState.groups = []
   membersState.groupsError = ''
@@ -109,8 +114,6 @@ describe('SettingsPage', () => {
     await user.click(screen.getByRole('tab', { name: 'Members' }))
     expect(onSelectTab).toHaveBeenCalledWith('users')
   })
-
-  // FR-PROFILE-050
   it('sends account changes to the own profile instead of a settings form', async () => {
     const user = userEvent.setup()
     const { onOpenUserProfile } = setup()
@@ -120,8 +123,6 @@ describe('SettingsPage', () => {
     await user.click(screen.getByRole('button', { name: 'Edit profile' }))
     expect(onOpenUserProfile).toHaveBeenCalledWith(alice)
   })
-
-  // FR-SESSION-001
   it('offers Sign out on the user tab', async () => {
     const user = userEvent.setup()
     const { onSignOut } = setup()
@@ -131,8 +132,6 @@ describe('SettingsPage', () => {
     await user.click(button)
     expect(onSignOut).toHaveBeenCalledOnce()
   })
-
-  // FR-SESSION-002
   it('keeps Sign out focusable offline, says why, and ignores it', async () => {
     const user = userEvent.setup()
     const { onSignOut } = setup({ networkOnline: false })
@@ -140,20 +139,18 @@ describe('SettingsPage', () => {
     const button = screen.getByRole('button', { name: 'Sign out' })
     expect(button).toBeEnabled()
     expect(button).toHaveAttribute('aria-disabled', 'true')
-    expect(button).toHaveAccessibleDescription('Signing out needs a connection.')
+    expect(button).toHaveAccessibleDescription(
+      'Signing out needs a connection.',
+    )
     await user.click(button)
     expect(onSignOut).not.toHaveBeenCalled()
   })
-
-  // FR-SESSION-005
   it('says when signing out failed', () => {
     setup({ signOutError: 'Signing out failed. Try again.' })
     expect(screen.getByRole('alert')).toHaveTextContent(
       'Signing out failed. Try again.',
     )
   })
-
-  // FR-SYNC-045
   it('refreshes offline storage and omits Rotate pages from Offline page rules', async () => {
     const user = userEvent.setup()
     const { onLoadOfflineStorage } = setup({
@@ -172,15 +169,11 @@ describe('SettingsPage', () => {
         },
       ],
     })
-
-    // Pages on Rotate (`auto`) are omitted from Offline page rules.
     expect(screen.getByText('No custom page rules set yet.')).toBeVisible()
     expect(screen.queryByText('Rotated Page')).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Refresh' }))
     expect(onLoadOfflineStorage).toHaveBeenCalledOnce()
   })
-
-  // FR-SYNC-045
   it('lists Always keep and Never cache pages while hiding Rotate pages', () => {
     setup({
       settingsTab: 'offline',
@@ -212,8 +205,6 @@ describe('SettingsPage', () => {
     expect(screen.queryByText('Rotated Page')).toBeNull()
     expect(screen.getByText('Pinned Page')).toBeVisible()
   })
-
-  // FR-SYNC-047
   it.each(['users', 'plugins'] as const)(
     'falls back to the User tab instead of an empty panel when a non-admin lands on %s',
     (adminTab) => {
@@ -248,11 +239,8 @@ describe('SettingsPage', () => {
     await user.click(screen.getByRole('button', { name: 'Edit' }))
     expect(onStartUserEdit).toHaveBeenCalledWith(member)
   })
-
-  // FR-PROFILE-060, FR-PROFILE-061, FR-PROFILE-062
   it('names the signed-in member by their full name and picture', () => {
     setup({
-      // As in the app, the presence name is already the shown name.
       displayUsername: () => 'Alice Liddell',
       session: {
         user_id: alice,
@@ -271,8 +259,6 @@ describe('SettingsPage', () => {
       'https://id.example/alice.png',
     )
   })
-
-  // FR-PROFILE-060, FR-PROFILE-061
   it('shows the username and its letter without a full name or picture', () => {
     setup()
 
@@ -281,8 +267,6 @@ describe('SettingsPage', () => {
     expect(document.querySelector('.settings-avatar img')).toBeNull()
     expect(document.querySelector('.settings-avatar')).toHaveTextContent('A')
   })
-
-  // FR-PROFILE-060, FR-PROFILE-061, FR-PROFILE-062
   it('lists members by full name with the username beside it', () => {
     const named: UserSummary = {
       id: alice,
@@ -315,14 +299,11 @@ describe('SettingsPage', () => {
       'src',
       'https://id.example/alice.png',
     )
-    // The edit form still changes the username, not the name.
     expect(within(aliceRow).getByLabelText('Username')).toHaveValue('alice')
     expect(within(bobRow).getByRole('button', { name: 'bob' })).toBeVisible()
     expect(within(bobRow).queryByText('@bob')).toBeNull()
     expect(bobRow.querySelector('.user-avatar')).toHaveTextContent('B')
   })
-
-  // FR-OIDC-061
   it('offers no invitation link while only single sign-on signs people in', () => {
     authState.authMethods = {
       password: false,
@@ -335,8 +316,6 @@ describe('SettingsPage', () => {
     ).toBeNull()
     expect(screen.getByText(/signing in with Pocket ID/)).toBeVisible()
   })
-
-  // FR-MEMBER-007, FR-MEMBER-012, FR-ACCESS-005
   it('shows all groups for each member and accents only the built-in admin group', () => {
     setup({
       settingsTab: 'users',
@@ -362,8 +341,6 @@ describe('SettingsPage', () => {
     expect(carolBadges[0]).not.toHaveClass('admin')
     expect(carolBadges[1]).not.toHaveClass('admin')
   })
-
-  // FR-MEMBER-011, FR-MEMBER-012
   it('lists groups in the members tab with multi-group member counts and tooltip delete blockers', () => {
     setup({
       settingsTab: 'users',
@@ -394,8 +371,6 @@ describe('SettingsPage', () => {
       screen.getByRole('button', { name: 'Delete the guests group' }),
     ).not.toHaveAttribute('aria-disabled')
   })
-
-  // FR-MEMBER-012, FR-MEMBER-013
   it('uses the group chip-input combobox for invitations and member editing while locking self admin', async () => {
     const user = userEvent.setup()
     setup({
@@ -457,8 +432,6 @@ describe('SettingsPage', () => {
       }),
     ).toBeVisible()
   })
-
-  // FR-MEMBER-008, FR-MEMBER-011
   it("shows the server's refusal of a new group", async () => {
     const user = userEvent.setup()
     vi.mocked(api.createGroup).mockRejectedValue(
@@ -474,8 +447,6 @@ describe('SettingsPage', () => {
     )
     expect(screen.getByLabelText('New group')).toHaveValue('reviewers')
   })
-
-  // FR-MEMBER-008
   it('refuses an invalid group name before asking the server', async () => {
     const user = userEvent.setup()
     setup({ settingsTab: 'users', isAdmin: true })
@@ -487,8 +458,6 @@ describe('SettingsPage', () => {
     )
     expect(api.createGroup).not.toHaveBeenCalled()
   })
-
-  // FR-ASSISTIVE-016
   it('renders the three-state Appearance control on the user tab and updates color-scheme', async () => {
     const user = userEvent.setup()
     setup()
@@ -536,8 +505,6 @@ describe('SettingsPage', () => {
         ?.content,
     ).toBe('light dark')
   })
-
-  // FR-ASSISTIVE-016
   it('shows the active OS color scheme in the System option label', () => {
     const originalMatchMedia = window.matchMedia
     window.matchMedia = vi.fn(
@@ -566,8 +533,6 @@ describe('SettingsPage', () => {
       syncThemeFromStorage()
     }
   })
-
-  // FR-PLUGIN-064: single top-right Back button navigates out of plugin detail view instead of duplicating Back buttons
   it('uses the single top-right Back button to leave a plugin detail view', async () => {
     const user = userEvent.setup()
     pluginsState.off = false
@@ -608,7 +573,12 @@ describe('SettingsPage', () => {
         },
         storage: { used: 0, limit: 16384 },
         manifest: {
-          plugin: { id: 'planrs-examples.healthcheck', name: 'Healthcheck Monitor', version: '0.1.0', host: 'planrs:plugin@0.1.0' },
+          plugin: {
+            id: 'planrs-examples.healthcheck',
+            name: 'Healthcheck Monitor',
+            version: '0.1.0',
+            host: 'planrs:plugin@0.1.0',
+          },
         },
         functions: [],
         triggers: [],
@@ -622,7 +592,9 @@ describe('SettingsPage', () => {
       const { onClose } = setup({ isAdmin: true, settingsTab: 'plugins' })
       expect(screen.getAllByRole('button', { name: /Back/ })).toHaveLength(1)
 
-      await user.click(screen.getByRole('button', { name: 'Manage Healthcheck Monitor' }))
+      await user.click(
+        screen.getByRole('button', { name: 'Manage Healthcheck Monitor' }),
+      )
       const backButtons = screen.getAllByRole('button', { name: /Back/ })
       expect(backButtons).toHaveLength(1)
       expect(backButtons[0]).toHaveTextContent('Back')
@@ -630,15 +602,17 @@ describe('SettingsPage', () => {
 
       await user.click(backButtons[0])
       expect(onClose).not.toHaveBeenCalled()
-      expect(screen.getByRole('button', { name: 'Manage Healthcheck Monitor' })).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Back to workspace' })).toHaveTextContent('Back')
+      expect(
+        screen.getByRole('button', { name: 'Manage Healthcheck Monitor' }),
+      ).toBeInTheDocument()
+      expect(
+        screen.getByRole('button', { name: 'Back to workspace' }),
+      ).toHaveTextContent('Back')
     } finally {
       pluginsState.installations = []
       pluginsState.store = null
     }
   })
-
-  // FR-PLUGIN-100, FR-NAV-013: single top-right Back button leaves the full-page install screen back to Store.
   it('uses the single top-right Back button to leave the plugin install screen', async () => {
     const user = userEvent.setup()
     pluginsState.off = false
@@ -659,7 +633,14 @@ describe('SettingsPage', () => {
             id: 'planrs-examples.weather',
             name: 'Weather',
             summary: 'Forecasts from Open-Meteo.',
-            versions: [{ version: '0.1.0', sha256: 'abc', size: 1000, host: 'planrs:plugin@0.1.0' }],
+            versions: [
+              {
+                version: '0.1.0',
+                sha256: 'abc',
+                size: 1000,
+                host: 'planrs:plugin@0.1.0',
+              },
+            ],
             installed: [],
           },
         ],
@@ -681,14 +662,14 @@ describe('SettingsPage', () => {
 
       await user.click(backButtons[0])
       expect(onClose).not.toHaveBeenCalled()
-      expect(screen.getByRole('button', { name: /Install Weather/ })).toBeInTheDocument()
+      expect(
+        screen.getByRole('button', { name: /Install Weather/ }),
+      ).toBeInTheDocument()
     } finally {
       pluginsState.store = null
       pluginsState.loaded = false
     }
   })
-
-  // FR-NAV-019: Settings -> Appearance tab and top-right Back behavior on theme detail.
   it('renders Appearance tab and uses the single top-right Back button to leave a theme detail screen', async () => {
     const user = userEvent.setup()
     themesAdminState.loaded = true
@@ -756,8 +737,6 @@ describe('SettingsPage', () => {
       resetThemesAdminState()
     }
   })
-
-  // FR-NAV-022: Settings uses a single h1 heading and sequential h2 tab section heading.
   it('renders Settings in ViewLayout with a single h1 and sequential h2 tab heading', () => {
     setup({ isAdmin: true, settingsTab: 'offline' })
     expect(
@@ -767,9 +746,6 @@ describe('SettingsPage', () => {
       screen.getByRole('heading', { level: 2, name: 'Offline settings' }),
     ).toBeInTheDocument()
   })
-
-  // FR-NAV-024: real WindowEvents Escape unwinds nested Settings sub-views
-  // before closing Settings, and ignores IME composition Escape.
   it('unwinds a nested plugin detail view on WindowEvents Escape before closing Settings', async () => {
     const user = userEvent.setup()
     pluginsState.off = false
@@ -885,8 +861,6 @@ describe('SettingsPage', () => {
       expect(
         screen.getByRole('button', { name: 'Back to plugins' }),
       ).toBeVisible()
-
-      // Escape during IME composition must not unwind or close Settings.
       const composingEsc = new KeyboardEvent('keydown', {
         key: 'Escape',
         bubbles: true,
@@ -898,8 +872,6 @@ describe('SettingsPage', () => {
         screen.getByRole('button', { name: 'Back to plugins' }),
       ).toBeVisible()
       expect(onClose).not.toHaveBeenCalled()
-
-      // First non-composing Escape unwinds plugin detail back to the Plugins list.
       window.dispatchEvent(
         new KeyboardEvent('keydown', {
           key: 'Escape',
@@ -913,8 +885,6 @@ describe('SettingsPage', () => {
         }),
       ).toBeVisible()
       expect(onClose).not.toHaveBeenCalled()
-
-      // Second Escape closes Settings via the base Back action.
       window.dispatchEvent(
         new KeyboardEvent('keydown', {
           key: 'Escape',

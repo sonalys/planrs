@@ -5,12 +5,6 @@ import {
   resolveTextSelection,
 } from './awareness'
 
-/**
- * Keep the caret and selection in a plain text field when the value changes
- * underneath it. Headings and table cells are shared strings, so a remote edit
- * replaces the whole value; without this mapping the browser would reset the
- * local selection to the end and overwrite the published awareness range.
- */
 export function mapTextOffset(
   previous: string,
   next: string,
@@ -49,11 +43,6 @@ export function mapTextOffset(
 
 type TextField = HTMLInputElement | HTMLTextAreaElement
 
-/**
- * Svelte action for text fields whose value is replaced by remote edits.
- * It wraps the `value` property so the local selection is mapped instead of
- * collapsing to the end.
- */
 export function preserveTextSelection(node: TextField) {
   const prototype =
     node instanceof HTMLTextAreaElement
@@ -103,9 +92,7 @@ export function preserveTextSelection(node: TextField) {
             direction ?? undefined,
           )
         }
-      } catch {
-        // Some input types (date, number) do not expose a text selection.
-      }
+      } catch {}
     },
   })
 
@@ -127,14 +114,8 @@ const IGNORED_SELECTION_SELECTOR = [
   '.rich-text-loading',
 ].join(', ')
 
-/**
- * Inline atoms whose rendered label may come from an unreadable page. Their
- * text is excluded from selection offsets so an awareness report never leaks
- * the label, and so a reference occupies one zero-width opaque part.
- */
 export const OPAQUE_ATOM_SELECTOR = '[data-doc-ref], [data-user-id]'
 
-/** Clone a content element without remote selection overlays. */
 export function withoutRemoteOverlays(root: HTMLElement): HTMLElement {
   const clone = root.cloneNode(true) as HTMLElement
   for (const overlay of clone.querySelectorAll(IGNORED_SELECTION_SELECTOR)) {
@@ -143,11 +124,8 @@ export function withoutRemoteOverlays(root: HTMLElement): HTMLElement {
   return clone
 }
 
-/** Inline references and mentions inside a selection holder, in document order. */
 export function opaqueAtomElements(root: HTMLElement): HTMLElement[] {
-  return [
-    ...root.querySelectorAll<HTMLElement>(OPAQUE_ATOM_SELECTOR),
-  ].filter(
+  return [...root.querySelectorAll<HTMLElement>(OPAQUE_ATOM_SELECTOR)].filter(
     (element) => element.closest(IGNORED_SELECTION_SELECTOR) === null,
   )
 }
@@ -168,11 +146,6 @@ function atomMatchesReference(
   )
 }
 
-/**
- * Resolve an opaque part against the locally rendered atoms. The ordinal is
- * usually right, but a reader can omit or reorder an unreadable reference, so
- * prefer the ordinal only while it still matches the published identity.
- */
 export function referenceAtom(
   atoms: readonly HTMLElement[],
   reference: AwarenessOpaqueReference,
@@ -186,19 +159,12 @@ export function referenceAtom(
   )
 }
 
-/**
- * Widget holders wrap their editor in template whitespace. Trimming the start
- * keeps awareness offsets in authored-text coordinates, so a remote overlay on
- * the same component lands on the same characters instead of one cell off.
- */
 function trimsLeadingHolderWhitespace(root: HTMLElement): boolean {
-  return root.matches('.table-cell') || root.closest('.check-label-editor') !== null
+  return (
+    root.matches('.table-cell') || root.closest('.check-label-editor') !== null
+  )
 }
 
-/**
- * Visible text of a selection holder, with widget template whitespace removed
- * and opaque reference labels replaced by an empty gap.
- */
 export function selectionHolderText(root: HTMLElement): string {
   const clone = withoutRemoteOverlays(root)
   for (const atom of clone.querySelectorAll(OPAQUE_ATOM_SELECTOR)) {
@@ -208,18 +174,12 @@ export function selectionHolderText(root: HTMLElement): string {
   return trimsLeadingHolderWhitespace(root) ? value.trimStart() : value
 }
 
-/** Count characters trimmed from the start by `selectionHolderText`. */
 function selectionHolderLeadingTrim(root: HTMLElement): number {
   if (!trimsLeadingHolderWhitespace(root)) return 0
   const value = withoutRemoteOverlays(root).textContent ?? ''
   return value.length - value.trimStart().length
 }
 
-/**
- * Character offset of a DOM selection boundary within an element. Remote
- * selection overlays are excluded, and table cells ignore the template
- * whitespace that the browser collapses visually but still counts in ranges.
- */
 export function selectionOffsetWithin(
   root: HTMLElement,
   node: Node,
@@ -237,7 +197,6 @@ export function selectionOffsetWithin(
   for (const overlay of fragment.querySelectorAll(IGNORED_SELECTION_SELECTOR)) {
     overlay.remove()
   }
-  // A boundary inside a reference collapses to the reference's zero-width gap.
   for (const atom of fragment.querySelectorAll(OPAQUE_ATOM_SELECTOR)) {
     atom.remove()
   }
@@ -259,7 +218,6 @@ function textNodesWithoutOverlays(root: HTMLElement): Text[] {
   return nodes
 }
 
-/** Text nodes that contribute to selection offsets, excluding opaque atoms. */
 function textNodesForSelection(root: HTMLElement): Text[] {
   return textNodesWithoutOverlays(root).filter(
     (node) => node.parentElement?.closest(OPAQUE_ATOM_SELECTOR) === null,
@@ -270,20 +228,13 @@ const SELECT_ALL_CONTAINER_SELECTOR =
   '.table-cell, .check-row, .rich-text-section'
 
 export interface SelectAllScope {
-  /** The focusable block that owns the selection. */
   container: HTMLElement
-  /** The rich text editor to select through, when the block has one. */
+
   editor: HTMLElement | null
-  /** Rendered content to select directly when there is no editor. */
+
   rangeRoot: HTMLElement
 }
 
-/**
- * Resolve which block Ctrl/Cmd+A should select when focus sits on a cell, a
- * checklist entry, or a text section chrome element rather than inside a text
- * field. Selecting the block instead of the page keeps copy and cut local to
- * the item the user is working in.
- */
 export function selectAllScope(
   target: EventTarget | Node | null,
 ): SelectAllScope | null {
@@ -307,12 +258,6 @@ export function selectAllScope(
   return { container, editor: null, rangeRoot: content }
 }
 
-/**
- * Detect a native "Select all" that escaped the page article. Mobile and
- * desktop context menus have no select-all event, so the resulting selection is
- * the only signal. Selections that stay inside the page article are left alone
- * so dragging across sections and headings keeps working.
- */
 export function selectAllSelectionScope(
   selection: Selection | null,
   page: Element | null,
@@ -333,12 +278,6 @@ export function selectAllSelectionScope(
   )
 }
 
-/**
- * Resolve the block to keep when a native selection starts outside it. A
- * select-all starts at the document root instead of the text node the user
- * pressed, so intercepting it here prevents the browser from ever applying the
- * whole-page highlight before we swap in the contained selection.
- */
 export function selectStartScope(
   target: EventTarget | Node | null,
   active: EventTarget | Node | null,
@@ -351,10 +290,6 @@ export function selectStartScope(
   return selectAllScope(container)
 }
 
-/**
- * Select the text rendered inside a block, skipping remote selection overlays
- * and editor chrome. Returns false when the block has no selectable text.
- */
 export function selectAllWithin(root: HTMLElement): boolean {
   const selection = window.getSelection()
   if (!selection) return false
@@ -407,11 +342,6 @@ function rangeForOffsets(
   return range
 }
 
-/**
- * Draw remote selections over DOM-rendered text using only their offsets.
- * This is used for reference-backed labels where sending the selected text
- * would leak source document content to readers who only see a redaction.
- */
 export function remoteSelectionRects(
   node: HTMLElement,
   initial: AwarenessBlockSelection[],
@@ -463,9 +393,7 @@ export function remoteSelectionRects(
     const atoms = opaqueAtomElements(node)
     let labelIndex = 0
     for (const selection of selections) {
-      // A live editor owns its block and draws the parts itself.
       if (selection.editorOwned) continue
-      // Only the topmost block of the report shows the name tag, and only once.
       let labeled = false
       const nextLabel = (): boolean => {
         if (selection.topmost === false || labeled) return false

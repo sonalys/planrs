@@ -1,6 +1,3 @@
-//! [`UserRepository`], [`OnboardingRepository`], [`InvitationRepository`], and
-//! [`SessionRepository`] on PostgreSQL.
-
 use chrono::{DateTime, Utc};
 
 use super::{
@@ -17,9 +14,6 @@ use crate::{
         UserProfile, UserRepository, UserSummary, normalize_groups,
     },
 };
-
-/// The columns `user_from_row` reads, assuming the `users` table is aliased as
-/// `account` (sqlx only takes literal SQL).
 macro_rules! user_columns {
     () => {
         "account.id, account.username, account.password_hash, \
@@ -29,9 +23,6 @@ macro_rules! user_columns {
          account.first_name, account.last_name, account.avatar_url"
     };
 }
-
-/// The columns `invitation_from_row` reads, assuming the `invitations` table
-/// is aliased as `inv`.
 macro_rules! invitation_columns {
     () => {
         "inv.id, \
@@ -42,11 +33,6 @@ macro_rules! invitation_columns {
          inv.used_at, inv.used_by, inv.revoked_at, inv.archived_at"
     };
 }
-
-/// Links `(issuer, subject)` to `user_id` inside `transaction`. An identity
-/// row whose account was soft-deleted is taken over; one held by a live
-/// account, or a second identity from `issuer` for the account, is refused
-/// with [`RepositoryError::IdentityTaken`].
 async fn insert_identity(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     user_id: UserId,
@@ -73,14 +59,10 @@ async fn insert_identity(
     .map_err(user_write_error(CONTEXT))?
     .rows_affected();
     if linked == 0 {
-        // The identity belongs to another live account.
         return Err(RepositoryError::IdentityTaken);
     }
     Ok(())
 }
-
-/// Inserts an account row with its profile and group memberships inside
-/// `transaction`.
 async fn insert_user(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     user: &User,
@@ -322,7 +304,6 @@ impl UserRepository for PostgresRepository {
         .await
         .map_err(RepositoryError::storage(CONTEXT))?;
         let Some(is_admin) = is_admin else {
-            // Unknown or already deleted; dropping the transaction ends it.
             return Ok(false);
         };
         if is_admin && !another_administrator_remains(&mut transaction, id).await? {
@@ -369,7 +350,6 @@ impl UserRepository for PostgresRepository {
         lock_administrators(&mut transaction)
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        // Locked, so no account or invitation can take the group meanwhile.
         let exists = sqlx::query("SELECT name FROM groups WHERE name = $1 FOR UPDATE")
             .bind(name)
             .fetch_optional(&mut *transaction)
@@ -399,8 +379,6 @@ impl UserRepository for PostgresRepository {
             return Ok(GroupDeletion::InUse);
         }
         for statement in [
-            // Soft-deleted accounts and past invitations that held only this
-            // group receive `member` so no historical row is left empty.
             "INSERT INTO user_groups (user_id, group_name) \
              SELECT ug.user_id, 'member' FROM user_groups ug \
              WHERE ug.group_name = $1 \
@@ -482,7 +460,6 @@ impl UserRepository for PostgresRepository {
             .begin()
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        // Locked, so the account cannot be deleted before the link commits.
         let live =
             sqlx::query("SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE")
                 .bind(id.as_uuid())
@@ -530,9 +507,6 @@ impl UserRepository for PostgresRepository {
 impl OnboardingRepository for PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn is_onboarding_complete(&self) -> RepositoryResult<bool> {
-        // Any account, including a soft-deleted one, means this workspace was
-        // already bootstrapped. Setup must not be re-opened anonymously just
-        // because every account was deleted out of band.
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)")
             .fetch_one(&self.pool)
             .await
@@ -559,8 +533,6 @@ impl OnboardingRepository for PostgresRepository {
 }
 
 impl PostgresRepository {
-    /// The first account, and its identity link when it has one, in one
-    /// transaction; `false` when the workspace already has an account.
     async fn create_first_account(
         &self,
         user: &User,
@@ -569,8 +541,6 @@ impl PostgresRepository {
         let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
             "Failed to start onboarding transaction",
         ))?;
-        // Serialize concurrent first-visitor requests. Only one may create the
-        // administrator, even when they submit at the same time.
         sqlx::query("SELECT pg_advisory_xact_lock(4242424242)")
             .execute(&mut *transaction)
             .await
@@ -804,8 +774,6 @@ impl SessionRepository for PostgresRepository {
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         }
-        // The other sessions would be refused anyway; ending them here keeps
-        // the table from holding them until the purge.
         sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token_hash IS DISTINCT FROM $2")
             .bind(user_id.as_uuid())
             .bind(keep_session)
@@ -862,8 +830,6 @@ impl SessionRepository for PostgresRepository {
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn purge_expired_sessions(&self) -> RepositoryResult<u64> {
-        // A soft-deleted account keeps a session of its current hash until it
-        // expires or is revoked; `get_session_user` refuses it meanwhile.
         sqlx::query(
             "DELETE FROM sessions session USING users account \
              WHERE account.id = session.user_id \

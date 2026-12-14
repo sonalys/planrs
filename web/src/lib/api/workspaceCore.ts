@@ -16,12 +16,7 @@ import {
   tryUserId,
   userId,
 } from '@/lib/models/ids'
-import type {
-  DocumentId,
-  FolderKey,
-  SubjectId,
-  UserId,
-} from '@/lib/models/ids'
+import type { DocumentId, FolderKey, SubjectId, UserId } from '@/lib/models/ids'
 import type {
   AutomationServerStatus,
   PluginCatalog,
@@ -50,14 +45,6 @@ import type {
 import { MEMBER_GROUP, sortGroups } from '@/lib/models/workspace/users'
 import type { UpdateAppearancePayload } from './themes'
 import { WorkspaceCore, initWasm } from './wasm'
-
-/**
- * Browser facade for the unified WASM workspace core.
- *
- * The core owns Yrs documents, the GlueSQL projection, the access model, and
- * the GraphQL executor. JavaScript only imports workspace metadata, sends
- * CRDT updates, runs GraphQL queries, and persists one opaque snapshot.
- */
 
 interface LocalDocument {
   id: string
@@ -106,11 +93,6 @@ let persistTimer: ReturnType<typeof setTimeout> | null = null
 let seededSignature = ''
 let seedPromise: Promise<void> | null = null
 
-/**
- * Forget the in-memory core when the device data is cleared, so neither a
- * pending persist nor a later query brings back the previous member's
- * workspace.
- */
 function resetWorkspaceCore(): void {
   if (persistTimer) clearTimeout(persistTimer)
   persistTimer = null
@@ -163,9 +145,7 @@ function fromLocalDocument(document: LocalDocument): DocumentSummary {
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       properties = parsed as Record<string, unknown>
     }
-  } catch {
-    // Keep an empty property map for a malformed local record.
-  }
+  } catch {}
   return {
     id: documentId(document.id),
     created_at: document.createdAt,
@@ -191,9 +171,6 @@ function resolveCoreGroups(
     null,
   )
   if (!session) {
-    // Public mode (including initial enterPublicMode and while prior device
-    // data is on hold) must never inherit `['member']` or a previous user's
-    // cached groups.
     return null
   }
   const offlineAccess = readJson<{
@@ -213,19 +190,12 @@ function resolveCoreGroups(
     : [MEMBER_GROUP]
 }
 
-/**
- * Seed the core from the browser's cached workspace. The core applies the
- * offline document set itself, so the caller can pass the full cache.
- */
 export async function seedWorkspaceCore(
   documents: DocumentSummary[],
   relations: AccessRelation[],
   force = false,
   explicitGroups?: readonly string[] | null,
 ): Promise<void> {
-  // Include cached trashed documents not already present in `documents` so
-  // `WorkspaceCore` answers `documents(trashed: true)` with full pagination
-  // parity (`FR-REL-050`, DR-0111).
   const seenIds = new Set<string>(documents.map((document) => document.id))
   const cachedTrash = readJsonArray<DocumentSummary>('trashDocuments').filter(
     (document) => !seenIds.has(document.id),
@@ -234,14 +204,10 @@ export async function seedWorkspaceCore(
     cachedTrash.length > 0 ? [...documents, ...cachedTrash] : documents
 
   const configuredOfflineSet = readOfflineDocumentIds()
-  // Documents made on this device and not yet synced exist nowhere else, so
-  // they are always part of the set (DR-0022).
   const storedOfflineSet =
     configuredOfflineSet === null
       ? null
       : [...new Set([...configuredOfflineSet, ...unsyncedDocumentIds()])]
-  // The core treats an empty set as "no filter", so a configured empty set
-  // needs an id that cannot belong to a real page.
   const offlineSet =
     storedOfflineSet === null
       ? []
@@ -250,8 +216,6 @@ export async function seedWorkspaceCore(
         : ['00000000-0000-0000-0000-000000000000']
   const groups = resolveCoreGroups(explicitGroups)
   const groupsJson = JSON.stringify(groups)
-  // The rotation and groups change the offline projection without touching
-  // document state, so include both in the signature.
   const offlineSignature = offlineSet.toSorted().join(',')
   const documentFingerprint = mergedDocuments
     .map(
@@ -405,7 +369,9 @@ export async function workspaceCoreFolderRelations(
   keys: FolderKey[],
 ): Promise<AccessRelation[]> {
   if (keys.length === 0) return []
-  const result = await executeWorkspaceCore<{ folderRelations: LocalRelation[] }>(
+  const result = await executeWorkspaceCore<{
+    folderRelations: LocalRelation[]
+  }>(
     `query FolderRelations($keys: [String!]!) {
       folderRelations(keys: $keys) {
         subjectId
@@ -455,7 +421,9 @@ function toUploadedBlobInput(record: UploadedBlobRecord) {
     ownerId: record.owner,
     name: record.name && record.name !== '' ? record.name : null,
     mediaType: record.media_type || 'application/octet-stream',
-    size: Number.isFinite(record.size) ? Math.max(0, Math.trunc(record.size)) : 0,
+    size: Number.isFinite(record.size)
+      ? Math.max(0, Math.trunc(record.size))
+      : 0,
     sha256: record.sha256 ?? '',
     createdAt: record.created_at,
     width:
@@ -469,10 +437,6 @@ function toUploadedBlobInput(record: UploadedBlobRecord) {
   }
 }
 
-/**
- * Execute `uploadedBlobs` against the local WASM GraphQL workspace core
- * (`FR-BLOB-050`–`052`, `FR-IMAGE-068`, `FR-FILE-018`, DR-0110).
- */
 export async function workspaceCoreUploadedBlobs(options: {
   ownerId?: string | null
   q?: string
@@ -518,17 +482,14 @@ export async function workspaceCoreUploadedBlobs(options: {
   )
   throwIfErrors(result)
   const page = result.data?.uploadedBlobs
-  if (!page) throw new Error('The workspace core returned no uploaded blobs page.')
+  if (!page)
+    throw new Error('The workspace core returned no uploaded blobs page.')
   return {
     items: page.items.map(fromLocalUploadedBlob),
     next_cursor: page.nextCursor,
   }
 }
 
-/**
- * Look up owner and cached dimensions for a locally mirrored upload in
- * `WorkspaceCore` (`FR-IMAGE-069`, `FR-FILE-019`, DR-0110).
- */
 export async function workspaceCoreUploadedBlobMeta(
   id: DocumentId,
 ): Promise<LocalUploadedBlobMeta | null> {
@@ -567,10 +528,6 @@ export async function workspaceCoreUploadedBlobMeta(
   }
 }
 
-/**
- * Mirror one or more uploaded blob metadata records into the local WASM
- * GraphQL catalog (`FR-IMAGE-068`, DR-0110). Best-effort: never rejects.
- */
 export async function workspaceCoreUpsertUploadedBlobs(
   blobs: readonly UploadedBlobRecord[],
 ): Promise<void> {
@@ -583,16 +540,9 @@ export async function workspaceCoreUpsertUploadedBlobs(
       { blobs: blobs.map(toUploadedBlobInput) },
       true,
     )
-  } catch {
-    // Best-effort offline metadata mirror.
-  }
+  } catch {}
 }
 
-/**
- * Reconcile an authoritative unfiltered first page from server GraphQL
- * `uploadedBlobs` into the local WASM catalog, pruning blobs purged on the
- * server (`FR-BLOB-054`, `FR-IMAGE-068`, DR-0110).
- */
 export async function workspaceCoreReconcileUploadedBlobs(
   ownerId: string | null,
   kind: BlobKindFilter,
@@ -622,17 +572,9 @@ export async function workspaceCoreReconcileUploadedBlobs(
       },
       true,
     )
-  } catch {
-    // Best-effort offline catalog reconciliation.
-  }
+  } catch {}
 }
 
-/**
- * FR-IMAGE-069, FR-FILE-019, DR-0110: read locally cached bytes for `blob`
- * strictly when `WorkspaceCore` confirms `owner` uploaded it. Non-owned blobs
- * cached from other members' pages always return null so reader access stays
- * server-revalidated (`DR-0042`).
- */
 export async function readOwnedCachedBlob(
   blob: DocumentId,
   owner: string | null,
@@ -780,7 +722,9 @@ function parseLocalActivityPerson(
   return person ? { id: userId(person.id), username: person.username } : null
 }
 
-function toCoreDocumentJson(document: DocumentSummary): Record<string, unknown> {
+function toCoreDocumentJson(
+  document: DocumentSummary,
+): Record<string, unknown> {
   const properties = document.properties ?? {}
   const readString = (key: string): string | null =>
     typeof properties[key] === 'string' ? (properties[key] as string) : null
@@ -867,7 +811,9 @@ export async function workspaceCoreReplaceGroups(
 }
 
 export async function workspaceCoreThemeCatalog(): Promise<ThemeCatalog> {
-  const result = await executeWorkspaceCore<{ themeCatalog: LocalThemeCatalog }>(
+  const result = await executeWorkspaceCore<{
+    themeCatalog: LocalThemeCatalog
+  }>(
     `query ThemeCatalog {
       themeCatalog { workspaceDefaultId themesJson }
     }`,
@@ -990,9 +936,7 @@ export async function workspaceCoreUpdateMyAppearance(
 export async function workspaceCorePluginCatalog(): Promise<PluginCatalog> {
   const result = await executeWorkspaceCore<{
     pluginCatalog: LocalPluginCatalog
-  }>(
-    `query PluginCatalog { pluginCatalog { pluginsJson } }`,
-  )
+  }>(`query PluginCatalog { pluginCatalog { pluginsJson } }`)
   throwIfErrors(result)
   const raw = result.data?.pluginCatalog
   if (!raw) return { plugins: [] }

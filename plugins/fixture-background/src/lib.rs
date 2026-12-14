@@ -1,4 +1,4 @@
-//! Deterministic background test fixture plugin (DR-0093).
+
 
 wit_bindgen::generate!({
     world: "plugin",

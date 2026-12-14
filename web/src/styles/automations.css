@@ -1,6 +1,3 @@
-/* Automations (FR-AUTO-030–FR-AUTO-034) */
-
-/* Hidden from sight, kept for assistive technology (forms). */
 .visually-hidden:where(:not(:focus-within, :active)) {
   position: absolute !important;
   width: 1px !important;
@@ -13,7 +10,6 @@
   white-space: nowrap !important;
 }
 
-/* The automations page (FR-AUTO-060, FR-NAV-022): framed by ViewLayout. */
 .automations-subtitle {
   margin: 0;
 }
@@ -22,14 +18,12 @@
   --view-body-gap: 12px;
 }
 
-/* On the page the form scrolls with the page column. */
 .automations-page .automation-editor-actions {
   bottom: 0;
   margin-block-end: 0;
   padding-block: 12px;
 }
 
-/* The list on the page: rows divided by a rule, not boxes. */
 .automations-page .access-list {
   gap: 0;
 }
@@ -82,9 +76,6 @@
   gap: 6px;
 }
 
-/* The editor on its page (FR-AUTO-060): sections are not boxes but parts
-   of the page, divided by a rule, all on the page's own background; only
-   what floats (the value picker, the suggestions) lifts off it. */
 .automation-editor {
   display: flex;
   flex-direction: column;
@@ -146,8 +137,6 @@
   border-top: 1px solid var(--border);
 }
 
-/* Floated, the legend leaves the fieldset's border and is laid out like
-   the fieldset's other children: a grid item, above what it titles. */
 .automation-group > legend {
   float: left;
   display: flex;
@@ -172,8 +161,6 @@
   min-width: 0;
 }
 
-/* One value, trigger, condition, or action: its parts on a grid so they
-   line up from one to the next. */
 .automation-row.automation-item {
   display: grid;
   align-items: center;
@@ -201,10 +188,6 @@
   justify-self: end;
 }
 
-/* A schedule (FR-AUTO-070): its controls on a line of their own below
-   what fires it, as an action's value is below what it writes, wrapping as
-   they need, and its next runs below them; removing it stays on the first
-   line. */
 .automation-row.automation-trigger.automation-scheduled {
   grid-template-columns: minmax(0, 1fr) auto;
   row-gap: 0;
@@ -223,11 +206,10 @@
   min-width: 0;
   margin-block-start: 10px;
   padding-inline-start: 14px;
-  /* Tied to the trigger it details. */
+
   border-inline-start: 2px solid var(--border);
 }
 
-/* A name on its control's first line, however tall the control. */
 .automation-schedule-label {
   color: var(--muted);
   font-size: var(--text-sm);
@@ -248,7 +230,6 @@
   align-items: stretch;
 }
 
-/* Every control as tall as a select, so the rows keep one rhythm. */
 .automation-schedule :is(input, button) {
   box-sizing: border-box;
   block-size: 37px;
@@ -264,8 +245,6 @@
   font-size: var(--text-base);
 }
 
-/* The days of the week: toggles in a row, pressed drawn with the border
-   and a tint, which keep each its size. */
 .automation-weekdays {
   display: inline-flex;
   flex-wrap: wrap;
@@ -282,7 +261,7 @@ button.automation-day[aria-pressed="true"] {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--text);
-  /* Not by colour alone: heavier, with a bar under the name. */
+
   font-weight: 600;
   box-shadow: inset 0 -2px 0 var(--accent);
 }
@@ -291,7 +270,6 @@ button.automation-day[aria-pressed="true"]:hover:not(:disabled) {
   background: color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
-/* Forced colours drop the tint, so a pressed day is outlined. */
 @media (forced-colors: active) {
   button.automation-day[aria-pressed="true"] {
     outline: 2px solid Highlight;
@@ -306,7 +284,6 @@ button.automation-weekdays-preset {
   font-size: var(--text-md);
 }
 
-/* The next runs, as the core computes them. */
 .automation-schedule-runs p {
   margin: 0;
 }
@@ -330,7 +307,6 @@ button.automation-weekdays-preset {
   align-items: start;
 }
 
-/* What an action writes on the first line, the value below it. */
 .automation-row.automation-action {
   grid-template-columns: minmax(0, 1fr) auto;
 }
@@ -344,8 +320,6 @@ button.automation-weekdays-preset {
   margin-block-start: 3px;
 }
 
-/* A For each (FR-AUTO-083): what it goes through on its first line, its
-   writes below it, set in by a rule as code is, not in a box. */
 fieldset.automation-for-each {
   display: flex;
   flex-direction: column;
@@ -385,8 +359,6 @@ fieldset.automation-for-each {
   border-inline-start: 2px solid var(--border);
 }
 
-/* Between two rows of a section: how they go together, on a rule that
-   runs to the end of the column. */
 .automation-join {
   display: flex;
   align-items: center;
@@ -404,7 +376,6 @@ fieldset.automation-for-each {
   border-top: 1px dashed var(--border-strong);
 }
 
-/* Adding is quiet: text with a plus, at the start of the column. */
 button.automation-add {
   display: inline-flex;
   align-items: center;
@@ -435,8 +406,6 @@ button.automation-add:hover:not(:disabled) {
   min-width: 0;
 }
 
-/* A row that holds an expression: its field takes the room and its
-   findings open below it, so the row starts at the top. */
 .automation-expression-row {
   align-items: flex-start;
 }
@@ -532,7 +501,6 @@ button.automation-add:hover:not(:disabled) {
   overflow-wrap: anywhere;
 }
 
-/* Legacy editor collapsible Run History disclosure (`accordion` guide, FR-AUTO-291) */
 .automation-history {
   border-top: 1px solid var(--border);
   padding-top: 12px;
@@ -706,7 +674,6 @@ button.automation-add:hover:not(:disabled) {
   user-select: text;
 }
 
-/* Always in reach: the form scrolls under it. */
 .automation-editor-actions {
   position: sticky;
   z-index: 2;
@@ -726,15 +693,12 @@ button.automation-add:hover:not(:disabled) {
   flex: 1 1 200px;
 }
 
-/* The value picker (FR-AUTO-051): the button that opens its dialog. */
-
 .value-picker {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
 }
 
-/* A value shown as the control that changes it. */
 .value-picker-field {
   display: flex;
   align-items: center;
@@ -761,15 +725,12 @@ button.automation-add:hover:not(:disabled) {
   width: 100%;
 }
 
-/* The value picker's dialog (FR-AUTO-051, FR-AUTO-093): a tree of the
-   page's values beside a preview of the node in focus. The page under it
-   does not scroll: `dialog:modal` and `dialog::backdrop` above. */
 .value-tree-dialog {
   flex-direction: column;
   gap: 10px;
   box-sizing: border-box;
   width: min(760px, calc(100% - 32px));
-  /* FR-AUTO-098: one height whatever the node in focus draws. */
+
   height: min(82vh, 640px);
   padding: 14px 16px 16px;
   overflow: hidden;
@@ -807,9 +768,6 @@ button.automation-add:hover:not(:disabled) {
   container-type: inline-size;
 }
 
-/* Side by side where there is room; the preview under the tree where
-   there is not, each with half the height, so neither moves as the other
-   changes. */
 .value-tree-panes {
   display: grid;
   grid-template-rows: minmax(0, 1fr) minmax(0, 1.25fr);
@@ -867,7 +825,6 @@ button.automation-add:hover:not(:disabled) {
   outline-offset: -2px;
 }
 
-/* The arrow that expands a node: a target of its own (FR-AUTO-080). */
 .value-tree-toggle {
   display: inline-flex;
   flex: none;
@@ -925,8 +882,6 @@ button.automation-add:hover:not(:disabled) {
   border-radius: 8px;
 }
 
-/* What the node in focus is; it scrolls apart from what is drawn under
-   it, and leaves that at least half the pane, keeping room for its name. */
 .value-tree-details {
   display: flex;
   flex: 0 1 auto;
@@ -943,7 +898,6 @@ button.automation-add:hover:not(:disabled) {
   max-height: 50%;
 }
 
-/* Pick, never scrolled away with the details. */
 .value-tree-actions {
   flex: none;
 }
@@ -952,7 +906,6 @@ button.automation-add:hover:not(:disabled) {
   margin: 0;
 }
 
-/* FR-AUTO-099: the value in focus as the page's property table draws it. */
 .value-tree-value {
   flex: 0 1 auto;
   min-height: 2.5em;
@@ -965,9 +918,6 @@ button.automation-add:hover:not(:disabled) {
   user-select: none;
 }
 
-/* FR-AUTO-098: the checklist or table holding the node in focus, drawn as a
-   view's preview draws it; a picture, never a control (it is inert), so
-   it is not dimmed as an inactive part would be. */
 .value-tree-drawn {
   position: relative;
   display: flex;
@@ -984,7 +934,6 @@ button.automation-add:hover:not(:disabled) {
   user-select: none;
 }
 
-/* A table as wide as its columns need, scrolled sideways to a cell. */
 .value-tree-drawn .view-block-grid {
   width: max-content;
   min-width: 100%;
@@ -1059,10 +1008,6 @@ button.automation-add:hover:not(:disabled) {
   }
 }
 
-/* The expression field (FR-AUTO-047–FR-AUTO-049, DR-0069): a small editor
-   of the expression's text and user mentions, where what the checker marks
-   is underlined. A reader's field is a static line of the same. */
-
 .expression-field {
   display: flex;
   flex: 1 1 280px;
@@ -1071,7 +1016,6 @@ button.automation-add:hover:not(:disabled) {
   min-width: 0;
 }
 
-/* Floats the suggestions under the field it completes, over what follows. */
 .expression-input {
   position: relative;
   min-width: 0;
@@ -1106,8 +1050,6 @@ button.automation-add:hover:not(:disabled) {
   margin: 0;
 }
 
-/* The field's own aria-placeholder says it to a screen reader; the drawn
-   text gets an empty alternative, so it is not read twice. */
 .expression-text.is-empty::before {
   content: attr(data-placeholder);
   float: inline-start;
@@ -1122,8 +1064,6 @@ button.automation-add:hover:not(:disabled) {
   }
 }
 
-/* A failed load said beside a Retry button; while nothing is said, the
-   status takes no room (it stays in the page to be read when it changes). */
 .expression-load {
   display: flex;
   align-items: center;
@@ -1146,11 +1086,6 @@ button.automation-add:hover:not(:disabled) {
   border-color: var(--bad);
 }
 
-/* Not colour alone: a wavy line under what is wrong, text or a mention,
-   and its message below the field. An error is read after a warning. A
-   mark is only its line: no padding or box, so it never grows past its
-   line onto the text of the lines around it (the classes are the field's
-   own, not the page's `.error` utility). */
 .expression-mark-warning {
   text-decoration: underline dotted var(--muted);
 }
@@ -1159,8 +1094,6 @@ button.automation-add:hover:not(:disabled) {
   text-decoration: underline wavy var(--bad);
 }
 
-/* DR-0074: a text value's block, and its code drawn read-only between the
-   `${` and `}` it is written in. */
 .expression-text .expression-template {
   margin: 0;
 }
@@ -1181,8 +1114,6 @@ button.automation-add:hover:not(:disabled) {
   color: var(--muted);
 }
 
-/* Something missing at the end: a mark of its own, a dotted line where it
-   is wanted (not colour alone), with no text. */
 .expression-end-mark {
   display: inline-block;
   inline-size: 0.75em;
@@ -1195,7 +1126,6 @@ button.automation-add:hover:not(:disabled) {
   border-block-end-color: var(--muted);
 }
 
-/* A limit (FR-AUTO-211): the whole field is wrong, underlined whole. */
 .expression-text.expression-whole-error {
   text-decoration: underline wavy var(--bad);
 }

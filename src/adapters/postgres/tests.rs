@@ -28,8 +28,6 @@ fn entry(relations: &[(&SubjectId, &str)]) -> DocumentBatchEntry {
         uploaded_blob: None,
     }
 }
-
-/// One encoded field, as `decode` returns it.
 fn field(
     write: impl FnOnce(&mut BinaryCopy) -> Result<&mut BinaryCopy, CopyError>,
 ) -> Option<Vec<u8>> {
@@ -37,8 +35,6 @@ fn field(
     write(copy.row().unwrap()).unwrap();
     decode(&copy.finish().unwrap()).remove(0).remove(0)
 }
-
-// FR-SYNC-014, FR-SYNC-016
 #[test]
 fn batch_rows_carry_final_values_and_merge_rows_that_share_a_key() {
     let author = UserId::new();
@@ -49,12 +45,8 @@ fn batch_rows_carry_final_values_and_merge_rows_that_share_a_key() {
     let edited_at = created_at + chrono::Duration::microseconds(7);
 
     let entries = [
-        // Created empty.
         entry(&[(&actor_subject, "owner")]),
-        // A copy of the author's document, edited by the actor.
         entry(&[(&author_subject, "owner"), (&actor_subject, "viewer")]),
-        // A copy of the actor's own document, edited by the actor, with
-        // a subject named twice.
         entry(&[
             (&actor_subject, "viewer"),
             (&SubjectId::public(), "viewer"),
@@ -79,7 +71,6 @@ fn batch_rows_carry_final_values_and_merge_rows_that_share_a_key() {
             author_id: Some(author),
             events: vec![(author, vec![1]), (actor, vec![2])],
             updated: true,
-            // The entry's writer, and the server.
             clients: ClientOwners::from([(7, Some(actor)), (9, None)]),
             mentions: vec![author, actor],
             commenters: vec![actor, author],
@@ -112,9 +103,6 @@ fn batch_rows_carry_final_values_and_merge_rows_that_share_a_key() {
     let created = field(|copy| copy.timestamptz(created_at));
     let edited = field(|copy| copy.timestamptz(edited_at));
     let current = field(|copy| copy.bool(true));
-
-    // id, snapshot, snapshot_event_id, state_current, properties,
-    // created_at, updated_at, author_id, crdt_clients
     assert_eq!(
         decode(&rows.documents.finish().unwrap()),
         vec![
@@ -153,7 +141,6 @@ fn batch_rows_carry_final_values_and_merge_rows_that_share_a_key() {
             ],
         ]
     );
-    // id, document_id, actor_id, update_data, created_at
     assert_eq!(
         decode(&rows.updates.finish().unwrap()),
         [
@@ -170,9 +157,6 @@ fn batch_rows_carry_final_values_and_merge_rows_that_share_a_key() {
             created.clone(),
         ])
     );
-    // actor_id, document_id, last_event_id, last_activity_at,
-    // activity_count: the actor's two events on the last document are
-    // one summary.
     assert_eq!(
         decode(&rows.activity.finish().unwrap()),
         [
@@ -188,8 +172,6 @@ fn batch_rows_carry_final_values_and_merge_rows_that_share_a_key() {
             int8(count),
         ])
     );
-    // subject_id, object_type, object_id, relation, created_at: the
-    // subject named twice keeps the later relation.
     assert_eq!(
         decode(&rows.relations.finish().unwrap()),
         [
@@ -207,8 +189,6 @@ fn batch_rows_carry_final_values_and_merge_rows_that_share_a_key() {
             created.clone(),
         ])
     );
-    // document_id, user_id, mentioned_at: FR-COLLAB-031, as of the
-    // document's last write.
     assert_eq!(
         decode(&rows.mentions.finish().unwrap()),
         [author, actor].map(|member| vec![
@@ -217,8 +197,6 @@ fn batch_rows_carry_final_values_and_merge_rows_that_share_a_key() {
             field(|copy| copy.timestamptz(edited_at)),
         ])
     );
-    // document_id, user_id, commented_at: FR-COLLAB-089, as of the
-    // document's last write.
     assert_eq!(
         decode(&rows.commenters.finish().unwrap()),
         [actor, author].map(|member| vec![
@@ -258,8 +236,6 @@ fn only_an_unreachable_or_starting_server_is_worth_a_retry() {
     )));
     assert!(!is_transient_connect_error(&sqlx::Error::PoolClosed));
 }
-
-// NFR-RELIABILITY-043
 #[test]
 fn pool_defaults_and_setting_values() {
     let config = PoolConfig::default();
@@ -306,8 +282,6 @@ fn batch_rows_need_an_id_for_every_event() {
     let now = Utc::now();
     assert!(batch_rows(&[entry(&[])], planned, &[1], now, now).is_err());
 }
-
-// FR-SYNC-015
 #[test]
 fn unique_violation_names_the_conflicting_entry() {
     let entries = [entry(&[]), entry(&[]), entry(&[])];

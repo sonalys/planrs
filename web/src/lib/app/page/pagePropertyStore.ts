@@ -36,7 +36,6 @@ import {
 } from './pageDocument.svelte'
 import { pagePropertiesState } from './pageProperties.svelte'
 
-/** What a refused create or rename tells the writer (FR-PROP-100). */
 export function propertyWriteError(error: unknown): string {
   const text = errorText(error)
   if (/already exists/.test(text)) return 'That property already exists.'
@@ -86,11 +85,6 @@ export async function updateDocumentProperties(
   return updated
 }
 
-/**
- * After a write of the open page's properties: the page shows them, and
- * the tab's listing of it holds what the page now reads by name, read back
- * from WASM so local caches never diverge from the CRDT's property map.
- */
 function showWrittenProperties(
   pageId: DocumentId,
   crdt: WasmCrdtDocument,
@@ -121,11 +115,6 @@ function showWrittenProperties(
   }
 }
 
-/**
- * DR-0068 (l): one write of the open page's properties by id, `write`
- * making its update; false when the page cannot be written. A refused
- * write throws.
- */
 function writeOpenPageById(
   write: (crdt: WasmCrdtDocument, pageId: DocumentId) => Uint8Array,
 ): boolean {
@@ -145,12 +134,6 @@ function writeOpenPageById(
   return true
 }
 
-/**
- * Store `apply(current)` as the value of the property `id` of page
- * `pageId`, unless it answers `undefined` or the page no longer shows the
- * property (DR-0068 (l)): through the open page when it is still open, and
- * otherwise through a connection to that page of its own.
- */
 async function updateStoredPropertyById(
   pageId: DocumentId,
   id: string,
@@ -178,11 +161,6 @@ async function updateStoredPropertyById(
   )
 }
 
-/**
- * Store `value` as the value of the property the row `key` shows: by its
- * id on a page read by id, by its name elsewhere. A `url` value saved with
- * a new `href` asks for its preview (FR-PROP-068).
- */
 export async function savePropertyValue(
   key: string,
   value: unknown,
@@ -211,10 +189,6 @@ export async function savePropertyValue(
   return true
 }
 
-/**
- * DR-0068 (l): create a property on the open page by id in one update and
- * schedule a link preview fetch when its value is a new `url` link.
- */
 export function createOpenPagePropertyById(
   name: string,
   value: unknown,
@@ -236,9 +210,6 @@ export function createOpenPagePropertyById(
   return true
 }
 
-/**
- * DR-0068 (l): rename an open page's property by id (FR-PROP-088).
- */
 export function renameOpenPagePropertyById(
   key: string,
   nextName: string,
@@ -246,11 +217,6 @@ export function renameOpenPagePropertyById(
   return writeOpenPageById((crdt) => renameProperty(crdt, key, nextName))
 }
 
-/**
- * Remove a property from the open page: by id (leaving a tombstone,
- * FR-PROP-098) on a page read by id, or by rewriting the property map
- * elsewhere.
- */
 export async function removeOpenPageProperty(key: string): Promise<void> {
   if (pageDocumentState.readsById) {
     writeOpenPageById((crdt) => removePropertyById(crdt, key))
@@ -261,15 +227,6 @@ export async function removeOpenPageProperty(key: string): Promise<void> {
   await writePageProperties(next)
 }
 
-/**
- * Write the page's property map. `askPreviews` asks for the preview of each
- * `url` value saved with a new `href` (FR-PROP-068); a rename, which only
- * moves values, does not. `wholeMap` removes the stored properties that
- * `properties` leaves out; without it only the given keys are written. On
- * a page read by id the table writes through `savePropertyValue`,
- * `renamePageProperty`, and `addPageProperty` instead (DR-0068 (l)); this
- * writes the keys it keeps by name (`title`).
- */
 async function writePageProperties(
   properties: Record<string, unknown>,
   askPreviews = true,
@@ -303,8 +260,6 @@ async function writePageProperties(
     const sent = updates.filter((update) => update.length > 0)
     for (const update of sent) sendPageUpdate(update)
     if (sent.length > 0) showWrittenProperties(pageId, pageDocumentState.crdt)
-    // FR-PROP-068: the link is saved without a preview at once; its preview
-    // follows when the server answers.
     for (const [key, href] of newLinks) {
       void storeLinkPreview(
         href,
@@ -320,11 +275,6 @@ async function writePageProperties(
   }
 }
 
-/**
- * Store `apply(current)` as page property `key` of page `id`, unless it
- * answers `undefined`: through the open page when it is still open, and
- * otherwise through a connection to that page of its own.
- */
 async function updateStoredPageProperty(
   id: DocumentId,
   key: string,
@@ -332,8 +282,6 @@ async function updateStoredPageProperty(
 ): Promise<void> {
   if (routingState.selectedId === id && pageDocumentState.crdt) {
     const next = apply(parseSnapshot(pageDocumentState.crdt).properties[key])
-    // Only this key: the rest of the map may have changed since the save
-    // that asked for the preview, and is not this write's to restore.
     if (next !== undefined)
       await writePageProperties({ [key]: next }, false, false)
     return
@@ -358,8 +306,6 @@ export async function savePageProperties(
   properties: Record<string, unknown>,
   replace = false,
 ): Promise<boolean> {
-  // Fundamental properties are GraphQL-authoritative and must never enter the
-  // CRDT. Every other property is applied through the WASM property map.
   const structural: Record<string, unknown> = {}
   for (const key of STRUCTURAL_PROPERTY_KEYS) {
     if (Object.hasOwn(properties, key)) {
@@ -374,10 +320,6 @@ export async function savePageProperties(
     )
     if (!updated) return false
   }
-  // DR-0068 6a-3c: on a page read by id only the keys given are written.
-  // The merged map holds the tab's listing, which may still carry names the
-  // page no longer reads (a listing from before the reset): written back,
-  // each would be created as a property by id.
   if (pageDocumentState.readsById) {
     return writePageProperties(properties, !replace, false)
   }

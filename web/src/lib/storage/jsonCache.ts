@@ -17,25 +17,18 @@ export interface OfflineDocumentUsage {
   updatedAt: number
 }
 
-/**
- * Set once the device data is cleared, or is about to be by a reload
- * (FR-SESSION-004, FR-SESSION-007): nothing is written to the device again.
- * In memory only, so the next page load starts writing again.
- */
 let deviceWritesStopped = false
 
 export function areDeviceWritesStopped(): boolean {
   return deviceWritesStopped
 }
 
-/** Stop device writes for the rest of this page load; returns true on first call. */
 export function markDeviceWritesStopped(): boolean {
   if (deviceWritesStopped) return false
   deviceWritesStopped = true
   return true
 }
 
-/** The local-storage key a JSON cache is stored under. */
 export function jsonStorageKey(key: string): string {
   return `${JSON_PREFIX}${key}`
 }
@@ -44,16 +37,9 @@ export function cacheJson(key: string, value: unknown): void {
   if (deviceWritesStopped) return
   try {
     localStorage.setItem(`${JSON_PREFIX}${key}`, JSON.stringify(value))
-  } catch {
-    // A full quota or private browsing should not break the app.
-  }
+  } catch {}
 }
 
-/**
- * Reads and parses a JSON cache. The generic return value is an unchecked cast:
- * use `readJsonArray` for array-shaped caches or validate the shape before
- * trusting it.
- */
 export function readJson<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(`${JSON_PREFIX}${key}`)
@@ -63,11 +49,6 @@ export function readJson<T>(key: string, fallback: T): T {
   }
 }
 
-/**
- * Reads an array-shaped cache. Versioned/local caches can hold data from an
- * older build or a different browser profile, so the generic `readJson` cast
- * must not be trusted until the value is confirmed to be an array.
- */
 export function readJsonArray<T>(key: string, fallback: T[] = []): T[] {
   const value = readJson<unknown>(key, fallback)
   return Array.isArray(value) ? (value as T[]) : fallback
@@ -77,12 +58,9 @@ export function removeJson(key: string): void {
   if (typeof localStorage === 'undefined') return
   try {
     localStorage.removeItem(`${JSON_PREFIX}${key}`)
-  } catch {
-    // A full quota or private browsing should not break the app.
-  }
+  } catch {}
 }
 
-/** Logical (unprefixed) localStorage keys that start with `prefix`. */
 export function listJsonKeys(prefix = ''): string[] {
   if (typeof localStorage === 'undefined') return []
   const fullPrefix = `${JSON_PREFIX}${prefix}`
@@ -112,8 +90,6 @@ export function readOfflineDocumentLimit(): number {
   )
 }
 
-export function normalizeOfflinePagePolicy(
-  value: unknown,
-): OfflinePagePolicy {
+export function normalizeOfflinePagePolicy(value: unknown): OfflinePagePolicy {
   return value === 'pinned' || value === 'excluded' ? value : 'auto'
 }

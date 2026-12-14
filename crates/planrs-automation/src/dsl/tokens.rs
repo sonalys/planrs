@@ -1,50 +1,28 @@
-//! The checker's tokenizer: Rhai's literals, templates, names, and the
-//! operators the DSL reads, each with its position in UTF-16 code units.
-//! Anything else (another operator, a character literal, a comment) is not
-//! read: the expression is then Rhai beyond the checker.
-
-/// How deeply templates may nest, one inside another's `${…}`, before the
-/// checker stops reading them.
 const MAX_TEMPLATE_DEPTH: usize = 32;
-
-/// What a token is.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Tok {
     Name(String),
     Int(i64),
     Float(f64),
-    /// A string literal, its escapes read; also a template with no `${…}`,
-    /// which Rhai reads as one.
     Str(String),
-    /// A template with `${…}` in it (`` `done at ${progress}%` ``,
-    /// DR-0070): the code of each `${…}` and the surrounding literal segments
-    /// (`literals.len() == parts.len() + 1`), in order.
     Template {
         parts: Vec<Interpolation>,
         literals: Vec<String>,
     },
-    /// An operator or a bracket.
     Sym(&'static str),
 }
-
-/// The code of one `${…}` of a template: its tokens, and where it is, from
-/// its `${` to past its `}`, in UTF-16 code units.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Interpolation {
     pub(super) tokens: Vec<Token>,
     pub(super) from: usize,
     pub(super) to: usize,
 }
-
-/// A token and where it is, in UTF-16 code units.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Token {
     pub(super) tok: Tok,
     pub(super) from: usize,
     pub(super) to: usize,
 }
-
-/// The characters of a text with the UTF-16 offset of each, and of its end.
 pub(super) struct Chars {
     pub(super) chars: Vec<char>,
     offsets: Vec<usize>,
@@ -62,9 +40,6 @@ impl Chars {
         offsets.push(offset);
         Self { chars, offsets }
     }
-
-    /// The UTF-16 offset of the character at `index` (the end past the
-    /// last).
     pub(super) fn offset(&self, index: usize) -> usize {
         self.offsets
             .get(index)
@@ -72,9 +47,6 @@ impl Chars {
             .copied()
             .unwrap_or_default()
     }
-
-    /// The index of the character at UTF-16 `offset`, or of the one it is
-    /// inside of; the end past the last for an offset past it.
     pub(super) fn index(&self, offset: usize) -> usize {
         self.offsets
             .partition_point(|start| *start <= offset)
@@ -85,27 +57,16 @@ impl Chars {
         self.chars.get(index).copied()
     }
 }
-
-/// Whether `c` may be part of a name.
 pub(super) const fn is_name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
-
-/// The tokens of `text`, or `None` when it holds something the checker
-/// does not read.
 pub(super) fn tokenize(text: &str) -> Option<Vec<Token>> {
     let chars = Chars::new(text);
     let mut index = 0;
     code(&chars, &mut index, false, 0)
 }
-
-/// The tokens of code from `index`: to the end, or, for the code of a
-/// template's `${…}` (`inner`), to the `}` that closes it, past which
-/// `index` is left; `None` when it holds something the checker does not
-/// read, or the `${…}` is not closed.
 fn code(chars: &Chars, index: &mut usize, inner: bool, depth: usize) -> Option<Vec<Token>> {
     let mut tokens = Vec::new();
-    // The braces opened in this code and not closed yet.
     let mut braces = 0_usize;
     loop {
         let Some(c) = chars.get(*index) else {
@@ -157,18 +118,11 @@ fn code(chars: &Chars, index: &mut usize, inner: bool, depth: usize) -> Option<V
         });
     }
 }
-
-/// The template whose backtick is at `start`, and where it ends, as Rhai
-/// reads one (DR-0070): its text verbatim, with ```` `` ```` a backtick,
-/// `\${` the text `${`, a line break right after the opening backtick left
-/// out, and each `${…}` code up to the `}` that closes it. A template with
-/// no `${…}` is a string; one that is not closed is not read.
 fn template(chars: &Chars, start: usize, depth: usize) -> Option<(Tok, usize)> {
     if depth >= MAX_TEMPLATE_DEPTH {
         return None;
     }
     let mut index = start + 1;
-    // A line break right after it, `\r\n` or either alone, as Rhai does.
     match (chars.get(index), chars.get(index + 1)) {
         (Some('\r'), Some('\n')) => index += 2,
         (Some('\n' | '\r'), _) => index += 1,
@@ -204,7 +158,6 @@ fn template(chars: &Chars, start: usize, depth: usize) -> Option<(Tok, usize)> {
                     to: chars.offset(index),
                 });
             }
-            // Rhai leaves out a carriage return before a line feed.
             ('\r', Some('\n')) => index += 1,
             _ => {
                 text.push(c);
@@ -220,9 +173,6 @@ fn template(chars: &Chars, start: usize, depth: usize) -> Option<(Tok, usize)> {
     };
     Some((tok, index))
 }
-
-/// A decimal whole number (`1_000`) or a number with a fraction and an
-/// optional exponent (`1.5`, `2.0e-3`).
 fn number(chars: &Chars, start: usize) -> Option<(Tok, usize)> {
     let digits = |mut index: usize| {
         while chars
@@ -249,7 +199,6 @@ fn number(chars: &Chars, start: usize) -> Option<(Tok, usize)> {
             index = digits(index);
         }
     }
-    // `0x1F`, `1e5`, `2abc`: not read.
     if chars.get(index).is_some_and(is_name_char) {
         return None;
     }
@@ -266,9 +215,6 @@ fn number(chars: &Chars, start: usize) -> Option<(Tok, usize)> {
     };
     Some((tok, index))
 }
-
-/// A double-quoted string literal with the escapes `\\ \" \n \r \t
-/// \xHH` (Rhai refuses `\'` in one).
 fn string(chars: &Chars, start: usize) -> Option<(String, usize)> {
     let mut index = start + 1;
     let mut text = String::new();
@@ -302,8 +248,6 @@ fn string(chars: &Chars, start: usize) -> Option<(String, usize)> {
         }
     }
 }
-
-/// The operator or bracket at `index` and its length in characters.
 fn symbol(chars: &Chars, index: usize) -> Option<(&'static str, usize)> {
     let next = chars.get(index + 1);
     Some(match (chars.get(index)?, next) {
@@ -315,8 +259,6 @@ fn symbol(chars: &Chars, index: usize) -> Option<(&'static str, usize)> {
         ('>', Some('=')) => (">=", 2),
         ('?', Some('?')) => ("??", 2),
         ('#', Some('{')) => ("#{", 2),
-        // Shifts, assignments, increments, `**`, comments, ranges: not
-        // read.
         ('<' | '>', Some('<' | '>'))
         | ('+' | '-' | '*' | '/', Some('='))
         | ('+', Some('+'))
@@ -324,7 +266,6 @@ fn symbol(chars: &Chars, index: usize) -> Option<(&'static str, usize)> {
         | ('*', Some('*'))
         | ('/', Some('/' | '*'))
         | ('.', Some('.'))
-        // `::` names a module's member.
         | (':', Some(':')) => return None,
         (':', _) => (":", 1),
         ('<', _) => ("<", 1),
@@ -336,7 +277,6 @@ fn symbol(chars: &Chars, index: usize) -> Option<(&'static str, usize)> {
         ('/', _) => ("/", 1),
         ('.', _) => (".", 1),
         (',', _) => (",", 1),
-        // A lambda's parameters: `|item| …` (DR-0065).
         ('|', _) => ("|", 1),
         ('(', _) => ("(", 1),
         (')', _) => (")", 1),
@@ -404,7 +344,6 @@ mod tests {
             "1..2",
             "// c",
             "\"\\u0041\"",
-            // Rhai refuses `\'` in a string.
             "\"a\\'b\"",
             "\"open",
         ] {
@@ -419,8 +358,6 @@ mod tests {
     fn name(text: &str) -> Tok {
         Tok::Name(text.to_owned())
     }
-
-    /// The tokens of each `${…}` of a template, without their positions.
     fn parts(tok: &Tok) -> Vec<Vec<Tok>> {
         let Tok::Template { parts, .. } = tok else {
             panic!("{tok:?} is no template");
@@ -430,12 +367,8 @@ mod tests {
             .map(|part| part.tokens.iter().map(|token| token.tok.clone()).collect())
             .collect()
     }
-
-    // FR-AUTO-119 (DR-0070): a template's text is text, its escapes read as
-    // Rhai reads them, and each `${…}` is code to the brace that closes it.
     #[test]
     fn reads_templates() {
-        // With no `${…}`, a string.
         assert_eq!(
             toks("`a \"b\" \\n`"),
             Some(vec![Tok::Str("a \"b\" \\n".into())])
@@ -448,7 +381,6 @@ mod tests {
         assert_eq!(toks("`\rab\rc`"), Some(vec![Tok::Str("ab\rc".into())]));
         assert_eq!(toks("``"), Some(vec![Tok::Str(String::new())]));
         assert_eq!(toks("`a\\`"), Some(vec![Tok::Str("a\\".into())]));
-        // `${…}` is code.
         let tokens = toks("`done at ${progress}% by ${ who.name }`").unwrap();
         assert_eq!(
             parts(&tokens[0]),
@@ -457,7 +389,6 @@ mod tests {
                 vec![name("who"), sym("."), name("name")]
             ]
         );
-        // Braces, strings, and templates inside it.
         let tokens = toks("`${ #{ a: \"}\" }.a + `${ if b { 1 } else { 2 } }` }!` + x").unwrap();
         assert_eq!(tokens.len(), 3);
         let inner = parts(&tokens[0]);
@@ -488,27 +419,20 @@ mod tests {
             ]]
         );
         assert_eq!(tokens[1..], [sym("+"), name("x")]);
-        // An empty `${}` holds no code.
         assert_eq!(parts(&toks("`${}`").unwrap()[0]), vec![Vec::<Tok>::new()]);
-        // Too deep.
         let deep = format!("{}x{}", "`${".repeat(40), "}`".repeat(40));
         assert_eq!(toks(&deep), None);
         let shallow = format!("{}x{}", "`${".repeat(20), "}`".repeat(20));
         assert!(toks(&shallow).is_some());
     }
-
-    // FR-AUTO-119: positions inside a template are the expression's, in
-    // UTF-16 code units, across text, emoji, and earlier `${…}`.
     #[test]
     fn template_positions_are_utf16() {
         let tokens = tokenize("`😀 ${a} é😀 ${ bb }` == c").unwrap();
         let Tok::Template { parts, .. } = &tokens[0].tok else {
             panic!("no template");
         };
-        // `😀` is two units: the first `${` is at 4.
         assert_eq!((parts[0].from, parts[0].to), (4, 8));
         assert_eq!((parts[0].tokens[0].from, parts[0].tokens[0].to), (6, 7));
-        // After `} é😀 `: 8 + 1 + 1 + 2 + 1 = 13.
         assert_eq!((parts[1].from, parts[1].to), (13, 20));
         assert_eq!((parts[1].tokens[0].from, parts[1].tokens[0].to), (16, 18));
         assert_eq!((tokens[0].from, tokens[0].to), (0, 21));

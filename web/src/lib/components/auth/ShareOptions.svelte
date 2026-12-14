@@ -1,98 +1,98 @@
 <script lang="ts">
-  import Select from '@/lib/components/forms/Select.svelte'
-  import SearchPicker from '@/lib/components/common/SearchPicker.svelte'
+  import Select from "@/lib/components/forms/Select.svelte";
+  import SearchPicker from "@/lib/components/common/SearchPicker.svelte";
   import {
     groupSubject,
     isGroupSubject,
     isInheritSubject,
     tryUserId,
-  } from '@/lib/models/ids'
-  import type { UserId } from '@/lib/models/ids'
-  import type { InheritedAccess, UserSummary } from '@/lib/models/types'
+  } from "@/lib/models/ids";
+  import type { UserId } from "@/lib/models/ids";
+  import type { InheritedAccess, UserSummary } from "@/lib/models/types";
   import {
     hasFullName,
     memberDisplayName,
     memberSearchOption,
     sortGroups,
-  } from '@/lib/models/workspace/users'
+  } from "@/lib/models/workspace/users";
 
   const PUBLIC_OPTIONS = [
-    { value: '', label: 'Restricted' },
-    { value: 'viewer', label: 'Anyone with link can view' },
-  ]
+    { value: "", label: "Restricted" },
+    { value: "viewer", label: "Anyone with link can view" },
+  ];
 
   const INHERITED_PUBLIC_OPTIONS = [
-    { value: '', label: 'Inherited (Can view)' },
-    { value: 'none', label: 'Restricted' },
-  ]
+    { value: "", label: "Inherited (Can view)" },
+    { value: "none", label: "Restricted" },
+  ];
 
   const GROUP_OPTIONS = [
-    { value: '', label: 'Remove access' },
-    { value: 'viewer', label: 'Can view' },
-    { value: 'editor', label: 'Can edit' },
-    { value: 'none', label: 'No access' },
-  ]
+    { value: "", label: "Remove access" },
+    { value: "viewer", label: "Can view" },
+    { value: "editor", label: "Can edit" },
+    { value: "none", label: "No access" },
+  ];
 
   const FOLDER_GROUP_OPTIONS = [
-    { value: '', label: 'Remove access' },
-    { value: 'viewer', label: 'Can view' },
-    { value: 'editor', label: 'Can create and edit' },
-    { value: 'none', label: 'No access' },
-  ]
+    { value: "", label: "Remove access" },
+    { value: "viewer", label: "Can view" },
+    { value: "editor", label: "Can create and edit" },
+    { value: "none", label: "No access" },
+  ];
 
   const USER_OPTIONS = [
-    { value: '', label: 'Remove access' },
-    { value: 'viewer', label: 'Can view' },
-    { value: 'editor', label: 'Can edit' },
-    { value: 'none', label: 'No access' },
-  ]
+    { value: "", label: "Remove access" },
+    { value: "viewer", label: "Can view" },
+    { value: "editor", label: "Can edit" },
+    { value: "none", label: "No access" },
+  ];
 
   const FOLDER_USER_OPTIONS = [
-    { value: '', label: 'Remove access' },
-    { value: 'viewer', label: 'Can view' },
-    { value: 'editor', label: 'Can create and edit' },
-    { value: 'none', label: 'No access' },
-  ]
+    { value: "", label: "Remove access" },
+    { value: "viewer", label: "Can view" },
+    { value: "editor", label: "Can create and edit" },
+    { value: "none", label: "No access" },
+  ];
 
   const NEW_USER_OPTIONS = [
-    { value: 'viewer', label: 'Can view' },
-    { value: 'editor', label: 'Can edit' },
-    { value: 'none', label: 'No access' },
-  ]
+    { value: "viewer", label: "Can view" },
+    { value: "editor", label: "Can edit" },
+    { value: "none", label: "No access" },
+  ];
 
   const FOLDER_NEW_USER_OPTIONS = [
-    { value: 'viewer', label: 'Can view' },
-    { value: 'editor', label: 'Can create and edit' },
-    { value: 'none', label: 'No access' },
-  ]
+    { value: "viewer", label: "Can view" },
+    { value: "editor", label: "Can create and edit" },
+    { value: "none", label: "No access" },
+  ];
 
-  const EMPTY_SET: ReadonlySet<string> = new Set()
+  const EMPTY_SET: ReadonlySet<string> = new Set();
 
   interface Props {
-    publicRelation: string
-    users: UserSummary[]
-    relations: Record<string, string>
-    targetKind?: 'document' | 'folder'
-    groups?: string[]
-    ownerId?: UserId | null
-    inheritedDisabled?: boolean
-    inheritedPublic?: InheritedAccess | null
-    inheritedSubjects?: ReadonlySet<string>
-    currentUserId?: UserId | null
-    saving: boolean
-    loading: boolean
-    error: string
-    onPublicChange: (relation: string) => void
-    onGroupChange: (group: string, relation: string) => void
-    onUserChange: (id: UserId, relation: string) => void
-    onOpenUser: (id: UserId) => void
+    publicRelation: string;
+    users: UserSummary[];
+    relations: Record<string, string>;
+    targetKind?: "document" | "folder";
+    groups?: string[];
+    ownerId?: UserId | null;
+    inheritedDisabled?: boolean;
+    inheritedPublic?: InheritedAccess | null;
+    inheritedSubjects?: ReadonlySet<string>;
+    currentUserId?: UserId | null;
+    saving: boolean;
+    loading: boolean;
+    error: string;
+    onPublicChange: (relation: string) => void;
+    onGroupChange: (group: string, relation: string) => void;
+    onUserChange: (id: UserId, relation: string) => void;
+    onOpenUser: (id: UserId) => void;
   }
 
   let {
     publicRelation,
     users,
     relations,
-    targetKind = 'document',
+    targetKind = "document",
     groups = [],
     ownerId = null,
     inheritedDisabled = false,
@@ -106,76 +106,68 @@
     onGroupChange,
     onUserChange,
     onOpenUser,
-  }: Props = $props()
-
-  // A legacy public editor grant is read-only now, so the dialog shows it as
-  // viewer instead of offering an option the server rejects. When there is no
-  // inherited public link, a redundant direct `none` displays as Restricted.
+  }: Props = $props();
   const publicValue = $derived(
-    publicRelation === 'editor'
-      ? 'viewer'
-      : !inheritedPublic && publicRelation === 'none'
-        ? ''
+    publicRelation === "editor"
+      ? "viewer"
+      : !inheritedPublic && publicRelation === "none"
+        ? ""
         : publicRelation,
-  )
+  );
   const publicOptions = $derived(
     inheritedPublic
-      ? publicValue === 'viewer'
+      ? publicValue === "viewer"
         ? [
             ...INHERITED_PUBLIC_OPTIONS,
-            { value: 'viewer', label: 'Anyone with link can view' },
+            { value: "viewer", label: "Anyone with link can view" },
           ]
         : INHERITED_PUBLIC_OPTIONS
       : PUBLIC_OPTIONS,
-  )
+  );
   const groupOptions = $derived(
-    targetKind === 'folder' ? FOLDER_GROUP_OPTIONS : GROUP_OPTIONS,
-  )
+    targetKind === "folder" ? FOLDER_GROUP_OPTIONS : GROUP_OPTIONS,
+  );
   const userOptions = $derived(
-    targetKind === 'folder' ? FOLDER_USER_OPTIONS : USER_OPTIONS,
-  )
+    targetKind === "folder" ? FOLDER_USER_OPTIONS : USER_OPTIONS,
+  );
   const newUserOptions = $derived(
-    targetKind === 'folder' ? FOLDER_NEW_USER_OPTIONS : NEW_USER_OPTIONS,
-  )
+    targetKind === "folder" ? FOLDER_NEW_USER_OPTIONS : NEW_USER_OPTIONS,
+  );
 
-  let newAccess = $state('viewer')
-  let newGroupGrant = $state('viewer')
+  let newAccess = $state("viewer");
+  let newGroupGrant = $state("viewer");
 
   const usersById = $derived(
     new Map(users.map((user) => [user.id, user] as const)),
-  )
+  );
 
   interface DirectGrant {
-    id: UserId
-    relation: string
-    /** The member's shown name (FR-PROFILE-060). */
-    name: string
-    /** The username beside a full name, their groups, and whether it is you. */
-    detail: string
-    isCurrent: boolean
-  }
+    id: UserId;
+    relation: string;
 
-  // Iterate the relations rather than the member list: a grant stays visible
-  // even when the cached member list is stale or a user was renamed elsewhere.
-  // Subjects edited in place inside Inherited from folders are omitted here so
-  // rows never duplicate (`FR-SHARE-024`).
+    name: string;
+
+    detail: string;
+    isCurrent: boolean;
+  }
   const grants = $derived(
     Object.entries(relations)
       .filter(
         ([subject]) =>
-          subject !== '*' &&
+          subject !== "*" &&
           !isInheritSubject(subject) &&
           !isGroupSubject(subject) &&
           subject !== ownerId &&
           !inheritedSubjects.has(subject),
       )
       .flatMap(([subject, relation]): DirectGrant[] => {
-        const id = tryUserId(subject)
-        if (!id) return []
-        const user = usersById.get(id)
-        const isCurrent = id === currentUserId
-        const handle = user && hasFullName(user) ? `@${user.username.trim()}` : ''
-        const userGroups = sortGroups(user?.groups ?? []).join(', ')
+        const id = tryUserId(subject);
+        if (!id) return [];
+        const user = usersById.get(id);
+        const isCurrent = id === currentUserId;
+        const handle =
+          user && hasFullName(user) ? `@${user.username.trim()}` : "";
+        const userGroups = sortGroups(user?.groups ?? []).join(", ");
         return [
           {
             id,
@@ -183,20 +175,20 @@
             name: user
               ? memberDisplayName(user) || user.username
               : `Unknown user ${id.slice(0, 8)}`,
-            detail: [handle, userGroups, isCurrent ? 'you' : '']
-              .filter((part) => part.trim() !== '')
-              .join(' · '),
+            detail: [handle, userGroups, isCurrent ? "you" : ""]
+              .filter((part) => part.trim() !== "")
+              .join(" · "),
             isCurrent,
           },
-        ]
+        ];
       })
       .sort((left, right) => {
-        if (left.isCurrent !== right.isCurrent) return left.isCurrent ? -1 : 1
-        return left.name.localeCompare(right.name)
+        if (left.isCurrent !== right.isCurrent) return left.isCurrent ? -1 : 1;
+        return left.name.localeCompare(right.name);
       }),
-  )
+  );
 
-  const grantedIds = $derived(new Set(grants.map((grant) => grant.id)))
+  const grantedIds = $derived(new Set(grants.map((grant) => grant.id)));
 
   const peopleOptions = $derived(
     users
@@ -208,15 +200,13 @@
       )
       .map(memberSearchOption)
       .sort((left, right) => left.title.localeCompare(right.title)),
-  )
+  );
 
   const groupList = $derived.by(() => {
     const available =
-      groups.length > 0
-        ? groups
-        : users.flatMap((user) => user.groups ?? [])
-    return sortGroups(available)
-  })
+      groups.length > 0 ? groups : users.flatMap((user) => user.groups ?? []);
+    return sortGroups(available);
+  });
 
   const groupGrants = $derived(
     Object.entries(relations)
@@ -226,56 +216,56 @@
       )
       .map(([subject, relation]) => ({
         subject,
-        group: subject.slice('group:'.length),
+        group: subject.slice("group:".length),
         relation,
       }))
       .sort((left, right) =>
         groupTitle(left.group).localeCompare(groupTitle(right.group)),
       ),
-  )
+  );
 
   const availableGroupOptions = $derived(
     groupList
       .filter((group) => {
-        const subject = groupSubject(group)
-        return !(subject in relations) && !inheritedSubjects.has(subject)
+        const subject = groupSubject(group);
+        return !(subject in relations) && !inheritedSubjects.has(subject);
       })
       .map((group) => ({
         id: group,
         title: groupTitle(group),
         description: `Everyone in the ${group} group`,
       })),
-  )
+  );
 
   function groupTitle(group: string): string {
-    if (group === 'admin') return 'Admins'
-    if (group === 'member') return 'Members'
-    return group.charAt(0).toUpperCase() + group.slice(1)
+    if (group === "admin") return "Admins";
+    if (group === "member") return "Members";
+    return group.charAt(0).toUpperCase() + group.slice(1);
   }
 
   const publicTitle = $derived(
     inheritedPublic
-      ? publicValue === 'none'
-        ? 'Restricted'
-        : 'Anyone with the link'
-      : publicValue === ''
-        ? 'Restricted'
-        : 'Anyone with the link',
-  )
+      ? publicValue === "none"
+        ? "Restricted"
+        : "Anyone with the link"
+      : publicValue === ""
+        ? "Restricted"
+        : "Anyone with the link",
+  );
 
   const publicHint = $derived(
     inheritedPublic
-      ? publicValue === 'none'
-        ? `Blocked for this ${targetKind === 'folder' ? 'folder' : 'page'} (overrides ${inheritedPublic.folderLabel ?? 'Unknown folder'})`
-        : publicValue === ''
-          ? `Inherited from ${inheritedPublic.folderLabel ?? 'Unknown folder'}; public links are read-only`
-          : 'Anyone with the link can read; public links are read-only'
-      : publicValue === ''
+      ? publicValue === "none"
+        ? `Blocked for this ${targetKind === "folder" ? "folder" : "page"} (overrides ${inheritedPublic.folderLabel ?? "Unknown folder"})`
+        : publicValue === ""
+          ? `Inherited from ${inheritedPublic.folderLabel ?? "Unknown folder"}; public links are read-only`
+          : "Anyone with the link can read; public links are read-only"
+      : publicValue === ""
         ? inheritedDisabled
-          ? 'Only direct access grants apply while private'
-          : 'Only people with direct or folder access can open this'
-        : 'Anyone with the link can read; public links are read-only',
-  )
+          ? "Only direct access grants apply while private"
+          : "Only people with direct or folder access can open this"
+        : "Anyone with the link can read; public links are read-only",
+  );
 </script>
 
 {#if error}

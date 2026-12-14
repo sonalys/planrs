@@ -36,13 +36,9 @@ class ChecklistItemsState {
   checklistSupported = $derived(
     checklistSection !== null ||
       pageDocumentState.snapshot.shape?.sections.checklist === 'array' ||
-      // DR-0057: a checklist or view object on one of the page's canvases.
       pageSectionsState.pageAndCanvasSections.some(
         (section) =>
-          // FR-CHECK-054: a checklist block that names its own list, or,
-          // DR-0060, holds its entries as blocks inside it.
           section.type === 'checklist' ||
-          // DR-0037: a view whose block is a checklist of another page.
           (section.type === 'view' &&
             !section.draft &&
             section.view !== undefined &&
@@ -65,7 +61,6 @@ function updateChecklistValue(
 ): boolean {
   if (path === '') return false
   if (!checklistItemCanWrite(item)) return false
-  // DR-0060: a field of the entry's block, in one update of the page.
   if (!force && checklistValueMatches(item, path, value)) return true
   return setChecklistEntryFields(item.targetId, { [path]: value })
 }
@@ -74,10 +69,6 @@ export function addChecklistItemAfter(
   item: ChecklistItemState,
   sectionId: string,
 ): 'keep' {
-  // FR-CHECK-028: open the next entry and leave the label editor focused.
-  // The new row takes focus once it is mounted, and that blur saves an
-  // edited label. Blurring here instead would start the save while the new
-  // row is still being rendered, which can leave the row out of the list.
   beginChecklistDraft(item.targetId, sectionId, item.indent)
   return 'keep'
 }
@@ -88,7 +79,6 @@ export async function toggleChecklist(
 ): Promise<void> {
   if (item.mapping.done === '' || isReadOnlyView(sectionId)) return
   const path = item.mapping.done
-  // FR-CHECK-058: the entry's field changes with the page, shown at once.
   const set = (done: boolean, force: boolean): boolean =>
     updateChecklistValue(item, path, done, force)
   if (set(!item.done, false)) {
@@ -141,17 +131,9 @@ export async function removeChecklistItem(
       },
     })
   }
-  // Keep the item document so undo can restore the reference without
-  // recreating its label and checked state.
 }
-
-// The parts of the cut being handled in the current event.
 let pageCutUndoParts: Array<() => Promise<void> | void> | null = null
 
-/**
- * Add one part of a cut to the undo that the next Ctrl+Z on the page runs.
- * Every part registered while the same cut event is handled joins one undo.
- */
 export function registerPageCutUndo(part: () => Promise<void> | void): void {
   if (!pageCutUndoParts) {
     const parts: Array<() => Promise<void> | void> = []
@@ -172,11 +154,6 @@ export function registerPageCutUndo(part: () => Promise<void> | void): void {
   pageCutUndoParts.push(part)
 }
 
-/**
- * Apply a cut inside a checklist: remove the entries it wholly covered, as
- * one page history step. The labels it trimmed were written by their own
- * editors as the cut deleted their text (DR-0068 5d-1, FR-CHECK-087).
- */
 export function cutChecklistSelection(
   removed: ChecklistItemState[],
   sectionId?: string,

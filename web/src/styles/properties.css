@@ -73,9 +73,7 @@
 .page-properties th:last-child,
 .page-properties td:last-child {
   width: 32px;
-  /* Without a minimum, the value column (width: 100%) crowds the action cell.
-     Keeping the cell static avoids a positioned paint layer that creates an
-     inner seam across tr[data-property-row]:focus-visible (FR-PROP-111). */
+
   min-width: 32px;
   padding: 0;
   text-align: center;
@@ -90,8 +88,6 @@
   border-radius: 0;
 }
 
-/* Drawn inside its cell, as a row's ring is, so the neighbouring rows'
-   borders do not cover it. */
 .page-properties td:last-child .row-action:focus-visible {
   outline-offset: -2px;
 }
@@ -99,9 +95,7 @@
 .page-properties td:first-child {
   width: 1%;
   min-width: 180px;
-  /* A descriptive name still fits on one line; beyond that it is cut short
-     (its full text is the name's tooltip) so it cannot push the type and
-     value columns off the page. */
+
   max-width: min(400px, 45vw);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -126,8 +120,6 @@
     max-width: 30vw;
   }
 
-  /* FR-PROP-111: keep the type select column wide enough for "string" + chevron
-     without overlapping on 390px viewports. */
   .page-properties td:nth-child(2) {
     min-width: 78px;
     max-width: 96px;
@@ -167,8 +159,6 @@
   white-space: normal;
 }
 
-/* Name and type size to their content; the value takes what is left and
-   scrolls horizontally instead of forcing the table wider. */
 .page-properties td.property-value-cell {
   width: 100%;
   max-width: 0;
@@ -179,8 +169,7 @@
   overflow-y: hidden;
   white-space: nowrap;
   scrollbar-width: thin;
-  /* The scrollbar area stays reserved so rows do not jump, but the thumb only
-     shows while the value is hovered or focused. */
+
   scrollbar-color: transparent transparent;
 }
 
@@ -189,8 +178,6 @@
   scrollbar-color: color-mix(in srgb, var(--muted) 65%, transparent) transparent;
 }
 
-/* Inset focus outlines on interactive values inside overflow-clipping cells so
-   the scrolling/clipping ancestor never cuts off the ring. */
 .page-properties td.property-value-cell .property-display a:focus-visible,
 .page-properties td.property-value-cell .property-display button:focus-visible {
   outline: 2px solid var(--accent);
@@ -198,8 +185,6 @@
 }
 
 @media (max-width: 560px) {
-  /* FR-PROP-111: wrap list chips and ellipsize overflowing single-line values
-     instead of hard-clipping chips mid-word behind an invisible scrollbar. */
   .page-properties td.property-value-cell .property-display {
     max-width: 100%;
     min-inline-size: 0;
@@ -226,7 +211,9 @@
   .page-properties
     td.property-value-cell
     .property-display
-    > span:not(.property-display-list):not(.property-display-dict):not(.property-color) {
+    > span:not(.property-display-list):not(.property-display-dict):not(
+      .property-color
+    ) {
     display: block;
     max-width: 100%;
     min-inline-size: 0;
@@ -280,9 +267,6 @@
   outline: none;
 }
 
-/* The fields stay borderless when focused, so keyboard focus gets a ring of
-   its own. It sits in the cell padding: the name and type fields have no
-   inset of their own for it to cover (FR-PROP-056). */
 .page-properties input:focus-visible,
 .page-properties select:focus-visible,
 .page-properties .reference-value-trigger:focus-visible {
@@ -290,8 +274,6 @@
   outline-offset: 2px;
 }
 
-/* FR-PROP-110: keep the reference picker's search input sized inside the popup
-   with an inset focus ring so .page-properties input rules cannot clip it. */
 .page-properties input.reference-picker-search {
   box-sizing: border-box;
   width: calc(100% - 8px);
@@ -342,8 +324,6 @@
   opacity: 1;
 }
 
-/* Line the draft row up with the text in existing property rows instead of
-   adding another inset on top of the table cell padding. */
 .new-property-row td:first-child input,
 .new-property-row td:nth-child(2) .select-control.inline select {
   padding-left: 0;
@@ -377,9 +357,6 @@
   background: color-mix(in srgb, var(--bg) 65%, transparent);
 }
 
-/* A row the arrow keys moved to is marked whole (FR-PROP-074). The ring is
-   drawn inside the row so the neighbouring rows' borders do not cover it. A
-   row a press focused is not marked: the press opens it or reads it. */
 .page-properties tbody tr[data-property-row]:focus {
   outline: none;
 }
@@ -389,9 +366,6 @@
   outline-offset: -2px;
 }
 
-/* The 44px top bar lies over the page's scroller (FR-NAV-005). A stop the
-   arrow keys move to above the page's blocks is brought into view below the
-   bar, not under it (FR-PROP-072). */
 .page-title-input,
 .page-properties tbody tr,
 .page-properties [data-property-stop] {
@@ -434,8 +408,6 @@
   min-width: 0;
 }
 
-/* Reserve the widest type label so switching between the label and the select
-   editor cannot change the column width. */
 .property-type-reserve {
   visibility: hidden;
   padding-right: 34px;
@@ -565,7 +537,6 @@
   text-decoration: underline;
 }
 
-/* A whole field displayed as a reference keeps its chips accent-colored. */
 .property-display-reference .property-display-chip {
   color: inherit;
 }
@@ -601,8 +572,6 @@
   color: var(--muted);
 }
 
-/* FR-AUTO-099: the key in focus in the value picker, and its value,
-   outlined as well as tinted. */
 .property-display-dict > [data-marked] {
   border-radius: 3px;
   outline: 2px solid var(--accent);
@@ -610,10 +579,6 @@
   background: var(--accent-soft);
 }
 
-/* A table column can be much narrower than a dictionary's keys. The grid above
-   would leave the value whatever the key column does not take, down to one
-   character per line, so in a cell each entry flows as text and wraps at the
-   cell's width instead (FR-TABLE-038). */
 .table-cell .property-display-dict {
   display: block;
   min-width: 0;
@@ -659,10 +624,6 @@ tr.property-editing td {
   background: color-mix(in srgb, var(--bg) 55%, transparent);
 }
 
-/* List values are edited as a wrapping row of item fields, each as wide as
-   its text, with one more field for the next item (FR-PROP-035). The
-   selectors are deliberately specific: the page properties table and the
-   table cell editor both restyle every input they contain. */
 .list-editor,
 .dict-editor {
   display: flex;
@@ -733,12 +694,9 @@ tr.property-editing td {
 }
 
 .list-editor .list-chip input.list-chip-input {
-  /* Where the browser cannot size a field to its content, the `size`
-     attribute keeps it close. */
   field-sizing: content;
 }
 
-/* Items picked from a control keep that control's own shape. */
 .list-editor .list-chip.list-chip-control {
   padding-left: 4px;
   border-radius: 6px;
@@ -854,8 +812,6 @@ tr.property-editing td {
 
 .list-editor .list-editor-meta select,
 .dict-editor .dict-type select {
-  /* As wide as the chosen type where the browser can size it so; otherwise
-     as wide as the longest type name. */
   field-sizing: content;
   width: auto;
   height: 20px;
@@ -874,8 +830,6 @@ tr.property-editing td {
   right: 5px;
 }
 
-/* The surfaces these editors sit in remove the focus ring from every select
-   and checkbox they contain; these small controls need theirs back. */
 .list-editor .list-editor-meta select:focus-visible,
 .dict-editor .dict-type select:focus-visible,
 .list-editor .list-chip-control select:focus-visible,
@@ -894,9 +848,6 @@ tr.property-editing td {
   padding: 4px 8px;
 }
 
-/* A dictionary entry is one row: key and value type, then the value. The
-   value drops below the key when the row is too narrow for both
-   (FR-PROP-042), and a list or dictionary value always takes its own line. */
 .dict-editor .dict-entry {
   display: flex;
   flex-wrap: wrap;
@@ -918,7 +869,7 @@ tr.property-editing td {
 .dict-editor .dict-entry input.dict-key {
   flex: 1 1 60px;
   width: auto;
-  /* Below this the key is unreadable; the type control wraps under it. */
+
   min-width: 56px;
   height: 22px;
   min-height: 0;
@@ -1016,8 +967,6 @@ tr.property-editing td {
   border-style: dashed;
 }
 
-/* A pointer that cannot hover never reveals a control, and a finger needs a
-   bigger target than a cursor does. */
 @media (hover: none), (pointer: coarse) {
   .list-editor .list-chip {
     min-height: 28px;

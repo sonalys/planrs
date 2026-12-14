@@ -1,6 +1,3 @@
-//! Document-to-Rhai generation, span mapping, and two-way validation
-//! (DR-0074 decisions 4–5).
-
 use std::ops::Range;
 
 use planrs_richtext::expression::{Expression, ItemField, ItemNode, Part, Piece, ValueNode};
@@ -11,8 +8,6 @@ use super::{
     CodeAt, Expect, Generated, NodeAt, NodeKind, Span, column_name, is_item_name, plugin_name,
     value_name,
 };
-
-/// A `value`'s Rhai: its name, or the change's call around it.
 fn value_rhai(value: &ValueNode) -> String {
     let name = value_name(value);
     value
@@ -23,8 +18,6 @@ fn value_rhai(value: &ValueNode) -> String {
 fn user_rhai(id: &str) -> String {
     format!("user(\"{id}\")")
 }
-
-/// An `item`'s Rhai, in the For each whose item is named `item`.
 fn item_rhai(item: &str, node: &ItemNode) -> String {
     let field = match &node.field {
         ItemField::Field(field) => field.clone(),
@@ -36,8 +29,6 @@ fn item_rhai(item: &str, node: &ItemNode) -> String {
         format!("{item}.{field}")
     }
 }
-
-/// What an `item` generates outside a For each: nothing it could read.
 const NO_ITEM: &str = "()";
 
 struct Writer<'a> {
@@ -51,13 +42,9 @@ struct Writer<'a> {
     codes: Vec<CodeAt>,
     edges: Vec<(Edge, usize)>,
 }
-
-/// One character of a template's text, or an escape standing for some.
 enum Token {
     Char(char),
     Backslash,
-    /// Its Rhai, the positions it stands for, and whether it is an
-    /// interpolation (starts with `${`).
     Escape(&'static str, usize, bool),
 }
 
@@ -73,29 +60,19 @@ impl Writer<'_> {
         self.units += units;
         self.position += width;
     }
-
-    /// Text copied as it is: one unit is one position.
     fn linear(&mut self, text: &str) {
         if !text.is_empty() {
             self.push(text, text.encode_utf16().count(), true);
         }
     }
-
-    /// Rhai standing for `width` positions whole.
     fn whole(&mut self, text: &str, width: usize) {
         self.push(text, width, false);
     }
-
-    /// An interpolation of a template, `${…}`, standing for `width`
-    /// positions whole: its edges noted where generation writes them.
     fn interpolation(&mut self, text: &str, width: usize) {
         self.edges.push((Edge::Code, self.units));
         self.whole(text, width);
         self.edges.push((Edge::Text, self.units - 1));
     }
-
-    /// A node: `before`, its Rhai, and `after` (a template's `${` and `}`),
-    /// one position.
     fn node(&mut self, (before, rhai, after): (&str, &str, &str), kind: NodeKind, expect: Expect) {
         let start = self.units + before.encode_utf16().count();
         self.nodes.push(NodeAt {
@@ -153,9 +130,6 @@ impl Writer<'_> {
             }
         }
     }
-
-    /// A string literal's body: `\` `"` and a line feed, carriage return,
-    /// and tab escaped.
     fn string_text(&mut self, text: &str) {
         let mut run = String::new();
         for c in text.chars() {
@@ -175,14 +149,6 @@ impl Writer<'_> {
         }
         self.linear(&run);
     }
-
-    /// A Rhai template's text, as Rhai reads it back: a backtick doubled,
-    /// a `${` written `\${`, a carriage return (which Rhai drops before a
-    /// line feed) and a line feed right after the opening backtick (which
-    /// Rhai drops) written as interpolations of strings, and a `\` right
-    /// before an interpolation (which would escape it) written `${"\\"}`.
-    /// `at_start` when the text follows the opening backtick;
-    /// `interpolation_after` when a node or a `code` follows it.
     fn template_text(&mut self, text: &str, at_start: bool, interpolation_after: bool) {
         let chars: Vec<char> = text.chars().collect();
         let mut tokens = Vec::with_capacity(chars.len());
@@ -202,8 +168,6 @@ impl Writer<'_> {
             });
             index += 1;
         }
-        // Which backslashes come right before an interpolation, from the
-        // end: one written `${"\\"}` is one too.
         let mut escaped = vec![false; tokens.len()];
         let mut before = interpolation_after;
         for (index, token) in tokens.iter().enumerate().rev() {
@@ -238,12 +202,6 @@ impl Writer<'_> {
         self.linear(&run);
     }
 }
-
-/// The Rhai a document stands for, with its span map (DR-0074 decision
-/// 4), read in the actions of a For each whose item is named `item`, or
-/// outside one. Positions are those of the document's canonical form. An
-/// item name that is not one ([`is_item_name`]) is refused: the document
-/// is read as outside a For each, each `item` a problem at its node.
 #[must_use]
 pub fn generate(document: &Expression, item: Option<&str>) -> Generated {
     let document = document.canonical();
@@ -260,13 +218,10 @@ pub fn generate(document: &Expression, item: Option<&str>) -> Generated {
     };
     match &document {
         Expression::Code(pieces) => {
-            // The field's `doc` holds a `paragraph`, whose content starts
-            // at 1.
             writer.position = 1;
             writer.pieces(pieces);
         }
         Expression::Template(parts) if parts.iter().all(|part| matches!(part, Part::Text(_))) => {
-            // The template's edges are positions 0 and past its content.
             writer.whole("\"", 1);
             for part in parts {
                 if let Part::Text(text) = part {
@@ -313,10 +268,7 @@ pub fn generate(document: &Expression, item: Option<&str>) -> Generated {
     }
 }
 
-// --------------------------------------------------------- Positions
-
 impl Generated {
-    /// The position past the document's content.
     pub(super) fn end(&self) -> usize {
         self.spans.last().map_or(1, |span| span.positions.end)
     }
@@ -348,11 +300,6 @@ impl Generated {
             _ => self.end(),
         }
     }
-
-    /// The positions a range of the generated Rhai (UTF-16 units) stands
-    /// for (DR-0074 decision 4): inside a linear entry at the same offset,
-    /// inside a whole one at its start for a start and its end for an end.
-    /// A range that is exactly a node's maps to that node.
     #[must_use]
     pub fn positions(&self, range: Range<usize>) -> Range<usize> {
         let start = self.start_of(range.start);
@@ -364,9 +311,6 @@ impl Generated {
 }
 
 impl Generated {
-    /// The offset of the Rhai (UTF-16 units) a caret at `position` stands
-    /// at: inside a linear entry at the same offset, at a whole entry's
-    /// start or end at its start or end, inside one at its start.
     #[must_use]
     pub fn rhai_at(&self, position: usize) -> usize {
         let index = self
@@ -386,52 +330,29 @@ impl Generated {
             None => self.rhai.encode_utf16().count(),
         }
     }
-
-    /// Whether a Rhai offset is inside a template's `code`, past its `${`
-    /// and up to its `}`.
     pub(super) fn in_code(&self, at: usize) -> bool {
         self.codes
             .iter()
             .any(|code| code.rhai.start + 2 <= at && at < code.rhai.end)
     }
 }
-
-// ------------------------------------------------- The two-way check
-
-/// What text spells without being the node it spells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spelled {
-    /// A value's name of ids.
     Value,
-    /// A column's name of ids.
     Column,
-    /// `user("<id>")`.
     User,
-    /// A plugin installation's generated id (`v_plugin_<uuid>`).
     Plugin,
-    /// Another call of `old`, `added`, `removed`, `edited`, or `user`.
     Call(&'static str),
 }
-
-/// What is wrong with how a document's nodes and its Rhai agree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProblemKind {
-    /// A node inside a string, a template's text, or a comment, or joined
-    /// to a name beside it: nothing is read there (`FR-AUTO-212`).
     NothingRead,
-    /// Text that spells a node without being one (`FR-AUTO-213`).
     Spelled(Spelled),
-    /// An `item` outside a For each's actions (DR-0074 decision 1).
     ItemOutsideForEach,
-    /// A template's `code` that does not close what it opens (a string, a
-    /// comment, a bracket, or a template), so the template's text or nodes
-    /// after it would be read as code, or its code as text (DR-0074,
-    /// "Settled with package E2").
     Unclosed,
 }
 
 impl ProblemKind {
-    /// How a writer is told.
     #[must_use]
     pub fn message(self) -> String {
         match self {
@@ -462,27 +383,18 @@ impl ProblemKind {
         }
     }
 }
-
-/// A problem at positions of the document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Problem {
     pub from: usize,
     pub to: usize,
     pub kind: ProblemKind,
 }
-
-/// A chip or a call the scanner found in the generated Rhai, for the
-/// two-way check: its whole range (a change's call around a chip, or
-/// `user("<id>")`, to its `)`), what it spells, and whether it is the chip
-/// inside a change's call around it.
 struct Unit {
     range: Range<usize>,
     spelled: Spelled,
     inner: bool,
     consumed: bool,
 }
-
-/// The units of what the scanner found, in order.
 fn units(found: &[super::super::scan::Found]) -> Vec<Unit> {
     let mut units = Vec::with_capacity(found.len());
     let mut index = 0;
@@ -508,7 +420,6 @@ fn units(found: &[super::super::scan::Found]) -> Vec<Unit> {
             What::Value(_) => unit(each.from..each.to, Spelled::Value, false),
             What::Column { .. } => unit(each.from..each.to, Spelled::Column, false),
             What::Plugin { .. } => unit(each.from..each.to, Spelled::Plugin, false),
-            // `user("` 36 characters `")`.
             What::User { user: Some(_) } => unit(each.from..each.from + 44, Spelled::User, false),
             what => unit(
                 each.from..each.to,
@@ -520,16 +431,12 @@ fn units(found: &[super::super::scan::Found]) -> Vec<Unit> {
     }
     units
 }
-
-/// A cursor over items in order of where they start: each look for one
-/// starting at an offset past the last looked for.
 struct Ordered<'a, T> {
     items: &'a [T],
     next: usize,
 }
 
 impl<'a, T> Ordered<'a, T> {
-    /// The index of the item starting at `at`, its start told by `start`.
     fn at(&mut self, at: usize, start: impl Fn(&T) -> usize) -> Option<usize> {
         while self
             .items
@@ -550,20 +457,10 @@ impl<'a, T> Ordered<'a, T> {
 }
 
 impl Generated {
-    /// Where the document's nodes and its Rhai disagree (DR-0074 decision
-    /// 4), in positions, in order: each node that is not exactly one chip
-    /// or call the scanner finds in code (an `item`: names in code joined
-    /// to nothing), and each chip or call that is not exactly one node.
-    /// One walk of the scanner.
     #[must_use]
     pub fn problems(&self) -> Vec<Problem> {
         self.problems_in(false)
     }
-
-    /// [`Self::problems`] of an expression of a rule when `in_rule`
-    /// (DR-0071 decision 4): there `old(<name>.<field>)` around a lambda's
-    /// item spells no node, the checker's tree reads it; outside a rule it
-    /// is a call of `old` that is no node, as any other (the T1 review).
     #[must_use]
     pub fn problems_in(&self, in_rule: bool) -> Vec<Problem> {
         let (found, names, edges) = scan_with_names(&self.rhai);
@@ -586,8 +483,6 @@ impl Generated {
                     kind: problem,
                 };
                 let range = node.rhai.clone();
-                // A chip inside a change's call written as text is still
-                // a plain `value`'s: only the call around it spells a node.
                 let mut unit = |at: usize, spelled: Spelled| {
                     by_unit
                         .at(at, |unit: &Unit| unit.range.start)
@@ -607,7 +502,6 @@ impl Generated {
                     Expect::Value(None) => unit(range.start, Spelled::Value)
                         .filter(|(_, found)| *found == range)
                         .map(|(index, _)| vec![index]),
-                    // The call and the chip inside it, which follows it.
                     Expect::Value(Some(of)) => unit(range.start, Spelled::Call(of.name()))
                         .filter(|(_, found)| *found == range)
                         .map(|(index, _)| vec![index, index + 1]),
@@ -668,8 +562,6 @@ impl Generated {
             }
         }
         for unit in &units {
-            // DR-0071 (package T1): a lambda's item read as it was,
-            // `old(r.<field>)`, spells no node; the checker's tree reads it.
             if !unit.consumed && !unit.inner && (!in_rule || !self.lambda_old(unit)) {
                 let positions = self.positions(unit.range.clone());
                 problems.push(Problem {
@@ -683,10 +575,6 @@ impl Generated {
         problems.sort_by_key(|problem| (problem.from, problem.to));
         problems
     }
-
-    /// Whether `unit` is a call of `old` written exactly around a name other
-    /// than the For each's item, a `.`, and a field's name or a column chip:
-    /// a lambda's item read as it was (`FR-AUTO-167`), which no node is.
     fn lambda_old(&self, unit: &Unit) -> bool {
         if unit.spelled != Spelled::Call("old") {
             return false;
@@ -694,8 +582,6 @@ impl Generated {
         let chars = Chars::new(&self.rhai);
         let start = chars.index(unit.range.end);
         let from = chars.index(unit.range.start);
-        // Written exactly `old(`, a function's call: not `old (`, `old!(`,
-        // or a method's `y.old(`.
         let before = chars.chars.get(..from).unwrap_or_default();
         if chars.chars.get(from..start) != Some(&['o', 'l', 'd', '('][..])
             || before.iter().rev().find(|c| !c.is_whitespace()) == Some(&'.')
@@ -723,19 +609,10 @@ impl Generated {
             && self.item.as_deref() != Some(written.as_str())
             && value_chip(&written).is_none()
     }
-
-    /// Each template `code` that does not keep to its `${…}` (DR-0074,
-    /// "Settled with package E2"): the edges the scanner read at the
-    /// template's own depth are compared with those generation wrote, and
-    /// each place they differ is the fault of the `code` it lies in after
-    /// its `${`, or of the last one before it, which left something open.
-    /// A place with no `code` before it is the whole template's fault (E3):
-    /// no edge goes unreported.
     pub(super) fn unclosed(&self, read: &[EdgeAt]) -> Vec<Problem> {
         if self.edges.is_empty() {
             return Vec::new();
         }
-        // A template at the top is at depth 2, its interpolations at 3.
         let read: Vec<(Edge, usize)> = read
             .iter()
             .filter(|edge| edge.depth <= 3)
@@ -775,7 +652,6 @@ impl Generated {
                 }
             }
         }
-        // The template's edges are positions 0 and past its content.
         let template = whole.then(|| Problem {
             from: 0,
             to: self.end(),

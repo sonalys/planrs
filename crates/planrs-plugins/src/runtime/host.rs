@@ -1,8 +1,3 @@
-//! What a plugin's call or persistent background activity is given (DR-0072,
-//! DR-0093): `planrs:plugin@0.1.0` (`config`, `storage`, `log`, `http`, and
-//! `background`), dynamic `<pkg>/triggers` linking, and WASI locked down with
-//! standard output and error captured.
-
 use std::collections::{BTreeMap, VecDeque};
 use std::future::{Future, ready};
 use std::pin::Pin;
@@ -29,10 +24,6 @@ use crate::transport::{
     HttpFailure, HttpMethod, HttpRequest, MAX_RESPONSE_BYTES, Transport, TransportLimits,
 };
 use crate::value;
-
-/// The host interface for `planrs:plugin@0.1.0` (`imports`; `background` is
-/// linked directly via `func_wrap_async` so `sleep` can replenish store
-/// hostcall fuel deterministically).
 pub(crate) mod bindings {
     #![allow(
         unreachable_pub,
@@ -52,23 +43,11 @@ pub(crate) mod bindings {
 use bindings::planrs::plugin::{config, http, log, storage, types};
 
 pub(crate) use bindings::planrs::plugin::config::Value as ConfigValue;
-
-/// The most bytes of standard output (and of standard error) kept of a call
-/// (or per background turn before draining).
 pub(crate) const MAX_OUTPUT_BYTES: usize = 64 * 1024;
-/// The longest log line kept, in bytes (FR-PLUGIN-061).
 pub(crate) const MAX_LINE_BYTES: usize = 2 * 1024;
-/// The most log lines kept of a call (FR-PLUGIN-061), and per minute of a
-/// background activity (FR-PLUGIN-095).
 pub(crate) const MAX_CALL_LINES: usize = 200;
-/// Rolling rate-limit window for background HTTP requests, trigger events,
-/// and log lines (`FR-PLUGIN-095`).
 const RATE_WINDOW: Duration = Duration::from_secs(60);
-
-/// The setting values a plugin reads, by key, as `config.get` gives them.
 pub(crate) type ConfigValues = BTreeMap<String, ConfigValue>;
-
-/// Simple sliding-window rate limiter over `RATE_WINDOW` (60s).
 #[derive(Debug)]
 pub(crate) struct RollingWindow {
     limit: usize,
@@ -84,8 +63,6 @@ impl RollingWindow {
             warned_in_window: false,
         }
     }
-
-    /// Tries to record one event at `now`. Returns `(allowed, first_drop_warning)`.
     pub(crate) fn try_acquire(&mut self, now: Instant) -> (bool, bool) {
         let cutoff = now.checked_sub(RATE_WINDOW);
         while let Some(&front) = self.hits.front() {
@@ -110,9 +87,6 @@ impl RollingWindow {
         self.limit
     }
 }
-
-/// The lines a call writes, redacted and capped (FR-PLUGIN-034,
-/// FR-PLUGIN-061).
 #[derive(Debug)]
 pub(crate) struct LogBook {
     lines: Vec<LogLine>,
@@ -128,9 +102,6 @@ impl LogBook {
             secrets,
         }
     }
-
-    /// Adds a line, its secrets replaced first, then cut to the longest a
-    /// line may be.
     pub(crate) fn push(&mut self, level: LogLevel, source: LogSource, message: &str) {
         if self.lines.len() >= MAX_CALL_LINES {
             self.dropped += 1;
@@ -143,8 +114,6 @@ impl LogBook {
             message,
         });
     }
-
-    /// The lines kept, then one saying how many were dropped.
     pub(crate) fn finish(mut self) -> Vec<LogLine> {
         if self.dropped > 0 {
             self.lines.push(LogLine {
@@ -163,8 +132,6 @@ impl LogBook {
         redact(text, &self.secrets)
     }
 }
-
-/// `text` cut to at most `limit` bytes, at a character boundary.
 fn cut(mut text: String, limit: usize) -> String {
     if text.len() > limit {
         let mut end = limit.saturating_sub('…'.len_utf8());
@@ -176,13 +143,9 @@ fn cut(mut text: String, limit: usize) -> String {
     }
     text
 }
-
-/// What a call leaves however it ends, even when its time runs out and its
-/// store is dropped.
 #[derive(Debug)]
 pub(crate) struct CallRecord {
     pub(crate) logs: LogBook,
-    /// The web requests the call tried to send.
     pub(crate) requests: u32,
 }
 
@@ -191,9 +154,6 @@ pub(crate) type SharedRecord = Arc<Mutex<CallRecord>>;
 fn record(shared: &SharedRecord) -> std::sync::MutexGuard<'_, CallRecord> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
-
-/// Standard output or error, kept in memory up to [`MAX_OUTPUT_BYTES`]; the
-/// rest is dropped, never failing the plugin's write (FR-PLUGIN-051).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Captured(Arc<Mutex<CapturedBytes>>);
 
@@ -214,8 +174,6 @@ impl Captured {
             .bytes
             .extend_from_slice(&data[..data.len().min(room)]);
     }
-
-    /// Extracts captured lines and whether the buffer overflowed.
     pub(crate) fn take_lines(&self) -> (Vec<String>, bool) {
         let captured = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
         let text = String::from_utf8_lossy(&captured.bytes);
@@ -226,8 +184,6 @@ impl Captured {
             .collect();
         (lines, captured.overflowed)
     }
-
-    /// Writes what was captured to the log, a line for each line.
     pub(crate) fn drain_into(&self, logs: &mut LogBook, level: LogLevel, name: &str) {
         let (lines, overflowed) = self.take_lines();
         for line in lines {
@@ -298,20 +254,10 @@ impl OutputStream for Captured {
 impl Pollable for Captured {
     async fn ready(&mut self) {}
 }
-
-/// The most core instances a store may create.
 pub(crate) const MAX_INSTANCES: usize = 32;
-/// The most linear memories a store may create.
 pub(crate) const MAX_MEMORIES: usize = 16;
-/// The most tables a store may create.
 pub(crate) const MAX_TABLES: usize = 32;
-/// The most elements a store's tables may hold together.
 pub(crate) const MAX_TABLE_ELEMENTS: usize = 100_000;
-
-/// Holds a store's linear memories, all together, to its memory limit, and
-/// notes when they would go past it (FR-PLUGIN-052, FR-PLUGIN-095,
-/// NFR-PLUGIN-001); and holds its instances, memories, tables, and table
-/// elements to a few.
 #[derive(Debug)]
 pub(crate) struct MemoryLimiter {
     limit_bytes: usize,
@@ -385,9 +331,6 @@ impl ResourceLimiter for MemoryLimiter {
         MAX_TABLES
     }
 }
-
-/// The installation's store as a call sees it: what was stored when the
-/// call started, and its own writes (FR-PLUGIN-056, FR-PLUGIN-057).
 #[derive(Debug)]
 pub(crate) struct Storage {
     pub(crate) entries: BTreeMap<String, Vec<u8>>,
@@ -407,28 +350,19 @@ impl Storage {
         }
     }
 }
-
-/// The bytes a store holds: every key and every value.
 pub(crate) fn stored_bytes(entries: &BTreeMap<String, Vec<u8>>) -> u64 {
     entries
         .iter()
         .map(|(key, value)| (key.len() + value.len()) as u64)
         .sum()
 }
-
-/// What a call or background activity may reach on the network.
 pub(crate) struct Network {
     pub(crate) transport: Arc<dyn Transport>,
     pub(crate) grants: Arc<[Grant]>,
     pub(crate) requests_per_call: u32,
-    /// When the foreground call's time runs out.
     pub(crate) deadline: Instant,
-    /// Maximum duration of a single outbound HTTP request (`FR-PLUGIN-103`).
     pub(crate) request_timeout: Duration,
 }
-
-/// Live state attached only when executing the plugin's persistent
-/// `background.run` activity (`FR-PLUGIN-095`).
 pub(crate) struct BackgroundRuntime {
     pub(crate) host: Arc<dyn BackgroundHost>,
     pub(crate) secrets: Arc<[String]>,
@@ -523,8 +457,6 @@ impl BackgroundRuntime {
         }
     }
 }
-
-/// Everything one call or background activity store holds.
 pub(crate) struct CallState {
     pub(crate) wasi: WasiCtx,
     pub(crate) table: ResourceTable,
@@ -627,9 +559,6 @@ impl CallState {
             }
         }
     }
-
-    /// `storage.set` for an ephemeral call: refused when the store would pass
-    /// its limit (`FR-PLUGIN-056`).
     fn store_value_call(&mut self, key: String, value: Vec<u8>) -> Result<(), (u32, u32)> {
         let store = &mut self.storage;
         let replaced = store
@@ -759,7 +688,6 @@ impl CallState {
             transport.send(outgoing, &grant, &limits).await
         };
         if let Some(bg) = self.background.as_ref() {
-            // Network I/O wait does not consume active WASM CPU budget.
             bg.extend_turn_deadline(io_start.elapsed());
         }
         match outcome {
@@ -799,10 +727,6 @@ impl WasiView for CallState {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// planrs:plugin@0.1.0 host trait implementations
-// ---------------------------------------------------------------------------
 
 impl types::Host for CallState {}
 
@@ -878,13 +802,6 @@ impl http::Host for CallState {
             })
     }
 }
-
-// ---------------------------------------------------------------------------
-// Linker registration for planrs:plugin/background@0.1.0 and dynamic triggers
-// ---------------------------------------------------------------------------
-
-/// WIT `planrs:plugin/background.subscription` record representation for
-/// dynamic `func_wrap_async` linking (`FR-PLUGIN-099`).
 #[derive(ComponentType, Lower)]
 #[component(record)]
 struct WitSubscription {
@@ -892,9 +809,6 @@ struct WitSubscription {
     #[component(name = "inputs-json")]
     inputs_json: String,
 }
-
-/// Links `planrs:plugin/background@0.1.0` (`sleep`, `is-stopping`, and
-/// `subscriptions`) onto `linker` (`FR-PLUGIN-095`, `FR-PLUGIN-099`, `NFR-PLUGIN-003`).
 pub(crate) fn add_background_to_linker(linker: &mut Linker<CallState>) -> wasmtime::Result<()> {
     let mut instance = linker.instance("planrs:plugin/background@0.1.0")?;
     instance.func_wrap_async(
@@ -906,9 +820,6 @@ pub(crate) fn add_background_to_linker(linker: &mut Linker<CallState>) -> wasmti
                         "planrs:plugin/background.sleep may only be called inside the plugin's background activity",
                     ));
                 }
-                // Replenish per-turn hostcall fuel when cooperatively yielding
-                // between turns so long-lived activities never run dry while
-                // individual oversized hostcalls still trap (`FR-PLUGIN-095`).
                 store.set_hostcall_fuel(HOSTCALL_FUEL);
                 let Some(bg) = store.data_mut().background.as_mut() else {
                     return Err(Error::msg(
@@ -969,9 +880,6 @@ pub(crate) fn add_background_to_linker(linker: &mut Linker<CallState>) -> wasmti
     )?;
     Ok(())
 }
-
-/// Dynamically links a plugin's own `<pkg>/triggers` import interface onto
-/// `linker` (`DR-0093`, `FR-PLUGIN-090`, `FR-PLUGIN-095`, `FR-PLUGIN-099`).
 pub(crate) fn add_triggers_to_linker(
     linker: &mut Linker<CallState>,
     triggers: &[TriggerSignature],

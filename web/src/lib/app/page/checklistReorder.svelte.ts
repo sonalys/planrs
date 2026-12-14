@@ -31,32 +31,19 @@ class ChecklistReorderState {
   checklistDragKey = $state<string | null>(null)
   checklistDragSection = $state<PageSectionKey | null>(null)
   checklistDrop = $state<{ index: number } | null>(null)
-  // Indenting and reordering happen outside the label editor, so the next undo
-  // (and then redo) in that editor must reach the page history instead of the
-  // editor's own text history. Typing, or any other page action, clears it.
   pendingChecklistIndentHistory: 'undo' | 'redo' | null = null
 }
 
 export const checklistReorderState = new ChecklistReorderState()
-
-// Rapid Tab / Shift+Tab keypresses can arrive before entryChecklistsState
-// reflects the previous synchronous write; carry the written list forward
-// while the reactive snapshot is unchanged so consecutive steps never drop.
 const pendingChecklistBase = new Map<
   string,
   { source: ReferenceAnnotation[]; written: ReferenceAnnotation[] }
 >()
 
-/** Clear any pending rapid-indent snapshot for `sectionId`. */
 function clearPendingChecklistBase(sectionId?: string): void {
   if (sectionId) pendingChecklistBase.delete(sectionId)
 }
 
-/**
- * Record one row reorder in the page history. Both orders are replayed
- * through the normal checklist write path so the list stays consistent with
- * what the reorder itself wrote.
- */
 function recordChecklistReorder(
   before: ReferenceAnnotation[],
   after: ReferenceAnnotation[],
@@ -64,18 +51,16 @@ function recordChecklistReorder(
   sectionId: string,
 ): void {
   if (pageHistoryState.replayingPageHistory) return
-  // The move carries the row's indented descendants with it, and a row that
-  // is no entry among them (FR-CHECK-074), as the move itself did.
   const from = before.findIndex((entry) => entry.$ref === moved.$ref)
   const movedRefs = new Set<string>(
     from < 0
       ? [moved.$ref]
-      : before.slice(from, checklistSubtreeEnd(before, from)).map((entry) => entry.$ref),
+      : before
+          .slice(from, checklistSubtreeEnd(before, from))
+          .map((entry) => entry.$ref),
   )
   const apply = async (order: ReferenceAnnotation[]): Promise<void> => {
     clearPendingChecklistBase(sectionId)
-    // FR-SECTION-053: replay only this move on the list as it is now, so
-    // entries another writer changed meanwhile are left alone.
     const list = normalizeChecklistIndents(
       replayChecklistMove(checklistListFor(sectionId), order, movedRefs),
     )
@@ -87,14 +72,9 @@ function recordChecklistReorder(
     undo: () => apply(before),
     redo: () => apply(after),
   })
-  // Focus returns to the moved row's label, whose editor has its own history.
   checklistReorderState.pendingChecklistIndentHistory = 'undo'
 }
 
-/**
- * FR-CHECK-042: reorder the entries a checklist block shows, written to
- * the page that holds them or to the list document the block names.
- */
 async function reorderBlockChecklist(
   sectionId: string,
   sourceKey: string,
@@ -172,8 +152,6 @@ export async function indentChecklistItem(
     return
   }
   if (!pageHistoryState.replayingPageHistory) {
-    // FR-SECTION-053: replay only the indents this step changed, on the
-    // list as it is now, so another writer's entries are left alone.
     const indents = (
       from: ReferenceAnnotation[],
       to: ReferenceAnnotation[],
@@ -217,7 +195,6 @@ export function beginChecklistDrag(
   if (isReadOnlyView(sectionId)) return
   const block = blockChecklistForSection(sectionId)
   if (!block || !canWriteReference(block.sourceId)) return
-  // Preview the entry row, not the grip that started the drag.
   if (event.currentTarget instanceof HTMLElement) {
     setDragPreview(event, event.currentTarget)
   }
@@ -238,11 +215,6 @@ function isForeignChecklistRow(value: ReferenceAnnotation): boolean {
   return (value as { foreign?: true }).foreign === true
 }
 
-/**
- * FR-CHECK-018: move an entry together with its indented descendants by one
- * sibling step for Alt+ArrowUp / Alt+ArrowDown, matching drag-and-drop
- * subtree movement (`moveChecklistSubtree`).
- */
 export function moveChecklistSubtreeByOffset(
   list: readonly ReferenceAnnotation[],
   index: number,
@@ -258,8 +230,6 @@ export function moveChecklistSubtreeByOffset(
     if (end >= list.length) return null
     const after = list[end]
     if (!after) return null
-    // Step past the following sibling's entire subtree so moving a parent down
-    // does not split the next sibling away from its children.
     const insertIndex =
       !foreign &&
       !isForeignChecklistRow(after) &&
@@ -306,8 +276,6 @@ export function checklistDropAt(index: number): { index: number } | null {
       : list.findIndex((entry) => entry.$ref === item.targetId)
   if (sourceIndex < 0) return null
   const end = checklistSubtreeEnd(list, sourceIndex)
-  // FR-CHECK-018: reject no-op slots before/after the dragged subtree as well
-  // as slots inside the dragged parent's own subtree.
   if (index >= sourceIndex && index <= end) return null
   return { index }
 }

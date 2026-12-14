@@ -15,12 +15,14 @@ import {
 
 const PAGE = 'application/x-planrs-page+json'
 const CHECKLIST = 'application/x-planrs-checklist+json'
-
-// FR-SECTION-064
 describe('clipboard formats carried in the HTML', () => {
   it('gives the same formats back after packing and unpacking', () => {
-    const page = JSON.stringify([{ type: 'text', html: '<p>"quoted" & <b>bold</b></p>' }])
-    const checklist = JSON.stringify([{ text: 'entry — ü 🔒', html: '<p>entry</p>' }])
+    const page = JSON.stringify([
+      { type: 'text', html: '<p>"quoted" & <b>bold</b></p>' },
+    ])
+    const checklist = JSON.stringify([
+      { text: 'entry — ü 🔒', html: '<p>entry</p>' },
+    ])
     const packed = packClipboardHtml('<p>visible <b>text</b></p>', {
       [PAGE]: page,
       [CHECKLIST]: checklist,
@@ -57,10 +59,12 @@ describe('clipboard formats carried in the HTML', () => {
       [PAGE]: '[]',
     })
     expect(unpackClipboardHtml(packed).custom).toEqual({ [PAGE]: '[]' })
-
-    // A payload written by something else cannot name other formats either.
     const forged = `<span data-planrs-clipboard="${encodeURIComponent(
-      JSON.stringify({ 'text/html': '<img src=x>', [CHECKLIST]: 7, [PAGE]: '[]' }),
+      JSON.stringify({
+        'text/html': '<img src=x>',
+        [CHECKLIST]: 7,
+        [PAGE]: '[]',
+      }),
     )}"></span><p>text</p>`
     expect(unpackClipboardHtml(forged)).toEqual({
       html: '<p>text</p>',
@@ -82,11 +86,11 @@ describe('clipboard formats carried in the HTML', () => {
     const marker = '__clipboardHtmlRan'
     const hostile = `<span data-planrs-clipboard="x"></span><img src="x" onerror="window.${marker} = true"><script>window.${marker} = true</script>`
     unpackClipboardHtml(hostile)
-    expect((window as unknown as Record<string, unknown>)[marker]).toBeUndefined()
+    expect(
+      (window as unknown as Record<string, unknown>)[marker],
+    ).toBeUndefined()
   })
 })
-
-// FR-SECTION-064
 describe('ClipboardContent', () => {
   it('goes on the clipboard as plain text and HTML that carries its formats', () => {
     const content = new ClipboardContent()
@@ -128,9 +132,6 @@ describe('ClipboardContent', () => {
     expect(ClipboardContent.fromWire('', '').types).toEqual([])
     expect(ClipboardContent.fromDataTransfer(null).types).toEqual([])
   })
-
-  // FR-IMAGE-025, DR-0046: a lone image block carries no text on the copy
-  // event either, so other applications paste the image.
   it('puts no empty text on a clipboard event', () => {
     const values = new Map<string, string>()
     const event = {
@@ -151,8 +152,6 @@ describe('ClipboardContent', () => {
     expect(Object.fromEntries(values)).toEqual({ 'text/plain': 'visible' })
   })
 })
-
-// FR-IMAGE-025: when nothing could be copied, the page says so.
 describe('a copy that could not be written', () => {
   afterEach(() => {
     setClipboardAccess(null)
@@ -198,9 +197,6 @@ describe('a copy that could not be written', () => {
     }
   })
 })
-
-// FR-SECTION-088: a browser that refuses the page the clipboard still
-// copies on its own, and the page fills that copy.
 describe('a browser that refuses to let the page write the clipboard', () => {
   afterEach(() => {
     setClipboardAccess(null)
@@ -232,7 +228,6 @@ describe('a browser that refuses to let the page write the clipboard', () => {
       await vi.waitFor(() =>
         expect(query).toHaveBeenCalledWith({ name: 'clipboard-write' }),
       )
-      // The permission's answer is read before the member copies.
       await Promise.resolve()
       window.getSelection()?.selectAllChildren(owner)
       const key = new KeyboardEvent('keydown', {
@@ -244,8 +239,6 @@ describe('a browser that refuses to let the page write the clipboard', () => {
       owner.dispatchEvent(key)
       expect(key.defaultPrevented).toBe(false)
       expect(write).not.toHaveBeenCalled()
-
-      // The browser copies on its own and lets the page fill it.
       const carried: Record<string, string> = {}
       const copy = new Event('copy', { bubbles: true, cancelable: true })
       Object.defineProperty(copy, 'clipboardData', {
@@ -271,18 +264,13 @@ describe('a browser that refuses to let the page write the clipboard', () => {
     }
   })
 })
-
-// FR-LINK-047, FR-SECTION-088: a button copies through the browser's own
-// copy when the page may not write the clipboard, or its write is refused.
 describe('copying from a button', () => {
   afterEach(() => {
     setClipboardAccess(null)
     vi.restoreAllMocks()
-    // The browser's own copy, stubbed on the document, goes back to jsdom's.
     Reflect.deleteProperty(document, 'execCommand')
   })
 
-  /** The browser's copy: a `copy` event the page fills, made at once. */
   function browserCopy(): Record<string, string> {
     const carried: Record<string, string> = {}
     Object.defineProperty(document, 'execCommand', {
@@ -310,7 +298,10 @@ describe('copying from a button', () => {
   function linkContent(): ClipboardContent {
     const content = new ClipboardContent()
     content.setData('text/plain', 'https://example.com/a')
-    content.setData('text/html', '<a href="https://example.com/a">https://example.com/a</a>')
+    content.setData(
+      'text/html',
+      '<a href="https://example.com/a">https://example.com/a</a>',
+    )
     return content
   }
 
@@ -327,16 +318,13 @@ describe('copying from a button', () => {
     const carried = browserCopy()
     setClipboardAccess({
       canWrite: () => true,
-      write: () => Promise.reject(new DOMException('denied', 'NotAllowedError')),
+      write: () =>
+        Promise.reject(new DOMException('denied', 'NotAllowedError')),
     })
     await expect(copyContent(linkContent())).resolves.toBe(true)
     expect(carried['text/plain']).toBe('https://example.com/a')
   })
 })
-
-// FR-IMAGE-025: the system clipboard, stubbed where jsdom has none. A write
-// waits for every part of its item, as a browser does, and fails when one
-// of them does.
 describe('writing the system clipboard', () => {
   class TestClipboardItem {
     static supports: ((type: string) => boolean) | undefined = undefined
@@ -380,7 +368,10 @@ describe('writing the system clipboard', () => {
   function imageCopy(read: () => Promise<Blob>): ClipboardContent {
     const content = new ClipboardContent()
     content.setData('text/plain', '')
-    content.setData('text/html', '<img src="https://planrs.test/api/blobs/b" alt="Plan">')
+    content.setData(
+      'text/html',
+      '<img src="https://planrs.test/api/blobs/b" alt="Plan">',
+    )
     content.setData(PAGE, '{"version":1}')
     content.setImage(read)
     return content
@@ -405,7 +396,10 @@ describe('writing the system clipboard', () => {
     const close = vi.fn()
     const drawImage = vi.fn()
     const bitmap = { width: 3, height: 2, close }
-    vi.stubGlobal('createImageBitmap', vi.fn(async () => bitmap))
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(async () => bitmap),
+    )
     const converted = new Blob(['converted'], { type: 'image/png' })
     const canvases: Array<{ width: number; height: number }> = []
     vi.stubGlobal(

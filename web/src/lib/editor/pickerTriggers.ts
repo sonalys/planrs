@@ -127,8 +127,7 @@ function computePickerPosition(
     placement =
       belowFits || (!aboveFits && roomBelow >= roomAbove) ? 'below' : 'above'
   }
-  let y =
-    placement === 'above' ? anchor.top - height - 8 : anchor.bottom + 8
+  let y = placement === 'above' ? anchor.top - height - 8 : anchor.bottom + 8
   y = Math.max(margin, Math.min(y, window.innerHeight - height - margin))
   return { x, y, placement }
 }
@@ -261,15 +260,10 @@ export function createPickerTriggersController(
   let dismissedSlashAt: number | null = null
   let mentionPlacement: 'above' | 'below' | null = null
   let slashPlacement: 'above' | 'below' | null = null
-  // A slash command is the last action, so Ctrl+Z takes it back: restore the
-  // typed text and let the app remove the block it inserted. Cleared by the
-  // next edit so later undo gestures keep their normal meaning.
   let commandUndo: CommandUndoEntry | null = null
 
   function currentReferenceOptions(): ReferenceDocumentOption[] {
     const query = state.referenceQuery.trim().toLowerCase()
-    // FR-EDITOR-072: allow scrolling past 8 documents in Stage 1 so all pages
-    // remain reachable without knowing their exact prefix.
     return host
       .getReferenceOptions()
       .filter(
@@ -411,8 +405,7 @@ export function createPickerTriggersController(
     const referenceElement = element.closest('[data-doc-ref]') ?? element
     const docId = referenceElement.getAttribute('data-doc-ref') ?? ''
     if (!isDocumentId(docId)) return
-    const docSection =
-      referenceElement.getAttribute('data-doc-section') || null
+    const docSection = referenceElement.getAttribute('data-doc-section') || null
     const docProperty =
       referenceElement.getAttribute('data-doc-property') ||
       (docSection === null ? 'title' : null)
@@ -491,14 +484,11 @@ export function createPickerTriggersController(
     if (previous !== '#') return
     const before =
       from >= 2 ? current.state.doc.textBetween(from - 2, from - 1) : ''
-    // FR-EDITOR-072: trigger `#` at start-of-block, after whitespace, or after
-    // opening punctuation (`(`, `[`, `{`, `"`, `'`).
     if (before !== '' && !/[\s([{"']/.test(before)) return
     openReferencePicker(current)
   }
 
   function currentMentionOptions(): MentionUser[] {
-    // FR-PROFILE-060: a member is found by username or shown name.
     return userMentionOptions(
       host.getUsers(),
       state.mentionQuery,
@@ -524,12 +514,10 @@ export function createPickerTriggersController(
     const picker = host.getMentionPickerElement()
     const anchor = state.mentionAnchor
     if (!picker || !anchor) return
-    const positioned = computePickerPosition(
-      picker,
-      anchor,
-      mentionPlacement,
-      { width: 260, height: 240 },
-    )
+    const positioned = computePickerPosition(picker, anchor, mentionPlacement, {
+      width: 260,
+      height: 240,
+    })
     mentionPlacement = positioned.placement
     state.mentionPosition = { x: positioned.x, y: positioned.y }
   }
@@ -554,7 +542,6 @@ export function createPickerTriggersController(
   }
 
   function detectMentionTrigger(current: Editor): void {
-    // FR-EDITOR-061: never open the mention picker while the editor lacks focus.
     if (!current.isFocused) {
       if (!state.mentionOpen) return
       const active = document.activeElement
@@ -574,12 +561,7 @@ export function createPickerTriggersController(
         closeMentionPicker()
         return
       }
-      const text = current.state.doc.textBetween(
-        mentionStart,
-        from,
-        '\n',
-        '\0',
-      )
+      const text = current.state.doc.textBetween(mentionStart, from, '\n', '\0')
       if (!text.startsWith('@') || /\s/.test(text.slice(1))) {
         closeMentionPicker()
         return
@@ -591,8 +573,6 @@ export function createPickerTriggersController(
     }
     const { selection } = current.state
     if (!selection.empty || selection.from <= 0) return
-    // FR-EDITOR-061: keep Escape dismissal active until the caret leaves the
-    // dismissed `@token` or starts a new `@` trigger.
     if (dismissedMentionAt !== null) {
       const end = Math.min(selection.from, current.state.doc.content.size)
       const token =
@@ -656,8 +636,6 @@ export function createPickerTriggersController(
     const picker = host.getSlashPickerElement()
     const anchor = state.slashAnchor
     if (!picker || !anchor) return
-    // FR-EDITOR-064: anchor placement on open so filtering does not flip the
-    // slash menu back and forth above and below the caret while typing.
     const positioned = computePickerPosition(picker, anchor, slashPlacement, {
       width: 280,
       height: 260,
@@ -743,12 +721,7 @@ export function createPickerTriggersController(
       if (slashStart === null || from !== to || from <= slashStart) {
         closeSlashPicker()
       } else {
-        const text = current.state.doc.textBetween(
-          slashStart,
-          from,
-          '\n',
-          '\0',
-        )
+        const text = current.state.doc.textBetween(slashStart, from, '\n', '\0')
         if (!text.startsWith('/') || /\s/.test(text.slice(1))) {
           closeSlashPicker()
         } else {
@@ -863,9 +836,6 @@ export function createPickerTriggersController(
         ? sectionRange(doc, pending.sectionId)
         : null
       if (!pending.sectionId || range) {
-        // The structural sync may have rebuilt the document since the command
-        // removed the text, so the recorded position can now fall between
-        // blocks. Fall back to the end of the section's last text block.
         let position = pending.from
         const inline =
           range !== null &&
@@ -876,8 +846,6 @@ export function createPickerTriggersController(
         position = Math.max(0, Math.min(position, doc.content.size))
         let text = pending.text
         if (range && !inline) {
-          // The rebuild dropped the whitespace that separated the command
-          // from the preceding words; put it back.
           const resolved = doc.resolve(position)
           const before = resolved.parent.textBetween(
             Math.max(0, resolved.parentOffset - 1),
@@ -922,7 +890,6 @@ export function createPickerTriggersController(
       .insertContent([
         {
           type: MENTION_NODE,
-          // DR-0068 5d-2: a label holds no character XML forbids.
           attrs: {
             [MENTION_USER_ATTR]: user.id,
             label: withoutForbidden(user.username),
@@ -958,9 +925,7 @@ export function createPickerTriggersController(
         )
         const cleaned = value.replace(/\s+/g, ' ').trim()
         if (cleaned !== '') text = cleaned
-      } catch {
-        // Keep the document title when the property cannot be resolved.
-      }
+      } catch {}
     } else if (section && section !== 'title' && referenceValueResolver) {
       try {
         const value = await referenceValueResolver(
@@ -969,9 +934,7 @@ export function createPickerTriggersController(
         )
         const cleaned = value.replace(/\s+/g, ' ').trim()
         if (cleaned !== '') text = cleaned
-      } catch {
-        // Keep the document title when the section cannot be resolved.
-      }
+      } catch {}
     }
     const editor = host.getEditor()
     if (!editor) return
@@ -979,9 +942,6 @@ export function createPickerTriggersController(
     if (!referenceNodeType) return
     if (editing) {
       const node = editor.state.doc.nodeAt(start)
-      // FR-EDITOR-072: verify the existing atom still matches the reference
-      // that editing started on (not `option.id`), so switching via Back to a
-      // different target document updates the reference cleanly.
       if (
         node?.type !== referenceNodeType ||
         (originalDocId !== null && node.attrs[REF_DOC_ATTR] !== originalDocId)
@@ -1012,12 +972,9 @@ export function createPickerTriggersController(
         [REF_DOC_ATTR]: option.id,
         [REF_SECTION_ATTR]: section,
         [REF_PROPERTY_ATTR]: property,
-        // DR-0068 5d-2: a label holds no character XML forbids.
         label: withoutForbidden(text),
       },
     }
-    // Editing replaces the existing atom in place and keeps the surrounding
-    // whitespace. Creating a new reference appends the usual trailing space.
     const content = editing
       ? [reference]
       : [reference, { type: 'text' as const, text: ' ' }]
@@ -1096,17 +1053,13 @@ export function createPickerTriggersController(
       undoSectionCommand(pending)
       return true
     }
-    if (
-      !['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(event.key)
-    ) {
+    if (!['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(event.key)) {
       commandUndo = null
     }
     return false
   }
 
   function handlePickerKeyDown(event: KeyboardEvent): boolean {
-    // FR-EDITOR-072: never hijack keys while an IME composition is confirming
-    // (including Safari's keyCode 229 post-compositionend Enter).
     if (event.isComposing || event.keyCode === 229) return false
     if (state.slashOpen) {
       if (event.key === 'Escape') {
@@ -1127,8 +1080,6 @@ export function createPickerTriggersController(
         const command = currentSectionCommandOptions()[state.slashIndex]
         if (!command) {
           if (event.key === 'Enter') {
-            // FR-EDITOR-064: when no commands match, close and let Enter
-            // insert a normal newline instead of swallowing it.
             closeSlashPicker(true)
             return false
           }
@@ -1188,8 +1139,6 @@ export function createPickerTriggersController(
         event.preventDefault()
         event.stopPropagation()
         if (state.referenceStage === 'section') {
-          // Step back to the document list first, matching the picker's
-          // back button. Escape closes only from the root stage.
           backToReferenceDocuments()
         } else {
           closeReferencePicker(true)

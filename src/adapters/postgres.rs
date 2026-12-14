@@ -37,44 +37,20 @@ use crate::{
 };
 
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-/// The partial unique index that keeps active usernames distinct
-/// (`users_username_active_unique` in `migrations/`).
 const USERNAME_UNIQUE_INDEX: &str = "users_username_active_unique";
-/// Primary key of `documents`, as PostgreSQL names it.
 const DOCUMENTS_PRIMARY_KEY: &str = "documents_pkey";
-/// One identity per provider per account (`user_identities` in `migrations/`).
 const IDENTITY_USER_ISSUER_INDEX: &str = "user_identities_user_issuer_unique";
-/// How long startup waits for a server that is not accepting connections yet.
 const CONNECT_RETRY_WINDOW: Duration = Duration::from_secs(30);
-/// Statement timeout of the hourly maintenance statements, which walk whole
-/// tables and may legitimately outlast a request's statement timeout.
 const MAINTENANCE_STATEMENT_TIMEOUT: Duration = Duration::from_mins(15);
-
-/// Size and time limits of the connection pool. The timeouts are set on
-/// every connection when it is opened, so one stuck statement, lock wait, or
-/// abandoned transaction cannot hold a connection (and the locks it owns)
-/// forever.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PoolConfig {
-    /// Connections kept pre-warmed while at least one live client session
-    /// (WebSocket) is open (clamped to `max_connections`, `NFR-RELIABILITY-043`).
     pub warm_connections: u32,
     pub max_connections: u32,
-    /// Grace window after the last live session closes before draining warm
-    /// connections, and how long an idle connection stays pooled without live
-    /// sessions before closing down to zero (`NFR-RELIABILITY-043`).
     pub idle_timeout: Duration,
-    /// How often active-session warm capacity is checked to top up connections
-    /// rotated out by `max_lifetime` or dropped (`NFR-RELIABILITY-043`).
     pub warm_check_interval: Duration,
-    /// How long a caller waits for a free connection before failing.
     pub acquire_timeout: Duration,
-    /// `statement_timeout`: the longest one statement may run.
     pub statement_timeout: Duration,
-    /// `lock_timeout`: the longest a statement waits for a lock.
     pub lock_timeout: Duration,
-    /// `idle_in_transaction_session_timeout`: how long a transaction may sit
-    /// idle before the server ends its session.
     pub idle_in_transaction_timeout: Duration,
 }
 
@@ -83,8 +59,6 @@ impl PoolConfig {
     pub const DEFAULT_MAX_CONNECTIONS: u32 = 10;
     pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
     pub const DEFAULT_WARM_CHECK_INTERVAL: Duration = Duration::from_secs(60);
-
-    /// Effective warm target: never exceeds `max_connections`.
     pub(crate) fn effective_warm_connections(&self) -> u32 {
         self.warm_connections.min(self.max_connections)
     }
@@ -104,40 +78,25 @@ impl Default for PoolConfig {
         }
     }
 }
-
-/// A duration as a PostgreSQL setting value.
 fn setting_milliseconds(duration: Duration) -> String {
     format!("{}ms", duration.as_millis())
 }
-
-/// Whether a failed connection attempt can succeed a moment later: the
-/// server is unreachable or still starting. Bad credentials, an unknown
-/// database, a TLS failure, or a malformed URL fail the same way every time.
 fn is_transient_connect_error(error: &sqlx::Error) -> bool {
     match error {
         sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut => true,
-        // Class 57P: `cannot_connect_now` while the server starts up or
-        // recovers, and the shutdown codes of a restart in progress.
         sqlx::Error::Database(error) => error.code().is_some_and(|code| code.starts_with("57P")),
         _ => false,
     }
 }
-
-/// Runs the rest of `transaction` under the maintenance statement timeout.
 async fn allow_long_statements(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<(), sqlx::Error> {
-    // `SET LOCAL` takes no parameters; `set_config(..., true)` is the same.
     sqlx::query("SELECT set_config('statement_timeout', $1, true)")
         .bind(setting_milliseconds(MAINTENANCE_STATEMENT_TIMEOUT))
         .execute(&mut **transaction)
         .await
         .map(|_| ())
 }
-
-/// Takes [`PostgresRepository::ADMINISTRATORS_LOCK_KEY`] for the rest of
-/// `transaction`. Under READ COMMITTED every later statement of the
-/// transaction sees what the previous holder committed.
 async fn lock_administrators(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<(), sqlx::Error> {
@@ -147,9 +106,6 @@ async fn lock_administrators(
         .await
         .map(|_| ())
 }
-
-/// Whether a live account other than `id` belongs to the built-in `admin`
-/// group (`DR-0094`). Run with the administrators lock held.
 async fn another_administrator_remains(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: UserId,
@@ -166,8 +122,6 @@ async fn another_administrator_remains(
     .await
     .map_err(RepositoryError::storage("Failed to count administrators"))
 }
-
-/// Ensures `group:admin` holds the single workspace admin grant (`DR-0094`).
 async fn ensure_admin_group_grant(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<(), sqlx::Error> {
@@ -181,9 +135,6 @@ async fn ensure_admin_group_grant(
     .await
     .map(|_| ())
 }
-
-/// Ends a transaction that holds the administrators lock without writing,
-/// releasing the lock before the caller hears of the refusal.
 async fn refuse_last_administrator<T>(
     transaction: sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> RepositoryResult<T> {
@@ -195,17 +146,12 @@ async fn refuse_last_administrator<T>(
         ))?;
     Err(RepositoryError::LastAdministrator)
 }
-
-/// The constraint or unique index a unique violation (SQLSTATE 23505) names.
 fn violated_unique_constraint(error: &sqlx::Error) -> Option<&str> {
     error
         .as_database_error()
         .filter(|error| error.is_unique_violation())
         .and_then(sqlx::error::DatabaseError::constraint)
 }
-
-/// Maps a failed `users` write: a taken username is the caller's to fix, any
-/// other failure is the store's.
 fn user_write_error(context: &'static str) -> impl FnOnce(sqlx::Error) -> RepositoryError {
     move |error| match violated_unique_constraint(&error) {
         Some(USERNAME_UNIQUE_INDEX) => RepositoryError::UsernameTaken,
@@ -213,10 +159,6 @@ fn user_write_error(context: &'static str) -> impl FnOnce(sqlx::Error) -> Reposi
         _ => RepositoryError::storage(context)(error),
     }
 }
-
-/// Maps a failed `documents` insert under a caller-chosen `id`. Only the
-/// primary key means the id is taken; the single-workspace-index constraint
-/// and everything else stay storage failures.
 fn document_insert_error(
     id: DocumentId,
     context: &'static str,
@@ -229,10 +171,6 @@ fn document_insert_error(
         }
     }
 }
-
-/// A column of a row this adapter's own query selected. A failure means the
-/// query and the schema disagree or the stored value does not decode; the
-/// source names the column.
 fn column<'r, T>(row: &'r PgRow, name: &str) -> RepositoryResult<T>
 where
     T: sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
@@ -244,36 +182,18 @@ where
 #[derive(Clone)]
 pub struct PostgresRepository {
     pool: PgPool,
-    /// Demand-driven warmer and idle drainer (`NFR-RELIABILITY-043`).
     lifecycle: Arc<PoolLifecycle>,
-    /// Hot documents, decoded (DR-0050).
     documents: DocumentCache<PgDocumentStore>,
-    /// Whether a batch declares a page's document the page it is
-    /// ([`PAGES_BY_ID`]), as the cache's loads do.
     pages_by_id: bool,
 }
 
 impl PostgresRepository {
-    /// Key of the transaction-level advisory lock that serializes the
-    /// changes that can take administration away from an account:
-    /// `update_user`, `soft_delete_user`, and `delete_group`. Holding it, the
-    /// check that another live administrator remains and the write it guards
-    /// are one unit. Onboarding (`create_initial_admin`) uses a lock of its
-    /// own.
     pub const ADMINISTRATORS_LOCK_KEY: i64 = 0x706C_616E_7273_0001;
-
-    /// `connect_with` under the default [`PoolConfig`].
     pub async fn connect(database_url: &str) -> Result<Self, sqlx::Error> {
         Self::connect_with(database_url, PoolConfig::default()).await
     }
-
-    /// Opens the pool, waiting up to [`CONNECT_RETRY_WINDOW`] for a server
-    /// that is unreachable or still starting. Any other failure (a malformed
-    /// URL, bad credentials, an unknown database) is returned at once.
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     pub async fn connect_with(database_url: &str, config: PoolConfig) -> Result<Self, sqlx::Error> {
-        // Sent as startup parameters, after any `options` the URL carries, so
-        // every connection of the pool has them from its first statement.
         let options = PgConnectOptions::from_str(database_url)?.options([
             (
                 "statement_timeout",
@@ -287,10 +207,6 @@ impl PostgresRepository {
         ]);
         let demand_shared = Arc::new(DemandShared::new());
         let release_hook_shared = Arc::clone(&demand_shared);
-        // SQLx keeps `min_connections(0)` and `idle_timeout(None)` (retaining
-        // its default `max_lifetime` rotation) so `PoolLifecycle` can keep the
-        // pool warm while WebSocket sessions are open and drain idle
-        // connections to 0 when none remain (`NFR-RELIABILITY-043`).
         let pool_options = PgPoolOptions::new()
             .min_connections(0)
             .max_connections(config.max_connections)
@@ -346,11 +262,6 @@ impl PostgresRepository {
     pub async fn migrate(&self) -> Result<(), sqlx::migrate::MigrateError> {
         MIGRATOR.run(&self.pool).await
     }
-
-    /// The same repository with a document cache of `capacity` documents
-    /// (`PLANRS_DOCUMENT_CACHE_CAPACITY`, `NFR-RELIABILITY-008`). Call it
-    /// before the repository serves anything: documents the previous cache
-    /// holds are not written back.
     #[must_use]
     pub fn with_document_cache_capacity(self, capacity: usize) -> Self {
         Self {
@@ -366,13 +277,6 @@ impl PostgresRepository {
             pages_by_id: self.pages_by_id,
         }
     }
-
-    /// The same repository with pages read by id or not, whatever
-    /// [`PAGES_BY_ID`] says (DR-0068 6a-3b): its loads and its batch create
-    /// and copy declare a page's document the page it is. For the tests of
-    /// the switch until package 6a-3c turns it on for everyone. Call it
-    /// before the repository serves anything: documents the previous cache
-    /// holds are not written back. The cache keeps its capacity.
     #[must_use]
     pub fn with_pages_by_id(self, pages_by_id: bool) -> Self {
         Self {
@@ -388,38 +292,20 @@ impl PostgresRepository {
             pages_by_id,
         }
     }
-
-    /// Returns the demand handle that keeps this repository's pool warmed
-    /// while live WebSocket sessions are open (`NFR-RELIABILITY-043`).
     #[must_use]
     pub fn pool_demand(&self) -> Arc<dyn PoolDemand> {
         self.lifecycle.demand()
     }
-
-    /// Total connections currently owned by the PostgreSQL pool (idle, checked
-    /// out, or opening).
     pub fn pool_size(&self) -> u32 {
         self.pool.size()
     }
-
-    /// Idle connections currently waiting in the PostgreSQL pool.
     pub fn pool_idle(&self) -> usize {
         self.pool.num_idle()
     }
-
-    /// Writes back the snapshot and modification time of every cached
-    /// document with unstored updates (`NFR-RELIABILITY-010`,
-    /// `NFR-RELIABILITY-011`). Failures are logged, counted, and retried by
-    /// the next flush.
     #[tracing::instrument(skip_all)]
     pub async fn flush_documents(&self) -> Flushed {
         self.documents.flush().await
     }
-
-    /// Every `interval` until the runtime stops, lets go of the cached
-    /// documents nobody has used for `idle_after`
-    /// (`PLANRS_DOCUMENT_IDLE_SECS`, `NFR-RELIABILITY-014`) and flushes the
-    /// rest (`PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS`, `NFR-RELIABILITY-010`).
     pub fn spawn_document_write_back(
         &self,
         interval: Duration,
@@ -427,15 +313,9 @@ impl PostgresRepository {
     ) -> tokio::task::JoinHandle<()> {
         self.documents.spawn_flush(interval, idle_after)
     }
-
-    /// How many documents the cache holds.
     pub fn cached_documents(&self) -> usize {
         self.documents.len()
     }
-
-    /// Drops the purged documents, the `id` column of `rows`, from the
-    /// cache without writing them back (`NFR-RELIABILITY-013`), and returns
-    /// how many there were.
     fn discard_purged(&self, rows: &[PgRow]) -> RepositoryResult<u64> {
         let ids = rows
             .iter()

@@ -1,12 +1,3 @@
-//! A plugin's manifest (DR-0072): what it is, the settings an administrator
-//! fills in, the sandbox it asks for, and the docs of its functions.
-//!
-//! A plugin's author writes it as `planrs-plugin.toml`; `planrs-plugin pack`
-//! checks it, adds the docs of the WIT source, and stores it in the
-//! component's custom section [`SECTION`] as UTF-8 JSON (the TOML's tables
-//! as objects), so the file's SHA-256 covers it. [`read_manifest`] reads it
-//! back from a plugin file.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -19,50 +10,28 @@ use url::Url;
 use wasmparser::{Parser, Payload};
 
 use crate::index::verifying_key;
-
-/// The name of the custom section that holds the manifest.
 pub const SECTION: &str = "planrs-plugin";
-
-/// The host versions this server provides (`host` in the manifest).
 pub const SUPPORTED_HOSTS: &[&str] = &["planrs:plugin@0.1.0"];
-
-/// The longest `[sandbox.background]` summary, in characters (`FR-PLUGIN-091`).
 const MAX_BACKGROUND_SUMMARY_CHARS: usize = 500;
-
-/// The largest decoded bundled icon read (`FR-PLUGIN-081`): 32 KiB.
 pub const MAX_ICON_BYTES: usize = 32 * 1024;
-
-/// The largest manifest section read, docs and bundled icon included.
 const MAX_SECTION_BYTES: usize = 256 * 1024;
-/// The largest compiled `pattern`, so a setting cannot make the server build
-/// a huge automaton.
 const MAX_PATTERN_BYTES: usize = 1 << 20;
-/// The longest setting key.
 const MAX_KEY_CHARS: usize = 64;
-/// The longest capability identifier.
 const MAX_CAPABILITY_CHARS: usize = 64;
-
-/// A plugin's manifest.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub plugin: PluginInfo,
-    /// The settings an administrator fills in, in order.
     #[serde(default)]
     pub config: Vec<Setting>,
-    /// What the plugin asks of the sandbox.
     #[serde(default)]
     pub sandbox: SandboxRequest,
-    /// The docs of its functions, copied from its WIT by `pack`.
     #[serde(default)]
     pub docs: Docs,
 }
-
-/// What the plugin is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginInfo {
-    /// A dotted identifier, unique in an index: `planrs-examples.weather`.
     pub id: String,
     pub name: String,
     pub version: String,
@@ -74,56 +43,35 @@ pub struct PluginInfo {
     pub homepage: String,
     #[serde(default)]
     pub license: String,
-    /// The plugin developer's base64 ed25519 public key (`FR-PLUGIN-080`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub public_key: String,
-    /// Optional bundled icon as a base64 image data URI (`FR-PLUGIN-081`).
-    /// In `planrs-plugin.toml`, this may be a relative local file path which
-    /// `planrs-plugin pack` embeds as a data URI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
-    /// Declared integration capabilities, e.g. `["automations"]` (`FR-PLUGIN-085`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<String>,
-    /// The host interface it needs: `planrs:plugin@0.1.0`.
     pub host: String,
 }
-
-/// The kind of a setting: the control an administrator is shown, the values
-/// it takes, and how the plugin reads it (`config.get`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SettingKind {
-    /// One line of text.
     Text,
-    /// Text never shown again, stored encrypted; the plugin reads it as text.
     Secret,
-    /// An `http` or `https` URL; its origin may be a network destination.
     Link,
-    /// A whole number.
     Integer,
-    /// A number.
     Number,
     Boolean,
-    /// One of its `options`, read as the option's value.
     Choice,
-    /// A list of texts.
     Texts,
 }
-
-/// One choice of a `choice` setting.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettingOption {
     pub value: String,
     pub label: String,
 }
-
-/// One setting an administrator fills in.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Setting {
-    /// The name the plugin reads it by: a lower-case identifier.
     pub key: String,
     pub kind: SettingKind,
     pub label: String,
@@ -131,32 +79,21 @@ pub struct Setting {
     pub help: String,
     #[serde(default)]
     pub required: bool,
-    /// The value used when none is set; never for a secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<Value>,
-    /// The smallest value of a number, inclusive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min: Option<f64>,
-    /// The largest value of a number, inclusive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<f64>,
-    /// The most characters of a text (of each text of `texts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_length: Option<usize>,
-    /// A regular expression the whole text must match (each text of
-    /// `texts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<String>,
-    /// The choices of a `choice` setting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<SettingOption>,
-    /// The heading the form shows it under.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
 }
-
-/// One network destination a plugin asks for: an origin (`url`), or the
-/// origin of a `link` setting (`from_config`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkRequest {
@@ -165,25 +102,15 @@ pub struct NetworkRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_config: Option<String>,
 }
-
-/// The single persistent background activity a plugin requests in
-/// `[sandbox.background]` (DR-0093, `FR-PLUGIN-090`, `FR-PLUGIN-091`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackgroundRequest {
-    /// Plain-language explanation shown to administrators before install or
-    /// upgrade describing what the persistent background activity does.
     pub summary: String,
-    /// Requested rolling HTTP request budget per minute for background work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requests_per_minute: Option<u32>,
-    /// Requested rolling trigger event budget per minute for background work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub events_per_minute: Option<u32>,
 }
-
-/// What a plugin asks of the sandbox. An administrator grants each
-/// destination or not and sets each limit, up to the server's maximum.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxRequest {
@@ -199,14 +126,9 @@ pub struct SandboxRequest {
     pub request_timeout_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requests_per_call: Option<u32>,
-    /// Singular optional persistent background activity declaration
-    /// (DR-0093, `FR-PLUGIN-090`, `FR-PLUGIN-091`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<BackgroundRequest>,
 }
-
-/// The docs of a plugin's functions and triggers, by their WIT name
-/// (`get-issue`, `health-changed`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Docs {
@@ -215,40 +137,26 @@ pub struct Docs {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub triggers: BTreeMap<String, TriggerDocs>,
 }
-
-/// The docs of one trigger event (`FR-PLUGIN-090`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TriggerDocs {
-    /// When the trigger fires.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub about: String,
-    /// Its input parameters, by their WIT name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, String>,
-    /// The fields of the event payload record, by `snake_case` path.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub fields: BTreeMap<String, String>,
 }
-
-/// The docs of one function.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FunctionDocs {
-    /// What it does.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub about: String,
-    /// Its parameters, by their WIT name. WIT has no doc comments on
-    /// parameters, so only a manifest's author writes these.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, String>,
-    /// The fields of the records it gives, by `snake_case` path
-    /// (`temperature`, `days.high`; a list's items share its path).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub fields: BTreeMap<String, String>,
 }
-
-/// Why a manifest cannot be used.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ManifestError {
     #[error("The file has no `planrs-plugin` section: it is not a packed plugin.")]
@@ -262,8 +170,6 @@ pub enum ManifestError {
     #[error("The manifest is not valid: {}", .0.join(" "))]
     Invalid(Vec<String>),
 }
-
-/// A setting value that does not fit the manifest (FR-PLUGIN-015).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingProblem {
     pub key: String,
@@ -271,14 +177,9 @@ pub struct SettingProblem {
 }
 
 impl Manifest {
-    /// Reads and checks a `planrs-plugin.toml`.
     pub fn from_toml(text: &str) -> Result<Self, ManifestError> {
         Self::from_toml_in_dir(text, None)
     }
-
-    /// Reads and checks a `planrs-plugin.toml`, resolving a relative `icon`
-    /// file path under `base_dir` into a bundled data URI when `base_dir` is
-    /// given (`FR-PLUGIN-081`).
     pub fn from_toml_in_dir(text: &str, base_dir: Option<&Path>) -> Result<Self, ManifestError> {
         let mut manifest: Self =
             toml::from_str(text).map_err(|error| ManifestError::Unreadable(error.to_string()))?;
@@ -298,17 +199,12 @@ impl Manifest {
         }
         manifest.checked()
     }
-
-    /// Reads and checks a manifest as stored in a plugin file.
     pub fn from_json(bytes: &[u8]) -> Result<Self, ManifestError> {
         let manifest: Self = serde_json::from_slice(bytes)
             .map_err(|error| ManifestError::Unreadable(error.to_string()))?;
         manifest.checked()
     }
-
-    /// The manifest as stored in a plugin file.
     pub fn to_json(&self) -> Vec<u8> {
-        // A manifest holds only strings, numbers, and maps with string keys.
         serde_json::to_vec(self).unwrap_or_default()
     }
 
@@ -320,29 +216,16 @@ impl Manifest {
             Err(ManifestError::Invalid(problems))
         }
     }
-
-    /// The setting named `key`.
     pub fn setting(&self, key: &str) -> Option<&Setting> {
         self.config.iter().find(|setting| setting.key == key)
     }
-
-    /// Whether this server provides the host interface the plugin needs.
     pub fn host_supported(&self) -> bool {
         SUPPORTED_HOSTS.contains(&self.plugin.host.as_str())
     }
-
-    /// Whether this manifest declares a persistent background activity
-    /// (`FR-PLUGIN-091`).
     #[must_use]
     pub const fn has_background(&self) -> bool {
         self.sandbox.background.is_some()
     }
-
-    /// The plugin's effective integration capabilities (`FR-PLUGIN-085`,
-    /// `FR-PLUGIN-091`): those explicitly declared in the manifest (defaulting
-    /// to `["automations"]` when it exports functions or triggers), always
-    /// surfacing `"background"` when `[sandbox.background]` is declared and
-    /// `"triggers"` when trigger events are declared.
     #[must_use]
     pub fn effective_capabilities_for(
         &self,
@@ -370,15 +253,10 @@ impl Manifest {
         }
         caps
     }
-
-    /// Convenience wrapper for [`Self::effective_capabilities_for`] without
-    /// triggers.
     #[must_use]
     pub fn effective_capabilities(&self, has_automation_functions: bool) -> Vec<String> {
         self.effective_capabilities_for(has_automation_functions, false)
     }
-
-    /// Everything wrong with the manifest itself, each in a sentence.
     pub fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
         let info = &self.plugin;
@@ -557,8 +435,6 @@ impl Setting {
         }
         problems
     }
-
-    /// Whether `value` fits this setting; why not, in a sentence.
     pub fn check_value(&self, value: &Value) -> Result<(), String> {
         match self.kind {
             SettingKind::Text | SettingKind::Secret => {
@@ -657,9 +533,6 @@ fn is_identifier(key: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
         && key.len() <= MAX_KEY_CHARS
 }
-
-/// Checks a capability identifier (`FR-PLUGIN-085`): lower-case ASCII letters,
-/// digits, and `-`, starting with a letter, at most 64 characters.
 pub fn validate_capability(cap: &str) -> Result<(), String> {
     let mut chars = cap.chars();
     let ok = chars.next().is_some_and(|first| first.is_ascii_lowercase())
@@ -674,11 +547,6 @@ pub fn validate_capability(cap: &str) -> Result<(), String> {
         ))
     }
 }
-
-/// Validates a bundled plugin icon data URI (`FR-PLUGIN-081`): only base64
-/// `image/svg+xml`, `image/png`, `image/webp`, or `image/jpeg`, at most
-/// [`MAX_ICON_BYTES`] decoded bytes, and no external URLs or active script
-/// content in SVG payloads.
 pub fn validate_icon_data_uri(icon: &str) -> Result<(), String> {
     const ALLOWED_PREFIXES: &[(&str, &str)] = &[
         ("data:image/svg+xml;base64,", "svg"),
@@ -752,9 +620,6 @@ fn validate_svg_bytes(bytes: &[u8]) -> Result<(), String> {
     }
     Ok(())
 }
-
-/// Reads a local icon file (`.svg`, `.png`, `.webp`, `.jpg`/`.jpeg`) and
-/// encodes it as a validated bundled data URI (`FR-PLUGIN-081`).
 pub fn encode_icon_file(path: &Path) -> Result<String, String> {
     let mime = match path
         .extension()
@@ -773,30 +638,19 @@ pub fn encode_icon_file(path: &Path) -> Result<String, String> {
     validate_icon_data_uri(&uri)?;
     Ok(uri)
 }
-
-/// A `pattern` compiled to match a whole text, within a size limit.
 fn compile_pattern(pattern: &str) -> Result<Regex, String> {
     RegexBuilder::new(&format!("^(?:{pattern})$"))
         .size_limit(MAX_PATTERN_BYTES)
         .build()
         .map_err(|_| "is not a regular expression this server accepts.".to_owned())
 }
-
-/// Validates an `http` or `https` origin URL, including wildcard domain and
-/// subdomain origins (`https://*.example.com`, `https://*`, `FR-PLUGIN-048`).
 pub(crate) fn origin_of(text: &str) -> Result<crate::egress::Grant, &'static str> {
     crate::egress::Grant::parse_origin(text)
 }
-
-/// Reads the manifest from a plugin file's top-level `planrs-plugin` custom
-/// section (FR-PLUGIN-013).
 pub fn read_manifest(component: &[u8]) -> Result<Manifest, ManifestError> {
     let data = manifest_section(component)?.ok_or(ManifestError::Missing)?;
     Manifest::from_json(data)
 }
-
-/// The bytes of the component's top-level `planrs-plugin` section, if it has
-/// one. Sections of nested modules and components are not the plugin's.
 pub(crate) fn manifest_section(component: &[u8]) -> Result<Option<&[u8]>, ManifestError> {
     let mut depth = 0_usize;
     let mut found = None;
@@ -829,11 +683,6 @@ pub(crate) fn manifest_section(component: &[u8]) -> Result<Option<&[u8]>, Manife
     }
     Ok(found)
 }
-
-/// Checks an installation's settings against the manifest (FR-PLUGIN-015):
-/// every key is a setting of the plugin and not a secret, every value fits
-/// its setting, and every required setting is set (`secrets_set` names the
-/// secrets that are). Defaults count as set.
 pub fn check_settings(
     manifest: &Manifest,
     settings: &Map<String, Value>,
@@ -888,9 +737,6 @@ pub fn check_settings(
     }
     problems
 }
-
-/// The settings with each unset one that has a default set to it, without
-/// `null`s.
 pub fn settings_with_defaults(
     manifest: &Manifest,
     settings: &Map<String, Value>,

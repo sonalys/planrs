@@ -1,6 +1,3 @@
-//! An in-memory [`PluginRepository`], the fake of the plugin tests
-//! (DR-0033): the tables of `migrations/202612050001_plugins.sql` as maps.
-
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -36,7 +33,6 @@ struct Tables {
 }
 
 impl Tables {
-    /// `installation` with its secret keys and store size read.
     fn read(&self, installation: &Installation) -> Installation {
         let mut read = installation.clone();
         read.secret_keys = self
@@ -59,7 +55,6 @@ impl Tables {
 #[derive(Default)]
 pub struct InMemoryPluginRepository {
     tables: Mutex<Tables>,
-    /// Installations whose secrets cannot be read without a panic.
     panicking_secrets: Mutex<Vec<Uuid>>,
 }
 
@@ -67,14 +62,9 @@ impl InMemoryPluginRepository {
     pub fn new() -> Self {
         Self::default()
     }
-
-    /// Makes reading the secrets of `id` panic, as a bug while loading it
-    /// would.
     pub fn panic_reading_secrets_of(&self, id: Uuid) {
         self.panicking_secrets.lock().unwrap().push(id);
     }
-
-    /// Replaces a kept plugin file, as a corrupted database would.
     pub fn corrupt_artifact(&self, sha256: &str, bytes: Vec<u8>) {
         self.tables
             .lock()
@@ -82,8 +72,6 @@ impl InMemoryPluginRepository {
             .artifacts
             .insert(sha256.to_owned(), bytes);
     }
-
-    /// How many log lines an installation has, whatever their level.
     pub fn log_count(&self, id: Uuid) -> usize {
         self.tables
             .lock()
@@ -93,8 +81,6 @@ impl InMemoryPluginRepository {
             .filter(|(owner, _)| *owner == id)
             .count()
     }
-
-    /// How many plugin files are kept.
     pub fn artifact_count(&self) -> usize {
         self.tables.lock().unwrap().artifacts.len()
     }
@@ -337,7 +323,6 @@ impl PluginRepository for InMemoryPluginRepository {
     }
 
     async fn secrets(&self, id: Uuid) -> RepositoryResult<Vec<(String, Sealed)>> {
-        // Before the tables are locked, so they stay readable.
         assert!(
             !self.panicking_secrets.lock().unwrap().contains(&id),
             "reading the secrets of {id} panicked, as the test asked"

@@ -31,23 +31,15 @@ export const PROPERTY_TYPES = [
 ] as const
 export type PropertyType = (typeof PROPERTY_TYPES)[number]
 
-/**
- * A link with an optional preview (DR-0047). The same value is a `url`
- * property's value (FR-PROP-064) and, without `display`, a link block's value
- * (FR-LINK). The member who adds the link stores its preview; readers only
- * show it.
- */
 export interface LinkValue {
-  /** An absolute `http` or `https` URL. */
   href: string
-  /** How a property or table cell shows the link; `compact` when absent. */
+
   display?: LinkDisplay
   preview?: LinkPreview
 }
 
 export type LinkDisplay = 'compact' | 'preview'
 
-/** What the linked page says about itself (FR-UNFURL-021). */
 export interface LinkPreview {
   title: string
   description?: string
@@ -55,7 +47,6 @@ export interface LinkPreview {
   image?: LinkPreviewImage
 }
 
-/** The thumbnail, a blob the document refers to (FR-UNFURL-031). */
 interface LinkPreviewImage {
   blob: DocumentId
 }
@@ -116,10 +107,6 @@ export interface HistoryEvent {
   update_base64: string
 }
 
-/**
- * A member's name and picture, set by single sign-on (FR-OIDC-052). Each is
- * `null` or absent when the account has none.
- */
 export interface MemberProfile {
   first_name?: string | null
   last_name?: string | null
@@ -138,7 +125,6 @@ export interface UserSummary extends MemberProfile {
   groups: string[]
 }
 
-/** The sign-in methods the server offers (`GET /api/auth/methods`). */
 export interface AuthMethods {
   password: boolean
   oidc: { name: string; auto_redirect: boolean } | null
@@ -146,7 +132,7 @@ export interface AuthMethods {
 
 export interface GroupSummary {
   name: string
-  /** The built-in `admin` and `member` groups cannot be deleted. */
+
   builtin: boolean
 }
 
@@ -201,23 +187,20 @@ export interface UserActivityEntry {
   activity_count: number
 }
 
-/** A document that tags a member, and when it did (FR-PROFILE-005). */
 export interface UserMentionEntry {
   document: DocumentSummary
-  /** When the member was first tagged: the server's time, or offline when this device first saw it (FR-PROFILE-006). */
+
   mentioned_at: string
 }
 
-/** A document where a member has an active comment, and when it registered them (FR-PROFILE-007). */
 export interface UserCommentEntry {
   document: DocumentSummary
-  /** When the member was first recorded as commented: the server's time, or offline when this device first saw it (FR-PROFILE-008). */
+
   commented_at: string
 }
 
 export type BlobKindFilter = 'all' | 'image'
 
-/** One stored or locally queued uploaded blob listed by `uploadedBlobs` (FR-BLOB-050, DR-0110). */
 export interface UploadedBlobItem {
   id: DocumentId
   name: string | null
@@ -227,11 +210,10 @@ export interface UploadedBlobItem {
   created_at: string
   width?: number
   height?: number
-  /** True when the upload is still waiting in this device's offline queue. */
+
   queued?: boolean
 }
 
-/** Input record mirrored into the local WASM GraphQL `uploaded_blobs` catalog (DR-0110). */
 export interface UploadedBlobRecord {
   id: DocumentId
   owner: string | null
@@ -274,7 +256,7 @@ export interface InheritedAccess {
   subject_id: SubjectId
   relation: AccessGrant
   folder: FolderKey
-  /** Human-readable folder name when the client can resolve it. */
+
   folderLabel?: string
 }
 
@@ -289,75 +271,40 @@ export interface TableColumnConfig {
   type: PropertyType
 }
 
-/**
- * DR-0060 stage 3: a plain `row` block inside a `table` block, holding typed
- * cell values keyed by column id (`FR-TABLE-100`, `FR-TABLE-104`).
- */
 export interface TableRowConfig {
   id: TableRowKey
   cells: Readonly<Record<string, unknown>>
 }
 
-/**
- * DR-0060 stage 3: the live view of a table block read from its child
- * `column` and `row` blocks (`FR-TABLE-100`).
- */
 export interface TableSectionConfig {
   columns: TableColumnConfig[]
   rows: TableRowConfig[]
 }
 
-/**
- * DR-0037, FR-SECTION-077: a view names one block of another page, by the
- * page and the block's id. The block is never another view.
- */
 export interface ViewBlockConfig {
   $ref: DocumentId
   block: SectionId
 }
 
-/**
- * DR-0037, FR-CHECK-054: a checklist block names its own list, a document
- * placed under the page whose `checklist` section holds the entries.
- */
 interface ChecklistBlockConfig {
   $ref: DocumentId
 }
 
-/**
- * An image (FR-IMAGE): the blob document that holds its bytes, its natural
- * size when known, and its text alternative. The blob id is deliberately not
- * a `$ref`: a blob document has no content to load or sync (DR-0042).
- */
 export interface ImageBlockConfig {
   blob: DocumentId
   width?: number
   height?: number
   alt?: string
-  /**
-   * FR-IMAGE-043: the width a writer gave the image, in CSS pixels; without
-   * it the image is shown at its natural size (DR-0049).
-   */
+
   displayWidth?: number
-  /** FR-IMAGE-046: where the image sits in the page column; left without. */
+
   align?: ImageAlign
 }
 
-/**
- * Where a block sits in the page column besides the left, which is the
- * absence of an alignment (DR-0049, DR-0059).
- */
 export type BlockAlign = 'center' | 'right'
 
-/** Where an image sits in the page column besides the left (DR-0049). */
 export type ImageAlign = BlockAlign
 
-/**
- * A link block (FR-LINK): the link and the preview its writer stored, without
- * the `display` a property's link has (DR-0047), its card layout: `stacked`,
- * or left out for the default side layout (DR-0048), and its card alignment:
- * left out for the default left (FR-LINK-056, DR-0059).
- */
 export type LinkBlockConfig = Omit<LinkValue, 'display'> & {
   layout?: 'stacked'
   align?: BlockAlign
@@ -372,9 +319,9 @@ export interface PageSectionEntry {
   value?: string
   checklist?: ChecklistBlockConfig
   view?: ViewBlockConfig
-  /** FR-CANVAS-235, FR-MAP-026: persisted canvas or map height in CSS pixels (stored in `map:fields`). */
+
   height?: number
-  /** FR-MAP-038–043, FR-COLLAB-091: persisted map display configuration (stored in `map:fields`). */
+
   basemap?: 'standard' | 'minimal' | 'detailed' | 'satellite' | 'topo'
   mapTheme?: 'auto' | 'light' | 'dark'
   projection?: 'mercator' | 'globe'
@@ -391,16 +338,10 @@ export interface PageSectionEntry {
   math?: MathBlockConfig
   embed?: EmbedBlockConfig
   comments?: CommentsBlockConfig
-  /** A view inserted from the slash menu until its source is linked. */
+
   draft?: boolean
 }
 
-/**
- * A block read whole from the core (DR-0060, FR-COLLAB-034): the block as
- * stored, each of its fields under its name (an entry's `checked`, `label`,
- * and `indent`), and `parent`, the block it lies inside, when it lies inside
- * one.
- */
 export interface CoreBlock {
   id: string
   type?: string
@@ -408,12 +349,11 @@ export interface CoreBlock {
   [field: string]: unknown
 }
 
-/** DR-0068 (l): a page's property as the core lists it, by its id. */
 export interface PagePropertyById {
   id: string
-  /** Its trimmed name, or its id when it holds none (FR-COLLAB-067). */
+
   name: string
-  /** ms since the epoch, as the creating device's clock told it. */
+
   created?: number
   value: unknown
 }
@@ -422,19 +362,13 @@ export interface Snapshot {
   shape: Shape | null
   sections: Record<string, unknown>
   properties: Record<string, unknown>
-  /**
-   * DR-0068 (l): on a page read by id, its properties by id, oldest first;
-   * absent on any other document, and on a page with none.
-   */
+
   propertiesById?: PagePropertyById[]
-  /** The page's blocks: the shown blocks at the top, in order (FR-COLLAB-036). */
+
   blocks?: PageSectionEntry[] | null
-  /** The shown block each shown block lies inside, by id (DR-0060). */
+
   parents?: Record<string, string>
-  /**
-   * The shown blocks that lie inside another, by the block they lie inside,
-   * each list in display order and each block read whole (FR-COLLAB-035).
-   */
+
   inside?: Record<string, CoreBlock[]>
 }
 
@@ -446,7 +380,7 @@ export interface ReferenceAnnotation {
   sections?: string[]
   property?: string
   properties?: string[] | Record<string, string>
-  /** Checklist row depth; omitted for top-level rows and other references. */
+
   indent?: number
 }
 
@@ -536,67 +470,45 @@ export interface PageTemplateOptions {
   userProperties?: Record<string, unknown>
 }
 
-/** A heading's level: 1 to 6, the format's (DR-0068 (a)). */
 type SectionHeadingLevel = 1 | 2 | 3 | 4 | 5 | 6
 
-/**
- * What one text or heading block of a page holds, read from the page's text
- * so it can be shown elsewhere (FR-SECTION-077).
- */
 export type SectionContent =
   | {
       kind: 'text'
-      /**
-       * A ProseMirror document whose blocks are the section's own blocks.
-       * A string is the block's stored HTML instead: the page's text has
-       * never been opened in an editor, so only `page_blocks` holds it.
-       */
+
       doc: JSONContent | string
     }
   | { kind: 'heading'; level: SectionHeadingLevel; text: string }
 
-/**
- * Live, read-only copies of the pages that views show (DR-0037).
- */
 export interface ViewSourceState {
   status: 'loading' | 'ready' | 'error'
-  /** What to say in place of the content; empty unless `status` is error. */
+
   error: string
-  /** The page's blocks in page order, read from the source page's CRDT blocks. */
+
   blocks: PageSectionEntry[]
-  /**
-   * Counts the changes to the page's status and blocks. A change to the text
-   * alone leaves this state as it is and is told to text readers only
-   * (`viewSourceSectionContent`, FR-SECTION-079); so is a change to what
-   * lies inside a block alone, a checklist's entries, told to the readers of
-   * that block's entries (`viewSourceBlocksInside`).
-   */
+
   revision: number
 }
 
 export interface ViewSourceEditorState {
   anchor: string
-  /** The view block being edited. */
+
   sectionId: string
-  /** The chosen source page. */
+
   docId: DocumentId | null
-  /** The chosen block id on that page. */
+
   block: string | null
-  /** Saving. */
+
   loading: boolean
   error: string
 }
 
-/**
- * What a view shows (DR-0037): its block while its page is read, or why
- * there is nothing to show (FR-SECTION-081).
- */
 export type ViewTarget =
   | { status: 'loading' }
   | { status: 'error'; message: string }
   | {
       status: 'ready'
       block: PageSectionEntry
-      /** A text or heading block's current content, read from its page. */
+
       content: SectionContent | null
     }

@@ -1,6 +1,3 @@
-//! The manifest: reading it from a plugin file, its own checks, settings
-//! against it, and packing (FR-PLUGIN-013, FR-PLUGIN-015).
-
 use std::collections::BTreeSet;
 
 use planrs_plugins::manifest::{Manifest, ManifestError, SettingKind};
@@ -25,8 +22,6 @@ fn keys_with_problems(manifest: &Manifest, values: &Value, secrets: &[&str]) -> 
         .map(|problem| problem.key)
         .collect()
 }
-
-// FR-PLUGIN-013
 #[test]
 fn the_manifest_is_read_from_the_files_section_with_the_docs_of_its_wit() {
     let manifest = read_manifest(FIXTURE).unwrap();
@@ -54,16 +49,12 @@ fn the_manifest_is_read_from_the_files_section_with_the_docs_of_its_wit() {
     assert_eq!(manifest.sandbox.network.len(), 2);
 
     let echo = &manifest.docs.functions["echo"];
-    // From the WIT's doc comments, which compiling drops.
     assert_eq!(echo.about, "Gives back what it was given.");
     assert_eq!(echo.fields["yes"], "A boolean.");
     assert_eq!(echo.fields["nested"], "The nested record.");
     assert_eq!(echo.fields["nested.label"], "A label.");
-    // Written in the manifest by its author.
     assert_eq!(echo.params["value"], "The value to give back.");
 }
-
-// FR-PLUGIN-013
 #[test]
 fn a_file_without_a_readable_manifest_is_refused() {
     let bare = component(
@@ -78,8 +69,6 @@ fn a_file_without_a_readable_manifest_is_refused() {
         problems[0].contains("no `planrs-plugin` section"),
         "{problems:?}"
     );
-
-    // A core module is not a component.
     let module = wat_module();
     assert!(matches!(
         read_manifest(&module),
@@ -90,13 +79,9 @@ fn a_file_without_a_readable_manifest_is_refused() {
         Err(ManifestError::NotComponent(_))
     ));
 }
-
-/// The smallest core module: the magic number and version 1.
 fn wat_module() -> Vec<u8> {
     b"\0asm\x01\0\0\0".to_vec()
 }
-
-// FR-PLUGIN-015
 #[test]
 fn a_manifest_that_contradicts_itself_is_refused_naming_each_problem() {
     let text = format!(
@@ -156,16 +141,12 @@ network = [{{ url = "https://api.example.com/path" }}, {{ from_config = "name" }
     ] {
         assert!(all.contains(expected), "missing {expected:?} in:\n{all}");
     }
-
-    // Unknown fields are refused rather than ignored.
     let unknown = format!("{MANIFEST}\n[sandbox]\nnetwork_typo = []\n");
     assert!(matches!(
         Manifest::from_toml(&unknown),
         Err(ManifestError::Unreadable(_))
     ));
 }
-
-// FR-PLUGIN-048
 #[test]
 fn manifest_network_accepts_wildcard_domain_and_subdomain_urls() {
     let text = format!(
@@ -187,8 +168,6 @@ network = [
     assert_eq!(grants[2].host, "*.internal.example");
     assert_eq!(grants[2].port, Some(8080));
 }
-
-// FR-PLUGIN-015
 #[test]
 fn every_setting_is_checked_against_its_kind_and_named_by_its_key() {
     let manifest = read_manifest(FIXTURE).unwrap();
@@ -207,7 +186,6 @@ fn every_setting_is_checked_against_its_kind_and_named_by_its_key() {
     for (values, key) in [
         (json!({ "greeting": 5 }), "greeting"),
         (json!({ "greeting": "a".repeat(41) }), "greeting"),
-        // Not matching its pattern, `[a-z ]+`.
         (json!({ "greeting": "Hello!" }), "greeting"),
         (json!({ "base": "ftp://example.com" }), "base"),
         (json!({ "base": "not a link" }), "base"),
@@ -221,7 +199,6 @@ fn every_setting_is_checked_against_its_kind_and_named_by_its_key() {
         (json!({ "tags": ["a", 3] }), "tags"),
         (json!({ "tags": ["much too long"] }), "tags"),
         (json!({ "nope": 1 }), "nope"),
-        // A secret is never a plain setting.
         (json!({ "token": "x" }), "token"),
     ] {
         assert_eq!(
@@ -230,7 +207,6 @@ fn every_setting_is_checked_against_its_kind_and_named_by_its_key() {
             "{values}"
         );
     }
-    // A secret the manifest does not declare.
     assert_eq!(
         keys_with_problems(&manifest, &json!({}), &["nope"]),
         ["nope"]
@@ -246,8 +222,6 @@ fn every_setting_is_checked_against_its_kind_and_named_by_its_key() {
         "Mode: It must be one of: fast, careful."
     );
 }
-
-// FR-PLUGIN-015
 #[test]
 fn required_settings_must_be_set_unless_they_have_a_default() {
     let manifest = Manifest::from_toml(&format!(
@@ -283,8 +257,6 @@ required = true
     );
     assert!(keys_with_problems(&manifest, &json!({ "account": "me" }), &["api_key"]).is_empty());
 }
-
-// FR-PLUGIN-015
 #[test]
 fn defaults_fill_the_settings_that_are_not_set() {
     let manifest = read_manifest(FIXTURE).unwrap();
@@ -295,8 +267,6 @@ fn defaults_fill_the_settings_that_are_not_set() {
         json!({ "greeting": "hello", "level": 5, "loud": false, "mode": "fast" })
     );
 }
-
-// FR-PLUGIN-013
 #[test]
 fn packing_stores_the_manifest_and_the_wit_docs_and_refuses_what_would_not_install() {
     let world = "package planrs-test:packed@0.1.0;
@@ -348,8 +318,6 @@ fn packing_stores_the_manifest_and_the_wit_docs_and_refuses_what_would_not_insta
     assert_eq!(thing.fields["parts"], "Its parts.");
     assert_eq!(thing.fields["parts.weight"], "How heavy it is.");
     assert_eq!(manifest.docs.functions["make"].about, "Makes a thing.");
-
-    // The packed file is still a component that decodes the same.
     let inspected = inspect(&packed).unwrap();
     assert_eq!(inspected.functions.len(), 2);
     assert_eq!(
@@ -360,8 +328,6 @@ fn packing_stores_the_manifest_and_the_wit_docs_and_refuses_what_would_not_insta
         inspected.functions[0].fields["parts.weight"],
         "How heavy it is."
     );
-
-    // Packing twice is refused; so is a component that would be refused.
     assert!(matches!(
         pack(&packed, MANIFEST, &dir),
         Err(PackError::AlreadyPacked)
@@ -376,8 +342,6 @@ fn packing_stores_the_manifest_and_the_wit_docs_and_refuses_what_would_not_insta
         Err(PackError::Manifest(ManifestError::Unreadable(_)))
     ));
 }
-
-// FR-PLUGIN-081, FR-PLUGIN-085
 #[test]
 fn manifest_validates_bundled_icons_and_capabilities() {
     use base64::Engine as _;
@@ -386,14 +350,10 @@ fn manifest_validates_bundled_icons_and_capabilities() {
     let svg = base64::engine::general_purpose::STANDARD
         .encode(b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6'/></svg>");
     validate_icon_data_uri(&format!("data:image/svg+xml;base64,{svg}")).unwrap();
-
-    // External URLs and active SVG scripts are refused (FR-PLUGIN-081).
     assert!(validate_icon_data_uri("https://cdn.example.com/icon.png").is_err());
     let evil_svg =
         base64::engine::general_purpose::STANDARD.encode(b"<svg><script>alert(1)</script></svg>");
     assert!(validate_icon_data_uri(&format!("data:image/svg+xml;base64,{evil_svg}")).is_err());
-
-    // Future capabilities like grammar/image-generation/assistant are accepted (FR-PLUGIN-085).
     validate_capability("automations").unwrap();
     validate_capability("grammar").unwrap();
     validate_capability("image-generation").unwrap();
@@ -411,8 +371,6 @@ fn manifest_validates_bundled_icons_and_capabilities() {
     );
     assert!(parsed.plugin.icon.is_some());
 }
-
-// FR-PLUGIN-090, FR-PLUGIN-091
 #[test]
 fn background_manifest_and_wit_transparency_are_enforced_and_docs_preserved() {
     let world = "package planrs-test:monitor@0.1.0;
@@ -461,8 +419,6 @@ fn background_manifest_and_wit_transparency_are_enforced_and_docs_preserved() {
     );
     assert!(caps.contains(&"background".to_owned()), "{caps:?}");
     assert!(caps.contains(&"triggers".to_owned()), "{caps:?}");
-
-    // Manifest omitting [sandbox.background] is refused when WIT exports background.
     let no_bg_manifest = r#"
 [plugin]
 id = "planrs-test.no-bg"
@@ -476,8 +432,6 @@ host = "planrs:plugin@0.1.0"
         errs.iter().any(|e| e.contains("[sandbox.background]")),
         "{errs:?}"
     );
-
-    // Manifest declaring [sandbox.background] without exporting background is refused.
     let no_bg_world = "package planrs-test:plain@0.1.0;
         interface queries { ping: func() -> bool; }
         world plugin {
@@ -492,8 +446,6 @@ host = "planrs:plugin@0.1.0"
             .any(|e| e.contains("exports no `background` interface")),
         "{errs:?}"
     );
-
-    // More than one background function is refused (only one background activity allowed).
     let two_bg_world = "package planrs-test:twobg@0.1.0;
         interface background {
             run: func() -> result<_, string>;
@@ -510,8 +462,6 @@ host = "planrs:plugin@0.1.0"
             .any(|e| e.contains("at most one background activity is allowed")),
         "{errs:?}"
     );
-
-    // Blank summary or excessive rate limits are refused.
     let bad_bg = r#"
 [plugin]
 id = "planrs-test.bad-bg"

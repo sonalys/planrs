@@ -6,10 +6,7 @@ import {
   showDragPreview,
 } from './dragPreview'
 
-function sized(
-  element: HTMLElement,
-  rect: Partial<DOMRect> = {},
-): HTMLElement {
+function sized(element: HTMLElement, rect: Partial<DOMRect> = {}): HTMLElement {
   element.getBoundingClientRect = () =>
     ({
       left: 100,
@@ -43,8 +40,6 @@ describe('drag preview', () => {
     hideDragPreview()
     document.body.replaceChildren()
   })
-
-  // FR-DRAG-012
   it('clones the dragged surface under the pointer', () => {
     const source = sized(document.createElement('section'))
     source.textContent = 'Drag me'
@@ -92,8 +87,6 @@ describe('drag preview', () => {
     expect(surface()?.classList.contains('data-table')).toBe(true)
     expect(surface()?.querySelector('tr')).not.toBeNull()
   })
-
-  // FR-DRAG-014
   it('keeps a grab point that starts outside the surface attached', () => {
     const source = sized(document.createElement('section'))
     document.body.append(source)
@@ -103,8 +96,6 @@ describe('drag preview', () => {
     expect(frame()?.style.left).toBe('20px')
     expect(frame()?.style.top).toBe('10px')
   })
-
-  // FR-DRAG-015
   it('clips a tall surface around the grab point', () => {
     const source = sized(document.createElement('section'), { height: 4000 })
     document.body.append(source)
@@ -113,10 +104,7 @@ describe('drag preview', () => {
 
     const limit = window.innerHeight * 0.6
     const anchorY = limit - 40
-    expect(Number.parseFloat(frame()?.style.height ?? '')).toBeCloseTo(
-      limit,
-      3,
-    )
+    expect(Number.parseFloat(frame()?.style.height ?? '')).toBeCloseTo(limit, 3)
     expect(Number.parseFloat(frame()?.style.top ?? '')).toBeCloseTo(
       2050 - anchorY,
       3,

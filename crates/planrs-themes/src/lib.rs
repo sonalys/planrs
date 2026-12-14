@@ -1,8 +1,3 @@
-//! Declarative `planrs:theme@1` packages, strict CSS token/SVG validation,
-//! WCAG 2.1 contrast auditing, format-v1 signed theme store indexes, and
-//! upgrade compatibility diffing (DR-0105, `FR-THEME-003`, `FR-THEME-004`,
-//! `FR-THEME-011`, `FR-THEME-013`, `FR-THEME-015`, `NFR-THEME-001`).
-
 pub mod compat;
 pub mod contrast;
 pub mod default_theme;
@@ -36,8 +31,6 @@ pub use tokens::{
     MAX_ICON_BYTES, MAX_WALLPAPER_BYTES, TokenKind, TokenSpec, find_token_spec,
     validate_icon_data_uri, validate_token_value, validate_wallpaper_data_uri,
 };
-
-/// Lower-case hex SHA-256 digest of `bytes`.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);

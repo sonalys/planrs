@@ -1,6 +1,3 @@
-//! Document storage, page property projection, write-back cache, compaction,
-//! and connection/timeout tests.
-
 use std::{
     collections::HashMap,
     time::{Duration, Instant},
@@ -25,11 +22,6 @@ use super::harness::{
     DATABASE_URL_VARIABLE, backend_pid, content_edit_of, edit_as, edit_of, first_update,
     newest_event, test_pool_config, with_configured_database, with_database,
 };
-
-// FR-COLLAB-024: who writes under a CRDT client is stored with the update
-// that first wrote under it, so a server that starts later still refuses
-// another member's update under it, and the server's own edits are nobody
-// else's.
 #[tokio::test]
 async fn a_crdt_client_stays_its_members_across_a_restart() {
     with_database(|database| async move {
@@ -54,7 +46,6 @@ async fn a_crdt_client_stays_its_members_across_a_restart() {
             restarted.append_update(id, bob, &foreign).await,
             Err(RepositoryError::ForeignClient)
         ));
-        // Under a client of his own, and Ann under hers, both are stored.
         restarted
             .append_update(id, bob, &edit_as(42, &state, "two", "bob"))
             .await
@@ -82,9 +73,6 @@ async fn a_crdt_client_stays_its_members_across_a_restart() {
     })
     .await;
 }
-
-/// What a device's `edit` of a copy of `state`, declared the page `page`,
-/// sends, and the copy's state after it.
 fn page_edit(
     state: &[u8],
     page: DocumentId,
@@ -96,8 +84,6 @@ fn page_edit(
     edit(&mut device);
     (device.encode_state_since(&before), device.encode_state())
 }
-
-/// The listing properties of a document, as stored.
 async fn listed(repository: &PostgresRepository, id: DocumentId) -> Value {
     repository
         .get_document_summary(id)
@@ -106,13 +92,6 @@ async fn listed(repository: &PostgresRepository, id: DocumentId) -> Value {
         .unwrap()
         .properties
 }
-
-// FR-PROP-094, FR-PROP-092, FR-PROP-101 (DR-0068 6a-3b): with pages read
-// by id, the server declares a page's document when it loads it, so the
-// listing is the projection: a rename moves the listing key, a removal
-// drops it, and of two properties carrying one name the oldest is listed.
-// A table row, a page with a `source`, keeps its properties by name; a
-// server that does not read pages by id reads the stored keys.
 #[tokio::test]
 async fn a_page_read_by_id_lists_the_projection_of_its_properties() {
     with_database(|database| async move {
@@ -161,9 +140,6 @@ async fn a_page_read_by_id_lists_the_projection_of_its_properties() {
             listed(&repository, page).await,
             json!({ "content_type": "page", "title": "Plan" })
         );
-
-        // Two devices at once: one creates `Due`, the other renames an
-        // older property to `Due`. The older one is listed.
         let (newer, _) = page_edit(&state, page, |device| {
             device
                 .create_property(&page.to_string(), "Due", &json!("newer"), 30)
@@ -184,8 +160,6 @@ async fn a_page_read_by_id_lists_the_projection_of_its_properties() {
             .await
             .unwrap();
         assert_eq!(listed(&repository, page).await["Due"], json!("older"));
-
-        // Loaded again from the tables, the page is declared from its row.
         let restarted = database.restarted().await.with_pages_by_id(true);
         let loaded = restarted.load_document(page).await.unwrap().unwrap();
         assert_eq!(
@@ -207,8 +181,6 @@ async fn a_page_read_by_id_lists_the_projection_of_its_properties() {
                 .contains_key("Due"),
             "a server not reading pages by id reads the stored keys"
         );
-
-        // A table row keeps its properties by name.
         let row = DocumentId::new();
         repository
             .create_document_with_id(row, &json!({ "content_type": "page" }))
@@ -223,12 +195,6 @@ async fn a_page_read_by_id_lists_the_projection_of_its_properties() {
     })
     .await;
 }
-
-// FR-PROP-094, FR-PROP-101 (DR-0068 6a-3b): with pages read by id, a
-// server that loads several documents at once after a restart declares
-// each page from its row: a page reads its properties through the
-// projection, a table row (a page with a `source`) by name, and a document
-// of another content type by stored key.
 #[tokio::test]
 async fn documents_loaded_at_once_after_a_restart_are_declared_from_their_rows() {
     with_database(|database| async move {
@@ -284,11 +250,6 @@ async fn documents_loaded_at_once_after_a_restart_are_declared_from_their_rows()
     })
     .await;
 }
-
-// FR-PROP-094, FR-PROP-101 (DR-0068 6a-3b): a REST change of a cached
-// document's content type makes its next use declare it from its row as it
-// is now: a page then reads its properties by id, and a page that becomes
-// another content type by stored key again.
 #[tokio::test]
 async fn a_content_type_changed_while_cached_declares_the_document_again() {
     with_database(|database| async move {
@@ -332,15 +293,9 @@ async fn a_content_type_changed_while_cached_declares_the_document_again() {
     })
     .await;
 }
-
-// NFR-RELIABILITY-001, DR-0050: an acknowledged update is in the log. A
-// server that stops without writing anything back, as in a crash, loses
-// none of it.
 #[tokio::test]
 async fn an_acknowledged_update_survives_a_restart_without_a_write_back() {
     with_database(|database| async move {
-        // Properties by name, so a plain copy writes them: a page reads its
-        // own by id (DR-0068 (l)).
         let author = UserId::new();
         let id = database
             .seed(author, json!({ "content_type": "note" }))
@@ -376,7 +331,6 @@ async fn an_acknowledged_update_survives_a_restart_without_a_write_back() {
         let properties = loaded.document().get_properties().unwrap();
         assert_eq!(properties.get("title"), Some(&json!("Seed")));
         assert_eq!(properties.get("status"), Some(&json!("three")));
-        // The restarted server writes the snapshot back at its first flush.
         assert_eq!(
             restarted.flush_documents().await,
             Flushed {
@@ -388,15 +342,9 @@ async fn an_acknowledged_update_survives_a_restart_without_a_write_back() {
     })
     .await;
 }
-
-// NFR-RELIABILITY-005, DR-0050: a write-back waits for an update that holds
-// the row's KEY SHARE lock, as every log insert does, and stores it in the
-// snapshot although the cached copy never saw it.
 #[tokio::test]
 async fn a_write_back_stores_an_update_committed_while_it_waited() {
     with_database(|database| async move {
-        // Properties by name, so a plain copy writes them: a page reads its
-        // own by id (DR-0068 (l)).
         let author = UserId::new();
         let id = database
             .seed(author, json!({ "content_type": "note" }))
@@ -406,9 +354,6 @@ async fn a_write_back_stores_an_update_committed_while_it_waited() {
             "the seed is only in the log"
         );
         let late = edit_of(&database.state(id).await, "status", json!("late"));
-
-        // Another writer of the log: its event's foreign key holds the row's
-        // KEY SHARE lock until it commits.
         let mut writer = database.pool.begin().await.unwrap();
         let writer_pid = backend_pid(&mut writer).await;
         let late_event_id: i64 = sqlx::query_scalar(
@@ -458,17 +403,9 @@ async fn a_write_back_stores_an_update_committed_while_it_waited() {
     })
     .await;
 }
-
-// NFR-RELIABILITY-001, NFR-RELIABILITY-005, DR-0050: two servers on one
-// database, each with its own cached copy, append at the same moment. The
-// second one's statement cannot see the first's uncommitted event. Neither
-// update may be lost: not by a load, and not by a write-back that stores the
-// second server's copy, which never saw the first update.
 #[tokio::test]
 async fn two_servers_appending_at_once_lose_no_update() {
     with_database(|database| async move {
-        // Properties by name, so a plain copy writes them: a page reads its
-        // own by id (DR-0068 (l)).
         let author = UserId::new();
         let id = database
             .seed(author, json!({ "content_type": "note" }))
@@ -476,8 +413,6 @@ async fn two_servers_appending_at_once_lose_no_update() {
         let state = database.state(id).await;
         let other = database.restarted().await;
         other.load_document(id).await.unwrap().unwrap();
-
-        // The other server's append, held open before it commits.
         let mut first = database.pool.begin().await.unwrap();
         let first_event_id: i64 = sqlx::query_scalar(
             "INSERT INTO document_updates (document_id, actor_id, update_data) \
@@ -489,7 +424,6 @@ async fn two_servers_appending_at_once_lose_no_update() {
         .fetch_one(&mut *first)
         .await
         .unwrap();
-        // This server's append; no property changes, so only the log does.
         let second = database
             .repository
             .append_update(id, author, &content_edit_of(&state))
@@ -515,7 +449,6 @@ async fn two_servers_appending_at_once_lose_no_update() {
                 "{name} lost the other server's update"
             );
         }
-        // The other server's copy is behind; its next update reloads it.
         let refreshed = edit_of(&state, "status", json!("third"));
         let third = other
             .append_update(id, author, &refreshed)
@@ -530,9 +463,6 @@ async fn two_servers_appending_at_once_lose_no_update() {
     })
     .await;
 }
-
-// NFR-RELIABILITY-002: an update to a trashed document is refused, and the
-// cached copy keeps nothing of it.
 #[tokio::test]
 async fn an_update_to_a_trashed_document_is_refused() {
     with_database(|database| async move {
@@ -561,11 +491,6 @@ async fn an_update_to_a_trashed_document_is_refused() {
     })
     .await;
 }
-
-// NFR-RELIABILITY-005, DR-0050: an update that waits for a write-back reads
-// the row as the write-back committed it. Read from the statement's own
-// snapshot, the row would still look behind and the update would leave the
-// snapshot marked current without it.
 #[tokio::test]
 async fn an_update_behind_a_write_back_marks_the_snapshot_behind_again() {
     with_database(|database| async move {
@@ -579,8 +504,6 @@ async fn an_update_behind_a_write_back_marks_the_snapshot_behind_again() {
         );
         let state = database.state(id).await;
         let written_through = newest_event(&database.pool, id).await;
-
-        // A write-back, as another server does it, that has not committed.
         let mut write_back = database.pool.begin().await.unwrap();
         let write_back_pid = backend_pid(&mut write_back).await;
         sqlx::query("SELECT id FROM documents WHERE id = $1 FOR UPDATE")
@@ -598,9 +521,6 @@ async fn an_update_behind_a_write_back_marks_the_snapshot_behind_again() {
         .execute(&mut *write_back)
         .await
         .unwrap();
-
-        // The same title again: the update changes neither the listing nor
-        // the author, so only `state_current` can make it write the row.
         let update = tokio::spawn({
             let repository = database.repository.clone();
             let edit = content_edit_of(&state);
@@ -632,11 +552,6 @@ async fn an_update_behind_a_write_back_marks_the_snapshot_behind_again() {
     })
     .await;
 }
-
-// NFR-RELIABILITY-012, NFR-RELIABILITY-010: the listing projection, author,
-// and activity are stored with the update. An update that changes none of
-// them does not write the row; the flush stores the snapshot and moves the
-// modification time to the newest update.
 #[tokio::test]
 async fn an_update_stores_its_listing_data_and_a_flush_the_rest() {
     with_database(|database| async move {
@@ -668,10 +583,6 @@ async fn an_update_stores_its_listing_data_and_a_flush_the_rest() {
             .unwrap();
         assert_eq!(activity.author_id, Some(author));
         assert_eq!(activity.last_editor_id, Some(author));
-
-        // One editing session, two edits that change no listing data. The
-        // first is the session's first write under its CRDT client, which
-        // the row records (`FR-COLLAB-024`); the second writes the log only.
         let state = database
             .repository
             .load_document(id)
@@ -731,10 +642,6 @@ async fn an_update_stores_its_listing_data_and_a_flush_the_rest() {
     })
     .await;
 }
-
-// NFR-RELIABILITY-008, NFR-RELIABILITY-009: past the capacity, a document
-// with updates to store stays until a flush stores them, then the least
-// recently used one goes.
 #[tokio::test]
 async fn eviction_lets_go_of_the_least_recently_used_document_once_stored() {
     with_database(|database| async move {
@@ -775,9 +682,6 @@ async fn eviction_lets_go_of_the_least_recently_used_document_once_stored() {
     })
     .await;
 }
-
-// NFR-RELIABILITY-014, NFR-RELIABILITY-010: the server's write-back task
-// stores the snapshot of a document nobody uses any more and lets go of it.
 #[tokio::test]
 async fn the_write_back_task_lets_go_of_an_idle_document() {
     with_database(|database| async move {
@@ -803,8 +707,6 @@ async fn the_write_back_task_lets_go_of_an_idle_document() {
     })
     .await;
 }
-
-// NFR-RELIABILITY-013
 #[tokio::test]
 async fn a_purged_document_is_neither_served_nor_written_back() {
     with_database(|database| async move {
@@ -829,8 +731,6 @@ async fn a_purged_document_is_neither_served_nor_written_back() {
         );
         assert_eq!(database.repository.cached_documents(), 0);
         assert_eq!(database.flush().await, 0);
-
-        // A document made later under the same id starts empty.
         database
             .repository
             .create_document_with_id(id, &json!({ "content_type": "page" }))
@@ -840,16 +740,9 @@ async fn a_purged_document_is_neither_served_nor_written_back() {
     })
     .await;
 }
-
-// DR-0006, DR-0050: a load of a document that is not cached reads its row
-// and its tail from one snapshot. A newer snapshot stored between the two
-// reads, with the events it contains compacted away, must not leave the
-// load with the old snapshot and no tail.
 #[tokio::test]
 async fn a_load_reads_the_row_and_its_tail_from_one_snapshot() {
     with_database(|database| async move {
-        // Properties by name, so a plain copy writes them: a page reads its
-        // own by id (DR-0068 (l)).
         let actor = UserId::new();
         let id = database
             .seed(actor, json!({ "content_type": "note" }))
@@ -865,8 +758,6 @@ async fn a_load_reads_the_row_and_its_tail_from_one_snapshot() {
             .expect("stored");
         assert!(!database.document_row(id).await.1, "the tail is in the log");
         let current = database.state(id).await;
-
-        // A compaction that holds the log until the load has read the row.
         let mut compaction = database.pool.begin().await.unwrap();
         let compaction_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
             .fetch_one(&mut *compaction)
@@ -876,13 +767,11 @@ async fn a_load_reads_the_row_and_its_tail_from_one_snapshot() {
             .execute(&mut *compaction)
             .await
             .unwrap();
-        // A server that has not cached the document reads it from storage.
         let reader = tokio::spawn({
             let repository = database.restarted().await;
             async move { repository.load_document(id).await }
         });
         database.wait_until_blocked_by(compaction_pid).await;
-        // Meanwhile the snapshot catches up and the events it holds go.
         sqlx::query(
             "UPDATE documents SET snapshot = $2, snapshot_event_id = $3, state_current = true \
              WHERE id = $1",
@@ -912,17 +801,9 @@ async fn a_load_reads_the_row_and_its_tail_from_one_snapshot() {
     })
     .await;
 }
-
-// NFR-WS-005, DR-0050, FR-WS-015: summaries and documents read as a batch
-// are what reading them one at a time returns: a document whose snapshot is
-// behind its log gets its tail, an id that names no document has no entry,
-// one whose state does not decode has its own error, and what was read is
-// cached.
 #[tokio::test]
 async fn summaries_and_documents_are_read_as_a_batch() {
     with_database(|database| async move {
-        // Properties by name, so a plain copy writes them: a page reads its
-        // own by id (DR-0068 (l)).
         let author = UserId::new();
         let behind = database
             .seed(author, json!({ "content_type": "note" }))
@@ -946,8 +827,6 @@ async fn summaries_and_documents_are_read_as_a_batch() {
         assert!(database.document_row(current).await.1);
         let missing = DocumentId::new();
         let ids = [behind, current, blank, missing, behind];
-
-        // A server that has cached none of them.
         let repository = database.restarted().await;
         let mut summaries = repository.get_document_summaries(&ids).await.unwrap();
         summaries.sort_by_key(|summary| summary.id);
@@ -1000,8 +879,6 @@ async fn summaries_and_documents_are_read_as_a_batch() {
             database.document_row(blank).await.0
         );
         assert_eq!(repository.cached_documents(), 3);
-
-        // The same as another server reading them one at a time.
         let alone = database.restarted().await;
         for id in found {
             let one = alone.load_document(id).await.unwrap().unwrap();
@@ -1012,10 +889,6 @@ async fn summaries_and_documents_are_read_as_a_batch() {
                 "{id}"
             );
         }
-
-        // FR-WS-015: a document whose stored state does not decode fails
-        // alone, with the error loading it alone gives, and is not cached;
-        // the rest of the batch is read.
         sqlx::query("UPDATE documents SET snapshot = $2, state_current = true WHERE id = $1")
             .bind(blank.as_uuid())
             .bind(vec![0xff_u8, 0xff, 0xff, 0xff, 0xff])
@@ -1049,9 +922,6 @@ async fn summaries_and_documents_are_read_as_a_batch() {
     })
     .await;
 }
-
-// DR-0006, DR-0016: compaction deletes the oldest events; who created a
-// document, and whom its clones are attributed to, must not move with it.
 #[tokio::test]
 async fn compaction_does_not_change_the_author() {
     with_database(|database| async move {
@@ -1070,9 +940,6 @@ async fn compaction_does_not_change_the_author() {
             .unwrap()
             .unwrap()
             .created_at;
-
-        // The second member writes under a CRDT client of their own.
-        // A page reads its properties by id (DR-0068 (l)).
         let mut client = CrdtDocument::restore(&database.state(id).await, &[]).unwrap();
         client.declare_page(&id.to_string()).unwrap();
         client.enable_update_recording();
@@ -1088,7 +955,6 @@ async fn compaction_does_not_change_the_author() {
                 .unwrap()
                 .unwrap();
         }
-        // Compaction only touches events the stored snapshot contains.
         assert_eq!(database.flush().await, 1);
 
         let removed = database
@@ -1129,8 +995,6 @@ async fn compaction_does_not_change_the_author() {
                 .collect::<Vec<_>>(),
             vec![id]
         );
-
-        // Clones made after compaction still belong to the first user.
         let clone = database
             .repository
             .clone_document(id, &json!({}))
@@ -1200,8 +1064,6 @@ async fn activity_of_a_missing_or_unwritten_document() {
     })
     .await;
 }
-
-/// The test database URL with another database name.
 fn url_for_database(url: &str, database: &str) -> String {
     let (base, query) = match url.split_once('?') {
         Some((base, query)) => (base, format!("?{query}")),
@@ -1210,9 +1072,6 @@ fn url_for_database(url: &str, database: &str) -> String {
     let (server, _) = base.rsplit_once('/').expect("a database name in the URL");
     format!("{server}/{database}{query}")
 }
-
-// Startup retries are for a server that is not accepting connections yet.
-// A server that answers and refuses is not going to change its mind.
 #[tokio::test]
 async fn connect_fails_at_once_when_the_server_refuses_the_request() {
     let Ok(url) = std::env::var(DATABASE_URL_VARIABLE) else {
@@ -1243,8 +1102,6 @@ async fn connect_fails_at_once_when_the_server_refuses_the_request() {
     assert!(PostgresRepository::connect("not a url").await.is_err());
     assert!(started.elapsed() < Duration::from_secs(5));
 }
-
-/// SQLSTATE of the database error behind a storage failure.
 fn sqlstate(error: &RepositoryError) -> Option<String> {
     let RepositoryError::Storage { source, .. } = error else {
         return None;
@@ -1255,8 +1112,6 @@ fn sqlstate(error: &RepositoryError) -> Option<String> {
         .and_then(sqlx::error::DatabaseError::code)
         .map(|code| code.to_string())
 }
-
-// A statement must not wait for a lock longer than the pool's lock timeout.
 #[tokio::test]
 async fn a_lock_wait_ends_at_the_lock_timeout() {
     let config = PoolConfig {
@@ -1282,12 +1137,9 @@ async fn a_lock_wait_ends_at_the_lock_timeout() {
             .append_update(id, actor, &edit_of(&state, "status", json!("blocked")))
             .await
             .unwrap_err();
-        // 55P03: lock_not_available.
         assert_eq!(sqlstate(&error).as_deref(), Some("55P03"), "{error:?}");
         assert!(started.elapsed() < Duration::from_secs(5));
         holder.rollback().await.unwrap();
-
-        // The failed append stored nothing and the document is still usable.
         database
             .repository
             .append_update(id, actor, &edit_of(&state, "status", json!("free")))
@@ -1301,11 +1153,6 @@ async fn a_lock_wait_ends_at_the_lock_timeout() {
     })
     .await;
 }
-
-// NFR-RELIABILITY-006, NFR-RELIABILITY-009, DR-0050: a load stores nothing,
-// so it returns while the row is locked. A write-back that cannot take the
-// row lock in time stores nothing, keeps the document, and the next flush
-// stores it.
 #[tokio::test]
 async fn a_timed_out_write_back_keeps_the_document_for_the_next_flush() {
     let config = PoolConfig {
@@ -1356,8 +1203,6 @@ async fn a_timed_out_write_back_keeps_the_document_for_the_next_flush() {
             "the timed-out write-back stored something"
         );
         assert_eq!(database.repository.cached_documents(), 1);
-
-        // With the row free, the next flush stores the snapshot.
         assert_eq!(database.flush().await, 1);
         assert_eq!(
             database.document_row(id).await,
@@ -1366,9 +1211,6 @@ async fn a_timed_out_write_back_keeps_the_document_for_the_next_flush() {
     })
     .await;
 }
-
-// Requests run under the pool's statement timeout; the hourly maintenance
-// statements run under a longer one of their own.
 #[tokio::test]
 async fn maintenance_outlasts_the_request_statement_timeout() {
     let config = PoolConfig {
@@ -1400,17 +1242,12 @@ async fn maintenance_outlasts_the_request_statement_timeout() {
             .execute(&mut *holder)
             .await
             .unwrap();
-
-        // A request statement that waits past the timeout is cancelled.
         let error = database
             .repository
             .delete_document(live, actor)
             .await
             .unwrap_err();
-        // 57014: query_canceled.
         assert_eq!(sqlstate(&error).as_deref(), Some("57014"), "{error:?}");
-
-        // The purge waits for the same lock well past that timeout.
         let purge = tokio::spawn({
             let repository = database.repository.clone();
             async move {
@@ -1426,8 +1263,6 @@ async fn maintenance_outlasts_the_request_statement_timeout() {
         assert_eq!(purge.await.unwrap().unwrap(), 1);
         assert!(!database.exists(trashed).await);
         assert!(database.exists(live).await);
-
-        // Compaction takes the same longer timeout and still works.
         assert_eq!(database.flush().await, 1);
         assert_eq!(
             database
@@ -1440,10 +1275,6 @@ async fn maintenance_outlasts_the_request_statement_timeout() {
     })
     .await;
 }
-
-// FR-PROP-095, FR-PROP-101 (DR-0068 6a-3c): the reset migration leaves a
-// page's listing only its system keys, and keeps a table row's (a page
-// with a `source`) and any other document's properties by name.
 #[tokio::test]
 async fn the_reset_leaves_a_pages_listing_only_its_system_keys() {
     with_database(|database| async move {

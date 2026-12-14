@@ -1,12 +1,9 @@
-/** An update larger than this is sent in chunks. */
 export const CHUNK_SIZE = 256 * 1024
 const CHUNK_HEADER_SIZE = 40
-/** The largest update the server takes (FR-COLLAB-018). */
+
 export const MAX_UPDATE_SIZE = 256 * 1024 * 1024
 
-const MAGIC = new Uint8Array([
-  0x59, 0x52, 0x53, 0x43, 0x48, 0x4e, 0x4b, 0x31,
-])
+const MAGIC = new Uint8Array([0x59, 0x52, 0x53, 0x43, 0x48, 0x4e, 0x4b, 0x31])
 
 function isChunkFrame(frame: Uint8Array): boolean {
   if (frame.length < MAGIC.length) return false
@@ -28,10 +25,6 @@ interface PendingTransfer {
   written: number
 }
 
-/**
- * Reassembles the server's YRSCHNK1 frames. Frames that are not chunks are
- * returned as-is, matching the server's UpdateAssembler.
- */
 export class ChunkAssembler {
   private pending: PendingTransfer | null = null
 
@@ -47,7 +40,9 @@ export class ChunkAssembler {
   private pushInner(frame: Uint8Array): Uint8Array | null {
     if (!isChunkFrame(frame)) {
       if (this.pending) {
-        throw new Error('Received an unchunked update during a chunked transfer')
+        throw new Error(
+          'Received an unchunked update during a chunked transfer',
+        )
       }
       return frame
     }
@@ -122,10 +117,6 @@ export class ChunkAssembler {
   }
 }
 
-/**
- * Splits an update into YRSCHNK1 frames. The server's maximum WebSocket
- * message is CHUNK_SIZE + CHUNK_HEADER_SIZE, so every frame fits exactly.
- */
 export function chunkFrames(update: Uint8Array): Uint8Array[] {
   if (update.length <= CHUNK_SIZE) return [update]
 

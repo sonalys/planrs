@@ -1,22 +1,19 @@
 <script lang="ts">
-  import NoticeStack from '@/lib/components/app/NoticeStack.svelte'
+  import NoticeStack from "@/lib/components/app/NoticeStack.svelte";
 
   interface Props {
-    initialBootError?: string
-    initialUpdateAvailable?: boolean
-    onUpdate?: () => void
+    initialBootError?: string;
+    initialUpdateAvailable?: boolean;
+    onUpdate?: () => void;
   }
 
   let {
-    initialBootError = '',
+    initialBootError = "",
     initialUpdateAvailable = false,
     onUpdate,
-  }: Props = $props()
-
-  // svelte-ignore state_referenced_locally
-  let bootError = $state(initialBootError)
-  // svelte-ignore state_referenced_locally
-  let updateAvailable = $state(initialUpdateAvailable)
+  }: Props = $props();
+  let bootError = $state(initialBootError);
+  let updateAvailable = $state(initialUpdateAvailable);
 </script>
 
 <input aria-label="Page title" />
@@ -27,4 +24,4 @@
   onDismissUpdate={() => (updateAvailable = false)}
 />
 <p data-testid="boot-error">{bootError}</p>
-<p data-testid="update-available">{updateAvailable ? 'yes' : 'no'}</p>
+<p data-testid="update-available">{updateAvailable ? "yes" : "no"}</p>

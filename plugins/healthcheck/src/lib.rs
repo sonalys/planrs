@@ -1,10 +1,10 @@
-//! Example planrs plugin (DR-0093, FR-PLUGIN-098): HTTP Healthcheck Monitor.
-//!
-//! Runs a single persistent background activity that periodically probes
-//! configured HTTP/HTTPS endpoints, persists their latest statuses in plugin
-//! storage, and emits typed `health_changed`, `became_unhealthy`, and
-//! `became_healthy` triggers whenever an endpoint transitions between healthy
-//! and unhealthy.
+
+
+
+
+
+
+
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -309,7 +309,6 @@ impl BackgroundGuest for Healthcheck {
                 return Ok(());
             }
             let targets = active_targets();
-            // Drop endpoints that are no longer subscribed so `latest()` stays clean.
             state.retain(|url, _| targets.iter().any(|target| target == url));
             active_set.retain(|url| targets.iter().any(|target| target == url));
 

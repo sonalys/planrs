@@ -1,13 +1,3 @@
-//! The blob store on the local filesystem (DR-0042): one file per distinct
-//! content, named by its SHA-256, in one directory.
-//!
-//! A body is written to `<uuid>.part` while it is hashed, and linked as
-//! `<sha256>` only after all of it is written and synced, so a key never
-//! names a partial file (`FR-BLOB-008`). When `<sha256>` exists already, it
-//! is kept as it is, its modification time refreshed, and the new copy is
-//! dropped (`FR-BLOB-009`).
-//! Bytes are streamed in and out in bounded chunks (`NFR-BLOB-001`).
-
 use crate::ports::blob_store::{
     BlobKey, BlobStore, BlobStoreError, BlobStoreResult, BlobStream, PutBlob, StoredBlob,
 };
@@ -26,18 +16,11 @@ use tokio::{
 };
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
-
-/// How much of a blob a download reads from disk at a time.
 const READ_CHUNK_BYTES: usize = 64 * 1024;
-/// The suffix of a body that is still being written.
 const PARTIAL_SUFFIX: &str = ".part";
 
 pub struct FilesystemBlobStore {
     root: PathBuf,
-    /// Keeps the sweep from deleting a file that an upload is just
-    /// deduplicating onto. Uploads commit under the read side, so they never
-    /// wait for one another; the sweep deletes each file under the write
-    /// side, after checking again that it is old.
     commits: RwLock<()>,
 }
 
@@ -46,8 +29,6 @@ fn storage(context: &'static str) -> impl FnOnce(io::Error) -> BlobStoreError {
 }
 
 impl FilesystemBlobStore {
-    /// A store in `root`. Nothing is touched until it is used or
-    /// [`prepare`](Self::prepare)d.
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
@@ -58,16 +39,10 @@ impl FilesystemBlobStore {
     pub fn root(&self) -> &Path {
         &self.root
     }
-
-    /// Creates the directory and proves that files can be written in it, so
-    /// a server that could not keep uploads does not start (`FR-BLOB-040`).
     pub async fn prepare(&self) -> io::Result<()> {
         fs::create_dir_all(&self.root).await?;
-        // Not a name the store writes, so a sweep never considers it.
         let probe = self.root.join(format!(".write-probe-{}", Uuid::now_v7()));
         fs::write(&probe, b"probe").await?;
-        // Stored bytes are linked into place (`FR-BLOB-008`), so a
-        // filesystem without hard links would fail every upload.
         let link = self.root.join(format!(".link-probe-{}", Uuid::now_v7()));
         let linked = fs::hard_link(&probe, &link).await;
         let _ = fs::remove_file(&link).await;
@@ -78,15 +53,8 @@ impl FilesystemBlobStore {
     fn blob_path(&self, key: &BlobKey) -> PathBuf {
         self.root.join(key.as_str())
     }
-
-    /// Makes `partial`, all of whose bytes are written, the file of `key`,
-    /// unless that file exists; then the existing one is marked as just
-    /// stored. `partial` is left for the caller to remove either way. Returns
-    /// whether the bytes were already stored.
     async fn commit(&self, file: File, partial: &Path, key: &BlobKey) -> BlobStoreResult<bool> {
         let target = self.blob_path(key);
-        // Held until the file is in place or refreshed: the sweep deletes
-        // under the write side, so it cannot remove `target` in between.
         let _commit = self.commits.read().await;
         if path_exists(&target).await? {
             return self.refresh(&target).await;
@@ -95,9 +63,6 @@ impl FilesystemBlobStore {
             .await
             .map_err(storage("Failed to sync a blob file"))?;
         drop(file);
-        // A link, unlike a rename, never replaces an existing file: when two
-        // uploads of the same bytes get here at once, the second finds the
-        // first one's file and keeps it (`FR-BLOB-009`).
         match fs::hard_link(partial, &target).await {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -105,14 +70,11 @@ impl FilesystemBlobStore {
             }
             Err(error) => return Err(storage("Failed to store a blob file")(error)),
         }
-        // The new name must survive a crash once the upload is answered.
         sync_directory(&self.root)
             .await
             .map_err(storage("Failed to sync the blob directory"))?;
         Ok(false)
     }
-
-    /// Marks stored bytes as just stored, for an upload that matched them.
     async fn refresh(&self, target: &Path) -> BlobStoreResult<bool> {
         touch(target)
             .await
@@ -126,15 +88,9 @@ async fn path_exists(path: &Path) -> BlobStoreResult<bool> {
         .await
         .map_err(storage("Failed to look up a blob file"))
 }
-
-/// Flushes a directory's entries, so a file linked into it stays after a
-/// crash.
 async fn sync_directory(path: &Path) -> io::Result<()> {
     File::open(path).await?.sync_all().await
 }
-
-/// Sets a file's modification time to now without changing its bytes, so
-/// the sweep counts it as just stored.
 async fn touch(path: &Path) -> io::Result<()> {
     let path = path.to_path_buf();
     tokio::task::spawn_blocking(move || {
@@ -146,8 +102,6 @@ async fn touch(path: &Path) -> io::Result<()> {
     .await
     .map_err(io::Error::other)?
 }
-
-/// Writes `body` to `file`, counting and hashing it.
 async fn write_body(
     file: &mut File,
     body: &mut BlobStream,
@@ -171,8 +125,6 @@ async fn write_body(
         .map_err(storage("Failed to write a blob file"))?;
     Ok((BlobKey::from_sha256(&hasher.finalize()), size))
 }
-
-/// Removes a partial file. A file left behind is swept later.
 async fn discard_partial(path: &Path) {
     if let Err(error) = fs::remove_file(path).await
         && error.kind() != io::ErrorKind::NotFound
@@ -183,20 +135,12 @@ async fn discard_partial(path: &Path) {
         );
     }
 }
-
-/// A file the store wrote, by its name.
 enum StoredFile {
-    /// Stored bytes.
     Blob(BlobKey),
-    /// A body that was still being written.
     Partial,
 }
-
-/// What a file in the store directory is, by its name; `None` for a file the
-/// store did not write.
 fn stored_file(name: &str) -> Option<StoredFile> {
     match name.strip_suffix(PARTIAL_SUFFIX) {
-        // Only the spelling the store writes.
         Some(stem) => Uuid::parse_str(stem)
             .ok()
             .filter(|uuid| uuid.hyphenated().to_string() == stem)
@@ -204,9 +148,6 @@ fn stored_file(name: &str) -> Option<StoredFile> {
         None => BlobKey::parse(name).map(StoredFile::Blob),
     }
 }
-
-/// When a file was last written, if it is a regular file. Links are not
-/// followed: only files the store wrote count.
 async fn file_modified(path: &Path) -> Option<SystemTime> {
     let metadata = fs::symlink_metadata(path).await.ok()?;
     if metadata.is_file() {
@@ -247,8 +188,6 @@ impl BlobStore for FilesystemBlobStore {
                 Err(error)
             }
         };
-        // Linked into place, matched, or failed: the partial file has served
-        // its purpose either way.
         discard_partial(&partial).await;
         committed
     }
@@ -275,7 +214,6 @@ impl BlobStore for FilesystemBlobStore {
     async fn sweep(&self, older_than: SystemTime, keep: &HashSet<BlobKey>) -> BlobStoreResult<u64> {
         let mut entries = match fs::read_dir(&self.root).await {
             Ok(entries) => entries,
-            // Nothing was ever stored.
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
             Err(error) => return Err(storage("Failed to list the blob directory")(error)),
         };
@@ -297,8 +235,6 @@ impl BlobStore for FilesystemBlobStore {
             if !is_old(file_modified(&path).await) {
                 continue;
             }
-            // Again under the write side: an upload that deduplicated onto
-            // this file since has made it young.
             let _sweep = self.commits.write().await;
             if !is_old(file_modified(&path).await) {
                 continue;
@@ -306,7 +242,6 @@ impl BlobStore for FilesystemBlobStore {
             match fs::remove_file(&path).await {
                 Ok(()) => removed += 1,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                // One file that cannot go must not keep the others.
                 Err(error) => tracing::warn!(
                     error = &error as &dyn std::error::Error,
                     "Failed to delete an unreferenced blob file"
@@ -325,8 +260,6 @@ mod tests {
     use std::time::Duration;
 
     const HOUR: Duration = Duration::from_hours(1);
-
-    /// A store in a directory of its own, removed when the test ends.
     struct TempStore {
         store: FilesystemBlobStore,
     }
@@ -365,8 +298,6 @@ mod tests {
                 .modified()
                 .unwrap()
         }
-
-        /// Writes a file directly and dates it `age` in the past.
         fn file_aged(&self, name: &str, age: Duration) {
             std::fs::create_dir_all(self.store.root()).unwrap();
             std::fs::write(self.store.root().join(name), b"bytes").unwrap();
@@ -400,11 +331,7 @@ mod tests {
         }
         bytes
     }
-
-    /// `sha256("hello world")`.
     const HELLO_WORLD: &str = "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9";
-
-    // FR-BLOB-007, FR-BLOB-008, NFR-BLOB-001
     #[tokio::test]
     async fn bytes_are_stored_under_their_sha256() {
         let temp = TempStore::new();
@@ -417,15 +344,12 @@ mod tests {
                 deduplicated: false,
             }
         );
-        // No partial file is left beside it.
         assert_eq!(temp.files(), vec![HELLO_WORLD.to_string()]);
 
         let blob = temp.store.get(&stored.key).await.unwrap().unwrap();
         assert_eq!(blob.size, 11);
         assert_eq!(read_all(blob).await, b"hello world");
     }
-
-    // FR-BLOB-007, FR-BLOB-009, FR-BLOB-030
     #[tokio::test]
     async fn equal_bytes_are_stored_once_and_marked_as_just_stored() {
         let temp = TempStore::new();
@@ -438,7 +362,6 @@ mod tests {
         assert_eq!(second.size, 11);
         assert!(second.deduplicated);
         assert_eq!(temp.files(), vec![HELLO_WORLD.to_string()]);
-        // Refreshed, so a sweep running now keeps it for the new upload.
         assert!(temp.modified(HELLO_WORLD) > aged + HOUR);
         let removed = temp
             .store
@@ -450,8 +373,6 @@ mod tests {
         let blob = temp.store.get(&first.key).await.unwrap().unwrap();
         assert_eq!(read_all(blob).await, b"hello world");
     }
-
-    // NFR-BLOB-001
     #[tokio::test]
     async fn a_large_blob_is_read_back_in_bounded_chunks() {
         let temp = TempStore::new();
@@ -474,8 +395,6 @@ mod tests {
         }
         assert_eq!(total, bytes.len());
     }
-
-    // FR-BLOB-008
     #[tokio::test]
     async fn a_body_over_the_limit_leaves_nothing() {
         let temp = TempStore::new();
@@ -489,8 +408,6 @@ mod tests {
             "{error:?}"
         );
         assert!(temp.files().is_empty(), "{:?}", temp.files());
-
-        // Exactly the limit is accepted.
         let stored = temp
             .store
             .put(body(vec![Ok(b"1234"), Ok(b"5678")]), 8)
@@ -498,8 +415,6 @@ mod tests {
             .unwrap();
         assert_eq!(stored.size, 8);
     }
-
-    // FR-BLOB-008
     #[tokio::test]
     async fn a_failing_body_leaves_nothing() {
         let temp = TempStore::new();
@@ -530,23 +445,17 @@ mod tests {
         assert!(BlobKey::parse(&HELLO_WORLD.replace('b', "g")).is_none());
         assert!(BlobKey::parse(&Uuid::now_v7().to_string()).is_none());
     }
-
-    // FR-BLOB-040
     #[tokio::test]
     async fn prepare_creates_a_writable_directory_and_leaves_it_empty() {
         let temp = TempStore::new();
         temp.store.prepare().await.unwrap();
         assert!(temp.store.root().is_dir());
         assert!(temp.files().is_empty());
-
-        // A path that is a file cannot be a blob directory.
         let file = TempStore::new();
         std::fs::write(file.store.root(), b"not a directory").unwrap();
         assert!(file.store.prepare().await.is_err());
         std::fs::remove_file(file.store.root()).unwrap();
     }
-
-    // FR-BLOB-030
     #[tokio::test]
     async fn sweep_removes_old_orphans_and_partials_and_keeps_the_rest() {
         let temp = TempStore::new();
@@ -561,7 +470,6 @@ mod tests {
         temp.file_aged(orphan_young.as_str(), Duration::ZERO);
         temp.file_aged(&partial_old, 2 * HOUR);
         temp.file_aged(&partial_young, Duration::ZERO);
-        // Files the store did not write are never touched.
         let uppercase = orphan_old.as_str().to_uppercase();
         let foreign_part = format!("{}.part", orphan_old.as_str());
         for name in ["README", uppercase.as_str(), foreign_part.as_str()] {

@@ -19,7 +19,6 @@ const names = (list: Element) =>
   [...list.children].map((child) => child.textContent)
 
 describe('reconcileChildren', () => {
-  // FR-CHECK-016
   it('inserts new nodes without detaching the ones that stay', () => {
     const a = item('a')
     const draft = item('draft')

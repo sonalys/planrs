@@ -7,19 +7,10 @@ import {
   referenceValueKey,
 } from '@/lib/models/page/references'
 
-/*
- * Requirements: FR-ACCESS-013. The label a reference resolves to is stored in
- * the page by the editor, so a label that holds a nested reference whose
- * target is not available offline must never be produced: the placeholder
- * would be saved, synced, and copied with it. A nested target the device
- * denies still shows as redacted inside the label.
- */
-
-/** Each subscription's handlers, by document. */
 const handlersOf = new Map<string, SocketHandlers>()
-/** Targets the device's access model lets the member read. */
+
 const readable = new Set<string>()
-/** Targets the device knows nothing of while offline. */
+
 const offline = new Set<string>()
 
 vi.mock('@/lib/api/socket', async (importOriginal) => {
@@ -49,7 +40,6 @@ vi.mock('@/lib/app/core/access.svelte', async (importOriginal) => ({
 const { referencesState, updateRichTextReferences, removeRichTextReferences } =
   await import('./references.svelte')
 
-/** Answer the outer target's title with a value holding a nested reference. */
 function answerTitle(outer: DocumentId, inner: DocumentId): void {
   handlersOf.get(outer)?.onSectionEvent?.({
     type: 'section_event',
@@ -68,39 +58,38 @@ describe('nested reference labels', () => {
     offline.clear()
     handlersOf.clear()
   })
-
-  // FR-ACCESS-013
   it('never resolves a label holding a nested target not available offline', () => {
     const outer = newDocumentId()
     const inner = newDocumentId()
     readable.add(outer)
     offline.add(inner)
-    updateRichTextReferences('text', [{ id: outer, section: 'title', property: null }])
+    updateRichTextReferences('text', [
+      { id: outer, section: 'title', property: null },
+    ])
     answerTitle(outer, inner)
 
-    const label = referencesState.referenceValues[referenceValueKey(outer, 'title')]
+    const label =
+      referencesState.referenceValues[referenceValueKey(outer, 'title')]
     expect(label).toBeUndefined()
-    // The nested target's own value is the bare placeholder, which the editor
-    // draws but never stores; no label carries it inside other text.
-    expect(referencesState.referenceValues[referenceValueKey(inner, null)]).toBe(
-      OFFLINE_REFERENCE,
-    )
+    expect(
+      referencesState.referenceValues[referenceValueKey(inner, null)],
+    ).toBe(OFFLINE_REFERENCE)
     for (const value of Object.values(referencesState.referenceValues)) {
       if (value === OFFLINE_REFERENCE) continue
       expect(value).not.toContain(OFFLINE_REFERENCE)
     }
   })
-
-  // FR-ACCESS-013, FR-ACCESS-014
   it('redacts a nested target the device denies inside the label', () => {
     const outer = newDocumentId()
     const inner = newDocumentId()
     readable.add(outer)
-    updateRichTextReferences('text', [{ id: outer, section: 'title', property: null }])
+    updateRichTextReferences('text', [
+      { id: outer, section: 'title', property: null },
+    ])
     answerTitle(outer, inner)
 
-    expect(referencesState.referenceValues[referenceValueKey(outer, 'title')]).toBe(
-      `Plan for ${REDACTED_REFERENCE}`,
-    )
+    expect(
+      referencesState.referenceValues[referenceValueKey(outer, 'title')],
+    ).toBe(`Plan for ${REDACTED_REFERENCE}`)
   })
 })

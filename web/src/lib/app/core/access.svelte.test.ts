@@ -6,13 +6,6 @@ import { enqueueMutation, removeMutation } from '@/lib/api/workspaceQueue'
 import { folderKey, newDocumentId, subjectId } from '@/lib/models/ids'
 import type { AccessRelation, DocumentSummary } from '@/lib/models/types'
 
-/*
- * Requirements: NFR-WS-004. `accessState.accessControl` and folder checks share
- * a single `WasmAccessControl` instance when their authorization inputs match,
- * skip rebuilds when non-authorization document properties change, and free
- * superseded WASM instances once no live reference retains them.
- */
-
 interface FakeControl {
   id: number
   freed: boolean
@@ -151,7 +144,6 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
         relation: 'editor',
       },
     ]
-    // Establish a clean baseline before counting calls inside each test.
     rebuildAccessControl()
     createDocumentAccessControlMock.mockClear()
     createdControls.length = 0
@@ -160,8 +152,6 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
   afterEach(() => {
     vi.clearAllMocks()
   })
-
-  // NFR-WS-004
   it('shares one WasmAccessControl across accessState.accessControl, folder checks, and createAccessControl()', () => {
     const newFolder = folderKey('0190a000-0000-7000-8000-00000000a010')
     documentsState.documents = [
@@ -180,8 +170,6 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
     expect(createAccessControl()).toBe(accessState.accessControl)
     expect(createDocumentAccessControlMock).toHaveBeenCalledTimes(1)
   })
-
-  // NFR-WS-004
   it('skips rebuilding when only non-authorization properties like title change', () => {
     const before = accessState.accessControl
 
@@ -198,8 +186,6 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
     expect(accessState.accessControl).toBe(before)
     expect(createDocumentAccessControlMock).not.toHaveBeenCalled()
   })
-
-  // NFR-WS-004
   it('builds once and frees the superseded WasmAccessControl when authorization inputs change', () => {
     const docB = newDocumentId()
     documentsState.documents = [
@@ -211,12 +197,8 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
     const firstBuilt = createdControls[0]
     expect(firstBuilt).toBeDefined()
     expect(firstBuilt?.free).not.toHaveBeenCalled()
-
-    // Reading folder checks reuses the exact same instance.
     expect(canCreateFolderKey(folderB)).toBe(true)
     expect(createDocumentAccessControlMock).toHaveBeenCalledTimes(1)
-
-    // Changing relations replaces the model once and frees the previous one.
     accessState.accessRelations = [
       ...accessState.accessRelations,
       {
@@ -229,12 +211,9 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
     rebuildAccessControl()
     expect(createDocumentAccessControlMock).toHaveBeenCalledTimes(2)
     expect(firstBuilt?.free).toHaveBeenCalledTimes(1)
-    // Subsequent folder checks use the new live model without use-after-free.
     expect(canCreateFolderKey(folderB)).toBe(true)
     expect(createdControls[1]?.free).not.toHaveBeenCalled()
   })
-
-  // NFR-WS-004
   it('keeps accessState.accessControl alive when folder checks advance first, then shares and frees cleanly on rebuild', () => {
     const docC = newDocumentId()
     documentsState.documents = [
@@ -243,25 +222,18 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
     rebuildAccessControl()
     const firstBuilt = createdControls[0]
     expect(firstBuilt?.free).not.toHaveBeenCalled()
-
-    // Mutate folder metadata and evaluate folder check before rebuildAccessControl().
     documentsState.documents = [
       makeSummary(docC, { content_type: 'page', folder: folderB }),
     ]
     expect(canCreateFolderKey(folderB)).toBe(true)
     expect(createDocumentAccessControlMock).toHaveBeenCalledTimes(2)
-    // Old accessState.accessControl is still referenced so it must NOT be freed yet.
     expect(firstBuilt?.free).not.toHaveBeenCalled()
     expect(accessState.accessControl?.hasDocument(docC)).toBe(true)
-
-    // Now rebuildAccessControl() adopts the already-built model and frees the old one.
     rebuildAccessControl()
     expect(createDocumentAccessControlMock).toHaveBeenCalledTimes(2)
     expect(firstBuilt?.free).toHaveBeenCalledTimes(1)
     expect(accessState.accessControl).toBe(createdControls[1])
   })
-
-  // FR-BLOB-022
   it('rebuilds when a blob document changes referrers', () => {
     const blobId = newDocumentId()
     const refA = newDocumentId()
@@ -271,23 +243,17 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
     ]
     rebuildAccessControl()
     expect(createDocumentAccessControlMock).toHaveBeenCalledTimes(1)
-
-    // Same referrers keeps the shared instance.
     documentsState.documents = [
       makeSummary(blobId, { content_type: 'blob', referrers: [refA] }),
     ]
     rebuildAccessControl()
     expect(createDocumentAccessControlMock).toHaveBeenCalledTimes(1)
-
-    // Changing blob referrers invalidates the cache and rebuilds.
     documentsState.documents = [
       makeSummary(blobId, { content_type: 'blob', referrers: [refA, refB] }),
     ]
     rebuildAccessControl()
     expect(createDocumentAccessControlMock).toHaveBeenCalledTimes(2)
   })
-
-  // FR-TRASH-001
   it('denies canWriteReference for trashed documents and uses canWriteDocumentById in cachedWriteAccess', () => {
     const docId = newDocumentId()
     documentsState.documents = [
@@ -308,8 +274,6 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
     expect(cachedWriteAccess(docId)).toBe(false)
     documentsState.documentDeletedAt = {}
   })
-
-  // NFR-WS-004
   it('coalesces concurrent ensureReferenceMetadata completions into one WASM rebuild', async () => {
     const ids = Array.from({ length: 5 }, () => newDocumentId())
     authState.session = {
@@ -341,8 +305,6 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
       authState.session = null
     }
   })
-
-  // FR-SESSION-018, FR-OIDC-036
   it('refreshes the session once when an access snapshot includes a newly synced group', async () => {
     authState.session = {
       user_id: '0190a000-0000-7000-8000-00000000b001' as never,
@@ -373,20 +335,12 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
       applyAccessRelations(syncedRelations)
       expect(confirmMock).toHaveBeenCalledTimes(1)
       await Promise.resolve()
-
-      // A failed refresh clears the guard so the next snapshot retries.
       confirmMock.mockResolvedValueOnce(true)
       applyAccessRelations(syncedRelations)
       expect(confirmMock).toHaveBeenCalledTimes(2)
       await Promise.resolve()
-
-      // Applying the same unseen group set again after a completed check does
-      // not loop.
       applyAccessRelations(syncedRelations)
       expect(confirmMock).toHaveBeenCalledTimes(2)
-
-      // Once the refreshed session includes the synced groups, no further
-      // refresh is requested.
       authState.session = {
         ...authState.session,
         groups: ['admin', 'engineering'],
@@ -397,8 +351,6 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
       authState.session = null
     }
   })
-
-  // FR-SESSION-018
   it('ignores legacy omitted session groups for member and locally queued share mutations for other groups', () => {
     authState.session = {
       user_id: '0190a000-0000-7000-8000-00000000b002' as never,
@@ -435,8 +387,6 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
       authState.session = null
     }
   })
-
-  // FR-SESSION-018, FR-OIDC-036
   it('rebuilds access control, open-page write state, and page tree when refreshed session groups change', () => {
     const resolvePageTree = vi.fn(async () => {})
     const refreshCollaborationIdentity = vi.fn()
@@ -448,31 +398,31 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
 
     const previousImplementation =
       createDocumentAccessControlMock.getMockImplementation()
-    createDocumentAccessControlMock.mockImplementation((groups, _relations, metas) => {
-      nextControlId += 1
-      const id = nextControlId
-      const known = new Set(metas.map((meta) => meta.id))
-      const isAdmin = Boolean(groups?.includes('admin'))
-      const canEdit = Boolean(
-        isAdmin || groups?.includes('engineering'),
-      )
-      const control: FakeControl = {
-        id,
-        freed: false,
-        free: vi.fn(() => {
-          control.freed = true
-        }),
-        canCreateFolder: vi.fn(() => canEdit),
-        canReadDocument: vi.fn(() => true),
-        canReadDocumentById: vi.fn(() => true),
-        canWriteDocument: vi.fn(() => canEdit),
-        canWriteDocumentById: vi.fn(() => canEdit),
-        hasDocument: vi.fn((docId: string) => known.has(docId)),
-        isAdmin: vi.fn(() => isAdmin),
-      }
-      createdControls.push(control)
-      return control as unknown as WasmAccessControl
-    })
+    createDocumentAccessControlMock.mockImplementation(
+      (groups, _relations, metas) => {
+        nextControlId += 1
+        const id = nextControlId
+        const known = new Set(metas.map((meta) => meta.id))
+        const isAdmin = Boolean(groups?.includes('admin'))
+        const canEdit = Boolean(isAdmin || groups?.includes('engineering'))
+        const control: FakeControl = {
+          id,
+          freed: false,
+          free: vi.fn(() => {
+            control.freed = true
+          }),
+          canCreateFolder: vi.fn(() => canEdit),
+          canReadDocument: vi.fn(() => true),
+          canReadDocumentById: vi.fn(() => true),
+          canWriteDocument: vi.fn(() => canEdit),
+          canWriteDocumentById: vi.fn(() => canEdit),
+          hasDocument: vi.fn((docId: string) => known.has(docId)),
+          isAdmin: vi.fn(() => isAdmin),
+        }
+        createdControls.push(control)
+        return control as unknown as WasmAccessControl
+      },
+    )
 
     authState.session = {
       user_id: '0190a000-0000-7000-8000-00000000b003' as never,
@@ -513,9 +463,6 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
       rebuildAccessControl()
       expect(authState.isAdmin).toBe(false)
       expect(accessState.pageCanWrite).toBe(false)
-
-      // Group promotion updates WASM control, isAdmin, open page write state,
-      // localAuth, and triggers a page-tree refresh.
       expect(
         applyRefreshedSession({
           user_id: authState.session.user_id,
@@ -535,10 +482,8 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
       expect(authState.localAuth?.groups).toEqual(['admin', 'engineering'])
       expect(resolvePageTree).toHaveBeenCalledWith(true)
       expect(refreshCollaborationIdentity).toHaveBeenCalledTimes(1)
-
-      // Profile/username-only updates keep the existing access control without
-      // rebuilding or refetching the page tree.
-      const buildsBeforeProfile = createDocumentAccessControlMock.mock.calls.length
+      const buildsBeforeProfile =
+        createDocumentAccessControlMock.mock.calls.length
       resolvePageTree.mockClear()
       expect(
         applyRefreshedSession({
@@ -557,8 +502,6 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
       )
       expect(resolvePageTree).not.toHaveBeenCalled()
       expect(refreshCollaborationIdentity).toHaveBeenCalledTimes(2)
-
-      // Group demotion revokes admin and drops open-page write access in place.
       expect(
         applyRefreshedSession({
           user_id: authState.session.user_id,
@@ -576,9 +519,6 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
         write: false,
       })
       expect(resolvePageTree).toHaveBeenCalledWith(true)
-
-      // Clearing the unseen-group guard allows a future re-added group to
-      // trigger `confirmAccountAfterReconnect()` again.
       const confirmMock = vi.mocked(confirmAccountAfterReconnect)
       confirmMock.mockClear()
       applyAccessRelations([
@@ -592,7 +532,9 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
       expect(confirmMock).toHaveBeenCalledTimes(1)
     } finally {
       if (previousImplementation) {
-        createDocumentAccessControlMock.mockImplementation(previousImplementation)
+        createDocumentAccessControlMock.mockImplementation(
+          previousImplementation,
+        )
       }
       unregister()
       routingState.selectedId = null
@@ -603,8 +545,6 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
       localStorage.clear()
     }
   })
-
-  // FR-SESSION-012, FR-SESSION-018
   it('preserves cached pageAccess when signed out or while device data is on hold', () => {
     const unregister = registerCoreLifecycle({
       isPageInitialLoaded: () => true,
@@ -643,17 +583,11 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
     accessState.accessRelations = []
 
     try {
-      // Signed out (e.g. session ended via `showSignInScreen`): must not
-      // clobber the cached `pageAccess` entry.
       authState.session = null
       authState.publicMode = false
       rebuildAccessControl()
       expect(accessState.pageAccessCache).toEqual(preserved)
       expect(readJson('pageAccess', {})).toEqual(preserved)
-
-      // Public mode while another owner's device data is on hold: updates
-      // reactive `pageCanWrite` for the public view without overwriting the
-      // owner's persisted `pageAccess` cache.
       authState.publicMode = true
       vi.mocked(deviceDataOnHold).mockReturnValue(true)
       rebuildAccessControl()
@@ -676,10 +610,6 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
       localStorage.clear()
     }
   })
-
-  // FR-ACCESS-019 (DR-0103): a live `access_changed` push triggers a tree
-  // refresh and clears denied references even when the relation list is
-  // identical (because a newly private document's id is omitted from snapshots).
   it('refreshes the page tree on live access pushes even when relations are unchanged', () => {
     const resolvePageTree = vi.fn(async () => {})
     const unregister = registerCoreLifecycle({ resolvePageTree })
@@ -698,14 +628,10 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
     }
 
     try {
-      // Unchanged initial connect snapshot does not refetch the tree or drop hydrated refs.
       applyAccessRelations(initialRelations, { livePush: false })
       expect(resolvePageTree).not.toHaveBeenCalled()
       expect(accessState.deniedReferenceIds).toEqual({ [deniedId]: true })
       expect(accessState.hydratedDocuments[hydratedId]).toBeDefined()
-
-      // Subsequent live push with identical relations DOES refetch the tree
-      // and clears hydrated references so newly private targets re-validate.
       applyAccessRelations(initialRelations, { livePush: true })
       expect(resolvePageTree).toHaveBeenCalledWith(true)
       expect(accessState.deniedReferenceIds).toEqual({})

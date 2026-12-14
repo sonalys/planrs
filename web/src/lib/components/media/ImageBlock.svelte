@@ -1,9 +1,12 @@
 <script lang="ts">
-  import { tick, untrack } from 'svelte'
-  import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
-  import { blockSelectionState, watchSelection } from '@/lib/editor/blockSelection'
-  import { rememberShownImage } from '@/lib/editor/shownImages'
+  import { tick, untrack } from "svelte";
+  import FloatingMenu from "@/lib/components/common/FloatingMenu.svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
+  import {
+    blockSelectionState,
+    watchSelection,
+  } from "@/lib/editor/blockSelection";
+  import { rememberShownImage } from "@/lib/editor/shownImages";
   import {
     type BlobQueueEvent,
     type ImageLayout,
@@ -12,17 +15,17 @@
     imageAlign,
     imageDimension,
     imageDisplayWidth,
-  } from '@/lib/models/page/image'
-  import { type DocumentId, isDocumentId } from '@/lib/models/ids'
-  import { REDACTED_REFERENCE } from '@/lib/models/page/references'
-  import type { ImageBlockConfig } from '@/lib/models/types'
+  } from "@/lib/models/page/image";
+  import { type DocumentId, isDocumentId } from "@/lib/models/ids";
+  import { REDACTED_REFERENCE } from "@/lib/models/page/references";
+  import type { ImageBlockConfig } from "@/lib/models/types";
   import {
     type ImageView,
     createImageLoader,
     downloadName,
     imageViewMessage,
     observeNearViewport,
-  } from './imageLoader'
+  } from "./imageLoader";
   import {
     IMAGE_ALIGNMENTS,
     MAX_WIDTH_PERCENT,
@@ -30,44 +33,34 @@
     computeWidthPercent,
     createImageResizeController,
     measureImageColumnWidth,
-  } from './imageResize'
+  } from "./imageResize";
 
   interface Props {
-    image: ImageBlockConfig | null | undefined
-    /**
-     * Load the image at once, for a block near the top of the page, where it
-     * may be the largest thing shown first. Other images load when they come
-     * near the screen (FR-IMAGE-036).
-     */
-    eager?: boolean
-    /**
-     * FR-IMAGE-045: the member can write the page, so the image offers its
-     * resize handle and layout panel.
-     */
-    canWrite?: boolean
-    /**
-     * FR-IMAGE-044, FR-IMAGE-046: store a new layout; resolves once it is
-     * stored or refused.
-     */
-    onlayout?: (layout: ImageLayout) => unknown
-    /** Whether the app currently considers the network reachable (FR-IMAGE-039). */
-    networkOnline?: boolean
-    /** Resolve a blob id to its download URL. */
-    blobUrl?: (id: DocumentId) => string
-    /** Read bytes for an image still queued on this device (FR-IMAGE-031). */
-    readQueuedImage?: (id: DocumentId) => Promise<Blob | null>
-    /** Read locally cached bytes offline for blobs owned by the device owner (FR-IMAGE-069). */
-    readOfflineOwnedBlob?: (id: DocumentId) => Promise<Blob | null>
-    /** Read current upload status of a queued image (FR-IMAGE-038). */
-    queuedImageStatus?: (id: DocumentId) => QueuedImageStatus | null
-    /** Observe queued image status transitions (FR-IMAGE-038). */
+    image: ImageBlockConfig | null | undefined;
+
+    eager?: boolean;
+
+    canWrite?: boolean;
+
+    onlayout?: (layout: ImageLayout) => unknown;
+
+    networkOnline?: boolean;
+
+    blobUrl?: (id: DocumentId) => string;
+
+    readQueuedImage?: (id: DocumentId) => Promise<Blob | null>;
+
+    readOfflineOwnedBlob?: (id: DocumentId) => Promise<Blob | null>;
+
+    queuedImageStatus?: (id: DocumentId) => QueuedImageStatus | null;
+
     watchBlobQueue?: (
       listener: (blob: DocumentId, event: BlobQueueEvent) => void,
-    ) => () => void
-    /** FR-IMAGE-061: persist a downloaded blob locally for offline resync. */
-    onBlobDownloaded?: (id: DocumentId, data: Blob) => void
-    /** FR-IMAGE-065: attempt to restore a server-cleaned blob from local cache. */
-    restoreMissingBlob?: (id: DocumentId) => Promise<boolean>
+    ) => () => void;
+
+    onBlobDownloaded?: (id: DocumentId, data: Blob) => void;
+
+    restoreMissingBlob?: (id: DocumentId) => Promise<boolean>;
   }
 
   let {
@@ -83,61 +76,50 @@
     watchBlobQueue,
     onBlobDownloaded,
     restoreMissingBlob,
-  }: Props = $props()
+  }: Props = $props();
 
-  const uid = $props.id()
-  const blob = $derived(image && isDocumentId(image.blob) ? image.blob : null)
-  // FR-IMAGE-010, FR-IMAGE-012: the natural size reserves the image's box
-  // before it is shown; CSS scales it down to the page width.
-  const width = $derived(imageDimension(image?.width))
-  const height = $derived(imageDimension(image?.height))
-  const sized = $derived(width !== undefined && height !== undefined)
-  // FR-IMAGE-011
+  const uid = $props.id();
+  const blob = $derived(image && isDocumentId(image.blob) ? image.blob : null);
+  const width = $derived(imageDimension(image?.width));
+  const height = $derived(imageDimension(image?.height));
+  const sized = $derived(width !== undefined && height !== undefined);
   const alt = $derived(
-    typeof image?.alt === 'string' && image.alt.trim() !== ''
+    typeof image?.alt === "string" && image.alt.trim() !== ""
       ? image.alt
-      : 'Image',
-  )
-  // FR-IMAGE-043, FR-IMAGE-046: the width and place a writer gave it.
-  const storedWidth = $derived(imageDisplayWidth(image?.displayWidth))
-  const align = $derived(imageAlign(image?.align) ?? 'left')
-  /** The width shown while a resize is under way, before it is stored. */
-  let draftWidth = $state<number | null>(null)
-  const shownWidth = $derived(draftWidth ?? storedWidth)
-  const editable = $derived(canWrite && onlayout !== undefined)
+      : "Image",
+  );
+  const storedWidth = $derived(imageDisplayWidth(image?.displayWidth));
+  const align = $derived(imageAlign(image?.align) ?? "left");
 
-  let view = $state<ImageView>({ state: 'idle' })
-  /** FR-IMAGE-038: an image queued on this device, waiting or uploading. */
-  let queued = $state<QueuedImageStatus | null>(null)
-  /** The download started; it never goes back to waiting for the screen. */
-  let started = $state(false)
-  let figure = $state<HTMLElement | null>(null)
-  let selected = $state(false)
-  /** FR-IMAGE-042: wholly in a selection that holds other content too. */
-  let inSelection = $state(false)
+  let draftWidth = $state<number | null>(null);
+  const shownWidth = $derived(draftWidth ?? storedWidth);
+  const editable = $derived(canWrite && onlayout !== undefined);
 
-  const message = $derived(imageViewMessage(view))
-  /** Once true it stays: a block moved down does not start over. */
-  const active = $derived(eager || started)
+  let view = $state<ImageView>({ state: "idle" });
 
-  /** FR-IMAGE-047: the shown width in percent of the page column. */
-  let sliderColumn = $state(0)
-  const minPercent = $derived(computeMinWidthPercent(sliderColumn))
+  let queued = $state<QueuedImageStatus | null>(null);
+
+  let started = $state(false);
+  let figure = $state<HTMLElement | null>(null);
+  let selected = $state(false);
+
+  let inSelection = $state(false);
+
+  const message = $derived(imageViewMessage(view));
+
+  const active = $derived(eager || started);
+
+  let sliderColumn = $state(0);
+  const minPercent = $derived(computeMinWidthPercent(sliderColumn));
   const widthPercent = $derived(
     computeWidthPercent(sliderColumn, shownWidth ?? width, minPercent),
-  )
+  );
 
-  /**
-   * FR-IMAGE-045: the layout panel is open. It opens from its button, as the
-   * canvas opens its property editor from a menu, so it covers nothing until
-   * asked for; it closes on Escape, from its button, and when focus leaves
-   * the block.
-   */
-  let layoutOpen = $state(false)
-  let layoutToggle = $state<HTMLButtonElement | null>(null)
+  let layoutOpen = $state(false);
+  let layoutToggle = $state<HTMLButtonElement | null>(null);
 
   function focusTarget(): HTMLElement | null {
-    return figure?.querySelector<HTMLElement>('.image-block-focus') ?? null
+    return figure?.querySelector<HTMLElement>(".image-block-focus") ?? null;
   }
 
   const loader = createImageLoader({
@@ -152,19 +134,19 @@
     rememberShownImage,
     getView: () => view,
     setView: (next) => {
-      view = next
+      view = next;
     },
     getQueued: () => queued,
     setQueued: (status) => {
-      queued = status
+      queued = status;
     },
     isStarted: () => started,
     hasFocus: () => focusTarget() === document.activeElement,
     restoreFocus: async () => {
-      await tick()
-      focusTarget()?.focus({ preventScroll: true })
+      await tick();
+      focusTarget()?.focus({ preventScroll: true });
     },
-  })
+  });
 
   const resize = createImageResizeController({
     isEditable: () => editable,
@@ -173,112 +155,85 @@
     getFallbackWidth: () => shownWidth ?? width,
     getDraftWidth: () => draftWidth,
     setDraftWidth: (next) => {
-      draftWidth = next
+      draftWidth = next;
     },
     onLayout: () => onlayout,
-  })
+  });
 
-  /**
-   * FR-IMAGE-040: the **Retry** button. It goes away as the block loads, so
-   * focus moves to the image's box first and is not dropped on the page.
-   */
   function retryPressed(): void {
-    focusTarget()?.focus({ preventScroll: true })
-    loader.retryNow()
+    focusTarget()?.focus({ preventScroll: true });
+    loader.retryNow();
   }
 
   function measureColumn(): void {
-    sliderColumn = measureImageColumnWidth(figure)
+    sliderColumn = measureImageColumnWidth(figure);
   }
 
   function slideWidth(event: Event): void {
-    const percent = Number((event.currentTarget as HTMLInputElement).value)
-    // The column may have changed since the panel opened.
-    measureColumn()
-    resize.slideWidth(percent, sliderColumn)
+    const percent = Number((event.currentTarget as HTMLInputElement).value);
+    measureColumn();
+    resize.slideWidth(percent, sliderColumn);
   }
 
   function toggleLayout(): void {
-    layoutOpen = !layoutOpen
-    if (layoutOpen) measureColumn()
+    layoutOpen = !layoutOpen;
+    if (layoutOpen) measureColumn();
   }
 
   $effect(() => {
-    if (networkOnline) untrack(loader.reconnect)
-  })
-
-  // FR-IMAGE-036: the first blocks load at once; the others when they come
-  // within a screen of being shown.
+    if (networkOnline) untrack(loader.reconnect);
+  });
   $effect(() => {
-    if (eager || started || !figure) return
+    if (eager || started || !figure) return;
     return observeNearViewport(figure, () => {
-      started = true
-    })
-  })
+      started = true;
+    });
+  });
 
   $effect(() => {
-    const id = blob
-    if (!active) return
+    const id = blob;
+    if (!active) return;
     untrack(() => {
-      started = true
-      loader.activateBlob(id)
-    })
-    return () => loader.stop()
-  })
-
-  // Never leave an object URL behind.
-  $effect(() => () => loader.revoke())
-
-  // FR-IMAGE-038: the label follows the queued image's upload, and goes once
-  // the server has it.
+      started = true;
+      loader.activateBlob(id);
+    });
+    return () => loader.stop();
+  });
+  $effect(() => () => loader.revoke());
   $effect(() => {
-    const id = blob
-    if (!id || !watchBlobQueue) return
+    const id = blob;
+    if (!id || !watchBlobQueue) return;
     return watchBlobQueue((changed, event) => {
-      if (changed === id) loader.handleQueueEvent(event)
-    })
-  })
-
-  // FR-IMAGE-024: `selected` while a selection holds the whole block.
-  // FR-IMAGE-042: `inSelection` while it does so together with other
-  // content, which shows the selection tint; the border is focus's alone
-  // (FR-IMAGE-028). Decided from the ranges, as copy and cut read them
-  // (FR-SECTION-057): the browser's own `containsNode` answers from the
-  // selection it paints, which the page editor's select all hides.
+      if (changed === id) loader.handleQueueEvent(event);
+    });
+  });
   $effect(() =>
     watchSelection((selection) => {
-      const state = blockSelectionState(figure, selection)
-      if (state.selected !== selected) selected = state.selected
-      if (state.inSelection !== inSelection) inSelection = state.inSelection
+      const state = blockSelectionState(figure, selection);
+      if (state.selected !== selected) selected = state.selected;
+      if (state.inSelection !== inSelection) inSelection = state.inSelection;
     }),
-  )
-
-  // The handle goes away with write access or in reorder mode: a resize
-  // under way ends with it, unstored.
+  );
   $effect(() => {
-    if (!editable) untrack(resize.cancelResize)
-  })
+    if (!editable) untrack(resize.cancelResize);
+  });
 </script>
 
 <svelte:window ononline={loader.reconnect} />
 
-<!-- The blob and the text alternative stay readable when the image is not. -->
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <figure
   class="image-block"
   bind:this={figure}
   data-blob={blob ?? undefined}
   data-alt={alt}
   data-state={view.state}
-  data-selected={selected ? '' : undefined}
-  data-in-selection={inSelection ? '' : undefined}
+  data-selected={selected ? "" : undefined}
+  data-in-selection={inSelection ? "" : undefined}
   data-align={align}
-  data-resizing={draftWidth !== null ? '' : undefined}
-  data-layout-open={layoutOpen ? '' : undefined}
+  data-resizing={draftWidth !== null ? "" : undefined}
+  data-layout-open={layoutOpen ? "" : undefined}
 >
-  <!-- FR-IMAGE-028: the image takes focus when it is clicked or reached
-       with the arrow keys; it is not a Tab stop of its own. -->
-  {#if view.state === 'shown'}
+  {#if view.state === "shown"}
     {@const url = view.url}
     <img
       class="image-block-focus"
@@ -286,25 +241,19 @@
       {alt}
       width={sized ? width : undefined}
       height={sized ? height : undefined}
-      style:inline-size={shownWidth !== undefined ? `${shownWidth}px` : undefined}
+      style:inline-size={shownWidth !== undefined
+        ? `${shownWidth}px`
+        : undefined}
       decoding="async"
       draggable="false"
       tabindex="-1"
       onerror={() => loader.undrawable(url)}
     />
     {#if queued}
-      <!-- FR-IMAGE-038 -->
-      <span class="image-block-badge" data-queued={queued}>
-        {queued === 'uploading' ? 'Uploading…' : 'Waiting to upload'}
+            <span class="image-block-badge" data-queued={queued}>
+        {queued === "uploading" ? "Uploading…" : "Waiting to upload"}
       </span>
     {/if}
-    <!-- FR-IMAGE-041: saves the bytes the block shows (its object URL), with
-         no new request. Shown on hover and focus; it is the block's one Tab
-         stop, reached with Tab from the focused image. Not draggable, so a
-         press on it never drags the block. Its click is its own: the page
-         editor around the block calls off a click while a selection stands
-         (the end of a text drag), and the block is selected while it has
-         focus (FR-IMAGE-024). -->
     <a
       class="image-block-download"
       href={url}
@@ -316,12 +265,10 @@
       <Icon name="download" />
     </a>
   {:else}
-    <!-- FR-IMAGE-012: never a broken image. The image's box, named by its
-         text alternative, says why the image is not shown yet. -->
     <div
       class="image-block-placeholder image-block-focus"
       class:sized
-      class:skeleton={view.state === 'idle' || view.state === 'loading'}
+      class:skeleton={view.state === "idle" || view.state === "loading"}
       style:inline-size={shownWidth !== undefined
         ? `${shownWidth}px`
         : sized
@@ -334,36 +281,37 @@
       tabindex="-1"
     ></div>
     <div class="image-block-status" data-state={view.state}>
-      {#if view.state === 'loading' && view.total !== null}
-        <!-- FR-IMAGE-036: how much has arrived. -->
-        <progress
+      {#if view.state === "loading" && view.total !== null}
+                <progress
           class="image-block-progress"
           max={view.total}
           value={view.loaded}
           aria-label={`Downloading ${alt}`}
         ></progress>
-      {:else if view.state === 'loading' || view.state === 'uploading'}
+      {:else if view.state === "loading" || view.state === "uploading"}
         <progress
           class="image-upload-spinner"
-          aria-label={view.state === 'loading'
+          aria-label={view.state === "loading"
             ? `Downloading ${alt}`
             : `${alt} is being uploaded`}
         ></progress>
       {/if}
-      {#if view.state === 'redacted'}
+      {#if view.state === "redacted"}
         <strong class="image-block-redacted" aria-hidden="true">
           {REDACTED_REFERENCE}
         </strong>
       {/if}
       {#if message}
-        <!-- Read as the description of the image's box. -->
-        <span class="image-block-message" id={`${uid}-state`} aria-hidden="true">
+                <span
+          class="image-block-message"
+          id={`${uid}-state`}
+          aria-hidden="true"
+        >
           {message}
         </span>
       {/if}
-      {#if view.state === 'failed'}
-        <!-- FR-IMAGE-040 -->
-        <button
+      {#if view.state === "failed"}
+                <button
           type="button"
           class="secondary small image-block-retry"
           aria-label={`Retry ${alt}`}
@@ -375,24 +323,16 @@
     </div>
   {/if}
   {#if editable}
-    <!-- FR-IMAGE-043: the handle is for a pointer; the width slider of the
-         layout panel is its keyboard and single-click equivalent
-         (FR-IMAGE-047), so the handle is no stop of its own. -->
     <span
       class="image-block-resize"
       aria-hidden="true"
-      data-side={align === 'right' ? 'start' : 'end'}
+      data-side={align === "right" ? "start" : "end"}
       onpointerdown={resize.startResize}
       onpointermove={resize.moveResize}
       onpointerup={resize.endResize}
       onpointercancel={resize.cancelResize}
       onlostpointercapture={resize.cancelResize}
     ></span>
-    <!-- FR-IMAGE-045: the button that opens the image's layout, over its
-         top-right corner beside Download, shown as Download is
-         (FR-IMAGE-041). It draws the
-         alignment in force. Not draggable, and its click is its own, as for
-         Download. -->
     <button
       type="button"
       class="image-block-layout-toggle"
@@ -411,7 +351,7 @@
         id={`${uid}-layout`}
         class="image-block-layout"
         anchor={layoutToggle}
-        placement={align === 'right' ? 'bottom-end' : 'bottom-start'}
+        placement={align === "right" ? "bottom-end" : "bottom-start"}
         gap={6}
         mode="group"
         initialFocus="none"
@@ -419,7 +359,7 @@
         keepFocus={[figure]}
         ariaLabel={`Layout of ${alt}`}
         onclose={() => {
-          layoutOpen = false
+          layoutOpen = false;
         }}
       >
         <div class="image-block-layout-field">
@@ -439,14 +379,19 @@
                 title={choice.label}
                 onclick={() => resize.chooseAlign(choice.value)}
               >
-                <span class="align-glyph" data-align={choice.value} aria-hidden="true"
+                <span
+                  class="align-glyph"
+                  data-align={choice.value}
+                  aria-hidden="true"
                 ></span>
               </button>
             {/each}
           </div>
         </div>
         <div class="image-block-layout-field">
-          <label class="image-block-layout-name" for={`${uid}-width`}>Width</label>
+          <label class="image-block-layout-name" for={`${uid}-width`}>
+            Width
+          </label>
           <input
             id={`${uid}-width`}
             class="image-block-width"

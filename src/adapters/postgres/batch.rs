@@ -1,5 +1,3 @@
-//! [`DocumentBatchWriter`] and binary `COPY` batching on PostgreSQL.
-
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
@@ -27,8 +25,6 @@ impl From<CopyError> for RepositoryError {
         Self::storage("Failed to encode the batch rows")(error)
     }
 }
-
-/// A stored clone source, read inside the batch transaction.
 struct StoredBatchSource {
     state: Vec<u8>,
     properties: Value,
@@ -44,15 +40,6 @@ impl StoredBatchSource {
         }
     }
 }
-
-/// Current state, properties, and author of the stored clone sources of a
-/// batch, in two statements however many sources there are. The rows are
-/// share-locked so no write-back can move a snapshot between reading it and
-/// its tail, and so a source cannot be purged before the batch commits. An
-/// update can still append to the log meanwhile (it takes only the row's
-/// `KEY SHARE` lock); the tail is read in a later statement, so it holds
-/// every event committed by then and the copy is a state the log passed
-/// through. A missing source is absent from the result.
 async fn load_batch_sources(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     ids: &[Uuid],
@@ -68,9 +55,6 @@ async fn load_batch_sources(
     .fetch_all(&mut **transaction)
     .await
     .map_err(RepositoryError::storage("Failed to load the clone sources"))?;
-
-    // Updates newer than a snapshot are replayed on top of it. Read after the
-    // locks are held, so no write-back can have moved the snapshot.
     let mut behind_ids: Vec<Uuid> = Vec::new();
     let mut behind_event_ids: Vec<i64> = Vec::new();
     for row in &rows {
@@ -119,17 +103,12 @@ async fn load_batch_sources(
             StoredBatchSource {
                 state,
                 properties: column::<Json<Value>>(&row, "properties")?.0,
-                // From the row, not the log: compaction deletes old events.
                 first_author: optional_user_id_from_row(&row, "author_id")?,
             },
         );
     }
     Ok(sources)
 }
-
-/// `count` ids for new `document_updates` rows, ascending. `COPY` has no
-/// `RETURNING`, so the ids are taken from the sequence first and the rows that
-/// refer to them are written with their final values.
 async fn reserve_event_ids(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     count: usize,
@@ -150,9 +129,6 @@ async fn reserve_event_ids(
     ids.sort_unstable();
     Ok(ids)
 }
-
-/// The rows a batch stores, one `COPY` per table, and the summaries it
-/// returns.
 pub(super) struct BatchRows {
     pub(super) documents: BinaryCopy,
     pub(super) updates: BinaryCopy,
@@ -161,11 +137,7 @@ pub(super) struct BatchRows {
     pub(super) mentions: BinaryCopy,
     pub(super) commenters: BinaryCopy,
     pub(super) uploaded_blobs: BinaryCopy,
-    /// The scheduled automations of the batch documents, as
-    /// [`INSERT_BATCH_AUTOMATIONS`] reads them (`FR-AUTO-021`).
     automations: Vec<Value>,
-    /// Per-document projected automations carrying `#Poll.deadline` triggers
-    /// (`DR-0102`, `FR-AUTO-306`).
     poll_deadline_docs: Vec<(
         DocumentId,
         Vec<crate::ports::repository::ScheduledAutomation>,
@@ -173,11 +145,6 @@ pub(super) struct BatchRows {
     )>,
     pub(super) summaries: Vec<DocumentSummary>,
 }
-
-/// The scheduled automations of a batch's documents, the batch actor's
-/// (`$2`), from one JSON array (`$1`) of `{document_id, id, definition,
-/// every_minutes, next_run_at, schedule_error, anchor_at}`: one statement
-/// however large the batch.
 const INSERT_BATCH_AUTOMATIONS: &str = "INSERT INTO document_automations \
      (document_id, automation_id, author_id, definition, every_minutes, next_run_at, \
       schedule_error, anchor_at, plugin_triggers, plugin_trigger_subscriptions) \
@@ -213,16 +180,6 @@ const COPY_DOCUMENT_COMMENTS: &str = "COPY document_comments \
 const COPY_UPLOADED_BLOBS: &str = "COPY uploaded_blobs \
      (document_id, owner_id, name, media_type, size, sha256, created_at) \
      FROM STDIN WITH (FORMAT binary)";
-
-/// Every row of a batch with its final values, so nothing is updated after
-/// it is copied. `event_ids` are the reserved `document_updates` ids,
-/// ascending; they are handed out in entry order. All rows are created at
-/// `created_at`; a document whose entry carried an update was edited at
-/// `edited_at`.
-///
-/// `COPY` cannot resolve conflicts, so rows that share a key are merged
-/// here: the events one member has on one document make one activity
-/// summary, and the last relation given for a subject wins.
 pub(super) fn batch_rows(
     entries: &[DocumentBatchEntry],
     planned: Vec<PlannedDocument>,
@@ -245,8 +202,6 @@ pub(super) fn batch_rows(
     let mut event_ids = event_ids.iter().copied();
     for (entry, plan) in entries.iter().zip(planned) {
         let id = entry.id.as_uuid();
-
-        // `(member, last_event_id, activity_count)`.
         let mut members: Vec<(UserId, i64, i64)> = Vec::new();
         let mut snapshot_event_id = 0;
         for (event_actor, update) in &plan.events {
@@ -271,7 +226,6 @@ pub(super) fn batch_rows(
                 }
                 None => members.push((*event_actor, event_id, 1)),
             }
-            // The stored snapshot already contains every event.
             snapshot_event_id = event_id;
         }
         for (member, last_event_id, activity_count) in members {
@@ -300,7 +254,6 @@ pub(super) fn batch_rows(
             None => document.null()?,
         }
         .jsonb(&client_owners_json(&plan.clients))?;
-        // FR-COLLAB-031: whom the new document tags, as of its last write.
         for member in &plan.mentions {
             rows.mentions
                 .row()?
@@ -308,8 +261,6 @@ pub(super) fn batch_rows(
                 .uuid(member.as_uuid())?
                 .timestamptz(updated_at)?;
         }
-        // FR-COLLAB-089: who has an active comment on the new document, as of
-        // its last write.
         for member in &plan.commenters {
             rows.commenters
                 .row()?
@@ -317,8 +268,6 @@ pub(super) fn batch_rows(
                 .uuid(member.as_uuid())?
                 .timestamptz(updated_at)?;
         }
-        // FR-AUTO-021: what the new document schedules, each running when
-        // its schedule says, counted from its last write (DR-0064).
         let has_poll_deadlines = plan
             .automations
             .iter()
@@ -385,8 +334,6 @@ pub(super) fn batch_rows(
     }
     Ok(rows)
 }
-
-/// Sends `rows` through one `COPY` on the transaction's connection.
 async fn copy_batch_rows(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     statement: &str,
@@ -400,8 +347,6 @@ async fn copy_batch_rows(
         .finish()
         .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
     let mut copy = transaction.copy_in_raw(statement).await?;
-    // An error here or in `finish` leaves the copy closed and the transaction
-    // failed; the caller returns and the transaction rolls back.
     copy.send(data).await?;
     let copied = copy.finish().await?;
     if copied == expected {
@@ -412,11 +357,6 @@ async fn copy_batch_rows(
         )))
     }
 }
-
-/// The entry a unique violation on `documents` is about, given the error's
-/// detail. Ids are checked when the batch begins, so a violation is a
-/// concurrent request that took an id since, which PostgreSQL names in the
-/// detail, or else a second workspace index.
 pub(super) fn conflicting_entry(
     detail: &str,
     entries: &[DocumentBatchEntry],
@@ -444,11 +384,6 @@ pub(super) fn conflicting_entry(
 
 #[async_trait::async_trait]
 impl DocumentBatchWriter for PostgresRepository {
-    /// One transaction covers `documents`, `document_updates`,
-    /// `user_document_activity`, and `access_relations`: returning early
-    /// drops the transaction, which rolls everything back. Each table is
-    /// written with one `COPY`, so the number of statements does not grow
-    /// with the batch.
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn apply_document_batch(
         &self,
@@ -461,8 +396,6 @@ impl DocumentBatchWriter for PostgresRepository {
         let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
             "Failed to begin the document batch",
         ))?;
-
-        // A source that is not an earlier entry is a stored document.
         let mut earlier = HashSet::with_capacity(entries.len());
         let mut stored_source_ids = Vec::new();
         for entry in entries {
@@ -473,15 +406,9 @@ impl DocumentBatchWriter for PostgresRepository {
             }
             earlier.insert(entry.id);
         }
-        // A pasted list often clones one template many times.
         stored_source_ids.sort_unstable();
         stored_source_ids.dedup();
         let stored_sources = load_batch_sources(&mut transaction, &stored_source_ids).await?;
-
-        // `COPY` takes explicit timestamps and cannot say which id it
-        // collided with, so both are read first. `now()` is the transaction
-        // start for every row of the batch. An update is a later edit, so it
-        // takes the wall clock, which moves `updated_at` past `created_at`.
         let ids = entries
             .iter()
             .map(|entry| entry.id.as_uuid())
@@ -522,8 +449,6 @@ impl DocumentBatchWriter for PostgresRepository {
                     plan_batch_document(index, entry, actor_id, Some(source), self.pages_by_id)?
                 }
             };
-            // Checked per entry, so the first entry at fault decides the
-            // error whatever its fault is.
             if taken.contains(&entry.id.as_uuid()) || positions.contains_key(&entry.id) {
                 return Err(DocumentBatchError::IdTaken(entry.id));
             }
@@ -534,8 +459,6 @@ impl DocumentBatchWriter for PostgresRepository {
         let events = planned.iter().map(|plan| plan.events.len()).sum();
         let event_ids = reserve_event_ids(&mut transaction, events).await?;
         let rows = batch_rows(entries, planned, &event_ids, created_at, edited_at)?;
-
-        // Documents first: the other tables refer to them.
         copy_batch_rows(&mut transaction, COPY_DOCUMENTS, rows.documents)
             .await
             .map_err(|error| {

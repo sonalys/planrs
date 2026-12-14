@@ -28,11 +28,6 @@ export const STRUCTURAL_PROPERTY_KEYS = new Set([
   'parent',
 ])
 
-/**
- * Set on a document made for a block of its parent: the id of that block.
- * With `parent` it names the one block the document is a part of (DR-0023).
- * A page of its own has none.
- */
 const SOURCE_PROPERTY_KEY = 'source'
 
 export const INTERNAL_PROPERTY_KEYS = new Set([
@@ -40,7 +35,6 @@ export const INTERNAL_PROPERTY_KEYS = new Set([
   SOURCE_PROPERTY_KEY,
 ])
 
-/** The block of its parent that a document was made for, if any. */
 export function partSource(
   properties: Record<string, unknown> | undefined,
 ): string | null {
@@ -108,27 +102,16 @@ export function propertyInputValue(value: unknown): string {
   if (entry.type === 'list' || entry.type === 'dict') {
     return entry.value === undefined ? '' : JSON.stringify(entry.value)
   }
-  // FR-PROP-064: a link is edited as its `href`; any other shape as empty.
   if (entry.type === 'url') return parseLinkValue(entry.value)?.href ?? ''
   if (entry.value === undefined || entry.value === null) return ''
   return typeof entry.value === 'string' ? entry.value : String(entry.value)
 }
 
-/**
- * The link a `url` value holds, or `null` when it is empty, of another type,
- * or not a valid link (FR-PROP-064).
- */
 export function urlPropertyLink(value: unknown): LinkValue | null {
   const entry = propertyEntry(value)
   return entry.type === 'url' ? parseLinkValue(entry.value) : null
 }
 
-/**
- * The link to store when a writer saves the link `next` over `current`. The
- * same `href` keeps the stored link with its preview; a new one keeps only the
- * display, and its preview is asked for after it is saved (FR-PROP-068).
- * `display` stands in for the display of a link that is not stored yet.
- */
 export function editedLink(
   current: LinkValue | null,
   next: LinkValue | null,
@@ -139,10 +122,6 @@ export function editedLink(
   return display ? { href: next.href, display } : { href: next.href }
 }
 
-/**
- * Build the property map to persist from a patch. Renames replace the whole
- * map because spreading a patch over the current values keeps the old key.
- */
 export function applyPropertyPatch(
   current: Record<string, unknown>,
   patch: Record<string, unknown>,
@@ -184,16 +163,10 @@ export function propertyValueAtPath(
 
 const COLOR_PATTERN = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i
 
-/** The form a colour is stored in: without surrounding space, in lowercase. */
 export function normalizeColor(value: string): string {
   return value.trim().toLowerCase()
 }
 
-/**
- * Whether `value` names a colour: `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa` in
- * either case, or `transparent`. The empty string means no colour and is not
- * one.
- */
 export function isColorValue(value: unknown): value is string {
   return (
     typeof value === 'string' &&
@@ -211,7 +184,6 @@ export function parsePropertyValue(type: PropertyType, raw: string): unknown {
     return color
   }
   if (type === 'url') {
-    // FR-PROP-064: a link holds its `href`; an empty link is `null`.
     if (text === '') return null
     let url: URL
     try {
@@ -239,8 +211,6 @@ export function parsePropertyValue(type: PropertyType, raw: string): unknown {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) {
       throw new Error('Enter a date as YYYY-MM-DD')
     }
-    // `Date` rolls an impossible day over into the next month instead of
-    // failing, so only a value that survives the round trip is a real date.
     const parsed = new Date(`${text}T00:00:00Z`)
     if (
       Number.isNaN(parsed.getTime()) ||
@@ -299,8 +269,6 @@ export function parsePropertyValue(type: PropertyType, raw: string): unknown {
   if (type === 'integer' && !Number.isInteger(number)) {
     throw new Error('Enter a whole number')
   }
-  // Beyond this range a JSON number cannot hold every integer, so the stored
-  // value would differ from what was typed.
   if (type === 'integer' && !Number.isSafeInteger(number)) {
     throw new Error('That whole number is too large to store exactly')
   }
@@ -312,13 +280,6 @@ export interface NewPropertyProblem {
   message: string
 }
 
-/** Names a writer cannot give a property: the page title and internal keys. */
-/**
- * FR-PROP-103: what names each row of the page properties table to people,
- * by its key: its name, or, for a property with no name, "Unnamed
- * property", numbered from the second in the table's order ("Unnamed
- * property 2"), so no two rows' controls share a name and none shows an id.
- */
 export function propertyRowLabels(
   rows: ReadonlyArray<{ key: string; name: string; unnamed?: boolean }>,
 ): Map<string, string> {
@@ -342,11 +303,6 @@ export function isReservedPropertyName(name: string): boolean {
   return name === 'title' || INTERNAL_PROPERTY_KEYS.has(name)
 }
 
-/**
- * Why a drafted property cannot be added, and which field is at fault, or
- * `null` when the draft is valid. A blank name is not a problem: it means there
- * is nothing to add yet.
- */
 export function newPropertyProblem(
   rawName: string,
   type: PropertyType,
@@ -363,7 +319,6 @@ export function newPropertyProblem(
       return { field: 'name', message: 'That property already exists.' }
     }
   }
-  // These types are not drafted as text in the new-property row.
   if (type === 'list' || type === 'dict' || type === 'reference') return null
   try {
     parsePropertyValue(type, rawValue)
@@ -488,9 +443,6 @@ function scalarPropertyHtml(
     return escapeHtml(input === true ? 'true' : 'false')
   }
   if (type === 'url') {
-    // FR-PROP-070: a link copies as a link to its `href`. Only a valid link
-    // (http or https) becomes an anchor, so clipboard HTML cannot smuggle a
-    // `javascript:` URL; anything else copies as nothing.
     const link = parseLinkValue(input)
     if (!link) return ''
     return `<a href="${escapeAttribute(link.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(linkText(link))}</a>`
@@ -498,12 +450,6 @@ function scalarPropertyHtml(
   return escapeHtml(propertyInputValue({ type, value: input }))
 }
 
-/**
- * Rich HTML for a typed property, table cell, or checklist value. References
- * and user tags become the same inline atoms the editor uses, so copying from
- * a property or table cell pastes back as a real reference or mention instead
- * of a bare link or string.
- */
 export function propertyValueHtml(
   value: unknown,
   lookups: PropertyClipboardLookups = {},

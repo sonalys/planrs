@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { untrack } from 'svelte'
-  import { readQueuedImage } from '@/lib/api/blobQueue'
-  import { blobUrl } from '@/lib/api/client'
-  import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
-  import { routingState } from '@/lib/app/core/routing.svelte'
+  import { untrack } from "svelte";
+  import { readQueuedImage } from "@/lib/api/blobQueue";
+  import { blobUrl } from "@/lib/api/client";
+  import { connectionState, workspace } from "@/lib/app/core/connection.svelte";
+  import { routingState } from "@/lib/app/core/routing.svelte";
   import {
     blobPickerState,
     clearBlobPickerUploadError,
@@ -13,37 +13,33 @@
     selectExistingBlob,
     setBlobPickerQuery,
     uploadNewFromPicker,
-  } from '@/lib/app/page/blobPicker.svelte'
-  import BlobPickerDialog from '@/lib/components/media/BlobPickerDialog.svelte'
-  import type { DocumentId } from '@/lib/models/ids'
+  } from "@/lib/app/page/blobPicker.svelte";
+  import BlobPickerDialog from "@/lib/components/media/BlobPickerDialog.svelte";
+  import type { DocumentId } from "@/lib/models/ids";
 
   async function readLocalPreview(
     id: DocumentId,
     queued: boolean,
   ): Promise<Blob | null> {
     if (queued) {
-      const local = await readQueuedImage(id).catch(() => null)
-      if (local) return local
+      const local = await readQueuedImage(id).catch(() => null);
+      if (local) return local;
     }
-    return workspace.readOwnedCachedBlob(id)
+    return workspace.readOwnedCachedBlob(id);
   }
-
-  // Close the portal if the member navigates to a different page while open.
   $effect(() => {
-    const selected = routingState.selectedId
-    const targetPage = blobPickerState.open?.page ?? null
+    const selected = routingState.selectedId;
+    const targetPage = blobPickerState.open?.page ?? null;
     if (targetPage !== null && selected !== targetPage) {
-      untrack(closeBlobPicker)
+      untrack(closeBlobPicker);
     }
-  })
-
-  // Refresh online results automatically if connectivity returns while open.
+  });
   $effect(() => {
-    const online = connectionState.networkOnline
+    const online = connectionState.networkOnline;
     if (online && blobPickerState.open && blobPickerState.offlineMode) {
-      untrack(refreshBlobPicker)
+      untrack(refreshBlobPicker);
     }
-  })
+  });
 </script>
 
 {#if blobPickerState.open}
@@ -64,8 +60,8 @@
     onLoadMore={loadMoreBlobs}
     onRetry={refreshBlobPicker}
     onSelect={(item, dims) => {
-      const full = blobPickerState.items.find((entry) => entry.id === item.id)
-      if (full) void selectExistingBlob(full, dims)
+      const full = blobPickerState.items.find((entry) => entry.id === item.id);
+      if (full) void selectExistingBlob(full, dims);
     }}
     onUploadFiles={uploadNewFromPicker}
     onClose={closeBlobPicker}

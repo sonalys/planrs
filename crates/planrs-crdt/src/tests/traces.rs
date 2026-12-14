@@ -59,9 +59,6 @@ fn raw_trace_key_count(doc: &CrdtDocument, automation_id: &str) -> usize {
         .filter(|(k, _)| k.starts_with(&prefix))
         .count()
 }
-
-// FR-AUTO-284, FR-AUTO-288: Recording > 10 runs prunes older keys to 10,
-// projects newest-first order, and derives last_run_at & last_run_errored from traces[0].
 #[test]
 fn trace_ledger_retains_ten_newest_and_projects_last_run_status() {
     let mut doc = CrdtDocument::new();
@@ -93,8 +90,6 @@ fn trace_ledger_retains_ten_newest_and_projects_last_run_status() {
     assert_eq!(summary.last_error.as_deref(), Some("write failed"));
     assert_eq!(summary.traces[0].started_at, NOW + 13_000);
     assert_eq!(summary.traces[9].started_at, NOW + 4_000);
-
-    // Subsequent successful run clears last_run_errored immediately.
     let ok = sample_trace(
         "auto-1",
         "",
@@ -110,16 +105,10 @@ fn trace_ledger_retains_ten_newest_and_projects_last_run_status() {
     assert_eq!(summary.last_status, Some(TraceStatus::Ran));
     assert_eq!(summary.last_error, None);
 }
-
-// FR-AUTO-284: Concurrent offline client runs and server runs use distinct
-// `<automation_id>|<run_id>` keys, converge without LWW loss, project <= 10,
-// and prune cleanly on next write.
 #[test]
 fn concurrent_offline_and_server_traces_merge_without_lww_loss() {
     let mut client = CrdtDocument::with_client_id(1);
     let mut server = CrdtDocument::with_client_id(2);
-
-    // Client records 6 offline runs at even timestamps; server records 6 at odd timestamps.
     for i in 0..6_i64 {
         let ct = sample_trace(
             "a1",
@@ -143,7 +132,6 @@ fn concurrent_offline_and_server_traces_merge_without_lww_loss() {
     }
 
     sync(&mut client, &mut server);
-    // Both replicas immediately project the exact same 10 newest runs across client + server.
     let left_summary = client.automation_trace_summary("a1");
     let right_summary = server.automation_trace_summary("a1");
     assert_eq!(left_summary, right_summary);
@@ -152,8 +140,6 @@ fn concurrent_offline_and_server_traces_merge_without_lww_loss() {
     assert_eq!(left_summary.traces[1].origin, TraceOrigin::Client);
     assert_eq!(left_summary.traces[0].started_at, NOW + 11_000);
     assert_eq!(left_summary.traces[9].started_at, NOW + 2_000);
-
-    // Before next write there are 12 raw keys; recording one more prunes stored keys back to 10.
     assert_eq!(raw_trace_key_count(&client, "a1"), 12);
     let next = sample_trace(
         "a1",
@@ -169,10 +155,6 @@ fn concurrent_offline_and_server_traces_merge_without_lww_loss() {
         MAX_TRACES_PER_AUTOMATION
     );
 }
-
-// FR-AUTO-285: Removing an automation deletes its trace keys in the same
-// transaction without touching other automations; clear_automation_traces
-// empties the ledger for cloned documents.
 #[test]
 fn remove_automation_and_clear_traces_clean_up_ledger() {
     let mut doc = CrdtDocument::new();
@@ -206,10 +188,6 @@ fn remove_automation_and_clear_traces_clean_up_ledger() {
     assert!(doc.automation_traces().is_empty());
     assert!(!doc.clear_automation_traces());
 }
-
-// NFR-AUTO-004, DR-0067: Trace writes never pollute mentions, never trigger
-// automations, never set structure/properties/automations_changed, and
-// malformed trace entries are silently ignored.
 #[test]
 fn trace_writes_are_isolated_from_mentions_structure_and_automations() {
     let mut doc = CrdtDocument::new();
@@ -237,7 +215,6 @@ fn trace_writes_are_isolated_from_mentions_structure_and_automations() {
     }
 
     let base_state = doc.encode_state();
-    // Trace payload contains a `$user` object that would otherwise trigger mention extraction.
     let mut trace = sample_trace("a1", "", TraceOrigin::Client, TraceStatus::Ran, NOW, None);
     trace.steps[0].input = Some(json!({
         "assignee": { "$user": "user-should-not-mention" }
@@ -262,8 +239,6 @@ fn trace_writes_are_isolated_from_mentions_structure_and_automations() {
         assert!(!doc.take_commenters_changed());
         assert!(!doc.take_references_changed());
     }
-
-    // Applying a trace-only update on a peer does not mark structural change (DR-0096).
     let update = doc.take_recorded_update().unwrap();
     let mut peer = CrdtDocument::new();
     let structural = peer.merge_trusted_update(&update).unwrap();
@@ -273,8 +248,6 @@ fn trace_writes_are_isolated_from_mentions_structure_and_automations() {
     );
     assert!(peer.take_traces_changed());
     assert_eq!(peer.automation_trace_summary("a1").traces.len(), 1);
-
-    // Server accepts the client trace update through decode_update + apply_update_and_encode_delta.
     #[cfg(feature = "server")]
     {
         let mut server = CrdtDocument::restore(&base_state, &[]).unwrap();
@@ -288,8 +261,6 @@ fn trace_writes_are_isolated_from_mentions_structure_and_automations() {
     }
     #[cfg(not(feature = "server"))]
     let _ = base_state;
-
-    // Tolerant reading (DR-0067): malformed entries are skipped without losing valid traces.
     let bad_update = peer_writes(
         &peer,
         AUTOMATION_TRACES_ROOT,
@@ -318,9 +289,6 @@ fn trace_writes_are_isolated_from_mentions_structure_and_automations() {
     assert_eq!(peer.automation_trace_summary("a1").traces.len(), 1);
     assert!(peer.automation_trace_summary("other").traces.is_empty());
 }
-
-// FR-AUTO-286, FR-AUTO-287: Intermediate NeedsCall writes nothing to CRDT;
-// terminal server run writes trace; own-page client run records trace atomically.
 #[cfg(feature = "server")]
 #[test]
 fn needs_call_writes_nothing_and_discarded_guarded_write_still_records_failed_trace() {
@@ -361,8 +329,6 @@ fn needs_call_writes_nothing_and_discarded_guarded_write_still_records_failed_tr
         &catalog,
     )
     .unwrap();
-
-    // Round 1: NeedsCall -> delta is None and zero traces recorded!
     let mut answers = PluginAnswers::new();
     let (run1, delta1) = doc.edit_and_encode_delta(|d| {
         d.run_scheduled_automation_with(
@@ -382,8 +348,6 @@ fn needs_call_writes_nothing_and_discarded_guarded_write_still_records_failed_tr
         "intermediate NeedsCall round must emit no delta"
     );
     assert!(doc.automation_trace_summary("w").traces.is_empty());
-
-    // Round 2: Terminal Ran -> delta includes Report write AND server trace with latency!
     answers.insert_timed(call, Ok(json!({ "summary": "Cloudy" })), 55_000);
     let (run2, delta2) = doc.edit_and_encode_delta(|d| {
         d.run_scheduled_automation_with(
@@ -402,10 +366,6 @@ fn needs_call_writes_nothing_and_discarded_guarded_write_still_records_failed_tr
     assert_eq!(summary.traces[0].origin, TraceOrigin::Server);
     assert_eq!(summary.traces[0].status, TraceStatus::Ran);
     assert!(summary.traces[0].duration_us >= 55_000);
-
-    // EDIT_KEY preservation across discard_failed_write (DR-0096):
-    // A guarded label write panic inside edit_and_encode_delta rolls back content
-    // writes AND still captures the failed trace delta!
     let mut guarded_doc = checklist_device(
         &[entry("e1", "Old label", false)],
         &[(
@@ -443,19 +403,16 @@ fn needs_call_writes_nothing_and_discarded_guarded_write_still_records_failed_tr
         matches!(res.unwrap().result, AutomationResult::Failed { .. }),
         "guarded label write failure must fail the run"
     );
-    // NFR-RELIABILITY-018, FR-COLLAB-024: discard_failed_write preserves client_id.
     assert_eq!(
         guarded_doc.client_id(),
         client_id_before,
         "discard_failed_write must preserve the document's Yrs client_id"
     );
-    // Zero content written!
     assert_eq!(property(&guarded_doc, "Note"), None);
     assert_eq!(
         field_of(&guarded_doc, "e1", "label"),
         Some(json!("Old label"))
     );
-    // Failed trace WAS captured by EDIT_KEY and returned in delta!
     let delta =
         delta.expect("EDIT_KEY must survive discard_failed_write and emit failed trace delta");
     replica.apply_update(&delta).unwrap();
@@ -465,10 +422,6 @@ fn needs_call_writes_nothing_and_discarded_guarded_write_still_records_failed_tr
     assert!(rep_summary.last_run_errored);
     assert_eq!(rep_summary.traces[0].status, TraceStatus::Failed);
 }
-
-// NFR-AUTO-003: record_automation_trace & prepare_automation_trace reject NUL,
-// pipe, and oversized automation_ids, regenerate oversized/untrimmed run_ids,
-// and guarantee stored traces stay within MAX_TRACE_BYTES.
 #[test]
 fn record_automation_trace_rejects_invalid_ids_and_clamps_oversized_run_id() {
     let mut doc = CrdtDocument::new();
@@ -488,8 +441,6 @@ fn record_automation_trace_rejects_invalid_ids_and_clamps_oversized_run_id() {
     assert!(doc.record_automation_trace(&too_long_auto, &base).is_err());
     assert!(CrdtDocument::prepare_automation_trace(&too_long_auto, &base).is_err());
     assert!(doc.automation_traces().is_empty());
-
-    // Oversized run_id (> 32 KiB) and whitespace-padded run_id are regenerated cleanly.
     let mut padded = base.clone();
     padded.run_id = "  run-padded  ".to_owned();
     let stored_padded = doc.record_automation_trace("a1", &padded).unwrap();
@@ -509,8 +460,6 @@ fn record_automation_trace_rejects_invalid_ids_and_clamps_oversized_run_id() {
             "stored trace must stay within 32 KiB budget"
         );
     }
-
-    // rebuild_with_client_id clears traces_changed and preserves client_id.
     let state = doc.encode_state();
     let rebuilt = CrdtDocument::rebuild_with_client_id(&state, 4242);
     assert_eq!(rebuilt.doc.client_id().get(), 4242);
@@ -519,10 +468,6 @@ fn record_automation_trace_rejects_invalid_ids_and_clamps_oversized_run_id() {
         "rebuilding from backup state must not leave traces_changed dirty"
     );
 }
-
-// FR-AUTO-298: CRDT write commit duration is absorbed into a single terminal write
-// step (zero trailing void), emitted as an explicit `Apply writes` step when
-// multiple writes occur, and omitted when no writes are produced.
 #[cfg(feature = "server")]
 #[test]
 fn crdt_write_commit_timing_leaves_zero_trailing_void() {
@@ -566,9 +511,6 @@ fn crdt_write_commit_timing_leaves_zero_trailing_void() {
         trace.duration_us,
         "single terminal Set must absorb CRDT write commit with zero trailing void"
     );
-
-    // Multi-write automation: CRDT commit is attributed to an explicit `Apply writes`
-    // step whenever write_us > 0 (and always reaches trace.duration_us).
     let mut multi_doc = CrdtDocument::new();
     multi_doc
         .set_property("X", &json!({ "type": "integer", "value": 10 }))
@@ -613,8 +555,6 @@ fn crdt_write_commit_timing_leaves_zero_trailing_void() {
         assert_eq!(multi_last.label, "Apply writes");
         assert_eq!(multi_last.status, TraceStepStatus::Ok);
     }
-
-    // Skipped automation produces no writes and zero trailing void.
     let mut skip_doc = CrdtDocument::new();
     skip_doc
         .set_property("X", &json!({ "type": "integer", "value": 1 }))
@@ -649,14 +589,6 @@ fn crdt_write_commit_timing_leaves_zero_trailing_void() {
         "skipped trace must reach trace.duration_us with zero trailing void"
     );
 }
-
-// FR-AUTO-298: Deterministic injected-clock tests (`run_automations_for_with_clock`,
-// exercising both native and non-`server` WASM builds) proving:
-//  (a) single terminal write absorbs `write_us > 0`,
-//  (b) enclosing `Invoke` container extends to `total_us`,
-//  (c) multi-write unconditionally emits `Apply writes` reaching `total_us`,
-//  (d) `MAX_TRACE_STEPS = 128` cap sets `truncated = true`, and
-//  (e) CRDT write failure emits an `Error` `Apply writes` step reaching `total_us`.
 #[test]
 fn crdt_write_timing_with_injected_clock_covers_absorption_invoke_multi_cap_and_error() {
     use std::cell::Cell;
@@ -668,8 +600,6 @@ fn crdt_write_timing_with_injected_clock_covers_absorption_invoke_multi_cap_and_
         ticks.set(now + 17);
         now
     };
-
-    // (a) Single terminal write absorbs `write_us > 0` with zero trailing void.
     let mut single = CrdtDocument::new();
     single
         .set_property("X", &json!({ "type": "integer", "value": 1 }))
@@ -712,8 +642,6 @@ fn crdt_write_timing_with_injected_clock_covers_absorption_invoke_multi_cap_and_
         single_last.duration_us >= 34,
         "single terminal Set must absorb non-zero write_us: {single_last:?}"
     );
-
-    // (b) Enclosing `Invoke` container extends alongside absorbed terminal `Set`.
     let mut inv_doc = CrdtDocument::new();
     inv_doc.set_page_id(PAGE);
     inv_doc.declare_page(PAGE).unwrap();
@@ -780,8 +708,6 @@ fn crdt_write_timing_with_injected_clock_covers_absorption_invoke_multi_cap_and_
         inv_trace.duration_us,
         "enclosing Invoke container must extend to match absorbed terminal Set"
     );
-
-    // (c) Multi-write unconditionally emits an `Apply writes` step when `write_us > 0`.
     let mut multi = CrdtDocument::new();
     multi
         .set_property("X", &json!({ "type": "integer", "value": 1 }))
@@ -827,8 +753,6 @@ fn crdt_write_timing_with_injected_clock_covers_absorption_invoke_multi_cap_and_
         multi_last.started_offset_us + multi_last.duration_us,
         multi_trace.duration_us
     );
-
-    // (d) MAX_TRACE_STEPS (128) cap sets `truncated = true` when `Apply writes` would overflow.
     let mut cap_doc = CrdtDocument::new();
     cap_doc.set_page_id(PAGE);
     cap_doc.declare_page(PAGE).unwrap();
@@ -888,8 +812,6 @@ fn crdt_write_timing_with_injected_clock_covers_absorption_invoke_multi_cap_and_
         cap_trace.truncated,
         "overflowing Apply writes at MAX_TRACE_STEPS must set truncated = true"
     );
-
-    // (e) `push_apply_writes_error` records failed `Apply writes` step reaching `duration_us`.
     let mut err_doc = checklist_device(
         &[entry("e1", "Old", false)],
         &[(

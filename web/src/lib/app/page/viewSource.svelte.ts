@@ -1,9 +1,5 @@
 import { errorText } from '@/lib/api/wasm'
-import {
-  type DocumentId,
-  type SectionId,
-  trySectionId,
-} from '@/lib/models/ids'
+import { type DocumentId, type SectionId, trySectionId } from '@/lib/models/ids'
 import { isViewable } from '@/lib/models/page/blockType'
 import type {
   PageSectionEntry,
@@ -38,9 +34,6 @@ import {
 } from './viewSources.svelte'
 
 class ViewSourcePickerState {
-  // FR-SECTION-082: a view shows a block of a page. A part of a page (a
-  // checklist's list or entry, a canvas object, a table row, DR-0023) names
-  // its owner in `parent` and is placed in no folder, so it is not offered.
   viewSourcePageOptions = $derived(
     pagePropertiesState.propertyDocumentOptions.filter((option) => {
       if (option.id === routingState.selectedId) return false
@@ -88,7 +81,6 @@ export function unviewableMessage(type: string): string | null {
   }
 }
 
-/** FR-SECTION-077, FR-SECTION-081: resolve a view's block by its id. */
 export function resolveViewTarget(view: ViewBlockConfig): ViewTarget {
   const source = sourceOf(view.$ref)
   if (!source || source.status === 'loading') return { status: 'loading' }
@@ -116,14 +108,6 @@ export function resolveViewTarget(view: ViewBlockConfig): ViewTarget {
   }
 }
 
-/**
- * FR-SECTION-079: hold a live copy of every page a view of the open page
- * shows: its view blocks, and the view objects of its canvases
- * (FR-CANVAS-183), which are listed as sections keyed by the object's id.
- * A change of the views or of the page lets go of the pages no view shows any
- * more; a page still shown keeps its stream, because the next run holds it
- * again before this run lets go.
- */
 export function syncPageViews() {
   const pages = new Set<DocumentId>()
   for (const section of [
@@ -141,8 +125,6 @@ export function syncPageViews() {
     })
   }
 }
-
-// The page the open picker shows the blocks of, held while it is chosen.
 let editorSource: { pageId: DocumentId; release: () => void } | null = null
 
 function holdEditorSource(pageId: DocumentId | null): void {
@@ -157,8 +139,6 @@ export function openViewSourceEditor(sectionId: SectionId): void {
   const link = findPageSection(sectionId)?.view ?? null
   const docId = link?.$ref ?? null
   viewSourceState.viewSourceEditor = {
-    // FR-SECTION-151: anchor directly to the clicked inline remap chain button
-    // (or the draft view button for unlinked views), never the outer section.
     anchor: `[data-view-remap="${sectionId}"], [data-view-draft="${sectionId}"]`,
     sectionId,
     docId,
@@ -169,10 +149,6 @@ export function openViewSourceEditor(sectionId: SectionId): void {
   holdEditorSource(docId)
 }
 
-/**
- * FR-SECTION-078: choose the page whose blocks the picker lists, holding it
- * live while the picker is open; null clears the choice.
- */
 export function chooseViewSourcePage(id: DocumentId | null): void {
   const editor = viewSourceState.viewSourceEditor
   if (!editor || editor.docId === id) return
@@ -189,10 +165,6 @@ export function chooseViewSourceBlock(blockId: string): void {
   editor.error = ''
 }
 
-/**
- * FR-SECTION-078: the blocks of the chosen page a view can show, in order.
- * Never a view, an image (FR-IMAGE-014), or a link (FR-LINK-015).
- */
 export function viewSourceCandidates(
   editor: ViewSourceEditorState,
 ): PageSectionEntry[] {
@@ -202,7 +174,6 @@ export function viewSourceCandidates(
   )
 }
 
-/** Close the source picker, discarding a view that never got a source. */
 export function closeViewSourceEditor(discardDraft = true): void {
   const editor = viewSourceState.viewSourceEditor
   viewSourceState.viewSourceEditor = null
@@ -212,11 +183,8 @@ export function closeViewSourceEditor(discardDraft = true): void {
 }
 
 export function discardViewDraft(sectionId: string): void {
-  // The source picker may temporarily take focus outside the draft.
   if (viewSourceState.viewSourceEditor?.sectionId === sectionId) return
   const section = findPageSection(sectionId)
-  // Only a draft is discarded; a view with a source survives a cancelled
-  // picker.
   if (section?.type !== 'view' || section.view || !section.draft) {
     return
   }
@@ -225,11 +193,6 @@ export function discardViewDraft(sectionId: string): void {
   void removeSection(section)
 }
 
-/**
- * FR-SECTION-054: point a view block at one block of another page. A view
- * that already had a source is re-bound in place, and that change is
- * undoable (FR-SECTION-055).
- */
 export async function saveViewSource(): Promise<void> {
   const editor = viewSourceState.viewSourceEditor
   if (!editor || editor.loading) return
@@ -253,7 +216,6 @@ export async function saveViewSource(): Promise<void> {
     closeViewSourceEditor(false)
     return
   }
-  // FR-SECTION-077: the block must still be on its page, and not a view.
   const target = viewSourceBlock(next.$ref, next.block)
   if (!target) {
     editor.error = 'That block is no longer on its page.'
@@ -280,7 +242,6 @@ export async function saveViewSource(): Promise<void> {
       viewSourceState.viewDraftSection = null
     if (viewSourceState.viewSourceEditor === editor)
       closeViewSourceEditor(false)
-    // A step belongs to the page it was made on (FR-SECTION-053).
     if (!previous || routingState.selectedId !== pageId) return
     const rebind = async (view: ViewBlockConfig): Promise<void> => {
       const current = findPageSection(sectionId)
@@ -303,13 +264,6 @@ function viewEditorLink(editor: ViewSourceEditorState): ViewBlockConfig | null {
   return findPageSection(editor.sectionId)?.view ?? null
 }
 
-/**
- * FR-SECTION-014: unlinking is offered while the view shows a checklist. Its
- * entry blocks (DR-0060) are copied from what the view reads into this
- * page's own blocks, which takes reading the viewed page and writing this
- * one, and a page block to hold the entries: a view on a canvas is not
- * offered it.
- */
 export function viewSourceCanUnlink(editor: ViewSourceEditorState): boolean {
   const link = viewEditorLink(editor)
   if (!link) return false
@@ -324,14 +278,9 @@ export function viewSourceCanUnlink(editor: ViewSourceEditorState): boolean {
   )
 }
 
-/**
- * The picker's Unlink: the block becomes this page's own copy of the
- * checklist it shows (FR-SECTION-014, FR-CHECK-045).
- */
 export async function unlinkViewSource(): Promise<void> {
   const editor = viewSourceState.viewSourceEditor
   if (!editor || !viewSourceCanUnlink(editor)) return
-  // The unlink reads the view's block before it lets go of the picker.
   const unlinked = unlinkChecklistBlock(editor.sectionId)
   closeViewSourceEditor(false)
   await unlinked

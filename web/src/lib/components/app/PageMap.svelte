@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { accessState } from '@/lib/app/core/access.svelte'
-  import { connectionState } from '@/lib/app/core/connection.svelte'
-  import { pageTitle } from '@/lib/app/core/documents.svelte'
+  import { accessState } from "@/lib/app/core/access.svelte";
+  import { connectionState } from "@/lib/app/core/connection.svelte";
+  import { pageTitle } from "@/lib/app/core/documents.svelte";
   import {
     openDocumentReference,
     openUserProfile,
-  } from '@/lib/app/core/routing.svelte'
+  } from "@/lib/app/core/routing.svelte";
   import {
     applyMapChanges,
     chooseMapLinkDocument,
@@ -24,37 +24,39 @@
     setMapDisplayFields,
     setMapHeight,
     unlinkMapProperty,
-  } from '@/lib/app/map/map.svelte'
-  import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
-  import { focusAdjacentPageSection } from '@/lib/app/page/pageSections.svelte'
-  import MapBlock from '@/lib/components/map/MapBlock.svelte'
-  import MapLinkPanel from '@/lib/components/map/MapLinkPanel.svelte'
-  import { pageUndoTimeline } from '@/lib/editor/undoTimeline'
-  import { MAP_DEFAULT_HEIGHT, normalizeMapDisplay } from '@/lib/models/map/map'
-  import { propertyLabel } from '@/lib/models/page/properties'
-  import type { PageSectionEntry } from '@/lib/models/types'
-  import { focusBlockEnd } from '@/lib/navigation/focusNavigation'
+  } from "@/lib/app/map/map.svelte";
+  import { pageDocumentState } from "@/lib/app/page/pageDocument.svelte";
+  import { focusAdjacentPageSection } from "@/lib/app/page/pageSections.svelte";
+  import MapBlock from "@/lib/components/map/MapBlock.svelte";
+  import MapLinkPanel from "@/lib/components/map/MapLinkPanel.svelte";
+  import { pageUndoTimeline } from "@/lib/editor/undoTimeline";
+  import {
+    MAP_DEFAULT_HEIGHT,
+    normalizeMapDisplay,
+  } from "@/lib/models/map/map";
+  import { propertyLabel } from "@/lib/models/page/properties";
+  import type { PageSectionEntry } from "@/lib/models/types";
+  import { focusBlockEnd } from "@/lib/navigation/focusNavigation";
 
-  /** Binds a map block of the open page to the map module (DR-0028, DR-0104). */
-  let { section }: { section: PageSectionEntry } = $props()
+  let { section }: { section: PageSectionEntry } = $props();
 
-  let canUndo = $state(pageUndoTimeline.can('undo'))
-  let canRedo = $state(pageUndoTimeline.can('redo'))
+  let canUndo = $state(pageUndoTimeline.can("undo"));
+  let canRedo = $state(pageUndoTimeline.can("redo"));
 
   $effect(() => {
     const syncHistory = () => {
-      canUndo = pageUndoTimeline.can('undo')
-      canRedo = pageUndoTimeline.can('redo')
-    }
-    syncHistory()
-    return pageUndoTimeline.subscribe(syncHistory)
-  })
+      canUndo = pageUndoTimeline.can("undo");
+      canRedo = pageUndoTimeline.can("redo");
+    };
+    syncHistory();
+    return pageUndoTimeline.subscribe(syncHistory);
+  });
 
   const editor = $derived(
     mapState.linkEditor?.sectionId === section.id ? mapState.linkEditor : null,
-  )
-  const mapHeight = $derived(section.height ?? MAP_DEFAULT_HEIGHT)
-  const mapDisplay = $derived(normalizeMapDisplay(section))
+  );
+  const mapHeight = $derived(section.height ?? MAP_DEFAULT_HEIGHT);
+  const mapDisplay = $derived(normalizeMapDisplay(section));
 </script>
 
 {#snippet linkForm()}
@@ -69,7 +71,7 @@
       onChooseProperty={chooseMapLinkProperty}
       onUnlink={() => {
         if (editor.objectId) {
-          void unlinkMapProperty(section.id, editor.objectId, editor.property)
+          void unlinkMapProperty(section.id, editor.objectId, editor.property);
         }
       }}
       onLink={() => void saveMapLink()}
@@ -114,6 +116,6 @@
     : null}
   {canUndo}
   {canRedo}
-  onundo={() => void pageUndoTimeline.step('undo')}
-  onredo={() => void pageUndoTimeline.step('redo')}
+  onundo={() => void pageUndoTimeline.step("undo")}
+  onredo={() => void pageUndoTimeline.step("redo")}
 />

@@ -5,9 +5,6 @@ edition = "2024"
 publish = false
 description = "Example planrs plugin: HTTP healthcheck monitor with a persistent background activity and typed triggers (DR-0093)."
 license = "MIT"
-
-# A workspace of its own: plugins build for `wasm32-wasip2`, never with the
-# server's workspace.
 [workspace]
 
 [lib]

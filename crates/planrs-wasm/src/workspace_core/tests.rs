@@ -22,8 +22,6 @@ fn document(id: DocumentId, content_type: &str) -> ApiDocumentSummary {
         }),
     }
 }
-
-// FR-SYNC-003
 #[test]
 fn core_imports_a_workspace_whose_relations_include_a_system_grant() {
     let mut core = WorkspaceCore::new();
@@ -37,7 +35,6 @@ fn core_imports_a_workspace_whose_relations_include_a_system_grant() {
             object_id: "planrs".into(),
             relation: "admin".to_string(),
         },
-        // A relation kind this build does not know.
         ApiAccessRelation {
             subject_id: admin.clone(),
             object_type: "folder".to_string(),
@@ -129,10 +126,6 @@ fn core_owns_crdt_storage_access_and_graphql() {
     assert!(updated.contains("Updated title"), "{updated}");
     assert!(restored.can_read(&doc_a.to_string()));
     assert!(!restored.can_read(&doc_b.to_string()));
-
-    // Bytes in any other layout are refused and leave the core as it was:
-    // an empty blob, a snapshot of an earlier format (no magic prefix),
-    // and a truncated one.
     for foreign in [
         &[][..],
         &[1, 0, 0, 0, 9, 9][..],
@@ -156,9 +149,6 @@ fn core_owns_crdt_storage_access_and_graphql() {
     let listed = scoped.execute("{ documents { items { id } } }", "");
     assert!(listed.contains(&doc_a.to_string()), "{listed}");
     assert!(!listed.contains(&doc_b.to_string()), "{listed}");
-
-    // Re-importing the server projection drops local CRDT state for
-    // documents that no longer exist (for example after a trash purge).
     let mut pruned = WorkspaceCore::new();
     pruned
         .import_workspace(
@@ -216,24 +206,16 @@ fn imported(documents: &[ApiDocumentSummary]) -> WorkspaceCore {
     .unwrap();
     core
 }
-
-/// The update `edit` makes on `document`.
 fn edit(document: &mut CrdtDocument, edit: impl FnOnce(&mut CrdtDocument)) -> Vec<u8> {
     document.enable_update_recording();
     document.take_recorded_update().unwrap();
     edit(document);
     document.take_recorded_update().unwrap()
 }
-
-// FR-SYNC-003 (DR-0068 6a-3a): a change of the properties rebuilds the
-// row from the keys only it holds and the properties the document
-// reads, so a property removed leaves the row; an update that changes
-// no property leaves the row as it is.
 #[test]
 fn a_property_removed_leaves_the_row() {
     let page = DocumentId::new();
     let mut core = imported(&[document(page, "page")]);
-    // Properties by name: a page read by id is the test below.
     core.pages_by_id = false;
     let mut crdt = CrdtDocument::default();
     crdt.set_property("title", &json!("Plan")).unwrap();
@@ -275,9 +257,6 @@ fn a_property_removed_leaves_the_row() {
         json!({ "title": "Kept", "content_type": "page" })
     );
 }
-
-// FR-SYNC-003 (DR-0068 6a-3a): a blob's `referrers` and `path`, which
-// only its row holds, stay when its properties change.
 #[test]
 fn a_rebuilt_row_keeps_the_keys_only_the_row_holds() {
     let blob = DocumentId::new();
@@ -304,9 +283,6 @@ fn a_rebuilt_row_keeps_the_keys_only_the_row_holds() {
         })
     );
 }
-
-// FR-SYNC-003 (DR-0068 6a-3a): another document's row keeps only the
-// structural keys, so a `path` its document removed leaves the row.
 #[test]
 fn a_rebuilt_row_keeps_a_blobs_keys_only_for_a_blob() {
     let page = DocumentId::new();
@@ -327,10 +303,6 @@ fn a_rebuilt_row_keeps_a_blobs_keys_only_for_a_blob() {
         json!({ "content_type": "page", "folder": ROOT_FOLDER })
     );
 }
-
-// FR-SYNC-003 (DR-0068 6a-3a): an import replaces the rows of the
-// documents the core holds; the next update of one rebuilds its row
-// from the document, even one that changes no property.
 #[test]
 fn an_import_makes_the_next_update_rebuild_the_row() {
     let page = DocumentId::new();
@@ -365,11 +337,6 @@ fn an_import_makes_the_next_update_rebuild_the_row() {
     assert_eq!(row(&core, page), rebuilt);
     assert!(core.rows_replaced.is_empty());
 }
-
-// FR-PROP-094, FR-PROP-101 (DR-0068 6a-3a): with pages read by id, a
-// page's document is declared from its row's content type, here and
-// when restored, and its row holds the projection; any other
-// document keeps its properties by name. On since the switch (6a-3c).
 #[test]
 fn a_page_is_declared_from_its_row_and_its_row_holds_the_projection() {
     let page = DocumentId::new();
@@ -414,10 +381,6 @@ fn a_page_is_declared_from_its_row_and_its_row_holds_the_projection() {
     assert!(dark.restore(&core.snapshot().unwrap()));
     assert!(!dark.documents[&page.to_string()].reads_properties_by_id());
 }
-
-// FR-PROP-094, FR-PROP-101 (DR-0068 6a-3b): an import that changes a
-// held document's content type declares it again from its row as it is
-// now, keeping its state; its next update rebuilds the row from it.
 #[test]
 fn an_import_that_changes_a_content_type_declares_the_document_again() {
     let id = DocumentId::new();
@@ -454,12 +417,6 @@ fn an_import_that_changes_a_content_type_declares_the_document_again() {
     import(&mut core, "note");
     assert!(!core.documents[&page_id].reads_properties_by_id());
 }
-
-// FR-PROP-094, FR-PROP-092, FR-PROP-101 (DR-0068 6a-3b): the cases the
-// server's PostgreSQL tests prove, here for parity: with pages read by
-// id, a rename moves the row's key, a removal drops it, of two
-// properties carrying one name the oldest is in the row, and a table
-// row keeps its properties by name.
 #[test]
 fn a_page_read_by_id_holds_the_projection_in_its_row_as_the_server_lists_it() {
     let page = DocumentId::new();
@@ -531,9 +488,6 @@ fn a_page_read_by_id_holds_the_projection_in_its_row_as_the_server_lists_it() {
         .unwrap();
     assert_eq!(row(&core, table_row)["Done"], json!(true));
 }
-
-// FR-ACCESS-016: offline fallback preserves `system:workspace` admin grants
-// across `import_workspace`, local GraphQL `relations`, and snapshot restore.
 #[test]
 fn core_preserves_system_workspace_relations_across_import_query_and_restore() {
     let mut core = WorkspaceCore::new();
@@ -589,10 +543,6 @@ fn core_preserves_system_workspace_relations_across_import_query_and_restore() {
     );
     assert!(restored.can_create_folder(ROOT_FOLDER));
 }
-
-// FR-TRASH-001, FR-TRASH-005: trashed documents are read-only for
-// authenticated readers and completely unreadable (including via blob
-// referrers) for public principals, both after import and after restore.
 #[test]
 fn trashed_documents_follow_server_effective_access_semantics() {
     let page = DocumentId::new();
@@ -606,8 +556,6 @@ fn trashed_documents_follow_server_effective_access_semantics() {
         .as_object_mut()
         .unwrap()
         .remove("folder");
-
-    // Authenticated editor: trashed page is readable, never writable.
     let mut member_core = WorkspaceCore::new();
     let member_relations = vec![ApiAccessRelation {
         subject_id: SubjectId::user(UserId::new()),
@@ -631,8 +579,6 @@ fn trashed_documents_follow_server_effective_access_semantics() {
     assert!(restored_member.restore(&snapshot));
     assert!(restored_member.can_read(&page.to_string()));
     assert!(!restored_member.can_write(&page.to_string()));
-
-    // Public principal: trashed page and any blob referenced only by it are unreadable.
     let mut public_core = WorkspaceCore::new();
     let public_relations = vec![ApiAccessRelation {
         subject_id: SubjectId::public(),
@@ -661,9 +607,6 @@ fn trashed_documents_follow_server_effective_access_semantics() {
 
 #[test]
 fn offline_set_filter_follows_up_to_max_ancestors_hops() {
-    // Build a 26-hop parent chain (27 documents: root..leaf). Selecting only
-    // the leaf keeps the leaf plus its 25 nearest ancestors (MAX_ANCESTORS = 25),
-    // exceeding the former hardcoded limit of 16.
     let ids: Vec<DocumentId> = (0..=26).map(|_| DocumentId::new()).collect();
     let mut docs = Vec::with_capacity(ids.len());
     for (index, &id) in ids.iter().enumerate() {
@@ -683,9 +626,6 @@ fn offline_set_filter_follows_up_to_max_ancestors_hops() {
     }
     assert!(!kept_ids.contains(&ids[0]));
 }
-
-// FR-ACCESS-017, FR-ACCESS-018, FR-REL-043: WorkspaceCore preserves `none`
-// and `inherit = none` through import, snapshot/restore, and local GraphQL.
 #[test]
 fn workspace_core_preserves_inheritance_breaks_and_revocations() {
     let root = "0190a000-0000-7000-8000-000000000001";
@@ -744,9 +684,6 @@ fn workspace_core_preserves_inheritance_breaks_and_revocations() {
         "{inherited}"
     );
 }
-
-// FR-REL-050, FR-TRASH-005: authenticated import retains trashed documents even
-// when offline_set narrows active documents; public import omits them.
 #[test]
 fn workspace_core_keeps_trashed_documents_for_authenticated_principals_only() {
     let kept_active = DocumentId::new();
@@ -811,12 +748,6 @@ fn workspace_core_keeps_trashed_documents_for_authenticated_principals_only() {
         "public trashed query must omit trashed docs: {public_trashed}"
     );
 }
-
-// FR-REL-047, FR-REL-049, FR-REL-050, FR-SESSION-012:
-// - `WorkspaceCore::execute` refreshes access graph immediately after mutations
-// - trashed document cursor pagination (`before`, `limit`, `nextCursor`) works offline
-// - public `import_workspace` clears authenticated caches while keeping public docs
-// - older snapshot format versions are rejected by `WorkspaceCore::restore`
 #[test]
 fn workspace_core_refreshes_access_after_mutations_paginates_trash_and_clears_public_caches() {
     let other_folder = "0190a000-0000-7000-8000-0000000000f9";
@@ -861,20 +792,14 @@ fn workspace_core_refreshes_access_after_mutations_paginates_trash_and_clears_pu
         "[]",
     )
     .unwrap();
-
-    // Initially page is writable (in ROOT_FOLDER) and unreferenced blob is unreadable.
     assert!(core.can_write(&page_id.to_string()));
     assert!(!core.can_read(&blob_id.to_string()));
-
-    // Adding a blob reference via `execute` immediately makes the blob readable.
     let add_ref = core.execute(
         "mutation($b: String!, $d: String!) { addBlobReference(blobId: $b, documentId: $d) }",
         &json!({ "b": blob_id.to_string(), "d": page_id.to_string() }).to_string(),
     );
     assert!(add_ref.contains("\"addBlobReference\":true"), "{add_ref}");
     assert!(core.can_read(&blob_id.to_string()));
-
-    // Moving the page to a viewer-only folder via `execute` immediately drops write access.
     let moved = core.execute(
         "mutation($id: String!, $props: String!) { updateDocumentProperties(id: $id, propertiesJson: $props) { id folder } }",
         &json!({
@@ -886,8 +811,6 @@ fn workspace_core_refreshes_access_after_mutations_paginates_trash_and_clears_pu
     assert!(moved.contains(other_folder), "{moved}");
     assert!(core.can_read(&page_id.to_string()));
     assert!(!core.can_write(&page_id.to_string()));
-
-    // Trashed cursor pagination returns 2 items + cursor, then the final item + null cursor.
     let page1: Value = serde_json::from_str(&core.execute(
         "{ documents(trashed: true, limit: 2) { items { id } nextCursor } }",
         "",
@@ -912,8 +835,6 @@ fn workspace_core_refreshes_access_after_mutations_paginates_trash_and_clears_pu
         1
     );
     assert!(page2["data"]["documents"]["nextCursor"].is_null());
-
-    // Seed private caches then re-import as public principal -> private caches cleared.
     assert!(
         core.execute(
             "mutation($users: [DirectoryUserInput!]!) { replaceUsers(users: $users) }",
@@ -939,8 +860,6 @@ fn workspace_core_refreshes_access_after_mutations_paginates_trash_and_clears_pu
     assert_eq!(after_public["data"]["users"], json!([]));
     assert_eq!(after_public["data"]["groups"], json!([]));
     assert_eq!(after_public["data"]["pluginCatalog"]["pluginsJson"], "[]");
-
-    // Older snapshot format versions (valid magic, version 4) are rejected.
     let mut bad_snap = snap;
     assert!(bad_snap.starts_with(CORE_SNAPSHOT_MAGIC));
     let version_offset = CORE_SNAPSHOT_MAGIC.len();

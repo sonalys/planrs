@@ -1,11 +1,3 @@
-//! NFR-AUTO-002: nothing a member writes into an automation stops what
-//! reads or runs it. Every entry point a definition, an expression, or a
-//! schedule reaches is fed hostile and mutated input from a seeded
-//! generator, and must end with a result or a stated error, never a panic:
-//! the server must keep running, and in the browser a panic would abort the
-//! WASM core. `PLANRS_FUZZ_ITERATIONS` raises the rounds; a failure prints
-//! the input, so it reproduces with the same seed.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -14,8 +6,6 @@ use planrs_automation::{
     fired_in, fired_with, listing, parse, run, run_in, run_with, schedule,
 };
 use serde_json::{Value, json};
-
-/// A small, seeded xorshift: the same rounds every run.
 struct Rng(u64);
 
 impl Rng {
@@ -49,7 +39,6 @@ fn rounds(default: usize) -> usize {
 }
 
 const TOKENS: &[&str] = &[
-    // names the context and the language give
     "status",
     "count",
     "task",
@@ -67,7 +56,6 @@ const TOKENS: &[&str] = &[
     "time.day",
     "x",
     "it",
-    // literals
     "0",
     "1",
     "-1",
@@ -85,7 +73,6 @@ const TOKENS: &[&str] = &[
     "true",
     "false",
     "()",
-    // operators
     "+",
     "-",
     "*",
@@ -113,7 +100,6 @@ const TOKENS: &[&str] = &[
     "?.",
     "=",
     "+=",
-    // punctuation
     "(",
     ")",
     "[",
@@ -130,7 +116,6 @@ const TOKENS: &[&str] = &[
     "`",
     "${",
     "'",
-    // keywords, allowed and not
     "if",
     "else",
     "in",
@@ -153,7 +138,6 @@ const TOKENS: &[&str] = &[
     "eval",
     "global",
     "private",
-    // functions and methods
     "len",
     "contains",
     "to_upper",
@@ -188,7 +172,6 @@ const TOKENS: &[&str] = &[
     "before",
     "after",
     "hours",
-    // FR-AUTO-101–FR-AUTO-106: the list and number functions.
     "sum",
     "avg",
     "median",
@@ -202,19 +185,16 @@ const TOKENS: &[&str] = &[
     "ceil",
     "clamp",
     "mod",
-    // FR-AUTO-139–FR-AUTO-141: new lists and text of a list's items.
     "append",
     "append(",
     "append_all",
     "join",
     "join(\", \")",
-    // FR-AUTO-107, FR-AUTO-108: users by their id.
     "user",
     "user(",
     "user(\"0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b\")",
     "\"0B7E3F4A-9C2D-4E1F-8A6B-5C4D3E2F1A0B\"",
     "has",
-    // DR-0070: values written in place, and templates.
     "v_",
     "v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001",
     "v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1",
@@ -233,7 +213,6 @@ const TOKENS: &[&str] = &[
     "##",
     "\r",
     "\r\n",
-    // spaces and odd characters
     " ",
     " ",
     " ",
@@ -246,8 +225,6 @@ const TOKENS: &[&str] = &[
     "é",
     "\u{10ffff}",
 ];
-
-/// Expressions that make sense, to mutate.
 const VALID: &[&str] = &[
     "status != \"Done\"",
     "count + 1",
@@ -262,7 +239,6 @@ const VALID: &[&str] = &[
     "choose(count > 3, \"many\", \"few\")",
     "time.parse(\"2027-01-15\").before(now)",
     "status.sub_string(1, 3).to_upper()",
-    // DR-0065: lambdas, and what must not be written with them.
     "tags.filter(|x| x != status).count() > 0",
     "tags.map(|x| x + \"!\").count()",
     "tags.reduce(|n, x| n + x.len(), 0)",
@@ -273,26 +249,21 @@ const VALID: &[&str] = &[
     "tags.map(|x| |y| y)",
     "tasks.filter(|t| !t.checked).map(|t| t.label).count() > 0",
     "tasks.reduce(|n, t| n + if t.checked { 1 } else { 0 }, 0)",
-    // DR-0066: the page's entries and checklists, and what they got and lost.
     "page_tasks.count(|t| t.checked) > 0",
     "old.page_tasks.len() != page_tasks.len()",
     "entry.checked && old.entry.label != entry.label",
     "trigger.added.len() > 0 && trigger.removed.len() == 0",
     "(trigger.added + trigger.removed)[0].label",
-    // FR-AUTO-101–FR-AUTO-106: aggregates, shaping, and number helpers.
     "tasks.sum(|t| if t.checked { 1 } else { 0 }) > 0",
     "tags.sort().reverse().take(2).count() + count.clamp(0, 3)",
     "[count, 2.5, ()].max() ?? 0 > round(1.25, 1)",
     "tasks.sort_by(|t| t.label).skip(1).map(|t| t.label).unique().count()",
     "[now, today].min().before(now) && mod(count, 7) == floor(count / 7.0)",
     "tasks.percentile(90, |t| t.label.len()) ?? 0.0 > tasks.median(|t| t.label.len()) ?? 0.0",
-    // FR-AUTO-139–FR-AUTO-141: appending and joining.
     "tags.append(\"blocked\", status).append_all(tasks.map(|t| t.label)).join(\", \")",
     "().append(1, 2, 3, 4).append_all(()).map(|x| text(x)).join(())",
-    // FR-AUTO-107, FR-AUTO-108: users by their id, and a list's contains.
     "status == user(\"0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b\") || \
      !tags.contains(user(\"5c4d3e2f-1a0b-4e1f-8a6b-0b7e3f4a9c2d\")) && ().contains(status)",
-    // DR-0070: values written in place, and templates.
     "v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001 \
      != old(v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001)",
     "v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1\
@@ -338,7 +309,6 @@ fn random_expression(rng: &mut Rng) -> String {
         }
     }
     if rng.chance(2) {
-        // Long, deep, and wide.
         text = "(".repeat(rng.below(400)) + &text + &")".repeat(rng.below(400));
     }
     if rng.chance(2) {
@@ -350,12 +320,12 @@ fn random_expression(rng: &mut Rng) -> String {
 const TIMES: &[i64] = &[
     i64::MIN,
     i64::MIN + 1,
-    -62_135_596_800_001, // before year 1
+    -62_135_596_800_001,
     -1,
     0,
     1,
-    1_796_299_200_000,   // 2026-12-03
-    253_402_300_799_999, // the end of 9999
+    1_796_299_200_000,
+    253_402_300_799_999,
     253_402_300_800_000,
     i64::MAX - 1,
     i64::MAX,
@@ -495,8 +465,6 @@ fn random_json(rng: &mut Rng, depth: usize) -> Value {
         ),
     }
 }
-
-/// A definition that reads well, the base the rounds mutate.
 fn base(expression: &str, when: &Value) -> Value {
     json!({
         "name": "Fuzz",
@@ -505,7 +473,6 @@ fn base(expression: &str, when: &Value) -> Value {
             "count": { "kind": "property", "name": "Count", "type": "integer" },
             "tags": { "kind": "property", "name": "Tags", "type": "list", "item_type": "string" },
             "meta": { "kind": "property", "name": "Meta", "type": "dict" },
-            // DR-0065: values inside a dictionary, at two depths.
             "stage": { "kind": "property", "name": "Meta", "path": ["stage"], "type": "string" },
             "email": { "kind": "property", "name": "Meta", "path": ["owner", "email"] },
             "task": {
@@ -515,7 +482,6 @@ fn base(expression: &str, when: &Value) -> Value {
                     "label": { "name": "title", "document": "e1", "type": "string" }
                 }
             },
-            // DR-0065: a whole checklist.
             "tasks": {
                 "kind": "list",
                 "block": "b1",
@@ -524,7 +490,6 @@ fn base(expression: &str, when: &Value) -> Value {
                     "label": { "name": "title", "type": "string" }
                 }
             },
-            // DR-0066: an entry of the page, and a checklist of the page.
             "entry": {
                 "kind": "object",
                 "fields": {
@@ -547,7 +512,6 @@ fn base(expression: &str, when: &Value) -> Value {
         "then": [
             { "kind": "set", "handle": "status", "value": expression },
             { "kind": "set", "handle": "email", "value": expression },
-            // DR-0065: a write in each item the expression's filter keeps.
             {
                 "kind": "for_each",
                 "list": "tasks.filter(|t| !t.checked)",
@@ -557,7 +521,6 @@ fn base(expression: &str, when: &Value) -> Value {
                     { "kind": "append", "handle": "tags", "value": "task_item.label" }
                 ]
             },
-            // DR-0066: fields of the page's blocks, one and in each item.
             { "kind": "set", "handle": "entry.label", "value": expression },
             {
                 "kind": "for_each",
@@ -568,10 +531,6 @@ fn base(expression: &str, when: &Value) -> Value {
         ]
     })
 }
-
-/// A definition with [`base`]'s values that writes only fields of the
-/// page's blocks (DR-0066), untyped so any expression may be written: an
-/// entry's, and, in each item, the page's checklist's; no condition.
 fn page_base(expression: &str, when: &Value) -> Value {
     let mut definition = base(expression, when);
     definition["context"]["entry"]["fields"]["checked"] =
@@ -591,8 +550,6 @@ fn page_base(expression: &str, when: &Value) -> Value {
     ]);
     definition
 }
-
-/// Replaces one value somewhere in `value` with something random.
 fn mutate(rng: &mut Rng, value: &mut Value, depth: usize) {
     let replace = depth > 6 || rng.chance(25);
     match value {
@@ -628,8 +585,6 @@ fn stored(rng: &mut Rng) -> BTreeMap<Location, Value> {
         (None, "Meta"),
         (Some("e1"), "done"),
         (Some("e1"), "title"),
-        // DR-0067: another document a member names, anything in it (no
-        // entry of the page names one any more, FR-CHECK-092).
         (Some("p1"), "done"),
         (Some("p1"), "label"),
     ] {
@@ -649,9 +604,6 @@ fn stored(rng: &mut Rng) -> BTreeMap<Location, Value> {
             stored.insert(place(document, property), value);
         }
     }
-    // DR-0066, DR-0067 (FR-AUTO-091): the fields of the page's entries,
-    // members of its lists, plain values or arbitrary JSON of any kind, a
-    // typed value among them, which a block's field reads bare.
     for block in ["e1", "e2", "e3"] {
         for field in ["checked", "label", "indent"] {
             if rng.chance(70) {
@@ -673,12 +625,8 @@ fn stored(rng: &mut Rng) -> BTreeMap<Location, Value> {
 }
 
 thread_local! {
-    /// Whether a panic now is a finding of [`contained`], kept quiet.
     static GUARDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
-
-/// Panics inside [`contained`] are findings, said once at the end; any
-/// other is said as usual.
 fn quiet_findings() {
     static HOOK: std::sync::Once = std::sync::Once::new();
     HOOK.call_once(|| {
@@ -690,8 +638,6 @@ fn quiet_findings() {
         }));
     });
 }
-
-/// Runs `body`; a panic is a finding, kept with what caused it.
 fn contained(findings: &mut Vec<String>, what: impl Fn() -> String, body: impl FnOnce()) {
     GUARDED.with(|guarded| guarded.set(true));
     let result = catch_unwind(AssertUnwindSafe(body));
@@ -742,9 +688,6 @@ fn env() -> dsl::Env {
     );
     env
 }
-
-/// Members for the list `tasks`: entries of documents the values may hold,
-/// now and then one that lacks a field.
 fn members(rng: &mut Rng) -> Members {
     let slot = |document: &str, property: &str| Slot {
         name: property.to_owned(),
@@ -774,10 +717,6 @@ fn members(rng: &mut Rng) -> Members {
         ("page_tasks".to_owned(), page_list),
     ])
 }
-
-/// A member of the page's checklist (DR-0066): fields of one of the page's
-/// entries, now and then one naming another document's properties (which
-/// the core no longer makes, FR-CHECK-092), or lacking a field.
 fn page_member(rng: &mut Rng) -> BTreeMap<String, Slot> {
     let block = *rng.pick(&["e1", "e2", "e3"]);
     let field = |name: &str| Slot {
@@ -794,8 +733,6 @@ fn page_member(rng: &mut Rng) -> BTreeMap<String, Slot> {
         ("label".to_owned(), field("label")),
     ]);
     if rng.chance(15) {
-        // Another document's properties, as an entry pointing at a page
-        // once read them: a run stays robust to such a member.
         for (name, property) in [("checked", "done"), ("label", "title")] {
             member.insert(
                 name.to_owned(),
@@ -813,9 +750,6 @@ fn page_member(rng: &mut Rng) -> BTreeMap<String, Slot> {
     }
     member
 }
-
-/// What the lists held before a change: each now and then the same, or
-/// reordered, or with members added or taken out (DR-0066).
 fn members_before(rng: &mut Rng, now: &Members) -> Members {
     now.iter()
         .map(|(name, list)| {
@@ -835,9 +769,6 @@ fn members_before(rng: &mut Rng, now: &Members) -> Members {
         })
         .collect()
 }
-
-// NFR-AUTO-002: an expression, however it is written, is checked, completed
-// at any place, and run without stopping what reads it.
 #[test]
 fn no_expression_stops_the_language_service_or_a_run() {
     quiet_findings();
@@ -852,15 +783,12 @@ fn no_expression_stops_the_language_service_or_a_run() {
     let when_choices = [
         json!({ "kind": "changed", "handle": "task.checked" }),
         json!({ "kind": "schedule", "every_minutes": 5 }),
-        // DR-0066: the page's entries and checklists.
         json!({ "kind": "changed", "handle": "entry" }),
         json!({ "kind": "changed", "handle": "page_tasks" }),
         json!({ "kind": "changed", "handle": "page_tasks.checked" }),
         json!({ "kind": "added", "handle": "page_tasks" }),
         json!({ "kind": "removed", "handle": "page_tasks" }),
     ];
-    // Generate every seeded round deterministically up front, then evaluate
-    // chunks concurrently across cores (identical inputs and assertions).
     let cases: Vec<_> = (0..rounds(3_000))
         .map(|_| {
             let expression = random_expression(&mut rng);
@@ -892,7 +820,6 @@ fn no_expression_stops_the_language_service_or_a_run() {
                                 let _ = dsl::check(expression, env_ref, expected.as_ref());
                             },
                         );
-                        // DR-0070: the chips of any text, and what it counts.
                         contained(
                             &mut local_findings,
                             || format!("scan {expression:?}"),
@@ -994,9 +921,6 @@ fn no_expression_stops_the_language_service_or_a_run() {
     });
     report(&findings);
 }
-
-// NFR-AUTO-002: a definition, however it is shaped, is read, checked,
-// listed, compared, and scheduled without stopping what reads it.
 #[test]
 fn no_definition_stops_what_reads_it() {
     quiet_findings();
@@ -1062,7 +986,6 @@ fn no_definition_stops_what_reads_it() {
             },
         );
     }
-    // Every rule against every extreme time.
     for when in (0..400).map(|_| random_schedule(&mut rng)) {
         let Ok(rule) = serde_json::from_value::<Schedule>({
             let mut when = when.clone();
@@ -1086,26 +1009,14 @@ fn no_definition_stops_what_reads_it() {
     }
     report(&findings);
 }
-
-/// A chip or a call by its line, its column (in characters, from 1), and
-/// its name (`old(`, `added(`, `removed(`, `edited(`, or `user(` for a
-/// call).
 type Place = (usize, usize, String);
 type Places = BTreeSet<Place>;
-
-/// Where Rhai's own syntax tree holds a chip or a call of `old`, `added`,
-/// `removed`, `edited`, or `user` (DR-0070, DR-0074), each as its line, its
-/// column (in characters, from 1), and what it is: a value chip's or a
-/// column chip's name, or the call's name and `(`; and the parameters of
-/// the functions written in it. None when Rhai does not compile it.
 fn rhai_chips(text: &str) -> Option<(Places, BTreeSet<String>)> {
     let is_chip = |name: &str| dsl::value_chip(name).is_some() || dsl::column_chip(name).is_some();
     let mut engine = rhai::Engine::new_raw();
     engine.set_optimization_level(rhai::OptimizationLevel::None);
     let ast = engine.compile_expression(text).ok()?;
     let mut found = BTreeSet::new();
-    // Chips Rhai holds as no value: a map's key, a function's or a method's
-    // name, which the checker refuses (DR-0070).
     let mut elsewhere = BTreeSet::new();
     ast.walk(&mut |path: &[rhai::ASTNode<'_>]| {
         let entry = match path.last() {
@@ -1154,12 +1065,7 @@ fn rhai_chips(text: &str) -> Option<(Places, BTreeSet<String>)> {
     );
     Some((found, elsewhere))
 }
-
-/// The functions whose calls the scanner reports (DR-0070, DR-0074).
 const SCANNED_CALLS: [&str; 5] = ["old", "added", "removed", "edited", "user"];
-
-/// Rhai that compiles, built of terms holding chips in code, in text, and
-/// in comments, and calls the scanner reports (DR-0070, DR-0074).
 fn chip_expression(rng: &mut Rng) -> String {
     const CHIPS: &[&str] = &[
         "v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001",
@@ -1188,16 +1094,12 @@ fn chip_expression(rng: &mut Rng) -> String {
         "@.filter(|t| t.checked && t.% > @).len()",
         "if @ { @ } else { \"@\" }",
         "x.%",
-        // Chips where Rhai holds no value, which the checker refuses: a
-        // key, a function, a method.
         "#{ @: 1 }.len()",
         "@(1)",
         "x.%()",
         "old!(@)",
         "@.old()",
         "r?.%",
-        // The change's calls and users (DR-0074): around a chip, around
-        // more, as a method, and in text.
         "added(@).len()",
         "removed( @ )",
         "x.edited(@)",
@@ -1226,8 +1128,6 @@ fn chip_expression(rng: &mut Rng) -> String {
     }
     out
 }
-
-/// The same of what the scanner finds in `text`.
 fn scanned_chips(text: &str) -> Places {
     dsl::scan(text)
         .into_iter()
@@ -1249,12 +1149,6 @@ fn scanned_chips(text: &str) -> Places {
         })
         .collect()
 }
-
-// DR-0070: for every expression Rhai compiles (the scanner's shared cases
-// and the fuzzed ones), the chips and calls of `old` the scanner finds are
-// those Rhai's own syntax tree holds, where it holds them; a chip the tree
-// holds as no value (a function's parameter, a map's key, a function's or a
-// method's name) is one the checker refuses.
 #[test]
 fn the_scanner_reads_chips_as_rhai_does() {
     let vectors: Value = serde_json::from_str(include_str!("scan-vectors.json")).unwrap();
@@ -1273,10 +1167,6 @@ fn the_scanner_reads_chips_as_rhai_does() {
             continue;
         };
         let scanned = scanned_chips(&text);
-        // Where each is: its line and column; each line's names, counted,
-        // after a template's `\${`, past which Rhai counts a column short;
-        // and the whole text's names, counted, with a carriage return, which
-        // Rhai counts as a line of its own.
         let key: fn(&Place) -> Place = if text.contains('\r') {
             |(_, _, name)| (0, 0, name.clone())
         } else if text.contains("\\${") {
@@ -1308,12 +1198,6 @@ fn the_scanner_reads_chips_as_rhai_does() {
     }
     assert!(compared > rounds(3_000) / 2, "{compared}");
 }
-
-// DR-0074 decision 9, step 1 (E2, the E1 review): Rhai's line and column
-// of every name and call its syntax tree holds is the character where the
-// scanner finds it, carriage returns (a line of their own after a `//`
-// comment and after a template's backtick) and a template's `\${` (a
-// column short) included, which a split at line feeds misplaces.
 #[test]
 fn rhai_places_characters_as_its_tokenizer_does() {
     use planrs_automation::dsl::document::rhai_index;
@@ -1325,8 +1209,6 @@ fn rhai_places_characters_as_its_tokenizer_does() {
         .iter()
         .map(|case| case["text"].as_str().unwrap().to_owned())
         .collect();
-    // The quirks' own cases, each Rhai compiles (E3: the `//`-plus-CR
-    // cases joined by a `+`, so Rhai's parser reads them).
     let quirk_cases = [
         format!("1 + // a\r{chip}"),
         format!("1 + // a\r\n{chip} + // b\r\r{chip}"),
@@ -1378,12 +1260,6 @@ fn rhai_places_characters_as_its_tokenizer_does() {
     assert!(compared > rounds(3_000) / 2, "{compared}");
     assert!(quirky >= 7, "{quirky}");
 }
-
-// ------------------------------------------------------------ DR-0074 E1
-
-/// Pieces of Rhai that hold, or come close to, what import lifts: chips,
-/// columns, users, the change's calls, an item's fields, and the text
-/// around them that hides or joins them.
 const PASTE: &[&str] = &[
     "v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001",
     "v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1",
@@ -1426,15 +1302,9 @@ const PASTE: &[&str] = &[
 fn paste(rng: &mut Rng) -> String {
     (0..rng.below(16)).map(|_| *rng.pick(PASTE)).collect()
 }
-
-/// Code text that is Rhai of its own, closing what it opens, and spells
-/// no node: what a document's code holds when it reads back as itself.
 const CLEAN: &[&str] = &[
     " + ", " == ", "x", "1", "é", "😀", "\n", " ", "(", ")", ".len()", "[", "]",
 ];
-
-/// A document of random pieces: code, or a template, its code text
-/// [`CLEAN`] when `clean`, and its template text any text.
 fn random_document(rng: &mut Rng, clean: bool) -> planrs_richtext::expression::Expression {
     use planrs_richtext::expression::{
         Expression, ItemField, ItemNode, Of, Part, Piece, ValueAt, ValueNode,
@@ -1499,14 +1369,6 @@ fn random_document(rng: &mut Rng, clean: bool) -> planrs_richtext::expression::E
         )
     }
 }
-
-// NFR-AUTO-002, DR-0074 decisions 4 and 6: any document generates, its
-// span map maps any range, its nodes are checked, and any paste imports,
-// without a panic. A paste imports as a document that generates it
-// unchanged, and so does a code document's Rhai; the Rhai stays within
-// decision 4's bound; and a document whose nodes agree with its Rhai and
-// whose code is Rhai of its own (a template's text any text) imports back
-// as itself.
 #[test]
 fn documents_and_pastes_round_trip_without_stopping_anything() {
     use planrs_automation::dsl::document::{generate, import, import_template};
@@ -1548,8 +1410,6 @@ fn documents_and_pastes_round_trip_without_stopping_anything() {
                     Expression::Template(_) => import_template(&generated.rhai, item).unwrap(),
                     Expression::Code(_) => Some(import(&generated.rhai, item).unwrap()),
                 };
-                // Code imports as Rhai that generates the same text; a
-                // template reads its text as Rhai does.
                 if let (Expression::Code(_), Some(back)) = (&document, &back) {
                     assert_eq!(generate(back, item).rhai, generated.rhai);
                 }
@@ -1561,16 +1421,11 @@ fn documents_and_pastes_round_trip_without_stopping_anything() {
     }
     report(&findings);
 }
-
-// DR-0074 decision 4: import and the two-way check walk their text once,
-// however many nodes it holds, so their cost is linear in it (the spike
-// looked each node's place up with a walk of its own).
 #[test]
 fn import_and_the_check_walk_their_text_once() {
     use planrs_automation::dsl::document::{generate, import, import_template, walked};
     let chip = "v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001";
     let user = "user(\"0190a000-0000-7000-8000-0000000000a1\")";
-    // 500 fits import's bound (MAX_IMPORT_BYTES).
     for count in [10, 100, 500] {
         let text: String = (0..count)
             .map(|index| match index % 4 {
@@ -1595,14 +1450,6 @@ fn import_and_the_check_walk_their_text_once() {
         assert!(walked_template <= 2 * template.chars().count(), "{count}");
     }
 }
-
-// DR-0074 decision 4 (E2, the E1 review): not only the walk but all the
-// work of import and of the two-way check is a bounded multiple of their
-// text: each character the walk passes, each it looks ahead at (past a
-// call's name to its bracket over spaces and comments, a chip inside
-// `old(`, a user's id, a raw string), each character of a name read, and
-// each entry of the maps import builds, on text built to make lookaheads
-// and maps as costly as they can be, as long as the import bound allows.
 #[test]
 fn import_and_the_check_cost_a_bounded_multiple_of_their_text() {
     use planrs_automation::dsl::document::{
@@ -1658,12 +1505,9 @@ fn import_and_the_check_cost_a_bounded_multiple_of_their_text() {
             );
             ratios.push(work / chars.max(1));
         }
-        // As long as fits: no more work a character than when short.
         assert!(ratios[2] <= ratios[0] + 2, "{name}: {ratios:?}");
     }
 }
-
-/// Pieces of a header (DR-0071 decision 2), beside [`PASTE`]'s.
 const HEADER: &[&str] = &[
     ".changed",
     ".added",
@@ -1699,11 +1543,6 @@ fn header_text(rng: &mut Rng) -> String {
         })
         .collect()
 }
-
-// NFR-AUTO-002, DR-0071 package T1: any header, as Rhai or as a document,
-// is read; any document is checked, completed, and read in any rule, the
-// For each's items from any list; none of it panics, and every problem
-// lies within the document.
 #[test]
 fn headers_and_rules_never_stop_the_checker() {
     use planrs_automation::dsl::document::{

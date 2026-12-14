@@ -1,27 +1,3 @@
-//! WebAssembly plugins (DR-0072, DR-0084, `plugins.spec.md`): everything the
-//! server needs to trust, read, diff, and run a plugin, without its routes or
-//! its database.
-//!
-//! - [`manifest`] — the manifest a plugin file carries in its custom section
-//!   `planrs-plugin`, bundled icon and capability validation, and checking an
-//!   installation's settings against it.
-//! - [`pack`] — writing a component and its manifest (with the docs of its
-//!   WIT and bundled icon) into one plugin file.
-//! - [`inspect`] — reading a plugin file: its manifest, its imports, and its
-//!   functions typed in the automation language's types.
-//! - [`index`] — format-v2 store indexes and per-plugin developer ed25519
-//!   artifact signatures.
-//! - [`compat`] — compatibility and breaking-change diffing between an
-//!   installed plugin and a candidate update.
-//! - [`version`] — semantic version comparison helpers.
-//! - [`secrets`] — encrypting secret settings and keeping them out of logs.
-//! - [`egress`] and [`transport`] — which web requests a plugin may send, and
-//!   the guarded client that sends them.
-//! - [`runtime`] — the Wasmtime sandbox: loading an installation and calling
-//!   its functions.
-//!
-//! Server only (DR-0081).
-
 pub mod compat;
 pub mod egress;
 pub mod index;

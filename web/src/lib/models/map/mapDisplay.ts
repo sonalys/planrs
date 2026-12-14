@@ -1,12 +1,6 @@
 import type { StyleSpecification } from 'maplibre-gl'
 import type { MapCoordinates } from './mapTypes'
 
-/**
- * Pure domain types, tolerant normalizers, keyless style specifications, and
- * globe occlusion geometry for map display configuration (DR-0107,
- * FR-COLLAB-091, FR-MAP-041–FR-MAP-046).
- */
-
 const MAP_BASEMAPS = [
   'standard',
   'minimal',
@@ -25,10 +19,6 @@ export type MapProjection = (typeof MAP_PROJECTIONS)[number]
 const MAP_SCALE_UNITS = ['none', 'metric', 'imperial'] as const
 export type MapScaleUnit = (typeof MAP_SCALE_UNITS)[number]
 
-/**
- * Routed CRDT field names stored in `map:fields` for a `map` block, matching
- * `MAP_DISPLAY_FIELDS` in `crates/planrs-crdt/src/blocks.rs` (FR-COLLAB-091).
- */
 export const MAP_DISPLAY_FIELDS = [
   'basemap',
   'mapTheme',
@@ -74,7 +64,11 @@ export const MAP_BASEMAP_OPTIONS: ReadonlyArray<{
 }> = [
   { value: 'standard', label: 'Standard', description: 'Balanced street map' },
   { value: 'minimal', label: 'Minimal', description: 'Clean low-noise canvas' },
-  { value: 'detailed', label: 'Detailed', description: 'Rich roads and landmarks' },
+  {
+    value: 'detailed',
+    label: 'Detailed',
+    description: 'Rich roads and landmarks',
+  },
   { value: 'satellite', label: 'Satellite', description: 'Aerial imagery' },
   { value: 'topo', label: 'Topo', description: 'Contours and elevation' },
 ]
@@ -91,8 +85,7 @@ const ESRI_IMAGERY_TILE_URL =
   'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
 const ESRI_LABELS_TILE_URL =
   'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'
-const OPENTOPOMAP_TILE_URL =
-  'https://tile.opentopomap.org/{z}/{x}/{y}.png'
+const OPENTOPOMAP_TILE_URL = 'https://tile.opentopomap.org/{z}/{x}/{y}.png'
 export const TERRARIUM_DEM_TILE_URL =
   'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'
 
@@ -129,20 +122,14 @@ function isMapScaleUnit(value: unknown): value is MapScaleUnit {
   return typeof value === 'string' && SCALE_SET.has(value)
 }
 
-/** Whether `basemap` is a raster tile layer without vector building polygons. */
 export function isRasterBasemap(basemap: MapBasemap): boolean {
   return basemap === 'satellite' || basemap === 'topo'
 }
 
-/** Whether `basemap` has distinct light and dark vector styles. */
 export function supportsMapThemeOverride(basemap: MapBasemap): boolean {
   return !isRasterBasemap(basemap)
 }
 
-/**
- * FR-MAP-046 (DR-0067): extract only valid map display fields from an untrusted
- * record, omitting unknown or wrong-typed entries without throwing.
- */
 export function readMapDisplayFields(
   raw: object | null | undefined,
 ): MapDisplayFields {
@@ -162,9 +149,6 @@ export function readMapDisplayFields(
   return fields
 }
 
-/**
- * FR-MAP-046: normalize stored or partial map display fields against defaults.
- */
 export function normalizeMapDisplay(
   raw: object | null | undefined,
 ): MapDisplayConfig {
@@ -205,11 +189,6 @@ export function mapDisplaysEqual(
   )
 }
 
-/**
- * Convert a display config patch to `setBlockFields` entries: values matching
- * `DEFAULT_MAP_DISPLAY` serialize as `null` so default keys are cleared from
- * `map:fields` (FR-COLLAB-091, FR-MAP-041).
- */
 export function mapDisplayPatchToCrdtFields(
   patch: Partial<MapDisplayConfig>,
 ): Record<string, unknown> {
@@ -224,7 +203,6 @@ export function mapDisplayPatchToCrdtFields(
 }
 
 export interface ResolvedMapStyle {
-  /** Stable cache key identifying when `map.setStyle()` must be called. */
   key: string
   style: string | StyleSpecification
   isRaster: boolean
@@ -295,10 +273,6 @@ function buildTopoStyle(): StyleSpecification {
   }
 }
 
-/**
- * FR-MAP-012, FR-MAP-042: resolve the MapLibre style URL or inline raster
- * specification for `display` and the current application color scheme.
- */
 export function resolveMapStyleSpec(
   display: MapDisplayConfig,
   appDark: boolean,
@@ -346,10 +320,6 @@ export function resolveMapStyleSpec(
   }
 }
 
-/**
- * FR-MAP-043: test whether `point` lies on the occluded far hemisphere of a
- * globe centered at `center` (dot product below horizon limb threshold).
- */
 export function isGlobePointOccluded(
   center: MapCoordinates,
   point: MapCoordinates,

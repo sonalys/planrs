@@ -1,12 +1,3 @@
-/**
- * Pure Trace-to-FlowGraph path overlay builder (`DR-0096`, `FR-AUTO-290`).
- *
- * Maps an {@link AutomationTrace} onto a {@link FlowGraph} so the visual canvas
- * can highlight taken execution paths, errored steps/edges, skipped steps,
- * per-block durations, and feeding value sources, and detect when the graph
- * has been edited since the trace was recorded (`staleGraph`).
- */
-
 import type {
   AutomationTrace,
   DslType,
@@ -31,25 +22,24 @@ import {
 import { computeNodePorts } from './flowGeometry'
 
 export interface FlowTraceOverlay {
-  /** All canvas nodes touched by the selected trace (executed steps, bridged pass-through gates, and feeding value sources). */
   visitedNodeIds: Set<string>
-  /** Canvas nodes whose recorded trace step(s) ended in `error`. */
+
   erroredNodeIds: Set<string>
-  /** Canvas nodes whose only recorded trace step(s) were `skipped` (e.g. `already_ran` without an `ok`/`error` run). */
+
   skippedNodeIds: Set<string>
-  /** Taken `bool` control-flow edges, bridged pass-through gate edges, and incoming `data` / `when` edges feeding visited nodes. */
+
   visitedEdgeIds: Set<string>
-  /** Control-flow edges leading directly into an errored canvas node. */
+
   erroredEdgeIds: Set<string>
-  /** Cumulative execution duration in microseconds per canvas node ID (only for nodes with recorded steps). */
+
   durationByNodeId: Map<string, number>
-  /** Highest-severity status per canvas node ID (`error` > `ok` > `skipped`). */
+
   statusByNodeId: Map<string, TraceStepStatus>
-  /** Recorded {@link TraceStep}s grouped by canvas node ID in execution order. */
+
   stepsByNodeId: Map<string, TraceStep[]>
-  /** `true` when any recorded step references a `node_id` no longer present in `graph.nodes`. */
+
   staleGraph: boolean
-  /** Distinct missing `node_id` values referenced by the trace when `staleGraph` is `true`. */
+
   missingNodeIds: string[]
 }
 
@@ -75,7 +65,8 @@ interface MultiBoolSummary {
 }
 
 function multiBoolOutput(output: unknown): MultiBoolSummary | null {
-  if (!output || typeof output !== 'object' || Array.isArray(output)) return null
+  if (!output || typeof output !== 'object' || Array.isArray(output))
+    return null
   const rec = output as Record<string, unknown>
   if (
     typeof rec.true_count !== 'number' ||
@@ -165,11 +156,6 @@ function statusSeverity(status: TraceStepStatus): number {
   return 1
 }
 
-/**
- * Projects a single {@link AutomationTrace} onto `graph`, returning node and
- * edge highlight sets, cumulative per-node durations, step lookups, and
- * stale-graph detection (`DR-0096`, `FR-AUTO-290`).
- */
 export function buildFlowTraceOverlay(
   graph: FlowGraph,
   trace: AutomationTrace | null,
@@ -204,8 +190,6 @@ export function buildFlowTraceOverlay(
     }
     validSteps.push(step)
   }
-
-  // Group recorded steps per existing canvas node ID in execution order.
   const grouped = new Map<string, TraceStep[]>()
   for (const step of validSteps) {
     const key = step.node_id as string
@@ -239,9 +223,6 @@ export function buildFlowTraceOverlay(
       skippedNodeIds.add(nodeId)
     }
   }
-
-  // Index control-flow adjacency once for deterministic traversal (including
-  // `Filter List` `keep`/`discard` predicate wires into `loop_end`, `FR-AUTO-299`).
   const isOverlayBoolEdge = (edge: FlowEdge): boolean => {
     if (isControlFlowEdge(graph, edge)) return true
     if (edge.kind !== 'bool') return false
@@ -273,8 +254,6 @@ export function buildFlowTraceOverlay(
       erroredEdgeIds.add(edge.id)
     }
   }
-
-  // Determine whether a control-flow edge from `fromNode` was taken toward `toNode`.
   const isSourcePortActive = (
     edge: FlowEdge,
     targetIsExecutedGate: boolean,
@@ -290,8 +269,6 @@ export function buildFlowTraceOverlay(
       )
       if (edge.fromPortId === 'else') {
         if (negative) return true
-        // Direct `Cond.else -> Target` with no `out` branch compiles as `!(Cond)`:
-        // when the negated expression evaluates true, the `else` port is taken.
         return positive && !hasNonElseOut.has(fromNode.id)
       }
       return positive
@@ -300,7 +277,6 @@ export function buildFlowTraceOverlay(
     if (fromNode.kind === 'logic_gate') {
       if (targetIsExecutedGate) return true
       if (!executedNodeIds.has(fromNode.id)) {
-        // Bridged pass-through `NOT` / fan-in `OR` gate already proven active.
         return true
       }
       const { positive } = conditionPolarities(stepsByNodeId.get(fromNode.id))
@@ -309,9 +285,6 @@ export function buildFlowTraceOverlay(
 
     return true
   }
-
-  // Pass 1: Bridge pass-through `NOT` (folded into `Condition.else`) and
-  // fan-in convergence `OR` gates that don't emit their own TraceStep.
   const bridgedGateIds = new Set<string>()
   let bridgedChanged = true
   while (bridgedChanged) {
@@ -342,7 +315,6 @@ export function buildFlowTraceOverlay(
           const { positive, negative } = conditionPolarities(
             stepsByNodeId.get(src.id),
           )
-          // `Cond.out -> NOT -> X` fires when `Cond` is false; `Cond.else -> NOT -> X` fires when `Cond` is true.
           invertedTaken = inEdge.fromPortId === 'else' ? positive : negative
         } else if (src.kind === 'logic_gate') {
           const { negative } = conditionPolarities(stepsByNodeId.get(src.id))
@@ -371,8 +343,6 @@ export function buildFlowTraceOverlay(
       }
     }
   }
-
-  // Pass 2: Highlight taken control-flow edges between visited nodes.
   for (const edge of graph.edges) {
     if (!isOverlayBoolEdge(edge)) continue
     if (!visitedNodeIds.has(edge.fromNodeId)) continue
@@ -386,10 +356,6 @@ export function buildFlowTraceOverlay(
       markControlEdge(edge)
     }
   }
-
-  // Pass 3: Walk backward along `data` edges (and `conditional:when` predicate
-  // wires, including upstream `logic_gate` + `condition` subtrees) from every
-  // visited node to highlight feeding data wires and pure `value_source` cards.
   const dataWalked = new Set<string>(visitedNodeIds)
   const predicateGateWalked = new Set<string>()
   const queue = [...visitedNodeIds]
@@ -452,12 +418,6 @@ export function buildFlowTraceOverlay(
       }
     }
   }
-
-  // Pass 4 (FR-AUTO-299): Graceful fallback for historical traces recorded
-  // before per-block inner loop tracing existed. When a `map_list` /
-  // `filter_list` container executed but has zero recorded inner steps,
-  // propagate visited/errored highlighting along reachable inner blocks and
-  // wires without inventing synthetic per-block durations.
   const propagateHistoricalLoopScope = (
     containerId: string,
     containerStatus: TraceStepStatus,
@@ -483,14 +443,13 @@ export function buildFlowTraceOverlay(
     const containerNode = graph.nodes[containerId]
     const listEdge = graph.edges.find(
       (e) =>
-        e.kind === 'data' && e.toNodeId === containerId && e.toPortId === 'list',
+        e.kind === 'data' &&
+        e.toNodeId === containerId &&
+        e.toPortId === 'list',
     )
     const inputListOut = listEdge
       ? stepsByNodeId.get(listEdge.fromNodeId)?.at(-1)?.output
       : undefined
-    // For `map_list`, an empty output proves 0 items ran; for `filter_list`,
-    // an empty output can mean every item was filtered out, so only mark
-    // inner anchors skipped when the feeding list input itself is `[]`.
     const knownEmptyInput =
       containerNode?.kind === 'map_list'
         ? Array.isArray(containerOutput) && containerOutput.length === 0
@@ -571,7 +530,6 @@ export function buildFlowTraceOverlay(
   return overlay
 }
 
-/** One resolved input or output gate entry for the trace Step Detail inspector (`FR-AUTO-296`). */
 export interface TraceGateValue {
   portId: string
   label: string
@@ -615,7 +573,10 @@ function staticSlotValue(slot: SlotValue | undefined): {
   return { hasValue: false }
 }
 
-function inlineSlotForInputPort(node: FlowNode, portId: string): SlotValue | undefined {
+function inlineSlotForInputPort(
+  node: FlowNode,
+  portId: string,
+): SlotValue | undefined {
   switch (node.kind) {
     case 'condition':
       if (node.row.kind !== 'compare') return undefined
@@ -692,11 +653,6 @@ function lookupRecordInput(
   return { hasValue: false }
 }
 
-/**
- * Resolves a {@link TraceStep}'s recorded runtime inputs and outputs onto the
- * exact input and output gates displayed on its canvas {@link FlowNode}
- * (`FR-AUTO-296`), falling back gracefully for legacy or stale-graph traces.
- */
 export function resolveTraceStepGates(
   step: TraceStep,
   trace: AutomationTrace | null,
@@ -743,7 +699,12 @@ export function resolveTraceStepGates(
     return { inputs, outputs, matchedNode: false }
   }
 
-  if (!graph || !values || !step.node_id || !Object.hasOwn(graph.nodes, step.node_id)) {
+  if (
+    !graph ||
+    !values ||
+    !step.node_id ||
+    !Object.hasOwn(graph.nodes, step.node_id)
+  ) {
     return fallback()
   }
 
@@ -753,7 +714,10 @@ export function resolveTraceStepGates(
   )
   const steps = trace?.steps ?? [step]
 
-  const latestStepFor = (nodeId: string, upToIndex: number): TraceStep | undefined => {
+  const latestStepFor = (
+    nodeId: string,
+    upToIndex: number,
+  ): TraceStep | undefined => {
     let best: TraceStep | undefined
     for (const candidate of steps) {
       if (candidate.node_id !== nodeId) continue
@@ -797,7 +761,10 @@ export function resolveTraceStepGates(
 
     const srcStep = latestStepFor(fromNode.id, upToIndex)
 
-    if (fromPortId.startsWith('field_out:') || fromPortId.startsWith('col_out:')) {
+    if (
+      fromPortId.startsWith('field_out:') ||
+      fromPortId.startsWith('col_out:')
+    ) {
       if (isPlainRecord(srcStep?.output)) {
         const found = readStructuredField(srcStep.output, fromPortId)
         if (found.hasValue) return found
@@ -845,7 +812,10 @@ export function resolveTraceStepGates(
           }
         }
       }
-      if (fromNode.kind === 'value_source' && fromNode.value?.kind === 'record') {
+      if (
+        fromNode.kind === 'value_source' &&
+        fromNode.value?.kind === 'record'
+      ) {
         const fieldEdge = graph.edges.find(
           (e) =>
             e.kind === 'data' &&
@@ -855,14 +825,22 @@ export function resolveTraceStepGates(
         if (fieldEdge) {
           const parent = graph.nodes[fieldEdge.fromNodeId]
           if (parent) {
-            return resolvePortOutput(parent, fieldEdge.fromPortId, upToIndex, visited)
+            return resolvePortOutput(
+              parent,
+              fieldEdge.fromPortId,
+              upToIndex,
+              visited,
+            )
           }
         }
         return staticSlotValue(fromNode.value.fields[field])
       }
     }
 
-    if (fromNode.kind === 'condition' && (fromPortId === 'out' || fromPortId === 'else')) {
+    if (
+      fromNode.kind === 'condition' &&
+      (fromPortId === 'out' || fromPortId === 'else')
+    ) {
       const resolvedBool = stepBoolPortValue(srcStep, fromPortId === 'else')
       if (resolvedBool.hasValue) return resolvedBool
     }
@@ -873,15 +851,24 @@ export function resolveTraceStepGates(
     }
 
     if (fromNode.kind === 'loop_start' && fromPortId === 'always') {
-      return { hasValue: Boolean(srcStep), value: srcStep ? srcStep.status !== 'skipped' : undefined }
+      return {
+        hasValue: Boolean(srcStep),
+        value: srcStep ? srcStep.status !== 'skipped' : undefined,
+      }
     }
 
     if (fromNode.kind === 'trigger' && fromPortId === 'out') {
-      return { hasValue: Boolean(srcStep), value: srcStep ? srcStep.status !== 'error' : undefined }
+      return {
+        hasValue: Boolean(srcStep),
+        value: srcStep ? srcStep.status !== 'error' : undefined,
+      }
     }
 
     if (fromPortId === 'then') {
-      return { hasValue: Boolean(srcStep), value: srcStep ? srcStep.status === 'ok' : undefined }
+      return {
+        hasValue: Boolean(srcStep),
+        value: srcStep ? srcStep.status === 'ok' : undefined,
+      }
     }
 
     if (srcStep && srcStep.output !== undefined) {
@@ -918,7 +905,6 @@ export function resolveTraceStepGates(
         }
         return staticSlotValue(fromNode.value)
       }
-      // Page value reference: look up its display name in the consumer's `step.input`.
       const refLabel = valueSourceDisplayLabel(fromNode, values, graph)
       return lookupRecordInput(inputRecord, [refLabel])
     }
@@ -987,14 +973,17 @@ export function resolveTraceStepGates(
       inputs.push(makeGate(port, true, resolved))
       continue
     }
-
-    // Data input port: resolve via incoming edge -> step.input -> inline slot -> write fallback.
     let resolved: { hasValue: boolean; value?: unknown } = { hasValue: false }
     if (connected) {
       const edge = inEdges[0]
       const srcNode = edge ? graph.nodes[edge.fromNodeId] : undefined
       if (srcNode && edge) {
-        resolved = resolvePortOutput(srcNode, edge.fromPortId, step.index, new Set())
+        resolved = resolvePortOutput(
+          srcNode,
+          edge.fromPortId,
+          step.index,
+          new Set(),
+        )
       }
     }
     if (!resolved.hasValue && inputRecord) {
@@ -1006,7 +995,11 @@ export function resolveTraceStepGates(
       }
       resolved = lookupRecordInput(inputRecord, candidates)
     }
-    if (!resolved.hasValue && dataInputPorts.length === 1 && inputEntries.length === 1) {
+    if (
+      !resolved.hasValue &&
+      dataInputPorts.length === 1 &&
+      inputEntries.length === 1
+    ) {
       resolved = { hasValue: true, value: inputEntries[0][1] }
     }
     if (!resolved.hasValue && !connected) {
@@ -1024,8 +1017,6 @@ export function resolveTraceStepGates(
     if (!connected && !resolved.hasValue) continue
     inputs.push(makeGate(port, connected, resolved))
   }
-
-  // Trigger change steps carry prior value(s) in `step.input` even with no input gates.
   if (node.kind === 'trigger' && inputs.length === 0 && inputRecord) {
     for (const [key, value] of Object.entries(inputRecord)) {
       inputs.push({
@@ -1048,7 +1039,11 @@ export function resolveTraceStepGates(
     if (port.kind === 'bool') {
       if (node.kind === 'condition') {
         outputs.push(
-          makeGate(port, connected, stepBoolPortValue(step, port.id === 'else')),
+          makeGate(
+            port,
+            connected,
+            stepBoolPortValue(step, port.id === 'else'),
+          ),
         )
         continue
       }
@@ -1075,7 +1070,6 @@ export function resolveTraceStepGates(
         )
         continue
       }
-      // On pure `read` steps, skip unwired `When` trigger affordance port.
       if (step.kind === 'read' && !connected) continue
       if (port.id === 'then') {
         if (!connected && step.status !== 'ok') continue
@@ -1089,8 +1083,6 @@ export function resolveTraceStepGates(
       }
       continue
     }
-
-    // Data output port.
     let resolved: { hasValue: boolean; value?: unknown } = { hasValue: false }
     if (port.id.startsWith('field_out:') || port.id.startsWith('col_out:')) {
       if (isPlainRecord(step.output)) {
@@ -1111,9 +1103,6 @@ export function resolveTraceStepGates(
     if (!connected && !resolved.hasValue) continue
     outputs.push(makeGate(port, connected, resolved))
   }
-
-  // `loop_end` (`Mapped item` / `Keep or Discard`) carries the loop's output
-  // list even though the canvas card has only input gates (`FR-AUTO-299`).
   if (
     node.kind === 'loop_end' &&
     outputs.length === 0 &&
@@ -1131,8 +1120,6 @@ export function resolveTraceStepGates(
       value: step.output,
     })
   }
-
-  // Trigger change steps carry new value(s) in `step.output` even when no data output port exists.
   if (
     node.kind === 'trigger' &&
     !outputs.some((g) => g.kind === 'data') &&

@@ -1,43 +1,46 @@
 <script lang="ts">
-  import type { CellContext } from '@tanstack/svelte-table'
-  import RemoteTextSelection from '@/lib/components/editor/RemoteTextSelection.svelte'
-  import PropertyValueDisplay from '@/lib/components/properties/PropertyValueDisplay.svelte'
-  import PropertyValueEditor from '@/lib/components/properties/PropertyValueEditor.svelte'
-  import type { DocumentId } from '@/lib/models/ids'
+  import type { CellContext } from "@tanstack/svelte-table";
+  import RemoteTextSelection from "@/lib/components/editor/RemoteTextSelection.svelte";
+  import PropertyValueDisplay from "@/lib/components/properties/PropertyValueDisplay.svelte";
+  import PropertyValueEditor from "@/lib/components/properties/PropertyValueEditor.svelte";
+  import type { DocumentId } from "@/lib/models/ids";
   import {
     defaultTablePropertyValue,
     propertyEntry,
     tableColumnType,
-  } from '@/lib/models/page/properties'
-  import type { TableRowConfig, TableSectionConfig } from '@/lib/models/types'
-  import { focusTableCellEditorOnMount } from '@/lib/navigation/focusNavigation'
+  } from "@/lib/models/page/properties";
+  import type { TableRowConfig, TableSectionConfig } from "@/lib/models/types";
+  import { focusTableCellEditorOnMount } from "@/lib/navigation/focusNavigation";
   import {
     cellEditorMinWidth,
     floatCellEditor,
-  } from '@/lib/table/cellEditorSurface'
+  } from "@/lib/table/cellEditorSurface";
   import {
     glueLeadingIcon,
     tableCellDisplayEmpty,
     tableCellKey,
     tableCellSelectionText,
     tableCellValueForColumn,
-  } from '@/lib/table/tableCells'
-  import { accessState, referenceDisplayAccess } from '@/lib/app/core/access.svelte'
+  } from "@/lib/table/tableCells";
+  import {
+    accessState,
+    referenceDisplayAccess,
+  } from "@/lib/app/core/access.svelte";
   import {
     linkPreviewKey,
     linkPreviewPending,
-  } from '@/lib/app/page/linkPreviews'
-  import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
-  import { pagePropertiesState } from '@/lib/app/page/pageProperties.svelte'
+  } from "@/lib/app/page/linkPreviews";
+  import { pageDocumentState } from "@/lib/app/page/pageDocument.svelte";
+  import { pagePropertiesState } from "@/lib/app/page/pageProperties.svelte";
   import {
     loadReferenceTarget,
     referencesState,
-  } from '@/lib/app/page/references.svelte'
+  } from "@/lib/app/page/references.svelte";
   import {
     openDocumentReference,
     openUserProfile,
     routingState,
-  } from '@/lib/app/core/routing.svelte'
+  } from "@/lib/app/core/routing.svelte";
   import {
     finishTableCellEdit,
     focusAdjacentTableCell,
@@ -55,30 +58,30 @@
     tableCellValueFrom,
     tableCellsState,
     tableFeatureSet,
-  } from '@/lib/app/page/tableCells.svelte'
+  } from "@/lib/app/page/tableCells.svelte";
 
   let {
     sectionId,
     config,
     context,
   }: {
-    sectionId: string
-    config: TableSectionConfig
-    context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>
-  } = $props()
+    sectionId: string;
+    config: TableSectionConfig;
+    context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>;
+  } = $props();
 
-  const currentRow = () => context.row.original
+  const currentRow = () => context.row.original;
   const currentColumn = () =>
-    config.columns.find((entry) => entry.id === context.column.id)
+    config.columns.find((entry) => entry.id === context.column.id);
 
-  const row = $derived(currentRow())
-  const column = $derived(currentColumn())
+  const row = $derived(currentRow());
+  const column = $derived(currentColumn());
   const displayDocuments = $derived(
     pagePropertiesState.propertyDocumentOptions.map((entry) => ({
       ...entry,
       title: glueLeadingIcon(entry.title),
     })),
-  )
+  );
   const displayReferenceValues = $derived(
     Object.fromEntries(
       Object.entries(referencesState.referenceValues).map(([key, text]) => [
@@ -86,7 +89,7 @@
         glueLeadingIcon(text),
       ]),
     ),
-  )
+  );
 </script>
 
 {#if column}
@@ -96,7 +99,8 @@
   {@const cellSelections = cellRedacted
     ? []
     : (pageDocumentState.remoteSelections[cellSelectionKey] ?? [])}
-  {@const cellFocusUsers = pageDocumentState.remoteCellFocus[cellSelectionKey] ?? []}
+  {@const cellFocusUsers =
+    pageDocumentState.remoteCellFocus[cellSelectionKey] ?? []}
   {@const cellReferenceColor =
     cellSelections.find(
       (selection) =>
@@ -113,21 +117,18 @@
     tableCellsState.tableCellEdit.rowRef === row.id &&
     tableCellsState.tableCellEdit.columnId === column.id}
   {@const cellTypeMismatch =
-    !cellRedacted &&
-    tableCellValueForColumn(cellValue, column.type).mismatch}
+    !cellRedacted && tableCellValueForColumn(cellValue, column.type).mismatch}
   {@const cellDisplayValue =
-    cellValue === undefined && canWrite && column.type === 'boolean'
+    cellValue === undefined && canWrite && column.type === "boolean"
       ? defaultTablePropertyValue(column.type)
       : cellValue}
   {@const cellDisplayEntry = propertyEntry(cellDisplayValue)}
   {@const cellShowsLink =
     !cellRedacted &&
     !tableCellDisplayEmpty(cellDisplayValue) &&
-    (cellDisplayEntry.type === 'reference' || cellDisplayEntry.type === 'url')}
+    (cellDisplayEntry.type === "reference" || cellDisplayEntry.type === "url")}
   {@const pageId = routingState.selectedId}
-  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <div
+      <div
     class="table-cell"
     class:is-editing={editing}
     class:read-only={!accessState.pageCanWrite}
@@ -138,7 +139,7 @@
     title={cellTypeMismatch
       ? `This value is not a valid ${tableColumnType(column.type)}. Edit the cell to replace it.`
       : canWrite && cellShowsLink
-        ? 'Click link again to open, or press Enter to edit'
+        ? "Click link again to open, or press Enter to edit"
         : undefined}
     data-table-cell={cellSelectionKey}
     data-table-row-ref={row.id}
@@ -147,35 +148,35 @@
     data-selection-private="true"
     style:--cell-focus-color={cellFocusUsers[0]?.color}
     style:--remote-selection-color={cellReferenceColor ?? undefined}
-    role={accessState.pageCanWrite && !editing ? 'button' : undefined}
+    role={accessState.pageCanWrite && !editing ? "button" : undefined}
     tabindex={editing ? -1 : 0}
     onpointerdown={handleTableCellPointerDown}
     onclickcapture={(event) => {
-      const targetColumn = currentColumn()
-      if (!targetColumn) return
-      const targetRow = currentRow()
+      const targetColumn = currentColumn();
+      if (!targetColumn) return;
+      const targetRow = currentRow();
       const isEditing =
         tableCellCanWrite(sectionId) &&
         tableCellsState.tableCellEdit?.sectionId === sectionId &&
         tableCellsState.tableCellEdit.rowRef === targetRow.id &&
-        tableCellsState.tableCellEdit.columnId === targetColumn.id
+        tableCellsState.tableCellEdit.columnId === targetColumn.id;
       handleTableCellClickCapture(
         event,
         targetRow.id,
         targetColumn,
         isEditing,
         sectionId,
-      )
+      );
     }}
     onclick={(event) => {
-      const targetColumn = currentColumn()
-      if (!targetColumn) return
-      const targetRow = currentRow()
+      const targetColumn = currentColumn();
+      if (!targetColumn) return;
+      const targetRow = currentRow();
       const isEditing =
         tableCellCanWrite(sectionId) &&
         tableCellsState.tableCellEdit?.sectionId === sectionId &&
         tableCellsState.tableCellEdit.rowRef === targetRow.id &&
-        tableCellsState.tableCellEdit.columnId === targetColumn.id
+        tableCellsState.tableCellEdit.columnId === targetColumn.id;
       handleTableCellClick(
         event,
         targetRow.id,
@@ -183,27 +184,27 @@
         isEditing,
         false,
         sectionId,
-      )
+      );
     }}
     onkeydown={(event) => {
-      const targetColumn = currentColumn()
-      if (!targetColumn) return
-      const targetRow = currentRow()
+      const targetColumn = currentColumn();
+      if (!targetColumn) return;
+      const targetRow = currentRow();
       const isEditing =
         tableCellCanWrite(sectionId) &&
         tableCellsState.tableCellEdit?.sectionId === sectionId &&
         tableCellsState.tableCellEdit.rowRef === targetRow.id &&
-        tableCellsState.tableCellEdit.columnId === targetColumn.id
-      if (isEditing) return
-      handleTableCellKeydown(event, targetRow.id, targetColumn, sectionId)
+        tableCellsState.tableCellEdit.columnId === targetColumn.id;
+      if (isEditing) return;
+      handleTableCellKeydown(event, targetRow.id, targetColumn, sectionId);
     }}
   >
     {#if cellSelections.length > 0}
       <RemoteTextSelection
-        text={cellSelectionText ?? ''}
+        text={cellSelectionText ?? ""}
         selections={cellSelections}
         fallback="chip"
-        mode={cellSelectionText === null ? 'chip' : 'both'}
+        mode={cellSelectionText === null ? "chip" : "both"}
       />
     {/if}
     {#if tableCellDisplayEmpty(cellDisplayValue) && !cellRedacted}
@@ -220,14 +221,14 @@
           linkPreviewPending(linkPreviewKey(pageId, cellSelectionKey))}
         onToggleBoolean={canWrite
           ? (next) => {
-              const targetColumn = currentColumn()
-              if (!targetColumn) return
+              const targetColumn = currentColumn();
+              if (!targetColumn) return;
               saveTableCell(
                 currentRow().id,
                 targetColumn,
-                { type: 'boolean', value: next },
+                { type: "boolean", value: next },
                 sectionId,
-              )
+              );
             }
           : undefined}
         onOpenDocument={(id, section, property) =>
@@ -237,12 +238,7 @@
     {/if}
     {#if editing}
       {@const pendingEdit = tableCellSaves.pending(cellSelectionKey)}
-      <!-- The surface is shown before its field is focused: a field in a
-           surface that is not displayed yet cannot take focus. It is
-           focusable itself so a press on its blank part keeps focus inside
-           the editor instead of closing it. -->
-      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-      <div
+            <div
         class="table-cell-editor"
         role="group"
         aria-label="Edit cell value"
@@ -252,27 +248,25 @@
         )}
         use:focusTableCellEditorOnMount
         onfocusout={(event) => {
-          if (!event.currentTarget.isConnected) return
-          if (!tableCellsState.tableCellEdit) return
+          if (!event.currentTarget.isConnected) return;
+          if (!tableCellsState.tableCellEdit) return;
           if (
             event.currentTarget.contains(event.relatedTarget as Node | null)
           ) {
-            return
+            return;
           }
-          // Closing would drop a draft that could not be saved, with its
-          // reason. The writer is free to leave; the editor just stays.
-          if (tableCellDraftInvalid()) return
-          finishTableCellEdit()
+          if (tableCellDraftInvalid()) return;
+          finishTableCellEdit();
         }}
         onkeydown={(event) => {
-          const targetColumn = currentColumn()
-          if (!targetColumn) return
+          const targetColumn = currentColumn();
+          if (!targetColumn) return;
           handleTableCellEditorKeydown(
             event,
             currentRow().id,
             targetColumn,
             sectionId,
-          )
+          );
         }}
       >
         <PropertyValueEditor
@@ -295,29 +289,28 @@
                 field instanceof HTMLInputElement ||
                 field instanceof HTMLTextAreaElement
                   ? field.value
-                  : '',
-            }
+                  : "",
+            };
           }}
-          loadReferenceTarget={(id) =>
-            loadReferenceTarget(id as DocumentId)}
+          loadReferenceTarget={(id) => loadReferenceTarget(id as DocumentId)}
           onNavigate={(direction) => {
-            const targetColumn = currentColumn()
-            if (!targetColumn) return
+            const targetColumn = currentColumn();
+            if (!targetColumn) return;
             focusAdjacentTableCell(
               currentRow().id,
               targetColumn,
               direction,
               sectionId,
-            )
+            );
           }}
           onchange={(next) => {
-            const targetColumn = currentColumn()
-            if (!targetColumn) return
-            const targetRow = currentRow()
-            const key = tableCellKey(targetRow.id, targetColumn.id)
+            const targetColumn = currentColumn();
+            if (!targetColumn) return;
+            const targetRow = currentRow();
+            const key = tableCellKey(targetRow.id, targetColumn.id);
             void tableCellSaves.save(key, next, async (value) => {
-              saveTableCell(targetRow.id, targetColumn, value, sectionId)
-            })
+              saveTableCell(targetRow.id, targetColumn, value, sectionId);
+            });
           }}
         />
       </div>

@@ -28,10 +28,8 @@ function state(
 }
 
 describe('movedReferences', () => {
-  // FR-CHECK-030
   it('finds an entry under its new position by what it points at', () => {
     const previous = [state(0, alpha), state(1, bravo)]
-    // An entry was inserted at index 1, so bravo now lives at index 2.
     const live = new Set([previous[0]?.key ?? '', state(2, bravo).key])
 
     const moved = movedReferences(previous, live)

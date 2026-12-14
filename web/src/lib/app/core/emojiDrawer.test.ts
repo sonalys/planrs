@@ -57,8 +57,6 @@ describe('createEmojiDrawer', () => {
     expect(drawer.open?.x).toBe(8)
     expect(drawer.open?.y).toBe(8)
   })
-
-  // FR-ASSISTIVE-017
   it('restores focus to the opener on close and take', () => {
     const drawer = createEmojiDrawer()
     const opener = document.createElement('button')
@@ -71,8 +69,6 @@ describe('createEmojiDrawer', () => {
 
     drawer.close()
     expect(document.activeElement).toBe(opener)
-
-    // openAt captures the currently focused element as its opener.
     opener.focus()
     drawer.openAt(40, 50, { kind: 'page', pageId: 'page-1' as DocumentId })
     other.focus()
@@ -82,8 +78,6 @@ describe('createEmojiDrawer', () => {
     opener.remove()
     other.remove()
   })
-
-  // FR-ASSISTIVE-021
   it('restores focus to fallbackOpener when removing an emoji unmounts the original trigger', () => {
     const drawer = createEmojiDrawer()
     const emojiTrigger = document.createElement('button')
@@ -99,8 +93,6 @@ describe('createEmojiDrawer', () => {
     pickerButton.focus()
     drawer.take()
     expect(document.activeElement).toBe(emojiTrigger)
-
-    // Simulate removing the leading emoji, which unmounts emojiTrigger.
     emojiTrigger.remove()
     drawer.ensureFocusRestored()
     expect(document.activeElement).toBe(titleInput)

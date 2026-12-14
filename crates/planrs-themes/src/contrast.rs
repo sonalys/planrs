@@ -1,13 +1,8 @@
-//! Static WCAG 2.1 contrast auditing for `planrs:theme@1` packages
-//! (DR-0105, `FR-THEME-004`).
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use crate::manifest::{ThemeManifest, ThemeScheme};
-
-/// Severity level for a WCAG contrast check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContrastLevel {
@@ -15,8 +10,6 @@ pub enum ContrastLevel {
     Warning,
     Fail,
 }
-
-/// One audited foreground/background pair in a theme variant.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContrastIssue {
     pub scheme: ThemeScheme,
@@ -27,15 +20,11 @@ pub struct ContrastIssue {
     pub level: ContrastLevel,
     pub message: String,
 }
-
-/// Aggregate WCAG contrast audit across all declared variants of a theme.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContrastReport {
     pub passed: bool,
     pub issues: Vec<ContrastIssue>,
 }
-
-/// Linearized sRGB RGBA color with components in `0.0..=1.0`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rgba {
     pub r: f64,
@@ -45,7 +34,6 @@ pub struct Rgba {
 }
 
 impl Rgba {
-    /// Composites `self` over an opaque `backdrop` color (Porter-Duff `source-over`).
     #[must_use]
     pub fn over(self, backdrop: Self) -> Self {
         let inv = 1.0 - self.a;
@@ -56,8 +44,6 @@ impl Rgba {
             a: 1.0,
         }
     }
-
-    /// Relative luminance per WCAG 2.1 §1.4.3.
     #[must_use]
     pub fn relative_luminance(self) -> f64 {
         let lin = |c: f64| {
@@ -69,8 +55,6 @@ impl Rgba {
         };
         0.2126 * lin(self.r) + 0.7152 * lin(self.g) + 0.0722 * lin(self.b)
     }
-
-    /// WCAG 2.1 contrast ratio between two opaque colors (`1.0..=21.0`).
     #[must_use]
     pub fn contrast_ratio(self, other: Self) -> f64 {
         let l1 = self.relative_luminance();
@@ -79,8 +63,6 @@ impl Rgba {
         (hi + 0.05) / (lo + 0.05)
     }
 }
-
-/// Parses `transparent`, `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb(...)`, and `rgba(...)`.
 #[must_use]
 pub fn parse_rgba(raw: &str) -> Option<Rgba> {
     let s = raw.trim();
@@ -210,10 +192,6 @@ fn parse_rgb_func(inner: &str) -> Option<Rgba> {
         a,
     })
 }
-
-/// Built-in default token map for `scheme`, used to fill omitted tokens during
-/// contrast verification so partial themes audit accurately against planrs's
-/// defaults.
 fn default_tokens(scheme: ThemeScheme) -> BTreeMap<&'static str, &'static str> {
     let mut map = BTreeMap::new();
     match scheme {
@@ -288,7 +266,6 @@ fn parse_mix_component(arg: &str) -> Option<(&str, Option<f64>)> {
     if trimmed.is_empty() {
         return None;
     }
-    // Check trailing `<number>%` outside parentheses.
     let mut depth = 0usize;
     let mut last_ws = None;
     for (idx, ch) in trimmed.char_indices() {
@@ -309,7 +286,6 @@ fn parse_mix_component(arg: &str) -> Option<(&str, Option<f64>)> {
             return Some((trimmed[..ws].trim(), Some(pct)));
         }
     }
-    // Check leading `<number>%` followed by whitespace.
     if let Some(ws) = trimmed.find(char::is_whitespace) {
         let head = trimmed[..ws].trim();
         if let Some(num) = head.strip_suffix('%')
@@ -416,10 +392,6 @@ fn resolve_color(
         .or_else(|| defaults.get(name).copied())?;
     resolve_color_expr(raw, tokens, defaults, depth)
 }
-
-/// Resolves a CSS color token (including `var(...)`, `transparent`, and nested
-/// `color-mix(in srgb, ...)`) against `tokens` and the built-in `scheme`
-/// defaults (`FR-THEME-004`, `FR-THEME-036`).
 #[must_use]
 pub fn resolve_color_token(
     tokens: &BTreeMap<String, String>,
@@ -429,9 +401,6 @@ pub fn resolve_color_token(
     let defaults = default_tokens(scheme);
     resolve_color(tokens, &defaults, name, 0)
 }
-
-/// Audits WCAG 2.1 contrast across every variant supported by `manifest`
-/// (`FR-THEME-004`).
 #[must_use]
 pub fn audit_theme_contrast(manifest: &ThemeManifest) -> ContrastReport {
     let mut issues = Vec::new();

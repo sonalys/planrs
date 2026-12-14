@@ -1,6 +1,3 @@
-//! What an input reads as in the format, and the strict validator of a
-//! stored tree (DR-0068 (b), (g)).
-
 use serde_json::Value;
 
 use crate::WALK_DEPTH;
@@ -8,21 +5,14 @@ use crate::read::{self, Unit, block_units, inline_text, text_nodes, text_of};
 use crate::tree::{Attrs, Element, Marks, Node, merge_runs};
 use crate::vocab::{self, Holds, Role};
 use crate::xml::{is_forbidden, without_forbidden};
-
-/// Where a stored tree lies, for [`is_canonical_v1`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
-    /// A rich-text value: blocks (what a `section` or a `doc` holds).
     Value,
-    /// A page's body root: `section` and `widget`.
     Body,
-    /// A page's labels root: `label`, each holding one `doc`.
     Labels,
 }
 
 impl Scope {
-    /// The scope a fixture's `scope` names (DR-0068 (i)): `value`, `body`,
-    /// or `labels`; any other name names none.
     pub fn named(name: &str) -> Option<Self> {
         match name {
             "value" => Some(Self::Value),
@@ -32,18 +22,6 @@ impl Scope {
         }
     }
 }
-
-/// What a value reads as in the format, as the core writes it
-/// (FR-COLLAB-052, FR-COLLAB-063, FR-COLLAB-064): an element the format
-/// does not list becomes its text, an attribute or a mark it does not list
-/// is dropped, a known attribute or mark of the wrong type reads as its
-/// default, `<mark>--<suffix>` reads as `<mark>`, inline nodes between
-/// blocks become a paragraph, a block other than a `li` in a list reads as
-/// its text, and the content rules hold. The result is canonical
-/// ([`is_canonical_v1`]) and reads as the same mentions and references,
-/// and as the same plain text but where a list item does not start with a
-/// paragraph, a heading, or a code block: the empty paragraph it is given
-/// reads as one more line.
 pub fn conform(nodes: &[Node]) -> Vec<Node> {
     conform_blocks(nodes, 0)
 }
@@ -58,9 +36,6 @@ pub(crate) fn conform_blocks(nodes: &[Node], depth: usize) -> Vec<Node> {
     }
     out
 }
-
-/// One block of a sequence of blocks as the format holds it: one block, the
-/// blocks of a `li` outside a list, or nothing when it reads as nothing.
 pub(crate) fn conform_unit(unit: &Unit<'_>, depth: usize) -> Vec<Node> {
     crate::cost::charge(1);
     let Some(element) = unit.element() else {
@@ -95,7 +70,6 @@ pub(crate) fn conform_unit(unit: &Unit<'_>, depth: usize) -> Vec<Node> {
             known_attrs(element),
             conform_items(children, depth + 1),
         ),
-        // Outside a list, a list item reads as its blocks.
         "li" => return conform_blocks(children, depth + 1),
         "quote" => Node::element("quote", Attrs::new(), conform_blocks(children, depth + 1)),
         "hr" => Node::element("hr", Attrs::new(), Vec::new()),
@@ -113,8 +87,6 @@ pub(crate) fn conform_unit(unit: &Unit<'_>, depth: usize) -> Vec<Node> {
 fn paragraph(children: Vec<Node>) -> Node {
     Node::element("p", Attrs::new(), children)
 }
-
-/// The items of a list: each `li`, and anything else wrapped in one.
 pub(crate) fn conform_items(nodes: &[Node], depth: usize) -> Vec<Node> {
     let mut out = Vec::new();
     if depth > WALK_DEPTH {
@@ -140,8 +112,6 @@ pub(crate) fn conform_item_unit(unit: &Unit<'_>, depth: usize) -> Option<Node> {
     {
         return Some(Node::element("li", Attrs::new(), blocks));
     }
-    // Any other block cannot stand in a list: there it reads as its text,
-    // or as nothing when it holds none.
     let leaves = read::leaves(&blocks);
     if leaves.is_empty() {
         return None;
@@ -165,10 +135,6 @@ fn conform_item(item: &Element, depth: usize) -> Node {
         first_paragraph(conform_blocks(&item.children, depth + 1)),
     )
 }
-
-/// Blocks that start with a `p`, as a list item's do: a heading or a code
-/// block first becomes a paragraph of the same text; before anything else
-/// an empty paragraph is added.
 fn first_paragraph(mut blocks: Vec<Node>) -> Vec<Node> {
     let Some(Node::Element(first)) = blocks.first_mut() else {
         blocks.insert(0, paragraph(Vec::new()));
@@ -193,10 +159,6 @@ fn first_paragraph(mut blocks: Vec<Node>) -> Vec<Node> {
     }
     blocks
 }
-
-/// The attributes the format lists for an element, each of the right type,
-/// with the default of an always-stored one that is missing or of the
-/// wrong type.
 pub(crate) fn known_attrs(element: &Element) -> Attrs {
     let mut attrs = Attrs::new();
     let Some(spec) = vocab::spec(&element.name) else {
@@ -227,8 +189,6 @@ pub(crate) fn known_attrs(element: &Element) -> Attrs {
     }
     attrs
 }
-
-/// Inline nodes as the format holds them in a `p` or an `h`.
 pub(crate) fn conform_inline(nodes: &[Node], depth: usize) -> Vec<Node> {
     let mut out = Vec::new();
     if depth > WALK_DEPTH {
@@ -259,12 +219,6 @@ pub(crate) fn conform_inline(nodes: &[Node], depth: usize) -> Vec<Node> {
     merge_runs(&mut out);
     out
 }
-
-/// An element of kind inline or atom as it is kept, its attributes as they
-/// read ([`known_attrs`]), when every required attribute is among them;
-/// otherwise (a `mention` without its member, a `ref` without its page, as
-/// `read::mentioned` and `read::referenced` read them) none, and it reads
-/// as its text. One rule decides both what is kept and how.
 fn kept_inline(element: &Element) -> Option<(&'static str, Attrs)> {
     let spec = vocab::spec(&element.name)?;
     if !matches!(spec.role, Role::Inline | Role::Atom) {
@@ -276,10 +230,6 @@ fn kept_inline(element: &Element) -> Option<(&'static str, Attrs)> {
         .all(|attr| !attr.required || attrs.contains_key(attr.name))
         .then_some((spec.name, attrs))
 }
-
-/// The marks a run reads as: the format's marks with values of the right
-/// type, complete; `<mark>--<suffix>` as `<mark>` when `<mark>` itself
-/// reads as nothing; only `code` when `code` is among them.
 pub(crate) fn conform_marks(marks: &Marks) -> Marks {
     let mut out = read_marks_all(marks);
     if out.contains_key("code") {
@@ -287,10 +237,6 @@ pub(crate) fn conform_marks(marks: &Marks) -> Marks {
     }
     out
 }
-
-/// Every mark of the format a run's marks hold with a value of the right
-/// type, `<mark>--<suffix>` as `<mark>`, the first valid in key order;
-/// what shows once a `code` among them is gone.
 pub(crate) fn read_marks_all(marks: &Marks) -> Marks {
     crate::cost::charge(1 + crate::cost::marks_size(marks));
     let mut out = Marks::new();
@@ -307,13 +253,6 @@ pub(crate) fn read_marks_all(marks: &Marks) -> Marks {
     }
     out
 }
-
-/// Whether a stored tree is planrs's format, version 1, exactly
-/// (FR-COLLAB-043): only listed names; every required and always-stored
-/// attribute present with its pinned type and no other; complete mark
-/// values and no suffixed mark key; a `li` starts with a `p`, a heading
-/// `section` holds one `h`, a `pre` holds unmarked text, and `code`
-/// excludes every other mark. Adjacent and empty runs are allowed.
 pub fn is_canonical_v1(nodes: &[Node], scope: Scope) -> bool {
     match scope {
         Scope::Value => blocks_ok(nodes, 0),
@@ -341,9 +280,6 @@ pub fn is_canonical_v1(nodes: &[Node], scope: Scope) -> bool {
         }),
     }
 }
-
-/// Every attribute is listed for the element, of its type, and every
-/// required or always-stored one is present.
 fn attrs_ok(element: &Element) -> bool {
     let Some(spec) = vocab::spec(&element.name) else {
         return false;
@@ -411,8 +347,6 @@ fn inline_ok(node: &Node) -> bool {
         }
     }
 }
-
-/// A text without a character XML forbids.
 fn clean(text: &str) -> bool {
     !text.chars().any(is_forbidden)
 }

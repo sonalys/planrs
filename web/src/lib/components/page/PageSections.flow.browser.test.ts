@@ -8,12 +8,6 @@ import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import { documentId, trySectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
 
-/*
- * Requirements: PageSections renders one flow editor for neighboring text and
- * heading sections, keeping the virtual section DOM identities that focus, TOC,
- * and persistence rely on.
- */
-
 const referenceId = '0190a000-0000-7000-8000-000000000099'
 const textA: PageSectionEntry = {
   id: trySectionId(
@@ -63,8 +57,6 @@ describe('PageSections flow run', () => {
       )?.dataset.headingLevel,
     ).toBe('2')
   })
-
-  // FR-EDITOR-015
   it('mirrors a heading change into the section save while collaborating', async () => {
     const onScheduleSectionSave = vi.fn()
     render(PageSectionsHarness, {
@@ -237,8 +229,6 @@ describe('PageSections flow run', () => {
     const selected = window.getSelection()?.toString() ?? ''
     expect(selected).toContain('Reference Label')
     expect(selected).toContain('Neighbor heading text')
-
-    // The copy shortcut puts the whole selection on the clipboard.
     const testClipboard = useTestClipboard()
     let copied = ''
     try {
@@ -251,8 +241,6 @@ describe('PageSections flow run', () => {
     expect(copied).toContain('Reference Label')
     expect(copied).toContain('Neighbor heading text')
   })
-
-  // FR-SECTION-005
   it('falls back to per-section editors while rearranging', async () => {
     const props = {
       sections: [textA, heading, textB],
@@ -271,8 +259,6 @@ describe('PageSections flow run', () => {
     )
     expect(document.querySelector('[data-flow-editor]')).toBeNull()
   })
-
-  // FR-SECTION-002, FR-SECTION-003
   it('renders a reactive checklist without putting its content in the page document', async () => {
     const checklist: PageSectionEntry = {
       id: trySectionId(
@@ -328,9 +314,6 @@ describe('PageSections flow run', () => {
       type: 'widget',
       attrs: { id: checklist.id, kind: 'checklist' },
     })
-
-    // Another entry in its place: a label is its entry's label in
-    // `text:labels` (DR-0068 (d)), so a new one comes with a new entry.
     const next = `${item.targetId.slice(0, -4)}9999` as typeof item.targetId
     await rerender({
       ...props,
@@ -373,8 +356,6 @@ describe('PageSections flow run', () => {
       root.querySelector(`[data-page-section="${textB.id}"]`),
     ).toHaveTextContent('Updated tail')
   })
-
-  // FR-EDITOR-001
   it('removes an empty text section on Backspace and keeps the caret above', async () => {
     const removed: string[] = []
     render(PageSectionsHarness, {
@@ -413,8 +394,6 @@ describe('PageSections flow run', () => {
       element?.closest<HTMLElement>('[data-section-id]')?.dataset.sectionId,
     ).toBe(textA.id)
   })
-
-  // FR-EDITOR-003
   it('keeps an empty first text section when Backspace has no section above', async () => {
     const removed: string[] = []
     render(PageSectionsHarness, {
@@ -442,8 +421,6 @@ describe('PageSections flow run', () => {
     expect(removed).toEqual([])
     expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(2)
   })
-
-  // FR-SECTION-017
   it('waits for the page collaboration before mounting the body', () => {
     render(PageSectionsHarness, {
       sections: [textA],
@@ -454,5 +431,4 @@ describe('PageSections flow run', () => {
     expect(document.querySelector('[data-flow-editor]')).toBeNull()
     expect(document.querySelector('.rich-text-loading')).not.toBeNull()
   })
-
 })

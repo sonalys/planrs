@@ -294,8 +294,6 @@
         {#await import('@/lib/components/editor/RichTextEditor.svelte')}
           <div class="rich-text-loading skeleton" aria-hidden="true"></div>
         {:then { default: RichTextEditor }}
-          <!-- Shown only while the blocks are arranged, inert and bound to
-               nothing: the page's text is otherwise the page root's. -->
           <RichTextEditor
             value={sectionDrafts.value[section.id] ?? section.value ?? ''}
             collaboration={null}

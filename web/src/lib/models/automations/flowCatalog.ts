@@ -1,9 +1,3 @@
-/**
- * Graph-First Automation Flow IR barrel (`DR-0077`, `FR-AUTO-236`,
- * `FR-AUTO-237`): re-exports flow types, operator catalogs, type resolution
- * & scoping, and lossless `StoredFlowGraph` serialization.
- */
-
 export {
   aggregateOpSpec,
   aggregateOpsForType,

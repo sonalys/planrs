@@ -1,6 +1,3 @@
-//! Rewriting DSL expressions into runnable Rhai (`to_run`, `rewrite`) and
-//! mapping Rhai positions and error messages back to written expressions.
-
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
@@ -14,48 +11,23 @@ use super::{Plugins, diagnostic};
 use crate::dsl::{Diagnostic, Env, Severity, Type};
 use crate::engine;
 use crate::plugins::PluginCatalog;
-
-/// [`to_run_with`] with the catalog set last ([`crate::plugins::catalog`]).
 #[must_use]
 pub fn to_run(expression: &str, env: &Env) -> String {
     to_run_with(expression, env, &crate::plugins::catalog())
 }
-
-/// What a run compiles for `expression`, whose names have the types of
-/// `env`, with the plugins of `catalog`: each `sum` the checker types as a
-/// duration or a number is given the zero of that type last (`"duration"`,
-/// `"number"`, FR-AUTO-102), so an empty list sums to a zero duration or
-/// 0.0, not the whole number 0; each plugin call `alias.function(a, b)` is
-/// written `__plugin("alias", "function", [a, b])` (DR-0073), the call the
-/// run answers; and each value read where a boolean is needed that is not
-/// known to be one is written `truthy(value)` (FR-AUTO-189, FR-AUTO-190).
-/// The expression as it is when the checker does not read it. The marker
-/// is text, which no `sum` the checker accepts is given.
 #[must_use]
 pub fn to_run_with(expression: &str, env: &Env, catalog: &PluginCatalog) -> String {
     rewrite(expression, env, catalog).text
 }
-
-/// What [`rewrite`] gives: the text a run compiles, and where each piece
-/// of it comes from in the written expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Rewrite {
     pub(crate) text: String,
-    /// Expression type inferred by the checker during rewriting (`FR-AUTO-298`).
     pub(crate) ty: Type,
-    /// Each piece of `text`, in order: where it starts and ends in `text`,
-    /// where it starts in the written expression, and whether it is copied
-    /// from there (rather than inserted), all in characters.
     pieces: Vec<(usize, usize, usize, bool)>,
 }
 
 impl Rewrite {
-    /// The character of the written expression the character `index` of
-    /// [`Self::text`] comes from: an inserted piece, `truthy(` among them,
-    /// comes from where it is inserted, the start of what it wraps.
     pub(crate) fn written_at(&self, index: usize) -> usize {
-        // The pieces follow each other from 0: the last starting at or
-        // before `index` holds it, unless `index` is past the end.
         let at = self.pieces.partition_point(|(from, ..)| *from <= index);
         at.checked_sub(1)
             .and_then(|at| self.pieces.get(at))
@@ -69,12 +41,6 @@ impl Rewrite {
                 }
             })
     }
-
-    /// A run's error `message` with each of Rhai's places in
-    /// [`Self::text`] (`(line L, position P)`: a lambda's error has its own
-    /// and then its call's) moved to where it comes from in `written`, the
-    /// expression as written: an error inside an inserted `truthy(…)` lands
-    /// on the value it wraps.
     pub(crate) fn written_message(&self, written: &str, message: &str) -> String {
         const OPEN: &str = "(line ";
         let mut moved = String::new();
@@ -96,16 +62,9 @@ impl Rewrite {
         moved
     }
 }
-
-/// [`to_run_with`], with where each piece of the text comes from.
 pub(crate) fn rewrite(expression: &str, env: &Env, catalog: &PluginCatalog) -> Rewrite {
     rewrite_in(expression, env, catalog, None, None)
 }
-
-/// [`rewrite`] in `rule` when given (DR-0071 decision 4), in the For each
-/// whose item is named `item`: each `old(<item>.<field>)` it reads runs as
-/// what the item was, `__old_of(<item>).<field>`
-/// ([`crate::engine::OLD_OF`]).
 pub(crate) fn rewrite_in(
     expression: &str,
     env: &Env,
@@ -136,11 +95,6 @@ pub(crate) fn rewrite_in(
     zeros.sort_by_key(|zero| std::cmp::Reverse(zero.at));
     zeros.dedup_by_key(|zero| zero.at);
     let chars = Chars::new(expression);
-    // Each edit replaces the characters `from..to` with its text; none
-    // overlaps another. Of those at one place, the text holds first the
-    // closing brackets of `truthy(…)` (each inside the ones after it), then
-    // what comes before a call's `)`, then the openings, then what replaces
-    // characters there: `(from, order, with, to)`.
     let mut edits: Vec<(usize, (u8, usize), String, usize)> = Vec::new();
     for zero in zeros {
         let index = chars.index(zero.at);
@@ -177,7 +131,6 @@ pub(crate) fn rewrite_in(
         ));
         edits.push((close, (1, 0), "]".to_owned(), close));
     }
-    // DR-0071 decision 4: `old(t.f)` runs as `__old_of(t).f`.
     for (call, name_to, close) in &checker.item_olds {
         let (call, name_to, close) = (
             chars.index(*call),
@@ -191,8 +144,6 @@ pub(crate) fn rewrite_in(
         edits.push((name_to, (3, 0), ")".to_owned(), name_to));
         edits.push((close, (1, 0), String::new(), close + 1));
     }
-    // DR-0071 decision 4 (DR-0074 package E4a): a change's call around a
-    // value, `old(#X)`, runs as the hidden name the run binds it to.
     if rule.is_some() {
         let found = super::super::scan::scan(expression);
         for pair in found.windows(2) {
@@ -235,9 +186,6 @@ pub(crate) fn rewrite_in(
             edits.push((close, (1, 0), String::new(), close + 1));
         }
     }
-    // FR-AUTO-227: list-record field/column projection (`#Table.#Amount`) runs
-    // as `#Table.__column("v_col_...")` (suffix-only edit, never overlapping
-    // `old(...)`, `truthy(...)`, or `sum("integer")`).
     for projection in &checker.projections {
         let mut dot = chars.index(projection.after);
         let end = chars.index(projection.to);
@@ -254,7 +202,6 @@ pub(crate) fn rewrite_in(
             end,
         ));
     }
-    // FR-AUTO-189: noted inner ones first; one noted twice is wrapped once.
     let mut seen = BTreeSet::new();
     let truths: Vec<(usize, usize)> = checker
         .truths
@@ -274,7 +221,6 @@ pub(crate) fn rewrite_in(
     let mut text = String::new();
     let mut written = 0;
     let mut pieces = Vec::new();
-    // The characters of `text` so far, counted as it grows.
     let mut length = 0;
     let mut piece = |text: &mut String, with: &str, from: usize, copied: bool| {
         let start = length;
@@ -307,10 +253,6 @@ pub(crate) fn rewrite_in(
     piece(&mut text, &rest, written, true);
     Rewrite { text, ty, pieces }
 }
-
-/// Rhai's refusal as an error at the position it names (`line L, position
-/// P`, counted in characters from 1), over the name or the character
-/// there; over the whole expression when it names none.
 pub(super) fn rhai_error(expression: &str, message: &str) -> Diagnostic {
     let chars = Chars::new(expression);
     let Some((text, line, column)) = rhai_position(message) else {
@@ -332,9 +274,6 @@ pub(super) fn rhai_error(expression: &str, message: &str) -> Diagnostic {
         text,
     )
 }
-
-/// The line and position of `(line L, position P)` at the start of
-/// `text`, and how many bytes it takes.
 pub(super) fn rhai_place(text: &str) -> Option<(usize, usize, usize)> {
     let rest = text.strip_prefix("(line ")?;
     let close = rest.find(')')?;
@@ -345,8 +284,6 @@ pub(super) fn rhai_place(text: &str) -> Option<(usize, usize, usize)> {
         "(line ".len() + close + 1,
     ))
 }
-
-/// Splits `message (line L, position P)` into its parts.
 pub(super) fn rhai_position(message: &str) -> Option<(&str, usize, usize)> {
     let open = message.rfind(" (line ")?;
     let rest = message.get(open + " (line ".len()..)?.strip_suffix(')')?;

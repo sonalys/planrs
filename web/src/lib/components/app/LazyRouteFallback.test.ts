@@ -2,14 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import LazyRouteFallback from './LazyRouteFallback.svelte'
 
-/*
- * Requirements: FR-SYNC-047 in `docs/specs/product.spec.md`. Lazy workspace
- * routes render a centered ViewLayout fallback with an isolated `role="status"`
- * message, accurate online/offline copy, and working Retry and Back actions.
- */
-
 describe('LazyRouteFallback', () => {
-  // FR-SYNC-047
   it('renders offline copy with Retry and Back actions and keeps role="status" on the message only', async () => {
     const onRetry = vi.fn()
     const onBack = vi.fn()
@@ -44,8 +37,6 @@ describe('LazyRouteFallback', () => {
     expect(onRetry).toHaveBeenCalledOnce()
     expect(onBack).toHaveBeenCalledOnce()
   })
-
-  // FR-SYNC-047
   it('omits back copy and Back button when no onBack handler is provided and adapts copy when online', async () => {
     const { rerender } = render(LazyRouteFallback, {
       props: {

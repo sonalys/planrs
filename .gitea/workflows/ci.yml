@@ -17,8 +17,6 @@ jobs:
   backend:
     name: Rust
     runs-on: ubuntu-latest
-    # The repository and batch suites skip without a database, so the job
-    # brings one. Each test works in a schema of its own and drops it.
     services:
       postgres:
         image: postgres:19-alpine
@@ -71,8 +69,6 @@ jobs:
 
       - name: Lint
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-
-      # The browser core compiles code the native build never sees.
       - name: Lint the WASM build
         run: |
           cargo clippy \
@@ -208,14 +204,12 @@ jobs:
         working-directory: web
         run: bun run build
 
-  docs:
-    name: Docs
+  checks:
+    name: Checks
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      # The fixture check's test needs jq, which a runner image may lack.
       - name: Install jq
         run: |
           if ! command -v jq >/dev/null; then
@@ -224,19 +218,15 @@ jobs:
             $as_root apt-get update
             $as_root apt-get install -y jq
           fi
-
-      # The rich-text fixtures are append-only against main (DR-0068 (i)):
-      # the check compares with a fetched origin/main, since the checkout
-      # holds no local main, and a missing base fails.
       - name: Fetch main
         run: git fetch --no-tags origin main
 
-      - name: Check specifications
+      - name: Check fixtures
         env:
           FIXTURES_BASE: origin/main
-        run: make spec-check
-
-      # Ubuntu's sh is dash, the shell most `curl | sh` installs run under.
+        run: make fixtures-check
+      - name: Check no comments
+        run: make no-comments
       - name: Test the installer
         run: make install-test
 
@@ -246,7 +236,7 @@ jobs:
   image:
     name: Container image
     runs-on: ubuntu-latest
-    needs: [backend, web, docs]
+    needs: [backend, web, checks]
     permissions:
       contents: read
       packages: write

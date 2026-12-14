@@ -33,15 +33,6 @@ import {
 } from '@/lib/models/ids'
 import type { TableColumnConfig, TableSectionConfig } from '@/lib/models/types'
 
-/*
- * Requirements (DR-0060 stage 3): table rows are plain `row` blocks keyed by
- * UUID (`RowId`), holding typed cell values directly keyed by `ColumnId`
- * (`FR-TABLE-100`, `FR-TABLE-104`). Up/Down/Left/Right and Tab/Shift+Tab
- * navigate across cells; Shift+Enter inserts a hard break in multiline cells;
- * clipboard copy/paste preserves typed values; column type changes offer
- * `convert` and `empty` only (`FR-TABLE-105`).
- */
-
 describe('table cell identity', () => {
   it('accepts row and column UUIDs only', () => {
     const rowId = newRowId()
@@ -56,7 +47,6 @@ describe('table cell identity', () => {
 })
 
 describe('tableCellValue and tableCellReferenceTarget', () => {
-  // FR-TABLE-100, FR-TABLE-104, FR-TABLE-006
   it('reads cell values directly from plain row blocks and extracts reference targets', () => {
     const colText: TableColumnConfig = {
       id: newColumnId(),
@@ -88,9 +78,9 @@ describe('tableCellValue and tableCellReferenceTarget', () => {
       value: 'Alpha',
     })
     expect(tableCellValue(config, newRowId(), colText.id)).toBeUndefined()
-    expect(tableCellReferenceTarget(tableCellValue(config, row, colRef.id))).toBe(
-      targetDoc,
-    )
+    expect(
+      tableCellReferenceTarget(tableCellValue(config, row, colRef.id)),
+    ).toBe(targetDoc)
     expect(
       tableCellReferenceTarget(tableCellValue(config, row, colText.id)),
     ).toBeNull()
@@ -223,7 +213,9 @@ describe('table cell selection text', () => {
       }),
     ).toBe('https://example.com/')
     expect(tableCellSelectionText({ type: 'integer', value: 12 })).toBe('12')
-    expect(tableCellSelectionText({ type: 'boolean', value: true })).toBe('true')
+    expect(tableCellSelectionText({ type: 'boolean', value: true })).toBe(
+      'true',
+    )
     expect(tableCellSelectionText({ type: 'boolean', value: false })).toBe(
       'false',
     )
@@ -278,7 +270,9 @@ describe('table cell clipboard text', () => {
   it('uses display text for simple values and fallbacks for structured ones', () => {
     expect(tableCellClipboardText('Roadmap')).toBe('Roadmap')
     expect(tableCellClipboardText({ type: 'integer', value: 12 })).toBe('12')
-    expect(tableCellClipboardText({ type: 'boolean', value: true })).toBe('true')
+    expect(tableCellClipboardText({ type: 'boolean', value: true })).toBe(
+      'true',
+    )
     expect(
       tableCellClipboardText({ type: 'list', value: ['one', 'two'] }),
     ).toBe('["one","two"]')
@@ -317,8 +311,6 @@ describe('checklist clipboard paste into a cell', () => {
       ),
     ).toBe('Buy milk\nShip release')
   })
-
-  // FR-TABLE-005
   it('keeps a nested reference target for one copied label in a typed column', () => {
     const reference = newDocumentId()
     const copied = tableCellChecklistSource(
@@ -500,8 +492,6 @@ describe('tabAdjacentTableCell', () => {
       { id: bottom, cells: {} },
     ],
   }
-
-  // FR-TABLE-018
   it('moves to the next and previous cell in the row', () => {
     expect(tabAdjacentTableCell(config, top, first, 1)).toEqual({
       rowRef: top,
@@ -512,8 +502,6 @@ describe('tabAdjacentTableCell', () => {
       columnId: first,
     })
   })
-
-  // FR-TABLE-018
   it('continues on the following or preceding row', () => {
     expect(tabAdjacentTableCell(config, top, second, 1)).toEqual({
       rowRef: bottom,
@@ -524,8 +512,6 @@ describe('tabAdjacentTableCell', () => {
       columnId: second,
     })
   })
-
-  // FR-TABLE-018
   it('has no target past the table so Tab can leave it', () => {
     expect(tabAdjacentTableCell(config, bottom, second, 1)).toBeNull()
     expect(tabAdjacentTableCell(config, top, first, -1)).toBeNull()
@@ -545,8 +531,6 @@ describe('tableColumnNameConflict', () => {
     type: 'string',
   }
   const columns = [name, status]
-
-  // FR-TABLE-021 (amended for DR-0060 stage 3)
   it('finds a column with the same name case-insensitively and allows Name alongside Title', () => {
     expect(tableColumnNameConflict(columns, 'Status')).toBe(status)
     expect(tableColumnNameConflict(columns, '  status ')).toBe(status)
@@ -558,7 +542,6 @@ describe('tableColumnNameConflict', () => {
 })
 
 describe('tableCellDisplayEmpty', () => {
-  // FR-TABLE-028
   it('is true for a missing value and for unset typed values', () => {
     expect(tableCellDisplayEmpty(undefined)).toBe(true)
     expect(tableCellDisplayEmpty({ type: 'user', value: null })).toBe(true)
@@ -567,8 +550,6 @@ describe('tableCellDisplayEmpty', () => {
     expect(tableCellDisplayEmpty({ type: 'string', value: '' })).toBe(true)
     expect(tableCellDisplayEmpty('')).toBe(true)
   })
-
-  // FR-TABLE-028
   it('is false for values, including zero and false', () => {
     expect(tableCellDisplayEmpty({ type: 'integer', value: 0 })).toBe(false)
     expect(tableCellDisplayEmpty({ type: 'boolean', value: false })).toBe(false)
@@ -580,7 +561,6 @@ describe('tableCellDisplayEmpty', () => {
 })
 
 describe('tableCellValueForColumn', () => {
-  // FR-TABLE-029
   it('keeps a value that already has the column type', () => {
     const value = { type: 'integer', value: 4 }
     expect(tableCellValueForColumn(value, 'integer')).toEqual({
@@ -592,8 +572,6 @@ describe('tableCellValueForColumn', () => {
       mismatch: false,
     })
   })
-
-  // FR-TABLE-029
   it('reads text that fits the new type as that type', () => {
     expect(
       tableCellValueForColumn({ type: 'string', value: '42' }, 'integer'),
@@ -605,8 +583,6 @@ describe('tableCellValueForColumn', () => {
       tableCellValueForColumn({ type: 'integer', value: 7 }, 'string'),
     ).toEqual({ value: { type: 'string', value: '7' }, mismatch: false })
   })
-
-  // FR-TABLE-030
   it('flags text that does not fit and keeps it for the writer to replace', () => {
     expect(
       tableCellValueForColumn({ type: 'string', value: 'high' }, 'integer'),
@@ -621,8 +597,6 @@ describe('tableCellValueForColumn', () => {
       tableCellValueForColumn({ type: 'string', value: 'maybe' }, 'boolean'),
     ).toEqual({ value: { type: 'boolean', value: false }, mismatch: true })
   })
-
-  // FR-TABLE-029, FR-TABLE-094
   it('treats a missing or empty value as an empty value of the column type', () => {
     expect(tableCellValueForColumn(undefined, 'integer')).toEqual({
       value: { type: 'integer', value: null },
@@ -639,7 +613,6 @@ describe('tableCellValueForColumn', () => {
 })
 
 describe('tableColumnTypeConvertible', () => {
-  // FR-TABLE-072
   it('converts between single values that can be written as text', () => {
     for (const [from, to] of [
       ['string', 'integer'],
@@ -654,8 +627,6 @@ describe('tableColumnTypeConvertible', () => {
       expect(tableColumnTypeConvertible(from ?? '', to ?? '')).toBe(true)
     }
   })
-
-  // FR-TABLE-072
   it('never converts lists, dictionaries, references, or users to another type', () => {
     for (const [from, to] of [
       ['list', 'string'],
@@ -674,7 +645,6 @@ describe('tableColumnTypeConvertible', () => {
 })
 
 describe('tableColumnConvertedValue', () => {
-  // FR-TABLE-071
   it('rewrites a value that reads as the new type as that type', () => {
     expect(
       tableColumnConvertedValue({ type: 'string', value: '12' }, 'integer'),
@@ -690,8 +660,6 @@ describe('tableColumnConvertedValue', () => {
       tableColumnConvertedValue({ type: 'string', value: 'yes' }, 'boolean'),
     ).toEqual({ type: 'boolean', value: true })
   })
-
-  // FR-TABLE-071, FR-TABLE-094
   it('stores the empty value of the new type where the value does not read as it', () => {
     expect(
       tableColumnConvertedValue({ type: 'string', value: 'abc' }, 'integer'),
@@ -742,8 +710,6 @@ describe('tableColumnTypeChangeChoices', () => {
     }
     return { column, config }
   }
-
-  // FR-TABLE-070, FR-TABLE-105
   it('asks nothing when the type stays, the column is new, or no row holds a value', () => {
     const { column, config } = sampleTable({ type: 'string', value: '12' })
     expect(tableColumnTypeChangeChoices(config, column)).toEqual([])
@@ -762,8 +728,6 @@ describe('tableColumnTypeChangeChoices', () => {
       }),
     ).toEqual([])
   })
-
-  // FR-TABLE-070, FR-TABLE-105
   it('offers converting and starting empty in order', () => {
     const { column, config } = sampleTable({ type: 'string', value: '12' })
     const choices = tableColumnTypeChangeChoices(config, {
@@ -777,8 +741,6 @@ describe('tableColumnTypeChangeChoices', () => {
     expect(tableColumnTypeChangeChosen(choices, null)).toBe('convert')
     expect(tableColumnTypeChangeChosen(choices, 'empty')).toBe('empty')
   })
-
-  // FR-TABLE-072, FR-TABLE-080, FR-TABLE-105
   it('says why converting is unavailable between types that never convert', () => {
     const { column, config } = sampleTable({ type: 'string', value: '12' })
     const choices = tableColumnTypeChangeChoices(config, {
@@ -806,8 +768,6 @@ describe('link values and usability formatting in cells', () => {
       preview: { title: 'Example', image: { blob: image } },
     },
   }
-
-  // FR-PROP-070
   it('copies a link as its href in text and as a link in HTML', () => {
     expect(tableCellClipboardText(previewed)).toBe('https://example.com/')
     expect(tableCellClipboardHtml(previewed)).toBe(
@@ -815,10 +775,10 @@ describe('link values and usability formatting in cells', () => {
     )
     expect(tableCellSelectionText(previewed)).toBeNull()
   })
-
-  // FR-PROP-070
   it('pastes a link copied from planrs with its display and preview', () => {
-    const copied = parseTableCellClipboard(serializeTableCellClipboard(previewed))
+    const copied = parseTableCellClipboard(
+      serializeTableCellClipboard(previewed),
+    )
     expect(tableCellPastedValue(copied, 'url')).toEqual(previewed)
     expect(tableCellPastedValue(copied, 'string')).toEqual({
       type: 'string',
@@ -844,16 +804,12 @@ describe('link values and usability formatting in cells', () => {
       value: null,
     })
   })
-
-  // FR-PROP-064
   it('pastes text as a link without a preview', () => {
     expect(tableCellPastedValue(' https://example.com ', 'url')).toEqual({
       type: 'url',
       value: { href: 'https://example.com/' },
     })
   })
-
-  // FR-PROP-064
   it('reads a pasted HTML link only for a url column', () => {
     const html = '<p>See <a href="https://example.com/docs">the docs</a></p>'
     expect(tableCellValueFromHtml(html, 'url')).toEqual({
@@ -866,8 +822,6 @@ describe('link values and usability formatting in cells', () => {
       tableCellValueFromHtml('<a href="javascript:alert(1)">x</a>', 'url'),
     ).toBeUndefined()
   })
-
-  // FR-PROP-064, FR-TABLE-028
   it('shows a url value that is not a link as empty', () => {
     expect(tableCellDisplayEmpty({ type: 'url', value: null })).toBe(true)
     expect(
@@ -876,8 +830,6 @@ describe('link values and usability formatting in cells', () => {
     expect(tableCellDisplayEmpty(previewed)).toBe(false)
     expect(tableCellSelectionText({ type: 'url', value: 'x' })).toBe('')
   })
-
-  // FR-PROP-064, FR-TABLE-029, FR-TABLE-030
   it('reads text as a link for a url column and starts text that is not one empty', () => {
     expect(
       tableCellValueForColumn(
@@ -899,8 +851,6 @@ describe('link values and usability formatting in cells', () => {
       tableColumnConvertedValue({ type: 'integer', value: 3 }, 'url'),
     ).toEqual({ type: 'url', value: null })
   })
-
-  // FR-TABLE-028, FR-TABLE-094
   it('treats empty list, dict, and unset numeric cells as empty placeholders', () => {
     expect(
       tableCellDisplayEmpty({ type: 'list', item_type: 'string', value: [] }),
@@ -926,8 +876,6 @@ describe('link values and usability formatting in cells', () => {
     expect(tableCellDisplayEmpty(emptyTableCellValue('float'))).toBe(true)
     expect(tableCellDisplayEmpty({ type: 'integer', value: 0 })).toBe(false)
   })
-
-  // FR-TABLE-098
   it('glues a leading emoji grapheme to the first word with a non-breaking space', () => {
     expect(glueLeadingIcon('🔒 Read-only table entry')).toBe(
       '🔒\u00A0Read-only table entry',

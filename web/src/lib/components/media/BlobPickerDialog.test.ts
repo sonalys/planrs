@@ -5,18 +5,12 @@ import BlobPickerDialog, {
   type BlobPickerOption,
 } from './BlobPickerDialog.svelte'
 
-/*
- * Requirements: FR-IMAGE-001, FR-IMAGE-066–FR-IMAGE-068, FR-FILE-001,
- * FR-FILE-016–FR-FILE-018. Verifies the pure modal `<dialog>` picker portal:
- * image grid vs file list rendering, thumbnail natural-dimension capture and
- * broken-image fallback, IME-safe Enter search submission, offline/error
- * banners, Load more pagination, Upload new file picker, and drag-and-drop.
- */
-
 const createdUrls: string[] = []
 const revokedUrls: string[] = []
 
-function makeOption(overrides: Partial<BlobPickerOption> = {}): BlobPickerOption {
+function makeOption(
+  overrides: Partial<BlobPickerOption> = {},
+): BlobPickerOption {
   return {
     id: newDocumentId(),
     name: 'Architecture.png',
@@ -68,44 +62,61 @@ function baseProps(overrides: Record<string, unknown> = {}) {
 }
 
 describe('BlobPickerDialog', () => {
-  // FR-IMAGE-001, FR-IMAGE-066, FR-IMAGE-067
   it('renders an image grid, captures thumbnail dimensions on load, and selects on click', async () => {
-    const item = makeOption({ name: 'Hero Banner.png', media_type: 'image/png' })
+    const item = makeOption({
+      name: 'Hero Banner.png',
+      media_type: 'image/png',
+    })
     const onSelect = vi.fn()
-    const { container } = render(BlobPickerDialog, baseProps({ items: [item], onSelect }))
+    const { container } = render(
+      BlobPickerDialog,
+      baseProps({ items: [item], onSelect }),
+    )
 
-    expect(screen.getByRole('heading', { level: 1, name: 'Insert image' })).toBeTruthy()
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Insert image' }),
+    ).toBeTruthy()
     const search = screen.getByLabelText('Search uploaded images')
     expect(search).toBeTruthy()
 
-    const img = container.querySelector<HTMLImageElement>('img.blob-picker-tile-img')
+    const img = container.querySelector<HTMLImageElement>(
+      'img.blob-picker-tile-img',
+    )
     expect(img).not.toBeNull()
     expect(img?.getAttribute('src')).toBe(`/api/blobs/${item.id}`)
-    Object.defineProperty(img, 'naturalWidth', { value: 800, configurable: true })
-    Object.defineProperty(img, 'naturalHeight', { value: 600, configurable: true })
+    Object.defineProperty(img, 'naturalWidth', {
+      value: 800,
+      configurable: true,
+    })
+    Object.defineProperty(img, 'naturalHeight', {
+      value: 600,
+      configurable: true,
+    })
     if (img) await fireEvent.load(img)
 
-    const button = container.querySelector<HTMLButtonElement>(`button[data-blob="${item.id}"]`)
+    const button = container.querySelector<HTMLButtonElement>(
+      `button[data-blob="${item.id}"]`,
+    )
     expect(button).not.toBeNull()
     if (button) await fireEvent.click(button)
 
     expect(onSelect).toHaveBeenCalledWith(item, { width: 800, height: 600 })
   })
-
-  // FR-IMAGE-067: thumbnail error swaps to placeholder icon instead of broken <img>.
   it('replaces a broken image thumbnail with a clean placeholder', async () => {
     const item = makeOption({ name: 'Broken.png' })
     const { container } = render(BlobPickerDialog, baseProps({ items: [item] }))
 
-    const img = container.querySelector<HTMLImageElement>('img.blob-picker-tile-img')
+    const img = container.querySelector<HTMLImageElement>(
+      'img.blob-picker-tile-img',
+    )
     expect(img).not.toBeNull()
     if (img) await fireEvent.error(img)
 
     expect(container.querySelector('img.blob-picker-tile-img')).toBeNull()
-    expect(container.querySelector('.blob-picker-tile-placeholder')).not.toBeNull()
+    expect(
+      container.querySelector('.blob-picker-tile-placeholder'),
+    ).not.toBeNull()
   })
-
-  // FR-FILE-001, FR-FILE-016, FR-FILE-017
   it('renders file rows with category, extension badge, queued status, and image thumbnails', async () => {
     const pdf = makeOption({
       name: 'Quarterly Budget.pdf',
@@ -125,18 +136,22 @@ describe('BlobPickerDialog', () => {
       baseProps({ mode: 'file', items: [pdf, img], onSelect }),
     )
 
-    expect(screen.getByRole('heading', { level: 1, name: 'Insert file' })).toBeTruthy()
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Insert file' }),
+    ).toBeTruthy()
     expect(screen.getByText('Quarterly Budget.pdf')).toBeTruthy()
-    expect(container.querySelector('.blob-picker-row-ext')?.textContent).toBe('PDF')
+    expect(container.querySelector('.blob-picker-row-ext')?.textContent).toBe(
+      'PDF',
+    )
     expect(screen.getByText('Waiting to upload')).toBeTruthy()
     expect(container.querySelector('img.blob-picker-row-thumb')).not.toBeNull()
 
-    const pdfBtn = container.querySelector<HTMLButtonElement>(`button[data-blob="${pdf.id}"]`)
+    const pdfBtn = container.querySelector<HTMLButtonElement>(
+      `button[data-blob="${pdf.id}"]`,
+    )
     if (pdfBtn) await fireEvent.click(pdfBtn)
     expect(onSelect).toHaveBeenCalledWith(pdf, null)
   })
-
-  // FR-IMAGE-067, FR-FILE-017: IME-safe Enter handling in search box.
   it('ignores Enter during IME composition and submits immediately on plain Enter', async () => {
     const onQueryChange = vi.fn()
     render(BlobPickerDialog, baseProps({ query: 'plan', onQueryChange }))
@@ -151,9 +166,6 @@ describe('BlobPickerDialog', () => {
     await fireEvent.keyDown(search, { key: 'Enter', isComposing: false })
     expect(onQueryChange).toHaveBeenCalledWith('plan', true)
   })
-
-  // FR-IMAGE-067, FR-IMAGE-068, FR-FILE-017, FR-FILE-018: offline status,
-  // error + retry, empty search clear, Load more pagination.
   it('shows offline banner, retryable errors, clear search, and Load more controls', async () => {
     const onQueryChange = vi.fn()
     const onRetry = vi.fn()
@@ -171,7 +183,9 @@ describe('BlobPickerDialog', () => {
     )
 
     expect(screen.getByRole('status').textContent).toContain('Offline')
-    expect(screen.getByRole('alert').textContent).toContain('Could not load your uploads.')
+    expect(screen.getByRole('alert').textContent).toContain(
+      'Could not load your uploads.',
+    )
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(onRetry).toHaveBeenCalledTimes(1)
 
@@ -190,8 +204,6 @@ describe('BlobPickerDialog', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
     expect(onLoadMore).toHaveBeenCalledTimes(1)
   })
-
-  // FR-IMAGE-001, FR-FILE-001: Upload new picker button and drag-and-drop onto dialog.
   it('triggers system file picker on Upload new and forwards dropped files', async () => {
     const onUploadFiles = vi.fn()
     const onClose = vi.fn()
@@ -205,7 +217,9 @@ describe('BlobPickerDialog', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Upload new' }))
     expect(clickSpy).toHaveBeenCalledTimes(1)
-    const input = container.querySelector<HTMLInputElement>('input[data-file-picker]')
+    const input = container.querySelector<HTMLInputElement>(
+      'input[data-file-picker]',
+    )
     expect(input).not.toBeNull()
     expect(input?.getAttribute('accept')).toBeNull()
 
@@ -216,7 +230,9 @@ describe('BlobPickerDialog', () => {
 
     const dialog = container.querySelector('dialog')
     expect(dialog).not.toBeNull()
-    const dropped = new File(['world'], 'dropped.pdf', { type: 'application/pdf' })
+    const dropped = new File(['world'], 'dropped.pdf', {
+      type: 'application/pdf',
+    })
     if (dialog) {
       await fireEvent.drop(dialog, {
         dataTransfer: { types: ['Files'], files: [dropped] },
@@ -229,8 +245,6 @@ describe('BlobPickerDialog', () => {
     )
     expect(onClose).toHaveBeenCalledTimes(1)
   })
-
-  // FR-IMAGE-068: loads local preview blob URLs offline and revokes them on unmount.
   it('loads local preview URLs when offline and revokes them on unmount', async () => {
     const item = makeOption({ name: 'Local.png', media_type: 'image/png' })
     const readLocalPreview = vi.fn(
@@ -246,7 +260,9 @@ describe('BlobPickerDialog', () => {
     )
 
     await vi.waitFor(() => {
-      const img = container.querySelector<HTMLImageElement>('img.blob-picker-tile-img')
+      const img = container.querySelector<HTMLImageElement>(
+        'img.blob-picker-tile-img',
+      )
       expect(img?.getAttribute('src')).toBe('blob:picker/1')
     })
     expect(readLocalPreview).toHaveBeenCalledWith(item.id, false)
@@ -254,9 +270,6 @@ describe('BlobPickerDialog', () => {
     unmount()
     expect(revokedUrls).toEqual(['blob:picker/1'])
   })
-
-  // FR-IMAGE-068: in-flight local previews survive items updates (e.g. pagination
-  // or live queue transitions) instead of being permanently discarded.
   it('keeps in-flight local previews alive when items change mid-read', async () => {
     const first = makeOption({ name: 'First.png', media_type: 'image/png' })
     const second = makeOption({ name: 'Second.png', media_type: 'image/png' })
@@ -266,7 +279,9 @@ describe('BlobPickerDialog', () => {
         ? new Promise<Blob | null>((resolve) => {
             resolveFirst = resolve
           })
-        : Promise.resolve(new Blob([new Uint8Array([4, 5])], { type: 'image/png' })),
+        : Promise.resolve(
+            new Blob([new Uint8Array([4, 5])], { type: 'image/png' }),
+          ),
     )
 
     const { container, rerender } = render(
@@ -278,8 +293,6 @@ describe('BlobPickerDialog', () => {
       }),
     )
     expect(readLocalPreview).toHaveBeenCalledWith(first.id, false)
-
-    // Rerender with an appended page before `first`'s local read resolves.
     await rerender(
       baseProps({
         items: [first, second],
@@ -290,14 +303,12 @@ describe('BlobPickerDialog', () => {
     resolveFirst(new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }))
 
     await vi.waitFor(() => {
-      const imgs = container.querySelectorAll<HTMLImageElement>('img.blob-picker-tile-img')
+      const imgs = container.querySelectorAll<HTMLImageElement>(
+        'img.blob-picker-tile-img',
+      )
       expect(imgs).toHaveLength(2)
     })
   })
-
-  // FR-IMAGE-070: composite listbox/option semantics, roving tabindex,
-  // ArrowDown from search input, spatial arrow navigation, uploadError banner
-  // without list Retry, and drag event stopPropagation.
   it('manages roving tabindex, spatial arrow keys, separate upload errors, and stops drag propagation', async () => {
     const a = makeOption({ name: 'Alpha.png' })
     const b = makeOption({ name: 'Beta.png' })
@@ -310,21 +321,19 @@ describe('BlobPickerDialog', () => {
         onDismissUploadError,
       }),
     )
-
-    // Upload validation error renders without a list Retry button.
-    expect(screen.getByRole('alert').textContent).toContain('Choose an image file.')
+    expect(screen.getByRole('alert').textContent).toContain(
+      'Choose an image file.',
+    )
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
     await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
     expect(onDismissUploadError).toHaveBeenCalledTimes(1)
-
-    // Composite listbox + option roles with roving tabindex.
-    expect(screen.getByRole('listbox', { name: 'Uploaded images' })).toBeTruthy()
+    expect(
+      screen.getByRole('listbox', { name: 'Uploaded images' }),
+    ).toBeTruthy()
     const options = screen.getAllByRole('option') as HTMLButtonElement[]
     expect(options).toHaveLength(2)
     expect(options[0]?.tabIndex).toBe(0)
     expect(options[1]?.tabIndex).toBe(-1)
-
-    // Mock side-by-side rects so ArrowRight moves focus from option 0 -> option 1.
     vi.spyOn(options[0]!, 'getBoundingClientRect').mockReturnValue(
       new DOMRect(0, 0, 150, 150),
     )
@@ -342,8 +351,6 @@ describe('BlobPickerDialog', () => {
     expect(document.activeElement).toBe(options[1])
     expect(options[0]?.tabIndex).toBe(-1)
     expect(options[1]?.tabIndex).toBe(0)
-
-    // File drags over the dialog do not bubble to window page-drop listeners.
     const windowDragOver = vi.fn()
     window.addEventListener('dragover', windowDragOver)
     try {

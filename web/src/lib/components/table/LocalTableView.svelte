@@ -6,59 +6,59 @@
     type HeaderContext,
     renderSnippet,
     tableFeatures,
-  } from '@tanstack/svelte-table'
-  import type { Snippet } from 'svelte'
-  import type { ColumnId, TableRowKey } from '@/lib/models/ids'
-  import type { TableRowConfig, TableSectionConfig } from '@/lib/models/types'
-  import TableBlock from './TableBlock.svelte'
+  } from "@tanstack/svelte-table";
+  import type { Snippet } from "svelte";
+  import type { ColumnId, TableRowKey } from "@/lib/models/ids";
+  import type { TableRowConfig, TableSectionConfig } from "@/lib/models/types";
+  import TableBlock from "./TableBlock.svelte";
 
-  const features = tableFeatures({})
+  const features = tableFeatures({});
 
   interface Props {
-    sectionId: string
-    config: TableSectionConfig
-    pageCanWrite: boolean
-    dragEnabled: boolean
-    columnDrag: ColumnId | null
-    columnDrop: { columnId: string; after: boolean } | null
-    rowDrag: TableRowKey | null
-    rowDrop: { rowRef: TableRowKey; after: boolean } | null
-    onColumnDragStart: (event: DragEvent, columnId: string) => void
-    onColumnDragEnd: () => void
-    onColumnDragOver: (event: DragEvent, columnId: string) => void
-    onColumnDrop: (event: DragEvent, columnId: string) => void
-    onRowDragStart: (event: DragEvent, rowRef: TableRowKey) => void
-    onRowDragEnd: () => void
-    onRowDragOver: (event: DragEvent, rowRef: TableRowKey) => void
-    onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void
-    onAddRow?: () => void
+    sectionId: string;
+    config: TableSectionConfig;
+    pageCanWrite: boolean;
+    dragEnabled: boolean;
+    columnDrag: ColumnId | null;
+    columnDrop: { columnId: string; after: boolean } | null;
+    rowDrag: TableRowKey | null;
+    rowDrop: { rowRef: TableRowKey; after: boolean } | null;
+    onColumnDragStart: (event: DragEvent, columnId: string) => void;
+    onColumnDragEnd: () => void;
+    onColumnDragOver: (event: DragEvent, columnId: string) => void;
+    onColumnDrop: (event: DragEvent, columnId: string) => void;
+    onRowDragStart: (event: DragEvent, rowRef: TableRowKey) => void;
+    onRowDragEnd: () => void;
+    onRowDragOver: (event: DragEvent, rowRef: TableRowKey) => void;
+    onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void;
+    onAddRow?: () => void;
     headerSnippet: Snippet<
       [
         {
-          sectionId: string
-          config: TableSectionConfig
-          context: HeaderContext<typeof features, TableRowConfig, unknown>
+          sectionId: string;
+          config: TableSectionConfig;
+          context: HeaderContext<typeof features, TableRowConfig, unknown>;
         },
       ]
-    >
+    >;
     cellSnippet: Snippet<
       [
         {
-          sectionId: string
-          config: TableSectionConfig
-          context: CellContext<typeof features, TableRowConfig, unknown>
+          sectionId: string;
+          config: TableSectionConfig;
+          context: CellContext<typeof features, TableRowConfig, unknown>;
         },
       ]
-    >
+    >;
     actionsSnippet: Snippet<
       [
         {
-          sectionId: string
-          context: CellContext<typeof features, TableRowConfig, unknown>
+          sectionId: string;
+          context: CellContext<typeof features, TableRowConfig, unknown>;
         },
       ]
-    >
-    toolsHeaderSnippet: Snippet<[{ sectionId: string }]>
+    >;
+    toolsHeaderSnippet: Snippet<[{ sectionId: string }]>;
   }
 
   let {
@@ -83,7 +83,7 @@
     cellSnippet,
     actionsSnippet,
     toolsHeaderSnippet,
-  }: Props = $props()
+  }: Props = $props();
 
   const columns = $derived.by(() => {
     const result: Array<ColumnDef<typeof features, TableRowConfig>> =
@@ -93,38 +93,36 @@
           renderSnippet(headerSnippet, { sectionId, config, context }),
         cell: (context) =>
           renderSnippet(cellSnippet, { sectionId, config, context }),
-      }))
+      }));
     if (pageCanWrite) {
       result.push({
-        id: '__tools',
+        id: "__tools",
         header: () => renderSnippet(toolsHeaderSnippet, { sectionId }),
-        cell: (context) => renderSnippet(actionsSnippet, { sectionId, context }),
-      })
+        cell: (context) =>
+          renderSnippet(actionsSnippet, { sectionId, context }),
+      });
     }
-    return result
-  })
-
-  // Rows are identified by their `row` block UUID, so a row keeps its DOM,
-  // focus, and open editor when it is reordered.
+    return result;
+  });
   const firstRowIndex = $derived.by(() => {
-    const result = new Map<TableRowKey, number>()
+    const result = new Map<TableRowKey, number>();
     config.rows.forEach((row, index) => {
-      if (!result.has(row.id)) result.set(row.id, index)
-    })
-    return result
-  })
+      if (!result.has(row.id)) result.set(row.id, index);
+    });
+    return result;
+  });
 
   const table = createTable({
     features,
     get columns() {
-      return columns
+      return columns;
     },
     get data() {
-      return config.rows
+      return config.rows;
     },
     getRowId: (row, index) =>
       firstRowIndex.get(row.id) === index ? row.id : `${row.id}#${index}`,
-  })
+  });
 </script>
 
 <TableBlock

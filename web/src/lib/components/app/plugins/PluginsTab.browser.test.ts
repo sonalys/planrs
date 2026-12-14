@@ -21,15 +21,6 @@ import { closeConfirm } from '@/lib/app/core/dialogs.svelte'
 import { pluginsState } from '@/lib/app/plugins/plugins.svelte'
 import PluginsTabConfirmHarness from '@/test/PluginsTabConfirmHarness.svelte'
 
-/*
- * Requirements (FR-PLUGIN-107): in a real browser with native modal `<dialog>`
- * inertness (`ConfirmDialog` + `modalDialog.ts` mounted after `PluginsTab` just
- * like `App.svelte`), hiding `Refresh` keeps the Plugins header height stable,
- * confirming removal of the last store source hides `Refresh` and moves focus
- * to `Store index URL` once the modal closes, and hiding a focused `Refresh`
- * moves focus to the active tab rather than `document.body`.
- */
-
 beforeEach(async () => {
   await browserPage.viewport(1280, 800)
   pluginsState.off = false
@@ -56,7 +47,6 @@ afterEach(() => {
 })
 
 describe('PluginsTab Refresh gating and real-browser focus handoff', () => {
-  // FR-PLUGIN-107
   it('keeps header height stable and restores focus after ConfirmDialog closes on last-source removal', async () => {
     pluginsState.indexes = [
       {
@@ -76,7 +66,10 @@ describe('PluginsTab Refresh gating and real-browser focus handoff', () => {
       },
     ]
     vi.mocked(pluginsApi.removeIndex).mockResolvedValueOnce(undefined)
-    vi.mocked(pluginsApi.store).mockResolvedValueOnce({ indexes: [], updates: [] })
+    vi.mocked(pluginsApi.store).mockResolvedValueOnce({
+      indexes: [],
+      updates: [],
+    })
 
     render(PluginsTabConfirmHarness, {})
 
@@ -88,10 +81,10 @@ describe('PluginsTab Refresh gating and real-browser focus handoff', () => {
     const refreshRect = refreshBtn.getBoundingClientRect()
     expect(refreshRect.height).toBeGreaterThanOrEqual(24)
     expect(refreshRect.width).toBeGreaterThanOrEqual(24)
-
-    // Switch to Sources tab, open ConfirmDialog via keyboard on the sole Remove button, and confirm.
     await userEvent.click(screen.getByRole('tab', { name: /^Sources/ }))
-    const removeBtn = screen.getByRole('button', { name: /Remove the index Examples/ })
+    const removeBtn = screen.getByRole('button', {
+      name: /Remove the index Examples/,
+    })
     removeBtn.focus()
     expect(document.activeElement).toBe(removeBtn)
 
@@ -104,8 +97,6 @@ describe('PluginsTab Refresh gating and real-browser focus handoff', () => {
     await userEvent.tab()
     expect(document.activeElement).toBe(confirmBtn)
     await userEvent.keyboard('{Enter}')
-
-    // Wait for modal dialog teardown, Refresh unmount, and focus restoration past dialog inertness.
     await waitFor(() => {
       expect(document.querySelector('dialog.confirm-dialog')).toBeNull()
       expect(screen.queryByRole('button', { name: /Refresh/i })).toBeNull()
@@ -114,14 +105,10 @@ describe('PluginsTab Refresh gating and real-browser focus handoff', () => {
     await waitFor(() => {
       expect(document.activeElement).toBe(urlInput)
     })
-
-    // Header height stays identical when Refresh disappears.
-    expect(Math.abs(toolbar.getBoundingClientRect().height - withSourceHeight)).toBeLessThanOrEqual(
-      1,
-    )
+    expect(
+      Math.abs(toolbar.getBoundingClientRect().height - withSourceHeight),
+    ).toBeLessThanOrEqual(1)
   })
-
-  // FR-PLUGIN-107
   it('moves real-browser focus to the active tab when a focused Refresh button unmounts', async () => {
     pluginsState.indexes = [
       {
@@ -145,19 +132,26 @@ describe('PluginsTab Refresh gating and real-browser focus handoff', () => {
       installations: [],
     })
     vi.mocked(pluginsApi.indexes).mockResolvedValueOnce([])
-    vi.mocked(pluginsApi.store).mockResolvedValueOnce({ indexes: [], updates: [] })
+    vi.mocked(pluginsApi.store).mockResolvedValueOnce({
+      indexes: [],
+      updates: [],
+    })
 
     render(PluginsTabConfirmHarness, {})
 
     const refreshBtn = screen.getByRole('button', { name: 'Refresh' })
     refreshBtn.focus()
     expect(document.activeElement).toBe(refreshBtn)
-
-    // Press Enter on Refresh; server responds with zero sources so Refresh unmounts.
     await userEvent.keyboard('{Enter}')
     await waitFor(() => {
-      expect(screen.queryByRole('button', { name: /Refresh|Checking indexes and updates/i })).toBeNull()
+      expect(
+        screen.queryByRole('button', {
+          name: /Refresh|Checking indexes and updates/i,
+        }),
+      ).toBeNull()
     })
-    expect(document.activeElement).toBe(screen.getByRole('tab', { name: /^Installed/ }))
+    expect(document.activeElement).toBe(
+      screen.getByRole('tab', { name: /^Installed/ }),
+    )
   })
 })

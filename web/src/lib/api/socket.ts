@@ -1,9 +1,3 @@
-/**
- * Document WebSocket transport facade.
- *
- * Re-exports the focused submodules (`socketReplay`, `socketTransport`, and
- * `documentSocket`) so callers keep a single stable import path.
- */
 export {
   addsNothing,
   claimRefusal,

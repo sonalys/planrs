@@ -1,12 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  formatHexColor,
-  hsvToRgb,
-  parseHexColor,
-  rgbToHsv,
-} from './colorSpace'
-
-// FR-PROP-053: the colour area and hue slider work in HSV and save hex text.
+import { formatHexColor, hsvToRgb, parseHexColor, rgbToHsv } from './colorSpace'
 describe('colour space', () => {
   it('reads every accepted hex form', () => {
     expect(parseHexColor('#f00')).toEqual({ r: 255, g: 0, b: 0, a: 1 })

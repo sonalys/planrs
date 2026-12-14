@@ -18,20 +18,11 @@ import type {
   TableSectionConfig,
 } from '@/lib/models/types'
 
-/** Empty table configuration used when a table has no child blocks yet. */
 export const EMPTY_TABLE_CONFIG: TableSectionConfig = {
   columns: [],
   rows: [],
 }
 
-/**
- * DR-0060 stage 3 (`FR-TABLE-100`, `FR-TABLE-107`): build the live table view
- * from the child blocks inside a `table` block, in display order.
- *
- * Only `column` and `row` blocks are read; foreign child blocks are ignored
- * without crashing or modifying them (DR-0067). Missing or wrong-typed
- * `column` `name` or `columnType` fields read as empty / `'string'`.
- */
 export function tableFromBlocks(
   blocks: readonly CoreBlock[],
 ): TableSectionConfig {
@@ -47,11 +38,6 @@ export function tableFromBlocks(
   return { columns, rows }
 }
 
-/**
- * FR-TABLE-100, FR-CANVAS-181: the initial `Name` string column and one empty
- * row that belong inside a newly created `table` block, ready for `addBlocks`
- * or `addPageBlocks` in one atomic update.
- */
 export function newTableBlocks(
   tableId: string,
   ids: {
@@ -86,12 +72,6 @@ export function newTableBlocks(
   }
 }
 
-/**
- * FR-TABLE-109: convert a `TableSectionConfig` (for example from the page
- * clipboard) into fresh `column` and `row` blocks under `tableId`, remapping
- * every row's cell field keys to the copied column ids so editing the copy
- * never affects the original.
- */
 export function tableConfigToBlocks(
   table: TableSectionConfig,
   tableId: string,
@@ -133,11 +113,6 @@ export function tableConfigToBlocks(
   return inside
 }
 
-/**
- * Collect all cell values held by `row` blocks across a snapshot's `inside`
- * map (for example to share link-preview thumbnail blobs on page duplication,
- * `FR-PROP-071`, `FR-TABLE-109`).
- */
 export function tableInsideCellValues(
   inside: Readonly<Record<string, readonly CoreBlock[]>> | undefined,
 ): Record<string, unknown> {

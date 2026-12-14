@@ -1,38 +1,33 @@
 <script lang="ts">
-  import type { ComponentProps } from 'svelte'
-  import SearchPicker from '@/lib/components/common/SearchPicker.svelte'
-  import FieldDropdown from '@/lib/components/forms/FieldDropdown.svelte'
-  import PopupForm from '@/lib/components/forms/PopupForm.svelte'
-  import type { DocumentId, MapObjectId } from '@/lib/models/ids'
+  import type { ComponentProps } from "svelte";
+  import SearchPicker from "@/lib/components/common/SearchPicker.svelte";
+  import FieldDropdown from "@/lib/components/forms/FieldDropdown.svelte";
+  import PopupForm from "@/lib/components/forms/PopupForm.svelte";
+  import type { DocumentId, MapObjectId } from "@/lib/models/ids";
   import {
     MAP_PROPERTY_LABELS,
     type MapLinkableProperty,
-  } from '@/lib/models/map/map'
-  import { floatAnchoredPanel } from '@/lib/utils/actions'
-
-  /**
-   * FR-MAP-030: anchored form linking a map pin/link property to a readable
-   * page property, or adding a new linked pin from a page.
-   */
+  } from "@/lib/models/map/map";
+  import { floatAnchoredPanel } from "@/lib/utils/actions";
 
   interface Props {
     editor: {
-      objectId: MapObjectId | null
-      property: MapLinkableProperty
-      anchor: string
-      docId: DocumentId | null
-      path: string
-      loading: boolean
-      error: string
-    }
-    pageOptions: ComponentProps<typeof SearchPicker>['options']
-    fieldOptions: ComponentProps<typeof FieldDropdown>['options']
-    linked: boolean
-    onclose: () => void
-    onChooseDoc: (id: DocumentId) => void
-    onChooseProperty: (path: string) => void
-    onUnlink: () => void
-    onLink: () => void
+      objectId: MapObjectId | null;
+      property: MapLinkableProperty;
+      anchor: string;
+      docId: DocumentId | null;
+      path: string;
+      loading: boolean;
+      error: string;
+    };
+    pageOptions: ComponentProps<typeof SearchPicker>["options"];
+    fieldOptions: ComponentProps<typeof FieldDropdown>["options"];
+    linked: boolean;
+    onclose: () => void;
+    onChooseDoc: (id: DocumentId) => void;
+    onChooseProperty: (path: string) => void;
+    onUnlink: () => void;
+    onLink: () => void;
   }
 
   let {
@@ -45,56 +40,56 @@
     onChooseProperty,
     onUnlink,
     onLink,
-  }: Props = $props()
+  }: Props = $props();
 
-  let panelAnchorHandle: ReturnType<typeof floatAnchoredPanel> | null = null
+  let panelAnchorHandle: ReturnType<typeof floatAnchoredPanel> | null = null;
   const position = (node: HTMLElement) => {
-    const handle = floatAnchoredPanel(node, editor.anchor)
-    panelAnchorHandle = handle
+    const handle = floatAnchoredPanel(node, editor.anchor);
+    panelAnchorHandle = handle;
     return {
       destroy() {
-        if (panelAnchorHandle === handle) panelAnchorHandle = null
-        handle.destroy()
+        if (panelAnchorHandle === handle) panelAnchorHandle = null;
+        handle.destroy();
       },
-    }
-  }
-  const label = $derived(MAP_PROPERTY_LABELS[editor.property])
+    };
+  };
+  const label = $derived(MAP_PROPERTY_LABELS[editor.property]);
 
-  const keepFocusSelectors: string[] = []
+  const keepFocusSelectors: string[] = [];
   $effect.pre(() => {
-    keepFocusSelectors.splice(0, keepFocusSelectors.length, editor.anchor)
-  })
+    keepFocusSelectors.splice(0, keepFocusSelectors.length, editor.anchor);
+  });
   $effect(() => {
-    panelAnchorHandle?.update(editor.anchor)
-  })
+    panelAnchorHandle?.update(editor.anchor);
+  });
 
-  function handleClose(reason?: 'escape' | 'blur'): void {
-    const anchorEl = document.querySelector<HTMLElement>(editor.anchor)
-    onclose()
-    if (reason !== 'blur' && anchorEl?.isConnected) {
-      anchorEl.focus({ preventScroll: true })
+  function handleClose(reason?: "escape" | "blur"): void {
+    const anchorEl = document.querySelector<HTMLElement>(editor.anchor);
+    onclose();
+    if (reason !== "blur" && anchorEl?.isConnected) {
+      anchorEl.focus({ preventScroll: true });
     }
   }
 
   const emptyFieldsMessage = $derived.by(() => {
-    if (editor.property === 'coordinates') {
-      return 'This page has no coordinates properties.'
+    if (editor.property === "coordinates") {
+      return "This page has no coordinates properties.";
     }
-    if (editor.property === 'color') {
-      return 'This page has no color or text properties.'
+    if (editor.property === "color") {
+      return "This page has no color or text properties.";
     }
-    if (editor.property === 'icon') {
-      return 'This page has no text properties for pin icons.'
+    if (editor.property === "icon") {
+      return "This page has no text properties for pin icons.";
     }
-    return `This page has no properties compatible with ${label}.`
-  })
+    return `This page has no properties compatible with ${label}.`;
+  });
 </script>
 
 <PopupForm
   class="table-cell-setup canvas-link-form map-link-form"
   ariaLabel={editor.objectId
     ? `Link ${label} to a page property`
-    : 'Add pin from page'}
+    : "Add pin from page"}
   {position}
   keepFocus={keepFocusSelectors}
   unpublished={editor.docId !== null}
@@ -104,12 +99,12 @@
   <p class="muted small canvas-link-title">
     {editor.objectId
       ? `Link ${label} to a page property`
-      : 'Add pin from a page'}
+      : "Add pin from a page"}
   </p>
   <p class="muted small canvas-link-sync">
     {editor.objectId
-      ? 'Stays in sync with the page — edits update the page when writable.'
-      : 'Links the pin name to the page title and its location to the chosen coordinates property.'}
+      ? "Stays in sync with the page — edits update the page when writable."
+      : "Links the pin name to the page title and its location to the chosen coordinates property."}
   </p>
   <SearchPicker
     value={editor.docId}
@@ -128,7 +123,11 @@
       </p>
     {:else}
       <label class="checklist-page-field">
-        <span>{editor.property === 'coordinates' ? 'Coordinates property' : 'Property'}</span>
+        <span>
+          {editor.property === "coordinates"
+            ? "Coordinates property"
+            : "Property"}
+        </span>
         <FieldDropdown
           value={editor.path}
           options={fieldOptions}
@@ -149,16 +148,20 @@
         Unlink
       </button>
     {/if}
-    <button type="button" class="secondary small" onclick={() => handleClose('escape')}>
+    <button
+      type="button"
+      class="secondary small"
+      onclick={() => handleClose("escape")}
+    >
       Cancel
     </button>
     <button
       type="button"
       class="small"
-      disabled={editor.loading || !editor.docId || editor.path === ''}
+      disabled={editor.loading || !editor.docId || editor.path === ""}
       onclick={onLink}
     >
-      {editor.objectId ? 'Link property' : 'Add pin'}
+      {editor.objectId ? "Link property" : "Add pin"}
     </button>
   </div>
 </PopupForm>

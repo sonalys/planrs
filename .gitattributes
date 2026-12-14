@@ -1,20 +1,7 @@
-# Written by scripts/wire-codegen.mjs from src/controller/websocket.protocol
-# (DR-0052): folded in diffs; review the protocol instead.
 src/controller/ws_messages.rs linguist-generated=true
 web/src/lib/api/wire.ts linguist-generated=true
 web/src/test/wireCodec.ts linguist-generated=true
 web/src/lib/api/wire.vectors.json linguist-generated=true
-
-# The frozen rich-text fixtures (DR-0068 (i)): byte-exact data written by
-# crates/planrs-richtext/tests/fixtures.rs and hashed in each version's
-# MANIFEST.sha256, so no line-ending conversion or whitespace rule applies.
 fixtures/rich-text/** -text -whitespace
-
-# The expression format's fixtures (DR-0074 decision 1): byte-exact data
-# written by crates/planrs-richtext/tests/expression_fixtures.rs and hashed
-# in each version's MANIFEST.sha256; their text is content, whitespace and
-# line breaks included.
 fixtures/expression/** -text -whitespace
-
-# DR-0075: a dependency patch keeps the library's own indentation in its context lines.
 web/patches/*.patch -whitespace

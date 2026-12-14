@@ -11,7 +11,6 @@ macro_rules! uuid_id {
         pub struct $name(Uuid);
 
         impl $name {
-            /// Generate a new time-ordered UUID (version 7).
             pub fn new() -> Self {
                 Self(Uuid::now_v7())
             }
@@ -94,28 +93,20 @@ macro_rules! uuid_id {
 }
 
 uuid_id! {
-    /// Stable identifier for a workspace user.
     UserId
 }
 
 uuid_id! {
-    /// Stable identifier for a document.
     DocumentId
 }
 
 uuid_id! {
-    /// Stable identifier for a page section.
     PageSectionId
 }
 
 uuid_id! {
-    /// Stable identifier for a workspace invitation.
     InvitationId
 }
-
-/// Subject of an access relation: a concrete user, a workspace group, the
-/// public wildcard used for link access, or the `inherit` policy subject used
-/// to disable parent inheritance (`DR-0103`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SubjectId(String);
 
@@ -127,9 +118,6 @@ impl SubjectId {
     pub fn public() -> Self {
         Self(Self::PUBLIC.to_string())
     }
-
-    /// Policy subject storing `inherit = none` to break parent inheritance
-    /// (`FR-ACCESS-017`, DR-0103).
     pub fn inherit() -> Self {
         Self(Self::INHERIT.to_string())
     }
@@ -137,8 +125,6 @@ impl SubjectId {
     pub fn user(id: UserId) -> Self {
         Self(id.to_string())
     }
-
-    /// A grant that applies to every user belonging to the given workspace group.
     pub fn group(name: &str) -> Self {
         Self(format!("{}{name}", Self::GROUP_PREFIX))
     }
@@ -228,9 +214,6 @@ impl<'de> Deserialize<'de> for SubjectId {
         Self::parse(&value).map_err(serde::de::Error::custom)
     }
 }
-
-/// Identifier of an access-control object. The value is a document UUID or a
-/// folder filter key; the relation's `object_type` selects the interpretation.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ObjectId(String);

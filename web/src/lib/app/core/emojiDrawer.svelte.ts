@@ -35,19 +35,12 @@ export interface EmojiDrawer {
   ): void
   close(): void
   take(): EmojiDrawerState | null
-  /**
-   * FR-ASSISTIVE-021: if removing an emoji unmounted the opener button after
-   * `take()` ran, move focus to the fallback title control instead of dropping
-   * it to `document.body`.
-   */
+
   ensureFocusRestored(): void
 }
 
 export function createEmojiDrawer(): EmojiDrawer {
   let open = $state<EmojiDrawerState | null>(null)
-  // FR-ASSISTIVE-017, FR-ASSISTIVE-021: remember both the trigger control and
-  // its fallback title control so Escape or choosing/removing an emoji always
-  // restores focus cleanly even if removing an emoji unmounts the trigger.
   let opener: HTMLElement | null = null
   let fallbackOpener: HTMLElement | null = null
   let lastOpener: HTMLElement | null = null

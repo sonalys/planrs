@@ -1,21 +1,9 @@
 #!/usr/bin/env bash
-# Compile the Rust workspace tests once and execute all test binaries in
-# parallel (DR-0080). `cargo test --workspace` executes test binaries one by
-# one serially even on high-core machines; running them concurrently (heaviest
-# suites first) cuts wall-clock test time dramatically without skipping a
-# single test.
-#
-# Environment overrides:
-#   PLANRS_TEST_SERIAL=1     fall back to plain `cargo test`
-#   PLANRS_TEST_JOBS=N       max concurrent test binaries (default: min(nproc, 8))
-#   PLANRS_TEST_VERBOSE=1    print passing binary output too (default: failures only)
 set -euo pipefail
 
 if [[ ${PLANRS_TEST_SERIAL:-0} == 1 ]] || ! command -v jq >/dev/null 2>&1; then
   exec cargo test --workspace --all-targets --all-features "$@"
 fi
-
-# Any extra args (such as test filters) pass through to plain cargo test.
 if (($# > 0)); then
   exec cargo test --workspace --all-targets --all-features "$@"
 fi
@@ -29,9 +17,6 @@ cargo test --workspace --all-targets --all-features --no-run \
   --message-format=json-render-diagnostics >"$artifacts_json"
 t_build1=$(date +%s%3N)
 printf 'cargo-test-parallel: compiled test targets in %dms\n' "$((t_build1 - t_build0))"
-
-# Extract executable test binaries (priority\tlabel\tmanifest_dir\texecutable),
-# scheduling heaviest suites first (LPT) to minimize tail latency.
 manifest_list="$tmp_dir/binaries.tsv"
 jq -r '
   select(.reason == "compiler-artifact" and .executable != null and .profile.test == true)
@@ -59,8 +44,6 @@ max_jobs=${PLANRS_TEST_JOBS:-$((cpus < 8 ? cpus : 8))}
 ((max_jobs < 1)) && max_jobs=1
 per_bin_threads=$((cpus / 2))
 ((per_bin_threads < 2)) && per_bin_threads=2
-
-# Stream concise per-binary progress on fd 3 while keeping full logs buffered.
 exec 3>&1
 
 declare -a pids=() labels=() logs=() rcfiles=()

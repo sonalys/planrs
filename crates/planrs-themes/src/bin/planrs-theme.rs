@@ -1,14 +1,3 @@
-//! `planrs-theme`: validates, signs, and indexes `planrs:theme@1` theme
-//! packages and creates developer signing keys (DR-0105, `FR-THEME-011`,
-//! `FR-THEME-013`, `FR-THEME-033`).
-//!
-//! ```text
-//! planrs-theme keygen
-//! planrs-theme validate <theme.json>
-//! planrs-theme sign --theme-file <theme.json> --key <secret-key-file> [--out <file.sig>]
-//! planrs-theme index-add --index <index.json> --theme-file <theme.json> --url <url> [--signature <file.sig>] [--name <index name>] [--description <text>]
-//! ```
-
 fn main() -> std::process::ExitCode {
     use std::io::Write as _;
 

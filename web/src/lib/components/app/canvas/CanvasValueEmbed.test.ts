@@ -9,14 +9,6 @@ import {
 } from '@/lib/models/ids'
 import CanvasValueEmbed from './CanvasValueEmbed.svelte'
 
-/*
- * Requirements: a list or dictionary object shows its value as a list or
- * dictionary property is shown, and a writer edits it in place, each change
- * stored once (FR-CANVAS-184); a linked value is shown and edited the same
- * way, read only without write access to its page (FR-CANVAS-185); a reader
- * changes nothing (FR-CANVAS-188).
- */
-
 const fake = vi.hoisted(() => ({
   stored: [] as Array<{ objectId: string; value: unknown }>,
   blocks: {} as Record<string, Record<string, unknown>>,
@@ -26,7 +18,10 @@ const fake = vi.hoisted(() => ({
 vi.mock('@/lib/app/canvas/canvas.svelte', () => ({
   findOpenCanvasObject: (objectId: string) =>
     fake.blocks[objectId]
-      ? { sectionId: 'canvas', block: { id: objectId, ...fake.blocks[objectId] } }
+      ? {
+          sectionId: 'canvas',
+          block: { id: objectId, ...fake.blocks[objectId] },
+        }
       : null,
   setCanvasTextValue: async (objectId: string, value: unknown) => {
     fake.stored.push({ objectId, value })
@@ -75,7 +70,6 @@ beforeEach(() => {
 })
 
 describe('list object', () => {
-  // FR-CANVAS-184
   it('lets a writer add an item, stored once', async () => {
     const { user } = setup(context())
 
@@ -89,8 +83,6 @@ describe('list object', () => {
       { objectId: OBJECT, value: list(['alpha', 'beta']) },
     ])
   })
-
-  // FR-CANVAS-184, FR-CANVAS-188
   it('shows a reader the items as chips, with nothing to change', () => {
     const { container } = setup(
       context({ canWrite: false, textValue: list(['alpha', 'beta']) }),
@@ -104,8 +96,6 @@ describe('list object', () => {
     expect(screen.queryByRole('textbox')).toBeNull()
     expect(screen.queryByRole('button')).toBeNull()
   })
-
-  // FR-CANVAS-184
   it('says an empty list is empty to a reader, and offers a writer the add control', () => {
     const reader = setup(context({ canWrite: false, textValue: list([]) }))
     expect(screen.getByText('No items')).toBeInTheDocument()
@@ -114,8 +104,6 @@ describe('list object', () => {
     setup(context({ textValue: undefined }))
     expect(screen.getByRole('button', { name: 'Add item' })).toBeInTheDocument()
   })
-
-  // FR-CANVAS-188
   it('changes nothing in a view of the canvas on another page', () => {
     setup(context({ inView: true }))
     expect(screen.queryByRole('textbox')).toBeNull()
@@ -123,10 +111,12 @@ describe('list object', () => {
 })
 
 describe('dictionary object', () => {
-  // FR-CANVAS-184
   it('lets a writer add a key, stored once', async () => {
     const { user } = setup(
-      context({ block: { type: 'dict' }, textValue: { type: 'dict', value: {} } }),
+      context({
+        block: { type: 'dict' },
+        textValue: { type: 'dict', value: {} },
+      }),
     )
 
     await user.click(
@@ -137,12 +127,13 @@ describe('dictionary object', () => {
     expect(fake.stored).toEqual([
       {
         objectId: OBJECT,
-        value: { type: 'dict', value: { owner: { type: 'string', value: '' } } },
+        value: {
+          type: 'dict',
+          value: { owner: { type: 'string', value: '' } },
+        },
       },
     ])
   })
-
-  // FR-CANVAS-184
   it('shows a reader keys and values', () => {
     const { container } = setup(
       context({
@@ -174,8 +165,6 @@ describe('linked value', () => {
     }
     return context({ linkedProperty: 'tags', textValue: list(['red']) })
   }
-
-  // FR-CANVAS-185
   it('is edited through the link when its page can be written', async () => {
     fake.writable.add(PAGE as DocumentId)
     const { user } = setup(linked())
@@ -187,8 +176,6 @@ describe('linked value', () => {
       { objectId: OBJECT, value: list(['red', 'blue']) },
     ])
   })
-
-  // FR-CANVAS-185, FR-CANVAS-242
   it('is read only without write access to its page and keeps its container focusable', () => {
     const { container } = setup(linked())
 

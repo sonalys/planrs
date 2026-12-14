@@ -1,8 +1,3 @@
-//! Single sign-on endpoints: the sign-in methods the sign-in screen offers,
-//! the redirect to the provider, and the callback that finds or creates the
-//! account, syncs its groups and profile, and opens a session (`FR-OIDC` in
-//! `oidc.spec.md`, DR-0038, DR-0094).
-
 use super::events::end_live_sessions;
 use super::router::AppState;
 use super::session::{issue_session_cookie, session_cookie_secure};
@@ -28,15 +23,10 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use std::sync::Arc;
-
-/// The pending-sign-in cookie: its name, the endpoints it is sent to, and
-/// how long an attempt may take (`FR-OIDC-010`).
 const PENDING_COOKIE: &str = "planrs_oidc";
 const PENDING_PATH: &str = "/api/auth/oidc";
 const PENDING_LIFETIME_SECONDS: i64 = 10 * 60;
-/// The longest return route kept (`FR-OIDC-011`).
 const MAX_RETURN_ROUTE_BYTES: usize = 2048;
-/// Browsers drop cookies over 4 KB; past this the return route is left out.
 const MAX_PENDING_COOKIE_BYTES: usize = 3584;
 
 #[derive(serde::Serialize)]
@@ -50,12 +40,7 @@ struct OidcMethod {
     name: String,
     auto_redirect: bool,
 }
-
-/// What a refused password sign-in, setup, or invitation says (`FR-OIDC-060`,
-/// `FR-OIDC-061`).
 pub(super) const PASSWORD_LOGIN_DISABLED: &str = "Password sign-in is disabled; use single sign-on";
-
-/// Whether only single sign-on signs anyone in (`FR-OIDC-060`).
 pub(super) fn password_login_disabled(state: &AppState) -> bool {
     state
         .dependencies
@@ -63,9 +48,6 @@ pub(super) fn password_login_disabled(state: &AppState) -> bool {
         .as_ref()
         .is_some_and(|provider| provider.config().disable_password_login)
 }
-
-/// What the sign-in screen may offer (`FR-OIDC-004`). Public, and never more
-/// than the provider's display name and the auto-redirect switch.
 #[tracing::instrument(name = "http.auth_methods", skip_all)]
 pub(super) async fn sign_in_methods(State(state): State<Arc<AppState>>) -> Response {
     Json(SignInMethods {
@@ -77,8 +59,6 @@ pub(super) async fn sign_in_methods(State(state): State<Arc<AppState>>) -> Respo
     })
     .into_response()
 }
-
-/// One sign-in in flight, kept in the browser that started it.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct PendingSignIn {
     state: String,
@@ -86,8 +66,6 @@ struct PendingSignIn {
     verifier: String,
     #[serde(rename = "return")]
     return_route: String,
-    /// Unix seconds; an attempt older than the cookie's lifetime is stale
-    /// even if a browser kept the cookie.
     created: i64,
 }
 
@@ -116,8 +94,6 @@ impl PendingSignIn {
         (0..=PENDING_LIFETIME_SECONDS).contains(&age)
     }
 }
-
-/// The `Set-Cookie` value for the pending sign-in; `max_age` zero clears it.
 fn pending_cookie(value: &str, max_age: i64) -> HeaderValue {
     let secure = if session_cookie_secure() {
         "; Secure"
@@ -127,14 +103,10 @@ fn pending_cookie(value: &str, max_age: i64) -> HeaderValue {
     let cookie = format!(
         "{PENDING_COOKIE}={value}; HttpOnly; SameSite=Lax; Path={PENDING_PATH}; Max-Age={max_age}{secure}"
     );
-    // The value is base64url and the rest is fixed text, so it is always a
-    // valid header; the fallback clears the cookie.
     HeaderValue::from_str(&cookie).unwrap_or_else(|_| {
         HeaderValue::from_static("planrs_oidc=; Path=/api/auth/oidc; Max-Age=0")
     })
 }
-
-/// The app route to come back to: only a hash route (`FR-OIDC-011`).
 fn return_route(requested: Option<&str>) -> String {
     requested
         .filter(|route| {
@@ -145,9 +117,6 @@ fn return_route(requested: Option<&str>) -> String {
         .unwrap_or("#/")
         .to_string()
 }
-
-/// `location` with every byte a header cannot carry percent-encoded, so a
-/// route in another script survives the redirect.
 fn header_safe(location: &str) -> String {
     use std::fmt::Write as _;
     let mut safe = String::with_capacity(location.len());
@@ -155,14 +124,11 @@ fn header_safe(location: &str) -> String {
         if byte.is_ascii_graphic() {
             safe.push(char::from(byte));
         } else {
-            // Writing to a `String` cannot fail.
             let _ = write!(safe, "%{byte:02X}");
         }
     }
     safe
 }
-
-/// A `303` to `location`, setting every cookie in `cookies`.
 fn see_other(location: &str, cookies: impl IntoIterator<Item = HeaderValue>) -> Response {
     let mut response = StatusCode::SEE_OTHER.into_response();
     let headers = response.headers_mut();
@@ -179,9 +145,6 @@ fn see_other(location: &str, cookies: impl IntoIterator<Item = HeaderValue>) -> 
     }
     response
 }
-
-/// Why a sign-in was refused, as the `sso_error` code the sign-in screen
-/// shows (`FR-OIDC-016`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Refusal {
     Cancelled,
@@ -205,10 +168,6 @@ impl Refusal {
             Self::Server => "server",
         }
     }
-
-    /// Back to the app with the error and the route kept. The pending
-    /// sign-in is cleared unless the response was not for it, so a forged
-    /// callback cannot end someone's attempt.
     fn into_response(self, return_route: &str) -> Response {
         self.respond(return_route, true)
     }
@@ -225,18 +184,12 @@ impl Refusal {
         see_other(&format!("/?sso_error={}{return_route}", self.code()), clear)
     }
 }
-
-/// A store failure, logged once and refused as `server`.
 fn server_error(context: &'static str) -> impl FnOnce(RepositoryError) -> Refusal {
     move |error| {
         tracing::error!(error = &error as &dyn std::error::Error, "{context}");
         Refusal::Server
     }
 }
-
-/// Whether setup has created the first administrator. While it has not,
-/// single sign-on waits for setup (`FR-OIDC-017`), unless password sign-in is
-/// disabled and single sign-on is how setup happens (`FR-OIDC-062`).
 async fn setup_complete(state: &AppState, config: &OidcConfig) -> Result<bool, Refusal> {
     match state
         .dependencies
@@ -256,8 +209,6 @@ pub(super) struct LoginQuery {
     #[serde(rename = "return")]
     return_route: Option<String>,
 }
-
-/// Sends the browser to the provider (`FR-OIDC-010`, `FR-OIDC-011`).
 #[tracing::instrument(name = "http.oidc_login", skip_all)]
 pub(super) async fn oidc_login(
     State(state): State<Arc<AppState>>,
@@ -302,8 +253,6 @@ pub(super) struct CallbackQuery {
     state: Option<String>,
     error: Option<String>,
 }
-
-/// Where the provider sends the browser back (`FR-OIDC-012`–`FR-OIDC-018`).
 #[tracing::instrument(name = "http.oidc_callback", skip_all)]
 pub(super) async fn oidc_callback(
     State(state): State<Arc<AppState>>,
@@ -314,7 +263,6 @@ pub(super) async fn oidc_callback(
         return StatusCode::NOT_FOUND.into_response();
     };
     let pending = PendingSignIn::from_headers(&headers);
-    // The cookie came back from the browser, so the route is checked again.
     let return_route = return_route(
         pending
             .as_ref()
@@ -350,17 +298,12 @@ pub(super) async fn oidc_callback(
         Err(refusal) => refusal.respond(&return_route, ours),
     }
 }
-
-/// The whole callback: checks, the provider, the account, and a session.
 async fn sign_in(
     state: &AppState,
     provider: &OidcProvider,
     pending: Option<PendingSignIn>,
     query: CallbackQuery,
 ) -> Result<(User, HeaderValue), Refusal> {
-    // Checked before anything reaches the provider, and before a provider
-    // error is acted on, so nobody can end someone else's attempt
-    // (`FR-OIDC-012`).
     let pending = pending
         .filter(PendingSignIn::is_fresh)
         .ok_or(Refusal::Expired)?;
@@ -368,7 +311,6 @@ async fn sign_in(
         return Err(Refusal::Expired);
     }
     if let Some(error) = query.error {
-        // Only the standard code is logged; a description may echo input.
         let error = if error.len() <= 64 && error.chars().all(|ch| ch.is_ascii_graphic()) {
             error
         } else {
@@ -419,7 +361,6 @@ async fn sign_in(
             sync_groups(state, config, &identity, &known_groups, &mut user).await?;
         }
         if user.profile != profile {
-            // FR-OIDC-050
             state
                 .dependencies
                 .user_repository
@@ -439,8 +380,6 @@ async fn sign_in(
     })?;
     Ok((user, session))
 }
-
-/// The groups single sign-on assigns (`FR-OIDC-030`–`FR-OIDC-033`, DR-0094).
 fn chosen_groups(config: &OidcConfig, identity: &VerifiedIdentity) -> Vec<String> {
     if config.group_sync {
         let claim_groups = oidc::groups(&identity.claims, &config.groups_claim);
@@ -448,9 +387,6 @@ fn chosen_groups(config: &OidcConfig, identity: &VerifiedIdentity) -> Vec<String
     }
     vec![config.default_group.clone()]
 }
-
-/// Ensures every group in `groups` exists, creating missing custom groups
-/// without administrator rights (`FR-OIDC-034`).
 async fn ensure_groups(
     state: &AppState,
     groups: &[String],
@@ -478,9 +414,6 @@ async fn ensure_groups(
     }
     Ok(())
 }
-
-/// The account for the identity, and whether it was just created
-/// (`FR-OIDC-020`–`FR-OIDC-025`).
 async fn account(
     state: &AppState,
     config: &OidcConfig,
@@ -496,8 +429,6 @@ async fn account(
     {
         return Ok((user, false));
     }
-
-    // `sub` is always present, so a verified identity always has a name.
     let mut username =
         oidc::username(&identity.claims, &config.username_claim).ok_or(Refusal::Provider)?;
     let exact = oidc::exact_username(&identity.claims, &config.username_claim)
@@ -507,9 +438,6 @@ async fn account(
         .await
         .map_err(server_error("Failed to load a user"))?;
     if existing.is_some() && !exact {
-        // The name was made up to fit the username rule, so it says nothing
-        // about who holds the account of that name: a new account gets a
-        // suffix of its own instead (FR-OIDC-021).
         let suffix = crate::auth::sha256_hex(
             format!("{}\n{}", identity.issuer, identity.subject).as_bytes(),
         );
@@ -520,7 +448,6 @@ async fn account(
             .map_err(server_error("Failed to load a user"))?;
     }
     if let Some(existing) = existing {
-        // FR-OIDC-023: only the exact name from the configured claim links.
         if !config.link_existing_users || !exact {
             return Err(Refusal::UsernameTaken);
         }
@@ -544,8 +471,6 @@ async fn account(
             Err(error) => Err(server_error("Failed to link an identity")(error)),
         };
     }
-
-    // FR-OIDC-021, FR-OIDC-022
     if !config.allow_new_users {
         return Err(Refusal::NotAllowed);
     }
@@ -560,8 +485,6 @@ async fn account(
     {
         Ok(()) => {}
         Err(RepositoryError::UsernameTaken | RepositoryError::IdentityTaken) => {
-            // A first sign-in of the same identity in another tab may have
-            // created the account a moment ago.
             return match users
                 .get_user_by_identity(&identity.issuer, &identity.subject)
                 .await
@@ -577,9 +500,6 @@ async fn account(
     grant_workspace_access(state, &user, "oidc").await;
     Ok((user, true))
 }
-
-/// Gives a new account the workspace viewer grant every new member gets, as
-/// setup and invitations do, and audits the account.
 async fn grant_workspace_access(state: &AppState, user: &User, reason: &'static str) {
     let workspace_subject = SubjectId::user(user.id);
     match state
@@ -622,11 +542,6 @@ async fn grant_workspace_access(state: &AppState, user: &User, reason: &'static 
         "Created user from single sign-on"
     );
 }
-
-/// Setup through single sign-on (`FR-OIDC-062`): the identity becomes the
-/// first administrator, after the same group grants password setup makes
-/// (`FR-WORKSPACE-003`). `None` when someone else completed setup first; the
-/// caller then treats the identity like any other.
 async fn first_administrator(
     state: &AppState,
     config: &OidcConfig,
@@ -653,9 +568,6 @@ async fn first_administrator(
         .await
     {
         Ok(true) => {
-            // FR-OIDC-038: only the winning setup request syncs extra claim
-            // groups onto the initial administrator, always retaining `admin`
-            // and never injecting `default_group` for an empty claim.
             if config.group_sync {
                 let claim_groups = oidc::groups(&identity.claims, &config.groups_claim);
                 let mut synced = config.resolve_claim_groups(&claim_groups);
@@ -691,9 +603,6 @@ async fn first_administrator(
         Err(error) => Err(server_error("Failed to create the workspace administrator")(error)),
     }
 }
-
-/// Updates an existing account's group memberships from its provider groups
-/// (`FR-OIDC-030`, `FR-OIDC-035`, `FR-OIDC-036`, DR-0094).
 async fn sync_groups(
     state: &AppState,
     config: &OidcConfig,
@@ -707,8 +616,6 @@ async fn sync_groups(
         return Ok(());
     }
     ensure_groups(state, &groups, known_groups).await?;
-    // Read again right before the write, which also sets the username, so a
-    // rename made since this sign-in began is kept.
     if let Some(current) = state
         .dependencies
         .user_repository
@@ -772,8 +679,6 @@ async fn sync_groups(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // FR-OIDC-011
     #[test]
     fn only_hash_routes_are_returned_to() {
         assert_eq!(return_route(Some("#/page/abc?x=1")), "#/page/abc?x=1");
@@ -789,8 +694,6 @@ mod tests {
         }
         assert_eq!(return_route(Some(&format!("#/{}", "a".repeat(3000)))), "#/");
     }
-
-    // FR-OIDC-010, FR-OIDC-012
     #[test]
     fn a_pending_sign_in_reads_back_from_its_cookie() {
         let pending = PendingSignIn {

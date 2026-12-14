@@ -20,8 +20,6 @@ vi.mock('@/lib/app/page/tableRows.svelte', () => ({
   handleTableRowReorderKeydown: vi.fn(),
   removeTableRow: vi.fn(),
 }))
-
-// FR-TABLE-110
 describe('PageTableRowActions', () => {
   it('exposes the row drag handle aria-label without a browser-native title tooltip', () => {
     render(PageTableRowActions, {

@@ -16,18 +16,17 @@ import {
 const BLOB = '0b7f3c4e-5a8d-4c1e-9f2a-1d3b5c7e9a0b'
 
 describe('link values', () => {
-  // FR-PROP-030, FR-PROP-064
   it('keeps only http and https hrefs, in the URL parser form', () => {
     expect(linkHref(' https://example.com ')).toBe('https://example.com/')
-    expect(linkHref('http://example.com/a?b=c')).toBe('http://example.com/a?b=c')
+    expect(linkHref('http://example.com/a?b=c')).toBe(
+      'http://example.com/a?b=c',
+    )
     expect(linkHref('javascript:alert(1)')).toBeNull()
     expect(linkHref('ftp://example.com')).toBeNull()
     expect(linkHref('example.com')).toBeNull()
     expect(linkHref('')).toBeNull()
     expect(linkHref(42)).toBeNull()
   })
-
-  // FR-LINK-031, FR-PROP-064
   it('reads a link with a valid preview and display', () => {
     expect(
       parseLinkValue({
@@ -51,15 +50,11 @@ describe('link values', () => {
       },
     })
   })
-
-  // FR-LINK-031
   it('drops a link whose href is not http or https', () => {
     expect(parseLinkValue({ href: 'javascript:alert(1)' })).toBeNull()
     expect(parseLinkValue('https://example.com')).toBeNull()
     expect(parseLinkValue(null)).toBeNull()
   })
-
-  // FR-LINK-031
   it('drops a preview with any invalid part and keeps the link', () => {
     const href = 'https://example.com/'
     for (const preview of [
@@ -85,8 +80,6 @@ describe('link values', () => {
       }),
     ).not.toBeNull()
   })
-
-  // FR-PROP-065
   it('names a compact link by its title, else its href', () => {
     expect(linkText({ href: 'https://example.com/' })).toBe(
       'https://example.com/',
@@ -99,8 +92,6 @@ describe('link values', () => {
       linkDisplay({ href: 'https://example.com/', display: 'preview' }),
     ).toBe('preview')
   })
-
-  // FR-LINK-045, DR-0048: only `stacked` is stacked; anything else is side.
   it('reads a link block layout, side unless it says stacked', () => {
     expect(
       linkBlockLayout({ href: 'https://example.com/', layout: 'stacked' }),
@@ -115,15 +106,21 @@ describe('link values', () => {
     expect(linkBlockLayout(null)).toBe('side')
     expect(linkBlockLayout('stacked')).toBe('side')
   })
-
-  // FR-LINK-059, DR-0059: only `center` and `right` are kept; anything else
-  // is left.
   it('reads a link block alignment, left unless it says center or right', () => {
     const href = 'https://example.com/'
     expect(linkBlockAlign({ href, align: 'center' })).toBe('center')
     expect(linkBlockAlign({ href, align: 'right' })).toBe('right')
     expect(linkBlockAlign({ href })).toBe('left')
-    for (const align of ['left', 'justify', 'start', 'CENTER', '', 1, null, { x: 1 }]) {
+    for (const align of [
+      'left',
+      'justify',
+      'start',
+      'CENTER',
+      '',
+      1,
+      null,
+      { x: 1 },
+    ]) {
       expect(linkBlockAlign({ href, align })).toBe('left')
     }
     expect(linkBlockAlign(null)).toBe('left')
@@ -142,8 +139,6 @@ describe('link values', () => {
     ).toBe(BLOB)
     expect(linkImageBlob(null)).toBeNull()
   })
-
-  // FR-UNFURL-001
   it('reads the endpoint answer', () => {
     expect(
       linkPreviewFromAnswer({
@@ -154,14 +149,12 @@ describe('link values', () => {
         image: { id: BLOB, media_type: 'image/png', size: 10 },
       }),
     ).toEqual({ title: 'Example', site: 'example.com', image: { blob: BLOB } })
-    expect(
-      linkPreviewFromAnswer({ title: 'Example', image: null }),
-    ).toEqual({ title: 'Example' })
+    expect(linkPreviewFromAnswer({ title: 'Example', image: null })).toEqual({
+      title: 'Example',
+    })
     expect(linkPreviewFromAnswer({ title: '' })).toBeNull()
     expect(linkPreviewFromAnswer('nope')).toBeNull()
   })
-
-  // FR-LINK-001
   it('recognises a lone pasted link', () => {
     expect(loneLink('  https://example.com/a  ')).toBe('https://example.com/a')
     expect(loneLink('see https://example.com')).toBeNull()

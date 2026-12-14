@@ -3,12 +3,6 @@ import { tick } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
 import ReferencePicker from './ReferencePicker.svelte'
 
-/*
- * Requirements: while the picker resolves a reference target's sections and
- * properties, it shows stable skeleton rows instead of an empty results area.
- * The rows disappear when the details arrive and the real rows render.
- */
-
 const anchor = { left: 20, right: 120, top: 20, bottom: 40 }
 
 function setup(loading: boolean) {
@@ -38,7 +32,6 @@ function setup(loading: boolean) {
 }
 
 describe('ReferencePicker', () => {
-  // FR-LOADING-002
   it('shows skeleton rows while target details are loading', async () => {
     setup(true)
 
@@ -57,8 +50,6 @@ describe('ReferencePicker', () => {
     expect(document.querySelector('.skeleton')).not.toBeInTheDocument()
     expect(screen.getByText('First property')).toBeInTheDocument()
   })
-
-  // FR-PROP-009
   it('scrolls the active row into view when arrow navigation moves it', async () => {
     const scrolled: Element[] = []
     Object.defineProperty(Element.prototype, 'scrollIntoView', {
@@ -100,8 +91,6 @@ describe('ReferencePicker', () => {
     const active = screen.getByText('Third').closest('button')
     expect(scrolled.at(-1)).toBe(active)
   })
-
-  // FR-EDITOR-062
   it('ignores stationary pointer hover until the pointer actually moves', async () => {
     const onactive = vi.fn()
     const rows = ['First', 'Second', 'Third'].map((name) => ({
@@ -129,14 +118,10 @@ describe('ReferencePicker', () => {
     })
     const third = screen.getByText('Third').closest('button')
     if (!third) throw new Error('Third row missing')
-
-    // Initial stationary pointer event under the newly opened popup is ignored.
     await fireEvent.pointerMove(third, { clientX: 50, clientY: 90 })
     expect(onactive).not.toHaveBeenCalled()
     await fireEvent.pointerMove(third, { clientX: 51, clientY: 90 })
     expect(onactive).not.toHaveBeenCalled()
-
-    // Genuine pointer movement activates hover selection.
     await fireEvent.pointerMove(third, { clientX: 60, clientY: 95 })
     expect(onactive).toHaveBeenCalledWith(2)
   })

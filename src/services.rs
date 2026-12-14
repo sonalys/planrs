@@ -1,6 +1,3 @@
-//! Server application services sitting between thin transport handlers
-//! (`controller`) and pure persistence/egress ports (`ports`) (DR-0082).
-
 pub(crate) mod documents;
 pub mod oidc;
 pub mod onboarding;

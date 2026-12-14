@@ -1,6 +1,3 @@
-//! Workspace themes, signed Theme Store, and synced user appearance
-//! preferences service (DR-0105, `FR-THEME`).
-
 mod dto;
 mod store;
 
@@ -28,16 +25,10 @@ pub use self::dto::{
     ThemeStoreView, UpdateAppearanceRequest, UpdateThemeRequest, UpgradeThemeRequest,
     UserAppearanceView,
 };
-
-/// Longest human-readable theme installation display name (`FR-THEME-013`).
 pub(super) const MAX_NAME_CHARS: usize = 80;
-/// Maximum serialized byte size for a user's `theme_options` map (`FR-THEME-021`).
 const MAX_THEME_OPTIONS_BYTES: usize = 16 * 1024;
-/// Maximum theme option buckets stored per user (`FR-THEME-021`).
 const MAX_THEME_OPTION_BUCKETS: usize = 64;
-/// Maximum option entries inside a single theme bucket (`FR-THEME-021`).
 const MAX_OPTIONS_PER_BUCKET: usize = 32;
-/// Maximum character length of a stored string option value (`FR-THEME-021`).
 const MAX_OPTION_VALUE_CHARS: usize = 128;
 
 fn validate_theme_options_shape(
@@ -105,8 +96,6 @@ fn validate_theme_options_shape(
         Err(ThemeError::Invalid(problems))
     }
 }
-
-/// Service error translated by `controller::themes` into HTTP responses.
 #[derive(Debug)]
 pub enum ThemeError {
     NotFound,
@@ -133,10 +122,6 @@ impl From<RepositoryError> for ThemeError {
         }
     }
 }
-
-/// Application service managing Theme Store sources, workspace theme
-/// installations, public/member catalogs, and synced user appearance
-/// preferences (`FR-THEME-010`–`021`).
 pub struct Themes {
     pub(super) repository: Arc<dyn ThemeRepository>,
     pub(super) transport: Arc<dyn Transport>,
@@ -156,10 +141,6 @@ impl Themes {
             file_indexes,
         }
     }
-
-    /// Returns enabled themes for signed-in members, or only the enabled
-    /// workspace default theme for unauthenticated public visitors
-    /// (`FR-THEME-020`).
     pub async fn catalog(&self, signed_in: bool) -> Result<ThemeCatalogView, ThemeError> {
         let installations = self.repository.list_installations().await?;
         let mut themes = Vec::new();
@@ -224,11 +205,6 @@ impl Themes {
             Ok((ThemeSelection::Default, None))
         }
     }
-
-    /// Returns a signed-in user's synced appearance preferences, falling back
-    /// cleanly to the workspace default theme (or built-in `Default`) when no
-    /// preference is saved yet or a previously selected installation was
-    /// removed or disabled (`FR-THEME-021`).
     pub async fn user_appearance(&self, user_id: Uuid) -> Result<UserAppearanceView, ThemeError> {
         let saved = self.repository.get_user_appearance(user_id).await?;
         let (selection, installation_id) = self.resolve_effective_selection(saved.as_ref()).await?;
@@ -241,9 +217,6 @@ impl Themes {
             custom_theme: record.custom_theme,
         })
     }
-
-    /// Validates and persists a signed-in user's appearance preferences
-    /// (`FR-THEME-021`, `FR-THEME-003`).
     pub async fn update_user_appearance(
         &self,
         user_id: Uuid,
@@ -257,7 +230,6 @@ impl Themes {
 
         let custom_theme: Option<ThemeManifest> = match request.custom_theme {
             PatchOption::Set(raw) => {
-                // Validate serialized size + schema + tokens (public_key optional for personal custom themes).
                 let encoded = serde_json::to_vec(&raw).map_err(|error| {
                     ThemeError::single("custom_theme", format!("Invalid custom theme: {error}"))
                 })?;
@@ -318,10 +290,6 @@ impl Themes {
         let options_explicitly_supplied = request.theme_options.is_some();
         let mut next_options = request.theme_options.unwrap_or(existing.theme_options);
         validate_theme_options_shape(&next_options)?;
-
-        // Validate option values for the active theme key when present; when
-        // options were carried over untouched (e.g. after a theme upgrade
-        // removed a choice), prune stale entries instead of failing unrelated saves.
         let key = match next_selection {
             ThemeSelection::Installed => next_installation_id.map_or_default(|id| id.to_string()),
             ThemeSelection::Custom => "custom".to_owned(),

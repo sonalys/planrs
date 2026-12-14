@@ -13,12 +13,6 @@ import type { CanvasObjectId } from '@/lib/models/ids'
 import { loneLink } from '@/lib/models/page/link'
 import { type Draft, isLocked, type Tool } from './canvasGestures'
 
-/**
- * Canvas keyboard shortcuts, arrow-key nudge coalescing, block-content
- * Escape delegation, inline editor key handlers, and clipboard paste
- * (FR-CANVAS, NFR-CANVAS-001).
- */
-
 export const TOOLS: Array<{
   tool: Tool
   label: string
@@ -34,13 +28,10 @@ export const TOOLS: Array<{
   { tool: 'text', label: 'Text', key: 't', digit: '6' },
 ]
 
-/** FR-CANVAS-170: the key of "Add an object from a page", after the tools. */
 export const ADD_PAGE_KEY = '7'
 
-/** FR-CANVAS-173: the key of Insert, after "Add an object from a page". */
 export const INSERT_KEY = '8'
 
-/** FR-CANVAS-225: viewport pan step in screen pixels for entered arrow keys. */
 const CANVAS_KEY_PAN_STEP = 40
 const CANVAS_KEY_PAN_SHIFT_STEP = 120
 
@@ -110,12 +101,8 @@ export interface CanvasKeyboardContext {
 
 export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
   let nudgeTimer: ReturnType<typeof setTimeout> | null = null
-  // FR-CANVAS-189: ProseMirror's captureKeyDown always calls preventDefault()
-  // on Escape even when no editor popup was open. Track those plain Escapes
-  // during capture so handleContentKeydown can still return focus to canvas.
   const prosemirrorPlainEscapes = new WeakSet<KeyboardEvent>()
 
-  /** The block content a focused element is in, if any (FR-CANVAS-189). */
   function focusedBlockContent(target: EventTarget | null): HTMLElement | null {
     const content =
       target instanceof Element
@@ -124,7 +111,6 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     return content && ctx.getSurface()?.contains(content) ? content : null
   }
 
-  /** Store positions moved by the arrow keys that are still waiting. */
   function flushNudge(): void {
     if (!nudgeTimer) return
     clearTimeout(nudgeTimer)
@@ -153,11 +139,6 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     nudgeTimer = setTimeout(flushNudge, 350)
   }
 
-  /**
-   * FR-CANVAS-189: detect Escape pressed inside a ProseMirror rich-text editor
-   * inside block content when no editor popup is open, before ProseMirror's
-   * captureKeyDown unconditionally calls preventDefault() on keyCode 27.
-   */
   function handleKeydownCapture(event: KeyboardEvent): void {
     if (ctx.isDestroyed() || event.key !== 'Escape') return
     const target = event.target instanceof Element ? event.target : null
@@ -168,11 +149,6 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     prosemirrorPlainEscapes.add(event)
   }
 
-  /**
-   * FR-CANVAS-189: keys in a block object's content are the content's. An
-   * Escape it leaves alone hands the focus back to the canvas, with that
-   * object selected.
-   */
   function handleContentKeydown(
     event: KeyboardEvent,
     content: HTMLElement,
@@ -197,17 +173,9 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     )
   }
 
-  /**
-   * FR-CANVAS-070, FR-CANVAS-208, FR-CANVAS-210: Escape from inside a panel,
-   * menu, or toolbar/expand button inside the canvas root closes overlays or
-   * exits full screen even when focus is not directly on `.canvas-surface`.
-   */
   function handleRootKeydown(event: KeyboardEvent): void {
     if (ctx.isDestroyed() || event.defaultPrevented) return
     const surface = ctx.getSurface()
-    // FR-CANVAS-228: while the arrow bend chooser is open, numeric keys pick
-    // Straight (1), Curved (2), or Elbow (3) even when focus is on the toolbar,
-    // without interfering with editable inputs or IME composition.
     if (
       ctx.hasArrowBend() &&
       !event.isComposing &&
@@ -276,8 +244,6 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       return
     }
     if (ctx.getEntered()) {
-      // FR-CANVAS-226: Escape from toolbar/zoom/expand controls unwinds back
-      // to the canvas surface and out of the entered state.
       event.preventDefault()
       event.stopPropagation()
       flushNudge()
@@ -294,7 +260,6 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     }
   }
 
-  /** FR-CANVAS-070: while expanded, Escape still exits if focus is on body. */
   function handleWindowKeydown(event: KeyboardEvent): void {
     if (
       ctx.isDestroyed() ||
@@ -347,11 +312,11 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     const canWrite = ctx.getCanWrite()
     const selected = ctx.getSelected()
     if (
-      (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) &&
+      (event.key === 'ContextMenu' ||
+        (event.key === 'F10' && event.shiftKey)) &&
       canWrite &&
       selected[0]
     ) {
-      // FR-CANVAS-101: the keyboard's way to the menu.
       const first = selected[0]
       const at =
         first.shape === 'arrow'
@@ -394,9 +359,6 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       ) {
         return
       }
-      // FR-SECTION-153, FR-SECTION-154: Alt+Arrow and Cmd/Ctrl+Arrow are not
-      // canvas nudge, pan, or exit gestures; outer Alt+Up/Down bubbles to the
-      // page block mover while entered canvases ignore it via data-canvas-entered.
       if (command || event.altKey) return
       const active = ctx.getEntered() || ctx.getExpanded()
       if (selected.length > 0 && canWrite) {
@@ -410,8 +372,6 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
         return
       }
       if (active) {
-        // FR-CANVAS-225: while entered or full screen, arrow keys never escape
-        // the canvas; without a movable selection they pan the viewport.
         const step = event.shiftKey
           ? CANVAS_KEY_PAN_SHIFT_STEP
           : CANVAS_KEY_PAN_STEP
@@ -423,16 +383,11 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
         return
       }
       if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-        // FR-CANVAS-155: right is the caret position after the block, left
-        // the end of the block above; with neither the canvas keeps focus.
         if (event.key === 'ArrowRight') ctx.getOnBlockEnd()?.()
         else ctx.getOnExit()?.(-1, true)
         handled()
         return
       }
-      // Past the page's last block the caret stops after it (FR-CANVAS-155,
-      // FR-SECTION-029). At the edge of the page the key is left to the
-      // page.
       if (
         ctx.getOnExit()?.(event.key === 'ArrowUp' ? -1 : 1) === false &&
         (event.key === 'ArrowUp' || ctx.getOnBlockEnd()?.() !== true)
@@ -450,7 +405,6 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
         ctx.setSelection(ctx.getObjects().map((object) => object.id))
         handled()
       } else if (key === 'g' && canWrite) {
-        // FR-CANVAS-110: Ctrl+G groups, Ctrl+Shift+G ungroups.
         if (event.shiftKey) ctx.ungroupSelected()
         else ctx.groupSelected()
         handled()
@@ -480,22 +434,17 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       selected.length === 0 &&
       !ctx.getExpanded()
     ) {
-      // FR-CANVAS-224: Enter on an outer-focused canvas enters it for both
-      // writers and readers; while already entered it stays inside.
       if (!ctx.getEntered()) ctx.setEntered(true)
       handled()
       return
     }
     const key = event.key.toLowerCase()
     if (key === 'f') {
-      // FR-CANVAS-249: frame all visible canvas objects inside the viewport.
       ctx.fitToContent()
       handled()
       return
     }
     if (ctx.hasArrowBend() && canWrite) {
-      // FR-CANVAS-228: pressing 1/2/3 while the arrow bend chooser is open
-      // selects Straight / Curved / Elbow and closes the chooser.
       const bend = CANVAS_ARROW_STYLES.find((entry) => entry.key === key)
       if (bend) {
         ctx.chooseArrowStyle(bend.value)
@@ -504,20 +453,20 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       }
     }
     if (key === ADD_PAGE_KEY && canWrite) {
-      // FR-CANVAS-170: the key of "Add an object from a page".
       ctx.setEntered(true)
       ctx.addFromPage()
       handled()
       return
     }
     if (key === INSERT_KEY && canWrite && ctx.canInsert()) {
-      // FR-CANVAS-173: the key of Insert opens its menu, at its first item.
       ctx.setEntered(true)
       ctx.openInsertMenu(true)
       handled()
       return
     }
-    const match = TOOLS.find((entry) => entry.key === key || entry.digit === key)
+    const match = TOOLS.find(
+      (entry) => entry.key === key || entry.digit === key,
+    )
     if (match) {
       ctx.chooseTool(match.tool)
       handled()
@@ -541,10 +490,6 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     }
   }
 
-  /**
-   * FR-CANVAS-175: Enter keeps a block object's title on one line.
-   * FR-CANVAS-191: Escape leaves the title as it was.
-   */
   function handleTitleKeydown(event: KeyboardEvent): void {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
@@ -555,8 +500,6 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
-      // Cleared first, so the blur that the focus moving brings commits
-      // nothing.
       ctx.cancelEditing()
       ctx.getSurface()?.focus({ preventScroll: true })
       return
@@ -565,16 +508,12 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
   }
 
   function handleValueEditorKeydown(event: KeyboardEvent): void {
-    // Keys typed into the editor never reach the canvas or the page.
     event.stopPropagation()
     if (event.key === 'Escape' && !event.defaultPrevented) {
       event.preventDefault()
       ctx.closeValueEditor()
     }
   }
-
-  // FR-CANVAS-179, FR-CANVAS-180: a paste onto the canvas itself (not into
-  // a block object's content, nor while a text is being edited).
   function handlePaste(event: ClipboardEvent): void {
     if (
       event.target !== ctx.getSurface() ||
@@ -583,8 +522,6 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     ) {
       return
     }
-    // FR-CANVAS-199: the primary selection a middle click pastes is not a
-    // writer's paste.
     if (ctx.isRecentMiddleClick()) {
       event.preventDefault()
       event.stopPropagation()

@@ -1,8 +1,4 @@
 use super::*;
-
-/// A device whose checklist holds the entries `labels` names, each with
-/// its label given as its XML text form, as [`checklist_device`] makes
-/// one.
 fn labelled_device(labels: &[(&str, &str)], automations: &[(&str, Value)]) -> CrdtDocument {
     let (mut device, _) = checklist_pair(&[]);
     device
@@ -25,9 +21,6 @@ fn labelled_device(labels: &[(&str, &str)], automations: &[(&str, Value)]) -> Cr
     device.enable_update_recording();
     device
 }
-
-/// A device as [`checklist_device`] makes one, whose entries have no
-/// label in the labels root: as another client may leave them.
 fn unlabelled_device(entries: &[Value]) -> CrdtDocument {
     let (device, _) = checklist_pair(entries);
     {
@@ -39,12 +32,7 @@ fn unlabelled_device(entries: &[Value]) -> CrdtDocument {
     device.enable_update_recording();
     device
 }
-
-/// A run of a label: its text and whether it is bold.
 type LabelRun<'a> = (&'a str, bool);
-
-/// Appends to `root` a label naming `id` whose `doc` holds one
-/// paragraph of `runs`.
 fn push_label(
     txn: &mut yrs::TransactionMut<'_>,
     root: &yrs::XmlFragmentRef,
@@ -69,9 +57,6 @@ fn push_label(
         at += u32::try_from(run.len()).unwrap();
     }
 }
-
-/// The update a peer holding `document` makes when `edit` changes its
-/// labels root.
 fn peer_labels(
     document: &CrdtDocument,
     edit: impl FnOnce(&mut yrs::TransactionMut<'_>, &yrs::XmlFragmentRef),
@@ -85,9 +70,6 @@ fn peer_labels(
     }
     peer.transact().encode_state_as_update_v1(&before)
 }
-
-/// The labels root of `document` as the bridge reads it, what the
-/// format cannot hold left out.
 fn labels_tree(document: &CrdtDocument) -> Vec<planrs_richtext::Node> {
     let txn = document.doc.transact();
     txn.get_xml_fragment(LABELS_ROOT)
@@ -100,16 +82,10 @@ fn labels_tree(document: &CrdtDocument) -> Vec<planrs_richtext::Node> {
             .unwrap()
         })
 }
-
-/// A tree from its stored shape.
 fn stored_tree(shape: &Value) -> Vec<planrs_richtext::Node> {
     planrs_richtext::from_stored_json_str(&shape.to_string(), planrs_richtext::Embeds::Refuse)
         .unwrap()
 }
-
-// FR-CHECK-079, FR-CHECK-086 (DR-0068 (d)): an entry's label is the
-// first label naming it in the labels root, read as its plain text; a
-// field of that name is not read.
 #[test]
 fn a_label_is_read_from_the_labels_root_only() {
     let mut device = checklist_device(&[], &[]);
@@ -132,7 +108,6 @@ fn a_label_is_read_from_the_labels_root_only() {
     let update = peer_labels(&device, |txn, root| {
         push_label(txn, root, "e1", &[("Other", false)]);
     });
-    // A validated update: the labels root is taken.
     device.apply_update(&update).unwrap();
     let fields = peer_writes(&device, FIELDS_ROOT, &[("e2|label", any(&json!("Field")))]);
     device.apply_update(&fields).unwrap();
@@ -145,11 +120,6 @@ fn a_label_is_read_from_the_labels_root_only() {
     let snapshot = device.snapshot().unwrap();
     assert_eq!(snapshot.inside["list"][0]["label"], json!("Buy milk"));
 }
-
-// FR-AUTO-040 (DR-0068 (h)): a label in the root is plain text already
-// and is read as it is, never through the HTML reader; a local edit of
-// it is a change of the entry's label, with what it showed before, and
-// a change of its formatting alone is none.
 #[test]
 fn a_root_label_is_read_as_its_text_and_its_changes_are_tracked() {
     let labels = json!({
@@ -165,22 +135,18 @@ fn a_root_label_is_read_as_its_text_and_its_changes_are_tracked() {
             "value": "tasks.reduce(|all, t| all + t.label + \";\", \"\")"
         }]
     });
-    // An entry's label is plain text: markup in it is characters.
     let mut device = checklist_device(
         &[entry("e1", "a &amp; <b>", false), entry("e2", "Two", false)],
         &[("a1", labels)],
     );
     assert!(device.take_local_changes().is_empty());
     assert_eq!(field_of(&device, "e1", "label"), Some(json!("a &amp; <b>")));
-    // Another device's second label of it: not read, no change.
     let update = peer_labels(&device, |txn, root| {
         push_label(txn, root, "e1", &[("Other", false)]);
     });
     device.merge_trusted_update(&update).unwrap();
     assert!(device.take_local_changes().is_empty());
     assert_eq!(field_of(&device, "e1", "label"), Some(json!("a &amp; <b>")));
-
-    // This device's typing in it: a change of the label, plain before.
     let typing = peer_labels(&device, |txn, _| {
         use yrs::{Text as _, XmlFragment as _};
         let label = label_element(&*txn, "e1").unwrap();
@@ -203,13 +169,10 @@ fn a_root_label_is_read_as_its_text_and_its_changes_are_tracked() {
         device.run_automations_for(&mut changes, NOW),
         [ran("a1", "Labels", &["Note"])]
     );
-    // Exactly its characters, markup included: no HTML reader.
     assert_eq!(
         property(&device, "Note").unwrap()["value"],
         json!("a &amp; <b> now;Two;")
     );
-
-    // Its formatting alone: what a run reads is the same.
     let bold = peer_labels(&device, |txn, _| {
         use yrs::{Text as _, XmlFragment as _};
         let label = label_element(&*txn, "e1").unwrap();
@@ -226,11 +189,6 @@ fn a_root_label_is_read_as_its_text_and_its_changes_are_tracked() {
     device.merge_local_update(&bold).unwrap();
     assert!(device.run_triggered_automations(NOW).is_empty());
 }
-
-// FR-AUTO-040, FR-CHECK-081 (DR-0068 (h)): an automation writes plain
-// text over a rich label, so the bold outside the change stays; the
-// text it already shows writes nothing; a label still in its field is
-// moved into the root and the field removed, in one update.
 #[test]
 fn an_automation_writes_plain_text_over_a_rich_label() {
     let mut device = labelled_device(&[("e1", BUY_MILK), ("e2", "Two")], &[]);
@@ -293,9 +251,6 @@ fn an_automation_writes_plain_text_over_a_rich_label() {
     let txn = device.doc.transact();
     assert!(device.fields.get(&txn, "e2|label").is_none());
     drop(txn);
-
-    // FR-CHECK-083: a label holding what the format does not list (an
-    // embed) is written nothing, and the run's write refused whole.
     let misfit = peer_labels(&device, |txn, _| {
         use yrs::{Text as _, XmlFragment as _};
         let label = label_element(&*txn, "e1").unwrap();
@@ -320,10 +275,6 @@ fn an_automation_writes_plain_text_over_a_rich_label() {
         Some(json!("Two & <three>"))
     );
 }
-
-// DR-0068 (settled with package 4a): a bridge write that fails part way
-// discards the whole write, the run's other writes included, and the
-// document stays usable.
 #[test]
 fn a_label_write_that_fails_part_way_is_discarded() {
     let mut device = checklist_device(&[entry("e1", "One", false)], &[]);
@@ -365,10 +316,6 @@ fn a_label_write_that_fails_part_way_is_discarded() {
     );
     assert_eq!(field_of(&device, "e1", "label"), Some(json!("Two")));
 }
-
-// DR-0068 (g): a child of the labels root, or of a label, that is no
-// element (a foreign client's value or map) hides no label and no
-// `doc` after it, and a removal counts it among the root's places.
 #[test]
 fn a_foreign_child_hides_no_label() {
     let mut device = unlabelled_device(&[entry("e1", "One", false), entry("e2", "Two", false)]);
@@ -400,14 +347,10 @@ fn a_foreign_child_hides_no_label() {
         ["e2"]
     );
 }
-
-// DR-0068 5c: a write that writes no label runs in a plain transaction,
-// which a panic commits as it unwinds: the document stays usable.
 #[test]
 fn a_panic_in_an_unguarded_write_leaves_the_document_usable() {
     let mut device = checklist_device(&three_entries(), &[]);
     PANIC_WHILE_WRITING_BLOCK.with(|panic| panic.set(true));
-    // A block that is no entry writes no label.
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         device.add_block(
             &json!({ "id": "t4", "type": "text", "value": "" }),
@@ -417,16 +360,11 @@ fn a_panic_in_an_unguarded_write_leaves_the_document_usable() {
     }));
     PANIC_WHILE_WRITING_BLOCK.with(|panic| panic.set(false));
     assert!(panicked.is_err());
-    // The next transaction is not blocked by one left open.
     device
         .add_block(&entry("e5", "Five", false), None, Some("list"))
         .unwrap();
     assert_eq!(field_of(&device, "e5", "label"), Some(json!("Five")));
 }
-
-// DR-0068 (settled with package 4a): a guarded write that panics part
-// way, outside the bridge too, is discarded whole and the document
-// stays usable.
 #[test]
 fn a_panic_in_a_guarded_add_discards_it() {
     let mut device = checklist_device(&three_entries(), &[]);
@@ -444,11 +382,6 @@ fn a_panic_in_a_guarded_add_discards_it() {
         .unwrap();
     assert_eq!(field_of(&device, "e4", "label"), Some(json!("Four")));
 }
-
-// DR-0068 (settled with package 4a), FR-AUTO-087: a discarded write
-// keeps what the copy held beside its document: its own changes made
-// before (taken in first), the entries it compares to, its labels'
-// projection, the page it was declared, and its recording.
 #[test]
 fn a_discarded_write_keeps_the_copys_own_state() {
     let mut device = checklist_device(&three_entries(), &[]);
@@ -469,9 +402,7 @@ fn a_discarded_write_keeps_the_copys_own_state() {
         .unwrap();
     assert_eq!(recorded(&device), recorded_before + 1);
     let changes = device.take_local_changes();
-    // The change made before the discarded write.
     assert!(changes.fields["e1"].contains_key("checked"));
-    // The entries before, from the view kept through the discard.
     assert_eq!(
         changes.inside["list"]
             .iter()
@@ -479,12 +410,8 @@ fn a_discarded_write_keeps_the_copys_own_state() {
             .collect::<Vec<_>>(),
         ["e1", "e2", "e3"]
     );
-    // The label made, from the projection kept through the discard.
     assert_eq!(changes.labels, BTreeMap::from([("e4".to_owned(), None)]));
 }
-
-// DR-0068 (h): a `label` with no `id` names no entry; one with no `doc`
-// shows no text, and a write over it adds its `doc`.
 #[test]
 fn a_label_without_an_id_or_a_doc() {
     use yrs::{Xml as _, XmlElementPrelim, XmlFragment as _};
@@ -519,12 +446,6 @@ fn a_label_without_an_id_or_a_doc() {
     let docs = rich_text_bridge::children_of(AsRef::<yrs::XmlFragmentRef>::as_ref(&label), &txn);
     assert_eq!(docs.len(), 1);
 }
-
-// FR-CHECK-085, FR-CHECK-086, FR-CHECK-083 (DR-0068 (h)): an entry
-// added under an id the root already has a label for takes that label:
-// its text written over it when it names one, kept when it names
-// none, and no second label made; a label the format does not list
-// refuses the add before anything is written.
 #[test]
 fn an_entry_added_under_an_id_with_a_label_takes_it() {
     let mut device = checklist_device(&[], &[]);
@@ -567,7 +488,6 @@ fn an_entry_added_under_an_id_with_a_label_takes_it() {
         .map(|(id, _)| id)
         .collect();
     assert_eq!(ids, ["e4", "e5", "e6"]);
-    // Only the changed range was written: the bold stays.
     assert_eq!(
         labels_tree(&device)[..1],
         stored_tree(&json!([{
@@ -582,7 +502,6 @@ fn an_entry_added_under_an_id_with_a_label_takes_it() {
             }] }]
         }]))[..]
     );
-    // A misfit label refuses the add whole, before anything is written.
     let state = device.state_vector();
     assert!(matches!(
         device.add_block(&entry("e6", "X", false), None, Some("list")),
@@ -591,10 +510,6 @@ fn an_entry_added_under_an_id_with_a_label_takes_it() {
     assert_eq!(device.state_vector(), state);
     assert_eq!(device.block("e6").unwrap(), None);
 }
-
-// FR-CHECK-085 (DR-0068 (h)): adding an entry makes its label in the
-// same update: empty, as the `labels-label` fixture's second label,
-// when it names no text, and holding its text otherwise, with no field.
 #[test]
 fn an_added_entry_holds_its_label_in_the_same_update() {
     let mut device = checklist_device(&[], &[]);
@@ -633,16 +548,11 @@ fn an_added_entry_holds_its_label_in_the_same_update() {
     let txn = device.doc.transact();
     assert!(device.fields.get(&txn, "e2|label").is_none());
     drop(txn);
-    // Another copy that takes the one update holds both labels.
     let update = device.take_recorded_update().unwrap();
     other.apply_update(&update).unwrap();
     assert_eq!(labels_tree(&other), tree);
     assert_eq!(field_of(&other, "e1", "label"), Some(json!("")));
 }
-
-// FR-CHECK-080 (DR-0068 5d-1): the undo of a removal adds the entry
-// back with its label's rich text, read before the removal, in one
-// update: the label comes back as it was, bold included.
 #[test]
 fn an_entry_put_back_takes_its_label_s_rich_text() {
     let mut device = unlabelled_device(&[entry("e1", "One", false), entry("e2", "Two", false)]);
@@ -669,8 +579,6 @@ fn an_entry_put_back_takes_its_label_s_rich_text() {
         }])
         .unwrap();
     assert_eq!(recorded(&device), recorded_before + 1, "one update");
-    // The label comes back last in the root, where its place means
-    // nothing to a reader, as it was.
     let mut after = labels_tree(&device);
     after.rotate_left(1);
     assert_eq!(after, before);
@@ -679,10 +587,6 @@ fn an_entry_put_back_takes_its_label_s_rich_text() {
     let txn = device.doc.transact();
     assert!(device.fields.get(&txn, "e1|label").is_none());
 }
-
-// DR-0068 5d-1: a label handed with an add is its rich text when it is a
-// `<rich-text v="1">` document and plain text otherwise, in place of the
-// text the entry's `label` names, and no field is stored.
 #[test]
 fn an_entry_added_with_a_label_writes_it_over_the_named_text() {
     let mut device = checklist_device(&[], &[]);
@@ -718,10 +622,6 @@ fn an_entry_added_with_a_label_writes_it_over_the_named_text() {
         Some(true)
     );
 }
-
-// FR-CHECK-100 (DR-0068 5d-2): an entry's `label` written as a field is
-// written as plain text over its label, storing no field; `null` empties
-// it, and a value that is no text changes nothing.
 #[test]
 fn a_label_written_as_a_field_is_written_over_the_label() {
     let mut device = labelled_device(&[("e1", BUY_MILK)], &[]);
@@ -734,7 +634,6 @@ fn a_label_written_as_a_field_is_written_over_the_label() {
         field_of(&device, "e1", "label"),
         Some(json!("Buy oat milk"))
     );
-    // Only the changed range: the bold word keeps its mark.
     assert!(
         device
             .label_rich_text("e1")
@@ -759,10 +658,6 @@ fn a_label_written_as_a_field_is_written_over_the_label() {
     let txn = device.doc.transact();
     assert!(device.fields.get(&txn, "e1|label").is_none());
 }
-
-// FR-CHECK-080 (DR-0068 (h)): removing entries removes every label
-// naming them in the same update, with no flag needed; a removed
-// checklist takes its entries' labels.
 #[test]
 fn removing_an_entry_removes_its_label_in_the_same_update() {
     let mut device = unlabelled_device(&[entry("e1", "One", false), entry("e2", "Two", false)]);
@@ -785,9 +680,6 @@ fn removing_an_entry_removes_its_label_in_the_same_update() {
     device.remove_block_trees(&["list".into()]).unwrap();
     assert!(label_elements(&device.doc.transact()).is_empty());
 }
-
-// FR-COLLAB-039 (DR-0068 (h)): a mention in a label in the root names
-// its member, as one in a field's HTML does.
 #[test]
 fn a_mention_in_a_root_label_is_found() {
     use yrs::{Xml as _, XmlElementPrelim, XmlFragment as _};

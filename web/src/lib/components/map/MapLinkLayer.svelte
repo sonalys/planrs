@@ -1,39 +1,32 @@
 <script lang="ts">
-  import type { MapObjectId } from '@/lib/models/ids'
+  import type { MapObjectId } from "@/lib/models/ids";
   import {
     type MapColor,
     type MapLinkArrow,
     type MapLinkObject,
     type MapLinkStrokeStyle,
     mapColorCss,
-  } from '@/lib/models/map/map'
-
-  /**
-   * FR-MAP-029: projected SVG overlay rendering pin-to-pin links and live
-   * link-drawing previews synced to MapLibre camera projection, using CSS
-   * ink tokens so light/dark and forced-colors adapt instantaneously without
-   * style-switch flicker.
-   */
+  } from "@/lib/models/map/map";
 
   export interface ScreenPoint {
-    x: number
-    y: number
+    x: number;
+    y: number;
   }
 
   interface Props {
-    links: readonly MapLinkObject[]
-    pinPoints: ReadonlyMap<MapObjectId, ScreenPoint>
-    selectedIds: readonly MapObjectId[]
-    canWrite: boolean
+    links: readonly MapLinkObject[];
+    pinPoints: ReadonlyMap<MapObjectId, ScreenPoint>;
+    selectedIds: readonly MapObjectId[];
+    canWrite: boolean;
     pendingLink?: {
-      startId: MapObjectId
-      pointer: ScreenPoint
-      color: MapColor
-      strokeStyle: MapLinkStrokeStyle
-      arrow: MapLinkArrow
-    } | null
-    onSelectLink: (id: MapObjectId, additive: boolean) => void
-    onContextMenuLink: (id: MapObjectId, event: MouseEvent) => void
+      startId: MapObjectId;
+      pointer: ScreenPoint;
+      color: MapColor;
+      strokeStyle: MapLinkStrokeStyle;
+      arrow: MapLinkArrow;
+    } | null;
+    onSelectLink: (id: MapObjectId, additive: boolean) => void;
+    onContextMenuLink: (id: MapObjectId, event: MouseEvent) => void;
   }
 
   let {
@@ -44,28 +37,27 @@
     pendingLink = null,
     onSelectLink,
     onContextMenuLink,
-  }: Props = $props()
+  }: Props = $props();
 
   interface ProjectedLink {
-    link: MapLinkObject
-    x1: number
-    y1: number
-    x2: number
-    y2: number
-    midX: number
-    midY: number
-    endArrowPoints: string | null
-    startArrowPoints: string | null
-    selected: boolean
+    link: MapLinkObject;
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    midX: number;
+    midY: number;
+    endArrowPoints: string | null;
+    startArrowPoints: string | null;
+    selected: boolean;
   }
 
   function dashArray(style: MapLinkStrokeStyle): string | undefined {
-    if (style === 'dashed') return '8 6'
-    if (style === 'dotted') return '2 6'
-    return undefined
+    if (style === "dashed") return "8 6";
+    if (style === "dotted") return "2 6";
+    return undefined;
   }
 
-  /** Compute a clean triangular arrowhead slightly inset from the pin anchor. */
   function arrowPolygon(
     fromX: number,
     fromY: number,
@@ -73,40 +65,40 @@
     toY: number,
     inset = 10,
   ): string | null {
-    const dx = toX - fromX
-    const dy = toY - fromY
-    const length = Math.hypot(dx, dy)
-    if (length < inset + 8) return null
-    const ux = dx / length
-    const uy = dy / length
-    const tipX = toX - ux * inset
-    const tipY = toY - uy * inset
-    const headLen = 10
-    const headWidth = 5
-    const baseX = tipX - ux * headLen
-    const baseY = tipY - uy * headLen
-    const leftX = baseX - uy * headWidth
-    const leftY = baseY + ux * headWidth
-    const rightX = baseX + uy * headWidth
-    const rightY = baseY - ux * headWidth
-    return `${tipX.toFixed(1)},${tipY.toFixed(1)} ${leftX.toFixed(1)},${leftY.toFixed(1)} ${rightX.toFixed(1)},${rightY.toFixed(1)}`
+    const dx = toX - fromX;
+    const dy = toY - fromY;
+    const length = Math.hypot(dx, dy);
+    if (length < inset + 8) return null;
+    const ux = dx / length;
+    const uy = dy / length;
+    const tipX = toX - ux * inset;
+    const tipY = toY - uy * inset;
+    const headLen = 10;
+    const headWidth = 5;
+    const baseX = tipX - ux * headLen;
+    const baseY = tipY - uy * headLen;
+    const leftX = baseX - uy * headWidth;
+    const leftY = baseY + ux * headWidth;
+    const rightX = baseX + uy * headWidth;
+    const rightY = baseY - ux * headWidth;
+    return `${tipX.toFixed(1)},${tipY.toFixed(1)} ${leftX.toFixed(1)},${leftY.toFixed(1)} ${rightX.toFixed(1)},${rightY.toFixed(1)}`;
   }
 
   const projectedLinks = $derived.by((): ProjectedLink[] => {
-    const selectedSet = new Set<string>(selectedIds)
-    const result: ProjectedLink[] = []
+    const selectedSet = new Set<string>(selectedIds);
+    const result: ProjectedLink[] = [];
     for (const link of links) {
-      const start = pinPoints.get(link.start)
-      const end = pinPoints.get(link.end)
-      if (!start || !end) continue
+      const start = pinPoints.get(link.start);
+      const end = pinPoints.get(link.end);
+      if (!start || !end) continue;
       const endArrowPoints =
-        link.arrow === 'end' || link.arrow === 'both'
+        link.arrow === "end" || link.arrow === "both"
           ? arrowPolygon(start.x, start.y, end.x, end.y, 10)
-          : null
+          : null;
       const startArrowPoints =
-        link.arrow === 'both'
+        link.arrow === "both"
           ? arrowPolygon(end.x, end.y, start.x, start.y, 10)
-          : null
+          : null;
       result.push({
         link,
         x1: start.x,
@@ -118,56 +110,52 @@
         endArrowPoints,
         startArrowPoints,
         selected: selectedSet.has(link.id),
-      })
+      });
     }
-    return result
-  })
+    return result;
+  });
 
   const previewLine = $derived.by(() => {
-    if (!pendingLink) return null
-    const start = pinPoints.get(pendingLink.startId)
-    if (!start) return null
-    const end = pendingLink.pointer
+    if (!pendingLink) return null;
+    const start = pinPoints.get(pendingLink.startId);
+    if (!start) return null;
+    const end = pendingLink.pointer;
     const endArrowPoints =
-      pendingLink.arrow === 'end' || pendingLink.arrow === 'both'
+      pendingLink.arrow === "end" || pendingLink.arrow === "both"
         ? arrowPolygon(start.x, start.y, end.x, end.y, 4)
-        : null
+        : null;
     return {
       x1: start.x,
       y1: start.y,
       x2: end.x,
       y2: end.y,
       color: mapColorCss(pendingLink.color),
-      dash: dashArray(pendingLink.strokeStyle) ?? '6 4',
+      dash: dashArray(pendingLink.strokeStyle) ?? "6 4",
       endArrowPoints,
-    }
-  })
+    };
+  });
 
   function handleLinkClick(id: MapObjectId, event: MouseEvent): void {
-    event.stopPropagation()
-    onSelectLink(id, event.shiftKey)
+    event.stopPropagation();
+    onSelectLink(id, event.shiftKey);
   }
 
   function handleLinkKeydown(id: MapObjectId, event: KeyboardEvent): void {
-    if (event.key !== 'Enter' && event.key !== ' ') return
-    event.preventDefault()
-    event.stopPropagation()
-    onSelectLink(id, event.shiftKey)
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    event.stopPropagation();
+    onSelectLink(id, event.shiftKey);
   }
 
   function handleLinkContextMenu(id: MapObjectId, event: MouseEvent): void {
-    if (!canWrite) return
-    event.preventDefault()
-    event.stopPropagation()
-    onContextMenuLink(id, event)
+    if (!canWrite) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onContextMenuLink(id, event);
   }
 </script>
 
-<svg
-  class="map-link-layer"
-  aria-label="Pin connections"
-  role="group"
->
+<svg class="map-link-layer" aria-label="Pin connections" role="group">
   {#each projectedLinks as item (item.link.id)}
     {@const strokeColor = mapColorCss(item.link.color)}
     <g
@@ -178,7 +166,7 @@
       tabindex="-1"
       aria-label={item.link.name
         ? `Link: ${item.link.name}`
-        : 'Link between pins'}
+        : "Link between pins"}
       aria-pressed={item.selected}
       onclick={(event) => handleLinkClick(item.link.id, event)}
       onkeydown={(event) => handleLinkKeydown(item.link.id, event)}

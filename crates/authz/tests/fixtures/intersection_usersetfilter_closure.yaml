@@ -1,6 +1,3 @@
-# ListUsers with a userset filter on a relation that has intersection groups
-# and implied relations outside them missed usersets granted through those
-# implied relations. Found by TestOpenFGA_GeneratedNested.
 tests:
   - name: intersection_usersetfilter_closure
     stages:

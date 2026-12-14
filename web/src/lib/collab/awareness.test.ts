@@ -21,15 +21,6 @@ import {
 } from './awareness'
 import { documentId, userId } from '@/lib/models/ids'
 
-/*
- * Requirements: cursors and selections travel in one ordered `selection`
- * report. Each part is keyed by a stable block identity and grouped back per
- * block for readers; inline references are binary opaque parts. Presence labels
- * use the member's shown name and picture; the local client is skipped and
- * users are deduplicated by user id, or by name for a guest. Awareness is relayed by the server, never persisted, and
- * discarded when a client disconnects or times out.
- */
-
 const alice = userId('0190a000-0000-7000-8000-000000000401')
 const bob = userId('0190a000-0000-7000-8000-000000000402')
 const pageId = documentId('0190a000-0000-7000-8000-000000000501')
@@ -71,7 +62,6 @@ function guest(name: string): Record<string, unknown> {
 }
 
 describe('collectAwarenessPresence', () => {
-  // FR-PRESENCE-001, FR-PRESENCE-002
   it('skips the local client and deduplicates users by id', () => {
     const result = collectAwarenessPresence(
       [
@@ -85,8 +75,6 @@ describe('collectAwarenessPresence', () => {
     expect(result.users.map((user) => user.name)).toEqual(['Alice', 'Bob'])
     expect(result.users[0]?.id).toBe(alice)
   })
-
-  // FR-PRESENCE-002
   it('keeps one entry for one member whose clients publish different names', () => {
     const result = collectAwarenessPresence(
       [
@@ -98,8 +86,6 @@ describe('collectAwarenessPresence', () => {
     expect(result.users).toHaveLength(1)
     expect(result.users[0]?.id).toBe(alice)
   })
-
-  // FR-PRESENCE-002
   it('keeps two members apart when they share a name', () => {
     const result = collectAwarenessPresence(
       [
@@ -110,8 +96,6 @@ describe('collectAwarenessPresence', () => {
     )
     expect(result.users.map((user) => user.id)).toEqual([alice, bob])
   })
-
-  // FR-PRESENCE-002
   it('deduplicates clients without an id by their lower-cased name', () => {
     const result = collectAwarenessPresence(
       [
@@ -128,8 +112,6 @@ describe('collectAwarenessPresence', () => {
       ['Visitor', null],
     ])
   })
-
-  // FR-PRESENCE-018
   it('takes pictures from the directory by id, never from what a peer publishes', () => {
     const pictures: Record<string, string> = {
       [alice]: 'https://images.example.test/alice.png',
@@ -170,10 +152,8 @@ describe('collectAwarenessPresence', () => {
     expect(byName['Alice Liddell']?.avatar).toBe(
       'https://images.example.test/alice.png',
     )
-    // An unsafe directory picture, and a guest without an id, show none.
     expect(byName.Bob).not.toHaveProperty('avatar')
     expect(byName.Guest).not.toHaveProperty('avatar')
-    // Without a directory, nothing a peer publishes is loaded.
     const unresolved = collectAwarenessPresence(
       [
         [
@@ -281,8 +261,6 @@ describe('collectAwarenessPresence', () => {
     })
     expect(result.selections['checklist:item-1']?.[0]?.ranges[0]?.head).toBe(5)
   })
-
-  // FR-PRESENCE-014
   it('shows only the newest report when one user has several clients', () => {
     const result = collectAwarenessPresence(
       [
@@ -297,8 +275,6 @@ describe('collectAwarenessPresence', () => {
     expect(result.selections['section-1']).toBeUndefined()
     expect(result.selections['section-2']).toHaveLength(1)
   })
-
-  // FR-CANVAS-064
   it('groups canvas views by block, one per person, and skips the local client', () => {
     const look = (block: unknown, zoom: unknown) => ({
       [CANVAS_VIEW_FIELD]: { block, x: 10, y: 20, zoom },
@@ -328,28 +304,29 @@ describe('collectAwarenessPresence', () => {
       { name: 'Bob', x: 10, y: 20, zoom: 0.5 },
     ])
   })
-
-  // FR-PRESENCE-017
   it('redraws the others when a remote state arrives or another client times out', () => {
     const none = { added: [], updated: [], removed: [] }
-    expect(awarenessChangePlan({ ...none, updated: [3] }, 'remote', 9)).toEqual({
-      refresh: true,
-      send: [],
-    })
-    // Another client timed out here: the page drops it and passes it on.
-    expect(awarenessChangePlan({ ...none, removed: [3] }, 'timeout', 9)).toEqual({
+    expect(awarenessChangePlan({ ...none, updated: [3] }, 'remote', 9)).toEqual(
+      {
+        refresh: true,
+        send: [],
+      },
+    )
+    expect(
+      awarenessChangePlan({ ...none, removed: [3] }, 'timeout', 9),
+    ).toEqual({
       refresh: true,
       send: [3],
     })
-    // This client's own change is sent and redraws nothing.
     expect(awarenessChangePlan({ ...none, updated: [9] }, 'local', 9)).toEqual({
       refresh: false,
       send: [9],
     })
-    expect(awarenessChangePlan(none, undefined, 9)).toEqual({ refresh: false, send: [] })
+    expect(awarenessChangePlan(none, undefined, 9)).toEqual({
+      refresh: false,
+      send: [],
+    })
   })
-
-  // FR-CANVAS-062, FR-CANVAS-063
   it('groups canvas selections by block, one per person, and skips the local client', () => {
     const a = documentId('0190a000-0000-7000-8000-0000000004a1')
     const b = documentId('0190a000-0000-7000-8000-0000000004a2')
@@ -369,9 +346,6 @@ describe('collectAwarenessPresence', () => {
       99,
       (clientId) => clientId,
     )
-    // Alice's newest client is the one in the second canvas; repeated and
-    // malformed ids are dropped, and a selection left with none is no
-    // selection.
     expect(result.canvasSelections['canvas-1']).toBeUndefined()
     expect(
       result.canvasSelections['canvas-2']?.map(({ name, color, ids }) => ({
@@ -384,8 +358,6 @@ describe('collectAwarenessPresence', () => {
       { name: 'Bob', color: '#123456', ids: [b] },
     ])
   })
-
-  // FR-CANVAS-060, FR-CANVAS-061
   it('groups canvas pointers by block, one per person, and skips the local client', () => {
     const result = collectAwarenessPresence(
       [
@@ -424,8 +396,6 @@ describe('collectAwarenessPresence', () => {
       99,
       (clientId) => clientId,
     )
-
-    // Alice's newest client is the one inside the second canvas.
     expect(result.pointers['canvas-1']).toBeUndefined()
     expect(
       result.pointers['canvas-2']?.map(({ name, x, y }) => ({ name, x, y })),
@@ -501,8 +471,6 @@ describe('collectAwarenessPresence', () => {
     expect(result.focused).toEqual({})
     expect(result.selections).toEqual({})
   })
-
-  // FR-AUTO-235
   it('groups flow pointers, selections, and views by automation, dedupes per member, and rejects hostile payloads', () => {
     const cara = userId('0190a000-0000-7000-8000-000000000403')
     const dan = userId('0190a000-0000-7000-8000-000000000404')
@@ -513,7 +481,6 @@ describe('collectAwarenessPresence', () => {
 
     const result = collectAwarenessPresence(
       [
-        // Alice has two tabs: client 2 is newer and wins for pointer, selection, and view
         [
           1,
           state('Alice', alice, {
@@ -541,7 +508,6 @@ describe('collectAwarenessPresence', () => {
             },
           }),
         ],
-        // Bob is valid on auto-2 with capped selection list & canvas awareness untouched
         [
           3,
           state('Bob', bob, {
@@ -559,7 +525,6 @@ describe('collectAwarenessPresence', () => {
             },
           }),
         ],
-        // Cara sends hostile/invalid payloads: NaN, Infinity, out-of-range, zoom <= 0, NUL, control chars, >128 chars
         [
           4,
           state('Cara', cara, {
@@ -595,7 +560,6 @@ describe('collectAwarenessPresence', () => {
             },
           }),
         ],
-        // Local client (99) is always skipped
         [
           99,
           state('Me', alice, {
@@ -611,11 +575,7 @@ describe('collectAwarenessPresence', () => {
       99,
       (clientId) => clientId * 10,
     )
-
-    // Canvas pointer stays intact and isolated from flow awareness
     expect(result.pointers['canvas-1']).toHaveLength(1)
-
-    // Alice's older tab on auto-1 is replaced by her newer tab on auto-2
     expect(result.flowPointers['auto-1']).toBeUndefined()
     expect(result.flowSelections['auto-1']).toBeUndefined()
     expect(result.flowViews['auto-1']).toBeUndefined()
@@ -874,7 +834,6 @@ describe('resolveTextSelection', () => {
 })
 
 describe('flow awareness scope field (FR-AUTO-265)', () => {
-  // FR-AUTO-265: flow pointers and flow views preserve optional Map List scope IDs while staying backward-compatible when omitted.
   it('preserves optional scope on flow pointers and flow views', () => {
     const result = collectAwarenessPresence(
       [

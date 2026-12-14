@@ -1,9 +1,3 @@
-/**
- * Administrator Theme Store & Workspace Theme manager (`src/controller/themes.spec.md`,
- * DR-0105): mirrors `lib/app/plugins/plugins.svelte.ts` with URL-only store sources,
- * auto-loaded store & update checks, pre-install/pre-update inspection, direct JSON
- * import, workspace default toggle, and monotonic request generation guarding.
- */
 import { NetworkError } from '@/lib/api/client'
 import {
   type InstallThemePayload,
@@ -75,7 +69,6 @@ function replaceInstallation(installation: ThemeInstallation): void {
       : themesAdminState.installations.map((entry, idx) =>
           idx === index ? installation : entry,
         )
-  // Maintain single workspace default invariant locally without extra fetch.
   if (installation.is_workspace_default) {
     next = next.map((entry) =>
       entry.id === installation.id
@@ -86,7 +79,6 @@ function replaceInstallation(installation: ThemeInstallation): void {
   themesAdminState.installations = next
 }
 
-/** Loads workspace theme installations and configured store index sources. */
 export async function loadThemesAdmin(): Promise<void> {
   if (!themesOnline()) {
     themesAdminState.error = THEMES_OFFLINE_MESSAGE
@@ -109,7 +101,6 @@ export async function loadThemesAdmin(): Promise<void> {
   }
 }
 
-/** Fetches all configured theme store indexes and checks for SemVer updates (`FR-THEME-012`). */
 export async function loadThemeStore(): Promise<void> {
   if (!themesOnline()) {
     themesAdminState.storeError = THEMES_OFFLINE_MESSAGE
@@ -144,12 +135,10 @@ export async function loadThemeStore(): Promise<void> {
   }
 }
 
-/** Opens the admin theme management surfaces: loads installations, indexes, and store. */
 export async function loadThemesAdminPage(): Promise<void> {
   await Promise.all([loadThemesAdmin(), loadThemeStore()])
 }
 
-/** Adds a theme store source by URL only (`FR-THEME-011`). Returns error message or `null`. */
 export async function addThemeIndex(url: string): Promise<string | null> {
   themesAdminState.busy = 'index'
   try {
@@ -169,7 +158,6 @@ export async function addThemeIndex(url: string): Promise<string | null> {
   }
 }
 
-/** Removes a theme store source while preserving installed themes (`FR-THEME-011`). */
 export function removeThemeIndex(
   index: ThemeIndex,
   onRemoved?: () => void,
@@ -209,7 +197,6 @@ export function removeThemeIndex(
   })
 }
 
-/** Inspects a store theme version (signature, manifest, WCAG contrast) before installing (`FR-THEME-013`). */
 export function inspectThemeVersion(payload: {
   index_id: string
   theme_id: string
@@ -219,7 +206,6 @@ export function inspectThemeVersion(payload: {
   return themesApi.inspect(payload)
 }
 
-/** Inspects an available update and returns its compatibility diff (`FR-THEME-015`). */
 export function inspectThemeUpdate(
   id: string,
   payload: { index_id: string; version: string },
@@ -227,7 +213,6 @@ export function inspectThemeUpdate(
   return themesApi.inspectUpdate(id, payload)
 }
 
-/** Installs a store theme or imports a `.planrstheme.json` manifest (`FR-THEME-013`, `014`). */
 export async function installTheme(
   payload: InstallThemePayload,
 ): Promise<ThemeActionResult> {
@@ -250,7 +235,6 @@ export async function installTheme(
   }
 }
 
-/** Direct JSON import helper for administrators (`FR-THEME-014`). */
 export function importThemeManifest(
   manifest: ThemeManifest,
   options?: { name?: string; is_workspace_default?: boolean },
@@ -263,7 +247,6 @@ export function importThemeManifest(
   })
 }
 
-/** Updates display name, enabled state, or workspace default status (`FR-THEME-016`). */
 export async function updateThemeInstallation(
   id: string,
   payload: UpdateThemePayload,
@@ -296,10 +279,13 @@ export async function updateThemeInstallation(
   }
 }
 
-/** Upgrades an installed store theme in place (`FR-THEME-015`). */
 export async function upgradeThemeInstallation(
   id: string,
-  payload: { index_id: string; version: string; acknowledge_breaking?: boolean },
+  payload: {
+    index_id: string
+    version: string
+    acknowledge_breaking?: boolean
+  },
 ): Promise<ThemeActionResult> {
   themesAdminState.busy = id
   themesAdminState.error = ''
@@ -323,7 +309,6 @@ export async function upgradeThemeInstallation(
   }
 }
 
-/** Removes an installed workspace theme (`FR-THEME-016`). */
 export function removeThemeInstallation(
   installation: ThemeInstallation,
   onRemoved?: () => void,

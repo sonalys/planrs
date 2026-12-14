@@ -1,8 +1,3 @@
-//! Loading and calling plugins in the sandbox (FR-PLUGIN-021, FR-PLUGIN-034,
-//! FR-PLUGIN-045, FR-PLUGIN-046, FR-PLUGIN-050–055, FR-PLUGIN-061,
-//! NFR-PLUGIN-001). No test reaches the internet: requests go to a fake
-//! transport.
-
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
@@ -24,8 +19,6 @@ use super::common::{
 async fn call(loaded: &Loaded, function: &str, args: Vec<Value>) -> CallOutcome {
     loaded.call(function, args, quiet()).await
 }
-
-/// An Open-Meteo answer for the current weather.
 const OPEN_METEO_CURRENT: &str = r#"{
     "latitude": 52.52, "longitude": 13.41,
     "current": {
@@ -35,8 +28,6 @@ const OPEN_METEO_CURRENT: &str = r#"{
         "weather_code": 61, "wind_speed_10m": 12.3, "is_day": 1
     }
 }"#;
-
-// FR-PLUGIN-050, FR-PLUGIN-071
 #[tokio::test]
 async fn the_weather_plugin_answers_a_typed_object() {
     let runtime = Runtime::new().unwrap();
@@ -84,10 +75,7 @@ async fn the_weather_plugin_answers_a_typed_object() {
             .iter()
             .any(|line| line.starts_with("Asked Open-Meteo for the current"))
     );
-    // It kept the answer in its store, for its `cache_minutes`.
     assert_eq!(outcome.storage.unwrap().len(), 1);
-
-    // Its own errors fail the call with their text.
     let outcome = loaded
         .call(
             "forecast",
@@ -100,8 +88,6 @@ async fn the_weather_plugin_answers_a_typed_object() {
         "A forecast is 1 to 16 days, not 17."
     );
 }
-
-// FR-PLUGIN-088
 #[tokio::test]
 async fn the_weather_plugin_resolves_a_place_name_to_coordinates() {
     const OPEN_METEO_GEOCODING: &str = r#"{
@@ -117,13 +103,9 @@ async fn the_weather_plugin_resolves_a_place_name_to_coordinates() {
         })
         .await
         .unwrap();
-
-    // Blank names fail before making any network request.
     let blank = loaded.call("location", vec![json!("   ")], quiet()).await;
     assert_eq!(blank.answer.unwrap_err(), "Enter a place name to look up.");
     assert_eq!(blank.requests, 0);
-
-    // Valid place name queries Open-Meteo geocoding, returns a typed `place`, and caches it.
     let transport = Arc::new(FakeTransport::new(200, OPEN_METEO_GEOCODING));
     let outcome = loaded
         .call(
@@ -145,8 +127,6 @@ async fn the_weather_plugin_resolves_a_place_name_to_coordinates() {
     );
     let stored = outcome.storage.unwrap();
     assert_eq!(stored.len(), 1);
-
-    // A second call with the cached storage hits cache without another HTTP request.
     let mut cached_ctx = context(transport.clone());
     cached_ctx.storage = stored;
     let cached = loaded
@@ -157,8 +137,6 @@ async fn the_weather_plugin_resolves_a_place_name_to_coordinates() {
         json!({ "lat": 52.52437, "lng": 13.41053 })
     );
     assert_eq!(cached.requests, 0);
-
-    // Unmatched place names return a clear error.
     let empty_transport = Arc::new(FakeTransport::new(200, "{}"));
     let missing = loaded
         .call(
@@ -191,8 +169,6 @@ fn everything() -> Value {
         "kebab_case_field": "snake in automations",
     })
 }
-
-// FR-PLUGIN-071
 #[tokio::test]
 async fn every_type_round_trips_through_a_call() {
     let runtime = Runtime::new().unwrap();
@@ -238,8 +214,6 @@ async fn every_type_round_trips_through_a_call() {
         Value::Null
     );
 }
-
-// FR-PLUGIN-071, NFR-PLUGIN-001
 #[tokio::test]
 async fn arguments_that_do_not_fit_fail_the_call_naming_them() {
     let runtime = Runtime::new().unwrap();
@@ -293,8 +267,6 @@ async fn arguments_that_do_not_fit_fail_the_call_naming_them() {
         "The plugin has no function `nothing_here`."
     );
 }
-
-// FR-PLUGIN-015, FR-PLUGIN-021
 #[tokio::test]
 async fn a_plugin_reads_each_setting_by_its_kind_with_defaults() {
     let runtime = Runtime::new().unwrap();
@@ -330,8 +302,6 @@ async fn a_plugin_reads_each_setting_by_its_kind_with_defaults() {
         );
     }
 }
-
-// FR-PLUGIN-021
 #[tokio::test]
 async fn an_installation_that_cannot_load_says_at_which_step() {
     let runtime = Runtime::new().unwrap();
@@ -363,8 +333,6 @@ async fn an_installation_that_cannot_load_says_at_which_step() {
     .await;
     assert_eq!(secrets.step, LoadStep::Secrets);
     assert!(!secrets.message.contains("a-secret-value"));
-
-    // The right digest loads.
     runtime
         .load(LoadSpec {
             sha256: Some(sha256_hex(FIXTURE)),
@@ -373,8 +341,6 @@ async fn an_installation_that_cannot_load_says_at_which_step() {
         .await
         .unwrap();
 }
-
-// FR-PLUGIN-050
 #[tokio::test]
 async fn each_call_runs_in_a_new_instance() {
     let runtime = Runtime::new().unwrap();
@@ -386,8 +352,6 @@ async fn each_call_runs_in_a_new_instance() {
         );
     }
 }
-
-// FR-PLUGIN-053, NFR-PLUGIN-001
 #[tokio::test]
 async fn a_call_that_runs_past_its_time_is_stopped_and_the_plugin_still_works() {
     let runtime = Runtime::new().unwrap();
@@ -426,8 +390,6 @@ async fn a_call_that_runs_past_its_time_is_stopped_and_the_plugin_still_works() 
         json!(42)
     );
 }
-
-// FR-PLUGIN-052, NFR-PLUGIN-001
 #[tokio::test]
 async fn a_call_that_uses_more_memory_than_its_limit_fails() {
     let runtime = Runtime::new().unwrap();
@@ -451,22 +413,14 @@ async fn a_call_that_uses_more_memory_than_its_limit_fails() {
         json!(3)
     );
 }
-
-/// How many of what a plugin written as text creates.
 #[derive(Clone, Copy, Default)]
 struct Creates {
-    /// Instances of its one core module.
     instances: usize,
-    /// Memories of the module, of `pages` pages (64 KiB) each.
     memories: usize,
     pages: u32,
-    /// Tables of the module, of `elements` elements each.
     tables: usize,
     elements: u32,
 }
-
-/// A plugin, written as text, that creates `what`; its query `one`
-/// answers 1.
 fn instances_plugin(what: Creates) -> Vec<u8> {
     let memories = format!("(memory {})", what.pages).repeat(what.memories);
     let tables = format!("(table {} funcref)", what.elements).repeat(what.tables);
@@ -485,8 +439,6 @@ fn instances_plugin(what: Creates) -> Vec<u8> {
     );
     with_manifest(wat::parse_str(text).unwrap(), MANIFEST)
 }
-
-/// Loads `plugin` with a memory limit of 16 MiB.
 async fn load_within_16_mib(runtime: &Runtime, plugin: &[u8]) -> Result<Loaded, LoadError> {
     runtime
         .load(LoadSpec {
@@ -498,8 +450,6 @@ async fn load_within_16_mib(runtime: &Runtime, plugin: &[u8]) -> Result<Loaded, 
         })
         .await
 }
-
-// FR-PLUGIN-052, NFR-PLUGIN-001
 #[tokio::test]
 async fn a_call_s_memories_count_together_against_its_limit() {
     let runtime = Runtime::new().unwrap();
@@ -509,7 +459,6 @@ async fn a_call_s_memories_count_together_against_its_limit() {
         pages: 160,
         ..Creates::default()
     };
-    // One memory of 10 MiB fits in 16.
     let loaded = load_within_16_mib(&runtime, &instances_plugin(memories(1, 1)))
         .await
         .unwrap();
@@ -519,7 +468,6 @@ async fn a_call_s_memories_count_together_against_its_limit() {
         step: LoadStep::Start,
         message: "The call used more memory than its limit of 16 MiB.".to_owned(),
     };
-    // Two of them, in one instance or in two, do not.
     for plugin in [memories(1, 2), memories(2, 1)] {
         assert_eq!(
             load_within_16_mib(&runtime, &instances_plugin(plugin))
@@ -529,8 +477,6 @@ async fn a_call_s_memories_count_together_against_its_limit() {
         );
     }
 }
-
-// NFR-PLUGIN-001
 #[tokio::test]
 async fn a_call_creates_a_few_instances_memories_and_tables_at_most() {
     let runtime = Runtime::new().unwrap();
@@ -570,14 +516,10 @@ async fn a_call_creates_a_few_instances_memories_and_tables_at_most() {
     loads(tables(32, 1)).await.unwrap();
     let message = start_failure(tables(33, 1)).await;
     assert!(message.contains("table count"), "{message}");
-
-    // 100,000 table elements in all: one table of 60,000 fits, two do not.
     loads(tables(1, 60_000)).await.unwrap();
     let message = start_failure(tables(2, 60_000)).await;
     assert!(message.contains("table"), "{message}");
 }
-
-// FR-PLUGIN-054
 #[tokio::test]
 async fn requests_past_the_calls_limit_are_refused() {
     let runtime = Runtime::new().unwrap();
@@ -604,8 +546,6 @@ async fn requests_past_the_calls_limit_are_refused() {
         messages(&outcome.logs).contains(&"Refused a request: a call sends at most 2.".to_owned())
     );
 }
-
-// FR-PLUGIN-040, FR-PLUGIN-045, FR-PLUGIN-046
 #[tokio::test]
 async fn a_request_without_a_grant_is_denied_and_logged_by_its_host_only() {
     let runtime = Runtime::new().unwrap();
@@ -633,8 +573,6 @@ async fn a_request_without_a_grant_is_denied_and_logged_by_its_host_only() {
         "{refused}"
     );
     assert!(transport.requests().is_empty());
-
-    // A granted request is sent, without the headers a plugin may not set.
     let outcome = loaded
         .call(
             "fetch",
@@ -649,8 +587,6 @@ async fn a_request_without_a_grant_is_denied_and_logged_by_its_host_only() {
         [("x-fixture".to_owned(), "yes".to_owned())]
     );
 }
-
-// FR-PLUGIN-055
 #[tokio::test]
 async fn at_most_eight_calls_run_at_once() {
     let runtime = Runtime::new().unwrap();
@@ -658,7 +594,6 @@ async fn at_most_eight_calls_run_at_once() {
     let mut transport = FakeTransport::new(200, "{}");
     transport.delay = Duration::from_millis(150);
     let transport = Arc::new(transport);
-    // Spawned, as the server runs them: a call's future is `Send`.
     let calls = (0..12)
         .map(|_| {
             let loaded = loaded.clone();
@@ -684,8 +619,6 @@ async fn at_most_eight_calls_run_at_once() {
         planrs_plugins::runtime::MAX_CONCURRENT_CALLS
     );
 }
-
-// FR-PLUGIN-051
 #[tokio::test]
 async fn standard_output_and_error_are_log_lines() {
     let runtime = Runtime::new().unwrap();
@@ -702,8 +635,6 @@ async fn standard_output_and_error_are_log_lines() {
         [(LogLevel::Info, "hello"), (LogLevel::Warn, "hello!")]
     );
 }
-
-// FR-PLUGIN-061
 #[tokio::test]
 async fn a_call_keeps_200_lines_of_2_kib_at_most() {
     let runtime = Runtime::new().unwrap();
@@ -724,8 +655,6 @@ async fn a_call_keeps_200_lines_of_2_kib_at_most() {
     assert!(line.len() <= 2048, "{}", line.len());
     assert!(line.ends_with('…'));
 }
-
-// FR-PLUGIN-034
 #[tokio::test]
 async fn secrets_are_replaced_in_log_lines_and_failures() {
     let runtime = Runtime::new().unwrap();
@@ -749,14 +678,10 @@ async fn secrets_are_replaced_in_log_lines_and_failures() {
         "{lines:?}"
     );
 }
-
-// NFR-PLUGIN-001
 #[tokio::test]
 async fn a_malformed_answer_fails_the_call_only() {
     let runtime = Runtime::new().unwrap();
     let loaded = fixture(&runtime, Limits::default()).await;
-    // `parse` gives back its text as `json`; a text that is not JSON cannot
-    // be read.
     let answer = loaded
         .call("parse", vec![json!("ignored")], quiet())
         .await
@@ -769,20 +694,15 @@ async fn a_malformed_answer_fails_the_call_only() {
         "The plugin's answer cannot be read: it nests deeper than 32 levels"
     );
 }
-
-// NFR-PLUGIN-001
 #[tokio::test]
 async fn an_answer_larger_than_a_plugin_may_hand_over_fails_the_call_only() {
     let runtime = Runtime::new().unwrap();
     let loaded = fixture(&runtime, Limits::default()).await;
-    // `parse` gives back its text. 5 MiB is more than a plugin may hand the
-    // server at once: the server does not take it.
     let outcome = call(&loaded, "parse", vec![json!("x".repeat(5 * 1024 * 1024))]).await;
     assert_eq!(
         outcome.answer.unwrap_err(),
         "The plugin handed the server more than 4 MiB at once."
     );
-    // 2 MiB is handed over, but is longer than a `json` answer may be.
     let answer = call(&loaded, "parse", vec![json!("x".repeat(2 * 1024 * 1024))])
         .await
         .answer;
@@ -790,7 +710,6 @@ async fn an_answer_larger_than_a_plugin_may_hand_over_fails_the_call_only() {
         answer.unwrap_err(),
         "The plugin's answer cannot be read: it holds `json` longer than 1048576 bytes"
     );
-    // The plugin still works.
     assert_eq!(
         call(&loaded, "maybe", vec![json!(true)])
             .await
@@ -799,8 +718,6 @@ async fn an_answer_larger_than_a_plugin_may_hand_over_fails_the_call_only() {
         json!(42)
     );
 }
-
-// FR-PLUGIN-103
 #[tokio::test]
 async fn request_timeout_caps_outbound_http_and_limits_clamp_to_bounds() {
     struct CaptureTimeoutTransport {
@@ -823,8 +740,6 @@ async fn request_timeout_caps_outbound_http_and_limits_clamp_to_bounds() {
             })
         }
     }
-
-    // Clamping enforces both MIN and MAX across every sandbox parameter.
     let low = Limits {
         memory_mib: 0,
         call_timeout_ms: 1,
@@ -852,8 +767,6 @@ async fn request_timeout_caps_outbound_http_and_limits_clamp_to_bounds() {
     }
     .clamped();
     assert_eq!(high, Limits::MAX);
-
-    // Foreground HTTP timeout is capped by request_timeout_ms even when call_timeout_ms is larger.
     let runtime = Runtime::new().unwrap();
     let loaded = fixture(
         &runtime,
@@ -880,9 +793,6 @@ async fn request_timeout_caps_outbound_http_and_limits_clamp_to_bounds() {
     assert_eq!(outcome.answer.unwrap(), json!(200));
     let seen = transport.seen_timeout.lock().unwrap().unwrap();
     assert_eq!(seen, Duration::from_millis(350));
-
-    // When remaining call_timeout_ms is smaller than request_timeout_ms, foreground HTTP is
-    // bounded by the remaining call budget.
     let loaded_short_call = fixture(
         &runtime,
         Limits {
@@ -911,8 +821,6 @@ async fn request_timeout_caps_outbound_http_and_limits_clamp_to_bounds() {
         seen_short <= Duration::from_millis(400),
         "expected timeout capped by remaining call budget <= 400ms, got {seen_short:?}"
     );
-
-    // Manifest SandboxRequest clamping and legacy JSON compatibility without request_timeout_ms.
     let from_req_low = Limits::from_request(&SandboxRequest {
         request_timeout_ms: Some(1),
         call_timeout_ms: Some(10),

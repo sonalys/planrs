@@ -1,8 +1,3 @@
-<!--
-  @component
-  Shared wired data-port pill with source navigation and disconnect action for
-  `TransformNodeForm` subforms.
--->
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
   import { compactTypeLabel, flowTypeLabel } from '@/lib/models/automations/flowGraph'

@@ -34,22 +34,21 @@ function setup(
 }
 
 describe('GroupChipInput', () => {
-  // FR-MEMBER-012
   it('renders selected groups as removable chips and filters unselected groups on type', async () => {
     const user = userEvent.setup()
     const { onchange } = setup({ selected: ['member'] })
 
     const input = screen.getByRole('combobox', { name: 'Groups' })
-    expect(screen.getByRole('button', { name: 'Remove member group' })).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'Remove member group' }),
+    ).toBeVisible()
 
     await user.click(input)
     const listbox = screen.getByRole('listbox', { name: 'Groups options' })
     const options = within(listbox).getAllByRole('option')
-    expect(options.map((el) => el.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
-      'admin Built in',
-      'design',
-      'engineering',
-    ])
+    expect(
+      options.map((el) => el.textContent?.replace(/\s+/g, ' ').trim()),
+    ).toEqual(['admin Built in', 'design', 'engineering'])
 
     await user.type(input, 'eng')
     const filtered = within(listbox).getAllByRole('option')
@@ -61,8 +60,6 @@ describe('GroupChipInput', () => {
     expect(input).toHaveValue('')
     expect(screen.queryByRole('listbox')).toBeNull()
   })
-
-  // FR-MEMBER-012
   it('navigates options with ArrowDown/ArrowUp and selects with Enter', async () => {
     const user = userEvent.setup()
     const { onchange } = setup({ selected: ['member'] })
@@ -87,8 +84,6 @@ describe('GroupChipInput', () => {
     expect(onchange).toHaveBeenCalledWith(['member', 'design'])
     expect(input).toHaveValue('')
   })
-
-  // FR-MEMBER-012
   it('removes chips only via the explicit remove button and never on Backspace', async () => {
     const user = userEvent.setup()
     const { onchange } = setup({ selected: ['admin', 'engineering'] })
@@ -98,12 +93,12 @@ describe('GroupChipInput', () => {
     await user.keyboard('{Backspace}{Backspace}')
     expect(onchange).not.toHaveBeenCalled()
 
-    await user.click(screen.getByRole('button', { name: 'Remove engineering group' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Remove engineering group' }),
+    )
     expect(onchange).toHaveBeenCalledWith(['admin'])
     expect(document.activeElement).toBe(input)
   })
-
-  // FR-MEMBER-012
   it('hides the remove button for locked groups and links hints via aria-describedby', () => {
     setup({
       selected: ['admin', 'engineering'],
@@ -115,13 +110,13 @@ describe('GroupChipInput', () => {
     expect(input).toHaveAccessibleDescription(
       'You cannot remove yourself from the admin group.',
     )
-    expect(screen.queryByRole('button', { name: 'Remove admin group' })).toBeNull()
+    expect(
+      screen.queryByRole('button', { name: 'Remove admin group' }),
+    ).toBeNull()
     expect(
       screen.getByRole('button', { name: 'Remove engineering group' }),
     ).toBeVisible()
   })
-
-  // FR-MEMBER-012
   it('consumes Escape only while the dropdown is open so Settings stays open', async () => {
     const user = userEvent.setup()
     setup({ selected: ['member'] })
@@ -131,7 +126,9 @@ describe('GroupChipInput', () => {
     window.addEventListener('keydown', bubbleSpy)
     try {
       await user.click(input)
-      expect(screen.getByRole('listbox', { name: 'Groups options' })).toBeVisible()
+      expect(
+        screen.getByRole('listbox', { name: 'Groups options' }),
+      ).toBeVisible()
 
       await fireEvent.keyDown(window, { key: 'Escape' })
       expect(screen.queryByRole('listbox')).toBeNull()

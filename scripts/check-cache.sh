@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-# Content-addressed check cache and affected-path check runner (DR-0080).
-#
-# Maps changed files to only the checks they can affect, and caches passing
-# check results by a SHA-256 of each check's exact input files, relevant tool
-# versions, and environment knobs. Only passing runs are cached, and working
-# tree contents (including untracked non-ignored files) are hashed directly so
-# stale or dirty states never produce false cache hits.
-#
-# Usage:
-#   scripts/check-cache.sh affected [--base REF]
-#   scripts/check-cache.sh run [--base REF] [--checks c1,c2,...] [--all]
-#                              [--no-cache] [--serial] [--dry-run]
-#   scripts/check-cache.sh status [--base REF] [--all]
-#   scripts/check-cache.sh key <check>
-#   scripts/check-cache.sh clear
-
 set -euo pipefail
 
 CACHE_SCHEMA="v3"
@@ -23,7 +7,8 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 
 ALL_CHECKS=(
-  spec-check
+  fixtures-check
+  no-comments
   wire-check
   fmt-check
   machete
@@ -41,7 +26,15 @@ ALL_CHECKS=(
 )
 
 usage() {
-  sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  cat <<'EOF'
+Usage:
+  scripts/check-cache.sh affected [--base REF]
+  scripts/check-cache.sh run [--base REF] [--checks c1,c2,...] [--all]
+                             [--no-cache] [--serial] [--dry-run]
+  scripts/check-cache.sh status [--base REF] [--all]
+  scripts/check-cache.sh key <check>
+  scripts/check-cache.sh clear
+EOF
 }
 
 is_known_check() {
@@ -59,16 +52,12 @@ cache_dir() {
   fi
   bash "$root/scripts/worktree-target.sh" --check-cache-dir 2>/dev/null || true
 }
-
-# List existing tracked + untracked non-ignored files matching git pathspecs.
 list_files() {
   local f
   while IFS= read -r f; do
     [[ -n $f && -f $f ]] && printf '%s\n' "$f"
   done < <(git ls-files --cached --others --exclude-standard -- "$@" 2>/dev/null | LC_ALL=C sort -u)
 }
-
-# Hash file contents for the given git pathspecs (relative path + SHA-256).
 hash_pathspecs() {
   local files
   files=$(list_files "$@")
@@ -76,10 +65,6 @@ hash_pathspecs() {
     printf '%s\n' "$files" | xargs -d '\n' -r sha256sum
   fi
 }
-
-# WASM-bound workspace crates (DR-0081).
-# Kept in lockstep with Makefile, scripts/session-build.sh,
-# .gitea/workflows/ci.yml, and Dockerfile (enforced by script-test).
 WASM_CRATES=(
   authz
   planrs-api
@@ -90,8 +75,6 @@ WASM_CRATES=(
   planrs-richtext
   planrs-wasm
 )
-
-# WASM-bound Rust pathspecs (mirrors scripts/session-build.sh).
 WASM_RUST_SPECS=(
   Cargo.toml
   Cargo.lock
@@ -105,14 +88,12 @@ for _crate in "${WASM_CRATES[@]}"; do
   )
 done
 unset _crate
-
-# Compute a deterministic SHA-256 cache key for a single check.
 check_key() {
   local check=$1
   {
     printf 'schema=%s\ncheck=%s\n' "$CACHE_SCHEMA" "$check"
     case "$check" in
-      spec-check)
+      fixtures-check)
         printf 'jq=%s\n' "$(jq --version 2>/dev/null || echo none)"
         local append_only="${FIXTURES_APPEND_ONLY:-1}"
         local fixtures_base="${FIXTURES_BASE:-main}"
@@ -120,17 +101,18 @@ check_key() {
         if [[ $append_only != 0 ]]; then
           printf 'fixtures_base_tree=%s\n' "$(git rev-parse --verify --quiet "${fixtures_base}:fixtures" 2>/dev/null || echo none)"
         fi
-        # Include the full file path list (not contents) so deleting any file
-        # referenced by a Markdown link invalidates spec-check.
-        printf -- '---paths---\n'
-        git ls-files --cached --others --exclude-standard | LC_ALL=C sort
         printf -- '---files---\n'
         hash_pathspecs \
-          '*.md' ':(glob)**/*.md' \
           fixtures \
-          scripts/check-specs.sh \
           scripts/check-fixtures.sh \
           scripts/check-fixtures.test.sh
+        ;;
+      no-comments)
+        printf 'python3=%s\n' "$(python3 --version 2>/dev/null || echo none)"
+        if [[ -f $root/scripts/check-no-comments.py ]]; then
+          python3 "$root/scripts/check-no-comments.py" --root "$root" --list-files |
+            xargs -d '\n' -r sha256sum
+        fi
         ;;
       wire-check)
         printf 'bun=%s\n' "$(bun --version 2>/dev/null || echo none)"
@@ -162,7 +144,7 @@ check_key() {
           src crates tests migrations wit fixtures \
           plugins/index plugins/published plugins/fixture/dist \
           themes \
-          README.md web/src/lib/api/wire.vectors.json
+          web/src/lib/api/wire.vectors.json
         ;;
       clippy-wasm)
         printf 'rustc=%s\n' "$(rustc --version --verbose 2>/dev/null || echo none)"
@@ -174,7 +156,6 @@ check_key() {
         printf 'rustc=%s\n' "$(rustc --version --verbose 2>/dev/null || echo none)"
         printf 'RUSTFLAGS=%s\n' "${RUSTFLAGS:-}"
         printf 'PLANRS_FUZZ_ITERATIONS=%s\n' "${PLANRS_FUZZ_ITERATIONS:-}"
-        # Keep PostgreSQL-enabled test passes distinct from non-PG runs.
         printf 'has_planrs_pg=%s\n' "$([[ -n ${PLANRS_TEST_DATABASE_URL:-} ]] && echo 1 || echo 0)"
         printf 'has_authz_pg=%s\n' "$([[ -n ${AUTHZ_POSTGRES_URL:-} ]] && echo 1 || echo 0)"
         hash_pathspecs \
@@ -182,7 +163,7 @@ check_key() {
           src crates tests migrations wit fixtures \
           plugins/index plugins/published plugins/fixture/dist \
           themes \
-          README.md web/src/lib/api/wire.vectors.json
+          web/src/lib/api/wire.vectors.json
         ;;
       install-test)
         printf 'INSTALL_SHELL=%s\n' "${INSTALL_SHELL:-}"
@@ -204,11 +185,12 @@ check_key() {
           scripts/session-build.sh \
           scripts/web-install.sh \
           scripts/check-cache.sh \
-          scripts/check-specs.sh \
+          scripts/check-no-comments.py \
           scripts/merge-queue.sh \
           scripts/agent-guard-main.sh \
           scripts/worktree-target.test.sh \
           scripts/check-cache.test.sh \
+          scripts/check-no-comments.test.sh \
           scripts/merge-queue.test.sh \
           scripts/agent-guard-main.test.sh \
           scripts/agent-env.sh \
@@ -292,8 +274,6 @@ check_key() {
     esac
   } | sha256sum | awk '{print $1}'
 }
-
-# Collect files changed since $base plus any uncommitted working-tree changes.
 changed_files() {
   local base=$1
   {
@@ -305,9 +285,6 @@ changed_files() {
     git ls-files --others --exclude-standard 2>/dev/null || true
   } | LC_ALL=C sort -u | sed '/^$/d'
 }
-
-# True when any file was deleted or renamed relative to $base (committed,
-# staged, or unstaged), which can break relative Markdown links (T-M2).
 has_deleted_or_renamed_files() {
   local base=$1 found=''
   if git rev-parse --verify --quiet "$base^{commit}" >/dev/null 2>&1; then
@@ -320,8 +297,6 @@ has_deleted_or_renamed_files() {
   [[ -n $found ]] && return 0
   return 1
 }
-
-# Print checks affected by changes relative to $base, in canonical order.
 affected_checks() {
   local base=$1
   local -A need=()
@@ -339,23 +314,38 @@ affected_checks() {
     done
   }
 
-  if has_deleted_or_renamed_files "$base"; then
-    any=1
-    add_checks spec-check
-  fi
+  is_comment_checked_file() {
+    local f=$1
+    case "$f" in
+      fixtures/* | web/patches/* | web/src/wasm/* | plugins/index/* | plugins/published/* | \
+      plugins/fixture/dist/* | plugins/fixture-background/dist/* | themes/index/* | themes/published/*)
+        return 1
+        ;;
+      *.rs | *.ts | *.tsx | *.js | *.jsx | *.mjs | *.cjs | *.mts | *.cts | \
+      *.svelte | *.html | *.htm | *.css | *.scss | *.less | *.sh | *.bash | \
+      *.sql | *.py | *.wit | *.toml | *.yml | *.yaml | *.jsonc | *.protocol | \
+      */tsconfig*.json | tsconfig*.json | Dockerfile | *.Dockerfile | Makefile | *.mk | scripts/cargo)
+        return 0
+        ;;
+    esac
+    return 1
+  }
 
   while IFS= read -r file; do
     [[ -n $file ]] || continue
     any=1
+    if is_comment_checked_file "$file"; then
+      add_checks no-comments
+    fi
     case "$file" in
-      README.md | plugins/index/README.md | plugins/published/README.md)
-        add_checks spec-check clippy test
+      scripts/check-no-comments.py | scripts/check-no-comments.test.sh)
+        add_checks no-comments script-test
         ;;
-      *.md | docs/* | scripts/check-specs.sh | scripts/check-fixtures.sh | scripts/check-fixtures.test.sh)
-        add_checks spec-check
+      scripts/check-fixtures.sh | scripts/check-fixtures.test.sh)
+        add_checks fixtures-check
         ;;
       fixtures/*)
-        add_checks spec-check clippy test web-test
+        add_checks fixtures-check clippy test web-test
         ;;
       src/controller/websocket.protocol | scripts/wire-codegen.mjs)
         add_checks wire-check fmt-check clippy test web-check web-lint web-test web-build
@@ -409,7 +399,6 @@ affected_checks() {
         add_checks fmt-check clippy clippy-wasm machete test web-check web-test web-build
         ;;
       crates/*)
-        # Conservative fallback for any newly added crate until classified.
         add_checks fmt-check clippy clippy-wasm machete script-test test web-check web-test web-build
         ;;
       scripts/install.sh | scripts/install.test.sh | compose.yaml)
@@ -432,13 +421,11 @@ affected_checks() {
         add_checks script-test
         ;;
       Dockerfile | .gitea/*)
-        add_checks spec-check script-test
+        add_checks script-test
         ;;
-      .dockerignore | .gitignore | .gitattributes | plugins/*)
-        add_checks spec-check
+      *.md | docs/* | .dockerignore | .gitignore | .gitattributes | plugins/*)
         ;;
       *)
-        # Conservative fallback for Makefile or any unrecognized root file.
         add_checks "${ALL_CHECKS[@]}"
         ;;
     esac
@@ -450,9 +437,6 @@ affected_checks() {
     [[ -n ${need[$c]:-} ]] && printf '%s\n' "$c"
   done
 }
-
-# Global state for parallel lane cleanup (kept at script scope so EXIT trap
-# never trips `set -u` after a function returns).
 lane_tmp_dir=''
 web_deps_ready=0
 wasm_ready=0
@@ -478,7 +462,6 @@ execute_check() {
     "$PLANRS_CHECK_RUNNER" "$check"
     return $?
   fi
-  # Ensure web-check/web-build/web-test have web deps & WASM bindings when running.
   case "$check" in
     web-check | web-test | web-build)
       if ((web_deps_ready == 0)); then
@@ -676,10 +659,6 @@ cmd_run() {
     printf 'check-cache: ok (%d check(s): %d cached, %d run)\n' "${#checks[@]}" "$hits" "$ran"
     return 0
   fi
-
-  # Sync web node_modules once up front (~170ms when warm) so web and wire-check
-  # never race bun install; WASM builds run inside the web lane in its own
-  # wasm-target subdir so rust and misc lanes start immediately.
   if [[ -z ${PLANRS_CHECK_RUNNER:-} ]] && ((needs_web_deps)); then
     bash "$root/scripts/web-install.sh"
     web_deps_ready=1
@@ -687,8 +666,6 @@ cmd_run() {
 
   lane_tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/planrs-check-lanes.XXXXXX")
   trap cleanup_lane_tmp EXIT
-
-  # Stream live RUN/PASS/FAIL lines on fd 3 while buffering per-check output.
   exec 3>&1
 
   local -a lane_names=() lane_pids=() lane_logs=()

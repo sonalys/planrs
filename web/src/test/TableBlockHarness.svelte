@@ -3,31 +3,31 @@
     createTable,
     tableFeatures,
     type ColumnDef,
-  } from '@tanstack/svelte-table'
-  import TableBlock from '@/lib/components/table/TableBlock.svelte'
-  import type { ColumnId, TableRowKey } from '@/lib/models/ids'
-  import type { TableRowConfig, TableSectionConfig } from '@/lib/models/types'
+  } from "@tanstack/svelte-table";
+  import TableBlock from "@/lib/components/table/TableBlock.svelte";
+  import type { ColumnId, TableRowKey } from "@/lib/models/ids";
+  import type { TableRowConfig, TableSectionConfig } from "@/lib/models/types";
 
   interface Props {
-    config: TableSectionConfig
-    pageCanWrite: boolean
-    dragEnabled: boolean
-    columnDrag: ColumnId | null
-    columnDrop: { columnId: string; after: boolean } | null
-    rowDrag: TableRowKey | null
-    rowDrop: { rowRef: TableRowKey; after: boolean } | null
-    onColumnDragStart: (event: DragEvent, columnId: string) => void
-    onColumnDragEnd: () => void
-    onColumnDragOver: (event: DragEvent, columnId: string) => void
-    onColumnDrop: (event: DragEvent, columnId: string) => void
-    onRowDragStart: (event: DragEvent, rowRef: TableRowKey) => void
-    onRowDragEnd: () => void
-    onRowDragOver: (event: DragEvent, rowRef: TableRowKey) => void
-    onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void
-    onAddRow?: () => void
-    tableId?: string
-    /** Add the row tools column, as the page does. */
-    withTools?: boolean
+    config: TableSectionConfig;
+    pageCanWrite: boolean;
+    dragEnabled: boolean;
+    columnDrag: ColumnId | null;
+    columnDrop: { columnId: string; after: boolean } | null;
+    rowDrag: TableRowKey | null;
+    rowDrop: { rowRef: TableRowKey; after: boolean } | null;
+    onColumnDragStart: (event: DragEvent, columnId: string) => void;
+    onColumnDragEnd: () => void;
+    onColumnDragOver: (event: DragEvent, columnId: string) => void;
+    onColumnDrop: (event: DragEvent, columnId: string) => void;
+    onRowDragStart: (event: DragEvent, rowRef: TableRowKey) => void;
+    onRowDragEnd: () => void;
+    onRowDragOver: (event: DragEvent, rowRef: TableRowKey) => void;
+    onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void;
+    onAddRow?: () => void;
+    tableId?: string;
+
+    withTools?: boolean;
   }
 
   let {
@@ -49,9 +49,9 @@
     onAddRow,
     tableId,
     withTools = false,
-  }: Props = $props()
+  }: Props = $props();
 
-  const features = tableFeatures({})
+  const features = tableFeatures({});
   const columns = $derived<Array<ColumnDef<typeof features, TableRowConfig>>>([
     ...config.columns.map(
       (column): ColumnDef<typeof features, TableRowConfig> => ({
@@ -60,19 +60,17 @@
         cell: (context) => `Cell ${context.row.index + 1}`,
       }),
     ),
-    ...(withTools
-      ? [{ id: '__tools', header: () => '', cell: () => '' }]
-      : []),
-  ])
+    ...(withTools ? [{ id: "__tools", header: () => "", cell: () => "" }] : []),
+  ]);
   const table = createTable({
     features,
     get columns() {
-      return columns
+      return columns;
     },
     get data() {
-      return config.rows
+      return config.rows;
     },
-  })
+  });
 </script>
 
 <TableBlock

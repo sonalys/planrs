@@ -4,11 +4,6 @@ import LocalTableViewHarness from '@/test/LocalTableViewHarness.svelte'
 import { newColumnId, newRowId } from '@/lib/models/ids'
 import type { TableSectionConfig } from '@/lib/models/types'
 
-/*
- * Requirements: every table section renders its own config, so a page can
- * hold several independent tables at once.
- */
-
 function config(name = 'Status'): TableSectionConfig {
   return {
     columns: [{ id: newColumnId(), name, type: 'string' }],
@@ -41,8 +36,6 @@ describe('LocalTableView', () => {
     rendered.rerender({ config: config(), pageCanWrite: true })
     expect(screen.getByText('tools')).toBeInTheDocument()
   })
-
-  // FR-TABLE-012
   it('keeps a row element when the rows are reordered', async () => {
     const table = config()
     const rendered = render(LocalTableViewHarness, { config: table })

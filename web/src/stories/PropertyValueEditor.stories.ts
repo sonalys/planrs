@@ -23,9 +23,6 @@ export const SelectableDate: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     const input = canvas.getByRole('textbox', { name: 'Property value' })
-
-    // Dates use a text field so selecting and copying never opens the native
-    // date picker. The ISO placeholder still documents the accepted format.
     await expect(input).toHaveAttribute('type', 'text')
     await expect(input).toHaveAttribute('placeholder', 'YYYY-MM-DD')
 

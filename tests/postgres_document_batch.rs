@@ -1,9 +1,3 @@
-//! The PostgreSQL document batch writer against a real database
-//! (`FR-SYNC-014`–`016`).
-//!
-//! Skipped unless `PLANRS_TEST_DATABASE_URL` points at a PostgreSQL database
-//! the suite may fill. Each test migrates a schema of its own and drops it at
-//! the end, so the suite can be re-run and its tests can run side by side.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -38,12 +32,8 @@ const FOLDER: &str = "projects";
 
 struct Database {
     repository: PostgresRepository,
-    /// Reads the tables directly, for what the repository does not expose.
     pool: PgPool,
 }
-
-/// Runs `test` against a freshly migrated schema and drops the schema
-/// afterwards, also when the test panics.
 async fn with_database<Test, Running>(test: Test)
 where
     Test: FnOnce(Database) -> Running,
@@ -72,9 +62,6 @@ where
         .execute(&admin)
         .await
         .expect("create the test schema");
-
-    // Every connection of the repository must resolve the tables in the test
-    // schema, and the repository only takes a URL.
     let separator = if url.contains('?') { '&' } else { '?' };
     let scoped = format!("{url}{separator}options=-c%20search_path%3D{schema}");
     let repository = PostgresRepository::connect_with(
@@ -102,8 +89,6 @@ where
         std::panic::resume_unwind(error.into_panic());
     }
 }
-
-/// The update a client sends for a new document with these properties.
 fn first_update(properties: &[(&str, Value)]) -> Vec<u8> {
     let mut document = CrdtDocument::new();
     document
@@ -114,8 +99,6 @@ fn first_update(properties: &[(&str, Value)]) -> Vec<u8> {
     }
     document.encode_state()
 }
-
-/// The update a client sends after setting one property on a copy of `state`.
 #[expect(
     clippy::needless_pass_by_value,
     reason = "call sites pass `json!` literals"
@@ -148,7 +131,6 @@ fn entry(
 }
 
 impl Database {
-    /// A stored document with one update by `author`, owned by `author`.
     async fn seed(&self, author: UserId, properties: Value, title: &str) -> DocumentId {
         let id = DocumentId::new();
         self.repository
@@ -171,8 +153,6 @@ impl Database {
             .unwrap();
         id
     }
-
-    /// The stored snapshot bytes of a document.
     async fn snapshot(&self, id: DocumentId) -> Vec<u8> {
         sqlx::query_scalar("SELECT snapshot FROM documents WHERE id = $1")
             .bind(id.as_uuid())
@@ -180,10 +160,6 @@ impl Database {
             .await
             .unwrap()
     }
-
-    /// The current state of a document: its snapshot with the updates that
-    /// are only in the log applied, as a clone copies it. Reads the tables
-    /// directly, not the repository's cache.
     async fn state(&self, id: DocumentId) -> Vec<u8> {
         let row = sqlx::query(
             "SELECT snapshot, snapshot_event_id, state_current FROM documents WHERE id = $1",
@@ -209,9 +185,6 @@ impl Database {
             .unwrap()
             .encode_state()
     }
-
-    /// Stores the document's current state as its snapshot: loading caches
-    /// it, and a flush writes back what the stored snapshot lacks.
     async fn materialize(&self, id: DocumentId) {
         self.repository.load_document(id).await.unwrap().unwrap();
         let flushed = self.repository.flush_documents().await;
@@ -228,8 +201,6 @@ impl Database {
             .get_properties()
             .unwrap()
     }
-
-    /// Update events of a document, oldest first.
     async fn events(&self, id: DocumentId) -> Vec<DocumentUpdate> {
         let mut events = self
             .repository
@@ -253,8 +224,6 @@ impl Database {
         relations.sort();
         relations
     }
-
-    /// `(snapshot_event_id, state_current, author_id)` of a document row.
     async fn document_row(&self, id: DocumentId) -> (i64, bool, Option<Uuid>) {
         let row = sqlx::query(
             "SELECT snapshot_event_id, state_current, author_id FROM documents WHERE id = $1",
@@ -269,9 +238,6 @@ impl Database {
             row.get("author_id"),
         )
     }
-
-    /// Activity summaries of a document as
-    /// `(actor, last_event_id, last_activity_at, activity_count)`.
     async fn activity_rows(&self, id: DocumentId) -> Vec<(Uuid, i64, DateTime<Utc>, i64)> {
         sqlx::query(
             "SELECT actor_id, last_event_id, last_activity_at, activity_count \
@@ -292,9 +258,6 @@ impl Database {
         })
         .collect()
     }
-
-    /// Rows in `documents`, `document_updates`, `user_document_activity`, and
-    /// `access_relations`.
     async fn row_counts(&self) -> [i64; 4] {
         let row = sqlx::query(
             "SELECT (SELECT count(*) FROM documents), \
@@ -324,20 +287,11 @@ impl Database {
         assert_eq!(returned.deleted_by, None);
     }
 }
-
-/// A device's copy of `state`, declared the page `page`.
 fn device_of(state: &[u8], page: DocumentId) -> CrdtDocument {
     let mut device = CrdtDocument::restore(state, &[]).unwrap();
     device.declare_page(&page.to_string()).unwrap();
     device
 }
-
-// FR-PROP-094, FR-PROP-092 (DR-0068 6a-3b): with pages read by id, a batch
-// declares a page it creates or copies from the properties it is created
-// with, so its listing is the projection its update writes: of two
-// properties carrying one name the oldest is listed, a copy keeps its
-// source's property ids, a rename moves the listing key and a removal drops
-// it.
 #[tokio::test]
 async fn a_batch_lists_a_page_read_by_id_as_its_projection() {
     with_database(|database| async move {
@@ -407,8 +361,6 @@ async fn a_batch_lists_a_page_read_by_id_as_its_projection() {
         };
         let loaded = repository.load_document(copy).await.unwrap().unwrap();
         assert_eq!(ids(loaded.document()), ids(&device_of(&state, page)));
-
-        // A copy of the stored page whose update removes a property.
         let removed = DocumentId::new();
         let mut removing = device_of(&state, removed);
         let before = removing.state_vector();
@@ -431,8 +383,6 @@ async fn a_batch_lists_a_page_read_by_id_as_its_projection() {
     })
     .await;
 }
-
-// FR-SYNC-014, FR-SYNC-016
 #[tokio::test]
 async fn batch_stores_documents_events_activity_and_relations() {
     with_database(|database| async move {
@@ -442,9 +392,6 @@ async fn batch_stores_documents_events_activity_and_relations() {
         let caller_subject = SubjectId::user(caller);
         let library = DocumentId::new();
         let item = json!({ "content_type": "checklist-item", "parent": library.to_string() });
-
-        // A source whose snapshot is current, one whose latest update is
-        // still only in the update log, and one nobody has written to.
         let materialized = database.seed(author, item.clone(), "Milk").await;
         database.materialize(materialized).await;
         assert!(database.document_row(materialized).await.1);
@@ -500,7 +447,6 @@ async fn batch_stores_documents_events_activity_and_relations() {
                 &mirrored,
             ),
             entry(ids[3], Some(untouched), under_page.clone(), None, &[]),
-            // A copy of the page this batch creates, edited by its author.
             entry(
                 ids[4],
                 Some(page),
@@ -524,8 +470,6 @@ async fn batch_stores_documents_events_activity_and_relations() {
         );
         for document in &documents {
             database.assert_stored_as_returned(document).await;
-            // Every document of a batch is created at the same moment; an
-            // update is a later edit.
             assert_eq!(document.created_at, documents[0].created_at);
         }
         let created_at = documents[0].created_at;
@@ -566,8 +510,6 @@ async fn batch_stores_documents_events_activity_and_relations() {
             documents[4].properties,
             json!({ "content_type": "page", "folder": FOLDER, "title": "Plan (copy)" })
         );
-
-        // Stored states: the source's content, with the entry's update on top.
         assert_eq!(database.snapshot(ids[1]).await, materialized_state);
         assert_eq!(
             Value::Object(database.stored_properties(ids[0]).await),
@@ -582,9 +524,6 @@ async fn batch_stores_documents_events_activity_and_relations() {
             Value::Object(database.stored_properties(ids[4]).await),
             json!({ "title": "Plan (copy)" })
         );
-
-        // Events: a clone starts with its source's state as the source
-        // author's work; the entry's update follows as the caller's.
         let expected_authors: [&[UserId]; 5] = [
             &[caller],
             &[author],
@@ -632,8 +571,6 @@ async fn batch_stores_documents_events_activity_and_relations() {
                 .unwrap();
             assert_eq!(activity.author_id, authors.first().copied());
             assert_eq!(activity.last_editor_id, authors.last().copied());
-
-            // One summary per member and document, however many events.
             let mut expected_activity: Vec<(Uuid, i64, DateTime<Utc>, i64)> = Vec::new();
             for event in &events {
                 match expected_activity
@@ -660,9 +597,6 @@ async fn batch_stores_documents_events_activity_and_relations() {
             );
         }
         assert_eq!(database.events(ids[1]).await[0].update, materialized_state);
-        // Encoding a state again may order its map entries differently, so
-        // the copy of a source that had to be rebuilt from its log is
-        // compared by content.
         assert_eq!(
             Value::Object(
                 CrdtDocument::restore(&database.events(ids[2]).await[0].update, &[])
@@ -677,9 +611,6 @@ async fn batch_stores_documents_events_activity_and_relations() {
             database.snapshot(ids[0]).await
         );
         assert_eq!(database.activity_rows(ids[4]).await[0].3, 2);
-
-        // The member profile lists the workspace pages of the batch, newest
-        // activity first.
         let profile = database
             .repository
             .list_user_activity(caller, None, 10)
@@ -732,15 +663,11 @@ async fn batch_stores_documents_events_activity_and_relations() {
             database.relations(ids[4]).await,
             vec![user(caller, "owner")]
         );
-
-        // The sources are untouched.
         assert_eq!(database.events(tailed).await.len(), 1);
         assert_eq!(database.snapshot(materialized).await, materialized_state);
     })
     .await;
 }
-
-// FR-SYNC-015
 #[tokio::test]
 async fn batch_that_fails_at_storage_time_stores_nothing() {
     with_database(|database| async move {
@@ -759,8 +686,6 @@ async fn batch_that_fails_at_storage_time_stores_nothing() {
         let missing = DocumentId::new();
         let child = json!({ "content_type": "checklist-item", "parent": list.to_string() });
         let owner = [(caller_subject.clone(), "owner")];
-        // Everything before the last entry is valid and has rows for all four
-        // tables, so the last entry decides.
         let batch = |last_entry: DocumentBatchEntry| {
             vec![
                 entry(
@@ -831,9 +756,6 @@ async fn batch_that_fails_at_storage_time_stores_nothing() {
             "{invalid_update:?}"
         );
         assert_eq!(database.row_counts().await, before);
-
-        // A document has one owner; the second one is refused by the
-        // database after every document and event of the batch was written.
         let two_owners = database
             .repository
             .apply_document_batch(
@@ -855,9 +777,6 @@ async fn batch_that_fails_at_storage_time_stores_nothing() {
             "{two_owners:?}"
         );
         assert_eq!(database.row_counts().await, before);
-
-        // The workspace has one index; a second one is refused like a taken
-        // id.
         let first_index = DocumentId::new();
         let mut second_index = batch(entry(
             first_index,
@@ -911,9 +830,6 @@ async fn batch_that_fails_at_storage_time_stores_nothing() {
             database.relations(taken).await,
             vec![(author.to_string(), "owner".to_string())]
         );
-
-        // The same batch with a valid last entry is stored, on the
-        // connections the failed attempts used.
         let documents = database
             .repository
             .apply_document_batch(caller, &batch(entry(tail, None, child, None, &owner)))
@@ -928,15 +844,11 @@ async fn batch_that_fails_at_storage_time_stores_nothing() {
     })
     .await;
 }
-
-// FR-SYNC-014, FR-SYNC-016
 #[tokio::test]
 async fn batch_keeps_bytes_and_text_that_need_escaping() {
     with_database(|database| async move {
         let author = UserId::new();
         let caller = UserId::new();
-        // Characters a textual transfer format would have to escape, in a
-        // CRDT string (stored as raw bytes) and in the JSON properties.
         let awkward = "tab\there, newline\nhere, return\rhere, backslash \\ and \\N and \\x00, \
                        quotes \" ' and \u{1}, ünïcödé 日本語 🎉";
         let source = DocumentId::new();
@@ -954,7 +866,6 @@ async fn batch_keeps_bytes_and_text_that_need_escaping() {
             .await
             .unwrap()
             .unwrap();
-        // A current snapshot is copied byte for byte.
         database.materialize(source).await;
         let source_state = database.snapshot(source).await;
         for byte in [0x00, b'\\', b'\n', b'\t', b'\r', b'"'] {
@@ -981,8 +892,6 @@ async fn batch_keeps_bytes_and_text_that_need_escaping() {
                 caller,
                 &[
                     entry(created, None, properties.clone(), None, &[]),
-                    // Properties by name: a page reads its own by id
-                    // (DR-0068 (l)).
                     entry(
                         edited,
                         None,
@@ -1016,12 +925,8 @@ async fn batch_keeps_bytes_and_text_that_need_escaping() {
             })
         );
         assert_eq!(documents[2].properties["title"], json!(awkward));
-
-        // The state and the event of the copy are the source's bytes.
         assert_eq!(database.snapshot(copied).await, source_state);
         assert_eq!(database.events(copied).await[0].update, source_state);
-        // The stored event and the stored state of the edited document both
-        // hold the text as it was sent.
         let events = database.events(edited).await;
         assert_eq!(events.len(), 1);
         let expected = json!({ "title": awkward, "note": [awkward] });
@@ -1041,8 +946,6 @@ async fn batch_keeps_bytes_and_text_that_need_escaping() {
     })
     .await;
 }
-
-// FR-SYNC-014, FR-SYNC-016
 #[tokio::test]
 async fn batch_of_five_hundred_operations() {
     const OPERATIONS: usize = 500;
@@ -1061,9 +964,6 @@ async fn batch_of_five_hundred_operations() {
                 .await;
             sources.push((id, database.state(id).await));
         }
-
-        // A pasted list: the list itself, then one edited copy per entry,
-        // each with the source's grants.
         let list = DocumentId::new();
         let mut entries = vec![entry(
             list,
@@ -1130,10 +1030,6 @@ async fn batch_of_five_hundred_operations() {
     })
     .await;
 }
-
-// The repository names what the caller did wrong and nothing else: a unique
-// violation is a caller error only for the constraint the caller can act on,
-// and no caller error carries text from the database.
 #[tokio::test]
 async fn caller_errors_are_typed_and_other_violations_stay_storage_failures() {
     with_database(|database| async move {
@@ -1153,8 +1049,6 @@ async fn caller_errors_are_typed_and_other_violations_stay_storage_failures() {
             repository.update_user(&grace.summary()).await,
             Err(RepositoryError::UsernameTaken)
         ));
-        // The same user id again violates the primary key, which is not
-        // something a caller can fix by choosing another username.
         let mut duplicate = user("hopper");
         duplicate.id = ada.id;
         let error = repository.create_user(&duplicate).await.unwrap_err();
@@ -1177,7 +1071,6 @@ async fn caller_errors_are_typed_and_other_violations_stay_storage_failures() {
             repository.clone_document_with_id(source, id, &json!({})).await,
             Err(RepositoryError::DocumentIdTaken(taken)) if taken == id
         ));
-        // A second workspace index violates another unique index.
         let index = json!({ "content_type": "workspace-index" });
         repository.create_document(&index).await.unwrap();
         let error = repository.create_document(&index).await.unwrap_err();

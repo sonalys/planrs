@@ -1,50 +1,53 @@
 <script lang="ts">
-  import ShareOptions from './ShareOptions.svelte'
-  import SearchPicker from '@/lib/components/common/SearchPicker.svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
-  import SegmentedControl from '@/lib/components/forms/SegmentedControl.svelte'
-  import Select from '@/lib/components/forms/Select.svelte'
-  import { modalDialog } from '@/lib/components/common/modalDialog'
+  import ShareOptions from "./ShareOptions.svelte";
+  import SearchPicker from "@/lib/components/common/SearchPicker.svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
+  import SegmentedControl from "@/lib/components/forms/SegmentedControl.svelte";
+  import Select from "@/lib/components/forms/Select.svelte";
+  import { modalDialog } from "@/lib/components/common/modalDialog";
   import {
     INHERIT_SUBJECT,
     isGroupSubject,
     isInheritSubject,
     tryUserId,
-  } from '@/lib/models/ids'
-  import type { UserId } from '@/lib/models/ids'
-  import type { UserSummary } from '@/lib/models/types'
-  import type { InheritedAccess } from '@/lib/models/types'
-  import { memberDisplayName, memberSearchOption } from '@/lib/models/workspace/users'
+  } from "@/lib/models/ids";
+  import type { UserId } from "@/lib/models/ids";
+  import type { UserSummary } from "@/lib/models/types";
+  import type { InheritedAccess } from "@/lib/models/types";
+  import {
+    memberDisplayName,
+    memberSearchOption,
+  } from "@/lib/models/workspace/users";
 
   interface ShareTarget {
-    kind: 'document' | 'folder'
-    id: string
-    label: string
+    kind: "document" | "folder";
+    id: string;
+    label: string;
   }
 
   interface Props {
-    shareTarget: ShareTarget
-    users: UserSummary[]
-    relations: Record<string, string>
-    groups?: string[]
-    ownerId?: UserId | null
-    inherited?: InheritedAccess[]
-    currentUserId?: UserId | null
-    saving: boolean
-    dirty: boolean
-    loading: boolean
-    error: string
-    membersError: string
-    notice: string
-    onInheritChange?: (inherit: boolean) => void
-    onPublicChange: (relation: string) => void
-    onGroupChange: (group: string, relation: string) => void
-    onUserChange: (id: UserId, relation: string) => void
-    onOwnerChange: (id: UserId) => void
-    onOpenUser: (id: UserId) => void
-    onReloadUsers: () => void
-    onClose: () => void
-    onSave: () => void
+    shareTarget: ShareTarget;
+    users: UserSummary[];
+    relations: Record<string, string>;
+    groups?: string[];
+    ownerId?: UserId | null;
+    inherited?: InheritedAccess[];
+    currentUserId?: UserId | null;
+    saving: boolean;
+    dirty: boolean;
+    loading: boolean;
+    error: string;
+    membersError: string;
+    notice: string;
+    onInheritChange?: (inherit: boolean) => void;
+    onPublicChange: (relation: string) => void;
+    onGroupChange: (group: string, relation: string) => void;
+    onUserChange: (id: UserId, relation: string) => void;
+    onOwnerChange: (id: UserId) => void;
+    onOpenUser: (id: UserId) => void;
+    onReloadUsers: () => void;
+    onClose: () => void;
+    onSave: () => void;
   }
 
   let {
@@ -70,115 +73,104 @@
     onReloadUsers,
     onClose,
     onSave,
-  }: Props = $props()
+  }: Props = $props();
 
-  const safeUsers = $derived(Array.isArray(users) ? users : [])
+  const safeUsers = $derived(Array.isArray(users) ? users : []);
 
   const canToggleInheritance = $derived(
-    shareTarget.kind === 'document' || shareTarget.id.includes('/'),
-  )
-  const isolated = $derived(relations[INHERIT_SUBJECT] === 'none')
+    shareTarget.kind === "document" || shareTarget.id.includes("/"),
+  );
+  const isolated = $derived(relations[INHERIT_SUBJECT] === "none");
   const hasDirectPositiveGrant = $derived(
     Object.entries(relations).some(
       ([subject, relation]) =>
         !isInheritSubject(subject) &&
-        (relation === 'viewer' || relation === 'editor'),
+        (relation === "viewer" || relation === "editor"),
     ),
-  )
+  );
 
-  const owner = $derived(
-    safeUsers.find((user) => user.id === ownerId) ?? null,
-  )
-  // FR-PROFILE-060: members appear by their shown name.
+  const owner = $derived(safeUsers.find((user) => user.id === ownerId) ?? null);
   const ownerName = $derived(
     (owner ? memberDisplayName(owner) || owner.username : null) ??
-      (ownerId ? `Unknown user ${ownerId.slice(0, 8)}` : 'Unassigned'),
-  )
+      (ownerId ? `Unknown user ${ownerId.slice(0, 8)}` : "Unassigned"),
+  );
   const ownerOptions = $derived(
-    safeUsers
-      .filter((user) => user.id !== ownerId)
-      .map(memberSearchOption),
-  )
+    safeUsers.filter((user) => user.id !== ownerId).map(memberSearchOption),
+  );
 
   function groupName(group: string): string {
-    if (group === 'admin') return 'Admins'
-    if (group === 'member') return 'Members'
-    return group.charAt(0).toUpperCase() + group.slice(1)
+    if (group === "admin") return "Admins";
+    if (group === "member") return "Members";
+    return group.charAt(0).toUpperCase() + group.slice(1);
   }
 
   function subjectLabel(subject: string): string {
-    if (subject === '*') return 'Anyone with the link'
-    if (isGroupSubject(subject)) return groupName(subject.slice('group:'.length))
-    const user = safeUsers.find((entry) => entry.id === subject)
+    if (subject === "*") return "Anyone with the link";
+    if (isGroupSubject(subject))
+      return groupName(subject.slice("group:".length));
+    const user = safeUsers.find((entry) => entry.id === subject);
     return user
       ? memberDisplayName(user) || user.username
-      : `Unknown user ${subject.slice(0, 8)}`
+      : `Unknown user ${subject.slice(0, 8)}`;
   }
 
   function accessLabel(relation: string): string {
-    if (relation === 'editor') {
-      return shareTarget.kind === 'folder' ? 'Can create and edit' : 'Can edit'
+    if (relation === "editor") {
+      return shareTarget.kind === "folder" ? "Can create and edit" : "Can edit";
     }
-    return 'Can view'
+    return "Can view";
   }
-
-  // FR-SHARE-024, FR-SHARE-029: inherited public link access (`*`) is
-  // controlled directly inside General access while inheritance is active.
   const inheritedPublic = $derived(
     isolated
       ? null
-      : (inherited.find((entry) => entry.subject_id === '*') ?? null),
-  )
+      : (inherited.find((entry) => entry.subject_id === "*") ?? null),
+  );
 
   interface InheritedRow {
-    subject: string
-    label: string
-    ariaLabel: string
-    folder: string
-    statusDetail: string
-    value: string
-    options: Array<{ value: string; label: string }>
-    group: string | null
-    userId: UserId | null
+    subject: string;
+    label: string;
+    ariaLabel: string;
+    folder: string;
+    statusDetail: string;
+    value: string;
+    options: Array<{ value: string; label: string }>;
+    group: string | null;
+    userId: UserId | null;
   }
-
-  // FR-SHARE-021, FR-SHARE-024, FR-SHARE-026, FR-SHARE-029: keep inherited
-  // user/group rows editable in place (without unmounting or duplicating in
-  // direct lists) while inheritance is enabled.
   const inheritedRows = $derived(
     isolated
       ? []
       : inherited
           .filter(
             (entry) =>
-              entry.subject_id !== '*' &&
+              entry.subject_id !== "*" &&
               !isInheritSubject(entry.subject_id) &&
               !(
-                shareTarget.kind === 'document' &&
+                shareTarget.kind === "document" &&
                 ownerId !== null &&
                 entry.subject_id === ownerId
               ),
           )
           .map((entry): InheritedRow | null => {
             const group = isGroupSubject(entry.subject_id)
-              ? entry.subject_id.slice('group:'.length)
-              : null
-            const user = group === null ? tryUserId(entry.subject_id) : null
-            if (group === null && user === null) return null
-            const label = subjectLabel(entry.subject_id)
-            const folder = entry.folderLabel ?? 'Unknown folder'
-            const inheritedText = accessLabel(entry.relation)
-            const direct = relations[entry.subject_id] ?? ''
+              ? entry.subject_id.slice("group:".length)
+              : null;
+            const user = group === null ? tryUserId(entry.subject_id) : null;
+            if (group === null && user === null) return null;
+            const label = subjectLabel(entry.subject_id);
+            const folder = entry.folderLabel ?? "Unknown folder";
+            const inheritedText = accessLabel(entry.relation);
+            const direct = relations[entry.subject_id] ?? "";
             const value =
-              direct === 'viewer' || direct === 'editor' || direct === 'none'
+              direct === "viewer" || direct === "editor" || direct === "none"
                 ? direct
-                : ''
+                : "";
             const statusDetail =
-              value === 'none'
+              value === "none"
                 ? `From ${folder} · Revoked`
-                : value !== ''
+                : value !== ""
                   ? `From ${folder} · Overridden`
-                  : `From ${folder}`
+                  : `From ${folder}`;
             return {
               subject: entry.subject_id,
               label,
@@ -187,20 +179,20 @@
               statusDetail,
               value,
               options: [
-                { value: '', label: `Inherited (${inheritedText})` },
-                { value: 'viewer', label: 'Can view' },
+                { value: "", label: `Inherited (${inheritedText})` },
+                { value: "viewer", label: "Can view" },
                 {
-                  value: 'editor',
+                  value: "editor",
                   label:
-                    shareTarget.kind === 'folder'
-                      ? 'Can create and edit'
-                      : 'Can edit',
+                    shareTarget.kind === "folder"
+                      ? "Can create and edit"
+                      : "Can edit",
                 },
-                { value: 'none', label: 'No access' },
+                { value: "none", label: "No access" },
               ],
               group,
               userId: user,
-            }
+            };
           })
           .filter((row): row is InheritedRow => row !== null)
           .sort(
@@ -208,11 +200,11 @@
               left.folder.localeCompare(right.folder) ||
               left.label.localeCompare(right.label),
           ),
-  )
+  );
 
   const inheritedSubjects = $derived(
     new Set(inheritedRows.map((row) => row.subject)),
-  )
+  );
 </script>
 
 <dialog
@@ -224,9 +216,9 @@
     <div>
       <h2>Share “{shareTarget.label}”</h2>
       <p class="muted small">
-        {shareTarget.kind === 'folder'
-          ? 'Folder access is inherited by subfolders and pages. Editors can create new pages and edit existing ones.'
-          : 'Owners always keep write access. Disable folder inheritance to make this page private.'}
+        {shareTarget.kind === "folder"
+          ? "Folder access is inherited by subfolders and pages. Editors can create new pages and edit existing ones."
+          : "Owners always keep write access. Disable folder inheritance to make this page private."}
       </p>
     </div>
     <button
@@ -245,7 +237,7 @@
     {#if notice}
       <p class="muted small">{notice}</p>
     {/if}
-    {#if shareTarget.kind === 'document'}
+    {#if shareTarget.kind === "document"}
       <section class="access-section" aria-labelledby="access-owner-title">
         <h3 id="access-owner-title">Owner</h3>
         <div class="access-row">
@@ -271,33 +263,36 @@
       </section>
     {/if}
     {#if canToggleInheritance}
-      <section class="access-section" aria-labelledby="access-inheritance-title">
+      <section
+        class="access-section"
+        aria-labelledby="access-inheritance-title"
+      >
         <h3 id="access-inheritance-title">Folder inheritance</h3>
         <div class="access-row">
           <div class="user-identity">
             <strong>
-              {isolated ? 'Private' : 'Inheriting from parent folders'}
+              {isolated ? "Private" : "Inheriting from parent folders"}
             </strong>
             <span class="muted small">
               {isolated
-                ? shareTarget.kind === 'folder'
-                  ? 'Only people and groups listed below can open this folder.'
-                  : 'Only the owner and people or groups listed below can open this page.'
-                : 'Parent folder permissions apply unless overridden below.'}
+                ? shareTarget.kind === "folder"
+                  ? "Only people and groups listed below can open this folder."
+                  : "Only the owner and people or groups listed below can open this page."
+                : "Parent folder permissions apply unless overridden below."}
             </span>
           </div>
           <SegmentedControl
-            value={isolated ? 'private' : 'inherit'}
+            value={isolated ? "private" : "inherit"}
             options={[
-              { value: 'inherit', label: 'Inherit' },
-              { value: 'private', label: 'Private' },
+              { value: "inherit", label: "Inherit" },
+              { value: "private", label: "Private" },
             ]}
             ariaLabel="Folder inheritance"
             disabled={saving}
-            onchange={(mode) => onInheritChange(mode === 'inherit')}
+            onchange={(mode) => onInheritChange(mode === "inherit")}
           />
         </div>
-        {#if isolated && shareTarget.kind === 'folder' && !hasDirectPositiveGrant}
+        {#if isolated && shareTarget.kind === "folder" && !hasDirectPositiveGrant}
           <p class="muted small access-hint" role="status">
             Add at least one person or group below so someone retains access to
             this folder.
@@ -332,9 +327,9 @@
                 disabled={saving}
                 onchange={(value) => {
                   if (row.group !== null) {
-                    onGroupChange(row.group, value)
+                    onGroupChange(row.group, value);
                   } else if (row.userId !== null) {
-                    onUserChange(row.userId, value)
+                    onUserChange(row.userId, value);
                   }
                 }}
               />
@@ -348,7 +343,7 @@
       {relations}
       targetKind={shareTarget.kind}
       {groups}
-      ownerId={shareTarget.kind === 'document' ? ownerId : null}
+      ownerId={shareTarget.kind === "document" ? ownerId : null}
       inheritedDisabled={isolated}
       {inheritedPublic}
       {inheritedSubjects}
@@ -356,7 +351,7 @@
       {saving}
       {loading}
       error={membersError}
-      publicRelation={relations['*'] ?? ''}
+      publicRelation={relations["*"] ?? ""}
       {onPublicChange}
       {onGroupChange}
       {onUserChange}
@@ -379,8 +374,8 @@
   <div class="access-footer">
     <span class="muted small">
       {dirty
-        ? 'Unsaved changes are discarded when you close this dialog.'
-        : 'No unsaved changes.'}
+        ? "Unsaved changes are discarded when you close this dialog."
+        : "No unsaved changes."}
     </span>
     <button
       type="button"
@@ -388,7 +383,7 @@
       disabled={saving}
       onclick={onSave}
     >
-      {saving ? 'Saving…' : dirty ? 'Save changes' : 'Done'}
+      {saving ? "Saving…" : dirty ? "Save changes" : "Done"}
     </button>
   </div>
 </dialog>

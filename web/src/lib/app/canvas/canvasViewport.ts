@@ -11,24 +11,13 @@ import {
 import type { CanvasObjectId } from '@/lib/models/ids'
 import { CANVAS_STYLE_KEY, canvasState } from './canvas.svelte'
 
-/**
- * Canvas viewport, height, selection reveal, and device style preferences
- * (FR-CANVAS-003, FR-CANVAS-167, FR-CANVAS-173, FR-CANVAS-194, FR-COLLAB-085).
- */
-
 let selectKey = 0
 
-/** FR-CANVAS-167: remember a style chosen in the style panel on the device. */
 export function chooseCanvasStyle(style: CanvasStyle): void {
   canvasState.nextStyle = style
   cacheJson(CANVAS_STYLE_KEY, style)
 }
 
-/**
- * FR-CANVAS-003, FR-CANVAS-037, FR-COLLAB-085: remember the height a writer
- * gave the canvas in `map:fields` (`<sectionId>|height`), without recording a
- * page history step.
- */
 export async function setCanvasHeight(
   sectionId: string,
   height: number,
@@ -43,10 +32,6 @@ export async function setCanvasHeight(
   )
 }
 
-/**
- * FR-CANVAS-173, FR-CANVAS-218: ask the canvas to select `ids` once they are
- * drawn.
- */
 export function requestCanvasSelection(
   sectionId: string,
   ids: CanvasObjectId[],
@@ -56,17 +41,11 @@ export function requestCanvasSelection(
 }
 
 export interface RevealCanvasOptions {
-  /** Select the target objects on reveal (default true; false for nested embed deep links). */
   select?: boolean
-  /** Move keyboard focus to the canvas surface on reveal (default true). */
+
   focusSurface?: boolean
 }
 
-/**
- * FR-CANVAS-194, FR-CANVAS-241: the canvas centres its non-maximized viewport
- * on these objects once they are drawn, optionally selecting them and taking
- * keyboard focus.
- */
 export function revealCanvasObjects(
   sectionId: string,
   ids: CanvasObjectId[],
@@ -85,7 +64,6 @@ export function revealCanvasObjects(
   }
 }
 
-/** Drop what the app keeps open for a canvas that left the page. */
 export function forgetCanvasState(sectionId: string): void {
   if (canvasState.linkEditor?.sectionId === sectionId) {
     canvasState.linkEditor = null

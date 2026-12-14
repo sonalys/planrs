@@ -1,8 +1,3 @@
-/**
- * Available and type-compatible data pills plus contextual value-creation
- * options for port pickers (`FR-AUTO-236`, `DR-0077`).
- */
-
 import type { ExpressionValues } from './expressionValues'
 import { type DslType, handleType, type PluginCatalog } from './automations'
 import {
@@ -60,10 +55,6 @@ import {
 } from './flowGraphMutations'
 import type { DroppableStep } from './flowGraphWireDrop'
 
-// ---------------------------------------------------------------------------
-// Available Data Pills (Connect-a-Value popover & slot pickers)
-// ---------------------------------------------------------------------------
-
 function reachableDataDescendants(
   graph: FlowGraph,
   startId: string,
@@ -84,11 +75,6 @@ function reachableDataDescendants(
   return seen
 }
 
-/**
- * Computes all valid `DataPill`s available at `nodeId`, respecting graph
- * reachability (`FR-AUTO-236`), loop item scope, preceding Plugin Calls,
- * upstream Transforms (cycle-free), clock built-ins, and page values.
- */
 export function availableDataPills(
   graph: FlowGraph,
   nodeId: string,
@@ -98,9 +84,6 @@ export function availableDataPills(
   const node = graph.nodes[nodeId]
   if (!node) return []
   const pills: DataPill[] = []
-
-  // 1. Trigger outputs: ONLY on an exclusive single-trigger branch (`FR-AUTO-162`, `FR-AUTO-236`).
-  //    On an unconnected draft node when the entire canvas has strictly 1 Trigger, expose that trigger's scope.
   const reached = upstreamTriggerIds(graph, nodeId)
   let scope = triggerScopeOf(graph, nodeId, values)
   if (!scope && reached.length === 0 && graph.mode === 'rules') {
@@ -149,10 +132,6 @@ export function availableDataPills(
       })
     }
   }
-
-  // 1b. Typed trigger payload outputs (`FR-AUTO-278`, `FR-AUTO-279`, `FR-AUTO-308`):
-  //     Available downstream of a plugin trigger OR comments/poll block trigger
-  //     (including compatible merged trigger branches such as `#Poll.closed` + `#Poll.deadline`).
   const branchPayload = resolveBranchTriggerPayload(graph, nodeId, catalog)
   if (branchPayload && branchPayload.payload.type !== 'nothing') {
     pills.push({
@@ -166,8 +145,6 @@ export function availableDataPills(
       sourceNodeId: branchPayload.nodeId,
     })
   }
-
-  // 2. Loop item fields (For-Each body OR Filter Rows predicate)
   const emitItemFieldPills = (
     listBlock: string | null,
     itemName: string,
@@ -293,8 +270,6 @@ export function availableDataPills(
           })
         }
       }
-
-      // Pass-through `map_input` blocks inside this Map List scope (`FR-AUTO-262`)
       for (const mi of findMapInputNodes(graph, loop.id)) {
         if (mi.id === nodeId) continue
         const pass = loop.passInputs?.find((p) => p.id === mi.inputId)
@@ -353,8 +328,6 @@ export function availableDataPills(
       'filter row',
     )
   }
-
-  // 3. Upstream Transform and Map List outputs (exclude self, descendants, and out-of-scope inner nodes to prevent cycles)
   const descendants = reachableDataDescendants(graph, nodeId)
   const parentDescendants = node.parentLoopId
     ? reachableDataDescendants(graph, node.parentLoopId)
@@ -422,15 +395,14 @@ export function availableDataPills(
       id: `tx:${ml.id}`,
       label: baseLabel,
       group: 'upstream',
-      detail: ml.kind === 'filter_list' ? 'Filter List output' : 'Map List output',
+      detail:
+        ml.kind === 'filter_list' ? 'Filter List output' : 'Map List output',
       type: outType,
       typeLabel: flowTypeLabel(outType),
       ref: { kind: 'transform_output', nodeId: ml.id },
       sourceNodeId: ml.id,
     })
   }
-
-  // 4. Upstream Plugin Call outputs (earlier Call nodes in execution order with `as`)
   for (const call of precedingCallNodes(graph, nodeId)) {
     const alias = call.as.trim()
     if (!alias) continue
@@ -466,8 +438,6 @@ export function availableDataPills(
       }
     }
   }
-
-  // 5. Clock built-ins
   pills.push(
     {
       id: 'clock:today',
@@ -488,8 +458,6 @@ export function availableDataPills(
       ref: { kind: 'clock', which: 'now' },
     },
   )
-
-  // 6. Page values (and Stage 3 table column projections `#Table.#Col`)
   for (const entry of values.values) {
     if (entry.node !== 'value') continue
     const ty = dslTypeOfExpressionValue(entry, values)
@@ -528,7 +496,6 @@ export function availableDataPills(
   return pills
 }
 
-/** One type-compatible inline block creation option offered in `Connect a value` (`FR-AUTO-251`). */
 export interface ValuePortCreateOption {
   id: string
   title: string
@@ -663,10 +630,6 @@ function seedRecordFieldsForType(
   return fields
 }
 
-/**
- * Filters `availableDataPills` strictly to values whose type and scope fit
- * `(nodeId, portId)` (`FR-AUTO-233`, `FR-AUTO-251`).
- */
 export function compatibleDataPillsForPort(
   graph: FlowGraph,
   nodeId: string,
@@ -713,8 +676,6 @@ export function compatibleDataPillsForPort(
         ) !== null
       )
     }
-
-    // FR-AUTO-280: Parameterized plugin trigger inputs accept only pure own-page values (no clock, trigger, call results, change funcs, or other-page refs).
     if (targetNode.kind === 'trigger' && /^arg:\d+$/.test(portId)) {
       if (
         pill.group === 'time' ||
@@ -733,13 +694,9 @@ export function compatibleDataPillsForPort(
         return false
       }
     }
-
-    // Never suggest `today` / `now` on Set Value or Add to List unless the target expects a date/time
     if (isActionNode && pill.group === 'time' && expected?.type !== 'time') {
       return false
     }
-
-    // Plugin Call results cannot feed Conditions or Logic Gates before the Call runs
     if (
       pill.ref.kind === 'call_result' &&
       (targetNode.kind === 'condition' || targetNode.kind === 'logic_gate')
@@ -757,8 +714,6 @@ export function compatibleDataPillsForPort(
         (mathAbsLeft && pill.type.type === 'duration')
       if (!fits) return false
     }
-
-    // Confirm existing canvas nodes satisfy all live port-wiring checks (cycles, scope, etc.)
     const isDynamicAddPort =
       portId === 'field:__add__' ||
       portId === 'input:__add__' ||
@@ -818,12 +773,6 @@ export function compatibleDataPillsForPort(
   })
 }
 
-/**
- * Returns ONLY inline block creation options whose resulting output fits
- * `(nodeId, portId)` (`FR-AUTO-233`, `FR-AUTO-251`). Never falls back to a
- * `text` constant for non-text types such as `place` (`coordinates`), `dict`,
- * `record`, `list`, `reference`, `color`, or `duration`.
- */
 export function valueCreateOptionsForPort(
   graph: FlowGraph,
   nodeId: string,
@@ -1048,8 +997,7 @@ export function valueCreateOptionsForPort(
       options.push({
         id: 'create:filter_list',
         title: 'Filter List',
-        detail:
-          'Keep or discard items in a list with a Filter List sub-canvas',
+        detail: 'Keep or discard items in a list with a Filter List sub-canvas',
         typeLabel: listCompact,
         fullTypeLabel: flowTypeLabel(expected),
         valueTypeName: 'list',

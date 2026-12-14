@@ -1,11 +1,3 @@
-//! Workspace groups (`FR-WORKSPACE-006`, `FR-MEMBER-008`, `FR-MEMBER-010`,
-//! `FR-MEMBER-011`, `FR-GRAPHQL-034`, `FR-GRAPHQL-061`, DR-0094, DR-0111).
-//!
-//! Built-in `admin` is the sole administrator group (`group:admin` on
-//! `system:workspace#admin`). Built-in `member` and all custom groups carry no
-//! built-in administrative privileges; grants addressed to `group:<name>` are
-//! ordinary relations shared by every user belonging to that group.
-
 use super::access::{AccessPrincipal, can_manage_workspace};
 use super::error::{ApiOpError, INTERNAL_ERROR_MESSAGE};
 use super::router::AppState;
@@ -16,8 +8,6 @@ use crate::{
 };
 
 const GROUP_NAME_RULE: &str = "Use lowercase letters, numbers, hyphens, and underscores";
-
-/// Require an authenticated workspace administrator (`FR-ACCESS-005`).
 pub(super) async fn require_admin<'a>(
     state: &AppState,
     user: Option<&'a AuthenticatedUser>,
@@ -45,8 +35,6 @@ fn storage_failure(context: &'static str) -> impl FnOnce(RepositoryError) -> Api
         ApiOpError::Internal(INTERNAL_ERROR_MESSAGE.to_string())
     }
 }
-
-/// `FR-MEMBER-008`, `FR-GRAPHQL-061`
 pub(super) async fn create_group_op(
     state: &AppState,
     user: Option<&AuthenticatedUser>,
@@ -71,8 +59,6 @@ pub(super) async fn create_group_op(
     );
     Ok(GroupSummary::new(name))
 }
-
-/// `FR-MEMBER-010`, `FR-GRAPHQL-061`
 pub(super) async fn delete_group_op(
     state: &AppState,
     user: Option<&AuthenticatedUser>,
@@ -85,8 +71,6 @@ pub(super) async fn delete_group_op(
             "Built-in groups cannot be deleted".to_string(),
         ));
     }
-    // The store checks again in the same unit as the delete; this answers
-    // the same for stores that keep invitations apart.
     let invited = state
         .dependencies
         .invitation_repository

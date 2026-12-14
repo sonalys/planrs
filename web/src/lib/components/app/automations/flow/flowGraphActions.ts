@@ -129,12 +129,9 @@ export function mergeUniqueProblems(
     pushUnique(p)
   }
   for (const p of wasmProbs) {
-    // FR-AUTO-255: deduplicate missing-name error (tracked once via the Name field & diagnostics item).
     if (p.part === 'definition' && /^needs a name$/i.test(p.message.trim())) {
       continue
     }
-    // Suppress spurious `needs an action` on a trigger/rule whose action was only
-    // omitted from `targeted(...)` because its target isn't wired yet.
     if (
       (p.part === 'definition' || p.part === 'header') &&
       p.rule !== undefined &&
@@ -148,10 +145,6 @@ export function mergeUniqueProblems(
   return combined
 }
 
-/**
- * FR-AUTO-198 & FR-AUTO-242: live detection of cross-rule Set nodes targeting
- * the same page value, excluding identical shared helper-function writers.
- */
 export function detectCollisionNodeIds(
   graph: FlowGraph,
   ruleNodeMap: RuleNodeMap,
@@ -212,10 +205,6 @@ export function detectCollisionNodeIds(
   return collided
 }
 
-/**
- * Traces the list block of an enclosing For-Each or Map-List container
- * (including explicit data wires & Filter Rows).
- */
 export function forEachListBlock(
   graph: FlowGraph,
   loopNode: LoopContainerNode,
@@ -302,9 +291,6 @@ export interface FlowGraphActionsDeps {
   stopFollowing: () => void
 }
 
-/**
- * Graph mutation command handlers extracted from `AutomationFlowEditor.svelte`.
- */
 export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
   function handleToggleEnabled(enabled: boolean): void {
     const graph = deps.getGraph()
@@ -569,9 +555,6 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
     if (!deps.history.commit(next)) return
     deps.announce('Wire disconnected')
   }
-
-  // DR-0077: rebinding a ValueSourceNode updates its ref in-place — immutable ID,
-  // exact pos, and all existing outgoing wires remain intact.
   function handleRebindValueSource(nodeId: string, ref: ValueRef): void {
     if (!deps.canEdit()) return
     deps.history.commit(
@@ -640,8 +623,6 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
       values,
       catalog,
     )
-    // FR-AUTO-267: inherit upstream `When` anchor(s) from sibling conditions on
-    // the same root-canvas gate so strict causality stays intact.
     if (!gate.parentLoopId) {
       const siblingCondIds = graph.edges
         .filter((e) => isControlFlowEdge(graph, e) && e.toNodeId === gateNodeId)
@@ -756,7 +737,10 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
           deps.getGraph(),
           nodeId,
           (node) => {
-            if (node.kind !== 'value_source' || node.value?.kind !== 'template') {
+            if (
+              node.kind !== 'value_source' ||
+              node.value?.kind !== 'template'
+            ) {
               return node
             }
             return {

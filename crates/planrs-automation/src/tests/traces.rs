@@ -54,9 +54,6 @@ fn stored_map(props: &BTreeMap<&str, (&str, Value)>) -> BTreeMap<Location, Value
         .map(|(name, v)| (Location::property(None, (*name).to_owned()), v.clone()))
         .collect()
 }
-
-// FR-AUTO-289: RuleAction::Let executes pure transforms once, hides `_nX` from
-// Rhai listings, labels inputs/errors without leaking `_nX`, and rejects commands.
 #[test]
 fn let_binding_traces_cleanly_and_inlines_in_listing() {
     let props = BTreeMap::from([
@@ -96,8 +93,6 @@ fn let_binding_traces_cleanly_and_inlines_in_listing() {
     });
     let automation = parse_with(&raw, PAGE, &lookup_props(&props)).unwrap();
     analyze(&automation).unwrap();
-
-    // User-visible Rhai listing omits `let _n2` and inlines the transform cleanly.
     let labels = labels_of(&automation);
     let rhai = listing_with(&automation, &labels);
     assert!(
@@ -154,9 +149,6 @@ fn let_binding_traces_cleanly_and_inlines_in_listing() {
     assert_eq!(traced.steps[3].node_id.as_deref(), Some("n4"));
     assert_eq!(traced.steps[3].input, Some(json!({ "Uppercase": "HELLO" })));
 }
-
-// FR-AUTO-289: Formula mode supports RuleAction::Let and catches transitive
-// read-after-write conflicts through Let bindings.
 #[test]
 fn formula_mode_supports_let_and_checks_transitive_reads() {
     let props = BTreeMap::from([
@@ -211,8 +203,6 @@ fn formula_mode_supports_let_and_checks_transitive_reads() {
     .unwrap();
     assert_eq!(status_for_outcome(&traced.outcome), TraceStatus::Ran);
     assert_eq!(traced.steps[1].output, Some(json!(8)));
-
-    // Transitive cycle: Set B reads _n1 which reads A, while another Set writes A.
     let bad_formula = json!({
         "name": "Cyclic",
         "rules": [{
@@ -243,10 +233,6 @@ fn formula_mode_supports_let_and_checks_transitive_reads() {
         "{errs:?}"
     );
 }
-
-// FR-AUTO-289: Traced boolean ConditionExpr trees evaluate with strict
-// short-circuiting, emit Condition + LogicGate steps, rewrite doc ids, and
-// report unknown op variants as Newer (FR-AUTO-208).
 #[test]
 fn condition_expr_short_circuits_traces_and_rewrites() {
     let props = BTreeMap::from([
@@ -257,8 +243,6 @@ fn condition_expr_short_circuits_traces_and_rewrites() {
         ),
         (P_OUT, ("Out", json!({ "type": "string", "value": "" }))),
     ]);
-    // Second branch divides by zero (1 / Count) — strict short-circuit on AND
-    // must NOT evaluate it when Count > 0 is false!
     let raw = json!({
         "name": "Guarded gate",
         "rules": [{
@@ -317,7 +301,6 @@ fn condition_expr_short_circuits_traces_and_rewrites() {
     )
     .unwrap();
     assert_eq!(status_for_outcome(&traced.outcome), TraceStatus::Skipped);
-    // Only trigger, c1, and g1 ran; c2 was short-circuited and s1 was skipped.
     let node_ids: Vec<Option<&str>> = traced.steps.iter().map(|s| s.node_id.as_deref()).collect();
     assert_eq!(node_ids, vec![None, Some("c1"), Some("g1")]);
     assert_eq!(traced.steps[1].kind, TraceStepKind::Condition);
@@ -325,8 +308,6 @@ fn condition_expr_short_circuits_traces_and_rewrites() {
     assert_eq!(traced.steps[2].kind, TraceStepKind::LogicGate);
     assert_eq!(traced.steps[2].branch, Some(TraceBranch::False));
     assert_eq!(traced.steps[2].output, Some(json!(false)));
-
-    // rewrite_ids updates doc IDs inside nested ConditionExpr trees.
     let copy_id = "22222222-2222-4222-8222-222222222222";
     let rewritten = rewrite_ids(
         &raw,
@@ -335,8 +316,6 @@ fn condition_expr_short_circuits_traces_and_rewrites() {
     let rewritten_str = serde_json::to_string(&rewritten).unwrap();
     assert!(!rewritten_str.contains(PAGE), "{rewritten_str}");
     assert!(rewritten_str.contains(copy_id), "{rewritten_str}");
-
-    // Unknown op variant reports NotUnderstood::Newer (FR-AUTO-208).
     let newer = json!({
         "name": "Future gate",
         "rules": [{
@@ -356,9 +335,6 @@ fn condition_expr_short_circuits_traces_and_rewrites() {
     let err = unread(&newer).unwrap();
     assert_eq!(err.why, NotUnderstood::Newer);
 }
-
-// FR-AUTO-289: Multi-round NeedsCall discards partial traces on Needs and adds
-// measured server plugin latencies into monotonic Gantt offsets on terminal round.
 #[test]
 fn multi_round_plugin_calls_account_server_latency_in_waterfall() {
     let catalog = fixture();
@@ -406,8 +382,6 @@ fn multi_round_plugin_calls_account_server_latency_in_waterfall() {
     analyze_with(&automation, &catalog).unwrap();
     let stored = stored_map(&props);
     let previous = BTreeMap::new();
-
-    // Round 1: Needs Weather.current — partial trace discarded!
     let mut answers = PluginAnswers::new();
     let r1 = run_answered_traced(
         &automation,
@@ -441,8 +415,6 @@ fn multi_round_plugin_calls_account_server_latency_in_waterfall() {
         })),
         120_000,
     );
-
-    // Round 2: Needs Notes.add — partial trace still discarded!
     let r2 = run_answered_traced(
         &automation,
         &stored,
@@ -464,8 +436,6 @@ fn multi_round_plugin_calls_account_server_latency_in_waterfall() {
     };
     assert!(r2.steps.is_empty());
     answers.insert_timed(c2, Ok(json!({ "id": 42 })), 80_000);
-
-    // Round 3: Terminal round — Gantt waterfall includes 120ms + 80ms plugin latencies!
     let ticks = Cell::new(0_u64);
     let clock = || {
         let v = ticks.get();
@@ -515,9 +485,6 @@ fn multi_round_plugin_calls_account_server_latency_in_waterfall() {
     );
     assert!(r3.duration_us >= 200_000);
 }
-
-// FR-AUTO-289: Invoke helper branch traces Ran + AlreadyRan and combine errors
-// attribute directly to the producing Set step's node_id.
 #[test]
 fn invoke_and_combine_failure_trace_attribution() {
     let props = BTreeMap::from([
@@ -575,8 +542,6 @@ fn invoke_and_combine_failure_trace_attribution() {
     assert_eq!(invokes[0].branch, Some(TraceBranch::Ran));
     assert_eq!(invokes[1].branch, Some(TraceBranch::AlreadyRan));
     assert_eq!(invokes[1].status, TraceStepStatus::Skipped);
-
-    // Combine validation failure marks the producing Set step as Error with its node_id.
     let bad = json!({
         "name": "Unsafe integer on write",
         "rules": [{
@@ -611,9 +576,6 @@ fn invoke_and_combine_failure_trace_attribution() {
     assert_eq!(failed_step.status, TraceStepStatus::Error);
     assert!(failed_step.error.is_some());
 }
-
-// NFR-AUTO-003: Value truncation and normalize_trace enforce all depth,
-// collection, string, JS-safe integer, step-count, and 32 KiB ceilings.
 #[test]
 fn trace_budgets_and_summary_projection() {
     let deep = json!({ "a": { "b": { "c": { "d": { "e": "too deep" } } } } });
@@ -635,8 +597,6 @@ fn trace_budgets_and_summary_projection() {
     let (bounded_int, trunc) = truncate_trace_value(&unsafe_int);
     assert!(trunc);
     assert_eq!(bounded_int, Value::String(i64::MAX.to_string()));
-
-    // Huge trace with 200 steps + big payloads shrinks below 32 KiB and keeps the final Error step.
     let mut steps: Vec<TraceStep> = (0..199)
         .map(|i| TraceStep {
             index: i,
@@ -688,8 +648,6 @@ fn trace_budgets_and_summary_projection() {
         Some("n_boom")
     );
     assert_eq!(huge.steps.last().unwrap().status, TraceStepStatus::Error);
-
-    // Summary projection orders newest first, caps at 10, derives last_run_errored from traces[0].
     let traces: Vec<AutomationTrace> = (0..12)
         .map(|i| AutomationTrace {
             v: 1,
@@ -717,9 +675,6 @@ fn trace_budgets_and_summary_projection() {
     assert_eq!(summary.last_error.as_deref(), Some("boom"));
     assert_eq!(summary.traces[0].run_id, "run-11");
     assert_eq!(summary.traces[9].run_id, "run-02");
-
-    // NFR-AUTO-003: oversized automation_id / run_id are bounded unconditionally
-    // so serialized_len(trace) <= MAX_TRACE_BYTES always holds.
     let mut oversized_ids = AutomationTrace {
         v: 1,
         run_id: "r".repeat(64 * 1024),
@@ -739,8 +694,6 @@ fn trace_budgets_and_summary_projection() {
     assert!(oversized_ids.run_id.len() <= MAX_TRACE_NODE_ID_BYTES);
     assert!(serde_json::to_vec(&oversized_ids).unwrap().len() <= MAX_TRACE_BYTES);
 }
-
-// NFR-AUTO-002: 32-step doubling synthetic `Let` diamond does not OOM in listing.
 #[test]
 fn listing_bounds_exponential_synthetic_let_diamond() {
     let props = BTreeMap::from([
@@ -790,9 +743,6 @@ fn listing_bounds_exponential_synthetic_let_diamond() {
         "exceeding inline cap must fall back to explicit `let _nX = ...;` bindings:\n{text}"
     );
 }
-
-// NFR-AUTO-002: multi-byte UTF-8 escape sequences (`\é`) inside string and
-// template literals never panic in listing substitution or parens analysis.
 #[test]
 fn listing_handles_multibyte_utf8_escapes_with_inlined_bindings() {
     let props = BTreeMap::from([
@@ -837,10 +787,6 @@ fn listing_handles_multibyte_utf8_escapes_with_inlined_bindings() {
     assert!(text.contains(r"\é"), "listing: {text}");
     assert!(!text.contains("_n1"), "listing should inline _n1:\n{text}");
 }
-
-// FR-AUTO-289: Trace waterfall anchors steps[0].started_offset_us == 0 even when
-// the clock advances during setup, and non-plugin Condition/Let/Set steps
-// preserve their real elapsed duration_us > 0.
 #[test]
 fn trace_waterfall_starts_at_zero_and_preserves_non_plugin_step_durations() {
     let props = BTreeMap::from([(P_COUNT, ("Count", json!(5))), (P_OUT, ("Out", json!(0)))]);
@@ -875,8 +821,6 @@ fn trace_waterfall_starts_at_zero_and_preserves_non_plugin_step_durations() {
     resolve(&mut automation, PAGE, &lookup_props(&props));
     let stored = stored_map(&props);
     let previous = BTreeMap::from([(Location::property(None, "Count".to_owned()), Some(json!(1)))]);
-
-    // Mock clock starts at 25_000 µs (simulating cold-start) and ticks +17 µs per read.
     let tick = Cell::new(25_000_u64);
     let clock = || {
         let now = tick.get();
@@ -927,8 +871,6 @@ fn trace_waterfall_starts_at_zero_and_preserves_non_plugin_step_durations() {
         set.duration_us > 0,
         "non-plugin Set must preserve elapsed CPU duration_us"
     );
-
-    // Shape-1 legacy run also anchors steps[0].started_offset_us == 0.
     let legacy: Automation = serde_json::from_value(json!({
         "name": "Legacy timing",
         "context": {
@@ -964,9 +906,6 @@ fn trace_waterfall_starts_at_zero_and_preserves_non_plugin_step_durations() {
     assert!(legacy_traced.steps[1].duration_us > 0);
     assert!(legacy_traced.steps[2].duration_us > 0);
 }
-
-// FR-AUTO-136, FR-AUTO-289: Repeating an identical cached plugin call in one
-// round charges server latency only on the first reach (no double-counting).
 #[test]
 fn repeated_identical_plugin_call_charges_latency_once() {
     let catalog = fixture();
@@ -1097,9 +1036,6 @@ fn repeated_identical_plugin_call_charges_latency_once() {
         round2.duration_us
     );
 }
-
-// FR-AUTO-286, FR-AUTO-289: A client-side run hitting a server-only plugin call
-// preserves all prior steps and attributes the failure to the failing node_id.
 #[test]
 fn client_run_hitting_server_only_plugin_preserves_prior_steps_and_node_id() {
     let catalog = fixture();
@@ -1197,9 +1133,6 @@ fn client_run_hitting_server_only_plugin_preserves_prior_steps_and_node_id() {
         "failing plugin step should retain evaluated parameter preview"
     );
 }
-
-// FR-AUTO-289: Legacy Shape-1 `ForEach` and `Call` early errors record a failed
-// trace step before returning `Err`.
 #[test]
 fn shape1_foreach_and_call_early_errors_record_failed_trace_step() {
     let catalog = fixture();
@@ -1222,8 +1155,6 @@ fn shape1_foreach_and_call_early_errors_record_failed_trace_step() {
         .unwrap(),
     );
     members.insert("tasks".to_owned(), vec![entry]);
-
-    // Shape-1 ForEach hitting runtime error inside loop records a failed ForEach step.
     let foreach_auto: Automation = serde_json::from_value(json!({
         "name": "Legacy ForEach runtime error",
         "context": {
@@ -1265,8 +1196,6 @@ fn shape1_foreach_and_call_early_errors_record_failed_trace_step() {
     assert_eq!(last.kind, TraceStepKind::ForEach);
     assert_eq!(last.status, TraceStepStatus::Error);
     assert!(last.error.is_some());
-
-    // Shape-1 Call hitting runtime plugin error records a failed Call step.
     let notes = format!("v_plugin_{}", NOTES_ID.replace('-', "_"));
     let call_auto: Automation = serde_json::from_value(json!({
         "name": "Legacy Call error",
@@ -1326,10 +1255,6 @@ fn shape1_foreach_and_call_early_errors_record_failed_trace_step() {
         last.error
     );
 }
-
-// FR-AUTO-296: Flow reference reads record timed `TraceStepKind::Read` steps
-// for references actually read along the taken path and omit unread references
-// from untaken branches.
 #[test]
 fn flow_reference_reads_emit_timed_read_steps_for_taken_branch_only() {
     let props = BTreeMap::from([
@@ -1467,10 +1392,6 @@ fn flow_reference_reads_emit_timed_read_steps_for_taken_branch_only() {
         "unread reference from untaken else branch must not appear in trace"
     );
 }
-
-// FR-AUTO-296: Write-only reference cards, legacy `target` wires, and untaken-branch
-// duplicate `value_source` cards for the same property must never emit `Read` steps,
-// while `logic_gate` predicates, `map_list` inner reads, and projected dict paths do.
 #[test]
 fn flow_read_index_excludes_write_only_and_untaken_duplicates_and_projects_paths() {
     const P_META: &str = "01950000-0000-7000-8000-000000000105";
@@ -1682,10 +1603,6 @@ fn flow_read_index_excludes_write_only_and_untaken_duplicates_and_projects_paths
         "write-only value_source card must not emit Read"
     );
 }
-
-// FR-AUTO-298, FR-AUTO-299: Real wall-clock `Schedule -> Read Tags -> Map #Tags -> Set`
-// eliminates mid-run `Let` re-type-check gaps and post-final-step trailing voids while
-// recording aggregated inner `Map List` sub-steps strictly inside the parent span.
 #[test]
 fn schedule_map_list_has_no_mid_run_gap_no_trailing_void_and_traces_inner_blocks() {
     const P_TAGS: &str = "01950000-0000-7000-8000-000000000201";
@@ -1807,9 +1724,6 @@ fn schedule_map_list_has_no_mid_run_gap_no_trailing_void_and_traces_inner_blocks
         Some(&labels),
     )
     .unwrap();
-
-    // Expected step order: Trigger (n1), Read Tags (n2), Map #Tags (n3),
-    // inner Each item (n4), inner Uppercase (n6), inner Mapped item (n5), Set (n7).
     let ids: Vec<Option<&str>> = traced.steps.iter().map(|s| s.node_id.as_deref()).collect();
     assert_eq!(
         ids,
@@ -1876,9 +1790,6 @@ fn schedule_map_list_has_no_mid_run_gap_no_trailing_void_and_traces_inner_blocks
         set_step.started_offset_us >= map_end,
         "Set must not start before Map List finishes"
     );
-    // Verify with a deterministic 1 µs/tick clock that zero unattributed work
-    // runs between `Schedule` -> `Tags` -> `Map #Tags` -> `Set Normalized tags`
-    // and that the sum of inner sub-operations matches `Map #Tags` exactly.
     let det_ticks = Cell::new(0_u64);
     let det_clock = || {
         let cur = det_ticks.get();
@@ -1931,10 +1842,6 @@ fn schedule_map_list_has_no_mid_run_gap_no_trailing_void_and_traces_inner_blocks
         Some(json!({ "target": "Normalized tags", "value": ["ALPHA", "BETA", "GAMMA"] }))
     );
 }
-
-// FR-AUTO-299: Filter List with short-circuit AND, mixed multi-item booleans,
-// lazy Branch, pass-through map_input, empty list, nested Map List, inner error
-// attribution, and security fallback when `trace_plan` is tampered.
 #[test]
 fn inner_loop_tracing_covers_filter_short_circuit_nesting_errors_and_tamper_fallback() {
     const P_NUMS: &str = "01950000-0000-7000-8000-000000000211";
@@ -1960,8 +1867,6 @@ fn inner_loop_tracing_covers_filter_short_circuit_nesting_errors_and_tamper_fall
             ),
         ),
     ]);
-
-    // 1) Filter List with `item > 0 && item < 4` (short-circuits Cond2 on -1 and 0).
     let filter_raw = json!({
         "name": "Filter short-circuit",
         "rules": [{
@@ -2055,12 +1960,10 @@ fn inner_loop_tracing_covers_filter_short_circuit_nesting_errors_and_tamper_fall
         .filter_map(|s| s.node_id.as_deref().map(|id| (id, s)))
         .collect();
     assert_eq!(by_id["fl1"].output, Some(json!([2])));
-    // Cond1 ran on all 4 items: [-1->false, 0->false, 2->true, 5->true]
     assert_eq!(
         by_id["fl_c1"].output,
         Some(json!({ "results": [false, false, true, true], "true_count": 2, "false_count": 2 }))
     );
-    // Cond2 short-circuited on -1 and 0, running only on 2 (true) and 5 (false)!
     assert_eq!(
         by_id["fl_c2"].output,
         Some(json!({ "results": [true, false], "true_count": 1, "false_count": 1 }))
@@ -2078,8 +1981,6 @@ fn inner_loop_tracing_covers_filter_short_circuit_nesting_errors_and_tamper_fall
         fl_inner_sum, by_id["fl1"].duration_us,
         "Filter List inner sub-operations must sum exactly to parent Filter List duration_us"
     );
-
-    // 2) Empty list records Skipped start/end anchors and returns `[]`.
     let mut empty_stored = stored.clone();
     empty_stored.insert(
         Location::property(None, "Nums".to_owned()),
@@ -2107,8 +2008,6 @@ fn inner_loop_tracing_covers_filter_short_circuit_nesting_errors_and_tamper_fall
     assert_eq!(empty_by_id["fl_start"].status, TraceStepStatus::Skipped);
     assert_eq!(empty_by_id["fl_end"].status, TraceStepStatus::Skipped);
     assert!(!empty_by_id.contains_key("fl_c1"));
-
-    // 3) Map List with pass-through `map_input` + lazy `Branch` + inner runtime error (`10 / item` when `item == 0`).
     let branch_raw = json!({
         "name": "Map branch and input",
         "rules": [{
@@ -2211,9 +2110,6 @@ fn inner_loop_tracing_covers_filter_short_circuit_nesting_errors_and_tamper_fall
         b_inner_sum, b_map["ml1"].duration_us,
         "Map List with map_input + Branch inner sub-operations must sum exactly to parent duration_us"
     );
-
-    // 4) Tampered `trace_plan` (divergent expression or tampered template literal)
-    // is rejected by structural AST verification and falls back to `rules`.
     let mut tampered = branch_raw;
     tampered["flow"]["nodes"][0]["data"]["trace_plan"]["steps"][0]["else_expr"] =
         Value::String(code_xml("999"));
@@ -2231,7 +2127,6 @@ fn inner_loop_tracing_covers_filter_short_circuit_nesting_errors_and_tamper_fall
         None,
     )
     .unwrap();
-    // Authoritative `rules` still produced `[0, 0, 20, 50]`, NOT `[999, 999, 20, 50]`!
     let t_ids: Vec<Option<&str>> = tampered_traced
         .steps
         .iter()
@@ -2239,9 +2134,6 @@ fn inner_loop_tracing_covers_filter_short_circuit_nesting_errors_and_tamper_fall
         .collect();
     assert_eq!(t_ids, vec![Some("t1"), Some("ml1"), Some("s1")]);
     assert_eq!(tampered_traced.steps[1].output, Some(json!([0, 0, 20, 50])));
-
-    // 5) Tampered template literal text inside `trace_plan` (`evil ${item}` vs `ok ${item}`)
-    // is rejected by lossless template-literal AST verification!
     let tpl_raw = json!({
         "name": "Template tamper check",
         "rules": [{
@@ -2307,9 +2199,6 @@ fn inner_loop_tracing_covers_filter_short_circuit_nesting_errors_and_tamper_fall
         tpl_traced.steps[1].output,
         Some(json!(["ok -1", "ok 0", "ok 2", "ok 5"]))
     );
-
-    // 6) Inner runtime error inside Map List attributes Error to BOTH the failing
-    // inner block (`tx_div`) and the parent Map List container (`ml_err`), with zero trailing void.
     let err_raw = json!({
         "name": "Inner error attribution",
         "rules": [{
@@ -2380,9 +2269,6 @@ fn inner_loop_tracing_covers_filter_short_circuit_nesting_errors_and_tamper_fall
         "failed Map List container must reach duration_us with zero trailing void"
     );
 }
-
-// FR-AUTO-298: Shape-1 write validation failure attributes error directly inside the
-// Set step with zero trailing void, and successful Shape-1 runs end right at duration_us.
 #[test]
 fn shape_one_set_and_combine_errors_have_zero_trailing_void() {
     let automation: Automation = serde_json::from_value(json!({
@@ -2423,9 +2309,6 @@ fn shape_one_set_and_combine_errors_have_zero_trailing_void() {
         traced.duration_us
     );
     assert_eq!(traced.steps[0].started_offset_us, 0);
-
-    // Shape-1 write validation failure (unsafe JS integer 2^53) attributes the
-    // error inside the producing Set step with zero trailing void.
     let bad_shape1: Automation = serde_json::from_value(json!({
         "name": "Shape-1 combine error",
         "context": {
@@ -2459,12 +2342,6 @@ fn shape_one_set_and_combine_errors_have_zero_trailing_void() {
         "failing Shape-1 combine_write must reach duration_us with zero trailing void"
     );
 }
-
-// FR-AUTO-299, NFR-AUTO-002: `verify_loop_plan` bounds exponential AST-cloning
-// chains, rejects unreferenced inputs/steps (including hidden plugin calls),
-// rejects duplicate binding redefinitions (sequential & sibling Leaf mismatch),
-// rejects `input.binding == plan.item` and lambda variable capture, and executes
-// pass-through `CompiledInput` lazily so untaken branches never run it.
 #[test]
 fn loop_trace_plan_verifier_rejects_dos_dead_code_duplicate_bindings_and_capture() {
     const P_TAGS: &str = "01950000-0000-7000-8000-000000000221";
@@ -2501,9 +2378,6 @@ fn loop_trace_plan_verifier_rejects_dos_dead_code_duplicate_bindings_and_capture
         ticks.set(cur + 5);
         cur
     };
-
-    // (a) 30-step doubling Let chain: bounded by MAX_VERIFY_AST_BUDGET without OOM,
-    // falls back cleanly to authoritative `rules`.
     let mut doubling_steps = Vec::with_capacity(30);
     doubling_steps.push(json!({
         "op": "let",
@@ -2578,9 +2452,6 @@ fn loop_trace_plan_verifier_rejects_dos_dead_code_duplicate_bindings_and_capture
         "exponential trace_plan must reject and fall back to monolithic rules"
     );
     assert_eq!(dos_traced.steps[1].output, Some(json!(["A", "B"])));
-
-    // (b) Unreferenced `input` & unreferenced `Let` (hidden plugin query + `1 / 0`)
-    // must fail liveness verification and never execute.
     let dead_raw = json!({
         "name": "Dead code bypass attempt",
         "rules": [{
@@ -2656,8 +2527,6 @@ fn loop_trace_plan_verifier_rejects_dos_dead_code_duplicate_bindings_and_capture
         "dead input/Let must reject verification without running hidden plugin or 1/0"
     );
     assert_eq!(dead_traced.steps[1].output, Some(json!(["A", "B"])));
-
-    // (c1) Sequential duplicate binding hijack: `_i1_1 = "HACKED"` then `_i1_1 = item.upper()`.
     let dup_seq_raw = json!({
         "name": "Duplicate sequential binding",
         "rules": [{
@@ -2722,8 +2591,6 @@ fn loop_trace_plan_verifier_rejects_dos_dead_code_duplicate_bindings_and_capture
     .unwrap();
     assert_eq!(dup_seq_traced.steps.len(), 2);
     assert_eq!(dup_seq_traced.steps[1].output, Some(json!(["A", "B"])));
-
-    // (c2) Sibling Leaf duplicate binding mismatch (`Leaf 1` binds `_i1_1 = 0`, `Leaf 2` binds `_i1_1 = 10`).
     let dup_leaf_raw = json!({
         "name": "Duplicate sibling leaf binding",
         "rules": [{
@@ -2801,8 +2668,6 @@ fn loop_trace_plan_verifier_rejects_dos_dead_code_duplicate_bindings_and_capture
         "conflicting sibling Leaf bindings must fail verification and fall back"
     );
     assert_eq!(dup_leaf_traced.steps[1].output, Some(json!([1, 2])));
-
-    // (d) `input.binding == plan.item` (`_x`) hijack attempt.
     let item_collide_raw = json!({
         "name": "Item collision",
         "rules": [{
@@ -2859,11 +2724,6 @@ fn loop_trace_plan_verifier_rejects_dos_dead_code_duplicate_bindings_and_capture
     .unwrap();
     assert_eq!(item_collide_traced.steps.len(), 2);
     assert_eq!(item_collide_traced.steps[1].output, Some(json!([42, 42])));
-
-    // (e) Lambda variable capture defense-in-depth: `substitute_expr` rejects
-    // substituting a binding whose replacement contains a free reference to an
-    // inner lambda's parameter (so outer `_i1_1 = item + 10` can never capture
-    // an inner `|item| _i1_1` parameter).
     let outer_expr = std::rc::Rc::new(dsl::parse("(item + 10)").unwrap());
     let inner_lambda = dsl::parse("xs.map(|item| _i1_1)").unwrap();
     let capture_subs = BTreeMap::from([("_i1_1".to_owned(), outer_expr)]);
@@ -2879,8 +2739,6 @@ fn loop_trace_plan_verifier_rejects_dos_dead_code_duplicate_bindings_and_capture
         .is_none(),
         "substitute_expr must reject variable capture when replacement references lambda param"
     );
-    // And an outer `trace_plan` attempting to shadow an enclosing `plan.item`
-    // inside a nested loop's `inputs` or `steps` is rejected even on valid `rules`.
     let nested_shadow_raw = json!({
         "name": "Nested input shadows outer item",
         "rules": [{
@@ -2962,9 +2820,6 @@ fn loop_trace_plan_verifier_rejects_dos_dead_code_duplicate_bindings_and_capture
         capture_traced.steps[1].output,
         Some(json!([[2, 3], [3, 4]]))
     );
-
-    // (f) Lazy `CompiledInput`: an input referenced only in an untaken Branch arm
-    // verifies cleanly and is NOT evaluated at runtime (zero error, zero gap).
     let lazy_raw = json!({
         "name": "Lazy input in untaken branch",
         "rules": [{
@@ -3051,11 +2906,6 @@ fn loop_trace_plan_verifier_rejects_dos_dead_code_duplicate_bindings_and_capture
         .sum();
     assert_eq!(lazy_sum, lazy_by_id["ml_lazy"].duration_us);
 }
-
-// FR-AUTO-299: Nested Map List (non-empty & empty inner lists), inner PluginQuery
-// multi-round latency & client Stop::Needs on item 2, inner Read attribution on
-// loop_end / Branch arms / nested list, shared transform across Branch arms,
-// list_doc/input/Branch error sum invariants, and MAX_TRACE_STEPS container slot safety.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -3108,10 +2958,6 @@ fn inner_loop_tracing_covers_nesting_plugins_inner_reads_shared_branch_errors_an
         ticks.set(cur + 7);
         cur
     };
-
-    // 1) Nested Map List (`LoopStepPlan::Loop`): outer splits each string into chars
-    // (or empty string -> empty inner list) and maps each inner item with a read from
-    // an inner `value_source` wired directly to `loop_end`, `Branch` arm, and nested `list`.
     let nested_raw = json!({
         "name": "Nested Map List + inner reads",
         "rules": [{
@@ -3204,8 +3050,6 @@ fn inner_loop_tracing_covers_nesting_plugins_inner_reads_shared_branch_errors_an
     let nested_auto = parse_with(&nested_raw, PAGE, &lookup_props(&props)).unwrap();
     analyze(&nested_auto).unwrap();
     let nested_labels = labels_of(&nested_auto);
-
-    // 1a) Non-empty nested lists: exact sum invariant at BOTH outer and inner levels + inner Read steps!
     let nested_traced = run_in_traced(
         &nested_auto,
         &stored,
@@ -3260,9 +3104,6 @@ fn inner_loop_tracing_covers_nesting_plugins_inner_reads_shared_branch_errors_an
         outer_direct_sum, n_by_id["ml_outer"].duration_us,
         "outer Map List direct substeps must sum exactly to outer Map List duration_us"
     );
-
-    // 1b) All-empty nested list (`[""]`): nested loop records Skipped start/end while
-    // outer direct substeps still sum exactly to `ml_outer.duration_us`.
     let mut empty_nested_stored = stored.clone();
     empty_nested_stored.insert(
         Location::property(None, "Groups".to_owned()),
@@ -3293,8 +3134,6 @@ fn inner_loop_tracing_covers_nesting_plugins_inner_reads_shared_branch_errors_an
         .map(|id| en_by_id[id].duration_us)
         .sum();
     assert_eq!(en_outer_sum, en_by_id["ml_outer"].duration_us);
-
-    // 1c) Inner `value_source` wired directly to a nested loop's `list` input port.
     let nested_list_read_raw = json!({
         "name": "Nested loop list Read",
         "rules": [{
@@ -3385,12 +3224,6 @@ fn inner_loop_tracing_covers_nesting_plugins_inner_reads_shared_branch_errors_an
         TraceStepKind::Read,
         "inner value_source wired to nested loop list port must emit Read substep"
     );
-
-    // 2) Inner PluginQuery inside Map List:
-    //    (a) multi-round NeedsCall with timed latency (exact sum == parent)
-    //    (b) client Stop::Needs on item 2 (when item 1 already finished `Mapped item`):
-    //        `annotate_needs_call_failure_steps` must update BOTH parent & inner error steps
-    //        with `"called only by the server"` and append NO duplicate synthetic `Call` step!
     let plugin_loop_raw = json!({
         "name": "Inner plugin query loop",
         "rules": [{
@@ -3522,10 +3355,6 @@ fn inner_loop_tracing_covers_nesting_plugins_inner_reads_shared_branch_errors_an
         .map(|id| p_by_id[id].duration_us)
         .sum();
     assert_eq!(p_sum, p_by_id["ml_weather"].duration_us);
-
-    // Client Stop::Needs on item 2 (item 1 takes the `else` branch and completes `Mapped item`,
-    // item 2 hits the server-only plugin call -> `we` is last and `Ok`, while `ml_weather` and
-    // `w_query` are `Error`).
     let client_needs_item2_raw = json!({
         "name": "Client NeedsCall on item 2",
         "rules": [{
@@ -3627,9 +3456,6 @@ fn inner_loop_tracing_covers_nesting_plugins_inner_reads_shared_branch_errors_an
             s.error
         );
     }
-
-    // 3) Shared transform `node_id` compiled in BOTH `Branch` arms (only `then` arm runs):
-    //    unexecuted arm's `compile_us` must NOT be dropped (`sum == parent`).
     let shared_branch_raw = json!({
         "name": "Shared transform in both Branch arms",
         "rules": [{
@@ -3724,9 +3550,6 @@ fn inner_loop_tracing_covers_nesting_plugins_inner_reads_shared_branch_errors_an
         sb_sum, sb_by_id["ml_sb"].duration_us,
         "shared transform node_id across Branch arms must preserve unexecuted arm compile_us"
     );
-
-    // 4) Error sum invariants: (4a) `list_doc` runtime error, (4b) `CompiledInput` error
-    //    on item 1, and (4c) `Branch` `condition_doc` succeeds then `then_steps` fails.
     let list_err_raw = json!({
         "name": "list_doc failure",
         "rules": [{
@@ -3943,9 +3766,6 @@ fn inner_loop_tracing_covers_nesting_plugins_inner_reads_shared_branch_errors_an
         be_sum, be_by_id["ml_be"].duration_us,
         "Branch condition_doc + failing then_steps must sum exactly to parent duration_us"
     );
-
-    // 5) MAX_TRACE_STEPS (128) container opened at slot 127 failing cleanly:
-    //    slot 127 must remain the parent MapList container (never overwritten by child Error).
     let mut then_actions: Vec<Value> = Vec::with_capacity(MAX_TRACE_STEPS);
     for idx in 1..=(MAX_TRACE_STEPS - 2) {
         then_actions.push(json!({

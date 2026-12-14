@@ -1,5 +1,3 @@
-//! First-run setup: creating the workspace administrator.
-
 use super::router::AppState;
 use super::session::issue_session_cookie;
 use super::users::{USERNAME_RULE, hash_new_password, valid_username};
@@ -51,19 +49,11 @@ pub(super) struct SetupRequest {
     pub(super) username: String,
     pub(super) password: String,
 }
-
-/// Creates the workspace administrator on a fresh database. The first visitor
-/// reaches this through the setup screen; the server never generates
-/// credentials of its own. Setup installs the baseline groups and the `admin`
-/// group grant before the account exists, and creates no documents: the demo
-/// content is added from the web client.
 #[tracing::instrument(name = "http.setup", skip_all)]
 pub(super) async fn create_initial_admin(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<SetupRequest>,
 ) -> Response {
-    // FR-OIDC-061: with password sign-in disabled, setup happens through
-    // single sign-on (FR-OIDC-062).
     if super::oidc::password_login_disabled(&state) {
         return (StatusCode::FORBIDDEN, super::oidc::PASSWORD_LOGIN_DISABLED).into_response();
     }
@@ -77,8 +67,6 @@ pub(super) async fn create_initial_admin(
     if payload.password.is_empty() {
         return (StatusCode::BAD_REQUEST, "Password must not be empty").into_response();
     }
-    // Setup is reachable without a session. Once it is complete, answer
-    // before doing any work: no role writes and no password hashing.
     match state
         .dependencies
         .onboarding_repository

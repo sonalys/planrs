@@ -1,10 +1,11 @@
-// FR-AUTO-258, FR-AUTO-259: Single continuous ProseMirror rich-text template
-// editor with inline atomic `#Reference` chips, IME-safe `#` autocomplete over
-// plugged inputs (or inline pills), live chip label updates on rename,
-// Backspace/Delete + button chip removal, legacy ref/expr compatibility, and
-// read-only mode.
 import { TextSelection } from '@tiptap/pm/state'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from '@testing-library/svelte'
 import { tick } from 'svelte'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
@@ -126,16 +127,12 @@ describe('TemplatePillInput rich-text #Reference editor (FR-AUTO-258, FR-AUTO-25
         onchange,
       },
     })
-
-    // Zero split <input type="text"> elements and zero <select> dropdowns
     expect(container.querySelectorAll('input[type="text"]')).toHaveLength(0)
     expect(container.querySelectorAll('select')).toHaveLength(0)
 
     const textbox = screen.getByRole('textbox', { name: 'Text template' })
     expect(textbox).toHaveAttribute('aria-multiline', 'true')
     expect(textbox).toHaveAttribute('contenteditable', 'true')
-
-    // Hint sits above the editor and is linked via aria-describedby
     const hintId = textbox.getAttribute('aria-describedby')
     expect(hintId).toBeTruthy()
     const hint = hintId ? document.getElementById(hintId) : null
@@ -147,8 +144,6 @@ describe('TemplatePillInput rich-text #Reference editor (FR-AUTO-258, FR-AUTO-25
             Node.DOCUMENT_POSITION_FOLLOWING,
       ),
     ).toBe(true)
-
-    // Typing `#` with zero inputs shows a helpful empty state instead of failing
     await typeInto(textbox, '#')
     const listbox = screen.getByRole('listbox', {
       name: 'Insert reference into Text template',
@@ -180,8 +175,6 @@ describe('TemplatePillInput rich-text #Reference editor (FR-AUTO-258, FR-AUTO-25
     expect(opts[0]).toHaveAttribute('aria-selected', 'true')
     expect(opts[0].textContent).toContain('#status')
     expect(opts[1].textContent).toContain('#count')
-
-    // IME composition Enter (isComposing / Safari keyCode 229) MUST NOT prematurely pick an option
     textbox.dispatchEvent(composingEnter({ isComposing: true }))
     await tick()
     expect(
@@ -196,8 +189,6 @@ describe('TemplatePillInput rich-text #Reference editor (FR-AUTO-258, FR-AUTO-25
         name: 'Insert reference into Text template',
       }),
     ).toBeInTheDocument()
-
-    // ArrowDown moves highlight to #count, then Enter inserts { kind: 'input', inputId: 'i2' }
     await fireEvent.keyDown(textbox, { key: 'ArrowDown' })
     expect(opts[1]).toHaveAttribute('aria-selected', 'true')
     await fireEvent.keyDown(textbox, { key: 'Enter' })
@@ -213,8 +204,6 @@ describe('TemplatePillInput rich-text #Reference editor (FR-AUTO-258, FR-AUTO-25
       { kind: 'input', inputId: 'i2' },
       { kind: 'text', text: '' },
     ])
-
-    // Filter-as-you-type `#st` + Tab inserts #status
     await typeInto(textbox, ' (#st')
     const filteredListbox = screen.getByRole('listbox', {
       name: 'Insert reference into Text template',
@@ -232,8 +221,6 @@ describe('TemplatePillInput rich-text #Reference editor (FR-AUTO-258, FR-AUTO-25
       { kind: 'input', inputId: 'i1' },
       { kind: 'text', text: '' },
     ])
-
-    // Escape closes the `#` popover without inserting a chip
     await typeInto(textbox, ' #')
     expect(
       screen.getByRole('listbox', {
@@ -268,22 +255,18 @@ describe('TemplatePillInput rich-text #Reference editor (FR-AUTO-258, FR-AUTO-25
     const textbox = screen.getByRole('textbox', { name: 'Text template' })
     const ed = templateRichEditorFor(textbox)
     if (!ed) throw new Error('expected editor')
-    // Move caret to end of "Hi "
     const endPos = ed.view.state.doc.content.size - 1
     ed.view.dispatch(
       ed.view.state.tr.setSelection(
         TextSelection.create(ed.view.state.doc, endPos),
       ),
     )
-    // Click quick-insert chip `#status`
     const quickStatus = screen.getByRole('button', { name: /#status/ })
     await fireEvent.click(quickStatus)
     await tick()
     expect(
       currentSegments.some((s) => s.kind === 'input' && s.inputId === 'i1'),
     ).toBe(true)
-
-    // Live rename `status` -> `phase` updates rendered chip text & aria-label in place
     await rerender({
       segments: currentSegments,
       inputs: [
@@ -300,16 +283,12 @@ describe('TemplatePillInput rich-text #Reference editor (FR-AUTO-258, FR-AUTO-25
       name: 'Remove #phase',
     })
     expect(removePhaseBtn).toBeInTheDocument()
-
-    // Clicking chip `×` removes it cleanly
     await fireEvent.click(removePhaseBtn)
     await tick()
     expect(screen.queryByRole('button', { name: 'Remove #phase' })).toBeNull()
     expect(
       currentSegments.some((s) => s.kind === 'input' && s.inputId === 'i1'),
     ).toBe(false)
-
-    // Unwired input chip renders `.is-missing`, and Backspace removes chip immediately after caret
     await fireEvent.click(screen.getByRole('button', { name: /#count/ }))
     await tick()
     const missingChip = textbox.querySelector('.flow-template-chip.is-missing')
@@ -346,12 +325,12 @@ describe('TemplatePillInput rich-text #Reference editor (FR-AUTO-258, FR-AUTO-25
     })
 
     const textbox = screen.getByRole('textbox', { name: 'Inline template' })
-    expect(screen.getByRole('button', { name: 'Remove #Status' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Remove #Status' }),
+    ).toBeInTheDocument()
     expect(
       screen.getByRole('button', { name: `Remove $\u007bexpression\u007d` }),
     ).toBeInTheDocument()
-
-    // Inline `pills` mode (no `inputs` prop): typing `#ti` suggests `#Title` and click inserts `{ kind: 'ref' }`
     const ed = templateRichEditorFor(textbox)
     if (!ed) throw new Error('expected editor')
     const endPos = ed.view.state.doc.content.size - 1
@@ -369,13 +348,14 @@ describe('TemplatePillInput rich-text #Reference editor (FR-AUTO-258, FR-AUTO-25
       expect.arrayContaining([
         {
           kind: 'ref',
-          ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_TITLE } },
+          ref: {
+            kind: 'page_value',
+            attrs: { doc: DOC, property: PROP_TITLE },
+          },
         },
         { kind: 'expr', xml: '<expression v="1">1 + 1</expression>' },
       ]),
     )
-
-    // Disabled mode sets contenteditable=false, aria-readonly=true, and hides chip remove buttons
     await rerender({
       segments: emitted,
       values: VALUES,

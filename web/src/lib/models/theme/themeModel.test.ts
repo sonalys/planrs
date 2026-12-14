@@ -29,7 +29,6 @@ import {
 } from './schema'
 
 describe('theme model validation, contrast, and compiler', () => {
-  // FR-THEME-003, NFR-THEME-001
   it('validates allowlisted tokens and rejects dangerous CSS constructs', () => {
     expect(validateThemeTokenValue('--accent', '#0066cc')).toBeNull()
     expect(
@@ -39,7 +38,10 @@ describe('theme model validation, contrast, and compiler', () => {
       ),
     ).toBeNull()
     expect(
-      validateThemeTokenValue('--sidebar-backdrop', 'blur(24px) saturate(180%)'),
+      validateThemeTokenValue(
+        '--sidebar-backdrop',
+        'blur(24px) saturate(180%)',
+      ),
     ).toBeNull()
 
     expect(validateThemeTokenValue('--unknown-token', '#fff')).not.toBeNull()
@@ -52,15 +54,11 @@ describe('theme model validation, contrast, and compiler', () => {
     expect(
       validateThemeTokenValue('--accent', 'rgb(0, 0, 0) extra(1)'),
     ).not.toBeNull()
-    expect(
-      validateThemeTokenValue('--accent', 'rgb(NaN, 0, 0)'),
-    ).not.toBeNull()
+    expect(validateThemeTokenValue('--accent', 'rgb(NaN, 0, 0)')).not.toBeNull()
     expect(
       validateThemeTokenValue('--sidebar-backdrop', 'blur(90px)'),
     ).not.toBeNull()
     expect(validateThemeTokenValue('--shell-padding', '64px')).not.toBeNull()
-
-    // Bare data-URI wallpaper (canonical contract matching Rust) + hostile SVG rejection
     const safeSvgUri = `data:image/svg+xml;base64,${btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" fill="#0066cc"/></svg>')}`
     expect(validateThemeTokenValue('--shell-bg-image', safeSvgUri)).toBeNull()
     expect(validateThemeTokenValue('--shell-bg-image', 'none')).toBeNull()
@@ -81,14 +79,10 @@ describe('theme model validation, contrast, and compiler', () => {
       const uri = `data:image/svg+xml;base64,${btoa(hostileSvg)}`
       expect(validateThemeTokenValue('--shell-bg-image', uri)).not.toBeNull()
     }
-
-    // Swatch / standalone color validation rejects CSS injection
     expect(validateThemeColor('#0066cc')).toBeNull()
     expect(validateThemeColor('#000; } body { color: red')).not.toBeNull()
     expect(validateThemeColor('var(--shell-padding)')).not.toBeNull()
   })
-
-  // FR-THEME-003, NFR-THEME-001
   it('validates manifest icon, strict semver, choice swatches, boolean options, and color targets', () => {
     const starter = createStarterCustomTheme()
     const badIcon: ThemeManifest = {
@@ -142,8 +136,6 @@ describe('theme model validation, contrast, and compiler', () => {
     expect(problems.some((p) => p.field.includes('true_tokens'))).toBe(true)
     expect(problems.some((p) => p.field.includes('target_tokens'))).toBe(true)
   })
-
-  // FR-THEME-004
   it('audits WCAG 2.1 contrast with 14-pair parity (including translucent glass surfaces)', () => {
     const white = parseRgba('#ffffff')!
     const black = parseRgba('#000000')!
@@ -169,8 +161,6 @@ describe('theme model validation, contrast, and compiler', () => {
           i.level === 'fail',
       ),
     ).toBe(true)
-
-    // Unauditable oklch color emits a warning instead of silently passing
     const oklchTheme: ThemeManifest = structuredClone(starter)
     oklchTheme.variants.light!.tokens['--text'] = 'oklch(30% 0.05 240)'
     const warnReport = auditThemeContrast(oklchTheme)
@@ -180,8 +170,6 @@ describe('theme model validation, contrast, and compiler', () => {
       ),
     ).toBe(true)
   })
-
-  // FR-THEME-002, FR-THEME-005
   it('compiles @layer tokens, theme with root/canvas scopes, wrapped wallpaper URI, and scheme locks', () => {
     const safeSvgUri = `data:image/svg+xml;base64,${btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><rect width="4" height="4" fill="#0b1220"/></svg>')}`
     const manifest: ThemeManifest = {
@@ -214,9 +202,9 @@ describe('theme model validation, contrast, and compiler', () => {
     expect(resolveEffectiveScheme(manifest, 'light')).toBe('dark')
     const compiled = compileThemeCss(manifest, 'light', { accent: '#facc15' })
     expect(compiled.effectiveScheme).toBe('dark')
-    expect(compiled.css.startsWith('@layer tokens, theme;\n@layer theme {')).toBe(
-      true,
-    )
+    expect(
+      compiled.css.startsWith('@layer tokens, theme;\n@layer theme {'),
+    ).toBe(true)
     expect(compiled.css).toContain(`--shell-bg-image: url("${safeSvgUri}");`)
     expect(compiled.css).toContain('--accent: #facc15;')
     expect(compiled.css).toContain('--on-accent: #0f172a;')
@@ -228,8 +216,6 @@ describe('theme model validation, contrast, and compiler', () => {
     expect(preview.light).toBeNull()
     expect(preview.dark?.accent).toBe('#38bdf8')
   })
-
-  // FR-THEME-001, FR-THEME-002
   it('normalizes unitless zero length tokens to 0px and scopes themed scrollbar rules to themes declaring scrollbar tokens', () => {
     const manifest: ThemeManifest = {
       schema: 'planrs:theme@1',
@@ -266,8 +252,6 @@ describe('theme model validation, contrast, and compiler', () => {
       'scrollbar-width',
     )
   })
-
-  // FR-THEME-003
   it('parses valid theme JSON and rejects invalid JSON payloads', () => {
     const starter = createStarterCustomTheme()
     const ok = parseThemeManifestJson(JSON.stringify(starter))
@@ -278,8 +262,6 @@ describe('theme model validation, contrast, and compiler', () => {
     expect(bad.manifest).toBeNull()
     expect(bad.problems.length).toBeGreaterThan(0)
   })
-
-  // FR-THEME-034, NFR-THEME-001
   it('validates and compiles .map-card scoped map basemap and palette tokens', () => {
     for (const style of ['bright', 'liberty', 'positron', 'dark', 'fiord']) {
       expect(validateThemeTokenValue('--map-style', style)).toBeNull()
@@ -370,14 +352,10 @@ describe('theme model validation, contrast, and compiler', () => {
     expect(oceanLight.canvasTokens['--map-style']).toBe('positron')
     expect(oceanLight.canvasTokens['--map-water']).toBe('#94d5f4')
   })
-
-  // DR-0108, FR-THEME-001, FR-THEME-035
   it('validates built-in Default manifest, preserves zero overrides at defaults, guarantees >=4.5:1 WCAG contrast for all 361 hues, uses oklab tinting, and carries options into forks', () => {
     expect(validateThemeManifest(DEFAULT_THEME_MANIFEST)).toEqual([])
     const contrast = auditThemeContrast(DEFAULT_THEME_MANIFEST)
     expect(contrast.passed).toBe(true)
-
-    // Uncustomized Default emits zero @layer theme CSS (FR-THEME-001).
     expect(hasCustomDefaultOptions({})).toBe(false)
     expect(compileThemeCss(DEFAULT_THEME_MANIFEST, 'light', {}).css).toBe('')
     expect(compileThemeCss(DEFAULT_THEME_MANIFEST, 'dark', {}).css).toBe('')
@@ -389,16 +367,12 @@ describe('theme model validation, contrast, and compiler', () => {
         layout: 'docked',
       }).css,
     ).toBe('')
-
-    // Hue option parser enforces exact 0..=360 canonical format.
     expect(parseHueOptionValue('hue:0')).toBe(0)
     expect(parseHueOptionValue('hue:215')).toBe(215)
     expect(parseHueOptionValue('hue:360')).toBe(360)
     expect(parseHueOptionValue('hue:361')).toBeNull()
     expect(parseHueOptionValue('hue:042')).toBeNull()
     expect(parseHueOptionValue('hue:-1')).toBeNull()
-
-    // Every integer hue angle 0..=360 passes WCAG 2.1 AA (>= 4.5:1) in both schemes.
     const lightPage = parseRgba('#ffffff')!
     const darkPage = parseRgba('#252525')!
     for (let deg = 0; deg <= 360; deg += 1) {
@@ -411,8 +385,6 @@ describe('theme model validation, contrast, and compiler', () => {
         expect(contrastRatio(accent, onAccent)).toBeGreaterThanOrEqual(4.5)
       }
     }
-
-    // Customized Default compiles only overrides and uses color-mix(in oklab, ...), never in oklch.
     const customOptions = {
       accent: 'hue:285',
       surface_tint: 'subtle',
@@ -432,11 +404,12 @@ describe('theme model validation, contrast, and compiler', () => {
     expect(compiled.css).toContain('--radius-card: 16px;')
 
     const preview = resolveDefaultPreview(customOptions)
-    expect(preview.light?.accent).toBe(accentTokensForHue(285, 'light')['--accent'])
-    expect(preview.dark?.accent).toBe(accentTokensForHue(285, 'dark')['--accent'])
-
-    // Forking Default carries active Default options into the custom theme tokens
-    // and resolves oklab color-mix tints to concrete hex with zero contrast warnings.
+    expect(preview.light?.accent).toBe(
+      accentTokensForHue(285, 'light')['--accent'],
+    )
+    expect(preview.dark?.accent).toBe(
+      accentTokensForHue(285, 'dark')['--accent'],
+    )
     const forked = createStarterCustomTheme(null, {
       ...customOptions,
       surface_tint: 'rich',
@@ -452,11 +425,12 @@ describe('theme model validation, contrast, and compiler', () => {
     const forkedAudit = auditThemeContrast(forked)
     expect(forkedAudit.passed).toBe(true)
     expect(forkedAudit.issues).toEqual([])
-
-    // Exhaustive WCAG 2.1 AA (>= 4.5:1) check across all 361 hues (0..=360)
-    // against --page, --surface, and --bg in both Light and Dark schemes.
-    const lightSurfaces = ['#ffffff', '#fafaf8', '#f5f5f2'].map((hex) => parseRgba(hex)!)
-    const darkSurfaces = ['#252525', '#2b2b29', '#171717'].map((hex) => parseRgba(hex)!)
+    const lightSurfaces = ['#ffffff', '#fafaf8', '#f5f5f2'].map(
+      (hex) => parseRgba(hex)!,
+    )
+    const darkSurfaces = ['#252525', '#2b2b29', '#171717'].map(
+      (hex) => parseRgba(hex)!,
+    )
     for (let deg = 0; deg <= 360; deg += 1) {
       const lt = accentTokensForHue(deg, 'light')
       const lAccent = parseRgba(lt['--accent']!)!
@@ -474,8 +448,6 @@ describe('theme model validation, contrast, and compiler', () => {
         expect(contrastRatio(dAccent, bg)).toBeGreaterThanOrEqual(4.5)
       }
     }
-
-    // Client-side `kind: "hue"` schema validation matches Rust manifest rules.
     const baseHueManifest: ThemeManifest = {
       ...DEFAULT_THEME_MANIFEST,
       options: [
@@ -508,7 +480,9 @@ describe('theme model validation, contrast, and compiler', () => {
         },
       ],
     }
-    const hueProblems = validateThemeManifest(badHueManifest).map((p) => p.field)
+    const hueProblems = validateThemeManifest(badHueManifest).map(
+      (p) => p.field,
+    )
     expect(hueProblems).toContain('options[0].target_tokens')
     expect(hueProblems).toContain('options[0].choices[0].value')
     expect(hueProblems).toContain('options[0].choices[2].value')
@@ -531,11 +505,11 @@ describe('theme model validation, contrast, and compiler', () => {
       ],
     }
     expect(
-      validateThemeManifest(tooManyChoices).some((p) => p.field === 'options[0].choices'),
+      validateThemeManifest(tooManyChoices).some(
+        (p) => p.field === 'options[0].choices',
+      ),
     ).toBe(true)
   })
-
-  // FR-THEME-004, FR-THEME-036
   it('evaluates nested sRGB color-mix tokens and validates shipped Apple Glass theme across options', () => {
     const nested = resolveThemeColor(
       {

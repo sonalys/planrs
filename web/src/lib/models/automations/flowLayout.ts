@@ -1,9 +1,3 @@
-/**
- * Graph-First visual flow layout barrel (`DR-0077`, `FR-AUTO-229`,
- * `FR-AUTO-231`, `FR-AUTO-237`): re-exports geometry constants/port layout
- * and container/DAG auto-layout functions.
- */
-
 export {
   computeFlowLayout,
   computeTidyPositions,

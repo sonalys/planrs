@@ -1,12 +1,3 @@
-//! Document automations (DR-0062): WHEN a trigger fires, IF every condition
-//! holds, THEN write. Conditions and written values are Rhai expressions;
-//! the rest is data, so what an automation watches and writes is known
-//! without running it.
-//!
-//! The crate is pure and shared: the core runs it in the browser's WASM for
-//! changes a device makes, offline too, and natively on the server for
-//! schedules. See `automations.spec.md` (`FR-AUTO`).
-
 mod analysis;
 pub mod dsl;
 mod engine;
@@ -65,44 +56,18 @@ pub use trace::{
     TraceTriggerKind, normalize_trace, status_for_outcome, trigger_kind_for, truncate_trace_value,
     truncate_utf8,
 };
-
-/// NFR-AUTO-002: runs automation code that reads what a member wrote, and
-/// turns a panic in it (a defect the robustness tests did not find) into an
-/// error, so what calls it goes on. The server calls every automation entry
-/// point through it; in the browser's WASM, where a panic aborts, the
-/// robustness tests (`tests/robustness.rs`) are the guard.
 pub fn contained<T>(body: impl FnOnce() -> T) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
         .map_err(|_| "the automation stopped unexpectedly".to_owned())
 }
-
-/// Reads an automation from its stored value. A value this version does not
-/// understand (a trigger or action a newer client added) is an error, so it
-/// is never run half understood.
-///
-/// One stored with rules (stored shape 2, told by its `rules` key) has
-/// each expression read as a document (DR-0074), its WHEN derived and its
-/// values left out until [`resolve`] finds them; one stored with WHEN, IF, and
-/// THEN (shape 1) is read as stored, until DR-0074's package P4 removes it.
-///
-/// # Errors
-///
-/// What is not read, as a message.
 pub fn parse(value: &serde_json::Value) -> Result<Automation, String> {
     if has_rules(value) {
         let mut automation = model::read_rules(value).map_err(|unread| unread.message)?;
-        // Its WHEN, its schedules included, with no value found yet and
-        // its page not known: nothing of it runs so.
         resolve(&mut automation, "", &|_| Lookup::Gone);
         return Ok(automation);
     }
     Automation::deserialize(value).map_err(|error| error.to_string())
 }
-
-/// `problems` with each value's and column's generated name in their
-/// messages written as the writer knows it (DR-0074 decision 9, decision 7
-/// of its delivery plan): an analysis's, a run's failure, a header's or a
-/// rule's document's, where the app hands the core the names.
 #[must_use]
 pub fn labelled_problems(problems: Vec<Problem>, labels: &dsl::document::Labels) -> Vec<Problem> {
     problems
@@ -113,10 +78,6 @@ pub fn labelled_problems(problems: Vec<Problem>, labels: &dsl::document::Labels)
         })
         .collect()
 }
-
-/// Why an automation stored with rules is not read: written by a newer
-/// version of the app (`FR-AUTO-208`) or damaged (`FR-AUTO-215`); none
-/// when it is read, or is stored with WHEN, IF, and THEN.
 #[must_use]
 pub fn unread(value: &serde_json::Value) -> Option<Unread> {
     has_rules(value)

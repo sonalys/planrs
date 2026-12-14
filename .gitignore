@@ -1,17 +1,6 @@
 /target
-
-# Uploaded blobs of a local server (PLANRS_BLOB_DIR defaults to data/blobs)
 /data/
-
-# Legacy local OpenCode LSP toolchain installs (kept ignored so existing checkouts stay clean)
 /.opencode/tools/
-
-# Linked agent worktrees created via scripts/worktree-new.sh
 /.worktrees/
-
-# Generated wasm-bindgen output (build with `bun run build:wasm`)
 web/src/wasm/
-
-# Plugin builds (`make plugins`); the packed files in plugins/index/ and
-# plugins/fixture/dist/ are kept.
 plugins/*/target

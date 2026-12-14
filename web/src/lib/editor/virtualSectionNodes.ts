@@ -32,19 +32,10 @@ type SectionHostMounter<Context> = (
   role: SectionHostRole,
 ) => SectionHostMount | null
 
-/**
- * Top-level virtual section. The browser sees one contenteditable (the editor
- * root); the section node supplies the per-section DOM identity that focus,
- * TOC, drag, and persistence still expect.
- */
 interface SectionChromeOptions<Context = unknown> {
   context: Context | null
 }
 
-/**
- * Create the `flowSection` TipTap node with an injected host mounter so this
- * module stays free of component imports (DR-0083).
- */
 export function createFlowSectionNode<Context>(
   mountSectionHost: SectionHostMounter<Context>,
 ) {
@@ -53,21 +44,14 @@ export function createFlowSectionNode<Context>(
     group: 'block',
     content: `(${PARAGRAPH_NODE} | ${HEADING_NODE} | ${BULLET_LIST_NODE} | ${ORDERED_LIST_NODE} | ${QUOTE_NODE} | ${CODE_BLOCK_NODE} | ${RULE_NODE})+`,
     defining: true,
-    // Sections stay isolated so Backspace/Delete cannot merge across a boundary.
-    // Vertical caret movement across sections is handled explicitly instead;
-    // otherwise ProseMirror would place its gap cursor (the black line) between
-    // the two isolated nodes.
     isolating: true,
     addAttributes() {
       return {
-        // The block's id: required by the format, never empty.
         id: {
           default: null,
           parseHTML: (element) => element.getAttribute('data-section-id'),
           validate: nonEmptyString(`${SECTION_NODE}.id`, { nullable: false }),
         },
-        // DR-0068 5d-2: the format's `kind`, `text` or `heading`; a heading
-        // section's level is its `h`'s, and the section holds none.
         kind: {
           default: 'text',
           parseHTML: (element) =>
@@ -162,8 +146,6 @@ export function createFlowSectionNode<Context>(
         options.className = 'heading-level-options'
         options.setAttribute('role', 'menu')
         options.setAttribute('aria-label', 'Heading level')
-        // The writer is offered levels 1 to 3; a stored 4 to 6 is shown as it
-        // is, with none of these checked.
         const levelButtons = OFFERED_HEADING_LEVELS.map((level) => {
           const button = document.createElement('button')
           button.type = 'button'
@@ -195,8 +177,6 @@ export function createFlowSectionNode<Context>(
           const position = getPos?.()
           if (typeof position !== 'number') return
           if (current.firstChild?.type.name !== HEADING_NODE) return
-          // Only the `h` holds the level (DR-0068 (d)); it keeps its other
-          // attributes, such as its alignment (FR-EDITOR-046).
           const transaction = editor.state.tr
           transaction.setNodeMarkup(position + 1, undefined, {
             ...current.firstChild.attrs,
@@ -279,9 +259,6 @@ export function createFlowSectionNode<Context>(
     },
     addProseMirrorPlugins() {
       const key = new PluginKey('flowSectionGuard')
-      // Any top-level page section node, text or opaque widget, must survive
-      // keyboard edits: each one is also a page_blocks entry. Remote Yjs
-      // updates and programmatic content swaps bypass this guard.
       const ids = (doc: ProseMirrorNode): string[] => {
         const result: string[] = []
         doc.forEach((section) => {
@@ -299,8 +276,6 @@ export function createFlowSectionNode<Context>(
           key,
           filterTransaction: (transaction) => {
             if (!transaction.docChanged) return true
-            // Remote Yjs structure changes are authoritative. Only local
-            // keyboard edits must preserve the app-owned section list.
             if (isChangeOrigin(transaction)) return true
             const uiEvent = transaction.getMeta('uiEvent')
             if (this.options.context) {
@@ -319,14 +294,6 @@ export function createFlowSectionNode<Context>(
   })
 }
 
-/**
- * Opaque page section: checklist, table, view, or canvas.
- *
- * The node stores only the page section identity and kind. Its NodeView mounts
- * the page-owned block, which keeps its own content, CRDT documents, controls,
- * and access checks. The page document never sees that content and never
- * mirrors its updates.
- */
 export function createSectionWidgetNode<Context>(
   mountSectionHost: SectionHostMounter<Context>,
 ) {
@@ -379,16 +346,10 @@ export function createSectionWidgetNode<Context>(
         dom.className = 'page-section-widget-frame'
         dom.dataset.sectionWidgetFrame = sectionId
         dom.contentEditable = 'false'
-        // FR-EDITOR-073: absorb pointer focus on non-focusable widget chrome so
-        // clicks inside an opaque block do not focus the enclosing editable
-        // page flow editor or paint a stray caret inside the widget, while
-        // keeping the frame out of the Tab order.
         dom.tabIndex = -1
         const dropzoneHost = mountSectionHost(context, sectionId, 'dropzone')
         const widgetHost = mountSectionHost(context, sectionId, 'widget')
         const draftHost = mountSectionHost(context, sectionId, 'draft')
-        // The widget block renders its own caret position inside its section,
-        // which also gives that caret the block's height to stand against.
         if (dropzoneHost) dom.append(dropzoneHost.dom)
         if (widgetHost) dom.append(widgetHost.dom)
         if (draftHost) dom.append(draftHost.dom)

@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
-import { sentCommands, serverFrameEvent, updateFrameEvent } from '@/test/wireFrames'
+import {
+  sentCommands,
+  serverFrameEvent,
+  updateFrameEvent,
+} from '@/test/wireFrames'
 import { type DocumentId, documentId } from '@/lib/models/ids'
 
 vi.mock('./graphql', () => ({ graphqlRequest: vi.fn() }))
@@ -17,13 +21,6 @@ import { forgetDocumentWriters, withDocumentSocket } from './documentSockets'
 import { resetUnsyncedDocuments } from './offline'
 import { DocumentSocket, setReplayEnabled, updateOutcome } from './socket'
 import { initWasm, updateId, WasmCrdtDocument } from './wasm'
-
-/*
- * NFR-RELIABILITY-027: the one-off writes a tab makes to a document are made
- * under one CRDT client identity while the tab keeps that document's writer.
- * They run one at a time, each on a copy holding the tab's earlier writes
- * and the server's current state; a final refusal lets the writer go.
- */
 
 class FakeWebSocket {
   static readonly CONNECTING = 0
@@ -56,7 +53,9 @@ class FakeWebSocket {
   close(): void {
     if (this.readyState === FakeWebSocket.CLOSED) return
     this.readyState = FakeWebSocket.CLOSED
-    this.onclose?.(new CloseEvent('close', { code: 1000, reason: 'client closed' }))
+    this.onclose?.(
+      new CloseEvent('close', { code: 1000, reason: 'client closed' }),
+    )
   }
 
   receiveJSON(message: { type: string } & Record<string, unknown>): void {
@@ -90,7 +89,6 @@ function binaryFrame(id: string, update: Uint8Array): ArrayBuffer {
   return bytes.buffer
 }
 
-/** The state the server holds for every document of these tests. */
 function serverState(): Uint8Array {
   const document = new WasmCrdtDocument()
   document.setProperty('title', JSON.stringify('Server'))
@@ -99,18 +97,23 @@ function serverState(): Uint8Array {
   return state
 }
 
-/** The client an update adds items for, and the clocks it covers. */
-function authorOf(update: Uint8Array): { client: number; from: number; to: number } {
+function authorOf(update: Uint8Array): {
+  client: number
+  from: number
+  to: number
+} {
   const meta = Y.parseUpdateMeta(update)
   const clients = [...meta.to.keys()]
   expect(clients).toHaveLength(1)
   const client = clients[0] ?? -1
-  // The same client the server names the update by (FR-COLLAB-018).
   expect(updateId(update).split(':')[0]).toBe(String(client))
-  return { client, from: meta.from.get(client) ?? 0, to: meta.to.get(client) ?? 0 }
+  return {
+    client,
+    from: meta.from.get(client) ?? 0,
+    to: meta.to.get(client) ?? 0,
+  }
 }
 
-/** Subscriptions of `id` sent so far, on every connection. */
 function subscribesOf(id: string): number {
   return FakeWebSocket.instances.reduce(
     (count, transport) => count + transport.subscribes(id),
@@ -118,17 +121,12 @@ function subscribesOf(id: string): number {
   )
 }
 
-/** The connection open now. */
 function openTransport(): FakeWebSocket | undefined {
   return FakeWebSocket.instances.findLast(
     (candidate) => candidate.readyState === FakeWebSocket.OPEN,
   )
 }
 
-/**
- * Answer the next subscription of `id`, once more than `subscribes` were
- * sent: acknowledge it and send the server's state.
- */
 async function serveNext(id: string, subscribes: number): Promise<void> {
   let transport: FakeWebSocket | undefined
   await vi.waitFor(() => {
@@ -146,16 +144,11 @@ async function serveNext(id: string, subscribes: number): Promise<void> {
   transport.receiveBinary(binaryFrame(id, serverState()))
 }
 
-/** The update a write makes, and the key the socket stored it under. */
 interface Written {
   update: Uint8Array
   key: string | null
 }
 
-/**
- * One write of `name` to `id`, answered by the server; resolves when done.
- * The server answers the first subscription after `subscribes` were sent.
- */
 async function writeOnce(
   id: DocumentId,
   name: string,
@@ -180,8 +173,6 @@ describe('withDocumentSocket', () => {
     localStorage.clear()
     resetUnsyncedDocuments()
     forgetDocumentWriters()
-    // Kept across tests: the hub may still use a connection an earlier test
-    // opened (a rollback's own subscription holds it a while).
     vi.stubGlobal('WebSocket', FakeWebSocket)
     setReplayEnabled(true)
   })
@@ -192,8 +183,6 @@ describe('withDocumentSocket', () => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
-
-  // NFR-RELIABILITY-027
   it('makes consecutive writes to a document under one client', async () => {
     const id = documentId('0190a000-0000-7000-8000-000000000701')
 
@@ -201,11 +190,8 @@ describe('withDocumentSocket', () => {
     const second = authorOf((await writeOnce(id, 'second')).update)
 
     expect(second.client).toBe(first.client)
-    // The second continues where the first ended: the copy kept it.
     expect(second.from).toBe(first.to)
   })
-
-  // NFR-RELIABILITY-027
   it('runs writes started together one after the other, under one client', async () => {
     const id = documentId('0190a000-0000-7000-8000-000000000702')
     const events: string[] = []
@@ -232,7 +218,6 @@ describe('withDocumentSocket', () => {
 
     await serveNext(id, 0)
     await vi.waitFor(() => expect(events).toEqual(['first:start']))
-    // The second has not even opened its socket while the first runs.
     const subscribes = subscribesOf(id)
     expect(subscribes).toBe(1)
 
@@ -246,8 +231,6 @@ describe('withDocumentSocket', () => {
     expect(b?.client).toBe(a?.client)
     expect(b?.from).toBe(a?.to)
   })
-
-  // NFR-RELIABILITY-027
   it('writes to different documents under different clients', async () => {
     const one = documentId('0190a000-0000-7000-8000-000000000703')
     const other = documentId('0190a000-0000-7000-8000-000000000704')
@@ -257,11 +240,8 @@ describe('withDocumentSocket', () => {
 
     expect(b.client).not.toBe(a.client)
   })
-
-  // NFR-RELIABILITY-027
   it('lets the writer go when the server finally refuses a write', async () => {
     const id = documentId('0190a000-0000-7000-8000-000000000705')
-    // Another document keeps the connection open for the answer.
     const keeper = new DocumentSocket(
       documentId('0190a000-0000-7000-8000-000000000706'),
       { kind: 'sections', sections: ['properties'] },
@@ -275,8 +255,6 @@ describe('withDocumentSocket', () => {
     expect(refused.key).not.toBeNull()
     const transport = openTransport()
     if (!transport) throw new Error('the connection closed')
-    // The rollback subscribes the document again for the server's state;
-    // the next write shares that subscription.
     const subscribes = subscribesOf(id)
     transport.receiveJSON({
       type: 'update_rejected',
@@ -286,21 +264,15 @@ describe('withDocumentSocket', () => {
       retry: false,
     })
     expect(await updateOutcome(refused.key ?? '')).toBe('refused')
-    // The writer is let go once the outcome's watchers have run.
     await Promise.resolve()
 
     const after = authorOf((await writeOnce(id, 'next', subscribes)).update)
 
     expect(after.client).not.toBe(before.client)
-    // Started from the server's state, without the refused edit.
     expect(after.from).toBe(0)
   })
-
-  // NFR-RELIABILITY-027
   it('runs the next write after a write that failed, on a new copy', async () => {
     const id = documentId('0190a000-0000-7000-8000-000000000707')
-
-    // The action edits the copy and fails before it sends the edit.
     let lost: Uint8Array | null = null
     const failed = withDocumentSocket(id, (document) => {
       lost = document.setProperty('lost', '1')
@@ -311,12 +283,9 @@ describe('withDocumentSocket', () => {
     if (!lost) throw new Error('the write did not run')
 
     const next = authorOf((await writeOnce(id, 'after')).update)
-    // Not on the copy that holds the edit nobody was sent.
     expect(next.client).not.toBe(authorOf(lost).client)
     expect(next.from).toBe(0)
   })
-
-  // NFR-RELIABILITY-027, FR-SYNC-037
   it("lets the writer go when another socket's edit of the document is rolled back", async () => {
     const id = documentId('0190a000-0000-7000-8000-000000000708')
     const keeper = new DocumentSocket(
@@ -327,10 +296,6 @@ describe('withDocumentSocket', () => {
     sockets.push(keeper)
     keeper.connect()
     const kept = authorOf((await writeOnce(id, 'kept')).update)
-
-    // An editor of the document sends an edit the server refuses.
-    // It shares the subscription the hub keeps for the write's answer,
-    // which the server answers now.
     const editor = new DocumentSocket(id, { kind: 'stream' }, {})
     sockets.push(editor)
     editor.connect()
@@ -353,9 +318,6 @@ describe('withDocumentSocket', () => {
     })
     expect(await updateOutcome(key)).toBe('refused')
     await Promise.resolve()
-
-    // The writer's copy may hold what was discarded: the next write is made
-    // on a new one. It reads the state from the editor's subscription.
     let next: Uint8Array | null = null
     await withDocumentSocket(id, (document, socket) => {
       next = document.setProperty('next', '1')
@@ -364,8 +326,6 @@ describe('withDocumentSocket', () => {
     if (!next) throw new Error('the write did not run')
     expect(authorOf(next).client).not.toBe(kept.client)
   })
-
-  // FR-COLLAB-032
   it('registers the members a write leaves the document mentioning', async () => {
     const id = documentId('0190a000-0000-7000-8000-00000000070a')
     const member = '0190a000-0000-7000-8000-0000000007aa'
@@ -380,22 +340,16 @@ describe('withDocumentSocket', () => {
     })
     await serveNext(id, subscribesOf(id))
     await done
-
-    // The write, then the register in line with it.
     const updates = send.mock.calls.map(([update]) => update)
     expect(updates).toHaveLength(2)
     const copy = new WasmCrdtDocument()
     for (const update of updates) copy.applyUpdate(update)
     expect(JSON.parse(copy.mentions())).toEqual([member])
     copy.free()
-
-    // A write that leaves the mentions as they were sends nothing more.
     send.mockClear()
     await writeOnce(id, 'title')
     expect(send).toHaveBeenCalledTimes(1)
   })
-
-  // FR-COLLAB-090
   it('registers the members with active comments after a write', async () => {
     const id = documentId('0190a000-0000-7000-8000-00000000070b')
     const member = '0190a000-0000-7000-8000-0000000007bb'
@@ -432,8 +386,6 @@ describe('withDocumentSocket', () => {
     for (const update of updates) copy.applyUpdate(update)
     expect(JSON.parse(copy.commenters())).toEqual([member])
     copy.free()
-
-    // A write that leaves comments unchanged sends no extra reconcile update.
     send.mockClear()
     await writeOnce(id, 'title')
     expect(send).toHaveBeenCalledTimes(1)

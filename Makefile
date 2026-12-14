@@ -5,15 +5,8 @@ IMAGE ?= planrs
 TAG ?= local
 IMAGE_REF := $(IMAGE):$(TAG)
 COMPOSE ?= docker compose
-# Podman's Docker socket has no BuildKit worker, so use the classic builder
-# there. Override with DOCKER_BUILDKIT=1 when BuildKit is available.
 DOCKER_BUILDKIT ?= $(shell docker version --format '{{json .Server}}' 2>/dev/null \
 	| grep -q 'Podman Engine' && echo 0 || echo 1)
-
-# A linked worktree builds into a Cargo target directory of its own (DR-0041),
-# and both the main checkout and linked worktrees share compiled dependencies
-# through sccache when it is installed (DR-0080). Overrides already in the
-# environment win (pass RUSTC_WRAPPER= to disable sccache).
 ifeq ($(origin CARGO_TARGET_DIR),undefined)
 WORKTREE_TARGET := $(shell bash scripts/worktree-target.sh --print)
 ifneq ($(WORKTREE_TARGET),)
@@ -40,7 +33,7 @@ endif
 endif
 
 .PHONY: help image image-push up up-build down reset logs ps \
-	spec-check install-test script-test test fmt-check clippy clippy-native clippy-wasm machete web-install web-check web-lint web-deadcode web-test web-build \
+	fixtures-check no-comments install-test script-test test fmt-check clippy clippy-native clippy-wasm machete web-install web-check web-lint web-deadcode web-test web-build \
 	web-browser-test web-storybook web-cache wire wire-check \
 	static-rust static-web static check-rust check-web check check-affected check-cached check-cache-status verify \
 	merge-land merge-status cache-prune cache-gc \
@@ -74,15 +67,20 @@ logs: ## Follow the application logs
 ps: ## Show the compose stack status
 	$(COMPOSE) ps
 
-spec-check: ## Validate requirement ids, spec index coverage, and doc links
-	bash scripts/check-specs.sh
+fixtures-check: ## Validate rich-text and expression fixtures and their manifest test
+	bash scripts/check-fixtures.sh
+	bash scripts/check-fixtures.test.sh
+
+no-comments: ## Reject comments in all code files
+	python3 scripts/check-no-comments.py
 
 install-test: ## Test the self-host installer against a fake Docker (INSTALL_SHELL=dash to pick the shell)
 	bash scripts/install.test.sh
 
-script-test: ## Test worktree target isolation, check cache, merge queue, agent guard, preview env, and telemetry scripts
+script-test: ## Test worktree target isolation, check cache, merge queue, agent guard, comment checker, preview env, and telemetry scripts
 	bash scripts/worktree-target.test.sh
 	bash scripts/check-cache.test.sh
+	bash scripts/check-no-comments.test.sh
 	bash scripts/merge-queue.test.sh
 	bash scripts/agent-guard-main.test.sh
 	bash scripts/agent-env.test.sh
@@ -93,10 +91,6 @@ test: ## Run the Rust test suite in parallel (set PLANRS_TEST_DATABASE_URL for P
 
 fmt-check: ## Check Rust formatting
 	cargo fmt --all --check
-
-# Workspace crates compiled for wasm32-unknown-unknown (DR-0081).
-# Kept in lockstep with scripts/session-build.sh, scripts/check-cache.sh,
-# .gitea/workflows/ci.yml, and Dockerfile (enforced by script-test).
 WASM_CRATES := authz planrs-api planrs-auth planrs-automation planrs-crdt planrs-local-graphql planrs-richtext planrs-wasm
 WASM_CLIPPY_TARGET_DIR := $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR)/wasm-clippy,)
 
@@ -142,10 +136,6 @@ web-browser-test: ## Run menu z-index and hit-testing tests in Chromium
 
 web-storybook: ## Build the static Storybook site
 	cd web && bun run build:storybook
-
-# The codecs are formatted with the web application's Biome, so a checkout
-# that has run no web command yet installs the web dependencies first, as
-# the web scripts do for themselves.
 wire: ## Write the WebSocket wire codecs from src/controller/websocket.protocol
 	@bash scripts/web-install.sh
 	bun scripts/wire-codegen.mjs
@@ -157,22 +147,22 @@ wire-check: ## Fail when the generated WebSocket wire codecs are out of date
 CHECK_CACHE_FLAGS := $(if $(filter 1 true yes,$(NO_CACHE)),--no-cache,)
 
 static-rust: ## Static analysis for Rust-only changes (cached via check-cache.sh)
-	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks spec-check,fmt-check,clippy,machete,wire-check
+	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks fixtures-check,no-comments,fmt-check,clippy,machete,wire-check
 
 static-web: ## Static analysis for web-only changes (cached via check-cache.sh)
-	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks spec-check,wire-check,web-check,web-lint,web-cache,web-deadcode
+	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks fixtures-check,no-comments,wire-check,web-check,web-lint,web-cache,web-deadcode
 
 static: ## Static analysis for the whole repo (cached via check-cache.sh): run and fix before a change goes to review
-	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks spec-check,fmt-check,clippy,clippy-wasm,machete,wire-check,web-check,web-lint,web-cache,web-deadcode
+	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks fixtures-check,no-comments,fmt-check,clippy,clippy-wasm,machete,wire-check,web-check,web-lint,web-cache,web-deadcode
 
 check-rust: ## Local merge gate for server-only Rust changes (cached via check-cache.sh)
-	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks spec-check,fmt-check,clippy,machete,wire-check,test
+	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks fixtures-check,no-comments,fmt-check,clippy,machete,wire-check,test
 
 check-web: ## Local merge gate for web-only changes (cached via check-cache.sh)
-	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks spec-check,wire-check,web-check,web-lint,web-cache,web-deadcode,web-test,web-build
+	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks fixtures-check,no-comments,wire-check,web-check,web-lint,web-cache,web-deadcode,web-test,web-build
 
 check: ## Run the full CI check set (cached via check-cache.sh; pass NO_CACHE=1 to force re-run)
-	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks spec-check,fmt-check,clippy,clippy-wasm,machete,wire-check,web-check,web-lint,web-cache,web-deadcode,install-test,script-test,test,web-test
+	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks fixtures-check,no-comments,fmt-check,clippy,clippy-wasm,machete,wire-check,web-check,web-lint,web-cache,web-deadcode,install-test,script-test,test,web-test
 
 check-affected: ## Run only checks affected since main, using the content-addressed check cache
 	bash scripts/check-cache.sh run
@@ -203,10 +193,6 @@ preview-down: ## Stop this checkout's preview and remove everything it started
 
 preview-session: ## Sign in to the running preview, add the demo when empty, print target URL
 	@bash scripts/agent-session.sh --demo
-
-# Each plugin builds for wasm32-wasip2 into a target directory of its own
-# (DR-0072, DR-0084); the tool packs it, signs the artifact with its developer
-# key, and updates the format-v2 indexes.
 PLUGIN_TOOL := cargo run -q -p planrs-plugins --bin planrs-plugin --
 
 plugins: ## Build the example and fixture plugins, pack and sign them, and update the example indexes
@@ -232,8 +218,6 @@ plugins: ## Build the example and fixture plugins, pack and sign them, and updat
 		--url ../index/weather-0.1.0.wasm --name "planrs examples" --description "Published example plugins for planrs."
 	$(PLUGIN_TOOL) index-add --index plugins/published/index.json --plugin-file plugins/index/healthcheck-0.1.0.wasm \
 		--url ../index/healthcheck-0.1.0.wasm --name "planrs examples" --description "Published example plugins for planrs."
-
-# Optional maintainer developer key kept outside the repository (plugins/published/README.md).
 PLUGIN_SIGNING_KEY ?= $(HOME)/.config/planrs/plugin-developer-signing-key.txt
 
 plugins-publish: ## Sign the example plugins with the maintainer's developer key and update plugins/published/index.json

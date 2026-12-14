@@ -41,32 +41,20 @@ interface Waiter<T> {
 }
 
 const OFFLINE_GRACE_MS = 1_200
-/**
- * Section subscribers power reference labels, checklists, and table cells.
- * They must render from cache promptly when the network is unreachable, even
- * if `navigator.onLine` still reports a connection.
- */
+
 const SECTION_OFFLINE_GRACE_MS = 300
 
-/**
- * A logical subscription to one document. Many instances share the hub's
- * physical WebSocket, so a page, its metadata, checklist items, and reference
- * labels all use one connection.
- */
 export class DocumentSocket implements HubSocket {
   private initialBytes: Uint8Array | null = null
   private installingInitial = false
-  /** Server frames, and local updates of this tab, that wait for the state. */
+
   private framesDuringInitial: Array<{ update: Uint8Array; local: boolean }> =
     []
-  /** Bumped by a reset, so a state still being installed is dropped. */
+
   private resetGeneration = 0
-  /** The hub dropped the document (`hubFatal`): nothing more is written. */
+
   private dropped = false
-  /**
-   * Whether the state this subscriber holds came from the server (or the
-   * hub's replica of it), rather than from the device's cache.
-   */
+
   private stateFromServer = false
   private initialWaiters: Waiter<Uint8Array>[] = []
   private sectionWaiters = new Map<string, Waiter<SectionMessage>[]>()
@@ -90,9 +78,6 @@ export class DocumentSocket implements HubSocket {
     const offline = hub.isOffline() || isUnsyncedDocument(this.documentId)
     hub.subscribe(this, this.documentId, this.mode)
     if (offline) {
-      // Local-first: a socket created while the transport is known to be down
-      // must render cached state immediately instead of waiting for a failed
-      // connection attempt.
       void this.useOfflineState()
       return
     }
@@ -123,25 +108,13 @@ export class DocumentSocket implements HubSocket {
     hub.requestAwareness(this.documentId)
   }
 
-  /**
-   * Store a local update in the pending queue, show it to the tab's other
-   * subscribers of the document at once (FR-SYNC-039), and send it, or hold
-   * it while a creation waits (FR-SYNC-011). `requires` names documents made
-   * on this device that the update refers to (FR-SYNC-038). Returns the key
-   * of the stored record, whose fate `updateOutcome` tells, or null when
-   * nothing was stored.
-   */
   sendUpdate(
     update: Uint8Array,
     options: { requires?: readonly string[] } = {},
   ): string | null {
-    // Empty, or read-only: nothing to store.
     if (addsNothing(update)) return null
     if (this.handlers.canWrite && !this.handlers.canWrite()) return null
-    // The server dropped the document: nothing written now can be stored.
     if (this.dropped) return null
-    // FR-SYNC-037: an edit made while the document is being rebuilt from
-    // the server is discarded with the refused one (DR-0051).
     if (hub.discardsWrites(this.documentId)) return null
     const key = newUpdateKey()
     trackLocalKey(key, this.documentId)
@@ -155,12 +128,9 @@ export class DocumentSocket implements HubSocket {
     hub.noteUnacked(this.documentId, [{ key, update }])
     hub.localUpdate(this, this.documentId, update, cached)
     const sent = hub.sendUpdate(this, this.documentId, update, key)
-    // Too large to be stored ever: refused and rolled back already.
     if (sent === 'refused') return key
     if (sent !== 'sent') {
-      // Held while a creation waits (FR-SYNC-011) is not offline.
       if (sent === 'offline') this.handlers.onStatus?.('offline')
-      // No server echo will bring it to the other tabs.
       void cached.then((state) => {
         if (state) hub.broadcastToPeers(this.documentId, update, key)
       })
@@ -168,12 +138,10 @@ export class DocumentSocket implements HubSocket {
     return key
   }
 
-  /** Whether this socket can consume incremental local updates. */
   hasInitialState(): boolean {
     return this.initialBytes !== null && !this.awaitingResync
   }
 
-  /** Whether this socket may send its document's pending records now. */
   canReplay(): boolean {
     return (
       !this.closedByUser &&
@@ -316,10 +284,6 @@ export class DocumentSocket implements HubSocket {
     }
   }
 
-  /**
-   * Mark a socket as ready when it joined an already-active subscription and
-   * therefore will not receive its own `subscribed` acknowledgement.
-   */
   hubAdoptSubscription(): void {
     if (this.closedByUser || this.subscribed) return
     this.subscribed = true
@@ -337,24 +301,13 @@ export class DocumentSocket implements HubSocket {
 
   hubPreparingResync(): void {
     if (this.closedByUser) return
-    // A reopened socket must wait for the new `subscribed` acknowledgement
-    // before issuing document-scoped commands or awareness messages.
     this.subscribed = false
     if (this.initialBytes) this.awaitingResync = true
   }
 
-  /**
-   * The document's whole state: what the server sends right after it
-   * acknowledges a subscription, or the hub's replica for a subscriber that
-   * joins one already running.
-   */
   hubState(state: Uint8Array): void {
     if (this.closedByUser) return
     if (this.mode.kind === 'sections') return
-    // A subscriber that has a state from the server takes another as an
-    // update on top of it. One that shows the device's copy takes the
-    // server's state as a resync: merged with the pending updates, which it
-    // then sends (FR-SYNC-035), as a reconnect does.
     if (
       this.installingInitial ||
       (this.hasInitialState() && this.stateFromServer)
@@ -373,33 +326,20 @@ export class DocumentSocket implements HubSocket {
     })
   }
 
-  /**
-   * FR-SYNC-039: an update made in this tab through another socket of the
-   * document. Unlike a server frame it has no `document_event` of its own,
-   * and the device's copy holds it already.
-   */
   hubLocalUpdate(update: Uint8Array): void {
     if (this.closedByUser || this.mode.kind === 'sections') return
     if (this.installingInitial) {
       this.framesDuringInitial.push({ update, local: true })
       return
     }
-    // The state this subscriber waits for holds it: it is in the pending
-    // queue, which that state is merged with.
     if (!this.hasInitialState()) return
     this.handlers.onUpdate?.(update, null)
   }
 
-  /**
-   * FR-SYNC-037: the document was rolled back to `state`, the server's state
-   * plus the device's remaining updates. It replaces what this subscriber
-   * holds instead of being merged into it.
-   */
   hubReset(state: Uint8Array): void {
     if (this.closedByUser) return
     this.resetGeneration += 1
     this.framesDuringInitial = []
-    // Announced updates of the discarded state will not come as frames.
     this.pendingEvents = []
     this.awaitingResync = false
     const first = this.initialBytes === null
@@ -411,7 +351,6 @@ export class DocumentSocket implements HubSocket {
     }
     if (first) this.handlers.onInitial?.(state)
     else if (this.handlers.onReset) this.handlers.onReset(state)
-    // A subscriber that can only merge keeps the discarded edits.
     else this.handlers.onUpdate?.(state, null)
     for (const waiter of this.initialWaiters.splice(0)) {
       clearTimeout(waiter.timer)
@@ -419,27 +358,17 @@ export class DocumentSocket implements HubSocket {
     }
   }
 
-  /** An update to the document, on top of the state this subscriber has. */
   hubBinary(_documentId: string, update: Uint8Array): void {
     if (this.closedByUser) return
     if (this.mode.kind === 'sections') return
-    // FR-COLLAB-014: installing the first state is asynchronous. A frame that
-    // arrives meanwhile is an update on top of it, not a second first state;
-    // treating it as one would hand subscribers whichever frame resolved
-    // first and drop the other.
     if (this.installingInitial) {
       this.framesDuringInitial.push({ update, local: false })
       return
     }
-    // FR-COLLAB-016: an update is not a state. Until this subscriber has
-    // one there is nothing to apply it to, and the state it is waiting for
-    // holds it already.
     if (!this.hasInitialState()) return
     const event = this.pendingEvents.shift() ?? null
     this.handlers.onUpdate?.(update, event)
-    void cacheDocumentUpdate(this.documentId, update).catch(() => {
-      // The cached copy catches up from the next state the server sends.
-    })
+    void cacheDocumentUpdate(this.documentId, update).catch(() => {})
   }
 
   hubDocumentEvent(message: DocumentEventMessage): void {
@@ -467,10 +396,7 @@ export class DocumentSocket implements HubSocket {
     if (this.closedByUser) return
     try {
       this.handlers.onAwareness?.(update)
-    } catch {
-      // An awareness update that cannot be applied is presence lost, not
-      // document content.
-    }
+    } catch {}
   }
 
   hubAwarenessRequest(): void {
@@ -535,19 +461,12 @@ export class DocumentSocket implements HubSocket {
       const cached = await cacheDocumentInitial(this.documentId, serverState)
       state = cached.state
       pending = cached.pending
-      // FR-SYNC-037: a rollback left the document without a copy, maybe in
-      // an earlier session: this state replaces, and is not merged into.
       reset = cached.reset
       if (reset) hub.rebuiltFromMarker(this.documentId, state)
       hub.stateInstalled(this.documentId)
-      // FR-SYNC-037: what a rollback keeps on top of the confirmed state.
       hub.noteUnacked(this.documentId, pending)
-    } catch {
-      // Without the device copy, the server's state is installed as it is.
-    }
-    // A rollback replaced the state meanwhile (FR-SYNC-037).
+    } catch {}
     if (generation !== this.resetGeneration) return
-    // FR-SYNC-039: the hub's replica holds this device's unanswered edits too.
     if (!reset) hub.mergeLocalState(this.documentId, state)
     this.initialBytes = state
     this.stateFromServer = true
@@ -565,8 +484,6 @@ export class DocumentSocket implements HubSocket {
     } else {
       this.handlers.onInitial?.(state)
     }
-    // Installed: what waited for it applies now, so a subscriber told it
-    // has the state takes the next update at once (FR-SYNC-039).
     this.installingInitial = false
     for (const frame of this.framesDuringInitial.splice(0)) {
       if (frame.local) this.hubLocalUpdate(frame.update)
@@ -599,12 +516,6 @@ export class DocumentSocket implements HubSocket {
     }
   }
 
-  /**
-   * Send this document's pending updates once the server has acknowledged the
-   * subscription. A socket that joined an existing subscription is served
-   * from the replica and never sees a server state, so it would not replay
-   * them on its own. Resolves false when no acknowledgement came in time.
-   */
   async replayPendingWhenSubscribed(timeoutMs = 10_000): Promise<boolean> {
     const deadline = Date.now() + timeoutMs
     while (!this.subscribed) {
@@ -615,25 +526,16 @@ export class DocumentSocket implements HubSocket {
     return true
   }
 
-  /**
-   * FR-SYNC-011: send the updates held while a creation was queued, once the
-   * server acknowledged this subscription and its state is installed.
-   */
   async hubReplayPending(): Promise<void> {
     if (this.closedByUser || this.mode.kind === 'sections') return
     if (!this.subscribed || !this.hasInitialState()) return
     this.sendPending(await readPendingUpdates(this.documentId))
   }
 
-  /**
-   * FR-SYNC-043: an update of this document waits for the device's stored
-   * ones to be read. Read them and send what is unanswered, oldest first.
-   */
   async hubReplayHeld(): Promise<void> {
     if (this.closedByUser || this.mode.kind === 'sections') return
     const all = await readPendingUpdates(this.documentId)
     if (this.closedByUser) return
-    // Nothing of this document was replayed since its records were let go.
     clearPendingFlush(this.documentId)
     this.sendPending(all)
   }
@@ -643,20 +545,8 @@ export class DocumentSocket implements HubSocket {
       hub.noteUnacked(this.documentId, all)
       hub.noteRecordsRead(this.documentId)
     }
-    // One send per update and connection: an update awaiting its answer is
-    // not sent again before that answer (FR-COLLAB-018). What the hub knows
-    // goes, oldest first: an update made while the records were read, or
-    // whose record is still being stored, too (FR-SYNC-043).
     if (!hub.hasUnsent(this.documentId) || !isReplayEnabled()) return
-    // Only a subscription that can carry writes replays them. Whether this
-    // device still may write is the server's call, not this view's: an
-    // update held through a loss of write access is sent anyway and settled
-    // by its answer (FR-SYNC-035, FR-SYNC-037); skipping it would keep it on
-    // the device, and on screen, forever.
     if (this.mode.kind === 'sections') return
-    // Nothing can be sent yet; do not use up the replay window on it. While
-    // any creation is queued nothing is (FR-SYNC-011): the flush that
-    // replays it sends this afterwards (`replayPendingContent`).
     if (
       hub.isOffline() ||
       isUnsyncedDocument(this.documentId) ||

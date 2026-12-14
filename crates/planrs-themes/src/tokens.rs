@@ -1,22 +1,10 @@
-//! Allowlisted `planrs:theme@1` token registry and strict CSS / SVG value
-//! validators (DR-0105, `FR-THEME-003`, `NFR-THEME-001`).
-
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-
-/// Largest decoded bundled theme icon (`FR-THEME-003`): 32 KiB.
 pub const MAX_ICON_BYTES: usize = 32 * 1024;
-/// Largest decoded bundled wallpaper data URI (`FR-THEME-003`): 64 KiB.
 pub const MAX_WALLPAPER_BYTES: usize = 64 * 1024;
-/// Longest token value in bytes (excluding data-URI wallpaper).
 const MAX_TOKEN_VALUE_BYTES: usize = 1024;
-/// Longest allowed `backdrop-filter` blur radius in CSS pixels.
 const MAX_BLUR_PX: f64 = 48.0;
-
-/// Allowlisted built-in `OpenFreeMap` vector styles (`FR-THEME-034`, `NFR-THEME-001`).
 pub const ALLOWED_MAP_STYLES: &[&str] = &["bright", "liberty", "positron", "dark", "fiord"];
-
-/// Value grammar enforced for each allowlisted CSS custom property.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
     Color,
@@ -28,20 +16,13 @@ pub enum TokenKind {
     DataUriImage,
     MapStyle,
 }
-
-/// One allowlisted CSS custom property in `planrs:theme@1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TokenSpec {
     pub name: &'static str,
     pub kind: TokenKind,
-    /// Whether this token applies to `.canvas-root` / `.map-card` in addition
-    /// to `:root`.
     pub canvas_scope: bool,
 }
-
-/// Complete allowlisted token registry for `planrs:theme@1`.
 pub const ALLOWED_TOKENS: &[TokenSpec] = &[
-    // Core semantic palette
     spec("--bg", TokenKind::Color, false),
     spec("--sidebar", TokenKind::Color, false),
     spec("--page", TokenKind::Color, false),
@@ -66,7 +47,6 @@ pub const ALLOWED_TOKENS: &[TokenSpec] = &[
     spec("--scrim", TokenKind::Color, false),
     spec("--skeleton", TokenKind::Color, false),
     spec("--skeleton-shine", TokenKind::Color, false),
-    // Shell & layout geometry
     spec("--shell-bg", TokenKind::Paint, false),
     spec("--shell-bg-image", TokenKind::DataUriImage, false),
     spec("--shell-padding", TokenKind::Length { max_px: 20 }, false),
@@ -76,14 +56,12 @@ pub const ALLOWED_TOKENS: &[TokenSpec] = &[
         TokenKind::Length { max_px: 32 },
         false,
     ),
-    // Sidebar material
     spec("--sidebar-bg", TokenKind::Paint, false),
     spec("--sidebar-bg-opaque", TokenKind::Color, false),
     spec("--sidebar-border", TokenKind::Color, false),
     spec("--sidebar-backdrop", TokenKind::Backdrop, false),
     spec("--sidebar-shadow", TokenKind::Shadow, false),
     spec("--sidebar-radius", TokenKind::Length { max_px: 32 }, false),
-    // Topbar material
     spec("--topbar-bg", TokenKind::Paint, false),
     spec("--topbar-bg-opaque", TokenKind::Color, false),
     spec("--topbar-border", TokenKind::Color, false),
@@ -91,32 +69,27 @@ pub const ALLOWED_TOKENS: &[TokenSpec] = &[
     spec("--topbar-shadow", TokenKind::Shadow, false),
     spec("--topbar-radius", TokenKind::Length { max_px: 32 }, false),
     spec("--topbar-margin", TokenKind::Length { max_px: 16 }, false),
-    // Main reading sheet material
     spec("--main-bg", TokenKind::Paint, false),
     spec("--main-bg-opaque", TokenKind::Color, false),
     spec("--main-border", TokenKind::Color, false),
     spec("--main-backdrop", TokenKind::Backdrop, false),
     spec("--main-shadow", TokenKind::Shadow, false),
     spec("--main-radius", TokenKind::Length { max_px: 32 }, false),
-    // Card material
     spec("--card-bg", TokenKind::Paint, false),
     spec("--card-bg-opaque", TokenKind::Color, false),
     spec("--card-border", TokenKind::Color, false),
     spec("--card-backdrop", TokenKind::Backdrop, false),
     spec("--card-shadow", TokenKind::Shadow, false),
-    // Popover / menu / notice / floating toolbar material
     spec("--popover-bg", TokenKind::Paint, false),
     spec("--popover-bg-opaque", TokenKind::Color, false),
     spec("--popover-border", TokenKind::Color, false),
     spec("--popover-backdrop", TokenKind::Backdrop, false),
     spec("--popover-shadow", TokenKind::Shadow, false),
-    // Dialog material
     spec("--dialog-bg", TokenKind::Paint, false),
     spec("--dialog-bg-opaque", TokenKind::Color, false),
     spec("--dialog-border", TokenKind::Color, false),
     spec("--dialog-backdrop", TokenKind::Backdrop, false),
     spec("--dialog-shadow", TokenKind::Shadow, false),
-    // Controls, inputs, buttons, pills
     spec("--input-bg", TokenKind::Paint, false),
     spec("--input-bg-opaque", TokenKind::Color, false),
     spec("--input-border", TokenKind::Color, false),
@@ -133,7 +106,6 @@ pub const ALLOWED_TOKENS: &[TokenSpec] = &[
     spec("--pill-backdrop", TokenKind::Backdrop, false),
     spec("--pill-active-bg", TokenKind::Paint, false),
     spec("--pill-active-shadow", TokenKind::Shadow, false),
-    // Elevation, focus, radii, typography, scrollbars
     spec("--shadow", TokenKind::Shadow, false),
     spec("--shadow-xs", TokenKind::Shadow, false),
     spec("--shadow-sm", TokenKind::Shadow, false),
@@ -161,7 +133,6 @@ pub const ALLOWED_TOKENS: &[TokenSpec] = &[
     spec("--font-display", TokenKind::FontStack, false),
     spec("--scrollbar-thumb", TokenKind::Color, false),
     spec("--scrollbar-track", TokenKind::Color, false),
-    // Optional canvas & map chrome overrides
     spec("--canvas-paper", TokenKind::Color, true),
     spec("--canvas-ink", TokenKind::Color, true),
     spec("--canvas-muted", TokenKind::Color, true),
@@ -170,7 +141,6 @@ pub const ALLOWED_TOKENS: &[TokenSpec] = &[
     spec("--canvas-chip", TokenKind::Color, true),
     spec("--canvas-grid-line", TokenKind::Color, true),
     spec("--canvas-island-shadow", TokenKind::Shadow, true),
-    // Optional interactive map basemap & vector palette overrides (FR-THEME-034)
     spec("--map-style", TokenKind::MapStyle, true),
     spec("--map-bg", TokenKind::Color, true),
     spec("--map-water", TokenKind::Color, true),
@@ -178,7 +148,6 @@ pub const ALLOWED_TOKENS: &[TokenSpec] = &[
     spec("--map-building", TokenKind::Color, true),
     spec("--map-road", TokenKind::Color, true),
     spec("--map-label", TokenKind::Color, true),
-    // Optional automation flow chrome overrides
     spec("--flow-canvas-bg", TokenKind::Paint, false),
     spec("--flow-grid-dot", TokenKind::Color, false),
     spec("--flow-card-bg", TokenKind::Paint, false),
@@ -194,15 +163,10 @@ const fn spec(name: &'static str, kind: TokenKind, canvas_scope: bool) -> TokenS
         canvas_scope,
     }
 }
-
-/// Looks up an allowlisted token specification by CSS custom property name.
 #[must_use]
 pub fn find_token_spec(name: &str) -> Option<&'static TokenSpec> {
     ALLOWED_TOKENS.iter().find(|entry| entry.name == name)
 }
-
-/// Validates a CSS token name and value against the `planrs:theme@1` grammar
-/// (`FR-THEME-003`, `NFR-THEME-001`).
 pub fn validate_token_value(name: &str, raw_value: &str) -> Result<(), String> {
     let Some(token) = find_token_spec(name) else {
         return Err(format!("`{name}` is not an allowlisted theme token."));
@@ -255,9 +219,6 @@ pub fn validate_token_value(name: &str, raw_value: &str) -> Result<(), String> {
         }
     }
 }
-
-/// Rejects CSS injection syntax, control characters, comments, escapes,
-/// directives, and `url(...)` on non-image token values (`NFR-THEME-001`).
 fn reject_dangerous_css_syntax(name: &str, value: &str) -> Result<(), String> {
     if value.chars().any(char::is_control) {
         return Err(format!("`{name}` cannot contain control characters."));
@@ -416,11 +377,6 @@ fn contains_non_finite_word(lower: &str) -> bool {
         .split(|c: char| !c.is_ascii_alphanumeric())
         .any(|word| matches!(word, "nan" | "inf" | "infinity"))
 }
-
-/// Validates CSS color values (`#hex`, `rgb/rgba`, `hsl/hsla`, `oklab/oklch`,
-/// `color-mix`, `transparent`, `currentColor`, or `var(--allowed)`), enforcing
-/// full CSS-injection safety even when called standalone (e.g. swatch or color
-/// option values).
 pub fn validate_color(value: &str) -> Result<(), String> {
     let v = value.trim();
     if v.is_empty() {
@@ -476,8 +432,6 @@ fn validate_color_inner(value: &str, depth: usize) -> Result<(), String> {
     }
     Err("expected hex, rgb/rgba, hsl/hsla, oklab/oklch, color-mix, or transparent.".to_owned())
 }
-
-/// Validates a color or one or more comma-separated CSS gradients without URLs.
 fn validate_paint(value: &str) -> Result<(), String> {
     validate_paint_inner(value, 0)
 }
@@ -520,7 +474,6 @@ fn validate_paint_inner(value: &str, depth: usize) -> Result<(), String> {
                 return Err("unsupported characters in CSS gradient.".to_owned());
             }
         } else if idx + 1 == layers.len() && validate_color_inner(trimmed, depth).is_ok() {
-            // Trailing fallback solid color in a multi-layer background.
         } else {
             return Err(
                 "layer is neither a valid gradient nor a trailing fallback color.".to_owned(),
@@ -750,15 +703,9 @@ fn validate_font_stack_inner(value: &str, depth: usize) -> Result<(), String> {
     }
     Ok(())
 }
-
-/// Validates a bundled theme icon data URI (`<= 32 KiB`, zero external URLs,
-/// active SVG content rejected; mirrors `FR-PLUGIN-081` and `FR-THEME-003`).
 pub fn validate_icon_data_uri(uri: &str) -> Result<(), String> {
     validate_image_data_uri(uri, MAX_ICON_BYTES, "icon")
 }
-
-/// Validates a bundled theme wallpaper image data URI (`<= 64 KiB`, zero
-/// external URLs, active SVG content rejected; `FR-THEME-003`, `NFR-THEME-001`).
 pub fn validate_wallpaper_data_uri(uri: &str) -> Result<(), String> {
     validate_image_data_uri(uri, MAX_WALLPAPER_BYTES, "wallpaper")
 }
@@ -831,10 +778,6 @@ fn validate_image_data_uri(uri: &str, max_bytes: usize, label: &str) -> Result<(
     }
     Ok(())
 }
-
-/// Structural SVG sanitizer (`FR-THEME-003`, `NFR-THEME-001`): rejects active
-/// elements, XML processing directives/entities, event handlers with arbitrary
-/// whitespace, and non-fragment external references.
 fn validate_safe_svg(text: &str, label: &str) -> Result<(), String> {
     let lower = text.to_ascii_lowercase();
     if !lower.contains("<svg") || !lower.contains("</svg>") {
@@ -857,8 +800,6 @@ fn validate_safe_svg(text: &str, label: &str) -> Result<(), String> {
             ));
         }
     }
-
-    // Check every tag name (stripping optional XML namespace prefixes like `svg:script`).
     let mut rest = lower.as_str();
     while let Some(pos) = rest.find('<') {
         rest = &rest[pos + 1..];
@@ -894,8 +835,6 @@ fn validate_safe_svg(text: &str, label: &str) -> Result<(), String> {
             ));
         }
     }
-
-    // Reject any `on*=` event handler attribute (even with spaces around `=`).
     let bytes = lower.as_bytes();
     for i in 0..bytes.len() {
         if bytes[i] == b'o'
@@ -920,8 +859,6 @@ fn validate_safe_svg(text: &str, label: &str) -> Result<(), String> {
             }
         }
     }
-
-    // Require every `url(...)` inside SVG to target only a local `#id` fragment.
     let mut scan = lower.as_str();
     while let Some(pos) = scan.find("url(") {
         let after = &scan[pos + 4..];
@@ -939,8 +876,6 @@ fn validate_safe_svg(text: &str, label: &str) -> Result<(), String> {
         }
         scan = &after[end + 1..];
     }
-
-    // Reject any `href` or `xlink:href` pointing outside local `#fragment`.
     let mut href_scan = lower.as_str();
     while let Some(pos) = href_scan.find("href") {
         let before_ok = pos == 0
@@ -964,8 +899,6 @@ fn validate_safe_svg(text: &str, label: &str) -> Result<(), String> {
         }
         href_scan = &href_scan[pos + 4..];
     }
-
-    // Reject stray http://, https://, or // URLs outside exact SVG/XLink XML namespaces.
     let without_ns = lower
         .replace("http://www.w3.org/2000/svg", "")
         .replace("http://www.w3.org/1999/xlink", "");

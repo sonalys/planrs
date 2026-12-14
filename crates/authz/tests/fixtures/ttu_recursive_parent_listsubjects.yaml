@@ -1,7 +1,3 @@
-# Drive-style inheritance: a document relation that unions a direct grant
-# with a parent relation that recurses on the folder type. list_subjects
-# walked only the first folder and missed grants on further ancestors.
-# Found by TestOpenFGA_GeneratedNested.
 tests:
   - name: ttu_recursive_parent_listsubjects
     stages:

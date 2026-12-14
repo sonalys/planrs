@@ -33,11 +33,6 @@ export interface ReferenceValue {
   property?: string
 }
 
-/**
- * Rows offered once a reference target page is chosen. Sections come first,
- * then the page title, then every other property path. Missing fallbacks keep
- * the current selection visible while a target loads.
- */
 export function referencePickerRows(
   details: ReferenceTargetDetails | null,
   doc: ReferenceDocumentOption | null,

@@ -1,30 +1,27 @@
 <script lang="ts">
-  import type { UserId } from '@/lib/models/ids'
-  import FloatingMenu from './FloatingMenu.svelte'
-  import MemberAvatar from './MemberAvatar.svelte'
+  import type { UserId } from "@/lib/models/ids";
+  import FloatingMenu from "./FloatingMenu.svelte";
+  import MemberAvatar from "./MemberAvatar.svelte";
 
   export interface PresenceUser {
-    clientId: number
-    /** The member's shown name (FR-PROFILE-060). */
-    name: string
-    color: string
-    id?: UserId
-    /** The member's picture; the bubble shows the initial without one. */
-    avatar?: string
+    clientId: number;
+
+    name: string;
+    color: string;
+    id?: UserId;
+
+    avatar?: string;
   }
 
   interface Props {
-    users: PresenceUser[]
-    avatarSize?: number
-    overlap?: number
-    onopenuser?: (id: UserId) => void
-    /**
-     * FR-CANVAS-065: picking a person does this instead of opening their
-     * card; `picked` is the client whose avatar shows as picked.
-     */
-    onpick?: (user: PresenceUser) => void
-    picked?: number | null
-    pickLabel?: (user: PresenceUser, picked: boolean) => string
+    users: PresenceUser[];
+    avatarSize?: number;
+    overlap?: number;
+    onopenuser?: (id: UserId) => void;
+
+    onpick?: (user: PresenceUser) => void;
+    picked?: number | null;
+    pickLabel?: (user: PresenceUser, picked: boolean) => string;
   }
 
   let {
@@ -36,130 +33,127 @@
     picked = null,
     pickLabel = (user, isPicked) =>
       isPicked ? `Stop following ${user.name}` : `Follow ${user.name}`,
-  }: Props = $props()
+  }: Props = $props();
 
-  let host = $state<HTMLDivElement | null>(null)
-  let counterButton = $state<HTMLButtonElement | null>(null)
-  let cardTrigger = $state<HTMLButtonElement | null>(null)
-  let available = $state(0)
-  let open = $state(false)
-  let cardUser = $state<PresenceUser | null>(null)
+  let host = $state<HTMLDivElement | null>(null);
+  let counterButton = $state<HTMLButtonElement | null>(null);
+  let cardTrigger = $state<HTMLButtonElement | null>(null);
+  let available = $state(0);
+  let open = $state(false);
+  let cardUser = $state<PresenceUser | null>(null);
 
-  let step = $derived(avatarSize - overlap)
+  let step = $derived(avatarSize - overlap);
 
   $effect(() => {
-    const node = host
-    if (!node) return
+    const node = host;
+    if (!node) return;
     const update = () => {
-      const parent = node.parentElement
-      const parentRect = parent?.getBoundingClientRect()
+      const parent = node.parentElement;
+      const parentRect = parent?.getBoundingClientRect();
       if (!parent || !parentRect) {
-        available = node.getBoundingClientRect().width
-        return
+        available = node.getBoundingClientRect().width;
+        return;
       }
-      const previous = node.previousElementSibling
+      const previous = node.previousElementSibling;
       if (!(previous instanceof HTMLElement)) {
-        available = parentRect.width
-        return
+        available = parentRect.width;
+        return;
       }
-      const previousRect = previous.getBoundingClientRect()
-      // The breadcrumb fills the row, so its box width is not the room the
-      // avatars can use. Its hidden measure element holds the intrinsic path
-      // width; leave that much space and let the avatars take the rest.
+      const previousRect = previous.getBoundingClientRect();
       const measure = previous.querySelector<HTMLElement>(
-        '.breadcrumb-measure',
-      )
+        ".breadcrumb-measure",
+      );
       const contentWidth = Math.min(
         measure?.getBoundingClientRect().width ?? previousRect.width,
         previousRect.width,
-      )
+      );
       const gap = Number.parseFloat(
         getComputedStyle(parent).columnGap || getComputedStyle(parent).gap,
-      )
-      const start = previousRect.left + contentWidth + (gap || 0)
-      available = Math.max(0, parentRect.right - start)
-    }
-    update()
-    if (typeof ResizeObserver === 'undefined') return
-    let frame = 0
+      );
+      const start = previousRect.left + contentWidth + (gap || 0);
+      available = Math.max(0, parentRect.right - start);
+    };
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    let frame = 0;
     const schedule = () => {
-      if (frame !== 0) return
-      if (typeof requestAnimationFrame === 'function') {
+      if (frame !== 0) return;
+      if (typeof requestAnimationFrame === "function") {
         frame = requestAnimationFrame(() => {
-          frame = 0
-          update()
-        })
+          frame = 0;
+          update();
+        });
       } else {
-        update()
+        update();
       }
-    }
-    const observer = new ResizeObserver(schedule)
-    observer.observe(node)
-    if (node.parentElement) observer.observe(node.parentElement)
+    };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(node);
+    if (node.parentElement) observer.observe(node.parentElement);
     if (node.previousElementSibling instanceof HTMLElement) {
-      observer.observe(node.previousElementSibling)
+      observer.observe(node.previousElementSibling);
     }
     const measure = node.parentElement?.querySelector<HTMLElement>(
-      '.breadcrumb-measure',
-    )
-    if (measure) observer.observe(measure)
+      ".breadcrumb-measure",
+    );
+    if (measure) observer.observe(measure);
     return () => {
-      if (frame !== 0 && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(frame)
+      if (frame !== 0 && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(frame);
       }
-      observer.disconnect()
-    }
-  })
+      observer.disconnect();
+    };
+  });
 
   let visibleCount = $derived.by(() => {
-    const total = users.length
-    if (total === 0) return 0
-    if (available <= 0) return total
-    const natural = avatarSize + (total - 1) * step
-    if (natural <= available) return total
-    const fit = Math.floor((available - avatarSize) / step)
-    return Math.max(0, Math.min(total - 1, fit))
-  })
+    const total = users.length;
+    if (total === 0) return 0;
+    if (available <= 0) return total;
+    const natural = avatarSize + (total - 1) * step;
+    if (natural <= available) return total;
+    const fit = Math.floor((available - avatarSize) / step);
+    return Math.max(0, Math.min(total - 1, fit));
+  });
 
-  let visibleUsers = $derived(users.slice(0, visibleCount))
-  let hiddenUsers = $derived(users.slice(visibleCount))
-  let showList = $derived(open && hiddenUsers.length > 0)
+  let visibleUsers = $derived(users.slice(0, visibleCount));
+  let hiddenUsers = $derived(users.slice(visibleCount));
+  let showList = $derived(open && hiddenUsers.length > 0);
 
   $effect(() => {
-    if (hiddenUsers.length === 0 && open) open = false
-    const current = cardUser
+    if (hiddenUsers.length === 0 && open) open = false;
+    const current = cardUser;
     if (current && !users.some((user) => user.clientId === current.clientId)) {
-      cardUser = null
+      cardUser = null;
     }
-  })
+  });
 
   function toggleList(event: MouseEvent): void {
-    event.stopPropagation()
-    cardUser = null
-    open = !open
+    event.stopPropagation();
+    cardUser = null;
+    open = !open;
   }
 
   function closeCard(restoreFocus = false): void {
-    if (!cardUser) return
-    cardUser = null
-    if (restoreFocus) cardTrigger?.focus()
+    if (!cardUser) return;
+    cardUser = null;
+    if (restoreFocus) cardTrigger?.focus();
   }
 
   function openCard(event: MouseEvent, user: PresenceUser): void {
-    event.stopPropagation()
+    event.stopPropagation();
     if (cardUser?.clientId === user.clientId) {
-      closeCard(true)
-      return
+      closeCard(true);
+      return;
     }
-    open = false
-    cardUser = user
-    cardTrigger = event.currentTarget as HTMLButtonElement
+    open = false;
+    cardUser = user;
+    cardTrigger = event.currentTarget as HTMLButtonElement;
   }
 
   function openProfile(user: PresenceUser): void {
-    if (!user.id || !onopenuser) return
-    closeCard()
-    onopenuser(user.id)
+    if (!user.id || !onopenuser) return;
+    closeCard();
+    onopenuser(user.id);
   }
 </script>
 
@@ -181,12 +175,11 @@
           aria-label={pickLabel(user, isPicked)}
           aria-pressed={isPicked}
           onclick={(event) => {
-            event.stopPropagation()
-            onpick(user)
+            event.stopPropagation();
+            onpick(user);
           }}
         >
-          <!-- FR-PRESENCE-018: the picture, or the initial on the colour. -->
-          <MemberAvatar name={user.name} avatarUrl={user.avatar} />
+                    <MemberAvatar name={user.name} avatarUrl={user.avatar} />
         </button>
       {:else}
         <button
@@ -200,8 +193,7 @@
           aria-expanded={cardUser?.clientId === user.clientId}
           onclick={(event) => openCard(event, user)}
         >
-          <!-- FR-PRESENCE-018: the picture, or the initial on the colour. -->
-          <MemberAvatar name={user.name} avatarUrl={user.avatar} />
+                    <MemberAvatar name={user.name} avatarUrl={user.avatar} />
         </button>
       {/if}
     {/each}
@@ -212,10 +204,10 @@
         class:open={showList}
         bind:this={counterButton}
         title={`${hiddenUsers.length} more ${
-          hiddenUsers.length === 1 ? 'person' : 'people'
+          hiddenUsers.length === 1 ? "person" : "people"
         } viewing this page`}
         aria-label={`Show ${hiddenUsers.length} more ${
-          hiddenUsers.length === 1 ? 'person' : 'people'
+          hiddenUsers.length === 1 ? "person" : "people"
         } viewing this page`}
         aria-haspopup="true"
         aria-expanded={showList}
@@ -236,7 +228,7 @@
       restoreFocus="escape"
       ariaLabel="People viewing this page"
       onclose={() => {
-        open = false
+        open = false;
       }}
     >
       <p class="presence-popover-heading">Viewing this page</p>
@@ -258,8 +250,8 @@
                 title={pickLabel(user, picked === user.clientId)}
                 aria-pressed={picked === user.clientId}
                 onclick={() => {
-                  open = false
-                  onpick(user)
+                  open = false;
+                  onpick(user);
                 }}
               >
                 {user.name}
@@ -270,8 +262,8 @@
                 class="presence-person-name presence-person-link"
                 title={user.name}
                 onclick={() => {
-                  open = false
-                  onopenuser(personId)
+                  open = false;
+                  onopenuser(personId);
                 }}
               >
                 {user.name}
@@ -299,7 +291,7 @@
     restoreFocus="escape"
     ariaLabel={`${cardUser.name} is viewing this page`}
     onclose={() => {
-      cardUser = null
+      cardUser = null;
     }}
   >
     <div class="presence-card-identity">
@@ -350,8 +342,7 @@
     align-items: center;
     justify-content: flex-end;
     min-width: 0;
-    /* The count already limits rendered avatars, so keep overflow visible to
-       avoid clipping the hover ring on the first and last avatar. */
+
     overflow: visible;
   }
 
@@ -392,7 +383,6 @@
 
   .presence-avatar:hover,
   .presence-avatar:focus-visible,
-  /* FR-CANVAS-065: the person being followed. */
   .presence-avatar.picked {
     z-index: 2;
     box-shadow:

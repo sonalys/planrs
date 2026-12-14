@@ -1,11 +1,4 @@
-# Parent relation cycles across types, where the relation changes along the
-# cycle (folder.a -> project.b -> folder.a). OpenFGA accepts these models;
-# authz rejected them at load time. Every path that could follow such a
-# cycle is cycle-safe (check functions detect revisits; list functions verify
-# with check or walk breadth first), so they are allowed now.
 tests:
-  # Two types whose relations recurse through each other (folder.a <-> project.b)
-  # on a parent cycle.
   - name: cross_type_mutual_recursion_cycle
     stages:
       - model: |
@@ -84,7 +77,6 @@ tests:
               relation: b
             expectation:
               - group:g#member
-  # Three types, three relations, one cycle.
   - name: cross_type_three_relation_cycle
     stages:
       - model: |
@@ -156,7 +148,6 @@ tests:
               relation: a
             expectation:
               - user:alice
-  # With an exclusion on the cycle: blocked on the folder stops alice there.
   - name: cross_type_cycle_with_exclusion
     stages:
       - model: |
@@ -222,7 +213,6 @@ tests:
               relation: a
             expectation:
               - user:alice
-  # Through an implied relation (folder.a: view, view: ... or b from parent).
   - name: cross_type_cycle_through_implied
     stages:
       - model: |
@@ -282,7 +272,6 @@ tests:
               relation: b
             expectation:
               - user:alice
-  # With an intersection on the cycle.
   - name: cross_type_cycle_with_intersection
     stages:
       - model: |
@@ -343,7 +332,6 @@ tests:
               relation: a
             expectation:
               - user:alice
-  # A deep alternating chain still hits the depth limit (26 parent hops).
   - name: cross_type_mutual_recursion_deep
     stages:
       - model: |
@@ -449,8 +437,6 @@ tests:
               relation: a
               object: folder:f13
             errorCode: 2002
-  # A cycle of pure parent lookups (no direct grant on the cycle) reaching a seed:
-  # lists must follow the cyclic branch, not only the path to the seed.
   - name: cross_type_pure_parent_lookup_cycle
     stages:
       - model: |

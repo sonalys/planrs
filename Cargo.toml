@@ -21,9 +21,6 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
-
-# One version per dependency for the whole workspace. Crates opt in with
-# `dep.workspace = true` and add only the features they need.
 [workspace.dependencies]
 authz = { path = "crates/authz", default-features = false }
 planrs-api = { path = "crates/planrs-api" }
@@ -41,18 +38,12 @@ async-trait = "0.1.92"
 base64 = "0.23.1"
 bytes = "1.12.2"
 chrono = "0.4.45"
-# gluesql 0.21 reaches getrandom 0.2 through rand 0.8, so the browser entropy
-# source has to be enabled on that major until gluesql moves.
 getrandom = "0.2"
 gluesql = { version = "0.21", default-features = false, features = ["gluesql_memory_storage"] }
 juniper = { version = "0.18", default-features = false }
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 reqwest = { version = "0.12.28", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
-# `float_roundtrip` is load-bearing for the rich-text format (DR-0068,
-# crates/planrs-richtext/src/number.rs): a number in a stored value must
-# read as the double nearest it, as JavaScript reads it, or it spells back
-# differently from what a JavaScript implementation spells.
 serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false }
@@ -72,8 +63,6 @@ unused_qualifications = "warn"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
-# Restriction lints: no panics, stray output, or leftovers on runtime paths.
-# clippy.toml lets tests keep unwrap and expect.
 unwrap_used = "warn"
 expect_used = "warn"
 dbg_macro = "warn"
@@ -81,7 +70,6 @@ todo = "warn"
 unimplemented = "warn"
 print_stdout = "warn"
 print_stderr = "warn"
-# Selected nursery lints that have been reliable here.
 redundant_clone = "warn"
 use_self = "warn"
 or_fun_call = "warn"
@@ -89,7 +77,6 @@ needless_collect = "warn"
 needless_pass_by_ref_mut = "warn"
 derive_partial_eq_without_eq = "warn"
 iter_with_drain = "warn"
-# Pedantic lints that cost more than they return in an application workspace.
 assert_is_empty = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
@@ -110,34 +97,20 @@ workspace = true
 [dependencies]
 planrs-api = { workspace = true, features = ["graphql", "server"] }
 planrs-auth.workspace = true
-# Document automations (DR-0062): the server runs scheduled automations.
 planrs-automation.workspace = true
 planrs-crdt = { workspace = true, features = ["server"] }
-# Link previews (DR-0047): the scraper's rules, and an HTTP client of its own
-# whose resolver refuses addresses that are not public. Same reqwest and TLS
-# stack as the single sign-on client: rustls with ring and webpki roots.
 planrs-link-preview.workspace = true
-# WebAssembly plugins (DR-0072): signed indexes, encrypted secrets, the
-# network guard, and the Wasmtime sandbox; the server only.
 planrs-plugins.workspace = true
-# Declarative themes and signed Theme Store (DR-0105): strict token and SVG
-# validation, WCAG contrast auditing, and ed25519 signing; server only.
 planrs-themes.workspace = true
 async-trait.workspace = true
 axum = { version = "0.8.9", features = ["ws"] }
 base64.workspace = true
 bcrypt = "0.19.3"
 bon = "3.10.3"
-# Blob storage (DR-0042): uploads and downloads stream through the blob store
-# in bounded chunks. The fake identity provider in the tests checks the PKCE
-# challenge with SHA-256 (FR-OIDC-010).
 bytes.workspace = true
 chrono = { workspace = true, features = ["serde"] }
 futures-util = "0.3.34"
 juniper.workspace = true
-# Single sign-on (DR-0038): discovery, PKCE, and ID token verification. Its
-# reqwest client uses rustls with ring, like sqlx. The `accept-*` features
-# tolerate providers that send `"true"` or RFC 3339 dates in standard claims.
 openidconnect = { version = "4.1.0", default-features = false, features = [
     "reqwest",
     "rustls-tls",
@@ -153,7 +126,6 @@ rand = "0.10.4"
 reqwest = { workspace = true, features = ["rustls-tls"] }
 serde.workspace = true
 serde_json.workspace = true
-# Blob storage (DR-0042) keys bytes by SHA-256.
 sha2.workspace = true
 sqlx = { workspace = true, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "migrate", "macros", "uuid", "chrono", "json"] }
 thiserror.workspace = true
@@ -170,42 +142,22 @@ yrs.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tower = { version = "0.5.3", features = ["util"] }
 tokio-tungstenite = "0.30.0"
-
-# Keep file:line backtraces and fast incremental compiles in workspace crates,
-# while optimizing third-party deps (rhai, yrs, serde_json, bcrypt, wasmtime)
-# so tests and robustness suites run at near-release speed and hit sccache
-# across worktrees (DR-0080). `[profile.test]` inherits these settings.
 [profile.dev]
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = 0
 opt-level = 2
-
-# `planrs-richtext` is a small leaf crate whose robustness suite runs thousands
-# of seeded fuzz rounds; optimizing it cuts `cargo test` by ~40s.
 [profile.dev.package.planrs-richtext]
 opt-level = 2
 
 [profile.release]
 lto = "thin"
 strip = true
-
-# Rhai (DR-0062) only evaluates short expressions; built for size, it adds
-# less to the WASM module every browser downloads.
 [profile.release.package.rhai]
 opt-level = "s"
-
-# Yrs decodes and integrates updates clients send. Its clock and length
-# arithmetic is unchecked in a release build, so a crafted update can wrap a
-# counter and read freed memory (y-crdt PR #787, open). With the checks on,
-# the same update panics instead, and the panic is contained (DR-0056).
 [profile.release.package.yrs]
 overflow-checks = true
-
-# Size-optimized profile for the browser WebAssembly core. `strip = "debuginfo"`
-# removes DWARF debug sections while preserving the `target_features` custom
-# section that `wasm-bindgen` inspects.
 [profile.wasm-release]
 inherits = "release"
 opt-level = "z"
@@ -219,11 +171,6 @@ opt-level = "z"
 
 [profile.wasm-release.package.yrs]
 overflow-checks = true
-
-# Fast WebAssembly profile for local tests, typechecks, and dev previews:
-# skips single-threaded fat-LTO and wasm-opt while keeping yrs overflow-checks
-# (DR-0056). Production builds (Dockerfile, `session-build.sh wasm --release`)
-# still use `wasm-release`.
 [profile.wasm-dev]
 inherits = "dev"
 opt-level = 1

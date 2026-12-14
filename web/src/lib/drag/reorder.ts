@@ -1,15 +1,11 @@
-/** True when inserting at `insertIndex` leaves the item where it is. */
 export function isSameInsertion(
   sourceIndex: number,
   insertIndex: number,
 ): boolean {
   if (sourceIndex < 0) return false
-  return (
-    insertIndex === sourceIndex || insertIndex === sourceIndex + 1
-  )
+  return insertIndex === sourceIndex || insertIndex === sourceIndex + 1
 }
 
-/** True when moving `sourceIndex` next to `targetIndex` leaves it in place. */
 export function isNoopReorder(
   sourceIndex: number,
   targetIndex: number,
@@ -21,7 +17,6 @@ export function isNoopReorder(
   return insertIndex === sourceIndex
 }
 
-/** Move `sourceIndex` next to `targetIndex`, returning a new array or null. */
 export function reorderItems<T>(
   items: readonly T[],
   sourceIndex: number,
@@ -39,10 +34,6 @@ export function reorderItems<T>(
   return next
 }
 
-/**
- * Move the item at `sourceIndex` into the slot at `insertIndex` (0..length),
- * returning a new array or null when the item would stay in place.
- */
 export function moveItemToIndex<T>(
   items: readonly T[],
   sourceIndex: number,
@@ -67,7 +58,6 @@ export function moveItemToIndex<T>(
   return next
 }
 
-/** Move the item at `index` by `offset`, returning a new array or null. */
 export function moveItemByOffset<T>(
   items: readonly T[],
   index: number,

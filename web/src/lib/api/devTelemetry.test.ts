@@ -62,10 +62,7 @@ describe('devTelemetry (DR-0088)', () => {
     expect(sentApiHeaders.length).toBe(2)
     const tp = sentApiHeaders[0]?.get('traceparent') ?? ''
     expect(tp).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/)
-    // Non-/api/ external requests must not receive traceparent.
     expect(sentApiHeaders[1]?.get('traceparent')).toBeNull()
-
-    // Flush the fetchLater polyfill timer.
     vi.advanceTimersByTime(300)
     await Promise.resolve()
 
@@ -77,13 +74,15 @@ describe('devTelemetry (DR-0088)', () => {
 
   it('captures console.error and console.warn into OTLP logs', async () => {
     const otelPosts: Array<{ url: string; body: string }> = []
-    window.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : String(input)
-      if (url.startsWith('/__agent_otel')) {
-        otelPosts.push({ url, body: String(init?.body ?? '') })
-      }
-      return new Response('{}', { status: 200 })
-    }) as unknown as typeof fetch
+    window.fetch = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : String(input)
+        if (url.startsWith('/__agent_otel')) {
+          otelPosts.push({ url, body: String(init?.body ?? '') })
+        }
+        return new Response('{}', { status: 200 })
+      },
+    ) as unknown as typeof fetch
     delete (globalThis as Record<string, unknown>).fetchLater
     console.warn = vi.fn()
     console.error = vi.fn()

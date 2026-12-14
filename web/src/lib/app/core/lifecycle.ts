@@ -17,10 +17,6 @@ import type {
   SettingsTab,
 } from '@/lib/navigation/router'
 
-/**
- * Reactive page inputs consumed by `core/offline.svelte.ts` to track
- * cross-document offline dependencies without importing `lib/app/page/*`.
- */
 export interface OfflinePageInputs {
   snapshot: Snapshot
   richTextReferences: PageReference[][]
@@ -29,7 +25,6 @@ export interface OfflinePageInputs {
   viewTableConfigs: Record<string, TableSectionConfig>
 }
 
-/** Pure breadcrumb entry returned by domain hooks into `routing.svelte.ts` (DR-0109, FR-NAV-023). */
 export interface LifecycleBreadcrumb {
   id: string
   label: string
@@ -37,16 +32,7 @@ export interface LifecycleBreadcrumb {
   onSelect?: () => void
 }
 
-/**
- * Downward lifecycle and state-reader hooks registered by `lib/app/boot.ts`
- * so `lib/app/core/**` stays strictly acyclic with respect to feature domains
- * (`workspace/`, `page/`, `canvas/`, `automations/`, `plugins/`).
- *
- * Every hook has a safe no-op or empty default so core modules can load and
- * run in isolated unit tests without pulling in feature domains.
- */
 export interface CoreLifecycleHooks {
-  // Workspace index & folder tree
   isIndexReady: () => boolean
   getIndexId: () => DocumentId | null
   getIndexTitle: () => string
@@ -59,8 +45,6 @@ export interface CoreLifecycleHooks {
   ) => Array<{ id: DocumentId; label: string }>
   openFolder: (folder: ResolvedFolder) => void
   resolvePageTree: (force?: boolean) => Promise<void>
-
-  // Workspace session, auth, members, settings & trash
   loadWorkspace: () => Promise<void>
   loadPublicWorkspace: () => Promise<void>
   finishSignIn: (user: WhoAmI, password?: string) => Promise<void>
@@ -83,8 +67,6 @@ export interface CoreLifecycleHooks {
   ) => void
   saveProfileName: (username: string) => Promise<string | null>
   saveProfilePassword: (password: string) => Promise<string | null>
-
-  // Page document, collaboration, references, properties, tables & media
   isPageInitialLoaded: () => boolean
   hasPageBlocks: () => boolean
   connectDocument: (id: DocumentId) => Promise<void>
@@ -107,8 +89,6 @@ export interface CoreLifecycleHooks {
   pageSectionFocusKey: (section: string) => string | null
   openPageProperties: () => void
   getPagePropertyKey: (name: string) => string
-
-  // Automations route state & breadcrumb trail (FR-NAV-007, FR-NAV-010, FR-NAV-011)
   getAutomationsRoute: () => AutomationsRoute | null
   getAutomationBreadcrumbs: () => ReadonlyArray<LifecycleBreadcrumb>
   showAutomations: (route: AutomationsRoute | null) => void
@@ -170,13 +150,8 @@ const DEFAULT_CORE_LIFECYCLE: CoreLifecycleHooks = {
   showAutomationList: () => {},
 }
 
-/** Active core lifecycle hook table, wired once by `lib/app/boot.ts`. */
 export const coreLifecycle: CoreLifecycleHooks = { ...DEFAULT_CORE_LIFECYCLE }
 
-/**
- * Register one or more downward lifecycle hooks. Returns a disposer that
- * restores the previously installed handlers for those keys.
- */
 export function registerCoreLifecycle(
   hooks: Partial<CoreLifecycleHooks>,
 ): () => void {

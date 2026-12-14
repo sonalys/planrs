@@ -1,8 +1,3 @@
-/**
- * Flow graph diagnostics, cycle detection, calm onboarding problem filtering,
- * node problem mapping, and error scope/edge highlighting (`DR-0077`).
- */
-
 import type { ExpressionValues } from './expressionValues'
 import type { AutomationProblem, PluginCatalog } from './automations'
 import {
@@ -75,10 +70,6 @@ import {
   invalidTriggerInputReason,
   upstreamTriggerSpecificRefs,
 } from './flowGraphMutations'
-
-// ---------------------------------------------------------------------------
-// Graph Diagnostics, Cycle Detection, Calm Onboarding & Node Problem Mapping
-// ---------------------------------------------------------------------------
 
 function isHttpUrl(raw: string): boolean {
   const trimmed = raw.trim()
@@ -235,7 +226,6 @@ function collectConditionalSlotProblems(
   }
 }
 
-/** Finds all node IDs participating in any directed cycle across `graph.edges`. */
 function cycleNodeIds(graph: FlowGraph): Set<string> {
   const state = new Map<string, 0 | 1 | 2>()
   const inCycle = new Set<string>()
@@ -268,7 +258,6 @@ function cycleNodeIds(graph: FlowGraph): Set<string> {
   return inCycle
 }
 
-/** Computes the active (connected) subgraph of `graph` whose nodes participate in execution. */
 function activeNodeSet(
   graph: FlowGraph,
   ruleNodeMap: readonly CompiledRuleNodeMap[],
@@ -291,9 +280,6 @@ function activeNodeSet(
       enqueue(eid)
     }
   }
-  // FR-AUTO-268: a root-canvas reference block with an explicit Set / Add item
-  // write wired (even before `When` is connected) is active and must report
-  // missing `When` causality immediately.
   for (const node of Object.values(graph.nodes)) {
     if (
       node.kind === 'value_source' &&
@@ -303,9 +289,6 @@ function activeNodeSet(
       enqueue(node.id)
     }
   }
-
-  // Backward traverse `bool` and `data` edges + inline `transform_output` refs
-  // (plus anchored `loop_start`/`loop_end`/`map_input` inside active `map_list` blocks)
   while (queue.length > 0) {
     const cur = queue.shift()
     if (cur === undefined) break
@@ -371,14 +354,6 @@ function causalProducerLabel(
   return node.id
 }
 
-/**
- * Finds direct upstream root-canvas causal operation producers (`transform`,
- * `map_list`, `call`, or active reference write gates) that feed data into
- * `consumerId`, walking backward transparently through pure unwired
- * `value_source` blocks (e.g. `Text Template` or inline records) and stopping
- * at the first causal producer (`DR-0089`, `DR-0090`, `FR-AUTO-267`,
- * `FR-AUTO-268`).
- */
 function directUpstreamCausalProducers(
   graph: FlowGraph,
   consumerId: string,
@@ -456,17 +431,6 @@ function directUpstreamCausalProducers(
     }))
 }
 
-/**
- * Graph-First completeness and semantic invariant checker (`DR-0077`,
- * `FR-AUTO-230`, `FR-AUTO-231`, `FR-AUTO-236`, `FR-AUTO-237`):
- * - Checks cycles across the whole graph.
- * - Checks Save-time completeness (at least 1 connected trigger+action or formula action).
- * - Checks ONLY active (connected) Conditions, Logic Gates, Transforms, and Actions
- *   so unconnected draft cards NEVER block saving a valid connected flow!
- * - Flags `FR-AUTO-236` trigger-specific outputs on shared/multi-value/scheduled branches,
- *   `FR-AUTO-133` Plugin Calls on non-scheduled triggers, `MAX_EVENTS` & `MAX_RULES`,
- *   and `FR-AUTO-198` cross-rule target collisions.
- */
 export function graphProblems(
   graph: FlowGraph,
   values?: ExpressionValues,
@@ -474,8 +438,6 @@ export function graphProblems(
 ): FlowProblem[] {
   const problems: FlowProblem[] = []
   const { draft, ruleNodeMap } = compileFlowWithMap(graph, values, catalog)
-
-  // 0. Cycles anywhere in the graph are always live semantic errors
   for (const cid of cycleNodeIds(graph)) {
     problems.push({
       part: 'definition',
@@ -485,8 +447,6 @@ export function graphProblems(
       message: 'This connection creates a cycle',
     })
   }
-
-  // 1. Compiled rule count & cross-rule checks (MAX_RULES, MAX_EVENTS, FR-AUTO-133, FR-AUTO-198)
   if (draft.rules.length > MAX_RULES) {
     problems.push({
       part: 'definition',
@@ -514,8 +474,6 @@ export function graphProblems(
           : 'Connect a trigger to at least one action',
     })
   }
-
-  // Per-rule checks (events limit, FR-AUTO-133, FR-AUTO-198 & FR-AUTO-242)
   type RuleWrite = {
     ruleIndex: number
     actionIndex: number
@@ -613,10 +571,6 @@ export function graphProblems(
     }
     writesByRule.push(ruleWrites)
   })
-
-  // FR-AUTO-198 & FR-AUTO-242: two distinct rules cannot both write the same target
-  // when either is `set`, unless both invoke the exact same shared helper function
-  // (which runs at most once per snapshot).
   const flaggedCollisionNodes = new Set<string>()
   for (let later = 1; later < writesByRule.length; later += 1) {
     for (let earlier = 0; earlier < later; earlier += 1) {
@@ -643,8 +597,6 @@ export function graphProblems(
       }
     }
   }
-
-  // 2. Active node completeness & FR-AUTO-236 trigger-scope checks
   const sortedActive = [...active].sort(compareNodeIds)
   for (const id of sortedActive) {
     const node = graph.nodes[id]
@@ -720,7 +672,6 @@ export function graphProblems(
           })
         }
       }
-      // FR-AUTO-262 & FR-AUTO-273: validate pass-through input names and flag unwired inputs still used inside
       const passInputs = node.passInputs ?? []
       const seenPassKeys = new Set<string>()
       for (const inp of passInputs) {
@@ -806,9 +757,11 @@ export function graphProblems(
             message: 'This plugin is not installed or is turned off',
           })
         } else {
-          // FR-AUTO-280: validate parameterized plugin trigger inputs (`arg:0..N`).
           const info = resolvePluginTriggerPayload(node, catalog)
-          const pluginLabel = pluginDisplayName(ev.pluginInstallationId, catalog)
+          const pluginLabel = pluginDisplayName(
+            ev.pluginInstallationId,
+            catalog,
+          )
           const params = info?.trigger.params ?? []
           for (let i = 0; i < params.length; i += 1) {
             const param = params[i]
@@ -889,7 +842,9 @@ export function graphProblems(
     if (node.kind === 'value_source' && !node.value) {
       if (isReferenceWriteGate(graph, node, values)) {
         const writeKind = referenceWriteActionKind(graph, node)
-        if (valueRefToRuleTarget(node.ref, writeKind ?? 'set', values) === null) {
+        if (
+          valueRefToRuleTarget(node.ref, writeKind ?? 'set', values) === null
+        ) {
           problems.push({
             part: 'action',
             index: 0,
@@ -957,7 +912,10 @@ export function graphProblems(
         for (const seg of node.value.segments) {
           if (seg.kind !== 'input' || flaggedInputs.has(seg.inputId)) continue
           const inp = inputs.find((i) => i.id === seg.inputId)
-          if (!inp || !incomingDataEdge(graph, node.id, `input:${seg.inputId}`)) {
+          if (
+            !inp ||
+            !incomingDataEdge(graph, node.id, `input:${seg.inputId}`)
+          ) {
             flaggedInputs.add(seg.inputId)
             problems.push({
               part: 'definition',
@@ -1003,7 +961,12 @@ export function graphProblems(
     if (node.kind === 'condition') {
       const missingPorts: string[] = []
       if (node.row.kind === 'compare') {
-        const leftSlot = effectivePortSlot(graph, node.id, 'left', node.row.left)
+        const leftSlot = effectivePortSlot(
+          graph,
+          node.id,
+          'left',
+          node.row.left,
+        )
         if (!isSlotComplete(leftSlot, graph)) missingPorts.push('left')
         if (operatorSpec(node.row.operator).takesRight) {
           const rightSlot = effectivePortSlot(
@@ -1150,8 +1113,6 @@ export function graphProblems(
             })
           }
           if (cfg.mode === 'extract') {
-            // Unpack Fields exposes each field/column as a right-hand output dot;
-            // `extractField`/`extractColumn` is optional (only needed for legacy single-field `out`).
           } else if (cfg.mode === 'list') {
             if (cfg.fields.length === 0) {
               problems.push({
@@ -1171,7 +1132,6 @@ export function graphProblems(
                 const fromSrc = Boolean(
                   hasSource && (row.fromField || row.fromColumn),
                 )
-                // FR-AUTO-266: every item port must be visibly wired from a canvas block (no hidden inline values).
                 if (!wired && !fromSrc) {
                   problems.push({
                     part: 'definition',
@@ -1207,7 +1167,6 @@ export function graphProblems(
                 const fromSrc = Boolean(
                   hasSource && (row.fromField || row.fromColumn),
                 )
-                // FR-AUTO-266: every field port must be visibly wired from a canvas block (no hidden inline values).
                 if (!wired && !fromSrc) {
                   const title =
                     cfg.mode === 'merge' ? 'Update Object' : 'Compose Object'
@@ -1580,12 +1539,6 @@ export function graphProblems(
         }
       }
     }
-
-    // FR-AUTO-267 (DR-0089) & FR-AUTO-268 (DR-0090): strict root-canvas
-    // `When` -> `Then` causality on every active root-canvas non-value block
-    // (`condition`, `logic_gate`, `transform`, `map_list`, `set`, `append`,
-    // `call`) AND every active reference write gate (`value_source` with
-    // `Set`/`Add item`/`When`/`Then`). Pure unwired reference blocks remain exempt.
     const isRefWrite = isReferenceWriteGate(graph, node, values)
     if (
       !node.parentLoopId &&
@@ -1656,8 +1609,6 @@ export function graphProblems(
         }
       }
     }
-
-    // FR-AUTO-236 trigger-specific output gating on active consuming nodes
     if (
       graph.mode === 'rules' &&
       (node.kind !== 'value_source' || isRefWrite) &&
@@ -1710,9 +1661,6 @@ export function graphProblems(
           }
         }
       }
-
-      // FR-AUTO-279, FR-AUTO-308: Trigger payload refs can be consumed downstream of their trigger
-      // or downstream of merged compatible triggers sharing the same payload schema.
       const payloadRefs = collectDirectConsumedRefs(graph, node).filter(
         (ref): ref is Extract<ValueRef, { kind: 'trigger_payload' }> =>
           ref.kind === 'trigger_payload',
@@ -1749,9 +1697,6 @@ export function graphProblems(
       }
     }
   }
-
-  // 2b. Live FR-AUTO-133 check on any `plugin_query` wired to a value-change
-  // trigger via `When` (`gate`), even before a downstream action is connected (`FR-AUTO-257`).
   for (const node of Object.values(graph.nodes)) {
     if (
       active.has(node.id) ||
@@ -1778,9 +1723,6 @@ export function graphProblems(
       })
     }
   }
-
-  // 2c. Live missing-target check on any Set / Append action that already has a
-  // wired or filled value even before a Trigger `When` wire is connected.
   for (const node of Object.values(graph.nodes)) {
     if (
       active.has(node.id) ||
@@ -1807,8 +1749,6 @@ export function graphProblems(
       })
     }
   }
-
-  // 2d. Live mutual-exclusivity check on any Filter List exit node where both Keep and Discard are wired (`FR-AUTO-273`).
   for (const node of Object.values(graph.nodes)) {
     if (node.kind !== 'filter_list' || active.has(node.id)) continue
     const endNode = findLoopEndNode(graph, node.id)
@@ -1834,10 +1774,6 @@ export function graphProblems(
       })
     }
   }
-
-  // 3. Live semantic data-edge type-mismatch diagnostics (FR-AUTO-251, FR-AUTO-254):
-  // surface incompatible connected wires immediately even when an upstream
-  // block is partially unfilled and has not yet compiled for WASM checking.
   if (values) {
     for (const edge of graph.edges) {
       if (edge.kind !== 'data' || !active.has(edge.toNodeId)) continue
@@ -1898,8 +1834,6 @@ export function graphProblems(
       }
     }
   }
-
-  // Deduplicate problems by `(nodeId, message)` so errors never repeat (`FR-AUTO-255`).
   const deduped: FlowProblem[] = []
   const seenProblemKey = new Set<string>()
   for (const problem of problems) {
@@ -1932,13 +1866,6 @@ export function isIncompleteProblem(problem: FlowProblem): boolean {
   return ONBOARDING_INCOMPLETE_RE.test(trimmed)
 }
 
-/**
- * Filters combined WASM + client `FlowProblem`s for calm new-flow onboarding
- * and draft-node editing (`DR-0076`, `DR-0077`, `FR-AUTO-293`): before Save is
- * attempted, suppresses incomplete/unconfigured notices on brand-new flows and
- * on newly added draft nodes while still surfacing real semantic errors
- * immediately.
- */
 export function visibleFlowProblems(
   problems: readonly FlowProblem[],
   options: {
@@ -1960,7 +1887,6 @@ export function visibleFlowProblems(
   return [...problems]
 }
 
-/** Maps Rust `AutomationProblem[]` / `FlowProblem[]` (by `nodeId`, `function`, or `rule`, `part`, `index` via `ruleMap`) to canvas `nodeId`s. */
 export function mapProblemsToNodes(
   graph: FlowGraph,
   problems: readonly FlowProblem[],
@@ -2036,7 +1962,6 @@ export function mapProblemsToNodes(
   return { byNode, global }
 }
 
-/** Blocks and edges directly participating in a specific validation error. */
 export interface ErrorScope {
   nodeIds: ReadonlySet<string>
   edgeIds: ReadonlySet<string>
@@ -2050,10 +1975,6 @@ function traceBoolPathsBetween(
   const nodeIds = new Set<string>()
   const edgeIds = new Set<string>()
   if (startIds.size === 0 || !graph.nodes[endId]) return { nodeIds, edgeIds }
-
-  // Reverse BFS from `endId` to discover every bool edge/node that can reach `endId`,
-  // then forward BFS from `startIds` restricted to that reachable set so only edges on
-  // an actual directed path `start ->* end` are included.
   const canReachEnd = new Set<string>([endId])
   const revQueue: string[] = [endId]
   while (revQueue.length > 0) {
@@ -2191,10 +2112,6 @@ function isDataEdgeInvalid(
   return false
 }
 
-/**
- * Resolves the exact set of canvas blocks and arrows related to a single
- * validation error so errored blocks and offending wires turn red together.
- */
 export function errorScopeForProblem(
   graph: FlowGraph,
   problem: AutomationProblem,
@@ -2242,8 +2159,6 @@ export function errorScopeForProblem(
     edgeIds.add(e.id)
     if (graph.nodes[e.fromNodeId]) nodeIds.add(e.fromNodeId)
   }
-
-  // 1. Trigger-specific output (`old()`/`added()`/`removed()`/`edited()`) scope error
   if (
     /old\(|added\(|removed\(|edited\(|single trigger|shared trigger|same value|watched trigger/i.test(
       msg,
@@ -2266,8 +2181,6 @@ export function errorScopeForProblem(
       for (const id of traced.edgeIds) edgeIds.add(id)
     }
   }
-
-  // 2. Schedule cross-page restriction (FR-AUTO-042)
   if (/schedule.*only|another page|cross-page/i.test(msg)) {
     const trigIds = new Set<string>(
       entry?.triggerIds ??
@@ -2292,8 +2205,6 @@ export function errorScopeForProblem(
       }
     }
   }
-
-  // 3. Same-target write collision across lanes (FR-AUTO-198)
   if (
     /same (value|target)|two rules|already written|more than one rule|writes to the same/i.test(
       msg,
@@ -2350,8 +2261,6 @@ export function errorScopeForProblem(
       }
     }
   }
-
-  // 4. Circular watch/write self-loop (FR-AUTO-175)
   if (
     /cycle|watches.*writes|writes.*watched|trigger.*itself|self-loop|infinite/i.test(
       msg,
@@ -2382,8 +2291,6 @@ export function errorScopeForProblem(
       for (const id of traced.edgeIds) edgeIds.add(id)
     }
   }
-
-  // 5. Plugin Call / Query under a value-change trigger (FR-AUTO-133, FR-AUTO-257)
   if (
     /plugin.*schedule|only.*schedule|command.*schedule|scheduled rule|scheduled trigger/i.test(
       msg,
@@ -2416,8 +2323,6 @@ export function errorScopeForProblem(
       for (const id of traced.edgeIds) edgeIds.add(id)
     }
   }
-
-  // 6. Read-only removed(...) error (FR-AUTO-169)
   if (/read-only|removed\(/i.test(msg)) {
     const loopId = isLoopContainerNode(primaryNode)
       ? primaryNode.id
@@ -2427,8 +2332,6 @@ export function errorScopeForProblem(
       addDataEdgeAndSource(incomingDataEdge(graph, loopId, 'list'))
     }
   }
-
-  // 6b. Strict root-canvas causality ordering error (FR-AUTO-267)
   if (/Connect When after /i.test(msg) && primaryId) {
     for (const {
       producer,
@@ -2444,8 +2347,6 @@ export function errorScopeForProblem(
       }
     }
   }
-
-  // 7. Direct invalid / incompatible incoming data edges on the primary node
   if (primaryId && primaryNode) {
     for (const e of graph.edges) {
       if (e.kind !== 'data' || e.toNodeId !== primaryId) continue
@@ -2453,8 +2354,6 @@ export function errorScopeForProblem(
         addDataEdgeAndSource(e)
       }
     }
-
-    // Fallback hints for WASM diagnostics on typed input ports when no edge was flagged yet
     if (edgeIds.size === 0) {
       if (primaryNode.kind === 'set' || primaryNode.kind === 'append') {
         if (/target|list|checklist|writable|read-only/i.test(msg)) {
@@ -2510,8 +2409,6 @@ export function errorScopeForProblem(
       }
     }
   }
-
-  // Include every edge whose both endpoints participate in this error
   for (const e of graph.edges) {
     if (nodeIds.has(e.fromNodeId) && nodeIds.has(e.toNodeId)) {
       edgeIds.add(e.id)
@@ -2521,10 +2418,6 @@ export function errorScopeForProblem(
   return { nodeIds, edgeIds }
 }
 
-/**
- * Aggregates per-problem and total red error highlight scopes across every
- * visible `FlowProblem` in the graph.
- */
 export function errorHighlightsForGraph(
   graph: FlowGraph,
   problems: readonly AutomationProblem[],
@@ -2558,11 +2451,6 @@ export function errorHighlightsForGraph(
   return { nodeIds, edgeIds, byProblem }
 }
 
-/**
- * Aggregates every validation problem belonging to `mapNodeId` itself OR any
- * transitive descendant node inside `mapNodeId` (including nested `map_list`s)
- * so collapsed `Map List` cards surface an accurate error badge (`FR-AUTO-261`).
- */
 export function aggregatedProblemsForScope(
   graph: FlowGraph,
   mapNodeId: string,

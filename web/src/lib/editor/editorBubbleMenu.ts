@@ -50,13 +50,8 @@ export function createEditorBubbleMenuController(
   let bubblePluginAttached = false
   let pendingBubbleShow: { flip: boolean } | null = null
   let revisionBumpQueued = false
-  // Floating UI flips the toolbar below the selection when there is no room
-  // above. A selection that grows upward out of an opaque widget must keep the
-  // toolbar above its top edge, so flipping is disabled for that range only.
   let bubbleFlipAllowed = true
   let bubblePointerDown = false
-  // True while Shift is held, so a selection that is still being extended
-  // with Shift+Arrow or Shift+click does not raise the toolbar.
   let bubbleShiftDown = false
 
   const bubbleMenuController: RichTextBubbleMenuController = {
@@ -87,14 +82,6 @@ export function createEditorBubbleMenuController(
     })
   }
 
-  /**
-   * A native selection can leave this editor and end in a neighboring section
-   * or checklist label. Its ProseMirror selection rect would then point at
-   * this editor alone, which places the toolbar at the wrong end (for example
-   * at the checklist entry when the user selected upward into a text section).
-   * The DOM range spans both endpoints, so use its rect for cross-editor
-   * selections and keep ProseMirror's own rect for selections inside here.
-   */
   function crossEditorSelectionRange(): Range | null {
     const viewDOM = host.getEditor()?.view.dom
     if (!viewDOM) return null
@@ -104,9 +91,6 @@ export function createEditorBubbleMenuController(
     }
     const range = selection.getRangeAt(0)
     if (!selection.anchorNode || !selection.focusNode) return null
-    // Only the editor where the gesture started owns the toolbar. A selection
-    // growing up out of a widget is anchored in the widget editor even while
-    // the focus endpoint sits in the page text above it.
     if (
       !ownsDOMPosition(selection.anchorNode, viewDOM) ||
       ownsDOMPosition(selection.focusNode, viewDOM)
@@ -121,10 +105,6 @@ export function createEditorBubbleMenuController(
     if (!range) return null
     const rect = range.getBoundingClientRect()
     if (rect.width === 0 && rect.height === 0) return null
-    // `getBoundingClientRect` unions containers and unrelated boxes with the
-    // selected lines, so a multi-line selection can report a top at the page
-    // edge and floating-ui flips the toolbar below it. Measure from the line
-    // that holds the selection's document-order start instead.
     const start = document.createRange()
     start.setStart(range.startContainer, range.startOffset)
     start.collapse(true)
@@ -173,8 +153,6 @@ export function createEditorBubbleMenuController(
     const editor = host.getEditor()
     const crossEditorRange = crossEditorSelectionRange()
     if (crossEditorRange && editor) {
-      // A range that only covers line breaks or the empty tail of a label has
-      // nothing to format; keep the toolbar hidden.
       if (crossEditorRange.toString().trim() === '') return false
       const positions = rangePositions(editor.view, crossEditorRange)
       return positions !== null
@@ -185,11 +163,6 @@ export function createEditorBubbleMenuController(
     return (
       !state.selection.empty &&
       selectedText !== '' &&
-      // The menu is appended to the body, so the extension's own
-      // "related target is a child of the menu parent" check is always true
-      // and it never hides on blur. Require focus here, or an interaction
-      // with the toolbar itself, so a stale menu from another checklist entry
-      // cannot stay on screen.
       (view === undefined ||
         view.hasFocus() ||
         Boolean(element?.contains(document.activeElement)))
@@ -264,18 +237,12 @@ export function createEditorBubbleMenuController(
     const target = event.target as HTMLElement | null
     if (!target || typeof target.nodeType !== 'number') return
     if (!ownsDOMPosition(target, editor.view.dom)) {
-      // Pressing anywhere outside this editor hides its toolbar, unless the
-      // press is on the toolbar itself (formatting controls, link panel, or
-      // color menu). Without this, a checklist label editor that never had
-      // focus keeps its toolbar after the user clicks elsewhere.
       if (!host.getToolbarElement()?.contains(target)) {
         bubbleMenuController.hide()
       }
       return
     }
     bubblePointerDown = true
-    // A press reports the modifier too, which covers a Shift key event the
-    // page never saw (pressed or released while another window had focus).
     bubbleShiftDown = event.shiftKey
     if (!editor.state.selection.empty) bubbleMenuController.hide()
   }
@@ -302,7 +269,6 @@ export function createEditorBubbleMenuController(
     if (!bubblePointerDown) return
     bubblePointerDown = false
     if (crossEditorSelectionRange()) {
-      // The page bridge finalizes its pointer range after native mouseup.
       requestAnimationFrame(() => {
         const editor = host.getEditor()
         if (!editor || !crossEditorSelectionRect()) return
@@ -332,14 +298,10 @@ export function createEditorBubbleMenuController(
 
   const handleBubbleKeyDown = (event: KeyboardEvent): void => {
     if (event.key !== 'Shift') {
-      // Any key without the modifier proves Shift is up, even when its
-      // keyup was missed.
       if (bubbleShiftDown && !event.shiftKey) bubbleShiftDown = false
       return
     }
     if (bubbleShiftDown) return
-    // Typing a capital letter in the toolbar's own link field must not hide
-    // the toolbar that holds the field.
     const target = event.target
     if (
       target instanceof globalThis.Node &&
@@ -360,8 +322,6 @@ export function createEditorBubbleMenuController(
       showBubbleForAnchor()
       return
     }
-    // Every editor on the page hears this key. Require focus so only the
-    // editor that owns the selection shows its toolbar.
     if (
       bubbleMenuVisible ||
       !shouldShowBubbleMenu(
@@ -378,9 +338,6 @@ export function createEditorBubbleMenuController(
 
   const repositionCrossEditorBubbleMenu = (): void => {
     const editor = host.getEditor()
-    // A visible toolbar follows the same selection while it grows into a
-    // neighboring editor. ProseMirror gets no transaction for that part, so
-    // ask the bubble menu to recompute against the DOM range.
     if (!editor || !bubblePluginAttached || !bubbleMenuVisible) return
     if (!crossEditorSelectionRange()) {
       setBubbleFlip(true)
@@ -403,9 +360,8 @@ export function createEditorBubbleMenuController(
   function attachBubbleMenu(element: HTMLDivElement): () => void {
     const current = host.getEditor()
     if (!current || current.isDestroyed) return () => {}
-    const unregisterBubbleMenu = registerRichTextBubbleMenu(
-      bubbleMenuController,
-    )
+    const unregisterBubbleMenu =
+      registerRichTextBubbleMenu(bubbleMenuController)
     const initialFlip = !crossEditorSelectionRange()
     bubbleFlipAllowed = initialFlip
     current.registerPlugin(
@@ -422,8 +378,6 @@ export function createEditorBubbleMenuController(
               }
             : null
         },
-        // Selection changes must reposition right away. The default 250ms
-        // debounce leaves a re-shown menu at its previous coordinates.
         updateDelay: 0,
         appendTo: () => document.body,
         shouldShow: ({ editor: active, state, view, element: menuElement }) =>
@@ -438,18 +392,12 @@ export function createEditorBubbleMenuController(
           offset: 8,
           strategy: 'fixed',
           flip: initialFlip ? {} : false,
-          // The extension reveals the toolbar before floating-ui computes
-          // coordinates, so a menu hidden during a drag re-appears at its
-          // stale spot (or the CSS default 0,0). Keep it invisible until
-          // the position has been measured for the current selection.
           onShow: () => {
             bubbleMenuVisible = true
             scheduleRevisionBump()
             if (bubblePluginAttached) {
               setBubbleFlip(!crossEditorSelectionRange())
             }
-            // Each editor owns a toolbar on document.body. Showing this one
-            // must remove any toolbar another editor left on screen.
             showExclusiveRichTextBubbleMenu(bubbleMenuController)
             if (!element) return
             element.style.visibility = 'hidden'
@@ -463,9 +411,6 @@ export function createEditorBubbleMenuController(
               )
             }
             queueMicrotask(reposition)
-            // Firefox can measure the hidden toolbar before it has a real
-            // height, which leaves it overlapping the selection. Measure
-            // again once the browser has laid it out.
             requestAnimationFrame(reposition)
           },
           onHide: () => {
@@ -496,9 +441,6 @@ export function createEditorBubbleMenuController(
       'selectionchange',
       repositionCrossEditorBubbleMenu,
     )
-    // The page bridge blocks ProseMirror's selection reader for a range that
-    // ends inside an opaque section. The floating toolbar still follows the
-    // whole DOM selection through this forwarded event.
     document.addEventListener(
       'planrs-bridge-selectionchange',
       repositionCrossEditorBubbleMenu,
@@ -537,9 +479,6 @@ export function createEditorBubbleMenuController(
 
   function hideForFocusOut(): void {
     const editor = host.getEditor()
-    // The floating toolbar lives on document.body, which defeats the bubble
-    // menu extension's own blur handling. Hide it explicitly when focus leaves
-    // the editor, otherwise the previous checklist entry keeps its toolbar.
     if (editor && bubblePluginAttached && bubbleMenuVisible) {
       editor.view.dispatch(editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'hide'))
     }

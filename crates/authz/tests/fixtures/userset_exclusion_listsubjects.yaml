@@ -1,6 +1,3 @@
-# list_subjects applied an exclusion to the userset tuple (group#member)
-# instead of the member it returned, so excluded members were listed.
-# Found by TestOpenFGA_GeneratedNested.
 tests:
   - name: userset_exclusion_listsubjects
     stages:

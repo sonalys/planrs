@@ -63,16 +63,20 @@ describe('settings routes', () => {
     expect(parseRoute('#/settings/members')?.settingsTab).toBe('users')
     expect(parseRoute('#/settings/unknown')).toBeNull()
   })
-
-  // FR-NAV-012
   it('round-trips Plugins sub-tabs, installed plugin detail by UUID, inline settings, and rejects malformed subpaths', () => {
     const hcId = '0190a000-0000-7000-8000-000000000010'
-    expect(settingsRouteHash('plugins', { tab: 'installed' })).toBe('#/settings/plugins')
-    expect(settingsRouteHash('plugins', { tab: 'store' })).toBe('#/settings/plugins/store')
-    expect(settingsRouteHash('plugins', { tab: 'sources' })).toBe('#/settings/plugins/sources')
-    expect(
-      settingsRouteHash('plugins', { tab: 'installed', id: hcId }),
-    ).toBe(`#/settings/plugins/installed/${hcId}`)
+    expect(settingsRouteHash('plugins', { tab: 'installed' })).toBe(
+      '#/settings/plugins',
+    )
+    expect(settingsRouteHash('plugins', { tab: 'store' })).toBe(
+      '#/settings/plugins/store',
+    )
+    expect(settingsRouteHash('plugins', { tab: 'sources' })).toBe(
+      '#/settings/plugins/sources',
+    )
+    expect(settingsRouteHash('plugins', { tab: 'installed', id: hcId })).toBe(
+      `#/settings/plugins/installed/${hcId}`,
+    )
     expect(
       settingsRouteHash('plugins', {
         tab: 'installed',
@@ -109,16 +113,15 @@ describe('settings routes', () => {
       settingsTab: 'plugins',
       plugins: { tab: 'installed', id: hcId },
     })
-    expect(
-      parseRoute(`#/settings/plugins/installed/${hcId}/settings`),
-    ).toEqual({
-      folderKey: null,
-      pageId: null,
-      focus: null,
-      settingsTab: 'plugins',
-      plugins: { tab: 'installed', id: hcId, settings: true },
-    })
-    // Encoded slashes stay inside the id segment.
+    expect(parseRoute(`#/settings/plugins/installed/${hcId}/settings`)).toEqual(
+      {
+        folderKey: null,
+        pageId: null,
+        focus: null,
+        settingsTab: 'plugins',
+        plugins: { tab: 'installed', id: hcId, settings: true },
+      },
+    )
     expect(parseRoute('#/settings/plugins/installed/a%2Fb')).toEqual({
       folderKey: null,
       pageId: null,
@@ -133,8 +136,6 @@ describe('settings routes', () => {
     expect(parseRoute(`#/settings/plugins/installed/${hcId}/other`)).toBeNull()
     expect(parseRoute('#/settings/user/extra')).toBeNull()
   })
-
-  // FR-NAV-013
   it('round-trips plugin install and update review screens and rejects malformed paths', () => {
     const weatherId = '0190a000-0000-7000-8000-000000000020'
     expect(
@@ -146,7 +147,9 @@ describe('settings routes', () => {
           version: '0.1.0',
         },
       }),
-    ).toBe('#/settings/plugins/store/install/idx-1/planrs-examples.weather/0.1.0')
+    ).toBe(
+      '#/settings/plugins/store/install/idx-1/planrs-examples.weather/0.1.0',
+    )
     expect(
       settingsRouteHash('plugins', {
         tab: 'installed',
@@ -156,7 +159,9 @@ describe('settings routes', () => {
     ).toBe(`#/settings/plugins/installed/${weatherId}/update`)
 
     expect(
-      parseRoute('#/settings/plugins/store/install/idx-1/planrs-examples.weather/0.1.0'),
+      parseRoute(
+        '#/settings/plugins/store/install/idx-1/planrs-examples.weather/0.1.0',
+      ),
     ).toEqual({
       folderKey: null,
       pageId: null,
@@ -171,7 +176,9 @@ describe('settings routes', () => {
         },
       },
     })
-    expect(parseRoute('#/settings/plugins/store/install/a%2Fb/c%2Fd/1.0.0%2Bbuild')).toEqual({
+    expect(
+      parseRoute('#/settings/plugins/store/install/a%2Fb/c%2Fd/1.0.0%2Bbuild'),
+    ).toEqual({
       folderKey: null,
       pageId: null,
       focus: null,
@@ -185,7 +192,9 @@ describe('settings routes', () => {
         },
       },
     })
-    expect(parseRoute(`#/settings/plugins/installed/${weatherId}/update`)).toEqual({
+    expect(
+      parseRoute(`#/settings/plugins/installed/${weatherId}/update`),
+    ).toEqual({
       folderKey: null,
       pageId: null,
       focus: null,
@@ -194,18 +203,20 @@ describe('settings routes', () => {
     })
 
     expect(parseRoute('#/settings/plugins/store/install')).toBeNull()
-    expect(parseRoute('#/settings/plugins/store/install/idx-1/weather')).toBeNull()
-    expect(parseRoute('#/settings/plugins/store/install/idx-1//0.1.0')).toBeNull()
-    expect(parseRoute('#/settings/plugins/store/install/idx-1/weather/0.1.0/extra')).toBeNull()
+    expect(
+      parseRoute('#/settings/plugins/store/install/idx-1/weather'),
+    ).toBeNull()
+    expect(
+      parseRoute('#/settings/plugins/store/install/idx-1//0.1.0'),
+    ).toBeNull()
+    expect(
+      parseRoute('#/settings/plugins/store/install/idx-1/weather/0.1.0/extra'),
+    ).toBeNull()
   })
 })
-
-// FR-NAV-001, FR-NAV-015, FR-NAV-016, FR-NAV-018
 describe('page routes', () => {
   const pageId = documentId('0190a000-0000-7000-8000-000000000001')
   const blockId = '01a227b5-461d-77a3-b84a-5dd3e2d44f24'
-
-  // FR-NAV-015, FR-NAV-016, FR-NAV-018
   it('emits flat page and explicit /b/<block-id> routes without a folder prefix', () => {
     const pageOnly = routeHash(WORKSPACE_FOLDER_KEY, pageId)
     expect(pageOnly).toBe(`#/p/${pageId}`)
@@ -222,8 +233,6 @@ describe('page routes', () => {
       pageId,
       focus: blockId,
     })
-
-    // Non-UUID focus keys (such as `title`) omit the block segment.
     expect(routeHash(WORKSPACE_FOLDER_KEY, pageId, 'title')).toBe(
       `#/p/${pageId}`,
     )
@@ -231,30 +240,20 @@ describe('page routes', () => {
     cacheRoute(withBlock)
     expect(readCachedRoute()).toBe(`#/p/${pageId}/b/${blockId}`)
   })
-
-  // FR-NAV-016, FR-NAV-018
   it('rejects malformed block segments and all legacy URL formats without fallback', () => {
     const obj1 = '0190a000-0000-7000-8000-00000000c002'
     const obj2 = '0190a000-0000-7000-8000-00000000c001'
     const row = newRowId()
     const col = newColumnId()
-
-    // Malformed canonical routes.
     expect(parseRoute(`#/p/${pageId}/b/not-a-uuid`)).toBeNull()
     expect(parseRoute(`#/p/${pageId}/b/`)).toBeNull()
     expect(parseRoute(`#/p/${pageId}/b`)).toBeNull()
     expect(parseRoute(`#/p/${pageId}/b/${blockId}/extra`)).toBeNull()
     expect(parseRoute(`#/p/${pageId}/not-a-uuid`)).toBeNull()
     expect(parseRoute(`#/p/${pageId}/`)).toBeNull()
-
-    // Bare `#/p/<page-id>/<block-id>` (pre-DR-0098) is rejected.
     expect(parseRoute(`#/p/${pageId}/${blockId}`)).toBeNull()
     expect(parseRoute(`#/p/${pageId}/${blockId}/extra`)).toBeNull()
-
-    // Legacy folder-prefixed and `/s/` / `/f/` / compound routes are rejected.
-    expect(
-      parseRoute(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}`),
-    ).toBeNull()
+    expect(parseRoute(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}`)).toBeNull()
     expect(
       parseRoute(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/s/${blockId}`),
     ).toBeNull()
@@ -267,25 +266,19 @@ describe('page routes', () => {
       ),
     ).toBeNull()
     expect(
-      parseRoute(
-        `#/p/${pageId}/s/${encodeURIComponent(`cell:${row}|${col}`)}`,
-      ),
+      parseRoute(`#/p/${pageId}/s/${encodeURIComponent(`cell:${row}|${col}`)}`),
     ).toBeNull()
     expect(
       parseRoute(`#/p/${pageId}/s/${encodeURIComponent(`toc:${blockId}:1`)}`),
     ).toBeNull()
     expect(
-      parseRoute(
-        `#/p/${pageId}/s/${encodeURIComponent(`checklist:${obj1}`)}`,
-      ),
+      parseRoute(`#/p/${pageId}/s/${encodeURIComponent(`checklist:${obj1}`)}`),
     ).toBeNull()
     expect(parseRoute(`#/p/${pageId}/s/title`)).toBeNull()
     expect(
       parseRoute(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/automations`),
     ).toBeNull()
   })
-
-  // FR-NAV-015
   it('keeps folder-only routes and omits a focus key without a page', () => {
     expect(routeHash(WORKSPACE_FOLDER_KEY, null, blockId)).toBe(
       `#/w/${WORKSPACE_FOLDER_KEY}`,
@@ -301,8 +294,6 @@ describe('page routes', () => {
 
 describe('automations routes', () => {
   const pageId = documentId('0190a000-0000-7000-8000-00000000a001')
-
-  // FR-NAV-007, FR-NAV-015
   it("round-trips the page's automations, a new one, and one of them on flat page routes", () => {
     const list = routeHash(WORKSPACE_FOLDER_KEY, pageId, null, { view: 'list' })
     expect(list).toBe(`#/p/${pageId}/automations`)
@@ -324,7 +315,10 @@ describe('automations routes', () => {
     })
 
     const id = '0190a000-0000-7000-8000-0000000000f1'
-    const one = routeHash(WORKSPACE_FOLDER_KEY, pageId, id, { view: 'edit', id })
+    const one = routeHash(WORKSPACE_FOLDER_KEY, pageId, id, {
+      view: 'edit',
+      id,
+    })
     expect(one).toBe(`#/p/${pageId}/automations/${id}`)
     expect(parseRoute(one)?.automations).toEqual({ view: 'edit', id })
     expect(parseRoute(one)?.focus).toBeNull()
@@ -352,8 +346,6 @@ describe('automations routes', () => {
     expect(parseRoute('#/p/automations')).toBeNull()
     expect(parseRoute(`#/p/${pageId}`)?.automations).toBeUndefined()
   })
-
-  // FR-NAV-010, FR-NAV-015
   it('round-trips nested Map List deep paths, strips them in cacheRoute, and rejects malformed map routes', () => {
     const id = '0190a000-0000-7000-8000-0000000000f1'
     const single = routeHash(WORKSPACE_FOLDER_KEY, pageId, null, {
@@ -390,13 +382,9 @@ describe('automations routes', () => {
       view: 'new',
       mapPath: ['n3', 'n9'],
     })
-
-    // Empty mapPath omits `/map/...`
     expect(
       routeHash(null, pageId, null, { view: 'edit', id, mapPath: [] }),
     ).toBe(`#/p/${pageId}/automations/${id}`)
-
-    // Caching strips deep automation map routes down to the flat owning page route.
     cacheRoute(single)
     expect(readCachedRoute()).toBe(`#/p/${pageId}`)
     cacheRoute(createdNested)
@@ -404,8 +392,6 @@ describe('automations routes', () => {
     const blockFocus = routeHash(null, pageId, id)
     cacheRoute(blockFocus)
     expect(readCachedRoute()).toBe(blockFocus)
-
-    // Rejects malformed, empty, duplicate, and over-depth (> 6) map routes
     expect(parseRoute(`#/p/${pageId}/automations/${id}/map`)).toBeNull()
     expect(parseRoute(`#/p/${pageId}/automations/${id}/map/`)).toBeNull()
     expect(parseRoute(`#/p/${pageId}/automations/${id}/map/n5/`)).toBeNull()
@@ -419,7 +405,6 @@ describe('automations routes', () => {
 })
 
 describe('tab title', () => {
-  // FR-NAV-004
   it('names the place before the product', () => {
     expect(tabTitle('Release tracker')).toBe('Release tracker · planrs')
   })
@@ -431,7 +416,6 @@ describe('tab title', () => {
 })
 
 describe('Settings -> Appearance routes (FR-NAV-019)', () => {
-  // FR-NAV-019
   it('round-trips appearance tabs, theme detail, update, and store install routes', () => {
     expect(settingsRouteHash('appearance', null, { tab: 'themes' })).toBe(
       '#/settings/appearance',

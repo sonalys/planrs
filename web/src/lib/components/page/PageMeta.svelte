@@ -1,41 +1,45 @@
 <script lang="ts">
-  import Icon from '@/lib/components/common/Icon.svelte'
-  import { formatTime } from '@/lib/utils/format'
-  import type { DocumentId, UserId } from '@/lib/models/ids'
-  import type { ActivityPerson, DocumentActivity, WhoAmI } from '@/lib/models/types'
+  import Icon from "@/lib/components/common/Icon.svelte";
+  import { formatTime } from "@/lib/utils/format";
+  import type { DocumentId, UserId } from "@/lib/models/ids";
+  import type {
+    ActivityPerson,
+    DocumentActivity,
+    WhoAmI,
+  } from "@/lib/models/types";
 
-  type OfflineStatus = 'idle' | 'caching' | 'cached' | 'error'
+  type OfflineStatus = "idle" | "caching" | "cached" | "error";
 
   interface Props {
-    pageActivity: DocumentActivity | null
-    pageEditedLabel: string
-    selectedDeletedAt: string | null
-    session: WhoAmI | null
-    isAdmin: boolean
+    pageActivity: DocumentActivity | null;
+    pageEditedLabel: string;
+    selectedDeletedAt: string | null;
+    session: WhoAmI | null;
+    isAdmin: boolean;
     canWriteReference: (
       id: DocumentId | null | undefined,
       parentId?: DocumentId,
-    ) => boolean
-    selectedId: DocumentId | null
-    networkOnline: boolean
-    restoreTrashedPage: (id: DocumentId) => Promise<void>
-    pageCanWrite: boolean
-    activityName: (person: ActivityPerson | null | undefined) => string
-    openUserProfile: (userId: UserId | null | undefined) => void
-    canSharePage?: boolean
-    selectedOffline?: boolean
-    selectedOfflineLabel?: string
-    selectedOfflineStatus?: OfflineStatus
-    offlineMenuOpen?: boolean
-    bulkBusy?: boolean
-    /** Whether any automation on the open page errored on its last CRDT-projected run (FR-AUTO-288). */
-    automationsErrored?: boolean
-    onsharepage?: () => void
-    /** Opens the page's automations (FR-AUTO-030). */
-    onopenautomations?: () => void
-    oncopypagelink?: () => void
-    onopenofflinemenu?: (event: MouseEvent) => void
-    ontrashpage?: () => void
+    ) => boolean;
+    selectedId: DocumentId | null;
+    networkOnline: boolean;
+    restoreTrashedPage: (id: DocumentId) => Promise<void>;
+    pageCanWrite: boolean;
+    activityName: (person: ActivityPerson | null | undefined) => string;
+    openUserProfile: (userId: UserId | null | undefined) => void;
+    canSharePage?: boolean;
+    selectedOffline?: boolean;
+    selectedOfflineLabel?: string;
+    selectedOfflineStatus?: OfflineStatus;
+    offlineMenuOpen?: boolean;
+    bulkBusy?: boolean;
+
+    automationsErrored?: boolean;
+    onsharepage?: () => void;
+
+    onopenautomations?: () => void;
+    oncopypagelink?: () => void;
+    onopenofflinemenu?: (event: MouseEvent) => void;
+    ontrashpage?: () => void;
   }
 
   let {
@@ -53,8 +57,8 @@
     openUserProfile,
     canSharePage = false,
     selectedOffline = false,
-    selectedOfflineLabel = 'Will be available offline after it loads',
-    selectedOfflineStatus = 'idle',
+    selectedOfflineLabel = "Will be available offline after it loads",
+    selectedOfflineStatus = "idle",
     offlineMenuOpen = false,
     bulkBusy = false,
     automationsErrored = false,
@@ -63,7 +67,7 @@
     oncopypagelink,
     onopenofflinemenu,
     ontrashpage,
-  }: Props = $props()
+  }: Props = $props();
 
   const showActions = $derived(
     Boolean(
@@ -73,11 +77,11 @@
         (!selectedDeletedAt && onopenofflinemenu) ||
         (session && pageCanWrite && ontrashpage),
     ),
-  )
+  );
 </script>
 
 {#snippet personLink(person: ActivityPerson | null | undefined)}
-  {#if person && person.id !== '*' && person.username}
+  {#if person && person.id !== "*" && person.username}
     <button
       type="button"
       class="inline-user-link"
@@ -128,7 +132,7 @@
           class="meta-action"
           disabled={!networkOnline}
           onclick={() => {
-            if (selectedId) void restoreTrashedPage(selectedId)
+            if (selectedId) void restoreTrashedPage(selectedId);
           }}
         >
           Restore
@@ -168,8 +172,12 @@
           type="button"
           class="icon-button borderless automations-toggle"
           class:has-error={automationsErrored}
-          title={automationsErrored ? 'Automations — last run failed' : 'Automations'}
-          aria-label={automationsErrored ? 'Automations — last run failed' : 'Automations'}
+          title={automationsErrored
+            ? "Automations — last run failed"
+            : "Automations"}
+          aria-label={automationsErrored
+            ? "Automations — last run failed"
+            : "Automations"}
           onclick={onopenautomations}
         >
           <Icon name="bolt" />
@@ -183,8 +191,8 @@
           type="button"
           class="icon-button borderless offline-toggle"
           class:active={selectedOffline}
-          class:error={selectedOffline && selectedOfflineStatus === 'error'}
-          class:caching={selectedOfflineStatus === 'caching'}
+          class:error={selectedOffline && selectedOfflineStatus === "error"}
+          class:caching={selectedOfflineStatus === "caching"}
           title={selectedOfflineLabel}
           aria-label={selectedOfflineLabel}
           aria-haspopup="menu"

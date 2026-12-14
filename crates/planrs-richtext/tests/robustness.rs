@@ -1,20 +1,3 @@
-//! NFR-RELIABILITY-031: no text, rich text, or stored tree makes the
-//! parser, the serializer, the readers, or the diff stop the core. Seeded
-//! generators feed random bytes, mutated documents, and random trees
-//! (unknown names, wrong types, suffixed keys included), and check that
-//! nothing panics and that:
-//!
-//! - serialize(parse(serialize(t))) is serialize(t), it reads as t does,
-//!   and parse(serialize(c)) is c for what conform gives;
-//! - conform(t) is canonical, conform is idempotent, and t and conform(t)
-//!   read as the same plain text, mentions, and references;
-//! - `ProseMirror` JSON and the stored shape read back;
-//! - the rich diff applied to a gives what b reads as, and the plain diff
-//!   applied to a gives a value whose plain text is the new text.
-//!
-//! `PLANRS_FUZZ_ITERATIONS` raises the rounds; a failure prints its input,
-//! so it reproduces with the same seed.
-
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -27,8 +10,6 @@ use planrs_richtext::{
     to_pm_json, to_stored_json,
 };
 use serde_json::{Value, json};
-
-/// A small, seeded xorshift: the same rounds every run.
 struct Rng(u64);
 
 impl Rng {
@@ -101,7 +82,6 @@ fn marks(rng: &mut Rng) -> Marks {
             7 => ("sup", json!({})),
             8 => ("b--q1", json!({})),
             9 => ("x-mark", json!({ "k": "v" })),
-            // A value that is not an object of strings, spelled as JSON.
             _ => (
                 *rng.pick(&["k", "-n", "x-json"]),
                 rng.pick(&[
@@ -274,9 +254,6 @@ fn check<T: std::fmt::Debug>(what: &str, input: &T, test: impl FnOnce()) {
         "{what} failed for {input:?}"
     );
 }
-
-/// A list item that does not start with a paragraph, which conform gives
-/// one (an empty line more in its plain text).
 fn has_item_without_paragraph(nodes: &[Node]) -> bool {
     nodes.iter().any(|node| match node {
         Node::Element(element) => {
@@ -290,9 +267,6 @@ fn has_item_without_paragraph(nodes: &[Node]) -> bool {
         Node::Text(_) => false,
     })
 }
-
-/// The names of the elements the format does not list at the top of a
-/// value: a diff never removes one (FR-COLLAB-050).
 fn unknown_at_top(nodes: &[Node]) -> Vec<String> {
     nodes
         .iter()
@@ -306,9 +280,6 @@ fn unknown_at_top(nodes: &[Node]) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
-
-/// A value `parse` or `from_pm_json` accepted spells back as itself, its
-/// canonical form within the size limit.
 fn spells_back(nodes: &[Node]) {
     let xml = serialize(nodes);
     assert!(xml.len() <= MAX_FIELD_BYTES, "{} bytes", xml.len());
@@ -318,8 +289,6 @@ fn spells_back(nodes: &[Node]) {
         "parse(serialize(t)) is t: {xml}"
     );
 }
-
-/// Everything that is read from a tree, checked against what it conforms to.
 fn reads_consistently(nodes: &[Node]) {
     let conformed = conform(nodes);
     assert!(
@@ -341,8 +310,6 @@ fn reads_consistently(nodes: &[Node]) {
         },
         "pm json"
     );
-    // The spelling is a fixed point, reads as the tree does, and is exact
-    // for what a writer stores.
     let xml = serialize(nodes);
     let Some(parsed) = rich(&xml) else {
         panic!("the spelling of a tree that fits parses: {xml}");
@@ -482,7 +449,6 @@ fn the_rich_diff_applied_gives_the_new_value() {
                 unknown_at_top(&old),
                 "kept: {edits:?}"
             );
-            // Over a canonical value, the result is the new value exactly.
             let canonical = conform(&old);
             let edits = diff_rich(&canonical, &new).expect("the diff fits the tree");
             let mut result = canonical;
@@ -551,11 +517,6 @@ fn the_plain_diff_applied_gives_the_new_text() {
         });
     }
 }
-
-/// Inputs at and past every bound the parser has: depth, list item chains,
-/// mark nesting, long attribute values, large character references, many
-/// blocks. Each parses or reads as literal text within its work bound, and
-/// what parses reads within its depth.
 fn adversarial(rng: &mut Rng) -> String {
     let max = Limits::BODY.max_depth;
     let around = |rng: &mut Rng, at: usize| at.saturating_sub(3) + rng.below(6);
@@ -632,14 +593,10 @@ fn adversarial(rng: &mut Rng) -> String {
 #[test]
 fn adversarial_inputs_stay_within_their_bounds() {
     let mut rng = Rng(0x5eed_0007);
-    // Each input is up to 160 KB: the rounds stay at a few thousand however
-    // high PLANRS_FUZZ_ITERATIONS is set.
     for _ in 0..rounds(300).min(3_000) {
         let input = adversarial(&mut rng);
         check("adversarial", &input.get(..200), || {
             let work = parse_work(&input, Limits::BODY);
-            // Linear in the input, but for the fixed slack of the mark
-            // budget, which the parser and conform each read once.
             assert!(
                 work <= 96 * input.len() + 2 * MARK_COPY_FACTOR * MAX_FIELD_BYTES + MAX_FIELD_BYTES,
                 "{work} for {} bytes",
@@ -653,8 +610,6 @@ fn adversarial_inputs_stay_within_their_bounds() {
         });
     }
 }
-
-/// The length of a longest common subsequence, by dynamic programming.
 fn lcs(old: &[u8], new: &[u8]) -> usize {
     let mut row = vec![0usize; new.len() + 1];
     for a in old {
@@ -674,8 +629,6 @@ fn lcs(old: &[u8], new: &[u8]) -> usize {
 
 #[test]
 fn the_edit_script_keeps_a_longest_common_subsequence() {
-    // NFR-RELIABILITY-039: under the cap, Myers' script keeps as many items
-    // as a longest common subsequence; past it, the common start and end.
     let mut rng = Rng(0x5eed_0008);
     for _ in 0..rounds(3_000) {
         let sequence = |rng: &mut Rng| -> Vec<u8> {
@@ -774,7 +727,6 @@ fn arbitrary_json_never_stops_the_json_readers() {
                 Ok(_) | Err(StoredError::Malformed | StoredError::TooDeep) => {}
                 Err(StoredError::Embed) => panic!("only a strict read refuses an embed"),
             }
-            // Read from its text, as the browser hands it, the same.
             let text = value.to_string();
             assert_eq!(from_pm_json_str(&text, Limits::BODY), from_pm);
             assert_eq!(from_stored_json_str(&text, Embeds::Skip), stored);
@@ -839,8 +791,6 @@ fn random_edit(rng: &mut Rng) -> Edit {
 
 #[test]
 fn arbitrary_edits_never_stop_apply() {
-    // Paths, indexes, and offsets in range and out of it, and offsets
-    // inside a character: an edit fits, or is refused.
     let mut rng = Rng(0x5eed_000a);
     for _ in 0..rounds(5_000) {
         let original = value(&mut rng);
@@ -861,7 +811,6 @@ fn arbitrary_edits_never_stop_apply() {
 
 #[test]
 fn a_capped_diff_keeps_blocks_the_format_does_not_list() {
-    // Values past the edit cap, with unknown blocks among them.
     let mut rng = Rng(0x5eed_000b);
     for _ in 0..rounds(20).min(200) {
         let build = |rng: &mut Rng| -> Vec<Node> {
@@ -897,17 +846,11 @@ fn a_capped_diff_keeps_blocks_the_format_does_not_list() {
 
 #[test]
 fn values_near_the_mark_budget_spell_back_or_are_refused() {
-    // A long link over many lines, its marks near the budget of 16 times
-    // the size limit: from XML and from ProseMirror JSON, what is read
-    // spells back as itself, and what is past the budget is refused, never
-    // read as literal text.
     let mut rng = Rng(0x5eed_000c);
     let budget = MARK_COPY_FACTOR * MAX_FIELD_BYTES;
     let (mut kept, mut refused) = (0, 0);
     for _ in 0..rounds(16).min(64) {
         let href = 1_000 + rng.below(3_000);
-        // What one line's link takes: the mark, its key, its object, and
-        // its two entries.
         let per_line = MARK_OVERHEAD
             + "link".len()
             + 3 * size_of::<Value>()
@@ -953,18 +896,11 @@ fn values_near_the_mark_budget_spell_back_or_are_refused() {
     }
     assert!(kept > 0 && refused > 0, "{kept} kept, {refused} refused");
 }
-
-/// A value's JSON as a `json` attribute's text: U+FFFE and U+FFFF as JSON
-/// escapes, which XML forbids raw, and the markup characters as XML
-/// references.
-/// A JSON value as JavaScript holds it: every number the nearest `f64`, a
-/// whole one of magnitude at most 2^53 − 1 as an integer.
 fn as_javascript(value: &Value) -> Value {
     match value {
         Value::Number(number) => {
             let float = number.as_f64().unwrap_or(0.0);
             if float.fract() == 0.0 && float.abs() <= 9_007_199_254_740_991.0 {
-                // Whole and in range: the conversion is exact.
                 #[allow(clippy::cast_possible_truncation)]
                 let whole = float as i64;
                 json!(whole)
@@ -995,9 +931,6 @@ fn json_attr(value: &Value) -> String {
 
 #[test]
 fn mark_values_spelled_as_json_read_back_as_written() {
-    // Unknown marks with any JSON value, written in XML: a value that is not
-    // an object of strings reads as the value its JSON spells and spells
-    // back; an object of strings under `_--` is malformed.
     let mut rng = Rng(0x5eed_000d);
     for _ in 0..rounds(2_000) {
         let value = json_value(&mut rng, 0);
@@ -1040,9 +973,6 @@ fn mark_values_spelled_as_json_read_back_as_written() {
         });
     }
 }
-
-/// How deeply JSON text nests arrays and objects, its strings holding no
-/// bracket.
 fn nesting(text: &str) -> usize {
     let mut depth = 0_usize;
     let mut most = 0;
@@ -1061,11 +991,6 @@ fn nesting(text: &str) -> usize {
 
 #[test]
 fn json_text_as_deep_as_a_tree_may_nest_reads() {
-    // DR-0068 (b): the deepest value a root holds, its text at
-    // `MAX_TYPE_DEPTH` carrying a mark whose value nests as deep as a `json`
-    // attribute may (127), reads from its stored and its ProseMirror JSON
-    // text, which nest exactly `MAX_JSON_NESTING` levels; one level more is
-    // too deep.
     let quotes = Limits::ROOT.max_depth - 2;
     let value = format!("{}[]{}", "[".repeat(126), "]".repeat(126));
     let xml = format!(
@@ -1122,14 +1047,10 @@ fn json_text_as_deep_as_a_tree_may_nest_reads() {
 
 #[test]
 fn json_text_nested_past_any_tree_is_refused_without_recursion() {
-    // NFR-RELIABILITY-031: 100,000 nested arrays, closed or not, or nested
-    // objects, are refused before they are parsed, on a stack far too small for a
-    // reader that recursed once per level.
     let levels = 100_000;
     let inputs = [
         format!("{}{}", "[".repeat(levels), "]".repeat(levels)),
         "[".repeat(levels),
-        // Within the size limit: 25,000 objects.
         format!("{}{}", "{\"a\":".repeat(levels / 4), "}".repeat(levels / 4)),
         format!(
             "{{\"type\":\"doc\",\"content\":{}{}}}",
@@ -1156,7 +1077,6 @@ fn json_text_nested_past_any_tree_is_refused_without_recursion() {
     for outcome in refused {
         assert_eq!(outcome, (Err(StoredError::TooDeep), Err(PmError::TooDeep)));
     }
-    // Brackets inside strings are no nesting.
     let brackets = format!("\"{}\\\"{}\"", "[".repeat(levels), "{".repeat(levels));
     let text = format!("[{{\"text\":[{{\"insert\":{brackets}}}]}}]");
     assert!(from_stored_json_str(&text, Embeds::Skip).is_ok());
@@ -1164,15 +1084,6 @@ fn json_text_nested_past_any_tree_is_refused_without_recursion() {
 
 #[test]
 fn a_stored_value_nested_past_any_tree_is_read_on_a_small_stack() {
-    // NFR-RELIABILITY-031: a hostile `Value`, handed as it is (no text, so
-    // no text bound applies), is read with recursion bounded by the
-    // tree's depth limit, never by its nesting: 100,000 nested elements are
-    // too deep, 100,000 nested lists are no tree, and a mark's and an
-    // attribute's value nested 100,000 levels are left out, on a stack far
-    // too small for a frame per level. Dropping such a `Value` recurses
-    // once per level, so each is held in `ManuallyDrop`, never dropped; and
-    // each is built by moving values in, as `json!` would copy one
-    // recursively.
     let levels = 100_000;
     let object = |entries: Vec<(&str, Value)>| {
         Value::Object(
@@ -1211,7 +1122,6 @@ fn a_stored_value_nested_past_any_tree_is_read_on_a_small_stack() {
             Value::Array(vec![object(vec![("text", Value::Array(vec![run]))])]),
         ),
     ])]);
-    // Never dropped, even when a read panics and the thread unwinds.
     let inputs = std::mem::ManuallyDrop::new(vec![elements, arrays(), values]);
     let outcomes = std::thread::Builder::new()
         .stack_size(256 * 1024)
@@ -1236,9 +1146,6 @@ fn a_stored_value_nested_past_any_tree_is_read_on_a_small_stack() {
 
 #[test]
 fn a_strict_read_refuses_an_embed() {
-    // DR-0068 (b): a Yjs embed (an insert that is not a string) is left out
-    // by a tolerant read, so its text reads short of Yrs's offsets; a strict
-    // read refuses the tree instead.
     let text = r#"[{"element":"p","children":[{"text":[{"insert":"a"},{"insert":{"image":"x"}},{"insert":"b"}]}]}]"#;
     let skipped = from_stored_json_str(text, Embeds::Skip);
     assert_eq!(
@@ -1258,8 +1165,6 @@ fn a_strict_read_refuses_an_embed() {
 
 #[test]
 fn the_value_bound_counts_objects_and_mixes_as_arrays() {
-    // DR-0068 (b): 127 levels of arrays, of objects, or of both in turn are
-    // read; 128 are left out by a tolerant read and refuse a strict one.
     let arrays = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
     let objects = |depth: usize| {
         format!(
@@ -1318,9 +1223,6 @@ fn the_value_bound_counts_objects_and_mixes_as_arrays() {
 
 #[test]
 fn a_strict_read_refuses_a_value_nested_too_deep() {
-    // DR-0068 (b): a mark's or an attribute's value nested past 127 levels
-    // is left out by a tolerant read and refuses a strict one, so the
-    // validator never calls a tree canonical by not seeing it.
     let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
     let mark = |depth: usize| {
         format!(

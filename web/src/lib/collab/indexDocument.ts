@@ -11,40 +11,18 @@ import {
   type IndexTree,
 } from '@/lib/models/workspace/indexTree'
 
-/**
- * The workspace index document as blocks (DR-0060). A folder is a block of
- * type `folder` in `map:blocks`; the folder it lies in is its entry in
- * `map:parents`; folders of one parent are ordered by `list:display-order`.
- * The manual page order is `list:page-order`. The title is the property
- * `title`; no section is read or written (FR-INDEX-020).
- *
- * Each operation is one call of the core, which writes it through the
- * document's own replica as one update and decides what is written; the
- * update is returned for the caller to send, and left out when it changes
- * nothing. Every write names a folder by its block id (FR-INDEX-019), so
- * renaming, moving, removing, and adding folders, and reordering pages, are
- * writes to different entries that merge (FR-INDEX-016, FR-INDEX-017).
- */
-
 const PAGE_ORDER_LIST = 'page-order'
 const INDEX_TITLE = 'planrs'
 
-/** A folder to add: its block, the folder it goes in, and its place. */
 export interface NewFolder {
   block: FolderBlock
   parent: string | null
-  /** The folder to show it before; last when absent. */
+
   before?: string | null
 }
 
-/** What a folder's block may change in place (DR-0101: emojis live in `name`). */
 export type FolderChange = Partial<Pick<FolderBlock, 'name'>>
 
-/**
- * The update, unless it adds and deletes nothing, as the core encodes a
- * write that changes nothing (NFR-RELIABILITY-021; `addsNothing` in
- * socket.ts).
- */
 function written(update: Uint8Array): Uint8Array[] {
   const nothing =
     update.length === 0 ||
@@ -57,11 +35,6 @@ function listIds(document: WasmCrdtDocument, name: string): unknown[] {
   return Array.isArray(ids) ? ids : []
 }
 
-/**
- * Every block a snapshot shows: the blocks at the top, each followed by the
- * blocks inside it, at every depth (FR-COLLAB-035, FR-COLLAB-036), so
- * siblings keep their display order.
- */
 function shownBlocksOf(snapshot: Snapshot): unknown[] {
   const inside = snapshot.inside ?? {}
   const shown: unknown[] = []
@@ -78,7 +51,6 @@ function shownBlocksOf(snapshot: Snapshot): unknown[] {
   return shown
 }
 
-/** The folder tree a snapshot of the index document shows. */
 export function indexTreeOfSnapshot(
   snapshot: Snapshot,
   pageOrder: readonly unknown[] = [],
@@ -86,7 +58,6 @@ export function indexTreeOfSnapshot(
   return readIndexTree(shownBlocksOf(snapshot), snapshot.parents, pageOrder)
 }
 
-/** The folder tree and page order the document shows. */
 export function readIndex(document: WasmCrdtDocument): IndexTree {
   return indexTreeOfSnapshot(
     parseSnapshot(document),
@@ -94,13 +65,6 @@ export function readIndex(document: WasmCrdtDocument): IndexTree {
   )
 }
 
-/**
- * FR-INDEX-018: what a new index is created with: the Workspace folder
- * under the workspace's fixed root key, the Projects and Resources folders
- * inside it, each with a generated id, in one update, and the title. Only
- * whoever creates the index calls this; a document that shows any folder
- * is left as it is.
- */
 export function seedIndex(document: WasmCrdtDocument): Uint8Array[] {
   if (readIndex(document).nodes.length > 0) return []
   const root: FolderBlock = {
@@ -125,11 +89,6 @@ export function seedIndex(document: WasmCrdtDocument): Uint8Array[] {
   return updates
 }
 
-/**
- * Adds, inside the Workspace folder and in one update, a folder for each of
- * `folders` it does not hold directly under that name. Nothing is written
- * when the index shows no Workspace folder.
- */
 export function addWorkspaceFolders(
   document: WasmCrdtDocument,
   folders: readonly string[],
@@ -148,12 +107,6 @@ export function addWorkspaceFolders(
   )
 }
 
-/**
- * Adds folders, each with where it lies and its place, in the order given,
- * in one update: a folder and the folders inside it can be added together.
- * A folder whose parent the document no longer shows, and is not added
- * before it, is not added (FR-INDEX-019).
- */
 export function addFolders(
   document: WasmCrdtDocument,
   folders: readonly NewFolder[],
@@ -172,11 +125,6 @@ export function addFolders(
   )
 }
 
-/**
- * Renames a folder (including its inline emoji). Writes nothing when the
- * document no longer shows the folder, so a folder someone removed stays
- * removed (FR-INDEX-017).
- */
 export function updateFolder(
   document: WasmCrdtDocument,
   id: string,
@@ -185,13 +133,6 @@ export function updateFolder(
   return written(document.patchBlock(id, JSON.stringify(change)))
 }
 
-/**
- * Puts folders inside `parent` (at the top when null), shown before the
- * folder `before` or last, in the order given, in one update. A folder is
- * not moved into itself or a folder inside it, and one the document does
- * not show is left alone. Nothing moves into a `parent` the document no
- * longer shows (FR-INDEX-019).
- */
 export function moveFolders(
   document: WasmCrdtDocument,
   ids: readonly string[],
@@ -202,10 +143,6 @@ export function moveFolders(
   return written(document.moveBlocks(JSON.stringify(ids), parent, before))
 }
 
-/**
- * Removes folders and every folder inside them, in one update. Their pages
- * are left to the caller.
- */
 export function removeFolders(
   document: WasmCrdtDocument,
   ids: readonly string[],
@@ -214,10 +151,6 @@ export function removeFolders(
   return written(document.removeBlockTrees(JSON.stringify(ids)))
 }
 
-/**
- * FR-INDEX-021: puts pages, in order, in the page order before the page
- * `before`, or last, in one update. No other page's entry is written.
- */
 export function placePages(
   document: WasmCrdtDocument,
   ids: readonly DocumentId[],
@@ -229,11 +162,6 @@ export function placePages(
   )
 }
 
-/**
- * FR-INDEX-021: takes pages out of the page order, so a page moved to
- * another folder is ranked there by recency (FR-INDEX-007). A page the page
- * order does not list writes nothing.
- */
 export function forgetPages(
   document: WasmCrdtDocument,
   ids: readonly DocumentId[],

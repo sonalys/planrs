@@ -1,7 +1,3 @@
-//! Display labels (`labels_of`) and copy-time document/row ID rewriting
-//! (`rewrite_ids`) for automations stored with rules (`FR-AUTO-129`,
-//! `FR-AUTO-225`, `DR-0074`).
-
 use std::collections::BTreeMap;
 
 use planrs_richtext::expression::{
@@ -12,14 +8,7 @@ use serde_json::Value;
 use crate::model::{
     Automation, FLOW_FIELD, FUNCTIONS_FIELD, Handle, RULES_FIELD, RuleAction, Slot, has_rules,
 };
-
-/// Display name used when a table column has an empty or missing `name`
-/// (DR-0067 zero value), so labels and diagnostics never leak raw column IDs.
 const UNNAMED_COLUMN: &str = "Column";
-
-/// Inserts display names for `v_col_<id>` fields from `source.fields`,
-/// falling back to `"Column"` when `source.fields` carries no non-empty label
-/// so raw column UUIDs are never exposed (`FR-AUTO-225`).
 fn insert_column_labels(
     labels: &mut BTreeMap<String, String>,
     fields: &BTreeMap<String, Slot>,
@@ -63,12 +52,6 @@ fn collect_let_labels(actions: &[RuleAction], labels: &mut BTreeMap<String, Stri
         }
     }
 }
-
-/// The names a run's messages give the values of `automation`, by their
-/// generated names (DR-0074 decision 9, `FR-AUTO-225`): a property's own
-/// name, a list's or an entry's or a row's label, a table column's display
-/// name (never its raw id); what the core knows of them where the app hands
-/// it no names.
 #[must_use]
 pub fn labels_of(automation: &Automation) -> BTreeMap<String, String> {
     let mut labels = BTreeMap::new();
@@ -131,9 +114,6 @@ pub fn labels_of(automation: &Automation) -> BTreeMap<String, String> {
     }
     labels
 }
-
-/// The value node `value` with its ids moved by `ids`: its page's, and a
-/// table's row's.
 fn moved(value: &mut ValueNode, ids: &BTreeMap<String, String>) {
     if let Some(to) = ids.get(&value.doc) {
         to.clone_into(&mut value.doc);
@@ -144,9 +124,6 @@ fn moved(value: &mut ValueNode, ids: &BTreeMap<String, String>) {
         to.clone_into(row);
     }
 }
-
-/// A stored document with its value nodes' ids moved by `ids`, written
-/// back in its canonical form; one not read is left as it is.
 fn moved_document(text: &str, ids: &BTreeMap<String, String>) -> String {
     let Ok(mut document) = read(text) else {
         return text.to_owned();
@@ -172,13 +149,6 @@ fn moved_document(text: &str, ids: &BTreeMap<String, String>) -> String {
     }
     write(&document)
 }
-
-/// An automation stored with rules as a copy of its page holds it
-/// (`FR-AUTO-129`, DR-0074 decision 8): each value node's and target's
-/// `doc` and `row` attributes moved by `ids` (each original's id to its
-/// copy's); never its text. A page's blocks (rows, columns, entries) keep
-/// their ids in its copy. One stored with WHEN, IF, and THEN, or not read,
-/// is given back as it is.
 #[must_use]
 pub fn rewrite_ids(stored: &Value, ids: &BTreeMap<String, String>) -> Value {
     fn rewrite_condition(condition: &mut Value, ids: &BTreeMap<String, String>) {

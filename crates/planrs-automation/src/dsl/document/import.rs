@@ -1,6 +1,3 @@
-//! Pasted-Rhai import into expression documents and templates (DR-0074
-//! decision 6, `FR-AUTO-209`, `FR-AUTO-220`).
-
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -12,9 +9,6 @@ use planrs_richtext::expression::{
 use super::super::scan::{Address, At, Edge, Name, What, charge, scan_with_names, template_edges};
 use super::super::tokens::Chars;
 use super::is_item_name;
-
-/// The value a chip's ids name, with the change's value of it; none when
-/// the format cannot hold it (a field's name it does not allow).
 fn value_node(address: &Address, of: Option<Of>) -> Option<ValueNode> {
     let at = match &address.at {
         At::Property { property } => ValueAt::Property {
@@ -48,8 +42,6 @@ fn value_node(address: &Address, of: Option<Of>) -> Option<ValueNode> {
         of,
     })
 }
-
-/// The change's value a call of the scanner's is of.
 fn change(what: &What) -> Option<Of> {
     match what {
         What::Old { .. } => Some(Of::Old),
@@ -59,9 +51,6 @@ fn change(what: &What) -> Option<Of> {
         _ => None,
     }
 }
-
-/// Text holding a character XML 1.0 forbids, which import refuses
-/// (`FR-AUTO-220`): the character, and where it is, in UTF-16 units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Forbidden {
     pub character: char,
@@ -69,7 +58,6 @@ pub struct Forbidden {
 }
 
 impl Forbidden {
-    /// How a writer is told.
     #[must_use]
     pub fn message(self) -> String {
         format!(
@@ -78,20 +66,14 @@ impl Forbidden {
         )
     }
 }
-
-/// Why pasted Rhai is not imported: nothing is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImportError {
-    /// Longer than [`MAX_IMPORT_BYTES`]: refused before it is read.
     TooLarge,
-    /// The For each's item name is not one ([`is_item_name`]).
     ItemName,
-    /// A character XML 1.0 forbids (`FR-AUTO-220`).
     Forbidden(Forbidden),
 }
 
 impl ImportError {
-    /// How a writer is told.
     #[must_use]
     pub fn message(self) -> String {
         match self {
@@ -104,16 +86,7 @@ impl ImportError {
         }
     }
 }
-
-/// The longest Rhai import reads, in bytes: the stored document's own
-/// bound (DR-0074 decision 2), which the Rhai of every document within
-/// decision 5's limits fits (at most 7 bytes for each of 2,048 bytes of
-/// text and 180 for each of 64 nodes).
 pub const MAX_IMPORT_BYTES: usize = MAX_INPUT_BYTES;
-
-/// What import refuses before it reads anything: text past
-/// [`MAX_IMPORT_BYTES`], an item name that is none, and a character XML
-/// 1.0 forbids.
 fn refuse(text: &str, item: Option<&str>) -> Result<(), ImportError> {
     if text.len() > MAX_IMPORT_BYTES {
         return Err(ImportError::TooLarge);
@@ -130,24 +103,12 @@ fn refuse(text: &str, item: Option<&str>) -> Result<(), ImportError> {
     }
     Ok(())
 }
-
-/// The bytes of `user("` 36 characters `")`.
 const USER_CALL: usize = 44;
-
-/// Code's pieces from Rhai text, read once by the scanner (DR-0074
-/// decision 6): each value chip in code a `value`, each column chip after
-/// a `.` a `column`, each `user("<id>")` a `user`, each change's call
-/// around a chip alone a `value` with `of`, and, in a For each whose item
-/// is named `item`, each `<item>.checked`, `<item>.label`, and
-/// `<item>.<column chip>` an `item` (`old(` around one too); the rest text,
-/// nothing rewritten.
 fn lift(rhai: &str, item: Option<&str>) -> Vec<Piece> {
     let (found, names, _) = scan_with_names(rhai);
     let mut lifts: Vec<(Range<usize>, Piece)> = Vec::new();
     let mut taken: HashSet<usize> = HashSet::new();
     if let Some(item) = item {
-        // The maps of names and columns by where they start, each name
-        // compared with the item's, and each looked up after its `.`.
         charge(2 * names.len() + found.len() + names.len() * item.len());
         let by_start: HashMap<usize, &Name> =
             names.iter().map(|name| (name.bytes.start, name)).collect();
@@ -229,7 +190,6 @@ fn lift(rhai: &str, item: Option<&str>) -> Vec<Piece> {
         }
         index += 1;
     }
-    // What is lifted, sorted, and the text between copied.
     charge(found.len() + lifts.len() * lifts.len().bit_width() as usize);
     charge(rhai.len());
     lifts.sort_by_key(|(range, _)| range.start);
@@ -252,32 +212,10 @@ fn lift(rhai: &str, item: Option<&str>) -> Vec<Piece> {
     }
     pieces
 }
-
-/// A document of code from pasted Rhai (DR-0074 decision 6,
-/// `FR-AUTO-209`), in a For each whose item is named `item` or outside
-/// one: what spells a node lifted into it, the rest text, in its canonical
-/// form.
-///
-/// # Errors
-///
-/// [`ImportError`], before anything is read, when the text is past
-/// [`MAX_IMPORT_BYTES`], the item name is none, or the text holds a
-/// character XML 1.0 forbids (`FR-AUTO-220`): nothing is imported.
 pub fn import(rhai: &str, item: Option<&str>) -> Result<Expression, ImportError> {
     refuse(rhai, item)?;
     Ok(Expression::Code(lift(rhai, item)).canonical())
 }
-
-/// A text value's document from Rhai that is one string literal or one
-/// template (DR-0074 decision 6, the field's switch back to text,
-/// `FR-AUTO-121`): its text as Rhai reads it, each `${…}` holding a value
-/// alone (or one with `of`), or an item's field alone, that node, and each
-/// other `${…}` a `code` of what it holds. None for anything else, a
-/// string with an escape generation never writes included.
-///
-/// # Errors
-///
-/// [`ImportError`], as [`import`] refuses.
 pub fn import_template(rhai: &str, item: Option<&str>) -> Result<Option<Expression>, ImportError> {
     refuse(rhai, item)?;
     let text = rhai.trim();
@@ -289,9 +227,6 @@ pub fn import_template(rhai: &str, item: Option<&str>) -> Result<Option<Expressi
         None
     })
 }
-
-/// A string literal's text, when `text` is exactly one: its escapes those
-/// generation writes (`\\ \" \n \r \t`).
 fn string_template(text: &str) -> Option<Expression> {
     let mut out = String::new();
     let mut chars = text.chars().skip(1);
@@ -315,10 +250,6 @@ fn string_template(text: &str) -> Option<Expression> {
     }
     Some(Expression::Template(vec![Part::Text(out)]).canonical())
 }
-
-/// A Rhai template's text as Rhai reads it: a doubled backtick one, `\${`
-/// a `${`, a carriage return before a line feed dropped, and, right after
-/// the opening backtick, a line break dropped.
 fn template_text(chars: &[char], at_start: bool, out: &mut String) {
     let mut index = 0;
     if at_start {
@@ -347,8 +278,6 @@ fn template_text(chars: &[char], at_start: bool, out: &mut String) {
         }
     }
 }
-
-/// The template `text` is, when it is exactly one.
 fn backtick_template(text: &str, item: Option<&str>) -> Option<Expression> {
     let chars = Chars::new(text);
     let (edges, closed) = template_edges(&chars);
@@ -358,7 +287,6 @@ fn backtick_template(text: &str, item: Option<&str>) -> Option<Expression> {
     }
     let mut parts: Vec<Part> = Vec::new();
     let mut literal = String::new();
-    // After the opening backtick, and where the open `${…}`'s code starts.
     let mut at = 1;
     let mut code = None;
     let mut ended = false;

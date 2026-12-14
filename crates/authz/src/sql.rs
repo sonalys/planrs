@@ -7,21 +7,6 @@ use crate::{
         AccessibleObjectRow, AccessibleSubjectRow, BulkCheckRow, Object, RelationshipTuple, Subject,
     },
 };
-
-/// SQL-shaped authorization entry points.
-///
-/// These methods use the same names, parameter order, and return shapes as the
-/// authorization SQL functions applications usually call. They are plain Rust
-/// because the offline database in the browser cannot install PL/pgSQL
-/// functions, but the translation from a SQL call site is mechanical:
-///
-/// ```text
-/// check_permission('user', '123', 'viewer', 'document', '456')
-///   -> api.check_permission("user", "123", "viewer", "document", "456")
-/// ```
-///
-/// Unknown object types and relations are not errors: checks return `0` and
-/// list functions return no rows, matching the SQL contract.
 pub struct SqlApi<'a> {
     engine: &'a Engine,
 }
@@ -31,9 +16,6 @@ impl Engine {
         SqlApi { engine: self }
     }
 }
-
-/// Translate a SQL `p_after` bare subject id into the engine's canonical
-/// subject form for a single filter (`user` or `group#member`).
 fn sql_subject_cursor(filter: &str, after: Option<&str>) -> Option<String> {
     let after = after.filter(|value| !value.is_empty())?;
     match filter.split_once('#') {
@@ -41,15 +23,9 @@ fn sql_subject_cursor(filter: &str, after: Option<&str>) -> Option<String> {
         None => Some(format!("{filter}:{after}")),
     }
 }
-
-/// Convert a SQL `p_limit` to an engine page limit. `None` is unlimited;
-/// `Some(n)` with `n <= 0` returns an empty page rather than unlimited rows.
 fn sql_limit(limit: Option<i32>) -> Option<usize> {
     limit.map(|limit| usize::try_from(limit).unwrap_or(0))
 }
-
-/// SQL list results expose the subject id, not the typed canonical form; the
-/// caller already supplied the subject type.
 fn sql_subject_row(row: AccessibleSubjectRow) -> AccessibleSubjectRow {
     let subject_id = Subject::parse(&row.subject_id)
         .map(|subject| subject.object.id)
@@ -66,7 +42,6 @@ fn sql_subject_row(row: AccessibleSubjectRow) -> AccessibleSubjectRow {
 }
 
 impl SqlApi<'_> {
-    /// `check_permission`: `1` allowed, `0` denied.
     pub fn check_permission(
         &self,
         subject_type: &str,
@@ -79,8 +54,6 @@ impl SqlApi<'_> {
         let object = Object::new(object_type, object_id);
         Ok(i32::from(self.engine.check(&subject, relation, &object)?))
     }
-
-    /// `check_permission` with contextual tuples.
     pub fn check_permission_with_tuples(
         &self,
         subject_type: &str,
@@ -96,9 +69,6 @@ impl SqlApi<'_> {
             &subject, relation, &object, contextual,
         )?))
     }
-
-    /// `check_permission_bulk`: every position across the five arrays forms
-    /// one check request. All arrays must have the same length.
     pub fn check_permission_bulk(
         &self,
         subject_types: &[&str],
@@ -132,8 +102,6 @@ impl SqlApi<'_> {
         }
         Ok(rows)
     }
-
-    /// `list_accessible_objects`: sorted object ids with cursor pagination.
     pub fn list_accessible_objects(
         &self,
         subject_type: &str,
@@ -147,8 +115,6 @@ impl SqlApi<'_> {
         self.engine
             .list_objects_page(&subject, relation, object_type, sql_limit(limit), after)
     }
-
-    /// `list_accessible_objects` with contextual tuples.
     #[allow(clippy::too_many_arguments)]
     pub fn list_accessible_objects_with_tuples(
         &self,
@@ -170,12 +136,6 @@ impl SqlApi<'_> {
             contextual,
         )
     }
-
-    /// `list_accessible_subjects`: subjects ordered wildcard-first, then
-    /// alphabetically, with cursor pagination.
-    ///
-    /// `subject_type` may be `user` for concrete subjects or `group#member`
-    /// for a userset filter.
     pub fn list_accessible_subjects(
         &self,
         object_type: &str,
@@ -197,14 +157,6 @@ impl SqlApi<'_> {
         )?;
         Ok(rows.into_iter().map(sql_subject_row).collect())
     }
-
-    /// `list_accessible_subjects` with several filters and contextual tuples.
-    ///
-    /// When a single filter is provided, `subject_id` and `after` /
-    /// `next_cursor` use bare subject IDs (matching `list_accessible_subjects`).
-    /// When multiple filters (or an empty filter list) are provided, canonical
-    /// typed references (`type:id` / `type:id#relation`) are preserved to avoid
-    /// cross-type or cross-userset ID collisions during pagination.
     #[allow(clippy::too_many_arguments)]
     pub fn list_accessible_subjects_with_tuples(
         &self,
@@ -237,8 +189,6 @@ impl SqlApi<'_> {
             Ok(rows)
         }
     }
-
-    /// `accessible_objects`: the full accessible set, sorted and deduplicated.
     pub fn accessible_objects(
         &self,
         subject_type: &str,
@@ -249,8 +199,6 @@ impl SqlApi<'_> {
         let subject = Subject::new(subject_type, subject_id);
         self.engine.list_objects(&subject, relation, object_type)
     }
-
-    /// `explain_permission`: a JSON resolution trace.
     pub fn explain_permission(
         &self,
         subject_type: &str,
@@ -272,8 +220,6 @@ impl SqlApi<'_> {
             )?
             .to_json())
     }
-
-    /// `expand_permission`: a JSON userset tree.
     pub fn expand_permission(
         &self,
         object_type: &str,
@@ -371,8 +317,6 @@ type document
 
     #[test]
     fn unknown_types_and_relations_follow_the_sql_contract() {
-        // Requirement: unknown types and relations are not errors. Checks
-        // return 0 and list calls return no rows, matching the SQL contract.
         let engine = engine();
         let api = engine.sql();
         assert_eq!(

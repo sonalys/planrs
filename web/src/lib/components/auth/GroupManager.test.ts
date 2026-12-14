@@ -33,7 +33,6 @@ function setup(overrides: Record<string, unknown> = {}) {
 }
 
 describe('GroupManager', () => {
-  // FR-MEMBER-011
   it('lists groups cleanly without repeated built-in chips and shows built-in delete blocker as a tooltip', async () => {
     const user = userEvent.setup()
     const { onDelete } = setup()
@@ -44,8 +43,6 @@ describe('GroupManager', () => {
     const list = screen.getByRole('list', { name: 'Groups' })
     const rows = within(list).getAllByRole('listitem')
     expect(rows).toHaveLength(4)
-
-    // Built-in rows keep "Built in" and user counts, without redundant ADMIN/MEMBER chips.
     const adminRow = rows[0]
     expect(within(adminRow).getByText('admin')).toBeVisible()
     expect(within(adminRow).getByText('Built in')).toBeVisible()
@@ -57,8 +54,6 @@ describe('GroupManager', () => {
     expect(within(memberRow).getByText('Built in')).toBeVisible()
     expect(within(memberRow).getByText('2 users')).toBeVisible()
     expect(memberRow.querySelectorAll('.chip')).toHaveLength(0)
-
-    // No inline "Built-in groups cannot be deleted." prose; it lives in a tooltip on Delete.
     const adminDelete = screen.getByRole('button', {
       name: 'Delete the admin group',
     })
@@ -74,8 +69,6 @@ describe('GroupManager', () => {
     expect(tip).toHaveAttribute('role', 'tooltip')
     expect(tip).toHaveAttribute('popover', 'hint')
     expect(tip).not.toBeVisible()
-
-    // Hovering opens the tooltip; Escape dismisses it (WCAG 1.4.13).
     await fireEvent.mouseEnter(adminDelete)
     expect(tip).toBeVisible()
     expect(tip).toHaveAttribute('data-open', 'true')
@@ -84,21 +77,23 @@ describe('GroupManager', () => {
     await user.keyboard('{Escape}')
     expect(tip).not.toBeVisible()
     expect(tip).not.toHaveAttribute('data-open')
-
-    // Keyboard focus also opens the tooltip; clicking a blocked Delete does nothing.
     adminDelete.focus()
     expect(tip).toBeVisible()
     expect(tip).toHaveAttribute('data-open', 'true')
     await user.click(adminDelete)
     expect(onDelete).not.toHaveBeenCalled()
   })
-
-  // FR-MEMBER-010, FR-MEMBER-011
   it('blocks deletion of custom groups held by members or active invitations via tooltip and deletes unused ones', async () => {
     const user = userEvent.setup()
     const { onDelete } = setup({
       invitedGroups: new Set(['design']),
-      groups: [admin, member, engineering, design, { name: 'unused', builtin: false }],
+      groups: [
+        admin,
+        member,
+        engineering,
+        design,
+        { name: 'unused', builtin: false },
+      ],
     })
 
     const engDelete = screen.getByRole('button', {
@@ -126,15 +121,11 @@ describe('GroupManager', () => {
     await user.click(unusedDelete)
     expect(onDelete).toHaveBeenCalledWith({ name: 'unused', builtin: false })
   })
-
-  // FR-MEMBER-008
   it('creates a group from the inline input and button without an admin checkbox', async () => {
     const user = userEvent.setup()
     const { onCreate } = setup()
 
-    expect(
-      screen.queryByRole('checkbox', { name: /administers/i }),
-    ).toBeNull()
+    expect(screen.queryByRole('checkbox', { name: /administers/i })).toBeNull()
     const input = screen.getByLabelText('New group')
     const button = screen.getByRole('button', { name: 'Create group' })
     expect(input.parentElement).toBe(button.parentElement)
@@ -144,8 +135,6 @@ describe('GroupManager', () => {
     expect(onCreate).toHaveBeenCalledWith('qa_team')
     expect(input).toHaveValue('')
   })
-
-  // FR-MEMBER-011
   it('consumes Escape only while a delete tooltip is open so Settings stays open', async () => {
     setup()
     const adminDelete = screen.getByRole('button', {
@@ -176,8 +165,6 @@ describe('GroupManager', () => {
       window.removeEventListener('keydown', bubbleSpy)
     }
   })
-
-  // FR-MEMBER-008
   it('keeps the input draft when creation is refused', async () => {
     const user = userEvent.setup()
     setup({ onCreate: vi.fn(async () => false) })

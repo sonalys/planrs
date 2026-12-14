@@ -1,7 +1,3 @@
-//! Running one automation against the values it reads (DR-0062,
-//! FR-AUTO-010–FR-AUTO-014). Pure: the caller reads the document, passes the
-//! stored values and the time, and writes what comes back.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
@@ -19,46 +15,41 @@ use crate::trace::{
     StepRecord, TraceBranch, TraceCollector, TraceStep, TraceStepKind, TraceStepStatus,
 };
 use crate::values;
-
-/// Why an automation ran.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fired {
-    /// A change to the value a handle names.
-    Changed { handle: String },
-    /// A change that left a list with these items it did not hold, or a
-    /// dictionary with these keys.
-    Added { handle: String, items: Vec<Value> },
-    /// A change that took these items, or keys, away.
-    Removed { handle: String, items: Vec<Value> },
-    /// Its schedule came due.
+    Changed {
+        handle: String,
+    },
+    Added {
+        handle: String,
+        items: Vec<Value>,
+    },
+    Removed {
+        handle: String,
+        items: Vec<Value>,
+    },
     Schedule,
-    /// The rules of an automation stored with rules a change starts, by
-    /// their index, in order (DR-0071 decision 5, `FR-AUTO-171`).
-    Rules { rules: Vec<usize> },
-    /// A plugin's persistent background activity emitted a typed trigger event
-    /// (`FR-AUTO-275`, `FR-AUTO-276`, `FR-AUTO-280`, DR-0093, DR-0095).
+    Rules {
+        rules: Vec<usize>,
+    },
     Plugin {
         installation_id: String,
         trigger: String,
-        /// Canonical JSON object of the emitted trigger's input parameters
-        /// (`"{}"` for 0-input triggers).
         inputs_json: String,
         payload: Value,
     },
-    /// A domain event on an own-page `comments` or `poll` block (`DR-0102`).
     BlockEvent {
         handle: String,
         event: BlockEventKind,
         payload: Value,
     },
-    /// A poll block's deadline arrived on the server (`FR-AUTO-306`, `DR-0102`).
-    PollDeadline { block_id: String, deadline: String },
+    PollDeadline {
+        block_id: String,
+        deadline: String,
+    },
 }
 
 impl Fired {
-    /// What expressions read as `trigger`: its kind, the path that fired,
-    /// and what was added and removed (empty for other kinds), or the plugin
-    /// or block trigger's typed payload object.
     pub(crate) fn script_value(&self) -> Value {
         if let Self::Plugin { payload, .. } | Self::BlockEvent { payload, .. } = self {
             return payload.clone();
@@ -75,9 +66,6 @@ impl Fired {
         json!({ "kind": kind, "handle": handle, "added": added, "removed": removed })
     }
 }
-
-/// The items of a list, or the keys of a dictionary, as an expression
-/// reads them; nothing for any other value.
 pub(crate) fn items_of(value: &Value) -> Vec<Value> {
     match value {
         Value::Array(items) => items.clone(),
@@ -85,9 +73,6 @@ pub(crate) fn items_of(value: &Value) -> Vec<Value> {
         _ => Vec::new(),
     }
 }
-
-/// What `after` holds that `before` does not, counting an item as often
-/// as it is there: `[a, a]` after `[a]` has one `a` more.
 pub(crate) fn gained(before: &[Value], after: &[Value]) -> Vec<Value> {
     let mut left: Vec<&Value> = before.iter().collect();
     after
@@ -101,25 +86,18 @@ pub(crate) fn gained(before: &[Value], after: &[Value]) -> Vec<Value> {
         .cloned()
         .collect()
 }
-
-/// The values a run reads: each as stored now, and, for each a change
-/// replaced, what it held before (`None`: nothing).
 pub(crate) struct Values<'a> {
     pub(crate) stored: &'a BTreeMap<Location, Value>,
     pub(crate) previous: &'a BTreeMap<Location, Option<Value>>,
 }
 
 impl Values<'_> {
-    /// What an expression reads at `location` now, `()` for nothing.
     fn now(&self, location: &Location) -> Value {
         values::script_value(values::value_at(
             self.stored.get(&location.whole()),
             &location.path,
         ))
     }
-
-    /// What an expression reads at `location` as it was before the change:
-    /// the value itself where the change left it alone (FR-AUTO-053).
     fn before(&self, location: &Location) -> Value {
         let whole = location.whole();
         let before = match self.previous.get(&whole) {
@@ -128,12 +106,6 @@ impl Values<'_> {
         };
         values::script_value(values::value_at(before, &location.path))
     }
-
-    /// What `slot` holds, as it is or as it was: a checklist entry's bare
-    /// field as stored (DR-0066), never unwrapped as a typed property; a
-    /// table row's cell field unwrapped as a typed property (`FR-AUTO-224`);
-    /// a field of a block, and a list's member's value (`member`), that is
-    /// not of the type the automation gives it, nothing (FR-AUTO-091).
     fn value(&self, slot: &Slot, old: bool, member: bool) -> Value {
         let location = slot.location();
         let value = if location.block.is_some() {
@@ -158,15 +130,9 @@ impl Values<'_> {
             value
         }
     }
-
-    /// What an expression reads of `slot`: [`Self::value`], a boolean
-    /// value that is not there false (FR-AUTO-046).
     pub(crate) fn read(&self, slot: &Slot, old: bool, member: bool) -> Value {
         present(slot, self.value(slot, old, member))
     }
-
-    /// One member of a list as an object of its fields (DR-0065), as it is
-    /// or as it was.
     pub(crate) fn member(&self, member: &BTreeMap<String, Slot>, old: bool) -> Value {
         Value::Object(
             member
@@ -176,9 +142,6 @@ impl Values<'_> {
         )
     }
 }
-
-/// A boolean that is not there is false: `&&`, `||`, and `!` then
-/// never fail on it (FR-AUTO-046).
 fn present(slot: &Slot, value: Value) -> Value {
     if value.is_null() && slot.value_type == Some(crate::ValueType::Boolean) {
         Value::Bool(false)
@@ -186,11 +149,6 @@ fn present(slot: &Slot, value: Value) -> Value {
         value
     }
 }
-
-/// Whether a list reads otherwise after a change (FR-AUTO-082, DR-0066):
-/// whole, when a member's field, the members, or their order differ; one
-/// field of it, when a member's value of that field does, a member that
-/// was not there, or is no longer, reading nothing there.
 fn list_changed(
     values: &Values<'_>,
     now: &[BTreeMap<String, Slot>],
@@ -214,7 +172,6 @@ fn list_changed(
                     .collect::<BTreeMap<Location, Value>>()
             };
             let (after, before) = (read(now, false), read(was, true));
-            // A member that is not there reads nothing, as a field it lacks.
             let at = |values: &BTreeMap<Location, Value>, location: &Location| {
                 values.get(location).cloned().unwrap_or(Value::Null)
             };
@@ -225,11 +182,6 @@ fn list_changed(
         }
     }
 }
-
-/// Which of `automation`'s triggers a change fires, the first in its order
-/// (FR-AUTO-010, FR-AUTO-056): `previous` holds each changed value as it
-/// was stored before (`None`: nothing), `stored` the values now. None when
-/// the change fires none; a schedule is never fired by a change.
 #[must_use]
 pub fn fired(
     automation: &Automation,
@@ -238,9 +190,6 @@ pub fn fired(
 ) -> Option<Fired> {
     fired_with(automation, stored, previous, &Members::new())
 }
-
-/// [`fired`], with the members of its lists (DR-0065): a change to a field
-/// of any member is a change to the list.
 #[must_use]
 pub fn fired_with(
     automation: &Automation,
@@ -250,8 +199,6 @@ pub fn fired_with(
 ) -> Option<Fired> {
     fired_in(automation, stored, previous, members, members)
 }
-
-/// Evaluates whether a single `Trigger` is fired by the given change snapshot.
 fn eval_trigger_fires(
     automation: &Automation,
     stored: &BTreeMap<Location, Value>,
@@ -402,9 +349,6 @@ fn member_block_id(member: &BTreeMap<String, Slot>) -> Option<&str> {
         .and_then(|slot| slot.block.as_deref())
         .or_else(|| member.values().find_map(|slot| slot.block.as_deref()))
 }
-
-/// Builds the typed `trigger` payload for `#Poll.closed` or `#Poll.deadline`
-/// (`FR-AUTO-305`, `FR-AUTO-306`).
 #[must_use]
 pub(crate) fn poll_status_payload(
     kind: &str,
@@ -439,10 +383,6 @@ pub(crate) fn poll_status_payload(
         "options": options,
     })
 }
-
-/// Evaluates whether a comments or poll [`BlockEventKind`] fired on the given
-/// before/after snapshot and returns its typed `trigger` payload (`DR-0102`,
-/// `FR-AUTO-301`, `FR-AUTO-302`, `FR-AUTO-304`, `FR-AUTO-305`).
 #[expect(
     clippy::too_many_lines,
     reason = "handles all comments and poll block event diffs cleanly in one pure function"
@@ -519,8 +459,6 @@ pub(crate) fn eval_block_event_payload(
             let was_list = before
                 .get(handle_name.trim())
                 .map_or(now_list, Vec::as_slice);
-            // FR-AUTO-302: only inspect comments that existed before and still
-            // exist now so deleting a comment never emits reaction removals.
             let was_ids: BTreeSet<&str> = was_list.iter().filter_map(member_block_id).collect();
             for member in now_list {
                 let Some(comment_id) = member_block_id(member) else {
@@ -658,8 +596,6 @@ pub(crate) fn eval_block_event_payload(
                 let Some(opt_id) = now_opt.get("id").and_then(Value::as_str) else {
                     continue;
                 };
-                // FR-AUTO-304: match by option id so deleting or adding an
-                // option never emits spurious vote events.
                 let Some(was_opt) = was_by_id.get(opt_id) else {
                     continue;
                 };
@@ -717,9 +653,6 @@ pub(crate) fn eval_block_event_payload(
         }
     }
 }
-
-/// Whether `trigger` matched the given change snapshot (used by execution
-/// tracing to attribute multi-trigger flow rules to the firing trigger block).
 pub(crate) fn trigger_matches_change(
     automation: &Automation,
     stored: &BTreeMap<Location, Value>,
@@ -730,11 +663,6 @@ pub(crate) fn trigger_matches_change(
 ) -> bool {
     eval_trigger_fires(automation, stored, previous, members, before, trigger).is_some()
 }
-
-/// [`fired_with`], with the members each list held before the change
-/// (`before`; a list not given held what it holds now): a list fires when
-/// it reads otherwise, and gets and loses the members one holds that the
-/// other does not, by where their values are (DR-0066).
 #[must_use]
 pub fn fired_in(
     automation: &Automation,
@@ -749,8 +677,6 @@ pub fn fired_in(
     if automation.rules.is_empty() {
         return automation.when.iter().find_map(trigger_fires);
     }
-    // DR-0071 decision 5: each rule whose header holds an event the change
-    // makes true, once, in the order of the rules (FR-AUTO-171).
     let fired: BTreeSet<usize> = automation
         .when
         .iter()
@@ -767,107 +693,66 @@ pub fn fired_in(
         .collect();
     (!rules.is_empty()).then_some(Fired::Rules { rules })
 }
-
-/// One write the automation asks for: where, and what it stores there,
-/// `None` to remove it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "wire-compatible JSON write-mode flags mirroring JS AutomationWrite (DR-0066, DR-0102)"
 )]
 pub struct Write {
-    /// Another document; none for the automation's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<String>,
-    /// A block of the automation's own document, whose field `property` is
-    /// (DR-0066); when `append_entry` is true, `block` is a checklist of the
-    /// automation's own document and `value` is the new entry object to append
-    /// (`FR-AUTO-238`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block: Option<String>,
     pub property: String,
     pub value: Option<Value>,
-    /// When true, appends a new checklist entry (`{ label, checked }`) to the
-    /// checklist named by `block` (`FR-AUTO-238`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub append_entry: bool,
-    /// When true, replaces the entries of the checklist named by `block` with
-    /// the array of `{ label, checked }` objects in `value` (`FR-AUTO-248`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replace_checklist: bool,
-    /// When true, replaces the rows of the table named by `block` with the
-    /// array of `{ "<column_id>": <typed cell> }` objects in `value`
-    /// (`FR-AUTO-264`, DR-0087).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replace_table: bool,
-    /// When true, appends a new comment or 1-level reply (`{ body, reply_to? }`)
-    /// to the `comments` block named by `block` (`FR-AUTO-300`, DR-0102).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub append_comment: bool,
-    /// When true, updates `map:blocks[block].poll.closed` to the boolean in
-    /// `value` (`FR-AUTO-303`, DR-0102).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub set_poll_closed: bool,
 }
-
-/// What running an automation came to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Outcome {
-    /// A condition did not hold; nothing is written.
-    Skipped { condition: usize },
-    /// Every condition held; these writes, in order (none when every value
-    /// is already what the actions write is still a run).
-    Ran { writes: Vec<Write> },
-    /// An automation stored with rules (DR-0071 decision 5,
-    /// `FR-AUTO-202`): each matching rule, in order, skipped at a condition
-    /// or run with what it wrote; `writes` every rule's, in order, to make.
+    Skipped {
+        condition: usize,
+    },
+    Ran {
+        writes: Vec<Write>,
+    },
     Rules {
         rules: Vec<RuleRun>,
         writes: Vec<Write>,
     },
 }
-
-/// What one rule of a run came to (`FR-AUTO-202`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RuleRun {
     pub rule: usize,
-    /// The condition that did not hold; none when it ran.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped: Option<usize>,
-    /// What it wrote: each value it wrote as the run leaves it after it.
     pub writes: Vec<Write>,
 }
-
-/// What one round of a run came to (DR-0073): a run evaluates until it
-/// reaches a plugin call it has no answer for; the server makes that call
-/// without holding the document and runs it again with every answer so far
-/// (FR-AUTO-135).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Round {
-    /// The run ended as `outcome`. `made` holds the commands among the
-    /// answers it was given, each made for it (FR-AUTO-138): a run skipped
-    /// in a later round names the commands made before.
     Done {
         outcome: Outcome,
         made: Vec<PluginCall>,
     },
-    /// It reached `call`, in `part`, with no answer for it, and stopped
-    /// there, writing nothing (FR-AUTO-135).
-    Needs { call: PluginCall, part: Part },
+    Needs {
+        call: PluginCall,
+        part: Part,
+    },
 }
-
-/// What a run knows of plugins (DR-0073): the catalog it calls by, and the
-/// answers to the calls made for it so far.
 #[derive(Debug, Clone, Copy)]
 pub struct Answers<'a> {
     pub catalog: &'a PluginCatalog,
     pub answers: &'a PluginAnswers,
 }
-
-/// Where a planned write lands: a property/field/cell slot, a new entry
-/// appended to an own-page checklist block (`FR-AUTO-238`), or a full entry
-/// list replacing an own-page checklist block (`FR-AUTO-248`).
 pub(crate) enum PlannedTarget {
     Slot(Slot),
     ChecklistEntry {
@@ -892,14 +777,7 @@ pub(crate) enum PlannedTarget {
         location: Location,
     },
 }
-
-/// Pure monotonic microsecond clock injected by native or WASM callers
-/// (`DR-0096`).
 pub type TraceClock<'a> = &'a dyn Fn() -> u64;
-
-/// A completed or intermediate execution round paired with its captured trace
-/// steps (`DR-0096`, `FR-AUTO-289`). Intermediate [`Round::Needs`] rounds carry
-/// empty steps because only terminal rounds are persisted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TracedRound {
     pub round: Round,
@@ -907,9 +785,6 @@ pub struct TracedRound {
     pub duration_us: u64,
     pub truncated: bool,
 }
-
-/// A completed client-side execution paired with its captured trace steps
-/// (`DR-0096`, `FR-AUTO-289`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TracedOutcome {
     pub outcome: Outcome,
@@ -917,9 +792,6 @@ pub struct TracedOutcome {
     pub duration_us: u64,
     pub truncated: bool,
 }
-
-/// A failed execution paired with the trace steps collected up to and
-/// including the failing step (`DR-0096`, `FR-AUTO-289`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TracedFailure {
     pub failure: Failure,
@@ -927,28 +799,20 @@ pub struct TracedFailure {
     pub duration_us: u64,
     pub truncated: bool,
 }
-
-/// Why an automation could not run. Nothing is written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Failure {
     pub problems: Vec<Problem>,
 }
-
-/// An expression compiled for a run, with what it was compiled from.
 struct Compiled {
     ast: rhai::AST,
     rewrite: crate::dsl::Rewrite,
-    /// The expression as written.
     written: String,
 }
 
 impl Compiled {
-    /// `error`, at its place in the expression as written.
     fn error(&self, error: &str) -> String {
         self.rewrite.written_message(&self.written, error)
     }
-
-    /// Runs it, its error at its place in the expression as written.
     fn evaluate(&self, bindings: &mut Bindings) -> Result<Value, String> {
         engine::evaluate(bindings, &self.ast).map_err(|error| self.error(&error))
     }
@@ -976,19 +840,6 @@ impl std::fmt::Display for Failure {
         Ok(())
     }
 }
-
-/// Runs `automation`: every expression reads `stored` (each value the
-/// context names, by where it is, as stored; a value that is not there is
-/// `()`) as it was when the run started; the writes build on each other, so
-/// two appends to one list add two items.
-///
-/// `previous` holds, for each value the change that fired the automation
-/// changed, what was stored before it (`None`: nothing); expressions read
-/// it as `old.<name>`, which for a value the change left alone is the
-/// value itself (FR-AUTO-053).
-///
-/// `now` is milliseconds since the Unix epoch; expressions read it as `now`
-/// and the UTC date as `today` (`YYYY-MM-DD`).
 pub fn run(
     automation: &Automation,
     stored: &BTreeMap<Location, Value>,
@@ -998,10 +849,6 @@ pub fn run(
 ) -> Result<Outcome, Failure> {
     run_with(automation, stored, previous, &Members::new(), fired, now)
 }
-
-/// [`run`], with the members of its lists (DR-0065): each list reads as its
-/// members' objects, in order; a list not given is empty. Members that are
-/// not the list's fields, or too many, fail the run, which writes nothing.
 pub fn run_with(
     automation: &Automation,
     stored: &BTreeMap<Location, Value>,
@@ -1012,14 +859,6 @@ pub fn run_with(
 ) -> Result<Outcome, Failure> {
     run_in(automation, stored, previous, members, members, fired, now)
 }
-
-/// [`run_with`], with the members each list held before the change
-/// (`before`; a list not given held what it holds now), which `old` reads
-/// (FR-AUTO-053, DR-0066).
-///
-/// Plugins are called by the catalog set last ([`crate::plugins::catalog`])
-/// with no answer known: a run that reaches a plugin call fails, as only
-/// the server calls one ([`run_answered`], DR-0073).
 pub fn run_in(
     automation: &Automation,
     stored: &BTreeMap<Location, Value>,
@@ -1048,8 +887,6 @@ pub fn run_in(
         )),
     }
 }
-
-/// [`run_in`] with execution tracing (`DR-0096`, `FR-AUTO-289`).
 #[expect(
     clippy::too_many_arguments,
     reason = "run_in inputs plus optional monotonic clock and display labels"
@@ -1125,14 +962,6 @@ pub(crate) fn run_in_traced_with(
         }
     }
 }
-
-/// [`run_in`], one round of it (DR-0073): each plugin call is answered from
-/// `plugins.answers`, by the alias, the function, and the arguments; one
-/// with no answer stops the run there, writing nothing ([`Round::Needs`]).
-/// A known failed answer, an installation `plugins.catalog` lacks, or more
-/// than [`crate::plugins::MAX_PLUGIN_CALLS`] distinct calls fail it
-/// (FR-AUTO-136, FR-AUTO-137). A plugin call the catalog lacks is no
-/// problem of the automation here: the run fails when it reaches it.
 #[expect(
     clippy::too_many_arguments,
     reason = "run_in's inputs and the plugins' answers, as the server gives them"
@@ -1153,8 +982,6 @@ pub fn run_answered(
     .map(|traced| traced.round)
     .map_err(|traced| traced.failure)
 }
-
-/// [`run_answered`] with per-block execution tracing (`DR-0096`, `FR-AUTO-289`).
 #[expect(
     clippy::too_many_arguments,
     reason = "run_answered inputs plus optional monotonic clock and display labels"
@@ -1396,14 +1223,10 @@ fn run_traced_inner(
         }
     }
 }
-
-/// The members of an automation's lists, as they are and as they were.
 struct Lists<'a> {
     members: &'a Members,
     before: &'a Members,
 }
-
-/// [`run_in`] once the automation and its members are known to be sound.
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -1420,13 +1243,9 @@ fn run_checked(
     collector: &mut TraceCollector<'_>,
 ) -> Result<Outcome, Failure> {
     let members = lists.members;
-    // A property reads as its bare value; an object as a map of its fields,
-    // so `task.checked` navigates it. A value inside a property is read
-    // from where its keys lead (DR-0065).
     let values = Values { stored, previous };
     let read = |slot: &Slot| values.read(slot, false, false);
     let read_old = |slot: &Slot| values.read(slot, true, false);
-    // A list's member's value of another type is not there (FR-AUTO-091).
     let read_member = |slot: &Slot| values.read(slot, false, true);
     let read_member_old = |slot: &Slot| values.read(slot, true, true);
     let object = |fields: &BTreeMap<String, Slot>, read: &dyn Fn(&Slot) -> Value| {
@@ -1442,8 +1261,6 @@ fn run_checked(
         match handle {
             Handle::Property { .. } => handle.slot(None).map_or(Value::Null, |slot| read(&slot)),
             Handle::Object { fields, .. } => object(fields, read),
-            // Each member an object of its fields (DR-0065); `old` reads the
-            // members the list held before the change (DR-0066).
             Handle::List { .. } => {
                 let now = members.get(name);
                 let (held, read): (_, &dyn Fn(&Slot) -> Value) = if old {
@@ -1480,16 +1297,9 @@ fn run_checked(
     };
     let mut bindings = Bindings::values(handles, now, &fired.script_value(), (old, old_type))
         .map_err(|error| Failure::one(Part::Definition, error))?;
-    // What runs is what the checker typed: a typed `sum` is given the zero
-    // of its type (FR-AUTO-102).
-    // A plugin call runs as the call the run answers (DR-0073).
     let mut env = automation.env();
-    // Warm the thread-local Rhai engine and re-anchor trace start right before
-    // execution so setup/cold-start time does not distort `steps[0]` or the
-    // first expression step (`FR-AUTO-289`, `FR-AUTO-296`, `FR-AUTO-298`).
     engine::warm_engine();
     collector.reset_start();
-    // Record trigger step for legacy shape-1 execution (`DR-0096`).
     let trig_start = collector.begin_step();
     let trig_label = match fired {
         Fired::Changed { handle } => format!("When {handle} changes"),
@@ -1517,8 +1327,6 @@ fn run_checked(
             extra_plugin_us: 0,
         },
     );
-    // A run's error names its place in the expression as written (DR-0071
-    // decision 11), not in what runs.
     let compile = |bindings: &Bindings, env: &crate::dsl::Env, part: Part, expression: &str| {
         let rewrite = crate::dsl::rewrite(expression, env, catalog);
         let ast = engine::compile(bindings, &rewrite.text)
@@ -1586,7 +1394,6 @@ fn run_checked(
                 return Err(Failure::one(part, error));
             }
         };
-        // FR-AUTO-011: a number that is not finite fails the run.
         if value.as_float().is_ok_and(|number| !number.is_finite()) {
             collector.finish_step(
                 start,
@@ -1623,18 +1430,10 @@ fn run_checked(
                 extra_plugin_us: plugin_us,
             },
         );
-        // FR-AUTO-189, FR-AUTO-191: any value is read as true or false at
-        // the root, Rhai the checker does not read and `to_run` cannot
-        // rewrite too.
         if !held {
             return Ok(Outcome::Skipped { condition: index });
         }
     }
-
-    // Every write the actions ask for, in order, each value read from what
-    // was stored when the run started; a For each asks for its writes item
-    // by item (DR-0065). Each write is validated and merged inside its action
-    // step so no unattributed work runs after the final step (`FR-AUTO-298`).
     let mut combined = Combined::default();
     let mut touched = BTreeSet::new();
     for (index, action) in automation.then.iter().enumerate() {
@@ -2030,8 +1829,6 @@ fn run_checked(
                     },
                 );
             }
-            // FR-AUTO-132 (DR-0073): the command is made once its turn
-            // comes; the actions after it read its answer by its name.
             Action::Call { value, name } => {
                 let start = collector.begin_step();
                 crate::plugins::clear_step_calls();
@@ -2126,9 +1923,6 @@ fn run_checked(
         writes: combined.writes(None, None),
     })
 }
-
-/// Validates and normalizes an entry object (`{ label, checked }`) appended
-/// to a checklist block (`FR-AUTO-238`).
 fn validate_table_row(value: Value, fields: &BTreeMap<String, Slot>) -> Result<Value, String> {
     let Value::Object(mut map) = value else {
         return Err("needs an object matching a table row".to_owned());
@@ -2237,28 +2031,19 @@ fn validate_checklist_entry(value: Value) -> Result<Value, String> {
     }
     Ok(serde_json::json!({ "label": label, "checked": checked }))
 }
-
-/// The writes of a run so far: each value written whole, as the writes so
-/// far leave it, in the order first written, plus any checklist entries
-/// appended in order (`FR-AUTO-238`).
 #[derive(Default)]
 pub(crate) struct Combined {
     working: BTreeMap<Location, Option<Value>>,
     order: Vec<Location>,
-    // The locations in `order`, so adding one stays O(log n) (FR-AUTO-092).
     ordered: BTreeSet<Location>,
     poll_closed_locations: BTreeSet<Location>,
     appended_entries: Vec<Write>,
 }
 
 impl Combined {
-    /// Current count of appended checklist/table replacement writes.
     pub(crate) const fn appended_entry_count(&self) -> usize {
         self.appended_entries.len()
     }
-
-    /// The writes to make, of the values in `only` and appended checklist
-    /// entries in `entries` when given.
     pub(crate) fn writes(
         &self,
         only: Option<&BTreeSet<Location>>,
@@ -2290,10 +2075,6 @@ impl Combined {
         out
     }
 }
-
-/// Validates and merges one planned write into `combined` on top of `stored`:
-/// writes build on each other, so a second append adds to what the first left
-/// (`DR-0065`, `FR-AUTO-238`, `FR-AUTO-298`).
 #[expect(
     clippy::too_many_lines,
     reason = "validates and merges every PlannedTarget variant"
@@ -2454,8 +2235,6 @@ pub(crate) fn combine_write(
         }
         PlannedTarget::Slot(slot) => slot,
     };
-    // The property is written whole: a value inside it is replaced
-    // there, the dictionaries on the way kept (DR-0065).
     let location = slot.location();
     let whole = location.whole();
     let current = combined
@@ -2469,19 +2248,12 @@ pub(crate) fn combine_write(
         .is_empty()
         .then_some(location.property.as_str());
     let next = if slot.is_bare_block_field() {
-        // A bare block field (checklist entry, comment `resolved`) keeps its
-        // kind: it is set, never removed by `()` or added to (DR-0066, DR-0102).
         if append {
             Err("is a field of a block: it is set, not added to".to_owned())
         } else {
             values::field_value(slot.value_type, current.as_ref(), value).map(Some)
         }
     } else if slot.is_typed_cell() && location.path.is_empty() {
-        // A table row's cell field stores a typed property object, may be
-        // cleared by `()`, and may be appended to when list-typed
-        // (DR-0060 stage 3, FR-AUTO-224). Nested writes into a `dict` cell
-        // (`!location.path.is_empty()`) fall through to `appended_value` /
-        // `stored_value` and update the dict via `with_value_at`.
         if append {
             values::cell_appended_value(slot.value_type, slot.item_type, at, value).map(Some)
         } else {
@@ -2501,10 +2273,6 @@ pub(crate) fn combine_write(
     combined.working.insert(whole, next);
     Ok(())
 }
-
-/// Refuses members that are not the lists' (DR-0065): a list the context
-/// does not hold, a member without the list's fields or with others, or
-/// more than [`MAX_MEMBERS`].
 fn check_members(automation: &Automation, members: &Members) -> Result<(), Failure> {
     for (name, list) in members {
         let Some((index, (_, handle))) = automation

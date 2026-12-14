@@ -1,42 +1,5 @@
-//! The checker's reader: a recursive-descent parser for the Rhai subset the
-//! DSL types.
-//!
-//! ```text
-//! expr     := or
-//! or       := and ("||" and)*
-//! and      := equality ("&&" equality)*
-//! equality := compare (("==" | "!=") compare)*
-//! compare  := sum (("<" | "<=" | ">" | ">=") sum)*
-//! sum      := product (("+" | "-") product)*
-//! product  := unary (("*" | "/") unary)*
-//! unary    := ("!" | "-") unary | postfix
-//! postfix  := primary ("." NAME ("(" args? ")")?)*
-//! primary  := NUMBER | STRING | TEMPLATE | "true" | "false" | "()" | NAME
-//!           | NAME "(" args? ")" | "(" expr ")" | "[" args? "]" | if
-//!           | "#{" (KEY ":" expr ("," KEY ":" expr)* ","?)? "}"
-//! TEMPLATE := "`" (TEXT | "${" expr "}")* "`"
-//! if       := "if" expr "{" expr "}" ("else" (if | "{" expr "}"))?
-//! KEY      := NAME | STRING
-//! ```
-//!
-//! with `??` between the orderings and the sums. The precedences are
-//! Rhai's own (`Token::precedence` in Rhai 1.27: `||` 30, `&&` 60, `==`
-//! `!=` 90, the orderings 130, `??` 135, `+` `-` 150, `*` `/` 180, every one
-//! binding to the left), and Rhai reads a unary operator, then the postfix
-//! chain, before any binary one; an `if` is a primary expression (Rhai's
-//! `parse_primary`), its blocks here one expression each. So the checker and
-//! the engine group an expression the same way. Anything else Rhai reads
-//! (`in`, `%`, indexing, `switch`, closures, statements, ...) is not read
-//! here.
-
 use super::tokens::{Tok, Token, tokenize};
-
-/// How deeply an expression may nest before the checker stops reading it;
-/// the engine refuses far less (`MAX_EXPRESSION_DEPTH`).
 const MAX_DEPTH: usize = 128;
-
-/// Rhai's keywords and the words it keeps for itself: an expression that
-/// names one is not read.
 const KEYWORDS: &[&str] = &[
     "true",
     "false",
@@ -100,16 +63,12 @@ const KEYWORDS: &[&str] = &[
     "default",
     "void",
 ];
-
-/// A name and where it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Ident {
     pub(crate) text: String,
     pub(super) from: usize,
     pub(super) to: usize,
 }
-
-/// An expression and where it is, in UTF-16 code units.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Expr {
     pub(crate) kind: Kind,
@@ -124,25 +83,19 @@ pub(crate) enum Kind {
     Int(i64),
     Float(f64),
     Str(String),
-    /// A template with `${…}` in it (DR-0070): the expression of each
-    /// `${…}` and the surrounding literal text segments, in order.
     Template {
         items: Vec<Expr>,
         literals: Vec<String>,
     },
     Bool(bool),
-    /// `()`.
     Unit,
     Name(Ident),
     List(Vec<Expr>),
-    /// `#{ key: value, ... }`: each key with where it is written.
     Map(Vec<(Ident, Expr)>),
-    /// `receiver.field`.
     Field {
         receiver: Box<Expr>,
         field: Ident,
     },
-    /// `function(args)`, or `args[0].function(args[1..])` when `method`.
     Call {
         function: Ident,
         args: Vec<Expr>,
@@ -157,14 +110,10 @@ pub(crate) enum Kind {
         op: &'static str,
         operand: Box<Expr>,
     },
-    /// `|a, b| body`: a function written as what a list function is given
-    /// (DR-0065).
     Lambda {
         params: Vec<Ident>,
         body: Box<Expr>,
     },
-    /// `if condition { then } else { otherwise }`; `otherwise` is another
-    /// `if` for `else if`.
     If {
         condition: Box<Expr>,
         then: Box<Expr>,
@@ -173,7 +122,6 @@ pub(crate) enum Kind {
 }
 
 impl Expr {
-    /// `None` when the expression nests too deeply.
     fn new(kind: Kind, from: usize, to: usize) -> Option<Self> {
         let (children_depth, children_nodes) = match &kind {
             Kind::Field { receiver, .. } => (receiver.depth, receiver.nodes),
@@ -232,13 +180,6 @@ impl Expr {
         })
     }
 }
-
-/// The expression `text` holds, or `None` when the checker does not read
-/// it.
-/// The list a For each goes through (DR-0065): the name `expression` is,
-/// or the name what `filter` keeps starts from (`tasks.filter(|t| …)`, the
-/// method form only), each filter given a lambda written there; none for
-/// anything else (a `map` gives values, not the list's items).
 #[must_use]
 pub fn filtered_list(expression: &str) -> Option<String> {
     let mut expr = parse(expression)?;
@@ -268,8 +209,6 @@ pub(crate) fn parse(text: &str) -> Option<Expr> {
     let expr = parser.binary(0, 0)?;
     (parser.at == parser.tokens.len()).then_some(expr)
 }
-
-/// Rhai's precedence of a binary operator the DSL reads.
 fn precedence(op: &str) -> Option<u8> {
     Some(match op {
         "||" => 30,
@@ -301,8 +240,6 @@ impl Parser {
         self.at += 1;
         Some(token)
     }
-
-    /// Takes `symbol` when it is next, giving where it ends.
     fn eat(&mut self, symbol: &str) -> Option<usize> {
         let token = self.tokens.get(self.at)?;
         if !matches!(token.tok, Tok::Sym(found) if found == symbol) {
@@ -458,7 +395,6 @@ impl Parser {
                 }
                 let inner = self.binary(0, depth + 1)?;
                 let end = self.eat(")")?;
-                // The brackets are part of what the expression covers.
                 Some(Expr {
                     from,
                     to: end,
@@ -473,7 +409,6 @@ impl Parser {
                 let (entries, end) = self.entries(depth)?;
                 Expr::new(Kind::Map(entries), from, end)
             }
-            // A lambda: `||`, or `|` and names to the next `|`.
             Tok::Sym(bar @ ("|" | "||")) => {
                 let mut params = Vec::new();
                 if bar == "|" {
@@ -507,9 +442,6 @@ impl Parser {
             Tok::Sym(_) => None,
         }
     }
-
-    /// The entries of an object literal after its `#{`, a trailing comma
-    /// allowed, and where its `}` ends.
     fn entries(&mut self, depth: usize) -> Option<(Vec<(Ident, Expr)>, usize)> {
         let mut entries = Vec::new();
         loop {
@@ -532,8 +464,6 @@ impl Parser {
             self.eat(",")?;
         }
     }
-
-    /// The rest of an `if` expression whose `if` starts at `from`.
     fn if_else(&mut self, from: usize, depth: usize) -> Option<Expr> {
         if depth > MAX_DEPTH {
             return None;
@@ -568,9 +498,6 @@ impl Parser {
             to,
         )
     }
-
-    /// `{ expr }`, and where it ends; the expression's span covers the
-    /// braces.
     fn block(&mut self, depth: usize) -> Option<(Expr, usize)> {
         let from = self.tokens.get(self.at)?.from;
         self.eat("{")?;
@@ -578,8 +505,6 @@ impl Parser {
         let to = self.eat("}")?;
         Some((Expr { from, to, ..inner }, to))
     }
-
-    /// Takes the name `name` when it is next.
     fn eat_name(&mut self, name: &str) -> bool {
         let found = matches!(
             self.tokens.get(self.at),
@@ -590,9 +515,6 @@ impl Parser {
         }
         found
     }
-
-    /// Expressions separated by commas up to `close` (a trailing comma
-    /// allowed), and where `close` ends.
     fn args(&mut self, close: &str, depth: usize) -> Option<(Vec<Expr>, usize)> {
         let mut args = Vec::new();
         loop {
@@ -607,8 +529,6 @@ impl Parser {
         }
     }
 }
-
-/// Builds a spanless identifier for synthetic AST comparison (`FR-AUTO-299`).
 pub(crate) fn synthetic_ident(text: impl Into<String>) -> Ident {
     Ident {
         text: text.into(),
@@ -616,14 +536,9 @@ pub(crate) fn synthetic_ident(text: impl Into<String>) -> Ident {
         to: 0,
     }
 }
-
-/// Builds a spanless [`Expr`] bounded by `MAX_DEPTH` (`FR-AUTO-299`).
 pub(crate) fn synthetic_expr(kind: Kind) -> Option<Expr> {
     Expr::new(kind, 0, 0)
 }
-
-/// Compares two parsed expressions for exact semantic AST equality, ignoring
-/// source byte/UTF-16 offsets and redundant grouping parentheses (`FR-AUTO-299`).
 pub(crate) fn expr_structurally_equal(left: &Expr, right: &Expr) -> bool {
     match (&left.kind, &right.kind) {
         (Kind::Int(a), Kind::Int(b)) => a == b,
@@ -750,9 +665,6 @@ pub(crate) fn expr_structurally_equal(left: &Expr, right: &Expr) -> bool {
         _ => false,
     }
 }
-
-/// Returns whether `expr` contains a free (unshadowed by inner lambdas)
-/// identifier reference to `name`.
 pub(crate) fn expr_has_free_var(expr: &Expr, name: &str) -> bool {
     match &expr.kind {
         Kind::Name(ident) => ident.text == name,
@@ -786,11 +698,6 @@ pub(crate) fn expr_has_free_var(expr: &Expr, name: &str) -> bool {
         }
     }
 }
-
-/// Substitutes identifier references listed in `subs` inside `expr`, respecting
-/// lambda parameter shadowing, rejecting variable capture, recording every
-/// substituted key in `used`, and enforcing a strict total AST-node budget
-/// (`FR-AUTO-299`, `NFR-AUTO-002`).
 pub(crate) fn substitute_expr(
     expr: &Expr,
     subs: &std::collections::BTreeMap<String, std::rc::Rc<Expr>>,
@@ -951,8 +858,6 @@ pub(crate) fn substitute_expr(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The expression's structure in Rhai-like prefix form.
     fn shape(expr: &Expr) -> String {
         match &expr.kind {
             Kind::Int(value) => value.to_string(),
@@ -1034,7 +939,6 @@ mod tests {
             "(if (> a 1) \"x\" (if b 2 (?? c 3)))"
         );
         assert_eq!(read("1 + if a { 1 }"), "(+ 1 (if a 1))");
-        // Rhai reads a `.` after any primary expression, an `if` too.
         assert_eq!(read("if a { 1 } else { 2 }.f()"), "(f (if a 1 2))");
         assert_eq!(
             read("#{ a: 1, \"b c\": #{}, d: x.y, } + m"),
@@ -1062,8 +966,6 @@ mod tests {
             "a b",
             "x.1",
             "",
-            // A bar alone is no operator the DSL reads, and a lambda's
-            // parameters are names.
             "a | b",
             "|1| x",
             "|x x",
@@ -1071,9 +973,6 @@ mod tests {
             assert_eq!(parse(text), None, "{text}");
         }
     }
-
-    // FR-AUTO-072 (DR-0065): a lambda, its parameters, and its body, as
-    // far as it goes.
     #[test]
     fn reads_lambdas() {
         assert_eq!(
@@ -1090,9 +989,6 @@ mod tests {
             "(map tasks (|t| (&& (> t 1) (< t 3))))"
         );
     }
-
-    // FR-AUTO-119 (DR-0070): a template is a primary expression holding the
-    // expression of each `${…}`, each where it is written.
     #[test]
     fn reads_templates_with_their_parts() {
         assert_eq!(
@@ -1112,8 +1008,6 @@ mod tests {
         assert_eq!((expr.from, expr.to), (0, 16));
         assert_eq!((items[0].from, items[0].to), (5, 7));
         assert_eq!((items[1].from, items[1].to), (12, 13));
-        // A `${…}` the checker does not read, or that holds more than one
-        // expression.
         for text in [
             "`${}`",
             "`${a b}`",

@@ -1,16 +1,7 @@
-//! Errors as handlers see them, and what of them a client is told.
-
 use crate::ports::repository::RepositoryError;
-
-/// What a client is told when a request fails for a reason that is not
-/// theirs. The cause goes to the log, never to the response.
 pub(super) const INTERNAL_ERROR_MESSAGE: &str = "Internal server error";
-
-/// Why a controller helper failed.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum HandlerError {
-    /// Text written for the client: a validation message, a refusal, or a
-    /// transport failure of their own connection.
     #[error("{0}")]
     Message(String),
     #[error(transparent)]
@@ -24,9 +15,6 @@ impl From<String> for HandlerError {
 }
 
 impl HandlerError {
-    /// The one rule for showing a failure to a client: an error the caller
-    /// caused is shown as it reads; any other repository error is logged once
-    /// and replaced by a generic message.
     pub(crate) fn into_client_message(self) -> String {
         match self {
             Self::Message(message) => message,
@@ -41,8 +29,6 @@ impl HandlerError {
         }
     }
 }
-
-/// [`HandlerError::into_client_message`] for anything that converts to one.
 pub(crate) fn client_message(error: impl Into<HandlerError>) -> String {
     error.into().into_client_message()
 }
@@ -65,8 +51,6 @@ impl ServiceError {
         }
     }
 }
-
-/// Structured controller error returned by GraphQL-backed operations.
 #[derive(Debug)]
 pub(super) enum ApiOpError {
     BadRequest(String),
@@ -92,9 +76,6 @@ impl From<ServiceError> for ApiOpError {
         }
     }
 }
-
-/// A failed dependency of a workspace service. An error the caller caused
-/// keeps its text; anything else is logged and reported as a backend failure.
 pub(crate) fn service_backend(error: impl Into<HandlerError>) -> ServiceError {
     match error.into() {
         HandlerError::Repository(error) if error.is_caller_error() => {

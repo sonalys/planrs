@@ -1,6 +1,3 @@
-//! Integration tests for `planrs-plugins`, consolidated into a single test
-//! binary so `wasmtime` and `cranelift` link once instead of once per file.
-
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

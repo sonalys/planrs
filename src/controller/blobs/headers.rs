@@ -1,6 +1,3 @@
-//! HTTP header, content-type, caching/ETag, and response framing helpers
-//! for blob uploads and downloads (`FR-BLOB`, DR-0042).
-
 use super::MAX_BLOB_BYTES;
 use crate::{
     controller::error::ServiceError,
@@ -16,15 +13,9 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::fmt::Write as _;
-
-/// The longest blob name, in characters (`FR-BLOB-006`).
 const MAX_NAME_CHARS: usize = 255;
-/// The longest type or subtype name of a media type (RFC 6838).
 const MAX_MEDIA_TYPE_PART: usize = 127;
-/// The media type of a body that does not say what it is (`FR-BLOB-002`).
 pub(super) const DEFAULT_MEDIA_TYPE: &str = "application/octet-stream";
-/// Raster images a browser shows without running anything; every other
-/// media type is downloaded as an attachment (`FR-BLOB-012`).
 const INLINE_MEDIA_TYPES: [&str; 5] = [
     "image/png",
     "image/jpeg",
@@ -32,14 +23,8 @@ const INLINE_MEDIA_TYPES: [&str; 5] = [
     "image/webp",
     "image/avif",
 ];
-/// Blob bytes are user content on the app's own origin: never sniffed, never
-/// run, never able to load anything (`FR-BLOB-012`).
 pub(super) const BLOB_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; sandbox";
-/// Every load revalidates, so a revoked reader stops seeing the bytes, but an
-/// unchanged blob costs a `304` (`FR-BLOB-013`).
 pub(super) const BLOB_CACHE_CONTROL: &str = "private, no-cache";
-
-/// The `201`/`200` answer of an upload: the blob document's metadata.
 pub(super) fn upload_response(status: StatusCode, document: &DocumentSummary) -> Response {
     let property = |key: &str| document.properties.get(key).cloned().unwrap_or(Value::Null);
     let mut response = (
@@ -89,8 +74,6 @@ pub(in crate::controller) fn service_error(error: ServiceError) -> Response {
     };
     plain(status, error.message())
 }
-
-/// The trimmed blob name, `None` when there is none (`FR-BLOB-006`).
 pub(crate) fn blob_name(name: Option<&str>) -> Result<Option<String>, &'static str> {
     let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {
         return Ok(None);
@@ -103,8 +86,6 @@ pub(crate) fn blob_name(name: Option<&str>) -> Result<Option<String>, &'static s
     }
     Ok(Some(name.to_string()))
 }
-
-/// RFC 9110 `tchar`: the characters of an HTTP token.
 fn is_token_char(character: char) -> bool {
     character.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(character)
 }
@@ -112,52 +93,37 @@ fn is_token_char(character: char) -> bool {
 fn is_token(value: &str) -> bool {
     !value.is_empty() && value.len() <= MAX_MEDIA_TYPE_PART && value.chars().all(is_token_char)
 }
-
-/// The `type/subtype` of a media type, lowercased and without parameters;
-/// `None` when it is not a pair of HTTP tokens (`FR-BLOB-002`).
 pub(crate) fn media_type_essence(value: &str) -> Option<String> {
     let essence = value.split(';').next().unwrap_or_default().trim();
     let (kind, subtype) = essence.split_once('/')?;
     (is_token(kind) && is_token(subtype)).then(|| essence.to_ascii_lowercase())
 }
-
-/// The media type an upload's `Content-Type` declares, when it is usable.
 pub(super) fn declared_media_type(headers: &HeaderMap) -> Option<String> {
     headers
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .and_then(media_type_essence)
 }
-
-/// The body size a request declares, if it declares a readable one.
 pub(super) fn declared_length(headers: &HeaderMap) -> Option<u64> {
     headers
         .get(CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse().ok())
 }
-
-/// Characters RFC 8187 `attr-char` allows unencoded in `filename*`.
 fn is_attr_char(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&byte)
 }
-
-/// `filename*` value: UTF-8, percent-encoded (RFC 8187, RFC 6266).
 fn encode_ext_value(name: &str) -> String {
     let mut encoded = String::from("UTF-8''");
     for byte in name.bytes() {
         if is_attr_char(byte) {
             encoded.push(char::from(byte));
         } else {
-            // Writing to a `String` cannot fail.
             let _ = write!(encoded, "%{byte:02X}");
         }
     }
     encoded
 }
-
-/// `filename` value for clients without `filename*`: printable ASCII only,
-/// and nothing a quoted string or a percent decoder would read differently.
 fn ascii_file_name(name: &str) -> String {
     name.chars()
         .map(|character| {
@@ -170,8 +136,6 @@ fn ascii_file_name(name: &str) -> String {
         })
         .collect()
 }
-
-/// How a browser handles a downloaded blob (`FR-BLOB-012`).
 pub(super) fn content_disposition(media_type: &str, name: Option<&str>) -> String {
     if INLINE_MEDIA_TYPES.contains(&media_type) {
         return "inline".to_string();
@@ -185,14 +149,9 @@ pub(super) fn content_disposition(media_type: &str, name: Option<&str>) -> Strin
         None => "attachment".to_string(),
     }
 }
-
-/// The bytes under a key never change, so the key is their entity tag
-/// (`FR-BLOB-013`).
 pub(super) fn entity_tag(key: &BlobKey) -> String {
     format!("\"{key}\"")
 }
-
-/// Whether `If-None-Match` names `tag` (RFC 9110 weak comparison).
 pub(super) fn matches_if_none_match(headers: &HeaderMap, tag: &str) -> bool {
     headers
         .get_all(IF_NONE_MATCH)
@@ -204,20 +163,11 @@ pub(super) fn matches_if_none_match(headers: &HeaderMap, tag: &str) -> bool {
             candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == tag
         })
 }
-
-/// Whether the browser says the request comes from a page of another origin.
-/// The upload takes any body, so a form on a sibling site (which still sends
-/// the `SameSite=Lax` cookie) could otherwise upload in a member's name
-/// (`FR-BLOB-017`). Clients that send no `Sec-Fetch-Site` are not browsers.
 pub(in crate::controller) fn from_another_origin(headers: &HeaderMap) -> bool {
     headers
         .get("sec-fetch-site")
         .is_some_and(|site| site != "same-origin" && site != "none")
 }
-
-/// What every answer about a blob carries: never sniffed, and only the app
-/// itself embeds it, not a page of a sibling site that the member's cookie
-/// would also reach (`FR-BLOB-012`).
 pub(super) fn protect_blob_response(response: &mut Response) {
     insert_header(response, X_CONTENT_TYPE_OPTIONS, "nosniff");
     insert_header(
@@ -243,8 +193,6 @@ pub(super) fn insert_header(response: &mut Response, name: HeaderName, value: &s
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // FR-BLOB-002
     #[test]
     fn media_types_are_token_pairs_without_parameters() {
         assert_eq!(
@@ -270,8 +218,6 @@ mod tests {
         let long = format!("image/{}", "a".repeat(MAX_MEDIA_TYPE_PART + 1));
         assert_eq!(media_type_essence(&long), None);
     }
-
-    // FR-BLOB-006
     #[test]
     fn names_are_trimmed_bounded_and_free_of_control_characters() {
         assert_eq!(blob_name(None), Ok(None));
@@ -289,8 +235,6 @@ mod tests {
         assert!(blob_name(Some("bell\u{7}")).is_err());
         assert!(blob_name(Some("c1\u{85}control")).is_err());
     }
-
-    // FR-BLOB-012
     #[test]
     fn dispositions_are_inline_only_for_raster_images() {
         assert_eq!(content_disposition("image/png", Some("a.png")), "inline");
@@ -302,8 +246,6 @@ mod tests {
              filename*=UTF-8''R%C3%A9s%20%22q%22%20100%25.html"
         );
     }
-
-    // FR-BLOB-013
     #[test]
     fn if_none_match_uses_weak_comparison() {
         let key = BlobKey::parse(&"ab".repeat(32)).unwrap();

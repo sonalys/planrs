@@ -4,16 +4,6 @@ import type { LinkPreview } from '@/lib/models/page/link'
 import type { PageSectionEntry } from '@/lib/models/types'
 import type { PageHistoryEntry } from './pageHistory'
 
-/*
- * Requirements: a link block's preview is asked for with the page as its
- * document and stored only into a block that still holds the same link
- * (FR-LINK-003); failures, offline, and a left page store nothing and show
- * no error (FR-LINK-004); a writer can ask again (FR-LINK-022); each stored
- * preview and each switch is one undoable step (FR-LINK-023); a writer can
- * choose the card layout (FR-LINK-040), which a stored preview keeps
- * (FR-LINK-041).
- */
-
 const PAGE = newDocumentId()
 
 const fake = vi.hoisted(() => ({
@@ -40,7 +30,9 @@ vi.mock('@/lib/app/core/access.svelte', () => ({
     return fake.canWrite
   },
 }))
-vi.mock('@/lib/app/core/documents.svelte', () => ({ touchSelectedDocument: () => {} }))
+vi.mock('@/lib/app/core/documents.svelte', () => ({
+  touchSelectedDocument: () => {},
+}))
 vi.mock('@/lib/app/core/routing.svelte', () => ({
   routingState: {
     get selectedId() {
@@ -80,7 +72,9 @@ const {
   setLinkBlockLayout,
   showLinkBlockAsLink,
 } = await import('./linkBlocks')
-const { clearNotices, noticesState } = await import('@/lib/app/core/notices.svelte')
+const { clearNotices, noticesState } = await import(
+  '@/lib/app/core/notices.svelte'
+)
 
 const preview: LinkPreview = { title: 'Example', site: 'Example site' }
 const block = newSectionId()
@@ -105,7 +99,6 @@ function editorFake() {
   }
 }
 
-/** Let the pending request answer and the write that follows it finish. */
 async function answer(value: LinkPreview | null): Promise<void> {
   fake.answer = value
   fake.release?.()
@@ -127,7 +120,6 @@ beforeEach(() => {
 })
 
 describe('asking for a link block preview', () => {
-  // FR-LINK-003, FR-LINK-005, FR-LINK-023
   it('asks for the page and stores the answer through the page editor', async () => {
     const { editor, writes } = editorFake()
     const stored = requestLinkBlockPreview(block, () => editor)
@@ -135,14 +127,14 @@ describe('asking for a link block preview', () => {
     await answer(preview)
     await expect(stored).resolves.toBe(true)
     expect(writes).toEqual([
-      { id: block, block: { id: block, type: 'link', link: { href: HREF, preview } } },
+      {
+        id: block,
+        block: { id: block, type: 'link', link: { href: HREF, preview } },
+      },
     ])
-    // The editor's history holds the step; the page's own is not used.
     expect(fake.history).toEqual([])
     expect(fake.saved).toEqual([])
   })
-
-  // FR-LINK-003: the answer belongs to the link it was asked for.
   it('stores nothing into a block whose link changed or that is gone', async () => {
     const { editor, writes } = editorFake()
     const changed = requestLinkBlockPreview(block, () => editor)
@@ -159,8 +151,6 @@ describe('asking for a link block preview', () => {
     await expect(removed).resolves.toBe(false)
     expect(writes).toEqual([])
   })
-
-  // FR-LINK-004
   it('keeps the block without a preview when there is no answer or the page was left', async () => {
     const { editor, writes } = editorFake()
     const failed = requestLinkBlockPreview(block, () => editor)
@@ -177,16 +167,13 @@ describe('asking for a link block preview', () => {
     ])
     expect(noticesState.editorError).toBe('')
   })
-
-  // FR-LINK-014: a reader never asks.
   it('asks nothing for a reader of the page', async () => {
     fake.canWrite = false
-    await expect(requestLinkBlockPreview(block, () => null)).resolves.toBe(false)
+    await expect(requestLinkBlockPreview(block, () => null)).resolves.toBe(
+      false,
+    )
     expect(fake.requests).toEqual([])
   })
-
-  // FR-LINK-022, FR-LINK-023: without the page editor, the page's own
-  // history takes the step.
   it('stores the preview as one step of the page history without an editor', async () => {
     const stored = requestLinkBlockPreview(block, () => null)
     await answer(preview)
@@ -198,8 +185,6 @@ describe('asking for a link block preview', () => {
     await fake.history[0]?.redo()
     expect(fake.sections[0]?.link).toEqual({ href: HREF, preview })
   })
-
-  // FR-LINK-001, FR-LINK-021
   it('forgets the section a new block replaced and asks for its preview', async () => {
     const { editor, writes } = editorFake()
     const replaced = newSectionId()
@@ -220,13 +205,11 @@ describe('choosing a link block layout', () => {
       { id: block, type: 'link', link: { href: HREF, preview: withImage } },
     ]
   })
-
-  // FR-LINK-040, FR-LINK-023
   it('stores the layout through the page editor, side by leaving it out', async () => {
     const { editor, writes } = editorFake()
-    await expect(setLinkBlockLayout(block, 'stacked', () => editor)).resolves.toBe(
-      true,
-    )
+    await expect(
+      setLinkBlockLayout(block, 'stacked', () => editor),
+    ).resolves.toBe(true)
     expect(writes).toEqual([
       {
         id: block,
@@ -242,11 +225,8 @@ describe('choosing a link block layout', () => {
       true,
     )
     expect(writes[1]?.block.link).toEqual({ href: HREF, preview: withImage })
-    // The editor's history holds each step.
     expect(fake.history).toEqual([])
   })
-
-  // FR-LINK-040: choosing the layout in use writes nothing.
   it('writes nothing when the block already has that layout', async () => {
     const { editor, writes } = editorFake()
     await expect(setLinkBlockLayout(block, 'side', () => editor)).resolves.toBe(
@@ -254,13 +234,10 @@ describe('choosing a link block layout', () => {
     )
     expect(writes).toEqual([])
   })
-
-  // FR-LINK-040, FR-LINK-023: without the page editor, the page's own
-  // history takes the step.
   it('is one step of the page history without an editor', async () => {
-    await expect(setLinkBlockLayout(block, 'stacked', () => null)).resolves.toBe(
-      true,
-    )
+    await expect(
+      setLinkBlockLayout(block, 'stacked', () => null),
+    ).resolves.toBe(true)
     expect(fake.sections[0]?.link?.layout).toBe('stacked')
     expect(fake.history).toHaveLength(1)
     await fake.history[0]?.undo()
@@ -268,19 +245,15 @@ describe('choosing a link block layout', () => {
     await fake.history[0]?.redo()
     expect(fake.sections[0]?.link?.layout).toBe('stacked')
   })
-
-  // FR-LINK-014, FR-LINK-040
   it('changes nothing for a reader', async () => {
     fake.canWrite = false
     const { editor, writes } = editorFake()
-    await expect(setLinkBlockLayout(block, 'stacked', () => editor)).resolves.toBe(
-      false,
-    )
+    await expect(
+      setLinkBlockLayout(block, 'stacked', () => editor),
+    ).resolves.toBe(false)
     expect(writes).toEqual([])
     expect(fake.warnings).toEqual(['read-only'])
   })
-
-  // FR-LINK-041
   it('keeps the layout when the preview is stored', async () => {
     fake.sections = [
       { id: block, type: 'link', link: { href: HREF, layout: 'stacked' } },
@@ -301,42 +274,54 @@ describe('choosing a link block alignment', () => {
   beforeEach(() => {
     fake.sections = [{ id: block, type: 'link', link: { href: HREF, preview } }]
   })
-
-  // FR-LINK-058, FR-LINK-023
   it('stores the alignment through the page editor, left by leaving it out', async () => {
     const { editor, writes } = editorFake()
-    await expect(setLinkBlockAlign(block, 'center', () => editor)).resolves.toBe(true)
+    await expect(
+      setLinkBlockAlign(block, 'center', () => editor),
+    ).resolves.toBe(true)
     expect(writes).toEqual([
       {
         id: block,
-        block: { id: block, type: 'link', link: { href: HREF, preview, align: 'center' } },
+        block: {
+          id: block,
+          type: 'link',
+          link: { href: HREF, preview, align: 'center' },
+        },
       },
     ])
     fake.sections = writes.map((write) => write.block)
-    await expect(setLinkBlockAlign(block, 'right', () => editor)).resolves.toBe(true)
-    expect(writes[1]?.block.link).toEqual({ href: HREF, preview, align: 'right' })
+    await expect(setLinkBlockAlign(block, 'right', () => editor)).resolves.toBe(
+      true,
+    )
+    expect(writes[1]?.block.link).toEqual({
+      href: HREF,
+      preview,
+      align: 'right',
+    })
     fake.sections = [writes[1]?.block as PageSectionEntry]
-    await expect(setLinkBlockAlign(block, 'left', () => editor)).resolves.toBe(true)
+    await expect(setLinkBlockAlign(block, 'left', () => editor)).resolves.toBe(
+      true,
+    )
     expect(writes[2]?.block.link).toEqual({ href: HREF, preview })
-    // The editor's history holds each step.
     expect(fake.history).toEqual([])
   })
-
-  // FR-LINK-058: choosing the alignment in force writes nothing.
   it('writes nothing when the block already has that alignment', async () => {
     const { editor, writes } = editorFake()
-    await expect(setLinkBlockAlign(block, 'left', () => editor)).resolves.toBe(false)
+    await expect(setLinkBlockAlign(block, 'left', () => editor)).resolves.toBe(
+      false,
+    )
     fake.sections = [
       { id: block, type: 'link', link: { href: HREF, align: 'right' } },
     ]
-    await expect(setLinkBlockAlign(block, 'right', () => editor)).resolves.toBe(false)
+    await expect(setLinkBlockAlign(block, 'right', () => editor)).resolves.toBe(
+      false,
+    )
     expect(writes).toEqual([])
   })
-
-  // FR-LINK-058, FR-LINK-023: without the page editor, the page's own
-  // history takes the step.
   it('is one step of the page history without an editor', async () => {
-    await expect(setLinkBlockAlign(block, 'right', () => null)).resolves.toBe(true)
+    await expect(setLinkBlockAlign(block, 'right', () => null)).resolves.toBe(
+      true,
+    )
     expect(fake.sections[0]?.link?.align).toBe('right')
     expect(fake.history).toHaveLength(1)
     await fake.history[0]?.undo()
@@ -344,18 +329,15 @@ describe('choosing a link block alignment', () => {
     await fake.history[0]?.redo()
     expect(fake.sections[0]?.link?.align).toBe('right')
   })
-
-  // FR-LINK-014, FR-LINK-058
   it('changes nothing for a reader', async () => {
     fake.canWrite = false
     const { editor, writes } = editorFake()
-    await expect(setLinkBlockAlign(block, 'center', () => editor)).resolves.toBe(false)
+    await expect(
+      setLinkBlockAlign(block, 'center', () => editor),
+    ).resolves.toBe(false)
     expect(writes).toEqual([])
     expect(fake.warnings).toEqual(['read-only'])
   })
-
-  // FR-LINK-059: storing a preview or changing the layout keeps the
-  // alignment.
   it('keeps the alignment when the preview is stored and the layout changes', async () => {
     fake.sections = [
       { id: block, type: 'link', link: { href: HREF, align: 'center' } },
@@ -364,9 +346,15 @@ describe('choosing a link block alignment', () => {
     const stored = requestLinkBlockPreview(block, () => editor)
     await answer(preview)
     await expect(stored).resolves.toBe(true)
-    expect(writes[0]?.block.link).toEqual({ href: HREF, preview, align: 'center' })
+    expect(writes[0]?.block.link).toEqual({
+      href: HREF,
+      preview,
+      align: 'center',
+    })
     fake.sections = [writes[0]?.block as PageSectionEntry]
-    await expect(setLinkBlockLayout(block, 'stacked', () => editor)).resolves.toBe(true)
+    await expect(
+      setLinkBlockLayout(block, 'stacked', () => editor),
+    ).resolves.toBe(true)
     expect(writes[1]?.block.link).toEqual({
       href: HREF,
       preview,
@@ -377,15 +365,12 @@ describe('choosing a link block alignment', () => {
 })
 
 describe('showing a link block as a link', () => {
-  // FR-LINK-020
   it('asks the page editor to put the link in the text', () => {
     const { editor, switched } = editorFake()
     expect(showLinkBlockAsLink(block, () => editor)).toBe(true)
     expect(switched).toEqual([{ id: block, href: HREF }])
     expect(fake.forgotten).toEqual([block])
   })
-
-  // FR-LINK-014, FR-LINK-020
   it('changes nothing for a reader or without the page editor', () => {
     expect(showLinkBlockAsLink(block, () => null)).toBe(false)
     expect(noticesState.editorError).not.toBe('')

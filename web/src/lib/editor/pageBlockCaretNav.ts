@@ -16,7 +16,6 @@ import { isOpaqueSection, widgetFrame } from './pageSelectionBridge'
 import { isRichTextEmpty } from './richText'
 import type { RichTextSelectionHandle } from './richTextSelection'
 
-/** Overlays, menus, or pickers that suspend page block keyboard moves. */
 const BLOCK_MOVE_OPEN_OVERLAY_SELECTOR = [
   'dialog:modal',
   '[popover]:popover-open:not(.notice-stack)',
@@ -37,10 +36,6 @@ const BLOCK_MOVE_OPEN_OVERLAY_SELECTOR = [
   '.rich-text-colors',
 ].join(', ')
 
-/**
- * Inner controls that own Alt+ArrowUp/Down themselves or disallow moving the
- * enclosing page block (FR-SECTION-154).
- */
 const BLOCK_MOVE_EXCLUSION_SELECTOR = [
   '[role="dialog"]',
   '[role="menu"]',
@@ -118,11 +113,6 @@ function restoreReadOnlyCaretOffset(
   }
 }
 
-/**
- * Snapshot a focused control inside a page block before moving it so focus
- * can be restored onto the matching control if ProseMirror recreates the
- * block's NodeView on a downward move.
- */
 function captureMovedFocus(
   element: HTMLElement,
   sectionId: string,
@@ -272,7 +262,7 @@ interface PageBlockCaretNavDeps {
     direction: -1 | 1,
     options?: AdjacentSectionOptions,
   ) => boolean
-  /** Whether a section renders block-start and block-end carets (FR-SECTION-138). */
+
   hasBlockCarets?: (section: PageSectionEntry | undefined) => boolean
   addSectionAfter: (afterKey: string, value?: string) => Promise<void>
   addSectionBefore: (beforeKey: string) => void
@@ -286,17 +276,12 @@ interface PageBlockCaretNavDeps {
   ) => void
 }
 
-/**
- * FR-SECTION-092: step from the caret before a block into its first field,
- * or onto the caret after it when it has none.
- */
 function focusBlockFirstControl(sectionId: string): void {
   const first = blockFields(sectionId)[0]
   if (first) focusSectionTarget(first, 1)
   else focusBlockEnd(sectionId, 1)
 }
 
-/** Whether the text block `sectionId` shows no text, image, or rule. */
 function textSectionEmpty(sectionId: string): boolean {
   const body = document.querySelector<HTMLElement>(
     `[data-page-section="${CSS.escape(sectionId)}"] .rich-text-section`,
@@ -304,18 +289,12 @@ function textSectionEmpty(sectionId: string): boolean {
   return body !== null && isRichTextEmpty(body.innerHTML)
 }
 
-/**
- * Block-edge caret keyboard navigation, whole-block selection/removal, and
- * image-block keyboard handling for `PageSections.svelte`.
- */
 export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
   const hasBlockCarets = (section: PageSectionEntry | undefined): boolean =>
-    deps.hasBlockCarets ? deps.hasBlockCarets(section) : isOpaqueSection(section)
-  /**
-   * FR-IMAGE-024: select the whole opaque block `sectionId`, as a selection
-   * from just before it to just after it, which copy and cut take as a
-   * block the selection wholly covers.
-   */
+    deps.hasBlockCarets
+      ? deps.hasBlockCarets(section)
+      : isOpaqueSection(section)
+
   function selectWholeBlock(sectionId: string, focus: HTMLElement): void {
     const frame = widgetFrame(deps.getBridgeElement(), sectionId)
     const selection = window.getSelection()
@@ -335,17 +314,9 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
       selection.removeAllRanges()
       selection.addRange(range)
     }
-    // A selection placed in the page text takes focus there; the block keeps
-    // it (FR-IMAGE-028).
     if (document.activeElement !== focus) focus.focus({ preventScroll: true })
   }
 
-  /**
-   * FR-SECTION-118, FR-SECTION-119: Remove on a block's placeholder removes
-   * the block as Delete after it does, so the undo shortcut brings it back.
-   * The caret lands in a neighbouring block first, never above the page's
-   * blocks (FR-SECTION-110).
-   */
   function removePlaceholderBlock(sectionId: string): void {
     if (
       !deps.focusAdjacentPageSection(sectionId, 1, {
@@ -361,10 +332,6 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
     deps.onRemoveBlockEnd(sectionId)
   }
 
-  /**
-   * FR-IMAGE-024: Backspace or Delete on a selected block removes it as a
-   * cut does, so the undo shortcut brings it back (FR-SECTION-058).
-   */
   function removeWholeBlock(sectionId: string): void {
     const frame = widgetFrame(deps.getBridgeElement(), sectionId)
     const handle = frame
@@ -376,8 +343,6 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
     const range = document.createRange()
     range.setStartBefore(frame)
     range.setEndAfter(frame)
-    // Land in a neighboring block first: this one is about to disappear.
-    // Never above the page's blocks (FR-SECTION-110).
     if (
       !deps.focusAdjacentPageSection(sectionId, 1, {
         blocksOnly: true,
@@ -393,7 +358,6 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
     if (undo) deps.registerPageCutUndo(undo)
   }
 
-  /** The keys of a focused image block, as after a block (FR-SECTION-026). */
   function imageBlockKeydown(event: KeyboardEvent, sectionId: string): void {
     if (
       !(event.target instanceof Element) ||
@@ -407,8 +371,6 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
       event.preventDefault()
       event.stopPropagation()
-      // Right is the caret position after the block; down is the next
-      // block, or that position after the page's last block.
       if (
         event.key === 'ArrowRight' ||
         !deps.focusAdjacentPageSection(sectionId, 1, { columnX: null })
@@ -420,9 +382,6 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
     if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
       event.preventDefault()
       event.stopPropagation()
-      // Left is the caret position before the block (FR-SECTION-089); up is
-      // the block above.
-      // Left stays among the blocks (FR-SECTION-111).
       if (event.key === 'ArrowUp' || !focusBlockStart(sectionId, -1)) {
         deps.focusAdjacentPageSection(sectionId, -1, {
           blocksOnly: event.key === 'ArrowLeft',
@@ -432,8 +391,6 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
       return
     }
     if (event.key === 'Home' || event.key === 'End') {
-      // FR-SECTION-091: as for a selected character, the caret goes to the
-      // side the key names; the page does not scroll.
       event.preventDefault()
       event.stopPropagation()
       if (event.key === 'Home') focusBlockStart(sectionId)
@@ -442,7 +399,6 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
     }
     if (!deps.isPageCanWrite()) return
     if (event.key === 'Enter' && !event.shiftKey) {
-      // FR-SECTION-029: Enter on a block starts a new line below it.
       event.preventDefault()
       event.stopPropagation()
       void deps.addSectionAfter(sectionId)
@@ -455,21 +411,16 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
     }
   }
 
-  /** Step from the caret target after a block into the block's last field. */
   function focusBlockLastControl(
     sectionId: string,
     key: 'ArrowLeft' | 'ArrowUp',
   ): void {
     const last = blockFields(sectionId).at(-1)
-    // A block with no field of its own sits between its two carets: ArrowLeft
-    // steps onto the caret before it (FR-SECTION-137), while ArrowUp moves on
-    // to the block above. An image block takes focus itself (FR-IMAGE-028).
     if (last) {
       focusSectionTarget(last, -1)
     } else if (key === 'ArrowLeft' && focusBlockStart(sectionId, -1)) {
       return
     } else {
-      // Left stays among the blocks (FR-SECTION-111).
       deps.focusAdjacentPageSection(sectionId, -1, {
         blocksOnly: key === 'ArrowLeft',
         columnX: null,
@@ -477,10 +428,6 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
     }
   }
 
-  /**
-   * FR-SECTION-095: Backspace before a block acts on what is above it, as
-   * Backspace at the start of a line does.
-   */
   function backspaceBeforeBlock(sectionId: string): void {
     const sections = deps.getPageSections()
     const index = sections.findIndex((section) => section.id === sectionId)
@@ -489,24 +436,17 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
     if (hasBlockCarets(previous)) {
       focusBlockEnd(previous.id)
     } else if (previous.type === 'text' && textSectionEmpty(previous.id)) {
-      // The caret stays before this block, which moves up into the gap.
       deps.removeEmptyTextSection(previous.id)
     } else {
       deps.focusAdjacentPageSection(sectionId, -1, { columnX: null })
     }
   }
 
-  /**
-   * FR-SECTION-094: Delete before a block removes it; the caret stays where
-   * it was, at the start of what followed it, or else at the end of what was
-   * above it.
-   */
   function deleteAfterBlockStart(sectionId: string): void {
     const sections = deps.getPageSections()
     const index = sections.findIndex((section) => section.id === sectionId)
     const next = sections[index + 1]
     const previous = index > 0 ? sections[index - 1] : undefined
-    // Land in a neighboring block first: this one is about to disappear.
     const landedAfter =
       (hasBlockCarets(next) && focusBlockStart(next?.id ?? '')) ||
       deps.focusAdjacentPageSection(sectionId, 1, {
@@ -516,7 +456,6 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
     if (!landedAfter) {
       const landedBefore =
         hasBlockCarets(previous) && focusBlockEnd(previous?.id ?? '')
-      // Never above the page's blocks (FR-SECTION-110).
       if (!landedBefore) {
         deps.focusAdjacentPageSection(sectionId, -1, {
           blocksOnly: true,
@@ -527,7 +466,6 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
     deps.onRemoveBlockEnd(sectionId)
   }
 
-  /** The keys of the caret before a block (FR-SECTION-091–FR-SECTION-096). */
   function blockStartKeydown(event: KeyboardEvent, sectionId: string): void {
     if (event.altKey || event.ctrlKey || event.metaKey) return
     const handled = (): void => {
@@ -553,9 +491,6 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
         const sections = deps.getPageSections()
         const index = sections.findIndex((entry) => entry.id === sectionId)
         const previous = index > 0 ? sections[index - 1] : undefined
-        // Before the first block, ArrowLeft stays and ArrowUp goes up into
-        // the page title or the properties table (FR-SECTION-092,
-        // FR-SECTION-109).
         if (!previous) {
           if (event.key === 'ArrowUp') {
             deps.focusAdjacentPageSection(sectionId, -1, { columnX: null })
@@ -569,7 +504,6 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
         ) {
           return
         }
-        // FR-SECTION-135: a block caret carries no text column.
         deps.focusAdjacentPageSection(sectionId, -1, { columnX: null })
         return
       }
@@ -589,27 +523,21 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
     }
   }
 
-  /** The keys of the trailing caret after an opaque block (FR-SECTION-010, FR-SECTION-028, FR-SECTION-029). */
   function blockEndKeydown(event: KeyboardEvent, sectionId: string): void {
     if (event.altKey || event.ctrlKey || event.metaKey) return
     if (event.key === 'Home' || event.key === 'End') {
-      // FR-SECTION-091: as at the end of a line of text; never a scroll.
       event.preventDefault()
       event.stopPropagation()
       if (event.key === 'Home') focusBlockStart(sectionId)
       return
     }
     if (event.key === 'Enter' && !event.shiftKey) {
-      // FR-SECTION-029: Enter after a block starts a new line below it.
       event.preventDefault()
       event.stopPropagation()
       void deps.addSectionAfter(sectionId)
       return
     }
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
-      // FR-SECTION-028, FR-SECTION-135, FR-SECTION-136: the caret target
-      // behaves like a caret position; ArrowRight steps onto the next block's
-      // leading caret when it has one, otherwise into its start.
       event.preventDefault()
       event.stopPropagation()
       const sections = deps.getPageSections()
@@ -634,9 +562,6 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
     if (event.key !== 'Backspace' && event.key !== 'Delete') return
     event.preventDefault()
     event.stopPropagation()
-    // Land in a neighboring block first: this one is about to disappear.
-    // The caret sat just before the next block, so that is where it stays.
-    // Never above the page's blocks (FR-SECTION-110).
     if (
       !deps.focusAdjacentPageSection(sectionId, 1, {
         blocksOnly: true,
@@ -651,10 +576,6 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
     deps.onRemoveBlockEnd(sectionId)
   }
 
-  /**
-   * Backspace at the start of an empty text section removes it and keeps the
-   * caret in the section above. The page's first section stays.
-   */
   function handleBackspaceEmptySection(sectionId: string): boolean {
     if (!deps.isPageCanWrite()) return false
     const sections = deps.getPageSections()
@@ -663,22 +584,17 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
     const section = sections[index]
     if (section?.type !== 'text') return false
     const previous = sections[index - 1]
-    // FR-SECTION-027: above an opaque block the caret stops after the block,
-    // where the next Backspace removes it, instead of inside its last field.
     const landed = hasBlockCarets(previous) && focusBlockEnd(previous?.id ?? '')
-    if (!landed && !deps.focusAdjacentPageSection(sectionId, -1, { columnX: null })) {
+    if (
+      !landed &&
+      !deps.focusAdjacentPageSection(sectionId, -1, { columnX: null })
+    ) {
       return false
     }
     deps.removeEmptyTextSection(sectionId)
     return true
   }
 
-  /**
-   * FR-SECTION-153, FR-SECTION-154: Alt+ArrowUp / Alt+ArrowDown moves the
-   * focused page block (or contiguous selected blocks) up or down on the page,
-   * while deferring to inner row/entry reorders, cell editors, overlays, and
-   * entered canvases.
-   */
   function movePageBlockKeydown(event: KeyboardEvent): void {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
       return
@@ -742,10 +658,6 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
     if (result.status !== 'moved') return
 
     deps.onMovePageBlocks?.(result.ids, direction, result.recorded)
-
-    // Keep focus on the moved block's control and reveal it below the top bar.
-    // Downward moves recreate widget NodeViews whose Svelte host mounts on the
-    // immediately following microtask, so retry once after mount when detached.
     if (movedFocus) {
       const restoreFocus = (): boolean => {
         const scope =

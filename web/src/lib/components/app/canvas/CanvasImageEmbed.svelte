@@ -4,61 +4,45 @@
     queuedImageStatus,
     readQueuedImage,
     watchBlobQueue,
-  } from '@/lib/api/blobQueue'
-  import { blobUrl } from '@/lib/api/client'
-  import { setCanvasImageFit } from '@/lib/app/canvas/canvasMediaObjects'
-  import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
-  import { routingState } from '@/lib/app/core/routing.svelte'
-  import type { DocumentId } from '@/lib/models/ids'
-  import Icon from '@/lib/components/common/Icon.svelte'
-  import ImageBlock from '@/lib/components/media/ImageBlock.svelte'
+  } from "@/lib/api/blobQueue";
+  import { blobUrl } from "@/lib/api/client";
+  import { setCanvasImageFit } from "@/lib/app/canvas/canvasMediaObjects";
+  import { connectionState, workspace } from "@/lib/app/core/connection.svelte";
+  import { routingState } from "@/lib/app/core/routing.svelte";
+  import type { DocumentId } from "@/lib/models/ids";
+  import Icon from "@/lib/components/common/Icon.svelte";
+  import ImageBlock from "@/lib/components/media/ImageBlock.svelte";
   import {
     CANVAS_IMAGE_FITS,
     type CanvasEmbedContext,
     type CanvasImageFit,
     canvasImageFit,
-  } from '@/lib/models/canvas/canvasBlock'
-  import type { ImageBlockConfig } from '@/lib/models/types'
+  } from "@/lib/models/canvas/canvasBlock";
+  import type { ImageBlockConfig } from "@/lib/models/types";
 
-  /**
-   * The content of an image block object on a canvas (FR-CANVAS-179,
-   * DR-0057): the image block's own image, with its loading, uploading,
-   * offline, and failed states and its Download button (FR-IMAGE-036–
-   * FR-IMAGE-041), fitted inside the content box from edge to edge, or
-   * filling it (FR-CANVAS-196). The box's size is the object's, so the page
-   * column's width and alignment (FR-IMAGE-043–FR-IMAGE-047) have no place
-   * here; only a writer's fit choice changes the object (FR-CANVAS-188).
-   */
-  let { ctx }: { ctx: CanvasEmbedContext } = $props()
+  let { ctx }: { ctx: CanvasEmbedContext } = $props();
 
-  const config = $derived(ctx.block.type === 'image' ? ctx.block.image : null)
-  const canWrite = $derived(ctx.canWrite && !ctx.inView)
+  const config = $derived(ctx.block.type === "image" ? ctx.block.image : null);
+  const canWrite = $derived(ctx.canWrite && !ctx.inView);
   const fit = $derived<CanvasImageFit>(
-    ctx.block.type === 'image' ? canvasImageFit(ctx.block) : 'fit',
-  )
-  // FR-CANVAS-179: the image's alt is the object's text alternative; without
-  // one, the object's title, as its top bar shows it.
+    ctx.block.type === "image" ? canvasImageFit(ctx.block) : "fit",
+  );
   const image = $derived<ImageBlockConfig | null>(
     config
       ? {
           blob: config.blob,
-          ...((config.alt?.trim() || ctx.text.trim())
+          ...(config.alt?.trim() || ctx.text.trim()
             ? { alt: config.alt?.trim() || ctx.text.trim() }
             : {}),
         }
       : null,
-  )
+  );
 
-  /** FR-CANVAS-196: kept in the object, so every reader sees it. */
   function choose(next: CanvasImageFit): void {
-    if (canWrite && next !== fit) void setCanvasImageFit(ctx.objectId, next)
+    if (canWrite && next !== fit) void setCanvasImageFit(ctx.objectId, next);
   }
 </script>
 
-<!-- FR-CANVAS-179: an image on a canvas loads once the canvas is shown. The
-     page's "near the screen" test (FR-IMAGE-036) never sees it: the canvas
-     scales and clips its objects, so the image block's observer never
-     reports it as intersecting, and it stayed a placeholder. -->
 <div
   class="canvas-image-embed"
   data-canvas-embed="image"
@@ -75,19 +59,16 @@
     {queuedImageStatus}
     {watchBlobQueue}
     onBlobDownloaded={(id: DocumentId, data: Blob) => {
-      void cacheBlobData(id, data, { owner: workspace.deviceOwner() })
+      void cacheBlobData(id, data, { owner: workspace.deviceOwner() });
     }}
     restoreMissingBlob={(id: DocumentId) => {
-      const page = routingState.selectedId
+      const page = routingState.selectedId;
       return page
         ? workspace.restoreMissingBlob(id, page)
-        : Promise.resolve(false)
+        : Promise.resolve(false);
     }}
   />
   {#if canWrite && image}
-    <!-- FR-CANVAS-196: the fit, chosen on the image as a link object's
-         layout is on its card (FR-LINK-042): the same row of icon buttons,
-         one pressed. -->
     <div class="canvas-image-actions">
       <div class="link-layout-choice" role="group" aria-label="Image fit">
         {#each CANVAS_IMAGE_FITS as choice (choice.value)}
@@ -108,10 +89,6 @@
 </div>
 
 <style>
-  /* FR-CANVAS-179: the content fills its box with no space around it; the
-     image is fitted inside it (contain), so the box's letterboxing is the
-     only space beside it. FR-CANVAS-196: filled, it covers the box, cropped
-     about its centre. */
   .canvas-image-embed {
     position: relative;
     box-sizing: border-box;
@@ -149,7 +126,7 @@
     border-radius: 0;
   }
 
-  .canvas-image-embed[data-fit='fill'] :global(.image-block img) {
+  .canvas-image-embed[data-fit="fill"] :global(.image-block img) {
     object-fit: cover;
   }
 
@@ -167,7 +144,6 @@
     border-radius: 0;
   }
 
-  /* The box clips what lies outside it: the focus ring goes inside. */
   .canvas-image-embed :global(img.image-block-focus:focus) {
     outline-offset: -2px;
   }
@@ -176,9 +152,6 @@
     inset-block-start: 6px;
   }
 
-  /* FR-CANVAS-196: the fit choice, in a bar like a link card's actions, in
-     the bottom corner Download leaves free; shown, and taking the pointer,
-     while the image is hovered or holds focus. */
   .canvas-image-actions {
     position: absolute;
     z-index: 1;
@@ -203,7 +176,6 @@
     pointer-events: auto;
   }
 
-  /* Where nothing can hover, or under a finger, it always shows. */
   @media (hover: none), (pointer: coarse) {
     .canvas-image-actions {
       opacity: 1;

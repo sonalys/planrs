@@ -12,19 +12,11 @@ import {
   userCall,
 } from './expressionDocument'
 
-/*
- * Requirements (DR-0069, FR-AUTO-110): a stored `user("<id>")` is shown as
- * a mention and written back unchanged; one inside text, a comment, or after
- * a `.` stays text; the checker's places map onto the document across a
- * mention, and a place inside one snaps to its edges.
- */
-
 const ADA = '0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b'
 const BOB = '1c8f4a5b-0d3e-4f2a-9b7c-6d5e4f3a2b1c'
 const ada = userCall(ADA)
 
 describe('expressionSegments', () => {
-  // FR-AUTO-110
   it('reads each user written by their id as a mention', () => {
     expect(expressionSegments(`owner == ${ada}`)).toEqual([
       { kind: 'text', text: 'owner == ' },
@@ -58,13 +50,23 @@ describe('expressionSegments', () => {
       `user(status)`,
     ]
     for (const text of texts) {
-      expect(expressionSegments(text).filter((segment) => segment.kind === 'user')).toEqual([])
+      expect(
+        expressionSegments(text).filter((segment) => segment.kind === 'user'),
+      ).toEqual([])
     }
   })
 
   it('reads a user in a template string’s code and after a range', () => {
-    expect(expressionSegments(`\`a \${${ada}} b\``).filter((segment) => segment.kind === 'user')).toHaveLength(1)
-    expect(expressionSegments(`0..${ada}`).filter((segment) => segment.kind === 'user')).toHaveLength(1)
+    expect(
+      expressionSegments(`\`a \${${ada}} b\``).filter(
+        (segment) => segment.kind === 'user',
+      ),
+    ).toHaveLength(1)
+    expect(
+      expressionSegments(`0..${ada}`).filter(
+        (segment) => segment.kind === 'user',
+      ),
+    ).toHaveLength(1)
   })
 
   it('writes every expression back unchanged', () => {
@@ -78,7 +80,8 @@ describe('expressionSegments', () => {
       '/* open comment',
       `${ada}${ada}`,
     ]
-    for (const text of texts) expect(segmentsText(expressionSegments(text))).toBe(text)
+    for (const text of texts)
+      expect(segmentsText(expressionSegments(text))).toBe(text)
   })
 })
 
@@ -100,7 +103,10 @@ describe('expressionDocument', () => {
       ],
     })
     expect(segmentsText(nodeSegments(doc.content[0].content ?? []))).toBe(text)
-    expect(expressionDocument('')).toEqual({ type: 'doc', content: [{ type: 'paragraph' }] })
+    expect(expressionDocument('')).toEqual({
+      type: 'doc',
+      content: [{ type: 'paragraph' }],
+    })
   })
 
   it('joins neighbouring text nodes', () => {
@@ -119,7 +125,6 @@ describe('expressionDocument', () => {
 })
 
 describe('offset map', () => {
-  // `x == ` is 5 characters, the mention 1 in the document and 44 in the text.
   const text = `x == ${ada} && y`
   const map = offsetMap(expressionSegments(text))
   const after = 5 + ada.length
@@ -143,8 +148,19 @@ describe('offset map', () => {
   })
 
   it('measures a mention by the call it writes, whatever its id', () => {
-    expect(offsetMap([{ kind: 'user', id: 'abc' }, { kind: 'text', text: 'x' }])).toEqual([
-      { docFrom: 0, docTo: 1, textFrom: 0, textTo: 'user("abc")'.length, user: true },
+    expect(
+      offsetMap([
+        { kind: 'user', id: 'abc' },
+        { kind: 'text', text: 'x' },
+      ]),
+    ).toEqual([
+      {
+        docFrom: 0,
+        docTo: 1,
+        textFrom: 0,
+        textTo: 'user("abc")'.length,
+        user: true,
+      },
       { docFrom: 1, docTo: 2, textFrom: 11, textTo: 12, user: false },
     ])
     expect(isUserIdText(ADA)).toBe(true)
@@ -158,13 +174,14 @@ describe('offset map', () => {
     expect(textToDoc(map, text.length + 10)).toBe(6 + ' && y'.length)
   })
 })
-
-// FR-AUTO-109
 describe('mentionQueryAt', () => {
   it('finds the @ being typed and what follows it', () => {
     expect(mentionQueryAt('owner == @', 10)).toEqual({ from: 9, query: '' })
     expect(mentionQueryAt('owner == @ad', 12)).toEqual({ from: 9, query: 'ad' })
-    expect(mentionQueryAt('x.contains(@ada_l', 17)).toEqual({ from: 11, query: 'ada_l' })
+    expect(mentionQueryAt('x.contains(@ada_l', 17)).toEqual({
+      from: 11,
+      query: 'ada_l',
+    })
   })
 
   it('is nothing outside code or with no @', () => {

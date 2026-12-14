@@ -23,9 +23,9 @@ export interface IconDefinition {
   strokeWidth?: number
   strokeLinecap?: 'round' | 'butt' | 'square'
   strokeLinejoin?: 'round' | 'miter' | 'bevel'
-  /** Default class used when the caller does not supply one. */
+
   className?: string
   shapes: IconShape[]
-  /** Replacement shapes for the saved state of the offline icon. */
+
   savedShapes?: IconShape[]
 }

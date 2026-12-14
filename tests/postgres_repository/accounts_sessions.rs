@@ -1,5 +1,3 @@
-//! User accounts, sessions, password changes, OIDC identities, and group tests.
-
 use chrono::Utc;
 use planrs::{
     adapters::postgres::PostgresRepository,
@@ -37,7 +35,6 @@ async fn sessions_resolve_expire_and_are_revoked() {
                 .await
                 .unwrap();
         }
-        // A token hash names one session.
         assert!(
             repository
                 .create_session("alice-1", bob.id, &bob.password_hash)
@@ -58,8 +55,6 @@ async fn sessions_resolve_expire_and_are_revoked() {
                 .await
                 .unwrap()
         };
-
-        // A live session resolves to its account in one lookup.
         let user = repository
             .get_session_user("alice-1")
             .await
@@ -74,7 +69,6 @@ async fn sessions_resolve_expire_and_are_revoked() {
                 alice.groups.clone()
             )
         );
-        // Unknown and expired sessions resolve to nothing.
         assert!(
             repository
                 .get_session_user("nobody")
@@ -89,8 +83,6 @@ async fn sessions_resolve_expire_and_are_revoked() {
                 .unwrap()
                 .is_none()
         );
-
-        // Revoking one session leaves the user's other sessions alone.
         assert!(repository.delete_session("alice-1").await.unwrap());
         assert!(!repository.delete_session("alice-1").await.unwrap());
         assert!(
@@ -108,14 +100,9 @@ async fn sessions_resolve_expire_and_are_revoked() {
                 .map(|user| user.id),
             Some(alice.id)
         );
-
-        // Expired sessions are purged; live ones stay.
         assert_eq!(repository.purge_expired_sessions().await.unwrap(), 2);
         assert_eq!(repository.purge_expired_sessions().await.unwrap(), 0);
         assert_eq!(stored().await, ["alice-2", "bob-1"]);
-
-        // A soft-deleted account keeps its session row until it is revoked,
-        // but the session no longer resolves to a user.
         assert!(repository.soft_delete_user(bob.id, alice.id).await.unwrap());
         assert!(
             repository
@@ -130,16 +117,12 @@ async fn sessions_resolve_expire_and_are_revoked() {
     })
     .await;
 }
-
-/// The token hashes of the stored sessions, valid or not.
 async fn stored_sessions(pool: &PgPool) -> Vec<String> {
     sqlx::query_scalar("SELECT token_hash FROM sessions ORDER BY token_hash")
         .fetch_all(pool)
         .await
         .unwrap()
 }
-
-/// The id of the account a session resolves to, if it is valid.
 async fn session_user(repository: &PostgresRepository, token_hash: &str) -> Option<UserId> {
     repository
         .get_session_user(token_hash)
@@ -147,10 +130,6 @@ async fn session_user(repository: &PostgresRepository, token_hash: &str) -> Opti
         .unwrap()
         .map(|user| user.id)
 }
-
-// A session is bound to the password hash it was made with: a new hash ends
-// it, also one made from a login verified against the old password, and the
-// purge removes it.
 #[tokio::test]
 async fn a_new_password_hash_ends_the_sessions_made_before_it() {
     with_database(|database| async move {
@@ -166,7 +145,6 @@ async fn a_new_password_hash_ends_the_sessions_made_before_it() {
                 .await
                 .unwrap();
         }
-        // A login verified against a hash the account no longer has.
         repository
             .create_session("alice-stale", alice.id, "an-older-hash")
             .await
@@ -182,7 +160,6 @@ async fn a_new_password_hash_ends_the_sessions_made_before_it() {
                 .await
                 .unwrap()
         );
-        // A login that verified the old password and finishes only now.
         repository
             .create_session("alice-late", alice.id, &old_hash)
             .await
@@ -196,8 +173,6 @@ async fn a_new_password_hash_ends_the_sessions_made_before_it() {
             .await
             .unwrap();
         assert_eq!(session_user(repository, "alice-3").await, Some(alice.id));
-
-        // The purge removes the sessions of an old hash with the expired ones.
         repository
             .create_session("bob-old", bob.id, &bob.password_hash)
             .await
@@ -209,12 +184,8 @@ async fn a_new_password_hash_ends_the_sessions_made_before_it() {
         .execute(&database.pool)
         .await
         .unwrap();
-        // `change_password` already removed the sessions it ended.
         assert_eq!(repository.purge_expired_sessions().await.unwrap(), 2);
         assert_eq!(stored_sessions(&database.pool).await, ["alice-3", "bob-1"]);
-
-        // A soft-deleted account's session is refused, and kept until it
-        // expires or is revoked.
         assert!(repository.soft_delete_user(bob.id, alice.id).await.unwrap());
         assert_eq!(session_user(repository, "bob-1").await, None);
         assert_eq!(repository.purge_expired_sessions().await.unwrap(), 0);
@@ -222,9 +193,6 @@ async fn a_new_password_hash_ends_the_sessions_made_before_it() {
     })
     .await;
 }
-
-// FR-AUTH-014: a profile write based on a read from before a password change
-// neither puts the old password back nor revives the sessions it ended.
 #[tokio::test]
 async fn a_stale_profile_write_keeps_a_changed_password() {
     with_database(|database| async move {
@@ -236,8 +204,6 @@ async fn a_stale_profile_write_keeps_a_changed_password() {
             .create_session("alice-1", alice.id, &alice.password_hash)
             .await
             .unwrap();
-
-        // Read before the password changes, written after.
         let mut stale = alice.summary();
         assert!(
             repository
@@ -257,9 +223,6 @@ async fn a_stale_profile_write_keeps_a_changed_password() {
     })
     .await;
 }
-
-// `change_password` sets the hash and ends the account's sessions except the
-// one it keeps, which stays valid under the new hash.
 #[tokio::test]
 async fn a_password_change_keeps_only_the_session_that_made_it() {
     with_database(|database| async move {
@@ -301,8 +264,6 @@ async fn a_password_change_keeps_only_the_session_that_made_it() {
         }
         assert_eq!(session_user(repository, "bob-1").await, Some(bob.id));
         assert_eq!(stored_sessions(&database.pool).await, ["alice-2", "bob-1"]);
-
-        // Another account's session is neither kept for this one nor ended.
         assert!(
             repository
                 .change_password(alice.id, "newer-hash", Some("bob-1"))
@@ -311,8 +272,6 @@ async fn a_password_change_keeps_only_the_session_that_made_it() {
         );
         assert_eq!(session_user(repository, "bob-1").await, Some(bob.id));
         assert_eq!(stored_sessions(&database.pool).await, ["bob-1"]);
-
-        // Without a session to keep, every session of the account ends.
         repository
             .create_session("alice-4", alice.id, "newer-hash")
             .await
@@ -334,8 +293,6 @@ async fn a_password_change_keeps_only_the_session_that_made_it() {
                 .password_hash,
             "newest-hash"
         );
-
-        // An unknown or soft-deleted account changes nothing.
         assert!(
             !repository
                 .change_password(UserId::new(), "any-hash", None)
@@ -363,15 +320,11 @@ async fn a_password_change_keeps_only_the_session_that_made_it() {
 fn account(username: &str, groups: &[&str]) -> User {
     member(username).with_groups(groups.iter().copied())
 }
-
-/// Seeds the built-in groups (`admin` and `member`).
 async fn seed_groups(repository: &PostgresRepository) {
     for group in ["admin", "member"] {
         repository.ensure_group(group).await.unwrap();
     }
 }
-
-/// `(username, groups)` of a live account.
 async fn username_and_groups(repository: &PostgresRepository, id: UserId) -> (String, Vec<String>) {
     let user = repository
         .get_user_by_id(id)
@@ -380,9 +333,6 @@ async fn username_and_groups(repository: &PostgresRepository, id: UserId) -> (St
         .expect("a live account");
     (user.username, user.groups)
 }
-
-// The workspace keeps at least one live account in the built-in `admin` group.
-// FR-MEMBER-007, FR-MEMBER-012
 #[tokio::test]
 async fn the_last_administrator_cannot_be_demoted_or_deleted() {
     with_database(|database| async move {
@@ -393,8 +343,6 @@ async fn the_last_administrator_cannot_be_demoted_or_deleted() {
         let bob = account("bob", &["member"]);
         repository.create_user(&ada).await.unwrap();
         repository.create_user(&bob).await.unwrap();
-
-        // Refused as a whole: the rename that came with it is not written.
         let demoted = User {
             username: "ada-renamed".to_string(),
             groups: vec!["member".to_string(), "engineering".to_string()],
@@ -416,8 +364,6 @@ async fn the_last_administrator_cannot_be_demoted_or_deleted() {
             Err(RepositoryError::LastAdministrator)
         ));
         assert!(repository.get_user_by_id(ada.id).await.unwrap().is_some());
-
-        // Changing non-admin groups or username while keeping `admin` succeeds.
         let updated_ada = User {
             username: "ada-lead".to_string(),
             groups: vec!["admin".to_string(), "member".to_string()],
@@ -434,8 +380,6 @@ async fn the_last_administrator_cannot_be_demoted_or_deleted() {
                 vec!["admin".to_string(), "member".to_string()]
             )
         );
-
-        // With a second administrator, one of the two may leave `admin`.
         let promoted = User {
             groups: vec!["admin".to_string(), "member".to_string()],
             ..bob.clone()
@@ -455,8 +399,6 @@ async fn the_last_administrator_cannot_be_demoted_or_deleted() {
             repository.update_user(&bob.summary()).await,
             Err(RepositoryError::LastAdministrator)
         ));
-
-        // A soft-deleted administrator does not count.
         let carol = account("carol", &["admin"]);
         repository.create_user(&carol).await.unwrap();
         assert!(repository.soft_delete_user(carol.id, bob.id).await.unwrap());
@@ -472,8 +414,6 @@ async fn the_last_administrator_cannot_be_demoted_or_deleted() {
             username_and_groups(repository, bob.id).await.1,
             vec!["admin".to_string(), "member".to_string()]
         );
-
-        // A member goes freely, and a gone account is not found.
         assert!(repository.soft_delete_user(ada.id, bob.id).await.unwrap());
         assert!(!repository.soft_delete_user(ada.id, bob.id).await.unwrap());
         assert!(!repository.soft_delete_user(carol.id, bob.id).await.unwrap());
@@ -486,9 +426,6 @@ async fn the_last_administrator_cannot_be_demoted_or_deleted() {
     })
     .await;
 }
-
-/// Begins a transaction on `pool` that holds the repository's administrators
-/// lock, and returns it with its backend pid.
 async fn hold_administrators_lock(
     pool: &PgPool,
 ) -> (sqlx::Transaction<'static, sqlx::Postgres>, i32) {
@@ -504,9 +441,6 @@ async fn hold_administrators_lock(
         .unwrap();
     (holder, pid)
 }
-
-// Two administrators removing each other at the same moment: the second
-// change, checked after the first committed, is refused.
 #[tokio::test]
 async fn administrators_removing_each_other_at_once_leave_one() {
     with_database(|database| async move {
@@ -516,8 +450,6 @@ async fn administrators_removing_each_other_at_once_leave_one() {
         let grace = account("grace", &["admin"]);
         repository.create_user(&ada).await.unwrap();
         repository.create_user(&grace).await.unwrap();
-
-        // Ada is demoted while Grace's demotion holds the lock.
         let (mut other, other_pid) = hold_administrators_lock(&database.pool).await;
         let demotion = tokio::spawn({
             let repository = repository.clone();
@@ -550,8 +482,6 @@ async fn administrators_removing_each_other_at_once_leave_one() {
             username_and_groups(repository, ada.id).await.1,
             vec!["admin".to_string()]
         );
-
-        // Ada is deleted while Grace's deletion holds the lock.
         repository.update_user(&grace.summary()).await.unwrap();
         let (mut other, other_pid) = hold_administrators_lock(&database.pool).await;
         let deletion = tokio::spawn({
@@ -571,8 +501,6 @@ async fn administrators_removing_each_other_at_once_leave_one() {
             Err(RepositoryError::LastAdministrator)
         ));
         assert!(repository.get_user_by_id(ada.id).await.unwrap().is_some());
-
-        // Ensuring the admin group coordinates with the same lock.
         let (other, other_pid) = hold_administrators_lock(&database.pool).await;
         let seeding = tokio::spawn({
             let repository = repository.clone();
@@ -584,8 +512,6 @@ async fn administrators_removing_each_other_at_once_leave_one() {
     })
     .await;
 }
-
-// FR-OIDC-020, FR-OIDC-025, FR-OIDC-050
 #[tokio::test]
 async fn identities_link_one_live_account_each_and_profiles_round_trip() {
     with_database(|database| async move {
@@ -610,9 +536,6 @@ async fn identities_link_one_live_account_each_and_profiles_round_trip() {
         assert_eq!(found.profile, ada.profile);
         let listed = repository.list_users().await.unwrap();
         assert_eq!(listed[0].profile.first_name.as_deref(), Some("Ada"));
-
-        // A second account cannot take the identity, and an account has one
-        // identity per issuer.
         let bob = member("bob");
         repository.create_user(&bob).await.unwrap();
         assert!(matches!(
@@ -627,13 +550,10 @@ async fn identities_link_one_live_account_each_and_profiles_round_trip() {
             repository.link_identity(bob.id, issuer, "bob-2").await,
             Err(RepositoryError::IdentityTaken)
         ));
-        // Another issuer is another identity.
         repository
             .link_identity(bob.id, "https://other.example.com", "bob")
             .await
             .unwrap();
-
-        // The profile is written alone, and cleared.
         repository
             .set_user_profile(ada.id, &UserProfile::default())
             .await
@@ -641,8 +561,6 @@ async fn identities_link_one_live_account_each_and_profiles_round_trip() {
         let cleared = repository.get_user_by_id(ada.id).await.unwrap().unwrap();
         assert_eq!(cleared.profile, UserProfile::default());
         assert_eq!(cleared.username, "ada");
-
-        // A deleted account frees its identity for a new account.
         assert!(repository.soft_delete_user(ada.id, bob.id).await.unwrap());
         assert!(
             repository
@@ -665,7 +583,6 @@ async fn identities_link_one_live_account_each_and_profiles_round_trip() {
                 .id,
             again.id
         );
-        // The username taken by a live account refuses the whole creation.
         assert!(matches!(
             repository
                 .create_user_with_identity(&member("bob"), issuer, "someone")
@@ -682,8 +599,6 @@ async fn identities_link_one_live_account_each_and_profiles_round_trip() {
     })
     .await;
 }
-
-/// The relation the group holds on the workspace, if any.
 async fn group_workspace_relation(pool: &PgPool, group: &str) -> Option<String> {
     sqlx::query_scalar(
         "SELECT relation FROM access_relations \
@@ -694,8 +609,6 @@ async fn group_workspace_relation(pool: &PgPool, group: &str) -> Option<String> 
     .await
     .unwrap()
 }
-
-// FR-WORKSPACE-006, FR-MEMBER-008, FR-MEMBER-010, FR-MEMBER-012, FR-MEMBER-013
 #[tokio::test]
 async fn groups_and_multi_group_memberships_round_trip_and_enforce_in_use_deletion() {
     with_database(|database| async move {
@@ -735,8 +648,6 @@ async fn groups_and_multi_group_memberships_round_trip_and_enforce_in_use_deleti
             username_and_groups(repository, ada.id).await.1,
             vec!["engineering".to_string(), "member".to_string()]
         );
-
-        // Held by a live account, or by an active invitation: kept.
         assert_eq!(
             repository.delete_group("engineering").await.unwrap(),
             GroupDeletion::InUse
@@ -769,9 +680,6 @@ async fn groups_and_multi_group_memberships_round_trip_and_enforce_in_use_deleti
             GroupDeletion::InUse
         );
         assert!(repository.revoke_invitation(invitation).await.unwrap());
-
-        // Deleted with its grants; soft-deleted user history and past invitations
-        // preserve a non-empty `member` fallback when needed.
         let gone = account("gone", &["engineering"]);
         repository.create_user(&gone).await.unwrap();
         assert!(repository.soft_delete_user(gone.id, bob.id).await.unwrap());
@@ -836,8 +744,6 @@ async fn groups_and_multi_group_memberships_round_trip_and_enforce_in_use_deleti
     })
     .await;
 }
-
-// FR-OIDC-030, FR-OIDC-034, FR-OIDC-035
 #[tokio::test]
 async fn oidc_multi_group_sync_round_trips_in_canonical_ascii_order() {
     with_database(|database| async move {
@@ -898,9 +804,6 @@ async fn oidc_multi_group_sync_round_trips_in_canonical_ascii_order() {
                 "engineering".to_string(),
             ]
         );
-
-        // Promoting via OIDC group sync adds `admin` alongside custom groups,
-        // and cannot demote the sole administrator afterwards.
         let mut promoted = ada.summary();
         promoted.groups = vec!["admin".to_string(), "eng-ops".to_string()];
         repository.update_user(&promoted).await.unwrap();
@@ -922,8 +825,6 @@ async fn oidc_multi_group_sync_round_trips_in_canonical_ascii_order() {
     })
     .await;
 }
-
-// FR-ACCESS-017, FR-ACCESS-018, FR-ACCESS-019
 #[tokio::test]
 async fn postgres_access_relations_support_none_and_inheritance_breaks() {
     with_database(|database| async move {
@@ -935,8 +836,6 @@ async fn postgres_access_relations_support_none_and_inheritance_breaks() {
         let root_folder = "0190a000-0000-7000-8000-000000000001";
         let folder_a = "0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000099";
         let folder_b = "0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-00000000009a";
-
-        // `none` is accepted by the migrated CHECK constraint for users and `inherit`.
         assert!(
             repository
                 .set_non_owner_relation(&SubjectId::user(user.id), "folder", root_folder, "viewer")
@@ -971,7 +870,6 @@ async fn postgres_access_relations_support_none_and_inheritance_breaks() {
                 .await
                 .unwrap()
         );
-        // `list_workspace_member_ids` must ignore the synthetic `inherit` subject.
         let members = repository
             .list_workspace_member_ids(root_folder)
             .await

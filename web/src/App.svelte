@@ -1,22 +1,22 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte'
+  import { onMount, untrack } from "svelte";
   import {
     canCreateFolderKey,
     resetReferenceAccessOnChange,
-  } from '@/lib/app/core/access.svelte'
+  } from "@/lib/app/core/access.svelte";
   import {
     applyAppUpdate,
     appUpdateState,
     dismissAppUpdate,
-  } from '@/lib/app/core/appUpdate.svelte'
-  import { keepArrangeModeValid } from '@/lib/app/page/arrange.svelte'
+  } from "@/lib/app/core/appUpdate.svelte";
+  import { keepArrangeModeValid } from "@/lib/app/page/arrange.svelte";
   import {
     authState,
     joinWithInvitation,
     leaveInvitation,
     login,
     submitSetup,
-  } from '@/lib/app/core/auth.svelte'
+  } from "@/lib/app/core/auth.svelte";
   import {
     automationsShown,
     automationsState,
@@ -46,27 +46,27 @@
     setAutomationEnabled,
     setAutomationMapPath,
     showAutomationList,
-  } from '@/lib/app/automations/automations.svelte'
-  import { pageVariables } from '@/lib/app/automations/automationValues'
-  import { installPageLifecycle, startApp } from '@/lib/app/boot'
-  import { unbindDeletedCanvasLinks } from '@/lib/app/canvas/canvas.svelte'
-  import { unbindDeletedMapLinks } from '@/lib/app/map/map.svelte'
-  import { focusChecklistDraft } from '@/lib/app/page/checklistEntries.svelte'
-  import { watchClipboardPaste } from '@/lib/app/page/checklistPaste'
+  } from "@/lib/app/automations/automations.svelte";
+  import { pageVariables } from "@/lib/app/automations/automationValues";
+  import { installPageLifecycle, startApp } from "@/lib/app/boot";
+  import { unbindDeletedCanvasLinks } from "@/lib/app/canvas/canvas.svelte";
+  import { unbindDeletedMapLinks } from "@/lib/app/map/map.svelte";
+  import { focusChecklistDraft } from "@/lib/app/page/checklistEntries.svelte";
+  import { watchClipboardPaste } from "@/lib/app/page/checklistPaste";
   import {
     connectionState,
     scheduleWorkspaceCache,
     syncTransportWithNetwork,
     watchSyncProgress,
     workspace,
-  } from '@/lib/app/core/connection.svelte'
+  } from "@/lib/app/core/connection.svelte";
   import {
     directoryUser,
     pageTitle,
     userLabel,
     userUsername,
-  } from '@/lib/app/core/documents.svelte'
-  import { layoutState } from '@/lib/app/core/layout.svelte'
+  } from "@/lib/app/core/documents.svelte";
+  import { layoutState } from "@/lib/app/core/layout.svelte";
   import {
     archiveInvitation,
     cancelInvitation,
@@ -77,7 +77,7 @@
     removeUser,
     saveUserEdit,
     startUserEdit,
-  } from '@/lib/app/workspace/members.svelte'
+  } from "@/lib/app/workspace/members.svelte";
   import {
     confirmClearOfflinePages,
     loadOfflineStorage,
@@ -87,16 +87,22 @@
     setOfflineLimit,
     setOfflinePolicy,
     trackOfflineDependencies,
-  } from '@/lib/app/core/offline.svelte'
-  import { newPage, pageCreateState } from '@/lib/app/workspace/pageCreate.svelte'
+  } from "@/lib/app/core/offline.svelte";
+  import {
+    newPage,
+    pageCreateState,
+  } from "@/lib/app/workspace/pageCreate.svelte";
   import {
     displayUsername,
     watchOpenPageRow,
-  } from '@/lib/app/page/pageDocument.svelte'
-  import { ensureMinimumPageSection } from '@/lib/app/page/pageSections.svelte'
-  import { openFolderIconPicker } from '@/lib/app/page/pageTitle.svelte'
-  import { paintRemoteSectionFocus, restoreFocusKey } from '@/lib/app/page/presence'
-  import { trackPagePropertyReferences } from '@/lib/app/page/references.svelte'
+  } from "@/lib/app/page/pageDocument.svelte";
+  import { ensureMinimumPageSection } from "@/lib/app/page/pageSections.svelte";
+  import { openFolderIconPicker } from "@/lib/app/page/pageTitle.svelte";
+  import {
+    paintRemoteSectionFocus,
+    restoreFocusKey,
+  } from "@/lib/app/page/presence";
+  import { trackPagePropertyReferences } from "@/lib/app/page/references.svelte";
   import {
     closeUserProfile,
     copyFolderLink,
@@ -107,55 +113,55 @@
     routingState,
     syncRouteHash,
     syncTabTitle,
-  } from '@/lib/app/core/routing.svelte'
+  } from "@/lib/app/core/routing.svelte";
   import {
     handlePageDragOver,
     handlePageDrop,
     pageDragActive,
-  } from '@/lib/app/page/sectionDrag.svelte'
+  } from "@/lib/app/page/sectionDrag.svelte";
   import {
     discardOtherAccountChanges,
     endedSignInNotice,
     requestSignOut,
     sessionState,
     signOutKeepingDeviceData,
-  } from '@/lib/app/core/session.svelte'
+  } from "@/lib/app/core/session.svelte";
   import {
     closeSettings,
     setAppearanceRoute,
     setPluginsRoute,
     setSettingsTab,
     settingsState,
-  } from '@/lib/app/workspace/settings.svelte'
-  import { shareFolder } from '@/lib/app/workspace/share.svelte'
-  import { confirmDeleteFolder } from '@/lib/app/workspace/sidebarActions.svelte'
-  import { openFolder } from '@/lib/app/workspace/sidebarSelection.svelte'
-  import { startSso } from '@/lib/app/core/sso'
-  import { closeStaleTableColumnMenu } from '@/lib/app/page/tableColumns.svelte'
+  } from "@/lib/app/workspace/settings.svelte";
+  import { shareFolder } from "@/lib/app/workspace/share.svelte";
+  import { confirmDeleteFolder } from "@/lib/app/workspace/sidebarActions.svelte";
+  import { openFolder } from "@/lib/app/workspace/sidebarSelection.svelte";
+  import { startSso } from "@/lib/app/core/sso";
+  import { closeStaleTableColumnMenu } from "@/lib/app/page/tableColumns.svelte";
   import {
     stopTableDataOnPageChange,
     syncTableData,
-  } from '@/lib/app/page/tableData.svelte'
-  import { syncPageViews } from '@/lib/app/page/viewSource.svelte'
-  import { workspaceIndexState } from '@/lib/app/workspace/workspaceIndex.svelte'
+  } from "@/lib/app/page/tableData.svelte";
+  import { syncPageViews } from "@/lib/app/page/viewSource.svelte";
+  import { workspaceIndexState } from "@/lib/app/workspace/workspaceIndex.svelte";
   import {
     retryMissingWorkspaceIndex,
     seedDemoWorkspace,
     workspaceSeedState,
-  } from '@/lib/app/workspace/workspaceSeed.svelte'
+  } from "@/lib/app/workspace/workspaceSeed.svelte";
   import {
     focusFirstFolderDocument,
     workspaceTreeState,
-  } from '@/lib/app/workspace/workspaceTree.svelte'
-  import AppOverlays from '@/lib/components/app/AppOverlays.svelte'
-  import AppSidebar from '@/lib/components/app/AppSidebar.svelte'
-  import AppTopbar from '@/lib/components/app/AppTopbar.svelte'
-  import LazyRouteFallback from '@/lib/components/app/LazyRouteFallback.svelte'
-  import MainScrollbarProxy from '@/lib/components/navigation/MainScrollbarProxy.svelte'
+  } from "@/lib/app/workspace/workspaceTree.svelte";
+  import AppOverlays from "@/lib/components/app/AppOverlays.svelte";
+  import AppSidebar from "@/lib/components/app/AppSidebar.svelte";
+  import AppTopbar from "@/lib/components/app/AppTopbar.svelte";
+  import LazyRouteFallback from "@/lib/components/app/LazyRouteFallback.svelte";
+  import MainScrollbarProxy from "@/lib/components/navigation/MainScrollbarProxy.svelte";
   import {
     createViewChrome,
     setViewChrome,
-  } from '@/lib/components/navigation/viewChrome.svelte'
+  } from "@/lib/components/navigation/viewChrome.svelte";
   import {
     lazyAutomationsPage,
     lazyEmptyWorkspace,
@@ -167,95 +173,90 @@
     lazyUserProfile,
     prefetchOfflineViews,
     retryFailedLazyRoutes,
-  } from '@/lib/components/app/lazyRoutes'
-  import PageView from '@/lib/components/app/PageView.svelte'
-  import WindowEvents from '@/lib/components/app/WindowEvents.svelte'
-  import SignInScreen from '@/lib/components/auth/SignInScreen.svelte'
-  import NoticeStack from '@/lib/components/app/NoticeStack.svelte'
-  import {
-    handleFolderDocumentKeydown,
-  } from '@/lib/navigation/folderNavigation'
-  import { syncMainScrollOnViewChange } from '@/lib/navigation/viewScroll'
-  import { avatarColor } from '@/lib/utils/avatar'
+  } from "@/lib/components/app/lazyRoutes";
+  import PageView from "@/lib/components/app/PageView.svelte";
+  import WindowEvents from "@/lib/components/app/WindowEvents.svelte";
+  import SignInScreen from "@/lib/components/auth/SignInScreen.svelte";
+  import NoticeStack from "@/lib/components/app/NoticeStack.svelte";
+  import { handleFolderDocumentKeydown } from "@/lib/navigation/folderNavigation";
+  import { syncMainScrollOnViewChange } from "@/lib/navigation/viewScroll";
+  import { avatarColor } from "@/lib/utils/avatar";
 
-  let mainElement = $state<HTMLElement | null>(null)
-  setViewChrome(createViewChrome())
-
-  // FR-NAV-025: reset main pane scroll position when switching top-level views
-  // without an active block deep-link focus target.
+  let mainElement = $state<HTMLElement | null>(null);
+  setViewChrome(createViewChrome());
   const activeViewKey = $derived(
     authState.booting
-      ? 'boot'
+      ? "boot"
       : authState.setupRequired
-        ? 'setup'
+        ? "setup"
         : authState.invitationCode
-          ? 'invite'
+          ? "invite"
           : sessionState.otherAccount
-            ? 'other-account'
+            ? "other-account"
             : !authState.session && !authState.publicMode
-              ? 'sign-in'
+              ? "sign-in"
               : settingsState.settingsOpen
                 ? `settings:${settingsState.settingsTab}`
                 : routingState.profileUserId
                   ? `profile:${routingState.profileUserId}`
                   : !routingState.selectedId &&
                       (workspaceSeedState.empty || workspaceSeedState.seeding)
-                    ? 'empty'
+                    ? "empty"
                     : !routingState.selectedId
-                      ? `folder:${routingState.selectedFolderId ?? ''}`
+                      ? `folder:${routingState.selectedFolderId ?? ""}`
                       : automationsShown()
-                        ? `automations:${routingState.selectedId}:${automationsState.creating ? 'new' : (automationsState.rules?.id ?? automationsState.draft?.id ?? 'list')}`
+                        ? `automations:${routingState.selectedId}:${automationsState.creating ? "new" : (automationsState.rules?.id ?? automationsState.draft?.id ?? "list")}`
                         : `page:${routingState.selectedId}`,
-  )
-  let lastViewKey: string | null = null
+  );
+  let lastViewKey: string | null = null;
   $effect(() => {
-    const nextKey = activeViewKey
-    const focusedKey = untrack(() => routingState.focusedSectionKey)
+    const nextKey = activeViewKey;
+    const focusedKey = untrack(() => routingState.focusedSectionKey);
     syncMainScrollOnViewChange(
       mainElement,
       lastViewKey,
       nextKey,
       focusedKey,
       (key) => restoreFocusKey(key, 0, false),
-    )
-    lastViewKey = nextKey
-  })
+    );
+    lastViewKey = nextKey;
+  });
 
-  $effect(syncTransportWithNetwork)
-  $effect(syncTabTitle)
-  $effect(watchSyncProgress)
-  $effect(trackOfflineDependencies)
-  $effect(focusFirstFolderDocument)
-  $effect(retryMissingWorkspaceIndex)
-  $effect(resetReferenceAccessOnChange)
-  $effect(syncRouteHash)
-  $effect(ensureMinimumPageSection)
-  $effect(keepArrangeModeValid)
-  $effect(scheduleWorkspaceCache)
-  $effect(paintRemoteSectionFocus)
-  $effect(watchOpenPageRow)
-  installPageLifecycle(prefetchOfflineViews)
-  let wasNetworkOnline = untrack(() => connectionState.networkOnline)
+  $effect(syncTransportWithNetwork);
+  $effect(syncTabTitle);
+  $effect(watchSyncProgress);
+  $effect(trackOfflineDependencies);
+  $effect(focusFirstFolderDocument);
+  $effect(retryMissingWorkspaceIndex);
+  $effect(resetReferenceAccessOnChange);
+  $effect(syncRouteHash);
+  $effect(ensureMinimumPageSection);
+  $effect(keepArrangeModeValid);
+  $effect(scheduleWorkspaceCache);
+  $effect(paintRemoteSectionFocus);
+  $effect(watchOpenPageRow);
+  installPageLifecycle(prefetchOfflineViews);
+  let wasNetworkOnline = untrack(() => connectionState.networkOnline);
   $effect(() => {
-    const online = connectionState.networkOnline
+    const online = connectionState.networkOnline;
     if (online && !wasNetworkOnline) {
       untrack(() => {
-        retryFailedLazyRoutes()
-        prefetchOfflineViews()
-      })
+        retryFailedLazyRoutes();
+        prefetchOfflineViews();
+      });
     }
-    wasNetworkOnline = online
-  })
-  $effect(focusChecklistDraft)
-  $effect(syncTableData)
-  $effect(stopTableDataOnPageChange)
-  $effect(unbindDeletedCanvasLinks)
-  $effect(unbindDeletedMapLinks)
-  $effect(syncPageViews)
-  $effect(closeStaleTableColumnMenu)
-  $effect(trackPagePropertyReferences)
-  onMount(watchClipboardPaste)
-  onMount(startApp)
+    wasNetworkOnline = online;
+  });
+  $effect(focusChecklistDraft);
+  $effect(syncTableData);
+  $effect(stopTableDataOnPageChange);
+  $effect(unbindDeletedCanvasLinks);
+  $effect(unbindDeletedMapLinks);
+  $effect(syncPageViews);
+  $effect(closeStaleTableColumnMenu);
+  $effect(trackPagePropertyReferences);
+  onMount(watchClipboardPaste);
+  onMount(startApp);
 </script>
 
 <WindowEvents />
@@ -270,13 +271,8 @@
 >
   <AppSidebar />
 
-  <!-- Paint main pane surface and backdrop behind `.main` without giving
-       `.main` a `backdrop-filter`, so `position: fixed` descendants (canvas/map
-       fullscreen, lightboxes, viewport popovers) stay anchored to the viewport. -->
   <div class="main-backdrop" aria-hidden="true"></div>
 
-  <!-- FR-NAV-005: the top bar lies over the page's scroller, outside it, so
-       the page scrolls under the bar and its scrollbar shows only below. -->
   <AppTopbar />
 
   <main
@@ -330,7 +326,9 @@
           bind:invitationPasswordConfirm={authState.invitationPasswordConfirm}
           bind:invitationUsernameError={authState.invitationUsernameError}
           bind:invitationPasswordError={authState.invitationPasswordError}
-          bind:invitationPasswordConfirmError={authState.invitationPasswordConfirmError}
+          bind:invitationPasswordConfirmError={
+            authState.invitationPasswordConfirmError
+          }
           invitationUsernamePinned={authState.invitationUsernamePinned}
           invitationLoading={authState.invitationLoading}
           invitationError={authState.invitationError}
@@ -452,8 +450,6 @@
         />
       {/if}
     {:else if routingState.profileUserId}
-      <!-- FR-PROFILE-060–062: the account's username stays separate from the
-           shown name, so the own profile still changes the username. -->
       {@const ownProfile = authState.ownProfileAccount !== null}
       {@const UserProfile = lazyUserProfile.get()}
       {#if UserProfile}
@@ -461,7 +457,8 @@
           <UserProfile
             userId={routingState.profileUserId}
             username={ownProfile
-              ? authState.session?.username?.trim() || routingState.profileUserId
+              ? authState.session?.username?.trim() ||
+                routingState.profileUserId
               : userUsername(routingState.profileUserId)}
             displayName={ownProfile
               ? displayUsername()
@@ -470,7 +467,7 @@
               ? authState.session?.avatar_url
               : directoryUser(routingState.profileUserId)?.avatar_url}
             color={avatarColor(routingState.profileUserId)}
-            workspace={workspace}
+            {workspace}
             onOpenDocument={(id) => void openDocumentReference(id)}
             onBack={() => void closeUserProfile()}
             backTitle={profileBackTitle()}
@@ -510,7 +507,9 @@
           showNewPage={authState.session !== null}
           creatingPage={pageCreateState.creatingPage}
           canCreatePage={workspaceTreeState.selectedFolder
-            ? canCreateFolderKey(workspaceTreeState.selectedFolder.filter.folder)
+            ? canCreateFolderKey(
+                workspaceTreeState.selectedFolder.filter.folder,
+              )
             : false}
           canEditFolder={authState.isAdmin}
           indexError={workspaceIndexState.indexError}
@@ -533,18 +532,17 @@
         />
       {/if}
     {:else if automationsShown()}
-      <!-- FR-AUTO-060: the page's automations take the page's place. -->
-      {@const AutomationsPage = lazyAutomationsPage.get()}
+            {@const AutomationsPage = lazyAutomationsPage.get()}
       {#if AutomationsPage}
         <AutomationsPage
-          pageTitle={pageTitle(routingState.selectedId) || 'Untitled'}
+          pageTitle={pageTitle(routingState.selectedId) || "Untitled"}
           automations={pageAutomations()}
           draft={automationsState.draft}
           rules={automationsState.rules}
           mapPath={automationsState.mapPath}
           onmappathchange={setAutomationMapPath}
           onbreadcrumbtrail={setAutomationBreadcrumbTrail}
-          page={routingState.selectedId ?? ''}
+          page={routingState.selectedId ?? ""}
           analyzeRules={reportForRules}
           {rulesContext}
           onsaverules={saveRules}

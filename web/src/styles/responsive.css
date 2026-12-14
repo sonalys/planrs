@@ -1,7 +1,4 @@
 @media (max-width: 860px) {
-  /* The sidebar is a drawer here, so the page column is the only column;
-     the top bar still lies over the scroller's top (FR-NAV-005) and TOC opens
-     as an overlay drawer below the top bar (FR-SECTION-104, FR-SECTION-105). */
   .app-shell,
   .app-shell.toc-open {
     --toc-width: 0px;
@@ -65,8 +62,6 @@
     display: grid;
   }
 
-  /* The menu is opened from inside the mobile sidebar, so its non-popover
-     fallback stacks above the sidebar and its backdrop. */
   .floating-menu,
   .context-menu {
     z-index: var(--z-menu-mobile);
@@ -82,8 +77,6 @@
     background: var(--scrim);
   }
 
-  /* The page holds still under an open drawer: the sidebar, or the contents
-     (FR-SECTION-105). */
   .app-shell.sidebar-open .main,
   .main:has(.page-toc.open) {
     overflow: hidden;
@@ -95,8 +88,6 @@
     pointer-events: none;
   }
 
-  /* Keep the scrollbar's room while a drawer holds the page, so the page
-     does not shift sideways where scrollbars take room. */
   .main {
     scrollbar-gutter: stable;
   }
@@ -138,7 +129,6 @@
     grid-template-columns: 1fr;
   }
 
-  /* FR-ASSISTIVE-020: keep balanced margins on narrow screens. */
   .page {
     padding: 24px 16px 90px 16px;
   }
@@ -150,9 +140,6 @@
   }
 }
 
-/* FR-ASSISTIVE-015, FR-ASSISTIVE-020: coarse pointers get larger tap targets on
-   top-bar and drawer chrome without growing or clipping inside the 44px top bar
-   (FR-NAV-005). */
 @media (pointer: coarse) {
   .topbar {
     gap: 4px;
@@ -198,8 +185,6 @@
   }
 }
 
-/* FR-NAV-020: compact touch viewports keep the OS native touch scroll
-   indicator on .main rather than overlaying a desktop proxy strip. */
 @media (max-width: 860px) and (pointer: coarse) {
   .app-shell > .main-scrollbar-proxy {
     display: none;

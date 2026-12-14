@@ -91,8 +91,6 @@ describe('PopupForm', () => {
 
     expect(onclose).not.toHaveBeenCalled()
   })
-
-  // FR-ASSISTIVE-018
   it('focuses the panel with preventScroll when focusPanel is enabled', async () => {
     const position = vi.fn(() => ({ destroy: vi.fn() }))
     const children = createRawSnippet(() => ({

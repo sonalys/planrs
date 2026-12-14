@@ -1,15 +1,3 @@
-//! gluesql-backed tuple store.
-//!
-//! This is the browser/offline storage adapter. It keeps the same small table
-//! shape as the PostgreSQL snapshot adapter:
-//!
-//! ```sql
-//! authz_tuples(subject_type, subject_id, subject_relation, relation, object_type, object_id)
-//! ```
-//!
-//! Queries are the three simple lookups the resolver needs, so the engine
-//! never loads the whole tuple set unless the caller chooses to.
-
 use std::{
     collections::HashSet,
     sync::{Arc, Mutex},
@@ -28,40 +16,23 @@ CREATE TABLE IF NOT EXISTS authz_tuples (
     object_type TEXT,
     object_id TEXT
 )";
-
-/// A tuple store over an in-memory gluesql database.
-///
-/// The store can own its database (`new`) or share one the application already
-/// uses offline (`from_shared`). Shared access is serialized with a mutex
-/// because gluesql execution takes `&mut self`.
 #[derive(Clone)]
 pub struct GlueStore {
     glue: Arc<Mutex<Glue<MemoryStorage>>>,
 }
 
 impl GlueStore {
-    /// Create a store with a fresh in-memory database and the tuple table.
     pub fn new() -> Result<Self> {
         Self::from_shared(Arc::new(Mutex::new(Glue::new(MemoryStorage::default()))))
     }
-
-    /// Wrap an existing gluesql database. The tuple table must already exist
-    /// (call [`GlueStore::ensure_schema`] if needed).
     pub fn from_shared(glue: Arc<Mutex<Glue<MemoryStorage>>>) -> Result<Self> {
         let store = Self { glue };
         store.ensure_schema()?;
         Ok(store)
     }
-
-    /// Create the tuple table if it does not exist.
     pub fn ensure_schema(&self) -> Result<()> {
         self.execute(CREATE_TABLE).map(|_| ())
     }
-
-    /// Replace every tuple in the store.
-    ///
-    /// All input tuples are validated and deduplicated before deleting existing
-    /// rows, and the delete + inserts run under a single lock.
     pub fn replace_tuples(
         &self,
         tuples: impl IntoIterator<Item = RelationshipTuple>,
@@ -86,8 +57,6 @@ impl GlueStore {
         }
         Ok(())
     }
-
-    /// Insert one tuple. Duplicate tuples are ignored.
     pub fn insert(&self, tuple: &RelationshipTuple) -> Result<()> {
         let parsed = Tuple::from_wire(tuple)?;
         let mut guard = self

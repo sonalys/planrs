@@ -1,6 +1,3 @@
-//! Integration tests for `planrs-themes` (`FR-THEME-003`, `FR-THEME-004`,
-//! `FR-THEME-011`, `FR-THEME-013`, `FR-THEME-015`, `NFR-THEME-001`).
-
 use std::collections::BTreeMap;
 
 use base64::Engine as _;
@@ -122,8 +119,6 @@ fn safe_svg_icon() -> String {
     let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0066cc"/></svg>"##;
     format!("data:image/svg+xml;base64,{}", BASE64.encode(svg))
 }
-
-// FR-THEME-003, NFR-THEME-001
 #[test]
 fn rejects_unknown_tokens_and_css_injection_vectors() {
     assert!(validate_token_value("--unknown-prop", "#ffffff").is_err());
@@ -140,8 +135,6 @@ fn rejects_unknown_tokens_and_css_injection_vectors() {
     );
     assert!(validate_icon_data_uri(&bad_svg).is_err());
     assert!(validate_icon_data_uri("https://evil.example/icon.png").is_err());
-
-    // Direct validate_color / swatch / option-value CSS injection vectors
     for bad_color in [
         "rgb(0, 0, 0); body { display: none }",
         "rgb(0, 0, 0) foo(bar)",
@@ -156,8 +149,6 @@ fn rejects_unknown_tokens_and_css_injection_vectors() {
             "expected validate_color to reject `{bad_color}`"
         );
     }
-
-    // --shell-bg-image data-URI validation (bare data URI, safe SVG, no whitespace/control chars)
     let safe_wallpaper = format!(
         "data:image/svg+xml;base64,{}",
         BASE64.encode(
@@ -170,8 +161,6 @@ fn rejects_unknown_tokens_and_css_injection_vectors() {
         validate_token_value("--shell-bg-image", &format!("url(\"{safe_wallpaper}\")")).is_err()
     );
     assert!(validate_token_value("--shell-bg-image", &format!("{safe_wallpaper}\n")).is_err());
-
-    // SVG sanitizer bypasses: namespace-prefixed script, spaced event handler, entities, xml-stylesheet, external href
     for hostile_svg in [
         r#"<svg xmlns:svg="http://www.w3.org/2000/svg"><svg:script>alert(1)</svg:script></svg>"#,
         r#"<svg onload = "alert(1)"></svg>"#,
@@ -191,8 +180,6 @@ fn rejects_unknown_tokens_and_css_injection_vectors() {
             "expected wallpaper validator to reject `{hostile_svg}`"
         );
     }
-
-    // Strict SemVer 2.0.0 parsing
     assert!(SemVer::parse("1.0.0").is_some());
     assert!(SemVer::parse("1.2.3-beta.1+build.4").is_some());
     for bad_ver in ["v1.0.0", "01.0.0", "1.02.0", "1.0.0-", "1.0.0+bad$meta"] {
@@ -201,8 +188,6 @@ fn rejects_unknown_tokens_and_css_injection_vectors() {
             "expected SemVer::parse to reject `{bad_ver}`"
         );
     }
-
-    // Unauditable explicit color token emits a contrast warning (not silent pass), and NaN fails cleanly
     let (_sec, pubk) = generate_keypair();
     let mut oklch_manifest = sample_manifest(&pubk);
     oklch_manifest
@@ -221,8 +206,6 @@ fn rejects_unknown_tokens_and_css_injection_vectors() {
         "expected Warning for unauditable oklch color, got {:?}",
         oklch_report.issues
     );
-
-    // Index rejects javascript: homepage, invalid id, duplicate theme ids, and duplicate versions
     let good_theme = IndexTheme {
         id: "planrs-test.glass".to_owned(),
         name: "Glass".to_owned(),
@@ -265,8 +248,6 @@ fn rejects_unknown_tokens_and_css_injection_vectors() {
     };
     assert!(ThemeIndex::from_json(&dup_ver_idx.to_json()).is_err());
 }
-
-// FR-THEME-003, FR-THEME-004
 #[test]
 fn validates_glass_manifest_options_and_wcag_contrast() {
     let (_secret, public) = generate_keypair();
@@ -302,8 +283,6 @@ fn validates_glass_manifest_options_and_wcag_contrast() {
     let bad_opts = BTreeMap::from([("layout".to_owned(), json!("unknown"))]);
     assert!(!validate_option_values(&manifest, &bad_opts).is_empty());
 }
-
-// FR-THEME-011, FR-THEME-013, FR-THEME-015
 #[test]
 fn signs_verifies_indexes_and_detects_breaking_upgrades() {
     let (secret, public) = generate_keypair();
@@ -353,8 +332,6 @@ fn signs_verifies_indexes_and_detects_breaking_upgrades() {
             .scheme(),
         "file"
     );
-
-    // Breaking upgrade: drops dark scheme and removes `layout` option.
     let mut candidate = manifest.clone();
     candidate.version = "2.0.0".to_owned();
     candidate.schemes = ThemeSchemes::Light;
@@ -373,8 +350,6 @@ fn signs_verifies_indexes_and_detects_breaking_upgrades() {
             .any(|c| c.severity == ChangeSeverity::Breaking && c.code == "option_removed")
     );
 }
-
-// FR-THEME-003, FR-THEME-004, FR-THEME-011, FR-THEME-013, FR-THEME-033
 #[test]
 fn apple_glass_reference_theme_and_store_indexes_are_valid_and_signed() {
     let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -422,8 +397,6 @@ fn apple_glass_reference_theme_and_store_indexes_are_valid_and_signed() {
         assert_eq!(ver.size, artifact_bytes.len() as u64);
         verify_artifact(&artifact_bytes, &ver.signature, &theme.public_key).unwrap();
     }
-
-    // FR-THEME-034: Apple Glass provides all 7 basemap tokens for Light, Dark, and all wallpapers.
     let all_map_tokens = [
         "--map-style",
         "--map-bg",
@@ -474,7 +447,6 @@ fn apple_glass_reference_theme_and_store_indexes_are_valid_and_signed() {
                 "Apple Glass wallpaper {choice_val} dark missing {token}"
             );
         }
-        // FR-THEME-036: each wallpaper harmonizes hover-menu and island tints.
         for token in ["--popover-bg", "--popover-bg-opaque", "--canvas-island"] {
             assert!(
                 choice.light_tokens.contains_key(token),
@@ -486,10 +458,6 @@ fn apple_glass_reference_theme_and_store_indexes_are_valid_and_signed() {
             );
         }
     }
-
-    // FR-THEME-036: all 5 accents harmonize hover menus consistently; frost choices
-    // adjust --popover-backdrop blur and --popover-bg translucency monotonically;
-    // every (scheme × wallpaper × accent × frost) combination meets >= 4.5:1 WCAG AA.
     let accent_opt = manifest
         .options
         .iter()
@@ -557,8 +525,6 @@ fn apple_glass_reference_theme_and_store_indexes_are_valid_and_signed() {
                         "{scheme:?} wp={} acc={} frost={}",
                         wp.value, acc.value, frost.value
                     );
-
-                    // Opaque fallbacks for prefers-reduced-transparency must be genuinely opaque.
                     for opaque_tok in [
                         "--sidebar-bg-opaque",
                         "--topbar-bg-opaque",
@@ -650,8 +616,6 @@ fn apple_glass_reference_theme_and_store_indexes_are_valid_and_signed() {
                     );
                     frost_metrics.push((frost.value.as_str(), blur_px, popover_raw.a));
                 }
-
-                // subtle < balanced < rich blur; subtle > balanced > rich opacity.
                 assert_eq!(frost_metrics.len(), 3);
                 assert!(
                     frost_metrics[0].1 < frost_metrics[1].1
@@ -671,8 +635,6 @@ fn apple_glass_reference_theme_and_store_indexes_are_valid_and_signed() {
         }
     }
 }
-
-// FR-THEME-004, FR-THEME-036
 #[test]
 fn contrast_resolver_evaluates_nested_srgb_color_mix_and_transparent() {
     let mut tokens = BTreeMap::new();
@@ -691,8 +653,6 @@ fn contrast_resolver_evaluates_nested_srgb_color_mix_and_transparent() {
             < 1e-4
     );
 }
-
-// FR-THEME-034, NFR-THEME-001
 #[test]
 fn validates_allowlisted_map_basemap_and_palette_tokens() {
     for token in [
@@ -750,8 +710,6 @@ fn validates_allowlisted_map_basemap_and_palette_tokens() {
         "color option targeting --map-style must be rejected"
     );
 }
-
-// DR-0108, FR-THEME-035, FR-THEME-021
 #[test]
 fn validates_default_theme_manifest_and_hue_option_values() {
     let manifest = planrs_themes::default_theme_manifest();
@@ -764,8 +722,6 @@ fn validates_default_theme_manifest_and_hue_option_values() {
         "Default theme contrast issues: {:?}",
         contrast.issues
     );
-
-    // Valid preset and continuous hue angles 0..=360 pass validation.
     let valid_preset = BTreeMap::from([
         ("accent".to_owned(), json!("emerald")),
         ("surface_tint".to_owned(), json!("subtle")),
@@ -782,8 +738,6 @@ fn validates_default_theme_manifest_and_hue_option_values() {
             "hue:{deg} should be accepted"
         );
     }
-
-    // Invalid hue syntax, out-of-range angles, non-string values, and unknown keys fail.
     for bad in [
         json!("hue:"),
         json!("hue:-1"),
@@ -802,8 +756,6 @@ fn validates_default_theme_manifest_and_hue_option_values() {
     }
     let unknown = BTreeMap::from([("nonexistent".to_owned(), json!("x"))]);
     assert!(!validate_option_values(&manifest, &unknown).is_empty());
-
-    // Base token parity: both light and dark variants declare all 49 Default tokens.
     let light_tokens = &manifest.variants.light.as_ref().unwrap().tokens;
     let dark_tokens = &manifest.variants.dark.as_ref().unwrap().tokens;
     assert_eq!(light_tokens.len(), 49);
@@ -826,10 +778,6 @@ fn validates_default_theme_manifest_and_hue_option_values() {
         assert!(light_tokens.contains_key(key), "missing light token {key}");
         assert!(dark_tokens.contains_key(key), "missing dark token {key}");
     }
-
-    // Hue manifest edge cases: 0 choices with hue default passes; >16 choices,
-    // duplicate values, reserved `hue:` preset prefix, and non-empty
-    // `target_tokens` are all rejected.
     let (_sk, pk) = generate_keypair();
     let mut hue_zero = sample_manifest(&pk);
     hue_zero.options = vec![ThemeOption {
@@ -909,9 +857,6 @@ fn validates_default_theme_manifest_and_hue_option_values() {
             .iter()
             .any(|p| p.field == "options[0].target_tokens")
     );
-
-    // Compatibility diffing (`compat.rs`): removing a Hue preset or changing
-    // Hue <-> Choice kind is flagged as a breaking change.
     let mut hue_v1 = hue_zero;
     hue_v1.options[0].choices = vec![
         ThemeOptionChoice {

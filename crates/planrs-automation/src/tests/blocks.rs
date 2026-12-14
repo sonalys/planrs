@@ -1,6 +1,3 @@
-//! Unit tests for Comments & Poll block automations (`DR-0102`,
-//! `FR-AUTO-300`–`FR-AUTO-308`).
-
 use std::collections::BTreeMap;
 
 use planrs_richtext::expression::{Expression, Piece, ValueAt, ValueNode};
@@ -149,27 +146,20 @@ fn insert_poll_stored(
     put("voters", json!(voters.into_iter().collect::<Vec<_>>()));
     put("options", options);
 }
-
-// FR-AUTO-306
 #[test]
 fn poll_deadline_parser_matches_utc_expiry_rules() {
-    // Date-only expires at end of UTC day: (YYYY-MM-DD + 1 day)T00:00:00.000Z.
     let dec20 = parse_poll_deadline_ms("2026-12-20").unwrap();
     assert_eq!(
         format_poll_deadline_utc(dec20).as_deref(),
         Some("2026-12-21T00:00:00.000Z")
     );
-    // Leap day rolls over to March 1.
     let leap = parse_poll_deadline_ms("2024-02-29").unwrap();
     assert_eq!(
         format_poll_deadline_utc(leap).as_deref(),
         Some("2024-03-01T00:00:00.000Z")
     );
-    // Non-leap Feb 29 rejected.
     assert_eq!(parse_poll_deadline_ms("2026-02-29"), None);
     assert_eq!(parse_poll_deadline_ms("2026-02-30"), None);
-
-    // Timezone-aware RFC3339 with offset converts to exact UTC ms.
     let offset = parse_poll_deadline_ms("2026-12-20T17:30:45.987654+02:00").unwrap();
     assert_eq!(
         format_poll_deadline_utc(offset).as_deref(),
@@ -180,8 +170,6 @@ fn poll_deadline_parser_matches_utc_expiry_rules() {
         format_poll_deadline_utc(neg_offset).as_deref(),
         Some("2026-12-20T15:30:00.000Z")
     );
-
-    // Timezone-naive ISO datetime interpreted deterministically as UTC.
     let naive_t = parse_poll_deadline_ms("2026-12-20T15:30").unwrap();
     let naive_space = parse_poll_deadline_ms("2026-12-20 15:30:00").unwrap();
     assert_eq!(naive_t, naive_space);
@@ -189,17 +177,12 @@ fn poll_deadline_parser_matches_utc_expiry_rules() {
         format_poll_deadline_utc(naive_t).as_deref(),
         Some("2026-12-20T15:30:00.000Z")
     );
-
-    // Malformed strings return None.
     assert_eq!(parse_poll_deadline_ms(""), None);
     assert_eq!(parse_poll_deadline_ms("2026-12-20T25:00:00Z"), None);
     assert_eq!(parse_poll_deadline_ms("not a date"), None);
 }
-
-// FR-AUTO-306
 #[test]
 fn poll_deadline_source_precedence_and_nested_property_resolution() {
-    // Valid deadlineRef takes strict precedence over static deadline.
     let cfg = json!({
         "question": "Ship?",
         "deadline": "2026-12-10T10:00:00.000Z",
@@ -215,8 +198,6 @@ fn poll_deadline_source_precedence_and_nested_property_resolution() {
             property: "Schedule.Cutoff".to_owned(),
         }
     );
-
-    // Malformed deadlineRef is dropped tolerantly and falls back to static deadline.
     let malformed = json!({
         "question": "Ship?",
         "deadline": "2026-12-20",
@@ -229,8 +210,6 @@ fn poll_deadline_source_precedence_and_nested_property_resolution() {
         source,
         PollDeadlineSource::Static(parse_poll_deadline_ms("2026-12-20").unwrap())
     );
-
-    // Nested typed dict dot-path property resolution.
     let props = json!({
         "Schedule": {
             "type": "dict",
@@ -247,8 +226,6 @@ fn poll_deadline_source_precedence_and_nested_property_resolution() {
         Some("2026-12-26T00:00:00.000Z")
     );
 }
-
-// FR-AUTO-300
 #[test]
 fn comment_body_plain_text_strips_html_and_decodes_entities() {
     assert_eq!(comment_body_plain_text("  Hello world  "), "Hello world");
@@ -257,8 +234,6 @@ fn comment_body_plain_text_strips_html_and_decodes_entities() {
         "Hello Alice & Bob <3>"
     );
 }
-
-// FR-AUTO-300, FR-AUTO-301
 #[test]
 fn comment_added_and_reply_added_triggers_and_append_write() {
     let comments_node = block_xml(COMMENTS_ID);
@@ -291,11 +266,7 @@ fn comment_added_and_reply_added_triggers_and_append_write() {
     let analysis = analyze(&automation).unwrap();
     assert!(analysis.runs_offline);
     assert!(!analysis.needs_server);
-    // FR-AUTO-175: Rule 1 watches `#Comments.reply_added`, which overlaps Rule 0's
-    // append write to `#Comments`, so `conflicts` catches the cross-rule cycle.
     assert!(!conflicts("a1", &automation, &[]).is_empty());
-
-    // Same-rule in-place reply (`comment_added` -> `Append #Comments`) has no conflict.
     let single_rule = json!({
         "name": "Same-rule auto reply",
         "rules": [
@@ -335,8 +306,6 @@ fn comment_added_and_reply_added_triggers_and_append_write() {
     );
     let members = Members::from([(c_handle.clone(), vec![comment_member("c1")])]);
     let before = Members::from([(c_handle.clone(), vec![])]);
-
-    // Adding top-level comment fires rule 0 (comment_added) only, NOT rule 1 (reply_added).
     let fired = fired_in(&automation, &stored, &previous, &members, &before).unwrap();
     assert_eq!(fired, Fired::Rules { rules: vec![0] });
     let traced = run_in_traced(
@@ -361,8 +330,6 @@ fn comment_added_and_reply_added_triggers_and_append_write() {
         writes[0].value,
         Some(json!({ "body": "Thanks: Hello team", "reply_to": "c1" }))
     );
-
-    // Adding reply fires rule 1 (reply_added) only, NOT rule 0 (comment_added).
     insert_comment_stored(
         &mut stored,
         "c2",
@@ -406,8 +373,6 @@ fn comment_added_and_reply_added_triggers_and_append_write() {
         Some(json!({ "type": "string", "value": "replied:c1" }))
     );
 }
-
-// FR-AUTO-300
 #[test]
 fn comments_refuse_whole_set_and_readonly_fields_and_allow_foreach_resolved() {
     let comments_node = block_xml(COMMENTS_ID);
@@ -463,8 +428,6 @@ fn comments_refuse_whole_set_and_readonly_fields_and_allow_foreach_resolved() {
     let auto_ok = parse_with(&resolve_ok, PAGE_ID, &lookup_page).unwrap();
     assert!(analyze(&auto_ok).is_ok());
 }
-
-// FR-AUTO-302
 #[test]
 fn reactions_likes_dislikes_atomic_switch_and_delete_suppression() {
     let comments_node = block_xml(COMMENTS_ID);
@@ -499,7 +462,6 @@ fn reactions_likes_dislikes_atomic_switch_and_delete_suppression() {
         },
         of: None,
     });
-    // Atomic like -> dislike switch for USER_ALICE on comment c1.
     let mut stored = BTreeMap::new();
     insert_comment_stored(
         &mut stored,
@@ -545,16 +507,12 @@ fn reactions_likes_dislikes_atomic_switch_and_delete_suppression() {
         Some(json!({ "type": "string", "value": "like:removed" }))
     );
     assert!(writes[1].append_comment);
-
-    // Deleting comment c1 must NOT fire like_removed / reaction_removed.
     let empty_members = Members::from([(c_handle, vec![])]);
     assert_eq!(
         fired_in(&automation, &stored, &previous, &empty_members, &members),
         None
     );
 }
-
-// FR-AUTO-303, FR-AUTO-304, FR-AUTO-305
 #[test]
 fn poll_vote_switch_manual_closure_and_close_action() {
     let poll_node = block_xml(POLL_ID);
@@ -582,8 +540,6 @@ fn poll_vote_switch_manual_closure_and_close_action() {
     });
     let automation = parse_with(&def, PAGE_ID, &lookup_page).unwrap();
     assert!(analyze(&automation).is_ok());
-
-    // Single-choice vote switch: Alice moves vote from Pizza -> Sushi while Bob already voted Sushi.
     let mut stored = BTreeMap::new();
     insert_poll_stored(
         &mut stored,
@@ -634,8 +590,6 @@ fn poll_vote_switch_manual_closure_and_close_action() {
         writes[1].value,
         Some(json!({ "type": "string", "value": "left:Pizza" }))
     );
-
-    // Read-only poll field write must be refused.
     let bad_write = json!({
         "name": "Bad write to total_votes",
         "rules": [{
@@ -649,8 +603,6 @@ fn poll_vote_switch_manual_closure_and_close_action() {
     });
     let auto_bad = parse_with(&bad_write, PAGE_ID, &lookup_page).unwrap();
     assert!(analyze(&auto_bad).is_err());
-
-    // Manual closure fires false -> true, not true -> false.
     let closed_def = json!({
         "name": "On closed",
         "rules": [{
@@ -680,8 +632,6 @@ fn poll_vote_switch_manual_closure_and_close_action() {
         )
         .is_some()
     );
-
-    // Reopening (true -> false) must NOT fire #Poll.closed.
     let mut s_open = BTreeMap::new();
     insert_poll_stored(&mut s_open, false, None, json!([]));
     let mut p_closed = BTreeMap::new();
@@ -700,8 +650,6 @@ fn poll_vote_switch_manual_closure_and_close_action() {
         .is_none()
     );
 }
-
-// FR-AUTO-306, FR-AUTO-308
 #[test]
 fn poll_deadline_trigger_shares_payload_with_closed_and_allows_server_plugins() {
     let poll_node = block_xml(POLL_ID);
@@ -757,8 +705,6 @@ fn poll_deadline_trigger_shares_payload_with_closed_and_allows_server_plugins() 
         writes[0].value,
         Some(json!({ "type": "string", "value": "deadline:Lunch?:2026-12-21T00:00:00.000Z" }))
     );
-
-    // Pure #Poll.deadline automation is allowed to call a server plugin command (`FR-AUTO-306`).
     let plugin_id = "99999999-9999-4999-8999-999999999999";
     let catalog = PluginCatalog {
         plugins: vec![CatalogPlugin {
@@ -793,8 +739,6 @@ fn poll_deadline_trigger_shares_payload_with_closed_and_allows_server_plugins() 
     });
     let auto_plugin = parse_with(&deadline_plugin, PAGE_ID, &lookup_page).unwrap();
     assert!(analyze_with(&auto_plugin, &catalog).is_ok());
-
-    // Header validation rejects mismatched block events (#Poll.comment_added, #Comments.deadline).
     let mut env = Env::new();
     let p_var = value_name(&ValueNode {
         doc: PAGE_ID.to_owned(),
@@ -874,14 +818,9 @@ fn poll_deadline_trigger_shares_payload_with_closed_and_allows_server_plugins() 
     ));
     let _ = field_xml(POLL_ID, "closed");
 }
-
-// FR-AUTO-064, FR-AUTO-300, FR-AUTO-302, FR-AUTO-306
 #[test]
 fn comments_reaction_events_do_not_conflict_with_append_and_property_path_guards() {
     let comments_node = block_xml(COMMENTS_ID);
-
-    // A rule listening to `#Comments.like_added` or `.reaction_added` does NOT conflict
-    // with appending a comment to `#Comments` (posting a comment cannot trigger reactions).
     let like_rule = json!({
         "name": "On like",
         "rules": [{
@@ -922,8 +861,6 @@ fn comments_reaction_events_do_not_conflict_with_append_and_property_path_guards
     let like_analysis = analyze(&like_auto).unwrap();
     let append_analysis = analyze(&append_auto).unwrap();
     let comment_analysis = analyze(&comment_auto).unwrap();
-
-    // `like_added` + `append` writes status -> append watches status, like watches likes: NO cycle on comments!
     assert!(
         like_analysis
             .watches
@@ -936,15 +873,12 @@ fn comments_reaction_events_do_not_conflict_with_append_and_property_path_guards
             .iter()
             .any(|w| like_analysis.watches.contains(w))
     );
-    // Whereas `comment_added` watches `members_location`, which DOES intersect `append` writes!
     assert!(
         append_analysis
             .writes
             .iter()
             .any(|w| comment_analysis.watches.contains(w))
     );
-
-    // `property_value_at_path` rejects `.value` traversal through non-`dict` typed property wrappers.
     let props = json!({
         "due": { "type": "date", "value": "2026-12-20" },
         "meta": {
@@ -963,8 +897,6 @@ fn comments_reaction_events_do_not_conflict_with_append_and_property_path_guards
         resolve_poll_deadline_from_properties(props_map, "meta.cutoff"),
         parse_poll_deadline_ms("2026-12-22")
     );
-
-    // Non-block property chip with `.deadline` is rejected even when its env type is `Type::Any`.
     let mut env = Env::new();
     let prop_var = value_name(&ValueNode {
         doc: PAGE_ID.to_owned(),

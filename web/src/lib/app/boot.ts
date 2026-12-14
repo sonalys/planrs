@@ -56,7 +56,10 @@ import {
   refreshPendingSyncCount,
   workspace,
 } from '@/lib/app/core/connection.svelte'
-import { documentsState, metadataSockets } from '@/lib/app/core/documents.svelte'
+import {
+  documentsState,
+  metadataSockets,
+} from '@/lib/app/core/documents.svelte'
 import { handleWindowResize } from '@/lib/app/core/layout.svelte'
 import { registerCoreLifecycle } from '@/lib/app/core/lifecycle'
 import { clearNotices, showWarning } from '@/lib/app/core/notices.svelte'
@@ -137,7 +140,11 @@ import {
   openSettings,
   settingsState,
 } from '@/lib/app/workspace/settings.svelte'
-import { dropSsoErrorFromAddress, readSsoError, ssoErrorMessage } from '@/lib/app/core/sso'
+import {
+  dropSsoErrorFromAddress,
+  readSsoError,
+  ssoErrorMessage,
+} from '@/lib/app/core/sso'
 import { clearTrashState } from '@/lib/app/workspace/trash.svelte'
 import {
   resolvePageTree,
@@ -155,14 +162,13 @@ import {
   folderDocuments,
   workspaceTreeState,
 } from '@/lib/app/workspace/workspaceTree.svelte'
-import { loadThemes, resetThemeStateForSignOut } from '@/lib/app/core/theme.svelte'
+import {
+  loadThemes,
+  resetThemeStateForSignOut,
+} from '@/lib/app/core/theme.svelte'
 import { resetThemesAdminState } from '@/lib/app/themes/themes.svelte'
 import { refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
 
-/**
- * Wire all downward `core/* -> domain/*` lifecycle hooks in one place so
- * `lib/app/core/**` stays free of imports from feature domains (DR-0083).
- */
 export function registerAppLifecycle(): () => void {
   return registerCoreLifecycle({
     isIndexReady: () => workspaceIndexState.indexReady,
@@ -292,11 +298,6 @@ export function installPageLifecycle(onIdle?: () => void): void {
   }
 }
 
-/**
- * Nobody is signed in: the device owner's unsent changes keep the sign-in
- * screen up (FR-SESSION-014); otherwise a public page opens, once an ended
- * session's cookie is cleared (FR-SESSION-016).
- */
 async function continueSignedOut(staleCookie: boolean): Promise<void> {
   await handleSessionEnded(staleCookie)
   if (sessionState.ended) return
@@ -311,8 +312,6 @@ async function continueSignedOut(staleCookie: boolean): Promise<void> {
 
 export function startApp() {
   registerAppLifecycle()
-  // The transport and the replay queues report an ended session here
-  // (FR-SESSION-010, FR-SESSION-011).
   setSessionEndedHandler(() => void handleSessionEnded())
   setClipboardWarningHandler(showWarning)
   const unwatchSignOut = watchSignOutInOtherTabs()
@@ -327,7 +326,6 @@ export function startApp() {
   const uninstallCaretActivation = installCaretActivationGuard()
   const onlineListener = () => {
     handleBrowserOnline()
-    // A sign-in screen shown offline learns the methods once it can ask.
     if (!authState.session) {
       void refreshAuthMethods().then(() => autoRedirectToSso())
     }
@@ -356,9 +354,6 @@ export function startApp() {
       const next = event.newValue
         ? (JSON.parse(event.newValue) as WhoAmI)
         : null
-      // FR-SESSION-020: another account signed in elsewhere. This tab
-      // reloads instead (`watchSignOutInOtherTabs`); only the same member's
-      // updates, such as a profile change, apply in place.
       const current = authState.session
       if (next && current && next.user_id !== current.user_id) return
       authState.session = next
@@ -370,9 +365,7 @@ export function startApp() {
         closeSettings()
         clearTrashState()
       }
-    } catch {
-      // Ignore malformed cross-tab session data.
-    }
+    } catch {}
   }
   window.addEventListener('online', onlineListener)
   window.addEventListener('offline', offlineListener)
@@ -385,62 +378,40 @@ export function startApp() {
   document.addEventListener('selectionchange', selectionChangeListener)
   document.addEventListener(CARET_ACTIVATED_EVENT, caretActivationListener)
   document.addEventListener('selectstart', selectStartListener, true)
-  // Reorder drags must never fall back to the browser's text drop.
   document.addEventListener('drop', internalDragListener, true)
-  // Keep the WASM authorization model subscribed to authoritative relation
-  // snapshots even when no document is open.
   const unsubscribeAccess = workspace.subscribeAccess(applyAccessRelations)
-  // The sidebar dot represents the physical socket, not the currently open
-  // page, so it stays accurate on folder screens and while pages reconnect.
   const stopUpdateWatcher = startAppUpdateWatcher()
   let hadOpenTransport = false
   const unsubscribeConnection = subscribeConnectionStatus((status, detail) => {
-    const opened = status === 'open' && connectionState.transportStatus !== 'open'
+    const opened =
+      status === 'open' && connectionState.transportStatus !== 'open'
     const reconnected = opened && hadOpenTransport
     if (status === 'open') hadOpenTransport = true
     connectionState.transportStatus = status
     connectionState.transportDetail = detail
     if (connectionState.connectionMenuOpen) void refreshPendingSyncCount()
-    // FR-SYNC-035: what waits on this device for documents no view holds
-    // goes once the transport is (back) up.
     if (opened) {
       if ((reconnected || !replayAllowed()) && authState.session) {
-        // FR-SESSION-018, FR-SESSION-020, FR-OIDC-036: the server ends live
-        // WebSockets when group memberships change, and an offline boot/login
-        // still needs its first server confirmation; refresh `me` first so
-        // updated groups reach WASM `AccessControl` and `warmUserBlobCatalog`
-        // only runs after the active account is confirmed.
         void confirmAccountAfterReconnect().then((confirmed) => {
           if (confirmed && reconnected) void warmUserBlobCatalog()
         })
       }
       void replayDevicePendingUpdates()
-      // FR-AUTO-134: the catalog may have changed while the device was away.
       void refreshPluginCatalog()
     }
   })
 
   void (async () => {
-    // Start WASM initialization immediately without blocking the initial setup,
-    // auth-method, or session HTTP checks. Every branch awaits `wasmReady`
-    // before touching WASM-backed access control, local auth, or CRDTs.
     const wasmReady = initWasm()
       .then(() => {
-        // An access snapshot may have arrived while WASM was loading.
         rebuildAccessControl()
       })
       .catch((error) => {
         authState.bootError = `WASM failed to load: ${errorText(error)}`
       })
-
-    // FR-OIDC-042: a refused single sign-on comes back with `sso_error`; keep
-    // its message for the sign-in screen and drop it from the address.
     const ssoErrorCode = readSsoError(location.search)
     if (ssoErrorCode !== null) dropSsoErrorFromAddress()
-    // FR-SESSION-008: a sign-out reloads here with `signed_out`; keep single
-    // sign-on from starting by itself and drop it from the address.
     adoptSignOutFromAddress()
-    // Offline, the methods the server named last stand.
     const methodsRequest = refreshAuthMethods().then(() => {
       if (ssoErrorCode !== null) {
         authState.ssoError = ssoErrorMessage(
@@ -449,27 +420,17 @@ export function startApp() {
         )
       }
     })
-
-    // A fresh workspace belongs to the first visitor. The setup screen is
-    // shown before any login or cached-session path so no generated
-    // credentials are ever needed.
     try {
       authState.setupRequired = (await api.setupStatus()).required
     } catch (error) {
       if (isNetworkError(error)) connectionState.networkOnline = false
     }
     if (authState.setupRequired) {
-      // A workspace without accounts cannot own any cached page, route, or
-      // session on this device. Drop them before the admin screen so the
-      // first authenticated load starts from the freshly seeded workspace.
       await Promise.all([methodsRequest, resetWorkspaceCaches(), wasmReady])
       resetDeviceStateForSetup()
       authState.booting = false
       return
     }
-
-    // An invitation link is redeemable before signing in and always wins
-    // over a cached session so the visitor can create their own account.
     const pendingInvite = routingState.pendingRoute?.inviteCode ?? null
     if (pendingInvite) {
       authState.invitationCode = pendingInvite
@@ -481,12 +442,6 @@ export function startApp() {
       authState.booting = false
       return
     }
-
-    // Offline-first boot: when a previous session is cached, the local
-    // workspace opens without a connection. Online, the server confirms the
-    // session and its account before anything loads or replays
-    // (FR-SESSION-011, FR-SESSION-020); the server becomes the source of
-    // truth again as sockets reconnect and merge their state.
     const cachedSession = readJson<WhoAmI | null>('session', null)
     if (cachedSession) {
       let fresh: WhoAmI | null = null
@@ -508,8 +463,6 @@ export function startApp() {
         authState.session = cachedSession
         try {
           await handleSessionEnded()
-          // FR-SESSION-014: unsent changes keep the sign-in screen up, even
-          // on a publicly readable page.
           if (sessionState.unsentCount === 0) {
             if (staleCookie) await clearEndedSession()
             if (!(await enterPublicMode())) {
@@ -527,7 +480,6 @@ export function startApp() {
       }
       if (fresh) {
         const check = await confirmSignedInAccount(fresh)
-        // A reload is under way: the splash stays until it lands.
         if (check === 'blocked') {
           await Promise.all([wasmReady, methodsRequest])
           authState.booting = false
@@ -561,9 +513,6 @@ export function startApp() {
         await continueSignedOut(false)
         return
       }
-      // FR-SESSION-020: another account's sign-in, single sign-on included,
-      // replays nothing of the device owner's; a reload may be under way
-      // (FR-SESSION-022).
       if ((await confirmSignedInAccount(fresh)) !== 'proceed') {
         await Promise.all([wasmReady, methodsRequest])
         return
@@ -597,8 +546,6 @@ export function startApp() {
       authState.booting = false
     }
   })().finally(() => {
-    // FR-OIDC-041: the first screen is settled; a sign-in screen may now
-    // start single sign-on by itself.
     authState.bootSettled = true
     autoRedirectToSso()
   })

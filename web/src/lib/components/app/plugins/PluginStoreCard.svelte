@@ -1,30 +1,25 @@
 <script lang="ts">
-  /*
-   * Discoverable plugin card in the Store tab (DR-0084): displays bundled or
-   * generic icon (FR-PLUGIN-081), publisher, capabilities (FR-PLUGIN-085),
-   * developer key fingerprint (FR-PLUGIN-080), installed instances (FR-PLUGIN-004),
-   * clear update status & direct Review update action (FR-PLUGIN-087), version
-   * picker via the shared Select component, and Install / Manage actions.
-   */
-  import Chip, { type ChipTone } from '@/lib/components/common/Chip.svelte'
-  import Select, { type SelectOption } from '@/lib/components/forms/Select.svelte'
-  import PluginIcon from './PluginIcon.svelte'
-  import type { AvailableUpdate, StorePlugin } from '@/lib/api/plugins'
-  import { capabilityLabel } from '@/lib/app/plugins/plugins.svelte'
-  import { formatBytes } from '@/lib/utils/format'
+  import Chip, { type ChipTone } from "@/lib/components/common/Chip.svelte";
+  import Select, {
+    type SelectOption,
+  } from "@/lib/components/forms/Select.svelte";
+  import PluginIcon from "./PluginIcon.svelte";
+  import type { AvailableUpdate, StorePlugin } from "@/lib/api/plugins";
+  import { capabilityLabel } from "@/lib/app/plugins/plugins.svelte";
+  import { formatBytes } from "@/lib/utils/format";
 
   interface Props {
-    plugin: StorePlugin
-    selectedVersion: string
-    /** Available updates for installed instances of this plugin from this index. */
-    updates: AvailableUpdate[]
-    /** Whether store indexes were checked cleanly without fetch errors. */
-    updateChecked: boolean
-    online: boolean
-    onSelectVersion: (version: string) => void
-    onInstall: () => void
-    onManage: () => void
-    onReviewUpdate: (update: AvailableUpdate) => void
+    plugin: StorePlugin;
+    selectedVersion: string;
+
+    updates: AvailableUpdate[];
+
+    updateChecked: boolean;
+    online: boolean;
+    onSelectVersion: (version: string) => void;
+    onInstall: () => void;
+    onManage: () => void;
+    onReviewUpdate: (update: AvailableUpdate) => void;
   }
 
   let {
@@ -37,36 +32,45 @@
     onInstall,
     onManage,
     onReviewUpdate,
-  }: Props = $props()
+  }: Props = $props();
 
-  const uid = $props.id()
+  const uid = $props.id();
   const capabilities = $derived(
-    plugin.capabilities && plugin.capabilities.length > 0 ? plugin.capabilities : ['automations'],
-  )
-  const latest = $derived(plugin.versions.at(-1) ?? null)
-  const isInstalled = $derived(plugin.installed.length > 0)
-  const hasMultipleVersions = $derived(plugin.versions.length > 1)
-  const primaryUpdate = $derived(updates[0] ?? null)
-  const updateRisk = $derived<'normal' | 'caution' | 'blocked'>(
+    plugin.capabilities && plugin.capabilities.length > 0
+      ? plugin.capabilities
+      : ["automations"],
+  );
+  const latest = $derived(plugin.versions.at(-1) ?? null);
+  const isInstalled = $derived(plugin.installed.length > 0);
+  const hasMultipleVersions = $derived(plugin.versions.length > 1);
+  const primaryUpdate = $derived(updates[0] ?? null);
+  const updateRisk = $derived<"normal" | "caution" | "blocked">(
     updates.some((u) => u.key_mismatch || u.host_unsupported)
-      ? 'blocked'
+      ? "blocked"
       : updates.some((u) => u.major_bump || u.host_changed)
-        ? 'caution'
-        : 'normal',
-  )
+        ? "caution"
+        : "normal",
+  );
   const updateTone = $derived<ChipTone>(
-    updateRisk === 'blocked' ? 'bad' : updateRisk === 'caution' ? 'warn' : 'accent',
-  )
+    updateRisk === "blocked"
+      ? "bad"
+      : updateRisk === "caution"
+        ? "warn"
+        : "accent",
+  );
   const versionOptions = $derived<SelectOption[]>(
     plugin.versions.map((version) => ({
       value: version.version,
       label: `${version.version} (${formatBytes(version.size)})`,
     })),
-  )
+  );
 </script>
 
 <li class="store-card-wrap">
-  <article class="store-card" data-has-update={primaryUpdate ? 'true' : undefined}>
+  <article
+    class="store-card"
+    data-has-update={primaryUpdate ? "true" : undefined}
+  >
     <div class="store-card-head">
       <PluginIcon icon={plugin.icon} size="md" />
       <div class="store-card-title">
@@ -74,13 +78,17 @@
           <strong>{plugin.name}</strong>
           {#if isInstalled}
             <Chip tone="good" icon="check">
-              Installed as {plugin.installed.map((entry) => entry.name).join(', ')}
+              Installed as {plugin.installed
+                .map((entry) => entry.name)
+                .join(", ")}
             </Chip>
           {/if}
           {#if primaryUpdate}
             <Chip
               tone={updateTone}
-              icon={updateRisk === 'normal' ? 'arrow-up-circle' : 'alert-triangle'}
+              icon={updateRisk === "normal"
+                ? "arrow-up-circle"
+                : "alert-triangle"}
             >
               {#if primaryUpdate.key_mismatch}
                 Key mismatch
@@ -150,7 +158,7 @@
             disabled={plugin.versions.length === 0 || !online}
             onclick={onInstall}
           >
-            Install{' '}<span class="visually-hidden">{plugin.name}</span>
+            Install{" "}<span class="visually-hidden">{plugin.name}</span>
           </button>
         {:else if primaryUpdate}
           <button
@@ -159,14 +167,16 @@
             disabled={!online}
             onclick={() => onReviewUpdate(primaryUpdate)}
           >
-            Review update{' '}<span class="visually-hidden">for {plugin.name}</span>
+            Review update{" "}<span class="visually-hidden">
+              for {plugin.name}
+            </span>
           </button>
           <button type="button" class="secondary small" onclick={onManage}>
-            Manage{' '}<span class="visually-hidden">{plugin.name}</span>
+            Manage{" "}<span class="visually-hidden">{plugin.name}</span>
           </button>
         {:else}
           <button type="button" class="secondary small" onclick={onManage}>
-            Manage{' '}<span class="visually-hidden">{plugin.name}</span>
+            Manage{" "}<span class="visually-hidden">{plugin.name}</span>
           </button>
         {/if}
       </div>
@@ -192,7 +202,7 @@
     background: var(--surface);
   }
 
-  .store-card[data-has-update='true'] {
+  .store-card[data-has-update="true"] {
     border-color: color-mix(in oklab, var(--accent) 42%, var(--border));
   }
 

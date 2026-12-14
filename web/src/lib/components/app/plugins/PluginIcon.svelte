@@ -1,27 +1,26 @@
 <script lang="ts">
-  /*
-   * FR-PLUGIN-081 (DR-0084): renders a plugin's bundled data-URI icon inside an
-   * <img> (never external URLs), falling back to planrs's generic default
-   * `plugin` icon when no icon is provided or decoding fails.
-   */
-  import Icon from '@/lib/components/common/Icon.svelte'
-  import { isSafeBundledIcon } from '@/lib/app/plugins/plugins.svelte'
+  import Icon from "@/lib/components/common/Icon.svelte";
+  import { isSafeBundledIcon } from "@/lib/app/plugins/plugins.svelte";
 
   interface Props {
-    icon?: string | null
-    size?: 'sm' | 'md' | 'lg'
+    icon?: string | null;
+    size?: "sm" | "md" | "lg";
   }
 
-  let { icon = null, size = 'md' }: Props = $props()
+  let { icon = null, size = "md" }: Props = $props();
 
-  let brokenFor = $state<string | null>(null)
+  let brokenFor = $state<string | null>(null);
   const safeSrc = $derived(
     isSafeBundledIcon(icon) && brokenFor !== icon ? icon.trim() : null,
-  )
-  const iconPx = $derived(size === 'sm' ? 18 : size === 'lg' ? 28 : 22)
+  );
+  const iconPx = $derived(size === "sm" ? 18 : size === "lg" ? 28 : 22);
 </script>
 
-<span class="plugin-icon-frame" data-size={size} data-fallback={safeSrc ? 'false' : 'true'}>
+<span
+  class="plugin-icon-frame"
+  data-size={size}
+  data-fallback={safeSrc ? "false" : "true"}
+>
   {#if safeSrc}
     <img
       src={safeSrc}
@@ -30,7 +29,7 @@
       height={iconPx}
       decoding="async"
       onerror={() => {
-        brokenFor = icon ?? null
+        brokenFor = icon ?? null;
       }}
     />
   {:else}
@@ -52,19 +51,19 @@
     overflow: hidden;
   }
 
-  .plugin-icon-frame[data-size='sm'] {
+  .plugin-icon-frame[data-size="sm"] {
     inline-size: 2rem;
     block-size: 2rem;
     border-radius: var(--radius-md, 7px);
   }
 
-  .plugin-icon-frame[data-size='lg'] {
+  .plugin-icon-frame[data-size="lg"] {
     inline-size: 3.25rem;
     block-size: 3.25rem;
     border-radius: var(--radius-xl, 12px);
   }
 
-  .plugin-icon-frame[data-fallback='true'] {
+  .plugin-icon-frame[data-fallback="true"] {
     background: color-mix(in oklab, var(--accent) 10%, var(--bg));
     color: var(--accent);
   }

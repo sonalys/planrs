@@ -1,25 +1,16 @@
 import type { DocumentId } from '@/lib/models/ids'
 import { imageDimension } from './image'
 
-/** FR-FILE-003, FR-BLOB-001: the blob upload size limit, 50 MiB. */
 export const FILE_SIZE_LIMIT = 50 * 1024 * 1024
 
-/** Fallback filename when stored or uploaded metadata omits a usable name. */
 const DEFAULT_FILE_NAME = 'Untitled file'
 
-/** Fallback media type when stored or uploaded metadata omits one. */
 const DEFAULT_FILE_MEDIA_TYPE = 'application/octet-stream'
 
-/** Maximum character length kept for file names and media types. */
 const MAX_METADATA_LENGTH = 255
 
-/** Maximum alphanumeric length accepted for an extracted file extension. */
 const EXTENSION_PATTERN = /^[a-z0-9]{1,8}$/i
 
-/**
- * A file card block's persisted record (DR-0099, FR-FILE-002): references the
- * blob document holding the file bytes plus display metadata.
- */
 export interface FileBlockConfig {
   blob: DocumentId
   name: string
@@ -29,7 +20,6 @@ export interface FileBlockConfig {
   height?: number
 }
 
-/** Visual and semantic categories for file cards (FR-FILE-010). */
 export type FileCategory =
   | 'image'
   | 'pdf'
@@ -113,7 +103,6 @@ const MIME_TO_CATEGORY: Record<string, FileCategory> = {
 }
 
 const EXTENSION_TO_CATEGORY: Record<string, FileCategory> = {
-  // Images
   png: 'image',
   jpg: 'image',
   jpeg: 'image',
@@ -127,28 +116,23 @@ const EXTENSION_TO_CATEGORY: Record<string, FileCategory> = {
   tiff: 'image',
   heic: 'image',
   heif: 'image',
-  // PDF
   pdf: 'pdf',
-  // Documents
   doc: 'document',
   docx: 'document',
   odt: 'document',
   rtf: 'document',
   pages: 'document',
   epub: 'document',
-  // Spreadsheets
   xls: 'spreadsheet',
   xlsx: 'spreadsheet',
   ods: 'spreadsheet',
   numbers: 'spreadsheet',
   csv: 'spreadsheet',
   tsv: 'spreadsheet',
-  // Presentations
   ppt: 'presentation',
   pptx: 'presentation',
   odp: 'presentation',
   key: 'presentation',
-  // Archives
   zip: 'archive',
   gz: 'archive',
   tgz: 'archive',
@@ -160,7 +144,6 @@ const EXTENSION_TO_CATEGORY: Record<string, FileCategory> = {
   zst: 'archive',
   dmg: 'archive',
   iso: 'archive',
-  // Video
   mp4: 'video',
   webm: 'video',
   mov: 'video',
@@ -169,7 +152,6 @@ const EXTENSION_TO_CATEGORY: Record<string, FileCategory> = {
   m4v: 'video',
   ogv: 'video',
   wmv: 'video',
-  // Audio
   mp3: 'audio',
   wav: 'audio',
   ogg: 'audio',
@@ -179,7 +161,6 @@ const EXTENSION_TO_CATEGORY: Record<string, FileCategory> = {
   m4a: 'audio',
   opus: 'audio',
   weba: 'audio',
-  // Code
   js: 'code',
   mjs: 'code',
   cjs: 'code',
@@ -224,7 +205,6 @@ const EXTENSION_TO_CATEGORY: Record<string, FileCategory> = {
   gql: 'code',
   ini: 'code',
   wasm: 'code',
-  // Text
   txt: 'text',
   md: 'text',
   markdown: 'text',
@@ -307,7 +287,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** Strip control and invisible format characters (such as bidi overrides). */
 function sanitizeMetadataText(value: unknown): string {
   if (typeof value !== 'string') return ''
   const clean = value.replace(/[\p{Cc}\p{Cf}]/gu, '').trim()
@@ -331,11 +310,6 @@ function rawExtensionFromName(name: string): string {
   return EXTENSION_PATTERN.test(candidate) ? candidate.toLowerCase() : ''
 }
 
-/**
- * DR-0067, FR-FILE-006: tolerantly parse a stored or untrusted file block
- * record. Requires a non-empty `blob` string; malformed metadata fields fall
- * back to safe defaults without mutating stored data.
- */
 export function parseFileConfig(raw: unknown): FileBlockConfig | undefined {
   if (!isRecord(raw)) return undefined
   const blob = typeof raw.blob === 'string' ? raw.blob.trim() : ''
@@ -362,17 +336,12 @@ export function parseFileConfig(raw: unknown): FileBlockConfig | undefined {
   }
 }
 
-/** FR-FILE-008: whether the file's media type is an image (`image/*`). */
 export function isImageFile(
   config: Pick<FileBlockConfig, 'mediaType'>,
 ): boolean {
   return normalizeMediaType(config.mediaType).startsWith('image/')
 }
 
-/**
- * FR-FILE-010: classify a file into its display category using its media type
- * first, falling back to or refining generic types via the filename extension.
- */
 export function fileCategory(mediaType: string, name: string): FileCategory {
   const mime = normalizeMediaType(mediaType)
   const ext = rawExtensionFromName(name)
@@ -392,10 +361,6 @@ export function fileCategory(mediaType: string, name: string): FileCategory {
   return 'file'
 }
 
-/**
- * FR-FILE-010: extract a short uppercase file extension from the filename,
- * falling back to the media type when the filename carries no extension.
- */
 export function fileExtension(name: string, mediaType: string): string {
   const ext = rawExtensionFromName(name)
   if (ext) return ext.toUpperCase()
@@ -403,15 +368,10 @@ export function fileExtension(name: string, mediaType: string): string {
   return MIME_TO_EXTENSION[mime] ?? ''
 }
 
-/** Human-readable label for a `FileCategory` (FR-FILE-007). */
 export function fileCategoryLabel(category: FileCategory): string {
   return CATEGORY_LABELS[category]
 }
 
-/**
- * FR-FILE-007: format a byte count for display (e.g. `0 B`, `842 B`, `14.2 KB`,
- * `3.6 MB`).
- */
 export function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
   if (bytes < 1024) return `${Math.round(bytes)} B`

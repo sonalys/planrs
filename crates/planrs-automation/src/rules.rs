@@ -1,9 +1,3 @@
-//! Automations stored with rules (stored shape 2; DR-0070 decision 4,
-//! DR-0071 decisions 1 and 5, DR-0074 package E4a): the values derived
-//! from the documents' value nodes and the targets, each once, as handles
-//! by their generated names, and the derived WHEN, the union of the
-//! headers' events, so what reads `context` and `when` keeps working.
-
 mod check;
 mod exec;
 mod loop_trace;
@@ -29,23 +23,12 @@ use crate::model::{
     Automation, Handle, Location, Rule, RuleAction, Slot, Target, Trigger, ValueType,
 };
 use crate::schedule::Schedule;
-
-/// What the documents hold of a value node's ids ([`resolve`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lookup {
-    /// The value, as a handle.
     Found(Handle),
-    /// A property of another page that this caller does not hold (the
-    /// page's own document, or a device that has not read that page yet):
-    /// read and written as a value of any type until the device reads that
-    /// page (`FR-AUTO-044`, `FR-AUTO-222`).
     Unloaded,
-    /// Nothing the documents hold (`FR-AUTO-123`): a missing value.
     Gone,
 }
-
-/// The type a stored property value is read as (`{ type, value,
-/// item_type? }`, or a bare value), and its items' for a list.
 fn stored_type(stored: &Value) -> (Option<ValueType>, Option<ValueType>) {
     let typed = |key: &str| {
         stored
@@ -66,9 +49,6 @@ fn stored_type(stored: &Value) -> (Option<ValueType>, Option<ValueType>) {
     };
     (bare, None)
 }
-
-/// A property of a page by its current name, typed from what it holds
-/// (`stored`): of another document when `document` is given.
 #[must_use]
 pub fn property_handle(name: &str, document: Option<&str>, stored: &Value) -> Handle {
     let (value_type, item_type) = stored_type(stored);
@@ -83,8 +63,6 @@ pub fn property_handle(name: &str, document: Option<&str>, stored: &Value) -> Ha
         source: None,
     }
 }
-
-/// The fields of a checklist's entry: its tick and its label (DR-0066).
 fn entry_fields(block: Option<&str>) -> BTreeMap<String, Slot> {
     [
         ("checked", ValueType::Boolean),
@@ -107,9 +85,6 @@ fn entry_fields(block: Option<&str>) -> BTreeMap<String, Slot> {
     })
     .collect()
 }
-
-/// A checklist of the page whose entries are its blocks (DR-0066), as a
-/// list of its entries.
 #[must_use]
 pub fn checklist_handle(block: &str) -> Handle {
     Handle::List {
@@ -119,8 +94,6 @@ pub fn checklist_handle(block: &str) -> Handle {
         source: None,
     }
 }
-
-/// An entry of a checklist of the page, as an object of its fields.
 #[must_use]
 pub fn entry_handle(block: &str) -> Handle {
     Handle::Object {
@@ -128,9 +101,6 @@ pub fn entry_handle(block: &str) -> Handle {
         source: None,
     }
 }
-
-/// One field of an entry of the page (`checked`, `label`); none for a
-/// field an entry does not have.
 #[must_use]
 pub fn entry_field_handle(block: &str, field: &str) -> Option<Handle> {
     let slot = entry_fields(Some(block)).remove(field)?;
@@ -145,8 +115,6 @@ pub fn entry_field_handle(block: &str, field: &str) -> Option<Handle> {
         source: None,
     })
 }
-
-/// One column of a table of the page (DR-0060 stage 3, `FR-AUTO-223`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableColumn {
     pub id: String,
@@ -154,10 +122,6 @@ pub struct TableColumn {
     pub value_type: ValueType,
     pub item_type: Option<ValueType>,
 }
-
-/// The fields of a table's row, keyed by each column's generated identifier
-/// (`v_col_<id>`), with `Slot.name` set to the raw column id (`map:fields`
-/// key).
 fn table_fields(row: Option<&str>, columns: &[TableColumn]) -> BTreeMap<String, Slot> {
     columns
         .iter()
@@ -177,17 +141,12 @@ fn table_fields(row: Option<&str>, columns: &[TableColumn]) -> BTreeMap<String, 
         })
         .collect()
 }
-
-/// A table's `source.fields` map (`v_col_<id>` -> display name).
 fn table_field_labels(columns: &[TableColumn]) -> serde_json::Map<String, Value> {
     columns
         .iter()
         .map(|column| (column_name(&column.id), Value::String(column.name.clone())))
         .collect()
 }
-
-/// A table of the page whose rows are its blocks (DR-0060 stage 3,
-/// `FR-AUTO-223`), as a list of its rows.
 #[must_use]
 pub fn table_handle(block: &str, columns: &[TableColumn]) -> Handle {
     let field_labels = table_field_labels(columns);
@@ -207,9 +166,6 @@ pub fn table_handle(block: &str, columns: &[TableColumn]) -> Handle {
         })),
     }
 }
-
-/// One row of a table of the page, as an object of its column cells
-/// (`FR-AUTO-223`).
 #[must_use]
 pub fn table_row_handle(row: &str, columns: &[TableColumn]) -> Handle {
     Handle::Object {
@@ -221,9 +177,6 @@ pub fn table_row_handle(row: &str, columns: &[TableColumn]) -> Handle {
         })),
     }
 }
-
-/// The fields of a `comment` block inside an own-page `comments` block
-/// (`DR-0102`, `FR-AUTO-300`).
 fn comment_fields(block: Option<&str>) -> BTreeMap<String, Slot> {
     let slot = |name: &str, value_type: ValueType, item_type: Option<ValueType>| Slot {
         name: name.to_owned(),
@@ -283,9 +236,6 @@ fn comment_fields(block: Option<&str>) -> BTreeMap<String, Slot> {
         ),
     ])
 }
-
-/// An own-page `comments` block as a list of its active child `comment` blocks
-/// (`DR-0102`, `FR-AUTO-300`).
 #[must_use]
 pub fn comments_handle(block: &str, title: Option<&str>) -> Handle {
     let label = title
@@ -318,8 +268,6 @@ pub fn comments_handle(block: &str, title: Option<&str>) -> Handle {
         })),
     }
 }
-
-/// The fields of an own-page `poll` block (`DR-0102`, `FR-AUTO-303`).
 fn poll_fields(block: &str) -> BTreeMap<String, Slot> {
     let slot = |name: &str, value_type: ValueType, item_type: Option<ValueType>| Slot {
         name: name.to_owned(),
@@ -379,9 +327,6 @@ fn poll_field_display_label(field: &str) -> Option<&'static str> {
         _ => None,
     }
 }
-
-/// An own-page `poll` block as an object of its metadata and vote aggregates
-/// (`DR-0102`, `FR-AUTO-303`).
 #[must_use]
 pub fn poll_handle(block: &str, question: Option<&str>) -> Handle {
     let label = question
@@ -407,9 +352,6 @@ pub fn poll_handle(block: &str, question: Option<&str>) -> Handle {
         })),
     }
 }
-
-/// One field of an own-page `poll` block (`closed`, `question`, `deadline`,
-/// `total_votes`, `voter_count`, `voters`, `options`, `multiple`; `FR-AUTO-303`).
 #[must_use]
 pub fn poll_field_handle(block: &str, field: &str, question: Option<&str>) -> Option<Handle> {
     let slot = poll_fields(block).remove(field)?;
@@ -433,8 +375,6 @@ pub fn poll_field_handle(block: &str, field: &str, question: Option<&str>) -> Op
         })),
     })
 }
-
-/// One cell of a row of a table of the page (`FR-AUTO-223`).
 #[must_use]
 pub fn table_cell_handle(row: &str, column: &TableColumn) -> Handle {
     Handle::Property {
@@ -451,9 +391,6 @@ pub fn table_cell_handle(row: &str, column: &TableColumn) -> Handle {
         })),
     }
 }
-
-/// Every expression document inside a slice of rule actions (recursing into
-/// `ForEach` and `If` branches).
 pub(super) fn action_documents<'a>(then: &'a [RuleAction], out: &mut Vec<&'a Expression>) {
     for action in then {
         match action {
@@ -479,8 +416,6 @@ pub(super) fn action_documents<'a>(then: &'a [RuleAction], out: &mut Vec<&'a Exp
         }
     }
 }
-
-/// Every document of a rule: its header, its conditions, and its actions'.
 pub(super) fn documents(rule: &Rule) -> Vec<&Expression> {
     let mut out: Vec<&Expression> = rule.on.iter().collect();
     for condition in &rule.conditions {
@@ -489,8 +424,6 @@ pub(super) fn documents(rule: &Rule) -> Vec<&Expression> {
     action_documents(&rule.then, &mut out);
     out
 }
-
-/// The values a rule's targets write, each once.
 pub(super) fn targets(then: &[RuleAction], out: &mut Vec<ValueNode>) {
     for action in then {
         match action {
@@ -513,10 +446,6 @@ pub(super) fn targets(then: &[RuleAction], out: &mut Vec<ValueNode>) {
         }
     }
 }
-
-/// The values an automation's rules and helper functions name (`FR-AUTO-218`,
-/// `FR-AUTO-242`): each value node of its documents and each target, once,
-/// `of` left out, in the order first named.
 #[must_use]
 pub fn rule_values(automation: &Automation) -> Vec<ValueNode> {
     let mut seen = BTreeSet::new();
@@ -543,11 +472,7 @@ pub fn rule_values(automation: &Automation) -> Vec<ValueNode> {
     }
     out
 }
-
-/// The schedule a header's timing names, as DR-0064 stores one.
 fn schedule(timing: &Timing) -> Schedule {
-    // A pattern and a date are read in a zone (DR-0064), UTC when the
-    // header names none (`FR-AUTO-176`); an interval in none until T3.
     let zone = timing.zone.clone();
     let zoned = || Some(zone.clone().unwrap_or_else(|| "UTC".to_owned()));
     match &timing.when {
@@ -568,9 +493,6 @@ fn schedule(timing: &Timing) -> Schedule {
         },
     }
 }
-
-/// The trigger an event of a header is: a value's path (`<name>`,
-/// `<name>.<field>`, `<name>.<key>.<key>`), or a schedule.
 pub(super) fn trigger(event: &Event) -> Trigger {
     match event {
         Event::Changed { value, field, keys } => Trigger::Changed {
@@ -615,18 +537,12 @@ pub(super) fn trigger(event: &Event) -> Trigger {
         }
     }
 }
-
-/// The values each name stands for, as an expression reads them.
 pub(super) fn env_of(context: &BTreeMap<String, Handle>) -> Env {
     context
         .iter()
         .map(|(name, handle)| (name.clone(), handle.ty()))
         .collect()
 }
-
-/// The page's own values a formula watches (DR-0071 decision 7,
-/// `FR-AUTO-183`): what its assignments read, less what they write, at
-/// the grain a change is told at; another page's values never.
 fn formula_triggers(rule: &Rule, page: &str, context: &BTreeMap<String, Handle>) -> Vec<Trigger> {
     let mut written = Vec::new();
     targets(&rule.then, &mut written);
@@ -639,7 +555,6 @@ fn formula_triggers(rule: &Rule, page: &str, context: &BTreeMap<String, Handle>)
                 continue;
             }
             let list = matches!(context.get(&name), Some(Handle::List { .. }));
-            // A single value read for its truth is read whole.
             if watch.whole || watch.truth && !list {
                 triggers.push(Trigger::Changed { handle: name });
                 continue;
@@ -677,15 +592,6 @@ fn formula_triggers(rule: &Rule, page: &str, context: &BTreeMap<String, Handle>)
     }
     triggers
 }
-
-/// Derives an automation stored with rules' values and WHEN (DR-0070
-/// decision 4, DR-0071 decision 5, `FR-AUTO-223`): each value its rules name
-/// ([`rule_values`]) as `lookup` finds it by its ids into `context` by its
-/// generated name; a value found nowhere is left out, a missing value the
-/// checker tells at its node (`FR-AUTO-123`). `when` is the union of the
-/// headers' events, a formula's watched values its own, and each rule notes
-/// the indices of its own. `page` is the automation's page's id. Does nothing
-/// to one stored with WHEN, IF, and THEN.
 pub fn resolve(automation: &mut Automation, page: &str, lookup: &dyn Fn(&ValueNode) -> Lookup) {
     if automation.rules.is_empty() && automation.functions.is_empty() {
         return;
@@ -699,10 +605,6 @@ pub fn resolve(automation: &mut Automation, page: &str, lookup: &dyn Fn(&ValueNo
             Lookup::Found(handle) => {
                 context.insert(name, handle);
             }
-            // Another page's property this caller does not hold yet: the
-            // device reads it from that page (FR-AUTO-222). Only properties
-            // of another page are resolved there (not blocks or entries),
-            // and none when this page is not known.
             Lookup::Unloaded => {
                 if !page.is_empty()
                     && value.doc != page
@@ -718,9 +620,6 @@ pub fn resolve(automation: &mut Automation, page: &str, lookup: &dyn Fn(&ValueNo
             Lookup::Gone => {}
         }
     }
-    // The headers' events are derived whatever their values are found as:
-    // one missing is read as a value of any type, so a schedule beside it
-    // is projected; checking tells the missing value (FR-AUTO-123).
     let mut env = env_of(&context);
     for rule in &automation.rules {
         for value in rule.on.iter().flat_map(values) {
@@ -760,12 +659,6 @@ pub fn resolve(automation: &mut Automation, page: &str, lookup: &dyn Fn(&ValueNo
     automation.when = when;
     automation.other_page_values = other_page_values;
 }
-
-/// [`crate::parse`] and [`resolve`] in one.
-///
-/// # Errors
-///
-/// What is not read, as a message.
 pub fn parse_with(
     value: &Value,
     page: &str,

@@ -51,7 +51,6 @@ function commented(document: DocumentSummary): UserCommentEntry {
   return { document, commented_at: '2026-12-03T10:00:00Z' }
 }
 
-/** None of a list, as every list of a profile answers it. */
 async function none<T>(): Promise<Page<T>> {
   return { items: [], next_cursor: null }
 }
@@ -99,12 +98,13 @@ function setup(overrides: Partial<ComponentProps<typeof UserProfile>> = {}) {
 }
 
 describe('UserProfile', () => {
-  // FR-PROFILE-001, FR-PROFILE-002
   it('shows the member, both lists, and opens an entry', async () => {
     const user = userEvent.setup()
     const { onOpenDocument, roadmap, workspace } = setup()
 
-    expect(screen.getByRole('heading', { level: 1, name: 'alice' })).toBeVisible()
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'alice' }),
+    ).toBeVisible()
     const activity = screen.getByRole('region', { name: 'Recent activity' })
     const created = screen.getByRole('region', { name: 'Created' })
     expect(await within(created).findByText('Notes')).toBeVisible()
@@ -114,8 +114,6 @@ describe('UserProfile', () => {
     await user.click(within(activity).getByRole('button', { name: /Roadmap/ }))
     expect(onOpenDocument).toHaveBeenCalledWith(roadmap.id)
   })
-
-  // FR-PROFILE-003
   it('appends the next entries when asked for more', async () => {
     const user = userEvent.setup()
     const first = page('11', 'First')
@@ -142,14 +140,14 @@ describe('UserProfile', () => {
     expect(userDocuments).toHaveBeenLastCalledWith(alice, 'cursor-1', 20)
     expect(screen.queryByRole('button', { name: 'Load more pages' })).toBeNull()
   })
-
-  // FR-PROFILE-005, FR-PROFILE-002
   it('lists the pages that tag the member, with when, and opens one', async () => {
     const user = userEvent.setup()
     const { onOpenDocument, standup, workspace } = setup()
 
     const mentions = screen.getByRole('region', { name: 'Tagged in' })
-    const entry = await within(mentions).findByRole('button', { name: /Standup/ })
+    const entry = await within(mentions).findByRole('button', {
+      name: /Standup/,
+    })
     expect(workspace.userMentions).toHaveBeenCalledWith(alice, null, 20)
     expect(within(entry).getByText('Tagged')).toBeVisible()
     expect(entry.querySelector('time')).toHaveAttribute(
@@ -161,8 +159,6 @@ describe('UserProfile', () => {
     await user.click(entry)
     expect(onOpenDocument).toHaveBeenCalledWith(standup.id)
   })
-
-  // FR-PROFILE-003, FR-PROFILE-005
   it('appends the next pages that tag the member when asked for more', async () => {
     const user = userEvent.setup()
     const userMentions = vi
@@ -192,8 +188,6 @@ describe('UserProfile', () => {
     expect(screen.getByText('Newer')).toBeVisible()
     expect(userMentions).toHaveBeenLastCalledWith(alice, 'cursor-2', 20)
   })
-
-  // FR-PROFILE-006
   it('says no page tags the member, and offers a retry when the list fails', async () => {
     const user = userEvent.setup()
     const userMentions = vi
@@ -219,11 +213,11 @@ describe('UserProfile', () => {
       }),
     )
     expect(
-      await within(mentions).findByText('No pages you can read tag this member.'),
+      await within(mentions).findByText(
+        'No pages you can read tag this member.',
+      ),
     ).toBeVisible()
   })
-
-  // FR-PROFILE-007, FR-PROFILE-002
   it('lists the pages where the member commented, with when, and opens one', async () => {
     const user = userEvent.setup()
     const { onOpenDocument, retro, workspace } = setup()
@@ -241,8 +235,6 @@ describe('UserProfile', () => {
     await user.click(entry)
     expect(onOpenDocument).toHaveBeenCalledWith(retro.id)
   })
-
-  // FR-PROFILE-003, FR-PROFILE-007
   it('appends the next pages where the member commented when asked for more', async () => {
     const user = userEvent.setup()
     const userComments = vi
@@ -275,8 +267,6 @@ describe('UserProfile', () => {
       screen.queryByRole('button', { name: 'Load more commented pages' }),
     ).toBeNull()
   })
-
-  // FR-PROFILE-008
   it('says no page has comments by the member, and offers a retry when the list fails', async () => {
     const user = userEvent.setup()
     const userComments = vi
@@ -306,8 +296,6 @@ describe('UserProfile', () => {
       ),
     ).toBeVisible()
   })
-
-  // FR-PROFILE-008
   it('shows own-profile empty state when the member has no readable commented pages', async () => {
     setup({
       account: account(),
@@ -325,8 +313,6 @@ describe('UserProfile', () => {
       ),
     ).toBeVisible()
   })
-
-  // FR-PROFILE-011
   it('shows no account section on another member profile', async () => {
     setup()
     await screen.findByText('Notes')
@@ -335,8 +321,6 @@ describe('UserProfile', () => {
     expect(screen.queryByRole('button', { name: /Change/ })).toBeNull()
     expect(screen.queryByText('You')).toBeNull()
   })
-
-  // FR-PROFILE-010
   it('shows the username, groups, and change controls on the own profile', async () => {
     setup({ account: account({ groups: ['admin', 'engineering'] }) })
     await screen.findByText('Notes')
@@ -353,8 +337,6 @@ describe('UserProfile', () => {
     ).toBeEnabled()
     expect(screen.getByText('You')).toBeVisible()
   })
-
-  // FR-PROFILE-023
   it('follows a rename in the heading and the account section', async () => {
     const controls = account()
     const { rerender } = setup({ account: controls })
@@ -369,8 +351,6 @@ describe('UserProfile', () => {
     expect(within(section).getByText('alice_2')).toBeVisible()
     expect(screen.queryByText('alice')).toBeNull()
   })
-
-  // FR-PROFILE-060, FR-PROFILE-062
   it('shows the full name with the username beside it, and changes the username', async () => {
     const user = userEvent.setup()
     const { container } = setup({
@@ -394,16 +374,12 @@ describe('UserProfile', () => {
     )
     expect(within(section).getByRole('textbox')).toHaveValue('alice')
   })
-
-  // FR-PROFILE-060
   it('shows no separate username when the member has no full name', async () => {
     setup()
     await screen.findByText('Notes')
 
     expect(screen.queryByText('@alice')).toBeNull()
   })
-
-  // FR-PROFILE-061
   it('shows the account picture in the avatar', async () => {
     const { container } = setup({
       displayName: 'Alice Liddell',
@@ -417,8 +393,6 @@ describe('UserProfile', () => {
       'https://images.example.test/alice.png',
     )
   })
-
-  // FR-NAV-024: Profile renders the shared top-right Back button when onBack is provided.
   it('renders a Back button when onBack is supplied and omits it otherwise', async () => {
     const user = userEvent.setup()
     const onBack = vi.fn()

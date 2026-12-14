@@ -1,7 +1,3 @@
-//! Stored shape 2 (`rules` and optional `functions`, DR-0071, DR-0074,
-//! DR-0078): rule AST types and deserialization/parsing of stored rule
-//! documents.
-
 use std::collections::BTreeMap;
 
 use planrs_richtext::expression::{
@@ -16,26 +12,13 @@ use crate::trace::{MAX_TRACE_KIND_BYTES, MAX_TRACE_LABEL_BYTES, MAX_TRACE_NODE_I
 
 use super::flow::{FlowUi, StoredFlowGraph, validate_flow, validate_ui};
 use super::{Automation, ConcurrencyPolicy, enabled};
-
-/// The key of stored shape 2 that holds the rules.
 pub const RULES_FIELD: &str = "rules";
-
-/// The key of stored shape 2 that holds optional shared helper functions
-/// ([`Automation::functions`], DR-0078, `FR-AUTO-241`).
 pub const FUNCTIONS_FIELD: &str = "functions";
-
-/// Bounds on structured rule actions and helper functions (`FR-AUTO-240`,
-/// `FR-AUTO-241`, `NFR-AUTO-002`, `DR-0096`).
 pub const MAX_FUNCTIONS: usize = 16;
 pub const MAX_ACTION_DEPTH: usize = 16;
 pub const MAX_EXPANDED_ACTIONS: usize = 512;
-
-/// Bounds on recursive traced boolean condition trees (`DR-0096`).
 pub const MAX_CONDITION_DEPTH: usize = 16;
 pub const MAX_CONDITION_ITEMS: usize = 32;
-
-/// Optional per-block trace attribution metadata attached by the visual flow
-/// compiler (`DR-0096`, `FR-AUTO-289`, `FR-AUTO-290`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TraceMeta {
@@ -45,10 +28,6 @@ pub struct TraceMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 }
-
-/// A rule condition or `If` action condition: either a plain expression
-/// document (legacy/non-flow) or a recursive traced boolean tree for flow
-/// `condition` and `logic_gate` blocks (`DR-0096`, `FR-AUTO-289`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConditionExpr {
     Expr {
@@ -70,13 +49,10 @@ pub enum ConditionExpr {
 }
 
 impl ConditionExpr {
-    /// Constructs a plain expression condition with no trace metadata.
     #[must_use]
     pub const fn plain(expr: Expression) -> Self {
         Self::Expr { expr, trace: None }
     }
-
-    /// Appends every leaf [`Expression`] document inside this condition tree.
     pub fn expressions<'a>(&'a self, out: &mut Vec<&'a Expression>) {
         match self {
             Self::Expr { expr, .. } => out.push(expr),
@@ -88,9 +64,6 @@ impl ConditionExpr {
             Self::Not { item, .. } => item.expressions(out),
         }
     }
-
-    /// Returns whether any trace metadata text inside this condition tree holds
-    /// a NUL character.
     #[must_use]
     pub(crate) fn holds_nul(&self) -> bool {
         match self {
@@ -111,52 +84,25 @@ pub(crate) fn trace_meta_holds_nul(meta: &TraceMeta) -> bool {
             .as_deref()
             .is_some_and(|text| text.contains('\0'))
 }
-
-/// One rule of an automation stored with rules (DR-0071 decision 1):
-/// WHEN its header names a change or a firing, IF every condition holds,
-/// THEN every action runs. Each expression is a document (DR-0074).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rule {
-    /// Its header; none for a formula's one rule.
     pub on: Option<Expression>,
-    /// IF: conditions read by their truthiness (`FR-AUTO-189`, `DR-0096`).
     pub conditions: Vec<ConditionExpr>,
-    /// THEN: what it writes, in order.
     pub then: Vec<RuleAction>,
-    /// The indices in the automation's derived WHEN of its header's
-    /// events, or of a formula's watched values (`crate::resolve`).
     pub triggers: Vec<usize>,
-    /// Optional flow trigger block attribution (`DR-0096`).
     pub trigger_nodes: Vec<TraceMeta>,
-    /// Optional flow condition block attribution aligned with `conditions`
-    /// (`DR-0096`).
     pub condition_nodes: Vec<Option<TraceMeta>>,
 }
-
-/// What an action of a rule writes to: a value by its ids, or a field of
-/// a For each's item (`FR-AUTO-217`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
-    /// A value, by its node's attributes but `of`.
     Value(ValueNode),
-    /// A field of the For each's item: a checklist entry's by its name, a
-    /// table row's by its column's id.
     Item(ItemField),
 }
-
-/// One named non-recursive helper function in an automation stored with
-/// rules (DR-0078, `FR-AUTO-241`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleFunction {
-    /// Unique valid identifier (`^[A-Za-z_][A-Za-z0-9_]{0,63}$`, not reserved).
     pub name: String,
-    /// Actions run in order when invoked.
     pub then: Vec<RuleAction>,
 }
-
-/// THEN of a rule: one write, a For each, a plugin's command, a pure
-/// intermediate binding, a conditional branch, or a helper function invocation,
-/// each expression a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuleAction {
     Set {
@@ -180,31 +126,22 @@ pub enum RuleAction {
         name: Option<String>,
         trace: Option<TraceMeta>,
     },
-    /// Pure intermediate binding evaluated once in causal order (`DR-0096`):
-    /// binds `name` (e.g. `_n5` for flow transform/query/list blocks) to
-    /// `value` for downstream actions in the same block scope.
     Let {
         name: String,
         value: Expression,
         trace: Option<TraceMeta>,
     },
-    /// Conditional branch inside a rule, helper function, or For each
-    /// (DR-0078, `FR-AUTO-240`).
     If {
         condition: ConditionExpr,
         then: Vec<Self>,
         else_then: Vec<Self>,
         trace: Option<TraceMeta>,
     },
-    /// Invokes a named helper function in [`Automation::functions`]
-    /// (DR-0078, `FR-AUTO-241`).
     Invoke {
         function: String,
         trace: Option<TraceMeta>,
     },
 }
-
-/// Stored shape 2, as stored (DR-0074 decision 8, DR-0076, DR-0078, DR-0096).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredRules {
@@ -216,8 +153,6 @@ struct StoredRules {
     rules: Vec<StoredRule>,
     #[serde(default)]
     functions: Vec<StoredFunction>,
-    /// Legacy sidecar stored before DR-0060 stage 3: tolerated and ignored so
-    /// previously stored automations still parse cleanly (`FR-AUTO-223`).
     #[serde(default, rename = "tables")]
     _tables: Option<serde_json::Value>,
     #[serde(default)]
@@ -376,16 +311,11 @@ enum StoredAction {
         trace: Option<TraceMeta>,
     },
 }
-
-/// Why a stored automation is not read, and what of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unread {
-    /// Whether it is newer or damaged (`FR-AUTO-208`, `FR-AUTO-215`).
     pub why: NotUnderstood,
     pub message: String,
 }
-
-/// Where an expression of a stored rule is, for a message.
 fn where_in(rule: usize, what: &str) -> String {
     format!("rule {}'s {what}", rule + 1)
 }
@@ -522,8 +452,6 @@ fn read_condition(
         },
     }
 }
-
-/// One stored expression, read as a document of this version.
 fn document(text: &str, at: impl FnOnce() -> String) -> Result<Expression, Unread> {
     planrs_richtext::expression::read(text).map_err(|error| {
         let why = match error {
@@ -541,10 +469,6 @@ fn document(text: &str, at: impl FnOnce() -> String) -> Result<Expression, Unrea
         Unread { why, message }
     })
 }
-
-/// A stored target: `{ "value": { <attributes> } }` or `{ "item": {
-/// "field" | "column": … } }`, as a node's attributes (DR-0074 decision 8);
-/// `of` is none of a target's.
 fn target(stored: &serde_json::Value, at: impl Fn() -> String) -> Result<Target, Unread> {
     let damaged = || Unread {
         why: NotUnderstood::Damaged,
@@ -665,22 +589,9 @@ fn rule_actions(
         })
         .collect()
 }
-
-/// Reads an automation stored with rules (stored shape 2): every
-/// expression a document of this version, every target a node's
-/// attributes, and optional bounded `ui` layout metadata (`FR-AUTO-231`).
-/// Its context and WHEN are left to [`crate::resolve`].
-///
-/// # Errors
-///
-/// [`Unread`]: newer when a document is of another version or holds what
-/// version 1 does not list, or its shape has a field or a kind this
-/// version does not know; damaged otherwise.
 pub(crate) fn read_rules(value: &serde_json::Value) -> Result<Automation, Unread> {
     let stored = StoredRules::deserialize(value).map_err(|error| {
         let message = error.to_string();
-        // A field or a kind this version does not know was written by a
-        // newer one (FR-AUTO-002).
         let why = if message.starts_with("unknown field") || message.starts_with("unknown variant")
         {
             NotUnderstood::Newer
@@ -797,8 +708,6 @@ pub(crate) fn read_rules(value: &serde_json::Value) -> Result<Automation, Unread
         flow,
     })
 }
-
-/// Whether `value` is stored with rules (stored shape 2).
 #[must_use]
 pub fn has_rules(value: &serde_json::Value) -> bool {
     value.get(RULES_FIELD).is_some()

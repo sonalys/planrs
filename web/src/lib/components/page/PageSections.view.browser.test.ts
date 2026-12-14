@@ -11,15 +11,6 @@ import type {
   ViewTarget,
 } from '@/lib/models/types'
 
-/*
- * Requirements: a view presents another page's content and is read-only for
- * everyone, including a writer of the source. It exposes no reorder slots or
- * grips, and a writer of the page re-binds it to another source from the
- * leading chain icon in its inline source banner (no separate left-gutter
- * control). A pasted checklist is a checklist block of the page, with a list
- * of its own, and stays editable.
- */
-
 const SOURCE = documentId('0190a000-0000-7000-8000-000000000402')
 
 function blockId(suffix: string): PageSectionEntry['id'] {
@@ -27,8 +18,6 @@ function blockId(suffix: string): PageSectionEntry['id'] {
     `0190a000-0000-7000-8000-0000000004${suffix}`,
   ) as PageSectionEntry['id']
 }
-
-// DR-0037: the blocks of the source page, two checklists among them.
 const sourceChecklist = blockId('03')
 const otherChecklist = blockId('04')
 const sourceTable = blockId('13')
@@ -53,7 +42,6 @@ const sourceBlocks: PageSectionEntry[] = [
   { id: sourceCanvas, type: 'canvas' },
 ]
 
-/** What the app resolves a view to: its block by id on its page. */
 function resolveView(target: ViewBlockConfig): ViewTarget {
   const block = sourceBlocks.find((entry) => entry.id === target.block)
   if (!block) {
@@ -66,9 +54,7 @@ function resolveView(target: ViewBlockConfig): ViewTarget {
     status: 'ready',
     block,
     content:
-      block.type === 'text'
-        ? { kind: 'text', doc: block.value ?? '' }
-        : null,
+      block.type === 'text' ? { kind: 'text', doc: block.value ?? '' } : null,
   }
 }
 
@@ -104,7 +90,6 @@ const items: ChecklistItemState[] = ['first entry', 'second entry'].map(
   }),
 )
 
-/** Viewport point of the test frame as the browser's input pipeline sees it. */
 function framePoint(x: number, y: number): { x: number; y: number } {
   const frame = window.frameElement?.getBoundingClientRect()
   const scale =
@@ -115,10 +100,8 @@ function framePoint(x: number, y: number): { x: number; y: number } {
   }
 }
 
-/** One finger down and up at a point, through the browser's touch input. */
 async function tap(x: number, y: number): Promise<void> {
   const point = framePoint(x, y)
-  // The provider's session type is only declared for its own test context.
   const session = cdp() as unknown as {
     send: (method: string, params: object) => Promise<unknown>
   }
@@ -146,7 +129,6 @@ async function rows(container: HTMLElement): Promise<HTMLElement[]> {
 }
 
 describe('PageSections checklist view', () => {
-  // FR-CHECK-020
   it('renders no reorder slots or grips for the mirrored checklist', async () => {
     const { container } = render(PageSectionsHarness, {
       resolveView,
@@ -165,8 +147,6 @@ describe('PageSections checklist view', () => {
       screen.queryByRole('button', { name: 'Reorder checklist item' }),
     ).toBeNull()
   })
-
-  // FR-CHECK-046
   it('is read-only for a writer of both the page and the source', async () => {
     const toggled: string[] = []
     const { container } = render(PageSectionsHarness, {
@@ -193,8 +173,6 @@ describe('PageSections checklist view', () => {
       container.querySelector('[aria-label="Remove checklist item"]'),
     ).toBeNull()
     expect(first.dataset.touchDrag).toBeUndefined()
-
-    // A real press on the checkbox and typing into the label change nothing.
     if (checkbox) await userEvent.click(checkbox, { force: true })
     if (label) await userEvent.click(label)
     await userEvent.keyboard('typed')
@@ -203,8 +181,6 @@ describe('PageSections checklist view', () => {
     expect(first.textContent).toContain('first entry')
     expect(first.textContent).not.toContain('typed')
   })
-
-  // FR-CHECK-046
   it('lets a reader select the text of a view entry', async () => {
     const { container } = render(PageSectionsHarness, {
       resolveView,
@@ -230,8 +206,6 @@ describe('PageSections checklist view', () => {
       getComputedStyle(text.parentElement as HTMLElement).userSelect,
     ).not.toBe('none')
   })
-
-  // FR-CHECK-041, FR-CHECK-054
   it('keeps a checklist the page owns editable', async () => {
     const owned: PageSectionEntry = {
       id: view.id,
@@ -254,16 +228,14 @@ describe('PageSections checklist view', () => {
         ?.disabled,
     ).toBe(false)
     expect(
-      first?.querySelector('.rich-text-content')?.getAttribute(
-        'contenteditable',
-      ),
+      first
+        ?.querySelector('.rich-text-content')
+        ?.getAttribute('contenteditable'),
     ).toBe('true')
     expect(
       container.querySelector('[aria-label="Change view source"]'),
     ).toBeNull()
   })
-
-  // FR-SECTION-020, FR-SECTION-151
   it('places the remap chain icon inline in the source banner without a left-gutter chain button', async () => {
     await page.viewport(1024, 768)
     try {
@@ -284,9 +256,12 @@ describe('PageSections checklist view', () => {
         return element
       })
       const block = button.closest<HTMLElement>('.checklist-block')
-      const content = block?.querySelector<HTMLElement>(':scope > .page-block-content')
+      const content = block?.querySelector<HTMLElement>(
+        ':scope > .page-block-content',
+      )
       const banner = button.closest<HTMLElement>('.view-block-source')
-      const openSource = banner?.querySelector<HTMLButtonElement>('.view-open-source')
+      const openSource =
+        banner?.querySelector<HTMLButtonElement>('.view-open-source')
       if (!block || !content || !banner || !openSource) {
         throw new Error('view banner missing')
       }
@@ -296,7 +271,6 @@ describe('PageSections checklist view', () => {
       expect(button.textContent?.trim()).toBe('')
       expect(openSource.querySelector('svg')).toBeNull()
       expect(block.querySelectorAll('.view-source-link')).toHaveLength(1)
-      // Inline inside the block banner immediately before the Open source page button, never in the left gutter.
       const btnRect = button.getBoundingClientRect()
       const openSourceRect = openSource.getBoundingClientRect()
       expect(btnRect.width).toBeGreaterThanOrEqual(24)
@@ -306,15 +280,11 @@ describe('PageSections checklist view', () => {
         block.getBoundingClientRect().left,
       )
       expect(btnRect.right).toBeLessThanOrEqual(openSourceRect.left + 1)
-
-      // Focusing the inline banner chain button does not trigger the whole-block checklist focus outline.
       button.focus()
       expect(getComputedStyle(content).outlineStyle).toBe('none')
-
-      // Focusing inside the checklist body itself still draws the checklist focus outline.
-      const rowFocusTarget = (await rows(container))[0]?.querySelector<HTMLElement>(
-        '.rich-text-content',
-      )
+      const rowFocusTarget = (
+        await rows(container)
+      )[0]?.querySelector<HTMLElement>('.rich-text-content')
       if (!rowFocusTarget) throw new Error('checklist row missing')
       rowFocusTarget.setAttribute('tabindex', '0')
       rowFocusTarget.focus()
@@ -323,8 +293,6 @@ describe('PageSections checklist view', () => {
       await page.viewport(414, 896)
     }
   })
-
-  // FR-SECTION-128, FR-SECTION-129
   it('keeps view source controls inside narrow mobile viewports and exposes resting source navigation without interactive read-only chrome', async () => {
     await page.viewport(390, 844)
     try {
@@ -346,19 +314,16 @@ describe('PageSections checklist view', () => {
       })
       const block = button.closest<HTMLElement>('.view-block')
       if (!block) throw new Error('view block missing')
-
-      // Narrow mobile keeps the source control inside block bounds, never clipped off the left edge.
       const btnRect = button.getBoundingClientRect()
       const blockRect = block.getBoundingClientRect()
       expect(btnRect.left).toBeGreaterThanOrEqual(Math.max(0, blockRect.left))
       expect(btnRect.right).toBeLessThanOrEqual(blockRect.right + 1)
-
-      // Resting source indicator & Open source page control are visible without hover.
-      const openSource = block.querySelector<HTMLButtonElement>('.view-open-source')
+      const openSource =
+        block.querySelector<HTMLButtonElement>('.view-open-source')
       expect(openSource).not.toBeNull()
-      expect(Number.parseFloat(getComputedStyle(button).opacity)).toBeGreaterThan(0)
-
-      // FR-SECTION-129: read-only checklist views suppress row hover tint and hide table resizers.
+      expect(
+        Number.parseFloat(getComputedStyle(button).opacity),
+      ).toBeGreaterThan(0)
       const resizer = document.createElement('span')
       resizer.className = 'table-column-resizer'
       block.appendChild(resizer)
@@ -367,8 +332,6 @@ describe('PageSections checklist view', () => {
       await page.viewport(414, 896)
     }
   })
-
-  // FR-SECTION-054, FR-SECTION-151
   it('opens the source picker for the view from the inline banner chain button', async () => {
     const opened: string[] = []
     const { container } = render(PageSectionsHarness, {
@@ -389,15 +352,11 @@ describe('PageSections checklist view', () => {
       return found
     })
     for (const button of buttons) {
-      // The remap button lives inside the view's inline source banner.
       expect(button.closest('.view-block-source')).not.toBeNull()
       const block = button.closest<HTMLElement>('[data-view-link]')
       expect(block?.classList.contains('view-block')).toBe(true)
       const sectionId = button.dataset.viewRemap
       expect(sectionId).toBe(block?.dataset.viewLink)
-
-      // floatAnchoredPanel anchored with the viewSource selector positions right
-      // beneath the inline chain button (never at the bottom of the outer section).
       const panel = document.createElement('div')
       panel.style.position = 'fixed'
       panel.style.width = '220px'
@@ -424,8 +383,6 @@ describe('PageSections checklist view', () => {
 
     expect(opened).toEqual([view.id, tableView.id])
   })
-
-  // FR-SECTION-054, FR-SECTION-151
   it('offers no source remap button to a reader of the page and shows a static chain icon', async () => {
     const { container } = render(PageSectionsHarness, {
       resolveView,
@@ -442,8 +399,6 @@ describe('PageSections checklist view', () => {
     ).toBeNull()
     expect(container.querySelectorAll('.view-source-icon')).toHaveLength(2)
   })
-
-  // FR-SECTION-062
   it('leaves the page caret where it is when a view is pressed', async () => {
     const text = (suffix: string, value: string): PageSectionEntry => ({
       id: trySectionId(
@@ -474,35 +429,23 @@ describe('PageSections checklist view', () => {
     }
     const above = paragraph('text above the view')
     const below = paragraph('text below the view')
-
-    // The page caret is in the text below the view.
     await userEvent.click(below)
     await waitFor(() =>
       expect(below.contains(window.getSelection()?.focusNode ?? null)).toBe(
         true,
       ),
     )
-
-    // A real touch on a read-only entry of the view.
     const label = first?.querySelector<HTMLElement>('.rich-text-content')
     if (!label) throw new Error('label missing')
     const box = label.getBoundingClientRect()
     await tap(box.left + 40, box.top + box.height / 2)
     await new Promise((resolve) => setTimeout(resolve, 300))
-
-    // The caret did not jump to the text above the view, and no key typed
-    // now lands there.
-    expect(above.contains(window.getSelection()?.focusNode ?? null)).toBe(
-      false,
-    )
+    expect(above.contains(window.getSelection()?.focusNode ?? null)).toBe(false)
     await userEvent.keyboard('x')
     expect(above.textContent).toBe('text above the view')
     expect(first?.textContent).toContain('first entry')
     expect(first?.textContent).not.toContain('x')
   })
-
-  // FR-SECTION-077: each view shows the one block it names, so two
-  // checklists of one page are told apart, and a text block can be viewed.
   it('shows the block the view names among the blocks of its page', async () => {
     const other: PageSectionEntry = {
       id: blockId('21'),
@@ -548,8 +491,6 @@ describe('PageSections checklist view', () => {
       ).not.toBeNull()
     }
   })
-
-  // FR-SECTION-081, FR-SECTION-020, FR-SECTION-151
   it('says in its place that its block is gone and keeps the source control', async () => {
     const gone: PageSectionEntry = {
       id: blockId('23'),
@@ -596,8 +537,6 @@ describe('PageSections checklist view', () => {
       reader.container.querySelector('[aria-label="Change view source"]'),
     ).toBeNull()
     expect(reader.container.querySelector('.view-source-icon')).not.toBeNull()
-    expect(
-      reader.container.querySelector('.view-source-static svg'),
-    ).toBeNull()
+    expect(reader.container.querySelector('.view-source-static svg')).toBeNull()
   })
 })

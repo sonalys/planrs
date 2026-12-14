@@ -1,17 +1,3 @@
-# Regression: a self-referential userset relation whose closure contains an
-# excluded or intersected relation. The self-ref list strategy must compose
-# that relation's list function instead of flattening past its boundary, so
-# blocked subjects stay out of nested-group results.
-#
-# member: [user, group#member] or eligible, eligible: candidate but not banned.
-# outer includes inner#member, so inner's eligible members are outer members.
-# mallory is an inner candidate but banned there; bob is outer's direct member.
-# staff uses an intersection boundary instead (approved: candidate and vetted).
-# member2 adds the relation's own exclusion: carol is blocked on outer, so she
-# must not be listed there even though inner's eligible set includes her.
-#
-# Test names are prefixed with "authz/" by the loader.
-
 tests:
   - name: selfref_userset_exclusion_closure
     stages:

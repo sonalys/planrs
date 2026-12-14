@@ -10,21 +10,15 @@ import {
   flattenFolders,
   type ResolvedFolder,
 } from './folders'
-import { documentId, folderKey, userId, WORKSPACE_FOLDER_KEY } from '@/lib/models/ids'
+import {
+  documentId,
+  folderKey,
+  userId,
+  WORKSPACE_FOLDER_KEY,
+} from '@/lib/models/ids'
 import type { IndexNode } from './indexTree'
 import type { AccessRelation, DocumentSummary } from '@/lib/models/types'
 import { initWasm } from '@/lib/api/wasm'
-
-/*
- * Requirements: the sidebar is driven by the workspace-index tree, not by
- * listing every page. Each folder node has a filter such as
- * `{ "folder": "<uuid-path>" }`; the client fetches active pages once and
- * evaluates every filter locally. A page appears under every matching folder,
- * and the sidebar deduplicates in tree order so the first match claims it.
- * Pages that match no folder filter are orphaned and moved to the trash.
- * Folder editor access is inherited by descendant folders and pages; readable
- * pages only are shown.
- */
 
 const MEMBER = userId('0190a000-0000-7000-8000-000000000401')
 const ADMIN = userId('0190a000-0000-7000-8000-000000000405')
@@ -65,7 +59,6 @@ const RELATIONS: AccessRelation[] = [
   },
 ]
 
-/** A fixture folder's block id; any id works, these reuse the key's end. */
 const blockIdOf = (key: string) => key.slice(key.lastIndexOf('/') + 1)
 
 const TREE: IndexNode[] = [
@@ -98,7 +91,6 @@ const TREE: IndexNode[] = [
 ]
 
 describe('resolved folder tree visibility', () => {
-  // FR-INDEX-006, FR-INDEX-007
   it('uses manual page order before recency and appends unlisted pages', () => {
     const first = documentId('0190a000-0000-7000-8000-000000000411')
     const second = documentId('0190a000-0000-7000-8000-000000000412')
@@ -131,13 +123,10 @@ describe('resolved folder tree visibility', () => {
       first,
       third,
     ])
-    // Without a page order, a folder's pages follow by recency alone.
     expect(
       resolveFolderTree(tree, pages).folders[0]?.pages.map((entry) => entry.id),
     ).toEqual([first, second, third])
   })
-
-  // FR-INDEX-006, FR-INDEX-007, FR-INDEX-008
   it('ranks each folder pages by the one page order, then by recency', () => {
     const ids = [1, 2, 3, 4, 5].map((index) =>
       documentId(`0190a000-0000-7000-8000-00000000041${index}`),
@@ -178,8 +167,6 @@ describe('resolved folder tree visibility', () => {
       ids[4],
     ])
   })
-
-  // FR-INDEX-019
   it('names each resolved folder by its block id beside its path', () => {
     const tree: IndexNode[] = [
       {
@@ -317,8 +304,6 @@ describe('resolved folder tree visibility', () => {
     const { folders } = resolveFolderTree(tree, [parent, item, tableRow])
     expect(folders[0]?.pages.map((entry) => entry.id)).toEqual([PUBLIC_PAGE])
   })
-
-  // FR-AUTH-005
   it('never grants write to public link visitors', async () => {
     await initWasm()
     const relations: AccessRelation[] = [

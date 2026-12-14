@@ -1,19 +1,8 @@
-/**
- * Shared single-listener selection watcher for opaque page blocks
- * (FR-SECTION-143, FR-IMAGE-024, FR-IMAGE-042, DR-0086).
- *
- * Every opaque block on the page observes document selection changes through
- * one shared listener pair (`selectionchange` + `planrs-bridge-selectionchange`)
- * rather than attaching per-block global listeners. A collapsed selection
- * (typing or placing a caret) selects no block.
- */
-
 export type SelectionWatcher = (selection: Selection | null) => void
 
 export interface BlockSelectionState {
-  /** A non-collapsed selection range wholly encloses `element`. */
   selected: boolean
-  /** A non-collapsed selection covers `element` together with other content. */
+
   inSelection: boolean
 }
 
@@ -48,14 +37,12 @@ export function watchSelection(watch: SelectionWatcher): () => void {
   }
 }
 
-/** A range around `node`, from just before it to just after it. */
 function rangeAround(node: Node): Range {
   const range = document.createRange()
   range.selectNode(node)
   return range
 }
 
-/** Whether `outer` reaches from before `inner` starts to after it ends. */
 function encloses(outer: Range, inner: Range): boolean {
   try {
     return (
@@ -67,14 +54,6 @@ function encloses(outer: Range, inner: Range): boolean {
   }
 }
 
-/**
- * Determine whether `selection` wholly covers `element` (and whether it also
- * covers content outside `element`'s widget frame).
- *
- * Decided from DOM ranges, as copy and cut read them (FR-SECTION-057): the
- * browser's `containsNode` reflects painted selection, which the page editor's
- * select-all hides on non-editable opaque frames.
- */
 export function blockSelectionState(
   element: HTMLElement | null,
   selection: Selection | null,
@@ -98,11 +77,6 @@ export function blockSelectionState(
   return { selected, inSelection }
 }
 
-/**
- * Svelte action that sets `data-in-selection` on an opaque `.page-block-content`
- * element whenever a non-collapsed page selection wholly covers it
- * (FR-SECTION-143, DR-0086).
- */
 export function opaqueBlockSelection(
   node: HTMLElement,
   enabled = true,

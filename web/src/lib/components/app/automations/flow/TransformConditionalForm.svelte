@@ -1,9 +1,3 @@
-<!--
-  @component
-  Pure `If / Else` (`conditional`) transform category subform (`FR-AUTO-263`, `FR-AUTO-294`):
-  - `When` / `Condition`, `Then`, and `Else` are strictly wired from visible
-    canvas blocks (no hidden inline conditions or literal inputs).
--->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
   import Icon from '@/lib/components/common/Icon.svelte'

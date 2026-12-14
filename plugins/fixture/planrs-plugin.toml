@@ -1,5 +1,3 @@
-# The manifest of the test plugin (DR-0072), used by `crates/planrs-plugins`'
-# tests. `make plugins` packs it into `dist/fixture.wasm`.
 
 [plugin]
 id = "planrs-test.fixture"

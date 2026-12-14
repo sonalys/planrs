@@ -1,17 +1,3 @@
-/**
- * Dev-only browser telemetry bridge for `scripts/agent-env.sh` previews
- * (DR-0088). Tree-shaken out of production builds (`__PLANRS_AGENT_OTEL__` is
- * false when building `dist/`).
- *
- * - Propagates W3C `traceparent` on same-origin `/api/` fetches so browser
- *   requests connect directly to backend Axum + SQLx traces.
- * - Captures Long Animation Frames (`long-animation-frame`, separating style
- *   vs layout durations with combined fallback) and Event Timing INP subparts.
- * - Captures `console.warn`, `console.error`, `error`, and `unhandledrejection`.
- * - Ships OTLP/HTTP JSON batches via `fetchLater()` (with a minimal
- *   `keepalive`/`sendBeacon` polyfill) through Vite's `/__agent_otel` proxy.
- */
-
 interface FetchLaterInit extends RequestInit {
   activateAfter?: number
 }
@@ -69,7 +55,6 @@ function perfTimeToUnixNano(perfMs: number): string {
   return String(BigInt(epochMs) * 1_000_000n)
 }
 
-/** Minimal `fetchLater()` polyfill per modern-web-guidance `full-session-analytics`. */
 function ensureFetchLater(rawFetch: typeof fetch): FetchLaterFn {
   const g = globalThis as unknown as { fetchLater?: FetchLaterFn }
   if (typeof g.fetchLater === 'function') {
@@ -92,9 +77,7 @@ function ensureFetchLater(rawFetch: typeof fetch): FetchLaterFn {
           init.method !== 'POST' ||
           init.headers
         ) {
-          void rawFetch(url, { ...init, keepalive: true }).catch(() => {
-            // Best-effort dev telemetry delivery.
-          })
+          void rawFetch(url, { ...init, keepalive: true }).catch(() => {})
           activated = true
         } else if (typeof navigator.sendBeacon === 'function') {
           activated = navigator.sendBeacon(
@@ -179,9 +162,7 @@ export function installDevTelemetry(): void {
       resourceSpans: [
         {
           resource: { attributes: otlpAttrs({ 'service.name': 'planrs-web' }) },
-          scopeSpans: [
-            { scope: { name: 'planrs-web' }, spans: pendingSpans },
-          ],
+          scopeSpans: [{ scope: { name: 'planrs-web' }, spans: pendingSpans }],
         },
       ],
     })
@@ -270,8 +251,6 @@ export function installDevTelemetry(): void {
     if (pendingLogs.length > 64) pendingLogs = pendingLogs.slice(-64)
     queueLogs()
   }
-
-  // 1. Propagate W3C `traceparent` on same-origin `/api/` fetches.
   window.fetch = async (
     input: RequestInfo | URL,
     init?: RequestInit,
@@ -307,8 +286,7 @@ export function installDevTelemetry(): void {
       headers.set('traceparent', `00-${traceId}-${spanId}-01`)
     }
     const method = (
-      init?.method ??
-      (input instanceof Request ? input.method : 'GET')
+      init?.method ?? (input instanceof Request ? input.method : 'GET')
     ).toUpperCase()
     const startNs = nowUnixNano()
     try {
@@ -326,8 +304,10 @@ export function installDevTelemetry(): void {
           'http.request.method': method,
           'url.path': pathOnly,
           'http.response.status_code': response.status,
-          'http.traceresponse': response.headers.get('traceresponse') ?? undefined,
-          'http.server_timing': response.headers.get('server-timing') ?? undefined,
+          'http.traceresponse':
+            response.headers.get('traceresponse') ?? undefined,
+          'http.server_timing':
+            response.headers.get('server-timing') ?? undefined,
         }),
       })
       return response
@@ -349,8 +329,6 @@ export function installDevTelemetry(): void {
       throw error
     }
   }
-
-  // 2. Capture console.warn / console.error and uncaught runtime errors.
   const origError = console.error.bind(console)
   console.error = (...args: unknown[]) => {
     pushLog(17, 'ERROR', 'console.error', args.map(formatConsoleArg).join(' '))
@@ -370,15 +348,8 @@ export function installDevTelemetry(): void {
     )
   })
   window.addEventListener('unhandledrejection', (event) => {
-    pushLog(
-      17,
-      'ERROR',
-      'unhandledrejection',
-      formatConsoleArg(event.reason),
-    )
+    pushLog(17, 'ERROR', 'unhandledrejection', formatConsoleArg(event.reason))
   })
-
-  // 3. Observe Long Animation Frames (LoAF) with style vs layout attribution.
   const supported =
     typeof PerformanceObserver !== 'undefined'
       ? (PerformanceObserver.supportedEntryTypes ?? [])
@@ -444,12 +415,8 @@ export function installDevTelemetry(): void {
         }
       })
       loafObserver.observe({ type: 'long-animation-frame', buffered: true })
-    } catch {
-      // Unsupported browser or restricted observer options.
-    }
+    } catch {}
   }
-
-  // 4. Observe Event Timing for slow interactions (INP subparts).
   if (supported.includes('event')) {
     try {
       const eventObserver = new PerformanceObserver((list) => {
@@ -492,8 +459,6 @@ export function installDevTelemetry(): void {
         buffered: true,
         ...({ durationThreshold: 40 } as PerformanceObserverInit),
       })
-    } catch {
-      // Unsupported browser or restricted observer options.
-    }
+    } catch {}
   }
 }

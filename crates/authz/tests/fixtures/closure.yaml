@@ -1,21 +1,4 @@
-# authz-specific tests: Closure patterns
-# These cover transitive closure expansion and userset deduplication edge cases.
-#
-# Test names are prefixed with "authz/" by the loader to avoid collisions
-# with official test names.
-
 tests:
-  # ---------------------------------------------------------------------------
-  # closure_userset_all_relations
-  # Pattern: can_view: editor, editor: [user, group#member] or manager,
-  #          manager: [user, group#member]
-  # Verifies that list_objects expands group#member usersets for ALL relations
-  # in a computed permission's closure, not just the first one encountered.
-  # Regression test for: group#member userset expansion was deduplicated by
-  # subject pattern alone, causing list_objects to miss grant tuples on
-  # implied relations (e.g. manager) when a closer relation (e.g. editor)
-  # shared the same userset pattern.
-  # ---------------------------------------------------------------------------
   - name: closure_userset_all_relations
     stages:
       - model: |
@@ -34,15 +17,12 @@ tests:
               define editor: [user, group#member] or manager
               define can_view: editor
         tuples:
-          # alice is a member of the engineering group
           - user: user:alice
             relation: member
             object: group:engineering
-          # engineering group has MANAGER on doc1
           - user: group:engineering#member
             relation: manager
             object: document:doc1
-          # engineering group has EDITOR on doc2
           - user: group:engineering#member
             relation: editor
             object: document:doc2

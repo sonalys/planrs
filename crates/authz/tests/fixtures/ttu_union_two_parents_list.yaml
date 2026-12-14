@@ -1,6 +1,3 @@
-# A relation built from two parent lookups. The composed list strategy
-# follows a single anchor path, so the second lookup was dropped from
-# ListObjects and ListUsers. Found by TestOpenFGA_GeneratedNested.
 tests:
   - name: ttu_union_two_parents_list
     stages:

@@ -1,13 +1,3 @@
-//! Readers of a value (DR-0068 (b), (g)): plain text, mentions, and
-//! references, read from the tree as the core reads it.
-//!
-//! - A `br` and the end of a block between blocks are a line break; a
-//!   `mention` reads as `@` and its `label`, a `ref` as its `label`; `hr`
-//!   reads as nothing.
-//! - An element the format does not list reads as its text, and holds no
-//!   mention or reference; an unknown attribute or mark is ignored.
-//! - Text between blocks (outside any `p`) reads as a paragraph of its own.
-
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
@@ -16,45 +6,22 @@ use crate::WALK_DEPTH;
 use crate::tree::{Element, Node};
 use crate::vocab;
 use crate::xml::{is_forbidden, without_forbidden};
-
-/// A reference held by a `ref`: the page, and the block or property in it,
-/// and the value inside that property its `path` names.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Reference {
-    /// The page's id.
     pub doc: String,
-    /// The block's id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<String>,
-    /// The property's id (DR-0068 (l)).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub property: Option<String>,
-    /// The `path` as written (FR-COLLAB-069): none when empty, and none
-    /// without a `property`, beside which alone it is read. See
-    /// [`Reference::keys`] for what it names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
 }
 
 impl Reference {
-    /// The dictionary keys the `path` names below the property (DR-0068
-    /// (l)), outermost first: none for the whole value (no `path`). The
-    /// path is a JSON Pointer (RFC 6901) of dictionary keys: each `/`-led
-    /// segment is one key, `~1` read as `/` and `~0` as `~`.
-    ///
-    /// `None` when the path is malformed: non-empty without a leading `/`,
-    /// holding a `~` followed by anything but `0` or `1` (a `~i` segment,
-    /// which names a list item in a value path, included), or of more than
-    /// [`crate::MAX_PATH_SEGMENTS`] segments. Such a path names no value,
-    /// and the reference reads as missing, as one to a key the value lacks
-    /// does.
     pub fn keys(&self) -> Option<Vec<String>> {
         self.path.as_deref().map_or(Some(Vec::new()), path_keys)
     }
 }
-
-/// The keys a JSON Pointer of dictionary keys names; see
-/// [`Reference::keys`].
 fn path_keys(path: &str) -> Option<Vec<String>> {
     if path.is_empty() {
         return Some(Vec::new());
@@ -82,16 +49,11 @@ fn path_keys(path: &str) -> Option<Vec<String>> {
     }
     Some(keys)
 }
-
-/// One block of a sequence of blocks: an element, or the inline nodes that
-/// lie between blocks.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Unit<'a> {
     pub(crate) nodes: &'a [Node],
-    /// The unit's first position among its siblings.
     pub(crate) pos: usize,
     pub(crate) width: usize,
-    /// Inline nodes between blocks, rather than one element.
     pub(crate) group: bool,
 }
 
@@ -103,9 +65,6 @@ impl<'a> Unit<'a> {
             self.nodes.first().and_then(Node::as_element)
         }
     }
-
-    /// Inline nodes that hold nothing: only texts without a character
-    /// readers keep.
     pub(crate) fn is_blank(&self) -> bool {
         self.group
             && self
@@ -114,17 +73,12 @@ impl<'a> Unit<'a> {
                 .all(|node| matches!(node, Node::Text(text) if !text.runs.iter().any(|run| readable(&run.text))))
     }
 }
-
-/// A run of text, `br`, `mention`, or `ref`.
 pub(crate) fn is_inline_node(node: &Node) -> bool {
     match node {
         Node::Text(_) => true,
         Node::Element(element) => vocab::is_inline(&element.name),
     }
 }
-
-/// The blocks of a sequence of nodes read as blocks: each element is one,
-/// and each run of inline nodes between them is one.
 pub(crate) fn block_units(nodes: &[Node]) -> Vec<Unit<'_>> {
     let mut units = Vec::new();
     let mut index = 0;
@@ -157,19 +111,12 @@ pub(crate) fn block_units(nodes: &[Node]) -> Vec<Unit<'_>> {
     }
     units
 }
-
-/// The string value of an attribute, when it is one.
 pub(crate) fn attr_str<'a>(element: &'a Element, name: &str) -> Option<&'a str> {
     element.attrs.get(name).and_then(|value| value.as_str())
 }
-
-/// A `mention`'s or `ref`'s label: the text it shows.
 pub(crate) fn label(element: &Element) -> &str {
     attr_str(element, "label").unwrap_or("")
 }
-
-/// The text an element the format does not list reads as: its blocks'
-/// text when it holds a block, its inline text otherwise.
 pub(crate) fn text_of(children: &[Node], depth: usize) -> String {
     let holds_block = children
         .iter()
@@ -184,28 +131,18 @@ pub(crate) fn text_of(children: &[Node], depth: usize) -> String {
         out
     }
 }
-
-/// Appends text without the characters XML 1.0 forbids, which readers
-/// leave out.
 fn push_clean(out: &mut String, text: &str) {
     out.extend(text.chars().filter(|c| !is_forbidden(*c)));
 }
-
-/// Nodes that are only runs, without a character readers leave out: their
-/// text and their positions agree byte for byte.
 pub(crate) fn only_clean_runs(nodes: &[Node]) -> bool {
     nodes.iter().all(|node| {
         matches!(node, Node::Text(text)
                 if text.runs.iter().all(|run| !run.text.chars().any(is_forbidden)))
     })
 }
-
-/// Whether a stored string holds a character readers keep.
 pub(crate) fn readable(text: &str) -> bool {
     text.chars().any(|c| !is_forbidden(c))
 }
-
-/// The text of inline nodes.
 pub(crate) fn inline_text(nodes: &[Node], depth: usize, out: &mut String) {
     if depth > WALK_DEPTH {
         return;
@@ -229,12 +166,8 @@ pub(crate) fn inline_text(nodes: &[Node], depth: usize, out: &mut String) {
         }
     }
 }
-
-/// A block that holds text, in the order the plain text reads it.
 pub(crate) struct Leaf<'a> {
-    /// The path of the element whose children hold it.
     pub(crate) parent: Vec<usize>,
-    /// Its first position among those children, and how many it takes.
     pub(crate) start: usize,
     pub(crate) width: usize,
     pub(crate) text: String,
@@ -242,21 +175,16 @@ pub(crate) struct Leaf<'a> {
 }
 
 pub(crate) enum LeafKind<'a> {
-    /// A `p`, `h`, or `pre`, whose text is edited where it lies.
-    Editable { element: &'a Element, pre: bool },
-    /// Inline nodes between blocks, or an element the format does not
-    /// list: replaced whole when its text changes. `list` when it lies in
-    /// a `ul` or an `ol`.
+    Editable {
+        element: &'a Element,
+        pre: bool,
+    },
     Opaque {
         list: bool,
         element: Option<&'a Element>,
     },
-    /// An element the format does not list that holds only runs: its text
-    /// is edited inside it, where a change keeps to one line.
     Runs,
 }
-
-/// The blocks of a value that hold text, in order.
 pub(crate) fn leaves(nodes: &[Node]) -> Vec<Leaf<'_>> {
     let mut found = Vec::new();
     collect_leaves(nodes, &mut Vec::new(), 0, false, &mut found);
@@ -341,15 +269,9 @@ fn collect_leaves<'a>(
         }
     }
 }
-
-/// The plain text of a value (FR-COLLAB-045): its blocks' text, one line
-/// break between blocks.
 pub fn plain_text(nodes: &[Node]) -> String {
     join(&leaves(nodes))
 }
-
-/// The value whose plain text is `text`, as a writer that hands literal
-/// text stores it: one `p`, each line break a `br`; nothing for no text.
 pub fn literal(text: &str) -> Vec<Node> {
     if text.is_empty() {
         Vec::new()
@@ -361,9 +283,6 @@ pub fn literal(text: &str) -> Vec<Node> {
         )]
     }
 }
-
-/// Characters as inline nodes: runs with `marks`, each line break a `br`
-/// (or, in a `pre`, one run without marks).
 pub(crate) fn text_nodes(text: &str, marks: &crate::tree::Marks, pre: bool) -> Vec<Node> {
     if text.is_empty() {
         return Vec::new();
@@ -382,10 +301,6 @@ pub(crate) fn text_nodes(text: &str, marks: &crate::tree::Marks, pre: bool) -> V
     }
     nodes
 }
-
-/// Calls `found` with every `mention` and `ref` a value holds where the
-/// format places them: in a paragraph or heading, or between blocks; never
-/// in a code block or in an element the format does not list.
 fn atoms<'a>(nodes: &'a [Node], depth: usize, found: &mut impl FnMut(&'a Element)) {
     if depth > WALK_DEPTH {
         return;
@@ -409,8 +324,6 @@ fn atoms<'a>(nodes: &'a [Node], depth: usize, found: &mut impl FnMut(&'a Element
         }
     }
 }
-
-/// A `mention`'s member id, when it holds one.
 pub(crate) fn mentioned(element: &Element) -> Option<String> {
     (element.name == "mention")
         .then(|| attr_str(element, "user"))
@@ -418,17 +331,11 @@ pub(crate) fn mentioned(element: &Element) -> Option<String> {
         .filter(|user| readable(user))
         .map(without_forbidden)
 }
-
-/// An optional string attribute's value: none when absent, not a string,
-/// or empty once the characters readers leave out are gone.
 fn optional(element: &Element, name: &str) -> Option<String> {
     attr_str(element, name)
         .filter(|text| readable(text))
         .map(without_forbidden)
 }
-
-/// A `ref`'s reference, when it holds a page id. Its `path` is read only
-/// beside a `property` (FR-COLLAB-078).
 pub(crate) fn referenced(element: &Element) -> Option<Reference> {
     if element.name != "ref" {
         return None;
@@ -441,9 +348,6 @@ pub(crate) fn referenced(element: &Element) -> Option<Reference> {
         property,
     })
 }
-
-/// The members a value mentions (FR-COLLAB-045): the id of each `mention`,
-/// never its label, once each, in order.
 pub fn mentions(nodes: &[Node]) -> Vec<String> {
     let mut users: Vec<String> = Vec::new();
     let mut seen = BTreeSet::new();
@@ -456,10 +360,6 @@ pub fn mentions(nodes: &[Node]) -> Vec<String> {
     });
     users
 }
-
-/// The references a value holds (FR-COLLAB-045, FR-COLLAB-077): each
-/// `ref`'s page, block, property, and path, each distinct one once, in
-/// order, so references to two keys of one property are two.
 pub fn references(nodes: &[Node]) -> Vec<Reference> {
     let mut found: Vec<Reference> = Vec::new();
     let mut seen = BTreeSet::new();

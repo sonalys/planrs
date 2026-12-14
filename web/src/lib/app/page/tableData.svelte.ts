@@ -21,27 +21,11 @@ import { routingState } from '@/lib/app/core/routing.svelte'
 import { viewSourceBlock, viewSourceState } from './viewSources.svelte'
 
 class TableDataState {
-  /**
-   * Live property values for external documents referenced by linked canvas
-   * properties (`FR-CANVAS-050`, `FR-CANVAS-235`). Canvas objects and table
-   * rows live as page blocks and never subscribe here (`FR-CANVAS-234`,
-   * `FR-TABLE-100`, `FR-TABLE-106`, `FR-TABLE-108`).
-   */
   tableDocValues = $state<Record<DocumentId, Record<string, unknown>>>({})
   tableDocRedacted = $state<Record<DocumentId, boolean>>({})
-  /**
-   * FR-ACCESS-012: linked target documents hidden only because the device is
-   * offline and knows nothing of them.
-   */
+
   tableDocOffline = $state<Record<DocumentId, boolean>>({})
-  /**
-   * DR-0037, FR-SECTION-133: the tables the open page's views show, by view
-   * block id, read live from the viewed page's child `column` and `row` blocks
-   * with zero per-row subscriptions. A view object on a canvas is keyed by its
-   * document id (DR-0057).
-   * Plain getters track underlying state inside each caller's reactive scope
-   * without creating module-level `$derived` nodes that can become inert.
-   */
+
   get viewTables(): {
     configs: Record<string, TableSectionConfig>
     statuses: Record<string, 'idle' | 'loading' | 'ready' | 'error'>
@@ -69,14 +53,16 @@ class TableDataState {
   get viewTableConfigs(): Record<string, TableSectionConfig> {
     return this.viewTables.configs
   }
-  get viewTableStatuses(): Record<string, 'idle' | 'loading' | 'ready' | 'error'> {
+  get viewTableStatuses(): Record<
+    string,
+    'idle' | 'loading' | 'ready' | 'error'
+  > {
     return this.viewTables.statuses
   }
   get viewTableErrors(): Record<string, string> {
     return this.viewTables.errors
   }
   activeTableSectionId = $state<string | null>(null)
-  // DR-0057: a table object on a canvas is a table like a page's.
   get tableSection() {
     return (
       pageSectionsState.pageAndCanvasSections.find(
@@ -102,17 +88,8 @@ class TableDataState {
 }
 
 export const tableDataState = new TableDataState()
-
-// Values on their way to a canvas object document, oldest first. A document is
-// shown with them on top of what it holds, so a state heard from the server
-// before a write is stored never takes the written values back (FR-CANVAS-156).
 const pendingWrites = new Map<DocumentId, Array<Record<string, unknown>>>()
 
-/**
- * Show `properties` as what document `id` holds, with the values still on
- * their way to it on top: a value of `undefined` is a property being removed.
- * Returns what is shown.
- */
 export function showDocumentValues(
   id: DocumentId,
   properties: Record<string, unknown>,
@@ -131,11 +108,6 @@ export function showDocumentValues(
   return next
 }
 
-/**
- * Note that `values` are on their way to document `id`. Returns the function
- * that takes them off again once they are stored or have failed; it does not
- * change what is shown.
- */
 export function beginDocumentWrite(
   id: DocumentId,
   values: Record<string, unknown>,
@@ -168,7 +140,6 @@ export function stopTableSubscriptions(): void {
   tableDataState.tableDocOffline = {}
 }
 
-/** FR-ACCESS-012: mark or clear a document as not available offline. */
 function setTableDocOffline(id: DocumentId, offline: boolean): void {
   if ((tableDataState.tableDocOffline[id] === true) === offline) return
   const next = { ...tableDataState.tableDocOffline }
@@ -241,7 +212,6 @@ function syncDocumentSubscriptions(ids: readonly DocumentId[]): void {
             !Array.isArray(event.value)
               ? (event.value as Record<string, unknown>)
               : {}
-          // FR-CANVAS-156: a write still on its way stays shown on top.
           showDocumentValues(id, properties)
           if (tableDataState.tableDocRedacted[id]) {
             const redacted = { ...tableDataState.tableDocRedacted }
@@ -296,9 +266,6 @@ function syncDocumentSubscriptions(ids: readonly DocumentId[]): void {
 
 export function syncTableData() {
   const page = routingState.selectedId
-  // FR-CANVAS-235, FR-MAP-031: only external documents referenced by linked
-  // canvas or map properties subscribe here. Canvas/map objects and table rows
-  // live as page blocks and open zero per-object or per-row subscriptions.
   const ids = [...canvasDocumentIds(), ...mapDocumentIds()]
   accessState.accessRelations
   accessState.accessControl

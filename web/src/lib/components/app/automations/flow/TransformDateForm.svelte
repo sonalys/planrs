@@ -1,8 +1,3 @@
-<!--
-  @component
-  Date/time calculation transform subform (`add_days`, `format`, etc., `FR-AUTO-294`).
-  All date and amount inputs are strictly wired from visible canvas blocks.
--->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
   import Select from '@/lib/components/forms/Select.svelte'

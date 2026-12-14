@@ -1,5 +1,3 @@
-// FR-ASSISTIVE-013: every swatch keeps at least 4.5:1 contrast with white
-// initials on avatar badges in both color schemes.
 export const COLLAB_COLORS = [
   '#be123c',
   '#6d28d9',

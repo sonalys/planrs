@@ -1,8 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-import {
-  removePageProperty,
-  writePageProperty,
-} from './pagePropertyWrites'
+import { removePageProperty, writePageProperty } from './pagePropertyWrites'
 import {
   createProperty,
   declarePage,
@@ -12,17 +9,6 @@ import {
   propertiesById,
   WasmCrdtDocument,
 } from './wasm'
-
-/*
- * Requirements (DR-0068 6a-3b): every writer of a page's property by name
- * goes through one helper. A document not declared a page, every document
- * until the loaders declare pages (6a-3c), is written by name as before. A
- * declared page's user property is written by id: the name resolves to the
- * oldest property carrying it (FR-PROP-094), which is set or removed, and a
- * name no property shows is created; `title`, `source`, and `path` stay by
- * name (FR-PROP-091); a page with a `source`, a table row, stays by name
- * (FR-PROP-101).
- */
 
 const PAGE = '01a24223-0aeb-76e9-8b37-c011d5f64fcc'
 
@@ -55,9 +41,6 @@ describe('page property writes', () => {
     expect(created.length).toBeGreaterThan(0)
     const [status] = propertiesById(document)
     expect(status).toMatchObject({ name: 'Status', value: 'Open', created: 20 })
-
-    // An older property carrying the same name, as a concurrent rename
-    // leaves it: the name resolves to it.
     const other = new WasmCrdtDocument()
     declarePage(other, PAGE)
     const older = createProperty(other, PAGE, 'Was', 'older', 10).id
@@ -75,18 +58,12 @@ describe('page property writes', () => {
     expect(projectPropertiesByName(document)).toEqual({ Status: 'Open' })
     expect(removePageProperty(document, 'Status').length).toBeGreaterThan(0)
     expect(projectPropertiesByName(document)).toEqual({})
-    // A name no property shows writes nothing.
     expect(removePageProperty(document, 'Status')).toEqual(new Uint8Array())
-
-    // A system key padded with U+FEFF is that key, written by name.
     writePageProperty(document, PAGE, '\uFEFFtitle ', 'Plan')
     expect(projectPropertiesByName(document)).toEqual({ title: 'Plan' })
     expect(propertiesById(document)).toEqual([])
     document.free()
   })
-
-  // FR-PROP-098: a name removed and written again is a new property, its
-  // first id kept taken by the removal's tombstone.
   it('creates a new property for a name removed and written again', () => {
     const document = declared()
     writePageProperty(document, PAGE, 'Status', 'Open', 10)

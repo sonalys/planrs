@@ -3,14 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-
-/// A typed resource identifier, written `type:id`.
-///
-/// The same type is used for subjects and resources: authorization checks are
-/// always *subject*, *relation*, *resource*, and both sides are typed objects.
 pub type Resource = Object;
-
-/// A typed object identifier, written `type:id`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Object {
     #[serde(rename = "type")]
@@ -25,8 +18,6 @@ impl Object {
             id: id.into(),
         }
     }
-
-    /// Parse the canonical `type:id` form.
     pub fn parse(value: &str) -> Result<Self> {
         let (type_name, id) = value
             .split_once(':')
@@ -43,8 +34,6 @@ impl Object {
         }
         Ok(Self::new(type_name, id))
     }
-
-    /// Parse an optional object, treating an empty string as absent.
     pub fn parse_optional(value: &str) -> Result<Option<Self>> {
         if value.is_empty() {
             Ok(None)
@@ -56,8 +45,6 @@ impl Object {
     pub fn is_wildcard(&self) -> bool {
         self.id == "*"
     }
-
-    /// Convert to the canonical `type:id` form.
     pub fn to_string_form(&self) -> String {
         format!("{}:{}", self.type_name, self.id)
     }
@@ -68,13 +55,6 @@ impl fmt::Display for Object {
         write!(f, "{}:{}", self.type_name, self.id)
     }
 }
-
-/// A subject: any typed object, optionally narrowed to a userset relation
-/// (`group:engineering#member`).
-///
-/// Subjects are not limited to users. A repository, service, team, folder, or
-/// any other object type can be a subject, and a userset subject expands to
-/// the members of that relation.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Subject {
     #[serde(flatten)]
@@ -105,8 +85,6 @@ impl Subject {
             relation: Some(relation.into()),
         }
     }
-
-    /// Parse `type:id` or `type:id#relation`.
     pub fn parse(value: &str) -> Result<Self> {
         let (object_part, relation) = match value.split_once('#') {
             Some((object, relation)) => {
@@ -171,16 +149,6 @@ impl From<Object> for Subject {
         Self::object(object)
     }
 }
-
-/// A relationship tuple in its wire form.
-///
-/// The `user` field is the *subject* and may name any typed object or userset;
-/// the name is kept for wire compatibility. The `object` field is the
-/// resource. The field names match the common tuple JSON shape:
-///
-/// ```json
-/// {"user":"group:eng#member","relation":"viewer","object":"document:1"}
-/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RelationshipTuple {
     pub user: String,
@@ -216,37 +184,25 @@ impl RelationshipTuple {
         Ok((self.subject()?, self.relation.as_str(), self.object()?))
     }
 }
-
-/// One row from a bulk permission check.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BulkCheckRow {
-    /// 1-based input position.
     pub idx: i32,
-    /// `1` when allowed, `0` when denied.
     pub allowed: i32,
 }
-
-/// One page row from `list_accessible_objects`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessibleObjectRow {
     pub object_id: String,
     pub next_cursor: Option<String>,
 }
-
-/// One page row from `list_accessible_subjects`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessibleSubjectRow {
     pub subject_id: String,
     pub next_cursor: Option<String>,
 }
-
-/// A permission check result with the reason attached.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckResult {
     pub allowed: bool,
 }
-
-/// A resolution trace document.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Trace {
     pub object: String,

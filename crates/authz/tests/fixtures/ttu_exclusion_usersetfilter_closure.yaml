@@ -1,6 +1,3 @@
-# The recursive list_subjects strategy's userset-filter path listed usersets
-# granted through an implied relation without applying this relation's
-# exclusion. Found by TestOpenFGA_GeneratedNested.
 tests:
   - name: ttu_exclusion_usersetfilter_closure
     stages:

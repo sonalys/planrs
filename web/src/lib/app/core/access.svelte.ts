@@ -53,18 +53,10 @@ class AccessState {
   accessControl = $state.raw<WasmAccessControl | null>(null)
   accessRelationsFetchedAt = 0
   accessRelationsFetchedFor = ''
-  // Pages fetched on demand because a reference or a table cell points at them
-  // before the workspace list includes them (for example a page created in
-  // another tab). Kept separate from `documents`, which mirrors the list.
   hydratedDocuments = $state<Record<DocumentId, DocumentSummary>>({})
-  // Targets the server answered as missing or unreadable. Kept until the
-  // access snapshot changes so a denied page is not requested on every render.
   deniedReferenceIds = $state<Record<DocumentId, true>>({})
   pageCanWrite = $state(true)
-  /**
-   * FR-EDITOR-048: the open page holds rich text this build cannot
-   * represent. Nothing writes to the page until it is opened again.
-   */
+
   pageSchemaBlocked = $state(false)
   pageAccessCache = $state<
     Record<DocumentId, { read: boolean; write: boolean }>
@@ -72,15 +64,9 @@ class AccessState {
 }
 
 export const accessState = new AccessState()
-
-// Bumped whenever memoized reference decisions are dropped, so render paths
-// that read `canReadReference` re-evaluate instead of keeping a stale denial.
 let referenceAccessVersion = $state(0)
 
 const pendingDocumentRequests = new Set<DocumentId>()
-
-// Retry backoff for metadata requests that failed transiently, so a flaky
-// server does not trigger a request on every render.
 export const failedDocumentRequests = new Map<DocumentId, number>()
 
 export function requirePageWrite(): boolean {
@@ -106,16 +92,11 @@ function accessDocumentMetas(
       ),
     )
   }
-  // Pages fetched on demand are fresh from the server, so they beat the
-  // offline snapshot but never the live list or the current page.
   for (const document of Object.values(accessState.hydratedDocuments)) {
     if (!metas.has(document.id)) {
       metas.set(document.id, documentMeta(document.id, document.properties))
     }
   }
-  // Metadata captured when the offline set was saved, including ancestors
-  // that may no longer be in the live page list. Never overwrite fresher
-  // live metadata.
   for (const meta of offlineState.offlineAccessMetas) {
     if (!metas.has(meta.id)) metas.set(meta.id, meta)
   }
@@ -206,12 +187,6 @@ function sameDocumentMetas(
   return true
 }
 
-/**
- * Access for reference targets and checklist items is resolved repeatedly
- * (sidebar badges, pickers, every checklist row). Building a fresh WASM
- * model serializes the whole document list, so cache the per-target result
- * until authorization inputs change.
- */
 const referenceAccessCache = new Map<
   string,
   WasmAccessControl | null | undefined
@@ -228,9 +203,7 @@ export function freeAccessControlIfUnused(
   }
   try {
     control.free()
-  } catch {
-    // Already freed or replaced with a test stub without WASM backing.
-  }
+  } catch {}
 }
 
 function getOrCreateSharedAccessControl(
@@ -280,16 +253,6 @@ export function createAccessControl(
   }
   return createDocumentAccessControl(groups, relations, metas)
 }
-
-// The sidebar asks about a folder for every row it draws. Building the model
-// serializes every document, so share one model per change of its inputs
-// instead of building one per row: with a few hundred pages the per-row
-// builds froze the page for seconds after each edit.
-//
-// NFR-WS-004: the places checklist entries are given are left out. They name
-// no folder, so no folder decision depends on them, and tracking them rebuilt
-// this model every time a checklist's rows changed: once per entry while a
-// page of hundreds of entries opened.
 const folderAccessControl = $derived.by(() => {
   void accessState.accessControl
   return getOrCreateSharedAccessControl(
@@ -302,11 +265,6 @@ const folderAccessControl = $derived.by(() => {
 let referenceRebuildQueued = false
 let referenceRebuildPending = false
 
-/**
- * Coalesce bursts of on-demand reference metadata resolutions in the same
- * microtask wave into one WASM access rebuild instead of K sequential full
- * workspace rebuilds.
- */
 function scheduleReferenceAccessRebuild(): void {
   referenceRebuildPending = true
   if (referenceRebuildQueued) return
@@ -362,12 +320,6 @@ export function rebuildAccessControl(): void {
   syncReferenceTargets()
 }
 
-/**
- * Decide again every reference not yet resolved:
- * one redacted by an older access model, or shown as not available offline
- * (FR-ACCESS-012). Runs when the access model is rebuilt and when the
- * connection returns (FR-ACCESS-015), whichever comes first.
- */
 export function syncReferenceTargets(): void {
   coreLifecycle.syncReferenceTargets()
 }
@@ -388,8 +340,6 @@ export async function enterPublicMode(): Promise<boolean> {
     coreLifecycle.refreshCollaborationIdentity()
     rebuildAccessControl()
     await coreLifecycle.loadPublicWorkspace()
-    // The public page list is already filtered by the server; the final
-    // allow/deny decision is the same WASM model used offline.
     let allowed = true
     if (route.pageId) {
       allowed = canReadReference(route.pageId)
@@ -425,10 +375,6 @@ export async function refreshAccessRelations(force = false): Promise<void> {
     rebuildAccessControl()
     return
   }
-  // Boot validates a cached session and then refreshes access a moment
-  // later. The second request almost always returns the same relations, so
-  // collapse rapid duplicates for the same identity (online/storage events
-  // and identity changes still force through).
   const subject =
     authState.session?.user_id ?? (authState.publicMode ? '*' : '')
   if (
@@ -448,28 +394,16 @@ export async function refreshAccessRelations(force = false): Promise<void> {
   }
   rebuildAccessControl()
 }
-
-// Tracks the last unseen `group:<name>` mismatch signature checked against
-// `me` so a snapshot carrying a newly synced group triggers at most one
-// session refresh until `authState.session.groups` catches up.
 let lastUnseenGroupSyncKey = ''
 
 export function clearUnseenGroupSync(): void {
   lastUnseenGroupSyncKey = ''
 }
 
-/**
- * Authoritative relation snapshot from the WebSocket (initial connect and
- * every admin grant change). This is the only ongoing source of truth for
- * the WASM auth model; there is no polling.
- */
 export function applyAccessRelations(
   relations: AccessRelation[],
   options?: { livePush?: boolean },
 ): void {
-  // FR-SESSION-011, FR-SESSION-012, FR-SESSION-020: while the device data
-  // waits for its owner, a snapshot neither replaces the cached access nor
-  // sends the owner's queued changes; a public page still sees its grants.
   const onHold = deviceDataOnHold()
   if (onHold && !authState.publicMode) return
   const subject =
@@ -479,17 +413,10 @@ export function applyAccessRelations(
     accessState.accessRelations,
     nextRelations,
   )
-  // FR-ACCESS-019 (DR-0103): private document inheritance breaks are omitted
-  // from unauthorized snapshots, so a live `access_changed` push may carry the
-  // same tuple list while still removing a newly private page from the tree.
   const refreshNeeded = changed || Boolean(options?.livePush)
   accessState.accessRelations = nextRelations
   accessState.accessRelationsFetchedAt = Date.now()
   accessState.accessRelationsFetchedFor = subject
-  // A grant may make a page readable again, and a private-page toggle removes
-  // access to previously hydrated references/views without appearing in
-  // `nextRelations`. Clear hydrated metadata while online so linked targets
-  // re-validate with the server (`FR-ACCESS-019`, DR-0103).
   if (refreshNeeded) {
     accessState.deniedReferenceIds = {}
     failedDocumentRequests.clear()
@@ -502,12 +429,6 @@ export function applyAccessRelations(
     persistOfflineAccess(nextRelations)
   }
   rebuildAccessControl()
-  // FR-SESSION-018: if the server snapshot carries a `group:<name>` tuple for
-  // a group absent from the current principal groups (for example after OIDC
-  // group sync or an admin group edit), refresh `me` so WASM `AccessControl`
-  // stops filtering out that group's grants. Inspect `relations` (server
-  // snapshot) rather than `nextRelations` so locally queued share mutations for
-  // other groups do not trigger spurious `me` fetches.
   if (!onHold && connectionState.networkOnline && authState.session) {
     const held = new Set(currentGroups() ?? [])
     const unseen = new Set<string>()
@@ -532,12 +453,8 @@ export function applyAccessRelations(
   } else {
     lastUnseenGroupSyncKey = ''
   }
-  // A grant may add pages that were filtered out of the current list, and a
-  // revoke (or private toggle) removes them. Refetch once per real change or
-  // live server push, never on an unchanged initial connect snapshot.
   if (refreshNeeded && connectionState.networkOnline)
     void coreLifecycle.resolvePageTree(true)
-  // A reconnect may deliver a fresh snapshot before queued edits flush.
   if (
     !onHold &&
     connectionState.networkOnline &&
@@ -565,10 +482,6 @@ export function cachedWriteAccess(documentId: DocumentId): boolean {
   }
 }
 
-/**
- * Local write guard backed by the WASM access control model. Every local
- * mutation goes through this so offline and online edits agree on access.
- */
 export function canWriteLocally(
   documentId: DocumentId | null | undefined = routingState.selectedId,
 ): boolean {
@@ -602,21 +515,11 @@ function invalidateReferenceAccess(): void {
   for (const control of stale) {
     freeAccessControlIfUnused(control)
   }
-  // Render paths memoize decisions through this cache; the generation makes
-  // them re-evaluate after the authorization inputs change. Bump it untracked:
-  // this function runs inside the effect that watches the authorization
-  // inputs, and a tracked read of the generation would make that effect
-  // retrigger itself forever.
   untrack(() => {
     referenceAccessVersion += 1
   })
 }
 
-/**
- * Resolve access for a document that may not be in the cached document list
- * yet (for example a reference target). `undefined` means the WASM core is
- * unavailable, `null` means no metadata was found.
- */
 function referenceAccessControl(
   id: DocumentId,
 ): WasmAccessControl | null | undefined {
@@ -652,11 +555,6 @@ function computeReferenceAccessControl(
   return null
 }
 
-/**
- * Read access for a reference target. A missing target is `unknown`, which
- * is not the same as a denial: the server filters the document list, so a
- * readable page may simply not be loaded yet.
- */
 export function referenceAccess(id: DocumentId): ReferenceAccessKind {
   return referenceAccessKind(referenceAccessControl(id), id)
 }
@@ -677,13 +575,6 @@ export function referenceVisible(
   })
 }
 
-/**
- * Ask the server for a page the local authorization snapshot does not know
- * yet. The server enforces access: a summary means the page is readable, a
- * null answer means it is missing or denied. Without this, a reference to a
- * page that is simply absent from the loaded list stays redacted until a
- * full reload refetches the list.
- */
 export function ensureReferenceMetadata(id: DocumentId): void {
   if (
     !connectionState.networkOnline ||
@@ -708,11 +599,6 @@ export function ensureReferenceMetadata(id: DocumentId): void {
         scheduleReferenceAccessRebuild()
         return
       }
-      // FR-ACCESS-011: a request that found the network gone is answered
-      // from the device's copy, which not knowing the page is no denial,
-      // even when the connection is back by the time that answer comes.
-      // Remember none; the page is asked for again once the connection is
-      // back (FR-ACCESS-015), or at once if it already is.
       if (!fromServer) {
         askAgain = connectionState.networkOnline
         return
@@ -729,8 +615,6 @@ export function ensureReferenceMetadata(id: DocumentId): void {
         connectionState.networkOnline = false
         return
       }
-      // A transient failure must not become a permanent denial; retry after
-      // a short backoff instead.
       failedDocumentRequests.set(id, Date.now() + 30_000)
     })
     .finally(() => {
@@ -739,11 +623,6 @@ export function ensureReferenceMetadata(id: DocumentId): void {
     })
 }
 
-/**
- * How a rendered reference may be shown. Unknown targets are resolved on
- * demand while online but stay hidden until the server confirms the page, so
- * a denied target never renders as a link.
- */
 export function referenceDisplayAccess(
   id: DocumentId,
 ): 'readable' | 'unreadable' | 'unknown' | 'offline' {
@@ -751,26 +630,14 @@ export function referenceDisplayAccess(
   const { visible, request, offline } = referenceVisible(id, access)
   if (request) ensureReferenceMetadata(id)
   if (visible) return 'readable'
-  // FR-ACCESS-012: unknown while offline is not available offline.
   if (offline) return 'offline'
   return access === 'unknown' ? 'unknown' : 'unreadable'
 }
 
-/**
- * FR-ACCESS-012: whether a target is hidden only because the device is
- * offline and knows nothing of it, so it shows as not available offline
- * instead of redacted.
- */
 export function referenceOfflineUnavailable(id: DocumentId): boolean {
   return referenceVisible(id, referenceAccess(id)).offline
 }
 
-/**
- * FR-ACCESS-012: whether a reference target may be read, as
- * `canReadReference` decides, and when not, whether it is hidden only
- * because the device is offline and knows nothing of it (`offline`, shown
- * as not available offline) or as a denial (`unreadable`, redacted).
- */
 export function referenceReadState(
   id: DocumentId,
 ): 'readable' | 'offline' | 'unreadable' {
@@ -779,11 +646,6 @@ export function referenceReadState(
   return referenceVisible(id, access).offline ? 'offline' : 'unreadable'
 }
 
-/**
- * Read access used when subscribing to a table cell source. Unknown metadata
- * stays hidden while the on-demand fetch resolves it, so no subscription is
- * opened for an id the local snapshot cannot vouch for.
- */
 export function tableDocumentReadable(id: DocumentId): boolean {
   const access = referenceAccess(id)
   const { visible, request } = referenceVisible(id, access)
@@ -803,12 +665,6 @@ export function canWriteReference(id: DocumentId | null | undefined): boolean {
   }
 }
 
-/**
- * Whether the writer may change a checklist row: tick it, edit its label,
- * remove, indent, or move it. Every entry is a block of the open page that
- * holds its own values, so that needs only the open page (DR-0060,
- * FR-CHECK-089, FR-CHECK-091).
- */
 export function checklistItemCanWrite(_item: ChecklistItemState): boolean {
   return accessState.pageCanWrite
 }
@@ -848,7 +704,6 @@ export function filterReadableDocuments(
 }
 
 export function resetReferenceAccessOnChange() {
-  // Authorization inputs changed: drop memoized reference decisions.
   void documentsState.documents
   void accessState.accessRelations
   void authState.session

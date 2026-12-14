@@ -1,8 +1,3 @@
-/**
- * Compiles a validated `planrs:theme@1` manifest + active scheme + option
- * overrides into a scoped `@layer theme { ... }` stylesheet and browser
- * `theme-color` (DR-0105, FR-THEME-002, FR-THEME-005, NFR-THEME-001).
- */
 import {
   contrastRatio,
   parseRgba,
@@ -28,10 +23,6 @@ export interface CompiledTheme {
 
 export const DEFAULT_LIGHT_THEME_COLOR = '#f5f5f2'
 export const DEFAULT_DARK_THEME_COLOR = '#171717'
-
-// Most restrictive light/dark surfaces (`--bg: #f5f5f2` in light, `--surface: #2b2b29`
-// in dark) so every generated hue achieves WCAG 2.1 AA (>= 4.5:1) across --page,
-// --surface, and --bg including tinted variants (FR-ASSISTIVE-011, FR-THEME-035).
 const LIGHT_CONSTRAINING_BG: Rgba = {
   r: 245 / 255,
   g: 245 / 255,
@@ -87,23 +78,23 @@ function rgbToHex(r: number, g: number, b: number): string {
   return `#${byte(r)}${byte(g)}${byte(b)}`
 }
 
-/**
- * Generates a WCAG 2.1 AA (`>= 4.5:1`) scheme-adaptive accent token set for
- * any hue angle `0..=360` (`FR-THEME-035`, DR-0108).
- */
 export function accentTokensForHue(
   hueDeg: number,
   scheme: ThemeScheme,
 ): Record<string, string> {
   const hue = ((Math.round(hueDeg) % 360) + 360) % 360
-  const surfaceBg = scheme === 'dark' ? DARK_CONSTRAINING_BG : LIGHT_CONSTRAINING_BG
+  const surfaceBg =
+    scheme === 'dark' ? DARK_CONSTRAINING_BG : LIGHT_CONSTRAINING_BG
   const sat = scheme === 'dark' ? 0.84 : 0.78
   let l = scheme === 'dark' ? 0.68 : 0.44
   let rgb = hslToRgb(hue, sat, l)
   let hex = rgbToHex(rgb[0], rgb[1], rgb[2])
   let fg = pickReadableForeground(hex)
 
-  const meetsContrast = (candidateHex: string, candidateFg: string): boolean => {
+  const meetsContrast = (
+    candidateHex: string,
+    candidateFg: string,
+  ): boolean => {
     const accentRgba = parseRgba(candidateHex)
     const fgRgba = parseRgba(candidateFg)
     if (!accentRgba || !fgRgba) return false
@@ -115,10 +106,7 @@ export function accentTokensForHue(
 
   for (let step = 0; step < 36; step += 1) {
     if (meetsContrast(hex, fg)) break
-    l =
-      scheme === 'dark'
-        ? Math.min(0.9, l + 0.015)
-        : Math.max(0.16, l - 0.015)
+    l = scheme === 'dark' ? Math.min(0.9, l + 0.015) : Math.max(0.16, l - 0.015)
     rgb = hslToRgb(hue, sat, l)
     hex = rgbToHex(rgb[0], rgb[1], rgb[2])
     fg = pickReadableForeground(hex)
@@ -136,10 +124,6 @@ export function accentTokensForHue(
   }
 }
 
-/**
- * Resolves the effective Light/Dark scheme for an active theme without mutating
- * the user's stored color-scheme preference (FR-THEME-005).
- */
 export function resolveEffectiveScheme(
   manifest: ThemeManifest | null,
   userResolvedScheme: ThemeScheme,
@@ -150,11 +134,6 @@ export function resolveEffectiveScheme(
   return userResolvedScheme
 }
 
-/**
- * Resolves base variant tokens + declarative option overrides for `scheme`,
- * filtering every entry through the strict token allowlist and syntax validator
- * before CSS emission (`NFR-THEME-001`).
- */
 export function resolveThemeTokens(
   manifest: ThemeManifest,
   scheme: ThemeScheme,
@@ -270,9 +249,6 @@ export function resolveThemeTokens(
   return { rootTokens, canvasTokens, themeColor }
 }
 
-/**
- * Compiles `manifest` into `@layer theme { :root { ... } .canvas-root, .map-card { ... } }`.
- */
 export function compileThemeCss(
   manifest: ThemeManifest,
   userResolvedScheme: ThemeScheme,

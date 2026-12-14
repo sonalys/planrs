@@ -5,15 +5,6 @@ import { describe, expect, it, vi } from 'vitest'
 import PropertyValueEditor from './PropertyValueEditor.svelte'
 import PropertyValueEditorPairHarness from '@/test/PropertyValueEditorPairHarness.svelte'
 
-/*
- * Requirements: dates are edited as selectable `YYYY-MM-DD` text with a native
- * date picker beside the field, including date values inside lists. Both
- * controls stay in sync with the committed value, and editing one item must
- * not clear the other items. The editor validates and saves the text.
- * Reference values open the same picker used by rich text, so a reference can
- * point at a page, section, or property.
- */
-
 describe('PropertyValueEditor dates', () => {
   it('keeps a selectable text field and a date picker beside it', () => {
     render(PropertyValueEditor, {
@@ -46,12 +37,12 @@ describe('PropertyValueEditor dates', () => {
     expect(first).toHaveAttribute('type', 'text')
     expect(first).toHaveAttribute('placeholder', 'YYYY-MM-DD')
     expect(first).toHaveValue('2026-11-26')
-    expect(
-      screen.getByLabelText('Pick a date for list item 1'),
-    ).toHaveValue('2026-11-26')
-    expect(
-      screen.getByLabelText('Pick a date for list item 2'),
-    ).toHaveValue('2026-12-01')
+    expect(screen.getByLabelText('Pick a date for list item 1')).toHaveValue(
+      '2026-11-26',
+    )
+    expect(screen.getByLabelText('Pick a date for list item 2')).toHaveValue(
+      '2026-12-01',
+    )
   })
 
   it('uses the rich text reference picker for page and property references', async () => {
@@ -89,9 +80,7 @@ describe('PropertyValueEditor dates', () => {
     ).toBeInTheDocument()
 
     await fireEvent.click(screen.getByRole('button', { name: /Roadmap/ }))
-    await fireEvent.click(
-      await screen.findByRole('button', { name: /Status/ }),
-    )
+    await fireEvent.click(await screen.findByRole('button', { name: /Status/ }))
 
     expect(onchange).toHaveBeenCalledWith({
       type: 'reference',
@@ -111,9 +100,7 @@ describe('PropertyValueEditor dates', () => {
       screen.getByRole('button', { name: 'Reference target' }),
     )
     await fireEvent.click(screen.getByRole('button', { name: /Roadmap/ }))
-    await fireEvent.click(
-      await screen.findByRole('button', { name: /title/ }),
-    )
+    await fireEvent.click(await screen.findByRole('button', { name: /title/ }))
 
     expect(onchange).toHaveBeenCalledWith({
       type: 'reference',
@@ -199,38 +186,35 @@ describe('PropertyValueEditor dates', () => {
 
   it('editing one date cell does not clear the other cell', async () => {
     const { container } = render(PropertyValueEditorPairHarness)
-    const first = within(container.querySelector('[data-cell="1"]') as HTMLElement)
+    const first = within(
+      container.querySelector('[data-cell="1"]') as HTMLElement,
+    )
     const second = within(
       container.querySelector('[data-cell="2"]') as HTMLElement,
     )
 
-    expect(
-      second.getByRole('textbox', { name: 'Property value' }),
-    ).toHaveValue('2026-12-01')
+    expect(second.getByRole('textbox', { name: 'Property value' })).toHaveValue(
+      '2026-12-01',
+    )
 
     await fireEvent.change(
       first.getByRole('textbox', { name: 'Property value' }),
       { target: { value: '2026-12-03' } },
     )
-    await fireEvent.blur(
-      first.getByRole('textbox', { name: 'Property value' }),
-    )
+    await fireEvent.blur(first.getByRole('textbox', { name: 'Property value' }))
 
-    expect(
-      first.getByRole('textbox', { name: 'Property value' }),
-    ).toHaveValue('2026-12-03')
-    expect(
-      first.getByLabelText('Pick a date'),
-    ).toHaveValue('2026-12-03')
-    expect(
-      second.getByRole('textbox', { name: 'Property value' }),
-    ).toHaveValue('2026-12-01')
+    expect(first.getByRole('textbox', { name: 'Property value' })).toHaveValue(
+      '2026-12-03',
+    )
+    expect(first.getByLabelText('Pick a date')).toHaveValue('2026-12-03')
+    expect(second.getByRole('textbox', { name: 'Property value' })).toHaveValue(
+      '2026-12-01',
+    )
     expect(second.getByLabelText('Pick a date')).toHaveValue('2026-12-01')
   })
 })
 
 describe('PropertyValueEditor booleans', () => {
-  // FR-PROP-004
   it('edits a boolean value through a checkbox', async () => {
     const onchange = vi.fn()
     render(PropertyValueEditor, {
@@ -244,8 +228,6 @@ describe('PropertyValueEditor booleans', () => {
     await fireEvent.click(checkbox)
     expect(onchange).toHaveBeenCalledWith({ type: 'boolean', value: false })
   })
-
-  // FR-PROP-005
   it('edits boolean items inside a list', async () => {
     const onchange = vi.fn()
     render(PropertyValueEditor, {
@@ -256,7 +238,9 @@ describe('PropertyValueEditor booleans', () => {
 
     const first = screen.getByRole('checkbox', { name: 'List item 1' })
     expect(first).toBeChecked()
-    expect(screen.getByRole('checkbox', { name: 'List item 2' })).not.toBeChecked()
+    expect(
+      screen.getByRole('checkbox', { name: 'List item 2' }),
+    ).not.toBeChecked()
     await fireEvent.click(first)
     expect(onchange).toHaveBeenCalledWith({
       type: 'list',
@@ -283,7 +267,6 @@ describe('PropertyValueEditor booleans', () => {
 })
 
 describe('PropertyValueEditor drafts', () => {
-  // FR-PROP-015
   it('abandons the draft on Escape instead of saving it on blur', async () => {
     const onchange = vi.fn()
     render(PropertyValueEditor, {
@@ -300,8 +283,6 @@ describe('PropertyValueEditor drafts', () => {
 
     expect(onchange).not.toHaveBeenCalled()
   })
-
-  // FR-PROP-034
   it('saves nothing when the field is left unchanged', async () => {
     const onchange = vi.fn()
     render(PropertyValueEditor, {
@@ -310,12 +291,12 @@ describe('PropertyValueEditor drafts', () => {
       onchange,
     })
 
-    await fireEvent.blur(screen.getByRole('textbox', { name: 'Property value' }))
+    await fireEvent.blur(
+      screen.getByRole('textbox', { name: 'Property value' }),
+    )
 
     expect(onchange).not.toHaveBeenCalled()
   })
-
-  // FR-PROP-017
   it('keeps an invalid draft in the field with its reason', async () => {
     const onchange = vi.fn()
     const ondone = vi.fn()
@@ -348,8 +329,6 @@ describe('PropertyValueEditor drafts', () => {
     expect(input).not.toHaveAttribute('aria-invalid')
     expect(screen.queryByRole('alert')).toBeNull()
   })
-
-  // FR-PROP-020
   it('saves once on Enter and reports that the edit is done', async () => {
     const onchange = vi.fn()
     const ondone = vi.fn()
@@ -364,15 +343,12 @@ describe('PropertyValueEditor drafts', () => {
     const input = screen.getByRole('textbox', { name: 'Property value' })
     await fireEvent.input(input, { target: { value: '43' } })
     await fireEvent.keyDown(input, { key: 'Enter' })
-    // Closing the row removes the field, which blurs it.
     await fireEvent.blur(input)
 
     expect(onchange).toHaveBeenCalledOnce()
     expect(onchange).toHaveBeenCalledWith({ type: 'integer', value: 43 })
     expect(ondone).toHaveBeenCalledOnce()
   })
-
-  // FR-PROP-026, FR-PROP-030
   it('rejects impossible dates and invalid URLs with the shared messages', async () => {
     const onchange = vi.fn()
     const { unmount } = render(PropertyValueEditor, {
@@ -408,8 +384,6 @@ describe('PropertyValueEditor links', () => {
     display: 'preview',
     preview: { title: 'Example' },
   }
-
-  // FR-PROP-067
   it('switches the display with Show preview, keeping the href and the preview', async () => {
     const onchange = vi.fn()
     const { rerender } = render(PropertyValueEditor, {
@@ -433,8 +407,6 @@ describe('PropertyValueEditor links', () => {
       value: { ...stored, display: 'preview' },
     })
   })
-
-  // FR-PROP-067
   it('offers the toggle only where it is asked for, disabled for a reader', async () => {
     const { unmount } = render(PropertyValueEditor, {
       value: { type: 'url', value: stored },
@@ -453,8 +425,6 @@ describe('PropertyValueEditor links', () => {
     })
     expect(screen.getByRole('button', { name: 'Show preview' })).toBeDisabled()
   })
-
-  // FR-PROP-067
   it('keeps the display chosen before a link is entered', async () => {
     const onchange = vi.fn()
     render(PropertyValueEditor, {
@@ -477,8 +447,6 @@ describe('PropertyValueEditor links', () => {
       value: { href: 'https://a.test/', display: 'preview' },
     })
   })
-
-  // FR-PROP-068
   it('keeps the stored preview for the same href and drops it for a new one', async () => {
     const onchange = vi.fn()
     render(PropertyValueEditor, {
@@ -488,7 +456,6 @@ describe('PropertyValueEditor links', () => {
       onchange,
     })
     const field = screen.getByRole('textbox', { name: 'Property value' })
-    // The same address written another way is the same link.
     await fireEvent.input(field, { target: { value: 'https://example.com' } })
     await fireEvent.blur(field)
     expect(onchange).toHaveBeenLastCalledWith({ type: 'url', value: stored })
@@ -500,8 +467,6 @@ describe('PropertyValueEditor links', () => {
       value: { href: 'https://other.test/', display: 'preview' },
     })
   })
-
-  // FR-PROP-064
   it('saves an emptied link as null', async () => {
     const onchange = vi.fn()
     render(PropertyValueEditor, {
@@ -517,7 +482,6 @@ describe('PropertyValueEditor links', () => {
 })
 
 describe('PropertyValueEditor lists and dictionaries', () => {
-  // FR-PROP-024
   it('saves a list item on Enter and keeps focus in it', async () => {
     const user = userEvent.setup()
     const onchange = vi.fn()
@@ -539,8 +503,6 @@ describe('PropertyValueEditor lists and dictionaries', () => {
     })
     expect(item).toHaveFocus()
   })
-
-  // FR-PROP-025
   it('always applies a list item type change', async () => {
     const onchange = vi.fn()
     render(PropertyValueEditor, {
@@ -561,8 +523,6 @@ describe('PropertyValueEditor lists and dictionaries', () => {
     })
     expect(screen.queryByRole('alert')).toBeNull()
   })
-
-  // FR-PROP-023
   it('adds a dictionary entry on Enter and moves to its value', async () => {
     const user = userEvent.setup()
     const onchange = vi.fn()
@@ -586,10 +546,10 @@ describe('PropertyValueEditor lists and dictionaries', () => {
 
     await rerender({ value: added })
     await tick()
-    expect(screen.getByRole('textbox', { name: 'Property value' })).toHaveFocus()
+    expect(
+      screen.getByRole('textbox', { name: 'Property value' }),
+    ).toHaveFocus()
   })
-
-  // FR-PROP-023
   it('keeps focus in the editor when Add is clicked', async () => {
     const user = userEvent.setup()
     const onchange = vi.fn()
@@ -609,7 +569,6 @@ describe('PropertyValueEditor lists and dictionaries', () => {
 })
 
 describe('PropertyValueEditor colours', () => {
-  // FR-PROP-052
   it('shows a colour as a circle and a button that opens the picker', () => {
     const { container } = render(PropertyValueEditor, {
       value: { type: 'color', value: '#ffc9c9' },
@@ -623,11 +582,8 @@ describe('PropertyValueEditor colours', () => {
     })
     expect(button).toHaveAttribute('popovertarget')
     expect(button.querySelector('.color-field-swatch')).not.toBeNull()
-    // The picker itself is in the popup, which is empty until it opens.
     expect(container.querySelector('.color-picker')).toBeNull()
   })
-
-  // FR-PROP-052
   it('disables the colour picker button for a reader', () => {
     render(PropertyValueEditor, {
       value: { type: 'color', value: '#ffc9c9' },
@@ -640,8 +596,6 @@ describe('PropertyValueEditor colours', () => {
       screen.getByRole('button', { name: 'Property value: #ffc9c9' }),
     ).toBeDisabled()
   })
-
-  // FR-PROP-063
   it('shows the whole picker in place for a cell editor', async () => {
     const onchange = vi.fn()
     const { container } = render(PropertyValueEditor, {
@@ -670,8 +624,6 @@ describe('PropertyValueEditor colours', () => {
       value: 'transparent',
     })
   })
-
-  // FR-PROP-054, FR-PROP-063
   it('saves a typed colour once on Enter and reports that the edit is done', async () => {
     const onchange = vi.fn()
     const ondone = vi.fn()
@@ -695,8 +647,6 @@ describe('PropertyValueEditor colours', () => {
     })
     expect(ondone).toHaveBeenCalledTimes(1)
   })
-
-  // FR-PROP-050, FR-PROP-054, FR-PROP-063
   it('keeps text that is not a colour, with the reason, and saves nothing', async () => {
     const onchange = vi.fn()
     const ondone = vi.fn()
@@ -729,8 +679,6 @@ describe('PropertyValueEditor colours', () => {
     expect(hex).not.toHaveAttribute('aria-invalid')
     expect(screen.queryByRole('alert')).toBeNull()
   })
-
-  // FR-PROP-052, FR-PROP-063
   it('disables the in-place picker for a reader', () => {
     render(PropertyValueEditor, {
       value: { type: 'color', value: '#ffc9c9' },
@@ -743,11 +691,11 @@ describe('PropertyValueEditor colours', () => {
     expect(
       screen.getByRole('button', { name: 'Property value #ffc9c9' }),
     ).toBeDisabled()
-    expect(screen.getByRole('slider', { name: 'Property value hue' })).toBeDisabled()
+    expect(
+      screen.getByRole('slider', { name: 'Property value hue' }),
+    ).toBeDisabled()
     expect(screen.getByLabelText('Property value hex')).toBeDisabled()
   })
-
-  // FR-PROP-048
   it('starts a property changed to a colour with no colour', async () => {
     const onchange = vi.fn()
     render(PropertyValueEditor, {
@@ -762,8 +710,6 @@ describe('PropertyValueEditor colours', () => {
     )
     expect(onchange).toHaveBeenCalledWith({ type: 'color', value: '' })
   })
-
-  // FR-PROP-055
   it('types the colours of a list as text', async () => {
     const onchange = vi.fn()
     render(PropertyValueEditor, {

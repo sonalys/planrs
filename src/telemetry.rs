@@ -1,9 +1,3 @@
-//! OpenTelemetry wiring for the server.
-//!
-//! The subscriber always creates OpenTelemetry spans so trace and span ids are
-//! available to local logs. OTLP export is enabled when an exporter endpoint is
-//! configured through the standard OpenTelemetry environment variables.
-
 use std::{
     env,
     error::Error,
@@ -57,8 +51,6 @@ const DEFAULT_FILTER: &str = "info,sqlx::query=debug";
 const DEFAULT_SERVICE_NAME: &str = "planrs";
 const SERVER_TIMING_HEADER: HeaderName = HeaderName::from_static("server-timing");
 const TRACERESPONSE_HEADER: HeaderName = HeaderName::from_static("traceresponse");
-
-/// Supported OTLP transport protocols (`NFR-OBS-003`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OtlpProtocol {
     Grpc,
@@ -76,10 +68,6 @@ fn parse_otlp_protocol(var_name: &str, value: &str) -> Result<OtlpProtocol, Stri
         )),
     }
 }
-
-/// Resolves the OTLP transport for one signal from its signal-specific
-/// protocol variable, falling back to `OTEL_EXPORTER_OTLP_PROTOCOL`, and
-/// defaulting to `grpc` for backward compatibility (`NFR-OBS-003`).
 fn resolve_otlp_protocol(
     signal_var: &str,
     signal_value: Option<&str>,
@@ -99,10 +87,6 @@ fn resolve_otlp_protocol(
     }
     Ok(OtlpProtocol::Grpc)
 }
-
-/// Adapts `planrs`'s existing `reqwest` (`rustls` + `ring`) client to
-/// `opentelemetry-http`, avoiding a second TLS stack or blocking client while
-/// safely executing from `opentelemetry_sdk`'s dedicated batch thread.
 #[derive(Clone, Debug)]
 struct OtlpReqwestClient {
     client: reqwest::Client,
@@ -199,9 +183,6 @@ fn build_log_exporter(protocol: OtlpProtocol) -> Result<LogExporter, Box<dyn Err
     };
     Ok(exporter)
 }
-
-/// Keeps the SDK providers alive for the process lifetime and flushes them on
-/// shutdown.
 pub struct TelemetryGuard {
     tracer_provider: Option<SdkTracerProvider>,
     logger_provider: Option<SdkLoggerProvider>,
@@ -217,10 +198,6 @@ impl Drop for TelemetryGuard {
         }
     }
 }
-
-/// The HTTP client's libraries name the host they connect to in their debug
-/// events; link previews connect to hosts members chose, so those libraries
-/// never log below `info`, whatever `RUST_LOG` says (`NFR-UNFURL-003`).
 fn without_link_hosts(filter: EnvFilter) -> EnvFilter {
     ["reqwest=info", "hyper_util=info", "hyper=info"]
         .into_iter()
@@ -310,10 +287,6 @@ pub fn init() -> Result<TelemetryGuard, Box<dyn Error>> {
         logger_provider: export_logs.then_some(logger_provider),
     })
 }
-
-/// Turns `SQLx`'s per-query tracing events into short client spans with the real
-/// execution duration. `SQLx` emits the event after the query finishes, so the
-/// span start time is derived from the reported elapsed time.
 #[derive(Clone)]
 struct SqlxQuerySpans {
     tracer: SdkTracer,
@@ -325,14 +298,6 @@ impl SqlxQuerySpans {
         Self { tracer, dispatch }
     }
 }
-
-/// Extracts the active OpenTelemetry [`Context`] for a registry span using a
-/// captured [`WeakDispatch`].
-///
-/// Inside [`Layer::on_event`] and [`FormatEvent::format_event`], `tracing`'s
-/// dispatcher re-entrancy guard makes `tracing::Span::current()` return
-/// `Span::none()`, so resolving via [`get_otel_context`] with the registered
-/// dispatch is required to propagate the active `trace_id` and `span_id`.
 fn otel_context_from_span_id(
     span_id: &tracing::span::Id,
     dispatch: &OnceLock<WeakDispatch>,
@@ -449,21 +414,12 @@ impl Visit for SqlxEventVisitor {
         }
     }
 }
-
-/// What a request is recorded as. A matched route is recorded by its
-/// template: path parameters can be credentials (an invitation code is one),
-/// so their values stay out of spans and logs. Unmatched paths are static
-/// assets and client routes, and are recorded as sent.
 fn route_label(request: &Request) -> String {
     request.extensions().get::<MatchedPath>().map_or_else(
         || request.uri().path().to_string(),
         |matched| matched.as_str().to_string(),
     )
 }
-
-/// Query parameters whose values traces must not record: credentials or
-/// protocol secrets, such as the single sign-on callback's authorization code
-/// (`NFR-OIDC-002`), and the name of an uploaded file (`NFR-BLOB-002`).
 const SECRET_QUERY_PARAMETERS: [&str; 10] = [
     "code",
     "state",
@@ -476,9 +432,6 @@ const SECRET_QUERY_PARAMETERS: [&str; 10] = [
     "session_state",
     "name",
 ];
-
-/// The query string as traces may record it: every secret parameter keeps
-/// its name and loses its value.
 fn loggable_query(query: &str) -> String {
     query
         .split('&')
@@ -493,9 +446,6 @@ fn loggable_query(query: &str) -> String {
         .collect::<Vec<_>>()
         .join("&")
 }
-
-/// Axum middleware that starts the server span, joins an incoming W3C
-/// `traceparent`, and records the HTTP semantic-convention attributes.
 pub async fn trace_http(request: Request, next: Next) -> Response {
     let method = request.method().clone();
     let query = loggable_query(request.uri().query().unwrap_or(""));
@@ -538,9 +488,6 @@ pub async fn trace_http(request: Request, next: Next) -> Response {
     if status.is_server_error() {
         span.set_status(Status::error("HTTP server error"));
     }
-
-    // NFR-OBS-004: expose request duration and active W3C trace correlation
-    // on HTTP responses for local probes, browser DevTools, and agents.
     let timing = format!("app;dur={:.2}", elapsed.as_secs_f64() * 1000.0);
     if let Ok(value) = HeaderValue::from_str(&timing) {
         response.headers_mut().append(SERVER_TIMING_HEADER, value);
@@ -574,9 +521,6 @@ impl Extractor for HeaderExtractor<'_> {
         self.0.keys().map(HeaderName::as_str).collect()
     }
 }
-
-/// Prefixes every formatted event with the active OpenTelemetry trace and span
-/// ids so plain-text logs can be correlated with exported traces.
 struct TraceContextFormat {
     inner: tracing_subscriber::fmt::format::Format,
     dispatch: Option<Arc<OnceLock<WeakDispatch>>>,
@@ -633,26 +577,7 @@ where
 #[cfg(test)]
 mod tests {
 
-    //! Observability requirements.
-    //!
-    //! - Every HTTP request is a server span, incoming W3C `traceparent`
-    //!   headers continue an upstream trace, and onboarding/maintenance jobs run
-    //!   in named spans. Console logs carry the active `trace_id`/`span_id`.
-    //! - `sqlx` queries produce `db.query` client spans with execution duration,
-    //!   query summary, statement, and row counts. Logs include `elapsed` and
-    //!   `elapsed_secs`, and the default filter enables `sqlx::query=debug`.
-    //!   Slow statements are logged at warn level.
-    //! - Repository, access-check, GraphQL, handler, onboarding, setup, and
-    //!   maintenance work is nested below the request span. CRDT work emits
-    //!   `crdt.*` spans; the access model emits `rebac.*`, `authz.check`,
-    //!   `authz.list_objects`, and `authz.list_subjects` spans.
-    //! - WebSocket traffic is traced per operation (`ws.message` and `ws.event`
-    //!   are roots, awareness frames stay on the session span, and
-    //!   `websocket.session` covers the connection lifecycle).
-
     use super::*;
-
-    // NFR-OBS-002
     #[tokio::test]
     async fn requests_are_labelled_by_route_template_not_by_path_values() {
         use std::sync::{Arc, Mutex};
@@ -662,8 +587,6 @@ mod tests {
 
         let labels = Arc::new(Mutex::new(Vec::new()));
         let recorded = labels.clone();
-        // The layout of the real router: routes nested under `/api`, with the
-        // tracing middleware outside the nest.
         let app = Router::new()
             .nest(
                 "/api",
@@ -692,8 +615,6 @@ mod tests {
         let filter = EnvFilter::new(DEFAULT_FILTER);
         assert!(filter.to_string().contains("sqlx::query=debug"));
     }
-
-    // NFR-OIDC-002
     #[test]
     fn secret_query_parameters_are_redacted() {
         assert_eq!(
@@ -708,8 +629,6 @@ mod tests {
         assert_eq!(loggable_query(""), "");
         assert_eq!(loggable_query("flag"), "flag");
     }
-
-    // NFR-BLOB-002
     #[test]
     fn uploaded_file_names_are_redacted() {
         assert_eq!(
@@ -717,8 +636,6 @@ mod tests {
             "document=0190a000-0000-7000-8000-000000000001&name=[redacted]"
         );
     }
-
-    // NFR-OBS-003
     #[test]
     fn otlp_protocol_defaults_to_grpc_and_validates_overrides() {
         let resolve = |signal, general| {
@@ -742,8 +659,6 @@ mod tests {
         let err = resolve(None, Some("http/xml")).unwrap_err();
         assert!(err.contains("OTEL_EXPORTER_OTLP_PROTOCOL"), "{err}");
     }
-
-    // NFR-OBS-004
     #[tokio::test]
     async fn http_responses_carry_server_timing_and_traceresponse_when_traced() {
         use axum::{Router, body::Body, middleware::from_fn, routing::get};

@@ -1,12 +1,7 @@
-//! Secret settings: encrypted for one installation and one setting, and kept
-//! out of logs and failures (FR-PLUGIN-032, FR-PLUGIN-034).
-
 use planrs_plugins::redact;
 use planrs_plugins::secrets::{SecretError, SecretKey};
 
 const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
-
-// FR-PLUGIN-032
 #[test]
 fn a_secret_decrypts_only_for_its_installation_and_setting() {
     let key = SecretKey::from_base64(KEY).unwrap();
@@ -22,7 +17,6 @@ fn a_secret_decrypts_only_for_its_installation_and_setting() {
         key.decrypt("installation-1", "api_key", &sealed).unwrap(),
         "s3cret"
     );
-    // A new nonce every time.
     assert_ne!(
         key.encrypt("installation-1", "api_key", "s3cret").unwrap(),
         sealed
@@ -48,8 +42,6 @@ fn a_secret_decrypts_only_for_its_installation_and_setting() {
         Err(SecretError::Decrypt)
     );
 }
-
-// FR-PLUGIN-032
 #[test]
 fn only_a_32_byte_key_is_accepted_and_none_is_ever_shown() {
     assert_eq!(
@@ -65,8 +57,6 @@ fn only_a_32_byte_key_is_accepted_and_none_is_ever_shown() {
     let sealed = key.encrypt("i", "k", "value").unwrap();
     assert!(!format!("{sealed:?}").contains("value"));
 }
-
-// FR-PLUGIN-034
 #[test]
 fn secrets_of_four_characters_or_more_are_replaced() {
     let secrets = [
@@ -80,9 +70,6 @@ fn secrets_of_four_characters_or_more_are_replaced() {
     );
     assert_eq!(redact("nothing here", &secrets), "nothing here");
 }
-
-// FR-PLUGIN-032, FR-INSTALL-028: the installer writes the key as 64
-// hexadecimal digits; base64 is read too, and both name the same key.
 #[test]
 fn a_key_is_read_as_hexadecimal_or_base64() {
     let hex = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";

@@ -1,7 +1,3 @@
-//! Theme Store index fetching, ed25519 signature verification, TOFU key
-//! pinning, update detection, inspection, installation, direct JSON import,
-//! and in-place upgrades (DR-0105, `FR-THEME-011`–`016`, `NFR-THEME-003`).
-
 use std::time::Duration;
 
 use futures_util::future::join_all;
@@ -59,7 +55,6 @@ enum Download {
 }
 
 impl Themes {
-    /// Lists all configured theme store sources (`FR-THEME-011`).
     pub async fn indexes(&self) -> Result<Vec<ThemeIndexView>, ThemeError> {
         Ok(self
             .repository
@@ -69,9 +64,6 @@ impl Themes {
             .map(ThemeIndexView::from)
             .collect())
     }
-
-    /// Adds a URL-only theme store source after fetching and validating its
-    /// format-v1 JSON (`FR-THEME-011`).
     pub async fn add_index(
         &self,
         request: AddThemeIndexRequest,
@@ -96,8 +88,6 @@ impl Themes {
             .await?;
         Ok(ThemeIndexView::from(record))
     }
-
-    /// Removes a theme store source while preserving installed themes (`FR-THEME-011`).
     pub async fn remove_index(&self, id: Uuid) -> Result<(), ThemeError> {
         if self.repository.delete_index(id).await? {
             Ok(())
@@ -105,8 +95,6 @@ impl Themes {
             Err(ThemeError::NotFound)
         }
     }
-
-    /// Lists all installed workspace themes (`FR-THEME-016`).
     pub async fn installations(&self) -> Result<ThemeInstallationsView, ThemeError> {
         let installations = self
             .repository
@@ -117,9 +105,6 @@ impl Themes {
             .collect();
         Ok(ThemeInstallationsView { installations })
     }
-
-    /// Fetches all configured theme store indexes in parallel and checks
-    /// installed store themes for newer `SemVer` releases (`FR-THEME-012`).
     pub async fn store(&self) -> Result<ThemeStoreView, ThemeError> {
         let records = self.repository.list_indexes().await?;
         let installations = self.repository.list_installations().await?;
@@ -231,9 +216,6 @@ impl Themes {
             updates,
         })
     }
-
-    /// Downloads, verifies, and audits a store theme version without installing
-    /// it (`FR-THEME-013`).
     pub async fn inspect(
         &self,
         request: InspectThemeRequest,
@@ -334,9 +316,6 @@ impl Themes {
             }
         }
     }
-
-    /// Installs either a signed store theme (`FR-THEME-013`) or a directly
-    /// uploaded `.planrstheme.json` manifest (`FR-THEME-014`).
     pub async fn install(
         &self,
         request: InstallThemeRequest,
@@ -468,9 +447,6 @@ impl Themes {
             .await?;
         Ok(ThemeInstallationView::from(inst))
     }
-
-    /// Inspects a candidate store upgrade against an existing installation's
-    /// pinned developer key and computes a compatibility diff (`FR-THEME-015`).
     pub async fn inspect_update(
         &self,
         id: Uuid,
@@ -586,8 +562,6 @@ impl Themes {
             }
         }
     }
-
-    /// Upgrades a store theme installation in place (`FR-THEME-015`).
     pub async fn upgrade(
         &self,
         id: Uuid,
@@ -676,9 +650,6 @@ impl Themes {
         let _ = self.repository.delete_unreferenced_artifacts().await;
         Ok(ThemeInstallationView::from(updated))
     }
-
-    /// Renames, enables/disables, or toggles workspace default on an installed
-    /// theme (`FR-THEME-016`).
     pub async fn update(
         &self,
         id: Uuid,
@@ -722,9 +693,6 @@ impl Themes {
         };
         Ok(ThemeInstallationView::from(updated))
     }
-
-    /// Removes a workspace theme installation and prunes unreferenced artifacts
-    /// (`FR-THEME-016`).
     pub async fn remove(&self, id: Uuid) -> Result<(), ThemeError> {
         if !self.repository.delete_installation(id).await? {
             return Err(ThemeError::NotFound);

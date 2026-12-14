@@ -1,12 +1,3 @@
-/**
- * Token-efficient progressive-disclosure query engine (L0–L3) for `planrs`
- * ephemeral telemetry (DR-0088).
- *
- * Every read opens `/tmp/opencode/deployments/<name>.otel.db` in read-only WAL
- * mode so queries work inside no-network agent sandboxes and never contend
- * with the live OTLP receiver.
- */
-
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { fingerprintMessage, openTelemetryDb } from './store'
@@ -293,7 +284,11 @@ function scanPlainLogErrors(
           /\b(ERROR|FATAL|PANIC):/.test(line) &&
           !line.includes('database system is ready')
         ) {
-          anomalies.push({ source, severity: 'ERROR', line: line.slice(0, 180) })
+          anomalies.push({
+            source,
+            severity: 'ERROR',
+            line: line.slice(0, 180),
+          })
         } else if (
           source === 'vite' &&
           (/\[vite\].*(error|failed)/i.test(line) ||
@@ -301,24 +296,37 @@ function scanPlainLogErrors(
               line,
             ))
         ) {
-          anomalies.push({ source, severity: 'ERROR', line: line.slice(0, 180) })
+          anomalies.push({
+            source,
+            severity: 'ERROR',
+            line: line.slice(0, 180),
+          })
         } else if (
           source === 'shot' &&
           /(console\.error:|pageerror:|failed:)/i.test(line)
         ) {
-          anomalies.push({ source, severity: 'ERROR', line: line.slice(0, 180) })
+          anomalies.push({
+            source,
+            severity: 'ERROR',
+            line: line.slice(0, 180),
+          })
         } else if (source === 'session' && /^failed:/i.test(line)) {
-          anomalies.push({ source, severity: 'ERROR', line: line.slice(0, 180) })
+          anomalies.push({
+            source,
+            severity: 'ERROR',
+            line: line.slice(0, 180),
+          })
         }
       }
-    } catch {
-      // Best-effort log file inspection.
-    }
+    } catch {}
   }
   return anomalies
 }
 
-function sinceWhereTraces(f: SinceFilter, includeIdle: boolean): {
+function sinceWhereTraces(
+  f: SinceFilter,
+  includeIdle: boolean,
+): {
   sql: string
   params: SQLInputValue[]
 } {
@@ -424,7 +432,9 @@ function computeDigest(db: DatabaseSync, options: QueryOptions): DigestSummary {
     .prepare(`SELECT * FROM traces ${tw.sql} ORDER BY duration_ms DESC`)
     .all(...tw.params) as unknown as TraceRow[]
 
-  const requestTraces = traces.filter((t) => t.root_name !== 'websocket.session')
+  const requestTraces = traces.filter(
+    (t) => t.root_name !== 'websocket.session',
+  )
   const durations = requestTraces
     .map((t) => t.duration_ms)
     .sort((a, b) => a - b)
@@ -456,10 +466,12 @@ function computeDigest(db: DatabaseSync, options: QueryOptions): DigestSummary {
       .get(...swAuth.params) as { n: number }
   ).n
 
-  const swLoaf = sinceWhereSpans(f, true, [
-    "name = 'browser.loaf'",
-    'duration_ms >= ?',
-  ], [HEAVY_LOAF_MS])
+  const swLoaf = sinceWhereSpans(
+    f,
+    true,
+    ["name = 'browser.loaf'", 'duration_ms >= ?'],
+    [HEAVY_LOAF_MS],
+  )
   const heavyLoafs = (
     db
       .prepare(`SELECT COUNT(*) AS n FROM spans ${swLoaf.sql}`)
@@ -528,7 +540,9 @@ function computeDigest(db: DatabaseSync, options: QueryOptions): DigestSummary {
     traces: traces.length,
     p95Ms,
     maxMs,
-    slowestTrace: slowest ? `${shortId(slowest.trace_id)} ${buildTraceLabel(slowest)}` : '',
+    slowestTrace: slowest
+      ? `${shortId(slowest.trace_id)} ${buildTraceLabel(slowest)}`
+      : '',
     sqlCount: sqlStats.n,
     sqlMaxMs: sqlStats.max_ms,
     errorLogs: logCounts.errs ?? 0,
@@ -722,7 +736,10 @@ function formatErrors(db: DatabaseSync, options: QueryOptions): string {
     }
   }
   if (plainErrors.length > 0) {
-    const grouped = new Map<string, { count: number; sample: PlainLogAnomaly }>()
+    const grouped = new Map<
+      string,
+      { count: number; sample: PlainLogAnomaly }
+    >()
     for (const pe of plainErrors) {
       const fp = fingerprintMessage(pe.source, pe.line)
       const cur = grouped.get(fp)
@@ -823,7 +840,11 @@ function formatHttp(db: DatabaseSync, options: QueryOptions): string {
 
   if (options.json) {
     return JSON.stringify(
-      { window: f.label, totalRequests: rows.length, routes: ranked.slice(0, limit) },
+      {
+        window: f.label,
+        totalRequests: rows.length,
+        routes: ranked.slice(0, limit),
+      },
       null,
       2,
     )
@@ -834,8 +855,7 @@ function formatHttp(db: DatabaseSync, options: QueryOptions): string {
     `http (${f.label}, ${rows.length} reqs, showing ${Math.min(limit, ranked.length)}/${ranked.length} routes by p95):`,
   ]
   for (const r of ranked.slice(0, limit)) {
-    const errs =
-      r.s5xx || r.s4xx ? ` err=${r.s4xx}×4xx/${r.s5xx}×5xx` : ''
+    const errs = r.s5xx || r.s4xx ? ` err=${r.s4xx}×4xx/${r.s5xx}×5xx` : ''
     const parts = [`db~${fmtMs(r.avgDb)}`]
     if (r.avgCrdt > 0) parts.push(`crdt~${fmtMs(r.avgCrdt)}`)
     lines.push(
@@ -1061,7 +1081,12 @@ function formatGroupedAspect(
 
   if (options.json) {
     return JSON.stringify(
-      { window: f.label, aspect, totalSpans: rows.length, spans: ranked.slice(0, limit) },
+      {
+        window: f.label,
+        aspect,
+        totalSpans: rows.length,
+        spans: ranked.slice(0, limit),
+      },
       null,
       2,
     )
@@ -1100,8 +1125,9 @@ function formatAuth(db: DatabaseSync, options: QueryOptions): string {
       out.push('  denials (allowed=false):')
       for (const d of denials) {
         const attrs = safeJsonObj(d.attrs_json)
-        const target =
-          String(attrs.folder ?? attrs.document ?? attrs.object ?? d.document_id ?? '')
+        const target = String(
+          attrs.folder ?? attrs.document ?? attrs.object ?? d.document_id ?? '',
+        )
         out.push(
           `    ${shortId(d.trace_id)}  ${d.name}  target=${target || '-'}  ${fmtMs(d.duration_ms)}`,
         )
@@ -1115,9 +1141,7 @@ function formatAuth(db: DatabaseSync, options: QueryOptions): string {
       out.push('  recent session/audit events:')
       for (const l of sessionLogs) {
         const tr = l.trace_id ? ` trace=${shortId(l.trace_id)}` : ''
-        out.push(
-          `    [${l.severity} ${l.target}] ${l.body.slice(0, 120)}${tr}`,
-        )
+        out.push(`    [${l.severity} ${l.target}] ${l.body.slice(0, 120)}${tr}`)
       }
     }
     return out
@@ -1138,9 +1162,7 @@ function formatPlugins(db: DatabaseSync, options: QueryOptions): string {
       const attrs = safeJsonObj(l.attrs_json)
       const plugin = attrs.plugin ? ` plugin=${String(attrs.plugin)}` : ''
       const source = attrs.source ? ` src=${String(attrs.source)}` : ''
-      out.push(
-        `    [${l.severity}]${plugin}${source} ${l.body.slice(0, 120)}`,
-      )
+      out.push(`    [${l.severity}]${plugin}${source} ${l.body.slice(0, 120)}`)
     }
     return out
   })
@@ -1153,7 +1175,8 @@ function formatAudit(db: DatabaseSync, options: QueryOptions): string {
   const rows = db
     .prepare(`SELECT * FROM logs ${lw.sql} ORDER BY seq DESC LIMIT ?`)
     .all(...lw.params, limit) as unknown as LogRow[]
-  if (options.json) return JSON.stringify({ window: f.label, audit: rows }, null, 2)
+  if (options.json)
+    return JSON.stringify({ window: f.label, audit: rows }, null, 2)
   if (rows.length === 0) return `audit (${f.label}): no audit events`
   const lines = [`audit (${f.label}, showing ${rows.length} newest):`]
   for (const r of rows.reverse()) {
@@ -1257,9 +1280,9 @@ function formatTracesList(db: DatabaseSync, options: QueryOptions): string {
       : tw.sql
 
   const total = (
-    db
-      .prepare(`SELECT COUNT(*) AS n FROM traces ${where}`)
-      .get(...params) as { n: number }
+    db.prepare(`SELECT COUNT(*) AS n FROM traces ${where}`).get(...params) as {
+      n: number
+    }
   ).n
   const rows = db
     .prepare(`SELECT * FROM traces ${where} ORDER BY last_seq DESC LIMIT ?`)
@@ -1279,7 +1302,8 @@ function formatTracesList(db: DatabaseSync, options: QueryOptions): string {
       : t.has_error
         ? ' ERR'
         : ''
-    const n1 = t.max_dup_sql >= N_PLUS_ONE_THRESHOLD ? ` [!N+1:${t.max_dup_sql}×]` : ''
+    const n1 =
+      t.max_dup_sql >= N_PLUS_ONE_THRESHOLD ? ` [!N+1:${t.max_dup_sql}×]` : ''
     const dbPart = t.db_count > 0 ? ` db=${t.db_count}(${fmtMs(t.db_ms)})` : ''
     const crdtPart = t.crdt_ms > 0 ? ` crdt=${fmtMs(t.crdt_ms)}` : ''
     lines.push(
@@ -1340,7 +1364,8 @@ function formatLogsList(db: DatabaseSync, options: QueryOptions): string {
       .all(...params, limit) as unknown as LogRow[]
   }
 
-  if (options.json) return JSON.stringify({ window: f.label, logs: rows }, null, 2)
+  if (options.json)
+    return JSON.stringify({ window: f.label, logs: rows }, null, 2)
   if (rows.length === 0) return `logs (${f.label}): none`
 
   const lines = [`logs (${f.label}, showing ${rows.length} newest):`]
@@ -1383,7 +1408,8 @@ function formatMetrics(db: DatabaseSync, options: QueryOptions): string {
     max_v: number
     avg_v: number
   }>
-  if (options.json) return JSON.stringify({ window: f.label, metrics: rows }, null, 2)
+  if (options.json)
+    return JSON.stringify({ window: f.label, metrics: rows }, null, 2)
   if (rows.length === 0) return `metrics (${f.label}): none`
   const lines = [`metrics (${f.label}, ${rows.length} series):`]
   for (const m of rows) {
@@ -1466,7 +1492,6 @@ function compactAttrPairs(
   return parts.join(' ')
 }
 
-/** Merge overlapping [start, end] intervals to compute accurate self-time. */
 function mergedIntervalDurationMs(
   intervals: Array<[number, number]>,
   parentStart: number,
@@ -1498,7 +1523,6 @@ function mergedIntervalDurationMs(
   return totalUs / 1_000
 }
 
-/** L2: Folded waterfall for one trace_id prefix with self-time, critical path, and inline logs. */
 export function formatTrace(
   db: DatabaseSync,
   tracePrefix: string,
@@ -1508,7 +1532,9 @@ export function formatTrace(
   if (!prefix) throw new Error('trace id or prefix is required')
 
   const matches = db
-    .prepare('SELECT trace_id FROM traces WHERE trace_id LIKE ? ORDER BY last_seq DESC LIMIT 5')
+    .prepare(
+      'SELECT trace_id FROM traces WHERE trace_id LIKE ? ORDER BY last_seq DESC LIMIT 5',
+    )
     .all(`${prefix}%`) as Array<{ trace_id: string }>
 
   if (matches.length === 0) {
@@ -1552,8 +1578,6 @@ export function formatTrace(
       roots.push(s)
     }
   }
-
-  // Mark critical path: root + heaviest direct child recursively.
   const critical = new Set<string>()
   const markCritical = (node: SpanRow): void => {
     critical.add(node.span_id)
@@ -1668,8 +1692,6 @@ export function formatTrace(
 
   const renderList = (nodes: SpanRow[], depth: number): void => {
     const indent = '  '.repeat(depth)
-    // Group sibling spans with identical error-free subtree shapes to compress
-    // repetitive loops / N+1 patterns (e.g. batch CRDT & ReBAC checks).
     const groups: Array<{ key: string; items: SpanRow[] }> = []
     const byKey = new Map<string, { key: string; items: SpanRow[] }>()
     for (const node of nodes) {
@@ -1768,7 +1790,6 @@ export function formatTrace(
   return lines.join('\n')
 }
 
-/** L3: Full raw attributes, SQL statement, and events for a single span prefix. */
 export function formatSpan(
   db: DatabaseSync,
   spanPrefix: string,
@@ -1777,7 +1798,9 @@ export function formatSpan(
   const prefix = spanPrefix.trim().toLowerCase()
   if (!prefix) throw new Error('span id or prefix is required')
   const matches = db
-    .prepare('SELECT * FROM spans WHERE span_id LIKE ? ORDER BY seq DESC LIMIT 5')
+    .prepare(
+      'SELECT * FROM spans WHERE span_id LIKE ? ORDER BY seq DESC LIMIT 5',
+    )
     .all(`${prefix}%`) as unknown as SpanRow[]
   if (matches.length === 0) return `span ${prefix}: not found`
   if (matches.length > 1 && matches[0].span_id !== prefix) {
@@ -1805,7 +1828,6 @@ export function formatSpan(
   return lines.join('\n')
 }
 
-/** L3: Strictly read-only, bounded SQLite query escape hatch. */
 export function runReadOnlySql(
   db: DatabaseSync,
   sql: string,
@@ -1813,7 +1835,9 @@ export function runReadOnlySql(
 ): string {
   const trimmed = sql.trim()
   if (!/^(SELECT|WITH|EXPLAIN)\b/i.test(trimmed)) {
-    throw new Error('Only read-only SELECT / WITH / EXPLAIN queries are allowed')
+    throw new Error(
+      'Only read-only SELECT / WITH / EXPLAIN queries are allowed',
+    )
   }
   const maxRows = Math.min(200, Math.max(1, options.limit ?? 50))
   const allRows = db.prepare(trimmed).all() as Array<Record<string, unknown>>
@@ -1845,7 +1869,10 @@ export function runReadOnlySql(
 
 interface BaselineSnapshot {
   window: string
-  routes: Record<string, { n: number; p50: number; p95: number; sqlPerReq: number }>
+  routes: Record<
+    string,
+    { n: number; p50: number; p95: number; sqlPerReq: number }
+  >
   spans: Record<string, { n: number; p50: number; p95: number }>
   sql: Record<string, { n: number; totalMs: number; p95: number }>
 }
@@ -1984,12 +2011,21 @@ export function diffBaseline(
     }
   }
 
-  const spanDeltas: Array<{ name: string; b: number; a: number; diff: number }> =
-    []
+  const spanDeltas: Array<{
+    name: string
+    b: number
+    a: number
+    diff: number
+  }> = []
   for (const [k, a] of Object.entries(after.spans)) {
     const b = before.spans[k]
     if (!b) continue
-    spanDeltas.push({ name: k, b: b.p95, a: a.p95, diff: Math.abs(a.p95 - b.p95) })
+    spanDeltas.push({
+      name: k,
+      b: b.p95,
+      a: a.p95,
+      diff: Math.abs(a.p95 - b.p95),
+    })
   }
   spanDeltas.sort((x, y) => y.diff - x.diff)
   for (const d of spanDeltas.slice(0, 8)) {

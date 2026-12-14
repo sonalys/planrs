@@ -24,9 +24,6 @@
 
 {#if viewSourceState.viewSourceEditor}
   {@const editor = viewSourceState.viewSourceEditor}
-  <!-- FR-SECTION-054, FR-SECTION-078, FR-SECTION-151: choose a page, then one
-       of its blocks. Keyed by sectionId so switching directly between two live
-       views remounts and re-anchors the picker to the newly clicked button. -->
   {#key editor.sectionId}
     <ViewSourceEditorPanel
       {editor}
@@ -45,8 +42,6 @@
   {/key}
 {:else if canvasViewPickerState.picker}
   {@const picker = canvasViewPickerState.picker}
-  <!-- FR-CANVAS-183: a view object's picker, drawn outside the canvas's
-       scaled world and floated against the object's button. -->
   {#key picker.editor.anchor}
     <ViewSourceEditorPanel
       editor={picker.editor}

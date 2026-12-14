@@ -13,16 +13,6 @@ import { isDocumentId } from '@/lib/models/ids'
 import { workspaceCorePruneCaches } from './workspaceCore'
 import { pruneRelationCaches } from './workspaceQueue'
 
-/**
- * Local cache cleanup for data that is gone on the server.
- *
- * The server is authoritative about which documents and users still exist;
- * these helpers only drop caches that can no longer be restored. Trashed
- * documents are kept by callers: they are still readable and restorable, so a
- * document is only pruned when it is absent from both the active and trashed
- * lists.
- */
-
 export interface PruneWorkspaceCachesOptions {
   keepDocumentIds: ReadonlySet<string>
   folderKeys: ReadonlySet<string>
@@ -48,15 +38,9 @@ function relationIsValid(
   if (record.object_type === 'folder') {
     return folderKeys.has(record.object_id)
   }
-  // FR-ACCESS-016: a relation to neither (the member's role in the
-  // workspace) names nothing a page or a folder going away makes stale.
   return true
 }
 
-/**
- * Prune an array-valued cache key, removing the key when nothing remains.
- * Whether anything was removed.
- */
 function pruneList(key: string, isKept: (value: unknown) => boolean): boolean {
   const value = readJson<unknown>(key, null)
   if (value === null) return false
@@ -74,7 +58,6 @@ function pruneList(key: string, isKept: (value: unknown) => boolean): boolean {
   return true
 }
 
-/** Prune an object-valued cache keyed by id, removing the key when empty. */
 function pruneRecord(key: string, isKept: (id: string) => boolean): void {
   const value = readJson<unknown>(key, null)
   if (value === null) return
@@ -161,17 +144,10 @@ function pruneProfilePages(
     return id !== null && options.keepDocumentIds.has(id)
   })
   if (kept.length !== page.items.length) {
-    // Keep next_cursor: the cleaned first page may still be followed.
     cacheJson(key, { ...page, items: kept })
   }
 }
 
-/**
- * Prune the rotation and rewrite the id-only `offlineDocuments` mirror from
- * it plus the pages that are always kept, so the app and the local workspace
- * always filter the same page set. Legacy caches without a rotation prune the
- * id list directly.
- */
 function pruneOfflineRotation(options: PruneWorkspaceCachesOptions): void {
   const policies = readOfflinePagePolicies()
   const keptPolicies = Object.fromEntries(
@@ -216,14 +192,10 @@ function pruneOfflineRotation(options: PruneWorkspaceCachesOptions): void {
       !excluded.has(id)
     )
   })
-  // Keep the key even when empty: its presence marks the cache as configured
-  // so callers do not fall back to every cached page.
   if (kept.length !== recent.length) cacheJson('offlineRecent', kept)
   const recentIds = kept
     .map((entry) => (entry as Record<string, unknown>).id)
     .filter((id): id is string => typeof id === 'string')
-  // Keep the configured-empty distinction: an empty mirror means "nothing is
-  // offline", not "fall back to every cached page".
   writeOfflineDocumentIds([...new Set([...recentIds, ...pinned])])
 }
 
@@ -242,7 +214,6 @@ function pruneRelationAndDocumentCaches(
     const id = documentIdOf(patch)
     return id !== null && keepDocumentIds.has(id)
   })
-  // FR-SIDEBAR-073: the sync indicator counts the queue again.
   if (patchesPruned) notifyUnsentChange()
   pruneOfflineRotation(options)
   pruneList('offlineDependencies', (id) => {
@@ -265,15 +236,9 @@ function pruneRelationAndDocumentCaches(
   })
 }
 
-/**
- * Drop every local cache entry that references a document, folder, or user
- * that no longer exists. Soft-deleted documents must be included in
- * `keepDocumentIds` by the caller.
- */
 export async function pruneWorkspaceCaches(
   options: PruneWorkspaceCachesOptions,
 ): Promise<void> {
-  // FR-SESSION-011: a document with edits still to send keeps them.
   await pruneSyncedOfflineDocuments(options.keepDocumentIds)
   pruneRelationAndDocumentCaches(options)
   await workspaceCorePruneCaches({
@@ -282,7 +247,6 @@ export async function pruneWorkspaceCaches(
   }).catch(() => undefined)
 }
 
-/** Remove all locally cached data tied to a deleted user. */
 export function forgetUserLocalData(userId: string): void {
   removeJson(`profileActivity:${userId}`)
   removeJson(`profileDocuments:${userId}`)

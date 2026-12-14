@@ -1,6 +1,3 @@
-//! Upgrade compatibility diffing for theme installations
-//! (DR-0105, `FR-THEME-015`).
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -8,8 +5,6 @@ use serde::{Deserialize, Serialize};
 use crate::contrast::{ContrastLevel, audit_theme_contrast};
 use crate::manifest::{ThemeManifest, ThemeOptionKind};
 use crate::version::{is_downgrade, is_major_bump};
-
-/// Impact severity of a theme upgrade change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChangeSeverity {
@@ -17,8 +12,6 @@ pub enum ChangeSeverity {
     Warning,
     Info,
 }
-
-/// Area changed between an installed theme and a candidate update.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChangeCategory {
@@ -28,8 +21,6 @@ pub enum ChangeCategory {
     Options,
     Contrast,
 }
-
-/// One structured upgrade change surfaced during update inspection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemeCompatibilityChange {
     pub severity: ChangeSeverity,
@@ -38,8 +29,6 @@ pub struct ThemeCompatibilityChange {
     pub subject: String,
     pub message: String,
 }
-
-/// Result of comparing an installed theme manifest against a candidate upgrade.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemeCompatibilityReport {
     pub from_version: String,
@@ -47,8 +36,6 @@ pub struct ThemeCompatibilityReport {
     pub has_breaking: bool,
     pub changes: Vec<ThemeCompatibilityChange>,
 }
-
-/// Compares `current` and `candidate` theme manifests (`FR-THEME-015`).
 #[must_use]
 pub fn diff_theme_installation(
     current: &ThemeManifest,

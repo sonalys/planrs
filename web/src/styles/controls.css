@@ -25,13 +25,17 @@ textarea {
   transition: border-color 120ms ease;
 }
 
-input:not(.page-title-input):not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+input:not(.page-title-input):not([type="checkbox"]):not([type="radio"]):not(
+  [type="file"]
+),
 select,
 textarea {
   backdrop-filter: var(--input-backdrop);
 }
 
-input:not([type="checkbox"]):not([type="radio"]):hover:not(:disabled):not(:focus):not(:read-only),
+input:not([type="checkbox"]):not([type="radio"]):hover:not(:disabled):not(
+  :focus
+):not(:read-only),
 select:hover:not(:disabled):not(:focus),
 textarea:hover:not(:disabled):not(:focus):not(:read-only) {
   border-color: color-mix(in oklab, var(--muted) 60%, var(--border-strong));

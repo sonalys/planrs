@@ -1,6 +1,3 @@
-//! The XML text form, the tree, the canonical serializer, conformance, and
-//! the validator (DR-0068 (a), (b), (g)).
-
 use planrs_richtext::{
     Attrs, Limits, MAX_FIELD_BYTES, Node, Parsed, Scope, TooLarge, conform, depth,
     from_stored_json, is_canonical_v1, names_json, parse, plain_text, serialize, to_stored_json,
@@ -21,9 +18,6 @@ fn tree(xml: &str) -> Vec<Node> {
 fn tree_json(inner: &str) -> Value {
     flat(&tree(&doc(inner)))
 }
-
-/// A tree as JSON with each run listed as `{ "text", "marks" }` in its
-/// element's children, so the expectations read flatly.
 fn flat(nodes: &[Node]) -> Value {
     let mut out = Vec::new();
     for node in nodes {
@@ -57,8 +51,6 @@ fn flat(nodes: &[Node]) -> Value {
 fn literal(xml: &str) -> bool {
     matches!(parse(xml, Limits::BODY), Ok(Parsed::Literal(_)))
 }
-
-/// Canonical XML parses and serializes back to itself.
 fn round_trips(inner: &str) {
     let xml = doc(inner);
     assert_eq!(serialize(&tree(&xml)), xml, "canonical form of {inner}");
@@ -117,7 +109,6 @@ fn an_always_stored_attribute_left_out_takes_its_default() {
             { "element": "ref", "attrs": { "doc": "d1", "label": "" } },
         ] }])
     );
-    // The canonical form spells the default.
     assert_eq!(
         serialize(&tree(&doc("<h>t</h>"))),
         doc(r#"<h level="1">t</h>"#)
@@ -174,7 +165,6 @@ fn every_mark_alone_and_nested_is_a_complete_value() {
 
 #[test]
 fn marks_nest_in_one_canonical_order() {
-    // Written inside out, spelled outermost first: link, color, b, i, u, s.
     let written = doc(
         r##"<p><s><u><i><b><color value="#00ff00"><link href="h">x</link></color></b></i></u></s></p>"##,
     );
@@ -185,14 +175,11 @@ fn marks_nest_in_one_canonical_order() {
     round_trips(
         r##"<p><link href="h"><color value="#00ff00"><b><i><u><s>x</s></u></i></b></color></link></p>"##,
     );
-    // Adjacent runs with equal marks merge; a shared outer mark stays open.
     assert_eq!(
         serialize(&tree(&doc("<p><b>a</b><b>b</b><b><i>c</i></b>d</p>"))),
         doc("<p><b>ab<i>c</i></b>d</p>")
     );
 }
-
-// FR-COLLAB-043: the canonical form spells only the format.
 #[test]
 fn canonical_forms_round_trip() {
     for inner in [
@@ -223,8 +210,6 @@ fn whitespace_between_blocks_is_formatting_and_text_keeps_its_own() {
         serialize(&tree(pretty)),
         doc("<p> a </p><ul><li><p>b</p></li></ul>")
     );
-    // A stored run of only whitespace between blocks is spelled so that it
-    // is read back.
     let stored = vec![Node::text("  "), Node::element("hr", Attrs::new(), vec![])];
     let xml = serialize(&stored);
     assert_eq!(xml, doc("&#x20;&#x20;<hr/>"));
@@ -233,8 +218,6 @@ fn whitespace_between_blocks_is_formatting_and_text_keeps_its_own() {
 
 #[test]
 fn unknown_content_is_kept_by_parse_and_serialize() {
-    // FR-COLLAB-050: an unknown element, attribute, and mark, a suffixed
-    // mark key, and a known attribute of the wrong type stay as stored.
     let inner = r#"<p future="1">a<_-sup>2</_-sup><b--x1y2>c</b--x1y2><widget-x id="w"><p>in</p></widget-x></p><h level="two">t</h><aside><p>x</p></aside>"#;
     let nodes = tree(&doc(inner));
     assert_eq!(
@@ -248,13 +231,10 @@ fn unknown_content_is_kept_by_parse_and_serialize() {
                     { "element": "p", "children": [{ "text": "in" }] }
                 ] },
             ] },
-            // A known attribute of the wrong type reads as its default.
             { "element": "h", "attrs": { "level": 1 }, "children": [{ "text": "t" }] },
             { "element": "aside", "children": [{ "element": "p", "children": [{ "text": "x" }] }] },
         ])
     );
-    // A known attribute of the wrong type reads as its default and is not
-    // spelled; everything the format does not list is (FR-COLLAB-064).
     assert_eq!(
         serialize(&nodes),
         doc(
@@ -262,8 +242,6 @@ fn unknown_content_is_kept_by_parse_and_serialize() {
         )
     );
     assert_eq!(conform(&tree(&serialize(&nodes))), conform(&nodes));
-    // A suffixed key of a known mark, as the binding writes it, is spelled
-    // as a mark the format does not list.
     let suffixed = vec![Node::element(
         "p",
         Attrs::new(),
@@ -276,7 +254,6 @@ fn unknown_content_is_kept_by_parse_and_serialize() {
 
 #[test]
 fn anything_but_a_rich_text_document_is_literal_text() {
-    // FR-COLLAB-046
     for input in [
         "",
         "plain",
@@ -295,7 +272,6 @@ fn anything_but_a_rich_text_document_is_literal_text() {
 
 #[test]
 fn malformed_documents_read_whole_as_literal_text() {
-    // NFR-RELIABILITY-031: all or nothing, under a v1 root too.
     for inner in [
         "<p>unclosed",
         "<p>a</q>",
@@ -357,8 +333,6 @@ fn character_references_are_read() {
 
 #[test]
 fn a_document_deeper_than_its_place_allows_is_literal_text() {
-    // NFR-RELIABILITY-031: the depth allowed is MAX_TYPE_DEPTH less the
-    // containers above the value.
     let nested = |levels: usize| {
         let mut xml = String::new();
         for _ in 0..levels {
@@ -370,7 +344,6 @@ fn a_document_deeper_than_its_place_allows_is_literal_text() {
         }
         doc(&xml)
     };
-    // `levels` quotes, a p, and its text: levels + 2 deep.
     let body = Limits::BODY.max_depth;
     let fits = tree(&nested(body - 2));
     assert_eq!(depth(&fits), body);
@@ -384,14 +357,12 @@ fn a_document_deeper_than_its_place_allows_is_literal_text() {
         parse(&nested(label - 1), Limits::LABEL),
         Ok(Parsed::Literal(_))
     ));
-    // Thirty thousand levels are read without recursion, as literal text.
     let deep = "<quote>".repeat(30_000);
     assert!(literal(&doc(&deep)));
 }
 
 #[test]
 fn any_number_of_marks_on_one_run_reads_back() {
-    // No nesting limit of its own: the mark budget bounds what marks cost.
     let marks: planrs_richtext::Marks = (0..200)
         .map(|n| (format!("m{n}"), json!({ "k": "v" })))
         .collect();
@@ -405,7 +376,6 @@ fn any_number_of_marks_on_one_run_reads_back() {
 
 #[test]
 fn input_over_the_size_limit_is_refused() {
-    // NFR-RELIABILITY-031: refused, neither markup nor text.
     let big = "x".repeat(MAX_FIELD_BYTES + 1);
     assert_eq!(parse(&big, Limits::BODY), Err(TooLarge));
     let at_limit = "x".repeat(MAX_FIELD_BYTES);
@@ -417,7 +387,6 @@ fn input_over_the_size_limit_is_refused() {
 
 #[test]
 fn conform_reads_input_as_the_format_holds_it() {
-    // FR-COLLAB-052, FR-COLLAB-063, FR-COLLAB-064
     let input = tree(&doc(concat!(
         r#"<p future="1" align="left">a<_-sup>2</_-sup><aside>in<br/>side</aside></p>"#,
         r#"<h level="two">t</h><h level="9">u</h><ol start="-1" type="x"><p>loose</p></ol>"#,
@@ -439,9 +408,6 @@ fn conform_reads_input_as_the_format_holds_it() {
     assert!(is_canonical_v1(&conformed, Scope::Value));
     assert!(!is_canonical_v1(&input, Scope::Value));
 }
-
-// FR-COLLAB-043: only the format's names, attributes, and marks, of their
-// types, pass the validator.
 #[test]
 fn the_validator_accepts_only_the_format() {
     let ok = |inner: &str| is_canonical_v1(&tree(&doc(inner)), Scope::Value);
@@ -451,7 +417,6 @@ fn the_validator_accepts_only_the_format() {
     assert!(ok(
         r#"<p><link href="h">x</link><mention label="" user="u"/></p>"#
     ));
-    // Adjacent and empty runs are allowed.
     let mut runs = tree(&doc("<p>a</p>"));
     if let Some(Node::Element(p)) = runs.first_mut() {
         p.children.push(Node::text("b"));
@@ -479,8 +444,6 @@ fn the_validator_accepts_only_the_format() {
     ] {
         assert!(!ok(inner), "{inner} should not be canonical");
     }
-    // Values of the wrong type, as another client may store them (the
-    // parser reads them as their defaults).
     let stored: Vec<Node> = serde_json::from_value(json!([
         { "element": "h", "attrs": { "level": 7 }, "children": [{ "text": [{ "insert": "x" }] }] },
         { "element": "h", "attrs": { "level": "two" }, "children": [{ "text": [{ "insert": "x" }] }] },
@@ -559,7 +522,6 @@ fn the_validator_checks_bodies_and_labels() {
 
 #[test]
 fn a_tree_is_json_in_the_stored_shape() {
-    // The runs between two elements are one Yjs text.
     let nodes = tree(&doc("<p>a<b>b</b><br/>c</p>"));
     assert_eq!(
         json!(nodes),
@@ -612,8 +574,6 @@ fn names_json_lists_the_vocabulary() {
         names["markOrder"],
         json!(["link", "color", "b", "i", "u", "s", "code"])
     );
-    // Every element says what it is, so `br`, `mention`, `ref`, and
-    // `widget` are told apart.
     let kinds: Vec<(&str, &str)> = [
         ("p", "block"),
         ("hr", "block"),
@@ -642,8 +602,6 @@ fn names_json_lists_the_vocabulary() {
     for key in ["order", "escapes", "forbidden", "contentRules", "integers"] {
         assert!(!names[key].is_null(), "{key}");
     }
-    // FR-COLLAB-069: `ref` names a property by its id, and the value inside
-    // it by an optional `path`, an empty one absent.
     let reference = &names["elements"]["ref"]["attributes"];
     assert!(
         reference["property"]["holds"]
@@ -698,14 +656,11 @@ fn emoji_and_combining_characters_are_kept_in_text_attributes_and_marks() {
         ] }])
     );
     assert_eq!(tree(&serialize(&nodes)), nodes);
-    // A text counts its UTF-8 bytes as offsets.
     assert!(matches!(Node::text("e\u{301}😀"), Node::Text(text) if text.len() == 7));
 }
 
 #[test]
 fn names_outside_plain_ascii_are_escaped_and_never_dropped() {
-    // FR-COLLAB-050: whatever another client named it, it is spelled and
-    // reads back; a name never collides with a mark or with another name.
     let stored = vec![Node::element(
         "p",
         Attrs::new(),
@@ -741,8 +696,6 @@ fn names_outside_plain_ascii_are_escaped_and_never_dropped() {
 
 #[test]
 fn the_canonical_form_is_xml_a_standard_parser_reads() {
-    // Characters XML would normalize are references; characters it
-    // forbids are never spelled.
     let stored = vec![Node::element(
         "p",
         Attrs::new(),
@@ -767,8 +720,6 @@ fn the_canonical_form_is_xml_a_standard_parser_reads() {
             { "element": "aside", "attrs": { "t": "1\t2\n3\r4" } },
         ] }])
     );
-    // Input holding a forbidden character, raw or as a reference, is
-    // literal text without it.
     for input in [
         doc("<p>a\u{1}b</p>"),
         doc("<p>a&#1;b</p>"),
@@ -853,8 +804,6 @@ fn an_empty_optional_string_is_absent_and_integers_are_whole() {
 
 #[test]
 fn a_value_of_the_wrong_type_is_spelled_as_it_reads_and_kept() {
-    // FR-COLLAB-064: a level of "2" reads as 1 and is spelled so; a user of
-    // 5 is no mention; handing back what was read writes nothing.
     let stored = vec![
         Node::element(
             "h",
@@ -892,8 +841,6 @@ fn a_value_of_the_wrong_type_is_spelled_as_it_reads_and_kept() {
 
 #[test]
 fn a_value_too_deep_as_it_reads_is_literal_text() {
-    // Text loose in a list reads as a list item's paragraph, two levels
-    // deeper: the place the value is written must hold that too.
     let max = Limits::BODY.max_depth;
     let loose = |levels: usize| {
         doc(&format!(
@@ -902,15 +849,11 @@ fn a_value_too_deep_as_it_reads_is_literal_text() {
             "</quote>".repeat(levels)
         ))
     };
-    // `levels` quotes, the ul, and the text: levels + 2 as written, levels
-    // + 4 as it reads.
     assert!(matches!(
         parse(&loose(max - 4), Limits::BODY),
         Ok(Parsed::RichText(_))
     ));
     assert!(literal(&loose(max - 3)));
-    // A list item in a list item reads as its blocks: no deeper, and every
-    // block kept.
     let chain = |levels: usize| {
         doc(&format!(
             "<ul>{}<p>x</p>{}</ul>",
@@ -953,11 +896,6 @@ fn reserved_and_odd_names_are_escaped() {
     );
     assert_eq!(tree(&xml), stored);
 }
-
-/// Whether the XML spells a name with an escape, as `names.json`'s
-/// `names` states it: a byte other than an ASCII letter, digit, or `-`, a
-/// leading digit or `-`, the empty name, and a name starting with `xml` in
-/// any case.
 fn spelled_with_an_escape(name: &str) -> bool {
     let bytes = name.as_bytes();
     bytes.is_empty()
@@ -973,9 +911,6 @@ fn spelled_with_an_escape(name: &str) -> bool {
 
 #[test]
 fn the_vocabulary_adopts_no_reserved_name() {
-    // DR-0068 (b), (i): `names.json`'s `reserved` holds for every name the
-    // format lists, so the names fixtures and tests give content the format
-    // does not list never change meaning.
     let names = names_json();
     let keys = |value: &Value| -> Vec<String> {
         value
@@ -998,7 +933,6 @@ fn the_vocabulary_adopts_no_reserved_name() {
             every.push(("mark key", key));
         }
     }
-    // The walk reaches attributes and mark keys, not only the top names.
     for (what, name) in [("attribute", "level"), ("mark key", "href")] {
         assert!(
             every.contains(&(what, name.to_owned())),
@@ -1025,9 +959,6 @@ fn the_vocabulary_adopts_no_reserved_name() {
             "an element named like a mark: {element}"
         );
     }
-    // The serializer agrees: each listed name is spelled as itself (an
-    // attribute on an element the format does not list, which keeps every
-    // attribute as written).
     for element in &elements {
         let xml = serialize(&[Node::element(element, Attrs::new(), vec![])]);
         assert!(xml.contains(&format!("<{element}")), "{xml}");
@@ -1053,8 +984,6 @@ fn the_vocabulary_adopts_no_reserved_name() {
         )]);
         assert!(xml.contains(&format!("<{mark}")), "{xml}");
     }
-    // `reserved` states each rule checked above, both directions of the
-    // disjointness included.
     let reserved = names["reserved"].as_str().unwrap_or_default();
     for rule in [
         "a name starting with x-",
@@ -1076,7 +1005,6 @@ fn input_is_normalized_as_xml_normalizes_it() {
             { "element": "aside", "attrs": { "t": "a b c d\n" } },
         ])
     );
-    // References with any number of leading zeros.
     assert!(literal(&doc("<p>&#x000;</p>")));
     assert_eq!(
         tree_json("<p>&#x0000000041;&#00000000000000066;</p>"),
@@ -1086,7 +1014,6 @@ fn input_is_normalized_as_xml_normalizes_it() {
 
 #[test]
 fn a_well_formed_value_past_a_limit_is_refused() {
-    // NFR-RELIABILITY-031: refused, never read as literal text.
     let href = "x".repeat(128 * 1024);
     let over = doc(&format!(
         "<p><link href=\"{href}\">{}</link></p>",
@@ -1094,18 +1021,14 @@ fn a_well_formed_value_past_a_limit_is_refused() {
     ));
     assert!(over.len() <= MAX_FIELD_BYTES);
     assert_eq!(parse(&over, Limits::BODY), Err(TooLarge));
-    // Malformed, it is literal text however many marks it would copy.
     let malformed = format!("{}<p>", &over[..over.len() - "</rich-text>".len()]);
     assert!(literal(&malformed));
-    // A canonical form past the size limit is refused too.
     let quotes = doc(&format!("<p>{}</p>", "\"".repeat(MAX_FIELD_BYTES / 2)));
     assert_eq!(parse(&quotes, Limits::BODY), Err(TooLarge));
 }
 
 #[test]
 fn a_stored_whole_float_reads_as_an_integer_and_spells_back() {
-    // DR-0068 (b): numbers read from the stored shape as JavaScript holds
-    // them, so tree → canonical form → tree is the identity.
     let stored = json!([{ "element": "p", "attrs": { "x-attr": 2.0 }, "children": [{ "text": [
         { "insert": "n", "attributes": { "x-n": [2.0, 3_000_000_000.0, 1.5, 9_007_199_254_740_993_u64] } },
     ] }] }]);
@@ -1132,8 +1055,6 @@ fn a_stored_whole_float_reads_as_an_integer_and_spells_back() {
 
 #[test]
 fn numbers_are_spelled_as_javascript_spells_them() {
-    // DR-0068 (b): each literal is what `String(n)` gives in JavaScript
-    // (checked with bun), so a JavaScript implementation spells the same.
     let table: &[(&str, &str)] = &[
         ("5e-324", "5e-324"),
         ("1.7976931348623157e+308", "1.7976931348623157e+308"),
@@ -1170,10 +1091,6 @@ fn numbers_are_spelled_as_javascript_spells_them() {
 
 #[test]
 fn a_listed_mark_spelled_unlisted_reads_as_listed() {
-    // DR-0068 (b): every mark the format lists, spelled as a mark it does
-    // not list (`_-` with its value's strings, or `_--` with its JSON),
-    // reads as the listed mark and is spelled as listed; a value of the
-    // wrong type reads as no mark.
     for mark in planrs_richtext::MARK_ORDER {
         let (attrs, json) = match mark {
             "link" => (
@@ -1205,8 +1122,6 @@ fn a_listed_mark_spelled_unlisted_reads_as_listed() {
 
 #[test]
 fn what_parses_spells_back_as_itself() {
-    // A mark over many lines that `br`s part is charged once per run
-    // whatever the spelling, so the canonical form reads back.
     let href = "h".repeat(200);
     let padded = doc(&format!(
         "<p><link href=\"{href}\">{}</link></p>",
@@ -1216,7 +1131,6 @@ fn what_parses_spells_back_as_itself() {
     let canonical = serialize(&nodes);
     assert!(canonical.len() < padded.len());
     assert_eq!(tree(&canonical), nodes);
-    // The same value from ProseMirror JSON.
     let mut content = Vec::new();
     for _ in 0..888 {
         content.push(json!({ "type": "text", "text": "a",
@@ -1230,8 +1144,6 @@ fn what_parses_spells_back_as_itself() {
 
 #[test]
 fn unknown_marks_are_ordered_by_key() {
-    // The format's marks first, in their order, then the others by key, as
-    // attributes are by name, whichever prefix spells them.
     let stored = vec![Node::element(
         "p",
         Attrs::new(),
@@ -1256,8 +1168,6 @@ fn unknown_marks_are_ordered_by_key() {
 
 #[test]
 fn a_json_mark_value_holding_a_character_xml_forbids_spells_back() {
-    // U+FFFE and U+FFFF are JSON escapes in the json attribute: XML forbids
-    // them raw, and the value reads back as stored.
     let stored = vec![Node::element(
         "p",
         Attrs::new(),
@@ -1289,8 +1199,6 @@ fn a_json_mark_value_holding_a_character_xml_forbids_spells_back() {
 
 #[test]
 fn a_mark_is_charged_what_it_takes_not_what_it_spells() {
-    // `[[],[],…]` spells 3 bytes an array but takes a JSON node each: over
-    // many runs it is past the mark budget, though it spells small.
     let arrays = 10_000;
     let value = format!("[{}]", vec!["[]"; arrays].join(","));
     let input = |runs: usize| {
@@ -1311,18 +1219,14 @@ fn a_mark_is_charged_what_it_takes_not_what_it_spells() {
 
 #[test]
 fn a_value_both_too_deep_and_too_large_is_decided_by_what_is_seen_first() {
-    // A `"` spells as `&quot;`: 60,000 of them fit the input but not the
-    // canonical form.
     let max = Limits::BODY.max_depth;
     let quotes = "\"".repeat(60_000);
-    // Too deep only as it reads: refused, as too large.
     let loose = format!(
         "{}<ul>{quotes}</ul>{}",
         "<quote>".repeat(max - 3),
         "</quote>".repeat(max - 3)
     );
     assert_eq!(parse(&doc(&loose), Limits::BODY), Err(TooLarge));
-    // Too deep as written: literal text.
     let deep = format!(
         "{}<p>{quotes}</p>{}",
         "<quote>".repeat(max),
@@ -1333,7 +1237,6 @@ fn a_value_both_too_deep_and_too_large_is_decided_by_what_is_seen_first() {
 
 #[test]
 fn parsing_adds_to_the_work_counted_around_it() {
-    // A parse inside a measure adds its work and resets nothing.
     let old = tree(&doc(&"<p>old</p>".repeat(200)));
     let new = tree(&doc(&"<p>new</p>".repeat(200)));
     let (_, diff) = planrs_richtext::diff_work(|| planrs_richtext::diff_rich(&old, &new));

@@ -11,19 +11,9 @@ import type { CoreBlock } from '@/lib/models/types'
 import type { PreviewLimits, PreviewMark } from '@/lib/app/page/viewPreviews'
 import { arbitraryJson, seededRandom } from '@/test/arbitraryJson'
 
-/*
- * DR-0067, FR-SECTION-078, FR-SECTION-117, FR-SECTION-120: a view's preview
- * of a block draws whatever the block, its entries, and the documents they
- * name hold. Each block of every type is filled with arbitrary values and
- * drawn through the real loaders; none throws while drawing. FR-AUTO-098:
- * nor does the value picker's drawing, with arbitrary entries given, limits,
- * a mark, and the values of the rows it holds.
- */
-
 const source = vi.hoisted(() => ({
-  /** The blocks inside each checklist of the source page. */
   inside: new Map<string, readonly CoreBlock[]>(),
-  /** Each document a preview reads, as stored. */
+
   states: new Map<string, Uint8Array>(),
 }))
 
@@ -57,7 +47,6 @@ const { default: ViewBlockPreview } = await import('./ViewBlockPreview.svelte')
 
 const PAGE = newDocumentId()
 
-/** A document whose properties hold arbitrary values. */
 function storeArbitrary(id: DocumentId, next: () => unknown): void {
   const document = new WasmCrdtDocument()
   document.defineShape('page', JSON.stringify({ checklist: 'array' }))
@@ -76,9 +65,7 @@ function storeArbitrary(id: DocumentId, next: () => unknown): void {
   ]) {
     try {
       document.setProperty(name, JSON.stringify(next()))
-    } catch {
-      // The core may refuse a value as a property; this test is of reads.
-    }
+    } catch {}
   }
   source.states.set(id, document.encodeState())
   document.free()
@@ -96,8 +83,6 @@ afterEach(() => {
 
 describe('ViewBlockPreview with arbitrary values', () => {
   beforeAll(() => initWasm())
-
-  // FR-SECTION-078, FR-SECTION-117, FR-SECTION-120 (DR-0067)
   it('draws a block of every type holding anything, and its entries', async () => {
     const random = seededRandom(0x5eed0078)
     const [entry, object, other] = [
@@ -184,8 +169,6 @@ describe('ViewBlockPreview with arbitrary values', () => {
                 } as CoreBlock
               }),
         )
-
-        // FR-AUTO-098: as the value picker draws it, half the time.
         const picker =
           random() < 0.5
             ? {
@@ -210,7 +193,6 @@ describe('ViewBlockPreview with arbitrary values', () => {
                 limits: (random() < 0.5
                   ? { entries: 2, rows: 1, columns: 1 }
                   : next()) as PreviewLimits,
-                // A part drawn, or anything.
                 mark: (random() < 0.5
                   ? { entry: 'p0', field: next(), row: 'p1', column: 'p0' }
                   : next()) as PreviewMark,
@@ -228,9 +210,6 @@ describe('ViewBlockPreview with arbitrary values', () => {
       }
     }
   })
-
-  // FR-SECTION-078, FR-SECTION-120 (DR-0067): a canvas whose child list
-  // names one object id twice draws it once.
   it('draws a canvas that lists an object twice', async () => {
     const object = newCanvasObjectId()
     const duplicate: CoreBlock = {

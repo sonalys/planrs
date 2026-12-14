@@ -1,9 +1,3 @@
-//! Shared workspace data types and backend adapter contract.
-//!
-//! The server's Postgres adapter and the browser's local WASM core use the same
-//! document/relation/profile DTOs. The `WorkspaceBackend` trait is implemented
-//! by the server; GraphQL resolvers are the public transport.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -46,16 +40,11 @@ pub struct UserActivityEntry {
     pub last_activity_at: String,
     pub activity_count: i64,
 }
-
-/// A document that tags a member, and when it registered them.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UserMentionEntry {
     pub document: DocumentSummary,
     pub mentioned_at: String,
 }
-
-/// A document where a member has an active comment, and when it registered
-/// them (`FR-COLLAB-089`, `FR-PROFILE-007`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UserCommentEntry {
     pub document: DocumentSummary,
@@ -67,9 +56,6 @@ pub struct Page<T> {
     pub items: Vec<T>,
     pub next_cursor: Option<String>,
 }
-
-/// Property filters are equality matches; `content_type` and `folder` are the
-/// common cases, but the shape stays open.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct DocumentFilter(pub BTreeMap<String, String>);
@@ -125,10 +111,6 @@ impl WorkspaceError {
         }
     }
 }
-
-/// Adapter contract. Implemented by `PostgresBackend` (server) and by the
-/// browser's local backend (WASM + `IndexedDB`). Both must preserve authorization
-/// semantics; the server remains the enforcement point for mutations.
 #[cfg(feature = "server")]
 #[async_trait::async_trait]
 pub trait WorkspaceBackend: Send + Sync {
@@ -143,13 +125,10 @@ pub trait WorkspaceBackend: Send + Sync {
         object_type: &str,
         object_id: &str,
     ) -> Result<Vec<AccessRelation>, WorkspaceError>;
-    /// Reads grants for a whole folder chain in one call.
     async fn folder_relations(
         &self,
         keys: &[String],
     ) -> Result<Vec<AccessRelation>, WorkspaceError>;
-    /// Reads effective inherited ancestor folder grants for one document or
-    /// subfolder (`FR-GRAPHQL-027`, `FR-GRAPHQL-028`, DR-0103).
     async fn inherited_relations(
         &self,
         object_type: &str,
@@ -163,20 +142,14 @@ pub trait WorkspaceBackend: Send + Sync {
         &self,
         query: UserPageQuery,
     ) -> Result<Page<DocumentSummary>, WorkspaceError>;
-    /// The documents that tag the member and that the caller may read, most
-    /// recently tagged first.
     async fn user_mentions(
         &self,
         query: UserPageQuery,
     ) -> Result<Page<UserMentionEntry>, WorkspaceError>;
-    /// The documents where the member has an active comment and that the caller
-    /// may read, most recently commented first (`FR-PROFILE-007`).
     async fn user_comments(
         &self,
         query: UserPageQuery,
     ) -> Result<Page<UserCommentEntry>, WorkspaceError>;
-    /// The caller's own stored uploaded blobs, newest first, with optional
-    /// kind filter, substring search, and keyset cursor (`FR-BLOB-050`–`052`).
     async fn uploaded_blobs(
         &self,
         query: UploadedBlobsQuery,

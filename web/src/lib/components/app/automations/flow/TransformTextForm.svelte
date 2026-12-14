@@ -1,8 +1,3 @@
-<!--
-  @component
-  Text transform category subform (`trim`, `lower`, `upper`, `length`, etc., `FR-AUTO-294`).
-  Input text is strictly wired from a visible canvas block.
--->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
   import Select from '@/lib/components/forms/Select.svelte'

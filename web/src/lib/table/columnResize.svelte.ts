@@ -8,11 +8,6 @@ import {
 
 const WIDTH_RESET_EVENT = 'planrs:column-width-reset'
 
-/**
- * Ask the table block that contains `from` to forget a column's width, or
- * every width when `columnId` is null. The widths belong to the block, so a
- * control outside it (the column menu) asks instead of reaching in.
- */
 export function requestColumnWidthReset(
   from: Element,
   columnId: string | null,
@@ -22,18 +17,11 @@ export function requestColumnWidthReset(
   )
 }
 
-/** How far the pointer travels before a press on an edge becomes a resize. */
 const DRAG_THRESHOLD = 3
 
-/**
- * Column widths of one table block: the remembered widths, the drag that is
- * changing one, and how both are saved as a preference of this device.
- */
 export class ColumnResize {
   widths = $state<ColumnWidths>({})
-  /** Column whose edge is being dragged. */
   active = $state<string | null>(null)
-  /** What the last keyboard change did, for assistive technology. */
   announcement = $state('')
 
   #tableId: string | undefined
@@ -50,11 +38,6 @@ export class ColumnResize {
     return [...(row?.querySelectorAll<HTMLElement>('th[data-column-id]') ?? [])]
   }
 
-  /**
-   * Give every column of the header row its current width. Changing one width
-   * then leaves the others where they are, instead of letting the table share
-   * the difference out among them.
-   */
   #freeze(row: HTMLElement | null): boolean {
     const headers = this.#headers(row)
     if (headers.length === 0) return false
@@ -74,7 +57,6 @@ export class ColumnResize {
     const columnIds = this.#headers(row)
       .map((header) => header.dataset.columnId)
       .filter((columnId): columnId is string => !!columnId)
-    // Without its header row there is nothing to tell which widths to keep.
     if (columnIds.length === 0) return
     saveColumnWidths(this.#tableId, this.widths, columnIds)
   }
@@ -91,9 +73,7 @@ export class ColumnResize {
     this.#startWidth = header.getBoundingClientRect().width
     try {
       handle.setPointerCapture(event.pointerId)
-    } catch {
-      // Pointer capture is best-effort; resizing still works over the handle.
-    }
+    } catch {}
   }
 
   move(event: PointerEvent): void {
@@ -101,8 +81,6 @@ export class ColumnResize {
     if (columnId === null) return
     const distance = event.clientX - this.#startX
     if (!this.#moved) {
-      // A press that does not travel is not a resize: it changes no width
-      // and leaves a table that sizes itself as it is (FR-TABLE-048).
       if (Math.abs(distance) < DRAG_THRESHOLD) return
       const handle = event.currentTarget as HTMLElement
       if (!this.#freeze(handle.closest('tr'))) return
@@ -120,26 +98,18 @@ export class ColumnResize {
     const handle = event.currentTarget as HTMLElement
     try {
       handle.releasePointerCapture(event.pointerId)
-    } catch {
-      // The pointer may already have been released.
-    }
+    } catch {}
     if (!this.#moved) return
     this.#moved = false
     this.#save(handle.closest('tr'))
   }
 
-  /**
-   * Stop a drag whose handle is leaving the page, as when the column is
-   * removed or moved by someone else. The pointer events that would end it
-   * never reach a handle that is gone.
-   */
   cancel(columnId: string): void {
     if (this.active !== columnId) return
     this.active = null
     this.#moved = false
   }
 
-  /** Forget one column's width, so it sizes itself again. */
   reset(columnId: string, row: HTMLElement | null): void {
     if (this.widths[columnId] === undefined) return
     const next = { ...this.widths }
@@ -148,17 +118,12 @@ export class ColumnResize {
     this.#save(row)
   }
 
-  /** Forget every width, so the table sizes its own columns again. */
   resetAll(row: HTMLElement | null): void {
     if (Object.keys(this.widths).length === 0) return
     this.widths = {}
     this.#save(row)
   }
 
-  /**
-   * Action for the table's wrapper: answers `requestColumnWidthReset` from a
-   * control inside the block.
-   */
   requests = (wrap: HTMLElement) => {
     const onReset = (event: Event) => {
       const columnId = (event as CustomEvent<{ columnId: string | null }>)
@@ -175,12 +140,6 @@ export class ColumnResize {
     }
   }
 
-  /**
-   * Alt+Shift with the Left or Right arrow on a cell or a column header
-   * narrows or widens that column, and with Home forgets its width. Listen in
-   * the capture phase on the table's wrapper: without Shift the arrows move
-   * the column.
-   */
   key(event: KeyboardEvent, name: (columnId: string) => string): void {
     if (!event.altKey || !event.shiftKey || event.ctrlKey || event.metaKey) {
       return
@@ -194,9 +153,6 @@ export class ColumnResize {
     }
     const target = event.target
     if (!(target instanceof HTMLElement)) return
-    // In a field these keys extend the selection by a word, and an open cell
-    // editor keeps its keys to itself. The table sits inside the page editor,
-    // so only the target's own editability counts.
     if (
       target.matches('input, textarea, select') ||
       target.isContentEditable ||
@@ -226,7 +182,6 @@ export class ColumnResize {
     }
   }
 
-  /** Widen or narrow a column by keyboard steps. */
   nudge(columnId: string, steps: number, row: HTMLElement | null): void {
     if (!this.#freeze(row)) return
     const current = this.widths[columnId]

@@ -1,13 +1,9 @@
 <script lang="ts">
-  /*
-   * Inline Sandbox & permissions panel inside a plugin's Hero card (FR-PLUGIN-016,
-   * FR-PLUGIN-040, FR-PLUGIN-048, FR-PLUGIN-058, FR-PLUGIN-092):
-   * edits Background activity permissions/budgets, Network access & sandbox
-   * limits, and Storage quota/emptying separately from plugin-defined settings.
-   */
-  import { tick } from 'svelte'
-  import Select, { type SelectOption } from '@/lib/components/forms/Select.svelte'
-  import { FieldErrors } from './fieldErrors.svelte'
+  import { tick } from "svelte";
+  import Select, {
+    type SelectOption,
+  } from "@/lib/components/forms/Select.svelte";
+  import { FieldErrors } from "./fieldErrors.svelte";
   import {
     type FieldProblem,
     type Grant,
@@ -18,7 +14,7 @@
     type Limits,
     type NumericLimitKey,
     type SettingValue,
-  } from '@/lib/api/plugins'
+  } from "@/lib/api/plugins";
   import {
     grantFromUrl,
     grantLabel,
@@ -28,280 +24,306 @@
     requestedLimits,
     sameGrant,
     saveInstallation,
-  } from '@/lib/app/plugins/plugins.svelte'
-  import { formatBytes } from '@/lib/utils/format'
+  } from "@/lib/app/plugins/plugins.svelte";
+  import { formatBytes } from "@/lib/utils/format";
 
   interface Props {
-    installation: Installation
-    online: boolean
-    onEmptyStorage: () => void
-    onSaved: (installation: Installation) => void
-    onClose: () => void
+    installation: Installation;
+    online: boolean;
+    onEmptyStorage: () => void;
+    onSaved: (installation: Installation) => void;
+    onClose: () => void;
   }
 
-  let { installation, online, onEmptyStorage, onSaved, onClose }: Props = $props()
+  let { installation, online, onEmptyStorage, onSaved, onClose }: Props =
+    $props();
 
   interface ExtraGrant {
-    scheme: string
-    host: string
-    port: string | number
-    allow_private: boolean
+    scheme: string;
+    host: string;
+    port: string | number;
+    allow_private: boolean;
   }
 
   const SCHEME_OPTIONS: SelectOption[] = [
-    { value: 'https', label: 'https' },
-    { value: 'http', label: 'http' },
-  ]
+    { value: "https", label: "https" },
+    { value: "http", label: "http" },
+  ];
 
   const SANDBOX_LIMIT_FIELDS: Array<{
-    key: NumericLimitKey
-    label: string
-    hint: string
-    min: number
+    key: NumericLimitKey;
+    label: string;
+    hint: string;
+    min: number;
   }> = [
     {
-      key: 'memory_mib',
-      label: 'Memory (MiB)',
+      key: "memory_mib",
+      label: "Memory (MiB)",
       hint: `${LIMIT_MINIMA.memory_mib}–${LIMIT_MAXIMA.memory_mib} MiB`,
       min: LIMIT_MINIMA.memory_mib,
     },
     {
-      key: 'call_timeout_ms',
-      label: 'Call timeout (ms)',
+      key: "call_timeout_ms",
+      label: "Call timeout (ms)",
       hint: `${LIMIT_MINIMA.call_timeout_ms}–${LIMIT_MAXIMA.call_timeout_ms.toLocaleString()} ms`,
       min: LIMIT_MINIMA.call_timeout_ms,
     },
     {
-      key: 'request_timeout_ms',
-      label: 'HTTP request timeout (ms)',
+      key: "request_timeout_ms",
+      label: "HTTP request timeout (ms)",
       hint: `${LIMIT_MINIMA.request_timeout_ms}–${LIMIT_MAXIMA.request_timeout_ms.toLocaleString()} ms`,
       min: LIMIT_MINIMA.request_timeout_ms,
     },
     {
-      key: 'requests_per_call',
-      label: 'Requests per call',
+      key: "requests_per_call",
+      label: "Requests per call",
       hint: `${LIMIT_MINIMA.requests_per_call}–${LIMIT_MAXIMA.requests_per_call}`,
       min: LIMIT_MINIMA.requests_per_call,
     },
-  ]
+  ];
 
   const BACKGROUND_LIMIT_FIELDS: Array<{
-    key: NumericLimitKey
-    label: string
-    hint: string
-    min: number
+    key: NumericLimitKey;
+    label: string;
+    hint: string;
+    min: number;
   }> = [
     {
-      key: 'background_requests_per_minute',
-      label: 'Requests / minute',
+      key: "background_requests_per_minute",
+      label: "Requests / minute",
       hint: `${LIMIT_MINIMA.background_requests_per_minute}–${LIMIT_MAXIMA.background_requests_per_minute}`,
       min: LIMIT_MINIMA.background_requests_per_minute,
     },
     {
-      key: 'background_events_per_minute',
-      label: 'Events / minute',
+      key: "background_events_per_minute",
+      label: "Events / minute",
       hint: `${LIMIT_MINIMA.background_events_per_minute}–${LIMIT_MAXIMA.background_events_per_minute}`,
       min: LIMIT_MINIMA.background_events_per_minute,
     },
-  ]
+  ];
 
-  /** Native `switch` attribute paired with accessible pill-switch styling (`switch` guide). */
-  const switchAttribute: Record<string, string> = { switch: '' }
+  const switchAttribute: Record<string, string> = { switch: "" };
 
-  const uid = $props.id()
-  const grantHelpId = `${uid}-grant-help`
+  const uid = $props.id();
+  const grantHelpId = `${uid}-grant-help`;
 
-  let form = $state<HTMLFormElement | null>(null)
-  let granted = $state<boolean[]>([])
-  let extras = $state<ExtraGrant[]>([])
-  let backgroundAllowed = $state(false)
-  let limits = $state<Record<NumericLimitKey, number | ''>>({
+  let form = $state<HTMLFormElement | null>(null);
+  let granted = $state<boolean[]>([]);
+  let extras = $state<ExtraGrant[]>([]);
+  let backgroundAllowed = $state(false);
+  let limits = $state<Record<NumericLimitKey, number | "">>({
     memory_mib: LIMIT_DEFAULTS.memory_mib,
     call_timeout_ms: LIMIT_DEFAULTS.call_timeout_ms,
     request_timeout_ms: LIMIT_DEFAULTS.request_timeout_ms,
     requests_per_call: LIMIT_DEFAULTS.requests_per_call,
     storage_bytes: LIMIT_DEFAULTS.storage_bytes,
-    background_requests_per_minute: LIMIT_DEFAULTS.background_requests_per_minute,
+    background_requests_per_minute:
+      LIMIT_DEFAULTS.background_requests_per_minute,
     background_events_per_minute: LIMIT_DEFAULTS.background_events_per_minute,
-  })
-  let saving = $state(false)
-  let saveError = $state('')
-  let problems = $state<FieldProblem[]>([])
-  const fieldErrors = new FieldErrors()
+  });
+  let saving = $state(false);
+  let saveError = $state("");
+  let problems = $state<FieldProblem[]>([]);
+  const fieldErrors = new FieldErrors();
 
-  const manifest = $derived(installation.manifest)
-  const backgroundRequest = $derived(manifest.sandbox?.background ?? null)
+  const manifest = $derived(installation.manifest);
+  const backgroundRequest = $derived(manifest.sandbox?.background ?? null);
   const currentSettingValues = $derived.by(() => {
-    const map: Record<string, SettingValue> = {}
+    const map: Record<string, SettingValue> = {};
     for (const setting of manifest.config ?? []) {
-      map[setting.key] = initialSettingValue(setting, installation.settings[setting.key])
+      map[setting.key] = initialSettingValue(
+        setting,
+        installation.settings[setting.key],
+      );
     }
-    return map
-  })
-  const destinations = $derived(requestedDestinations(manifest, currentSettingValues))
+    return map;
+  });
+  const destinations = $derived(
+    requestedDestinations(manifest, currentSettingValues),
+  );
 
   const storagePercent = $derived(
     installation.storage.limit > 0
-      ? Math.min(100, Math.round((installation.storage.used / installation.storage.limit) * 100))
+      ? Math.min(
+          100,
+          Math.round(
+            (installation.storage.used / installation.storage.limit) * 100,
+          ),
+        )
       : 0,
-  )
+  );
 
   const problemsByLimit = $derived.by(() => {
-    const byLimit: Record<string, string> = {}
+    const byLimit: Record<string, string> = {};
     for (const problem of problems) {
-      if (problem.field.startsWith('limits.')) byLimit[problem.field] = problem.message
+      if (problem.field.startsWith("limits."))
+        byLimit[problem.field] = problem.message;
     }
-    return byLimit
-  })
+    return byLimit;
+  });
 
   const unplacedProblems = $derived(
-    problems.filter(({ field }) => !field.startsWith('limits.')),
-  )
+    problems.filter(({ field }) => !field.startsWith("limits.")),
+  );
 
   function seedFromInstallation(inst: Installation): void {
-    const currentValues: Record<string, SettingValue> = {}
+    const currentValues: Record<string, SettingValue> = {};
     for (const setting of inst.manifest.config ?? []) {
-      currentValues[setting.key] = initialSettingValue(setting, inst.settings[setting.key])
+      currentValues[setting.key] = initialSettingValue(
+        setting,
+        inst.settings[setting.key],
+      );
     }
-    const requested = requestedDestinations(inst.manifest, currentValues)
+    const requested = requestedDestinations(inst.manifest, currentValues);
     granted = requested.map(({ grant }) =>
       grant ? inst.grants.some((held) => sameGrant(held, grant)) : false,
-    )
+    );
     extras = inst.grants
-      .filter((held) => !requested.some(({ grant }) => grant && sameGrant(held, grant)))
+      .filter(
+        (held) =>
+          !requested.some(({ grant }) => grant && sameGrant(held, grant)),
+      )
       .map((held) => ({
         scheme: held.scheme,
         host: held.host,
-        port: held.port ?? '',
+        port: held.port ?? "",
         allow_private: held.allow_private,
-      }))
-    backgroundAllowed = inst.limits.background_allowed
+      }));
+    backgroundAllowed = inst.limits.background_allowed;
     limits = {
       memory_mib: inst.limits.memory_mib,
       call_timeout_ms: inst.limits.call_timeout_ms,
-      request_timeout_ms: inst.limits.request_timeout_ms ?? LIMIT_DEFAULTS.request_timeout_ms,
+      request_timeout_ms:
+        inst.limits.request_timeout_ms ?? LIMIT_DEFAULTS.request_timeout_ms,
       requests_per_call: inst.limits.requests_per_call,
       storage_bytes: inst.limits.storage_bytes,
-      background_requests_per_minute: inst.limits.background_requests_per_minute,
+      background_requests_per_minute:
+        inst.limits.background_requests_per_minute,
       background_events_per_minute: inst.limits.background_events_per_minute,
-    }
-    saveError = ''
-    problems = []
-    fieldErrors.clear()
+    };
+    saveError = "";
+    problems = [];
+    fieldErrors.clear();
   }
 
-  let seededKey = ''
+  let seededKey = "";
   $effect(() => {
-    const nextKey = `${installation.id}:${installation.revision}`
-    if (nextKey === seededKey) return
-    seededKey = nextKey
-    seedFromInstallation(installation)
-  })
+    const nextKey = `${installation.id}:${installation.revision}`;
+    if (nextKey === seededKey) return;
+    seededKey = nextKey;
+    seedFromInstallation(installation);
+  });
 
   function normalizeExtraHostInput(extra: ExtraGrant): void {
-    const trimmed = extra.host.trim()
-    if (!/^https?:\/\//i.test(trimmed)) return
-    const parsed = grantFromUrl(trimmed)
-    if (!parsed) return
-    extra.scheme = parsed.scheme
-    extra.host = parsed.host
-    if (parsed.port !== null) extra.port = parsed.port
+    const trimmed = extra.host.trim();
+    if (!/^https?:\/\//i.test(trimmed)) return;
+    const parsed = grantFromUrl(trimmed);
+    if (!parsed) return;
+    extra.scheme = parsed.scheme;
+    extra.host = parsed.host;
+    if (parsed.port !== null) extra.port = parsed.port;
   }
 
   function grants(): Grant[] {
-    const chosen: Grant[] = []
+    const chosen: Grant[] = [];
     for (const [index, destination] of destinations.entries()) {
-      if (granted[index] && destination.grant) chosen.push(destination.grant)
+      if (granted[index] && destination.grant) chosen.push(destination.grant);
     }
     for (const extra of extras) {
-      const raw = extra.host.trim()
-      if (!raw) continue
-      const fromUrl = /^https?:\/\//i.test(raw) ? grantFromUrl(raw) : null
+      const raw = extra.host.trim();
+      if (!raw) continue;
+      const fromUrl = /^https?:\/\//i.test(raw) ? grantFromUrl(raw) : null;
       if (fromUrl) {
         chosen.push({
           ...fromUrl,
-          port: extra.port === '' ? fromUrl.port : Number(extra.port),
+          port: extra.port === "" ? fromUrl.port : Number(extra.port),
           allow_private: extra.allow_private,
-        })
-        continue
+        });
+        continue;
       }
       chosen.push({
         scheme: extra.scheme,
         host: raw.toLowerCase(),
-        port: extra.port === '' ? null : Number(extra.port),
+        port: extra.port === "" ? null : Number(extra.port),
         allow_private: extra.allow_private,
-      })
+      });
     }
     return chosen.filter(
-      (grant, index) => chosen.findIndex((other) => sameGrant(other, grant)) === index,
-    )
+      (grant, index) =>
+        chosen.findIndex((other) => sameGrant(other, grant)) === index,
+    );
   }
 
   function limitsPayload(): Limits {
-    const fallback = requestedLimits(manifest.sandbox)
+    const fallback = requestedLimits(manifest.sandbox);
     const pick = (key: NumericLimitKey): number => {
-      const value = limits[key]
-      return value === ''
+      const value = limits[key];
+      return value === ""
         ? fallback[key]
-        : Math.max(LIMIT_MINIMA[key], Math.min(Number(value), LIMIT_MAXIMA[key]))
-    }
+        : Math.max(
+            LIMIT_MINIMA[key],
+            Math.min(Number(value), LIMIT_MAXIMA[key]),
+          );
+    };
     return {
-      memory_mib: pick('memory_mib'),
-      call_timeout_ms: pick('call_timeout_ms'),
-      request_timeout_ms: pick('request_timeout_ms'),
-      requests_per_call: pick('requests_per_call'),
-      storage_bytes: pick('storage_bytes'),
+      memory_mib: pick("memory_mib"),
+      call_timeout_ms: pick("call_timeout_ms"),
+      request_timeout_ms: pick("request_timeout_ms"),
+      requests_per_call: pick("requests_per_call"),
+      storage_bytes: pick("storage_bytes"),
       background_allowed: backgroundRequest ? backgroundAllowed : false,
-      background_requests_per_minute: pick('background_requests_per_minute'),
-      background_events_per_minute: pick('background_events_per_minute'),
-    }
+      background_requests_per_minute: pick("background_requests_per_minute"),
+      background_events_per_minute: pick("background_events_per_minute"),
+    };
   }
 
   function clearServerProblem(event: Event): void {
-    const name = (event.target as HTMLInputElement | null)?.name
-    if (!name || problems.length === 0 || !name.startsWith('limit:')) return
-    const limitField = `limits.${name.slice('limit:'.length)}`
+    const name = (event.target as HTMLInputElement | null)?.name;
+    if (!name || problems.length === 0 || !name.startsWith("limit:")) return;
+    const limitField = `limits.${name.slice("limit:".length)}`;
     if (problems.some(({ field }) => field === limitField)) {
-      problems = problems.filter(({ field }) => field !== limitField)
+      problems = problems.filter(({ field }) => field !== limitField);
     }
   }
 
-  function limitInvalid(key: NumericLimitKey): 'true' | 'false' {
+  function limitInvalid(key: NumericLimitKey): "true" | "false" {
     return fieldErrors.shown[`limit:${key}`] || problemsByLimit[`limits.${key}`]
-      ? 'true'
-      : 'false'
+      ? "true"
+      : "false";
   }
 
   async function submit(event: SubmitEvent): Promise<void> {
-    event.preventDefault()
-    if (!form || saving || !online) return
-    saveError = ''
-    problems = []
-    if (!fieldErrors.check(form)) return
-    saving = true
+    event.preventDefault();
+    if (!form || saving || !online) return;
+    saveError = "";
+    problems = [];
+    if (!fieldErrors.check(form)) return;
+    saving = true;
     const outcome = await saveInstallation(installation.id, {
       grants: grants(),
       limits: limitsPayload(),
-    })
-    saving = false
+    });
+    saving = false;
     if (outcome.ok) {
-      seededKey = `${outcome.installation.id}:${outcome.installation.revision}`
-      seedFromInstallation(outcome.installation)
-      onSaved(outcome.installation)
-      return
+      seededKey = `${outcome.installation.id}:${outcome.installation.revision}`;
+      seedFromInstallation(outcome.installation);
+      onSaved(outcome.installation);
+      return;
     }
-    problems = outcome.problems
-    saveError = outcome.problems.length > 0 ? '' : outcome.message
-    await tick()
-    const first = form?.querySelector<HTMLElement>('[aria-invalid="true"]')
-    first?.focus()
+    problems = outcome.problems;
+    saveError = outcome.problems.length > 0 ? "" : outcome.message;
+    await tick();
+    const first = form?.querySelector<HTMLElement>('[aria-invalid="true"]');
+    first?.focus();
   }
 </script>
 
 {#snippet fieldError(name: string, id: string, server?: string)}
   {#if fieldErrors.shown[name] || server}
     <p {id} class="error small inline-field-error">
-      <span class="visually-hidden">Error:</span>{' '}{fieldErrors.shown[name] ?? server}
+      <span class="visually-hidden">Error:</span>{" "}{fieldErrors.shown[
+        name
+      ] ?? server}
     </p>
   {/if}
 {/snippet}
@@ -330,15 +352,18 @@
             aria-describedby={`${uid}-bg-allowed-help`}
           />
           <label for={`${uid}-bg-allowed`}>
-            Allow{' '}<span class="visually-hidden">persistent background activity</span>
+            Allow{" "}<span class="visually-hidden">
+              persistent background activity
+            </span>
           </label>
         </div>
       </div>
 
       <div class="inline-panel-body">
         <p id={`${uid}-bg-allowed-help`} class="muted small inline-panel-note">
-          Runs at most one supervised background worker on the server. Turning this off stops
-          background execution and hides this plugin's triggers from automations.
+          Runs at most one supervised background worker on the server. Turning
+          this off stops background execution and hides this plugin's triggers
+          from automations.
         </p>
         <div class="inline-limits-grid">
           {#each BACKGROUND_LIMIT_FIELDS as field (field.key)}
@@ -357,11 +382,13 @@
                 required
                 bind:value={limits[field.key]}
                 aria-invalid={limitInvalid(field.key)}
-                aria-describedby={limitInvalid(field.key) === 'true'
+                aria-describedby={limitInvalid(field.key) === "true"
                   ? `${uid}-${field.key}-error`
                   : `${uid}-${field.key}-help`}
               />
-              <span id={`${uid}-${field.key}-help`} class="muted small">{field.hint}</span>
+              <span id={`${uid}-${field.key}-help`} class="muted small">
+                {field.hint}
+              </span>
               {@render fieldError(
                 name,
                 `${uid}-${field.key}-error`,
@@ -395,28 +422,38 @@
                 disabled={!destination.grant}
               />
               <label for={`${uid}-dest-${index}`}>
-                <code>{destination.grant ? grantLabel(destination.grant) : destination.source}</code>
-                {#if !destination.grant}<span class="muted small">(set it first)</span>{/if}
+                <code>
+                  {destination.grant
+                    ? grantLabel(destination.grant)
+                    : destination.source}
+                </code>
+                {#if !destination.grant}<span class="muted small">
+                    (set it first)
+                  </span>{/if}
               </label>
             </div>
             {#if isBroadWildcardGrant(destination.grant)}
               <p class="muted small wildcard-grant-note">
-                Matches any public domain and subdomain over {destination.grant?.scheme}. Private,
-                loopback, link-local, and cloud metadata addresses stay refused.
+                Matches any public domain and subdomain over {destination.grant
+                  ?.scheme}. Private, loopback, link-local, and cloud metadata
+                addresses stay refused.
               </p>
             {/if}
           {/each}
 
           {#if extras.length > 0}
             <p id={grantHelpId} class="muted small">
-              Enter a host like <code>api.example.com</code>, <code>*.example.com</code>, or
+              Enter a host like <code>api.example.com</code>,
+              <code>*.example.com</code>, or
               <code>*</code>, or paste an <code>http(s)://</code> URL.
             </p>
           {/if}
 
           {#each extras as extra, index (index)}
             <fieldset class="inline-grant-row">
-              <legend class="visually-hidden">Added destination {index + 1}</legend>
+              <legend class="visually-hidden">
+                Added destination {index + 1}
+              </legend>
               <div class="inline-grant-fields">
                 <div class="inline-field inline-grant-scheme">
                   <label for={`${uid}-grant-${index}-scheme`}>Scheme</label>
@@ -436,7 +473,7 @@
                     data-label="the host"
                     data-hint="Enter a lower-case host (api.example.com), a domain wildcard (*.example.com), * for any domain, or paste an http(s):// URL."
                     required
-                    pattern={'(\\*|(\\*\\.)?[a-z0-9]([a-z0-9.\\-]*[a-z0-9])?|https?:\\/\\/(\\*|(\\*\\.)?[a-z0-9]([a-z0-9.\\-]*[a-z0-9])?)(:\\d{1,5})?\\/?)'}
+                    pattern={"(\\*|(\\*\\.)?[a-z0-9]([a-z0-9.\\-]*[a-z0-9])?|https?:\\/\\/(\\*|(\\*\\.)?[a-z0-9]([a-z0-9.\\-]*[a-z0-9])?)(:\\d{1,5})?\\/?)"}
                     autocomplete="off"
                     autocapitalize="none"
                     autocorrect="off"
@@ -444,15 +481,17 @@
                     placeholder="api.example.com, *.example.com, or *"
                     bind:value={extra.host}
                     onblur={() => normalizeExtraHostInput(extra)}
-                    aria-invalid={fieldErrors.shown[`grant:${index}:host`] ? 'true' : 'false'}
+                    aria-invalid={fieldErrors.shown[`grant:${index}:host`]
+                      ? "true"
+                      : "false"}
                     aria-describedby={[
                       grantHelpId,
                       fieldErrors.shown[`grant:${index}:host`]
                         ? `${uid}-grant-${index}-host-error`
-                        : '',
+                        : "",
                     ]
                       .filter(Boolean)
-                      .join(' ')}
+                      .join(" ")}
                   />
                 </div>
                 <div class="inline-field inline-grant-port">
@@ -468,15 +507,17 @@
                     step="1"
                     placeholder="default"
                     bind:value={extra.port}
-                    aria-invalid={fieldErrors.shown[`grant:${index}:port`] ? 'true' : 'false'}
+                    aria-invalid={fieldErrors.shown[`grant:${index}:port`]
+                      ? "true"
+                      : "false"}
                     aria-describedby={[
                       grantHelpId,
                       fieldErrors.shown[`grant:${index}:port`]
                         ? `${uid}-grant-${index}-port-error`
-                        : '',
+                        : "",
                     ]
                       .filter(Boolean)
-                      .join(' ')}
+                      .join(" ")}
                   />
                 </div>
               </div>
@@ -487,7 +528,9 @@
                     type="checkbox"
                     bind:checked={extra.allow_private}
                   />
-                  <label for={`${uid}-grant-${index}-private`}>Allow private addresses</label>
+                  <label for={`${uid}-grant-${index}-private`}>
+                    Allow private addresses
+                  </label>
                 </div>
                 <button
                   type="button"
@@ -497,8 +540,14 @@
                   Remove destination {index + 1}
                 </button>
               </div>
-              {@render fieldError(`grant:${index}:host`, `${uid}-grant-${index}-host-error`)}
-              {@render fieldError(`grant:${index}:port`, `${uid}-grant-${index}-port-error`)}
+              {@render fieldError(
+                `grant:${index}:host`,
+                `${uid}-grant-${index}-host-error`,
+              )}
+              {@render fieldError(
+                `grant:${index}:port`,
+                `${uid}-grant-${index}-port-error`,
+              )}
             </fieldset>
           {/each}
 
@@ -507,7 +556,12 @@
               type="button"
               class="secondary small"
               onclick={() =>
-                extras.push({ scheme: 'https', host: '', port: '', allow_private: false })}
+                extras.push({
+                  scheme: "https",
+                  host: "",
+                  port: "",
+                  allow_private: false,
+                })}
             >
               Add destination
             </button>
@@ -533,11 +587,13 @@
                   required
                   bind:value={limits[field.key]}
                   aria-invalid={limitInvalid(field.key)}
-                  aria-describedby={limitInvalid(field.key) === 'true'
+                  aria-describedby={limitInvalid(field.key) === "true"
                     ? `${uid}-${field.key}-error`
                     : `${uid}-${field.key}-help`}
                 />
-                <span id={`${uid}-${field.key}-help`} class="muted small">{field.hint}</span>
+                <span id={`${uid}-${field.key}-help`} class="muted small">
+                  {field.hint}
+                </span>
                 {@render fieldError(
                   name,
                   `${uid}-${field.key}-error`,
@@ -559,14 +615,18 @@
           disabled={installation.storage.used === 0 || !online}
           onclick={onEmptyStorage}
         >
-          Empty storage{' '}<span class="visually-hidden">of {installation.name}</span>
+          Empty storage{" "}<span class="visually-hidden">
+            of {installation.name}
+          </span>
         </button>
       </div>
 
       <div class="inline-panel-body">
         <div class="storage-copy">
           <p class="small tabular-num storage-usage">
-            {formatBytes(installation.storage.used)} of {formatBytes(installation.storage.limit)}
+            {formatBytes(installation.storage.used)} of {formatBytes(
+              installation.storage.limit,
+            )}
             {#if installation.storage.limit > 0}
               <span class="muted">({storagePercent}%)</span>
             {/if}
@@ -592,8 +652,8 @@
             max={LIMIT_MAXIMA.storage_bytes}
             required
             bind:value={limits.storage_bytes}
-            aria-invalid={limitInvalid('storage_bytes')}
-            aria-describedby={limitInvalid('storage_bytes') === 'true'
+            aria-invalid={limitInvalid("storage_bytes")}
+            aria-describedby={limitInvalid("storage_bytes") === "true"
               ? `${uid}-storage-bytes-error`
               : `${uid}-storage-bytes-help`}
           />
@@ -601,9 +661,9 @@
             Up to {formatBytes(LIMIT_MAXIMA.storage_bytes)}
           </span>
           {@render fieldError(
-            'limit:storage_bytes',
+            "limit:storage_bytes",
             `${uid}-storage-bytes-error`,
-            problemsByLimit['limits.storage_bytes'],
+            problemsByLimit["limits.storage_bytes"],
           )}
         </div>
       </div>
@@ -623,15 +683,15 @@
 
   <div class="inline-sandbox-actions">
     <button type="submit" class="small" disabled={saving || !online}>
-      {saving ? 'Saving' : 'Save sandbox'}
+      {saving ? "Saving" : "Save sandbox"}
     </button>
     <button
       type="button"
       class="secondary small"
       disabled={saving}
       onclick={() => {
-        seedFromInstallation(installation)
-        onClose()
+        seedFromInstallation(installation);
+        onClose();
       }}
     >
       Close
@@ -655,7 +715,7 @@
     gap: 0.5rem;
   }
 
-  .inline-switch-row input[type='checkbox'] {
+  .inline-switch-row input[type="checkbox"] {
     position: relative;
     appearance: none;
     inline-size: 34px;
@@ -663,7 +723,8 @@
     padding: 0;
     margin: 0;
     border-radius: var(--radius-pill, 999px);
-    border: 1px solid color-mix(in oklab, var(--muted) 55%, var(--border-strong));
+    border: 1px solid
+      color-mix(in oklab, var(--muted) 55%, var(--border-strong));
     background: var(--bg);
     cursor: pointer;
     flex-shrink: 0;
@@ -672,8 +733,8 @@
       border-color 140ms ease;
   }
 
-  .inline-switch-row input[type='checkbox']::before {
-    content: '';
+  .inline-switch-row input[type="checkbox"]::before {
+    content: "";
     position: absolute;
     inset-block-start: 2px;
     inset-inline-start: 2px;
@@ -686,17 +747,17 @@
       background-color 140ms ease;
   }
 
-  .inline-switch-row input[type='checkbox']:checked {
+  .inline-switch-row input[type="checkbox"]:checked {
     background: var(--accent);
     border-color: var(--accent);
   }
 
-  .inline-switch-row input[type='checkbox']:checked::before {
+  .inline-switch-row input[type="checkbox"]:checked::before {
     background: var(--on-accent);
     transform: translateX(14px);
   }
 
-  .inline-switch-row input[type='checkbox']:focus-visible {
+  .inline-switch-row input[type="checkbox"]:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
@@ -709,28 +770,28 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .inline-switch-row input[type='checkbox'],
-    .inline-switch-row input[type='checkbox']::before {
+    .inline-switch-row input[type="checkbox"],
+    .inline-switch-row input[type="checkbox"]::before {
       transition: none;
     }
   }
 
   @media (forced-colors: active) {
-    .inline-switch-row input[type='checkbox'] {
+    .inline-switch-row input[type="checkbox"] {
       border-color: ButtonText;
       background: Canvas;
     }
 
-    .inline-switch-row input[type='checkbox']::before {
+    .inline-switch-row input[type="checkbox"]::before {
       background: ButtonText;
     }
 
-    .inline-switch-row input[type='checkbox']:checked {
+    .inline-switch-row input[type="checkbox"]:checked {
       background: Highlight;
       border-color: Highlight;
     }
 
-    .inline-switch-row input[type='checkbox']:checked::before {
+    .inline-switch-row input[type="checkbox"]:checked::before {
       background: HighlightText;
     }
   }
@@ -799,7 +860,7 @@
     gap: 0.45rem;
   }
 
-  .inline-checkbox-row input[type='checkbox'] {
+  .inline-checkbox-row input[type="checkbox"] {
     margin: 0;
     padding: 0;
     accent-color: var(--accent);

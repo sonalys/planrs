@@ -1,10 +1,3 @@
-//! Persistence repository traits and DTOs, grouped by aggregate (DR-0082).
-//!
-//! Pure port contracts live in [`accounts`], [`access`], [`documents`], and
-//! [`batch`], re-exported here so adapters and tests keep stable paths.
-//! Domain planning and scheduling algorithms live in
-//! [`crate::services::planning`].
-
 pub mod access;
 pub mod accounts;
 pub mod batch;

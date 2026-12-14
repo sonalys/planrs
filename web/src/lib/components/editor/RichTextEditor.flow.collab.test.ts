@@ -7,12 +7,6 @@ import * as Y from 'yjs'
 import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
 import RichTextEditor from './RichTextEditor.svelte'
 
-/*
- * Requirements: a flow run uses one collaborative fragment. Existing section
- * HTML seeds that fragment once, and the editor renders the seeded virtual
- * sections without falling back to per-section fragments.
- */
-
 describe('RichTextEditor flow collaboration', () => {
   it('seeds one run fragment from the per-section values', async () => {
     const doc = new Y.Doc()
@@ -54,11 +48,10 @@ describe('RichTextEditor flow collaboration', () => {
     )
     expect(fragment.length).toBeGreaterThan(0)
     expect(
-      doc.getXmlFragment(richTextRoot('0190a000-0000-7000-8000-000000000101')).length,
+      doc.getXmlFragment(richTextRoot('0190a000-0000-7000-8000-000000000101'))
+        .length,
     ).toBe(0)
   })
-
-  // FR-EDITOR-042
   it('keeps the seeded content when undo is pressed on a page just opened', async () => {
     const doc = new Y.Doc()
     const awareness = new Awareness(doc)
@@ -88,14 +81,11 @@ describe('RichTextEditor flow collaboration', () => {
 
     editor.focus()
     await userEvent.keyboard('{Control>}z{/Control}')
-    // Give a wrong undo of the seed time to reach the editor.
     await new Promise((resolve) => setTimeout(resolve, 100))
 
     expect(editor).toHaveTextContent('Seeded text')
     expect(doc.getXmlFragment(richTextRoot(section)).length).toBeGreaterThan(0)
   })
-
-  // FR-EDITOR-016
   it('seeds a page containing an opaque widget section', async () => {
     const doc = new Y.Doc()
     const awareness = new Awareness(doc)
@@ -135,18 +125,11 @@ describe('RichTextEditor flow collaboration', () => {
       timeout: 2000,
     })
     await waitFor(() => {
-      expect(doc.getXmlFragment(richTextRoot(section)).toString().toLowerCase()).toContain(
-        '<widget',
-      )
+      expect(
+        doc.getXmlFragment(richTextRoot(section)).toString().toLowerCase(),
+      ).toContain('<widget')
     })
   })
-
-  // A page opened on a document already holding its sections: the binding
-  // renders them over the editor's first, empty document and keeps its
-  // cursor, which can then land outside any text (here, in the widget that
-  // starts the page). The patched binding moves it to the nearest text
-  // position, so ProseMirror has nothing to warn about
-  // (web/patches/@tiptap%2Fy-tiptap@3.3.1.patch).
   it('opens a page whose sections are stored, starting with a widget, without a selection warning', async () => {
     const doc = new Y.Doc()
     const section = PAGE_BODY_ROOT
@@ -182,7 +165,10 @@ describe('RichTextEditor flow collaboration', () => {
     })
     const seeded = render(RichTextEditor, props())
     await waitFor(
-      () => expect(doc.getXmlFragment(richTextRoot(section)).length).toBeGreaterThan(0),
+      () =>
+        expect(
+          doc.getXmlFragment(richTextRoot(section)).length,
+        ).toBeGreaterThan(0),
       { timeout: 2000 },
     )
     seeded.unmount()
@@ -191,9 +177,12 @@ describe('RichTextEditor flow collaboration', () => {
     try {
       render(RichTextEditor, props())
       const editor = await screen.findByRole('textbox', { name: 'Rich text' })
-      await waitFor(() => expect(editor).toHaveTextContent('After the widget'), {
-        timeout: 2000,
-      })
+      await waitFor(
+        () => expect(editor).toHaveTextContent('After the widget'),
+        {
+          timeout: 2000,
+        },
+      )
       const warned = warn.mock.calls.filter((call) =>
         String(call[0]).includes('TextSelection endpoint'),
       )
@@ -202,8 +191,6 @@ describe('RichTextEditor flow collaboration', () => {
       warn.mockRestore()
     }
   })
-
-  // FR-EDITOR-014 (heading persistence)
   it('keeps a native heading stored in a text section', async () => {
     const doc = new Y.Doc()
     const awareness = new Awareness(doc)
@@ -236,8 +223,6 @@ describe('RichTextEditor flow collaboration', () => {
       '<h level="1">Stored heading</h>',
     )
   })
-
-  // FR-EDITOR-017: a one-section page must still accept an app-driven addition.
   it('writes an App-driven section insertion back into the run fragment', async () => {
     const doc = new Y.Doc()
     const awareness = new Awareness(doc)
@@ -288,7 +273,9 @@ describe('RichTextEditor flow collaboration', () => {
 
     await waitFor(() => {
       expect(editor).toHaveTextContent('Added section')
-      expect(doc.getXmlFragment(richTextRoot(section)).toString()).toContain('Added section')
+      expect(doc.getXmlFragment(richTextRoot(section)).toString()).toContain(
+        'Added section',
+      )
     })
   })
 
@@ -347,7 +334,9 @@ describe('RichTextEditor flow collaboration', () => {
 
     await waitFor(() => {
       expect(editor).not.toHaveTextContent('Drop me')
-      expect(doc.getXmlFragment(richTextRoot(section)).toString()).not.toContain('Drop me')
+      expect(
+        doc.getXmlFragment(richTextRoot(section)).toString(),
+      ).not.toContain('Drop me')
       expect(window.getSelection()?.anchorNode?.textContent).toContain(
         'Keep me',
       )
@@ -402,8 +391,12 @@ describe('RichTextEditor flow collaboration', () => {
 
     await waitFor(() => {
       expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(2)
-      expect(doc.getXmlFragment(richTextRoot(section)).toString()).not.toContain(empty.id)
-      expect(doc.getXmlFragment(richTextRoot(section)).toString()).toContain(tail.id)
+      expect(
+        doc.getXmlFragment(richTextRoot(section)).toString(),
+      ).not.toContain(empty.id)
+      expect(doc.getXmlFragment(richTextRoot(section)).toString()).toContain(
+        tail.id,
+      )
     })
   })
 
@@ -454,7 +447,9 @@ describe('RichTextEditor flow collaboration', () => {
 
     await new Promise((resolve) => setTimeout(resolve, 100))
     expect(editor).toHaveTextContent('Remote insertion')
-    expect(doc.getXmlFragment(richTextRoot(section)).toString()).toContain(remote.id)
+    expect(doc.getXmlFragment(richTextRoot(section)).toString()).toContain(
+      remote.id,
+    )
   })
 
   it('does not resurrect a pruned empty section on undo', async () => {
@@ -493,9 +488,6 @@ describe('RichTextEditor flow collaboration', () => {
     await waitFor(() => expect(editor).toHaveTextContent('Tail section'), {
       timeout: 2000,
     })
-
-    // Keep the seed outside the typing undo item: Yjs groups changes made
-    // within its capture timeout into one stack entry.
     await new Promise((resolve) => setTimeout(resolve, 600))
     await userEvent.click(editor)
     await userEvent.keyboard('x')
@@ -516,6 +508,8 @@ describe('RichTextEditor flow collaboration', () => {
     await waitFor(() => expect(editor.textContent).not.toContain('x'))
     expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(2)
     expect(editor).toHaveTextContent('Keep me')
-    expect(doc.getXmlFragment(richTextRoot(section)).toString()).not.toContain(empty.id)
+    expect(doc.getXmlFragment(richTextRoot(section)).toString()).not.toContain(
+      empty.id,
+    )
   })
 })

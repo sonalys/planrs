@@ -11,12 +11,6 @@ interface TocScannerCallbacks {
   setOverlayScrollbar?: (next: boolean) => void
 }
 
-/**
- * Clearance reserved for desktop overlay scrollbars (such as Firefox GTK and
- * macOS overlay scrollbars where `offsetWidth === clientWidth`, FR-SECTION-147)
- * so the open contents panel never blocks clicks or drags on the vertical
- * scrollbar.
- */
 const OVERLAY_SCROLLBAR_CLEARANCE = 14
 
 interface TocScanner {
@@ -32,21 +26,15 @@ interface TocScanner {
   observeScrollAndResize: () => () => void
 }
 
-/**
- * The selection's focus as a node in the page: an element's child at the
- * offset, or the text node.
- */
 function selectionPlace(selection: Selection | null): Node | null {
   const node = selection?.focusNode ?? null
   const page = document.querySelector<HTMLElement>('.page')
   if (!selection || !node || !page?.contains(node)) return null
-  // A caret between two elements points at the child after it.
   return node.nodeType === Node.ELEMENT_NODE
     ? (node.childNodes[selection.focusOffset] ?? node.lastChild ?? node)
     : node
 }
 
-/** The caret's place in the page when it is on screen under the top bar. */
 function caretPlaceInView(): Node | null {
   const caret = selectionPlace(document.getSelection())
   const host = document.querySelector<HTMLElement>('.main')
@@ -75,11 +63,6 @@ function headingsEqual(
   )
 }
 
-/**
- * FR-SECTION-101: index of the last heading at or before a place on the page:
- * the caret in the page text, or a focused control in a block. A place that
- * contains the headings, such as the page editor itself, marks none (-1).
- */
 function activeHeadingIndexForNode(
   headings: readonly TocHeading[],
   target: Node | null,
@@ -102,17 +85,11 @@ function activeHeadingIndexForNode(
   return next
 }
 
-/**
- * FR-SECTION-101: index of the heading at or above the reading line over the
- * page's scroll host.
- */
 function activeHeadingIndexForScroll(
   headings: readonly TocHeading[],
   host: HTMLElement,
 ): number {
   if (headings.length === 0) return -1
-  // The reading line, below the top bar over the scroller (FR-NAV-005):
-  // a little below where `scrollToTarget` puts a chosen heading.
   const threshold = host.getBoundingClientRect().top + 90
   const atBottom = host.scrollTop + host.clientHeight >= host.scrollHeight - 2
   let next = -1
@@ -125,18 +102,11 @@ function activeHeadingIndexForScroll(
       break
     }
   }
-  // Before the first heading reaches the reading line, or when the page
-  // cannot scroll any further, keep a nearby entry marked so the contents
-  // still shows where the reader is.
   if (next === -1) next = 0
   if (atBottom) next = headings.length - 1
   return next
 }
 
-/**
- * Heading scanner and active-section tracker for `PageToc.svelte`
- * (FR-SECTION-013, FR-SECTION-099–FR-SECTION-101, FR-SECTION-106).
- */
 export function createTocScanner(callbacks: TocScannerCallbacks): TocScanner {
   let observer: MutationObserver | null = null
   let focusTarget: HTMLElement | null = null
@@ -145,11 +115,7 @@ export function createTocScanner(callbacks: TocScannerCallbacks): TocScanner {
   let frame = 0
   let lastScrollbarWidth = 0
   let lastOverlayScrollbar = false
-  // FR-SECTION-101: the caret or focused control the mark follows until the
-  // page scrolls; while it is null the mark follows the reading line.
   let place: Node | null = null
-  // While the page scrolls to a chosen entry, that entry stays marked, also
-  // where the page cannot bring its heading up to the reading line.
   let choosing = false
   let choosingTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -162,8 +128,6 @@ export function createTocScanner(callbacks: TocScannerCallbacks): TocScanner {
   function measureScrollbar(): void {
     const host = document.querySelector<HTMLElement>('.main')
     if (!host) return
-    // Fixed positioning is relative to the viewport, so dock the contents
-    // rail to the main column's content edge instead of covering its scrollbar.
     const layoutScrollbar = Math.max(0, host.offsetWidth - host.clientWidth)
     const hasVerticalScroll =
       host.scrollHeight > host.clientHeight &&
@@ -172,9 +136,6 @@ export function createTocScanner(callbacks: TocScannerCallbacks): TocScanner {
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
       !window.matchMedia('(max-width: 860px)').matches
-    // FR-SECTION-147: overlay scrollbars take zero layout width, so reserve
-    // a narrow clearance on scrollable desktop pages so the open contents
-    // panel leaves the scrollbar unobstructed.
     const overlay = layoutScrollbar === 0 && hasVerticalScroll && desktop
     const next = overlay ? OVERLAY_SCROLLBAR_CLEARANCE : layoutScrollbar
     if (next !== lastScrollbarWidth) {
@@ -194,7 +155,6 @@ export function createTocScanner(callbacks: TocScannerCallbacks): TocScanner {
     }
   }
 
-  /** Mark the entry for the current section now (FR-SECTION-101). */
   function markCurrent(): void {
     if (place?.isConnected) {
       updateActiveFromNode(place)
@@ -211,7 +171,6 @@ export function createTocScanner(callbacks: TocScannerCallbacks): TocScanner {
     if (next !== callbacks.getActiveIndex()) callbacks.setActiveIndex(next)
   }
 
-  /** Mark the current entry on the next frame, once per frame. */
   function updateActive(): void {
     if (frame !== 0) return
     frame = requestAnimationFrame(() => {
@@ -228,8 +187,6 @@ export function createTocScanner(callbacks: TocScannerCallbacks): TocScanner {
       callbacks.setActiveIndex(-1)
       return
     }
-    // FR-SECTION-013, FR-SECTION-100: the headings of the page document, read
-    // from the page editor's text and heading blocks.
     const next = pageHeadings(page)
     if (!headingsEqual(callbacks.getHeadings(), next)) {
       callbacks.setHeadings(next)
@@ -237,8 +194,6 @@ export function createTocScanner(callbacks: TocScannerCallbacks): TocScanner {
     if (next.length === 0) {
       callbacks.setActiveIndex(-1)
     } else if (place?.isConnected) {
-      // Typing rescans the page; keep the mark on the caret instead of
-      // moving it back to the reading line on every keystroke.
       updateActiveFromNode(place)
     } else {
       requestAnimationFrame(updateActive)
@@ -267,8 +222,6 @@ export function createTocScanner(callbacks: TocScannerCallbacks): TocScanner {
     place = heading.element
     choosing = true
     if (choosingTimer !== null) clearTimeout(choosingTimer)
-    // Without a scroll end (no scroll needed, or no `scrollend` support),
-    // follow the page again after a smooth scroll's usual length.
     choosingTimer = setTimeout(endChoosing, 1000)
     if (onopen && heading.blockId !== '') {
       onopen(heading.blockId, heading.element)
@@ -290,7 +243,6 @@ export function createTocScanner(callbacks: TocScannerCallbacks): TocScanner {
   function observePage(waitReady: () => Promise<void>): () => void {
     let disposed = false
     void waitReady().then(() => {
-      // The panel may be gone before the page has rendered.
       if (disposed) return
       scan()
       const page = document.querySelector<HTMLElement>('.page')
@@ -350,8 +302,6 @@ export function createTocScanner(callbacks: TocScannerCallbacks): TocScanner {
     const host = document.querySelector<HTMLElement>('.main')
     const onScroll = () => {
       if (choosing) {
-        // The scroll to a chosen entry is still running; it has ended once
-        // no scroll follows for a moment (where `scrollend` is missing).
         if (choosingTimer !== null) clearTimeout(choosingTimer)
         choosingTimer = setTimeout(endChoosing, 250)
         return
@@ -359,8 +309,6 @@ export function createTocScanner(callbacks: TocScannerCallbacks): TocScanner {
       place = null
       updateActive()
     }
-    // A wheel or a touch is the member scrolling, not the chosen entry's
-    // scroll: the mark follows the page again.
     const onUserScroll = () => {
       if (choosing) endChoosing()
     }

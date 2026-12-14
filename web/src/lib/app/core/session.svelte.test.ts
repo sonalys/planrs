@@ -71,14 +71,6 @@ vi.mock('@/lib/api/graphql', async (importOriginal) => ({
   graphqlMe: vi.fn(),
 }))
 
-/*
- * Requirements: signing out ends the session, clears the device, and keeps
- * single sign-on from starting by itself; an ended session keeps the
- * member's unsent changes and cached access until they sign in again; and
- * another account never replays or sees the device owner's data
- * (session.spec.md).
- */
-
 const ada: WhoAmI = { user_id: 'u-ada' as UserId, username: 'ada' }
 const bob: WhoAmI = { user_id: 'u-bob' as UserId, username: 'bob' }
 const relation = {
@@ -88,7 +80,6 @@ const relation = {
   relation: 'editor',
 } as unknown as AccessRelation
 
-/** The device holds `count` unsent changes (queued relation edits). */
 function unsent(count: number): void {
   vi.spyOn(workspace, 'pendingDocuments').mockReturnValue(0)
   vi.spyOn(workspace, 'pendingMutations').mockReturnValue(count)
@@ -98,7 +89,6 @@ let replace: ReturnType<typeof vi.fn>
 let reload: ReturnType<typeof vi.fn>
 
 beforeEach(async () => {
-  // Leave any state an earlier test left behind.
   await confirmSignedInAccount(ada)
   localStorage.clear()
   replace = vi.fn()
@@ -126,8 +116,7 @@ beforeEach(async () => {
   connectionState.networkOnline = true
   sessionState.signingOut = false
   sessionState.signOutError = ''
-  document.head.innerHTML =
-    '<meta name="color-scheme" content="light dark" />'
+  document.head.innerHTML = '<meta name="color-scheme" content="light dark" />'
   setThemePreference('system')
   syncThemeFromStorage()
   setSessionEndedHandler(() => void handleSessionEnded())
@@ -141,7 +130,6 @@ afterEach(() => {
 })
 
 describe('the signed-out mark', () => {
-  // FR-SESSION-006
   it('is read from local storage and cleared by the next sign-in', async () => {
     expect(isSignedOutMarked()).toBe(false)
     localStorage.setItem(SIGNED_OUT_KEY, '1')
@@ -165,7 +153,12 @@ describe('the device owner', () => {
     })
 
     localStorage.clear()
-    cacheJson('localAuth', { ...bob, groups: ['member'], salt: 's', verifier: 'v' })
+    cacheJson('localAuth', {
+      ...bob,
+      groups: ['member'],
+      salt: 's',
+      verifier: 'v',
+    })
     expect(readDeviceOwner()).toEqual({ user_id: 'u-bob', username: 'bob' })
   })
 
@@ -189,11 +182,8 @@ describe('another account', () => {
     expect(clearDeviceData).not.toHaveBeenCalled()
     expect(sessionState.otherAccount).toBeNull()
   })
-
-  // FR-SESSION-022
   it('deletes the device data and reloads as the new owner when nothing is unsent', async () => {
     localStorage.setItem(SIGNED_OUT_KEY, '1')
-    // The reload drops the previous account's in-memory data; nothing goes on.
     expect(await confirmSignedInAccount(bob)).toBe('reloading')
     expect(clearDeviceData).toHaveBeenCalledOnce()
     expect(readDeviceOwner()).toEqual({ user_id: 'u-bob', username: 'bob' })
@@ -202,8 +192,6 @@ describe('another account', () => {
     expect(reload).toHaveBeenCalledOnce()
     expect(replayAllowed()).toBe(false)
   })
-
-  // FR-SESSION-021
   it('waits for the choice when the unsent changes cannot be counted', async () => {
     vi.mocked(pendingDocumentUpdateCount).mockRejectedValue(
       new Error('Offline storage is unavailable'),
@@ -217,8 +205,6 @@ describe('another account', () => {
     expect(reload).not.toHaveBeenCalled()
     expect(readDeviceOwner()?.user_id).toBe('u-ada')
   })
-
-  // FR-SESSION-020, FR-SESSION-021
   it('waits for the choice and replays nothing when changes are unsent', async () => {
     unsent(3)
     cacheJson('accessRelations', [relation])
@@ -233,14 +219,10 @@ describe('another account', () => {
     expect(reconnectAccess).not.toHaveBeenCalled()
     expect(readDeviceOwner()?.user_id).toBe('u-ada')
     expect(deviceDataOnHold()).toBe(true)
-
-    // A snapshot arriving meanwhile neither replays nor replaces anything.
     applyAccessRelations([])
     expect(flush).not.toHaveBeenCalled()
     expect(readJson('accessRelations', null)).toEqual([relation])
   })
-
-  // FR-SESSION-021
   it('deletes the device data and opens the new account on request', async () => {
     unsent(3)
     await confirmSignedInAccount(bob)
@@ -250,8 +232,6 @@ describe('another account', () => {
     expect(sessionState.otherAccount).toBeNull()
     expect(reload).toHaveBeenCalledOnce()
   })
-
-  // FR-SESSION-021, FR-SESSION-006
   it('signs out keeping the device data on request', async () => {
     unsent(3)
     const logout = vi.spyOn(api, 'logout').mockResolvedValue()
@@ -267,13 +247,11 @@ describe('another account', () => {
 })
 
 describe('an ended session', () => {
-  // FR-SESSION-010, FR-SESSION-011, FR-SESSION-012
   it('shows the sign-in screen for the member and keeps their data', async () => {
     const logout = vi.spyOn(api, 'logout').mockResolvedValue()
     unsent(2)
     cacheJson('accessRelations', [relation])
     authState.session = ada
-    // A password left from the last sign-in must not be offered again.
     authState.loginPassword = 'ada-password'
 
     await handleSessionEnded()
@@ -287,13 +265,9 @@ describe('an ended session', () => {
     expect(readJson('accessRelations', null)).toEqual([relation])
     expect(clearDeviceData).not.toHaveBeenCalled()
     expect(logout).not.toHaveBeenCalled()
-
-    // Snapshots keep the cached access while the session is over.
     applyAccessRelations([])
     expect(readJson('accessRelations', null)).toEqual([relation])
   })
-
-  // FR-SESSION-011, FR-REL-049
   it('keeps a property patch the server refused because the session ended', async () => {
     const id = documentId('0190a000-0000-7000-8000-000000000c01')
     queuePropertyPatch(id, { done: true })
@@ -312,8 +286,6 @@ describe('an ended session', () => {
     ])
     expect(sessionState.ended).toBe(true)
   })
-
-  // FR-SESSION-002, FR-SESSION-011, FR-REL-044
   it('counts and preserves a queued appearance patch when the session ends', async () => {
     queueAppearancePatch({ theme_selection: 'installed' })
     authState.session = ada
@@ -333,8 +305,6 @@ describe('an ended session', () => {
     })
     expect(sessionState.ended).toBe(true)
   })
-
-  // FR-SESSION-016
   it('clears an ended cookie for a visitor, keeping the device data', async () => {
     const logout = vi.spyOn(api, 'logout').mockResolvedValue()
     authState.publicMode = true
@@ -347,8 +317,6 @@ describe('an ended session', () => {
     expect(sessionState.ended).toBe(false)
     expect(authState.publicMode).toBe(true)
   })
-
-  // FR-SESSION-014
   it("keeps the sign-in screen up for the owner's unsent changes", async () => {
     const logout = vi.spyOn(api, 'logout').mockResolvedValue()
     cacheJson('deviceOwner', { user_id: 'u-ada', username: 'ada' })
@@ -362,21 +330,18 @@ describe('an ended session', () => {
     expect(authState.loginUsername).toBe('ada')
     expect(logout).not.toHaveBeenCalled()
   })
-
-  // FR-SESSION-013
   it('ends when the device owner signs in again', async () => {
     authState.session = ada
     await handleSessionEnded()
     expect(await confirmSignedInAccount(ada)).toBe('proceed')
     expect(sessionState.ended).toBe(false)
-    expect(deviceDataOnHold()).toBe(true) // nobody is signed in yet
+    expect(deviceDataOnHold()).toBe(true)
     authState.session = ada
     expect(deviceDataOnHold()).toBe(false)
   })
 })
 
 describe('signing out', () => {
-  // FR-SESSION-002
   it('does nothing while the device is offline', async () => {
     const logout = vi.spyOn(api, 'logout').mockResolvedValue()
     connectionState.networkOnline = false
@@ -386,8 +351,6 @@ describe('signing out', () => {
     expect(await signOut()).toBe(false)
     expect(logout).not.toHaveBeenCalled()
   })
-
-  // FR-SESSION-005
   it('keeps everything and says so when the server does not confirm', async () => {
     vi.spyOn(api, 'logout').mockRejectedValue(new ApiError(500, 'down'))
     expect(await signOut()).toBe(false)
@@ -397,8 +360,6 @@ describe('signing out', () => {
     expect(isSignedOutMarked()).toBe(false)
     expect(replace).not.toHaveBeenCalled()
   })
-
-  // FR-SESSION-004, FR-SESSION-006
   it('ends the session, clears the device, marks the sign-out, and reloads', async () => {
     let markedDuringRequest: boolean | null = null
     const logout = vi.spyOn(api, 'logout').mockImplementation(async () => {
@@ -413,10 +374,6 @@ describe('signing out', () => {
     expect(isSignedOutMarked()).toBe(true)
     expect(replace).toHaveBeenCalledWith('/app/?signed_out=1')
   })
-
-  // FR-SESSION-008: the server ends the session's connections before the
-  // logout response arrives; that 4401 must not turn the sign-out into an
-  // ended session.
   it('ignores the session ending while it signs out', async () => {
     authState.session = ada
     vi.spyOn(api, 'logout').mockImplementation(async () => {
@@ -428,12 +385,9 @@ describe('signing out', () => {
     expect(sessionState.ended).toBe(false)
     expect(replace).toHaveBeenCalledWith('/app/?signed_out=1')
   })
-
-  // FR-SESSION-009
   it('preserves an explicit dark or light preference across sign-out and storage clear', async () => {
     setThemePreference('dark')
     vi.spyOn(api, 'logout').mockImplementation(async () => {
-      // Simulate browser Clear-Site-Data: "storage" clearing localStorage.
       localStorage.clear()
     })
 
@@ -457,8 +411,6 @@ describe('the ended-session notice', () => {
     sessionState.ended = false
     sessionState.unsentCount = 0
   })
-
-  // FR-SESSION-010
   it('says how many unsent changes sync after signing in', () => {
     expect(endedSignInNotice()).toBe('')
     sessionState.ended = true
@@ -478,8 +430,6 @@ describe('the sign-out action', () => {
   afterEach(() => {
     dialogsState.confirmDialog = null
   })
-
-  // FR-SESSION-003
   it('signs out directly when nothing is unsent', async () => {
     const logout = vi.spyOn(api, 'logout').mockResolvedValue()
     await requestSignOut()
@@ -487,8 +437,6 @@ describe('the sign-out action', () => {
     expect(logout).toHaveBeenCalledWith({ forgetDevice: true })
     expect(replace).toHaveBeenCalledWith('/app/?signed_out=1')
   })
-
-  // FR-SESSION-003
   it('says how many changes will be lost and signs out only once confirmed', async () => {
     const logout = vi.spyOn(api, 'logout').mockResolvedValue()
     unsent(3)
@@ -504,8 +452,6 @@ describe('the sign-out action', () => {
     expect(logout).toHaveBeenCalledWith({ forgetDevice: true })
     expect(replace).toHaveBeenCalledWith('/app/?signed_out=1')
   })
-
-  // FR-SESSION-003
   it('names a single unsent change in the singular', async () => {
     unsent(1)
     await requestSignOut()
@@ -513,8 +459,6 @@ describe('the sign-out action', () => {
       "1 unsent change on this device hasn't reached the server",
     )
   })
-
-  // FR-SESSION-002, FR-SESSION-003
   it('does nothing while the device is offline', async () => {
     const logout = vi.spyOn(api, 'logout').mockResolvedValue()
     unsent(3)
@@ -529,13 +473,16 @@ describe('the sign-out action', () => {
 })
 
 describe('signing out in another tab', () => {
-  function signOutElsewhere(key = SIGNED_OUT_KEY, newValue: string | null = '1') {
+  function signOutElsewhere(
+    key = SIGNED_OUT_KEY,
+    newValue: string | null = '1',
+  ) {
     window.dispatchEvent(new StorageEvent('storage', { key, newValue }))
   }
-
-  // FR-SESSION-008
   it('keeps the sign-out from the address even when storage loses the mark', async () => {
-    const replaceState = vi.spyOn(history, 'replaceState').mockImplementation(() => {})
+    const replaceState = vi
+      .spyOn(history, 'replaceState')
+      .mockImplementation(() => {})
     try {
       vi.stubGlobal('location', {
         hash: '#/',
@@ -546,22 +493,15 @@ describe('signing out in another tab', () => {
       })
       adoptSignOutFromAddress()
       expect(localStorage.getItem(SIGNED_OUT_KEY)).not.toBeNull()
-      // The parameter leaves the address; the route and other parameters stay.
       expect(replaceState).toHaveBeenCalledWith(null, '', '/app/?theme=dark#/')
-
-      // `Clear-Site-Data` applied late removes the stored mark.
       localStorage.clear()
       expect(isSignedOutMarked()).toBe(true)
-
-      // The next sign-in ends it.
       await confirmSignedInAccount(ada)
       expect(isSignedOutMarked()).toBe(false)
     } finally {
       replaceState.mockRestore()
     }
   })
-
-  // FR-SESSION-009
   it('restores explicit color_scheme from the sign-out address and drops both params', () => {
     const replaceState = vi
       .spyOn(history, 'replaceState')
@@ -590,8 +530,6 @@ describe('signing out in another tab', () => {
       replaceState.mockRestore()
     }
   })
-
-  // FR-SESSION-007, FR-SESSION-009
   it('carries an explicit appearance override when reloading for sign-out in another tab', () => {
     setThemePreference('dark')
     authState.session = ada
@@ -607,7 +545,9 @@ describe('signing out in another tab', () => {
   })
 
   it('leaves an ordinary address alone', () => {
-    const replaceState = vi.spyOn(history, 'replaceState').mockImplementation(() => {})
+    const replaceState = vi
+      .spyOn(history, 'replaceState')
+      .mockImplementation(() => {})
     try {
       adoptSignOutFromAddress()
       expect(replaceState).not.toHaveBeenCalled()
@@ -616,8 +556,6 @@ describe('signing out in another tab', () => {
       replaceState.mockRestore()
     }
   })
-
-  // FR-SESSION-007
   it('reloads a signed-in tab to the sign-in screen', () => {
     const stop = watchSignOutInOtherTabs()
     signOutElsewhere()
@@ -630,28 +568,23 @@ describe('signing out in another tab', () => {
     expect(stopDeviceWrites).not.toHaveBeenCalled()
     signOutElsewhere()
     expect(replace).toHaveBeenCalledWith('/app/?signed_out=1')
-    // Nothing is flushed to the device on the way out.
     expect(stopDeviceWrites).toHaveBeenCalledOnce()
-    expect(vi.mocked(stopDeviceWrites).mock.invocationCallOrder[0]).toBeLessThan(
-      replace.mock.invocationCallOrder[0],
-    )
+    expect(
+      vi.mocked(stopDeviceWrites).mock.invocationCallOrder[0],
+    ).toBeLessThan(replace.mock.invocationCallOrder[0])
 
     stop()
     signOutElsewhere()
     expect(replace).toHaveBeenCalledOnce()
   })
-
-  // FR-SESSION-020
   it('reloads a signed-in tab when another account signs in elsewhere', () => {
     const stop = watchSignOutInOtherTabs()
     try {
       const bobJson = JSON.stringify({ user_id: 'u-bob', username: 'bob' })
-      // Nobody signed in here: nothing to reload.
       signOutElsewhere('planrs:offline:deviceOwner', bobJson)
       expect(reload).not.toHaveBeenCalled()
 
       authState.session = ada
-      // The same member, a cleared key, or malformed data change nothing.
       signOutElsewhere(
         'planrs:offline:session',
         JSON.stringify({ ...ada, display_name: 'Ada' }),
@@ -674,19 +607,15 @@ describe('signing out in another tab', () => {
 })
 
 describe("replaying the device owner's changes", () => {
-  // FR-SESSION-020
   it('waits until the server confirmed the signed-in account', async () => {
     vi.resetModules()
     const session = await import('./session.svelte')
     const auth = await import('./auth.svelte')
-    // A cached session restored offline is not a confirmation.
     auth.authState.session = ada
     expect(session.replayAllowed()).toBe(false)
     expect(await session.confirmSignedInAccount(ada)).toBe('proceed')
     expect(session.replayAllowed()).toBe(true)
   })
-
-  // FR-SESSION-020
   it("sends no queued change under another account's cookie", async () => {
     cacheJson('deviceOwner', { user_id: 'u-ada', username: 'ada' })
     unsent(1)
@@ -705,13 +634,10 @@ describe("replaying the device owner's changes", () => {
       expect.objectContaining({ id, properties: { done: true } }),
     ])
   })
-
-  // FR-SESSION-011
   it('stops when the session ends until the member signs in again', async () => {
     authState.session = ada
     expect(replayAllowed()).toBe(true)
     await handleSessionEnded()
-    // Signing in offline does not confirm the account with the server.
     sessionState.ended = false
     authState.session = ada
     expect(replayAllowed()).toBe(false)
@@ -723,7 +649,6 @@ describe("replaying the device owner's changes", () => {
 })
 
 describe('the connection coming back', () => {
-  // FR-SESSION-010
   it("ends the member's session when the server answers as nobody", async () => {
     vi.mocked(graphqlMe).mockResolvedValue(null)
     authState.session = ada
@@ -735,8 +660,6 @@ describe('the connection coming back', () => {
     expect(authState.session).toBeNull()
     expect(replayAllowed()).toBe(false)
   })
-
-  // FR-SESSION-010
   it("ends it when the cookie is another account's", async () => {
     vi.mocked(graphqlMe).mockResolvedValue(bob)
     authState.session = ada
@@ -746,8 +669,6 @@ describe('the connection coming back', () => {
     expect(sessionState.ended).toBe(true)
     expect(clearDeviceData).not.toHaveBeenCalled()
   })
-
-  // FR-SESSION-020
   it('confirms an unconfirmed member and reconnects so held updates replay', async () => {
     authState.session = ada
     await handleSessionEnded()
@@ -760,8 +681,6 @@ describe('the connection coming back', () => {
     expect(replayAllowed()).toBe(true)
     expect(reconnectAccess).toHaveBeenCalledOnce()
   })
-
-  // FR-SESSION-018, FR-OIDC-036
   it('updates cached session groups and profile when reconnect confirms changed groups', async () => {
     authState.session = {
       user_id: 'u-ada' as UserId,
@@ -801,15 +720,11 @@ describe('images queued on the device', () => {
   beforeEach(() => {
     dialogsState.confirmDialog = null
   })
-
-  // FR-IMAGE-034, FR-SESSION-003
   it('counts them when signing out', async () => {
     vi.mocked(queuedBlobCount).mockResolvedValue(2)
     await requestSignOut()
     expect(dialogsState.confirmDialog?.message).toContain('2 unsent changes')
   })
-
-  // FR-IMAGE-034, FR-SESSION-010, FR-SESSION-011
   it('counts and keeps them when the session ends', async () => {
     vi.mocked(pendingDocumentUpdateCount).mockResolvedValue(1)
     vi.mocked(queuedBlobCount).mockResolvedValue(2)
@@ -819,10 +734,6 @@ describe('images queued on the device', () => {
     expect(clearDeviceData).not.toHaveBeenCalled()
     expect(replayAllowed()).toBe(false)
   })
-
-  // FR-IMAGE-034, FR-SESSION-020, FR-SESSION-021: another account neither
-  // sends nor deletes them without the choice, also when they cannot be
-  // counted.
   it('keep the device data for its owner when another account signs in', async () => {
     cacheJson('deviceOwner', { user_id: 'u-ada', username: 'ada' })
     vi.mocked(queuedBlobCount).mockResolvedValue(1)
@@ -834,14 +745,12 @@ describe('images queued on the device', () => {
     expect(clearDeviceData).not.toHaveBeenCalled()
     expect(replayAllowed()).toBe(false)
 
-    vi.mocked(queuedBlobCount).mockRejectedValue(new Error('IndexedDB is unavailable'))
+    vi.mocked(queuedBlobCount).mockRejectedValue(
+      new Error('IndexedDB is unavailable'),
+    )
     expect(await confirmSignedInAccount(bob)).toBe('blocked')
     expect(sessionState.otherAccount?.unsentCount).toBeNull()
   })
-
-  // FR-SESSION-010, FR-SESSION-011, FR-REL-044: ended session with `boot.ts`-wired
-  // `onSessionClear` (`resetThemeStateForSignOut`) preserves queued appearancePatch
-  // and counts it in `sessionState.unsentCount`.
   it('preserves queued appearance changes when a session ends with onSessionClear wired', async () => {
     registerCoreLifecycle({
       onSessionClear: () => {

@@ -46,19 +46,11 @@ export {
   updateDocumentProperties,
 } from './pagePropertyStore'
 
-/**
- * A row of the page properties table: on a page read by id (DR-0068 (l)),
- * keyed by the property's id and listed oldest first, an entry with no
- * name showing its id; on any other document, keyed by its name.
- */
 export interface PanelProperty {
   key: string
   name: string
   value: unknown
-  /**
-   * Whether its names entry holds no name (FR-COLLAB-067): the core reads
-   * it as named by its id, which the table labels "Unnamed property".
-   */
+
   unnamed: boolean
 }
 
@@ -119,17 +111,12 @@ class PagePropertiesState {
 
 export const pagePropertiesState = new PagePropertiesState()
 
-/** The row of the table under `key`, if the page shows it. */
 function panelProperty(key: string): PanelProperty | undefined {
   return pagePropertiesState.userPageProperties.find(
     (property) => property.key === key,
   )
 }
 
-/**
- * The key of the row that shows the property `name` (FR-PROP-094: the
- * oldest carrying it), or `name` itself when none does.
- */
 export function pagePropertyKey(name: string): string {
   return (
     pagePropertiesState.userPageProperties.find(
@@ -159,7 +146,6 @@ export async function startPropertyEdit(
   if (!accessState.pageCanWrite) return
   pagePropertiesState.editingProperty = name
   const property = panelProperty(name)
-  // An unnamed property's name field starts empty, not at its id.
   pagePropertiesState.propertyNameDraft = property?.unnamed
     ? ''
     : (property?.name ?? name)
@@ -202,9 +188,6 @@ export function handlePropertyRowFocusOut(
   if (related !== null && row.contains(related)) return
   if (pagePropertiesState.propertyBlurTimer)
     clearTimeout(pagePropertiesState.propertyBlurTimer)
-  // Opening a row replaces the focused pencil button with the editor, which
-  // fires a focusout before the editor can take focus. Let focus settle
-  // before deciding that the row was left, so opening never closes itself.
   pagePropertiesState.propertyBlurTimer = setTimeout(() => {
     pagePropertiesState.propertyBlurTimer = null
     if (pagePropertiesState.editingProperty !== name) return
@@ -214,8 +197,6 @@ export function handlePropertyRowFocusOut(
     )
     const active = document.activeElement
     if (current && active instanceof Node && current.contains(active)) return
-    // A modal opened from the row (the delete confirmation) borrows focus
-    // and returns it to its opener, which must still be there to take it.
     if (active instanceof Element && active.closest('dialog[open]')) return
     finishPropertyEdit()
   }, 0)
@@ -230,20 +211,12 @@ export function handlePropertyPointerDown(event: PointerEvent): void {
   if (target instanceof Element && target.closest('dialog[open]')) return
   const active = document.activeElement
   if (row && active instanceof HTMLElement && row.contains(active)) {
-    // Some controls cancel the default focus change on press. Blur the row
-    // explicitly so its draft still commits and the row closes.
     active.blur()
     return
   }
   finishPropertyEdit()
 }
 
-/**
- * Rename the property the row `key` shows to `rawName`: on a page read by
- * id, only its name, through `renameProperty`, so its value and id stay
- * (FR-PROP-088); elsewhere its value moves to the new name. `keepEditing`
- * keeps the row open; from Enter in the name, focus moves to its value.
- */
 export async function renamePageProperty(
   key: string,
   rawName: string,
@@ -325,7 +298,6 @@ async function renamePropertyById(
   const keep = (): void => {
     pagePropertiesState.propertyNameDraft = shown
   }
-  // Left as it was: an unnamed property left empty stays unnamed.
   if (nextName === shown || nextName === property.name) {
     keep()
     if (!keepEditing && pagePropertiesState.editingProperty === key) {
@@ -343,7 +315,6 @@ async function renamePropertyById(
     showError('That property name is reserved.')
     return
   }
-  // FR-PROP-100: a name another property of the page shows.
   if (
     pagePropertiesState.userPageProperties.some(
       (other) => other.key !== key && other.name === nextName,
@@ -353,8 +324,6 @@ async function renamePropertyById(
     showError('That property already exists.')
     return
   }
-  // Enter in the name leaves focus there; leaving it for another field of
-  // the row does not.
   const fromName =
     document.activeElement instanceof HTMLElement &&
     document.activeElement.matches('[data-property-name-input]')
@@ -445,7 +414,6 @@ function propertyReferenceLabel(
   return typeof entry.value === 'string' ? entry.value : String(entry.value)
 }
 
-/** A link's text where a reference shows it (FR-PROP-065), or nothing. */
 function linkLabel(value: unknown): string {
   const link = parseLinkValue(value)
   return link ? linkText(link) : ''
@@ -471,8 +439,6 @@ function propertyValueFor(name: string, type: PropertyType): unknown {
   try {
     return { type, value: parsePropertyValue(type, raw) }
   } catch {
-    // A value the new type cannot read must not block the type change;
-    // start from that type's empty value instead.
     return { type, value: parsePropertyValue(type, '') }
   }
 }
@@ -530,7 +496,6 @@ export async function addPageProperty(options?: {
   }
 }
 
-/** The value the new-property row drafts; throws when it cannot be read. */
 function newPropertyDraftValue(): unknown {
   const type = pagePropertiesState.newPropertyType
   if (type === 'list') return { type: 'list', item_type: 'string', value: [] }
@@ -558,12 +523,6 @@ function clearNewProperty(): void {
   pagePropertiesState.newPropertyType = 'string'
 }
 
-/**
- * DR-0068 (l): create the drafted property through `createProperty`, in
- * one update under the id the page and the trimmed name derive
- * (FR-COLLAB-066, FR-COLLAB-072); a name the page shows is refused
- * (FR-PROP-100).
- */
 async function addPropertyById(
   suppressValidationNotice = false,
 ): Promise<void> {
@@ -597,11 +556,6 @@ async function addPropertyById(
   clearNewProperty()
 }
 
-/**
- * Ask, then remove the property the row `key` shows: on a page read by
- * id, through `removePropertyById`, which leaves a tombstone, so a later
- * create of its name makes a new property (FR-PROP-098).
- */
 export function confirmRemovePageProperty(key: string): void {
   const label =
     propertyRowLabels(pagePropertiesState.userPageProperties).get(key) ?? key
@@ -619,8 +573,6 @@ export function confirmRemovePageProperty(key: string): void {
         showError(errorText(error))
       }
       if (pagePropertiesState.editingProperty === key) finishPropertyEdit()
-      // The row that opened the dialog is gone, so once the dialog has
-      // closed focus continues at the add row instead of the page.
       setTimeout(() => {
         document.querySelector<HTMLElement>('.new-property-row input')?.focus()
       }, 0)

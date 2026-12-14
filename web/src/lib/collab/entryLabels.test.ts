@@ -10,15 +10,6 @@ import {
   removeEntryLabels,
 } from './entryLabels.svelte'
 
-/*
- * DR-0068 5d-1: the web's readers of `text:labels` read it as the core does
- * (`label_elements`, `label_element`, `remove_labels` in `src/crdt.rs`):
- * the first label naming an entry is its label (FR-CHECK-086), whatever
- * else the root holds is skipped, and a removal takes every label naming the
- * entry (FR-CHECK-080). A label editor's first edit is handed as the XML
- * text form (FR-CHECK-081).
- */
-
 function label(id: unknown, doc = true): Y.XmlElement {
   const element = new Y.XmlElement('label')
   element.setAttribute('id', id as string)
@@ -58,10 +49,7 @@ describe('entry labels in text:labels', () => {
       'x',
     ])
   })
-
-  // FR-CHECK-088: two people editing different words of one label keep both
-  // edits once each copy holds the other's.
-  it('keeps two people\'s edits of different words of one label', () => {
+  it("keeps two people's edits of different words of one label", () => {
     const first = new Y.Doc()
     const label = new Y.XmlElement('label')
     label.setAttribute('id', 'e1')
@@ -88,10 +76,7 @@ describe('entry labels in text:labels', () => {
     expect(text(first).toString()).toBe('Please buy milk and eggs today')
     expect(text(second).toString()).toBe(text(first).toString())
   })
-
-  // FR-CHECK-079, FR-CHECK-086: one pass over the labels serves every
-  // entry read from it; of two labels naming one entry, the first.
-  it('reads every entry\'s label from one pass over the labels root', () => {
+  it("reads every entry's label from one pass over the labels root", () => {
     const doc = new Y.Doc()
     doc.transact(() => {
       addEntryLabel(doc, 'e1', 'Buy milk')
@@ -101,7 +86,12 @@ describe('entry labels in text:labels', () => {
       doc.getXmlFragment(LABELS_ROOT).push([second])
     })
     const labelOf = entryLabelReader(doc)
-    expect(['e1', 'e2', 'e3', 'e1'].map(labelOf)).toEqual(['Buy milk', 'Call Ana', '', 'Buy milk'])
+    expect(['e1', 'e2', 'e3', 'e1'].map(labelOf)).toEqual([
+      'Buy milk',
+      'Call Ana',
+      '',
+      'Buy milk',
+    ])
     expect(entryLabelReader(new Y.Doc())('e1')).toBe('')
   })
 })

@@ -1,5 +1,3 @@
-//! In-memory fakes for [`DocumentRepository`] and [`DocumentBatchWriter`].
-
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::atomic::{AtomicUsize, Ordering},
@@ -26,8 +24,6 @@ use crate::{
         plan_batch_document, reread_schedule, scheduled_automations, tagged_members,
     },
 };
-
-/// A SQL `LIMIT` as a number of items; a negative limit keeps none.
 fn row_limit(limit: i64) -> usize {
     usize::try_from(limit).unwrap_or(0)
 }
@@ -41,35 +37,14 @@ pub(super) struct MemoryDocument {
     deleted_at: Option<DateTime<Utc>>,
     deleted_by: Option<UserId>,
     properties: Value,
-    /// Who wrote the first update. Kept apart from `events`, which compaction
-    /// trims, like `documents.author_id` in PostgreSQL.
     author_id: Option<UserId>,
-    /// The copy commands are made on, kept from one command to the next so
-    /// they share one CRDT client, as on the server's document cache
-    /// (`NFR-RELIABILITY-018`). `None` until a command, and again once
-    /// anything else changes the stored state.
     live: Option<CrdtDocument>,
-    /// Who writes under each CRDT client id (`FR-COLLAB-024`).
     clients: ClientOwners,
-    /// The members the document tags, each with when the change that
-    /// registered them was stored, like `document_mentions` in PostgreSQL
-    /// (`FR-COLLAB-031`).
     mentions: BTreeMap<UserId, DateTime<Utc>>,
-    /// The members with an active comment on the document, each with when the
-    /// change that registered them was stored, like `document_comments` in
-    /// PostgreSQL (`FR-COLLAB-089`).
     commenters: BTreeMap<UserId, DateTime<Utc>>,
-    /// The scheduled automations by id, like `document_automations` in
-    /// PostgreSQL (`FR-AUTO-021`).
     automations: BTreeMap<String, MemoryAutomation>,
-    /// Indexed uploaded-blob projection, like `uploaded_blobs` in PostgreSQL
-    /// (`FR-BLOB-050`, `FR-BLOB-053`). Removed automatically when the document
-    /// is purged (`FR-BLOB-054`).
     uploaded_blob: Option<UploadedBlobIndex>,
 }
-
-/// One projected `#Poll.deadline` trigger in memory, mirroring
-/// `document_automation_poll_deadlines` (`DR-0102`, `FR-AUTO-306`).
 #[derive(Clone, Debug)]
 struct MemoryPollDeadline {
     deadline_at: Option<DateTime<Utc>>,
@@ -77,9 +52,6 @@ struct MemoryPollDeadline {
     source_property: Option<String>,
     fired_deadline_at: Option<DateTime<Utc>>,
 }
-
-/// A scheduled automation of a document, as the server runs it
-/// (`FR-AUTO-020`).
 #[derive(Clone)]
 struct MemoryAutomation {
     author_id: UserId,
@@ -204,9 +176,6 @@ fn refresh_memory_poll_deadlines_for_source(
 }
 
 impl MemoryAutomation {
-    /// A server automation `author_id` saved at `now`: it runs first when
-    /// its schedule says, counted from `now` (DR-0064), or when any of its
-    /// subscribed `plugin_triggers` or `poll_deadlines` fire (DR-0093, DR-0102).
     fn new(
         author_id: UserId,
         definition: Value,
@@ -232,13 +201,6 @@ impl MemoryAutomation {
         }
     }
 }
-
-/// The scheduled automations `document` holds once `actor_id`'s change is
-/// stored at `now` (`FR-AUTO-021`): one whose definition is new or changed
-/// is the actor's and runs when its schedule says after `now`; one left as it was
-/// keeps its author and its next run (while refreshing live trigger
-/// subscriptions and poll deadlines, `FR-AUTO-280`, `FR-AUTO-306`). Either
-/// keeps its last result.
 fn automations_since(
     document: &CrdtDocument,
     before: &BTreeMap<String, MemoryAutomation>,
@@ -281,8 +243,6 @@ fn automations_since(
         })
         .collect()
 }
-
-/// Whom `document` tags, each since `now` unless `before` already had them.
 fn mentions_since(
     document: &CrdtDocument,
     before: &BTreeMap<UserId, DateTime<Utc>>,
@@ -293,9 +253,6 @@ fn mentions_since(
         .map(|member| (member, before.get(&member).copied().unwrap_or(now)))
         .collect()
 }
-
-/// Who has an active comment on `document`, each since `now` unless `before`
-/// already had them (`FR-COLLAB-089`).
 fn commenters_since(
     document: &CrdtDocument,
     before: &BTreeMap<UserId, DateTime<Utc>>,
@@ -318,8 +275,6 @@ impl MemoryDocument {
             properties: self.properties.clone(),
         }
     }
-
-    /// The newest event the document holds.
     fn last_event_id(&self) -> i64 {
         self.events
             .last()
@@ -334,8 +289,6 @@ impl MemoryDocument {
             self.last_event_id(),
         ))
     }
-
-    /// The document with every event after its snapshot applied.
     fn restored(&self, id: DocumentId, pages_by_id: bool) -> RepositoryResult<CrdtDocument> {
         let updates = self
             .events
@@ -347,9 +300,6 @@ impl MemoryDocument {
             .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
         self.declared(document, id, pages_by_id)
     }
-
-    /// `document`, declared the page `id` when `pages_by_id` and the row is
-    /// a page's, as PostgreSQL's loads declare it (DR-0068 6a-3b).
     fn declared(
         &self,
         mut document: CrdtDocument,
@@ -366,15 +316,9 @@ impl MemoryDocument {
         Ok(document)
     }
 }
-
-/// How many reads the document repository served, each counted as the one
-/// query it is in PostgreSQL, for tests that bound what a request reads
-/// (`NFR-WS-005`).
 #[derive(Default)]
 struct DocumentReads {
-    /// `get_document_summary` and `get_document_summaries` calls.
     summaries: AtomicUsize,
-    /// `load_document` and `load_documents` calls.
     document_loads: AtomicUsize,
 }
 
@@ -382,10 +326,7 @@ pub struct InMemoryDocumentRepository {
     pub(super) documents: Mutex<HashMap<DocumentId, MemoryDocument>>,
     next_event_id: Mutex<i64>,
     reads: DocumentReads,
-    /// The automations whose scheduled run panics, as a bug would.
     panicking_runs: std::sync::Mutex<HashSet<String>>,
-    /// Whether a load and a batch declare a page's document the page it
-    /// is ([`PAGES_BY_ID`], DR-0068 6a-3b).
     pages_by_id: bool,
 }
 
@@ -402,36 +343,24 @@ impl Default for InMemoryDocumentRepository {
 }
 
 impl InMemoryDocumentRepository {
-    /// A repository that reads pages by id or not, whatever
-    /// [`PAGES_BY_ID`] says, as `PostgresRepository::with_pages_by_id`.
     pub fn with_pages_by_id(pages_by_id: bool) -> Self {
         Self {
             pages_by_id,
             ..Self::default()
         }
     }
-
-    /// How many summary reads were served, one per call.
     pub fn summary_reads(&self) -> usize {
         self.reads.summaries.load(Ordering::Relaxed)
     }
-
-    /// How many document loads were served, one per call.
     pub fn document_loads(&self) -> usize {
         self.reads.document_loads.load(Ordering::Relaxed)
     }
-
-    /// Makes every scheduled run of the automation `automation_id` panic, as
-    /// a bug would, for tests that one run's panic is contained.
     pub fn panic_when_running(&self, automation_id: &str) {
         self.panicking_runs
             .lock()
             .unwrap()
             .insert(automation_id.to_string());
     }
-
-    /// Replaces a document's stored state with bytes that do not decode, as
-    /// corruption would: loading it fails, while its summary still reads.
     pub async fn corrupt_document(&self, id: DocumentId) {
         let mut documents = self.documents.lock().await;
         let document = documents.get_mut(&id).expect("the document exists");
@@ -452,10 +381,6 @@ impl InMemoryDocumentRepository {
                 .and_then(Value::as_str)
                 .is_some()
     }
-
-    /// Stores `delta`, a change `crdt`, restored from `document`, made, as
-    /// the document's next event, with what it did to the sections and the
-    /// listing properties.
     async fn store_change(
         &self,
         id: DocumentId,
@@ -502,12 +427,8 @@ impl InMemoryDocumentRepository {
             update: delta,
             section_changes,
         };
-        // FR-COLLAB-031: who the document tags once the change is stored.
         document.mentions = mentions_since(crdt, &document.mentions, event.created_at);
-        // FR-COLLAB-089: who has an active comment once the change is stored.
         document.commenters = commenters_since(crdt, &document.commenters, event.created_at);
-        // FR-AUTO-021, FR-AUTO-306: what the document schedules once the change
-        // is stored (including resolved poll deadlines).
         let mut props_with_self = source_props.clone();
         props_with_self.insert(id, document.properties.clone());
         document.automations = automations_since(
@@ -594,8 +515,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
         if self.documents.lock().await.contains_key(&id) {
             return Err(RepositoryError::DocumentIdTaken(id));
         }
-        // FR-COLLAB-031: a copy tags whom its source tags.
-        // FR-AUTO-285: cloned documents start with an empty automation trace ledger.
         let mut copied = CrdtDocument::restore(&state, &[])
             .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
         if copied.clear_automation_traces() {
@@ -617,8 +536,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
         };
         let mentions = mentions_since(&copied, &BTreeMap::new(), now);
         let commenters = commenters_since(&copied, &BTreeMap::new(), now);
-        // FR-AUTO-021: a copy schedules what its source schedules, each
-        // still its author's, from now on.
         let automations = source_automations
             .into_iter()
             .map(|(automation_id, automation)| {
@@ -828,7 +745,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
             return Err(RepositoryError::DocumentTrashed);
         }
         let mut crdt = document.restored(id, self.pages_by_id)?;
-        // A decoded update is not `Send`: it must not live across an await.
         let (claims, delta) = {
             let decoded =
                 crate::crdt::decode_update(update).map_err(RepositoryError::from_update_error)?;
@@ -844,8 +760,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
             (claims, delta)
         };
         let Some(delta) = delta else {
-            // The document already holds all of it: no event, no activity
-            // (`FR-COLLAB-020`).
             return Ok(Some(UpdateOutcome::Unchanged {
                 last_event_id: document.last_event_id(),
             }));
@@ -882,9 +796,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
         if document.deleted_at.is_some() {
             return Err(RepositoryError::DocumentTrashed);
         }
-        // The copy the last command was made on, so commands share one
-        // client (`NFR-RELIABILITY-018`); only the edit's own update is
-        // stored (`NFR-RELIABILITY-015`).
         let mut crdt = match document.live.take() {
             Some(crdt) => crdt,
             None => document.restored(id, self.pages_by_id)?,
@@ -901,7 +812,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 document.live = Some(crdt);
                 return Err(RepositoryError::InvalidCommand(error.to_string()));
             }
-            // Changed before it failed: the copy is dropped.
             (Err(error), Some(_)) => {
                 return Err(RepositoryError::InvalidCommand(error.to_string()));
             }
@@ -913,7 +823,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let (outcome, stored_at, updated_props) = self
             .store_change(id, document, &crdt, &source_props, actor_id, delta)
             .await?;
-        // The copy's client is the server's.
         document.clients.entry(crdt.client_id()).or_insert(None);
         document.live = Some(crdt);
         refresh_memory_poll_deadlines_for_source(
@@ -1120,9 +1029,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
         }
         document.properties = Value::Object(merged);
         document.updated_at = Utc::now();
-        // DR-0068 6a-3b: the copy commands share was declared from the
-        // content type before; the next command restores one declared from
-        // the row as it is now.
         if updates.contains_key("content_type") {
             document.live = None;
         }
@@ -1156,10 +1062,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
             return Ok(Vec::new());
         }
         let now = Utc::now();
-        // Trashing a page must also trash the row/checklist documents that
-        // inherit its access, otherwise they stay writable while their parent
-        // is in the trash. Descendants already in the trash keep their own
-        // deletion time so a restore does not revive them.
         let descendants = descendant_ids(&documents, id);
         let mut affected = vec![id];
         if let Some(document) = documents.get_mut(&id) {
@@ -1229,8 +1131,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
         for (doc_id, props) in &restored_props {
             refresh_memory_poll_deadlines_for_source(&mut documents, *doc_id, Some(props), now);
         }
-        // Suppress retroactive fires for past deadlines owned by restored documents
-        // (`DR-0102`, `FR-AUTO-066`, `FR-AUTO-306`).
         for doc_id in &affected {
             if let Some(doc) = documents.get_mut(doc_id) {
                 for auto in doc.automations.values_mut() {
@@ -1318,9 +1218,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
             })
             .map(|(id, _)| *id)
             .collect::<Vec<_>>();
-        // Descendants go with an expired document only while they are in the
-        // trash themselves. A live child stays, with everything below it that
-        // has not expired on its own.
         let mut purged = roots.iter().copied().collect::<HashSet<DocumentId>>();
         let mut queue = roots;
         while let Some(current) = queue.pop() {
@@ -1505,7 +1402,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
         for id in &unreferenced {
             documents.remove(id);
         }
-        // The blobs that stay forget referrers that are gone.
         let existing = documents.keys().copied().collect::<HashSet<_>>();
         for document in documents.values_mut() {
             if !is_blob_document(document) {
@@ -1549,7 +1445,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
             .collect();
         due.sort();
         due.truncate(row_limit(limit));
-        // Claimed under the lock: moved on before anyone else can claim it.
         Ok(due
             .into_iter()
             .filter_map(|(due_at, document_id, automation_id)| {
@@ -1557,7 +1452,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
                     .get_mut(&document_id)?
                     .automations
                     .get_mut(&automation_id)?;
-                // FR-AUTO-023, FR-AUTO-068: from the time it was due.
                 let next = next_scheduled_run(
                     &automation.definition,
                     automation.anchor_at,
@@ -1652,7 +1546,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
             .flat_map(|document| document.automations.values_mut())
             .filter(|automation| automation.schedule_error.is_some())
         {
-            // Still unreadable: as it was.
             if let Some(next) = reread_schedule(&automation.definition, automation.anchor_at, now) {
                 if next.at.is_some() {
                     rescheduled += 1;
@@ -1681,8 +1574,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
         if document.deleted_at.is_some() {
             return Err(RepositoryError::DocumentTrashed);
         }
-        // Made like a command: on the copy commands share
-        // (`NFR-RELIABILITY-018`), storing only what the run wrote.
         let mut crdt = match document.live.take() {
             Some(crdt) => crdt,
             None => document.restored(id, self.pages_by_id)?,
@@ -2079,10 +1970,6 @@ fn is_blob_document(document: &MemoryDocument) -> bool {
         .and_then(Value::as_str)
         == Some(crate::auth::BLOB_CONTENT_TYPE)
 }
-
-/// Applies a document batch to the two in-memory repositories as one unit.
-/// Everything that can fail is resolved before the first write, and the writes
-/// happen under both repositories' locks.
 pub struct InMemoryDocumentBatchWriter {
     documents: std::sync::Arc<InMemoryDocumentRepository>,
     access: std::sync::Arc<InMemoryAccessRepository>,
@@ -2145,15 +2032,11 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
             positions.insert(entry.id, index);
             planned.push(plan);
         }
-
-        // Nothing below can fail, so the batch is stored whole.
         let mut next_event_id = self.documents.next_event_id.lock().await;
         let mut relations = self.access.relations.lock().await;
         let created_at = Utc::now();
         let mut summaries = Vec::with_capacity(entries.len());
         for (entry, plan) in entries.iter().zip(planned) {
-            // The entry's own update is a later edit, as it would be over the
-            // WebSocket; a clone's synthetic event is part of its creation.
             let updated_at = if plan.updated { Utc::now() } else { created_at };
             let own_update = plan.events.len().saturating_sub(1);
             let events = plan
@@ -2235,9 +2118,6 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                 Some(&plan.properties),
                 updated_at,
             );
-            // Match PostgreSQL's `documents_remove_access_relations` trigger: a
-            // previously hard-deleted document id recreated later starts with
-            // no stale access relations from its prior life (`FR-BLOB-033`).
             let entry_id = entry.id.to_string();
             relations.retain(|(_, object_type, object_id), _| {
                 !(object_type == "document" && object_id == &entry_id)
@@ -2264,9 +2144,6 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
         Ok(summaries)
     }
 }
-
-/// Every document whose parent chain reaches `id`, breadth-first so cycles and
-/// self-parenting cannot loop forever.
 fn descendant_ids(
     documents: &HashMap<DocumentId, MemoryDocument>,
     id: DocumentId,

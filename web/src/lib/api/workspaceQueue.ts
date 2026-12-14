@@ -9,15 +9,6 @@ import {
 import type { DocumentId, FolderKey, SubjectId } from '@/lib/models/ids'
 import type { AccessGrant, AccessRelation } from '@/lib/models/types'
 
-/**
- * Offline outbox for access relation mutations.
- *
- * Each tuple has at most one pending entry: a newer set/delete replaces the
- * older one. That makes the queue a small last-writer-wins map, so relation
- * edits made offline merge cleanly and can be replayed in order. The server
- * still validates every mutation before projecting it into `access_relations`.
- */
-
 export type RelationMutation =
   | {
       kind: 'set_relation'
@@ -95,7 +86,6 @@ export function applyRelationMutation(
     relation.object_id === mutation.object_id
   const next = relations.filter((relation) => {
     if (matches(relation)) return false
-    // A transfer replaces the unique owner for the same object.
     return !(
       mutation.kind === 'set_relation' &&
       mutation.relation === 'owner' &&
@@ -125,11 +115,10 @@ export function mergeQueuedMutations(
 }
 
 export interface PruneRelationCachesOptions {
-  /** Kept document ids. When omitted, document rows are not pruned. */
   keepDocumentIds?: ReadonlySet<string>
-  /** Kept folder keys. When omitted, folder rows are not pruned. */
+
   folderKeys?: ReadonlySet<string>
-  /** Subjects whose relations should be dropped, e.g. deleted users. */
+
   deletedSubjects?: ReadonlySet<string>
 }
 
@@ -161,14 +150,7 @@ function relationIsStale(
   return true
 }
 
-/**
- * Remove cached relation rows that point at documents, folders, or subjects
- * that no longer exist. `shareRelations:*` caches and the pending mutation
- * outbox are pruned together so a replay cannot recreate dangling grants.
- */
-export function pruneRelationCaches(
-  options: PruneRelationCachesOptions,
-): void {
+export function pruneRelationCaches(options: PruneRelationCachesOptions): void {
   for (const key of listJsonKeys(SHARE_RELATIONS_PREFIX)) {
     const relations = readJson<unknown>(key, [])
     if (!Array.isArray(relations)) {
@@ -236,19 +218,18 @@ export function hasObjectRelationsCache(
   objectType: string,
   objectId: DocumentId | FolderKey,
 ): boolean {
-  return readJson<unknown>(objectRelationsKey(objectType, objectId), null) !== null
+  return (
+    readJson<unknown>(objectRelationsKey(objectType, objectId), null) !== null
+  )
 }
 
 export function readObjectRelationsCache(
   objectType: string,
   objectId: DocumentId | FolderKey,
 ): AccessRelation[] {
-  return readJsonArray<AccessRelation>(
-    objectRelationsKey(objectType, objectId),
-  )
+  return readJsonArray<AccessRelation>(objectRelationsKey(objectType, objectId))
 }
 
-/** Persist the server snapshot so sharing state survives an offline reload. */
 export function cacheObjectRelations(
   objectType: string,
   objectId: DocumentId | FolderKey,
@@ -257,7 +238,6 @@ export function cacheObjectRelations(
   cacheJson(objectRelationsKey(objectType, objectId), relations)
 }
 
-/** Drop the cached relation list for one object, e.g. a removed folder. */
 export function forgetObjectRelationsCache(
   objectType: string,
   objectId: DocumentId | FolderKey,
@@ -281,7 +261,6 @@ export function readInheritedRelationsCache(
   )
 }
 
-/** Persist the server's resolved inherited relations so sharing survives offline reloads. */
 export function cacheInheritedRelations(
   objectType: string,
   objectId: DocumentId | FolderKey,
@@ -290,7 +269,6 @@ export function cacheInheritedRelations(
   cacheJson(inheritedRelationsKey(objectType, objectId), relations)
 }
 
-/** Drop the cached inherited relation list for one object, e.g. a removed folder. */
 export function forgetInheritedRelationsCache(
   objectType: string,
   objectId: DocumentId | FolderKey,
@@ -298,9 +276,7 @@ export function forgetInheritedRelationsCache(
   removeJson(inheritedRelationsKey(objectType, objectId))
 }
 
-export function updateObjectRelationsCache(
-  mutation: RelationMutation,
-): void {
+export function updateObjectRelationsCache(mutation: RelationMutation): void {
   const current = readObjectRelationsCache(
     mutation.object_type,
     mutation.object_id,

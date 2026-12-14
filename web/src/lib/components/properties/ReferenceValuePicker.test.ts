@@ -11,7 +11,6 @@ function makeDocs(count: number) {
 }
 
 describe('ReferenceValuePicker', () => {
-  // FR-PROP-110
   it('lists all matching documents without truncating at 8 items', async () => {
     const user = userEvent.setup()
     render(ReferenceValuePicker, {
@@ -28,8 +27,6 @@ describe('ReferenceValuePicker', () => {
       ).toBeInTheDocument()
     }
   })
-
-  // FR-PROP-110
   it('preserves the Stage 1 search query when returning from Stage 2 via Back or Escape', async () => {
     const user = userEvent.setup()
     render(ReferenceValuePicker, {
@@ -50,8 +47,12 @@ describe('ReferenceValuePicker', () => {
     const search = await screen.findByLabelText('Search documents')
     await user.type(search, 'Roadmap')
 
-    expect(screen.getByRole('button', { name: 'Roadmap Q1' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Roadmap Q2' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Roadmap Q1' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Roadmap Q2' }),
+    ).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Design notes' })).toBeNull()
 
     await user.click(screen.getByRole('button', { name: 'Roadmap Q2' }))
@@ -64,8 +65,6 @@ describe('ReferenceValuePicker', () => {
     expect(screen.getByRole('button', { name: 'Roadmap Q2' })).toHaveClass(
       'active',
     )
-
-    // Re-enter Stage 2 and press Escape: the same query stays intact.
     await user.click(screen.getByRole('button', { name: 'Roadmap Q1' }))
     await screen.findByRole('button', { name: 'Back' })
     await user.keyboard('{Escape}')
@@ -77,8 +76,6 @@ describe('ReferenceValuePicker', () => {
       'active',
     )
   })
-
-  // FR-PROP-108
   it('omits the clear button when clearable is false', () => {
     const { unmount } = render(ReferenceValuePicker, {
       value: { $ref: 'doc-1' },
@@ -96,8 +93,6 @@ describe('ReferenceValuePicker', () => {
       clearable: false,
       onchange: vi.fn(),
     })
-    expect(
-      screen.queryByRole('button', { name: 'Clear reference' }),
-    ).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Clear reference' })).toBeNull()
   })
 })

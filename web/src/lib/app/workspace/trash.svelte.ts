@@ -22,8 +22,15 @@ import {
 } from '@/lib/app/core/documents.svelte'
 import { layoutState } from '@/lib/app/core/layout.svelte'
 import { noticesState, showNotice } from '@/lib/app/core/notices.svelte'
-import { closeSelectedPage, connectDocument } from '@/lib/app/page/pageDocument.svelte'
-import { pushRoute, routingState, selectPage } from '@/lib/app/core/routing.svelte'
+import {
+  closeSelectedPage,
+  connectDocument,
+} from '@/lib/app/page/pageDocument.svelte'
+import {
+  pushRoute,
+  routingState,
+  selectPage,
+} from '@/lib/app/core/routing.svelte'
 import { settingsState } from './settings.svelte'
 import { folderDisplayName } from './share.svelte'
 import { confirmTrashPage, sidebarActionsState } from './sidebarActions.svelte'
@@ -35,9 +42,6 @@ import {
 } from './workspaceIndex.svelte'
 
 function isStandaloneTrashedPage(document: DocumentSummary): boolean {
-  // FR-SIDEBAR-084: omit child and part documents (table rows, canvas parts,
-  // checklist entries) from the sidebar trash list while keeping them
-  // restorable via undo or parent-page restore.
   return (
     typeof document.properties.parent !== 'string' &&
     partSource(document.properties) === null
@@ -50,8 +54,6 @@ class TrashState {
   trashLoading = $state(false)
   trashError = $state('')
   trashGroups = $derived.by(() => {
-    // Track accessControl so trashGroups recomputes when WASM finishes
-    // initializing or rebuildAccessControl() replaces the model.
     void accessState.accessControl
     const groups = new Map<string, DocumentSummary[]>()
     for (const document of this.trashDocuments) {
@@ -90,9 +92,7 @@ class TrashState {
                 if (control.canWriteDocumentById(item.id)) {
                   restorableIds.add(item.id)
                 }
-              } catch {
-                // Unresolvable metadata stays read-only.
-              }
+              } catch {}
             }
           }
           return {
@@ -133,20 +133,14 @@ function trashFolderLabel(key: string): string {
 }
 
 export async function loadTrash(): Promise<void> {
-  // FR-SIDEBAR-083: guests never load or see workspace trash.
   if (!authState.session) {
     clearTrashState()
     return
   }
-  // DR-0022: offline, the list comes from this device: pages trashed here,
-  // and trashed pages that were already cached.
   trashState.trashLoading = true
   trashState.trashError = ''
   try {
-    const items = await fetchAllPages(
-      { content_type: PAGE_CONTENT_TYPE },
-      true,
-    )
+    const items = await fetchAllPages({ content_type: PAGE_CONTENT_TYPE }, true)
     if (!authState.session) {
       clearTrashState()
       return
@@ -248,8 +242,6 @@ export async function deletePageIds(ids: DocumentId[]): Promise<void> {
         }
       }
     }
-    // FR-INDEX-021: pages in the trash leave the page order. The trash
-    // stands whether or not the index takes this write.
     if (deleted.length > 0 && indexConnected()) {
       await writeIndex((document) => forgetPages(document, deleted)).catch(
         () => false,

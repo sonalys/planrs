@@ -12,10 +12,6 @@ import {
 import { stripLeadingEmoji } from '@/lib/models/page/pageModel'
 import type { Snapshot } from '@/lib/models/types'
 
-/**
- * Builds the index document before and after a folder rename. `update` is the
- * incremental Yrs update emitted by the rename, matching what the app sends.
- */
 export async function indexStateWithFolder(
   before: string,
   after: string,
@@ -23,7 +19,6 @@ export async function indexStateWithFolder(
   await initWasm()
   const document = new WasmCrdtDocument()
   seedIndex(document)
-  // The Projects folder, by name: its id is generated.
   const projects = workspaceFolderOf(readIndex(document).nodes)?.children?.find(
     (node) => stripLeadingEmoji(node.name) === 'Projects',
   )?.id
@@ -35,7 +30,6 @@ export async function indexStateWithFolder(
   return { initial, update, renamed: document.encodeState() }
 }
 
-/** The folder tree a snapshot of the index document holds. */
 export function indexTreeOf(snapshot: Snapshot): IndexTree {
   return indexTreeOfSnapshot(snapshot)
 }

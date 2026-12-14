@@ -1,8 +1,3 @@
-//! Direct tests for the subject/relation/resource contract.
-//!
-//! These cover cases that are easy to lose when an engine assumes the subject
-//! is a user: other object types as subjects, usersets on any type, wildcards,
-//! and model JSON round-trips.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -46,16 +41,13 @@ type repository
 
 fn engine() -> Engine {
     let mut store = MemoryStore::new();
-    // A service, not a user, is the subject of this grant.
     store
         .add("service:ci", "reader", "repository:my-repo")
         .unwrap();
-    // A userset subject.
     store
         .add("team:platform#member", "writer", "repository:my-repo")
         .unwrap();
     store.add("user:alice", "member", "team:platform").unwrap();
-    // An actual user.
     store
         .add("user:bob", "reader", "repository:my-repo")
         .unwrap();
@@ -80,8 +72,6 @@ fn subjects_are_any_typed_object() {
             .check(&Subject::new("service", "ci"), "can_write", &repo)
             .unwrap()
     );
-
-    // A userset subject on its own.
     assert!(
         engine
             .check(
@@ -91,8 +81,6 @@ fn subjects_are_any_typed_object() {
             )
             .unwrap()
     );
-
-    // A concrete member inherits through the userset.
     assert!(
         engine
             .check(&Subject::new("user", "alice"), "can_write", &repo)
@@ -252,10 +240,6 @@ type document
 
 #[test]
 fn depth_limit_returns_code_2002() {
-    // Requirement: a check resolves 25 parent or userset hops and raises at 26.
-    // Lists use a one-step-smaller budget and raise instead of returning a
-    // partial list. Exclusions and computed relations do not add steps of
-    // their own, matching the model's resolution semantics.
     let model = Model::parse(
         r"
 model
@@ -284,11 +268,6 @@ type group
         .unwrap_err();
     assert_eq!(error.code(), Some(2002));
 }
-
-// Stored tuples are not validated against the model's direct types. A userset
-// cycle on a relation that declares no userset is one the model analysis does
-// not expect, so no resolution step is recorded for it; the check has to end
-// in an error instead of exhausting the stack.
 #[test]
 fn a_userset_cycle_outside_the_model_ends_in_an_error() {
     let model = Model::parse(

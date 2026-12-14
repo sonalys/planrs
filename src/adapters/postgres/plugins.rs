@@ -1,6 +1,3 @@
-//! [`PluginRepository`] on PostgreSQL (DR-0072,
-//! `migrations/202612050001_plugins.sql`).
-
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
@@ -19,9 +16,6 @@ use crate::ports::{
         source_text,
     },
 };
-
-/// `SELECT` of an installation's columns, with its secret keys and how much
-/// its store holds, from `plugin_installations i`, then `$rest`.
 macro_rules! select_installations {
     ($rest:literal) => {
         concat!(
@@ -883,8 +877,6 @@ impl PluginRepository for PostgresRepository {
         let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
             "Failed to start writing a plugin's store",
         ))?;
-        // Writes to one store wait for each other, so the quota is checked
-        // against what the other wrote (FR-PLUGIN-057).
         let exists = sqlx::query("SELECT 1 FROM plugin_installations WHERE id = $1 FOR UPDATE")
             .bind(id)
             .fetch_optional(&mut *transaction)
@@ -926,7 +918,6 @@ impl PluginRepository for PostgresRepository {
         .try_get("used")
         .map_err(RepositoryError::corrupt("Failed to decode a stored column"))?;
         if !change.set.is_empty() && u64::try_from(used).unwrap_or(u64::MAX) > quota {
-            // Dropping the transaction rolls every write back.
             return Err(RepositoryError::PluginStorageFull);
         }
         transaction

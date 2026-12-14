@@ -5,15 +5,11 @@ import type { ChecklistRowAnnotation } from './checklistIndent'
 import type { ChecklistItemState } from './checklist'
 import type { CoreBlock } from '@/lib/models/types'
 
-/**
- * DR-0060: an entry block as the list writers read a checklist: an entry
- * named by its block's id, where it holds its label and checked state, and
- * its indent. A block that is no entry (FR-CHECK-074) is named too, at the
- * top level, so moving and removing the rows around it, and it, work as for
- * any row; it has no indent of its own.
- */
-export function checklistEntryAnnotation(entry: CoreBlock): ChecklistRowAnnotation {
-  if (!isEntryBlock(entry)) return { $ref: entry.id as DocumentId, foreign: true }
+export function checklistEntryAnnotation(
+  entry: CoreBlock,
+): ChecklistRowAnnotation {
+  if (!isEntryBlock(entry))
+    return { $ref: entry.id as DocumentId, foreign: true }
   const { indent } = normalizeEntry(entry)
   return {
     $ref: entry.id as DocumentId,
@@ -22,10 +18,6 @@ export function checklistEntryAnnotation(entry: CoreBlock): ChecklistRowAnnotati
   }
 }
 
-/**
- * FR-CHECK-074: the row of a block inside a checklist that is no entry: a
- * placeholder naming its type, with no label or tick to write.
- */
 function foreignItem(
   sectionId: string,
   index: number,
@@ -48,16 +40,6 @@ function foreignItem(
   }
 }
 
-/**
- * DR-0060: the rows of a checklist whose entries are blocks inside its
- * block, in their order. An entry holds its label (HTML) and checked state
- * itself, so its row is loaded at once; one stored pointing at a page is
- * read so too (FR-CHECK-092). The key is the entry's id, so a row stays
- * attached to its entry when others are added, removed, or moved
- * (FR-CHECK-016). A field of another type shows its zero value
- * (FR-CHECK-073), and a block that is no entry is a placeholder row, kept in
- * its place (FR-CHECK-074).
- */
 export function checklistEntryItems(
   sectionId: string,
   entries: readonly CoreBlock[],
@@ -73,8 +55,6 @@ export function checklistEntryItems(
       targetId: entry.id as DocumentId,
       mapping: { ...ENTRY_BLOCK_MAPPING },
       values: held,
-      // The label is one value of the entry, saved whole, not a text the
-      // editor binds to.
       labelIsProperty: true,
       label: held.label,
       done: held.checked,

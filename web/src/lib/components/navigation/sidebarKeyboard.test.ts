@@ -67,7 +67,6 @@ afterEach(() => {
 })
 
 describe('sidebarKeyboard', () => {
-  // FR-SIDEBAR-077
   it('moves focus across visible rows and skips hidden/inert rows', () => {
     const { sidebar, rows } = buildSidebarDom()
     const [first, current, , last] = rows
@@ -92,8 +91,6 @@ describe('sidebarKeyboard', () => {
     expect(handleSidebarRowsKeydown(home, sidebar)).toBe(true)
     expect(document.activeElement).toBe(first)
   })
-
-  // FR-SIDEBAR-078
   it('expands a collapsed non-empty folder on ArrowRight and collapses on ArrowLeft', () => {
     const folder = makeFolder()
     const toggle = vi.fn()
@@ -112,14 +109,10 @@ describe('sidebarKeyboard', () => {
     })
     expect(handleFolderArrowKey(left, folder, true, toggle)).toBe(true)
     expect(toggle).toHaveBeenCalledTimes(2)
-
-    // Empty folders ignore both arrows.
     const empty = makeFolder({ pages: [], children: [] })
     expect(handleFolderArrowKey(right, empty, false, toggle)).toBe(false)
     expect(toggle).toHaveBeenCalledTimes(2)
   })
-
-  // FR-SIDEBAR-013, FR-SIDEBAR-012
   it('keeps selection when focus moves into a menu or dialog overlay and clears it otherwise', () => {
     const { sidebar } = buildSidebarDom()
     const clearSelection = vi.fn()

@@ -8,16 +8,6 @@ import {
   newSectionId,
 } from '@/lib/models/ids'
 
-/*
- * Requirements: external documents referenced by linked canvas properties keep
- * their values when the connection drops and comes back; only the server
- * dropping a document redacts it and remembers the denial. A linked target the
- * device knows nothing of while offline is not available offline, not redacted
- * (FR-ACCESS-012). Canvas objects (`FR-CANVAS-234`, `FR-CANVAS-235`) and table
- * rows (`FR-TABLE-100`, `FR-TABLE-108`) live as blocks inside the page
- * document and open zero per-object or per-row DocumentSockets.
- */
-
 const handlers = new Map<string, SocketHandlers>()
 
 vi.mock('@/lib/api/socket', async (importOriginal) => {
@@ -50,7 +40,6 @@ const { routingState } = await import('@/lib/app/core/routing.svelte')
 const { syncTableData, tableDataState } = await import('./tableData.svelte')
 
 describe('linked canvas target subscriptions and zero canvas-object/table-row sockets', () => {
-  // FR-CANVAS-234, FR-CANVAS-235, FR-TABLE-100, FR-TABLE-108
   it('subscribes only to external linked property targets, keeping values across reconnect, with zero sockets for canvas objects or table rows', () => {
     handlers.clear()
     const canvasId = newSectionId()
@@ -111,8 +100,6 @@ describe('linked canvas target subscriptions and zero canvas-object/table-row so
     }
     pageSectionsState.pageSections = pageDocumentState.snapshot.blocks ?? []
     syncTableData()
-
-    // Zero sockets opened for canvas object blocks or plain table rows.
     expect(handlers.has(obj1)).toBe(false)
     expect(handlers.has(obj2)).toBe(false)
     expect(handlers.has(unlinkedObj)).toBe(false)
@@ -130,8 +117,6 @@ describe('linked canvas target subscriptions and zero canvas-object/table-row so
         value: { title: `Target ${index + 1}` },
       })
     }
-
-    // The connection closes, as when the server restarts.
     for (const targetId of linkedDocs) {
       handlers.get(targetId)?.onStatus?.('closed', 'code 1006')
     }
@@ -142,8 +127,6 @@ describe('linked canvas target subscriptions and zero canvas-object/table-row so
     expect(tableDataState.tableDocValues[linkedDocs[0]]).toEqual({
       title: 'Target 1',
     })
-
-    // The server drops the first linked document.
     handlers.get(linkedDocs[0])?.onStatus?.('closed', DOCUMENT_UNAVAILABLE)
     expect(tableDataState.tableDocRedacted[linkedDocs[0]]).toBe(true)
     expect(accessState.deniedReferenceIds[linkedDocs[0]]).toBe(true)
@@ -151,9 +134,6 @@ describe('linked canvas target subscriptions and zero canvas-object/table-row so
       title: 'Target 2',
     })
   })
-
-  // FR-ACCESS-012, FR-CANVAS-235: a linked target document unknown while offline
-  // is hidden as not available offline, not redacted, and read once back online.
   it('marks an unknown linked canvas target not available offline instead of redacting it', async () => {
     vi.doUnmock('@/lib/app/core/access.svelte')
     vi.resetModules()
@@ -196,9 +176,6 @@ describe('linked canvas target subscriptions and zero canvas-object/table-row so
     expect(state.tableDocRedacted[targetId]).toBeFalsy()
     expect(handlers.has(targetId)).toBe(false)
     expect(handlers.has(objectId)).toBe(false)
-
-    // Back online: no longer offline; hidden while it is asked for
-    // (FR-ACCESS-007), as before.
     connectionState.networkOnline = true
     fresh.table.syncTableData()
     expect(state.tableDocOffline[targetId]).toBeUndefined()

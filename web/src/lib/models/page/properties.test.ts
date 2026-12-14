@@ -20,19 +20,6 @@ import {
   parseListItems,
 } from './compoundValues'
 
-/*
- * Requirements: a page shows a table of CRDT-backed properties, including the
- * title. Writable pages can add, type, edit, and delete properties. Types are
- * `string`, `url`, `reference`, `user`, `integer`, `float`, `boolean`, `date`,
- * `list`, `dict`, and `coordinates` (`lat, lng`). Reference values use the rich
- * text reference picker so they can target a page, a section, or a property of
- * another page; user values use the member directory, lists expand into child
- * rows with one shared item type, and dictionaries nest typed values
- * recursively. Structural metadata such as `folder` and `content_type` is not
- * shown there. Reference labels use the target's title/property and redact
- * unreadable targets.
- */
-
 describe('propertyValueHtml', () => {
   const lookups = {
     documents: [{ id: 'doc-1', title: 'Roadmap & Plan' }],
@@ -83,8 +70,6 @@ describe('propertyValueHtml', () => {
       propertyValueHtml({ type: 'user', value: { $user: 'user-1' } }, lookups),
     ).toBe('<span data-user-id="user-1" class="user-mention">@alice</span>')
   })
-
-  // FR-PROP-070
   it('renders URLs as links and escapes plain strings', () => {
     expect(
       propertyValueHtml({
@@ -96,8 +81,6 @@ describe('propertyValueHtml', () => {
     )
     expect(propertyValueHtml('<unsafe>')).toBe('&lt;unsafe&gt;')
   })
-
-  // FR-PROP-065, FR-PROP-070
   it('names a copied link by its preview title', () => {
     expect(
       propertyValueHtml({
@@ -112,11 +95,12 @@ describe('propertyValueHtml', () => {
       '<a href="https://example.com/" target="_blank" rel="noopener noreferrer">Example &lt;home&gt;</a>',
     )
   })
-
-  // FR-PROP-064
   it('copies nothing for a url value that is not a link', () => {
     expect(
-      propertyValueHtml({ type: 'url', value: { href: 'javascript:alert(1)' } }),
+      propertyValueHtml({
+        type: 'url',
+        value: { href: 'javascript:alert(1)' },
+      }),
     ).toBe('')
     expect(
       propertyValueHtml({ type: 'url', value: 'https://example.com/' }),
@@ -166,7 +150,6 @@ describe('propertyValueHtml', () => {
 })
 
 describe('boolean property values', () => {
-  // FR-PROP-002
   it('offers boolean wherever a property type is chosen', () => {
     expect(PROPERTY_TYPE_OPTIONS.map((option) => option.value)).toContain(
       'boolean',
@@ -238,7 +221,6 @@ describe('applyPropertyPatch', () => {
 })
 
 describe('parsePropertyValue validation', () => {
-  // FR-PROP-026
   it('rejects a date that is not on the calendar', () => {
     expect(parsePropertyValue('date', '2026-02-28')).toBe('2026-02-28')
     expect(parsePropertyValue('date', '2028-02-29')).toBe('2028-02-29')
@@ -252,8 +234,6 @@ describe('parsePropertyValue validation', () => {
       'Enter a date as YYYY-MM-DD',
     )
   })
-
-  // FR-PROP-030
   it('explains an invalid URL in its own words', () => {
     expect(() => parsePropertyValue('url', 'example.com')).toThrow(
       'Enter a valid URL',
@@ -262,8 +242,6 @@ describe('parsePropertyValue validation', () => {
       'URL must start with http:// or https://',
     )
   })
-
-  // FR-PROP-064
   it('reads a URL as a link and an empty URL as null', () => {
     expect(parsePropertyValue('url', ' https://example.com ')).toEqual({
       href: 'https://example.com/',
@@ -274,8 +252,6 @@ describe('parsePropertyValue validation', () => {
       value: null,
     })
   })
-
-  // FR-PROP-064
   it('edits a link as its href and any other url shape as empty', () => {
     const link = {
       href: 'https://example.com/',
@@ -292,8 +268,6 @@ describe('parsePropertyValue validation', () => {
     }
     expect(urlPropertyLink({ type: 'string', value: link.href })).toBeNull()
   })
-
-  // FR-PROP-068
   it('keeps the stored preview for the same href and only the display for a new one', () => {
     const stored = {
       href: 'https://example.com/',
@@ -308,23 +282,21 @@ describe('parsePropertyValue validation', () => {
     expect(editedLink(null, { href: 'https://other.test/' })).toEqual({
       href: 'https://other.test/',
     })
-    expect(editedLink(null, { href: 'https://other.test/' }, 'preview')).toEqual(
-      { href: 'https://other.test/', display: 'preview' },
-    )
+    expect(
+      editedLink(null, { href: 'https://other.test/' }, 'preview'),
+    ).toEqual({ href: 'https://other.test/', display: 'preview' })
     expect(editedLink(stored, null)).toBeNull()
   })
-
-  // FR-PROP-031
   it('rejects an integer that cannot be stored exactly', () => {
     expect(parsePropertyValue('integer', '9007199254740991')).toBe(
       Number.MAX_SAFE_INTEGER,
     )
-    expect(() =>
-      parsePropertyValue('integer', '99999999999999999999'),
-    ).toThrow('That whole number is too large to store exactly')
-    expect(() =>
-      parsePropertyValue('integer', '-9007199254740993'),
-    ).toThrow('That whole number is too large to store exactly')
+    expect(() => parsePropertyValue('integer', '99999999999999999999')).toThrow(
+      'That whole number is too large to store exactly',
+    )
+    expect(() => parsePropertyValue('integer', '-9007199254740993')).toThrow(
+      'That whole number is too large to store exactly',
+    )
   })
 })
 
@@ -333,18 +305,20 @@ describe('newPropertyProblem', () => {
     expect(newPropertyProblem('Owner', 'string', 'ana', ['Status'])).toBeNull()
     expect(newPropertyProblem('  ', 'integer', 'abc', [])).toBeNull()
   })
-
-  // FR-PROP-033
   it('reports the title and internal names as reserved', () => {
-    for (const name of ['title', 'folder', 'content_type', 'parent', 'source']) {
+    for (const name of [
+      'title',
+      'folder',
+      'content_type',
+      'parent',
+      'source',
+    ]) {
       expect(newPropertyProblem(name, 'string', '', [])).toEqual({
         field: 'name',
         message: 'That property name is reserved.',
       })
     }
   })
-
-  // FR-PROP-032
   it('points at the field that is wrong', () => {
     expect(newPropertyProblem(' Status ', 'string', '', ['Status'])).toEqual({
       field: 'name',
@@ -359,7 +333,6 @@ describe('newPropertyProblem', () => {
 })
 
 describe('color properties', () => {
-  // FR-PROP-048
   it('offers color wherever a property type is chosen', () => {
     expect(PROPERTY_TYPE_OPTIONS.map((option) => option.value)).toContain(
       'color',
@@ -368,16 +341,12 @@ describe('color properties', () => {
       'color',
     )
   })
-
-  // FR-PROP-048
   it('starts a table cell of a color column with no colour', () => {
     expect(defaultTablePropertyValue('color')).toEqual({
       type: 'color',
       value: '',
     })
   })
-
-  // FR-PROP-049
   it('recognises hex colours in either case and transparent', () => {
     for (const value of [
       '#abc',
@@ -405,16 +374,12 @@ describe('color properties', () => {
       expect(isColorValue(value)).toBe(false)
     }
   })
-
-  // FR-PROP-049
   it('normalises a colour without validating it', () => {
     expect(normalizeColor('  #FFC9C9 ')).toBe('#ffc9c9')
     expect(normalizeColor('Transparent')).toBe('transparent')
     expect(normalizeColor(' Red ')).toBe('red')
     expect(normalizeColor('')).toBe('')
   })
-
-  // FR-PROP-049
   it('stores an accepted colour in lowercase and keeps no colour empty', () => {
     expect(parsePropertyValue('color', '')).toBe('')
     expect(parsePropertyValue('color', '   ')).toBe('')
@@ -424,8 +389,6 @@ describe('color properties', () => {
     expect(parsePropertyValue('color', '#11223344')).toBe('#11223344')
     expect(parsePropertyValue('color', 'TRANSPARENT')).toBe('transparent')
   })
-
-  // FR-PROP-050, FR-PROP-109
   it('rejects text that is not a color with its own message', () => {
     for (const raw of ['red', '#12', '#12345', 'ffc9c9', '#zzzzzz']) {
       expect(() => parsePropertyValue('color', raw)).toThrow(
@@ -438,16 +401,12 @@ describe('color properties', () => {
     })
     expect(newPropertyProblem('tint', 'color', '#ffc9c9', [])).toBeNull()
   })
-
-  // FR-PROP-049
   it('edits and copies a colour as its text', () => {
     const value = { type: 'color', value: '#ffc9c9' }
     expect(propertyInputValue(value)).toBe('#ffc9c9')
     expect(propertyInputValue({ type: 'color', value: '' })).toBe('')
     expect(propertyValueHtml(value)).toBe('#ffc9c9')
   })
-
-  // FR-PROP-055
   it('reads list items of colours and starts a new one empty', () => {
     expect(isTextItemType('color')).toBe(true)
     expect(defaultListItem('color')).toBe('')
@@ -459,8 +418,6 @@ describe('color properties', () => {
       'Enter a color as #rrggbb',
     )
   })
-
-  // FR-PROP-064
   it('reads list items of links and starts a new one empty', () => {
     expect(isTextItemType('url')).toBe(true)
     expect(defaultListItem('url')).toBeNull()

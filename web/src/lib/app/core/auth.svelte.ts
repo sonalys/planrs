@@ -47,7 +47,6 @@ import {
   startSso,
 } from './sso'
 
-/** The offline sign-in identity; the name and picture are optional extras. */
 export interface LocalAuth extends MemberProfile {
   user_id: UserId
   username: string
@@ -63,16 +62,13 @@ function normalizedGroups(groups?: readonly string[] | null): string[] {
 
 class AuthState {
   booting = $state(true)
-  /**
-   * Set once boot has chosen the first screen; only then may a sign-in screen
-   * redirect to the provider by itself (FR-OIDC-041, FR-OIDC-043).
-   */
+
   bootSettled = false
   bootError = $state('')
   session = $state<WhoAmI | null>(null)
   publicMode = $state(false)
   authMethods = $state<AuthMethods>(cachedAuthMethods())
-  /** The message for the `sso_error` the app opened with (FR-OIDC-042). */
+
   ssoError = $state('')
   loginUsername = $state('')
   loginPassword = $state('')
@@ -101,8 +97,6 @@ class AuthState {
   invitationPasswordError = $state('')
   invitationPasswordConfirmError = $state('')
   invitationBusy = $state(false)
-  // The mention picker's "me" entry carries the name and picture too
-  // (FR-PROFILE-060, FR-PROFILE-061).
   currentUserSummary = $derived(
     this.session
       ? {
@@ -115,8 +109,6 @@ class AuthState {
       : null,
   )
   isAdmin = $derived(accessState.accessControl?.isAdmin() ?? false)
-  // FR-PROFILE-010, FR-PROFILE-011: only the signed-in user's own profile gets
-  // the account controls.
   ownProfileAccount = $derived<AccountControls | null>(
     this.session &&
       isOwnProfile(this.session.user_id, routingState.profileUserId)
@@ -147,15 +139,8 @@ class AuthState {
 
 export const authState = new AuthState()
 
-/**
- * Starts single sign-on without a click while the sign-in screen shows and
- * the server asks for it (FR-OIDC-041). The setup and invitation screens and
- * public link visitors never get here (FR-OIDC-043).
- */
 export function autoRedirectToSso(): boolean {
   if (!authState.bootSettled || !authState.signInShown) return false
-  // FR-SESSION-021: the other-account choice shows instead of the sign-in
-  // screen; going back to the provider would only return to it.
   if (sessionState.otherAccount !== null) return false
   const now = Date.now()
   if (
@@ -176,11 +161,6 @@ export function autoRedirectToSso(): boolean {
   return true
 }
 
-/**
- * The sign-in methods the server offered last, so a start without a
- * connection still shows them (FR-OIDC-040, FR-OIDC-063). Local storage is
- * untrusted, so anything unexpected counts as password sign-in only.
- */
 function cachedAuthMethods(): AuthMethods {
   const cached = readJson<unknown>('authMethods', null)
   if (typeof cached !== 'object' || cached === null) {
@@ -196,34 +176,20 @@ function cachedAuthMethods(): AuthMethods {
   }
 }
 
-/**
- * Asks the server which sign-in methods it offers and remembers the answer.
- * Without a connection the last answer stands.
- */
 export async function refreshAuthMethods(): Promise<void> {
   try {
     const methods = await api.authMethods()
     authState.authMethods = methods
     cacheJson('authMethods', methods)
-  } catch {
-    // Offline: keep what the server said last.
-  }
+  } catch {}
 }
 
-/** A `401` means the session ended; the session layer decides what follows. */
 export function handleUnauthorized(error: unknown): boolean {
   if (!isSessionEndedError(error)) return false
   void handleSessionEnded()
   return true
 }
 
-/**
- * Replaces the workspace with the sign-in screen. `endedUsername` names the
- * member whose session ended: it fills in the username (FR-SESSION-010),
- * their cached access and pages stay on the device (FR-SESSION-012), and
- * single sign-on may start again (FR-OIDC-041). `null` is a visitor, who is
- * never redirected (FR-OIDC-043).
- */
 export function showSignInScreen(endedUsername: string | null): void {
   authState.session = null
   authState.publicMode = false
@@ -236,7 +202,6 @@ export function showSignInScreen(endedUsername: string | null): void {
     authState.loginUsername = authState.localAuth.username
   }
   if (endedUsername) authState.loginUsername = endedUsername
-  // FR-SESSION-010: whoever sits at the device must type the password again.
   authState.loginPassword = ''
   cacheJson('session', null)
   if (endedUsername === null && readDeviceOwner() === null) {
@@ -263,12 +228,9 @@ export function saveLocalAuth(password: string): void {
       verifier,
     }
     cacheJson('localAuth', authState.localAuth)
-  } catch {
-    // Local offline sign-in is optional; the session still works online.
-  }
+  } catch {}
 }
 
-/** The name and picture of a session or account, without its other fields. */
 function profileOf(profile: MemberProfile): MemberProfile {
   return {
     first_name: profile.first_name ?? null,
@@ -279,7 +241,6 @@ function profileOf(profile: MemberProfile): MemberProfile {
 
 export function updateLocalAuthIdentity(): void {
   if (!authState.localAuth || !authState.session) return
-  // Another account's session never renames the device owner's verifier.
   if (authState.localAuth.user_id !== authState.session.user_id) return
   authState.localAuth = {
     ...authState.localAuth,
@@ -292,12 +253,6 @@ export function updateLocalAuthIdentity(): void {
   cacheJson('localAuth', authState.localAuth)
 }
 
-/**
- * Applies a fresh `me` response for the already-signed-in member
- * (FR-SESSION-018). Updates the cached session, offline access context, and
- * WASM access control when groups, username, or profile changed so live OIDC
- * or admin group updates take effect without a reload.
- */
 export function applyRefreshedSession(fresh: WhoAmI): boolean {
   const current = authState.session
   if (!current || current.user_id !== fresh.user_id) return false
@@ -542,8 +497,6 @@ export async function login(): Promise<void> {
     await api.login(authState.loginUsername, authState.loginPassword)
     const fresh = await graphqlMe()
     if (!fresh) throw new ApiError(401, 'Invalid username or password')
-    // FR-SESSION-020, FR-SESSION-021: nothing replays or loads before the
-    // account is known to own the device data.
     if ((await confirmSignedInAccount(fresh)) === 'blocked') return
     authState.session = fresh
     connectionState.networkOnline = true
@@ -551,7 +504,6 @@ export async function login(): Promise<void> {
     reconnectAccess()
     cacheJson('session', authState.session)
     saveLocalAuth(authState.loginPassword)
-    // Used; the sign-in screen shown after the session ends must not hold it.
     authState.loginPassword = ''
     updateLocalAuthIdentity()
     coreLifecycle.refreshCollaborationIdentity()

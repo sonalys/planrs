@@ -1,9 +1,6 @@
-// @vitest-environment jsdom
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import ZoomControl from './ZoomControl.svelte'
-
-// FR-CANVAS-233, FR-AUTO-292, FR-MAP-021
 describe('ZoomControl', () => {
   it('renders rounded percentage and invokes step and reset handlers', async () => {
     const onzoomstep = vi.fn()
@@ -53,12 +50,10 @@ describe('ZoomControl', () => {
     const group = screen.getByRole('group', { name: 'Zoom' })
     expect(group.classList.contains('is-inline')).toBe(true)
     expect(group.classList.contains('is-island')).toBe(false)
-    expect(screen.getByRole('button', { name: 'Reset zoom' }).textContent?.trim()).toBe(
-      '75%',
-    )
+    expect(
+      screen.getByRole('button', { name: 'Reset zoom' }).textContent?.trim(),
+    ).toBe('75%')
   })
-
-  // FR-MAP-021: custom display readout, reset label, and zoom step bounds.
   it('supports custom displayValue, resetAriaLabel, and disabled min/max bounds', async () => {
     const onzoomstep = vi.fn()
     const onresetzoom = vi.fn()
@@ -75,9 +70,13 @@ describe('ZoomControl', () => {
       },
     })
 
-    const zoomOut = screen.getByRole('button', { name: 'Zoom out' }) as HTMLButtonElement
+    const zoomOut = screen.getByRole('button', {
+      name: 'Zoom out',
+    }) as HTMLButtonElement
     const reset = screen.getByRole('button', { name: 'Reset map zoom' })
-    const zoomIn = screen.getByRole('button', { name: 'Zoom in' }) as HTMLButtonElement
+    const zoomIn = screen.getByRole('button', {
+      name: 'Zoom in',
+    }) as HTMLButtonElement
 
     expect(zoomOut.disabled).toBe(true)
     expect(zoomIn.disabled).toBe(false)

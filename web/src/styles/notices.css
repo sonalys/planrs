@@ -1,7 +1,3 @@
-/* Notices (FR-NOTICE in NoticeStack.spec.md) */
-
-/* One stack in the bottom right corner. It is a manual popover in the top
-   layer where the browser has one, so the popover defaults are reset here. */
 .notice-stack {
   position: fixed;
   inset: auto max(20px, env(safe-area-inset-right))
@@ -27,7 +23,6 @@
   list-style: none;
 }
 
-/* Too short for four notices: scroll instead of hiding any (FR-NOTICE-006). */
 @media (max-height: 480px) {
   .notice-list {
     max-block-size: calc(100dvh - 40px);
@@ -36,13 +31,12 @@
   }
 }
 
-/* The surface of the menus and popovers (FR-NOTICE-004). */
 .notice-item {
   display: flex;
   align-items: flex-start;
   gap: 10px;
   padding: 9px 6px 9px 12px;
-  /* Clips the content while the notice opens or closes; its shadow stays. */
+
   overflow: clip;
   border: 1px solid var(--popover-border);
   border-radius: var(--radius-lg);
@@ -57,7 +51,7 @@
   translate: 0;
   scale: 1;
   transform-origin: 50% 100%;
-  /* FR-NOTICE-008: pops in, with a little overshoot on the way up. */
+
   transition:
     opacity 180ms ease-out,
     translate 240ms cubic-bezier(0.2, 0.9, 0.3, 1.25),
@@ -72,7 +66,6 @@
   }
 }
 
-/* NOTICE_EXIT_MS in notices.svelte.ts waits for this exit. */
 .notice-item[data-leaving] {
   opacity: 0;
   translate: 0 6px;
@@ -81,9 +74,6 @@
   transition-timing-function: ease-in;
 }
 
-/* Where an auto height can be animated, the stack opens and closes the room
-   for a notice, so the others slide instead of jumping (FR-NOTICE-008). The
-   negative margin takes back the list gap above it. */
 @supports (interpolate-size: allow-keywords) {
   @media (prefers-reduced-motion: no-preference) {
     .notice-item {
@@ -118,7 +108,6 @@
   }
 }
 
-/* FR-NOTICE-008: only fade. */
 @media (prefers-reduced-motion: reduce) {
   .notice-item,
   .notice-item[data-leaving] {
@@ -134,7 +123,6 @@
   }
 }
 
-/* One line high, so the icon sits on the first line of the message. */
 .notice-icon {
   display: grid;
   flex: none;
@@ -165,7 +153,6 @@
   overflow-wrap: anywhere;
 }
 
-/* The tone in words for assistive technology; the icon shows it. */
 .notice-tone,
 .notice-announcer {
   position: absolute;
@@ -216,8 +203,6 @@
   border-radius: 50%;
 }
 
-/* FR-NOTICE-013: the time left, emptying from the top, clockwise. The track
-   sits under the ring's stroke: radius 10.5, stroke 1.5. */
 .notice-dismiss.icon-button:has(.notice-ring)::before {
   position: absolute;
   inset: 0.75px;

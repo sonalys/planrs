@@ -36,7 +36,6 @@ function middle(rect: DOMRect): number {
 }
 
 describe('dictionary entries in a real layout', () => {
-  // FR-PROP-042
   it('puts the value beside its key when the row is wide enough', () => {
     const { bounds, key, type, value, remove } = layout(560)
 
@@ -46,14 +45,11 @@ describe('dictionary entries in a real layout', () => {
     expect(Math.abs(middle(remove) - middle(key))).toBeLessThan(2)
     expect(remove.right).toBeLessThanOrEqual(bounds.right)
   })
-
-  // FR-PROP-042
   it('moves the value below its key in a 280px row', () => {
     const { bounds, key, type, value, remove } = layout(280)
 
     expect(Math.abs(middle(type) - middle(key))).toBeLessThan(2)
     expect(value.top).toBeGreaterThanOrEqual(key.bottom - 1)
-    // The remove control stays on the value's line instead of wrapping alone.
     expect(Math.abs(middle(remove) - middle(value))).toBeLessThan(2)
     for (const rect of [key, type, value, remove]) {
       expect(rect.left).toBeGreaterThanOrEqual(bounds.left)

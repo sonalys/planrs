@@ -1,6 +1,3 @@
-//! Document use cases: create, clone, batch, update, trash, restore, and
-//! the placement rules they share.
-
 mod batch;
 mod placement;
 
@@ -31,9 +28,6 @@ use crate::{
 };
 use serde_json::Value;
 use std::collections::HashSet;
-
-/// Publishes `DocumentChanged` access events for every document in `affected`
-/// and every blob document that references any of them (`FR-ACCESS-006`).
 async fn publish_affected_access_changes(state: &AppState, affected: Vec<DocumentId>) {
     let mut notified = HashSet::with_capacity(affected.len());
     for id in &affected {
@@ -72,10 +66,6 @@ pub(crate) async fn create_document_service(
 ) -> Result<DocumentSummary, ServiceError> {
     create_document_with_id_service(state, principal, properties, None).await
 }
-
-/// Create a document, optionally under an id the client chose while it was
-/// offline (DR-0022). Replaying the same creation is idempotent: when the id
-/// already names a document this caller owns, that document is returned.
 #[tracing::instrument(name = "workspace.create_document_with_id", skip_all)]
 pub(crate) async fn create_document_with_id_service(
     state: &AppState,
@@ -83,7 +73,6 @@ pub(crate) async fn create_document_with_id_service(
     properties: Value,
     requested_id: Option<DocumentId>,
 ) -> Result<DocumentSummary, ServiceError> {
-    // Every document records an owner, so creation requires a real user.
     let Some(actor_id) = principal.subject_id.user_id() else {
         return Err(ServiceError::Forbidden);
     };
@@ -104,7 +93,6 @@ pub(crate) async fn create_document_with_id_service(
                 .map_err(service_backend)?
                 .as_deref()
                 == Some("owner");
-            // Someone else's document: do not say more than "no".
             return if owned {
                 Ok(existing)
             } else {
@@ -129,8 +117,6 @@ pub(crate) async fn create_document_with_id_service(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    // Persist the document and its owner relation in one atomic transaction so
-    // a partial failure can never strand an ownerless document.
     let entry = DocumentBatchEntry {
         id: requested_id.unwrap_or_default(),
         source: None,
@@ -174,11 +160,6 @@ pub(crate) async fn create_document_with_id_service(
     );
     Ok(document)
 }
-
-/// Copy a document's state for the caller while keeping the source author as
-/// the clone's creator and mirroring the source's direct access grants. The
-/// cloning user does not become an owner, so a readable document cannot be
-/// used to mint an owned copy.
 #[tracing::instrument(name = "workspace.clone_document", skip_all)]
 #[cfg(test)]
 pub(crate) async fn clone_document_service(
@@ -189,10 +170,6 @@ pub(crate) async fn clone_document_service(
 ) -> Result<DocumentSummary, ServiceError> {
     clone_document_with_id_service(state, principal, source_id, properties, None).await
 }
-
-/// `clone_document_service`, optionally under an id the client chose while it
-/// was offline (DR-0022). A replay returns the clone made the first time, as
-/// long as the caller can read it.
 #[tracing::instrument(name = "workspace.clone_document_with_id", skip_all)]
 pub(crate) async fn clone_document_with_id_service(
     state: &AppState,
@@ -237,16 +214,9 @@ pub(crate) async fn clone_document_with_id_service(
         return Err(ServiceError::NotFound);
     }
     refuse_blob_source(&source.properties)?;
-    // The copy is stored with the source's properties under the requested
-    // ones, so that is what is placed: a content type or placement the
-    // request leaves out comes from the source.
     let merged = clone_properties(&source.properties, &properties);
     validate_document_placement(state, principal, &merged).await?;
     let properties = normalize_folder_property(properties);
-    // Mirror direct grants (including `inherit = none` and per-subject `none`
-    // overrides) atomically with the clone row so a private clone is never
-    // exposed to folder readers between inserts or on partial failure
-    // (`FR-ACCESS-017`, `FR-ACCESS-018`, `FR-ACCESS-019`).
     let relations = state
         .dependencies
         .access_repository
@@ -257,9 +227,6 @@ pub(crate) async fn clone_document_with_id_service(
     let mut affected_subjects = Vec::new();
     let mut mirrored = Vec::with_capacity(relations.len());
     for relation in relations {
-        // `inherit = none` on a brand-new clone is already included in the
-        // snapshots of subjects with direct positive grants on the clone; no
-        // other session has access or a subscription to the new id.
         if !relation.subject_id.is_inherit() && notified.insert(relation.subject_id.clone()) {
             affected_subjects.push(relation.subject_id.clone());
         }
@@ -377,8 +344,6 @@ pub(crate) async fn update_document_properties_service(
         "Updated document properties"
     );
     if structural_change {
-        // FR-ACCESS-006: moving or reparenting changes inherited access for
-        // the entire descendant subtree and any blobs referencing those docs.
         let mut affected = vec![document_id];
         match state
             .dependencies
@@ -461,8 +426,6 @@ pub(crate) async fn restore_document_service(
         .await
         .map_err(service_backend)?
         .ok_or(ServiceError::NotFound)?;
-    // FR-TRASH-005 / FR-DOC-006: public visitors cannot observe trashed
-    // documents, so restoring one must return NotFound rather than Forbidden.
     if principal.is_public() && document.deleted_at.is_some() {
         return Err(ServiceError::NotFound);
     }

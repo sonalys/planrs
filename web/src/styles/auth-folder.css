@@ -1,5 +1,3 @@
-/* Login / empty */
-
 .splash {
   display: flex;
   flex-direction: column;
@@ -310,8 +308,6 @@
   background: transparent;
 }
 
-/* The vendor fill pseudo-elements cannot share a rule: an unknown selector
-   invalidates the whole list. */
 .password-progress::-webkit-progress-value {
   border-radius: 999px;
   background: var(--password-progress-fill);

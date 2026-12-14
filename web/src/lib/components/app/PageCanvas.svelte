@@ -3,22 +3,22 @@
     lazyCanvasBlock,
     lazyCanvasEmbed,
     lazyCanvasLinkPanel,
-  } from '@/lib/components/app/canvas/lazyCanvas'
-  import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
+  } from "@/lib/components/app/canvas/lazyCanvas";
+  import type { CanvasEmbedContext } from "@/lib/models/canvas/canvasBlock";
   import {
     insertCanvasBlock,
     pasteCanvasImages,
     pasteCanvasLink,
-  } from '@/lib/app/canvas/canvasBlocks'
+  } from "@/lib/app/canvas/canvasBlocks";
   import {
     setCanvasImageFit,
     setCanvasLinkLayout,
-  } from '@/lib/app/canvas/canvasMediaObjects'
-  import { CANVAS_DEFAULT_HEIGHT } from '@/lib/models/canvas/canvas'
-  import { propertyLabel } from '@/lib/models/page/properties'
-  import type { DocumentId } from '@/lib/models/ids'
-  import type { PageSectionEntry } from '@/lib/models/types'
-  import { accessState } from '@/lib/app/core/access.svelte'
+  } from "@/lib/app/canvas/canvasMediaObjects";
+  import { CANVAS_DEFAULT_HEIGHT } from "@/lib/models/canvas/canvas";
+  import { propertyLabel } from "@/lib/models/page/properties";
+  import type { DocumentId } from "@/lib/models/ids";
+  import type { PageSectionEntry } from "@/lib/models/types";
+  import { accessState } from "@/lib/app/core/access.svelte";
   import {
     applyCanvasChanges,
     canvasLinkEditorLinked,
@@ -38,48 +38,47 @@
     setLinkedCanvasText,
     setCanvasHeight,
     unlinkCanvasProperty,
-  } from '@/lib/app/canvas/canvas.svelte'
-  import { referenceDisplayAccess } from '@/lib/app/core/access.svelte'
-  import { pageTitle } from '@/lib/app/core/documents.svelte'
-  import { pagePropertiesState } from '@/lib/app/page/pageProperties.svelte'
+  } from "@/lib/app/canvas/canvas.svelte";
+  import { referenceDisplayAccess } from "@/lib/app/core/access.svelte";
+  import { pageTitle } from "@/lib/app/core/documents.svelte";
+  import { pagePropertiesState } from "@/lib/app/page/pageProperties.svelte";
   import {
     loadReferenceTarget,
     referencesState,
-  } from '@/lib/app/page/references.svelte'
+  } from "@/lib/app/page/references.svelte";
   import {
     pageDocumentState,
     reportCanvasPointer,
     reportCanvasSelection,
     reportCanvasView,
-  } from '@/lib/app/page/pageDocument.svelte'
-  import { reportCanvasRouteSelection } from '@/lib/app/page/presence'
-  import { openUserProfile } from '@/lib/app/core/routing.svelte'
-  import { focusAdjacentPageSection } from '@/lib/app/page/pageSections.svelte'
-  import { pageUndoTimeline } from '@/lib/editor/undoTimeline'
-  import { focusBlockEnd } from '@/lib/navigation/focusNavigation'
+  } from "@/lib/app/page/pageDocument.svelte";
+  import { reportCanvasRouteSelection } from "@/lib/app/page/presence";
+  import { openUserProfile } from "@/lib/app/core/routing.svelte";
+  import { focusAdjacentPageSection } from "@/lib/app/page/pageSections.svelte";
+  import { pageUndoTimeline } from "@/lib/editor/undoTimeline";
+  import { focusBlockEnd } from "@/lib/navigation/focusNavigation";
 
-  /** Binds a canvas block of the open page to the canvas module (DR-0028). */
-  let { section }: { section: PageSectionEntry } = $props()
+  let { section }: { section: PageSectionEntry } = $props();
 
-  let canUndo = $state(pageUndoTimeline.can('undo'))
-  let canRedo = $state(pageUndoTimeline.can('redo'))
+  let canUndo = $state(pageUndoTimeline.can("undo"));
+  let canRedo = $state(pageUndoTimeline.can("redo"));
 
   $effect(() => {
     const syncHistory = () => {
-      canUndo = pageUndoTimeline.can('undo')
-      canRedo = pageUndoTimeline.can('redo')
-    }
-    syncHistory()
-    return pageUndoTimeline.subscribe(syncHistory)
-  })
+      canUndo = pageUndoTimeline.can("undo");
+      canRedo = pageUndoTimeline.can("redo");
+    };
+    syncHistory();
+    return pageUndoTimeline.subscribe(syncHistory);
+  });
 
   const editor = $derived(
     canvasState.linkEditor?.sectionId === section.id
       ? canvasState.linkEditor
       : null,
-  )
-  const CanvasBlock = $derived(lazyCanvasBlock.get())
-  const canvasHeight = $derived(section.height ?? CANVAS_DEFAULT_HEIGHT)
+  );
+  const CanvasBlock = $derived(lazyCanvasBlock.get());
+  const canvasHeight = $derived(section.height ?? CANVAS_DEFAULT_HEIGHT);
 </script>
 
 {#snippet linkForm()}
@@ -96,7 +95,11 @@
         onChooseProperty={chooseCanvasLinkProperty}
         onUnlink={() => {
           if (editor.objectId)
-            void unlinkCanvasProperty(section.id, editor.objectId, editor.property)
+            void unlinkCanvasProperty(
+              section.id,
+              editor.objectId,
+              editor.property,
+            );
         }}
         onLink={() => void saveCanvasLink()}
       />
@@ -110,69 +113,69 @@
 {/snippet}
 
 {#if CanvasBlock}
-<CanvasBlock
-  sectionId={section.id}
-  objects={canvasObjects(section)}
-  height={canvasHeight}
-  canWrite={accessState.pageCanWrite}
-  pointers={pageDocumentState.remotePointers[section.id] ?? []}
-  selections={pageDocumentState.remoteCanvasSelections[section.id] ?? []}
-  people={pageDocumentState.awarenessUsers}
-  views={pageDocumentState.remoteCanvasViews[section.id] ?? []}
-  onview={(view) => reportCanvasView(section.id, view)}
-  onopenuser={openUserProfile}
-  values={{
-    documents: pagePropertiesState.propertyDocumentOptions,
-    users: pagePropertiesState.propertyUserOptions,
-    referenceValues: referencesState.referenceValues,
-    referenceAccess: referenceDisplayAccess,
-    linkOptions: referencesState.linkOptions,
-    loadReferenceTarget: (id) => loadReferenceTarget(id as DocumentId),
-  }}
-  onvalue={(objectId, value) => void setLinkedCanvasText(objectId, value)}
-  onrename={(objectId, title) => void renameCanvasObject(objectId, title)}
-  onimagefit={(objectId, fit) => void setCanvasImageFit(objectId, fit)}
-  onlinklayout={(objectId, link, layout) =>
-    void setCanvasLinkLayout(objectId, link, layout)}
-  linkLabel={(link) =>
-    `${pageTitle(link.$ref)} · ${propertyLabel(link.property)}`}
-  oncreate={(values) => createCanvasObject(section.id, values)}
-  onchange={(changes) => void applyCanvasChanges(changes)}
-  onremove={(ids) => void removeCanvasObjects(section.id, ids)}
-  onduplicate={(ids) => duplicateCanvasObjects(section.id, ids)}
-  onlayer={(ids, move) => void moveCanvasLayer(section.id, ids, move)}
-  onheight={(height) => void setCanvasHeight(section.id, height)}
-  onlink={(objectId, property, anchor, at, init) =>
-    openCanvasLinkEditor(section.id, objectId, property, anchor, at, init)}
-  nextStyle={canvasState.nextStyle}
-  onstyle={chooseCanvasStyle}
-  onunlink={(objectId, property) =>
-    void unlinkCanvasProperty(section.id, objectId, property)}
-  onpointer={(point) =>
-    reportCanvasPointer(point ? { block: section.id, ...point } : null)}
-  onselection={(ids) => {
-    reportCanvasSelection(section.id, ids)
-    reportCanvasRouteSelection(section.id, ids)
-  }}
-  onexit={(direction, sideways) =>
-    focusAdjacentPageSection(section.id, direction, {
-      blocksOnly: sideways,
-      columnX: null,
-    })}
-  onblockend={() => focusBlockEnd(section.id, 1)}
-  {linkForm}
-  {blockContent}
-  selectRequest={canvasState.selectRequest?.sectionId === section.id
-    ? canvasState.selectRequest
-    : null}
-  oninsert={(kind, at) => void insertCanvasBlock(section.id, kind, at)}
-  onpastefiles={(files, at) => void pasteCanvasImages(section.id, files, at)}
-  onpastelink={(href, at) => void pasteCanvasLink(section.id, href, at)}
-  {canUndo}
-  {canRedo}
-  onundo={() => void pageUndoTimeline.step('undo')}
-  onredo={() => void pageUndoTimeline.step('redo')}
-/>
+  <CanvasBlock
+    sectionId={section.id}
+    objects={canvasObjects(section)}
+    height={canvasHeight}
+    canWrite={accessState.pageCanWrite}
+    pointers={pageDocumentState.remotePointers[section.id] ?? []}
+    selections={pageDocumentState.remoteCanvasSelections[section.id] ?? []}
+    people={pageDocumentState.awarenessUsers}
+    views={pageDocumentState.remoteCanvasViews[section.id] ?? []}
+    onview={(view) => reportCanvasView(section.id, view)}
+    onopenuser={openUserProfile}
+    values={{
+      documents: pagePropertiesState.propertyDocumentOptions,
+      users: pagePropertiesState.propertyUserOptions,
+      referenceValues: referencesState.referenceValues,
+      referenceAccess: referenceDisplayAccess,
+      linkOptions: referencesState.linkOptions,
+      loadReferenceTarget: (id) => loadReferenceTarget(id as DocumentId),
+    }}
+    onvalue={(objectId, value) => void setLinkedCanvasText(objectId, value)}
+    onrename={(objectId, title) => void renameCanvasObject(objectId, title)}
+    onimagefit={(objectId, fit) => void setCanvasImageFit(objectId, fit)}
+    onlinklayout={(objectId, link, layout) =>
+      void setCanvasLinkLayout(objectId, link, layout)}
+    linkLabel={(link) =>
+      `${pageTitle(link.$ref)} · ${propertyLabel(link.property)}`}
+    oncreate={(values) => createCanvasObject(section.id, values)}
+    onchange={(changes) => void applyCanvasChanges(changes)}
+    onremove={(ids) => void removeCanvasObjects(section.id, ids)}
+    onduplicate={(ids) => duplicateCanvasObjects(section.id, ids)}
+    onlayer={(ids, move) => void moveCanvasLayer(section.id, ids, move)}
+    onheight={(height) => void setCanvasHeight(section.id, height)}
+    onlink={(objectId, property, anchor, at, init) =>
+      openCanvasLinkEditor(section.id, objectId, property, anchor, at, init)}
+    nextStyle={canvasState.nextStyle}
+    onstyle={chooseCanvasStyle}
+    onunlink={(objectId, property) =>
+      void unlinkCanvasProperty(section.id, objectId, property)}
+    onpointer={(point) =>
+      reportCanvasPointer(point ? { block: section.id, ...point } : null)}
+    onselection={(ids) => {
+      reportCanvasSelection(section.id, ids);
+      reportCanvasRouteSelection(section.id, ids);
+    }}
+    onexit={(direction, sideways) =>
+      focusAdjacentPageSection(section.id, direction, {
+        blocksOnly: sideways,
+        columnX: null,
+      })}
+    onblockend={() => focusBlockEnd(section.id, 1)}
+    {linkForm}
+    {blockContent}
+    selectRequest={canvasState.selectRequest?.sectionId === section.id
+      ? canvasState.selectRequest
+      : null}
+    oninsert={(kind, at) => void insertCanvasBlock(section.id, kind, at)}
+    onpastefiles={(files, at) => void pasteCanvasImages(section.id, files, at)}
+    onpastelink={(href, at) => void pasteCanvasLink(section.id, href, at)}
+    {canUndo}
+    {canRedo}
+    onundo={() => void pageUndoTimeline.step("undo")}
+    onredo={() => void pageUndoTimeline.step("redo")}
+  />
 {:else}
   <div
     class="rich-text-loading skeleton"

@@ -2,12 +2,6 @@ import { fireEvent, render, screen } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import ConfirmDialog from './ConfirmDialog.svelte'
 
-/*
- * Requirements: the confirmation dialog is a modal that offers the safe action
- * first, reports every dismissal to its owner, and hands focus back to the
- * control that opened it.
- */
-
 function setup(busy = false) {
   const onclose = vi.fn()
   const onconfirm = vi.fn()
@@ -30,7 +24,6 @@ function outsidePress(type: 'pointerdown' | 'pointerup'): MouseEvent {
 }
 
 describe('ConfirmDialog', () => {
-  // FR-ASSISTIVE-001, FR-ASSISTIVE-002
   it('opens as a named modal with the safe action first', () => {
     setup()
     const dialog = screen.getByRole('dialog', { name: 'Move page to trash?' })
@@ -45,8 +38,6 @@ describe('ConfirmDialog', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(onclose).toHaveBeenCalledOnce()
   })
-
-  // FR-ASSISTIVE-004
   it('forwards a cancel request to the owner', async () => {
     const { onclose } = setup()
     await fireEvent(
@@ -55,8 +46,6 @@ describe('ConfirmDialog', () => {
     )
     expect(onclose).toHaveBeenCalledOnce()
   })
-
-  // FR-ASSISTIVE-005
   it('treats a press and release outside as a cancel request', async () => {
     const { onclose } = setup()
     const dialog = screen.getByRole('dialog')
@@ -75,8 +64,6 @@ describe('ConfirmDialog', () => {
     await fireEvent(dialog, outsidePress('pointerup'))
     expect(onclose).not.toHaveBeenCalled()
   })
-
-  // FR-ASSISTIVE-006
   it('stays open while busy when the owner keeps it', async () => {
     setup(true)
     const dialog = screen.getByRole('dialog')
@@ -86,8 +73,6 @@ describe('ConfirmDialog', () => {
     expect(dialog).toHaveAttribute('open')
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
   })
-
-  // FR-ASSISTIVE-007
   it('returns focus to the opener when it unmounts', () => {
     const opener = document.createElement('button')
     document.body.append(opener)

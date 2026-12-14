@@ -1,11 +1,3 @@
-//! Types an expression against the names it may use, and says what is
-//! wrong with it, by position.
-//!
-//! The DSL's own reader ([`super::parser`]) reads a subset of Rhai; the
-//! expression is also compiled with the crate's engine, so what Rhai itself
-//! refuses is reported too, and Rhai the reader does not read is still
-//! accepted, untyped.
-
 use super::parser::parse;
 use super::scan::{column_chip, plugin_chip, value_chip};
 use super::scope::{CHANGES, Rule, time_warnings};
@@ -29,66 +21,37 @@ pub use rewrite::{to_run, to_run_with};
 pub(super) use typing::{Of, Typed, builtin, fits, fits_param, members, result};
 
 const NOT_CHECKED: &str = "Not type-checked: this uses Rhai beyond what the checker reads";
-
-/// Whether `name` is a chip, of a value, a column, or a plugin (DR-0070, DR-0095).
 pub(super) fn is_chip(name: &str) -> bool {
     value_chip(name).is_some() || column_chip(name).is_some() || plugin_chip(name).is_some()
 }
-
-/// What a chip whose value the documents no longer hold is told
-/// (FR-AUTO-112, DR-0070).
 const MISSING: &str = "This value is missing: it is no longer there, or not loaded here; \
                        pick it again with #";
-
-/// The name of Go's `time` package, always in scope.
 pub(super) const TIME: &str = "time";
-
-/// What the checker knows of plugins (DR-0073): the catalog, and whether an
-/// alias or a function it lacks is no problem (`lenient`: a stored
-/// automation read while its plugin is off; the run then fails at the
-/// call, FR-AUTO-137), the call giving a value not known.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Plugins<'a> {
     pub(crate) catalog: &'a PluginCatalog,
     pub(crate) lenient: bool,
 }
-
-/// One plugin call an expression makes, `<plugin id="<uuid>"/>.function(…)` (DR-0073, DR-0095).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PluginUse {
     pub(crate) installation_id: String,
     pub(crate) function: String,
-    /// What the catalog holds it as; none when it lacks it.
     pub(crate) kind: Option<PluginFunctionKind>,
-    /// Where it is, in UTF-16 code units: from its plugin node, past its
-    /// function's name, and past its `)`.
     from: usize,
     name_to: usize,
     to: usize,
 }
-
-/// What [`read`] found: what [`check`] tells, and the plugin calls.
 #[derive(Debug, Clone)]
 pub(crate) struct Read {
     pub(crate) checked: Checked,
     pub(crate) calls: Vec<PluginUse>,
 }
-
-/// What no expression may name: the language's own names, `__plugin`
-/// among them (DR-0073).
 pub(super) const OWN_NAME: &str = "Names starting with __ are the language's own";
-
-/// What a Call action's value must be (FR-AUTO-131).
 const ONE_COMMAND: &str = "A Call action's value is one call of a plugin's command";
-
-/// Checks `expression` against `env`, with the catalog set last
-/// ([`crate::plugins::catalog`]); `expected` is the type it must give.
 #[must_use]
 pub fn check(expression: &str, env: &Env, expected: Option<&Type>) -> Checked {
     check_with(expression, env, expected, &crate::plugins::catalog())
 }
-
-/// [`check`] with the plugins of `catalog` (FR-AUTO-130).
 #[must_use]
 pub fn check_with(
     expression: &str,
@@ -102,16 +65,10 @@ pub fn check_with(
     };
     read(expression, env, expected, plugins, false).checked
 }
-
-/// [`check`] for a Call action's value, with the catalog set last: one
-/// call of a plugin's command; a query, or anything else, is a problem
-/// (FR-AUTO-131).
 #[must_use]
 pub fn check_call(expression: &str, env: &Env) -> Checked {
     check_call_with(expression, env, &crate::plugins::catalog())
 }
-
-/// [`check_call`] with the plugins of `catalog`.
 #[must_use]
 pub fn check_call_with(expression: &str, env: &Env, catalog: &PluginCatalog) -> Checked {
     let plugins = Plugins {
@@ -120,9 +77,6 @@ pub fn check_call_with(expression: &str, env: &Env, catalog: &PluginCatalog) -> 
     };
     read(expression, env, None, plugins, true).checked
 }
-
-/// [`check`], with the plugin calls it makes; `action` when it is a Call
-/// action's value, which is one call of a command (FR-AUTO-131).
 pub(crate) fn read(
     expression: &str,
     env: &Env,
@@ -132,11 +86,6 @@ pub(crate) fn read(
 ) -> Read {
     read_in(expression, env, expected, plugins, action, None, None)
 }
-
-/// [`read`] in `rule` (DR-0071 decision 4), in the For each whose item is
-/// named `item`: the change's functions by its scope, and its time
-/// warnings (FR-AUTO-200, FR-AUTO-201). With `action`, it is a Call action's
-/// value: one call of a plugin's command (FR-AUTO-131).
 pub(crate) fn read_rule(
     expression: &str,
     env: &Env,
@@ -148,8 +97,6 @@ pub(crate) fn read_rule(
 ) -> Checked {
     read_in(expression, env, expected, plugins, action, Some(rule), item).checked
 }
-
-/// [`read_rule`], returning plugin calls alongside diagnostics.
 pub(crate) fn read_rule_with_calls(
     expression: &str,
     env: &Env,
@@ -161,8 +108,6 @@ pub(crate) fn read_rule_with_calls(
 ) -> Read {
     read_in(expression, env, expected, plugins, action, Some(rule), item)
 }
-
-/// [`read`], in `rule` when given.
 fn read_in(
     expression: &str,
     env: &Env,
@@ -187,20 +132,15 @@ fn read_in(
             true,
         );
     }
-    // DR-0073: what a run calls a plugin by, and every name like it, is
-    // the language's own, in Rhai the checker does not read too.
     if let Some((from, to)) = own_name(expression) {
         return only(diagnostic(from, to, Severity::Error, OWN_NAME), true);
     }
-    // `time` is always in scope, as `now` and `today` are.
     let names: Vec<&str> = env.keys().map(String::as_str).chain([TIME]).collect();
     let Some(tree) = parse(expression) else {
         if action {
             return only(diagnostic(0, length, Severity::Error, ONE_COMMAND), false);
         }
         let compiled = engine::compile(&Bindings::names(names), expression);
-        // FR-AUTO-073: a lambda the checker cannot follow is refused: it
-        // could read what its list function goes through.
         let diagnostic = match &compiled {
             Ok(ast) if ast.has_functions() => diagnostic(
                 0,
@@ -230,19 +170,12 @@ fn read_in(
     if action {
         checker.call_action(&tree);
     }
-    // Generated plugin chip names (`v_plugin_<uuid>`) remain bound in case a
-    // partial expression was not rewritten.
     let plugin_names: Vec<String> = checker
         .calls
         .iter()
         .map(|call| super::document::plugin_name(&call.installation_id))
         .collect();
-    // What runs is compiled, its refusal placed on the written text: Rhai
-    // refuses a literal that is no boolean where it needs one (`if 0`),
-    // which runs as `truthy(0)` (FR-AUTO-189).
     let run = rewrite_in(expression, env, plugins.catalog, rule, item);
-    // In a rule, a change's call around a value runs as its hidden name
-    // (DR-0071 decision 4); out of its scope the checker refused it above.
     let hidden: Vec<String> = if rule.is_some() {
         env.keys()
             .flat_map(|name| {
@@ -270,8 +203,6 @@ fn read_in(
         .iter()
         .any(|diagnostic| diagnostic.severity == Severity::Error);
     if let Some(message) = refused {
-        // What the checker found explains Rhai's refusal by position (a
-        // name that is not there); otherwise Rhai says.
         if !failed {
             checker.diagnostics = vec![rhai_error(expression, &message)];
         }
@@ -296,8 +227,6 @@ fn read_in(
         calls: checker.calls,
     }
 }
-
-/// Where the first name of `expression`'s code starting with `__` is.
 fn own_name(expression: &str) -> Option<(usize, usize)> {
     let chars = Chars::new(expression);
     let mut found = None;
@@ -313,15 +242,9 @@ fn own_name(expression: &str) -> Option<(usize, usize)> {
     });
     found
 }
-
-/// What the checker reads `expression` as, nothing reported; anything when
-/// it does not read it.
 pub(super) fn type_of(expression: &str, env: &Env, catalog: &PluginCatalog) -> Typed {
     type_of_in(expression, env, catalog, None)
 }
-
-/// [`type_of`], in `rule` when given (so change functions like `added(#Table)`
-/// keep their list type for dot-completions).
 pub(super) fn type_of_in(
     expression: &str,
     env: &Env,
@@ -338,9 +261,6 @@ pub(super) fn type_of_in(
         checker.expr(&tree)
     })
 }
-
-/// The type `expression` gives, as far as the checker reads it, with the
-/// plugins of `catalog`.
 pub(crate) fn typed_with(expression: &str, env: &Env, catalog: &PluginCatalog) -> Type {
     type_of(expression, env, catalog).ty
 }

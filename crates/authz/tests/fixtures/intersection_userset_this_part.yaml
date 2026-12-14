@@ -1,14 +1,3 @@
-# Regression: intersection whose This part is USERSET-ONLY ([group#member]).
-#
-# `define audience: [group#member] and active` — the audience direct-assignment
-# leg accepts only a userset ([group#member]), no plain [user]. The generated
-# check/list for the This part must resolve group membership, not only a direct
-# subject_id tuple. Before the fix it emitted a direct-only lookup keyed on
-# subject_id=p_subject_id, dropping the [group#member] grant entirely, so a
-# legitimate member was denied.
-#
-# Test names are prefixed with "authz/" by the loader.
-
 tests:
   - name: intersection_userset_this_part
     stages:
@@ -27,28 +16,23 @@ tests:
               define active: [user]
               define audience: [group#member] and active
         tuples:
-          # alice is a member of group:eng
           - user: user:alice
             relation: member
             object: group:eng
-          # bob is a member of group:eng but the doc won't be active for him
           - user: user:bob
             relation: member
             object: group:eng
-          # audience granted to the whole group via userset
           - user: group:eng#member
             relation: audience
             object: document:doc1
-          # only alice is active on doc1
           - user: user:alice
             relation: active
             object: document:doc1
         checkAssertions:
-          # alice: member of group (audience leg) AND active → allowed
           - name: alice_audience_via_group_and_active
-            tuple: { user: user:alice, relation: audience, object: document:doc1 }
+            tuple:
+              { user: user:alice, relation: audience, object: document:doc1 }
             expectation: true
-          # bob: member of group (audience leg) but NOT active → denied
           - name: bob_no_audience_not_active
             tuple: { user: user:bob, relation: audience, object: document:doc1 }
             expectation: false
@@ -61,5 +45,6 @@ tests:
             expectation: []
         listUsersAssertions:
           - name: audience_users_only_alice
-            request: { object: document:doc1, relation: audience, filters: [user] }
+            request:
+              { object: document:doc1, relation: audience, filters: [user] }
             expectation: [user:alice]

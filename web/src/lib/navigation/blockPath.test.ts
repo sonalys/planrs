@@ -8,12 +8,6 @@ import {
 import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 import { owningCanvasSectionId, resolvePageBlock } from './blockPath'
 
-/*
- * Requirements: a single block UUID in `#/p/<page-id>/b/<block-id>` resolves
- * back to its owning top-level section and, for canvas-related blocks, its
- * owning canvas and hosting canvas object (FR-NAV-016, FR-NAV-018, FR-CANVAS-241, DR-0098).
- */
-
 const textId = newSectionId()
 const checklistId = newSectionId()
 const tableId = newSectionId()
@@ -75,7 +69,6 @@ const inside: Record<string, CoreBlock[]> = {
 }
 
 describe('resolvePageBlock (FR-NAV-016, FR-CANVAS-241)', () => {
-  // FR-NAV-016
   it('resolves top-level sections directly', () => {
     expect(resolvePageBlock(sections, inside, textId)).toEqual({
       kind: 'section',
@@ -87,13 +80,13 @@ describe('resolvePageBlock (FR-NAV-016, FR-CANVAS-241)', () => {
       sectionId: canvasId,
       sectionType: 'canvas',
     })
-    expect(owningCanvasSectionId(resolvePageBlock(sections, inside, canvasId))).toBe(
-      canvasId,
-    )
-    expect(owningCanvasSectionId(resolvePageBlock(sections, inside, viewId))).toBeNull()
+    expect(
+      owningCanvasSectionId(resolvePageBlock(sections, inside, canvasId)),
+    ).toBe(canvasId)
+    expect(
+      owningCanvasSectionId(resolvePageBlock(sections, inside, viewId)),
+    ).toBeNull()
   })
-
-  // FR-NAV-016
   it('resolves top-level checklist entries and table rows/columns', () => {
     expect(resolvePageBlock(sections, inside, topEntryId)).toEqual({
       kind: 'checklist-entry',
@@ -111,8 +104,6 @@ describe('resolvePageBlock (FR-NAV-016, FR-CANVAS-241)', () => {
       columnId: topColId,
     })
   })
-
-  // FR-CANVAS-241
   it('resolves direct canvas objects and nested canvas checklist/table blocks back to the canvas', () => {
     const shape = resolvePageBlock(sections, inside, shapeObjId)
     expect(shape).toEqual({
@@ -123,7 +114,11 @@ describe('resolvePageBlock (FR-NAV-016, FR-CANVAS-241)', () => {
     })
     expect(owningCanvasSectionId(shape)).toBe(canvasId)
 
-    const canvasChecklist = resolvePageBlock(sections, inside, canvasChecklistId)
+    const canvasChecklist = resolvePageBlock(
+      sections,
+      inside,
+      canvasChecklistId,
+    )
     expect(canvasChecklist).toEqual({
       kind: 'canvas-object',
       sectionId: canvasId,
@@ -158,8 +153,6 @@ describe('resolvePageBlock (FR-NAV-016, FR-CANVAS-241)', () => {
     })
     expect(owningCanvasSectionId(nestedCol)).toBe(canvasId)
   })
-
-  // FR-NAV-016, FR-CANVAS-234
   it('returns null for unknown, orphaned, cyclic, or bare unlisted canvas children and falls back for unknown checklist children', () => {
     const unknown = newSectionId()
     expect(resolvePageBlock(sections, inside, unknown)).toBeNull()
@@ -182,11 +175,15 @@ describe('resolvePageBlock (FR-NAV-016, FR-CANVAS-241)', () => {
       [checklistId]: [
         { id: foreignChecklistChild, type: 'placeholder', parent: checklistId },
       ],
-      [orphanParent]: [{ id: orphanChild, type: 'entry', parent: orphanParent }],
+      [orphanParent]: [
+        { id: orphanChild, type: 'entry', parent: orphanParent },
+      ],
       [cycleA]: [{ id: cycleB, type: 'entry', parent: cycleA }],
       [cycleB]: [{ id: cycleA, type: 'entry', parent: cycleB }],
     }
-    expect(resolvePageBlock(sections, damagedInside, bareCanvasChild)).toBeNull()
+    expect(
+      resolvePageBlock(sections, damagedInside, bareCanvasChild),
+    ).toBeNull()
     expect(resolvePageBlock(sections, damagedInside, bareGrandchild)).toBeNull()
     expect(
       resolvePageBlock(sections, damagedInside, foreignChecklistChild),

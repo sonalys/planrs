@@ -28,8 +28,6 @@ fn mark_done() -> Automation {
         ]
     }))
 }
-
-/// A property of the automation's own document.
 fn here(property: &str) -> Location {
     Location::property(None, property.to_owned())
 }
@@ -45,8 +43,6 @@ fn stored(progress: i64, status: &str) -> BTreeMap<Location, Value> {
 }
 
 const NOON_2026_12_03: i64 = 1_796_299_200_000;
-
-// FR-AUTO-004, FR-AUTO-005, FR-AUTO-006
 #[test]
 fn an_automation_says_what_it_watches_reads_writes_and_where_it_runs() {
     let analysis = analyze(&mark_done()).unwrap();
@@ -63,8 +59,6 @@ fn an_automation_says_what_it_watches_reads_writes_and_where_it_runs() {
     assert!(analysis.runs_offline);
     assert!(!analysis.needs_server);
 }
-
-// FR-AUTO-010, FR-AUTO-011
 #[test]
 fn conditions_that_hold_run_every_action_in_order() {
     let outcome = run(
@@ -111,8 +105,6 @@ fn conditions_that_hold_run_every_action_in_order() {
         }
     );
 }
-
-// FR-AUTO-010
 #[test]
 fn a_condition_that_does_not_hold_writes_nothing() {
     let outcome = run(
@@ -125,8 +117,6 @@ fn a_condition_that_does_not_hold_writes_nothing() {
     .unwrap();
     assert_eq!(outcome, Outcome::Skipped { condition: 0 });
 }
-
-// FR-AUTO-012
 #[test]
 fn expressions_read_the_trigger_and_the_time() {
     let automation = automation(json!({
@@ -150,9 +140,6 @@ fn expressions_read_the_trigger_and_the_time() {
         Some(json!({ "type": "string", "value": "schedule 2026-12-03 2026-12-03T12:00:00Z" }))
     );
 }
-
-// FR-AUTO-003: only bounded expressions; nothing loops, recurses, or
-// evaluates code.
 #[test]
 fn statements_loops_functions_and_eval_are_refused() {
     for expression in [
@@ -178,14 +165,11 @@ fn statements_loops_functions_and_eval_are_refused() {
         );
     }
 }
-
-// FR-AUTO-003
 #[test]
 fn a_run_is_bounded_in_operations_and_size() {
     let mut automation = mark_done();
     automation.when.truncate(1);
     automation.conditions = vec!["range(0, 100000000).len() > 0".to_owned()];
-    // Building a huge array is stopped by the limits rather than run.
     let failure = run(
         &automation,
         &stored(100, "Doing"),
@@ -208,9 +192,6 @@ fn a_run_is_bounded_in_operations_and_size() {
         .is_err()
     );
 }
-
-// FR-AUTO-003: the language core is not there: nothing sleeps, exits,
-// or reads JSON, also when named as a string; the run fails at once.
 #[test]
 fn no_expression_sleeps_exits_or_calls_by_name() {
     let started = std::time::Instant::now();
@@ -236,9 +217,6 @@ fn no_expression_sleeps_exits_or_calls_by_name() {
     }
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
 }
-
-// FR-AUTO-011: a value that is no finite number fails the run instead of
-// being stored as nothing.
 #[test]
 fn a_value_that_is_no_finite_number_fails_the_run() {
     for value in ["0.0 / 0.0", "1.0 / 0.0", "[1.0, -1.0 / 0.0]"] {
@@ -259,9 +237,6 @@ fn a_value_that_is_no_finite_number_fails_the_run() {
         assert_eq!(failure.problems[0].part, Part::Action(0), "{value}");
     }
 }
-
-// FR-AUTO-003: a chain of calls as long as an expression may be is
-// refused or ends.
 #[test]
 fn a_long_chain_of_calls_ends() {
     let mut expression = String::from("\"a\"");
@@ -283,14 +258,8 @@ fn a_long_chain_of_calls_ends() {
 
 const NOT_YET: &str = "values written in place cannot be saved yet: pick the value under \
                        What and use its name";
-
-/// A chip of a property of a document (DR-0070).
 const STATUS_CHIP: &str = "v_0190a000_0000_7000_8000_00000000d0c1_prop_\
                            0190a000_0000_7000_8000_00000000a001";
-
-// DR-0070: until the automation's values are derived from its chips
-// (package 2), a chip would read nothing, so a chip or a call of `old`
-// is refused wherever it is; `old.x` and a chip in text are not.
 #[test]
 fn values_in_place_are_refused_until_they_are_derived() {
     let column = ".v_col_0190a000_0000_7000_8000_00000000c011";
@@ -320,9 +289,6 @@ fn values_in_place_are_refused_until_they_are_derived() {
     )];
     assert!(analyze(&automation).is_ok());
 }
-
-// FR-AUTO-124 (DR-0070): a chip counts as written toward an
-// expression's 2,048 bytes, measured before anything scans it.
 #[test]
 fn a_chip_counts_as_written() {
     let with = |condition: String| {
@@ -337,8 +303,6 @@ fn a_chip_counts_as_written() {
     assert_eq!(over[0].message, "an expression holds at most 2048 bytes");
     let long = with(format!("{} == \"\"", "#".repeat(100_000)));
     assert_eq!(long[0].message, "an expression holds at most 2048 bytes");
-    // An action's value, and the list a For each goes through, alike:
-    // told once, nothing more read of it.
     let too_long = format!("{STATUS_CHIP} + \"{}\"", "a".repeat(MAX_EXPRESSION_BYTES));
     for action in [
         Action::Set {
@@ -365,8 +329,6 @@ fn a_chip_counts_as_written() {
         assert_eq!(messages, ["an expression holds at most 2048 bytes"]);
     }
 }
-
-// FR-AUTO-007
 #[test]
 fn problems_are_all_reported() {
     let automation = automation(json!({
@@ -399,10 +361,6 @@ fn problems_are_all_reported() {
         ]
     );
 }
-
-// FR-AUTO-074 (DR-0065): a lambda applied to itself, the one way to
-// recurse without names, is refused when it is saved; run on the engine
-// anyway, its limits end it, and soon.
 #[test]
 fn every_expression_ends() {
     let looping =
@@ -424,11 +382,6 @@ fn every_expression_ends() {
     assert!(engine::evaluate(&mut values, &ast).is_err());
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
 }
-
-// NFR-AUTO-002, DR-0065: a lambda that reads the value its list
-// function goes through fails at once, as an error: Rhai is built
-// without `sync`, which would wait for the value with
-// `std::thread::sleep`, a panic in WASM.
 #[test]
 fn a_lambda_reading_what_it_goes_through_fails_at_once() {
     let names = ["tags", "status", "row"];
@@ -458,7 +411,6 @@ fn a_lambda_reading_what_it_goes_through_fails_at_once() {
             ),
         )
         .unwrap();
-        // Refused when saved, too.
         let mut automation = automation(json!({
             "name": "Race",
             "context": {
@@ -486,7 +438,6 @@ fn a_lambda_reading_what_it_goes_through_fails_at_once() {
         );
         let started = std::time::Instant::now();
         let result = engine::evaluate(&mut values, &ast);
-        // Without `sync`, a shared value is an `Rc`, not an `Arc`.
         let _: std::rc::Rc<()> = rhai::Shared::new(());
         assert!(
             started.elapsed() < std::time::Duration::from_millis(40),
@@ -498,9 +449,6 @@ fn a_lambda_reading_what_it_goes_through_fails_at_once() {
         );
     }
 }
-
-// NFR-AUTO-002: a panic in what the server calls is an error it goes
-// on from.
 #[test]
 fn a_panic_is_contained_as_an_error() {
     let previous = std::panic::take_hook();
@@ -513,8 +461,6 @@ fn a_panic_is_contained_as_an_error() {
     );
     assert_eq!(contained(|| 2 + 2), Ok(4));
 }
-
-// FR-AUTO-002: an unknown field anywhere is not understood either.
 #[test]
 fn an_unknown_field_is_not_understood() {
     for value in [
@@ -526,9 +472,6 @@ fn an_unknown_field_is_not_understood() {
         assert!(parse(&value).is_err(), "{value}");
     }
 }
-
-// FR-AUTO-069: a schedule that is two rules, or one the server could not
-// read, is a problem of its trigger.
 #[test]
 fn a_schedule_the_server_could_not_read_is_a_problem() {
     for when in [
@@ -559,9 +502,6 @@ fn a_schedule_the_server_could_not_read_is_a_problem() {
     assert_eq!(analysis.every_minutes, None);
     assert!(listing(&weekdays).contains("// WHEN cron \"0 9 * * 1-5\" in Europe/Berlin"));
 }
-
-// FR-AUTO-007: a NUL character, which the server's store cannot hold,
-// keeps an automation from running.
 #[test]
 fn a_nul_character_is_a_problem() {
     let mut automation = mark_done();
@@ -571,9 +511,6 @@ fn a_nul_character_is_a_problem() {
     automation.conditions = vec!["status != \"a\0b\"".into()];
     assert!(analyze(&automation).is_err());
 }
-
-/// Mark a table row done when its Status cell says so: the cell and the
-/// tick are properties of the row's document, the count one of the page.
 fn row_done() -> Automation {
     automation(json!({
         "name": "Row done",
@@ -597,9 +534,6 @@ fn row_done() -> Automation {
 fn there(document: &str, property: &str) -> Location {
     Location::property(Some(document.to_owned()), property.to_owned())
 }
-
-// FR-AUTO-040, FR-AUTO-041: a value may be a property of another
-// document; it is read and written where it is.
 #[test]
 fn values_of_other_documents_are_read_and_written_where_they_are() {
     let automation = row_done();
@@ -653,7 +587,6 @@ fn values_of_other_documents_are_read_and_written_where_they_are() {
             ]
         }
     );
-    // The same property of the page itself is another value.
     let stored = BTreeMap::from([(here("Status"), json!("Done"))]);
     assert_eq!(
         run(
@@ -667,9 +600,6 @@ fn values_of_other_documents_are_read_and_written_where_they_are() {
         Outcome::Skipped { condition: 0 }
     );
 }
-
-/// A checklist entry as one variable with two fields, both properties
-/// of the entry's document, and a counter on the page.
 fn entry_done() -> Automation {
     automation(json!({
         "name": "Count ticks",
@@ -692,11 +622,6 @@ fn entry_done() -> Automation {
         ]
     }))
 }
-
-// FR-AUTO-063, FR-AUTO-248 (DR-0079): a single rule modifying and writing
-// back to a value it watches is allowed (running once per user edit under
-// FR-AUTO-013 with zero re-triggering), while cross-rule watch/write
-// overlaps inside one automation and cross-automation conflicts remain refused.
 #[test]
 fn an_automation_never_watches_what_it_writes() {
     let mut itself = mark_done();
@@ -711,12 +636,8 @@ fn an_automation_never_watches_what_it_writes() {
         handle: "task".into(),
     }];
     assert!(conflicts("a1", &entry, &[]).is_empty());
-    // Reading what it writes is no loop.
     assert!(conflicts("a1", &mark_done(), &[]).is_empty());
 }
-
-// FR-AUTO-064: no automation of a document watches what another enabled
-// one writes; the trigger or the action that would meet it is named.
 #[test]
 fn no_automation_watches_what_another_writes() {
     let others = vec![("a1".to_owned(), mark_done())];
@@ -751,8 +672,6 @@ fn no_automation_watches_what_another_writes() {
     assert_eq!(problems.len(), 1);
     assert_eq!(problems[0].part, Part::Action(0));
     assert!(problems[0].message.contains("watches"));
-
-    // Itself, a disabled one, and a disabled automation meet nothing.
     assert!(conflicts("a1", &mark_done(), &others).is_empty());
     let mut off = mark_done();
     off.enabled = false;
@@ -761,8 +680,6 @@ fn no_automation_watches_what_another_writes() {
     watcher_off.enabled = false;
     assert!(conflicts("a2", &watcher_off, &others).is_empty());
 }
-
-/// A dictionary property `Meta` with a stage and an owner's email.
 fn meta(stage: &str, email: &str) -> Value {
     json!({
         "type": "dict",
@@ -788,11 +705,6 @@ fn owner_watcher() -> Automation {
         ]
     }))
 }
-
-// FR-AUTO-076, FR-AUTO-077 (DR-0065): a value inside a dictionary is a
-// variable of its own: it fires when it changes and not when another
-// entry does, `old` reads it as it was, and a write replaces it there,
-// keeping the dictionary's other entries.
 #[test]
 fn a_value_inside_a_dictionary_is_read_watched_and_written_there() {
     let automation = owner_watcher();
@@ -805,7 +717,6 @@ fn a_value_inside_a_dictionary_is_read_watched_and_written_there() {
     assert_eq!(analysis.writes, [at(&["stage"]), here("Note")].into());
 
     let stored = BTreeMap::from([(here("Meta"), meta("beta", "b@x"))]);
-    // Only the stage changed: the owner's email is as it was.
     let stage_only = BTreeMap::from([(here("Meta"), Some(meta("alpha", "b@x")))]);
     assert_eq!(fired(&automation, &stored, &stage_only), None);
     let new_owner = BTreeMap::from([(here("Meta"), Some(meta("beta", "a@x")))]);
@@ -828,8 +739,6 @@ fn a_value_inside_a_dictionary_is_read_watched_and_written_there() {
         writes[1].value,
         Some(json!({ "type": "string", "value": "a@x → b@x" }))
     );
-
-    // A whole dictionary reads as its entries' values (FR-AUTO-078).
     let whole = automation_with_meta_whole();
     let Outcome::Ran { writes } = run(
         &whole,
@@ -845,8 +754,6 @@ fn a_value_inside_a_dictionary_is_read_watched_and_written_there() {
         writes[0].value,
         Some(json!({ "type": "string", "value": "beta b@x" }))
     );
-
-    // Through an entry that is no dictionary, the run writes nothing.
     let flat = BTreeMap::from([(
         here("Meta"),
         json!({ "type": "dict", "value": { "owner": "ann" } }),
@@ -889,16 +796,9 @@ fn automation_writing_inside_text() -> Automation {
         "then": [{ "kind": "set", "handle": "inner", "value": "1" }]
     }))
 }
-
-// FR-AUTO-079, FR-AUTO-248: a value inside a property overlaps the property
-// and whatever lies inside it, not the property's other entries. Single-rule
-// in-place updates are allowed, while another automation writing the whole
-// dictionary still conflicts with the watcher (FR-AUTO-064).
 #[test]
 fn a_value_inside_a_property_overlaps_the_property() {
-    // Watching the owner's email and writing the stage is no loop.
     assert!(conflicts("a1", &owner_watcher(), &[]).is_empty());
-    // Single-rule in-place update on the watched dictionary is allowed (FR-AUTO-248).
     let mut itself = owner_watcher();
     itself.context.insert(
         "meta".into(),
@@ -908,7 +808,6 @@ fn a_value_inside_a_property_overlaps_the_property() {
         handle: "meta".into(),
     }];
     assert!(conflicts("a1", &itself, &[]).is_empty());
-    // Another automation writing the whole dictionary meets the watcher.
     let writer = automation(json!({
         "name": "Reset",
         "context": {
@@ -921,8 +820,6 @@ fn a_value_inside_a_property_overlaps_the_property() {
     let problems = conflicts("a2", &owner_watcher(), &[("a1".to_owned(), writer)]);
     assert_eq!(problems[0].part, Part::Trigger(0));
 }
-
-/// A checklist whole: its entries' tick and label.
 fn progress_of_tasks() -> Automation {
     automation(json!({
         "name": "Progress",
@@ -945,8 +842,6 @@ fn progress_of_tasks() -> Automation {
         }]
     }))
 }
-
-/// The entries of the checklist, each a document of its own.
 fn task_members(documents: &[&str]) -> Members {
     let slot = |document: &str, property: &str, value_type: ValueType| Slot {
         name: property.to_owned(),
@@ -976,11 +871,6 @@ fn task_members(documents: &[&str]) -> Members {
             .collect(),
     )])
 }
-
-// FR-AUTO-081, FR-AUTO-082 (DR-0065): a whole checklist is a list of
-// its entries' objects, looked up when it runs; a change to a field of
-// any entry is a change to the list; the list's values are its
-// members'.
 #[test]
 fn a_whole_checklist_is_a_list_of_its_entries() {
     let automation = progress_of_tasks();
@@ -1002,7 +892,6 @@ fn a_whole_checklist_is_a_list_of_its_entries() {
         (there("e3", "done"), json!(false)),
         (there("e1", "title"), json!("Plan")),
     ]);
-    // A tick of an entry fires it; a new label does not.
     let ticked = BTreeMap::from([(there("e2", "done"), Some(json!(false)))]);
     let relabelled = BTreeMap::from([(there("e2", "title"), Some(json!("Old")))]);
     assert_eq!(
@@ -1019,7 +908,6 @@ fn a_whole_checklist_is_a_list_of_its_entries() {
         writes[0].value,
         Some(json!({ "type": "integer", "value": 66 }))
     );
-    // A list given no members is empty.
     let Outcome::Ran { writes } =
         run_with(&automation, &stored, &ticked, &Members::new(), &fired_by, 0).unwrap()
     else {
@@ -1029,7 +917,6 @@ fn a_whole_checklist_is_a_list_of_its_entries() {
         writes[0].value,
         Some(json!({ "type": "integer", "value": 0 }))
     );
-    // `old` reads each member as it was.
     let mut was = automation;
     was.then[0] = Action::Set {
         handle: "progress".into(),
@@ -1044,11 +931,6 @@ fn a_whole_checklist_is_a_list_of_its_entries() {
         Some(json!({ "type": "integer", "value": 1 }))
     );
 }
-
-// FR-AUTO-102: in a run, a sum the checker types as a duration is no
-// time over an empty checklist, so a condition comparing it and a value
-// reading its hours hold and give 0, never a failed run; over entries,
-// their durations added.
 #[test]
 fn an_empty_sum_of_durations_is_no_time_in_a_run() {
     let automation = automation(json!({
@@ -1113,9 +995,6 @@ fn an_empty_sum_of_durations_is_no_time_in_a_run() {
         Some(json!({ "type": "float", "value": 24.0 }))
     );
 }
-
-// FR-AUTO-081: members that are not the list's, too many, a schedule
-// with a list, and a write to a list or its field are refused.
 #[test]
 fn a_list_is_read_whole_and_never_written_whole() {
     let automation = progress_of_tasks();
@@ -1166,11 +1045,6 @@ fn a_list_is_read_whole_and_never_written_whole() {
         );
     }
 }
-
-// FR-AUTO-074: a native list function charges the list it goes
-// through by its length, a stored list longer than the engine's own cap
-// too, so nested list work, and a lambda over budget inside sort_by,
-// sum, or percentile, stops with too many operations, soon.
 #[test]
 fn native_list_work_is_charged_by_the_lists_length() {
     let list = |count: i64| {
@@ -1210,10 +1084,8 @@ fn native_list_work_is_charged_by_the_lists_length() {
         "a.map(|x| b.unique().count())",
         "a.map(|x| b.reverse().count())",
         "a.map(|x| b.skip(999).count())",
-        // 5,000 items charged as 5,000, 25 times over.
         "a.take(25).map(|x| big.take(1).count())",
         "a.take(25).map(|x| big.max())",
-        // FR-AUTO-139–FR-AUTO-141: each copies or reads every item.
         "a.map(|x| b.take(999).append(x).count())",
         "a.map(|x| b.take(500).append_all(b.take(499)).count())",
         "a.map(|x| b.map(|y| \"\").join(\"\").len())",
@@ -1224,19 +1096,14 @@ fn native_list_work_is_charged_by_the_lists_length() {
             "{expression}: {failed}"
         );
     }
-    // Within the limit, the same work runs.
     assert_eq!(
         evaluate("a.take(10).map(|x| big.take(1).count()).count()"),
         Ok(json!(10))
     );
     assert_eq!(evaluate("big.max()"), Ok(json!(4_999)));
-    // A list longer than the engine's cap is charged when sorted, and
-    // what sorting gives is past the cap (DR-0065): an error, at once.
     let failed = evaluate("big.sort().count()").unwrap_err();
     assert!(failed.contains("Size of array"), "{failed}");
     assert_eq!(evaluate("b.sort().first()"), Ok(json!(0)));
-    // FR-AUTO-139, FR-AUTO-140: appending to a list at the cap, or to
-    // a stored list past it, fails with the engine's size error.
     for expression in [
         "b.append(1)",
         "big.append(1)",
@@ -1247,8 +1114,6 @@ fn native_list_work_is_charged_by_the_lists_length() {
         assert!(failed.contains("Size of array"), "{expression}: {failed}");
     }
     assert_eq!(evaluate("b.take(999).append(7).last()"), Ok(json!(7)));
-    // FR-AUTO-144: four items over 1,000 calls, charged their lookups,
-    // stay within the limit, and soon.
     let started = std::time::Instant::now();
     assert_eq!(
         evaluate("a.map(|x| [].append(x, x, x, x).count()).sum()"),
@@ -1256,10 +1121,6 @@ fn native_list_work_is_charged_by_the_lists_length() {
     );
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
 }
-
-// DR-0065, NFR-AUTO-002: one run's expressions share a budget, so a
-// For each over many items cannot take long whatever its writes do;
-// an over-budget run writes nothing.
 #[test]
 fn a_run_takes_at_most_its_budget_of_operations() {
     let mut automation = close_open_tasks();
@@ -1311,8 +1172,6 @@ fn a_run_takes_at_most_its_budget_of_operations() {
         "{failed}"
     );
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
-    // One expression stops at its own limit, its lambdas' operations
-    // counted: 400 × 400 calls.
     let mut nested = automation.clone();
     nested.conditions = vec!["tags.all(|x| log.all(|y| y != x))".into()];
     let stored = {
@@ -1339,7 +1198,6 @@ fn a_run_takes_at_most_its_budget_of_operations() {
             .contains("the expression takes too many operations"),
         "{failed}"
     );
-    // A few items run within it.
     assert!(matches!(
         run_with(
             &automation,
@@ -1352,9 +1210,6 @@ fn a_run_takes_at_most_its_budget_of_operations() {
         Ok(Outcome::Ran { .. })
     ));
 }
-
-// FR-AUTO-064, FR-AUTO-083: a For each writing what another watches is
-// named by the write, in each item.
 #[test]
 fn a_for_each_writing_what_another_watches_is_named_by_its_write() {
     let problems = conflicts(
@@ -1368,9 +1223,6 @@ fn a_for_each_writing_what_another_watches_is_named_by_its_write() {
         "writes 'task.checked' in each item, which “Progress” watches: one automation would run another"
     );
 }
-
-// FR-AUTO-079: a list overlaps each of its entries, whichever documents
-// they are: watching the list and another writing an entry meet.
 #[test]
 fn a_list_overlaps_each_of_its_entries() {
     let mut entry_writer = entry_done();
@@ -1390,8 +1242,6 @@ fn a_list_overlaps_each_of_its_entries() {
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert_eq!(problems[0].part, Part::Trigger(0));
 }
-
-/// Ticks every open entry when Reset turns on, and logs each label.
 fn close_open_tasks() -> Automation {
     let mut automation = progress_of_tasks();
     automation.name = "Close open tasks".into();
@@ -1425,10 +1275,6 @@ fn close_open_tasks() -> Automation {
     ];
     automation
 }
-
-// FR-AUTO-083 (DR-0065): For each writes in each item its list keeps,
-// in order, its values reading the item; the writes build on each other
-// and land in each item's own document.
 #[test]
 fn for_each_writes_in_each_item_it_keeps() {
     let automation = close_open_tasks();
@@ -1497,7 +1343,6 @@ fn for_each_writes_in_each_item_it_keeps() {
             ),
         ]
     );
-    // Nothing kept, nothing written.
     let all_done = task_members(&["e1"]);
     let Outcome::Ran { writes } = run_with(
         &automation,
@@ -1512,10 +1357,6 @@ fn for_each_writes_in_each_item_it_keeps() {
     };
     assert!(writes.is_empty());
 }
-
-// FR-AUTO-083: what a For each goes through, calls its item, and
-// writes is checked when it is saved; watching what it writes is a
-// loop (FR-AUTO-063).
 #[test]
 fn a_for_each_goes_through_a_list_and_writes_its_items() {
     let with = |change: &dyn Fn(&mut Value)| {
@@ -1538,7 +1379,6 @@ fn a_for_each_goes_through_a_list_and_writes_its_items() {
             .unwrap()
             .contains("no list")
     );
-    // The method form only, as the editor reads it.
     assert!(
         with(&|each| each["list"] = json!("filter(tasks, |t| !t.checked)"))
             .unwrap()
@@ -1572,17 +1412,12 @@ fn a_for_each_goes_through_a_list_and_writes_its_items() {
         with(&|each| each["then"] = json!([])).unwrap(),
         "writes nothing in each item"
     );
-
-    // Single-rule in-place checklist update watching `tasks.checked` is allowed (FR-AUTO-248).
     let mut itself = close_open_tasks();
     itself.when = vec![Trigger::Changed {
         handle: "tasks.checked".into(),
     }];
     assert!(conflicts("a1", &itself, &[]).is_empty());
 }
-
-// FR-AUTO-045: a variable may be an object; expressions navigate its
-// fields, and triggers and actions name a field by its path.
 #[test]
 fn an_object_variable_is_read_by_field_and_written_by_path() {
     let automation = entry_done();
@@ -1648,14 +1483,10 @@ fn an_object_variable_is_read_by_field_and_written_by_path() {
             ]
         }
     );
-
-    // Naming the object whole watches every field of it; an action
-    // needs one value.
     let mut whole = automation;
     whole.when = vec![Trigger::Changed {
         handle: "task".into(),
     }];
-    // Watching the whole entry and updating its label in the same rule is allowed (FR-AUTO-248).
     assert!(conflicts("a1", &whole, &[]).is_empty());
     whole.then.truncate(1);
     assert!(conflicts("a1", &whole, &[]).is_empty());
@@ -1674,9 +1505,6 @@ fn an_object_variable_is_read_by_field_and_written_by_path() {
     }];
     assert_eq!(analyze(&whole).unwrap_err()[0].part, Part::Action(0));
 }
-
-// FR-AUTO-053: `old.<name>` is the value before the change that runs
-// the automation; for a value the change left alone, the value itself.
 #[test]
 fn expressions_read_the_value_before_the_change() {
     let automation = automation(json!({
@@ -1714,8 +1542,6 @@ fn expressions_read_the_value_before_the_change() {
             }]
         }
     );
-    // A value that was not there before is nothing; with no change
-    // known, old is the value itself.
     let created = BTreeMap::from([(here("Status"), None)]);
     assert_eq!(
         run(&automation, &stored, &created, &fired, NOON_2026_12_03).unwrap(),
@@ -1732,16 +1558,12 @@ fn expressions_read_the_value_before_the_change() {
         .unwrap(),
         Outcome::Skipped { condition: 0 }
     );
-    // `old` is the language's word, and its fields are typed.
     let mut wrong = automation;
     wrong.conditions = vec!["old.status > 3".into()];
     assert_eq!(analyze(&wrong).unwrap_err()[0].part, Part::Condition(0));
     wrong.conditions = vec!["old.missing == 1".into()];
     assert!(analyze(&wrong).is_err());
 }
-
-// FR-AUTO-046: a boolean that is not there is false, so and, or,
-// and not never fail on it.
 #[test]
 fn a_missing_yes_or_no_is_no() {
     let mut automation = entry_done();
@@ -1758,9 +1580,6 @@ fn a_missing_yes_or_no_is_no() {
     .unwrap();
     assert!(matches!(outcome, Outcome::Ran { .. }));
 }
-
-// FR-AUTO-056: a list that gets or loses an item, and a dictionary a
-// key, fire their own triggers, which say what was added and removed.
 #[test]
 fn a_list_and_a_dictionary_fire_on_what_they_get_and_lose() {
     let automation = automation(json!({
@@ -1785,7 +1604,6 @@ fn a_list_and_a_dictionary_fire_on_what_they_get_and_lose() {
             json!({ "type": "dict", "value": { "stage": "beta" } }),
         ),
     ]);
-    // Bob was there once: one more bob, and ann, were added.
     let people = BTreeMap::from([(here("People"), Some(list(json!(["bob"]))))]);
     assert_eq!(
         fired(&automation, &stored, &people),
@@ -1794,7 +1612,6 @@ fn a_list_and_a_dictionary_fire_on_what_they_get_and_lose() {
             items: vec![json!("ann"), json!("bob")],
         })
     );
-    // Reordered, or only shortened: nothing was added.
     for before in [
         json!(["bob", "ann", "bob"]),
         json!(["ann", "bob", "bob", "cid"]),
@@ -1802,13 +1619,11 @@ fn a_list_and_a_dictionary_fire_on_what_they_get_and_lose() {
         let previous = BTreeMap::from([(here("People"), Some(list(before)))]);
         assert_eq!(fired(&automation, &stored, &previous), None);
     }
-    // A list that was not there got all its items.
     let created = BTreeMap::from([(here("People"), None)]);
     assert!(matches!(
         fired(&automation, &stored, &created),
         Some(Fired::Added { items, .. }) if items.len() == 3
     ));
-    // A key that is gone; a changed value under a kept key is neither.
     let meta = |value: Value| {
         BTreeMap::from([(
             here("Meta"),
@@ -1831,7 +1646,6 @@ fn a_list_and_a_dictionary_fire_on_what_they_get_and_lose() {
         fired(&automation, &stored, &meta(json!({ "stage": "alpha" }))),
         None
     );
-    // A change to another value fires none of them.
     let other = BTreeMap::from([(here("Note"), None)]);
     assert_eq!(fired(&automation, &stored, &other), None);
 
@@ -1845,18 +1659,12 @@ fn a_list_and_a_dictionary_fire_on_what_they_get_and_lose() {
     .unwrap();
     assert!(matches!(ran, Outcome::Ran { writes } if writes[0].value
         == Some(json!({ "type": "string", "value": "removed: 0/1" }))));
-
-    // Only a list or a dictionary gets and loses items.
     let mut wrong = automation;
     wrong.when = vec![Trigger::Added {
         handle: "note".into(),
     }];
     assert_eq!(analyze(&wrong).unwrap_err()[0].part, Part::Trigger(0));
 }
-
-// FR-AUTO-058: a date is a time, with Go's methods; a duration comes
-// from `time`; a time written to a date keeps its day, and a duration
-// is not stored. `now`, `today`, and `time.now()` are the one moment.
 #[test]
 fn dates_are_times_with_durations_between_them() {
     let automation = automation(json!({
@@ -1914,23 +1722,18 @@ fn dates_are_times_with_durations_between_them() {
             Some(json!({ "type": "float", "value": 60.0 })),
         ]
     );
-    // A duration is not stored, and is refused when written.
     let mut wrong = automation;
     wrong.then = vec![Action::Set {
         handle: "late".into(),
         value: "now.sub(due)".into(),
     }];
     assert_eq!(analyze(&wrong).unwrap_err()[0].part, Part::Action(0));
-    // A time is no number.
     wrong.then = vec![Action::Set {
         handle: "late".into(),
         value: "today + 3".into(),
     }];
     assert!(analyze(&wrong).is_err());
 }
-
-// FR-AUTO-042: the server runs schedules on the automation's own
-// document only.
 #[test]
 fn a_schedule_uses_only_its_own_documents_values() {
     let mut automation = row_done();
@@ -1944,9 +1747,6 @@ fn a_schedule_uses_only_its_own_documents_values() {
         [Part::Trigger(1)]
     );
 }
-
-// FR-AUTO-043: what the editor picked a value as is kept with the
-// automation and changes nothing of what it does.
 #[test]
 fn the_editors_source_is_kept_and_read_by_nothing_else() {
     let automation = row_done();
@@ -1959,8 +1759,6 @@ fn the_editors_source_is_kept_and_read_by_nothing_else() {
     }
     assert_eq!(analyze(&without).unwrap(), analyze(&automation).unwrap());
 }
-
-// FR-AUTO-007: a word Rhai keeps for itself is no name for a value.
 #[test]
 fn a_reserved_word_is_no_name() {
     for name in ["default", "match", "null", "is", "new", "module", "now"] {
@@ -1974,8 +1772,6 @@ fn a_reserved_word_is_no_name() {
         assert_eq!(problems[0].part, Part::Context(0), "{name}");
     }
 }
-
-// FR-AUTO-002: an automation this version does not understand is not run.
 #[test]
 fn an_unknown_trigger_or_action_is_not_understood() {
     assert!(
@@ -1987,8 +1783,6 @@ fn an_unknown_trigger_or_action_is_not_understood() {
         .is_err()
     );
 }
-
-/// `automation` run on a schedule with Progress at `progress`.
 fn ran(automation: &Automation, progress: i64) -> Result<Outcome, Failure> {
     run(
         automation,
@@ -1998,11 +1792,6 @@ fn ran(automation: &Automation, progress: i64) -> Result<Outcome, Failure> {
         NOON_2026_12_03,
     )
 }
-
-// FR-AUTO-011, FR-AUTO-047, FR-AUTO-189 (DR-0071): a condition is any
-// value, read as true unless it is its zero value, and saved without a
-// problem; one that fails, or gives a number that is not finite, fails
-// the run, its error placed on the condition as written.
 #[test]
 fn a_condition_is_any_value_and_one_that_fails_fails_the_run() {
     let mut automation = mark_done();
@@ -2010,8 +1799,6 @@ fn a_condition_is_any_value_and_one_that_fails_fails_the_run() {
     assert!(analyze(&automation).is_ok());
     assert!(matches!(ran(&automation, 100), Ok(Outcome::Ran { .. })));
     assert_eq!(ran(&automation, 0), Ok(Outcome::Skipped { condition: 0 }));
-    // At the root, values no write could store: a duration, true unless
-    // it is no time, and the `time` package, true.
     for (condition, holds) in [
         ("time.hour", true),
         ("time.duration(\"0s\")", false),
@@ -2031,7 +1818,6 @@ fn a_condition_is_any_value_and_one_that_fails_fails_the_run() {
         let failure = ran(&automation, 100).unwrap_err();
         assert_eq!(failure.problems[0].part, Part::Condition(0), "{failing}");
     }
-    // `!truthy(status)` runs; the error is where `/` is as written.
     automation.conditions = vec!["!status || progress / 0 > 1".to_owned()];
     let failure = ran(&automation, 100).unwrap_err();
     assert!(
@@ -2041,10 +1827,6 @@ fn a_condition_is_any_value_and_one_that_fails_fails_the_run() {
         "{failure:?}"
     );
 }
-
-// FR-AUTO-047, DR-0071 decision 11: what Rhai refuses on saving is
-// placed on the condition as written, not on what runs (`nope` runs as
-// `truthy(nope)`, 15 characters further on).
 #[test]
 fn a_refusal_on_saving_names_its_place_as_written() {
     let mut automation = mark_done();
@@ -2056,10 +1838,6 @@ fn a_refusal_on_saving_names_its_place_as_written() {
         "{problems:?}"
     );
 }
-
-// FR-AUTO-191 (DR-0071): a condition in Rhai the checker does not read
-// runs unchecked, and the run reads the value it gives as true or false
-// rather than fail when it is no boolean.
 #[test]
 fn a_condition_the_checker_cannot_read_is_read_by_its_value() {
     let mut automation = mark_done();
@@ -2067,12 +1845,9 @@ fn a_condition_the_checker_cannot_read_is_read_by_its_value() {
     assert!(analyze(&automation).is_ok());
     assert!(matches!(ran(&automation, 101), Ok(Outcome::Ran { .. })));
     assert_eq!(ran(&automation, 100), Ok(Outcome::Skipped { condition: 0 }));
-    // Text that is not empty is true, "0" too.
     automation.conditions = vec!["`${progress % 2}`".to_owned()];
     assert!(matches!(ran(&automation, 100), Ok(Outcome::Ran { .. })));
 }
-
-// FR-AUTO-008
 #[test]
 fn the_listing_reads_as_one_script() {
     assert_eq!(
@@ -2090,19 +1865,9 @@ fn the_listing_reads_as_one_script() {
          }\n"
     );
 }
-
-// -----------------------------------------------------------------------
-// The page's own blocks (DR-0066): an entry of the page is a field of a
-// block of the page, a checklist of the page a list of its blocks.
-// -----------------------------------------------------------------------
-
-/// A field of a block of the page.
 fn field(block: &str, name: &str) -> Location {
     Location::field(block.to_owned(), name.to_owned())
 }
-
-/// An entry of the page as one variable: its tick and label, fields of
-/// the entry's block, and a counter on the page.
 fn page_entry_done() -> Automation {
     automation(json!({
         "name": "Count ticks",
@@ -2124,8 +1889,6 @@ fn page_entry_done() -> Automation {
         ]
     }))
 }
-
-/// A checklist of the page whole: its entries are blocks inside `c1`.
 fn page_tasks() -> Automation {
     automation(json!({
         "name": "Progress",
@@ -2149,9 +1912,6 @@ fn page_tasks() -> Automation {
         }]
     }))
 }
-
-/// The entries of a checklist of the page, as members of `list`: each
-/// one's tick and label, fields of its block.
 fn entries(list: &str, ids: &[&str]) -> Members {
     let slot = |block: &str, name: &str, value_type: ValueType| Slot {
         name: name.to_owned(),
@@ -2177,9 +1937,6 @@ fn entries(list: &str, ids: &[&str]) -> Members {
             .collect(),
     )])
 }
-
-/// The fields of three entries as stored: Plan ticked, Build ticked,
-/// Ship not.
 fn entry_fields() -> BTreeMap<Location, Value> {
     BTreeMap::from([
         (field("e1", "checked"), json!(true)),
@@ -2191,10 +1948,6 @@ fn entry_fields() -> BTreeMap<Location, Value> {
         (field("e3", "label"), json!("Ship")),
     ])
 }
-
-// FR-AUTO-040, FR-AUTO-041 (DR-0066): an entry of the page is read and
-// written as fields of its block, in the page; a write names the block,
-// and stores the field's bare value.
 #[test]
 fn an_entry_of_the_page_is_read_and_written_as_fields_of_its_block() {
     let automation = page_entry_done();
@@ -2212,8 +1965,6 @@ fn an_entry_of_the_page_is_read_and_written_as_fields_of_its_block() {
     let stored = entry_fields();
     let previous = BTreeMap::from([(field("e1", "checked"), Some(json!(false)))]);
     let fired_by = fired(&automation, &stored, &previous).unwrap();
-    // The same field of another block, or a property of that name, is
-    // another value.
     for other in [field("e2", "checked"), here("checked")] {
         let previous = BTreeMap::from([(other, Some(json!(false)))]);
         assert_eq!(fired(&automation, &stored, &previous), None);
@@ -2247,16 +1998,11 @@ fn an_entry_of_the_page_is_read_and_written_as_fields_of_its_block() {
             ]
         }
     );
-    // A write's block reads back as stored.
     let write: Write =
         serde_json::from_value(json!({ "block": "e1", "property": "checked", "value": true }))
             .unwrap();
     assert_eq!(write.block.as_deref(), Some("e1"));
 }
-
-// FR-AUTO-084 (DR-0066): a write to a block's field keeps the field's
-// kind: `()`, another kind, and an addition fail the run, which writes
-// nothing; a value of its kind is stored bare.
 #[test]
 fn a_write_to_a_blocks_field_keeps_its_kind() {
     let with = |value: &str, slot: Value| {
@@ -2284,12 +2030,9 @@ fn a_write_to_a_blocks_field_keeps_its_kind() {
             .to_string()
     };
     let stored = entry_fields();
-    // `()` removes no field, and text is no tick: nothing is written,
-    // the note before it neither.
     assert!(fails(&with("()", untyped.clone()), &stored).contains("() cannot remove"));
     let wrong = fails(&with("\"yes\"", untyped.clone()), &stored);
     assert!(wrong.contains("holds a boolean"), "{wrong}");
-    // The kind the editor saw counts before what is stored.
     let typed = json!({ "kind": "property", "name": "indent", "block": "e1", "type": "integer" });
     let text = BTreeMap::from([(here("Flag"), json!("x"))]);
     let wrong = fails(&with("flag", typed.clone()), &text);
@@ -2313,8 +2056,6 @@ fn a_write_to_a_blocks_field_keeps_its_kind() {
             set_poll_closed: false,
         }
     );
-    // An addition is refused when saved, also in each item of a list
-    // of the page.
     let mut adds = with("true", untyped);
     adds.then[1] = Action::Append {
         handle: "target".into(),
@@ -2340,10 +2081,6 @@ fn a_write_to_a_blocks_field_keeps_its_kind() {
             .contains("a field of a block")
     );
 }
-
-// FR-AUTO-089 (DR-0066): a block's field is named by its block alone:
-// no document beside it, an id, no path inside it, and none of what a
-// block holds besides its fields.
 #[test]
 fn a_blocks_field_is_named_by_its_block_alone() {
     let refused = |handle: Value| {
@@ -2399,13 +2136,6 @@ fn a_blocks_field_is_named_by_its_block_alone() {
         assert!(message.contains("no field of a block"), "{message}");
     }
 }
-
-// FR-AUTO-081, FR-AUTO-085 (DR-0066): a checklist of the page whole
-// fires when it reads otherwise: a field of an entry, an entry added
-// or removed, or their order; `tasks.checked` when an entry's tick does,
-// an entry added or removed counting; an entry when any of its fields
-// does, or it is removed. What the list does not hold (an entry's
-// indent) fires nothing.
 #[test]
 fn a_checklist_of_the_page_fires_on_what_it_reads() {
     let whole = page_tasks();
@@ -2436,28 +2166,22 @@ fn a_checklist_of_the_page_fires_on_what_it_reads() {
         .is_some()
     };
     let all = ["e1", "e2", "e3"];
-    // Nothing changed: nothing fires.
     assert!(!fires(&whole, &[], &all, &all, &stored));
-    // A tick: the list, its ticks, and the entry.
     let ticked = [(field("e1", "checked"), Some(json!(false)))];
     assert!(fires(&whole, &ticked, &all, &all, &stored));
     assert!(fires(&ticks, &ticked, &all, &all, &stored));
     assert!(fires(&entry, &ticked, &all, &all, &stored));
-    // A label: the list and the entry, not its ticks.
     let relabelled = [(field("e1", "label"), Some(json!("Draft")))];
     assert!(fires(&whole, &relabelled, &all, &all, &stored));
     assert!(!fires(&ticks, &relabelled, &all, &all, &stored));
     assert!(fires(&entry, &relabelled, &all, &all, &stored));
-    // The indent is none of their values.
     let indented = [(field("e1", "indent"), Some(json!(1)))];
     for automation in [&whole, &ticks, &entry] {
         assert!(!fires(automation, &indented, &all, &all, &stored));
     }
-    // An entry added: the list and its ticks, its first tick counting.
     let added = [(field("e3", "checked"), None), (field("e3", "label"), None)];
     assert!(fires(&whole, &added, &all, &["e1", "e2"], &stored));
     assert!(fires(&ticks, &added, &all, &["e1", "e2"], &stored));
-    // An entry removed: its fields are gone with it, and were there.
     let mut without_e1 = stored.clone();
     without_e1.retain(|location, _| location.block.as_deref() != Some("e1"));
     let removed = [
@@ -2469,16 +2193,12 @@ fn a_checklist_of_the_page_fires_on_what_it_reads() {
     assert!(fires(&whole, &removed, &rest, &all, &without_e1));
     assert!(fires(&ticks, &removed, &rest, &all, &without_e1));
     assert!(fires(&entry, &removed, &rest, &all, &without_e1));
-    // Reordered: the list whole only.
     let reordered = ["e2", "e1", "e3"];
     assert!(fires(&whole, &[], &reordered, &all, &stored));
     assert!(!fires(&ticks, &[], &reordered, &all, &stored));
-    // An entry whose tick was not there when it was added reads none
-    // before or after: its ticks are as they were.
     let mut unticked = stored.clone();
     unticked.remove(&field("e3", "checked"));
     assert!(!fires(&ticks, &added[1..], &all, &["e1", "e2"], &unticked));
-    // A list run reads its members as they are.
     let fired_by = fired_in(
         &whole,
         &stored,
@@ -2504,10 +2224,6 @@ fn a_checklist_of_the_page_fires_on_what_it_reads() {
         Some(json!({ "type": "integer", "value": 66 }))
     );
 }
-
-/// A checklist of the page `c1` with ticks and labels, the entry `e1`'s
-/// tick, and properties an action sets `handle` to `value` of, run when
-/// `when` fires.
 fn checklist_note(when: &Value, handle: &str, value: &str) -> Automation {
     automation(json!({
         "name": "Note",
@@ -2529,12 +2245,6 @@ fn checklist_note(when: &Value, handle: &str, value: &str) -> Automation {
         "then": [{ "kind": "set", "handle": handle, "value": value }]
     }))
 }
-
-// FR-AUTO-091, FR-AUTO-046 (DR-0067): a field of a block, and a list's
-// member's value, holding another type than the automation gives it
-// reads as not there: false for a tick, nothing otherwise. A block's
-// field is read bare: one holding `{ type, value }` is no tick. One
-// malformed member does not fail the run over its list.
 #[test]
 fn a_field_of_another_kind_reads_as_not_there() {
     let changed = json!({ "kind": "changed", "handle": "tasks" });
@@ -2574,8 +2284,6 @@ fn a_field_of_another_kind_reads_as_not_there() {
         written("labels", "tasks.map(|t| t.label)"),
         json!(["Plan", null, null])
     );
-    // A tick changing from one malformed value to another reads as no
-    // change of the ticks.
     let ticks = checklist_note(
         &json!({ "kind": "changed", "handle": "tasks.checked" }),
         "note",
@@ -2586,11 +2294,6 @@ fn a_field_of_another_kind_reads_as_not_there() {
     let previous = BTreeMap::from([(field("e2", "checked"), Some(json!("no")))]);
     assert!(fired_in(&ticks, &stored, &previous, &members, &members).is_some());
 }
-
-// FR-AUTO-092 (DR-0067): the members a list gained and lost are found
-// by a set; above the cap a trigger on the list fires without comparing
-// its members, and the run fails with why. The same members now and
-// before fire neither added nor removed.
 #[test]
 fn a_list_above_the_cap_fails_without_comparing_members() {
     let ids: Vec<String> = (0..=MAX_MEMBERS).map(|n| format!("e{n}")).collect();
@@ -2622,7 +2325,6 @@ fn a_list_above_the_cap_fails_without_comparing_members() {
         assert!(failure.to_string().contains("more than 1000"), "{failure}");
         assert!(fired_in(&automation, &stored, &none, &now, &now).is_none());
     }
-    // Below the cap the entry added is told, the others found by a set.
     let below = &ids[..MAX_MEMBERS];
     let automation = checklist_note(
         &json!({ "kind": "added", "handle": "tasks" }),
@@ -2639,12 +2341,6 @@ fn a_list_above_the_cap_fails_without_comparing_members() {
     .unwrap();
     assert!(matches!(&fired, Fired::Added { items, .. } if items.len() == 1));
 }
-
-// FR-AUTO-086 (DR-0066): a checklist of the page gets and loses
-// entries: `trigger.added` and `trigger.removed` hold each as an object
-// of the list's fields, a removed one as it was; an entry moved within
-// it is neither, and one moved to another checklist is removed from one
-// and added to the other.
 #[test]
 fn a_checklist_of_the_page_gets_and_loses_entries() {
     let automation = automation(json!({
@@ -2692,7 +2388,6 @@ fn a_checklist_of_the_page_gets_and_loses_entries() {
          stored: &BTreeMap<Location, Value>,
          now: Members,
          was: Members| { fired_in(&automation, stored, &previous, &now, &was) };
-    // Added: the new entry, as it is.
     let added = fired_by(
         BTreeMap::from([(field("e3", "checked"), None), (field("e3", "label"), None)]),
         &stored,
@@ -2707,7 +2402,6 @@ fn a_checklist_of_the_page_gets_and_loses_entries() {
             items: vec![json!({ "checked": false, "label": "Ship" })],
         }
     );
-    // Removed: the entry as it was, its fields gone with it.
     let mut without_e2 = stored.clone();
     without_e2.retain(|location, _| location.block.as_deref() != Some("e2"));
     let previous = BTreeMap::from([
@@ -2744,7 +2438,6 @@ fn a_checklist_of_the_page_gets_and_loses_entries() {
         writes[0].value,
         Some(json!({ "type": "string", "value": "removed tasks 0/1 Build" }))
     );
-    // Reordered: neither.
     assert_eq!(
         fired_by(
             BTreeMap::new(),
@@ -2754,8 +2447,6 @@ fn a_checklist_of_the_page_gets_and_loses_entries() {
         ),
         None
     );
-    // Moved to the other checklist: removed from one, added to the
-    // other, each trigger by itself.
     let (now, was) = (
         lists(&["e1", "e3"], &["e2"]),
         lists(&["e1", "e2", "e3"], &[]),
@@ -2773,16 +2464,12 @@ fn a_checklist_of_the_page_gets_and_loses_entries() {
             items: vec![json!({ "checked": true, "label": "Build" })],
         })
     );
-    // A list of other pages gets and loses nothing here.
     let mut other_pages = automation.clone();
     if let Some(Handle::List { in_page, .. }) = other_pages.context.get_mut("tasks") {
         *in_page = false;
     }
     assert_eq!(analyze(&other_pages).unwrap_err()[0].part, Part::Trigger(0));
 }
-
-// FR-AUTO-053, FR-AUTO-085 (DR-0066): `old` reads a list's members as
-// the list held them before the change, each as it was.
 #[test]
 fn old_reads_the_members_a_list_held_before() {
     let mut automation = page_tasks();
@@ -2807,17 +2494,11 @@ fn old_reads_the_members_a_list_held_before() {
     else {
         panic!("did not run");
     };
-    // Three before, all ticked (e3 then); two now.
     assert_eq!(
         writes[0].value,
         Some(json!({ "type": "integer", "value": 332 }))
     );
 }
-
-// FR-AUTO-079 (DR-0066): a block's field overlaps itself, and the same
-// field of any list (whose members are not known before it runs);
-// another block's, another field, a property, and a list's members
-// overlap it not.
 #[test]
 fn a_blocks_field_overlaps_itself_and_its_lists() {
     let in_list = |list: &str, property: &str| Location {
@@ -2842,8 +2523,6 @@ fn a_blocks_field_overlaps_itself_and_its_lists() {
     let members = page_tasks().context["tasks"].members_location().unwrap();
     assert!(!members.overlaps(&in_list("c1", "checked")));
     assert!(!members.overlaps(&checked));
-
-    // Watching the list and another writing an entry of the page meet.
     let mut writer = page_entry_done();
     writer.when = vec![Trigger::Changed {
         handle: "count".into(),
@@ -2856,7 +2535,6 @@ fn a_blocks_field_overlaps_itself_and_its_lists() {
     let problems = conflicts("a2", &page_tasks(), &[("a1".to_owned(), writer)]);
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert_eq!(problems[0].part, Part::Trigger(0));
-    // Watching for entries added, and writing their ticks, is no loop.
     let mut ticks_new = page_tasks();
     ticks_new.context.insert(
         "reset".into(),
@@ -2875,9 +2553,6 @@ fn a_blocks_field_overlaps_itself_and_its_lists() {
     assert!(analyze(&ticks_new).is_ok());
     assert!(conflicts("a1", &ticks_new, &[]).is_empty());
 }
-
-// FR-AUTO-042 (DR-0066): a schedule may use the page's own entries and
-// checklists, which the server reads in the page; not another page's.
 #[test]
 fn a_schedule_uses_the_pages_own_entries() {
     for mut automation in [page_tasks(), page_entry_done()] {
@@ -2902,8 +2577,6 @@ fn a_schedule_uses_the_pages_own_entries() {
         writes[0].value,
         Some(json!({ "type": "integer", "value": 66 }))
     );
-    // A list of other pages, or a value of another page, needs the
-    // device.
     let mut other_pages = scheduled;
     if let Some(Handle::List { in_page, .. }) = other_pages.context.get_mut("tasks") {
         *in_page = false;

@@ -1,6 +1,3 @@
-# A top-level parent path next to an intersection group. The list functions
-# lost one or the other (ListUsers the group, ListObjects the parent path).
-# Found by TestOpenFGA_GeneratedNested.
 tests:
   - name: ttu_union_intersection_list
     stages:

@@ -1,9 +1,3 @@
-/**
- * DAG-native yellow-line traversal and shared-branch helper-function compiler
- * (`DR-0078`, `DR-0077`, `FR-AUTO-231`, `FR-AUTO-232`, `FR-AUTO-236`,
- * `FR-AUTO-237`): compiles `FlowGraph` into shape-2 `RulesDraft` + node map.
- */
-
 import type { ExpressionValues } from './expressionValues'
 import {
   type ConditionExpr,
@@ -92,14 +86,21 @@ function compileActionNode(
   switch (node.kind) {
     case 'value_source': {
       if (!isReferenceWriteGate(graph, node, values)) return null
-      const kind = referenceWriteActionKind(graph, node) ?? node.writeOp ?? 'set'
+      const kind =
+        referenceWriteActionKind(graph, node) ?? node.writeOp ?? 'set'
       if (graph.mode === 'formula' && kind === 'append') return null
       const target = valueRefToRuleTarget(node.ref, kind, values)
       const valueSlot = effectiveReferenceWriteSlot(graph, node)
       return {
         kind,
         target,
-        value: compileSlotToXml(valueSlot, graph, catalog, values, boundNodeIds),
+        value: compileSlotToXml(
+          valueSlot,
+          graph,
+          catalog,
+          values,
+          boundNodeIds,
+        ),
         trace,
       }
     }
@@ -110,7 +111,13 @@ function compileActionNode(
       return {
         kind: node.kind,
         target,
-        value: compileSlotToXml(valueSlot, graph, catalog, values, boundNodeIds),
+        value: compileSlotToXml(
+          valueSlot,
+          graph,
+          catalog,
+          values,
+          boundNodeIds,
+        ),
         trace,
       }
     }
@@ -159,10 +166,6 @@ function compileActionNode(
       return null
   }
 }
-
-// ---------------------------------------------------------------------------
-// DAG-native yellow-line traversal & shared-branch function compiler (DR-0078)
-// ---------------------------------------------------------------------------
 
 function isTopLevelAction(
   graph: FlowGraph,
@@ -300,11 +303,6 @@ function collectInlineTransformIdsOfNode(node: FlowNode): string[] {
   return [...out]
 }
 
-/**
- * Collects all boolean guard entries wired into a `plugin_query` node's `When`
- * (`gate`) port (including upstream conditions along a trigger-bearing chain)
- * in upstream-first execution order (`FR-AUTO-257`).
- */
 function collectPluginQueryGateGuards(
   graph: FlowGraph,
   pqId: string,
@@ -390,11 +388,6 @@ function collectPluginQueryGateGuards(
   return out
 }
 
-/**
- * Collects all `When` (`gate`) guards from any top-level `plugin_query` nodes
- * transitively consumed by `nodeId` so guarded plugin queries never execute
- * when their `When` condition is false (`FR-AUTO-257`).
- */
 function collectConsumedPluginQueryGuards(
   graph: FlowGraph,
   nodeId: string,
@@ -448,10 +441,6 @@ function collectConsumedPluginQueryGuards(
   return { guards, pqIds }
 }
 
-/**
- * Expands top-level guard roots into ordered shape-2 `rule.if` entries by
- * flattening positive top-level `AND` gates that have >= 1 wired input.
- */
 function expandGuardRootsToEntries(
   graph: FlowGraph,
   roots: readonly GuardInputRef[],
@@ -498,9 +487,6 @@ function topoSortNodeIds(
     inDeg.set(id, 0)
     nextOf.set(id, [])
   }
-
-  // Record ordering constraint `a -> b` when node `a` reaches node `b` along `bool`
-  // or `data` edges (e.g. `A1.then -> A2.gate` or `Call.result -> Set.value`).
   for (const fromId of nodeIds) {
     const visited = new Set<string>([fromId])
     const queue = [fromId]
@@ -608,10 +594,7 @@ function collectActionWriteAndCallIds(
   return { writeNodeIds, callNodeIds }
 }
 
-function conditionExprMentionsIdent(
-  expr: ConditionExpr,
-  re: RegExp,
-): boolean {
+function conditionExprMentionsIdent(expr: ConditionExpr, re: RegExp): boolean {
   if (typeof expr === 'string') return re.test(expr)
   if (expr.op === 'leaf') return re.test(expr.expr)
   if (expr.op === 'not') return conditionExprMentionsIdent(expr.item, re)
@@ -672,7 +655,9 @@ function dedupeLetBindingsInIr(
       if (pendingExtra.length > 0) {
         out.push({
           ...item,
-          extraActiveIds: [...new Set([...item.extraActiveIds, ...pendingExtra])],
+          extraActiveIds: [
+            ...new Set([...item.extraActiveIds, ...pendingExtra]),
+          ],
         })
         pendingExtra = []
       } else {
@@ -711,9 +696,6 @@ function dedupeLetBindingsInIr(
 }
 
 function dedupeSiblingIr(items: readonly IrAction[]): IrAction[] {
-  // When multiple sibling paths converge on the same `invoke`, keep the LAST
-  // occurrence so every preceding causal step (`let`, `set`, `call`) across
-  // all converging branches executes before the shared downstream branch runs.
   const lastInvokeIdx = new Map<string, number>()
   items.forEach((item, idx) => {
     if (item.kind === 'invoke') lastInvokeIdx.set(item.function, idx)
@@ -733,7 +715,9 @@ function dedupeSiblingIr(items: readonly IrAction[]): IrAction[] {
     if (item.kind === 'invoke') {
       if (lastInvokeIdx.get(item.function) !== idx) return
       const extra = mergedExtraByFn.get(item.function)
-      out.push(extra && extra.length > 0 ? { ...item, extraActiveIds: extra } : item)
+      out.push(
+        extra && extra.length > 0 ? { ...item, extraActiveIds: extra } : item,
+      )
       return
     }
     out.push(item)
@@ -794,7 +778,9 @@ function stripRedundantGuardsInIr(
       item.guardEntries.every((g) => activeGuardKeys.has(guardRefKey(g)))
     ) {
       const stripped = stripRedundantGuardsInIr(item.whenTrue, activeGuardKeys)
-      out.push(...appendExtraActive(stripped, [item.nodeId, ...item.extraActiveIds]))
+      out.push(
+        ...appendExtraActive(stripped, [item.nodeId, ...item.extraActiveIds]),
+      )
       continue
     }
     const nextThenGuards = new Set(activeGuardKeys)
@@ -1005,9 +991,6 @@ function compileRulesModeDag(
   const triggers = Object.values(graph.nodes)
     .filter((n): n is TriggerNode => n.kind === 'trigger' && !n.parentLoopId)
     .sort((a, b) => compareNodeIds(a.id, b.id))
-
-  // Top-level control-flow (`bool` excluding `conditional:when` predicate wires)
-  // adjacency preserving `fromPortId` (`out`, `else`, `then`) (`DR-0089`, `FR-AUTO-267`).
   const ctrlOut = new Map<
     string,
     Array<{ toNodeId: string; fromPortId: string }>
@@ -1041,15 +1024,6 @@ function compileRulesModeDag(
       ctrlIn.set(edge.toNodeId, inList)
     }
   }
-
-  // Condition-combining barrier gates (`DR-0089`, `FR-AUTO-267`):
-  // Under strict causality, `Trigger -> Cond A -> AND -> Set` and
-  // `Trigger -> Cond B -> AND` wire every `Condition` from the same upstream
-  // causal anchor (e.g. `(Trigger, out)` or `(Action, then)`). Detect `AND`,
-  // `OR`, and compound `NOT` gates whose incoming edges are all condition-bearing
-  // nodes sharing one common upstream anchor set, so they compile as a single
-  // compound boolean guard (`if A && B`, `if A || B`, `if !(A || B)`) attached
-  // to that anchor rather than as multi-branch convergence (`fn branch_N()`).
   interface BarrierInfo {
     anchors: Array<{ nodeId: string; portId: string; key: string }>
     anchorSig: string
@@ -1137,11 +1111,6 @@ function compileRulesModeDag(
       barrierChanged = true
     }
   }
-
-  // Standalone barrier gates: every condition-combining `AND` / `OR` gate, plus
-  // any `NOT` gate wrapping a `logic_gate`. Direct `Condition -> NOT` stays
-  // handled by `isSingleInputNotFrom` so `Cond.out -> A` + `Cond -> NOT -> B`
-  // compiles into a single `if/else`.
   const activeBarriers = new Map<string, BarrierInfo>()
   const consumedEdgeKeys = new Set<string>()
   for (const gate of topLogicGates) {
@@ -1158,10 +1127,6 @@ function compileRulesModeDag(
       consumedEdgeKeys.add(`${e.fromNodeId}:${e.fromPortId}->${gate.id}`)
     }
   }
-
-  // Build `effectiveCtrlOut`: strip edges consumed by active barrier gates and
-  // attach every barrier gate that has remaining outgoing flow targets directly
-  // onto its upstream causal anchor(s).
   const effectiveCtrlOut = new Map<
     string,
     Array<{ toNodeId: string; fromPortId: string }>
@@ -1186,9 +1151,6 @@ function compileRulesModeDag(
       }
     }
   }
-
-  // Detect single-input `NOT` gates directly after a `ConditionNode` so `Cond -> NOT -> X`
-  // compiles directly into `Cond`'s `Not match` (`else`) branch (and `Cond.else -> NOT -> X` into `Match`).
   const isSingleInputNotFrom = (gateId: string, condId: string): boolean => {
     const gate = graph.nodes[gateId]
     if (gate?.kind !== 'logic_gate' || gate.op !== 'not') return false
@@ -1273,11 +1235,6 @@ function compileRulesModeDag(
     hasActionCache.set(nodeId, found)
     return found
   }
-
-  // Step 1: Group triggers with identical non-empty direct target sets into one `on` entry point.
-  // Two triggers sharing 100% of their outgoing roots (e.g. `T1 -> OR -> Set`, `T2 -> OR -> Set`)
-  // emit one `on T1, T2 { ... }` block; triggers with any distinct branches keep separate `on` blocks
-  // and share converged downstream branches via non-recursive `fn branch_N()` helpers.
   const entryGroups: EntryGroup[] = []
   const groupByTargetSig = new Map<string, EntryGroup>()
   for (const trigger of triggers) {
@@ -1287,8 +1244,6 @@ function compileRulesModeDag(
       ),
     ].sort(compareNodeIds)
     if (rawDirect.length === 0) continue
-    // Drop dead-end roots (e.g. barrier-consumed conditions or unconnected draft transforms)
-    // when sibling action-reaching roots exist so trigger grouping stays exact.
     const prunedDirect = rawDirect.filter((id) => hasReachableAction(id))
     const direct = prunedDirect.length > 0 ? prunedDirect : rawDirect
     const sig = direct.join(',')
@@ -1304,8 +1259,6 @@ function compileRulesModeDag(
       entryGroups.push(group)
     }
   }
-
-  // Step 2: Reachability and control-flow incoming branch count (`entryEdgeCount`).
   const reachable = new Set<string>()
   const discoveryOrder: string[] = []
   const entryEdgeCount = new Map<string, number>()
@@ -1335,14 +1288,9 @@ function compileRulesModeDag(
       visitReachable(rootId)
     }
   })
-
-  // Step 3: Identify convergence nodes (`entryEdgeCount > 1` with reachable actions) to extract as
-  // non-recursive helper functions (`fn branch_1()`, ...), ordered callee-first topologically.
   const candidateEntries = discoveryOrder.filter(
     (id) => (entryEdgeCount.get(id) ?? 0) > 1 && hasReachableAction(id),
   )
-
-  // Post-order DFS over reachable nodes to order extracted functions callee-first.
   const calleeFirstEntries: string[] = []
   const candidateSet = new Set(candidateEntries)
   const topoSeen = new Set<string>()
@@ -1363,8 +1311,6 @@ function compileRulesModeDag(
   extractedEntries.forEach((entryId, idx) => {
     extractedFnByNodeId.set(entryId, `branch_${idx + 1}`)
   })
-
-  // Step 4: Recursive yellow-line DAG compiler into structured `IrAction[]`.
   const wrapPureGuards = (
     pureGuards: readonly GuardInputRef[],
     body: IrAction[],
@@ -1665,13 +1611,7 @@ function compileRulesModeDag(
           },
         ]
       }
-      return wrapPureGuards(
-        ownPure,
-        branchIr,
-        node.id,
-        extraBase,
-        boundNodeIds,
-      )
+      return wrapPureGuards(ownPure, branchIr, node.id, extraBase, boundNodeIds)
     }
 
     if (node.kind === 'logic_gate') {
@@ -1687,13 +1627,6 @@ function compileRulesModeDag(
           pqGuards.push(...info.guards)
           pqIds.push(...info.pqIds)
         }
-
-        // Emit `Let` bindings for any root-canvas causal operations sitting
-        // upstream of the barrier's leaf conditions (`DR-0096`, `FR-AUTO-289`).
-        // Prerequisite `When` guards on those causal operations and any
-        // consumed `plugin_query` nodes MUST wrap both `preLets` and the
-        // barrier condition so no guarded query or causal node evaluates before
-        // its `When` guard holds (`FR-AUTO-257`).
         const causalSubIds = topoSortNodeIds(
           barrier.subtreeIds
             .filter((subId) => {
@@ -1849,10 +1782,6 @@ function compileRulesModeDag(
 
     return []
   }
-
-  // Step 5: Build IR for candidate helper functions & trigger entry groups,
-  // then inline any helper function invoked from at most 1 call site (e.g. a
-  // single-trigger diamond through parallel transforms; `DR-0089`, `FR-AUTO-267`).
   const fnIrByName = new Map<string, { entryId: string; bodyIr: IrAction[] }>()
   for (const entryId of extractedEntries) {
     const fnName = extractedFnByNodeId.get(entryId)
@@ -1895,9 +1824,6 @@ function compileRulesModeDag(
       }
     }
   }
-
-  // Re-number remaining helper functions densely (`branch_1`, `branch_2`, ...)
-  // in callee-first topological order.
   const remainingFnOldNames = extractedEntries
     .map((entryId) => extractedFnByNodeId.get(entryId))
     .filter((name): name is string => Boolean(name && fnIrByName.has(name)))
@@ -1930,16 +1856,11 @@ function compileRulesModeDag(
       callSites: lowered.callSites,
     }
   }
-
-  // Step 6: Emit one `RuleDraft` (`on … { … }`) per Trigger EntryGroup.
   const rules: RuleDraft[] = []
   const ruleNodeMap: CompiledRuleNodeMap[] = []
   for (const { group, bodyIr: rawBodyIr } of groupIrs) {
     let bodyIr = dedupeLetBindingsInIr(renameInvokesInIr(rawBodyIr, renameMap))
     if (bodyIr.length === 0) continue
-
-    // Lift an unambiguous outermost single-branch guard (`if C { ... }` with no `else`)
-    // into `rule.if` so simple 1-path rules preserve shape-2 `rule.if` and identical Rhai.
     const liftedConditions: ConditionExpr[] = []
     const liftedConditionIds: string[] = []
     const seenLiftedGuards = new Set<string>()
@@ -1987,9 +1908,6 @@ function compileRulesModeDag(
       callSites: lowered.callSites,
     })
   }
-
-  // When NO trigger is connected to any action yet, emit empty-action trigger
-  // rules so Rust WASM validates cron/headers and reports missing actions live.
   if (rules.length === 0) {
     for (const trigger of triggers) {
       const { xml: on, triggerNodes } = compileTriggersToHeaderWithMeta(
@@ -2015,12 +1933,6 @@ function compileRulesModeDag(
   return { rules, functions, ruleNodeMap, functionNodeMap }
 }
 
-/**
- * Compiles a Graph-First `FlowGraph` one-way into canonical shape-2 `RulesDraft`
- * (including optional acyclic `functions[]` and persisted `flow: serializeFlowGraph(graph)`)
- * PLUS `ruleNodeMap` and `functionNodeMap` for routing Rust WASM diagnostics back to exact
- * canvas nodes (DR-0077, DR-0078, FR-AUTO-240–FR-AUTO-243).
- */
 export function compileFlowWithMap(
   graph: FlowGraph,
   values?: ExpressionValues,
@@ -2081,9 +1993,6 @@ export function compileFlowWithMap(
         }
       }
     }
-
-    // Keep only causal operations that reach at least one formula write so
-    // dangling unconnected draft transforms never pollute formula actions.
     const activeCausal: string[] = []
     if (reachable.length > 0 && causalReachable.length > 0) {
       const writeSet = new Set(reachable)
@@ -2190,7 +2099,8 @@ export function compileFlowWithMap(
     }
     if (
       attachedIds.length > 0 &&
-      new TextEncoder().encode(JSON.stringify(flow)).length > MAX_FLOW_JSON_BYTES
+      new TextEncoder().encode(JSON.stringify(flow)).length >
+        MAX_FLOW_JSON_BYTES
     ) {
       for (const storedNode of flow.nodes) {
         if ('trace_plan' in storedNode.data) {
@@ -2216,11 +2126,6 @@ export function compileFlowWithMap(
   }
 }
 
-/**
- * Compiles a Graph-First `FlowGraph` one-way into a canonical shape-2
- * `RulesDraft` ready for live Rust WASM analysis (`analyzeAutomation`) and
- * CRDT persistence (`automationFromRulesDraft` with `flow` attached).
- */
 export function compileFlowToRules(
   graph: FlowGraph,
   values?: ExpressionValues,

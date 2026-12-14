@@ -1,8 +1,3 @@
-/**
- * Local fuzzy matching used by the sidebar filter. It mirrors the ranking
- * rules of the server's `/documents/search` endpoint so results stay stable
- * online and offline.
- */
 function normalizeSearchText(value: string): string {
   let normalized = ''
   let lastWasSpace = true

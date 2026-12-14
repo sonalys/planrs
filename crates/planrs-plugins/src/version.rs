@@ -1,9 +1,4 @@
-//! Semantic version parsing and comparison for plugin update checks
-//! (DR-0084, `FR-PLUGIN-082`, `FR-PLUGIN-083`).
-
 use std::cmp::Ordering;
-
-/// A parsed `MAJOR.MINOR.PATCH[-prerelease][+build]` version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SemVer {
     pub major: u64,
@@ -11,8 +6,6 @@ pub struct SemVer {
     pub patch: u64,
     pub pre: Vec<PreIdent>,
 }
-
-/// One dot-separated pre-release identifier (`SemVer` 2.0.0 §11).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreIdent {
     Numeric(u64),
@@ -23,7 +16,6 @@ impl Ord for PreIdent {
     fn cmp(&self, other: &Self) -> Ordering {
         match (self, other) {
             (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
-            // SemVer 2.0.0 §11.4.3: numeric identifiers always have lower precedence.
             (Self::Numeric(_), Self::Alpha(_)) => Ordering::Less,
             (Self::Alpha(_), Self::Numeric(_)) => Ordering::Greater,
             (Self::Alpha(a), Self::Alpha(b)) => a.cmp(b),
@@ -45,7 +37,6 @@ impl Ord for SemVer {
             .then_with(|| self.patch.cmp(&other.patch))
             .then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
                 (true, true) => Ordering::Equal,
-                // A normal version has higher precedence than a pre-release version.
                 (true, false) => Ordering::Greater,
                 (false, true) => Ordering::Less,
                 (false, false) => self.pre.cmp(&other.pre),
@@ -60,11 +51,9 @@ impl PartialOrd for SemVer {
 }
 
 impl SemVer {
-    /// Parses a `SemVer` string (tolerating an optional leading `v`).
     pub fn parse(text: &str) -> Option<Self> {
         let trimmed = text.trim();
         let without_v = trimmed.strip_prefix('v').unwrap_or(trimmed);
-        // Build metadata does not affect precedence.
         let without_build = without_v.split('+').next()?;
         let (core, pre_str) = match without_build.split_once('-') {
             Some((core, pre)) if !pre.is_empty() => (core, Some(pre)),
@@ -102,9 +91,6 @@ impl SemVer {
         })
     }
 }
-
-/// Compares two plugin version strings by `SemVer` 2.0.0 when both parse,
-/// falling back to lexicographical order otherwise.
 #[must_use]
 pub fn compare_versions(left: &str, right: &str) -> Ordering {
     match (SemVer::parse(left), SemVer::parse(right)) {
@@ -112,8 +98,6 @@ pub fn compare_versions(left: &str, right: &str) -> Ordering {
         _ => left.cmp(right),
     }
 }
-
-/// Whether `candidate` is strictly newer than `current` (`FR-PLUGIN-082`).
 #[must_use]
 pub fn is_newer_version(current: &str, candidate: &str) -> bool {
     if current == candidate {
@@ -124,9 +108,6 @@ pub fn is_newer_version(current: &str, candidate: &str) -> bool {
         _ => false,
     }
 }
-
-/// Whether `candidate` is a `SemVer` major version increase over `current`
-/// (e.g. `1.x` -> `2.0.0`, or `0.x` -> `1.0.0` when moving to 1.0+).
 #[must_use]
 pub fn is_major_bump(current: &str, candidate: &str) -> bool {
     match (SemVer::parse(current), SemVer::parse(candidate)) {
@@ -134,8 +115,6 @@ pub fn is_major_bump(current: &str, candidate: &str) -> bool {
         _ => false,
     }
 }
-
-/// Whether `candidate` is a `0.x -> 0.y` minor increase in pre-1.0 `SemVer`.
 #[must_use]
 pub fn is_pre_one_minor_bump(current: &str, candidate: &str) -> bool {
     match (SemVer::parse(current), SemVer::parse(candidate)) {
@@ -143,8 +122,6 @@ pub fn is_pre_one_minor_bump(current: &str, candidate: &str) -> bool {
         _ => false,
     }
 }
-
-/// Whether `candidate` is older than `current`.
 #[must_use]
 pub fn is_downgrade(current: &str, candidate: &str) -> bool {
     match (SemVer::parse(current), SemVer::parse(candidate)) {

@@ -19,19 +19,8 @@ import { MAX_MATH_LATEX_LENGTH } from './math'
 import { PROPERTY_TYPE_OPTIONS } from './properties'
 import type { CoreBlock } from '@/lib/models/types'
 
-/*
- * DR-0067: any writer may store any plain value in any of a block's names.
- * Every known field of every block type, and each declared field of an entry,
- * is filled with generated values (`arbitraryJson`): the normalizers never
- * throw, read a value of another type as its type's zero value, keep a value
- * of the right type, pass every name they do not know through as stored, and
- * never change the block they read.
- */
-
-/** How many generated values each field is filled with. */
 const VALUES_PER_FIELD = 500
 
-/** The page block types the app draws. */
 const KNOWN_BLOCK_TYPES = [
   'text',
   'heading',
@@ -49,7 +38,6 @@ const KNOWN_BLOCK_TYPES = [
   'comments',
 ] as const
 
-/** The page block types the app draws, and two it does not. */
 const BLOCK_TYPES: readonly string[] = [
   ...KNOWN_BLOCK_TYPES,
   'unknown_widget',
@@ -60,17 +48,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** Text that is not blank. */
 function isName(value: unknown): value is string {
   return typeof value === 'string' && value.trim() !== ''
 }
 
-/** A finite number above zero. */
 function isPositive(value: unknown): boolean {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
 }
 
-/** A stable seed for each field, so each gets values of its own. */
 function seedOf(...names: string[]): number {
   let hash = 2166136261
   for (const char of names.join('|')) {
@@ -79,10 +64,6 @@ function seedOf(...names: string[]): number {
   return hash >>> 0
 }
 
-/**
- * Whether `shown`, what a page block shows for `key`, has the shape the app
- * draws, given `stored`, what the block holds.
- */
 function expectPageField(key: string, stored: unknown, shown: unknown): void {
   switch (key) {
     case 'value':
@@ -111,11 +92,9 @@ function expectPageField(key: string, stored: unknown, shown: unknown): void {
       )
       return
     case 'table':
-      // FR-TABLE-106: legacy `block.table` payload is unread.
       expect(shown).toBeUndefined()
       return
     case 'canvas':
-      // FR-CANVAS-234 (DR-0060 stage 4): legacy `block.canvas` payload is unread.
       expect(shown).toBeUndefined()
       return
     case 'image': {
@@ -156,7 +135,6 @@ function expectPageField(key: string, stored: unknown, shown: unknown): void {
       return
     }
     case 'map':
-      // FR-MAP-003 (DR-0104): legacy `block.map` payload is unread.
       expect(shown).toBeUndefined()
       return
     case 'file': {
@@ -242,7 +220,6 @@ describe('arbitraryJson', () => {
             ? Object.values(value).every(finite)
             : true
     expect(first.every(finite)).toBe(true)
-    // Every kind of value comes up.
     const kinds = new Set(
       first.map((value) =>
         value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value,
@@ -255,9 +232,6 @@ describe('arbitraryJson', () => {
 })
 
 describe('normalizePageBlock with arbitrary values', () => {
-  // FR-SECTION-118, FR-SECTION-120, FR-COLLAB-040 (DR-0067). Every block
-  // type times every name times many seeded values: under the full suite's
-  // load this takes longer than the default five seconds.
   it('reads every name it owns, of every block type, as what it draws, keeping every other name', {
     timeout: 30_000,
   }, () => {
@@ -278,16 +252,12 @@ describe('normalizePageBlock with arbitrary values', () => {
           expect(block.id).toBe('b1')
           expect(block.type).toBe(type)
           expectPageField(key, stored, block[key])
-          // A name the app does not know passes through as stored.
           expect(block.custom).toBe(custom)
-          // The stored block is never changed.
           expect(JSON.stringify(raw)).toBe(before)
         }
       }
     }
   })
-
-  // FR-SECTION-118 (DR-0067)
   it('reads a type that is no text as empty, and keeps a type it does not draw', () => {
     const random = seededRandom(seedOf('type'))
     for (let round = 0; round < VALUES_PER_FIELD; round += 1) {
@@ -300,8 +270,6 @@ describe('normalizePageBlock with arbitrary values', () => {
       )
     }
   })
-
-  // FR-COLLAB-040, NFR-RELIABILITY-030 (DR-0067)
   it('never throws for any record, and reads one with no id as no block', () => {
     const random = seededRandom(seedOf('record'))
     for (let round = 0; round < VALUES_PER_FIELD * 4; round += 1) {
@@ -317,7 +285,6 @@ describe('normalizePageBlock with arbitrary values', () => {
       expect(JSON.stringify(raw)).toBe(before)
     }
   })
-  // FR-COLLAB-085: a canvas block keeps a positive finite height and drops any other value.
   it('normalizes canvas height when positive and omits invalid heights', () => {
     expect(
       normalizePageBlock({ id: 'cv1', type: 'canvas', height: 520 })?.height,
@@ -339,8 +306,6 @@ describe('normalizeEntry with arbitrary values', () => {
     if (except !== 'label') expect(shown.label).toBe('')
     if (except !== 'indent') expect(shown.indent).toBe(0)
   }
-
-  // FR-CHECK-073, FR-COLLAB-040 (DR-0067)
   it('reads each declared field of another type as its zero value and the stored block unchanged', () => {
     for (const field of ['checked', 'label', 'indent', 'page']) {
       const random = seededRandom(seedOf('entry', field))
@@ -375,17 +340,13 @@ describe('normalizeEntry with arbitrary values', () => {
             )
             break
           default:
-            // FR-CHECK-092: a page it holds, whatever it is, is not read.
             expect(shown).not.toHaveProperty('page')
         }
-        // The stored block keeps every name, the unknown one included.
         expect(JSON.stringify(block)).toBe(before)
         expect(block.custom).toBe(custom)
       }
     }
   })
-
-  // FR-CHECK-073, NFR-RELIABILITY-030 (DR-0067)
   it('never throws for an entry holding anything in any name', () => {
     const random = seededRandom(seedOf('entry', 'record'))
     for (let round = 0; round < VALUES_PER_FIELD * 4; round += 1) {
@@ -401,7 +362,6 @@ describe('normalizeEntry with arbitrary values', () => {
 })
 
 describe('normalizeColumn and normalizeRow with arbitrary values', () => {
-  // FR-TABLE-107, FR-COLLAB-040, NFR-RELIABILITY-030 (DR-0067)
   it('never throws for a column holding anything in name or columnType', () => {
     const random = seededRandom(seedOf('column', 'record'))
     const allowed = new Set<string>(
@@ -420,8 +380,6 @@ describe('normalizeColumn and normalizeRow with arbitrary values', () => {
       expect(allowed.has(shown.type)).toBe(true)
     }
   })
-
-  // FR-TABLE-107, FR-COLLAB-040, NFR-RELIABILITY-030 (DR-0067)
   it('never throws for a row holding arbitrary cell fields and strips id/type/parent', () => {
     const random = seededRandom(seedOf('row', 'record'))
     for (let round = 0; round < VALUES_PER_FIELD * 2; round += 1) {
@@ -439,9 +397,6 @@ describe('normalizeColumn and normalizeRow with arbitrary values', () => {
       expect(shown.cells).not.toHaveProperty('parent')
     }
   })
-
-  // DR-0107, FR-MAP-043: map display fields normalize tolerantly, dropping
-  // invalid values while keeping valid ones.
   it('tolerantly normalizes map display fields on map blocks', () => {
     const shown = normalizePageBlock({
       id: 'm1',

@@ -41,7 +41,6 @@ function makeOptions(
 }
 
 describe('PollBlock', () => {
-  // FR-POLL-001, FR-POLL-006, FR-POLL-015
   it('renders question, native radio options without list wrappers, counts, percentages, and fill bars', () => {
     const options = makeOptions([
       { label: 'Ramen', voters: [ALICE, BOB] },
@@ -60,8 +59,6 @@ describe('PollBlock', () => {
     expect(screen.getByRole('heading', { name: 'Team lunch?' })).toBeTruthy()
     expect(screen.getByText('Select one')).toBeTruthy()
     expect(screen.getByText('3 votes')).toBeTruthy()
-
-    // Accessibility: no <ul>/<li> around radio or checkbox groups.
     expect(container.querySelector('.poll-options ul')).toBeNull()
     expect(container.querySelector('.poll-options li')).toBeNull()
 
@@ -69,8 +66,6 @@ describe('PollBlock', () => {
     expect(radios).toHaveLength(2)
     expect((radios[0] as HTMLInputElement).checked).toBe(true)
     expect((radios[1] as HTMLInputElement).checked).toBe(false)
-
-    // Percentages & proportional fill bars.
     expect(screen.getByText('67%')).toBeTruthy()
     expect(screen.getByText('33%')).toBeTruthy()
     const fills = [
@@ -78,8 +73,6 @@ describe('PollBlock', () => {
     ]
     expect(fills.map((el) => el.style.width)).toEqual(['67%', '33%'])
   })
-
-  // FR-POLL-015
   it('renders tolerantly when poll config is null or empty', () => {
     render(PollBlock, {
       poll: null,
@@ -88,8 +81,6 @@ describe('PollBlock', () => {
     expect(screen.getByRole('heading', { name: 'Untitled poll' })).toBeTruthy()
     expect(screen.getByText('0 votes')).toBeTruthy()
   })
-
-  // FR-POLL-003
   it('votes on a single-choice option and withdraws when clicking the already-selected option', async () => {
     const options = makeOptions([
       { label: 'Ramen', voters: [ALICE] },
@@ -106,19 +97,13 @@ describe('PollBlock', () => {
 
     const ramen = screen.getByRole('radio', { name: /Ramen/ })
     const tacos = screen.getByRole('radio', { name: /Tacos/ })
-
-    // Clicking the already-checked radio triggers withdrawal.
     await fireEvent.click(ramen)
     expect(onVote).toHaveBeenCalledTimes(1)
     expect(onVote).toHaveBeenLastCalledWith(options[0]?.id)
-
-    // Selecting the other option triggers voting for it.
     await fireEvent.click(tacos)
     expect(onVote).toHaveBeenCalledTimes(2)
     expect(onVote).toHaveBeenLastCalledWith(options[1]?.id)
   })
-
-  // FR-POLL-004
   it('renders native checkboxes for multiple-choice polls and toggles each independently', async () => {
     const options = makeOptions([
       { label: 'Mon', voters: [ALICE] },
@@ -139,8 +124,6 @@ describe('PollBlock', () => {
     await fireEvent.click(checkboxes[1] as HTMLElement)
     expect(onVote).toHaveBeenCalledWith(options[1]?.id)
   })
-
-  // FR-POLL-007
   it('shows voter avatars, expandable Voters breakdown, and invokes onOpenUser', async () => {
     const options = makeOptions([
       { label: 'Ramen', voters: [ALICE, BOB] },
@@ -154,12 +137,8 @@ describe('PollBlock', () => {
       users: USERS,
       onOpenUser,
     })
-
-    // Voter avatar container exposes role="group" alongside aria-label.
     const voterGroup = container.querySelector('.poll-option-voters')
     expect(voterGroup?.getAttribute('role')).toBe('group')
-
-    // MemberAvatar renders image for Alice and initial for Bob.
     const avatarImg = container.querySelector('.poll-voter-avatar img')
     expect(avatarImg?.getAttribute('src')).toBe('https://example.com/alice.png')
 
@@ -167,8 +146,6 @@ describe('PollBlock', () => {
       screen.getByRole('button', { name: 'View profile for Alice Lovelace' }),
     )
     expect(onOpenUser).toHaveBeenCalledWith(ALICE)
-
-    // Expandable Voters panel shows avatar outside clickable user-mention button.
     const votersToggle = screen.getByRole('button', { name: 'Voters' })
     expect(votersToggle.getAttribute('aria-expanded')).toBe('false')
     await fireEvent.click(votersToggle)
@@ -186,8 +163,6 @@ describe('PollBlock', () => {
     await fireEvent.click(bobLink)
     expect(onOpenUser).toHaveBeenCalledWith(BOB)
   })
-
-  // FR-POLL-012
   it('automatically locks voting when a live deadline expires', async () => {
     vi.useFakeTimers()
     try {
@@ -209,8 +184,6 @@ describe('PollBlock', () => {
       for (const radio of screen.getAllByRole('radio')) {
         expect((radio as HTMLInputElement).disabled).toBe(false)
       }
-
-      // Sub-minute countdown ticks every second before expiry.
       await vi.advanceTimersByTimeAsync(1_000)
       expect(screen.getByText(/^Closes in /)).toBeTruthy()
 
@@ -224,8 +197,6 @@ describe('PollBlock', () => {
       vi.useRealTimers()
     }
   })
-
-  // FR-POLL-012, FR-POLL-013
   it('locks voting when manually closed or past deadline and lets writers close/reopen', async () => {
     const options = makeOptions([
       { label: 'Yes', voters: [] },
@@ -245,8 +216,6 @@ describe('PollBlock', () => {
       closed: true,
     })
     unmount()
-
-    // Manually closed poll disables inputs and offers Reopen poll.
     const onReopen = vi.fn()
     const closedView = render(PollBlock, {
       poll: { question: 'Ship it?', closed: true },
@@ -260,8 +229,6 @@ describe('PollBlock', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Reopen poll' }))
     expect(onReopen).toHaveBeenCalledWith({ question: 'Ship it?' })
     closedView.unmount()
-
-    // Expired deadline locks voting automatically and hides Close/Reopen controls.
     render(PollBlock, {
       poll: {
         question: 'Past poll',
@@ -278,8 +245,6 @@ describe('PollBlock', () => {
       expect((radio as HTMLInputElement).disabled).toBe(true)
     }
   })
-
-  // FR-POLL-008, FR-POLL-009, FR-POLL-010, FR-POLL-011, FR-POLL-012
   it('lets writers edit settings, manage options (keeping 2+ minimum), and guards IME Enter', async () => {
     const options = makeOptions([
       { label: 'Option 1' },
@@ -302,33 +267,23 @@ describe('PollBlock', () => {
     })
 
     await fireEvent.click(screen.getByRole('button', { name: 'Edit poll' }))
-
-    // Add option: IME composing Enter and keyCode 229 Enter must NOT submit.
     const newOptionInput = screen.getByLabelText('New option')
     await fireEvent.input(newOptionInput, { target: { value: 'Option 4' } })
     await fireEvent.keyDown(newOptionInput, { key: 'Enter', isComposing: true })
     await fireEvent.keyDown(newOptionInput, { key: 'Enter', keyCode: 229 })
     expect(onAddOption).not.toHaveBeenCalled()
-
-    // Non-IME Enter submits cleanly.
     await fireEvent.keyDown(newOptionInput, { key: 'Enter' })
     expect(onAddOption).toHaveBeenCalledWith('Option 4')
-
-    // Rename option via input + blur.
     const opt1Input = screen.getByLabelText('Option 1')
     await fireEvent.input(opt1Input, { target: { value: 'First choice' } })
     await fireEvent.blur(opt1Input)
     expect(onRenameOption).toHaveBeenCalledWith(options[0]?.id, 'First choice')
-
-    // Remove option allowed when 3 options exist.
     const removeOpt3 = screen.getByRole('button', {
       name: 'Remove option Option 3',
     })
     expect((removeOpt3 as HTMLButtonElement).disabled).toBe(false)
     await fireEvent.click(removeOpt3)
     expect(onRemoveOption).toHaveBeenCalledWith(options[2]?.id)
-
-    // With only 2 options, remove buttons are disabled.
     await rerender({
       poll: { question: 'Old question' },
       options: options.slice(0, 2),
@@ -345,8 +300,6 @@ describe('PollBlock', () => {
         }) as HTMLButtonElement
       ).disabled,
     ).toBe(true)
-
-    // Update settings (question, multiple, deadline) and save.
     const questionInput = screen.getByLabelText('Question')
     await fireEvent.input(questionInput, { target: { value: 'New question?' } })
     await fireEvent.click(screen.getByLabelText('Allow multiple choices'))
@@ -360,8 +313,6 @@ describe('PollBlock', () => {
     expect(saved.question).toBe('New question?')
     expect(saved.multiple).toBe(true)
     expect(typeof saved.deadline).toBe('string')
-
-    // IME Escape in editor is ignored; normal Escape closes editor, stops propagation, and restores focus.
     const editBtn = screen.getByRole('button', { name: 'Edit poll' })
     await fireEvent.click(editBtn)
     const qInput = screen.getByLabelText('Question')
@@ -377,8 +328,6 @@ describe('PollBlock', () => {
     expect(screen.queryByLabelText('Question')).toBeNull()
     expect(document.activeElement).toBe(editBtn)
   })
-
-  // FR-POLL-014
   it('renders read-only for viewers with voting disabled and writer controls hidden', () => {
     const options = makeOptions([
       { label: 'A', voters: [ALICE] },
@@ -398,8 +347,6 @@ describe('PollBlock', () => {
     expect(screen.queryByRole('button', { name: 'Close poll' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Voters' })).toBeTruthy()
   })
-
-  // FR-POLL-016, FR-POLL-017, FR-POLL-018, FR-POLL-019
   describe('linked deadline property references (FR-POLL-016–FR-POLL-019)', () => {
     const launchPageId = documentId('0190a000-0000-7000-8000-00000000bb01')
     const notesPageId = documentId('0190a000-0000-7000-8000-00000000bb02')
@@ -449,8 +396,6 @@ describe('PollBlock', () => {
         sections: [],
       },
     }
-
-    // FR-POLL-016
     it('lets a writer pick a page and date/datetime property, validates incomplete picks, and shows empty notice', async () => {
       const onUpdatePoll = vi.fn()
       const loadReferenceTarget = vi.fn(
@@ -475,9 +420,6 @@ describe('PollBlock', () => {
       await fireEvent.click(
         screen.getByRole('button', { name: 'Page property' }),
       )
-
-      // Submitting before picking a page/property shows an alert error, wires
-      // aria-invalid + aria-describedby, and focuses SearchPicker without saving.
       await fireEvent.click(
         screen.getByRole('button', { name: 'Save settings' }),
       )
@@ -490,9 +432,6 @@ describe('PollBlock', () => {
       expect(document.activeElement).toBe(searchTrigger)
       expect(searchTrigger.getAttribute('aria-invalid')).toBe('true')
       expect(searchTrigger.getAttribute('aria-describedby')).toBe(alertEl.id)
-
-      // Pick a page without date/time properties -> shows empty notice, and
-      // submitting focuses SearchPicker again with aria-invalid/aria-describedby.
       await fireEvent.click(searchTrigger)
       await fireEvent.click(
         screen.getByRole('option', { name: 'Meeting Notes' }),
@@ -514,15 +453,11 @@ describe('PollBlock', () => {
       expect(searchTriggerAfterEmpty.getAttribute('aria-describedby')).toBe(
         alertEl.id,
       )
-
-      // Pressing Escape from Page property mode closes editor and restores focus.
       const pagePropBtn = screen.getByRole('button', { name: 'Page property' })
       await fireEvent.keyDown(pagePropBtn, { key: 'Escape' })
       const editBtn = screen.getByRole('button', { name: 'Edit poll' })
       expect(editBtn.getAttribute('aria-expanded')).toBe('false')
       expect(document.activeElement).toBe(editBtn)
-
-      // Re-open, select Launch Plan, verify both `date` and parseable-datetime `string` appear.
       await fireEvent.click(editBtn)
       await fireEvent.click(
         screen.getByRole('button', { name: 'Page property' }),
@@ -530,9 +465,7 @@ describe('PollBlock', () => {
       await fireEvent.click(
         screen.getByRole('button', { name: 'Search pages' }),
       )
-      await fireEvent.click(
-        screen.getByRole('option', { name: 'Launch Plan' }),
-      )
+      await fireEvent.click(screen.getByRole('option', { name: 'Launch Plan' }))
 
       const select = (await screen.findByLabelText(
         'Date or time property',
@@ -546,15 +479,11 @@ describe('PollBlock', () => {
       await fireEvent.click(
         screen.getByRole('button', { name: 'Save settings' }),
       )
-
-      // Saves deadlineRef and omits static deadline.
       expect(onUpdatePoll).toHaveBeenCalledWith({
         question: 'Release ready?',
         deadlineRef: { $ref: launchPageId, property: 'closes_at' },
       })
     })
-
-    // FR-POLL-018, FR-POLL-019
     it('renders live linked deadlines, locks on expiry, navigates to source, preserves deadlineRef on close, and unlinks cleanly', async () => {
       vi.useFakeTimers()
       try {
@@ -583,14 +512,10 @@ describe('PollBlock', () => {
           openDocumentReference,
           onUpdatePoll,
         })
-
-        // Open just before end of UTC day; countdown & clickable source badge shown.
         expect(screen.getByText(/^Closes in .*End of .* \(UTC\)$/)).toBeTruthy()
         for (const radio of screen.getAllByRole('radio')) {
           expect((radio as HTMLInputElement).disabled).toBe(false)
         }
-
-        // Source link opens target document & property.
         await fireEvent.click(
           screen.getByRole('button', {
             name: 'Open linked deadline: Launch Plan · due',
@@ -601,8 +526,6 @@ describe('PollBlock', () => {
           null,
           'due',
         )
-
-        // Manual Close poll preserves deadlineRef.
         await fireEvent.click(
           screen.getByRole('button', { name: 'Close poll' }),
         )
@@ -612,16 +535,12 @@ describe('PollBlock', () => {
           closed: true,
         })
         onUpdatePoll.mockClear()
-
-        // Crossing UTC midnight auto-locks voting and hides Close poll.
         await vi.advanceTimersByTimeAsync(5_000)
         expect(screen.getByText(/^Ended .* \(UTC\)$/)).toBeTruthy()
         expect(screen.queryByRole('button', { name: 'Close poll' })).toBeNull()
         for (const radio of screen.getAllByRole('radio')) {
           expect((radio as HTMLInputElement).disabled).toBe(true)
         }
-
-        // Extending the linked property unlocks voting live.
         await rerender({
           poll: linkedPoll,
           options,
@@ -637,8 +556,6 @@ describe('PollBlock', () => {
         for (const radio of screen.getAllByRole('radio')) {
           expect((radio as HTMLInputElement).disabled).toBe(false)
         }
-
-        // Unlink removes deadlineRef and snapshots canonical UTC expiry timestamp.
         await fireEvent.click(screen.getByRole('button', { name: 'Edit poll' }))
         await fireEvent.click(screen.getByRole('button', { name: 'Unlink' }))
         expect(onUpdatePoll).toHaveBeenCalledWith({
@@ -649,8 +566,6 @@ describe('PollBlock', () => {
         vi.useRealTimers()
       }
     })
-
-    // FR-POLL-018, FR-POLL-019
     it('shows clear notices and keeps voting open for redacted, offline, invalid, and missing linked deadlines', async () => {
       const onUpdatePoll = vi.fn()
       const linkedPoll: PollBlockConfig = {
@@ -659,8 +574,6 @@ describe('PollBlock', () => {
       }
       const refKey = referenceValueKey(launchPageId, null, 'due')
       const options = makeOptions([{ label: 'A' }, { label: 'B' }])
-
-      // Redacted: hides page title and property name, not clickable, voting open.
       const { rerender } = render(PollBlock, {
         poll: linkedPoll,
         options,
@@ -680,9 +593,6 @@ describe('PollBlock', () => {
       for (const radio of screen.getAllByRole('radio')) {
         expect((radio as HTMLInputElement).disabled).toBe(false)
       }
-
-      // Offline-unavailable (FR-ACCESS-012): hides source link/badge and never
-      // reveals the target property name or page title.
       await rerender({
         poll: linkedPoll,
         options,
@@ -704,8 +614,6 @@ describe('PollBlock', () => {
       for (const radio of screen.getAllByRole('radio')) {
         expect((radio as HTMLInputElement).disabled).toBe(false)
       }
-
-      // Invalid property value.
       await rerender({
         poll: linkedPoll,
         options,
@@ -721,8 +629,6 @@ describe('PollBlock', () => {
       for (const radio of screen.getAllByRole('radio')) {
         expect((radio as HTMLInputElement).disabled).toBe(false)
       }
-
-      // Empty / missing linked property, and Unlink when unresolved omits deadline.
       await rerender({
         poll: linkedPoll,
         options,
@@ -741,8 +647,6 @@ describe('PollBlock', () => {
         question: 'Linked edge states',
       })
     })
-
-    // FR-POLL-016, FR-POLL-018
     it('preserves existing linked property during quick edits (even while loading or when value is TBD) and skips fetching redacted targets', async () => {
       const onUpdatePoll = vi.fn()
       const loadReferenceTarget = vi.fn(async () => ({
@@ -765,10 +669,6 @@ describe('PollBlock', () => {
         sections: [],
       }))
       const options = makeOptions([{ label: 'A' }, { label: 'B' }])
-
-      // Linked to string property `cutoff` whose value is currently 'TBD' on a
-      // page that also has a `date` property `due`: editing the question must
-      // NOT silently retarget to `due`.
       const { rerender } = render(PollBlock, {
         poll: {
           question: 'Original Q',
@@ -786,7 +686,9 @@ describe('PollBlock', () => {
       })
 
       await fireEvent.click(screen.getByRole('button', { name: 'Edit poll' }))
-      await vi.waitFor(() => expect(loadReferenceTarget).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() =>
+        expect(loadReferenceTarget).toHaveBeenCalledTimes(1),
+      )
       await fireEvent.input(screen.getByLabelText('Question'), {
         target: { value: 'Updated Q' },
       })
@@ -797,9 +699,6 @@ describe('PollBlock', () => {
         question: 'Updated Q',
         deadlineRef: { $ref: launchPageId, property: 'cutoff' },
       })
-
-      // Opening Edit poll on a redacted target must NOT call loadReferenceTarget
-      // or show the empty-properties hint, and saving a question edit keeps the link.
       onUpdatePoll.mockClear()
       loadReferenceTarget.mockClear()
       await rerender({

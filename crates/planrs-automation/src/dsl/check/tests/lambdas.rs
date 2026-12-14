@@ -10,10 +10,6 @@ use crate::dsl::times::{from_script, to_script};
 use crate::dsl::{Env, Severity, Type};
 use crate::engine::{self, Bindings};
 use crate::plugins::PluginCatalog;
-
-// FR-AUTO-072 (DR-0065): a lambda given to a list function is typed
-// from the list's items, its body as the function needs, and the call
-// gives what it says; and they run.
 #[test]
 fn list_functions_take_typed_lambdas() {
     let entries = Type::List {
@@ -58,12 +54,6 @@ fn list_functions_take_typed_lambdas() {
         json!(3)
     );
 }
-
-// FR-AUTO-101: sum, avg, min, and max read a list's numbers, times, or
-// durations, directly or by a lambda typed from its items; they give
-// the type of what they read (a whole number only when every item is
-// one), and refuse a list or a lambda of another kind; min and max of
-// two numbers are as they were.
 #[test]
 fn list_aggregates_are_typed_from_the_items_or_the_lambda() {
     for (expression, ty) in [
@@ -124,13 +114,6 @@ fn list_aggregates_are_typed_from_the_items_or_the_lambda() {
         "The function given to ‘avg’ takes one item: |item| …"
     );
 }
-
-// FR-AUTO-102: what a run compiles gives each sum the checker types as
-// a duration or a number the zero of that type last, directly and by a
-// lambda, nested too, at the right place after text of any width; so
-// an empty list sums to no time (its hours 0) or 0.0, and a list with
-// items to what it did; a sum typed a whole number or not known, and
-// what the checker does not read, run as written.
 #[test]
 fn a_typed_sum_of_nothing_is_the_zero_of_its_type() {
     for (expression, run_as) in [
@@ -160,7 +143,6 @@ fn a_typed_sum_of_nothing_is_the_zero_of_its_type() {
         ("sum(())", "sum(())"),
         ("tags.count()", "tags.count()"),
         ("`at ${progress}`", "`at ${progress}`"),
-        // Inside a template's `${…}` too (DR-0070).
         (
             "`😀 ${tasks.sum(|t| now - due).hours()} h`",
             "`😀 ${tasks.sum(|t| now - due, \"duration\").hours()} h`",
@@ -184,18 +166,9 @@ fn a_typed_sum_of_nothing_is_the_zero_of_its_type() {
         let given = run(&run_as, &values()).unwrap_or_else(|error| panic!("{run_as}: {error}"));
         assert_eq!(from_script(&given).unwrap(), empty, "{run_as}");
     }
-    // As written, the empty sum is the whole number 0, which has no
-    // hours: the translation is what keeps the run.
     assert!(run("[].sum(|x| x * time.hour).hours()", &values()).is_err());
-    // Text where a sum takes none is refused when written.
     assert!(!checked("[1.5].sum(\"number\")").diagnostics.is_empty());
 }
-
-// FR-AUTO-047, FR-AUTO-104: a value not known fits every overload; when
-// those that fit give different types the call's type is not known, so
-// `abs` of a dictionary's value is no duration and compares with a
-// number; one overload, known arguments, and nothing keep the type the
-// catalog gives, as the engine does.
 #[test]
 fn overloads_of_a_value_not_known_give_a_type_not_known() {
     let mut env = env();
@@ -232,10 +205,6 @@ fn overloads_of_a_value_not_known_give_a_type_not_known() {
         assert_eq!(from_script(&given).unwrap(), value, "{expression}");
     }
 }
-
-// FR-AUTO-102, FR-AUTO-103: over an empty list, and one whose items
-// are all skipped, avg, min, max, median, and percentile give nothing,
-// which fits the type the checker gives them.
 #[test]
 fn aggregates_of_nothing_agree_with_their_types() {
     for (expression, ty) in [
@@ -268,10 +237,6 @@ fn aggregates_of_nothing_agree_with_their_types() {
         assert!(holds(&given, &ty) || given.is_unit(), "{expression}");
     }
 }
-
-// FR-AUTO-103: median and percentile give a number for numbers and a
-// duration for durations, directly or by a lambda with p second, and
-// refuse a list, a p, or a body of another kind.
 #[test]
 fn medians_and_percentiles_are_typed() {
     for (expression, ty) in [
@@ -305,10 +270,6 @@ fn medians_and_percentiles_are_typed() {
         "This gives text; a number or a duration is needed"
     );
 }
-
-// FR-AUTO-104: the number helpers keep a whole number whole where they
-// may, and refuse what is no number; `abs` of a duration and the
-// one-number `round` are as they were.
 #[test]
 fn number_helpers_are_typed() {
     for (expression, ty) in [
@@ -348,10 +309,6 @@ fn number_helpers_are_typed() {
         "‘clamp’ takes a number, a number, a number; got a whole number, a whole number"
     );
 }
-
-// FR-AUTO-105: sort, sort_by, reverse, unique, take, and skip give the
-// list's own type; sort_by's key is typed from the items; a count that
-// is no whole number and a receiver that is no list are refused.
 #[test]
 fn list_shaping_keeps_the_lists_type() {
     let texts = Type::List {
@@ -394,7 +351,6 @@ fn list_shaping_keeps_the_lists_type() {
             .message
             .contains("no ‘nope’")
     );
-    // Rhai's own comparer form is no function of the language.
     let found = check("tags.sort(|a, b| a)", &env(), None);
     assert!(
         found
@@ -404,13 +360,6 @@ fn list_shaping_keeps_the_lists_type() {
         "{found:?}"
     );
 }
-
-// FR-AUTO-139–FR-AUTO-141: append and append_all give a list of the
-// list's item type with each added one's, as an `if`'s branches give
-// one (whole numbers and numbers are numbers, values held as text are
-// text), and refuse what does not fit, text added to times included;
-// join of a list of text gives text, and of a list of other items is
-// refused with how to write them as text first.
 #[test]
 fn appending_and_joining_are_typed() {
     let list = |item: Type| Type::List {
@@ -495,14 +444,11 @@ fn appending_and_joining_are_typed() {
         message,
         "‘join’ takes []text, text; got []text, a whole number"
     );
-    // A list whose type is not known gives one not known.
     let mut unknown = env();
     unknown.insert("data".to_owned(), Type::Dict);
     let found = check("data.items.append(1)", &unknown, None);
     assert_eq!(found.diagnostics, []);
     assert_eq!(found.ty, Type::Any);
-    // What is given is written only where it fits: numbers not to
-    // whole numbers, text not to users.
     for (expression, expected) in [
         ("[progress].append(2.5)", list(Type::Integer)),
         ("[progress].append_all([score])", list(Type::Integer)),
@@ -518,7 +464,6 @@ fn appending_and_joining_are_typed() {
         check("[user].append(user)", &env(), Some(&list(Type::User))).diagnostics,
         []
     );
-    // Text is never added to times, even text that reads as one.
     let hint = ": add a time as a time, read from text with time.parse(…)";
     for expression in [
         "dates.append(\"soon\")",
@@ -535,21 +480,11 @@ fn appending_and_joining_are_typed() {
         "‘append’ takes []anything, one to four items of the list; got []time, a whole number"
     );
     assert!(!only("tags.append(today)", None).message.ends_with(hint));
-    // FR-AUTO-073: a lambda that appends to the list it goes through
-    // reads it, and is refused.
     assert_eq!(
         only("tags.map(|t| tags.append(t).count())", None).message,
         "The function given to ‘map’ cannot read ‘tags’, which it goes through"
     );
 }
-
-// FR-AUTO-073: a lambda anywhere but as what a list function is given,
-// one that reads the list it goes through, one whose body gives the
-// wrong type, or one with the wrong parameters is refused, at the
-// lambda. Self-application cannot be written.
-// FR-AUTO-100: a list's type reads `[]` and its item's, with no
-// article, nested lists and lists of objects too, `[]anything` when
-// its items' is not known; every other type keeps its article.
 #[test]
 fn a_lists_type_reads_brackets_and_its_item() {
     let list = |item: Option<Type>| Type::List {
@@ -591,7 +526,6 @@ fn a_lambda_is_only_what_a_list_function_is_given() {
     assert_eq!(only("[|x| x]", None).message, as_value);
     assert_eq!(only("#{ f: |x| x }", None).message, as_value);
     assert_eq!(only("tasks.map(|t| |u| u)", None).message, as_value);
-    // A name is no lambda: a function cannot be handed on.
     assert!(
         only("tasks.filter(|g| [g].filter(g).count() > 0)", None)
             .message
@@ -618,8 +552,6 @@ fn a_lambda_is_only_what_a_list_function_is_given() {
             .message
             .contains("no ‘nope’")
     );
-
-    // What the list is read from, through fields and earlier calls.
     for expression in [
         "tasks.map(|t| t.label).filter(|l| tasks.count() > 1)",
         "task.label.split(\",\").filter(|l| l != task.label)",
@@ -634,8 +566,6 @@ fn a_lambda_is_only_what_a_list_function_is_given() {
             "{expression}: {found:?}"
         );
     }
-    // A lambda given to a function that is no list function, or in an
-    // expression the checker cannot follow, is refused.
     for expression in [
         "tags.index_of(|t| t == status)",
         "tags.some(|t| t == \"a\")",
@@ -653,13 +583,6 @@ fn a_lambda_is_only_what_a_list_function_is_given() {
         );
     }
 }
-
-// FR-AUTO-227, FR-AUTO-074: column/field projection on `List<Record>`
-// (`#Table.#Amount`, `.filter(...).#Amount`, `old(#Table).#Amount`,
-// `added(#Table).#Amount`, `#Tasks.checked`) types as `[]<field_type>`,
-// rewrites suffix-only to `.__column("<field>")` without overlap, evaluates
-// every aggregation (skipping missing cells, empty sum zero, charging
-// `list.len()`), and preserves exact span mapping.
 #[test]
 fn column_projection_rewrites_evaluates_all_aggregations_and_maps_spans() {
     use crate::dsl::scope::Rule;
@@ -695,8 +618,6 @@ fn column_projection_rewrites_evaluates_all_aggregations_and_maps_spans() {
         (table.clone(), table_ty.clone()),
         (tasks.clone(), tasks_ty.clone()),
     ]);
-
-    // Type checking + suffix-only rewrite checks.
     let sum_expr = format!("{table}.{col_amount}.sum()");
     let checked_sum = check(&sum_expr, &env, None);
     assert_eq!(checked_sum.diagnostics, []);
@@ -720,8 +641,6 @@ fn column_projection_rewrites_evaluates_all_aggregations_and_maps_spans() {
             item: Some(Box::new(Type::Boolean))
         }
     );
-
-    // Missing column and `#Table.added` refusal in a rule.
     let missing_checked = check(&format!("{table}.{col_missing}"), &env, None);
     assert!(
         missing_checked
@@ -754,8 +673,6 @@ fn column_projection_rewrites_evaluates_all_aggregations_and_maps_spans() {
             .any(|d| d.severity == Severity::Error),
         "{member_added:?}"
     );
-
-    // Non-overlap with `old(#Table)`, `added(#Table)`, and `truthy(...)`.
     let old_sum = format!("if old({table}).{col_amount}.sum() > 0 {{ 1 }} else {{ 0 }}");
     let old_rewritten = rewrite_in(&old_sum, &env, &catalog, Some(&rule), None);
     assert_eq!(
@@ -773,8 +690,6 @@ fn column_projection_rewrites_evaluates_all_aggregations_and_maps_spans() {
         to_run(&truthy_proj, &env),
         format!("if truthy({table}.__column(\"{col_amount}\")) {{ 1 }} else {{ 0 }}")
     );
-
-    // Runtime evaluation over mixed rows including missing/empty cells.
     let rows = serde_json::json!([
         { col_amount: 10, col_price: 1.5, col_status: "Open", col_active: true },
         { col_status: "Done", col_active: false },
@@ -884,8 +799,6 @@ fn column_projection_rewrites_evaluates_all_aggregations_and_maps_spans() {
         eval(&format!("{tasks}.checked.count(|c| c)"), &rows, false),
         serde_json::json!(2)
     );
-
-    // Empty table sum returns exact zero of its type (`0` for int, `0.0` for float).
     let empty = serde_json::json!([]);
     assert_eq!(
         eval(&format!("{table}.{col_amount}.sum()"), &empty, false),
@@ -895,8 +808,6 @@ fn column_projection_rewrites_evaluates_all_aggregations_and_maps_spans() {
         eval(&format!("{table}.{col_price}.sum()"), &empty, false),
         serde_json::json!(0.0)
     );
-
-    // FR-AUTO-074: `__column` charges `list.len()` against the expression limit.
     let many: Vec<Value> = (0..200)
         .map(|n| serde_json::json!({ col_amount: n }))
         .collect();
@@ -914,9 +825,6 @@ fn column_projection_rewrites_evaluates_all_aggregations_and_maps_spans() {
         engine::MAX_OPERATIONS - engine::operations_left() >= 200,
         "__column must charge list.len() operations"
     );
-
-    // Span-map accuracy: a runtime error after a projection maps back to
-    // the exact written position (`/` in `...sum() / 0`).
     let div_zero = format!("{table}.{col_amount}.sum() / 0");
     let ran = rewrite(&div_zero, &env, &catalog);
     let mut bindings = Bindings::values(

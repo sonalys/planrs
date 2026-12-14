@@ -1,5 +1,3 @@
-//! GraphQL queries/mutations, `ReBAC` relations, sharing, and workspace backend tests.
-
 use std::collections::BTreeMap;
 
 use axum::{Json, body::to_bytes, extract::State, http::StatusCode};
@@ -81,15 +79,6 @@ async fn set_relation_rejects_missing_documents() {
         Err(WorkspaceError::Invalid { .. })
     ));
 }
-
-// Requirement: the public workspace API is `POST /api/graphql` (Juniper).
-// Queries cover documents with property filters and pagination, trash,
-// document activity and history, access relations, member activity and
-// created pages, `me`, and the workspace user directory. `userActivity`
-// and `userDocuments` are independent cursor-paginated fields. Activity is
-// maintained per member/document, ordered by the newest event, filtered by
-// the caller's access, and limited to workspace-indexed pages
-// (`content_type: "page"` with a `folder` property).
 #[tokio::test]
 async fn graphql_serves_documents_and_relations() {
     let state = test_state();
@@ -196,8 +185,6 @@ async fn graphql_serves_documents_and_relations() {
             .all(|relation| relation["subjectId"] != user_id.to_string())
     );
 }
-
-// FR-GRAPHQL-060
 #[test]
 fn graphql_request_accepts_both_operation_name_styles() {
     for value in [
@@ -214,8 +201,6 @@ fn graphql_request_accepts_both_operation_name_styles() {
         assert_eq!(request.operation_name.as_deref(), Some("Status"));
     }
 }
-
-// FR-GRAPHQL-050
 #[tokio::test]
 async fn graphql_applies_relation_change_batches() {
     let state = test_state();
@@ -317,8 +302,6 @@ async fn rebac_relations_are_inherited_and_combined() {
         AccessLevel::Write
     );
 }
-
-// FR-MEMBER-012, FR-ACCESS-005
 #[tokio::test]
 async fn dynamic_group_relations_apply_across_multiple_groups() {
     let state = test_state();
@@ -372,8 +355,6 @@ async fn dynamic_group_relations_apply_across_multiple_groups() {
         document_access(&state, &member, &page).await.unwrap(),
         AccessLevel::Write
     );
-
-    // User and group grants are combined; the higher grant wins.
     state
         .dependencies
         .access_repository
@@ -422,8 +403,6 @@ async fn public_relations_apply_to_anonymous_principals() {
         .set_relation(&SubjectId::public(), "folder", PUBLIC_FOLDER, "editor")
         .await
         .unwrap();
-    // FR-AUTH-005: a public editor grant is capped at read, including
-    // every write path that uses the shared access model.
     assert_eq!(
         document_access(&state, &anonymous, &page).await.unwrap(),
         AccessLevel::Read
@@ -451,8 +430,6 @@ async fn public_relations_apply_to_anonymous_principals() {
         .await,
         Err(ServiceError::Forbidden)
     ));
-
-    // FR-GRAPHQL-006: public links cannot be granted write access.
     grant_admin_relations(&state).await;
     let admin = admin_principal(UserId::new());
     let backend = ServerWorkspaceBackend {
@@ -481,9 +458,6 @@ async fn public_relations_apply_to_anonymous_principals() {
             .await
             .is_ok()
     );
-
-    // A legacy public owner tuple cannot let an anonymous principal
-    // manage sharing.
     state
         .dependencies
         .access_repository
@@ -560,9 +534,6 @@ async fn document_owners_can_manage_sharing_without_admin() {
         state: &state,
         principal: &other,
     };
-
-    // The owner can inspect and change sharing even though they are not an
-    // admin. Everyone else still needs an admin.
     assert!(
         author_backend
             .object_relations("document", &document.id.to_string())
@@ -632,7 +603,6 @@ async fn document_ownership_can_be_transferred_but_not_removed() {
         .create_user(&user)
         .await
         .unwrap();
-    // The repository generated its own id; use the stored one.
     let target_id = user.id;
     let target = member_principal(target_id);
     state
@@ -665,8 +635,6 @@ async fn document_ownership_can_be_transferred_but_not_removed() {
         state: &state,
         principal: &author,
     };
-
-    // An admin cannot demote the author's owner grant to viewer/editor.
     assert!(matches!(
         admin_backend
             .set_relation(SetRelationInput {
@@ -678,7 +646,6 @@ async fn document_ownership_can_be_transferred_but_not_removed() {
             .await,
         Err(WorkspaceError::Unauthorized)
     ));
-    // Or remove it altogether.
     assert!(matches!(
         admin_backend
             .delete_relation(DeleteRelationInput {
@@ -689,8 +656,6 @@ async fn document_ownership_can_be_transferred_but_not_removed() {
             .await,
         Err(WorkspaceError::Unauthorized)
     ));
-
-    // The author can hand ownership to another existing user.
     author_backend
         .set_relation(SetRelationInput {
             subject_id: SubjectId::user(target_id),
@@ -716,9 +681,6 @@ async fn document_ownership_can_be_transferred_but_not_removed() {
         AccessLevel::Write
     );
 }
-
-/// Stores an update, as `actor`, that registers `member` among the members
-/// the document tags.
 async fn tag_member(state: &AppState, id: DocumentId, actor: UserId, member: UserId) {
     let loaded = state
         .dependencies
@@ -738,10 +700,6 @@ async fn tag_member(state: &AppState, id: DocumentId, actor: UserId, member: Use
         .unwrap()
         .unwrap();
 }
-
-// FR-COLLAB-031, FR-PROFILE-005: the documents that tag a member are
-// listed most recently tagged first, only those the caller may read and
-// that are not in trash, a page at a time; GraphQL serves the same list.
 #[tokio::test]
 async fn a_profile_lists_the_documents_that_tag_a_member_and_the_caller_may_read() {
     let state = test_state();
@@ -774,7 +732,6 @@ async fn a_profile_lists_the_documents_that_tag_a_member_and_the_caller_may_read
     for document in [&first, &hidden, &trashed, &latest] {
         tag_member(&state, document.id, member_id, tagged).await;
     }
-    // Another member tagged elsewhere is not listed for this one.
     tag_member(&state, untagged.id, member_id, UserId::new()).await;
     repository
         .delete_document(trashed.id, member_id)
@@ -875,11 +832,6 @@ async fn comment_member(state: &AppState, id: DocumentId, actor: UserId, member:
         .unwrap()
         .unwrap();
 }
-
-// FR-COLLAB-089, FR-PROFILE-007: the documents where a member has an active
-// comment are listed most recently commented first, only those the caller may
-// read and that are not in trash, a page at a time; GraphQL serves the same
-// list.
 #[tokio::test]
 async fn a_profile_lists_the_documents_where_a_member_commented_and_the_caller_may_read() {
     let state = test_state();
@@ -912,7 +864,6 @@ async fn a_profile_lists_the_documents_where_a_member_commented_and_the_caller_m
     for document in [&first, &hidden, &trashed, &latest] {
         comment_member(&state, document.id, member_id, commenter).await;
     }
-    // Another member commenting elsewhere is not listed for this one.
     comment_member(&state, other.id, member_id, UserId::new()).await;
     repository
         .delete_document(trashed.id, member_id)
@@ -992,8 +943,6 @@ async fn a_profile_lists_the_documents_where_a_member_commented_and_the_caller_m
         [latest.id.to_string(), first.id.to_string()]
     );
     assert!(items[0]["commentedAt"].as_str().is_some());
-
-    // Invalid userId and invalid before cursor return GraphQL BAD_REQUEST.
     let bad_user = execute_graphql(
         State(state.clone()),
         Some(Extension(AuthenticatedUser {
@@ -1040,9 +989,6 @@ async fn a_profile_lists_the_documents_where_a_member_commented_and_the_caller_m
         bad_cursor_body["errors"][0]["extensions"]["code"],
         "BAD_REQUEST"
     );
-
-    // An anonymous caller only sees publicly readable commented documents,
-    // never private workspace ones.
     let public_doc = repository
         .create_document(&page(PUBLIC_FOLDER, "Public thread"))
         .await
@@ -1216,8 +1162,6 @@ async fn workspace_backend_filters_reads_and_requires_admin_for_relations() {
             .iter()
             .any(|relation| relation.subject_id == SubjectId::user(member_id))
     );
-
-    // Malformed relation requests are rejected before touching storage.
     assert!(matches!(
         admin_backend
             .set_relation(SetRelationInput {
@@ -1241,8 +1185,6 @@ async fn workspace_backend_filters_reads_and_requires_admin_for_relations() {
         Err(WorkspaceError::Invalid { .. })
     ));
 }
-
-// FR-GRAPHQL-020
 #[tokio::test]
 async fn folder_relations_reads_an_ancestor_chain_in_one_call() {
     let state = test_state();
@@ -1261,7 +1203,6 @@ async fn folder_relations_reads_an_ancestor_chain_in_one_call() {
         )
         .await
         .unwrap();
-    // A grant on the root of the chain, addressed to a group.
     state
         .dependencies
         .access_repository
@@ -1364,10 +1305,6 @@ async fn user_and_relation_endpoints_require_admin_privileges() {
         .as_deref(),
         Some("FORBIDDEN")
     );
-
-    // Members may read the workspace user directory (FR-GRAPHQL-030: workspace
-    // members/admins only, while admins see all accounts per FR-GRAPHQL-032),
-    // while user administration and invitations stay admin-only.
     let member_users = graphql_call(
         &state,
         member_caller.clone(),
@@ -1428,7 +1365,6 @@ async fn user_and_relation_endpoints_require_admin_privileges() {
         .as_deref(),
         Some("FORBIDDEN")
     );
-    // Members may change their own password, but not their own groups.
     let self_pw = graphql_call(
         &state,
         member_caller.clone(),
@@ -1468,8 +1404,6 @@ async fn user_and_relation_endpoints_require_admin_privileges() {
     .await;
     assert_eq!(code_of(&created), None, "{created}");
     assert_eq!(created["data"]["createUser"]["username"], "eve");
-
-    // GraphQL relation mutations follow the same admin-only rule.
     let denied = graphql_call(
             &state,
             member_caller.clone(),
@@ -1528,10 +1462,6 @@ async fn user_and_relation_endpoints_require_admin_privileges() {
         json!("viewer")
     );
 }
-
-// FR-WORKSPACE-005, FR-WORKSPACE-007, FR-GRAPHQL-005: folder relation keys are
-// trimmed before storage and lookup, malformed/empty/over-deep keys are
-// rejected across set, delete, and read operations.
 #[tokio::test]
 async fn folder_relation_keys_are_normalized_and_validated() {
     let state = test_state();
@@ -1542,8 +1472,6 @@ async fn folder_relation_keys_are_normalized_and_validated() {
         state: &state,
         principal: &admin,
     };
-
-    // Slashed folder key is stored trimmed and visible under canonical lookup.
     let slashed = format!("/{PROJECTS_FOLDER}/");
     backend
         .set_relation(SetRelationInput {
@@ -1573,9 +1501,6 @@ async fn folder_relation_keys_are_normalized_and_validated() {
             .unwrap()
             .is_none()
     );
-
-    // `object_relations` and `folder_relations` find the grant using either
-    // canonical or slashed spelling.
     let via_canonical = backend
         .object_relations("folder", PROJECTS_FOLDER)
         .await
@@ -1589,8 +1514,6 @@ async fn folder_relation_keys_are_normalized_and_validated() {
     assert_eq!(via_slashed.len(), 1);
     assert_eq!(via_chain.len(), 1);
     assert_eq!(via_canonical[0].object_id.as_str(), PROJECTS_FOLDER);
-
-    // `delete_relation` normalizes folder keys and rejects invalid/empty ones.
     backend
         .delete_relation(DeleteRelationInput {
             subject_id: SubjectId::user(member_id),
@@ -1642,9 +1565,6 @@ async fn folder_relation_keys_are_normalized_and_validated() {
         Err(WorkspaceError::Invalid { .. })
     ));
 }
-
-// FR-GRAPHQL-050, FR-ACCESS-006: `applyRelationChanges` coalesces subject
-// broadcasts and role relation updates skip offline users without listeners.
 #[tokio::test]
 async fn relation_broadcasts_coalesce_and_skip_offline_role_members() {
     let server = TestServer::start().await;
@@ -1680,13 +1600,9 @@ async fn relation_broadcasts_coalesce_and_skip_offline_role_members() {
     )
     .await;
     assert_eq!(response["data"]["applyRelationChanges"], json!(true));
-    // Two changes for Bob produce one coalesced `access_changed` snapshot.
     let snapshot = next_text_of_type(&mut socket, "access_changed").await;
     assert_eq!(snapshot["relations"].as_array().unwrap().len(), 2);
     assert_eq!(server.access.subject_reads() - before_reads, 1);
-
-    // A group grant queries grants once for connected group members (skipping
-    // offline Charlie).
     let before_group_reads = server.access.subject_reads();
     let response = graphql_call(
         &server.state,
@@ -1701,9 +1617,6 @@ async fn relation_broadcasts_coalesce_and_skip_offline_role_members() {
     assert_eq!(group_snapshot["relations"].as_array().unwrap().len(), 3);
     assert_eq!(server.access.subject_reads() - before_group_reads, 1);
 }
-
-// FR-ACCESS-003, FR-GRAPHQL-004: atomic repository operations prevent demoting
-// or deleting an owner and return the previous owner on transfer.
 #[tokio::test]
 async fn atomic_owner_protection_blocks_demotion_and_deletion() {
     let state = test_state();
@@ -1791,9 +1704,6 @@ async fn graphql_memoizes_effective_relations_per_request_and_invalidates_on_mut
         username: "bob".to_string(),
         groups: vec!["member".to_string()],
     }));
-
-    // Multi-field GraphQL query sharing one request principal coalesces
-    // `effective_relations` into a single `list_subjects_relations` read.
     let before = server.access.subject_reads();
     let response = graphql_call(
         &server.state,
@@ -1823,9 +1733,6 @@ async fn graphql_memoizes_effective_relations_per_request_and_invalidates_on_mut
         1,
         "all four query fields should share one memoized relation load"
     );
-
-    // A principal with per-request memoization drops cached relations after a
-    // mutation, so subsequent reads observe newly created or revoked grants.
     let principal = member_principal(bob_id).with_relations_memo();
     let before_memo = server.access.subject_reads();
     let first = crate::controller::access::effective_relations(&server.state, &principal)
@@ -1851,7 +1758,6 @@ async fn graphql_memoizes_effective_relations_per_request_and_invalidates_on_mut
         })
         .await
         .unwrap_err();
-    // Creating a new document writes an owner relation and invalidates the memo.
     let created = crate::services::documents::create_document_with_id_service(
         &server.state,
         &principal,
@@ -1871,9 +1777,6 @@ async fn graphql_memoizes_effective_relations_per_request_and_invalidates_on_mut
     );
     assert_eq!(server.access.subject_reads() - before_memo, 2);
 }
-
-// FR-ACCESS-017, FR-ACCESS-018, FR-ACCESS-019, FR-GRAPHQL-002, FR-GRAPHQL-006,
-// FR-GRAPHQL-007, FR-GRAPHQL-027, FR-GRAPHQL-028, FR-GRAPHQL-052, FR-GRAPHQL-053
 #[tokio::test]
 async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
     let state = test_state();
@@ -1886,9 +1789,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
     let member = member_principal(member_id);
     let admin = admin_principal(admin_id);
     let anonymous = AccessPrincipal::public();
-
-    // Seed workspace grants matching a normal workspace: members view root,
-    // owner can edit PROJECTS_FOLDER, and public links can view PROJECTS_FOLDER.
     for (subject, folder, rel) in [
         (SubjectId::user(owner_id), WORKSPACE_FOLDER, "viewer"),
         (SubjectId::user(member_id), WORKSPACE_FOLDER, "viewer"),
@@ -1931,15 +1831,9 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
         state: &state,
         principal: &anonymous,
     };
-
-    // Before making the document private, member, admin, and anonymous can read it.
     assert!(member_backend.document(doc.id).await.unwrap().is_some());
     assert!(admin_backend.document(doc.id).await.unwrap().is_some());
     assert!(anon_backend.document(doc.id).await.unwrap().is_some());
-
-    // FR-GRAPHQL-027, FR-GRAPHQL-028: non-admin document owner can query
-    // `inheritedRelations` (including reachable `group:admin`), while
-    // `folderRelations` stays admin-only.
     let owner_caller = Some(Extension(AuthenticatedUser {
         user_id: owner_id,
         username: "owner".to_string(),
@@ -1984,8 +1878,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
             && row["objectId"] == json!(PROJECTS_FOLDER)
             && row["relation"] == json!("viewer")
     }));
-
-    // Non-admin owner still cannot call `folderRelations`.
     let denied_folders = graphql_call(
         &state,
         owner_caller.clone(),
@@ -1996,7 +1888,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
         denied_folders["errors"][0]["extensions"]["code"],
         json!("FORBIDDEN")
     );
-    // Non-owner member cannot call `inheritedRelations`.
     let denied_inherited = graphql_call(
         &state,
         member_caller.clone(),
@@ -2010,8 +1901,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
         denied_inherited["errors"][0]["extensions"]["code"],
         json!("FORBIDDEN")
     );
-
-    // Validation: `inherit` rejects non-`none` and `WORKSPACE_FOLDER` rejects `inherit = none`.
     assert!(matches!(
         owner_backend
             .set_relation(SetRelationInput {
@@ -2034,7 +1923,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
             .await,
         Err(WorkspaceError::Invalid { .. })
     ));
-    // Owner cannot be revoked with `none`.
     assert!(matches!(
         owner_backend
             .set_relation(SetRelationInput {
@@ -2046,7 +1934,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
             .await,
         Err(WorkspaceError::Unauthorized)
     ));
-    // Public `*` rejects `editor` and accepts `none`.
     assert!(matches!(
         owner_backend
             .set_relation(SetRelationInput {
@@ -2058,9 +1945,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
             .await,
         Err(WorkspaceError::Invalid { .. })
     ));
-
-    // FR-ACCESS-017, FR-ACCESS-019, FR-GRAPHQL-002: owner makes document
-    // private (`inherit = none`), hiding it from members, public, and admins.
     owner_backend
         .set_relation(SetRelationInput {
             subject_id: SubjectId::inherit(),
@@ -2100,8 +1984,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
             .iter()
             .any(|item| item.id == doc.id)
     );
-
-    // Excluded admin cannot inspect or mutate sharing on the private document.
     assert!(matches!(
         admin_backend
             .object_relations("document", &doc.id.to_string())
@@ -2125,9 +2007,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
             .await,
         Err(WorkspaceError::Unauthorized)
     ));
-
-    // FR-ACCESS-019: `relations()` includes `inherit = none` for the owner
-    // (direct positive grant) and NEVER discloses `doc.id` to unauthorized users.
     let owner_rels = owner_backend.relations().await.unwrap();
     assert!(owner_rels.iter().any(|rel| {
         rel.subject_id == SubjectId::inherit()
@@ -2142,8 +2021,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
             "private document id must not leak in unauthorized relation snapshots"
         );
     }
-
-    // Cloning a private document mirrors `inherit = none` so the clone stays private.
     let cloned = crate::services::documents::clone_document_service(
         &state,
         &owner,
@@ -2155,9 +2032,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
     assert!(owner_backend.document(cloned.id).await.unwrap().is_some());
     assert!(admin_backend.document(cloned.id).await.unwrap().is_none());
     assert!(member_backend.document(cloned.id).await.unwrap().is_none());
-
-    // FR-ACCESS-018, FR-GRAPHQL-052, FR-GRAPHQL-053: restore inheritance and
-    // apply per-subject revokes/downgrades in one `applyRelationChanges` batch.
     let batch_res = graphql_call(
         &state,
         owner_caller.clone(),
@@ -2177,8 +2051,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
 
     assert!(member_backend.document(doc.id).await.unwrap().is_none());
     assert!(anon_backend.document(doc.id).await.unwrap().is_none());
-    // Admin downgraded to `viewer` can read the document, cannot write, and
-    // cannot manage its relations (`FR-GRAPHQL-002`).
     assert_eq!(
         document_access(&state, &admin, &doc).await.unwrap(),
         AccessLevel::Read
@@ -2189,10 +2061,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
             .await,
         Err(WorkspaceError::Unauthorized)
     ));
-
-    // Subfolder `inherit = none` stops inheritance from `WORKSPACE_FOLDER`
-    // (including for admins and `can_create_in_folder`), and `inheritedRelations`
-    // on a child subfolder reflects the cut.
     let sub_doc = state
         .dependencies
         .document_repository
@@ -2226,8 +2094,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
     let archive_rows = archive_inherited["data"]["inheritedRelations"]
         .as_array()
         .unwrap();
-    // Only `PROJECTS_FOLDER` grants survive (`owner` editor and `*` viewer);
-    // `WORKSPACE_FOLDER` grants (`member`, `group:admin`) were cut off.
     assert!(
         archive_rows
             .iter()
@@ -2238,8 +2104,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
             .iter()
             .all(|row| row["subjectId"] != json!("group:admin"))
     );
-
-    // `WORKSPACE_FOLDER` itself has no parent folder, so `inheritedRelations` is empty.
     let root_inherited = graphql_call(
         &state,
         admin_caller,
@@ -2250,10 +2114,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
     .await;
     assert_eq!(root_inherited["errors"], json!([]));
     assert_eq!(root_inherited["data"]["inheritedRelations"], json!([]));
-
-    // FR-GRAPHQL-007 & UUID canonicalization: uppercase WORKSPACE_FOLDER is
-    // still rejected for `inherit = none`, and uppercase document UUIDs store
-    // canonical lowercase rows that enforce `inherit = none` and owner guards.
     assert!(matches!(
         admin_backend
             .set_relation(SetRelationInput {
@@ -2265,7 +2125,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
             .await,
         Err(WorkspaceError::Invalid { .. })
     ));
-    // Grant owner write access on WORKSPACE_FOLDER so owner can create/clone there.
     state
         .dependencies
         .access_repository
@@ -2323,10 +2182,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
             .unwrap()
             .is_none()
     );
-
-    // FR-ACCESS-017: creating or moving a page into a private (`inherit = none`)
-    // subfolder is denied for an admin without a direct folder grant, and blobs
-    // referencing a private page are hidden from unauthorized readers.
     assert!(matches!(
         create_document_service(
             &state,
@@ -2380,9 +2235,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
         document_access(&state, &admin, &blob_ref).await.unwrap(),
         AccessLevel::None
     );
-
-    // Batch clone & replay (`apply_document_batch_service`) mirrors `inherit = none`
-    // atomically and preserves privacy on replay (`FR-ACCESS-017`, `FR-SYNC-014`).
     let batch_clone_id = DocumentId::new();
     let make_batch_ops = || {
         vec![crate::services::documents::DocumentBatchOperation {
@@ -2411,7 +2263,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
             .unwrap()
             .is_none()
     );
-    // Idempotent replay succeeds for the owner and keeps the clone private.
     let replayed =
         crate::services::documents::apply_document_batch_service(&state, &owner, make_batch_ops())
             .await
@@ -2425,12 +2276,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
             .is_none()
     );
 }
-
-// FR-GRAPHQL-032, FR-GRAPHQL-034, FR-GRAPHQL-035, FR-GRAPHQL-036,
-// FR-GRAPHQL-037, FR-GRAPHQL-038, FR-GRAPHQL-057, FR-THEME-023,
-// FR-PLUGIN-108, FR-BLOB-041, FR-AUTO-311: server GraphQL parity for users,
-// groups, themes, appearance, plugin catalog, document automations, and blob
-// references.
 #[tokio::test]
 async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
     use std::collections::BTreeMap as StdBTreeMap;
@@ -2472,8 +2317,6 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
         pool_demand: None,
     }));
     grant_admin_relations(&state).await;
-
-    // Seed users across admin, member, and a custom-only group plus an empty custom group.
     users_repo.ensure_group("admin").await.unwrap();
     users_repo.ensure_group("member").await.unwrap();
     users_repo.create_group("contractors").await.unwrap();
@@ -2504,8 +2347,6 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
         username: "member".to_string(),
         groups: vec!["member".to_string()],
     }));
-
-    // FR-GRAPHQL-032: admin sees all live accounts; member sees members + admins; anon rejected.
     let admin_users = graphql_call(
         &state,
         admin_ext.clone(),
@@ -2540,8 +2381,6 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
 
     let anon_users = graphql_call(&state, None, "{ users { username } }".to_string()).await;
     assert_eq!(anon_users["errors"][0]["extensions"]["code"], "FORBIDDEN");
-
-    // FR-GRAPHQL-034: any signed-in user sees built-in + custom (including empty) groups.
     let member_groups = graphql_call(
         &state,
         member_ext.clone(),
@@ -2563,8 +2402,6 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
     );
     let anon_groups = graphql_call(&state, None, "{ groups { name } }".to_string()).await;
     assert_eq!(anon_groups["errors"][0]["extensions"]["code"], "FORBIDDEN");
-
-    // FR-GRAPHQL-035, FR-GRAPHQL-036, FR-THEME-023: themeCatalog & myAppearance & updateMyAppearance.
     let make_manifest = |id: &str, name: &str| ThemeManifest {
         schema: "planrs:theme@1".to_string(),
         id: id.to_string(),
@@ -2644,8 +2481,6 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
     )
     .unwrap();
     assert_eq!(authed_themes.as_array().unwrap().len(), 2);
-
-    // Public catalog returns ONLY the enabled workspace default theme (FR-THEME-020).
     let public_catalog = graphql_call(
         &state,
         None,
@@ -2660,8 +2495,6 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
     .unwrap();
     assert_eq!(public_themes.as_array().unwrap().len(), 1);
     assert_eq!(public_themes[0]["id"], default_theme_id.to_string());
-
-    // Signed-in updateMyAppearance supports 3-state custom_theme & returns structured problems on invalid input.
     let valid_custom =
         serde_json::to_value(make_manifest("planrs-test.custom", "My Theme")).unwrap();
     let patch_set = json!({
@@ -2686,8 +2519,6 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
         "custom"
     );
     assert!(body_set["data"]["updateMyAppearance"]["customThemeJson"].is_string());
-
-    // Clearing custom_theme with null returns to default cleanly.
     let patch_clear = json!({
         "theme_selection": "default",
         "custom_theme": null
@@ -2707,8 +2538,6 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
         serde_json::from_slice(&to_bytes(resp_clear.into_body(), usize::MAX).await.unwrap())
             .unwrap();
     assert!(body_clear["data"]["updateMyAppearance"]["customThemeJson"].is_null());
-
-    // Invalid selection returns BAD_REQUEST with `extensions.problems`.
     let resp_invalid = execute_graphql(
         State(state.clone()),
         member_ext.clone(),
@@ -2745,8 +2574,6 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
     )
     .await;
     assert_eq!(anon_app["errors"][0]["extensions"]["code"], "FORBIDDEN");
-
-    // FR-GRAPHQL-037, FR-PLUGIN-108: pluginCatalog returns empty list when plugins disabled, rejects anon.
     let authed_plugins = graphql_call(
         &state,
         member_ext.clone(),
@@ -2761,8 +2588,6 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
     )
     .await;
     assert_eq!(anon_plugins["errors"][0]["extensions"]["code"], "FORBIDDEN");
-
-    // FR-GRAPHQL-038, FR-AUTO-311: documentAutomations enforces read access.
     let page_a = documents
         .create_document(&json!({
             "content_type": "page",
@@ -2811,8 +2636,6 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
         unreadable_autos["errors"][0]["extensions"]["code"],
         "NOT_FOUND"
     );
-
-    // FR-GRAPHQL-057, FR-BLOB-041: addBlobReference enforces blob read + target write, idempotency, and 64-referrer CONFLICT.
     let blob = documents
         .create_document(&json!({
             "content_type": "blob",
@@ -2848,8 +2671,6 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
         .unwrap();
     let referrers = updated_blob.properties["referrers"].as_array().unwrap();
     assert_eq!(referrers.len(), 2);
-
-    // Anonymous caller rejected with FORBIDDEN.
     let ref_anon = graphql_call(
         &state,
         None,
@@ -2860,8 +2681,6 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
     )
     .await;
     assert_eq!(ref_anon["errors"][0]["extensions"]["code"], "FORBIDDEN");
-
-    // Missing blob rejected with NOT_FOUND.
     let ref_missing = graphql_call(
         &state,
         member_ext.clone(),
@@ -2873,8 +2692,6 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
     )
     .await;
     assert_eq!(ref_missing["errors"][0]["extensions"]["code"], "NOT_FOUND");
-
-    // Exceeding 64 referrers returns CONFLICT.
     let mut full_referrers: Vec<String> = (0..64).map(|_| DocumentId::new().to_string()).collect();
     full_referrers[0] = page_a.id.to_string();
     let full_blob = documents
@@ -2899,8 +2716,6 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
         ref_conflict["errors"][0]["extensions"]["code"], "CONFLICT",
         "{ref_conflict}"
     );
-
-    // Idempotency at 64 referrers: re-adding an already-referenced document succeeds.
     let ref_idempotent = graphql_call(
         &state,
         member_ext.clone(),
@@ -2915,8 +2730,6 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
         json!(true),
         "{ref_idempotent}"
     );
-
-    // Read-only target returns FORBIDDEN; unreadable target / blob / non-blob return NOT_FOUND; malformed ID returns BAD_REQUEST.
     let readonly_page = documents
         .create_document(&json!({
             "content_type": "page",
@@ -3020,8 +2833,6 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
         ref_malformed["errors"][0]["extensions"]["code"], "BAD_REQUEST",
         "{ref_malformed}"
     );
-
-    // FR-GRAPHQL-056: updateMyAppearance rejects anonymous, preserves omitted custom_theme, rejects malformed JSON.
     let anon_update = graphql_call(
         &state,
         None,
@@ -3092,8 +2903,6 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
         malformed_patch["errors"][0]["extensions"]["code"], "BAD_REQUEST",
         "{malformed_patch}"
     );
-
-    // FR-GRAPHQL-038: documentAutomations invalid ID -> BAD_REQUEST; public visitor on public vs private doc.
     let bad_auto = graphql_call(
         &state,
         member_ext.clone(),
@@ -3141,8 +2950,6 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
     )
     .await;
     assert_eq!(priv_autos["errors"][0]["extensions"]["code"], "NOT_FOUND");
-
-    // Auth is checked before ID parsing on admin/user mutations.
     for query in [
         r#"mutation { deleteUser(id: "not-a-uuid") }"#,
         r#"mutation { revokeInvitation(id: "not-a-uuid") }"#,
@@ -3166,8 +2973,6 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
             "{query}: {member_denied}"
         );
     }
-
-    // FR-GRAPHQL-066: cross-site browser requests are rejected with 403 before JSON parsing.
     let app = app_with_state(state.clone());
     let cross_site = axum::http::Request::builder()
         .method("POST")
@@ -3180,8 +2985,6 @@ async fn graphql_parity_directories_themes_plugins_automations_and_blobs() {
         .await
         .unwrap();
     assert_eq!(cross_resp.status(), StatusCode::FORBIDDEN);
-
-    // FR-GRAPHQL-061..066: legacy JSON REST endpoints are removed and return 404.
     for (method, uri) in [
         ("GET", "/api/themes/catalog"),
         ("GET", "/api/me/appearance"),

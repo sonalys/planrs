@@ -9,20 +9,19 @@ import {
   newRowId,
   userId,
 } from '@/lib/models/ids'
-import { OFFLINE_REFERENCE, REDACTED_REFERENCE } from '@/lib/models/page/references'
+import {
+  OFFLINE_REFERENCE,
+  REDACTED_REFERENCE,
+} from '@/lib/models/page/references'
 import type { CoreBlock } from '@/lib/models/types'
 import { arbitraryJson, seededRandom } from '@/test/arbitraryJson'
 
-/*
- * Requirements: FR-ACCESS-012, FR-ACCESS-014. A view's source preview leaves
- * out an entry the viewer cannot read; one hidden only because the device is
- * offline and knows nothing of it says it is not available offline instead.
- */
-
 const access = vi.hoisted(() => ({
-  /** How the local model sees each document a preview reads on its own. */
-  visibility: new Map<string, { visible: boolean; request: boolean; offline: boolean }>(),
-  /** Documents the local model denies under their parent. */
+  visibility: new Map<
+    string,
+    { visible: boolean; request: boolean; offline: boolean }
+  >(),
+
   deniedUnderParent: new Set<string>(),
   states: new Map<string, Uint8Array>(),
   connection: { networkOnline: false },
@@ -35,7 +34,11 @@ vi.mock('@/lib/app/core/access.svelte', () => ({
   ensureReferenceMetadata: () => {},
   referenceAccess: () => 'unknown',
   referenceVisible: (id: string) =>
-    access.visibility.get(id) ?? { visible: false, request: false, offline: false },
+    access.visibility.get(id) ?? {
+      visible: false,
+      request: false,
+      offline: false,
+    },
 }))
 
 vi.mock('@/lib/app/core/connection.svelte', () => ({
@@ -62,7 +65,10 @@ const {
   textPreviewLines,
 } = await import('./viewPreviews')
 
-function store(id: DocumentId, build: (document: WasmCrdtDocument) => void): void {
+function store(
+  id: DocumentId,
+  build: (document: WasmCrdtDocument) => void,
+): void {
   const document = new WasmCrdtDocument()
   document.defineShape('page', JSON.stringify({ checklist: 'array' }))
   build(document)
@@ -74,12 +80,18 @@ describe('view source previews while offline', () => {
   beforeAll(async () => {
     await initWasm()
   })
-
-  // FR-ACCESS-012, FR-ACCESS-014, FR-SECTION-133
   it('shows a table reference cell unknown offline as not available offline, and an unreadable one empty', async () => {
     const [offline, unreadable] = [newDocumentId(), newDocumentId()]
-    access.visibility.set(offline, { visible: false, request: false, offline: true })
-    access.visibility.set(unreadable, { visible: false, request: false, offline: false })
+    access.visibility.set(offline, {
+      visible: false,
+      request: false,
+      offline: true,
+    })
+    access.visibility.set(unreadable, {
+      visible: false,
+      request: false,
+      offline: false,
+    })
     const column = newColumnId()
     const [row1, row2] = [newRowId(), newRowId()]
 
@@ -110,14 +122,7 @@ describe('view source previews while offline', () => {
   })
 })
 
-/*
- * Requirements: FR-SECTION-133, FR-TABLE-100, FR-TABLE-107, FR-AUTO-098. A
- * table whose columns and rows are blocks of its page (DR-0060) previews
- * synchronously from `inside` with zero per-row reads and ignores foreign
- * child blocks.
- */
 describe('previews of a table whose columns and rows are blocks of its page', () => {
-  // FR-SECTION-133, FR-TABLE-100, FR-TABLE-107, FR-AUTO-098
   it('reads columns, rows, cell text, counts, and ignores foreign blocks without network reads', async () => {
     const [title, owner] = [newColumnId(), newColumnId()]
     const [row1, row2, row3] = [newRowId(), newRowId(), newRowId()]
@@ -138,7 +143,6 @@ describe('previews of a table whose columns and rows are blocks of its page', ()
           name: 'Owner',
           columnType: 'string',
         },
-        // Foreign child block: ignored per DR-0067.
         { id: 'foreign', type: 'text', parent: 'tb', value: 'skip' },
         {
           id: row1,
@@ -173,8 +177,6 @@ describe('previews of a table whose columns and rows are blocks of its page', ()
       ['Ship code', ''],
     ])
   })
-
-  // FR-SECTION-133, FR-TABLE-104, FR-ACCESS-012, FR-ACCESS-014
   it('shows readable reference titles and known user display names, never leaking unreadable titles or raw user UUIDs', async () => {
     const [readable, unreadable, offline] = [
       newDocumentId(),
@@ -186,9 +188,21 @@ describe('previews of a table whose columns and rows are blocks of its page', ()
       userId('0190a000-0000-7000-8000-000000000102'),
       userId('0190a000-0000-7000-8000-000000000103'),
     ]
-    access.visibility.set(readable, { visible: true, request: false, offline: false })
-    access.visibility.set(unreadable, { visible: false, request: false, offline: false })
-    access.visibility.set(offline, { visible: false, request: false, offline: true })
+    access.visibility.set(readable, {
+      visible: true,
+      request: false,
+      offline: false,
+    })
+    access.visibility.set(unreadable, {
+      visible: false,
+      request: false,
+      offline: false,
+    })
+    access.visibility.set(offline, {
+      visible: false,
+      request: false,
+      offline: true,
+    })
     documentsState.pageTitles = {
       [readable]: 'Release checklist',
       [unreadable]: 'Secret roadmap',
@@ -219,8 +233,20 @@ describe('previews of a table whose columns and rows are blocks of its page', ()
       const [r1, r2, r3] = [newRowId(), newRowId(), newRowId()]
 
       const preview = await loadTablePreview([
-        { id: refCol, type: 'column', parent: 'tb', name: 'Page', columnType: 'reference' },
-        { id: userCol, type: 'column', parent: 'tb', name: 'Owner', columnType: 'user' },
+        {
+          id: refCol,
+          type: 'column',
+          parent: 'tb',
+          name: 'Page',
+          columnType: 'reference',
+        },
+        {
+          id: userCol,
+          type: 'column',
+          parent: 'tb',
+          name: 'Owner',
+          columnType: 'user',
+        },
         {
           id: r1,
           type: 'row',
@@ -259,12 +285,6 @@ describe('previews of a table whose columns and rows are blocks of its page', ()
   })
 })
 
-/*
- * Requirements: FR-SECTION-117, FR-ACCESS-012, FR-ACCESS-014. A checklist
- * whose entries are blocks of its page (DR-0060) previews them as the page
- * holds them; an entry stored pointing at a page shows its own label and
- * tick, and the page is not read (FR-CHECK-092).
- */
 describe('previews of a checklist whose entries are blocks of its page', () => {
   beforeAll(async () => {
     await initWasm()
@@ -276,13 +296,10 @@ describe('previews of a checklist whose entries are blocks of its page', () => {
     parent: 'list',
     ...fields,
   })
-
-  // FR-SECTION-117
   it('shows the first entries in order with their label and tick, and counts them all', async () => {
     const preview = await loadEntryChecklistPreview([
       entry('e1', { checked: true, label: '  Buy milk  ' }),
       entry('e2', { label: 'Call Ana', indent: 1 }),
-      // Not an entry: neither shown nor counted.
       { id: 'x', type: 'text', parent: 'list' },
       entry('e3', { checked: false }),
       entry('e4', { label: '<b>Four</b>', checked: 'yes' }),
@@ -296,16 +313,21 @@ describe('previews of a checklist whose entries are blocks of its page', () => {
       { id: 'e4', label: '<b>Four</b>', done: false },
     ])
     expect(preview.total).toBe(5)
-    expect(await loadEntryChecklistPreview([])).toEqual({ entries: [], total: 0 })
+    expect(await loadEntryChecklistPreview([])).toEqual({
+      entries: [],
+      total: 0,
+    })
   })
-
-  // FR-SECTION-117, FR-CHECK-092
   it('shows an entry stored pointing at a page with its own label and tick', async () => {
     const pointed = newDocumentId()
     store(pointed, (document) => {
       document.setProperty('title', JSON.stringify('<p>Ship it</p>'))
     })
-    access.visibility.set(pointed, { visible: true, request: false, offline: false })
+    access.visibility.set(pointed, {
+      visible: true,
+      request: false,
+      offline: false,
+    })
     const page = { $ref: pointed, label: 'title', done: 'done' }
 
     const preview = await loadEntryChecklistPreview([
@@ -324,8 +346,6 @@ describe('canvas previews', () => {
   beforeAll(async () => {
     await initWasm()
   })
-
-  // FR-CANVAS-190, FR-CANVAS-234
   it('marks a block object by its block value and reads directly from child blocks without per-object document fetches', async () => {
     const [block, plain, broken] = [
       newCanvasObjectId(),
@@ -374,7 +394,6 @@ describe('canvas previews', () => {
         ...box(400),
         block: { type: 'image' },
       },
-      // Foreign non-canvas child is ignored.
       { id: 'foreign', type: 'text', parent: 'cv1', value: 'ignore' },
     ])
 
@@ -388,20 +407,13 @@ describe('canvas previews', () => {
   })
 })
 
-/*
- * DR-0067, FR-SECTION-117, FR-SECTION-120: a view's preview of a page whose
- * blocks, entries, and the pages they name hold any plain value a writer
- * may store reads without throwing.
- */
 describe('previews of blocks holding arbitrary values', () => {
   beforeAll(async () => {
     await initWasm()
   })
 
-  /** How many arbitrary property values the core took. */
   let stored = 0
 
-  /** A document whose properties hold arbitrary values. */
   function storeArbitrary(id: DocumentId, next: () => unknown): void {
     store(id, (document) => {
       for (const name of [
@@ -418,15 +430,11 @@ describe('previews of blocks holding arbitrary values', () => {
         try {
           document.setProperty(name, JSON.stringify(next()))
           stored += 1
-        } catch {
-          // The core may refuse a value as a property; this test is of reads.
-        }
+        } catch {}
       }
     })
     access.visibility.set(id, { visible: true, request: false, offline: false })
   }
-
-  // FR-SECTION-117, FR-CHECK-073 (DR-0067)
   it('previews a checklist whose entries and pointed pages hold anything', async () => {
     const random = seededRandom(0x5eed0117)
     const pointed = newDocumentId()
@@ -466,11 +474,8 @@ describe('previews of blocks holding arbitrary values', () => {
       }
     }
     access.connection.networkOnline = false
-    // The pointed pages held arbitrary values: the reads were of them.
     expect(stored).toBeGreaterThan(400)
   })
-
-  // FR-SECTION-078, FR-SECTION-120 (DR-0067)
   it('previews a table, a canvas, and text holding anything', async () => {
     const random = seededRandom(0x5eed0120)
     const [list, entry, object] = [
@@ -579,8 +584,6 @@ describe('previews of blocks holding arbitrary values', () => {
       }
     }
   })
-
-  // DR-0099: blockKindLabel names all six rich opaque block types.
   it('returns labels for poll, map, file, math, embed, and comments blocks', () => {
     const expected: Array<[string, string]> = [
       ['poll', 'Poll'],

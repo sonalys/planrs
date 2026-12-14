@@ -20,7 +20,8 @@ export const SECTION_COMMANDS = [
     type: 'view',
     label: 'View',
     icon: '▤',
-    description: 'Live block from another page (checklist, table, text, canvas)',
+    description:
+      'Live block from another page (checklist, table, text, canvas)',
     aliases: 'view linked table checklist',
   },
   {
@@ -162,8 +163,6 @@ export function filterSectionCommands(
 ): SectionCommand[] {
   const normalized = query.trim().toLowerCase()
   if (normalized === '') return [...commands]
-  // Rank exact ids and aliases above substring matches so `/table` picks
-  // Table even though the view command also mentions tables in its aliases.
   const ranked: Array<{ command: SectionCommand; score: number }> = []
   for (const command of commands) {
     const label = command.label.toLowerCase()

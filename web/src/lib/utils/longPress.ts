@@ -1,22 +1,9 @@
-/**
- * Press and hold on a touch screen (FR-LINK-050, FR-LINK-051, FR-LINK-055).
- *
- * A finger that rests on an accepted element for `LONG_PRESS_MS` without
- * moving more than `LONG_PRESS_SLOP` pixels holds it. iOS Safari fires no
- * `contextmenu` for that, so the hold is timed from pointer events; where a
- * browser does fire `contextmenu` for it (Android), that counts as the hold
- * too and the browser's own menu is called off. After a hold, the click the
- * release makes and the text selection the browser would start are called
- * off, so a held link does not open. A mouse never holds: it has its own
- * menus and hover.
- */
 export const LONG_PRESS_MS = 500
 const LONG_PRESS_SLOP = 10
 
 export interface LongPressOptions<T> {
-  /** What a press on `target` would hold, or null when it holds nothing. */
   accept: (target: Element) => T | null
-  /** The finger held `held`. */
+
   onLongPress: (held: T) => void
 }
 
@@ -29,13 +16,11 @@ interface Press<T> {
   timer: ReturnType<typeof setTimeout>
 }
 
-/** Watch presses inside `root`; returns the function that stops watching. */
 export function watchLongPress<T>(
   root: HTMLElement,
   options: LongPressOptions<T>,
 ): () => void {
   let press: Press<T> | null = null
-  // The hold happened: the release's click and selection are called off.
   let held = false
 
   function cancel(): void {
@@ -48,7 +33,6 @@ export function watchLongPress<T>(
     const target = press.held
     cancel()
     held = true
-    // A browser that already selected the word under the finger lets it go.
     const selection = window.getSelection()
     if (
       selection &&
@@ -80,7 +64,10 @@ export function watchLongPress<T>(
 
   function move(event: PointerEvent): void {
     if (!press || event.pointerId !== press.id) return
-    const distance = Math.hypot(event.clientX - press.x, event.clientY - press.y)
+    const distance = Math.hypot(
+      event.clientX - press.x,
+      event.clientY - press.y,
+    )
     if (distance > LONG_PRESS_SLOP) cancel()
   }
 
@@ -105,10 +92,13 @@ export function watchLongPress<T>(
   }
 
   function selectstart(event: Event): void {
-    // The browser starts its own long-press selection about when the hold
-    // happens.
-    const late = press !== null && performance.now() - press.started > LONG_PRESS_MS - 150
-    if ((held || late) && event.target instanceof Node && root.contains(event.target)) {
+    const late =
+      press !== null && performance.now() - press.started > LONG_PRESS_MS - 150
+    if (
+      (held || late) &&
+      event.target instanceof Node &&
+      root.contains(event.target)
+    ) {
       event.preventDefault()
     }
   }
@@ -121,7 +111,6 @@ export function watchLongPress<T>(
   root.addEventListener('contextmenu', contextmenu, capture)
   root.addEventListener('click', click, capture)
   document.addEventListener('selectstart', selectstart, capture)
-  // Scrolling is a moving finger, wherever the page scrolls.
   window.addEventListener('scroll', cancel, capture)
   return () => {
     cancel()

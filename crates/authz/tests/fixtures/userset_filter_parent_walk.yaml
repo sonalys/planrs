@@ -1,9 +1,4 @@
-# Recursive list_subjects with a userset filter (p_subject_type such as
-# group#member). Parent lookups used to recurse through list_accessible_subjects
-# once per hop with no visited set, so a parent cycle exhausted the stack
-# (SQLSTATE 54001) and long chains never raised M2002.
 tests:
-  # Listing usersets on a parent cycle must terminate.
   - name: userset_filter_parent_cycle
     stages:
       - model: |
@@ -35,8 +30,6 @@ tests:
               relation: editor
             expectation:
               - group:g#member
-  # Past the depth limit the walk raises, as OpenFGA does. (OpenFGA already fails
-  # at 24 hops here, counting the userset as a step; authz counts parent hops.)
   - name: userset_filter_parent_chain_too_deep
     stages:
       - model: |
@@ -151,7 +144,6 @@ tests:
               object: folder:f30
               relation: editor
             errorCode: 2002
-  # Other parent lookups (member from org) apply at every ancestor.
   - name: userset_filter_org_at_ancestor
     stages:
       - model: |
@@ -193,8 +185,6 @@ tests:
               relation: viewer
             expectation:
               - group:g#member
-  # An exclusion on the walked relation blocks a userset at one ancestor
-  # without blocking others.
   - name: userset_filter_exclusion_gate
     stages:
       - model: |
@@ -236,8 +226,6 @@ tests:
               relation: viewer
             expectation:
               - group:h#member
-  # A composed closure relation (editor, with an exclusion) on an ancestor
-  # keeps its exclusion: h is banned from editor on f0.
   - name: userset_filter_composed_at_ancestor
     stages:
       - model: |
@@ -277,8 +265,6 @@ tests:
               relation: viewer
             expectation:
               - group:g#member
-  # The same without a cycle. The one-hop parent block used to read editor's
-  # raw tuples and list the banned userset.
   - name: userset_filter_composed_on_parent
     stages:
       - model: |
@@ -315,7 +301,6 @@ tests:
               relation: viewer
             expectation:
               - group:g#member
-  # Mutual recursion through two relations on a parent cycle must terminate.
   - name: userset_filter_mutual_recursion_cycle
     stages:
       - model: |
@@ -348,8 +333,6 @@ tests:
               relation: a
             expectation:
               - group:g#member
-  # A relation recursing on itself through two linking relations passes on
-  # through either at each hop (a -parent-> b -owner-> c -parent-> d).
   - name: userset_filter_mixed_self_links
     stages:
       - model: |
@@ -385,8 +368,6 @@ tests:
               relation: viewer
             expectation:
               - group:g#member
-  # Under mutual recursion, usersets reached through another parent lookup
-  # (org:o#member via b's member from org) are still listed.
   - name: userset_filter_mutual_recursion_other_link
     stages:
       - model: |
@@ -417,8 +398,6 @@ tests:
               relation: a
             expectation:
               - org:o#member
-  # A relation recursing on itself through an implied relation
-  # (viewer: editor, editor: ... or viewer from parent) on a parent cycle.
   - name: userset_filter_implied_self_recursion_cycle
     stages:
       - model: |
@@ -451,8 +430,6 @@ tests:
               relation: viewer
             expectation:
               - group:g#member
-  # The parent target relation's own exclusion (org.viewer but not blocked) holds
-  # for the one-hop parent block.
   - name: userset_filter_parent_target_exclusion
     stages:
       - model: |
@@ -492,8 +469,6 @@ tests:
               relation: viewer
             expectation:
               - group:g#member
-  # Under mutual recursion, a group nested in a granted group is listed too:
-  # h is granted b on f0, and g is a member of h.
   - name: userset_filter_mutual_recursion_nested_group
     stages:
       - model: |
@@ -533,8 +508,6 @@ tests:
             expectation:
               - group:g#member
               - group:h#member
-  # Under mutual recursion, a parent lookup inside an intersection part is
-  # followed too (viewer from org1 and viewer from org2).
   - name: userset_filter_mutual_recursion_intersection_link
     stages:
       - model: |
@@ -579,8 +552,6 @@ tests:
               relation: a
             expectation:
               - group:g#member
-  # Plain-subject grants are not followed: 25 folders granted a down a chain do
-  # not make listing usersets raise.
   - name: userset_filter_mutual_recursion_plain_subject_chain
     stages:
       - model: |
@@ -682,8 +653,6 @@ tests:
               relation: a
             expectation:
               - group:g#member
-  # Under mutual recursion, the only grant 26 parent hops away is too deep: the
-  # listing fails rather than coming back empty.
   - name: userset_filter_mutual_recursion_too_deep
     stages:
       - model: |
@@ -787,8 +756,6 @@ tests:
               object: folder:f0
               relation: a
             errorCode: 2002
-  # Resolution follows left only out of a and right only out of b: a chain of
-  # left tuples is one hop deep for a (f1 has no right tuple), not 25.
   - name: userset_filter_mutual_recursion_relation_aware_walk
     stages:
       - model: |
@@ -900,8 +867,6 @@ tests:
               relation: a
             expectation:
               - group:g#member
-  # A filter type no grant can reach lists nothing, however deep the parent
-  # chain: resolution has no path to follow.
   - name: userset_filter_mutual_recursion_unreachable_filter
     stages:
       - model: |
@@ -1002,8 +967,6 @@ tests:
               object: folder:f0
               relation: a
             expectation: []
-  # A filter on a relation that grants the listed one on the same object
-  # (editor for viewer) still walks every ancestor.
   - name: userset_filter_same_object_grant_relation
     stages:
       - model: |

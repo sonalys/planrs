@@ -66,11 +66,6 @@ import {
   type RelationMutation,
 } from './workspaceQueue'
 
-/**
- * GraphQL DTO parsers and the remote `/api/graphql` implementation of
- * `WorkspaceSocket`.
- */
-
 interface GraphqlDocument {
   id: string
   createdAt: string
@@ -163,7 +158,9 @@ interface GraphqlDocumentAutomationStatus {
   pluginTriggers: string[]
 }
 
-function parseGraphqlUserAppearance(raw: GraphqlUserAppearance): UserAppearance {
+function parseGraphqlUserAppearance(
+  raw: GraphqlUserAppearance,
+): UserAppearance {
   let options: Record<string, ThemeOptionValues> = {}
   try {
     const parsed = JSON.parse(raw.themeOptionsJson)
@@ -235,9 +232,7 @@ function fromGraphqlDocument(document: GraphqlDocument): DocumentSummary {
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       properties = parsed as Record<string, unknown>
     }
-  } catch {
-    // A malformed local record still has a stable id and timestamps.
-  }
+  } catch {}
   return {
     id: documentId(document.id),
     created_at: document.createdAt,
@@ -315,9 +310,6 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
       },
     )
     const page = fromGraphqlPage(data.documents)
-    // Kept so the trash can be shown, and a page restored, without a
-    // connection (DR-0022, FR-REL-050). Merge subsequent pages and filtered
-    // fetches by id so loading page 2 or filtering never wipes earlier pages.
     if (trashed) {
       const hasFilter = Object.keys(compactFilter(filter)).length > 0
       if (before === null && !hasFilter) {
@@ -381,8 +373,6 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
     ids?: readonly DocumentId[],
   ): Promise<Array<DocumentSummary | null>> {
     if (sourceIds.length === 0) return []
-    // One aliased field per source: a single round trip however many entries
-    // a pasted checklist has.
     const variables: Record<string, string | null> = {
       propertiesJson: JSON.stringify(properties),
     }
@@ -738,10 +728,6 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
     return page
   }
 
-  /**
-   * FR-PROFILE-005: the server's list. Not cached: offline, the device's
-   * own projection answers (FR-PROFILE-006).
-   */
   async userMentions(
     userId: UserId,
     before: string | null,
@@ -773,10 +759,6 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
     }
   }
 
-  /**
-   * FR-PROFILE-007: the server's list. Not cached: offline, the device's own
-   * projection answers (FR-PROFILE-008).
-   */
   async userComments(
     userId: UserId,
     before: string | null,
@@ -808,10 +790,6 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
     }
   }
 
-  /**
-   * FR-BLOB-050–052, DR-0110: list, search, and cursor-paginate the signed-in
-   * member's own uploaded blobs via GraphQL `uploadedBlobs`.
-   */
   async listUploadedBlobs(
     options: UploadedBlobsQueryOptions = {},
   ): Promise<Page<UploadedBlobItem>> {

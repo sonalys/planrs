@@ -6,45 +6,31 @@ import {
 } from '@/lib/models/ids'
 import type { CoreBlock } from '@/lib/models/types'
 
-/**
- * Child block type storing a single comment inside a `comments` block
- * (DR-0099, FR-COMMENT-004).
- */
 export const COMMENT_BLOCK_TYPE = 'comment'
 
-/** Field key prefix for per-user comment likes in `map:fields` (FR-COMMENT-018). */
 const COMMENT_LIKE_FIELD_PREFIX = 'like:'
 
-/** Field key prefix for per-user comment dislikes in `map:fields` (FR-COMMENT-018). */
 const COMMENT_DISLIKE_FIELD_PREFIX = 'dislike:'
 
-/** Field key prefix for per-(emoji, user) comment reactions in `map:fields` (FR-COMMENT-019). */
 const COMMENT_REACTION_FIELD_PREFIX = 'react:'
 
-/** Maximum plain-text character length of a comment body (FR-COMMENT-008, FR-COMMENT-015). */
 export const MAX_COMMENT_LENGTH = 4000
 
-/** Maximum HTML character length of a rich-text comment body (FR-COMMENT-015). */
 export const MAX_COMMENT_HTML_LENGTH = 32_000
 
-/** Maximum character length of a comments section title (FR-COMMENT-002). */
 export const MAX_COMMENTS_TITLE_LENGTH = 120
 
-/** Maximum number of distinct active reaction emojis per comment (FR-COMMENT-019). */
 export const MAX_COMMENT_REACTIONS_PER_COMMENT = 20
 
-/** Section metadata stored under key `comments` in `map:blocks` (DR-0099). */
 export interface CommentsBlockConfig {
   title?: string
 }
 
-/** Aggregated emoji reaction on a comment or reply (FR-COMMENT-019). */
 export interface CommentReaction {
   emoji: string
   users: UserId[]
 }
 
-/** Normalized state of one child `comment` block (DR-0099, FR-COMMENT-004). */
 export interface CommentEntryState {
   id: SectionId
   author: UserId
@@ -58,7 +44,6 @@ export interface CommentEntryState {
   reactions: CommentReaction[]
 }
 
-/** A top-level comment grouped with its chronological 1-level replies (FR-COMMENT-016). */
 export interface CommentThread {
   comment: CommentEntryState
   replies: CommentEntryState[]
@@ -87,26 +72,18 @@ function parseInertHtml(value: string): HTMLElement | null {
   return new DOMParser().parseFromString(value, 'text/html').body
 }
 
-/** Field key storing `userId`'s like on a comment block (`like:<userId>`). */
 export function commentLikeFieldKey(userId: UserId): string {
   return `${COMMENT_LIKE_FIELD_PREFIX}${userId}`
 }
 
-/** Field key storing `userId`'s dislike on a comment block (`dislike:<userId>`). */
 export function commentDislikeFieldKey(userId: UserId): string {
   return `${COMMENT_DISLIKE_FIELD_PREFIX}${userId}`
 }
 
-/** Field key storing `userId`'s emoji reaction (`react:<emoji>:<userId>`). */
 export function commentReactionFieldKey(emoji: string, userId: UserId): string {
   return `${COMMENT_REACTION_FIELD_PREFIX}${emoji}:${userId}`
 }
 
-/**
- * Validates and normalizes an emoji reaction (`FR-COMMENT-019`): must be a
- * single non-empty grapheme cluster of at most 32 UTF-16 code units containing
- * no `|`, `:`, whitespace, or control characters.
- */
 export function normalizeReactionEmoji(raw: string): string | null {
   if (typeof raw !== 'string') return null
   const trimmed = raw.trim()
@@ -123,10 +100,6 @@ export function normalizeReactionEmoji(raw: string): string | null {
   return trimmed
 }
 
-/**
- * Extracts plain text from either plain-text or rich-text HTML comment bodies
- * using inert `DOMParser` parsing with zero live DOM injection.
- */
 export function commentBodyPlainText(body: string): string {
   if (typeof body !== 'string') return ''
   if (!HTML_TAG_RE.test(body)) return body.trim()
@@ -135,11 +108,6 @@ export function commentBodyPlainText(body: string): string {
   return (root.textContent ?? '').trim()
 }
 
-/**
- * Extracts deduplicated, sorted member `UserId` values from `@` mentions
- * (`[data-user-id]`) inside a rich-text comment body via inert HTML parsing
- * (`FR-COMMENT-017`). Never touches or injects into the live DOM.
- */
 export function extractCommentMentionIds(html: string): UserId[] {
   if (
     typeof html !== 'string' ||
@@ -158,12 +126,6 @@ export function extractCommentMentionIds(html: string): UserId[] {
   return [...ids].sort()
 }
 
-/**
- * DR-0067 tolerant reader for a `comments` block's stored config
- * (`FR-COMMENT-014`): accepts `{}` or `{ title?: string }`, ignoring malformed
- * or blank titles and capping overlong stored titles without mutating data.
- * Returns `undefined` when `raw` is not a plain object.
- */
 export function parseCommentsConfig(
   raw: unknown,
 ): CommentsBlockConfig | undefined {
@@ -178,11 +140,6 @@ export function parseCommentsConfig(
   return title === '' ? {} : { title }
 }
 
-/**
- * Validates and normalizes an outgoing `CommentsBlockConfig` for writing
- * (`FR-COMMENT-002`). Returns `null` when a non-blank title exceeds
- * `MAX_COMMENTS_TITLE_LENGTH`, `{}` when blank or omitted, or `{ title }`.
- */
 export function normalizeCommentsConfigForWrite(
   raw: CommentsBlockConfig,
 ): CommentsBlockConfig | null {
@@ -194,12 +151,6 @@ export function normalizeCommentsConfigForWrite(
   return { title: trimmed }
 }
 
-/**
- * Trims and validates a plain-text or rich-text HTML comment body for posting
- * or editing (`FR-COMMENT-008`, `FR-COMMENT-010`, `FR-COMMENT-015`). Returns
- * `null` when blank, longer than `MAX_COMMENT_LENGTH` plain-text chars, or
- * longer than `MAX_COMMENT_HTML_LENGTH` HTML chars.
- */
 export function normalizeCommentBody(raw: string): string | null {
   if (typeof raw !== 'string') return null
   const trimmed = raw.trim()
@@ -218,19 +169,10 @@ export function normalizeCommentBody(raw: string): string | null {
   return trimmed
 }
 
-/** Whether `block`, a child block inside a `comments` block, is a `comment`. */
 export function isCommentBlock(block: CoreBlock): boolean {
   return block.type === COMMENT_BLOCK_TYPE
 }
 
-/**
- * DR-0067 tolerant reader for one child `comment` block (`FR-COMMENT-014`,
- * `FR-COMMENT-016`, `FR-COMMENT-018`, `FR-COMMENT-019`): returns `null` if the
- * block is not a `comment` or lacks a valid UUID `id`, valid UUID `author`,
- * non-empty string `body`, or parseable `createdAt`. Extracts optional
- * `editedAt`, `resolved`, `replyTo`, sorted unique `likes`, and stably ordered
- * `reactions` without mutating stored data.
- */
 export function normalizeComment(block: CoreBlock): CommentEntryState | null {
   if (!isCommentBlock(block)) return null
   const id = trySectionId(block.id)
@@ -296,11 +238,6 @@ export function normalizeComment(block: CoreBlock): CommentEntryState | null {
   }
 }
 
-/**
- * Extracts and orders valid comments from child `CoreBlock` records
- * (`FR-COMMENT-005`, `FR-COMMENT-014`): chronological by `createdAt` (oldest
- * first) with stable fallback to CRDT display order when timestamps tie.
- */
 export function commentsFromBlocks(
   blocks: readonly CoreBlock[],
 ): CommentEntryState[] {
@@ -320,12 +257,6 @@ export function commentsFromBlocks(
   return entries.map((entry) => entry.comment)
 }
 
-/**
- * Groups chronologically ordered comments into 1-level threads (`FR-COMMENT-016`):
- * top-level comments (`!replyTo`) and orphaned replies whose parent no longer
- * exists become thread roots, while replies attach chronologically under their
- * root parent (flattening any chained `replyTo` references safely).
- */
 export function commentThreads(
   comments: readonly CommentEntryState[],
 ): CommentThread[] {
@@ -348,8 +279,10 @@ export function commentThreads(
 
   const threads: CommentThread[] = []
   const threadById = new Map<SectionId, CommentThread>()
-  const pendingReplies: Array<{ parentId: SectionId; reply: CommentEntryState }> =
-    []
+  const pendingReplies: Array<{
+    parentId: SectionId
+    reply: CommentEntryState
+  }> = []
 
   for (const comment of comments) {
     const rootId = resolveRootId(comment)
@@ -397,11 +330,6 @@ const fullDateTimeFormatter = new Intl.DateTimeFormat(undefined, {
   timeStyle: 'short',
 })
 
-/**
- * Formats an ISO-8601 comment timestamp as a concise relative string for recent
- * comments (under 7 days) or a localized calendar date for older comments
- * (`FR-COMMENT-005`). Returns `''` for unparseable timestamps.
- */
 export function formatCommentTime(
   iso: string,
   now: number = Date.now(),
@@ -438,10 +366,6 @@ export function formatCommentTime(
     : otherYearDateFormatter.format(date)
 }
 
-/**
- * Formats an ISO-8601 comment timestamp as a full localized date and time for
- * tooltip context (`FR-COMMENT-005`, `FR-COMMENT-007`).
- */
 export function formatCommentFullTime(iso: string): string {
   const timestamp = Date.parse(iso)
   if (Number.isNaN(timestamp)) return ''

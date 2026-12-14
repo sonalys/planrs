@@ -3,35 +3,35 @@
     AvailableThemeUpdate,
     ThemeInstallation,
     ThemeStoreTheme,
-  } from '@/lib/models/theme/schema'
+  } from "@/lib/models/theme/schema";
 
   export type ThemeInstallTarget =
     | {
-        kind: 'install'
-        indexId: string
-        theme: ThemeStoreTheme
-        version: string
+        kind: "install";
+        indexId: string;
+        theme: ThemeStoreTheme;
+        version: string;
       }
     | {
-        kind: 'update'
-        installation: ThemeInstallation
-        update: AvailableThemeUpdate
-      }
+        kind: "update";
+        installation: ThemeInstallation;
+        update: AvailableThemeUpdate;
+      };
 </script>
 
 <script lang="ts">
-  import { onDestroy, untrack } from 'svelte'
-  import Chip from '@/lib/components/common/Chip.svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
+  import { onDestroy, untrack } from "svelte";
+  import Chip from "@/lib/components/common/Chip.svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
   import SegmentedControl, {
     type SegmentedOption,
-  } from '@/lib/components/forms/SegmentedControl.svelte'
-  import ThemePreviewCard from './ThemePreviewCard.svelte'
+  } from "@/lib/components/forms/SegmentedControl.svelte";
+  import ThemePreviewCard from "./ThemePreviewCard.svelte";
   import {
     clearThemePreview,
     setThemePreview,
     themeState,
-  } from '@/lib/app/core/theme.svelte'
+  } from "@/lib/app/core/theme.svelte";
   import {
     inspectThemeUpdate,
     inspectThemeVersion,
@@ -39,153 +39,155 @@
     MAX_THEME_NAME_CHARS,
     upgradeThemeInstallation,
     validateThemeName,
-  } from '@/lib/app/themes/themes.svelte'
+  } from "@/lib/app/themes/themes.svelte";
   import {
     extractThemePreview,
     type ThemeInspection,
     type ThemeInstallation as InstalledTheme,
     type ThemeScheme,
     type ThemeUpdateInspection,
-  } from '@/lib/models/theme/schema'
+  } from "@/lib/models/theme/schema";
 
   interface Props {
-    target: ThemeInstallTarget
-    online?: boolean
-    oncancel: () => void
-    ondone: (installation: InstalledTheme) => void
+    target: ThemeInstallTarget;
+    online?: boolean;
+    oncancel: () => void;
+    ondone: (installation: InstalledTheme) => void;
   }
 
-  let { target, online = true, oncancel, ondone }: Props = $props()
+  let { target, online = true, oncancel, ondone }: Props = $props();
 
-  const uid = $props.id()
-  const switchAttr: Record<string, string> = { switch: '' }
+  const uid = $props.id();
+  const switchAttr: Record<string, string> = { switch: "" };
 
-  let loading = $state(true)
-  let inspectError = $state('')
-  let inspection = $state<ThemeInspection | null>(null)
-  let updateInspection = $state<ThemeUpdateInspection | null>(null)
-  let submitting = $state(false)
-  let submitError = $state('')
-
-  // Install options
-  let displayName = $state('')
-  let enabled = $state(true)
-  let workspaceDefault = $state(false)
-  let expectedPublicKey = $state('')
-  let acknowledgeBreaking = $state(false)
-  let livePreviewActive = $state(false)
-  let previewScheme = $state<ThemeScheme>(themeState.effectiveScheme)
-  let inspectGeneration = 0
+  let loading = $state(true);
+  let inspectError = $state("");
+  let inspection = $state<ThemeInspection | null>(null);
+  let updateInspection = $state<ThemeUpdateInspection | null>(null);
+  let submitting = $state(false);
+  let submitError = $state("");
+  let displayName = $state("");
+  let enabled = $state(true);
+  let workspaceDefault = $state(false);
+  let expectedPublicKey = $state("");
+  let acknowledgeBreaking = $state(false);
+  let livePreviewActive = $state(false);
+  let previewScheme = $state<ThemeScheme>(themeState.effectiveScheme);
+  let inspectGeneration = 0;
 
   const targetKey = $derived(
-    target.kind === 'install'
+    target.kind === "install"
       ? `install:${target.indexId}:${target.theme.id}:${target.version}`
       : `update:${target.installation.id}:${target.update.index_id}:${target.update.latest_version}`,
-  )
+  );
 
-  const installing = $derived(target.kind === 'install')
-  const updating = $derived(target.kind === 'update')
+  const installing = $derived(target.kind === "install");
+  const updating = $derived(target.kind === "update");
   const activeInspection = $derived<ThemeInspection | null>(
     updating ? updateInspection : inspection,
-  )
-  const manifest = $derived(activeInspection?.manifest ?? null)
+  );
+  const manifest = $derived(activeInspection?.manifest ?? null);
   const compatibility = $derived(
     updating ? (updateInspection?.compatibility ?? null) : null,
-  )
-  const needsBreakingAck = $derived(Boolean(compatibility?.has_breaking))
-  const hasProblems = $derived((activeInspection?.problems.length ?? 0) > 0)
+  );
+  const needsBreakingAck = $derived(Boolean(compatibility?.has_breaking));
+  const hasProblems = $derived((activeInspection?.problems.length ?? 0) > 0);
   const verified = $derived(
-    Boolean(activeInspection?.signature_verified) && !hasProblems && Boolean(manifest),
-  )
+    Boolean(activeInspection?.signature_verified) &&
+      !hasProblems &&
+      Boolean(manifest),
+  );
 
   const previewSchemeOptions: readonly SegmentedOption<ThemeScheme>[] = [
-    { value: 'light', label: 'Light' },
-    { value: 'dark', label: 'Dark' },
-  ]
+    { value: "light", label: "Light" },
+    { value: "dark", label: "Dark" },
+  ];
 
   async function runInspect(): Promise<void> {
-    const gen = ++inspectGeneration
-    loading = true
-    inspectError = ''
-    submitError = ''
+    const gen = ++inspectGeneration;
+    loading = true;
+    inspectError = "";
+    submitError = "";
     try {
-      if (target.kind === 'install') {
+      if (target.kind === "install") {
         const res = await inspectThemeVersion({
           index_id: target.indexId,
           theme_id: target.theme.id,
           version: target.version,
           expected_public_key: expectedPublicKey.trim() || undefined,
-        })
-        if (gen !== inspectGeneration) return
-        inspection = res
+        });
+        if (gen !== inspectGeneration) return;
+        inspection = res;
         if (res.manifest && !displayName.trim()) {
-          displayName = res.manifest.name
+          displayName = res.manifest.name;
         }
       } else {
         const res = await inspectThemeUpdate(target.installation.id, {
           index_id: target.update.index_id,
           version: target.update.latest_version,
-        })
-        if (gen !== inspectGeneration) return
-        updateInspection = res
+        });
+        if (gen !== inspectGeneration) return;
+        updateInspection = res;
       }
     } catch (error) {
-      if (gen !== inspectGeneration) return
-      inspectError = error instanceof Error ? error.message : String(error)
+      if (gen !== inspectGeneration) return;
+      inspectError = error instanceof Error ? error.message : String(error);
     } finally {
       if (gen === inspectGeneration) {
-        loading = false
+        loading = false;
       }
     }
   }
 
   $effect(() => {
-    void targetKey
+    void targetKey;
     untrack(() => {
       displayName =
-        target.kind === 'install' ? target.theme.name : target.installation.name
-      enabled = true
-      workspaceDefault = false
-      expectedPublicKey = ''
-      acknowledgeBreaking = false
-      livePreviewActive = false
-      inspection = null
-      updateInspection = null
-      clearThemePreview()
-      void runInspect()
-    })
-  })
+        target.kind === "install"
+          ? target.theme.name
+          : target.installation.name;
+      enabled = true;
+      workspaceDefault = false;
+      expectedPublicKey = "";
+      acknowledgeBreaking = false;
+      livePreviewActive = false;
+      inspection = null;
+      updateInspection = null;
+      clearThemePreview();
+      void runInspect();
+    });
+  });
 
   function toggleLivePreview(): void {
-    if (!manifest) return
+    if (!manifest) return;
     if (livePreviewActive) {
-      livePreviewActive = false
-      clearThemePreview()
+      livePreviewActive = false;
+      clearThemePreview();
     } else {
-      livePreviewActive = true
-      setThemePreview(manifest, {}, previewScheme)
+      livePreviewActive = true;
+      setThemePreview(manifest, {}, previewScheme);
     }
   }
 
   function changePreviewScheme(next: ThemeScheme): void {
-    previewScheme = next
+    previewScheme = next;
     if (livePreviewActive && manifest) {
-      setThemePreview(manifest, {}, next)
+      setThemePreview(manifest, {}, next);
     }
   }
 
   async function handleSubmit(event: SubmitEvent): Promise<void> {
-    event.preventDefault()
-    if (!online || submitting || loading || !verified) return
-    submitError = ''
+    event.preventDefault();
+    if (!online || submitting || loading || !verified) return;
+    submitError = "";
 
-    if (target.kind === 'install') {
-      const nameErr = validateThemeName(displayName)
+    if (target.kind === "install") {
+      const nameErr = validateThemeName(displayName);
       if (nameErr) {
-        submitError = nameErr
-        return
+        submitError = nameErr;
+        return;
       }
-      submitting = true
+      submitting = true;
       const outcome = await installTheme({
         index_id: target.indexId,
         theme_id: target.theme.id,
@@ -194,39 +196,39 @@
         name: displayName.trim(),
         enabled,
         is_workspace_default: enabled && workspaceDefault,
-      })
-      submitting = false
+      });
+      submitting = false;
       if (!outcome.ok) {
-        submitError = outcome.message
-        return
+        submitError = outcome.message;
+        return;
       }
-      clearThemePreview()
-      ondone(outcome.value)
+      clearThemePreview();
+      ondone(outcome.value);
     } else {
       if (needsBreakingAck && !acknowledgeBreaking) {
-        submitError = 'Acknowledge breaking changes before updating.'
-        return
+        submitError = "Acknowledge breaking changes before updating.";
+        return;
       }
-      submitting = true
+      submitting = true;
       const outcome = await upgradeThemeInstallation(target.installation.id, {
         index_id: target.update.index_id,
         version: target.update.latest_version,
         acknowledge_breaking: acknowledgeBreaking,
-      })
-      submitting = false
+      });
+      submitting = false;
       if (!outcome.ok) {
-        submitError = outcome.message
-        return
+        submitError = outcome.message;
+        return;
       }
-      clearThemePreview()
-      ondone(outcome.value)
+      clearThemePreview();
+      ondone(outcome.value);
     }
   }
 
   onDestroy(() => {
-    inspectGeneration += 1
-    clearThemePreview()
-  })
+    inspectGeneration += 1;
+    clearThemePreview();
+  });
 </script>
 
 <div class="appearance-stack">
@@ -234,13 +236,13 @@
     <div class="theme-hero">
       <div class="theme-hero-identity">
         <span class="theme-icon-badge" aria-hidden="true">
-          {#if manifest?.icon || (target.kind === 'install' ? target.theme.icon : target.installation.icon)}
+          {#if manifest?.icon || (target.kind === "install" ? target.theme.icon : target.installation.icon)}
             <img
               src={manifest?.icon ??
-                (target.kind === 'install'
+                (target.kind === "install"
                   ? target.theme.icon
                   : target.installation.icon) ??
-                ''}
+                ""}
               alt=""
             />
           {:else}
@@ -249,12 +251,12 @@
         </span>
         <div>
           <h3>
-            {target.kind === 'install'
+            {target.kind === "install"
               ? `Install ${target.theme.name}`
               : `Update ${target.installation.name}`}
           </h3>
           <p class="muted small">
-            {#if target.kind === 'install'}
+            {#if target.kind === "install"}
               v{target.version} · {target.theme.publisher || target.theme.id}
             {:else}
               v{target.update.current_version} → v{target.update.latest_version}
@@ -266,7 +268,7 @@
 
       {#if manifest}
         <div class="appearance-actions">
-          {#if manifest.schemes === 'both'}
+          {#if manifest.schemes === "both"}
             <SegmentedControl
               value={previewScheme}
               options={previewSchemeOptions}
@@ -276,10 +278,10 @@
           {/if}
           <button
             type="button"
-            class={livePreviewActive ? 'primary small' : 'secondary small'}
+            class={livePreviewActive ? "primary small" : "secondary small"}
             onclick={toggleLivePreview}
           >
-            {livePreviewActive ? 'Stop live preview' : 'Preview on app'}
+            {livePreviewActive ? "Stop live preview" : "Preview on app"}
           </button>
         </div>
       {/if}
@@ -292,13 +294,13 @@
     {:else if activeInspection}
       {#if manifest}
         {@const displayedScheme =
-          manifest.schemes === 'dark'
-            ? 'dark'
-            : manifest.schemes === 'light'
-              ? 'light'
+          manifest.schemes === "dark"
+            ? "dark"
+            : manifest.schemes === "light"
+              ? "light"
               : previewScheme}
         {@const displayedVariant =
-          displayedScheme === 'dark'
+          displayedScheme === "dark"
             ? manifest.variants.dark
             : manifest.variants.light}
         <div class="theme-install-preview">
@@ -308,8 +310,8 @@
             icon={manifest.icon}
             scheme={displayedScheme}
             floating={Boolean(
-              displayedVariant?.tokens['--shell-padding'] &&
-                displayedVariant?.tokens['--shell-padding'] !== '0px',
+              displayedVariant?.tokens["--shell-padding"] &&
+                displayedVariant?.tokens["--shell-padding"] !== "0px",
             )}
           />
         </div>
@@ -317,11 +319,11 @@
 
       <div class="theme-trust-panel">
         <div class="theme-trust-row">
-          <Chip tone={verified ? 'good' : 'bad'} size="sm">
-            {verified ? 'Signed & verified' : 'Verification failed'}
+          <Chip tone={verified ? "good" : "bad"} size="sm">
+            {verified ? "Signed & verified" : "Verification failed"}
           </Chip>
           <span class="muted small mono">
-            Key {activeInspection.public_key_fingerprint || 'unverified'}
+            Key {activeInspection.public_key_fingerprint || "unverified"}
           </span>
           <span class="muted small mono">
             SHA-256 {activeInspection.sha256.slice(0, 12)}…
@@ -373,7 +375,7 @@
               {#each activeInspection.contrast.issues as issue (`${issue.scheme}:${issue.foreground_token}:${issue.background_token}`)}
                 <li class="small">
                   <Chip
-                    tone={issue.level === 'fail' ? 'bad' : 'warn'}
+                    tone={issue.level === "fail" ? "bad" : "warn"}
                     size="sm"
                   >
                     {issue.scheme} · {issue.ratio}:1
@@ -398,11 +400,11 @@
               {#each compatibility.changes as change (`${change.code}:${change.subject}`)}
                 <li class="small">
                   <Chip
-                    tone={change.severity === 'breaking'
-                      ? 'bad'
-                      : change.severity === 'warning'
-                        ? 'warn'
-                        : 'neutral'}
+                    tone={change.severity === "breaking"
+                      ? "bad"
+                      : change.severity === "warning"
+                        ? "warn"
+                        : "neutral"}
                     size="sm"
                   >
                     {change.severity}
@@ -435,7 +437,7 @@
                 {...switchAttr}
                 bind:checked={enabled}
                 onchange={() => {
-                  if (!enabled) workspaceDefault = false
+                  if (!enabled) workspaceDefault = false;
                 }}
               />
               <span class="small">Enable for workspace members</span>
@@ -470,8 +472,8 @@
             type="button"
             class="secondary small"
             onclick={() => {
-              clearThemePreview()
-              oncancel()
+              clearThemePreview();
+              oncancel();
             }}
           >
             Cancel
@@ -486,11 +488,11 @@
           >
             {submitting
               ? installing
-                ? 'Installing…'
-                : 'Updating…'
+                ? "Installing…"
+                : "Updating…"
               : installing
-                ? 'Install theme'
-                : 'Install update'}
+                ? "Install theme"
+                : "Install update"}
           </button>
         </div>
       </form>

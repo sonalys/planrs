@@ -1,17 +1,3 @@
-// Headless Chromium screenshot of a page on this checkout's preview. Run by
-// `scripts/agent-env.sh shot`, which resolves the target via
-// web/scripts/agent-session.ts and passes:
-//
-//   SHOT_TARGET  JSON: url, pageId, blockId, title, slug, host, cookie
-//   SHOT_OUT     the PNG to write
-//   SHOT_WIDTH, SHOT_HEIGHT, SHOT_FULL ("1" for the whole page)
-//   CHROMIUM_PATH, optionally
-//
-// It opens the page signed in with the preview's session cookie, waits for the
-// page's route and last block to render, and prints
-// `screenshot <path> (<title>, <w>x<h>)`. Everything else goes to stderr,
-// which the caller keeps in a log.
-
 import { existsSync, readFileSync } from 'node:fs'
 import { chromium, firefox } from 'playwright'
 
@@ -26,13 +12,11 @@ function log(message) {
   console.error(`${new Date().toISOString()} ${message}`)
 }
 
-/** The system Chromium, as web/vitest.browser.config.ts picks it. */
 function chromiumPath() {
   const candidate = process.env.CHROMIUM_PATH || '/usr/bin/chromium-browser'
   return existsSync(candidate) ? candidate : undefined
 }
 
-/** Chromium, the system one first; Firefox only when no Chromium runs. */
 async function launch() {
   const executablePath = chromiumPath()
   try {
@@ -44,10 +28,6 @@ async function launch() {
   }
 }
 
-/**
- * The app scrolls inside its main area, not the document, so a full-page
- * capture first grows the viewport by what that area hides.
- */
 async function growToContent(page) {
   const hidden = await page.evaluate(() => {
     let most = 0
@@ -90,8 +70,6 @@ try {
   await page.goto(target.url)
   const signedIn = page.locator('button.sidebar-user[title]')
   if (target.pageId) {
-    // An opened page puts its folder into the address, then its content
-    // arrives; the last block is rendered last.
     await page.waitForURL(
       (url) =>
         url.hash.includes('/w/') && url.hash.includes(`/p/${target.pageId}`),
@@ -107,7 +85,6 @@ try {
   }
   if ((await signedIn.count()) === 0)
     throw new Error('the app is not signed in')
-  // Fonts and images that the content just asked for.
   await page.waitForLoadState('networkidle', { timeout: 5_000 }).catch(() => {})
   if (full) await growToContent(page)
   await page.screenshot({ path: out, fullPage: full })

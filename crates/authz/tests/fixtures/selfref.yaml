@@ -1,16 +1,4 @@
-# authz-specific tests: Self-Referential Userset patterns
-# These exercise the selfref block generators in list_objects and list_subjects.
-#
-# Test names are prefixed with "authz/" by the loader to avoid collisions
-# with official test names.
-
 tests:
-  # ---------------------------------------------------------------------------
-  # selfref_group_membership
-  # Pattern: group.member: [user, group#member]
-  # A group's members include direct users AND members of nested groups.
-  # This is the canonical self-referential userset pattern.
-  # ---------------------------------------------------------------------------
   - name: selfref_group_membership
     stages:
       - model: |
@@ -23,18 +11,15 @@ tests:
             relations
               define member: [user, group#member]
         tuples:
-          # Direct members of groups
           - user: user:alice
             relation: member
             object: group:engineering
           - user: user:bob
             relation: member
             object: group:backend
-          # backend is a sub-group of engineering
           - user: group:backend#member
             relation: member
             object: group:engineering
-          # charlie is only in backend
           - user: user:charlie
             relation: member
             object: group:backend
@@ -83,14 +68,6 @@ tests:
               relation: member
             expectation:
               - group:engineering
-
-  # ---------------------------------------------------------------------------
-  # selfref_group_with_viewer_permission
-  # Pattern: group.member: [user, group#member]
-  #          document.viewer: [user, group#member]
-  # Exercises the closure pattern path in selfref: a permission on another type
-  # references the self-referential relation, requiring group expansion.
-  # ---------------------------------------------------------------------------
   - name: selfref_group_with_viewer_permission
     stages:
       - model: |
@@ -116,15 +93,12 @@ tests:
           - user: group:backend#member
             relation: member
             object: group:engineering
-          # engineering group can view doc1
           - user: group:engineering#member
             relation: viewer
             object: document:doc1
-          # backend group can view doc2
           - user: group:backend#member
             relation: viewer
             object: document:doc2
-          # direct user viewer
           - user: user:charlie
             relation: viewer
             object: document:doc3
@@ -173,12 +147,6 @@ tests:
               relation: viewer
             expectation:
               - document:doc1
-
-  # ---------------------------------------------------------------------------
-  # selfref_nested_three_levels
-  # Pattern: group.member: [user, group#member] with 3-level nesting
-  # Exercises recursive expansion beyond two levels.
-  # ---------------------------------------------------------------------------
   - name: selfref_nested_three_levels
     stages:
       - model: |
@@ -228,14 +196,6 @@ tests:
               - group:team-a
               - group:division
               - group:company
-
-  # ---------------------------------------------------------------------------
-  # selfref_with_implied_role
-  # Pattern: group.member: [user, group#member]
-  #          group.admin: [user] or member
-  # Self-referential userset combined with a computed (implied) role.
-  # Exercises complex closure paths through the selfref expansion.
-  # ---------------------------------------------------------------------------
   - name: selfref_with_implied_role
     stages:
       - model: |
@@ -291,15 +251,6 @@ tests:
               relation: admin
             expectation:
               - group:engineering
-
-  # ---------------------------------------------------------------------------
-  # selfref_with_exclusion
-  # Pattern: group.member: [user, group#member]
-  #          group.blocked: [user]
-  #          group.active_member: member but not blocked
-  # Self-referential userset with exclusion on the derived permission.
-  # Exercises the exclusion predicate path in selfref blocks.
-  # ---------------------------------------------------------------------------
   - name: selfref_with_exclusion
     stages:
       - model: |

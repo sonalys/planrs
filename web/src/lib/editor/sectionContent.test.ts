@@ -9,16 +9,9 @@ import type { PageSectionEntry } from '@/lib/models/types'
 import { editorSchemaExtensions } from './editorSchema'
 import { sectionContent } from './sectionContent'
 
-/*
- * Requirements: a view of a text or heading block shows what that block of
- * its page holds now (FR-SECTION-077, FR-SECTION-079). The page's text is its
- * `text:body` root (DR-0019), not the `page_blocks` value.
- */
-
 const flowSchema = getSchema(
   editorSchemaExtensions({ flow: true, sectionWidgets: true }),
 )
-// What a view's own editor is: no flow sections, no headings.
 const viewSchema = getSchema(editorSchemaExtensions())
 
 const pageText = {
@@ -27,9 +20,7 @@ const pageText = {
     {
       type: 'section',
       attrs: { id: 'first', kind: 'text' },
-      content: [
-        { type: 'p', content: [{ type: 'text', text: 'One' }] },
-      ],
+      content: [{ type: 'p', content: [{ type: 'text', text: 'One' }] }],
     },
     { type: 'widget', attrs: { id: 'list', kind: 'checklist' } },
     {
@@ -72,7 +63,6 @@ function pageBody(json: unknown = pageText): Y.XmlFragment {
 
 describe('sectionContent', () => {
   it('reads one text section, among several, as a document of its blocks', () => {
-    // FR-SECTION-077
     const content = sectionContent(pageBody(), 'second')
     expect(content).toEqual({
       kind: 'text',
@@ -90,7 +80,6 @@ describe('sectionContent', () => {
         ],
       },
     })
-    // A view's editor holds no flow sections; the document fits it as is.
     if (content?.kind !== 'text' || typeof content.doc === 'string') {
       throw new Error('expected a text document')
     }
@@ -98,8 +87,6 @@ describe('sectionContent', () => {
       ProseMirrorNode.fromJSON(viewSchema, content.doc).check(),
     ).not.toThrow()
   })
-
-  // FR-SECTION-125: the level is the heading element's.
   it('reads a heading as its text and level', () => {
     expect(sectionContent(pageBody(), 'title')).toEqual({
       kind: 'heading',
@@ -115,7 +102,6 @@ describe('sectionContent', () => {
   })
 
   it('reads the text as it is now, not as page_blocks stored it', () => {
-    // FR-SECTION-079
     const stale: PageSectionEntry[] = [
       { id: 'first' as SectionId, type: 'text', value: '<p>Old</p>' },
     ]
@@ -124,14 +110,10 @@ describe('sectionContent', () => {
       kind: 'text',
       doc: {
         type: 'doc',
-        content: [
-          { type: 'p', content: [{ type: 'text', text: 'One' }] },
-        ],
+        content: [{ type: 'p', content: [{ type: 'text', text: 'One' }] }],
       },
     })
   })
-
-  // FR-SECTION-077
   it('reads page_blocks for a block the page text does not hold yet', () => {
     const blocks: PageSectionEntry[] = [
       { id: 'late' as SectionId, type: 'text', value: '<p>Just added</p>' },

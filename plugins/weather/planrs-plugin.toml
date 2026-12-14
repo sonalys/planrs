@@ -1,6 +1,3 @@
-# The manifest of the weather plugin (DR-0072). `planrs-plugin pack` stores
-# it in the component's `planrs-plugin` custom section, which the SHA-256 of
-# the file covers.
 
 [plugin]
 id = "planrs-examples.weather"

@@ -1,6 +1,3 @@
-//! Shared Juniper GraphQL DTOs used by both the server schema and the
-//! browser's local GraphQL engine.
-
 use juniper::GraphQLObject;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
@@ -12,7 +9,6 @@ pub struct Document {
     pub updated_at: String,
     pub deleted_at: Option<String>,
     pub deleted_by: Option<String>,
-    /// Raw JSON object from the document properties.
     pub properties: String,
     pub title: Option<String>,
     pub content_type: Option<String>,
@@ -21,8 +17,6 @@ pub struct Document {
 }
 
 impl Document {
-    /// Build a document DTO from the SQL/projection fields so local and remote
-    /// GraphQL responses share one shape.
     pub fn from_parts(
         id: String,
         created_at: String,
@@ -66,8 +60,6 @@ pub struct AccessRelation {
     pub object_id: String,
     pub relation: String,
 }
-
-/// Summary of one stored blob uploaded by the caller (`FR-BLOB-050`, DR-0110).
 #[derive(Clone, Debug, GraphQLObject)]
 pub struct UploadedBlob {
     pub id: String,
@@ -77,15 +69,11 @@ pub struct UploadedBlob {
     pub sha256: String,
     pub created_at: String,
 }
-
-/// One keyset-paginated page of `uploadedBlobs` (`FR-BLOB-050`, `FR-BLOB-051`).
 #[derive(Clone, Debug, GraphQLObject)]
 pub struct UploadedBlobPage {
     pub items: Vec<UploadedBlob>,
     pub next_cursor: Option<String>,
 }
-
-/// Workspace member directory entry (`FR-GRAPHQL-030`–`033`, DR-0094, DR-0111).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
 pub struct DirectoryUser {
     pub id: String,
@@ -95,41 +83,27 @@ pub struct DirectoryUser {
     pub last_name: Option<String>,
     pub avatar_url: Option<String>,
 }
-
-/// Workspace group summary (`FR-GRAPHQL-034`, DR-0111).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
 pub struct GroupSummary {
     pub name: String,
     pub builtin: bool,
 }
-
-/// Enabled workspace theme catalog (`FR-GRAPHQL-035`, `FR-THEME-020`, DR-0111).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
 pub struct ThemeCatalog {
     pub workspace_default_id: Option<String>,
-    /// JSON array of `CatalogThemeView` entries.
     pub themes_json: String,
 }
-
-/// Signed-in member's synced appearance preferences (`FR-GRAPHQL-036`, `FR-THEME-021`, DR-0111).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
 pub struct UserAppearance {
     pub theme_selection: String,
     pub theme_installation_id: Option<String>,
-    /// JSON object mapping theme key -> declarative option values.
     pub theme_options_json: String,
-    /// JSON `planrs:theme@1` manifest or `None`.
     pub custom_theme_json: Option<String>,
 }
-
-/// Enabled member plugin catalog (`FR-GRAPHQL-037`, `FR-PLUGIN-070`, DR-0111).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
 pub struct PluginCatalog {
-    /// JSON array of catalog plugin entries.
     pub plugins_json: String,
 }
-
-/// Scheduled automation status for one document (`FR-GRAPHQL-038`, `FR-AUTO-025`, DR-0111).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GraphQLObject)]
 pub struct DocumentAutomationStatus {
     pub automation: String,
@@ -138,7 +112,6 @@ pub struct DocumentAutomationStatus {
     pub schedule_error: Option<String>,
     pub anchor_at: Option<String>,
     pub last_run_at: Option<String>,
-    /// JSON serialization of the last `AutomationRun`, or `None`.
     pub last_result_json: Option<String>,
     pub plugin_triggers: Vec<String>,
 }

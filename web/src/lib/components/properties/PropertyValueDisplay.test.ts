@@ -126,8 +126,6 @@ describe('PropertyValueDisplay references', () => {
     expect(links[0]).toHaveTextContent('Row page')
     expect(links[0]).toHaveTextContent('Readable page')
   })
-
-  // FR-TABLE-006
   it('opens the value target of a reference-valued cell linked to another page', async () => {
     const onOpenDocument = vi.fn()
     render(PropertyValueDisplay, {
@@ -228,8 +226,6 @@ describe('PropertyValueDisplay references', () => {
     )
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
   })
-
-  // FR-TABLE-001
   it('keeps reference and url links out of the native drag source', () => {
     const { unmount } = render(PropertyValueDisplay, {
       value: { type: 'reference', value: { $ref: READABLE } },
@@ -255,8 +251,6 @@ describe('PropertyValueDisplay references', () => {
 
 describe('PropertyValueDisplay links', () => {
   const preview = { title: 'Example Domain', description: 'An example.' }
-
-  // FR-PROP-065
   it('shows a compact link by its href, opening a new tab without a referrer or opener', () => {
     render(PropertyValueDisplay, {
       value: { type: 'url', value: { href: 'https://example.com/' } },
@@ -269,8 +263,6 @@ describe('PropertyValueDisplay links', () => {
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
     expect(document.querySelector('.link-card')).toBeNull()
   })
-
-  // FR-PROP-065
   it('names a compact link by its preview title', () => {
     render(PropertyValueDisplay, {
       value: {
@@ -285,8 +277,6 @@ describe('PropertyValueDisplay links', () => {
     ).toHaveAttribute('href', 'https://example.com/')
     expect(document.querySelector('.link-card')).toBeNull()
   })
-
-  // FR-PROP-066
   it('shows a previewed link as its card', () => {
     render(PropertyValueDisplay, {
       value: {
@@ -298,7 +288,6 @@ describe('PropertyValueDisplay links', () => {
     })
     const card = screen.getByRole('article')
     expect(card).toHaveClass('link-card')
-    // FR-PROP-066: a property's card uses the side layout, with no actions.
     expect(card).toHaveAttribute('data-layout', 'side')
     expect(card.querySelector('.link-card-actions')).toBeNull()
     expect(
@@ -306,8 +295,6 @@ describe('PropertyValueDisplay links', () => {
     ).toHaveAttribute('href', 'https://example.com/')
     expect(card).toHaveTextContent('An example.')
   })
-
-  // FR-PROP-066
   it('shows a preview display without a preview as a compact link', () => {
     render(PropertyValueDisplay, {
       value: {
@@ -322,8 +309,6 @@ describe('PropertyValueDisplay links', () => {
       screen.getByRole('link', { name: 'https://example.com/' }),
     ).toBeInTheDocument()
   })
-
-  // FR-PROP-066, FR-PROP-068
   it('shows the loading card while the preview is asked for', () => {
     render(PropertyValueDisplay, {
       value: {
@@ -336,8 +321,6 @@ describe('PropertyValueDisplay links', () => {
     })
     expect(screen.getByRole('article')).toHaveAttribute('aria-busy', 'true')
   })
-
-  // FR-PROP-066
   it('keeps every link compact where cards do not fit', () => {
     render(PropertyValueDisplay, {
       value: {
@@ -353,8 +336,6 @@ describe('PropertyValueDisplay links', () => {
       screen.getByRole('link', { name: 'Example Domain' }),
     ).toBeInTheDocument()
   })
-
-  // FR-PROP-069
   it('shows list and dictionary links compact', () => {
     const link = { href: 'https://example.com/', display: 'preview', preview }
     const { unmount } = render(PropertyValueDisplay, {
@@ -378,8 +359,6 @@ describe('PropertyValueDisplay links', () => {
       screen.getByRole('link', { name: 'Example Domain' }),
     ).toBeInTheDocument()
   })
-
-  // FR-PROP-064
   it('shows a url value that is not a link as empty', () => {
     for (const value of [
       null,
@@ -399,7 +378,6 @@ describe('PropertyValueDisplay links', () => {
 })
 
 describe('PropertyValueDisplay booleans', () => {
-  // FR-PROP-003
   it('renders a boolean value as a checkbox that reflects the stored value', () => {
     render(PropertyValueDisplay, {
       value: { type: 'boolean', value: true },
@@ -410,8 +388,6 @@ describe('PropertyValueDisplay booleans', () => {
 
     expect(screen.getByRole('checkbox', { name: 'Done' })).toBeChecked()
   })
-
-  // FR-PROP-004
   it('toggles a writable boolean through its checkbox', async () => {
     const onToggleBoolean = vi.fn()
     render(PropertyValueDisplay, {
@@ -466,7 +442,6 @@ describe('PropertyValueDisplay booleans', () => {
 })
 
 describe('PropertyValueDisplay users', () => {
-  // FR-PROP-027
   it('shows the empty marker for a user property without a user', () => {
     const { container } = render(PropertyValueDisplay, {
       value: { type: 'user', value: null },
@@ -482,7 +457,6 @@ describe('PropertyValueDisplay users', () => {
 })
 
 describe('PropertyValueDisplay colours', () => {
-  // FR-PROP-051
   it('shows a swatch of the colour before its text', () => {
     const { container } = render(PropertyValueDisplay, {
       value: { type: 'color', value: '#FFC9C9' },
@@ -497,8 +471,6 @@ describe('PropertyValueDisplay colours', () => {
     expect(swatch?.nextElementSibling).toHaveTextContent('#ffc9c9')
     expect(container.querySelector('svg')).toBeNull()
   })
-
-  // FR-PROP-051
   it('shows transparent as a swatch with nothing painted over it', () => {
     const { container } = render(PropertyValueDisplay, {
       value: { type: 'color', value: 'transparent' },
@@ -510,8 +482,6 @@ describe('PropertyValueDisplay colours', () => {
     expect(swatch?.style.getPropertyValue('--swatch')).toBe('transparent')
     expect(container).toHaveTextContent('transparent')
   })
-
-  // FR-PROP-051
   it('shows the empty marker and no swatch without a colour', () => {
     const { container } = render(PropertyValueDisplay, {
       value: { type: 'color', value: '' },
@@ -522,8 +492,6 @@ describe('PropertyValueDisplay colours', () => {
     expect(container.querySelector('.color-swatch')).toBeNull()
     expect(container).toHaveTextContent('—')
   })
-
-  // FR-PROP-051
   it('shows stored text that is not a colour without a swatch', () => {
     const { container } = render(PropertyValueDisplay, {
       value: { type: 'color', value: 'red; background: url(x)' },
@@ -534,8 +502,6 @@ describe('PropertyValueDisplay colours', () => {
     expect(container.querySelector('.color-swatch')).toBeNull()
     expect(container).toHaveTextContent('red; background: url(x)')
   })
-
-  // FR-PROP-051
   it('shows a swatch for each colour of a list', () => {
     const { container } = render(PropertyValueDisplay, {
       value: {
@@ -552,8 +518,6 @@ describe('PropertyValueDisplay colours', () => {
 })
 
 describe('PropertyValueDisplay marks', () => {
-  // FR-AUTO-099: the value picker marks the key in focus of a dictionary;
-  // without a mark, the dictionary is drawn as before.
   it('marks a dictionary key and its value, and nothing without a mark', () => {
     const value = { type: 'dict', value: { stage: 'beta', owner: 'Ana' } }
     const { container, unmount } = render(PropertyValueDisplay, {
@@ -571,13 +535,15 @@ describe('PropertyValueDisplay marks', () => {
       onOpenDocument: vi.fn(),
     })
     const parts = Array.from(marked.container.querySelectorAll('[data-marked]'))
-    expect(parts.map((part) => part.textContent?.trim())).toEqual(['owner', 'Ana'])
+    expect(parts.map((part) => part.textContent?.trim())).toEqual([
+      'owner',
+      'Ana',
+    ])
     expect(parts[0]).toHaveClass('property-display-key')
   })
 })
 
 describe('PropertyValueDisplay nested compounds', () => {
-  // FR-PROP-106
   it('renders nested dicts recursively and nested lists as chips without [object Object]', () => {
     const { container } = render(PropertyValueDisplay, {
       value: {
@@ -603,7 +569,9 @@ describe('PropertyValueDisplay nested compounds', () => {
 
     expect(container.textContent).not.toContain('[object Object]')
     expect(container.textContent).not.toContain('alpha,beta')
-    expect(container.querySelector('.property-display-dict-nested')).not.toBeNull()
+    expect(
+      container.querySelector('.property-display-dict-nested'),
+    ).not.toBeNull()
     expect(screen.getByText('env')).toBeInTheDocument()
     expect(screen.getByText('prod')).toBeInTheDocument()
     expect(screen.getByText('Empty')).toBeInTheDocument()

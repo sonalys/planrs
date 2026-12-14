@@ -1,7 +1,3 @@
-# A wildcard grant narrowed by an exclusion. user:* cannot be returned
-# (not everyone has access), but the users the exclusion leaves out still
-# have access; ListUsers returned none of them. Found by
-# TestOpenFGA_GeneratedNested.
 tests:
   - name: wildcard_exclusion_concrete_listsubjects
     stages:

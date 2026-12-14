@@ -1,8 +1,3 @@
-/**
- * The canvas block's model (FR-CANVAS, DR-0029). Barrel re-exporting types,
- * linked value resolution/serialization, and geometry/routing submodules.
- */
-
 export {
   arrowLineStyle,
   CANVAS_ANCHORS,

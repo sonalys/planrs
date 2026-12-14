@@ -1,8 +1,3 @@
-// FR-AUTO-288, FR-AUTO-289, FR-AUTO-290 (DR-0096):
-// Pure trace-to-FlowGraph path overlay projection across branching if/else,
-// pass-through NOT / fan-in OR gates, short-circuit logic gates, errored nodes
-// and edges, skipped steps, feeding value sources, stale-graph detection, and
-// end-to-end live WasmCrdtDocument traces.
 import { beforeAll, describe, expect, it } from 'vitest'
 import { writePageProperty } from '@/lib/api/pagePropertyWrites'
 import {
@@ -511,7 +506,6 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
       ],
     })
     const overlay = buildFlowTraceOverlay(g, errTrace)
-    // `orGate` and `notGate` were bridged cleanly; `t2` was NOT visited.
     expect(overlay.visitedNodeIds.has('orGate')).toBe(true)
     expect(overlay.visitedNodeIds.has('notGate')).toBe(true)
     expect(overlay.visitedNodeIds.has('t2')).toBe(false)
@@ -662,7 +656,6 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
     expect(overlay.skippedNodeIds.has('nShared')).toBe(false)
     expect(overlay.skippedNodeIds.has('nSkipped')).toBe(true)
     expect(overlay.visitedNodeIds.has('nSkipped')).toBe(false)
-    // Reading `vStatus` into `n2` lights up `vStatus`, NOT its unexecuted `set` input `vLitDone`!
     expect(overlay.visitedNodeIds.has('vStatus')).toBe(true)
     expect(overlay.visitedEdgeIds.has('e_v_c')).toBe(true)
     expect(overlay.visitedNodeIds.has('vLitDone')).toBe(false)
@@ -986,9 +979,6 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
         },
       ],
     }
-
-    // 1. When `execGate` evaluates false, `passNot` bridges into `act1`; and
-    //    `condTx`'s `when` inline `whenAnd` subtree lights up completely.
     const falseTrace = makeTrace({
       steps: [
         {
@@ -1047,8 +1037,6 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
     ]) {
       expect(overlayFalse.visitedEdgeIds.has(eid)).toBe(true)
     }
-
-    // 2. When `execGate` evaluates true, `passNot` must NOT bridge.
     const trueTrace = makeTrace({
       steps: [
         {
@@ -1077,12 +1065,11 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
     expect(overlayTrue.visitedNodeIds.has('passNot')).toBe(false)
     expect(overlayTrue.visitedEdgeIds.has('e_gate_not')).toBe(false)
   })
-
-  // FR-AUTO-296: timed reference `read` steps mark Value Source cards visited/ok
-  // with duration, and `resolveTraceStepGates` maps inputs/outputs onto canvas gates.
   it('marks read reference steps green with duration and resolves gate-matched inputs and outputs', () => {
     const scoreProp = '0190a000-0000-7000-8000-000000000701'
-    const vals = makeValues(DOC, [{ id: scoreProp, name: 'Score', type: 'integer' }])
+    const vals = makeValues(DOC, [
+      { id: scoreProp, name: 'Score', type: 'integer' },
+    ])
     const g: FlowGraph = {
       id: 'gate-trace',
       name: 'Gate trace',
@@ -1143,9 +1130,7 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
             mode: 'object',
             source: null,
             itemName: '',
-            fields: [
-              { id: 'f0', key: 'score', value: { kind: 'empty' } },
-            ],
+            fields: [{ id: 'f0', key: 'score', value: { kind: 'empty' } }],
           },
         },
       },
@@ -1280,13 +1265,7 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
       ['Result', 135],
     ])
 
-    const objGates = resolveTraceStepGates(
-      trace.steps[4],
-      trace,
-      g,
-      vals,
-      null,
-    )
+    const objGates = resolveTraceStepGates(trace.steps[4], trace, g, vals, null)
     expect(objGates?.inputs.map((i) => [i.label, i.value])).toEqual([
       ['When', true],
       ['score', 135],
@@ -1296,8 +1275,6 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
       ['Object', { score: 135 }],
     ])
   })
-
-  // FR-AUTO-298, FR-AUTO-299
   it('traces Map List and Filter List inner blocks live in WASM with zero trailing void and projects inner overlays & historical fallbacks', () => {
     const doc = new WasmCrdtDocument()
     declarePage(doc, DOC)
@@ -1394,7 +1371,10 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
       }),
     )
     const mapStep = must(
-      addNode(vTags.graph, 'map_list', { afterNodeId: 'n1', values: listValues }),
+      addNode(vTags.graph, 'map_list', {
+        afterNodeId: 'n1',
+        values: listValues,
+      }),
     )
     g = connectPorts(
       mapStep.graph,
@@ -1425,7 +1405,14 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
       'input',
       listValues,
     )
-    g = connectPorts(g, upperStep.nodeId, 'out', endNode.id, 'result', listValues)
+    g = connectPorts(
+      g,
+      upperStep.nodeId,
+      'out',
+      endNode.id,
+      'result',
+      listValues,
+    )
     const vNorm = must(
       addNode(g, 'value_source', {
         ref: { kind: 'page_value', attrs: { doc: DOC, property: normId } },
@@ -1445,8 +1432,6 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
     const stored = automationFromRulesDraft(draft)
     doc.setAutomation('map_auto', JSON.stringify(stored))
     doc.takeAutomationRuns()
-
-    // Trigger live client WASM execution by mutating Tags.
     writePageProperty(doc, DOC, 'Tags', {
       type: 'list',
       item_type: 'string',
@@ -1459,9 +1444,9 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
     expect(trace.status).toBe('ran')
     expect(trace.steps[0].started_offset_us).toBe(0)
     const lastStep = must(trace.steps.at(-1))
-    expect(lastStep.started_offset_us + lastStep.duration_us).toBe(trace.duration_us)
-
-    // Verify inner Map List steps were recorded inside the parent span.
+    expect(lastStep.started_offset_us + lastStep.duration_us).toBe(
+      trace.duration_us,
+    )
     const stepByNode = new Map(
       trace.steps
         .filter((s): s is typeof s & { node_id: string } => Boolean(s.node_id))
@@ -1480,13 +1465,13 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
     expect(overlay.statusByNodeId.get(upperStep.nodeId)).toBe('ok')
     expect(overlay.durationByNodeId.has(upperStep.nodeId)).toBe(true)
     expect(
-      overlay.visitedEdgeIds.has(edgeBetween(g, startNode.id, upperStep.nodeId)),
+      overlay.visitedEdgeIds.has(
+        edgeBetween(g, startNode.id, upperStep.nodeId),
+      ),
     ).toBe(true)
     expect(
       overlay.visitedEdgeIds.has(edgeBetween(g, upperStep.nodeId, endNode.id)),
     ).toBe(true)
-
-    // `resolveTraceStepGates` resolves `loop_end` mapped output gate cleanly.
     const endGates = resolveTraceStepGates(
       must(stepByNode.get(endNode.id)),
       trace,
@@ -1497,9 +1482,6 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
     expect(endGates.outputs.map((o) => [o.label, o.value])).toEqual([
       ['Mapped items', ['HELLO', 'WORLD']],
     ])
-
-    // Historical fallback: pre-fix trace with only the container step highlights
-    // reachable inner blocks & edges without inventing synthetic inner durations.
     const historicalTrace = makeTrace({
       duration_us: 90,
       steps: [
@@ -1534,8 +1516,6 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
         edgeBetween(g, startNode.id, upperStep.nodeId),
       ),
     ).toBe(true)
-
-    // Historical empty-list fallback marks anchors skipped and keeps inner transforms dimmed.
     const emptyHistTrace = makeTrace({
       duration_us: 20,
       steps: [
@@ -1555,8 +1535,6 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
     expect(emptyHistOverlay.skippedNodeIds.has(startNode.id)).toBe(true)
     expect(emptyHistOverlay.skippedNodeIds.has(endNode.id)).toBe(true)
     expect(emptyHistOverlay.visitedNodeIds.has(upperStep.nodeId)).toBe(false)
-
-    // Filter List live WASM test: short-circuit condition + Keep or Discard overlay.
     let fg = createEmptyFlowGraph('filter-wasm-trace', 'rules')
     fg.name = 'Filter Tags'
     fg = updateNode(
@@ -1584,7 +1562,10 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
       }),
     )
     const filterStep = must(
-      addNode(fTags.graph, 'filter_list', { afterNodeId: 'n1', values: listValues }),
+      addNode(fTags.graph, 'filter_list', {
+        afterNodeId: 'n1',
+        values: listValues,
+      }),
     )
     fg = connectPorts(
       filterStep.graph,
@@ -1609,7 +1590,14 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
         values: listValues,
       }),
     )
-    fg = connectPorts(fCond.graph, fStart.id, 'item', fCond.nodeId, 'left', listValues)
+    fg = connectPorts(
+      fCond.graph,
+      fStart.id,
+      'item',
+      fCond.nodeId,
+      'left',
+      listValues,
+    )
     fg = connectPorts(fg, fCond.nodeId, 'out', fEnd.id, 'keep', listValues)
     const fNorm = must(
       addNode(fg, 'value_source', {
@@ -1647,7 +1635,9 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
     expect(fOverlay.visitedNodeIds.has(fCond.nodeId)).toBe(true)
     expect(fOverlay.visitedNodeIds.has(fEnd.id)).toBe(true)
     expect(
-      fOverlay.visitedEdgeIds.has(edgeBetween(fg, fCond.nodeId, fEnd.id, 'out')),
+      fOverlay.visitedEdgeIds.has(
+        edgeBetween(fg, fCond.nodeId, fEnd.id, 'out'),
+      ),
     ).toBe(true)
     expect(fOverlay.stepsByNodeId.get(fCond.nodeId)?.[0]?.output).toEqual({
       results: [false, true, true],
@@ -1658,18 +1648,24 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
       'world',
       'warm',
     ])
-
-    // FR-AUTO-299: Pass 4 historical fallback distinguishes a `filter_list` that
-    // filtered a non-empty list down to `[]` (visited inner path, no fake durations)
-    // from one whose feeding list input itself was `[]` (skipped anchors).
     const historicalFilterNonEmpty: AutomationTrace = {
       ...fTrace,
       run_id: 'hist-filter-nonempty',
       steps: fTrace.steps
-        .filter((s) => s.node_id !== fStart.id && s.node_id !== fCond.nodeId && s.node_id !== fEnd.id)
-        .map((s) => (s.node_id === filterStep.nodeId ? { ...s, output: [] } : s)),
+        .filter(
+          (s) =>
+            s.node_id !== fStart.id &&
+            s.node_id !== fCond.nodeId &&
+            s.node_id !== fEnd.id,
+        )
+        .map((s) =>
+          s.node_id === filterStep.nodeId ? { ...s, output: [] } : s,
+        ),
     }
-    const histFilterNonEmptyOv = buildFlowTraceOverlay(fg, historicalFilterNonEmpty)
+    const histFilterNonEmptyOv = buildFlowTraceOverlay(
+      fg,
+      historicalFilterNonEmpty,
+    )
     expect(histFilterNonEmptyOv.visitedNodeIds.has(fStart.id)).toBe(true)
     expect(histFilterNonEmptyOv.visitedNodeIds.has(fCond.nodeId)).toBe(true)
     expect(histFilterNonEmptyOv.visitedNodeIds.has(fEnd.id)).toBe(true)
@@ -1683,14 +1679,13 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
         s.node_id === fTags.nodeId ? { ...s, output: [] } : s,
       ),
     }
-    const histFilterEmptyOv = buildFlowTraceOverlay(fg, historicalFilterEmptyInput)
+    const histFilterEmptyOv = buildFlowTraceOverlay(
+      fg,
+      historicalFilterEmptyInput,
+    )
     expect(histFilterEmptyOv.skippedNodeIds.has(fStart.id)).toBe(true)
     expect(histFilterEmptyOv.skippedNodeIds.has(fEnd.id)).toBe(true)
     expect(histFilterEmptyOv.visitedNodeIds.has(fCond.nodeId)).toBe(false)
-
-    // FR-AUTO-299: `resolveTraceStepGates` resolves `v_col_<underscored_uuid>`
-    // keys on table rows for `col_out:<uuid>` ports on both `loop_start` (array
-    // projection) and `map_input` (single-row projection).
     const COL_TITLE = '01950000-0000-7000-8000-00000000c001'
     const COL_SCORE = '01950000-0000-7000-8000-00000000c002'
     const TABLE_ID = '01950000-0000-7000-8000-00000000b001'
@@ -1851,8 +1846,14 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
           started_offset_us: 0,
           duration_us: 10,
           output: [
-            { [`v_col_${COL_TITLE.replaceAll('-', '_')}`]: 'Alpha', [`v_col_${COL_SCORE.replaceAll('-', '_')}`]: 1 },
-            { [`v_col_${COL_TITLE.replaceAll('-', '_')}`]: 'Beta', [`v_col_${COL_SCORE.replaceAll('-', '_')}`]: 2 },
+            {
+              [`v_col_${COL_TITLE.replaceAll('-', '_')}`]: 'Alpha',
+              [`v_col_${COL_SCORE.replaceAll('-', '_')}`]: 1,
+            },
+            {
+              [`v_col_${COL_TITLE.replaceAll('-', '_')}`]: 'Beta',
+              [`v_col_${COL_SCORE.replaceAll('-', '_')}`]: 2,
+            },
           ],
         },
         {
@@ -1863,7 +1864,10 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
           status: 'ok',
           started_offset_us: 10,
           duration_us: 5,
-          output: { [`v_col_${COL_TITLE.replaceAll('-', '_')}`]: 'Header', [`v_col_${COL_SCORE.replaceAll('-', '_')}`]: 99 },
+          output: {
+            [`v_col_${COL_TITLE.replaceAll('-', '_')}`]: 'Header',
+            [`v_col_${COL_SCORE.replaceAll('-', '_')}`]: 99,
+          },
         },
         {
           index: 2,
@@ -1883,7 +1887,9 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
       colGraph,
       tableValues,
     )
-    const lsTitleGate = lsGates.outputs.find((g) => g.portId === `col_out:${COL_TITLE}`)
+    const lsTitleGate = lsGates.outputs.find(
+      (g) => g.portId === `col_out:${COL_TITLE}`,
+    )
     expect(lsTitleGate?.hasValue).toBe(true)
     expect(lsTitleGate?.value).toEqual(['Alpha', 'Beta'])
 
@@ -1896,8 +1902,6 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
     const txInputGate = txGates.inputs.find((g) => g.portId === 'input')
     expect(txInputGate?.hasValue).toBe(true)
     expect(txInputGate?.value).toEqual(['Alpha', 'Beta'])
-
-    // Single-row record on a `value_source` / `map_input` with a `col_out:<uuid>` port
     const singleRowTxGates = resolveTraceStepGates(
       colTrace.steps[2],
       colTrace,

@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { tick } from 'svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
+  import { tick } from "svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
   import SegmentedControl, {
     type SegmentedOption,
-  } from '@/lib/components/forms/SegmentedControl.svelte'
+  } from "@/lib/components/forms/SegmentedControl.svelte";
   import {
     EMBED_ASPECT_RATIOS,
     EMBED_DEFAULT_HEIGHT,
@@ -17,23 +17,22 @@
     parseEmbedConfig,
     type EmbedAspectRatio,
     type EmbedBlockConfig,
-  } from '@/lib/models/page/embed'
+  } from "@/lib/models/page/embed";
 
   const ASPECT_RATIO_OPTIONS: readonly SegmentedOption<EmbedAspectRatio>[] =
     EMBED_ASPECT_RATIOS.map((ratio) => ({
       value: ratio,
-      label: ratio === 'auto' ? 'Auto' : ratio,
-    }))
+      label: ratio === "auto" ? "Auto" : ratio,
+    }));
 
   interface Props {
-    /** Stored embed configuration, or null/undefined when unconfigured. */
-    embed: EmbedBlockConfig | null | undefined
-    /** Whether the current member can configure or modify this block. */
-    canWrite?: boolean
-    /** Whether network connectivity is available for loading the iframe. */
-    networkOnline?: boolean
-    /** Persists an updated embed configuration to the page block. */
-    onChange?: (next: EmbedBlockConfig) => unknown
+    embed: EmbedBlockConfig | null | undefined;
+
+    canWrite?: boolean;
+
+    networkOnline?: boolean;
+
+    onChange?: (next: EmbedBlockConfig) => unknown;
   }
 
   let {
@@ -41,118 +40,108 @@
     canWrite = false,
     networkOnline = true,
     onChange,
-  }: Props = $props()
+  }: Props = $props();
 
-  const uid = $props.id()
-
-  // Tolerantly validate untrusted stored data before rendering any URL or frame
-  // (DR-0067, FR-EMBED-004).
-  const value = $derived(parseEmbedConfig(embed))
-  const host = $derived(value ? embedHost(value.url) : '')
-  const providerLabel = $derived(embedProviderLabel(value?.provider))
+  const uid = $props.id();
+  const value = $derived(parseEmbedConfig(embed));
+  const host = $derived(value ? embedHost(value.url) : "");
+  const providerLabel = $derived(embedProviderLabel(value?.provider));
   const hasKnownProvider = $derived(
-    Boolean(value?.provider && value.provider !== 'generic'),
-  )
+    Boolean(value?.provider && value.provider !== "generic"),
+  );
   const displayTitle = $derived(
     value
-      ? (value.title ?? (hasKnownProvider ? providerLabel : host || 'Embed'))
-      : '',
-  )
+      ? (value.title ?? (hasKnownProvider ? providerLabel : host || "Embed"))
+      : "",
+  );
   const secondaryLabel = $derived.by(() => {
-    if (!value?.title) return ''
+    if (!value?.title) return "";
     if (hasKnownProvider) {
-      return providerLabel !== value.title ? providerLabel : ''
+      return providerLabel !== value.title ? providerLabel : "";
     }
-    return host && host !== value.title ? host : ''
-  })
+    return host && host !== value.title ? host : "";
+  });
   const iframeTitle = $derived(
-    value ? (value.title ?? `${providerLabel} embed (${host})`) : '',
-  )
-  const aspectRatio = $derived<EmbedAspectRatio>(value?.aspectRatio ?? '16:9')
-  const height = $derived<number>(value?.height ?? EMBED_DEFAULT_HEIGHT)
+    value ? (value.title ?? `${providerLabel} embed (${host})`) : "",
+  );
+  const aspectRatio = $derived<EmbedAspectRatio>(value?.aspectRatio ?? "16:9");
+  const height = $derived<number>(value?.height ?? EMBED_DEFAULT_HEIGHT);
   const sameOriginBlocked = $derived(
     value
       ? isSameOriginUrl(value.embedUrl) || isSameOriginUrl(value.url)
       : false,
-  )
+  );
 
-  let editing = $state(false)
-  let urlDraft = $state('')
-  let titleDraft = $state('')
-  let error = $state<string | null>(null)
-  let urlInput = $state<HTMLInputElement | null>(null)
-  let editBtn = $state<HTMLButtonElement | null>(null)
-  let interacted = false
+  let editing = $state(false);
+  let urlDraft = $state("");
+  let titleDraft = $state("");
+  let error = $state<string | null>(null);
+  let urlInput = $state<HTMLInputElement | null>(null);
+  let editBtn = $state<HTMLButtonElement | null>(null);
+  let interacted = false;
 
-  const showForm = $derived(canWrite && (!value || editing))
-
-  // Reset interaction tracking whenever the unconfigured setup form mounts so
-  // an accidental or trailing Enter on an untouched empty input (such as right
-  // after `/embed` in the slash menu) never flashes a premature validation
-  // error. Clicking the Embed button or typing still validates immediately.
+  const showForm = $derived(canWrite && (!value || editing));
   $effect(() => {
-    if (value || editing) return
-    interacted = false
-  })
-
-  // Exit edit mode if write permission is revoked.
+    if (value || editing) return;
+    interacted = false;
+  });
   $effect(() => {
     if (!canWrite && editing) {
-      editing = false
-      error = null
+      editing = false;
+      error = null;
     }
-  })
+  });
 
   async function restoreEditFocus(): Promise<void> {
-    await tick()
-    editBtn?.focus()
+    await tick();
+    editBtn?.focus();
   }
 
   async function startEdit(): Promise<void> {
-    if (!canWrite || !value) return
-    urlDraft = value.url
-    titleDraft = value.title ?? ''
-    error = null
-    editing = true
-    await tick()
-    urlInput?.focus()
+    if (!canWrite || !value) return;
+    urlDraft = value.url;
+    titleDraft = value.title ?? "";
+    error = null;
+    editing = true;
+    await tick();
+    urlInput?.focus();
   }
 
   function cancelEdit(): void {
-    editing = false
-    error = null
-    void restoreEditFocus()
+    editing = false;
+    error = null;
+    void restoreEditFocus();
   }
 
   function handleUrlInput(): void {
-    interacted = true
-    if (error) error = null
+    interacted = true;
+    if (error) error = null;
   }
 
   function submitForm(): void {
-    if (!canWrite) return
-    const result = normalizeEmbedInput(urlDraft)
+    if (!canWrite) return;
+    const result = normalizeEmbedInput(urlDraft);
     if (!result.ok) {
-      error = result.error
-      urlInput?.focus()
-      return
+      error = result.error;
+      urlInput?.focus();
+      return;
     }
     if (
       isSameOriginUrl(result.config.url) ||
       isSameOriginUrl(result.config.embedUrl)
     ) {
-      error = 'Cannot embed pages from this site.'
-      urlInput?.focus()
-      return
+      error = "Cannot embed pages from this site.";
+      urlInput?.focus();
+      return;
     }
 
-    const trimmedManualTitle = titleDraft.trim()
+    const trimmedManualTitle = titleDraft.trim();
     const resolvedTitle = trimmedManualTitle
       ? Array.from(trimmedManualTitle)
           .slice(0, EMBED_MAX_TITLE_LENGTH)
-          .join('')
+          .join("")
           .trim()
-      : result.config.title
+      : result.config.title;
 
     const next: EmbedBlockConfig = {
       url: result.config.url,
@@ -161,84 +150,82 @@
       ...(resolvedTitle ? { title: resolvedTitle } : {}),
       ...(value?.aspectRatio ? { aspectRatio: value.aspectRatio } : {}),
       ...(value?.height !== undefined ? { height: value.height } : {}),
-    }
+    };
 
-    const wasEditing = editing
-    error = null
-    editing = false
-    void onChange?.(next)
+    const wasEditing = editing;
+    error = null;
+    editing = false;
+    void onChange?.(next);
     if (wasEditing) {
-      void restoreEditFocus()
+      void restoreEditFocus();
     }
   }
 
   function shouldIgnoreUntouchedEmptySubmit(): boolean {
-    return !value && urlDraft.trim() === '' && !interacted
+    return !value && urlDraft.trim() === "" && !interacted;
   }
 
   function handleSubmit(event: SubmitEvent): void {
-    event.preventDefault()
-    if (shouldIgnoreUntouchedEmptySubmit()) return
-    submitForm()
+    event.preventDefault();
+    if (shouldIgnoreUntouchedEmptySubmit()) return;
+    submitForm();
   }
 
   function handleKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape' && editing) {
-      if (event.isComposing || event.keyCode === 229) return
-      event.preventDefault()
-      event.stopPropagation()
-      cancelEdit()
-      return
+    if (event.key === "Escape" && editing) {
+      if (event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancelEdit();
+      return;
     }
-    if (event.key !== 'Enter') return
-    // Prevent default implicit submission so IME confirmation never submits
-    // prematurely and valid Enter presses never submit twice (FR-EMBED-005).
-    event.preventDefault()
-    if (event.isComposing || event.keyCode === 229) return
-    if (shouldIgnoreUntouchedEmptySubmit()) return
-    submitForm()
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    if (event.isComposing || event.keyCode === 229) return;
+    if (shouldIgnoreUntouchedEmptySubmit()) return;
+    submitForm();
   }
 
   function handleFormEscape(event: KeyboardEvent): void {
-    if (event.key !== 'Escape' || !editing) return
-    if (event.isComposing || event.keyCode === 229) return
-    event.preventDefault()
-    event.stopPropagation()
-    cancelEdit()
+    if (event.key !== "Escape" || !editing) return;
+    if (event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    event.stopPropagation();
+    cancelEdit();
   }
 
   function selectAspectRatio(nextRatio: EmbedAspectRatio): void {
-    if (!canWrite || !value || nextRatio === aspectRatio) return
+    if (!canWrite || !value || nextRatio === aspectRatio) return;
     const next: EmbedBlockConfig = {
       ...value,
       aspectRatio: nextRatio,
-      ...(nextRatio === 'auto'
+      ...(nextRatio === "auto"
         ? { height: value.height ?? EMBED_DEFAULT_HEIGHT }
         : {}),
-    }
-    void onChange?.(next)
+    };
+    void onChange?.(next);
   }
 
   function handleHeightChange(event: Event): void {
-    if (!canWrite || !value) return
-    const target = event.currentTarget
-    if (!(target instanceof HTMLInputElement)) return
-    const parsed = Number.parseInt(target.value, 10)
+    if (!canWrite || !value) return;
+    const target = event.currentTarget;
+    if (!(target instanceof HTMLInputElement)) return;
+    const parsed = Number.parseInt(target.value, 10);
     if (!Number.isFinite(parsed)) {
-      target.value = String(height)
-      return
+      target.value = String(height);
+      return;
     }
     const clamped = Math.min(
       EMBED_MAX_HEIGHT,
       Math.max(EMBED_MIN_HEIGHT, parsed),
-    )
-    target.value = String(clamped)
-    if (clamped === value.height && aspectRatio === 'auto') return
+    );
+    target.value = String(clamped);
+    if (clamped === value.height && aspectRatio === "auto") return;
     void onChange?.({
       ...value,
-      aspectRatio: 'auto',
+      aspectRatio: "auto",
       height: clamped,
-    })
+    });
   }
 </script>
 
@@ -254,7 +241,7 @@
         <div class="embed-form-header">
           <Icon name="embed" size={16} />
           <h3 id={`${uid}-form-heading`} class="embed-form-heading">
-            {value ? 'Edit embed' : 'Embed content'}
+            {value ? "Edit embed" : "Embed content"}
           </h3>
         </div>
 
@@ -278,7 +265,7 @@
             required
             placeholder="https://www.youtube.com/watch?v=... or <iframe src=&quot;...&quot;>"
             bind:value={urlDraft}
-            aria-invalid={error ? 'true' : 'false'}
+            aria-invalid={error ? "true" : "false"}
             aria-describedby={error
               ? `${uid}-url-error ${uid}-url-hint`
               : `${uid}-url-hint`}
@@ -291,7 +278,7 @@
             class:visually-hidden={!error}
             role="alert"
           >
-            {error ?? ''}
+            {error ?? ""}
           </p>
         </div>
 
@@ -308,7 +295,7 @@
             placeholder="Descriptive title for screen readers and header"
             bind:value={titleDraft}
             oninput={() => {
-              interacted = true
+              interacted = true;
             }}
             onkeydown={handleKeydown}
           />
@@ -318,11 +305,11 @@
           <button
             type="submit"
             onclick={() => {
-              interacted = true
+              interacted = true;
             }}
             onkeydown={handleFormEscape}
           >
-            {value ? 'Save embed' : 'Embed'}
+            {value ? "Save embed" : "Embed"}
           </button>
           {#if value}
             <button
@@ -340,8 +327,8 @@
   {:else if value}
     <article
       class="embed-card"
-      data-provider={value.provider ?? 'generic'}
-      data-offline={!networkOnline ? 'true' : undefined}
+      data-provider={value.provider ?? "generic"}
+      data-offline={!networkOnline ? "true" : undefined}
     >
       <header class="embed-header">
         <div class="embed-meta">
@@ -363,7 +350,7 @@
               onchange={selectAspectRatio}
             />
 
-            {#if aspectRatio === 'auto'}
+            {#if aspectRatio === "auto"}
               <label class="embed-height-control" for={`${uid}-height`}>
                 <span>Height</span>
                 <input
@@ -421,7 +408,7 @@
           <div
             class="embed-frame"
             data-ratio={aspectRatio}
-            style={aspectRatio === 'auto' ? `height: ${height}px;` : undefined}
+            style={aspectRatio === "auto" ? `height: ${height}px;` : undefined}
           >
             <iframe
               class="embed-iframe"

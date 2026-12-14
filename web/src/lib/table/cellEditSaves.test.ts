@@ -10,7 +10,6 @@ function deferred() {
 }
 
 describe('CellEditSaves', () => {
-  // FR-TABLE-047
   it('offers the latest value until every save has landed', async () => {
     const saves = new CellEditSaves()
     const gate = deferred()
@@ -28,8 +27,6 @@ describe('CellEditSaves', () => {
     expect(stored).toEqual([['a']])
     expect(saves.pending('cell')).toBeNull()
   })
-
-  // FR-TABLE-047
   it('builds quick edits on each other and stores only the last', async () => {
     const saves = new CellEditSaves()
     const gate = deferred()
@@ -38,9 +35,6 @@ describe('CellEditSaves', () => {
       await gate.done
       stored.push(value)
     }
-
-    // Each edit starts from what the editor last asked for, as it would when
-    // its value comes from `pending`.
     const latest = () => (saves.pending('cell')?.value ?? []) as string[]
     void saves.save('cell', ['a'], store)
     void saves.save('cell', [...latest(), 'b'], store)
@@ -53,9 +47,7 @@ describe('CellEditSaves', () => {
     expect(stored).not.toContainEqual(['a', 'b'])
     expect(saves.pending('cell')).toBeNull()
   })
-
-  // FR-TABLE-047
-  it('keeps a cell\'s latest value while another cell is edited', async () => {
+  it("keeps a cell's latest value while another cell is edited", async () => {
     const saves = new CellEditSaves()
     const slow = deferred()
     const stored: unknown[] = []
@@ -67,9 +59,6 @@ describe('CellEditSaves', () => {
     await saves.save('second', 2, async (value) => {
       stored.push(value)
     })
-
-    // The second cell did not wait for the first, and the first cell's
-    // editor, opened again, still builds on what it last asked for.
     expect(stored).toEqual([2])
     expect(saves.pending('first')).toEqual({ value: ['a'] })
     expect(saves.pending('second')).toBeNull()
@@ -79,8 +68,6 @@ describe('CellEditSaves', () => {
     expect(stored).toEqual([2, ['a']])
     expect(saves.pending('first')).toBeNull()
   })
-
-  // FR-TABLE-047
   it('keeps saving after one save fails', async () => {
     const saves = new CellEditSaves()
     const stored: unknown[] = []

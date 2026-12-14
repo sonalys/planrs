@@ -135,7 +135,9 @@ describe('selection text offsets', () => {
 
   it('removes remote overlays from the measured content', () => {
     const { cell } = tableCell()
-    expect(withoutRemoteOverlays(cell).textContent).not.toContain('stale overlay')
+    expect(withoutRemoteOverlays(cell).textContent).not.toContain(
+      'stale overlay',
+    )
     expect(withoutRemoteOverlays(cell).textContent).toContain('In progress')
     cell.remove()
   })
@@ -351,8 +353,6 @@ describe('native select all containment', () => {
 
     const scope = selectStartScope(document.body, cell, cell)
     expect(scope?.container).toBe(cell)
-
-    // A normal drag that starts inside the block is left to the browser.
     expect(selectStartScope(displayText, cell, cell)).toBeNull()
 
     sidebar.remove()

@@ -103,8 +103,6 @@
   color: var(--on-bad);
 }
 
-/* Unified floating menus and anchored popovers (DR-0106, FR-ASSISTIVE-023) */
-
 .floating-menu-point-anchor {
   position: fixed;
   inline-size: 0;
@@ -130,15 +128,15 @@
   outline: none;
 }
 
-/* Native Popover API + CSS Anchor Positioning (viewport-aware-dropdowns, menu
-   guides). Gate `inset: auto; margin: 0;` inside `@supports` so browsers
-   without anchor positioning never strand popovers at (0, 0). */
 @supports (position-area: block-end) {
   .floating-menu[popover][data-floating-anchored="css"] {
     inset: auto;
     margin: 0;
     position-area: block-end span-inline-end;
-    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    position-try-fallbacks:
+      flip-block,
+      flip-inline,
+      flip-block flip-inline;
     margin-block: var(--floating-gap, 4px);
   }
 
@@ -164,14 +162,20 @@
 
   .floating-menu[popover][data-floating-anchored="css"][data-floating-placement="right-start"] {
     position-area: inline-end span-block-end;
-    position-try-fallbacks: flip-inline, flip-block, flip-inline flip-block;
+    position-try-fallbacks:
+      flip-inline,
+      flip-block,
+      flip-inline flip-block;
     margin-block: 0;
     margin-inline: var(--floating-gap, 4px);
   }
 
   .floating-menu[popover][data-floating-anchored="css"][data-floating-placement="left-start"] {
     position-area: inline-start span-block-end;
-    position-try-fallbacks: flip-inline, flip-block, flip-inline flip-block;
+    position-try-fallbacks:
+      flip-inline,
+      flip-block,
+      flip-inline flip-block;
     margin-block: 0;
     margin-inline: var(--floating-gap, 4px);
   }
@@ -212,7 +216,10 @@
   @media (prefers-reduced-motion: no-preference) {
     .floating-menu[popover] {
       opacity: 0;
-      transition: opacity 120ms ease, display 120ms ease, overlay 120ms ease;
+      transition:
+        opacity 120ms ease,
+        display 120ms ease,
+        overlay 120ms ease;
       transition-behavior: allow-discrete;
     }
 
@@ -226,8 +233,6 @@
     }
   }
 }
-
-/* Context & action menu layout */
 
 .context-menu {
   min-width: 190px;
@@ -264,8 +269,6 @@
   cursor: pointer;
 }
 
-/* Shared concentric end-rounding + inset focus outline for all vertical
-   floating menus and autocomplete listboxes (DR-0106, FR-ASSISTIVE-023). */
 :is(
     .context-menu,
     .flow-compact-add-popover,

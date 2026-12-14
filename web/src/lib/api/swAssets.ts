@@ -1,8 +1,3 @@
-/**
- * Shared build-time helpers for the service worker offline asset manifest,
- * version stamping, and pre-compression sidecars.
- */
-
 export const SW_VERSION_PLACEHOLDER = '__PLANRS_BUILD_VERSION__'
 export const PRECOMPRESS_MIN_BYTES = 1024
 
@@ -39,13 +34,6 @@ function isPrecacheAsset(fileName: string): boolean {
   return PRECACHE_EXTENSION.test(fileName)
 }
 
-/**
- * Builds the `sw-assets.json` payload from emitted Vite bundle filenames.
- * Excludes `.br`/`.gz` sidecars and optional runtime-cached datasets (such as
- * the emoji picker `data-*.json` bundle, which is recorded in `optionalAssets`
- * so SW cache pruning preserves current-build runtime cache hits while still
- * evicting stale versions from previous builds).
- */
 export function buildOfflineAssetManifest(
   fileNames: Iterable<string>,
   version: string,
@@ -67,10 +55,6 @@ export function buildOfflineAssetManifest(
   return { version, assets, optionalAssets }
 }
 
-/**
- * Whether a built file in `dist/` should receive `.br` and `.gz` pre-compressed
- * sidecars for `ServeDir::precompressed_br().precompressed_gzip()`.
- */
 export function isPrecompressibleAsset(
   fileName: string,
   byteLength: number,
@@ -80,7 +64,6 @@ export function isPrecompressibleAsset(
   return PRECOMPRESS_EXTENSION.test(fileName)
 }
 
-/** Stamps the build version into the copied `dist/sw.js` source. */
 export function stampServiceWorkerVersion(
   source: string,
   version: string,

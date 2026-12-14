@@ -29,7 +29,6 @@ function expectInsideViewport(rect: DOMRect): void {
 }
 
 describe('row height in a narrow table', () => {
-  // FR-TABLE-040, FR-TABLE-011
   it('grows the row to the wrapped content and fills the cells beside it', () => {
     render(CellEditorSurfaceHarness, { editing: false, initial: list(12) })
 
@@ -48,7 +47,6 @@ describe('row height in a narrow table', () => {
 })
 
 describe('dictionary shown in a narrow cell', () => {
-  // FR-TABLE-038
   it('keeps each value on a line instead of one character per line', () => {
     render(CellEditorSurfaceHarness, {
       editing: false,
@@ -70,12 +68,12 @@ describe('dictionary shown in a narrow cell', () => {
     const value = screen.getByText('production')
     const lineHeight = Number.parseFloat(getComputedStyle(value).lineHeight)
     expect(value.getClientRects()).toHaveLength(1)
-    // FR-PROP-106: nested lists inside dicts render as chips, each on one line.
     for (const tag of ['red', 'green', 'blue']) {
       expect(screen.getByText(tag).getClientRects()).toHaveLength(1)
     }
-    // Two entries of a key and a value each: compact height without per-letter wrap.
-    expect(cell.getBoundingClientRect().height).toBeLessThan(lineHeight * 5 + 16)
+    expect(cell.getBoundingClientRect().height).toBeLessThan(
+      lineHeight * 5 + 16,
+    )
     expect(value.getBoundingClientRect().right).toBeLessThanOrEqual(
       cell.getBoundingClientRect().right,
     )
@@ -83,7 +81,6 @@ describe('dictionary shown in a narrow cell', () => {
 })
 
 describe('cell editor surface in a narrow table', () => {
-  // FR-TABLE-033, FR-TABLE-034
   it('gives a 120px list cell room for every item', async () => {
     const view = render(CellEditorSurfaceHarness, {
       initial: list(6),
@@ -99,15 +96,9 @@ describe('cell editor surface in a narrow table', () => {
     const box = surface().getBoundingClientRect()
     expect(box.width).toBeGreaterThanOrEqual(320)
     expect(box.width).toBeGreaterThan(idle.width * 2)
-    // FR-TABLE-095: a widened surface over a narrow wrapped cell uses a compact
-    // minimum height instead of inheriting the tall narrow cell height, while
-    // still growing to hold every item without clipping.
     expect(box.height).toBeGreaterThanOrEqual(40)
     expect(box.height).toBeLessThanOrEqual(idle.height)
     expectInsideViewport(box)
-
-    // Every item is laid out inside the surface and is what a press there
-    // hits: the table's scroll container does not clip it.
     const items = screen.getAllByRole('textbox', { name: /^List item \d+$/ })
     expect(items).toHaveLength(6)
     for (const item of items) {
@@ -122,14 +113,10 @@ describe('cell editor surface in a narrow table', () => {
         ),
       ).toBe(item)
     }
-
-    // The table itself keeps its shape.
     const open = cell.getBoundingClientRect()
     expect(open.width).toBeCloseTo(idle.width, 0)
     expect(open.height).toBeCloseTo(idle.height, 0)
   })
-
-  // FR-TABLE-033
   it('widens a narrow text cell as well', async () => {
     render(CellEditorSurfaceHarness, {
       initial: { type: 'string', value: 'A sentence too long for the column' },
@@ -142,8 +129,6 @@ describe('cell editor surface in a narrow table', () => {
     expect(box.left).toBeCloseTo(cell.left, 0)
     expect(box.top).toBeCloseTo(cell.top, 0)
   })
-
-  // FR-TABLE-034
   it('stays inside the viewport for a cell at the right edge', async () => {
     render(CellEditorSurfaceHarness, { initial: list(3), column: 5 })
     const wrap = screen.getByTestId('wrap')
@@ -152,8 +137,6 @@ describe('cell editor surface in a narrow table', () => {
 
     expectInsideViewport(surface().getBoundingClientRect())
   })
-
-  // FR-TABLE-034
   it('scrolls its own content when it is taller than the viewport', async () => {
     render(CellEditorSurfaceHarness, { initial: list(160) })
     await settled()
@@ -162,10 +145,7 @@ describe('cell editor surface in a narrow table', () => {
     expectInsideViewport(editor.getBoundingClientRect())
     expect(editor.scrollHeight).toBeGreaterThan(editor.clientHeight)
   })
-
-  // FR-TABLE-039
   it('lets the wheel scroll the page from over the surface', async () => {
-    // The page scrolls inside a container, as the app's main area does.
     const scroller = document.createElement('div')
     scroller.style.cssText = 'height: 400px; overflow-y: auto;'
     const tall = document.createElement('div')
@@ -193,8 +173,6 @@ describe('cell editor surface in a narrow table', () => {
     expect(scroller.scrollTop).toBe(168)
     scroller.remove()
   })
-
-  // FR-TABLE-039
   it('keeps the wheel while its own content has more to scroll', async () => {
     const scroller = document.createElement('div')
     scroller.style.cssText = 'height: 400px; overflow-y: auto;'
@@ -210,17 +188,17 @@ describe('cell editor surface in a narrow table', () => {
 
     const editor = surface()
     expect(editor.scrollHeight).toBeGreaterThan(editor.clientHeight)
-    editor.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, bubbles: true }))
+    editor.dispatchEvent(
+      new WheelEvent('wheel', { deltaY: 120, bubbles: true }),
+    )
     expect(scroller.scrollTop).toBe(0)
-
-    // At the end of its own content the wheel goes on to the page.
     editor.scrollTop = editor.scrollHeight
-    editor.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, bubbles: true }))
+    editor.dispatchEvent(
+      new WheelEvent('wheel', { deltaY: 120, bubbles: true }),
+    )
     expect(scroller.scrollTop).toBe(120)
     scroller.remove()
   })
-
-  // FR-TABLE-035
   it('follows its cell when the table scrolls sideways', async () => {
     render(CellEditorSurfaceHarness, {
       initial: { type: 'string', value: 'text' },

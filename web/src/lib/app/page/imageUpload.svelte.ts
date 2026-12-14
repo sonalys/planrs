@@ -35,27 +35,19 @@ import {
 } from './pageSections.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
 
-/** FR-IMAGE-006: the blob upload limit, 50 MiB. */
 export const IMAGE_SIZE_LIMIT = 50 * 1024 * 1024
 
-/** FR-IMAGE-022: some pasted images may not be readable by the page's readers. */
 export const IMAGE_SHARE_WARNING =
   'Some images may not be visible to other readers of this page.'
 
-/** How long the browser may take to read an image's size, in milliseconds. */
 const SIZE_READ_TIMEOUT = 10_000
 
 class ImageUploadState {
-  /** FR-IMAGE-008: how many images are uploading right now. */
   uploading = $state(0)
 }
 
 export const imageUploadState = new ImageUploadState()
 
-/**
- * Add blocks as one step of the page editor's history, where the paste or
- * drop put them. Null when that editor cannot add them (it is gone).
- */
 type InsertBlocks = (
   sections: PageSectionEntry[],
   replaceEmpty: boolean,
@@ -64,7 +56,7 @@ type InsertBlocks = (
 interface UploadedImage {
   file: File
   block: PageSectionEntry
-  /** Kept on this device to upload later (FR-IMAGE-030). */
+
   queued: boolean
 }
 
@@ -81,7 +73,6 @@ function sentence(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
-/** The images' names as one phrase: “a.png”, “b.png” and “c.png”. */
 function nameLabels(names: readonly string[]): string {
   const labels = names.map(nameLabel)
   const last = labels.pop() ?? ''
@@ -93,13 +84,11 @@ function fileLabels(files: readonly File[]): string {
 }
 
 function tooLarge(file: File): string {
-  return sentence(`${fileLabel(file)} is larger than the 50 MiB limit for images.`)
+  return sentence(
+    `${fileLabel(file)} is larger than the 50 MiB limit for images.`,
+  )
 }
 
-/**
- * FR-IMAGE-007: why an upload failed, as the member can act on it: no
- * connection, an answer the page cannot read, or what the server refused.
- */
 function uploadFailure(file: File, error: unknown): string {
   const failed = `Could not upload ${fileLabel(file)}`
   if (error instanceof NetworkError) {
@@ -120,12 +109,6 @@ function uploadFailure(file: File, error: unknown): string {
   return `${failed}: the server refused it (error ${status}).`
 }
 
-/**
- * Why an image could not be queued: the device could not keep it
- * (FR-IMAGE-035), or its pending blob document was not made, which is said
- * as for an upload (FR-IMAGE-007). A GraphQL refusal may come with status
- * 200.
- */
 function queueFailure(file: File, error: unknown): string {
   if (error instanceof QueueStorageError) {
     return `Could not keep ${fileLabel(file)} on this device to upload later: its storage is full or unavailable.`
@@ -136,11 +119,6 @@ function queueFailure(file: File, error: unknown): string {
   return uploadFailure(file, error)
 }
 
-/**
- * The image's blob: uploaded now (FR-IMAGE-005), or, when the server cannot
- * be reached, kept on this device with its pending blob document made first
- * (FR-IMAGE-030, FR-REL-047). A string says why there is none.
- */
 async function storeImage(
   file: File,
   page: DocumentId,
@@ -177,12 +155,6 @@ async function storeImage(
   }
 }
 
-/**
- * The image's natural size, as the browser reads it while loading the file
- * without drawing it, so even a large image is not decoded into memory here.
- * None for an image without one (an SVG may have no intrinsic size) or one
- * this browser cannot read.
- */
 function naturalSize(
   file: File,
 ): Promise<{ width: number; height: number } | null> {
@@ -207,7 +179,9 @@ function naturalSize(
     image.onload = () => {
       const width = imageDimension(image.naturalWidth)
       const height = imageDimension(image.naturalHeight)
-      finish(width !== undefined && height !== undefined ? { width, height } : null)
+      finish(
+        width !== undefined && height !== undefined ? { width, height } : null,
+      )
     }
     image.onerror = () => finish(null)
     timer = setTimeout(() => finish(null), SIZE_READ_TIMEOUT)
@@ -219,18 +193,15 @@ async function uploadImage(
   file: File,
   page: DocumentId,
 ): Promise<UploadedImage | string> {
-  // FR-IMAGE-006: a file over the limit is never sent.
   if (file.size > IMAGE_SIZE_LIMIT) return tooLarge(file)
   imageUploadState.uploading += 1
   try {
-    // FR-IMAGE-005: the blob is uploaded for the page, so its readers see it.
     const [stored, size] = await Promise.all([
       storeImage(file, page),
       naturalSize(file),
     ])
     if (typeof stored === 'string') return stored
     if (stored.uploaded) {
-      // FR-IMAGE-068: record the uploaded image in the local GraphQL catalog.
       void workspace.rememberUploadedBlob?.({
         id: stored.blob,
         name: stored.uploaded.name || null,
@@ -260,11 +231,6 @@ async function uploadImage(
   }
 }
 
-/**
- * Upload the image files among `files` for `page`, in the files' order
- * (FR-IMAGE-002, FR-IMAGE-003). Files that are not images are ignored
- * (FR-IMAGE-004); one that fails leaves the others unaffected (FR-IMAGE-007).
- */
 async function uploadImages(
   files: readonly File[],
   page: DocumentId,
@@ -278,21 +244,14 @@ async function uploadImages(
   }
 }
 
-/** An uploaded image for a caller that places it itself (FR-CANVAS-179). */
 export interface UploadedImageFile {
   file: File
-  /** The image block's value: the blob, its natural size, and its alt. */
+
   image: ImageBlockConfig
-  /** Kept on this device to upload later (FR-IMAGE-030). */
+
   queued: boolean
 }
 
-/**
- * FR-CANVAS-179: upload the image files among `files` for `page` as a paste
- * into the page does (FR-IMAGE-004–FR-IMAGE-008), kept on this device while
- * the server cannot be reached (FR-IMAGE-030), for a caller that places them
- * itself. `errors` say why the others were not uploaded.
- */
 export async function uploadImageFiles(
   files: readonly File[],
   page: DocumentId,
@@ -306,11 +265,6 @@ export async function uploadImageFiles(
   }
 }
 
-/**
- * FR-IMAGE-007, FR-IMAGE-009: the error naming uploaded images that were not
- * added: the member `left` the page before they finished uploading, or
- * `place` (the page, or a canvas on it) could not take them (`refused`).
- */
 export function imagesNotAddedError(
   files: readonly File[],
   reason: 'left' | 'refused',
@@ -326,12 +280,6 @@ export function imagesNotAddedError(
   )
 }
 
-/**
- * FR-IMAGE-009: add the uploaded images to `page`. Through the page editor
- * when it still can, where the paste or drop put them; otherwise, when the
- * member left the page and came back, right after `sectionId` in the block
- * list. Returns the error naming the images that were not added, if any.
- */
 async function placeImages(
   page: DocumentId,
   sectionId: string,
@@ -355,8 +303,6 @@ async function placeImages(
     touchSelectedDocument()
     return null
   }
-  // All of them in one change of the block list, so one undo takes them back.
-  // FR-SECTION-113: next to the block where it is when the write is made.
   const added = await insertPageSectionsAt(
     pageSectionIndex(sectionId) >= 0
       ? { after: sectionId }
@@ -370,14 +316,6 @@ async function placeImages(
       )
 }
 
-/**
- * Paste, drop, or pick image files into the open page: upload them, then add
- * their blocks after `sectionId` (FR-IMAGE-001–FR-IMAGE-003). `insert` adds
- * them through the page editor, at the place fixed when the files arrived;
- * without it they go right after `sectionId`. A block is added only once its
- * image uploaded, and never on another page (FR-IMAGE-009). One error names
- * every image that did not upload or was not added (FR-IMAGE-007).
- */
 export function pasteImageFiles(
   sectionId: string,
   files: readonly File[],
@@ -401,11 +339,10 @@ export function pasteImageFiles(
       let queued = uploaded.filter((image) => image.queued)
       if (problem) {
         errors.push(problem)
-        // The block list may have taken some after all (its change is kept
-        // when a later step fails): only an image no block shows loses its
-        // bytes, which are not kept for an upload.
         const shown =
-          routingState.selectedId === page ? pageImageBlobs() : new Set<string>()
+          routingState.selectedId === page
+            ? pageImageBlobs()
+            : new Set<string>()
         const dropped = queued.filter(
           (image) => image.block.image && !shown.has(image.block.image.blob),
         )
@@ -417,8 +354,6 @@ export function pasteImageFiles(
         queued = queued.filter((image) => !dropped.includes(image))
       }
       if (queued.length > 0) {
-        // Only the upload failed while online: send it as soon as the documents
-        // allow (`flushDocumentMutations` is a no-op when offline).
         void workspace.flushDocumentMutations()
       }
     }
@@ -426,10 +361,6 @@ export function pasteImageFiles(
   })()
 }
 
-/**
- * Add `document` as a referrer of `blob` through `WorkspaceClient`
- * (FR-IMAGE-033, FR-IMAGE-062, FR-REL-047).
- */
 async function shareImage(
   blob: DocumentId,
   document: DocumentId,
@@ -442,7 +373,6 @@ async function shareImage(
   }
 }
 
-/** The blob a block shows: an image's, a file's, or a link preview's thumbnail. */
 function blockBlob(block: PageSectionEntry): DocumentId | null {
   if (block.type === 'image') return tryDocumentId(block.image?.blob)
   if (block.type === 'file') return tryDocumentId(block.file?.blob)
@@ -450,10 +380,6 @@ function blockBlob(block: PageSectionEntry): DocumentId | null {
   return null
 }
 
-/**
- * FR-CANVAS-237: image and link preview thumbnail blob ids carried by canvas
- * block objects inside a page's `inside` blocks.
- */
 export function canvasBlockBlobs(blocks: readonly CoreBlock[]): DocumentId[] {
   const blobs = new Set<DocumentId>()
   for (const block of blocks) {
@@ -470,14 +396,6 @@ export function canvasBlockBlobs(blocks: readonly CoreBlock[]): DocumentId[] {
   return [...blobs]
 }
 
-/**
- * FR-IMAGE-022, FR-IMAGE-023, FR-LINK-032, FR-CANVAS-237: let the readers of
- * `document` read the images and link thumbnails of blocks (and any canvas
- * block objects via `extraBlobs`) pasted or duplicated into it. Best effort:
- * resolves to false when a reference was refused or could not be kept to send
- * later, and the blocks stay either way. The blocks come from the clipboard or
- * a stored page, so a blob id that is not a UUID is never sent.
- */
 export async function shareImagesWith(
   blocks: readonly PageSectionEntry[],
   document: DocumentId,
@@ -495,11 +413,6 @@ export async function shareImagesWith(
   return results.every(Boolean)
 }
 
-/**
- * FR-IMAGE-032, FR-IMAGE-022: queued images and references the server
- * refused were dropped from the queue. One error names the images; a
- * refused reference adds the warning that some images may not be visible.
- */
 export function reportRejectedImages(rejected: readonly RejectedBlob[]): void {
   const names = rejected
     .filter((record) => record.kind === 'upload')

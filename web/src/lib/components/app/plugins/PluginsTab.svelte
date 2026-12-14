@@ -1,41 +1,30 @@
 <script lang="ts">
-  /*
-   * The administrator's Plugins Store & Manager (DR-0072, DR-0084):
-   * - Auto-loads all store indexes & checks every installation for updates when
-   *   opened (FR-PLUGIN-004, FR-PLUGIN-082).
-   * - Adds store sources by URL only — no index public key required
-   *   (FR-PLUGIN-002).
-   * - Lets administrators filter Store listings by search, capability, and
-   *   install state (including hiding already-installed plugins and isolating
-   *   available updates) and filter Installed plugins by search, status,
-   *   capability, or update availability (FR-PLUGIN-086).
-   * - Clearly displays update status (checking, up to date, or available
-   *   updates with breaking/key-mismatch risk and review actions across all
-   *   views) and opens a dedicated extension detail page with logs collapsed by
-   *   default (FR-PLUGIN-064, FR-PLUGIN-087).
-   */
-  import { onMount, tick } from 'svelte'
-  import Chip from '@/lib/components/common/Chip.svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
-  import TabList, { type TabItem } from '@/lib/components/common/TabList.svelte'
-  import { getViewBackHost } from '@/lib/components/navigation/viewChrome.svelte'
+  import { onMount, tick } from "svelte";
+  import Chip from "@/lib/components/common/Chip.svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
+  import TabList, {
+    type TabItem,
+  } from "@/lib/components/common/TabList.svelte";
+  import { getViewBackHost } from "@/lib/components/navigation/viewChrome.svelte";
   import SegmentedControl, {
     type SegmentedOption,
-  } from '@/lib/components/forms/SegmentedControl.svelte'
-  import PluginDetailView from './PluginDetailView.svelte'
-  import PluginInstallView, { type PluginInstallTarget } from './PluginInstallView.svelte'
-  import PluginInstalledCard from './PluginInstalledCard.svelte'
-  import PluginStoreCard from './PluginStoreCard.svelte'
-  import { FieldErrors } from './fieldErrors.svelte'
+  } from "@/lib/components/forms/SegmentedControl.svelte";
+  import PluginDetailView from "./PluginDetailView.svelte";
+  import PluginInstallView, {
+    type PluginInstallTarget,
+  } from "./PluginInstallView.svelte";
+  import PluginInstalledCard from "./PluginInstalledCard.svelte";
+  import PluginStoreCard from "./PluginStoreCard.svelte";
+  import { FieldErrors } from "./fieldErrors.svelte";
   import type {
     AvailableUpdate,
     Installation,
     PluginIndex,
     StoreIndex,
     StorePlugin,
-  } from '@/lib/api/plugins'
-  import { dialogsState } from '@/lib/app/core/dialogs.svelte'
-  import type { PluginsRoute, PluginsSubTab } from '@/lib/navigation/router'
+  } from "@/lib/api/plugins";
+  import { dialogsState } from "@/lib/app/core/dialogs.svelte";
+  import type { PluginsRoute, PluginsSubTab } from "@/lib/navigation/router";
   import {
     addIndex,
     capabilityLabel,
@@ -49,119 +38,127 @@
     renameInstallation,
     restartBackground,
     setEnabled,
-  } from '@/lib/app/plugins/plugins.svelte'
+  } from "@/lib/app/plugins/plugins.svelte";
 
   interface Props {
-    online?: boolean
-    /** Controlled Plugins sub-route synced with `#/settings/plugins/...` (FR-NAV-012). */
-    pluginsRoute?: PluginsRoute
-    onSelectPluginsRoute?: (route: PluginsRoute, options?: { replace?: boolean }) => void
+    online?: boolean;
+
+    pluginsRoute?: PluginsRoute;
+    onSelectPluginsRoute?: (
+      route: PluginsRoute,
+      options?: { replace?: boolean },
+    ) => void;
   }
 
-  let { online = true, pluginsRoute, onSelectPluginsRoute }: Props = $props()
+  let { online = true, pluginsRoute, onSelectPluginsRoute }: Props = $props();
 
-  const backHost = getViewBackHost()
-  const detailBackId = Symbol('plugins:detail-back')
+  const backHost = getViewBackHost();
+  const detailBackId = Symbol("plugins:detail-back");
 
-  type SubTab = PluginsSubTab
-  type InstalledStatusFilter = 'all' | 'updates' | 'on' | 'off' | 'failed'
-  type StoreInstallFilter = 'all' | 'not-installed' | 'installed' | 'updates'
+  type SubTab = PluginsSubTab;
+  type InstalledStatusFilter = "all" | "updates" | "on" | "off" | "failed";
+  type StoreInstallFilter = "all" | "not-installed" | "installed" | "updates";
 
-  const uid = $props.id()
-  /** Fallback local route when `PluginsTab` is rendered standalone outside `SettingsPage`. */
-  let localRoute = $state<PluginsRoute>({ tab: 'installed' })
-  const currentRoute = $derived<PluginsRoute>(pluginsRoute ?? localRoute)
-  const activeTab = $derived<SubTab>(currentRoute.tab)
+  const uid = $props.id();
+
+  let localRoute = $state<PluginsRoute>({ tab: "installed" });
+  const currentRoute = $derived<PluginsRoute>(pluginsRoute ?? localRoute);
+  const activeTab = $derived<SubTab>(currentRoute.tab);
   const selectedId = $derived<string | null>(
-    currentRoute.tab === 'installed' ? (currentRoute.id ?? null) : null,
-  )
+    currentRoute.tab === "installed" ? (currentRoute.id ?? null) : null,
+  );
   const detailSettingsOpen = $derived<boolean>(
-    currentRoute.tab === 'installed' ? Boolean(currentRoute.settings) : false,
-  )
+    currentRoute.tab === "installed" ? Boolean(currentRoute.settings) : false,
+  );
   const updatingInstallation = $derived<boolean>(
-    currentRoute.tab === 'installed' &&
+    currentRoute.tab === "installed" &&
       Boolean(currentRoute.id) &&
       Boolean(currentRoute.update),
-  )
+  );
   const installRoute = $derived(
-    currentRoute.tab === 'store' ? (currentRoute.install ?? null) : null,
-  )
+    currentRoute.tab === "store" ? (currentRoute.install ?? null) : null,
+  );
 
-  function navigatePlugins(route: PluginsRoute, options?: { replace?: boolean }): void {
+  function navigatePlugins(
+    route: PluginsRoute,
+    options?: { replace?: boolean },
+  ): void {
     if (onSelectPluginsRoute) {
-      onSelectPluginsRoute(route, options)
+      onSelectPluginsRoute(route, options);
     } else {
-      localRoute = route
+      localRoute = route;
     }
   }
 
-  let tabList = $state<ReturnType<typeof TabList<SubTab>> | null>(null)
-  let installView = $state<ReturnType<typeof PluginInstallView> | null>(null)
-  let pluginsHeading = $state<HTMLHeadingElement | null>(null)
-  let indexUrlInput = $state<HTMLInputElement | null>(null)
-  let refreshBtn: HTMLButtonElement | null = null
-  const sourceRemoveButtons = new Map<string, HTMLButtonElement>()
-  let restoreFocusAfterRefreshHidden = false
-  let pendingSourceFocusIndex: number | null = null
-  let mounted = true
-  let returnAfterInstall = $state<PluginsRoute | null>(null)
-  /** The version chosen to install, by `<index id>/<plugin id>`. */
-  let chosenVersion = $state<Record<string, string>>({})
+  let tabList = $state<ReturnType<typeof TabList<SubTab>> | null>(null);
+  let installView = $state<ReturnType<typeof PluginInstallView> | null>(null);
+  let pluginsHeading = $state<HTMLHeadingElement | null>(null);
+  let indexUrlInput = $state<HTMLInputElement | null>(null);
+  let refreshBtn: HTMLButtonElement | null = null;
+  const sourceRemoveButtons = new Map<string, HTMLButtonElement>();
+  let restoreFocusAfterRefreshHidden = false;
+  let pendingSourceFocusIndex: number | null = null;
+  let mounted = true;
+  let returnAfterInstall = $state<PluginsRoute | null>(null);
 
-  // Installed tab filter state (FR-PLUGIN-086).
-  let installedQuery = $state('')
-  let installedStatusFilter = $state<InstalledStatusFilter>('all')
-  let installedCapability = $state<string>('all')
+  let chosenVersion = $state<Record<string, string>>({});
+  let installedQuery = $state("");
+  let installedStatusFilter = $state<InstalledStatusFilter>("all");
+  let installedCapability = $state<string>("all");
+  let searchQuery = $state("");
+  let storeInstallFilter = $state<StoreInstallFilter>("all");
+  let selectedCapability = $state<string>("all");
+  let indexUrl = $state("");
+  let indexProblem = $state("");
+  const indexErrors = new FieldErrors();
 
-  // Store tab search, install-status & capability filter state (FR-PLUGIN-086).
-  let searchQuery = $state('')
-  let storeInstallFilter = $state<StoreInstallFilter>('all')
-  let selectedCapability = $state<string>('all')
-
-  // URL-only Add source form state (FR-PLUGIN-002).
-  let indexUrl = $state('')
-  let indexProblem = $state('')
-  const indexErrors = new FieldErrors()
-
-  const timeFormatter = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' })
+  const timeFormatter = new Intl.DateTimeFormat(undefined, {
+    timeStyle: "short",
+  });
 
   const selectedInstallation = $derived(
     selectedId
-      ? (pluginsState.installations.find((entry) => entry.id === selectedId) ?? null)
+      ? (pluginsState.installations.find((entry) => entry.id === selectedId) ??
+          null)
       : null,
-  )
+  );
 
   const updatesByInstallation = $derived.by(() => {
-    const map = new Map<string, AvailableUpdate>()
-    for (const update of pluginsState.updates) map.set(update.installation_id, update)
-    return map
-  })
+    const map = new Map<string, AvailableUpdate>();
+    for (const update of pluginsState.updates)
+      map.set(update.installation_id, update);
+    return map;
+  });
 
   const installTarget = $derived.by<PluginInstallTarget | null>(() => {
     if (installRoute && pluginsState.store) {
-      const index = pluginsState.store.find((entry) => entry.id === installRoute.indexId)
-      const plugin = index?.plugins.find((entry) => entry.id === installRoute.pluginId)
-      const hasVersion = plugin?.versions.some((ver) => ver.version === installRoute.version)
+      const index = pluginsState.store.find(
+        (entry) => entry.id === installRoute.indexId,
+      );
+      const plugin = index?.plugins.find(
+        (entry) => entry.id === installRoute.pluginId,
+      );
+      const hasVersion = plugin?.versions.some(
+        (ver) => ver.version === installRoute.version,
+      );
       if (index && plugin && hasVersion) {
         return {
-          kind: 'install',
+          kind: "install",
           indexId: index.id,
           plugin,
           version: installRoute.version,
-        }
+        };
       }
-      return null
+      return null;
     }
     if (updatingInstallation && selectedInstallation) {
-      const update = updatesByInstallation.get(selectedInstallation.id)
+      const update = updatesByInstallation.get(selectedInstallation.id);
       if (update) {
-        return { kind: 'update', installation: selectedInstallation, update }
+        return { kind: "update", installation: selectedInstallation, update };
       }
     }
-    return null
-  })
-
-  // FR-NAV-012: canonicalize an unknown or removed deep-linked id back to `#/settings/plugins`.
+    return null;
+  });
   $effect(() => {
     if (
       selectedId !== null &&
@@ -169,11 +166,9 @@
       pluginsState.loaded &&
       !pluginsState.loading
     ) {
-      navigatePlugins({ tab: 'installed' }, { replace: true })
+      navigatePlugins({ tab: "installed" }, { replace: true });
     }
-  })
-
-  // FR-NAV-013: canonicalize an unavailable update target back to the installation detail view.
+  });
   $effect(() => {
     if (
       updatingInstallation &&
@@ -182,11 +177,12 @@
       !pluginsState.storeLoading &&
       !updatesByInstallation.has(selectedInstallation.id)
     ) {
-      navigatePlugins({ tab: 'installed', id: selectedInstallation.id }, { replace: true })
+      navigatePlugins(
+        { tab: "installed", id: selectedInstallation.id },
+        { replace: true },
+      );
     }
-  })
-
-  // FR-NAV-013: canonicalize an unavailable store install target back to `#/settings/plugins/store`.
+  });
   $effect(() => {
     if (
       installRoute !== null &&
@@ -194,99 +190,105 @@
       (pluginsState.store !== null || Boolean(pluginsState.storeError)) &&
       !installTarget
     ) {
-      navigatePlugins({ tab: 'store' }, { replace: true })
+      navigatePlugins({ tab: "store" }, { replace: true });
     }
-  })
+  });
 
   function returnBackLabel(): string {
-    if (returnAfterInstall?.tab === 'installed' && returnAfterInstall.id) {
-      const targetId = returnAfterInstall.id
-      const match = pluginsState.installations.find((entry) => entry.id === targetId)
-      return match ? `Back to ${match.name}` : 'Back to plugin'
+    if (returnAfterInstall?.tab === "installed" && returnAfterInstall.id) {
+      const targetId = returnAfterInstall.id;
+      const match = pluginsState.installations.find(
+        (entry) => entry.id === targetId,
+      );
+      return match ? `Back to ${match.name}` : "Back to plugin";
     }
-    return 'Back to store'
+    return "Back to store";
   }
-
-  // FR-NAV-013, FR-NAV-024: register nested detail/install Back action on the
-  // enclosing ViewLayout back host so Settings renders one Back control and
-  // Escape unwinds one level (honoring PluginInstallView's unsaved guard).
   $effect(() => {
-    if (!backHost || pluginsState.off) return
+    if (!backHost || pluginsState.off) return;
     if (installRoute) {
       return backHost.register(detailBackId, {
         title: returnBackLabel(),
         action: () => {
-          if (installView) void installView.requestClose()
-          else leaveInstallView()
+          if (installView) void installView.requestClose();
+          else leaveInstallView();
         },
-      })
+      });
     }
     if (updatingInstallation && selectedInstallation) {
-      const inst = selectedInstallation
+      const inst = selectedInstallation;
       return backHost.register(detailBackId, {
         title: `Back to ${inst.name}`,
         action: () => {
-          if (installView) void installView.requestClose()
-          else navigatePlugins({ tab: 'installed', id: inst.id })
+          if (installView) void installView.requestClose();
+          else navigatePlugins({ tab: "installed", id: inst.id });
         },
-      })
+      });
     }
     if (selectedId) {
       return backHost.register(detailBackId, {
-        title: 'Back to plugins',
-        action: () => navigatePlugins({ tab: 'installed' }),
-      })
+        title: "Back to plugins",
+        action: () => navigatePlugins({ tab: "installed" }),
+      });
     }
-  })
-
-  // FR-PLUGIN-106, FR-PLUGIN-107: a store source is available once at least one configured or loaded index exists.
+  });
   const hasStoreSources = $derived(
     pluginsState.indexes.length > 0 || (pluginsState.store?.length ?? 0) > 0,
-  )
+  );
 
-  const refreshBusy = $derived(pluginsState.storeLoading || pluginsState.loading)
-  const refreshDisabled = $derived(refreshBusy || !online)
-
-  // FR-PLUGIN-107: preserve focus inside the Plugins view if the focused Refresh button unmounts.
+  const refreshBusy = $derived(
+    pluginsState.storeLoading || pluginsState.loading,
+  );
+  const refreshDisabled = $derived(refreshBusy || !online);
   $effect.pre(() => {
-    if (!hasStoreSources && refreshBtn && document.activeElement === refreshBtn) {
-      restoreFocusAfterRefreshHidden = true
+    if (
+      !hasStoreSources &&
+      refreshBtn &&
+      document.activeElement === refreshBtn
+    ) {
+      restoreFocusAfterRefreshHidden = true;
     }
-  })
+  });
 
   $effect(() => {
-    if (hasStoreSources || !restoreFocusAfterRefreshHidden) return
-    restoreFocusAfterRefreshHidden = false
+    if (hasStoreSources || !restoreFocusAfterRefreshHidden) return;
+    restoreFocusAfterRefreshHidden = false;
     if (tabList) {
-      tabList.focusTab(activeTab)
+      tabList.focusTab(activeTab);
     } else {
-      pluginsHeading?.focus()
+      pluginsHeading?.focus();
     }
-  })
-
-  // FR-PLUGIN-107: after confirming store source removal, restore focus once the modal dialog unmounts.
+  });
   $effect(() => {
-    if (dialogsState.confirmDialog !== null || pendingSourceFocusIndex === null) return
-    const removedAt = pendingSourceFocusIndex
-    pendingSourceFocusIndex = null
+    if (dialogsState.confirmDialog !== null || pendingSourceFocusIndex === null)
+      return;
+    const removedAt = pendingSourceFocusIndex;
+    pendingSourceFocusIndex = null;
     void tick().then(() => {
-      if (!mounted || dialogsState.confirmDialog !== null || activeTab !== 'sources') return
+      if (
+        !mounted ||
+        dialogsState.confirmDialog !== null ||
+        activeTab !== "sources"
+      )
+        return;
       const nextIndex =
-        pluginsState.indexes[removedAt] ?? pluginsState.indexes[removedAt - 1] ?? null
-      const target = nextIndex ? sourceRemoveButtons.get(nextIndex.id) : indexUrlInput
-      if (target?.isConnected) target.focus()
-    })
-  })
-
-  // FR-PLUGIN-105, FR-PLUGIN-106: treat an empty `store` array as unloaded when configured indexes exist.
+        pluginsState.indexes[removedAt] ??
+        pluginsState.indexes[removedAt - 1] ??
+        null;
+      const target = nextIndex
+        ? sourceRemoveButtons.get(nextIndex.id)
+        : indexUrlInput;
+      if (target?.isConnected) target.focus();
+    });
+  });
   const storeUnloaded = $derived(
     pluginsState.store === null ||
       (pluginsState.store.length === 0 && pluginsState.indexes.length > 0),
-  )
+  );
 
   const sourceErrorCount = $derived(
     pluginsState.indexes.filter((entry) => Boolean(entry.last_error)).length,
-  )
+  );
 
   const updateCheckedCleanly = $derived(
     !pluginsState.storeLoading &&
@@ -294,444 +296,514 @@
       !pluginsState.storeError &&
       pluginsState.indexes.length > 0 &&
       sourceErrorCount === 0,
-  )
+  );
 
   const checkedTimeLabel = $derived(
-    pluginsState.lastCheckedAt !== null ? timeFormatter.format(pluginsState.lastCheckedAt) : '',
-  )
+    pluginsState.lastCheckedAt !== null
+      ? timeFormatter.format(pluginsState.lastCheckedAt)
+      : "",
+  );
 
   const hasBlockedUpdate = $derived(
     pluginsState.updates.some((u) => u.key_mismatch || u.host_unsupported),
-  )
+  );
   const hasCautionUpdate = $derived(
     pluginsState.updates.some((u) => u.major_bump || u.host_changed),
-  )
-
-  // Installed tab derived counts and filtering.
+  );
   const enabledCount = $derived(
-    pluginsState.installations.filter((entry) => installationStatus(entry).kind === 'on').length,
-  )
+    pluginsState.installations.filter(
+      (entry) => installationStatus(entry).kind === "on",
+    ).length,
+  );
   const disabledCount = $derived(
-    pluginsState.installations.filter((entry) => installationStatus(entry).kind === 'off').length,
-  )
+    pluginsState.installations.filter(
+      (entry) => installationStatus(entry).kind === "off",
+    ).length,
+  );
   const failedCount = $derived(
-    pluginsState.installations.filter((entry) => installationStatus(entry).kind === 'failed')
-      .length,
-  )
+    pluginsState.installations.filter(
+      (entry) => installationStatus(entry).kind === "failed",
+    ).length,
+  );
 
   function installationCapabilities(entry: Installation): string[] {
-    if (entry.capabilities && entry.capabilities.length > 0) return entry.capabilities
-    if (entry.manifest.plugin.capabilities && entry.manifest.plugin.capabilities.length > 0) {
-      return entry.manifest.plugin.capabilities
+    if (entry.capabilities && entry.capabilities.length > 0)
+      return entry.capabilities;
+    if (
+      entry.manifest.plugin.capabilities &&
+      entry.manifest.plugin.capabilities.length > 0
+    ) {
+      return entry.manifest.plugin.capabilities;
     }
-    const inferred: string[] = []
+    const inferred: string[] = [];
     if (entry.functions.length > 0 || entry.triggers.length > 0) {
-      inferred.push('automations')
+      inferred.push("automations");
     }
-    if (entry.manifest.sandbox?.background) inferred.push('background')
-    if (entry.triggers.length > 0) inferred.push('triggers')
-    return inferred
+    if (entry.manifest.sandbox?.background) inferred.push("background");
+    if (entry.triggers.length > 0) inferred.push("triggers");
+    return inferred;
   }
 
   const installedCapabilities = $derived.by(() => {
-    const caps = new Set<string>()
+    const caps = new Set<string>();
     for (const entry of pluginsState.installations) {
-      for (const cap of installationCapabilities(entry)) caps.add(cap)
+      for (const cap of installationCapabilities(entry)) caps.add(cap);
     }
-    return [...caps].sort()
-  })
+    return [...caps].sort();
+  });
 
   const hasActiveInstalledFilters = $derived(
-    installedQuery.trim() !== '' ||
-      installedStatusFilter !== 'all' ||
-      installedCapability !== 'all',
-  )
+    installedQuery.trim() !== "" ||
+      installedStatusFilter !== "all" ||
+      installedCapability !== "all",
+  );
 
   const filteredInstallations = $derived.by(() => {
-    const query = installedQuery.trim().toLowerCase()
-    const statusFilter = installedStatusFilter
-    const cap = installedCapability
+    const query = installedQuery.trim().toLowerCase();
+    const statusFilter = installedStatusFilter;
+    const cap = installedCapability;
     return pluginsState.installations.filter((entry) => {
-      if (statusFilter === 'updates' && !updatesByInstallation.has(entry.id)) return false
-      if (statusFilter === 'on' && installationStatus(entry).kind !== 'on') return false
-      if (statusFilter === 'off' && installationStatus(entry).kind !== 'off') return false
-      if (statusFilter === 'failed' && installationStatus(entry).kind !== 'failed') return false
-      if (cap !== 'all' && !installationCapabilities(entry).includes(cap)) return false
-      if (!query) return true
+      if (statusFilter === "updates" && !updatesByInstallation.has(entry.id))
+        return false;
+      if (statusFilter === "on" && installationStatus(entry).kind !== "on")
+        return false;
+      if (statusFilter === "off" && installationStatus(entry).kind !== "off")
+        return false;
+      if (
+        statusFilter === "failed" &&
+        installationStatus(entry).kind !== "failed"
+      )
+        return false;
+      if (cap !== "all" && !installationCapabilities(entry).includes(cap))
+        return false;
+      if (!query) return true;
       return (
         entry.name.toLowerCase().includes(query) ||
         entry.plugin_name.toLowerCase().includes(query) ||
         entry.plugin_id.toLowerCase().includes(query) ||
-        (entry.summary ?? '').toLowerCase().includes(query)
-      )
-    })
-  })
-
-  // Store tab derived counts and filtering.
-  function pluginUpdatesFor(indexId: string, pluginId: string): AvailableUpdate[] {
+        (entry.summary ?? "").toLowerCase().includes(query)
+      );
+    });
+  });
+  function pluginUpdatesFor(
+    indexId: string,
+    pluginId: string,
+  ): AvailableUpdate[] {
     return pluginsState.updates.filter(
       (update) => update.index_id === indexId && update.plugin_id === pluginId,
-    )
+    );
   }
 
   const totalStorePlugins = $derived.by(() => {
-    if (!pluginsState.store) return 0
-    return pluginsState.store.reduce((sum, index) => sum + index.plugins.length, 0)
-  })
+    if (!pluginsState.store) return 0;
+    return pluginsState.store.reduce(
+      (sum, index) => sum + index.plugins.length,
+      0,
+    );
+  });
 
   const installedStoreCount = $derived.by(() => {
-    if (!pluginsState.store) return 0
-    return pluginsState.store.reduce(
-      (sum, index) => sum + index.plugins.filter((plugin) => plugin.installed.length > 0).length,
-      0,
-    )
-  })
-
-  const notInstalledStoreCount = $derived(totalStorePlugins - installedStoreCount)
-
-  const storeUpdatePluginCount = $derived.by(() => {
-    if (!pluginsState.store) return 0
+    if (!pluginsState.store) return 0;
     return pluginsState.store.reduce(
       (sum, index) =>
         sum +
-        index.plugins.filter((plugin) => pluginUpdatesFor(index.id, plugin.id).length > 0).length,
+        index.plugins.filter((plugin) => plugin.installed.length > 0).length,
       0,
-    )
-  })
+    );
+  });
+
+  const notInstalledStoreCount = $derived(
+    totalStorePlugins - installedStoreCount,
+  );
+
+  const storeUpdatePluginCount = $derived.by(() => {
+    if (!pluginsState.store) return 0;
+    return pluginsState.store.reduce(
+      (sum, index) =>
+        sum +
+        index.plugins.filter(
+          (plugin) => pluginUpdatesFor(index.id, plugin.id).length > 0,
+        ).length,
+      0,
+    );
+  });
 
   const allCapabilities = $derived.by(() => {
-    const caps = new Set<string>()
+    const caps = new Set<string>();
     for (const index of pluginsState.store ?? []) {
       for (const plugin of index.plugins) {
         const list =
           plugin.capabilities && plugin.capabilities.length > 0
             ? plugin.capabilities
-            : ['automations']
-        for (const cap of list) caps.add(cap)
+            : ["automations"];
+        for (const cap of list) caps.add(cap);
       }
     }
-    return [...caps].sort()
-  })
+    return [...caps].sort();
+  });
 
   const hasActiveStoreFilters = $derived(
-    searchQuery.trim() !== '' || storeInstallFilter !== 'all' || selectedCapability !== 'all',
-  )
+    searchQuery.trim() !== "" ||
+      storeInstallFilter !== "all" ||
+      selectedCapability !== "all",
+  );
 
   const filteredStore = $derived.by(() => {
-    const query = searchQuery.trim().toLowerCase()
-    const installFilter = storeInstallFilter
-    const cap = selectedCapability
+    const query = searchQuery.trim().toLowerCase();
+    const installFilter = storeInstallFilter;
+    const cap = selectedCapability;
     return (pluginsState.store ?? []).map((index) => {
-      if (index.error) return index
+      if (index.error) return index;
       const plugins = index.plugins.filter((plugin) => {
-        if (installFilter === 'not-installed' && plugin.installed.length > 0) return false
-        if (installFilter === 'installed' && plugin.installed.length === 0) return false
-        if (installFilter === 'updates' && pluginUpdatesFor(index.id, plugin.id).length === 0) {
-          return false
+        if (installFilter === "not-installed" && plugin.installed.length > 0)
+          return false;
+        if (installFilter === "installed" && plugin.installed.length === 0)
+          return false;
+        if (
+          installFilter === "updates" &&
+          pluginUpdatesFor(index.id, plugin.id).length === 0
+        ) {
+          return false;
         }
         const pluginCaps =
           plugin.capabilities && plugin.capabilities.length > 0
             ? plugin.capabilities
-            : ['automations']
-        if (cap !== 'all' && !pluginCaps.includes(cap)) return false
-        if (!query) return true
+            : ["automations"];
+        if (cap !== "all" && !pluginCaps.includes(cap)) return false;
+        if (!query) return true;
         return (
           plugin.name.toLowerCase().includes(query) ||
           plugin.id.toLowerCase().includes(query) ||
-          (plugin.summary ?? '').toLowerCase().includes(query) ||
-          (plugin.publisher ?? '').toLowerCase().includes(query)
-        )
-      })
-      return { ...index, plugins }
-    })
-  })
+          (plugin.summary ?? "").toLowerCase().includes(query) ||
+          (plugin.publisher ?? "").toLowerCase().includes(query)
+        );
+      });
+      return { ...index, plugins };
+    });
+  });
 
   const visibleStoreIndexes = $derived(
     hasActiveStoreFilters
-      ? filteredStore.filter((index) => Boolean(index.error) || index.plugins.length > 0)
+      ? filteredStore.filter(
+          (index) => Boolean(index.error) || index.plugins.length > 0,
+        )
       : filteredStore,
-  )
+  );
 
   const filteredPluginCount = $derived(
     filteredStore.reduce((sum, index) => sum + index.plugins.length, 0),
-  )
+  );
 
-  const installedStatusOptions = $derived.by<SegmentedOption<InstalledStatusFilter>[]>(() => {
+  const installedStatusOptions = $derived.by<
+    SegmentedOption<InstalledStatusFilter>[]
+  >(() => {
     const opts: SegmentedOption<InstalledStatusFilter>[] = [
-      { value: 'all', label: 'All', count: pluginsState.installations.length },
+      { value: "all", label: "All", count: pluginsState.installations.length },
       {
-        value: 'updates',
-        label: 'Updates available',
+        value: "updates",
+        label: "Updates available",
         count: pluginsState.updates.length,
-        icon: pluginsState.updates.length > 0 ? 'arrow-up-circle' : undefined,
+        icon: pluginsState.updates.length > 0 ? "arrow-up-circle" : undefined,
         accent: pluginsState.updates.length > 0,
       },
-      { value: 'on', label: 'On', count: enabledCount },
-      { value: 'off', label: 'Off', count: disabledCount },
-    ]
+      { value: "on", label: "On", count: enabledCount },
+      { value: "off", label: "Off", count: disabledCount },
+    ];
     if (failedCount > 0) {
-      opts.push({ value: 'failed', label: 'Failed', count: failedCount })
+      opts.push({ value: "failed", label: "Failed", count: failedCount });
     }
-    return opts
-  })
+    return opts;
+  });
 
-  const installedCapabilityOptions = $derived<readonly SegmentedOption<string>[]>([
-    { value: 'all', label: 'All capabilities' },
-    ...installedCapabilities.map((cap) => ({ value: cap, label: capabilityLabel(cap) })),
-  ])
+  const installedCapabilityOptions = $derived<
+    readonly SegmentedOption<string>[]
+  >([
+    { value: "all", label: "All capabilities" },
+    ...installedCapabilities.map((cap) => ({
+      value: cap,
+      label: capabilityLabel(cap),
+    })),
+  ]);
 
-  const storeInstallOptions = $derived<readonly SegmentedOption<StoreInstallFilter>[]>([
-    { value: 'all', label: 'All', count: totalStorePlugins },
-    { value: 'not-installed', label: 'Not installed', count: notInstalledStoreCount },
-    { value: 'installed', label: 'Installed', count: installedStoreCount },
+  const storeInstallOptions = $derived<
+    readonly SegmentedOption<StoreInstallFilter>[]
+  >([
+    { value: "all", label: "All", count: totalStorePlugins },
     {
-      value: 'updates',
-      label: 'Updates available',
+      value: "not-installed",
+      label: "Not installed",
+      count: notInstalledStoreCount,
+    },
+    { value: "installed", label: "Installed", count: installedStoreCount },
+    {
+      value: "updates",
+      label: "Updates available",
       count: storeUpdatePluginCount,
-      icon: storeUpdatePluginCount > 0 ? 'arrow-up-circle' : undefined,
+      icon: storeUpdatePluginCount > 0 ? "arrow-up-circle" : undefined,
       accent: storeUpdatePluginCount > 0,
     },
-  ])
+  ]);
 
   const storeCapabilityOptions = $derived<readonly SegmentedOption<string>[]>([
-    { value: 'all', label: 'All capabilities' },
-    ...allCapabilities.map((cap) => ({ value: cap, label: capabilityLabel(cap) })),
-  ])
+    { value: "all", label: "All capabilities" },
+    ...allCapabilities.map((cap) => ({
+      value: cap,
+      label: capabilityLabel(cap),
+    })),
+  ]);
 
   const pluginTabs = $derived.by<readonly TabItem<SubTab>[]>(() => [
     {
-      value: 'installed',
-      label: 'Installed',
+      value: "installed",
+      label: "Installed",
       id: `${uid}-tab-installed`,
       count: pluginsState.installations.length,
       chips:
         pluginsState.updates.length > 0
           ? [
               {
-                label: `${pluginsState.updates.length} ${pluginsState.updates.length === 1 ? 'update' : 'updates'}`,
-                tone: 'accent',
-                icon: 'arrow-up-circle',
+                label: `${pluginsState.updates.length} ${pluginsState.updates.length === 1 ? "update" : "updates"}`,
+                tone: "accent",
+                icon: "arrow-up-circle",
                 tabular: true,
               },
             ]
           : undefined,
     },
     {
-      value: 'store',
-      label: 'Store',
+      value: "store",
+      label: "Store",
       id: `${uid}-tab-store`,
       count: totalStorePlugins,
     },
     {
-      value: 'sources',
-      label: 'Sources',
+      value: "sources",
+      label: "Sources",
       id: `${uid}-tab-sources`,
       count: pluginsState.indexes.length,
       chips:
         sourceErrorCount > 0
           ? [
               {
-                label: `${sourceErrorCount} ${sourceErrorCount === 1 ? 'error' : 'errors'}`,
-                tone: 'bad',
-                title: 'Sources with errors',
+                label: `${sourceErrorCount} ${sourceErrorCount === 1 ? "error" : "errors"}`,
+                tone: "bad",
+                title: "Sources with errors",
                 tabular: true,
               },
             ]
           : undefined,
     },
-  ])
+  ]);
 
   const selectedStoreEntry = $derived.by(() => {
-    const inst = selectedInstallation
-    if (!inst || !pluginsState.store) return null
+    const inst = selectedInstallation;
+    if (!inst || !pluginsState.store) return null;
     for (const index of pluginsState.store) {
-      const match = index.plugins.find((plugin) => plugin.id === inst.plugin_id)
-      const latest = match?.versions.at(-1)?.version
+      const match = index.plugins.find(
+        (plugin) => plugin.id === inst.plugin_id,
+      );
+      const latest = match?.versions.at(-1)?.version;
       if (match && latest) {
-        return { indexId: index.id, plugin: match, version: latest }
+        return { indexId: index.id, plugin: match, version: latest };
       }
     }
-    return null
-  })
-
-  // FR-PLUGIN-004, FR-PLUGIN-082, FR-PLUGIN-105: automatically load all indexes
-  // and check updates whenever the Plugins page opens (and reload once back online
-  // if the initial visit happened while offline).
+    return null;
+  });
   onMount(() => {
-    mounted = true
-    if (online && !pluginsState.off && !pluginsState.storeLoading && !pluginsState.store) {
-      void loadStore()
+    mounted = true;
+    if (
+      online &&
+      !pluginsState.off &&
+      !pluginsState.storeLoading &&
+      !pluginsState.store
+    ) {
+      void loadStore();
     }
     return () => {
-      mounted = false
-    }
-  })
+      mounted = false;
+    };
+  });
 
-  let wasOffline = false
+  let wasOffline = false;
   $effect(() => {
     if (!online) {
-      wasOffline = true
-      return
+      wasOffline = true;
+      return;
     }
     if (wasOffline) {
-      wasOffline = false
+      wasOffline = false;
       if (!pluginsState.off && !pluginsState.loaded && !pluginsState.loading) {
-        void loadPluginsPage()
-      } else if (!pluginsState.off && storeUnloaded && !pluginsState.storeLoading) {
-        void loadStore()
+        void loadPluginsPage();
+      } else if (
+        !pluginsState.off &&
+        storeUnloaded &&
+        !pluginsState.storeLoading
+      ) {
+        void loadStore();
       }
     }
-  })
+  });
 
   function registerRefreshButton(node: HTMLButtonElement): () => void {
-    refreshBtn = node
+    refreshBtn = node;
     return () => {
-      if (refreshBtn === node) refreshBtn = null
-    }
+      if (refreshBtn === node) refreshBtn = null;
+    };
   }
 
   function registerSourceRemoveButton(indexId: string) {
     return (node: HTMLButtonElement) => {
-      sourceRemoveButtons.set(indexId, node)
+      sourceRemoveButtons.set(indexId, node);
       return () => {
-        if (sourceRemoveButtons.get(indexId) === node) sourceRemoveButtons.delete(indexId)
-      }
-    }
+        if (sourceRemoveButtons.get(indexId) === node)
+          sourceRemoveButtons.delete(indexId);
+      };
+    };
   }
 
   function handleRefresh(): void {
-    if (refreshDisabled) return
-    void loadPluginsPage()
+    if (refreshDisabled) return;
+    void loadPluginsPage();
   }
 
   function handleRemoveIndex(index: PluginIndex, rowIndex: number): void {
     removeIndex(index, () => {
-      pendingSourceFocusIndex = rowIndex
-    })
+      pendingSourceFocusIndex = rowIndex;
+    });
   }
 
   function versionKey(index: StoreIndex, plugin: StorePlugin): string {
-    return `${index.id}/${plugin.id}`
+    return `${index.id}/${plugin.id}`;
   }
 
   function versionOf(index: StoreIndex, plugin: StorePlugin): string {
-    return chosenVersion[versionKey(index, plugin)] ?? plugin.versions.at(-1)?.version ?? ''
+    return (
+      chosenVersion[versionKey(index, plugin)] ??
+      plugin.versions.at(-1)?.version ??
+      ""
+    );
   }
 
   function selectTab(tab: SubTab, focus = false): void {
-    navigatePlugins({ tab })
-    if (focus) tabList?.focusTab(tab)
+    navigatePlugins({ tab });
+    if (focus) tabList?.focusTab(tab);
   }
 
   function openInstallationDetail(id: string, settings = false): void {
-    navigatePlugins(settings ? { tab: 'installed', id, settings: true } : { tab: 'installed', id })
+    navigatePlugins(
+      settings
+        ? { tab: "installed", id, settings: true }
+        : { tab: "installed", id },
+    );
   }
 
   function showUpdatesOnly(): void {
-    installedQuery = ''
-    installedCapability = 'all'
-    installedStatusFilter = 'updates'
-    selectTab('installed', true)
+    installedQuery = "";
+    installedCapability = "all";
+    installedStatusFilter = "updates";
+    selectTab("installed", true);
   }
 
   function resetInstalledFilters(): void {
-    installedQuery = ''
-    installedStatusFilter = 'all'
-    installedCapability = 'all'
+    installedQuery = "";
+    installedStatusFilter = "all";
+    installedCapability = "all";
   }
 
   function resetStoreFilters(): void {
-    searchQuery = ''
-    storeInstallFilter = 'all'
-    selectedCapability = 'all'
+    searchQuery = "";
+    storeInstallFilter = "all";
+    selectedCapability = "all";
   }
 
   function manageFromStore(plugin: StorePlugin): void {
-    const matches = pluginsState.installations.filter((entry) => entry.plugin_id === plugin.id)
+    const matches = pluginsState.installations.filter(
+      (entry) => entry.plugin_id === plugin.id,
+    );
     if (matches.length === 1) {
-      openInstallationDetail(matches[0].id)
-      return
+      openInstallationDetail(matches[0].id);
+      return;
     }
-    installedQuery = plugin.name
-    installedStatusFilter = 'all'
-    installedCapability = 'all'
-    selectTab('installed', true)
+    installedQuery = plugin.name;
+    installedStatusFilter = "all";
+    installedCapability = "all";
+    selectTab("installed", true);
   }
 
   function openInstall(
     indexId: string,
     plugin: StorePlugin,
     version: string,
-    returnTo: PluginsRoute = { tab: 'store' },
+    returnTo: PluginsRoute = { tab: "store" },
   ): void {
-    returnAfterInstall = returnTo
+    returnAfterInstall = returnTo;
     navigatePlugins({
-      tab: 'store',
+      tab: "store",
       install: { indexId, pluginId: plugin.id, version },
-    })
+    });
   }
 
   function openUpdateByInfo(update: AvailableUpdate): void {
     const installation = pluginsState.installations.find(
       (entry) => entry.id === update.installation_id,
-    )
+    );
     if (installation) {
-      openUpdate(installation)
+      openUpdate(installation);
     }
   }
 
-  /** Syncs tab selection when browser Find-in-Page reveals a `hidden="until-found"` panel. */
   function handleBeforeMatch(tab: SubTab): void {
-    navigatePlugins({ tab }, { replace: true })
+    navigatePlugins({ tab }, { replace: true });
   }
 
   async function submitIndex(event: SubmitEvent): Promise<void> {
-    event.preventDefault()
-    const form = event.currentTarget as HTMLFormElement
-    indexProblem = ''
-    if (!indexErrors.check(form)) return
-    const problem = await addIndex(indexUrl)
+    event.preventDefault();
+    const form = event.currentTarget as HTMLFormElement;
+    indexProblem = "";
+    if (!indexErrors.check(form)) return;
+    const problem = await addIndex(indexUrl);
     if (problem) {
-      indexProblem = problem
-      return
+      indexProblem = problem;
+      return;
     }
-    indexUrl = ''
-    indexErrors.clear()
+    indexUrl = "";
+    indexErrors.clear();
   }
 
-  /**
-   * FR-PLUGIN-022: the switch shows what the server answered, which stays
-   * off when the installation fails to load.
-   */
-  async function toggle(installation: Installation, input: HTMLInputElement): Promise<void> {
-    await setEnabled(installation, input.checked)
-    const current = pluginsState.installations.find((entry) => entry.id === installation.id)
-    input.checked = current?.enabled ?? installation.enabled
+  async function toggle(
+    installation: Installation,
+    input: HTMLInputElement,
+  ): Promise<void> {
+    await setEnabled(installation, input.checked);
+    const current = pluginsState.installations.find(
+      (entry) => entry.id === installation.id,
+    );
+    input.checked = current?.enabled ?? installation.enabled;
   }
 
   function openUpdate(installation: Installation): void {
-    navigatePlugins({ tab: 'installed', id: installation.id, update: true })
+    navigatePlugins({ tab: "installed", id: installation.id, update: true });
   }
 
   function leaveInstallView(): void {
     if (updatingInstallation && selectedId) {
-      navigatePlugins({ tab: 'installed', id: selectedId })
-      return
+      navigatePlugins({ tab: "installed", id: selectedId });
+      return;
     }
-    const target = returnAfterInstall ?? { tab: 'store' }
-    returnAfterInstall = null
-    navigatePlugins(target)
+    const target = returnAfterInstall ?? { tab: "store" };
+    returnAfterInstall = null;
+    navigatePlugins(target);
   }
 
-  function done(installation: Installation, kind: 'install' | 'update'): void {
+  function done(installation: Installation, kind: "install" | "update"): void {
     pluginsState.notice =
-      kind === 'install'
+      kind === "install"
         ? installation.enabled
           ? `Installed ${installation.name}.`
           : `Installed ${installation.name}; it is off.`
-        : `Updated ${installation.name} to v${installation.version}.`
-    returnAfterInstall = null
-    navigatePlugins({ tab: 'installed', id: installation.id })
+        : `Updated ${installation.name} to v${installation.version}.`;
+    returnAfterInstall = null;
+    navigatePlugins({ tab: "installed", id: installation.id });
   }
 </script>
 
@@ -739,7 +811,8 @@
   <section class="card settings-card">
     <h3>Plugins</h3>
     <p class="muted small">
-      Plugins are turned off on this server. An administrator of the server turns them on with
+      Plugins are turned off on this server. An administrator of the server
+      turns them on with
       <code>PLANRS_PLUGINS=on</code>.
     </p>
   </section>
@@ -753,18 +826,17 @@
         </p>
       </div>
       {#if hasStoreSources}
-        <!-- FR-PLUGIN-107, `accessibility` guide: use aria-disabled so Refresh stays focusable while busy or offline. -->
-        <button
+                <button
           {@attach registerRefreshButton}
           type="button"
           class="secondary small refresh-btn"
-          aria-disabled={refreshDisabled ? 'true' : undefined}
-          aria-busy={refreshBusy ? 'true' : undefined}
+          aria-disabled={refreshDisabled ? "true" : undefined}
+          aria-busy={refreshBusy ? "true" : undefined}
           onclick={handleRefresh}
         >
           <Icon name="refresh" size={14} />
           <span>
-            {refreshBusy ? 'Checking indexes and updates' : 'Refresh'}
+            {refreshBusy ? "Checking indexes and updates" : "Refresh"}
           </span>
         </button>
       {/if}
@@ -773,11 +845,13 @@
     {#if pluginsState.error && (online || pluginsState.loaded || pluginsState.installations.length > 0)}
       <p class="error small" role="alert">{pluginsState.error}</p>
     {/if}
-    <p class="muted small plugins-notice" role="status">{pluginsState.notice}</p>
+    <p class="muted small plugins-notice" role="status">
+      {pluginsState.notice}
+    </p>
 
     {#if installTarget}
       {@const installKey =
-        installTarget.kind === 'install'
+        installTarget.kind === "install"
           ? `install:${installTarget.indexId}:${installTarget.plugin.id}:${installTarget.version}`
           : `update:${installTarget.installation.id}:${installTarget.update.latest_version}`}
       {#key installKey}
@@ -787,14 +861,14 @@
           {online}
           secretKey={pluginsState.secretKey}
           showBackButton={!backHost}
-          backLabel={installTarget.kind === 'update'
+          backLabel={installTarget.kind === "update"
             ? `Back to ${installTarget.installation.name}`
             : returnBackLabel()}
-          onSelectVersion={installTarget.kind === 'install'
+          onSelectVersion={installTarget.kind === "install"
             ? (nextVersion) =>
                 navigatePlugins(
                   {
-                    tab: 'store',
+                    tab: "store",
                     install: {
                       indexId: installTarget.indexId,
                       pluginId: installTarget.plugin.id,
@@ -813,7 +887,8 @@
     {:else if updatingInstallation && (pluginsState.loading || !pluginsState.loaded || pluginsState.storeLoading || pluginsState.store === null)}
       <p class="muted small" role="status">Loading plugin update</p>
     {:else if selectedInstallation}
-      {@const detailUpdate = updatesByInstallation.get(selectedInstallation.id) ?? null}
+      {@const detailUpdate =
+        updatesByInstallation.get(selectedInstallation.id) ?? null}
       <PluginDetailView
         installation={selectedInstallation}
         update={detailUpdate}
@@ -824,15 +899,17 @@
         settingsOpen={detailSettingsOpen}
         storeEntry={selectedStoreEntry}
         showBackButton={!backHost}
-        onBack={() => navigatePlugins({ tab: 'installed' })}
-        onRename={(nextName) => renameInstallation(selectedInstallation.id, nextName)}
+        onBack={() => navigatePlugins({ tab: "installed" })}
+        onRename={(nextName) =>
+          renameInstallation(selectedInstallation.id, nextName)}
         onToggle={(input) => void toggle(selectedInstallation, input)}
-        onToggleSettings={(open) => openInstallationDetail(selectedInstallation.id, open)}
+        onToggleSettings={(open) =>
+          openInstallationDetail(selectedInstallation.id, open)}
         onSavedSettings={(updated) => {
-          pluginsState.notice = `Saved ${updated.name}'s settings.`
+          pluginsState.notice = `Saved ${updated.name}'s settings.`;
         }}
         onReviewUpdate={() => {
-          if (detailUpdate) openUpdate(selectedInstallation)
+          if (detailUpdate) openUpdate(selectedInstallation);
         }}
         onRestartBackground={() => void restartBackground(selectedInstallation)}
         onEmptyStorage={() => emptyStorage(selectedInstallation)}
@@ -843,36 +920,47 @@
               selectedStoreEntry.indexId,
               selectedStoreEntry.plugin,
               selectedStoreEntry.version,
-              { tab: 'installed', id: selectedInstallation.id },
-            )
+              { tab: "installed", id: selectedInstallation.id },
+            );
           }
         }}
       />
     {:else if selectedId && (pluginsState.loading || !pluginsState.loaded)}
       <p class="muted small" role="status">Loading plugin</p>
     {:else}
-      <!-- FR-PLUGIN-087: always make update status explicit (checking, up to date, or available updates) -->
-      {#if pluginsState.updates.length > 0}
+            {#if pluginsState.updates.length > 0}
         <section
           class="updates-summary-banner"
           aria-label="Available plugin updates"
-          data-risk={hasBlockedUpdate ? 'blocked' : hasCautionUpdate ? 'caution' : 'normal'}
+          data-risk={hasBlockedUpdate
+            ? "blocked"
+            : hasCautionUpdate
+              ? "caution"
+              : "normal"}
         >
           <div class="updates-summary-head">
             <div class="updates-summary-copy">
               <Icon
-                name={hasBlockedUpdate || hasCautionUpdate ? 'alert-triangle' : 'arrow-up-circle'}
+                name={hasBlockedUpdate || hasCautionUpdate
+                  ? "alert-triangle"
+                  : "arrow-up-circle"}
                 size={16}
               />
               <span>
                 <strong>
                   {pluginsState.updates.length}
-                  {pluginsState.updates.length === 1 ? 'plugin update' : 'plugin updates'} available
+                  {pluginsState.updates.length === 1
+                    ? "plugin update"
+                    : "plugin updates"} available
                 </strong>
                 {#if hasBlockedUpdate}
-                  <span class="small"> — includes a blocked key mismatch or host incompatibility</span>
+                  <span class="small">
+                    — includes a blocked key mismatch or host incompatibility
+                  </span>
                 {:else if hasCautionUpdate}
-                  <span class="small"> — includes major or host API changes to review</span>
+                  <span class="small">
+                    — includes major or host API changes to review
+                  </span>
                 {:else}
                   <span class="small"> — review changes before updating</span>
                 {/if}
@@ -889,7 +977,11 @@
                   Review update
                 </button>
               {:else}
-                <button type="button" class="secondary small" onclick={showUpdatesOnly}>
+                <button
+                  type="button"
+                  class="secondary small"
+                  onclick={showUpdatesOnly}
+                >
                   Show updates only
                 </button>
               {/if}
@@ -918,7 +1010,9 @@
                     disabled={!online}
                     onclick={() => openUpdateByInfo(update)}
                   >
-                    Review{' '}<span class="visually-hidden">{update.name}</span>
+                    Review{" "}<span class="visually-hidden">
+                      {update.name}
+                    </span>
                   </button>
                 {/if}
               </li>
@@ -936,11 +1030,11 @@
           <span class="small">
             Add a store index in Sources to check installed plugins for updates.
           </span>
-          {#if activeTab !== 'sources'}
+          {#if activeTab !== "sources"}
             <button
               type="button"
               class="secondary small"
-              onclick={() => selectTab('sources', true)}
+              onclick={() => selectTab("sources", true)}
             >
               Add source
             </button>
@@ -950,7 +1044,8 @@
         <div class="update-status-strip" data-state="partial">
           <Icon name="alert-triangle" size={14} />
           <span class="small">
-            No updates found in reachable sources, but some store indexes failed to load.
+            No updates found in reachable sources, but some store indexes failed
+            to load.
             {#if checkedTimeLabel}
               <span class="muted"> · Checked {checkedTimeLabel}</span>
             {/if}
@@ -966,13 +1061,12 @@
         onchange={(tab) => selectTab(tab)}
       />
 
-      <!-- Gapless block wrapper keeps hidden="until-found" panels at 0px height without overlapping active panels -->
-      <div class="plugin-panels">
+            <div class="plugin-panels">
         <div
           role="tabpanel"
           aria-labelledby={`${uid}-tab-installed`}
-          hidden={activeTab !== 'installed' ? 'until-found' : undefined}
-          onbeforematch={() => handleBeforeMatch('installed')}
+          hidden={activeTab !== "installed" ? "until-found" : undefined}
+          onbeforematch={() => handleBeforeMatch("installed")}
         >
           <div class="plugin-panel-body">
             {#if (pluginsState.loading || (!pluginsState.loaded && online && !pluginsState.error && pluginsState.storeLoading)) && pluginsState.installations.length === 0}
@@ -982,11 +1076,15 @@
                 <div class="empty-state-icon">
                   <Icon name="plugin" size={28} />
                 </div>
-                <h4>{!online ? 'Plugins need a connection' : 'Could not load plugins'}</h4>
+                <h4>
+                  {!online
+                    ? "Plugins need a connection"
+                    : "Could not load plugins"}
+                </h4>
                 <p class="muted small">
                   {!online
-                    ? 'Reconnect to the server to view installed plugins, browse the store, and manage sources.'
-                    : 'Check your connection to the server and try again.'}
+                    ? "Reconnect to the server to view installed plugins, browse the store, and manage sources."
+                    : "Check your connection to the server and try again."}
                 </p>
                 <div class="empty-state-actions">
                   <button
@@ -1009,19 +1107,24 @@
                   {#if hasStoreSources}
                     Browse the store to install a signed plugin.
                   {:else}
-                    Add a store index URL in Sources to browse and install signed plugins.
+                    Add a store index URL in Sources to browse and install
+                    signed plugins.
                   {/if}
                 </p>
                 <div class="empty-state-actions">
                   {#if hasStoreSources}
-                    <button type="button" class="small" onclick={() => selectTab('store', true)}>
+                    <button
+                      type="button"
+                      class="small"
+                      onclick={() => selectTab("store", true)}
+                    >
                       Browse store
                     </button>
                   {:else}
                     <button
                       type="button"
                       class="small"
-                      onclick={() => selectTab('sources', true)}
+                      onclick={() => selectTab("sources", true)}
                     >
                       Add store source
                     </button>
@@ -1029,11 +1132,13 @@
                 </div>
               </div>
             {:else}
-              <!-- `forms` guide: wrap installed plugin search and filter controls in <search> -->
-              <search class="filter-bar" aria-label="Filter installed plugins">
+                            <search class="filter-bar" aria-label="Filter installed plugins">
                 <div class="search-input-wrap">
                   <Icon name="search" size={15} />
-                  <label for={`${uid}-installed-search`} class="visually-hidden">
+                  <label
+                    for={`${uid}-installed-search`}
+                    class="visually-hidden"
+                  >
                     Filter installed plugins
                   </label>
                   <input
@@ -1069,14 +1174,18 @@
               {#if filteredInstallations.length === 0}
                 <div class="card settings-card filter-empty-state">
                   <p class="muted small">
-                    {#if installedStatusFilter === 'updates' && installedQuery.trim() === '' && installedCapability === 'all'}
+                    {#if installedStatusFilter === "updates" && installedQuery.trim() === "" && installedCapability === "all"}
                       All installed plugins are up to date.
                     {:else}
                       No installed plugins match the current filters.
                     {/if}
                   </p>
                   {#if hasActiveInstalledFilters}
-                    <button type="button" class="secondary small" onclick={resetInstalledFilters}>
+                    <button
+                      type="button"
+                      class="secondary small"
+                      onclick={resetInstalledFilters}
+                    >
                       Reset filters
                     </button>
                   {/if}
@@ -1084,17 +1193,19 @@
               {:else}
                 <ul class="installed-list" aria-label="Installed plugins">
                   {#each filteredInstallations as installation (installation.id)}
-                    {@const update = updatesByInstallation.get(installation.id) ?? null}
+                    {@const update =
+                      updatesByInstallation.get(installation.id) ?? null}
                     <PluginInstalledCard
                       {installation}
                       {update}
                       updateChecked={updateCheckedCleanly}
                       busy={pluginsState.busy === installation.id}
                       {online}
-                      onOpenDetail={() => openInstallationDetail(installation.id)}
+                      onOpenDetail={() =>
+                        openInstallationDetail(installation.id)}
                       onToggle={(input) => void toggle(installation, input)}
                       onReviewUpdate={() => {
-                        if (update) openUpdate(installation)
+                        if (update) openUpdate(installation);
                       }}
                       onRemove={() => removeInstallation(installation)}
                     />
@@ -1108,8 +1219,8 @@
         <div
           role="tabpanel"
           aria-labelledby={`${uid}-tab-store`}
-          hidden={activeTab !== 'store' ? 'until-found' : undefined}
-          onbeforematch={() => handleBeforeMatch('store')}
+          hidden={activeTab !== "store" ? "until-found" : undefined}
+          onbeforematch={() => handleBeforeMatch("store")}
         >
           <div class="plugin-panel-body">
             {#if pluginsState.storeError && (online || !storeUnloaded)}
@@ -1117,17 +1228,23 @@
             {/if}
 
             {#if pluginsState.storeLoading && storeUnloaded}
-              <p class="muted small" role="status">Loading plugin store indexes</p>
+              <p class="muted small" role="status">
+                Loading plugin store indexes
+              </p>
             {:else if storeUnloaded && (!online || pluginsState.storeError)}
               <div class="card settings-card empty-state-card">
                 <div class="empty-state-icon">
                   <Icon name="plugin" size={28} />
                 </div>
-                <h4>{!online ? 'Plugin store needs a connection' : 'Could not load the plugin store'}</h4>
+                <h4>
+                  {!online
+                    ? "Plugin store needs a connection"
+                    : "Could not load the plugin store"}
+                </h4>
                 <p class="muted small">
                   {!online
-                    ? 'Reconnect to the server to browse store sources and check for updates.'
-                    : 'Check your connection to the server and try again.'}
+                    ? "Reconnect to the server to browse store sources and check for updates."
+                    : "Check your connection to the server and try again."}
                 </p>
                 <div class="empty-state-actions">
                   <button
@@ -1147,21 +1264,26 @@
                 </div>
                 <h4>No plugin store sources added</h4>
                 <p class="muted small">
-                  Paste a store index URL to browse plugins. Each plugin is verified using its own
-                  developer signing key.
+                  Paste a store index URL to browse plugins. Each plugin is
+                  verified using its own developer signing key.
                 </p>
                 <div class="empty-state-actions">
-                  <button type="button" class="small" onclick={() => selectTab('sources', true)}>
+                  <button
+                    type="button"
+                    class="small"
+                    onclick={() => selectTab("sources", true)}
+                  >
                     Add store source
                   </button>
                 </div>
               </div>
             {:else}
-              <!-- `forms` guide: wrap search and filtering controls in <search> -->
-              <search class="filter-bar" aria-label="Filter store plugins">
+                            <search class="filter-bar" aria-label="Filter store plugins">
                 <div class="search-input-wrap">
                   <Icon name="search" size={15} />
-                  <label for={`${uid}-store-search`} class="visually-hidden">Search plugins</label>
+                  <label for={`${uid}-store-search`} class="visually-hidden">
+                    Search plugins
+                  </label>
                   <input
                     id={`${uid}-store-search`}
                     type="search"
@@ -1195,26 +1317,34 @@
               {#if hasActiveStoreFilters && filteredPluginCount === 0}
                 <div class="card settings-card filter-empty-state">
                   <p class="muted small">
-                    {#if storeInstallFilter === 'not-installed' && searchQuery.trim() === '' && selectedCapability === 'all'}
+                    {#if storeInstallFilter === "not-installed" && searchQuery.trim() === "" && selectedCapability === "all"}
                       All plugins in your store sources are already installed.
-                    {:else if storeInstallFilter === 'installed' && searchQuery.trim() === '' && selectedCapability === 'all'}
-                      None of the plugins in your store sources are installed yet.
-                    {:else if storeInstallFilter === 'updates' && searchQuery.trim() === '' && selectedCapability === 'all'}
+                    {:else if storeInstallFilter === "installed" && searchQuery.trim() === "" && selectedCapability === "all"}
+                      None of the plugins in your store sources are installed
+                      yet.
+                    {:else if storeInstallFilter === "updates" && searchQuery.trim() === "" && selectedCapability === "all"}
                       No store plugins have updates available.
-                    {:else if searchQuery.trim() !== ''}
+                    {:else if searchQuery.trim() !== ""}
                       No plugins match “{searchQuery.trim()}”.
                     {:else}
                       No plugins match the current filters.
                     {/if}
                   </p>
-                  <button type="button" class="secondary small" onclick={resetStoreFilters}>
+                  <button
+                    type="button"
+                    class="secondary small"
+                    onclick={resetStoreFilters}
+                  >
                     Reset filters
                   </button>
                 </div>
               {/if}
 
               {#each visibleStoreIndexes as index (index.id)}
-                <section class="store-index-section" aria-label={index.name || index.url}>
+                <section
+                  class="store-index-section"
+                  aria-label={index.name || index.url}
+                >
                   <header class="store-index-head">
                     <div>
                       <h4>{index.name || index.url}</h4>
@@ -1235,7 +1365,10 @@
                     <ul class="store-grid">
                       {#each index.plugins as plugin (plugin.id)}
                         {@const key = versionKey(index, plugin)}
-                        {@const pluginUpdates = pluginUpdatesFor(index.id, plugin.id)}
+                        {@const pluginUpdates = pluginUpdatesFor(
+                          index.id,
+                          plugin.id,
+                        )}
                         <PluginStoreCard
                           {plugin}
                           selectedVersion={versionOf(index, plugin)}
@@ -1243,7 +1376,12 @@
                           updateChecked={updateCheckedCleanly}
                           {online}
                           onSelectVersion={(ver) => (chosenVersion[key] = ver)}
-                          onInstall={() => openInstall(index.id, plugin, versionOf(index, plugin))}
+                          onInstall={() =>
+                            openInstall(
+                              index.id,
+                              plugin,
+                              versionOf(index, plugin),
+                            )}
                           onManage={() => manageFromStore(plugin)}
                           onReviewUpdate={(update) => openUpdateByInfo(update)}
                         />
@@ -1259,11 +1397,14 @@
         <div
           role="tabpanel"
           aria-labelledby={`${uid}-tab-sources`}
-          hidden={activeTab !== 'sources' ? 'until-found' : undefined}
-          onbeforematch={() => handleBeforeMatch('sources')}
+          hidden={activeTab !== "sources" ? "until-found" : undefined}
+          onbeforematch={() => handleBeforeMatch("sources")}
         >
           <div class="plugin-panel-body">
-            <section class="card settings-card" aria-labelledby={`${uid}-add-source`}>
+            <section
+              class="card settings-card"
+              aria-labelledby={`${uid}-add-source`}
+            >
               <form
                 class="plugin-source-form"
                 aria-labelledby={`${uid}-add-source`}
@@ -1274,8 +1415,9 @@
                 <div>
                   <h4 id={`${uid}-add-source`}>Add a store index</h4>
                   <p class="muted small">
-                    Paste the URL of a plugin store index. Each plugin is signed by its own developer
-                    key and verified when you install or update it.
+                    Paste the URL of a plugin store index. Each plugin is signed
+                    by its own developer key and verified when you install or
+                    update it.
                   </p>
                 </div>
                 <div class="source-input-row">
@@ -1295,27 +1437,41 @@
                       enterkeyhint="done"
                       placeholder="https://plugins.example.com/index.json"
                       bind:value={indexUrl}
-                      aria-invalid={indexErrors.shown.url ? 'true' : 'false'}
-                      aria-describedby={indexErrors.shown.url ? `${uid}-index-url-error` : undefined}
+                      aria-invalid={indexErrors.shown.url ? "true" : "false"}
+                      aria-describedby={indexErrors.shown.url
+                        ? `${uid}-index-url-error`
+                        : undefined}
                     />
                     {#if indexErrors.shown.url}
                       <p id={`${uid}-index-url-error`} class="error small">
-                        <span class="visually-hidden">Error:</span>{' '}{indexErrors.shown.url}
+                        <span class="visually-hidden">
+                          Error:
+                        </span>{" "}{indexErrors.shown.url}
                       </p>
                     {/if}
                   </div>
-                  <button type="submit" disabled={pluginsState.busy === 'index' || !online}>
-                    {pluginsState.busy === 'index' ? 'Adding' : 'Add index'}
+                  <button
+                    type="submit"
+                    disabled={pluginsState.busy === "index" || !online}
+                  >
+                    {pluginsState.busy === "index" ? "Adding" : "Add index"}
                   </button>
                 </div>
                 {#if indexProblem}
-                  <p class="error small" role="alert">The index was not added: {indexProblem}</p>
+                  <p class="error small" role="alert">
+                    The index was not added: {indexProblem}
+                  </p>
                 {/if}
-                <p class="visually-hidden" aria-live="polite">{indexErrors.announcement}</p>
+                <p class="visually-hidden" aria-live="polite">
+                  {indexErrors.announcement}
+                </p>
               </form>
             </section>
 
-            <section class="card settings-card" aria-labelledby={`${uid}-sources-list`}>
+            <section
+              class="card settings-card"
+              aria-labelledby={`${uid}-sources-list`}
+            >
               <div class="settings-card-head">
                 <h4 id={`${uid}-sources-list`}>Added store indexes</h4>
               </div>
@@ -1324,11 +1480,15 @@
                   <div class="empty-state-icon">
                     <Icon name="plugin" size={28} />
                   </div>
-                  <h4>{!online ? 'Plugin sources need a connection' : 'Could not load plugin sources'}</h4>
+                  <h4>
+                    {!online
+                      ? "Plugin sources need a connection"
+                      : "Could not load plugin sources"}
+                  </h4>
                   <p class="muted small">
                     {!online
-                      ? 'Reconnect to the server to view and manage store indexes.'
-                      : 'Check your connection to the server and try again.'}
+                      ? "Reconnect to the server to view and manage store indexes."
+                      : "Check your connection to the server and try again."}
                   </p>
                   <div class="empty-state-actions">
                     <button
@@ -1346,7 +1506,9 @@
               {:else}
                 <ul class="source-list">
                   {#each pluginsState.indexes as index, rowIndex (index.id)}
-                    {@const loadedIndex = pluginsState.store?.find((entry) => entry.id === index.id)}
+                    {@const loadedIndex = pluginsState.store?.find(
+                      (entry) => entry.id === index.id,
+                    )}
                     <li class="source-row">
                       <div class="source-row-info">
                         <div class="source-row-title">
@@ -1354,15 +1516,21 @@
                           {#if loadedIndex && !loadedIndex.error}
                             <Chip size="sm" tabular>
                               {loadedIndex.plugins.length}
-                              {loadedIndex.plugins.length === 1 ? 'plugin' : 'plugins'}
+                              {loadedIndex.plugins.length === 1
+                                ? "plugin"
+                                : "plugins"}
                             </Chip>
                           {/if}
                         </div>
                         {#if index.name}
-                          <span class="muted small source-url-text">{index.url}</span>
+                          <span class="muted small source-url-text">
+                            {index.url}
+                          </span>
                         {/if}
                         {#if index.last_error}
-                          <p class="error small">It could not be read: {index.last_error}</p>
+                          <p class="error small">
+                            It could not be read: {index.last_error}
+                          </p>
                         {/if}
                       </div>
                       <button
@@ -1371,7 +1539,9 @@
                         class="secondary small danger-text"
                         onclick={() => handleRemoveIndex(index, rowIndex)}
                       >
-                        Remove{' '}<span class="visually-hidden">the index {index.name || index.url}</span>
+                        Remove{" "}<span class="visually-hidden">
+                          the index {index.name || index.url}
+                        </span>
                       </button>
                     </li>
                   {/each}
@@ -1444,7 +1614,7 @@
     color: var(--muted);
   }
 
-  .update-status-strip[data-state='partial'] {
+  .update-status-strip[data-state="partial"] {
     border-color: color-mix(in oklab, var(--warn) 45%, var(--border));
     background: var(--warn-bg);
     color: var(--text);
@@ -1460,12 +1630,12 @@
     background: color-mix(in oklab, var(--accent) 9%, var(--page));
   }
 
-  .updates-summary-banner[data-risk='caution'] {
+  .updates-summary-banner[data-risk="caution"] {
     border-color: color-mix(in oklab, var(--warn) 50%, var(--border));
     background: var(--warn-bg);
   }
 
-  .updates-summary-banner[data-risk='blocked'] {
+  .updates-summary-banner[data-risk="blocked"] {
     border-color: color-mix(in oklab, var(--bad) 50%, var(--border));
     background: var(--bad-bg);
   }
@@ -1497,7 +1667,8 @@
     margin: 0;
     padding: 0.5rem 0 0;
     list-style: none;
-    border-block-start: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
+    border-block-start: 1px solid
+      color-mix(in oklab, var(--border) 75%, transparent);
   }
 
   .updates-summary-item {
@@ -1519,18 +1690,15 @@
     font-size: 0.84rem;
   }
 
-  /* `tabs` + `search-hidden-content` guides: avoid gap between hidden="until-found" panels
-     and keep padding/border/margin on `.plugin-panel-body` so hidden panels collapse to 0px
-     without creating a stacking context over the active panel. */
   .plugin-panels {
     display: block;
   }
 
-  .plugin-panels > [role='tabpanel'] {
+  .plugin-panels > [role="tabpanel"] {
     min-inline-size: 0;
   }
 
-  .plugin-panels > [role='tabpanel'][hidden='until-found'] {
+  .plugin-panels > [role="tabpanel"][hidden="until-found"] {
     pointer-events: none;
   }
 
@@ -1615,7 +1783,7 @@
     outline-offset: 1px;
   }
 
-  .search-input-wrap input[type='search'] {
+  .search-input-wrap input[type="search"] {
     flex: 1;
     align-self: stretch;
     min-inline-size: 0;
@@ -1629,7 +1797,7 @@
     font-size: var(--text-md, 0.8125rem);
   }
 
-  .search-input-wrap input[type='search']:focus {
+  .search-input-wrap input[type="search"]:focus {
     outline: none;
   }
 

@@ -1,8 +1,3 @@
-/**
- * Automated tests for the ephemeral OTLP/HTTP JSON receiver and token-efficient
- * progressive-disclosure query engine (DR-0088, NFR-OBS-003..005).
- */
-
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -49,10 +44,7 @@ describe('ephemeral OTLP store and token-efficient query engine (DR-0088)', () =
     const b64 = Buffer.from('4bf92f3577b34da6a3ce929d0e0e4736', 'hex').toString(
       'base64',
     )
-    assert.equal(
-      normalizeOtlpId(b64, 16),
-      '4bf92f3577b34da6a3ce929d0e0e4736',
-    )
+    assert.equal(normalizeOtlpId(b64, 16), '4bf92f3577b34da6a3ce929d0e0e4736')
     assert.equal(normalizeOtlpId('0000000000000000', 8), '')
 
     assert.equal(classifyAspect('db.query', 'planrs', {}), 'sql')
@@ -81,13 +73,13 @@ describe('ephemeral OTLP store and token-efficient query engine (DR-0088)', () =
     const store = new TelemetryStore(db)
     const baseNs = 1_700_000_000_000_000_000
     const ms = (v: number) => String(baseNs + v * 1_000_000)
-
-    // 1. Ingest an idle flush tick and an idle automation tick (even with a child polling SQL query — still hidden by default).
     store.ingestTraces({
       resourceSpans: [
         {
           resource: {
-            attributes: [{ key: 'service.name', value: { stringValue: 'planrs' } }],
+            attributes: [
+              { key: 'service.name', value: { stringValue: 'planrs' } },
+            ],
           },
           scopeSpans: [
             {
@@ -123,7 +115,10 @@ describe('ephemeral OTLP store and token-efficient query engine (DR-0088)', () =
                   startTimeUnixNano: ms(2),
                   endTimeUnixNano: ms(3),
                   attributes: [
-                    { key: 'db.query.summary', value: { stringValue: 'SELECT due_automations' } },
+                    {
+                      key: 'db.query.summary',
+                      value: { stringValue: 'SELECT due_automations' },
+                    },
                   ],
                 },
               ],
@@ -134,8 +129,6 @@ describe('ephemeral OTLP store and token-efficient query engine (DR-0088)', () =
     })
 
     const markBeforeAction = currentMark(db)
-
-    // 2. Ingest a rich GraphQL trace with N+1 SQL queries, a ReBAC denial, and a CRDT span.
     const traceId = '4bf92f3577b34da6a3ce929d0e0e4736'
     const sqlSpans = Array.from({ length: 5 }, (_, idx) => ({
       traceId,
@@ -147,8 +140,14 @@ describe('ephemeral OTLP store and token-efficient query engine (DR-0088)', () =
       endTimeUnixNano: ms(13 + idx * 4),
       attributes: [
         { key: 'db.system.name', value: { stringValue: 'postgresql' } },
-        { key: 'db.query.summary', value: { stringValue: 'SELECT documents BY id' } },
-        { key: 'db.statement', value: { stringValue: 'SELECT * FROM documents WHERE id = $1' } },
+        {
+          key: 'db.query.summary',
+          value: { stringValue: 'SELECT documents BY id' },
+        },
+        {
+          key: 'db.statement',
+          value: { stringValue: 'SELECT * FROM documents WHERE id = $1' },
+        },
         { key: 'db.response.returned_rows', value: { intValue: '1' } },
       ],
     }))
@@ -157,7 +156,9 @@ describe('ephemeral OTLP store and token-efficient query engine (DR-0088)', () =
       resourceSpans: [
         {
           resource: {
-            attributes: [{ key: 'service.name', value: { stringValue: 'planrs' } }],
+            attributes: [
+              { key: 'service.name', value: { stringValue: 'planrs' } },
+            ],
           },
           scopeSpans: [
             {
@@ -170,9 +171,18 @@ describe('ephemeral OTLP store and token-efficient query engine (DR-0088)', () =
                   startTimeUnixNano: ms(0),
                   endTimeUnixNano: ms(45),
                   attributes: [
-                    { key: 'http.request.method', value: { stringValue: 'POST' } },
-                    { key: 'http.route', value: { stringValue: '/api/graphql' } },
-                    { key: 'http.response.status_code', value: { intValue: '200' } },
+                    {
+                      key: 'http.request.method',
+                      value: { stringValue: 'POST' },
+                    },
+                    {
+                      key: 'http.route',
+                      value: { stringValue: '/api/graphql' },
+                    },
+                    {
+                      key: 'http.response.status_code',
+                      value: { intValue: '200' },
+                    },
                   ],
                 },
                 {
@@ -183,7 +193,10 @@ describe('ephemeral OTLP store and token-efficient query engine (DR-0088)', () =
                   startTimeUnixNano: ms(1),
                   endTimeUnixNano: ms(44),
                   attributes: [
-                    { key: 'graphql.operation.name', value: { stringValue: 'LoadWorkspace' } },
+                    {
+                      key: 'graphql.operation.name',
+                      value: { stringValue: 'LoadWorkspace' },
+                    },
                     { key: 'graphql.errors.count', value: { intValue: '0' } },
                   ],
                 },
@@ -215,13 +228,13 @@ describe('ephemeral OTLP store and token-efficient query engine (DR-0088)', () =
         },
       ],
     })
-
-    // 3. Ingest repeated warn logs (should cluster into 1 incident) + an audit event.
     store.ingestLogs({
       resourceLogs: [
         {
           resource: {
-            attributes: [{ key: 'service.name', value: { stringValue: 'planrs' } }],
+            attributes: [
+              { key: 'service.name', value: { stringValue: 'planrs' } },
+            ],
           },
           scopeLogs: [
             {
@@ -230,19 +243,35 @@ describe('ephemeral OTLP store and token-efficient query engine (DR-0088)', () =
                   timeUnixNano: ms(25),
                   severityNumber: 13,
                   severityText: 'WARN',
-                  body: { stringValue: 'Slow lock wait on 0190a000-0000-7000-8000-000000000001' },
+                  body: {
+                    stringValue:
+                      'Slow lock wait on 0190a000-0000-7000-8000-000000000001',
+                  },
                   traceId,
                   spanId: 'bbbbbbbbbbbbbbbb',
-                  attributes: [{ key: 'target', value: { stringValue: 'planrs::postgres' } }],
+                  attributes: [
+                    {
+                      key: 'target',
+                      value: { stringValue: 'planrs::postgres' },
+                    },
+                  ],
                 },
                 {
                   timeUnixNano: ms(26),
                   severityNumber: 13,
                   severityText: 'WARN',
-                  body: { stringValue: 'Slow lock wait on 0190b111-1111-7111-8111-111111111111' },
+                  body: {
+                    stringValue:
+                      'Slow lock wait on 0190b111-1111-7111-8111-111111111111',
+                  },
                   traceId,
                   spanId: 'bbbbbbbbbbbbbbbb',
-                  attributes: [{ key: 'target', value: { stringValue: 'planrs::postgres' } }],
+                  attributes: [
+                    {
+                      key: 'target',
+                      value: { stringValue: 'planrs::postgres' },
+                    },
+                  ],
                 },
                 {
                   timeUnixNano: ms(27),
@@ -251,7 +280,9 @@ describe('ephemeral OTLP store and token-efficient query engine (DR-0088)', () =
                   body: { stringValue: 'Document updated' },
                   traceId,
                   spanId: 'bbbbbbbbbbbbbbbb',
-                  attributes: [{ key: 'target', value: { stringValue: 'audit' } }],
+                  attributes: [
+                    { key: 'target', value: { stringValue: 'audit' } },
+                  ],
                 },
               ],
             },
@@ -264,7 +295,9 @@ describe('ephemeral OTLP store and token-efficient query engine (DR-0088)', () =
       resourceMetrics: [
         {
           resource: {
-            attributes: [{ key: 'service.name', value: { stringValue: 'planrs' } }],
+            attributes: [
+              { key: 'service.name', value: { stringValue: 'planrs' } },
+            ],
           },
           scopeMetrics: [
             {
@@ -284,42 +317,41 @@ describe('ephemeral OTLP store and token-efficient query engine (DR-0088)', () =
     })
 
     db.close()
-
-    // Open strictly read-only (as agent sandbox queries do).
     const ro = openTelemetryDb(dbPath, { readOnly: true })
     try {
-      // Idle ticks are hidden from all-window trace list unless --include-idle.
       const defaultTraces = formatAspect(ro, 'traces', {})
       assert.ok(!defaultTraces.includes('document_cache.flush'))
       assert.ok(defaultTraces.includes('LoadWorkspace'))
       const withIdle = formatAspect(ro, 'traces', { includeIdle: true })
       assert.ok(withIdle.includes('document_cache.flush'))
-
-      // L0 digest flags N+1, ReBAC denial, and clustered warn.
       const digest = formatDigest(ro, { since: String(markBeforeAction) })
       assert.ok(digest.includes('1 N+1 sql'), digest)
       assert.ok(digest.includes('1 auth denied'), digest)
       assert.ok(digest.includes('2× [WARN backend/planrs::postgres]'), digest)
-
-      // L0 footer is a single line.
       const footer = formatFooter(ro, { since: String(markBeforeAction) })
       assert.equal(footer.split('\n').length, 1)
       assert.ok(footer.startsWith('telemetry: '))
-
-      // L1 aspect lenses return targeted diagnostics.
-      const sqlOut = formatAspect(ro, 'sql', { since: String(markBeforeAction) })
+      const sqlOut = formatAspect(ro, 'sql', {
+        since: String(markBeforeAction),
+      })
       assert.ok(sqlOut.includes('!5×'), sqlOut)
       assert.ok(sqlOut.includes('SELECT documents BY id'), sqlOut)
 
-      const authOut = formatAspect(ro, 'auth', { since: String(markBeforeAction) })
+      const authOut = formatAspect(ro, 'auth', {
+        since: String(markBeforeAction),
+      })
       assert.ok(authOut.includes('denials (allowed=false)'), authOut)
       assert.ok(authOut.includes('doc-secret'), authOut)
 
-      const crdtOut = formatAspect(ro, 'crdt', { since: String(markBeforeAction) })
+      const crdtOut = formatAspect(ro, 'crdt', {
+        since: String(markBeforeAction),
+      })
       assert.ok(crdtOut.includes('crdt.apply_update'), crdtOut)
       assert.ok(crdtOut.includes('2.0KiB'), crdtOut)
 
-      const auditOut = formatAspect(ro, 'audit', { since: String(markBeforeAction) })
+      const auditOut = formatAspect(ro, 'audit', {
+        since: String(markBeforeAction),
+      })
       assert.ok(auditOut.includes('Document updated'), auditOut)
 
       const ftsLogs = formatAspect(ro, 'logs', { grep: 'Slow lock' })
@@ -327,29 +359,30 @@ describe('ephemeral OTLP store and token-efficient query engine (DR-0088)', () =
 
       const metricsOut = formatAspect(ro, 'metrics', {})
       assert.ok(metricsOut.includes('document_cache.entries'), metricsOut)
-
-      // L2 trace waterfall folds the 5 identical SQL siblings into 1 ×5 [!N+1] line.
       const waterfall = formatTrace(ro, '4bf92f35')
-      assert.ok(waterfall.includes('×5 db.query [SELECT documents BY id]'), waterfall)
+      assert.ok(
+        waterfall.includes('×5 db.query [SELECT documents BY id]'),
+        waterfall,
+      )
       assert.ok(waterfall.includes('[!N+1]'), waterfall)
       assert.ok(waterfall.includes('(self '), waterfall)
-      assert.ok(waterfall.includes('[WARN +25.0ms planrs::postgres]'), waterfall)
-
-      // L3 raw span shows full SQL statement and detects ambiguous prefixes.
+      assert.ok(
+        waterfall.includes('[WARN +25.0ms planrs::postgres]'),
+        waterfall,
+      )
       const ambiguous = formatSpan(ro, 'a0000000')
       assert.ok(ambiguous.includes('ambiguous'), ambiguous)
       const rawSpan = formatSpan(ro, 'a000000000000001')
-      assert.ok(rawSpan.includes('SELECT * FROM documents WHERE id = $1'), rawSpan)
-
-      // L3 read-only SQL works for SELECT and refuses writes.
+      assert.ok(
+        rawSpan.includes('SELECT * FROM documents WHERE id = $1'),
+        rawSpan,
+      )
       const sqlRes = runReadOnlySql(ro, 'SELECT COUNT(*) AS n FROM spans')
       assert.ok(sqlRes.includes('n\n12'), sqlRes)
       assert.throws(() => runReadOnlySql(ro, 'DELETE FROM spans'))
     } finally {
       ro.close()
     }
-
-    // Baseline save & diff.
     const saved = saveBaseline(dbPath, 'before', {
       since: String(markBeforeAction),
     })
@@ -357,7 +390,9 @@ describe('ephemeral OTLP store and token-efficient query engine (DR-0088)', () =
 
     const ro2 = openTelemetryDb(dbPath, { readOnly: true })
     try {
-      const diff = diffBaseline(ro2, 'before', { since: String(markBeforeAction) })
+      const diff = diffBaseline(ro2, 'before', {
+        since: String(markBeforeAction),
+      })
       assert.ok(diff.includes("diff vs 'before'"), diff)
       assert.ok(diff.includes('LoadWorkspace'), diff)
       assert.ok(diff.includes('(0%)'), diff)
@@ -376,7 +411,6 @@ describe('ephemeral OTLP store and token-efficient query engine (DR-0088)', () =
         port: 0,
       })
     } catch (error) {
-      // Skip live socket bind inside strict no-network sandboxes that forbid loopback listen.
       const code = (error as NodeJS.ErrnoException).code
       if (code === 'EPERM' || code === 'EACCES') return
       throw error
@@ -393,7 +427,9 @@ describe('ephemeral OTLP store and token-efficient query engine (DR-0088)', () =
           resourceSpans: [
             {
               resource: {
-                attributes: [{ key: 'service.name', value: { stringValue: 'planrs' } }],
+                attributes: [
+                  { key: 'service.name', value: { stringValue: 'planrs' } },
+                ],
               },
               scopeSpans: [
                 {
@@ -405,9 +441,18 @@ describe('ephemeral OTLP store and token-efficient query engine (DR-0088)', () =
                       startTimeUnixNano: String(nowNs),
                       endTimeUnixNano: String(nowNs + 8_000_000),
                       attributes: [
-                        { key: 'http.request.method', value: { stringValue: 'GET' } },
-                        { key: 'http.route', value: { stringValue: '/api/setup' } },
-                        { key: 'http.response.status_code', value: { intValue: '200' } },
+                        {
+                          key: 'http.request.method',
+                          value: { stringValue: 'GET' },
+                        },
+                        {
+                          key: 'http.route',
+                          value: { stringValue: '/api/setup' },
+                        },
+                        {
+                          key: 'http.response.status_code',
+                          value: { intValue: '200' },
+                        },
                       ],
                     },
                   ],

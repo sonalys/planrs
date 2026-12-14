@@ -19,13 +19,6 @@ import {
 import { workspace } from './connection.svelte'
 import type { ThemeManifest, UserAppearance } from '@/lib/models/theme/schema'
 
-/*
- * FR-ASSISTIVE-016: three-state theme preference persistence, FOUC-preventing
- * inline script, `<meta name="color-scheme">` syncing, retaining pinned
- * overrides across OS theme changes, cross-tab `storage` sync, and blocked
- * storage fallback.
- */
-
 interface MockMediaQuery {
   mql: MediaQueryList
   dispatchChange: (matches: boolean) => void
@@ -102,8 +95,6 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
       '<meta name="color-scheme" content="light dark" />'
     syncThemeFromStorage()
   })
-
-  // FR-ASSISTIVE-016
   it('defaults to system with light dark meta content and no stored key', () => {
     const preference: ThemePreference = themeState.preference
     const resolved: ResolvedTheme = themeState.resolved
@@ -114,8 +105,6 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
     expect(getColorSchemeMeta()?.content).toBe('light dark')
   })
-
-  // FR-ASSISTIVE-016
   it('persists dark and light overrides and removes the key when returning to system', () => {
     setThemePreference('dark')
     expect(themeState.preference).toBe('dark')
@@ -135,10 +124,7 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
     expect(getColorSchemeMeta()?.content).toBe('light dark')
   })
-
-  // FR-ASSISTIVE-016
   it('updates systemTheme on OS changes without clearing a pinned override', () => {
-    // Following system tracks live OS changes.
     media.dispatchChange(true)
     expect(themeState.systemTheme).toBe('dark')
     expect(themeState.resolved).toBe('dark')
@@ -147,9 +133,6 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     media.dispatchChange(false)
     expect(themeState.systemTheme).toBe('light')
     expect(themeState.resolved).toBe('light')
-
-    // Pin dark while OS is light, then flip OS to dark (matching override)
-    // and back to light: the pinned dark override must remain stored.
     setThemePreference('dark')
     media.dispatchChange(true)
     expect(themeState.systemTheme).toBe('dark')
@@ -164,8 +147,6 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     expect(themeState.resolved).toBe('dark')
     expect(localStorage.getItem(STORAGE_KEY)).toBe('dark')
     expect(getColorSchemeMeta()?.content).toBe('dark')
-
-    // Same invariant for a pinned light override while OS toggles through light.
     media.dispatchChange(true)
     setThemePreference('light')
     media.dispatchChange(false)
@@ -180,8 +161,6 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     expect(localStorage.getItem(STORAGE_KEY)).toBe('light')
     expect(getColorSchemeMeta()?.content).toBe('light')
   })
-
-  // FR-ASSISTIVE-016
   it('syncs preference and meta across tabs via the storage event', () => {
     window.dispatchEvent(
       new StorageEvent('storage', { key: STORAGE_KEY, newValue: 'dark' }),
@@ -189,30 +168,22 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     expect(themeState.preference).toBe('dark')
     expect(themeState.resolved).toBe('dark')
     expect(getColorSchemeMeta()?.content).toBe('dark')
-
-    // Unrelated storage keys must be ignored.
     window.dispatchEvent(
       new StorageEvent('storage', { key: 'other-key', newValue: 'light' }),
     )
     expect(themeState.preference).toBe('dark')
     expect(getColorSchemeMeta()?.content).toBe('dark')
-
-    // Removing the key in another tab returns to system.
     window.dispatchEvent(
       new StorageEvent('storage', { key: STORAGE_KEY, newValue: null }),
     )
     expect(themeState.preference).toBe('system')
     expect(getColorSchemeMeta()?.content).toBe('light dark')
-
-    // localStorage.clear() in another tab dispatches key === null.
     setThemePreference('light')
     localStorage.clear()
     window.dispatchEvent(new StorageEvent('storage', { key: null }))
     expect(themeState.preference).toBe('system')
     expect(getColorSchemeMeta()?.content).toBe('light dark')
   })
-
-  // FR-ASSISTIVE-016
   it('still applies the live theme when localStorage throws', () => {
     const blocked = new DOMException('Storage blocked', 'SecurityError')
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
@@ -238,8 +209,6 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     expect(themeState.preference).toBe('system')
     expect(getColorSchemeMeta()?.content).toBe('light dark')
   })
-
-  // FR-ASSISTIVE-016
   it('treats unknown stored values as system', () => {
     localStorage.setItem(STORAGE_KEY, 'sepia')
     syncThemeFromStorage()
@@ -247,8 +216,6 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     expect(themeState.preference).toBe('system')
     expect(getColorSchemeMeta()?.content).toBe('light dark')
   })
-
-  // FR-ASSISTIVE-016
   it('includes a synchronous FOUC-preventing inline script immediately after the color-scheme meta in index.html', () => {
     const html = readFileSync(resolve('index.html'), 'utf8')
     const match = html.match(
@@ -257,8 +224,6 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     expect(match).not.toBeNull()
     const inlineScript = match?.[1] ?? ''
     expect(inlineScript).toContain("localStorage.getItem('color-scheme')")
-
-    // Run the inline script against the jsdom document to confirm behavior.
     const runInline = new Function(inlineScript)
 
     localStorage.setItem(STORAGE_KEY, 'dark')
@@ -287,16 +252,12 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     expect(() => runInline()).not.toThrow()
     expect(getColorSchemeMeta()?.content).toBe('light dark')
   })
-
-  // FR-SESSION-009
   it('adopts color_scheme from a signed-out reload address when storage is empty', () => {
     window.history.replaceState(null, '', '/?signed_out=1&color_scheme=dark#/')
     try {
       syncThemeFromStorage()
       expect(themeState.preference).toBe('dark')
       expect(getColorSchemeMeta()?.content).toBe('dark')
-
-      // Without signed_out, color_scheme in the URL is ignored.
       window.history.replaceState(null, '', '/?color_scheme=dark#/')
       syncThemeFromStorage()
       expect(themeState.preference).toBe('system')
@@ -305,29 +266,20 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
       window.history.replaceState(null, '', '/')
     }
   })
-
-  // FR-SIDEBAR-085
   it('toggles between rendered schemes and removes storage when reverting to system', () => {
-    // OS starts light, preference is system.
     toggleThemePreference()
     expect(themeState.preference).toBe('dark')
     expect(localStorage.getItem(STORAGE_KEY)).toBe('dark')
     expect(getColorSchemeMeta()?.content).toBe('dark')
-
-    // OS changes to dark and back to light: pinned dark override stays.
     media.dispatchChange(true)
     expect(themeState.preference).toBe('dark')
     media.dispatchChange(false)
     expect(themeState.preference).toBe('dark')
-
-    // Toggling back toward light matches OS light -> removes key (system).
     toggleThemePreference()
     expect(themeState.preference).toBe('system')
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
     expect(getColorSchemeMeta()?.content).toBe('light dark')
   })
-
-  // FR-THEME-005, FR-THEME-022, NFR-THEME-002
   it('pins effectiveScheme for single-scheme themes without clearing stored preference and hydrates boot cache in index.html', () => {
     setThemePreference('light')
     const darkOnly: ThemeManifest = {
@@ -350,15 +302,12 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     expect(themeState.effectiveScheme).toBe('dark')
     expect(themeState.schemeLocked).toBe('dark')
     expect(getColorSchemeMeta()?.content).toBe('dark')
-    // User's stored preference stays light!
     expect(localStorage.getItem(STORAGE_KEY)).toBe('light')
 
     clearThemePreview()
     expect(themeState.effectiveScheme).toBe('light')
     expect(themeState.schemeLocked).toBeNull()
     expect(getColorSchemeMeta()?.content).toBe('light')
-
-    // Verify index.html inline boot script injects pre-paint stylesheet from planrs:theme-boot
     const html = readFileSync(resolve('index.html'), 'utf8')
     const match = html.match(
       /<meta\s+name="color-scheme"\s+content="light dark"\s*\/?>\s*<script>([\s\S]*?)<\/script>/,
@@ -377,7 +326,8 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     document.head.innerHTML =
       '<meta name="color-scheme" content="light dark" />'
     runInline()
-    const bootCss = document.getElementById('planrs-theme-boot')?.textContent ?? ''
+    const bootCss =
+      document.getElementById('planrs-theme-boot')?.textContent ?? ''
     expect(bootCss).toContain('@layer tokens, theme;')
     expect(bootCss).toContain('--accent: #38bdf8')
     expect(getColorSchemeMeta()?.content).toBe('dark')
@@ -389,8 +339,6 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     resetThemeStateForSignOut()
     expect(localStorage.getItem(THEME_BOOT_STORAGE_KEY)).toBeNull()
   })
-
-  // FR-THEME-021, FR-THEME-023: overlapping saves ignore stale out-of-order responses
   it('guards concurrent appearance updates against out-of-order responses', async () => {
     vi.spyOn(workspace, 'themeCatalog').mockResolvedValue({
       workspace_default_id: null,
@@ -423,8 +371,6 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
 
     const p1 = selectTheme('installed', 'first-id')
     const p2 = selectTheme('default', null)
-
-    // Second finishes first, then stale first resolves later.
     resolveSecond({
       theme_selection: 'default',
       theme_installation_id: null,

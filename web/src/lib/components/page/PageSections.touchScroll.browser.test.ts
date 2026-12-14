@@ -6,12 +6,6 @@ import { documentId, trySectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 
-/*
- * Requirements: on a touch device a finger that moves is a scroll. It must not
- * start, extend, or collapse a text selection, wherever it starts; a tap still
- * places the caret.
- */
-
 const textA = '0190a000-0000-7000-8000-000000000b01'
 const checklist = '0190a000-0000-7000-8000-000000000b02'
 const firstItem = '0190a000-0000-7000-8000-000000000b11'
@@ -23,13 +17,14 @@ function section(
 ): PageSectionEntry {
   return { id: trySectionId(id) as PageSectionEntry['id'], ...entry }
 }
-
-// Enough trailing text for the page to scroll in the test viewport.
 const filler = Array.from({ length: 30 }, (_, index) =>
-  section(`0190a000-0000-7000-8000-000000000c${String(index).padStart(2, '0')}`, {
-    type: 'text',
-    value: `<p>filler paragraph number ${index}</p>`,
-  }),
+  section(
+    `0190a000-0000-7000-8000-000000000c${String(index).padStart(2, '0')}`,
+    {
+      type: 'text',
+      value: `<p>filler paragraph number ${index}</p>`,
+    },
+  ),
 )
 
 const sections: PageSectionEntry[] = [
@@ -38,7 +33,11 @@ const sections: PageSectionEntry[] = [
   ...filler,
 ]
 
-function item(key: string, targetId: string, label: string): ChecklistItemState {
+function item(
+  key: string,
+  targetId: string,
+  label: string,
+): ChecklistItemState {
   return {
     key,
     index: 0,
@@ -78,10 +77,10 @@ function snapshot(): SelectionSnapshot {
   }
 }
 
-/** Top-level viewport coordinates of a point in this test frame. */
 function framePoint(x: number, y: number): { x: number; y: number } {
   const frame = window.frameElement?.getBoundingClientRect()
-  const scale = frame && window.innerWidth > 0 ? frame.width / window.innerWidth : 1
+  const scale =
+    frame && window.innerWidth > 0 ? frame.width / window.innerWidth : 1
   return {
     x: (frame?.left ?? 0) + x * scale,
     y: (frame?.top ?? 0) + y * scale,
@@ -94,18 +93,15 @@ async function touch(
   y: number,
 ): Promise<void> {
   const point = framePoint(x, y)
-  // The provider's session type is only declared for its own test context.
   const session = cdp() as unknown as {
     send: (method: string, params: object) => Promise<unknown>
   }
   await session.send('Input.dispatchTouchEvent', {
     type,
-    touchPoints:
-      type === 'touchEnd' ? [] : [{ x: point.x, y: point.y, id: 1 }],
+    touchPoints: type === 'touchEnd' ? [] : [{ x: point.x, y: point.y, id: 1 }],
   })
 }
 
-/** A real finger swipe: the browser scrolls and cancels the pointer. */
 async function swipe(x: number, fromY: number, toY: number): Promise<void> {
   await touch('touchStart', x, fromY)
   const steps = 10
@@ -142,7 +138,6 @@ async function setup() {
 }
 
 describe('PageSections touch scrolling', () => {
-  // FR-SECTION-035
   it('keeps a selection when a swipe starts on a checklist entry', async () => {
     const { paragraph, labels } = await setup()
     await userEvent.dblClick(paragraph)
@@ -158,9 +153,6 @@ describe('PageSections touch scrolling', () => {
     document.addEventListener('pointerdown', record, true)
     document.addEventListener('pointermove', record, true)
     document.addEventListener('selectionchange', record)
-
-    // Upward from the first entry: the finger leaves that entry's editor and
-    // passes over the text above it, which is what a mouse drag would select.
     const label = labels[0]?.getBoundingClientRect()
     if (!label) throw new Error('label missing')
     await swipe(label.left + 40, label.top + 3, 8)
@@ -169,13 +161,10 @@ describe('PageSections touch scrolling', () => {
     document.removeEventListener('pointerdown', record, true)
     document.removeEventListener('pointermove', record, true)
     document.removeEventListener('selectionchange', record)
-    // The gesture reached the page as touch pointer input.
     expect(events).toContain('pointerdown')
     expect(events).not.toContain('selectionchange')
     expect(snapshot()).toEqual(before)
   })
-
-  // FR-SECTION-035
   it('keeps a selection inside an entry when a swipe starts on page text', async () => {
     const { paragraph, labels } = await setup()
     const label = labels[1]

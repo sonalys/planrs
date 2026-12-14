@@ -2,39 +2,39 @@
   import type {
     OfflineDocumentUsage,
     OfflinePagePolicy,
-  } from '@/lib/storage/jsonCache'
+  } from "@/lib/storage/jsonCache";
 
   export interface OfflineStorageRow extends OfflineDocumentUsage {
-    accessedAt: number
-    inRotation: boolean
-    isIndex: boolean
-    policy: OfflinePagePolicy
-    title: string
+    accessedAt: number;
+    inRotation: boolean;
+    isIndex: boolean;
+    policy: OfflinePagePolicy;
+    title: string;
   }
 </script>
 
 <script lang="ts">
-  import Select from '@/lib/components/forms/Select.svelte'
-  import { formatBytes, formatTime } from '@/lib/utils/format'
-  import { OFFLINE_DOCUMENT_LIMIT_OPTIONS } from '@/lib/storage/jsonCache'
+  import Select from "@/lib/components/forms/Select.svelte";
+  import { formatBytes, formatTime } from "@/lib/utils/format";
+  import { OFFLINE_DOCUMENT_LIMIT_OPTIONS } from "@/lib/storage/jsonCache";
 
   interface Props {
-    offlineStorageLoading: boolean
-    offlineStoragePageCount: number
-    offlineStorageBytes: number
-    offlinePolicies: Record<string, OfflinePagePolicy>
-    offlineStorageQuota: { usage: number; quota: number } | null
-    offlineLimit: number
-    offlineStorageBusy: string | null
-    offlineStorageError: string
-    offlineStorageNotice: string
-    offlineStorageRows: OfflineStorageRow[]
-    onLoadOfflineStorage: () => void
-    onSetOfflineLimit: (value: string) => void
-    onSetOfflinePolicy: (id: string, value: string) => void
-    onRemoveOfflinePage: (id: string) => void
-    onPruneUnusedOfflinePages: () => void
-    onConfirmClearOfflinePages: () => void
+    offlineStorageLoading: boolean;
+    offlineStoragePageCount: number;
+    offlineStorageBytes: number;
+    offlinePolicies: Record<string, OfflinePagePolicy>;
+    offlineStorageQuota: { usage: number; quota: number } | null;
+    offlineLimit: number;
+    offlineStorageBusy: string | null;
+    offlineStorageError: string;
+    offlineStorageNotice: string;
+    offlineStorageRows: OfflineStorageRow[];
+    onLoadOfflineStorage: () => void;
+    onSetOfflineLimit: (value: string) => void;
+    onSetOfflinePolicy: (id: string, value: string) => void;
+    onRemoveOfflinePage: (id: string) => void;
+    onPruneUnusedOfflinePages: () => void;
+    onConfirmClearOfflinePages: () => void;
   }
 
   let {
@@ -54,18 +54,16 @@
     onRemoveOfflinePage,
     onPruneUnusedOfflinePages,
     onConfirmClearOfflinePages,
-  }: Props = $props()
+  }: Props = $props();
 
-  const uid = $props.id()
-
-  // FR-SYNC-045: show only pages explicitly set to Always keep (`pinned`) or Never cache (`excluded`).
+  const uid = $props.id();
   const visibleRows = $derived(
     offlineStorageRows.filter(
       (entry) =>
         !entry.isIndex &&
-        (entry.policy === 'pinned' || entry.policy === 'excluded'),
+        (entry.policy === "pinned" || entry.policy === "excluded"),
     ),
-  )
+  );
 </script>
 
 <section class="card settings-card">
@@ -82,7 +80,7 @@
       onclick={() => void onLoadOfflineStorage()}
       disabled={offlineStorageLoading}
     >
-      {offlineStorageLoading ? 'Checking…' : 'Refresh'}
+      {offlineStorageLoading ? "Checking…" : "Refresh"}
     </button>
   </div>
   <div class="settings-rows">
@@ -154,7 +152,7 @@
       onclick={() => void onPruneUnusedOfflinePages()}
       disabled={offlineStorageBusy !== null}
     >
-      {offlineStorageBusy === 'prune' ? 'Pruning…' : 'Prune unused'}
+      {offlineStorageBusy === "prune" ? "Pruning…" : "Prune unused"}
     </button>
   </div>
   {#if offlineStorageError}
@@ -168,9 +166,7 @@
   {#if offlineStorageLoading}
     <p class="muted small">Checking local storage…</p>
   {:else if visibleRows.length === 0}
-    <p class="settings-empty">
-      No custom page rules set yet.
-    </p>
+    <p class="settings-empty">No custom page rules set yet.</p>
   {:else}
     <ul class="offline-pages">
       {#each visibleRows as entry (entry.id)}
@@ -187,9 +183,9 @@
                 </span>
               {:else if entry.isIndex}
                 <span>Kept for offline startup</span>
-              {:else if entry.policy === 'excluded'}
+              {:else if entry.policy === "excluded"}
                 <span>Never cached</span>
-              {:else if entry.policy === 'pinned'}
+              {:else if entry.policy === "pinned"}
                 <span>Always kept</span>
               {:else if entry.inRotation}
                 <span>
@@ -209,9 +205,9 @@
                 value={entry.policy}
                 disabled={offlineStorageBusy !== null}
                 options={[
-                  { value: 'auto', label: 'Rotate' },
-                  { value: 'pinned', label: 'Always keep' },
-                  { value: 'excluded', label: 'Never cache' },
+                  { value: "auto", label: "Rotate" },
+                  { value: "pinned", label: "Always keep" },
+                  { value: "excluded", label: "Never cache" },
                 ]}
                 onchange={(value) => onSetOfflinePolicy(entry.id, value)}
               />
@@ -224,8 +220,8 @@
                   onclick={() => void onRemoveOfflinePage(entry.id)}
                 >
                   {offlineStorageBusy === entry.id
-                    ? 'Removing…'
-                    : 'Remove copy'}
+                    ? "Removing…"
+                    : "Remove copy"}
                 </button>
               {/if}
             </div>
@@ -251,7 +247,7 @@
       onclick={onConfirmClearOfflinePages}
       disabled={offlineStorageBusy !== null}
     >
-      {offlineStorageBusy === 'clear' ? 'Clearing…' : 'Clear offline pages'}
+      {offlineStorageBusy === "clear" ? "Clearing…" : "Clear offline pages"}
     </button>
   </div>
 </section>

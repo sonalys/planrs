@@ -66,7 +66,10 @@ vi.mock('./workspaceCore', () => ({
     custom_theme: patch.custom_theme ?? null,
   })),
   workspaceCoreUploadedBlobMeta: vi.fn(async () => null),
-  workspaceCoreUploadedBlobs: vi.fn(async () => ({ items: [], next_cursor: null })),
+  workspaceCoreUploadedBlobs: vi.fn(async () => ({
+    items: [],
+    next_cursor: null,
+  })),
   workspaceCoreUpsertUploadedBlobs: vi.fn(async () => {}),
   workspaceCoreUserActivity: vi.fn(async () => null),
   workspaceCoreUserDocuments: vi.fn(async () => null),
@@ -119,22 +122,6 @@ import {
   workspaceCoreUsers,
 } from './workspaceCore'
 
-/*
- * Requirements: `WorkspaceClient` posts GraphQL to `/api/graphql` online and
- * runs the same schema in the local WASM `WorkspaceCore` offline; UI code does
- * not branch on connectivity. Share relation changes are applied
- * optimistically and kept in a last-writer-wins outbox, coalesced per
- * `subject/object` tuple, then replayed on reconnect. The server validates
- * each edit; rejected edits are dropped and the authoritative relation
- * snapshot replaces the optimistic state. The last server snapshot for each
- * shared object and the member list are cached, so an offline share dialog
- * lists the people and grants it last saw. With no cached snapshot yet the
- * dialog says so instead of presenting an empty list. A salted device-local
- * credential verifier lets the cached user unlock the cached workspace when
- * the network is unavailable; the API still enforces the real session and
- * ReBAC tuples when reachable.
- */
-
 const doc = documentId('0190a000-0000-7000-8000-000000000701')
 const member = userId('0190a000-0000-7000-8000-000000000702')
 
@@ -158,7 +145,6 @@ beforeEach(() => {
 })
 
 describe('WorkspaceClient uploadedBlobs GraphQL routing', () => {
-  // FR-BLOB-050–052, FR-IMAGE-067–068, FR-FILE-017–018, DR-0110
   it('queries GraphQL online, reconciles into WorkspaceCore, and falls back to local GraphQL on network error', async () => {
     const blobId = documentId('0190a000-0000-7000-8000-0000000007f1')
     const localBlobId = documentId('0190a000-0000-7000-8000-0000000007f2')
@@ -204,9 +190,9 @@ describe('WorkspaceClient uploadedBlobs GraphQL routing', () => {
       [expect.objectContaining({ id: blobId, owner: 'u-ada' })],
       false,
     )
-
-    // Network error falls back cleanly to local WASM GraphQL.
-    vi.mocked(graphqlRequest).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    vi.mocked(graphqlRequest).mockRejectedValueOnce(
+      new TypeError('Failed to fetch'),
+    )
     vi.mocked(workspaceCoreUploadedBlobs).mockResolvedValueOnce({
       items: [
         {
@@ -221,15 +207,14 @@ describe('WorkspaceClient uploadedBlobs GraphQL routing', () => {
       ],
       next_cursor: null,
     })
-    const fallback = await client.queryUploadedBlobs({ kind: 'image', q: 'cached' })
+    const fallback = await client.queryUploadedBlobs({
+      kind: 'image',
+      q: 'cached',
+    })
     expect(fallback.fromServer).toBe(false)
     expect(onOffline).toHaveBeenCalledTimes(1)
     expect(fallback.page.items.map((item) => item.id)).toEqual([localBlobId])
   })
-
-  // FR-SESSION-011, FR-SESSION-020, FR-IMAGE-068, FR-IMAGE-069, FR-FILE-019:
-  // held device data / unconfirmed reconnect never reads or stamps another
-  // owner's local blob catalog or cached bytes.
   it('blocks local blob reads and catalog writes when activeOwner is null or canReplay is false', async () => {
     const blobId = documentId('0190a000-0000-7000-8000-0000000007f5')
     const heldClient = new WorkspaceClient({
@@ -245,9 +230,6 @@ describe('WorkspaceClient uploadedBlobs GraphQL routing', () => {
     })
     expect(workspaceCoreUploadedBlobs).not.toHaveBeenCalled()
     await expect(heldClient.readOwnedCachedBlob(blobId)).resolves.toBeNull()
-
-    // While reconnect account confirmation is still pending (`canReplay() === false`),
-    // neither `warmUploadedBlobs` nor online `queryUploadedBlobs` writes into `WorkspaceCore`.
     const unconfirmedClient = new WorkspaceClient({
       isOnline: () => true,
       canReplay: () => false,
@@ -278,8 +260,6 @@ describe('WorkspaceClient uploadedBlobs GraphQL routing', () => {
 })
 
 describe('WorkspaceClient document lookups', () => {
-  // FR-ACCESS-011: a null from the device's copy is not the server's answer,
-  // even when nothing marked the device offline before it came.
   it('says whether the server or the device copy answered', async () => {
     const client = new WorkspaceClient({ isOnline: () => true })
     vi.mocked(graphqlRequest).mockResolvedValueOnce({ document: null })
@@ -288,7 +268,9 @@ describe('WorkspaceClient document lookups', () => {
       fromServer: true,
     })
 
-    vi.mocked(graphqlRequest).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    vi.mocked(graphqlRequest).mockRejectedValueOnce(
+      new TypeError('Failed to fetch'),
+    )
     await expect(client.lookupDocument(doc)).resolves.toEqual({
       document: null,
       fromServer: false,
@@ -320,7 +302,6 @@ describe('WorkspaceClient documents that tag a member', () => {
     }
   }
 
-  /** The device stores a copy of `id` whose register tags `tagged`. */
   async function storeTagging(id: DocumentId): Promise<void> {
     await initWasm()
     const copy = new WasmCrdtDocument()
@@ -328,10 +309,6 @@ describe('WorkspaceClient documents that tag a member', () => {
     await cacheDocumentInitial(id, copy.encodeState())
     copy.free()
   }
-
-  // FR-PROFILE-006, FR-SYNC-044: offline, the list comes from the device's
-  // store: only documents whose summaries the device holds for the member
-  // (what they may read), none in trash, newest first, a page at a time.
   it('lists offline what the device holds that tags the member', async () => {
     const older = summary('01', 'Older')
     const trashed = summary('02', 'Trashed', true)
@@ -360,17 +337,12 @@ describe('WorkspaceClient documents that tag a member', () => {
     const rest = await client.userMentions(tagged, first.next_cursor, 1)
     expect(rest.items.map((entry) => entry.document.id)).toEqual([older.id])
     expect(rest.next_cursor).toBeNull()
-
-    // Nobody tagged is no page, not an error.
     await expect(client.userMentions(member, null, 20)).resolves.toEqual({
       items: [],
       next_cursor: null,
     })
     expect(graphqlRequest).not.toHaveBeenCalled()
   })
-
-  // FR-PROFILE-005: online, the server answers; the device only when the
-  // network is gone.
   it('asks the server while online', async () => {
     const page = summary('05', 'From the server')
     vi.mocked(graphqlRequest).mockResolvedValueOnce({
@@ -403,7 +375,9 @@ describe('WorkspaceClient documents that tag a member', () => {
       limit: 20,
     })
 
-    vi.mocked(graphqlRequest).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    vi.mocked(graphqlRequest).mockRejectedValueOnce(
+      new TypeError('Failed to fetch'),
+    )
     await expect(client.userMentions(member, null, 20)).resolves.toEqual({
       items: [],
       next_cursor: null,
@@ -428,7 +402,6 @@ describe('WorkspaceClient userComments', () => {
     }
   }
 
-  /** The device stores a copy of `id` whose register records `commenter`. */
   async function storeCommented(id: DocumentId): Promise<void> {
     await initWasm()
     const copy = new WasmCrdtDocument()
@@ -436,10 +409,6 @@ describe('WorkspaceClient userComments', () => {
     await cacheDocumentInitial(id, copy.encodeState())
     copy.free()
   }
-
-  // FR-PROFILE-008, FR-SYNC-046: offline, the list comes from the device's
-  // store: only documents whose summaries the device holds for the member
-  // (what they may read), none in trash, newest first, a page at a time.
   it('lists offline what the device holds where the member commented', async () => {
     const older = summary('01', 'Older')
     const trashed = summary('02', 'Trashed', true)
@@ -468,17 +437,12 @@ describe('WorkspaceClient userComments', () => {
     const rest = await client.userComments(commenter, first.next_cursor, 1)
     expect(rest.items.map((entry) => entry.document.id)).toEqual([older.id])
     expect(rest.next_cursor).toBeNull()
-
-    // Nobody commented is an empty page, not an error.
     await expect(client.userComments(member, null, 20)).resolves.toEqual({
       items: [],
       next_cursor: null,
     })
     expect(graphqlRequest).not.toHaveBeenCalled()
   })
-
-  // FR-PROFILE-007: online, the server answers; the device only when the
-  // network is gone.
   it('asks the server while online', async () => {
     const page = summary('05', 'From the server')
     vi.mocked(graphqlRequest).mockResolvedValueOnce({
@@ -511,7 +475,9 @@ describe('WorkspaceClient userComments', () => {
       limit: 20,
     })
 
-    vi.mocked(graphqlRequest).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    vi.mocked(graphqlRequest).mockRejectedValueOnce(
+      new TypeError('Failed to fetch'),
+    )
     await expect(client.userComments(member, null, 20)).resolves.toEqual({
       items: [],
       next_cursor: null,
@@ -520,7 +486,6 @@ describe('WorkspaceClient userComments', () => {
 })
 
 describe('WorkspaceClient object relations', () => {
-  // FR-REL-016
   it('caches the server snapshot so offline share dialogs keep their data', async () => {
     const relation = {
       subject_id: member,
@@ -550,8 +515,6 @@ describe('WorkspaceClient object relations', () => {
     expect(offline).toEqual([relation])
     expect(graphqlRequest).toHaveBeenCalledTimes(1)
   })
-
-  // FR-REL-014, FR-REL-016
   it('falls back to the cached workspace relations without an object snapshot', async () => {
     const relation = {
       subject_id: member,
@@ -567,8 +530,6 @@ describe('WorkspaceClient object relations', () => {
     ])
     expect(graphqlRequest).not.toHaveBeenCalled()
   })
-
-  // FR-REL-016, FR-REL-035
   it('keeps local grants and revokes in the cached snapshot', () => {
     enqueueMutation({
       kind: 'set_relation',
@@ -586,8 +547,6 @@ describe('WorkspaceClient object relations', () => {
 
     expect(readObjectRelationsCache('document', doc)).toEqual([])
   })
-
-  // FR-REL-010, FR-REL-011, FR-REL-012
   it('reads an inherited folder chain in one request and caches each folder', async () => {
     const root = folderKey('0190a000-0000-7000-8000-000000000721')
     const child = folderKey(
@@ -630,8 +589,6 @@ describe('WorkspaceClient object relations', () => {
       },
     ])
   })
-
-  // FR-REL-013, FR-REL-014
   it('falls back to cached folder relations offline', async () => {
     const root = folderKey('0190a000-0000-7000-8000-000000000723')
     const relation = {
@@ -652,9 +609,6 @@ describe('WorkspaceClient object relations', () => {
     await expect(client.folderRelations([root])).resolves.toEqual([relation])
     expect(graphqlRequest).not.toHaveBeenCalled()
   })
-
-  // FR-REL-017, FR-REL-031: `inheritedRelations` caches per object, falls back
-  // offline, prunes with deleted documents/subjects, and batches `none`/`inherit`.
   it('fetches, caches, falls back offline, and prunes inheritedRelations, and batches none/inherit edits', async () => {
     const root = folderKey('0190a000-0000-7000-8000-000000000725')
     const expected = [
@@ -694,23 +648,15 @@ describe('WorkspaceClient object relations', () => {
     expect(remote).toEqual(expected)
     expect(graphqlRequest).toHaveBeenCalledTimes(1)
     expect(readInheritedRelationsCache('document', doc)).toEqual(expected)
-
-    // Offline fallback uses the cached snapshot when the local core has no rows.
     online = false
     const offline = await client.inheritedRelations('document', doc)
     expect(offline).toEqual(expected)
     expect(graphqlRequest).toHaveBeenCalledTimes(1)
-
-    // Root folder has no parent, so offline inheritedRelations returns empty without querying.
     await expect(client.inheritedRelations('folder', root)).resolves.toEqual([])
-
-    // Pruning drops stale subjects and deleted target documents from inherited cache.
     pruneRelationCaches({ deletedSubjects: new Set([member]) })
     expect(readInheritedRelationsCache('document', doc)).toEqual([expected[1]])
     pruneRelationCaches({ keepDocumentIds: new Set() })
     expect(readInheritedRelationsCache('document', doc)).toEqual([])
-
-    // Batched `applyRelationChanges` supports `inherit = none` and per-subject `none`.
     online = true
     vi.mocked(graphqlRequest).mockResolvedValueOnce({
       applyRelationChanges: true,
@@ -748,11 +694,6 @@ describe('WorkspaceClient object relations', () => {
       ],
     })
   })
-
-  // FR-REL-017, FR-REL-043: offline `inheritedRelations` resolves with the
-  // stateless WASM resolver even for docs outside `offline_set`, respects
-  // fresher per-folder caches and queued deletions without resurrecting stale
-  // inherited rows, and never pollutes single-principal `WorkspaceCore`.
   it('resolves offline inheritedRelations via stateless WASM without polluting WorkspaceCore', async () => {
     const root = folderKey('0190a000-0000-7000-8000-000000000001')
     const sub = folderKey(
@@ -762,7 +703,6 @@ describe('WorkspaceClient object relations', () => {
     const pageOutsideOfflineSet = documentId(
       '0190a000-0000-7000-8000-000000000797',
     )
-    // Configure an empty offline document set and cache the document summary.
     cacheJson('offlineDocuments', [])
     cacheJson('documents', [
       {
@@ -773,8 +713,6 @@ describe('WorkspaceClient object relations', () => {
         properties: { content_type: 'page', folder: sub, title: 'Sub page' },
       },
     ])
-
-    // Seed cached server `inheritedRelations` with both `member` and `otherUser`.
     vi.mocked(graphqlRequest).mockResolvedValueOnce({
       inheritedRelations: [
         {
@@ -797,18 +735,12 @@ describe('WorkspaceClient object relations', () => {
 
     online = false
     vi.mocked(seedWorkspaceCore).mockClear()
-
-    // 1. Offline resolution succeeds even though the doc is outside `offline_set`,
-    // and never calls `seedWorkspaceCore` with multi-user share relations.
     const offlineFirst = await client.inheritedRelations(
       'document',
       pageOutsideOfflineSet,
     )
     expect(offlineFirst).toHaveLength(2)
     expect(seedWorkspaceCore).not.toHaveBeenCalled()
-
-    // 2. An explicit per-folder snapshot that removed `otherUser` overrides
-    // stale `cachedInherited` rather than re-injecting `otherUser`.
     cacheJson(`shareRelations:folder:${sub}`, [])
     const afterFolderSync = await client.inheritedRelations(
       'document',
@@ -822,18 +754,12 @@ describe('WorkspaceClient object relations', () => {
         relation: 'viewer',
       },
     ])
-
-    // 3. Deleting the last grant on `root` offline returns `[]` instead of
-    // resurrecting `member` from stale `cachedInherited`.
     await client.deleteRelation(member, 'folder', root)
     const afterLastDelete = await client.inheritedRelations(
       'document',
       pageOutsideOfflineSet,
     )
     expect(afterLastDelete).toEqual([])
-
-    // 4. Caching another user's `none` grant on a folder and reading
-    // `folderRelations` / `objectRelations` offline never seeds it into `WorkspaceCore`.
     updateObjectRelationsCache({
       kind: 'set_relation',
       subject_id: otherUser,
@@ -862,7 +788,6 @@ describe('WorkspaceClient object relations', () => {
 })
 
 describe('WorkspaceClient relation outbox', () => {
-  // FR-REL-035, FR-REL-036
   it('replays an offline relation edit and clears it once accepted', async () => {
     let online = false
     const rejected = vi.fn()
@@ -882,8 +807,6 @@ describe('WorkspaceClient relation outbox', () => {
     expect(readMutations()).toEqual([])
     expect(rejected).not.toHaveBeenCalled()
   })
-
-  // FR-REL-036
   it('drops an offline relation edit rejected because authorization changed', async () => {
     let online = false
     const rejected = vi.fn()
@@ -891,8 +814,6 @@ describe('WorkspaceClient relation outbox', () => {
       isOnline: () => online,
       onMutationRejected: rejected,
     })
-
-    // Queued while the client still believed it could manage sharing.
     await client.setRelation(member, 'document', doc, 'owner')
     expect(readMutations()).toHaveLength(1)
 
@@ -901,15 +822,10 @@ describe('WorkspaceClient relation outbox', () => {
       new ApiError(403, 'Unauthorized'),
     )
     await client.flushMutations()
-
-    // The optimistic queue entry is rolled back by being discarded; the caller
-    // then refreshes the authoritative relation snapshot.
     expect(readMutations()).toEqual([])
     expect(rejected).toHaveBeenCalledTimes(1)
     expect(rejected.mock.calls[0]?.[0]).toBeInstanceOf(ApiError)
   })
-
-  // FR-REL-036
   it('keeps an offline relation edit queued on a network failure', async () => {
     let online = false
     const rejected = vi.fn()
@@ -933,8 +849,6 @@ describe('WorkspaceClient relation outbox', () => {
     expect(rejected).not.toHaveBeenCalled()
     expect(readMutations()).toHaveLength(1)
   })
-
-  // FR-REL-030, FR-REL-031
   it('saves a batch of relation edits in one request', async () => {
     const client = new WorkspaceClient({ isOnline: () => true })
     vi.mocked(graphqlRequest).mockResolvedValueOnce({
@@ -960,8 +874,6 @@ describe('WorkspaceClient relation outbox', () => {
     expect(graphqlRequest).toHaveBeenCalledTimes(1)
     expect(readMutations()).toEqual([])
   })
-
-  // FR-REL-032, FR-REL-033
   it('queues every relation edit when the batch runs offline', async () => {
     const client = new WorkspaceClient({ isOnline: () => false })
     await client.applyRelationChanges([
@@ -998,8 +910,6 @@ describe('WorkspaceClient after the session ended', () => {
   afterEach(() => {
     setSessionEndedHandler(null)
   })
-
-  // FR-REL-036, FR-SESSION-011
   it('keeps every queued relation edit and stops the replay', async () => {
     let online = false
     const rejected = vi.fn()
@@ -1023,8 +933,6 @@ describe('WorkspaceClient after the session ended', () => {
     expect(rejected).not.toHaveBeenCalled()
     expect(sessionEnded).toHaveBeenCalledTimes(1)
   })
-
-  // FR-REL-034, FR-SESSION-011
   it('queues a live relation edit the server refused because the session ended', async () => {
     const rejected = vi.fn()
     const client = new WorkspaceClient({
@@ -1050,8 +958,6 @@ describe('WorkspaceClient after the session ended', () => {
     expect(rejected).not.toHaveBeenCalled()
     expect(sessionEnded).toHaveBeenCalledTimes(2)
   })
-
-  // FR-SYNC-012, FR-SESSION-011
   it('keeps queued creations without reporting them as refused', async () => {
     let online = false
     const rejected = vi.fn()
@@ -1079,8 +985,6 @@ describe('WorkspaceClient after the session ended', () => {
     expect(synced).not.toHaveBeenCalled()
     expect(sessionEnded).toHaveBeenCalledTimes(1)
   })
-
-  // FR-SYNC-021, FR-SESSION-011
   it('keeps queued trash changes and stops the replay', async () => {
     const other = documentId('0190a000-0000-7000-8000-00000000f004')
     localStorage.setItem(
@@ -1109,17 +1013,13 @@ describe('WorkspaceClient after the session ended', () => {
     await client.flushDocumentMutations()
 
     expect(graphqlRequest).toHaveBeenCalledTimes(1)
-    expect(readTrashMutations().map((entry) => entry.id)).toEqual([
-      page,
-      other,
-    ])
+    expect(readTrashMutations().map((entry) => entry.id)).toEqual([page, other])
     expect(refused).not.toHaveBeenCalled()
     expect(sessionEnded).toHaveBeenCalledTimes(1)
   })
 })
 
 describe('cloneDocuments', () => {
-  // FR-CHECK-043
   it('clones every source in one request', async () => {
     const first = documentId('0190a000-0000-7000-8000-00000000c001')
     const second = documentId('0190a000-0000-7000-8000-00000000c002')
@@ -1161,12 +1061,10 @@ describe('cloneDocuments', () => {
   })
 })
 
-/**
- * What `graphqlRequest` throws for the server's answer to a request it
- * failed to store: HTTP 200, with the error's `extensions.code`.
- */
 async function serverFailure(
-  errors: unknown[] = [{ message: 'Internal error', extensions: { code: 'INTERNAL' } }],
+  errors: unknown[] = [
+    { message: 'Internal error', extensions: { code: 'INTERNAL' } },
+  ],
 ): Promise<unknown> {
   const { graphqlRequest: request } =
     await vi.importActual<typeof import('./graphql')>('./graphql')
@@ -1198,11 +1096,11 @@ describe('documents made offline', () => {
     updatedAt: '2026-11-30T00:00:00Z',
     propertiesJson: properties,
   })
-
-  // FR-SYNC-009
   it('sends the id it chose when it creates a document online', async () => {
-    vi.mocked(graphqlRequest).mockImplementationOnce(async (_query, variables) =>
-      ({ createDocument: serverDocument(String(variables?.id)) }),
+    vi.mocked(graphqlRequest).mockImplementationOnce(
+      async (_query, variables) => ({
+        createDocument: serverDocument(String(variables?.id)),
+      }),
     )
     const client = new WorkspaceClient({ isOnline: () => true })
 
@@ -1213,8 +1111,6 @@ describe('documents made offline', () => {
     expect(created.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7/)
     expect(readDocumentMutations()).toEqual([])
   })
-
-  // FR-SYNC-010
   it('creates a usable document on the device while offline', async () => {
     const client = new WorkspaceClient({ isOnline: () => false })
 
@@ -1234,8 +1130,6 @@ describe('documents made offline', () => {
       properties: { content_type: 'page', parent: page },
     })
   })
-
-  // FR-SYNC-010
   it('clones a cached document offline and refuses one that is not cached', async () => {
     const source = documentId('0190a000-0000-7000-8000-00000000e002')
     const missing = documentId('0190a000-0000-7000-8000-00000000e003')
@@ -1266,7 +1160,6 @@ describe('documents made offline', () => {
       parent: page,
     })
     expect(clone && (await readCachedState(clone.id))).toEqual(state)
-    // The server is asked for the clone with only what the caller requested.
     expect(readDocumentMutations()).toMatchObject([
       {
         kind: 'clone',
@@ -1276,8 +1169,6 @@ describe('documents made offline', () => {
       },
     ])
   })
-
-  // FR-SYNC-010
   it('queues a child of an unsynced document even when online', async () => {
     let online = false
     const client = new WorkspaceClient({ isOnline: () => online })
@@ -1292,8 +1183,6 @@ describe('documents made offline', () => {
       child.id,
     ])
   })
-
-  // FR-SYNC-011
   it('replays queued creations in order with their ids', async () => {
     let online = false
     const synced: string[] = []
@@ -1311,14 +1200,14 @@ describe('documents made offline', () => {
     await client.flushDocumentMutations()
 
     expect(
-      vi.mocked(graphqlRequest).mock.calls.map(([, variables]) => variables?.id),
+      vi
+        .mocked(graphqlRequest)
+        .mock.calls.map(([, variables]) => variables?.id),
     ).toEqual([parent.id, child.id])
     expect(synced).toEqual([parent.id, child.id])
     expect(readDocumentMutations()).toEqual([])
     expect(isUnsyncedDocument(parent.id)).toBe(false)
   })
-
-  // FR-SYNC-012
   it('drops and reports a creation the server refuses, and keeps the rest on a network failure', async () => {
     let online = false
     const rejected: string[] = []
@@ -1342,8 +1231,6 @@ describe('documents made offline', () => {
     expect(readDocumentMutations().map((entry) => entry.id)).toEqual([kept.id])
     expect(online).toBe(false)
   })
-
-  // FR-SYNC-038
   it('reads a failure to store from any error of a GraphQL answer', async () => {
     const error = await serverFailure([
       { message: 'Forbidden', extensions: { code: 'FORBIDDEN' } },
@@ -1351,8 +1238,6 @@ describe('documents made offline', () => {
     ])
     expect(error).toMatchObject({ code: 'INTERNAL' })
   })
-
-  // FR-SYNC-038: "not now" is not "no".
   it.each([408, 425, 429])(
     'keeps a creation the server answered with HTTP %i, and sends it later',
     async (status) => {
@@ -1366,14 +1251,20 @@ describe('documents made offline', () => {
       online = true
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       try {
-        vi.mocked(graphqlRequest).mockRejectedValueOnce(new ApiError(status, 'Later'))
+        vi.mocked(graphqlRequest).mockRejectedValueOnce(
+          new ApiError(status, 'Later'),
+        )
         await client.flushDocumentMutations()
         expect(rejected).toEqual([])
-        expect(readDocumentMutations().map((entry) => entry.id)).toEqual([created.id])
+        expect(readDocumentMutations().map((entry) => entry.id)).toEqual([
+          created.id,
+        ])
 
-        vi.mocked(graphqlRequest).mockImplementation(async (_query, variables) => ({
-          createDocument: serverDocument(String(variables?.id)),
-        }))
+        vi.mocked(graphqlRequest).mockImplementation(
+          async (_query, variables) => ({
+            createDocument: serverDocument(String(variables?.id)),
+          }),
+        )
         await vi.advanceTimersByTimeAsync(2_000)
         await vi.waitFor(() => expect(readDocumentMutations()).toEqual([]))
       } finally {
@@ -1382,15 +1273,15 @@ describe('documents made offline', () => {
       }
     },
   )
-
-  // FR-SYNC-038
   it('reads the code of a GraphQL error', async () => {
     const error = await serverFailure()
     expect(error).toBeInstanceOf(ApiError)
-    expect(error).toMatchObject({ status: 200, code: 'INTERNAL', message: 'Internal error' })
+    expect(error).toMatchObject({
+      status: 200,
+      code: 'INTERNAL',
+      message: 'Internal error',
+    })
   })
-
-  // FR-SYNC-038
   it('drops a creation refused without a failure code, even when its text reads like one', async () => {
     let online = false
     const rejected: string[] = []
@@ -1409,8 +1300,6 @@ describe('documents made offline', () => {
     expect(rejected).toEqual([created.id])
     expect(readDocumentMutations()).toEqual([])
   })
-
-  // FR-SYNC-038
   it('tells the member once when a creation keeps failing, and keeps trying', async () => {
     let online = false
     const stuck: unknown[] = []
@@ -1426,7 +1315,6 @@ describe('documents made offline', () => {
     try {
       await client.flushDocumentMutations()
       expect(stuck).toEqual([])
-      // Tried again after 2 s and 4 s: the third failure in a row is told.
       await vi.advanceTimersByTimeAsync(2_000)
       await vi.waitFor(() => expect(graphqlRequest).toHaveBeenCalledTimes(2))
       await new Promise((resolve) => setImmediate(resolve))
@@ -1435,16 +1323,19 @@ describe('documents made offline', () => {
       await vi.waitFor(() => expect(graphqlRequest).toHaveBeenCalledTimes(3))
       await new Promise((resolve) => setImmediate(resolve))
       expect(stuck).toEqual([failure])
-      // Once: the next failure is not told again, and the creation stays.
       await vi.advanceTimersByTimeAsync(8_000)
       await vi.waitFor(() => expect(graphqlRequest).toHaveBeenCalledTimes(4))
       await new Promise((resolve) => setImmediate(resolve))
       expect(stuck).toHaveLength(1)
-      expect(readDocumentMutations().map((entry) => entry.id)).toEqual([created.id])
+      expect(readDocumentMutations().map((entry) => entry.id)).toEqual([
+        created.id,
+      ])
 
-      vi.mocked(graphqlRequest).mockImplementation(async (_query, variables) => ({
-        createDocument: serverDocument(String(variables?.id)),
-      }))
+      vi.mocked(graphqlRequest).mockImplementation(
+        async (_query, variables) => ({
+          createDocument: serverDocument(String(variables?.id)),
+        }),
+      )
       await vi.advanceTimersByTimeAsync(16_000)
       await vi.waitFor(() => expect(readDocumentMutations()).toEqual([]))
     } finally {
@@ -1452,8 +1343,6 @@ describe('documents made offline', () => {
       vi.useRealTimers()
     }
   })
-
-  // FR-SYNC-038
   it('keeps a creation the server failed to store and sends it on a later flush', async () => {
     let online = false
     const rejected: string[] = []
@@ -1466,8 +1355,6 @@ describe('documents made offline', () => {
     online = true
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
-      // GraphQL's answer to a server failure, as the server sends it, then
-      // a failing server.
       vi.mocked(graphqlRequest)
         .mockRejectedValueOnce(await serverFailure())
         .mockRejectedValueOnce(new ApiError(500, 'Service failed'))
@@ -1475,39 +1362,36 @@ describe('documents made offline', () => {
       await client.flushDocumentMutations()
 
       expect(rejected).toEqual([])
-      // Kept in order, and nothing after it was sent meanwhile.
       expect(readDocumentMutations().map((entry) => entry.id)).toEqual([
         created.id,
         later.id,
       ])
       expect(isUnsyncedDocument(created.id)).toBe(true)
       expect(graphqlRequest).toHaveBeenCalledTimes(1)
-
-      // Tried again by itself after a wait, and refused no more.
       await vi.advanceTimersByTimeAsync(2_000)
       await vi.waitFor(() => expect(graphqlRequest).toHaveBeenCalledTimes(2))
-      // Let that flush finish before asking for the next one.
       await new Promise((resolve) => setImmediate(resolve))
       expect(readDocumentMutations()).toHaveLength(2)
       expect(rejected).toEqual([])
 
-      vi.mocked(graphqlRequest).mockImplementation(async (_query, variables) => ({
-        createDocument: serverDocument(String(variables?.id)),
-      }))
+      vi.mocked(graphqlRequest).mockImplementation(
+        async (_query, variables) => ({
+          createDocument: serverDocument(String(variables?.id)),
+        }),
+      )
       await client.flushDocumentMutations()
 
       expect(readDocumentMutations()).toEqual([])
       expect(
-        vi.mocked(graphqlRequest).mock.calls.map(([, variables]) => variables?.id),
+        vi
+          .mocked(graphqlRequest)
+          .mock.calls.map(([, variables]) => variables?.id),
       ).toEqual([created.id, created.id, created.id, later.id])
     } finally {
-      // The second failure scheduled one more flush; it finds nothing left.
       await vi.advanceTimersByTimeAsync(4_000)
       vi.useRealTimers()
     }
   })
-
-  // FR-SYNC-014
   it('applies a bulk operation offline as one queued batch', async () => {
     await initWasm()
     const source = documentId('0190a000-0000-7000-8000-00000000e010')
@@ -1544,7 +1428,11 @@ describe('documents made offline', () => {
     const [query, variables] = vi.mocked(graphqlRequest).mock.calls[0] ?? []
     expect(String(query)).toContain('applyDocumentBatch')
     expect(variables?.operations).toMatchObject([
-      { id: list, sourceId: null, propertiesJson: JSON.stringify({ parent: page }) },
+      {
+        id: list,
+        sourceId: null,
+        propertiesJson: JSON.stringify({ parent: page }),
+      },
       { id: entry, sourceId: source, updateBase64: null },
     ])
     const sent = (variables?.operations ?? []) as Array<{
@@ -1553,8 +1441,6 @@ describe('documents made offline', () => {
     expect(sent[0]?.updateBase64).toBeTruthy()
     expect(readDocumentMutations()).toEqual([])
   })
-
-  // FR-SYNC-014
   it('stores nothing from an offline bulk operation when a source is not cached', async () => {
     await initWasm()
     const list = documentId('0190a000-0000-7000-8000-00000000e021')
@@ -1580,8 +1466,6 @@ describe('documents made offline', () => {
     deleted_at: deletedAt,
     properties: { content_type: 'page' },
   })
-
-  // FR-SYNC-019
   it('moves a page to the trash offline and replays it on reconnect', async () => {
     const kept = documentId('0190a000-0000-7000-8000-00000000e031')
     const trashed = documentId('0190a000-0000-7000-8000-00000000e032')
@@ -1589,7 +1473,6 @@ describe('documents made offline', () => {
       'planrs:offline:documents',
       JSON.stringify([cachedPage(kept), cachedPage(trashed)]),
     )
-    // Without the WASM core the listing falls back to the cached summaries.
     localStorage.setItem(
       'planrs:offline:session',
       JSON.stringify({ user_id: member, username: 'ada', groups: ['member'] }),
@@ -1619,8 +1502,6 @@ describe('documents made offline', () => {
     expect(variables).toEqual({ id: trashed })
     expect(readTrashMutations()).toEqual([])
   })
-
-  // FR-SYNC-020
   it('restores offline a page trashed before going offline, and cancels a trash change that was never sent', async () => {
     const serverTrashed = documentId('0190a000-0000-7000-8000-00000000e041')
     const local = documentId('0190a000-0000-7000-8000-00000000e042')
@@ -1639,17 +1520,12 @@ describe('documents made offline', () => {
     await client.restoreDocument(local)
 
     expect(restored.deleted_at).toBeNull()
-    expect(
-      (await client.listDocuments({}, null, 100, true)).items,
-    ).toEqual([])
-    // Only the restore of the server-side trash needs to reach the server.
+    expect((await client.listDocuments({}, null, 100, true)).items).toEqual([])
     expect(readTrashMutations()).toMatchObject([
       { id: serverTrashed, action: 'restore' },
     ])
     expect(graphqlRequest).not.toHaveBeenCalled()
   })
-
-  // FR-SYNC-021
   it('reports a trash change the server refuses and moves on', async () => {
     const page = documentId('0190a000-0000-7000-8000-00000000e051')
     localStorage.setItem(
@@ -1664,7 +1540,9 @@ describe('documents made offline', () => {
     })
     await client.deleteDocument(page)
     online = true
-    vi.mocked(graphqlRequest).mockRejectedValueOnce(new ApiError(403, 'Forbidden'))
+    vi.mocked(graphqlRequest).mockRejectedValueOnce(
+      new ApiError(403, 'Forbidden'),
+    )
 
     await client.flushDocumentMutations()
 
@@ -1673,10 +1551,6 @@ describe('documents made offline', () => {
   })
 })
 
-/**
- * A WebSocket that tells the test what it sends: subscriptions, and binary
- * content updates through `onBinary`.
- */
 class OrderWebSocket {
   static readonly CONNECTING = 0
   static readonly OPEN = 1
@@ -1708,7 +1582,8 @@ class OrderWebSocket {
       return
     }
     for (const message of sentCommands([data])) {
-      if (message.type === 'subscribe') this.subscribed.push(String(message.document_id))
+      if (message.type === 'subscribe')
+        this.subscribed.push(String(message.document_id))
     }
   }
 
@@ -1718,14 +1593,17 @@ class OrderWebSocket {
     this.onclose?.(new CloseEvent('close', { code: 1000 }))
   }
 
-  receive(data: ArrayBuffer | ({ type: string } & Record<string, unknown>)): void {
+  receive(
+    data: ArrayBuffer | ({ type: string } & Record<string, unknown>),
+  ): void {
     this.onmessage?.(
-      data instanceof ArrayBuffer ? updateFrameEvent(data) : serverFrameEvent(data),
+      data instanceof ArrayBuffer
+        ? updateFrameEvent(data)
+        : serverFrameEvent(data),
     )
   }
 }
 
-/** A binary frame: the document's 16-byte id, then the update. */
 function frameFor(id: string, update: Uint8Array): ArrayBuffer {
   const hex = id.replaceAll('-', '')
   const bytes = new Uint8Array(16 + update.length)
@@ -1737,16 +1615,12 @@ function frameFor(id: string, update: Uint8Array): ArrayBuffer {
 }
 
 describe('replaying after the connection returns', () => {
-  // FR-SYNC-011, FR-IMAGE-032: the page change that shows an image never
-  // reaches the server before the image's pending blob document, and the
-  // image's bytes follow both.
   it('sends a queued creation, then the content held for it, then the image', async () => {
     await initWasm()
     const page = documentId('0190a000-0000-7000-8000-00000000e101')
     const events: string[] = []
     let online = false
     const client = new WorkspaceClient({ isOnline: () => online })
-    // Offline: an image goes into a page the server has.
     const blob = await client.queueBlobUpload(
       new File([new Uint8Array([1, 2, 3])], 'Plan.png', { type: 'image/png' }),
       page,
@@ -1774,7 +1648,12 @@ describe('replaying after the connection returns', () => {
         }
         events.push(`upload ${blob}`)
         return new Response(
-          JSON.stringify({ id: blob, name: 'Plan.png', media_type: 'image/png', size: 3 }),
+          JSON.stringify({
+            id: blob,
+            name: 'Plan.png',
+            media_type: 'image/png',
+            size: 3,
+          }),
           { status: 201 },
         )
       }),
@@ -1783,12 +1662,13 @@ describe('replaying after the connection returns', () => {
     OrderWebSocket.onBinary = () => events.push(`update ${page}`)
     setReplayEnabled(true)
     online = true
-
-    // Back online, the page's socket gets the server's state before the
-    // queued creation is replayed.
-    const socket = new DocumentSocket(page, { kind: 'stream' }, {
-      canWrite: () => true,
-    })
+    const socket = new DocumentSocket(
+      page,
+      { kind: 'stream' },
+      {
+        canWrite: () => true,
+      },
+    )
     socket.connect()
     try {
       await vi.waitFor(() =>
@@ -1824,7 +1704,6 @@ describe('replaying after the connection returns', () => {
 })
 
 describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
-  // FR-REL-044, FR-THEME-023
   it('coalesces offline appearance patches, prevents stale server overwrite, and replays on reconnect', async () => {
     let online = false
     let canReplay = false
@@ -1873,8 +1752,6 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
       theme_installation_id: 't-ocean',
       custom_theme: null,
     })
-
-    // Going online before account confirmation / replay must NOT overwrite the queued offline edit with stale server data.
     online = true
     vi.mocked(workspaceCoreMyAppearance).mockResolvedValueOnce({
       theme_selection: 'installed',
@@ -1885,8 +1762,6 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
     const duringQueue = await client.myAppearance()
     expect(duringQueue.theme_selection).toBe('installed')
     expect(graphqlRequest).not.toHaveBeenCalled()
-
-    // Once replay is allowed, flushing sends the coalesced LWW patch and clears the outbox.
     canReplay = true
     vi.mocked(graphqlRequest).mockResolvedValueOnce({
       updateMyAppearance: {
@@ -1909,8 +1784,6 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
     ])
     expect(workspaceCoreSetMyAppearance).toHaveBeenCalled()
   })
-
-  // FR-REL-044, FR-THEME-023
   it('propagates ThemeProblemsError on validation refusal without queueing offline', async () => {
     const client = new WorkspaceClient({ isOnline: () => true })
     vi.mocked(graphqlRequest).mockRejectedValueOnce(
@@ -1924,8 +1797,6 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
     ).rejects.toBeInstanceOf(ThemeProblemsError)
     expect(readAppearancePatch()).toBeNull()
   })
-
-  // FR-REL-044, FR-REL-045, FR-REL-046, FR-REL-048, FR-THEME-023, FR-PLUGIN-108, FR-AUTO-311
   it('fetches themeCatalog, pluginCatalog, users, groups, and documentAutomations via GraphQL online and falls back to WorkspaceCore offline', async () => {
     let online = true
     const client = new WorkspaceClient({ isOnline: () => online })
@@ -1999,10 +1870,10 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
     ])
     expect(workspaceCoreSetDocumentAutomations).toHaveBeenCalledWith(
       pageId,
-      expect.arrayContaining([expect.objectContaining({ automation: 'Digest' })]),
+      expect.arrayContaining([
+        expect.objectContaining({ automation: 'Digest' }),
+      ]),
     )
-
-    // Switch offline: every read falls back cleanly to WorkspaceCore.
     online = false
     vi.mocked(workspaceCoreThemeCatalog).mockResolvedValueOnce({
       workspace_default_id: 't-1',
@@ -2036,8 +1907,6 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
     ])
     expect(await client.documentAutomations(pageId)).toHaveLength(1)
   })
-
-  // FR-REL-047, FR-BLOB-041
   it('routes addBlobReference via GraphQL online, queues offline, resyncs on 404, and falls back uploadBlob on network errors', async () => {
     const pageId = documentId('0190a000-0000-7000-8000-00000000f201')
     const blobId = documentId('0190a000-0000-7000-8000-00000000f202')
@@ -2048,15 +1917,11 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
         online = false
       },
     })
-
-    // Online GraphQL mutation succeeds.
     vi.mocked(graphqlRequest).mockResolvedValueOnce({ addBlobReference: true })
     await client.addBlobReference(blobId, pageId)
     expect(String(vi.mocked(graphqlRequest).mock.calls[0]?.[0])).toContain(
       'addBlobReference',
     )
-
-    // Online 404 with locally cached blob bytes triggers restore/resync.
     await cacheBlobData(
       blobId,
       new Blob([new Uint8Array([9, 8, 7])], { type: 'image/png' }),
@@ -2065,30 +1930,38 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
     vi.mocked(graphqlRequest)
       .mockRejectedValueOnce(new ApiError(404, 'Not found', 'NOT_FOUND'))
       .mockResolvedValueOnce({ addBlobReference: true })
-    const restoreFetch = vi.fn(async () =>
-      new Response(
-        JSON.stringify({ id: blobId, name: 'x.png', media_type: 'image/png', size: 3 }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      ),
+    const restoreFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            id: blobId,
+            name: 'x.png',
+            media_type: 'image/png',
+            size: 3,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
     )
     vi.stubGlobal('fetch', restoreFetch)
     try {
       await client.addBlobReference(blobId, pageId)
       expect(restoreFetch).toHaveBeenCalledTimes(1)
       expect(graphqlRequest).toHaveBeenCalledTimes(3)
-
-      // uploadBlob falls back to queueBlobUpload on NetworkError, while rethrowing ApiError.
       vi.stubGlobal(
         'fetch',
-        vi.fn(async () =>
-          new Response(JSON.stringify({ error: 'Too large' }), {
-            status: 413,
-            headers: { 'Content-Type': 'application/json' },
-          }),
+        vi.fn(
+          async () =>
+            new Response(JSON.stringify({ error: 'Too large' }), {
+              status: 413,
+              headers: { 'Content-Type': 'application/json' },
+            }),
         ),
       )
       await expect(
-        client.uploadBlob(new File([new Uint8Array([1])], 'big.png', { type: 'image/png' }), pageId),
+        client.uploadBlob(
+          new File([new Uint8Array([1])], 'big.png', { type: 'image/png' }),
+          pageId,
+        ),
       ).rejects.toBeInstanceOf(ApiError)
 
       vi.stubGlobal(
@@ -2099,7 +1972,9 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
         new TypeError('Failed to fetch'),
       )
       const uploaded = await client.uploadBlob(
-        new File([new Uint8Array([1, 2])], 'offline.png', { type: 'image/png' }),
+        new File([new Uint8Array([1, 2])], 'offline.png', {
+          type: 'image/png',
+        }),
         pageId,
       )
       expect(uploaded.queued).toBe(true)
@@ -2109,8 +1984,6 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
       vi.unstubAllGlobals()
     }
   })
-
-  // FR-REL-049
   it('queues offline structural property patches and replays them after creations and before trash mutations', async () => {
     const parentId = documentId('0190a000-0000-7000-8000-00000000f301')
     const existingId = documentId('0190a000-0000-7000-8000-00000000f302')
@@ -2152,7 +2025,10 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
     })
     expect(moved.properties.parent).toBe(parentId)
     expect(readPropertyPatches()).toEqual([
-      expect.objectContaining({ id: existingId, properties: { parent: parentId } }),
+      expect.objectContaining({
+        id: existingId,
+        properties: { parent: parentId },
+      }),
     ])
     await client.deleteDocument(existingId)
 
@@ -2202,10 +2078,6 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
     expect(updatedEvents).toHaveLength(1)
     expect(updatedEvents[0]?.id).toBe(existingId)
   })
-
-  // FR-REL-044, FR-SESSION-012, FR-SESSION-017, FR-SESSION-020: appearance outbox
-  // guards against replay bypass, concurrent mid-flight edits, stale reads,
-  // permanent refusal recovery, and device-data-on-hold theme catalog writes.
   it('guards appearance outbox races, permanent refusal recovery, and held device data', async () => {
     let online = true
     let canReplay = false
@@ -2219,8 +2091,6 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
       onAppearanceSynced: (saved) => synced.push(saved),
       onAppearanceRejected: (err) => rejected.push(err),
     })
-
-    // While device data is on hold, public themeCatalog refresh must not overwrite WorkspaceCore.
     vi.mocked(graphqlRequest).mockResolvedValueOnce({
       themeCatalog: { workspaceDefaultId: 'pub', themesJson: '[]' },
     })
@@ -2228,23 +2098,22 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
     await client.themeCatalog()
     expect(workspaceCoreSetThemeCatalog).not.toHaveBeenCalled()
     onHold = false
-
-    // Queue an edit offline, then go online while `!canReplay()`: a follow-up edit
-    // must coalesce into the local outbox instead of bypassing `canReplay()`.
     online = false
-    await client.updateMyAppearance({ theme_selection: 'installed', theme_installation_id: 't1' })
+    await client.updateMyAppearance({
+      theme_selection: 'installed',
+      theme_installation_id: 't1',
+    })
     online = true
     vi.mocked(graphqlRequest).mockClear()
-    await client.updateMyAppearance({ theme_options: { t1: { density: 'compact' } } })
+    await client.updateMyAppearance({
+      theme_options: { t1: { density: 'compact' } },
+    })
     expect(graphqlRequest).not.toHaveBeenCalled()
     expect(readAppearancePatch()?.patch).toEqual({
       theme_selection: 'installed',
       theme_installation_id: 't1',
       theme_options: { t1: { density: 'compact' } },
     })
-
-    // Concurrent edit mid-flush (same millisecond): stale flush resolution must not
-    // clear the newer revision or clobber WorkspaceCore; follow-up flush sends latest.
     canReplay = true
     let resolveFirst!: (val: unknown) => void
     vi.mocked(graphqlRequest)
@@ -2263,7 +2132,6 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
         },
       })
     const flushing = client.flushAppearancePatch()
-    // Queue a newer edit while the first flush is still in flight.
     online = false
     await client.updateMyAppearance({ theme_selection: 'default' })
     online = true
@@ -2279,8 +2147,6 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
     await flushing
     await vi.waitFor(() => expect(readAppearancePatch()).toBeNull())
     expect(synced.at(-1)).toMatchObject({ theme_selection: 'default' })
-
-    // Stale `myAppearance()` in flight during a newer edit must not overwrite WorkspaceCore.
     let resolveRead!: (val: unknown) => void
     vi.mocked(graphqlRequest).mockImplementationOnce(
       () =>
@@ -2312,8 +2178,6 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
     const readResult = await reading
     expect(readResult.theme_installation_id).toBe('t-new')
     expect(workspaceCoreSetMyAppearance).not.toHaveBeenCalled()
-
-    // Permanent refusal during flush clears outbox, fetches server state, and notifies onAppearanceRejected.
     online = true
     vi.mocked(graphqlRequest)
       .mockRejectedValueOnce(new ApiError(400, 'invalid theme', 'BAD_REQUEST'))
@@ -2329,9 +2193,6 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
     expect(readAppearancePatch()).toBeNull()
     expect(rejected).toHaveLength(1)
     expect(synced.at(-1)).toMatchObject({ theme_selection: 'default' })
-
-    // Overlapping stale `updateMyAppearance()` failing with NetworkError after a
-    // newer edit succeeded must NOT revert WorkspaceCore or overwrite appearancePatch.
     let rejectFirst!: (err: unknown) => void
     vi.mocked(graphqlRequest)
       .mockImplementationOnce(
@@ -2368,8 +2229,6 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
     expect(staleResolved.theme_installation_id).toBe('t-new')
     expect(readAppearancePatch()).toBeNull()
     expect(workspaceCoreUpdateMyAppearance).not.toHaveBeenCalled()
-
-    // HTTP 200 GraphQL FORBIDDEN/"Unauthorized" during flush preserves queued appearancePatch (FR-SESSION-011).
     online = false
     await client.updateMyAppearance({
       theme_selection: 'installed',
@@ -2385,9 +2244,6 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
       theme_installation_id: 't-keep',
     })
   })
-
-  // FR-REL-049, FR-REL-050, FR-TRASH-005: property patch causality, 401/5xx/refusal handling,
-  // multi-page trash cache merge, and public non-WASM trash refusal.
   it('preserves property patch causality, handles 401/refusal/5xx, and merges paginated trash caches', async () => {
     const docA = documentId('0190a000-0000-7000-8000-00000000f401')
     const docB = documentId('0190a000-0000-7000-8000-00000000f402')
@@ -2398,22 +2254,15 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
       isOnline: () => online,
       onPropertyPatchRejected: (id) => refused.push(id),
     })
-
-    // Queue first patch for docA offline, then go online: a second patch for docA
-    // must still queue behind it so causality is preserved (and monotonic seq separates both).
     await client.updateDocumentProperties(docA, { folder: 'f1' })
     online = true
     vi.mocked(graphqlRequest).mockClear()
     await client.updateDocumentProperties(docA, { folder: 'f2' })
     expect(graphqlRequest).not.toHaveBeenCalled()
     expect(readPropertyPatches()).toHaveLength(2)
-
-    // Direct 401 on an unrelated doc queues the patch rather than throwing.
     vi.mocked(graphqlRequest).mockRejectedValueOnce(new ApiError(401, 'ended'))
     await client.updateDocumentProperties(docB, { folder: 'f3' })
     expect(readPropertyPatches()).toHaveLength(3)
-
-    // Permanent refusal drops only the first patch (not same-ms second patch!) and continues.
     vi.mocked(graphqlRequest)
       .mockRejectedValueOnce(new ApiError(403, 'Forbidden', 'FORBIDDEN'))
       .mockResolvedValueOnce({
@@ -2429,10 +2278,7 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
       .mockRejectedValueOnce(new ApiError(500, 'Internal error', 'INTERNAL'))
     await client.flushDocumentMutations()
     expect(refused).toEqual([docA])
-    // Patch 3 (`docB`) stopped on 500 and stayed queued for retry.
     expect(readPropertyPatches().map((p) => p.id)).toEqual([docB])
-
-    // Multi-page remote trash listing merges page 2 into TRASH_CACHE_KEY instead of wiping page 1.
     vi.mocked(graphqlRequest)
       .mockResolvedValueOnce({
         documents: {
@@ -2470,11 +2316,11 @@ describe('WorkspaceClient offline GraphQL parity (DR-0111)', () => {
       localStorage.getItem('planrs:offline:trashDocuments') ?? '[]',
     ) as DocumentSummary[]
     expect(cachedTrash.map((d) => d.id)).toEqual([docA, docC])
-
-    // Non-WASM fallback refuses trashed listing when signed out (public visitor).
     online = false
     localStorage.removeItem('planrs:offline:session')
-    vi.mocked(workspaceCoreDocuments).mockRejectedValueOnce(new Error('no core'))
+    vi.mocked(workspaceCoreDocuments).mockRejectedValueOnce(
+      new Error('no core'),
+    )
     expect(await client.listDocuments({}, null, 10, true)).toEqual({
       items: [],
       next_cursor: null,

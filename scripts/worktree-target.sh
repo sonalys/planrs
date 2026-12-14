@@ -1,39 +1,9 @@
 #!/usr/bin/env bash
-# Cargo target isolation, shared cache paths, and pruning (DR-0041, DR-0080).
-#
-# A target directory shared by worktrees of this repository mixes their
-# builds. Cargo names a workspace crate's artifacts by its path relative to
-# the workspace, so every worktree uses the same names, and it keeps an
-# artifact while the worktree's sources are older than it. A worktree whose
-# files are older than another worktree's build then runs that branch's code,
-# with that worktree's paths compiled in.
-#
-# Usage:
-#   scripts/worktree-target.sh --print            linked worktree CARGO_TARGET_DIR, or empty
-#   scripts/worktree-target.sh --sccache-dir      shared sccache directory beside Cargo's target dir
-#   scripts/worktree-target.sh --wasm-cache-dir   shared content-addressed WASM cache directory
-#   scripts/worktree-target.sh --check-cache-dir  shared content-addressed check cache directory
-#   scripts/worktree-target.sh --prune [--dry-run]
-#                                                 remove dead worktree target dirs and stale
-#                                                 WASM/check cache entries
-#   scripts/worktree-target.sh --gc [DAYS] [--dry-run]
-#                                                 run --prune, then remove stale Cargo incremental
-#                                                 and per-hash build directories older than DAYS
-#                                                 (default 7) when unlocked
-#
-# The worktree target sits next to the one Cargo would use otherwise:
-# `<that directory>/planrs-worktrees/<worktree name>`. The main checkout, CI,
-# and a checkout that builds into its own `target/` print nothing for --print.
-# `scripts/worktree-env.sh` exports CARGO_TARGET_DIR, RUSTC_WRAPPER,
-# SCCACHE_DIR, and SCCACHE_CACHE_SIZE.
-
 set -euo pipefail
 shopt -s nullglob
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
-
-# The directory Cargo picks without an override, from its own settings.
 default_target() {
   if [[ -n ${PLANRS_CARGO_DEFAULT_TARGET:-} ]]; then
     printf '%s\n' "$PLANRS_CARGO_DEFAULT_TARGET"
@@ -57,9 +27,6 @@ linked_worktree() {
   common_dir=$(git_common_dir) || return 1
   [[ $git_dir != "$common_dir" ]]
 }
-
-# True when $1 can be written to (either it exists and is writable, or it does
-# not exist yet and its parent directory is writable).
 writable_path() {
   local p=$1
   if [[ -e $p ]]; then
@@ -73,8 +40,6 @@ print_target() {
   local current
   current=$(default_target)
   [[ -n $current && $current != "$root/target" ]] || return 0
-  # Inside a sandbox where Cargo's configured target-dir is mounted read-only,
-  # fall back to the checkout's own target/ so builds still work.
   if ! writable_path "$current"; then
     if writable_path "$root/target"; then
       printf '%s\n' "$root/target"
@@ -95,8 +60,6 @@ print_sccache_dir() {
       return 0
     fi
   fi
-  # If default ~/.cache/sccache is not writable (e.g. inside a read-only home
-  # sandbox), fall back to a per-user cache under TMPDIR so sccache still works.
   local default_sccache="${XDG_CACHE_HOME:-$HOME/.cache}/sccache"
   if ! writable_path "$default_sccache"; then
     if common=$(git_common_dir); then
@@ -168,11 +131,6 @@ print_check_cache_dir() {
     fi
   fi
 }
-
-# Print basenames of worktrees that should be kept. A stanza marked `prunable`
-# is treated as dead only when its parent directory is accessible (so a
-# sandboxed process that cannot stat another host directory never deletes a
-# live session's target directory).
 live_worktree_names() {
   local line wt_path='' prunable=0
   flush_stanza() {
@@ -180,7 +138,6 @@ live_worktree_names() {
     if ((prunable == 0)); then
       basename "$wt_path"
     elif [[ ! -d $(dirname "$wt_path") ]]; then
-      # Parent is not accessible from this environment; assume live to be safe.
       basename "$wt_path"
     fi
     wt_path=''
@@ -202,8 +159,6 @@ live_worktree_names() {
   done < <(git worktree list --porcelain)
   flush_stanza
 }
-
-# True when any Cargo or session-build lock inside $1 is currently held.
 target_is_locked() {
   local dir=$1 lock
   command -v flock >/dev/null 2>&1 || return 1
@@ -232,7 +187,6 @@ prune_wasm_cache() {
   if [[ $dir != */planrs-wasm-cache ]]; then
     return 0
   fi
-  # Order entries newest-first by .complete (or directory) mtime.
   while IFS= read -r entry; do
     [[ -n $entry && -d $entry ]] || continue
     count=$((count + 1))
@@ -286,7 +240,6 @@ prune() {
 
   local base
   base="$(default_target)/planrs-worktrees"
-  # Only ever delete inside the directory this script names.
   if [[ $base != /*/planrs-worktrees ]]; then
     echo "worktree-target: refusing to prune $base" >&2
     return 1
@@ -314,9 +267,6 @@ prune() {
   prune_wasm_cache "$dry_run"
   prune_check_cache "$dry_run"
 }
-
-# Remove stale incremental and per-hash Cargo build directories older than
-# $days inside one target directory when no build holds its lock.
 gc_target_dir() {
   local dir=$1 days=$2 dry_run=$3
   [[ -d $dir ]] || return 0
@@ -355,9 +305,6 @@ gc_target_dir() {
     if [[ -d "$profile/build" ]]; then
       for crate in "$profile/build"/*/; do
         [[ -d $crate ]] || continue
-        # Cargo's new build-dir layout stores per-hash subdirs under build/<crate>/<hash>/.
-        # Legacy layout stores build/<crate>-<hash> directly; both are handled safely by
-        # checking whether children are per-hash dirs vs direct build output.
         if [[ -d "$crate/out" || -f "$crate/invoked.timestamp" || -f "$crate/output" ]]; then
           if [[ -z $(find "$crate" -mtime -"$days" -print -quit 2>/dev/null) ]]; then
             if ((dry_run)); then
@@ -443,7 +390,9 @@ case "${1:-}" in
     shift
     gc "$@"
     ;;
-  -h | --help) sed -n '2,29p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
+  -h | --help)
+    echo "usage: scripts/worktree-target.sh --print | --sccache-dir | --wasm-cache-dir | --check-cache-dir | --prune [--dry-run] | --gc [DAYS] [--dry-run]"
+    ;;
   *)
     echo "usage: scripts/worktree-target.sh --print | --sccache-dir | --wasm-cache-dir | --check-cache-dir | --prune [--dry-run] | --gc [DAYS] [--dry-run]" >&2
     exit 2

@@ -1,7 +1,6 @@
 import { isBlockCaret } from '@/lib/editor/blockCaret'
 import { nextInlineRect, selectedInlineAtom } from '@/lib/editor/caretColumn'
 
-/** Viewport-space bounding box of a caret or focused control. */
 export interface CaretViewportRect {
   top: number
   bottom: number
@@ -9,17 +8,7 @@ export interface CaretViewportRect {
   right?: number
 }
 
-/**
- * Vertical movement direction for caret scrolling:
- * - `-1`: moving upward
- * - `1`: moving downward
- * - `0`: horizontal/neutral (only scroll vertically if genuinely outside the
- *   visible scrollport, never nudging inside top/bottom breathing margins)
- */
 export type ScrollDirection = -1 | 0 | 1
-
-// Aligned with `shell.css` (`scroll-padding-top: 52px` = 44px topbar + 8px) and
-// `properties.css` (`scroll-margin-top: 52px`).
 const CARET_TOP_MARGIN = 8
 const CARET_BOTTOM_MARGIN = 16
 const CARET_HORIZONTAL_MARGIN = 12
@@ -27,29 +16,21 @@ const TALL_TARGET_SLICE = 80
 
 let cancelScrollTracking: (() => void) | null = null
 
-/** Register or replace the active post-load layout-settle scroll canceler. */
 export function registerScrollTrackingCanceler(
   stop: (() => void) | null,
 ): void {
   cancelScrollTracking = stop
 }
 
-/** Clear `stop` only when it is still the registered canceler. */
 export function clearScrollTrackingCanceler(stop: () => void): void {
   if (cancelScrollTracking === stop) cancelScrollTracking = null
 }
 
-/** Cancel any active post-load layout-settle scroll alignment. */
 export function stopScrollTracking(): void {
   cancelScrollTracking?.()
   cancelScrollTracking = null
 }
 
-/**
- * Pixels at the top of `container` covered by an overlaying `.topbar`
- * (`FR-NAV-005`, `FR-SECTION-152`). Returns 0 outside `.app-shell > .main` or
- * when the top bar is hidden.
- */
 export function topOcclusionInset(container: HTMLElement): number {
   if (!container.classList.contains('main')) return 0
   const shell = container.closest('.app-shell')
@@ -65,21 +46,20 @@ function nonEmptyRect(rect: DOMRect): CaretViewportRect | null {
   return rect.height > 0 || rect.width > 0 ? rect : null
 }
 
-function measureTextCharRect(text: Text, index: number): CaretViewportRect | null {
+function measureTextCharRect(
+  text: Text,
+  index: number,
+): CaretViewportRect | null {
   if (text.length === 0) return null
   const at = Math.max(0, Math.min(index, text.length - 1))
   const charRange = document.createRange()
   charRange.setStart(text, at)
   charRange.setEnd(text, at + 1)
-  const rect = charRange.getClientRects()[0] ?? charRange.getBoundingClientRect()
+  const rect =
+    charRange.getClientRects()[0] ?? charRange.getBoundingClientRect()
   return rect.height > 0 ? rect : null
 }
 
-/**
- * Resolve the innermost DOM Element containing the active caret inside
- * `fallback` so scrollable descendants such as `<pre>` code blocks are included
- * in the ancestor scroll walk.
- */
 function caretAnchorElement(fallback: HTMLElement): Element {
   if (
     isBlockCaret(fallback) ||
@@ -101,11 +81,6 @@ function caretAnchorElement(fallback: HTMLElement): Element {
   return el && fallback.contains(el) ? el : fallback
 }
 
-/**
- * Measure the viewport rect of the active caret inside `fallback`, or of
- * `fallback` itself when focus is on a whole control (table cell, column
- * header, input, canvas, image, property row, or block-edge caret).
- */
 export function measureCaretRect(
   fallback: HTMLElement,
 ): CaretViewportRect | null {
@@ -132,10 +107,6 @@ export function measureCaretRect(
         const range = selection.getRangeAt(0)
         const rect = range.getClientRects()[0] ?? range.getBoundingClientRect()
         if (rect.height > 0) {
-          // FR-SECTION-146: at a soft-wrap boundary right after whitespace
-          // (including right before a wrapped inline sibling such as `<code>`
-          // or `<strong>`), the browser draws the caret at the start of the
-          // wrapped line while a collapsed range reports the previous line end.
           if (focusNode.nodeType === Node.TEXT_NODE) {
             const text = focusNode as Text
             const offset = selection.focusOffset
@@ -212,10 +183,6 @@ function computeVerticalDelta(
   const safeTop = rawTop + topMargin
   const safeBottom = rawBottom - bottomMargin
   const safeHeight = Math.max(1, safeBottom - safeTop)
-
-  // A control taller than the visible band (such as a canvas, image, or tall
-  // block-edge caret on a compact viewport): reveal only the entering edge and
-  // never scroll against the movement direction while it is already visible.
   if (height > safeHeight) {
     if (rectTop <= safeTop && rectBottom >= safeBottom) return 0
     const slice = Math.min(TALL_TARGET_SLICE, safeHeight)
@@ -239,12 +206,7 @@ function computeVerticalDelta(
     if (rectBottom <= rawTop) return rectTop - safeTop
     return 0
   }
-
-  // Only scroll in the direction of movement when approaching the leading edge;
-  // never nudge backwards or vertically while a target sits inside the visible
-  // scrollport `[rawTop, rawBottom]`.
-  const triggerTop =
-    direction === 1 || direction === 0 ? rawTop : safeTop
+  const triggerTop = direction === 1 || direction === 0 ? rawTop : safeTop
   const triggerBottom =
     direction === -1 || direction === 0 ? rawBottom : safeBottom
 
@@ -300,21 +262,12 @@ function scrollContainerInstant(
         behavior: 'instant',
       })
       return
-    } catch {
-      // Fall back to direct property assignment in environments without
-      // ScrollToOptions support (such as jsdom).
-    }
+    } catch {}
   }
   container.scrollTop = clampedTop
   container.scrollLeft = clampedLeft
 }
 
-/**
- * Synchronously scroll the enclosing scroll container(s) by the minimum amount
- * needed to keep `rect` inside the visible region below any overlaying top bar
- * (`FR-SECTION-152`). Cancels any active layout-settle tracking and never uses
- * smooth scrolling so rapid arrow-key navigation stays locked to the caret.
- */
 export function revealRectInView(
   anchor: Element,
   rect: CaretViewportRect,
@@ -334,7 +287,9 @@ export function revealRectInView(
   for (
     let current: HTMLElement | null =
       anchor instanceof HTMLElement ? anchor : anchor.parentElement;
-    current && current !== document.body && current !== document.documentElement;
+    current &&
+    current !== document.body &&
+    current !== document.documentElement;
   ) {
     const style = getComputedStyle(current)
     if (current.classList.contains('main')) crossedMain = true
@@ -380,7 +335,12 @@ export function revealRectInView(
       }
 
       let dx = 0
-      if (canScrollX && cRect.width > 0 && curLeft !== null && curRight !== null) {
+      if (
+        canScrollX &&
+        cRect.width > 0 &&
+        curLeft !== null &&
+        curRight !== null
+      ) {
         const rawLeft = cRect.left
         const rawRight = Math.min(
           cRect.right,
@@ -407,17 +367,13 @@ export function revealRectInView(
         }
       }
     }
-
-    // A `fixed` subtree is viewport-pinned and does not scroll with ancestors
-    // or `document.scrollingElement`. A `sticky` element (such as a table
-    // header inside a canvas table embed) still belongs to its enclosing
-    // scrollers, so keep walking past `sticky`.
     if (style.position === 'fixed') {
       fixed = true
       break
     }
     current =
-      style.position === 'absolute' && current.offsetParent instanceof HTMLElement
+      style.position === 'absolute' &&
+      current.offsetParent instanceof HTMLElement
         ? current.offsetParent
         : current.parentElement
   }
@@ -435,18 +391,12 @@ export function revealRectInView(
       if (Math.abs(dy) >= 0.5) {
         try {
           window.scrollBy({ top: dy, behavior: 'instant' })
-        } catch {
-          // Ignore in non-scrolling test environments (jsdom).
-        }
+        } catch {}
       }
     }
   }
 }
 
-/**
- * Reveal the current caret inside `fallback` (or `fallback` itself) inside the
- * page's visible viewport without scrolling unnecessarily (`FR-SECTION-152`).
- */
 export function revealCaretInView(
   fallback: HTMLElement,
   direction?: ScrollDirection,

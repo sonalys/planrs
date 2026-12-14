@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Test scripts/check-fixtures.sh, its append-only path included (on by
-# default since DR-0068 package 5), against a temporary git repository
-# holding a copy of the script and a small fixture directory with the real
-# names.json.
-# Called from scripts/check-specs.sh, so `make spec-check` runs it.
 set -euo pipefail
 
 command -v jq >/dev/null || {
@@ -14,9 +9,6 @@ command -v jq >/dev/null || {
 cd "$(dirname "$0")/.."
 root="$PWD"
 export LC_ALL=C
-# Hermetic: no repository, configuration, or hook of the caller's (a git
-# hook runs with GIT_DIR and the like set) reaches the temporary one.
-# shellcheck disable=SC2046
 unset $(git rev-parse --local-env-vars)
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 
@@ -43,14 +35,10 @@ git_repo() {
     GIT_COMMITTER_NAME=fixtures-test GIT_COMMITTER_EMAIL=fixtures-test@example.invalid \
     git -C "$repo" -c core.hooksPath=/dev/null -c commit.gpgsign=false "$@"
 }
-
-# Writes the manifest of the fixture directory, as the crate does.
 rehash() {
   (cd "$repo/$dir" && find . -maxdepth 1 -type f ! -name MANIFEST.sha256 -printf '%f\n' \
     | sort | xargs sha256sum > MANIFEST.sha256)
 }
-
-# Rewrites names.json with a jq program.
 names() {
   jq "$1" "$repo/$dir/names.json" > "$work/names.json"
   mv "$work/names.json" "$repo/$dir/names.json"
@@ -60,16 +48,10 @@ rehash
 git_repo init --quiet --initial-branch=main
 git_repo add --all
 git_repo commit --quiet -m base
-
-# A base on which the version directory has no manifest.
 git_repo checkout --quiet -b no-manifest
 git_repo rm --quiet "$dir/MANIFEST.sha256"
 git_repo commit --quiet -m "no manifest"
 git_repo checkout --quiet main
-
-# Runs the check as it runs by default, the append-only path on, after
-# `change`; expects it to pass (`ok`) or to fail naming `message`. Every
-# case starts from main.
 check() {
   local name="$1" want="$2" message="${3:-}" output status
   git_repo checkout --quiet --force main
@@ -157,8 +139,6 @@ change='names ".elements.p.attributes.x = {\"type\": \"string\", \"required\": f
 change=':' base=no-manifest check "a base without the manifest" fails "without its MANIFEST.sha256"
 change=':' base=missing check "the base ref missing" fails "base ref 'missing' is missing"
 base=main
-
-# Without jq, the append-only path fails rather than passes.
 git_repo checkout --quiet --force main
 git_repo clean --quiet -fdx
 bin="$work/bin"
@@ -171,8 +151,6 @@ if output="$(PATH="$bin" bash "$repo/scripts/check-fixtures.sh" 2>&1)"; then
 elif [[ "$output" != *"jq is required"* ]]; then
   fail "jq absent: said: $output"
 fi
-
-# An untracked file fails even with the append-only path off.
 git_repo checkout --quiet --force main
 git_repo clean --quiet -fdx
 printf x > "$repo/$dir/stray.json"

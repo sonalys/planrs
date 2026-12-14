@@ -6,45 +6,31 @@ import {
   withLock,
 } from './offlineDb'
 
-/**
- * Content-addressed local blob cache in IndexedDB (DR-0092, FR-IMAGE-061).
- *
- * `blobEntries` maps each blob document id to its SHA-256 digest and metadata;
- * `blobContents` stores each unique byte payload once keyed by SHA-256, so
- * identical files uploaded or viewed under multiple blob ids are stored once.
- * Entries are bounded by total unique byte size and entry count with LRU
- * eviction, scoped to the device owner, excluded from unsent-change counts,
- * and cleared with the rest of `planrs-offline` on sign-out.
- */
-
-/** Default byte cap on unique cached blob payloads (100 MiB). */
 const MAX_CACHED_BLOB_BYTES = 100 * 1024 * 1024
-/** Default entry cap on cached blob metadata records. */
+
 const MAX_CACHED_BLOB_ENTRIES = 200
 
 export interface CachedBlobEntry {
-  /** The blob document id. */
   blob: DocumentId
-  /** SHA-256 hex digest (64 lowercase hex chars) naming `blobContents`. */
+
   sha256: string
-  /** File name when known, or empty string. */
+
   name: string
-  /** Normalized media type. */
+
   media_type: string
-  /** Byte length of the payload. */
+
   size: number
-  /** Device owner user id when cached (FR-SESSION-020). */
+
   owner: string | null
-  /** Last stored or read timestamp (ms) for LRU eviction. */
+
   accessedAt: number
 }
 
 interface CachedBlobContent {
-  /** SHA-256 hex digest (64 lowercase hex chars). */
   sha256: string
-  /** Byte length of `bytes`. */
+
   size: number
-  /** Raw bytes stored as `ArrayBuffer` for cross-browser IndexedDB cloning. */
+
   bytes: ArrayBuffer
 }
 
@@ -90,10 +76,6 @@ function rotr(value: number, shift: number): number {
   return (value >>> shift) | (value << (32 - shift))
 }
 
-/**
- * Pure-JS FIPS 180-4 SHA-256 fallback for environments without
- * `crypto.subtle` (e.g. non-TLS LAN origins).
- */
 function sha256Fallback(data: Uint8Array): string {
   const bitLengthHi = Math.floor((data.length * 8) / 0x100000000)
   const bitLengthLo = (data.length * 8) >>> 0
@@ -169,18 +151,14 @@ function bytesToHex(bytes: Uint8Array): string {
   return out
 }
 
-/** Lowercase 64-character hex SHA-256 digest of `bytes`. */
-export async function sha256Hex(bytes: ArrayBuffer | Uint8Array): Promise<string> {
-  const view =
-    bytes instanceof Uint8Array
-      ? bytes
-      : new Uint8Array(bytes)
+export async function sha256Hex(
+  bytes: ArrayBuffer | Uint8Array,
+): Promise<string> {
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
   if (
     typeof crypto !== 'undefined' &&
     typeof crypto.subtle?.digest === 'function'
   ) {
-    // Pass a standalone ArrayBuffer copy/slice so every SubtleCrypto
-    // implementation accepts typed arrays with non-zero byteOffset too.
     const buffer =
       view.byteOffset === 0 && view.byteLength === view.buffer.byteLength
         ? (view.buffer as ArrayBuffer)
@@ -198,11 +176,6 @@ function matchesOwner(
   return entryOwner === null || entryOwner === currentOwner
 }
 
-/**
- * FR-IMAGE-061: keep a local copy of `input.blob`'s bytes deduplicated by
- * SHA-256 and bounded by LRU eviction. Best-effort: returns the SHA-256
- * digest when stored, or null when skipped (over budget or storage refused).
- */
 export async function cacheLocalBlob(
   input: CacheLocalBlobInput,
   options: CacheLocalBlobOptions = {},
@@ -230,7 +203,9 @@ export async function cacheLocalBlob(
 
         const allEntriesRequest = entriesStore.getAll()
         allEntriesRequest.onsuccess = () => {
-          const existing = (allEntriesRequest.result as CachedBlobEntry[]).slice()
+          const existing = (
+            allEntriesRequest.result as CachedBlobEntry[]
+          ).slice()
           const byBlob = new Map<DocumentId, CachedBlobEntry>()
           const refCounts = new Map<string, number>()
           const sizeBySha = new Map<string, number>()
@@ -245,7 +220,10 @@ export async function cacheLocalBlob(
             blob: input.blob,
             sha256,
             name: input.name ?? prior?.name ?? '',
-            media_type: input.media_type || prior?.media_type || 'application/octet-stream',
+            media_type:
+              input.media_type ||
+              prior?.media_type ||
+              'application/octet-stream',
             size,
             owner: input.owner,
             accessedAt: input.accessedAt ?? Date.now(),
@@ -265,8 +243,6 @@ export async function cacheLocalBlob(
           byBlob.set(input.blob, nextEntry)
           refCounts.set(sha256, (refCounts.get(sha256) ?? 0) + 1)
           sizeBySha.set(sha256, size)
-
-          // Write bytes only if this SHA-256 digest is not already stored.
           const hasContentRequest = contentsStore.getKey(sha256)
           hasContentRequest.onsuccess = () => {
             if (hasContentRequest.result === undefined) {
@@ -307,9 +283,13 @@ export async function cacheLocalBlob(
 
         transaction.oncomplete = () => resolve()
         transaction.onerror = () =>
-          reject(transaction.error ?? new Error('Offline blob cache write failed'))
+          reject(
+            transaction.error ?? new Error('Offline blob cache write failed'),
+          )
         transaction.onabort = () =>
-          reject(transaction.error ?? new Error('Offline blob cache write aborted'))
+          reject(
+            transaction.error ?? new Error('Offline blob cache write aborted'),
+          )
       })
       return sha256
     })
@@ -318,10 +298,6 @@ export async function cacheLocalBlob(
   }
 }
 
-/**
- * Metadata-only lookup for whether the device holds a local copy of `blob`
- * for `owner`, without reading its bytes.
- */
 export async function readCachedBlobEntry(
   blob: DocumentId,
   owner: string | null,
@@ -343,10 +319,6 @@ export async function readCachedBlobEntry(
   }
 }
 
-/**
- * Read a cached blob and its bytes for `owner`, or null when absent or
- * belonging to another account (FR-IMAGE-061, FR-SESSION-020).
- */
 export async function readCachedBlob(
   blob: DocumentId,
   owner: string | null,
@@ -361,7 +333,8 @@ export async function readCachedBlob(
       const entryRequest = transaction.objectStore(BLOB_ENTRIES).get(blob)
       let result: CachedBlob | null = null
       entryRequest.onsuccess = () => {
-        const entry = (entryRequest.result as CachedBlobEntry | undefined) ?? null
+        const entry =
+          (entryRequest.result as CachedBlobEntry | undefined) ?? null
         if (!entry || !matchesOwner(entry.owner, owner)) return
         const contentRequest = transaction
           .objectStore(BLOB_CONTENTS)
@@ -407,20 +380,18 @@ async function touchCachedBlob(blob: DocumentId): Promise<void> {
         }
         transaction.oncomplete = () => resolve()
         transaction.onerror = () =>
-          reject(transaction.error ?? new Error('Offline blob cache touch failed'))
+          reject(
+            transaction.error ?? new Error('Offline blob cache touch failed'),
+          )
       })
     })
-  } catch {
-    // Best-effort LRU update.
-  }
+  } catch {}
 }
 
-/** Fast check for whether the device holds any locally cached blobs. */
 export async function hasAnyCachedBlobs(): Promise<boolean> {
   return (await cachedBlobCount()) > 0
 }
 
-/** Number of blob entries in the local cache (not counted as unsent). */
 export async function cachedBlobCount(): Promise<number> {
   try {
     const db = await openDatabase()
@@ -436,7 +407,6 @@ export async function cachedBlobCount(): Promise<number> {
   }
 }
 
-/** Number of unique SHA-256 content payloads in the local blob cache. */
 export async function cachedBlobContentCount(): Promise<number> {
   try {
     const db = await openDatabase()

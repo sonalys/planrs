@@ -5,12 +5,6 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 
 mod dsl;
-
-/// A parsed relationship model.
-///
-/// The model is plain data: it can be loaded from the schema DSL, from JSON
-/// stored in a database, or be written directly. All rules are explicit in
-/// [`Rewrite`]; there are no hard-coded object types or relation names.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Model {
     #[serde(default = "default_schema_version")]
@@ -33,17 +27,9 @@ pub struct TypeDefinition {
 pub struct RelationDefinition {
     pub name: String,
     pub rewrite: Rewrite,
-    /// All direct types declared for the relation, from every `[..]` node in
-    /// its rewrite. These are the types a tuple may name.
     #[serde(default)]
     pub direct_types: Vec<DirectTypeRef>,
 }
-
-/// A type restriction on a direct assignment.
-///
-/// * `user` — any concrete user object.
-/// * `user:*` — the public wildcard.
-/// * `group#member` — a userset; the subject must be a member of the group.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct DirectTypeRef {
     #[serde(rename = "type")]
@@ -83,29 +69,23 @@ impl DirectTypeRef {
         self.relation.is_some()
     }
 }
-
-/// A relation rewrite.
-///
-/// Every relation is an expression over four primitives:
-///
-/// * [`Rewrite::This`] — a direct tuple on the relation itself.
-/// * [`Rewrite::Computed`] — another relation on the same object.
-/// * [`Rewrite::TupleToUserset`] — a relation on a linked parent object.
-/// * the boolean combinators below.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Rewrite {
-    /// Direct assignment: `[user, group#member]`.
     This,
-    /// Computed userset: `editor`.
-    Computed { relation: String },
-    /// Tuple-to-userset: `viewer from parent`.
-    TupleToUserset { tupleset: String, computed: String },
-    /// `a or b or c`.
-    Union { children: Vec<Self> },
-    /// `a and b and c`.
-    Intersection { children: Vec<Self> },
-    /// `a but not b`.
+    Computed {
+        relation: String,
+    },
+    TupleToUserset {
+        tupleset: String,
+        computed: String,
+    },
+    Union {
+        children: Vec<Self>,
+    },
+    Intersection {
+        children: Vec<Self>,
+    },
     Difference {
         base: Box<Self>,
         subtract: Box<Self>,
@@ -133,8 +113,6 @@ impl Rewrite {
             subtract: Box::new(subtract),
         }
     }
-
-    /// Visit every subtree in evaluation order.
     pub fn walk(&self, visitor: &mut impl FnMut(&Self)) {
         visitor(self);
         match self {
@@ -150,8 +128,6 @@ impl Rewrite {
             }
         }
     }
-
-    /// True when the rewrite contains a direct assignment (`Rewrite::This`).
     pub fn has_direct(&self) -> bool {
         match self {
             Self::This => true,
@@ -195,21 +171,16 @@ impl Rewrite {
 }
 
 impl Model {
-    /// Parse the schema DSL.
     pub fn parse(input: &str) -> Result<Self> {
         let model = dsl::parse(input)?;
         model.validate()?;
         Ok(model)
     }
-
-    /// Deserialize a model previously produced by [`Model::to_json`].
     pub fn from_json(input: &str) -> Result<Self> {
         let model: Self = serde_json::from_str(input)?;
         model.validate()?;
         Ok(model)
     }
-
-    /// Deserialize a model from a JSON value.
     pub fn from_json_value(value: serde_json::Value) -> Result<Self> {
         let model: Self = serde_json::from_value(value)?;
         model.validate()?;
@@ -246,8 +217,6 @@ impl Model {
     pub fn has_relation(&self, type_name: &str, relation: &str) -> bool {
         self.relation(type_name, relation).is_some()
     }
-
-    /// Relations that accept a direct tuple on objects of this type.
     pub fn assignable_relations(&self, type_name: &str) -> Vec<&RelationDefinition> {
         self.type_definition(type_name)
             .map_or_default(|definition| {
@@ -258,8 +227,6 @@ impl Model {
                     .collect()
             })
     }
-
-    /// Every type that can appear as a subject.
     pub fn subject_types(&self) -> Vec<String> {
         let mut seen = BTreeSet::new();
         for type_definition in &self.types {
@@ -271,12 +238,6 @@ impl Model {
         }
         seen.into_iter().collect()
     }
-
-    /// Validate the whole model.
-    ///
-    /// The checks mirror what the resolver assumes: every referenced type and
-    /// relation exists, tuple-to-userset links point at object types, and
-    /// computed relations do not form a cycle.
     pub fn validate(&self) -> Result<()> {
         if self.types.is_empty() {
             return Err(Error::invalid_model("model has no object types"));
@@ -440,11 +401,6 @@ impl Model {
 
         Ok(())
     }
-
-    /// Reject cycles made only of computed relations.
-    ///
-    /// Recursion through a parent or a userset is allowed and handled by the
-    /// resolver's cycle detection; a pure alias cycle has no base case.
     fn validate_computed_cycles(&self) -> Result<()> {
         for definition in &self.types {
             let mut graph: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -498,9 +454,6 @@ impl std::str::FromStr for Model {
         Self::parse(input)
     }
 }
-
-/// Whether following computed relations from `node` returns to a relation
-/// that is still being visited.
 fn computed_cycle(
     node: &str,
     graph: &BTreeMap<String, Vec<String>>,

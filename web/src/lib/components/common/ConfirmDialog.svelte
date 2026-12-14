@@ -12,7 +12,6 @@
   let { dialog, busy, onclose, onconfirm }: Props = $props()
 </script>
 
-<!-- Cancel is the first control, so the modal focuses the safe action. -->
 <dialog
   class="confirm-dialog"
   aria-labelledby="confirm-dialog-title"

@@ -1,8 +1,3 @@
-/**
- * Bidirectional type-constrained wire splicing and bridge condition insertion
- * (`FR-AUTO-236`, `DR-0077`).
- */
-
 import type { ExpressionValues } from './expressionValues'
 import type { DslType, PluginCatalog } from './automations'
 import {
@@ -74,22 +69,13 @@ import {
   upstreamTriggerSpecificRefs,
 } from './flowGraphMutations'
 
-// ---------------------------------------------------------------------------
-// Bidirectional Type-Constrained Insertion (`FR-AUTO-236`)
-// ---------------------------------------------------------------------------
-
-/**
- * Pure catalog-backed bidirectional filter: returns ONLY functions, operators,
- * transforms, or gates whose input accepts `sourceType` (per `catalog.rs`) AND
- * whose resulting output satisfies `isTypeCompatible(outputType, targetExpected)`.
- */
 export function insertableStepsForTypes(
   sourceType: DslType,
   targetExpected: DslType | null,
   options?: {
     laneIsFormula?: boolean
     inMapList?: boolean
-    /** 1-based depth of the enclosing `map_list` (0 when on root canvas). */
+
     enclosingMapDepth?: number
     targetPortKind?: 'data' | 'bool'
     sourcePortKind?: 'data' | 'bool'
@@ -121,8 +107,6 @@ export function insertableStepsForTypes(
     }
     return true
   }
-
-  // 1. Boolean -> Boolean: Logic Gates (AND / OR / NOT) ONLY
   if (options?.sourcePortKind === 'bool' && targetPortKind === 'bool') {
     if (options.laneIsFormula && !options.inMapList) return []
     const gateDefs: Array<{ op: LogicGateOp; label: string; detail: string }> =
@@ -157,8 +141,6 @@ export function insertableStepsForTypes(
     }
     return steps
   }
-
-  // 2. Data -> Boolean (`bool` port): atomic Condition operators valid for `sourceType`
   if (
     targetPortKind === 'bool' &&
     (!options?.laneIsFormula || options?.inMapList) &&
@@ -178,10 +160,6 @@ export function insertableStepsForTypes(
     }
     return steps
   }
-
-  // 3. Data -> Data transforms (allowed both on root canvas and inside Map List)
-
-  // 3-0. Pure `If / Else` conditional value selector (`FR-AUTO-263`)
   if (fitsRight(sourceType)) {
     steps.push({
       id: 'tx:conditional',
@@ -193,8 +171,6 @@ export function insertableStepsForTypes(
       outputType: sourceType,
     })
   }
-
-  // 3a. String operations (`trim`, `lower`, `upper`, `length`)
   if (
     sourceType.type === 'string' ||
     sourceType.type === 'url' ||
@@ -215,8 +191,6 @@ export function insertableStepsForTypes(
       }
     }
   }
-
-  // 3b. Math operations (`add`, `sub`, `mul`, `div`, `round`, `floor`, `ceil`, `abs`, `clamp`)
   if (
     sourceType.type === 'integer' ||
     sourceType.type === 'float' ||
@@ -238,8 +212,6 @@ export function insertableStepsForTypes(
       }
     }
   }
-
-  // 3c. Date operations (`add_days`, `sub_days`, `add_hours`, `since_now`, `format`)
   if (sourceType.type === 'time') {
     for (const spec of dateOpsForType(sourceType)) {
       if (fitsRight(spec.resultType)) {
@@ -256,8 +228,6 @@ export function insertableStepsForTypes(
       }
     }
   }
-
-  // 3d. List / Table / Checklist operations (`filter_list`, `map_list`, `list_item`, `object_transform`, `column_aggregate`)
   if (sourceType.type === 'list') {
     const itemType = sourceType.item ?? ({ type: 'any' } as DslType)
     const canNestMap =
@@ -419,8 +389,6 @@ export function insertableStepsForTypes(
       }
     }
   }
-
-  // 3d-ii. Record / Object operations (`object_transform`, and `compose` inside Map List for primitive -> object mapping)
   if (sourceType.type === 'record' || sourceType.type === 'dict') {
     if (
       !targetExpected ||
@@ -451,8 +419,6 @@ export function insertableStepsForTypes(
       preset: { objectTransformMode: 'object' },
     })
   }
-
-  // 3e. Compatible 1-parameter Plugin Queries on scheduled branches (`FR-AUTO-130`–`133`, `FR-AUTO-236`)
   if (options?.isScheduled && options.catalog && !options.laneIsFormula) {
     for (const plugin of options.catalog.plugins) {
       for (const fn of plugin.functions) {
@@ -502,11 +468,6 @@ export function insertableStepsForTypes(
   return steps
 }
 
-/**
- * Returns every valid step that can be spliced onto `edgeId` (respecting left
- * output type, right expected type, loop scope, formula mode, and `catalog.rs`;
- * `FR-AUTO-236`).
- */
 export function insertableStepsBetween(
   graph: FlowGraph,
   edgeId: string,
@@ -545,7 +506,9 @@ export function insertableStepsBetween(
       (edge.toPortId === 'keep' || edge.toPortId === 'discard')
 
     if (isFilterIdentityWire) {
-      if (canAddNodeKind(graph, 'condition', { parentLoopId, catalog }).allowed) {
+      if (
+        canAddNodeKind(graph, 'condition', { parentLoopId, catalog }).allowed
+      ) {
         steps.push({
           id: 'bool:filter_condition',
           category: 'condition',
@@ -709,8 +672,6 @@ export function insertableStepsBetween(
           })
         }
       }
-
-      // FR-AUTO-268: writable page reference blocks splice directly as Set / Add item gates.
       if (canAddNodeKind(graph, 'value_source', { catalog }).allowed) {
         const seenRef = new Set<string>()
         const refSteps: InsertableStep[] = []
@@ -759,8 +720,6 @@ export function insertableStepsBetween(
         refSteps.sort((a, b) => a.label.localeCompare(b.label))
         steps.push(...refSteps)
       }
-
-      // FR-AUTO-271: installed plugin queries & commands appear directly in splice menus.
       if (graph.mode === 'rules') {
         if (
           canAddNodeKind(graph, 'plugin_query', {
@@ -774,10 +733,11 @@ export function insertableStepsBetween(
                 .filter((fn) => fn.kind === 'query')
                 .map((fn) => ({ plugin, fn })),
             )
-            .sort((a, b) =>
-              `${a.plugin.name}.${a.fn.name}`.localeCompare(
-                `${b.plugin.name}.${b.fn.name}`,
-              ) || a.plugin.id.localeCompare(b.plugin.id),
+            .sort(
+              (a, b) =>
+                `${a.plugin.name}.${a.fn.name}`.localeCompare(
+                  `${b.plugin.name}.${b.fn.name}`,
+                ) || a.plugin.id.localeCompare(b.plugin.id),
             )
           for (const { plugin, fn } of queries) {
             steps.push({
@@ -788,7 +748,10 @@ export function insertableStepsBetween(
               detail: fn.about || `Fetch data from ${plugin.name} query`,
               inputType: null,
               outputType: null,
-              preset: { pluginInstallationId: plugin.id, functionName: fn.name },
+              preset: {
+                pluginInstallationId: plugin.id,
+                functionName: fn.name,
+              },
             })
           }
         }
@@ -804,10 +767,11 @@ export function insertableStepsBetween(
                 .filter((fn) => fn.kind === 'command')
                 .map((fn) => ({ plugin, fn })),
             )
-            .sort((a, b) =>
-              `${a.plugin.name}.${a.fn.name}`.localeCompare(
-                `${b.plugin.name}.${b.fn.name}`,
-              ) || a.plugin.id.localeCompare(b.plugin.id),
+            .sort(
+              (a, b) =>
+                `${a.plugin.name}.${a.fn.name}`.localeCompare(
+                  `${b.plugin.name}.${b.fn.name}`,
+                ) || a.plugin.id.localeCompare(b.plugin.id),
             )
           if (commands.length > 0) {
             for (const { plugin, fn } of commands) {
@@ -819,7 +783,10 @@ export function insertableStepsBetween(
                 detail: fn.about || `Run ${plugin.name} command`,
                 inputType: null,
                 outputType: null,
-                preset: { pluginInstallationId: plugin.id, functionName: fn.name },
+                preset: {
+                  pluginInstallationId: plugin.id,
+                  functionName: fn.name,
+                },
               })
             }
           } else {
@@ -839,17 +806,12 @@ export function insertableStepsBetween(
 
     return steps
   }
-
-  // Writable target / list l-value wires carry an assignable location reference
-  // and cannot have value transforms spliced onto them.
   if (
     (toNode.kind === 'set' || toNode.kind === 'append') &&
     edge.toPortId === 'target'
   ) {
     return []
   }
-
-  // Data edge: bidirectional type-constrained Transform catalog
   const sourceRef = edgeSourceValueRef(graph, edge)
   const sourceType = sourceRef
     ? resolveValueRefType(sourceRef, graph, values, catalog)
@@ -867,9 +829,7 @@ export function insertableStepsBetween(
     .filter((n): n is TriggerNode => n?.kind === 'trigger')
   const isScheduled =
     toTriggers.length > 0 &&
-    toTriggers.some((t) =>
-      t.events.some((e) => isServerSideTriggerEvent(e)),
-    ) &&
+    toTriggers.some((t) => t.events.some((e) => isServerSideTriggerEvent(e))) &&
     !toTriggers.some((t) => t.events.some((e) => isDeviceSideTriggerEvent(e)))
   const parentContainer = toNode.parentLoopId
     ? graph.nodes[toNode.parentLoopId]
@@ -1053,12 +1013,6 @@ function cardWidthForNode(node: FlowNode): number {
   return NODE_WIDTH
 }
 
-/**
- * Inside an expanded `Map List` inner canvas (`FR-AUTO-262`), grows neighboring
- * left and right nodes symmetrically outward along X when splicing a new block
- * via `+` on a wire so `Each item`, inner transforms, and `Mapped item` make
- * clean non-overlapping space around the newly inserted card.
- */
 function expandInnerMapSpaceForSplice(
   graph: FlowGraph,
   parentLoopId: string,
@@ -1132,12 +1086,6 @@ function midpointBetween(a: FlowNode, b: FlowNode): NodePosition {
   })
 }
 
-/**
- * Strictly localized wire splice (`DR-0077`, `FR-AUTO-236`, `FR-AUTO-237`):
- * replaces ONLY `edgeId` (`A.p1 -> B.p2`) with `A.p1 -> New.<in>` and
- * `New.<out> -> B.p2`, placing `New` at a non-overlapping 20px-grid spot near
- * the wire midpoint. ZERO existing nodes move and ZERO unrelated edges change!
- */
 export function insertStepOnEdge(
   graph: FlowGraph,
   edgeId: string,
@@ -1152,8 +1100,6 @@ export function insertStepOnEdge(
   if (!fromNode || !toNode) return null
 
   const mid = midpointBetween(fromNode, toNode)
-
-  // 1. Unified `bool` (`When`) edge splice: Condition, LogicGate, root-canvas Operation/Transform, or Action between `from` and `to`
   if (edge.kind === 'bool') {
     const spliceBoolParentLoopId =
       fromNode.parentLoopId && fromNode.parentLoopId === toNode.parentLoopId
@@ -1408,8 +1354,6 @@ export function insertStepOnEdge(
       nodeId: added.nodeId,
     }
   }
-
-  // 3. Data edge splice: insert Map List, Filter List, Compose Object, or Transform between `from` and `to`
   const spliceParentLoopId =
     toNode.parentLoopId && isLoopContainerNode(graph.nodes[toNode.parentLoopId])
       ? toNode.parentLoopId
@@ -1423,9 +1367,6 @@ export function insertStepOnEdge(
         NODE_WIDTH,
       )
     : { graph, pos: mid }
-
-  // Helper that preserves/splices root-canvas `When -> Then` causality when a
-  // causal transform or Map List is spliced onto a root-canvas `data` wire (`FR-AUTO-267`).
   const spliceRootCausalityOnData = (
     targetGraph: FlowGraph,
     newNodeId: string,
@@ -1724,11 +1665,6 @@ export function insertStepOnEdge(
   return { graph: wired, nodeId: added.nodeId }
 }
 
-/**
- * Splices 1 atomic `ConditionNode` between a `data` output port and a `bool`
- * input port (`LogicGate.in:*` or `Action.gate`), validating operator type
- * safety and shared-trigger scope without touching any other node or edge!
- */
 export function insertBridgeConditionBetween(
   graph: FlowGraph,
   fromNodeId: string,
@@ -1756,8 +1692,6 @@ export function insertBridgeConditionBetween(
     opts?.catalog,
   ).find((p) => p.side === 'out' && p.id === fromPortId && p.kind === 'data')
   if (!fromPort) return null
-
-  // Validate operator against source type when schema is known
   const srcType = opts?.values
     ? resolvePortOutputType(
         fromNode,
@@ -1774,8 +1708,6 @@ export function insertBridgeConditionBetween(
   ) {
     return null
   }
-
-  // FR-AUTO-236: refuse bridging trigger-specific data onto a branch without a single watched value scope
   const triggerSpecRefs = upstreamTriggerSpecificRefs(graph, fromNodeId)
   if (
     triggerSpecRefs.length > 0 &&
@@ -1834,8 +1766,6 @@ export function insertBridgeConditionBetween(
     opts?.values,
     opts?.catalog,
   )
-
-  // FR-AUTO-267: preserve strict root-canvas `When` causality on the bridged Condition.
   if (!fromNode.parentLoopId) {
     if (
       hasActiveCausalityOut(wiredBoth, fromNode, opts?.values) &&

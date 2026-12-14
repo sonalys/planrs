@@ -37,8 +37,6 @@ describe('documentAccess', () => {
   it('aligns MAX_ANCESTORS with planrs-auth (25)', () => {
     expect(MAX_ANCESTORS).toBe(25)
   })
-
-  // FR-BLOB-022
   it('preserves valid blob referrers in documentMeta and evaluates blob read access through them', () => {
     const member = userId('0190a000-0000-7000-8000-00000000c001')
     const sharedFolder = folderKey(
@@ -57,8 +55,6 @@ describe('documentAccess', () => {
       referrers: [readablePage, 'not-a-uuid', 42],
     })
     expect(blobMeta.referrers).toEqual([readablePage])
-
-    // Non-blob documents ignore arbitrary `referrers` properties.
     const pageMeta = documentMeta(readablePage, {
       content_type: 'page',
       folder: sharedFolder,
@@ -117,7 +113,6 @@ describe('documentAccess', () => {
     )
     expect(control).not.toBeNull()
     try {
-      // Loaded empty relation list (zero-grant user) must NOT fail open.
       expect(
         filterReadableDocuments(docs, {
           groups: ['member'],
@@ -135,7 +130,6 @@ describe('documentAccess', () => {
           control,
         }),
       ).toEqual([])
-      // Unloaded pre-load state keeps source documents until access loads.
       expect(
         filterReadableDocuments(docs, {
           groups: ['member'],
@@ -174,10 +168,6 @@ describe('documentAccess', () => {
     expect(control.canReadDocumentById).toHaveBeenCalledWith(doc.id)
     expect(control.canReadDocument).not.toHaveBeenCalled()
   })
-
-  // FR-ACCESS-017, FR-ACCESS-018: WASM AccessControl honors `inherit = none`
-  // on documents and subfolders and per-subject `none` overrides identically to
-  // the server.
   it('enforces document/subfolder inheritance breaks and per-subject none overrides in WASM', () => {
     const member = userId('0190a000-0000-7000-8000-00000000c011')
     const subFolder = folderKey(

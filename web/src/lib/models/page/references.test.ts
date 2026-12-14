@@ -44,7 +44,6 @@ describe('nestedPropertyReferences', () => {
 })
 
 describe('referenceDisplayValue', () => {
-  // FR-EDITOR-062
   it('formats lists, references, users, dicts, and links cleanly without raw JSON or UUIDs', () => {
     const options = {
       resolveDocumentTitle: (id: string) =>

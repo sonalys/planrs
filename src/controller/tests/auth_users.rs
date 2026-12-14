@@ -1,5 +1,3 @@
-//! Authentication, setup, sessions, invitations, and user administration tests.
-
 use std::collections::BTreeMap;
 
 use axum::{
@@ -58,11 +56,6 @@ fn gql_code(body: &Value) -> Option<&str> {
         .and_then(|errors| errors.first())
         .and_then(|error| error["extensions"]["code"].as_str())
 }
-
-// Requirement: log in with `POST /api/login` and JSON `{username,
-// password}`. The returned session cookie is required for GraphQL and
-// WebSocket routes, and the GraphQL `me` query returns `{id, username,
-// role}`. The cookie is only persisted after the password verifies.
 #[tokio::test]
 async fn login_sets_persisted_session_only_after_password_verification() {
     let user_repository = Arc::new(InMemoryUserRepository::new());
@@ -138,12 +131,6 @@ async fn login_sets_persisted_session_only_after_password_verification() {
     };
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
-
-// Requirement: a fresh workspace requires setup. The first visitor creates
-// the administrator account from the setup screen; that request logs them
-// in, grants the admin role workspace administration, creates no documents
-// (the web client adds the demo content), and rejects any later attempt.
-// FR-WORKSPACE-003
 #[tokio::test]
 async fn first_visitor_creates_the_admin_account_without_documents() {
     let state = test_state();
@@ -208,9 +195,6 @@ async fn first_visitor_creates_the_admin_account_without_documents() {
         .list_subject_relations(&SubjectId::group("admin"))
         .await
         .unwrap();
-    // FR-WORKSPACE-003, FR-WORKSPACE-006, FR-ACCESS-005: the built-in admin
-    // group holds the sole workspace admin relation; it needs no folder or
-    // index grant.
     let granted: Vec<_> = admin_relations
         .iter()
         .map(|granted| {
@@ -251,9 +235,6 @@ async fn first_visitor_creates_the_admin_account_without_documents() {
     .await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
 }
-
-// Requirement: concurrent first-visitor requests cannot both become the
-// administrator.
 #[tokio::test]
 async fn concurrent_setup_creates_exactly_one_admin() {
     let state = test_state();
@@ -284,13 +265,6 @@ async fn concurrent_setup_creates_exactly_one_admin() {
     assert_eq!(users.len(), 1);
     assert_eq!(users[0].groups, vec!["admin".to_string()]);
 }
-
-// Requirement: administrators create single-use invitation links with
-// chosen groups. The link carries a URL-encoded code; the visitor redeems it
-// to create their own account with those groups. Expired, cancelled, and
-// already-used links are rejected. Any administrator can cancel an
-// outstanding invitation.
-// FR-MEMBER-013
 #[tokio::test]
 async fn invitations_create_members_and_can_be_cancelled() {
     let state = test_state();
@@ -377,8 +351,6 @@ async fn invitations_create_members_and_can_be_cancelled() {
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let bob: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(bob["groups"], json!(["engineering", "member"]));
-
-    // The same link cannot be redeemed twice.
     let response = accept_invitation(
         State(state.clone()),
         Path(code.clone()),
@@ -389,8 +361,6 @@ async fn invitations_create_members_and_can_be_cancelled() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
-
-    // A second invitation can be cancelled before it is used.
     let body = create_inv(caller.clone(), Some(vec!["admin"]), None, false).await;
     let created = &body["data"]["createInvitation"];
     let cancelled_id = InvitationId::parse(created["invitation"]["id"].as_str().unwrap()).unwrap();
@@ -413,8 +383,6 @@ async fn invitations_create_members_and_can_be_cancelled() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
-
-    // Expired invitations are rejected by both validation and redemption.
     let expired_code = "expired-invitation-code";
     state
         .dependencies
@@ -442,9 +410,6 @@ async fn invitations_create_members_and_can_be_cancelled() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
-
-    // A duplicate username does not burn the invitation; the visitor can
-    // retry with a different username while the link is still active.
     let body = create_inv(caller.clone(), Some(vec!["member"]), None, false).await;
     let retry_code = body["data"]["createInvitation"]["code"]
         .as_str()
@@ -470,9 +435,6 @@ async fn invitations_create_members_and_can_be_cancelled() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::CREATED);
-
-    // A pinned username is carried by the invitation and wins over any
-    // username submitted by the visitor.
     let body = create_inv(caller.clone(), None, Some("pinned_user"), true).await;
     assert_eq!(gql_code(&body), None, "{body}");
     let created = &body["data"]["createInvitation"];
@@ -517,8 +479,6 @@ async fn invitations_create_members_and_can_be_cancelled() {
             .iter()
             .any(|invitation| { invitation["id"] == json!(invitation_id.to_string()) })
     );
-
-    // Members cannot create invitations.
     let member = test_user("member".to_string(), "secret");
     let member_id = member.id;
     state
@@ -536,13 +496,6 @@ async fn invitations_create_members_and_can_be_cancelled() {
     .await;
     assert_eq!(gql_code(&body), Some("FORBIDDEN"), "{body}");
 }
-
-// Requirement: administrators can list, create, rename, reset, update groups,
-// or remove workspace users through GraphQL (`Query.users`,
-// `Mutation.{createUser,updateUser,deleteUser}`). Passwords are bcrypt-hashed
-// and never returned; ids are UUIDv7. User-management mutations require admin,
-// while a user may still update their own username/password from Settings.
-// FR-MEMBER-008, FR-GRAPHQL-061
 #[tokio::test]
 async fn users_can_be_managed() {
     let state = test_state();
@@ -624,8 +577,6 @@ async fn users_can_be_managed() {
     .await;
     assert_eq!(gql_code(&body), Some("BAD_REQUEST"), "{body}");
 }
-
-// FR-AUTH-012, FR-AUTH-015
 #[tokio::test]
 async fn logout_ends_the_session_and_clears_the_cookie() {
     let state = test_state();
@@ -662,9 +613,7 @@ async fn logout_ends_the_session_and_clears_the_cookie() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    // A plain logout keeps the device's data (FR-AUTH-018).
     assert!(response.headers().get("clear-site-data").is_none());
-    // Only the connections opened with the signed-out session end.
     assert!(matches!(
         connections.try_recv(),
         Ok(AccessEvent::SessionEnded { session }) if session == hash_session_token("this-device")
@@ -680,8 +629,6 @@ async fn logout_ends_the_session_and_clears_the_cookie() {
         signed_in("another-device").await,
         "other devices stay signed in"
     );
-
-    // Without a session there is nothing to end, and nothing to reveal.
     let response = logout(
         State(state.clone()),
         Query(LogoutParams::default()),
@@ -690,8 +637,6 @@ async fn logout_ends_the_session_and_clears_the_cookie() {
     .await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
 }
-
-// FR-AUTH-018
 #[tokio::test]
 async fn a_logout_that_forgets_the_device_clears_storage_but_not_cookies() {
     let state = test_state();
@@ -730,29 +675,20 @@ async fn a_logout_that_forgets_the_device_clears_storage_but_not_cookies() {
             .await
         }
     };
-
-    // The member's own sign-out ends its session and clears the site's
-    // storage, never cookies of other sites under the same domain.
     let response = forget(Some("mine"), Some("same-origin")).await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
     let directives = response.headers()["clear-site-data"].to_str().unwrap();
     assert_eq!(directives, "\"storage\"");
     let cookie = response.headers()[SET_COOKIE].to_str().unwrap();
     assert!(cookie.starts_with("session=;"), "{cookie}");
-    // A browser that does not say where the request came from still gets it.
     let response = forget(Some("lax"), None).await;
     assert!(response.headers().get("clear-site-data").is_some());
-
-    // A request from another site, or one that ended no session (a
-    // cross-site form carries no `SameSite=Lax` cookie), wipes nothing.
     let response = forget(Some("forged"), Some("cross-site")).await;
     assert!(response.headers().get("clear-site-data").is_none());
     let response = forget(None, Some("same-origin")).await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
     assert!(response.headers().get("clear-site-data").is_none());
 }
-
-// FR-AUTH-016
 #[tokio::test]
 async fn an_ended_session_is_refused_rather_than_served_as_the_public_user() {
     let state = test_state();
@@ -786,8 +722,6 @@ async fn an_ended_session_is_refused_rather_than_served_as_the_public_user() {
             .unwrap()
     };
     let me = json!({ "query": "{ me { id } }" });
-
-    // Data routes refuse the cookie of an ended session, and keep it.
     for (method, uri, body) in [
         ("POST", "/api/graphql", me.clone()),
         (
@@ -800,13 +734,10 @@ async fn an_ended_session_is_refused_rather_than_served_as_the_public_user() {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
         assert!(response.headers().get(SET_COOKIE).is_none(), "{uri}");
     }
-    // A live session and no cookie at all are served as before.
     let response = send("POST", "/api/graphql", Some("live"), me.clone()).await;
     assert_eq!(response.status(), StatusCode::OK);
     let response = send("POST", "/api/graphql", None, me.clone()).await;
     assert_eq!(response.status(), StatusCode::OK);
-
-    // The endpoints that work signed out ignore the stale cookie.
     for (method, uri, body) in [
         ("GET", "/api/setup", Value::Null),
         ("GET", "/api/auth/methods", Value::Null),
@@ -822,8 +753,6 @@ async fn an_ended_session_is_refused_rather_than_served_as_the_public_user() {
         assert_ne!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
     }
 }
-
-// FR-AUTH-017
 #[tokio::test]
 async fn an_ended_session_closes_the_websocket_with_4401() {
     let server = TestServer::start().await;
@@ -841,16 +770,12 @@ async fn an_ended_session_closes_the_websocket_with_4401() {
         ClientMessage::Close(Some(frame)) => assert_eq!(u16::from(frame.code), 4401),
         other => panic!("expected a 4401 close, got {other:?}"),
     }
-
-    // Without a cookie the connection is the public user, as before.
     let mut public = server.connect_anonymous().await;
     assert!(matches!(
         next_message(&mut public).await,
         ClientMessage::Text(_)
     ));
 }
-
-// FR-MEMBER-007, FR-MEMBER-012
 #[tokio::test]
 async fn the_last_administrator_keeps_the_admin_group_and_the_account() {
     let state = test_state();
@@ -867,8 +792,6 @@ async fn the_last_administrator_keeps_the_admin_group_and_the_account() {
     for user in [&alice, &bob, &carol] {
         users.create_user(user).await.unwrap();
     }
-    // Carol manages the workspace through a grant of her own, so she can
-    // act on administrators without holding the `admin` group.
     state
         .dependencies
         .access_repository
@@ -894,14 +817,10 @@ async fn the_last_administrator_keeps_the_admin_group_and_the_account() {
         .await
     };
     let groups_of = async |id: UserId| users.get_user_by_id(id).await.unwrap().unwrap().groups;
-
-    // While another administrator remains, one may leave `admin`.
     assert_eq!(
         gql_code(&set_groups(carol_session(), bob.id, &["member"]).await),
         None
     );
-
-    // Alice is the last administrator: she cannot leave `admin` or be deleted.
     assert_eq!(
         gql_code(&set_groups(carol_session(), alice.id, &["member", "engineering"]).await),
         Some("BAD_REQUEST")
@@ -918,9 +837,6 @@ async fn the_last_administrator_keeps_the_admin_group_and_the_account() {
     )
     .await;
     assert_eq!(gql_code(&body), Some("BAD_REQUEST"), "{body}");
-
-    // Editing her non-admin groups while keeping `admin` succeeds, including
-    // when she edits herself.
     let alice_session = Some(Extension(AuthenticatedUser {
         user_id: alice.id,
         username: alice.username.clone(),
@@ -932,8 +848,6 @@ async fn the_last_administrator_keeps_the_admin_group_and_the_account() {
         groups_of(alice.id).await,
         vec!["admin".to_string(), "member".to_string()]
     );
-
-    // Even with a second admin, an admin cannot remove `admin` from themselves.
     assert_eq!(
         gql_code(&set_groups(carol_session(), bob.id, &["admin", "member"]).await),
         None
@@ -941,8 +855,6 @@ async fn the_last_administrator_keeps_the_admin_group_and_the_account() {
     let body = set_groups(alice_session, alice.id, &["member"]).await;
     assert_eq!(gql_code(&body), Some("BAD_REQUEST"), "{body}");
 }
-
-/// Whether the server ends the connection within a few seconds.
 async fn closes(socket: &mut ClientSocket) -> bool {
     timeout(Duration::from_secs(5), async {
         loop {
@@ -955,8 +867,6 @@ async fn closes(socket: &mut ClientSocket) -> bool {
     .await
     .is_ok()
 }
-
-// FR-AUTH-011
 #[tokio::test]
 async fn changing_your_own_password_keeps_this_session_and_ends_the_others() {
     let server = TestServer::start().await;
@@ -1032,8 +942,6 @@ async fn changing_your_own_password_keeps_this_session_and_ends_the_others() {
     };
     assert!(resolves(&this_device).await);
     assert!(!resolves(other_device).await);
-
-    // This connection was left open: it still answers.
     let document = server
         .document(json!({ "content_type": "page", "folder": WORKSPACE_FOLDER }))
         .await;
@@ -1047,8 +955,6 @@ async fn changing_your_own_password_keeps_this_session_and_ends_the_others() {
         .await;
     assert!(!subscribe_stream(&mut here, document.id).await.is_empty());
 }
-
-// FR-AUTH-011
 #[tokio::test]
 async fn open_connections_end_when_the_account_behind_them_changes() {
     let server = TestServer::start().await;
@@ -1060,8 +966,6 @@ async fn open_connections_end_when_the_account_behind_them_changes() {
             groups: vec!["admin".to_string()],
         }))
     };
-
-    // A group membership change: the connection was opened as a member.
     let (bob_id, bob_token) = server.session("bob", "member").await;
     let mut bob = server.connect(&bob_token).await;
     consume_initial_access(&mut bob).await;
@@ -1077,8 +981,6 @@ async fn open_connections_end_when_the_account_behind_them_changes() {
         closes(&mut bob).await,
         "a group membership change ends the connection"
     );
-
-    // A removed account, and one whose password was replaced.
     let (carol_id, carol_token) = server.session("carol", "member").await;
     let mut carol = server.connect(&carol_token).await;
     consume_initial_access(&mut carol).await;
@@ -1121,13 +1023,6 @@ async fn open_connections_end_when_the_account_behind_them_changes() {
         "a removed account is disconnected"
     );
 }
-
-// Requirement: removing a user is a soft delete. The row, access
-// relations, document ownership, and activity history are retained so the
-// account can be restored later, but the user disappears from listings,
-// lookups, and login. Existing sessions are invalidated immediately. A
-// deleted username may be reused by a new account. A user cannot remove
-// itself, and the last remaining user cannot be removed.
 #[tokio::test]
 async fn soft_deleting_a_user_keeps_their_data_and_blocks_login() {
     let state = test_state();
@@ -1186,9 +1081,6 @@ async fn soft_deleting_a_user_keeps_their_data_and_blocks_login() {
     )
     .await;
     assert_eq!(body["data"]["deleteUser"], json!(true), "{body}");
-
-    // The account row and its data remain, but it is invisible to lookups,
-    // listings, and new logins.
     assert!(
         state
             .dependencies
@@ -1217,7 +1109,6 @@ async fn soft_deleting_a_user_keeps_their_data_and_blocks_login() {
             .iter()
             .all(|user| user.id != bob_id)
     );
-    // Existing sessions are invalidated immediately.
     assert!(
         state
             .dependencies
@@ -1227,8 +1118,6 @@ async fn soft_deleting_a_user_keeps_their_data_and_blocks_login() {
             .unwrap()
             .is_none()
     );
-
-    // Ownership and grants are retained for a future restore.
     let owners = state
         .dependencies
         .access_repository
@@ -1250,8 +1139,6 @@ async fn soft_deleting_a_user_keeps_their_data_and_blocks_login() {
             .iter()
             .any(|relation| relation.object_type == "folder")
     );
-
-    // A deleted username can be reused; the old row stays as history.
     let replacement = test_user("bob".to_string(), "secret");
     state
         .dependencies

@@ -1,10 +1,3 @@
-<!--
-  @component
-  Right-hand Step Detail inspector for the Temporal.io-inspired execution trace
-  dock (`DR-0096`, `FR-AUTO-291`): displays the selected block's metadata,
-  error banner (when failed), and formatted selectable Input / Output JSON
-  payloads with one-click copy.
--->
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
   import {

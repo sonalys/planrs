@@ -1,5 +1,3 @@
-//! Trash purge, blob referrer, and pending-blob retention tests.
-
 use chrono::Utc;
 use planrs::ports::repository::{
     AccessRepository, BlobKindFilter, DocumentBatchEntry, DocumentBatchWriter, DocumentId,
@@ -8,9 +6,6 @@ use planrs::ports::repository::{
 use serde_json::{Value, json};
 
 use super::harness::with_database;
-
-// FR-TRASH-001, DR-0006: the purge removes what is in the trash, never a
-// live document that happens to sit under a trashed one.
 #[tokio::test]
 async fn purge_keeps_live_descendants_of_a_trashed_document() {
     with_database(|database| async move {
@@ -56,14 +51,12 @@ async fn purge_keeps_live_descendants_of_a_trashed_document() {
                 .await
                 .unwrap()
         );
-        // Restored on its own: it and its subtree leave the trash.
         database
             .repository
             .restore_document(restored_child)
             .await
             .unwrap()
             .unwrap();
-        // Created (or moved) under a parent that is already in the trash.
         let moved_in = create(Some(parent)).await;
 
         let purged = database
@@ -120,8 +113,6 @@ async fn purge_leaves_documents_trashed_after_the_cutoff() {
     })
     .await;
 }
-
-/// A blob document's properties as an upload stores them (`FR-BLOB-007`).
 fn blob_properties(path: &str, referrers: &[DocumentId]) -> Value {
     json!({
         "content_type": "blob",
@@ -132,8 +123,6 @@ fn blob_properties(path: &str, referrers: &[DocumentId]) -> Value {
         "referrers": referrers,
     })
 }
-
-// FR-BLOB-007, FR-BLOB-015, FR-BLOB-030
 #[tokio::test]
 async fn blob_paths_and_referrers_live_in_the_blob_documents() {
     with_database(|database| async move {
@@ -155,7 +144,6 @@ async fn blob_paths_and_referrers_live_in_the_blob_documents() {
             .delete_document(trashed, actor)
             .await
             .unwrap();
-        // A page that claims a path names no bytes.
         database
             .insert(json!({ "content_type": "page", "path": "c".repeat(64) }))
             .await;
@@ -173,7 +161,6 @@ async fn blob_paths_and_referrers_live_in_the_blob_documents() {
                 .unwrap()
         };
         assert!(add(blob, other, 64).await);
-        // Already a referrer, no room, or not a blob: nothing changes.
         assert!(!add(blob, other, 64).await);
         assert!(!add(blob, DocumentId::new(), 2).await);
         assert!(!add(page, other, 64).await);
@@ -190,8 +177,6 @@ async fn blob_paths_and_referrers_live_in_the_blob_documents() {
         };
         assert_eq!(referrers(blob).await, Some(json!([page, other])));
         assert_eq!(referrers(page).await, None);
-
-        // Concurrent requests add one referrer once.
         let third = database
             .seed(actor, json!({ "content_type": "page" }))
             .await;
@@ -201,8 +186,6 @@ async fn blob_paths_and_referrers_live_in_the_blob_documents() {
     })
     .await;
 }
-
-// FR-BLOB-031
 #[tokio::test]
 async fn blob_documents_without_a_remaining_referrer_are_purged() {
     with_database(|database| async move {
@@ -253,8 +236,6 @@ async fn blob_documents_without_a_remaining_referrer_are_purged() {
             .delete_document(trashed, actor)
             .await
             .unwrap();
-
-        // Too young to go.
         let purged = database
             .repository
             .purge_unreferenced_blobs(Utc::now() - chrono::Duration::hours(1))
@@ -274,7 +255,6 @@ async fn blob_documents_without_a_remaining_referrer_are_purged() {
         for id in [in_trash, shown, trashed, live] {
             assert!(database.exists(id).await, "{id} was purged");
         }
-        // FR-BLOB-016: the blobs that stay forget the referrers that are gone.
         let referrers = async |id: DocumentId| {
             database
                 .repository
@@ -287,7 +267,6 @@ async fn blob_documents_without_a_remaining_referrer_are_purged() {
         };
         assert_eq!(referrers(in_trash).await, json!([trashed]));
         assert_eq!(referrers(shown).await, json!([live]));
-        // The delete trigger took the blob's grants with it.
         let relations = database
             .repository
             .list_object_relations("document", &unreferenced.to_string())
@@ -297,8 +276,6 @@ async fn blob_documents_without_a_remaining_referrer_are_purged() {
     })
     .await;
 }
-
-// FR-BLOB-018, FR-BLOB-032
 #[tokio::test]
 async fn pending_blob_documents_are_filled_once_and_expire() {
     with_database(|database| async move {
@@ -319,10 +296,8 @@ async fn pending_blob_documents_are_filled_once_and_expire() {
                 .await
                 .unwrap()
         };
-        // Of two uploads into one pending document, one fills it.
         let (one, other) = tokio::join!(fill(first), fill(first));
         assert!(one ^ other, "{one} {other}");
-        // A stored blob or a page is no pending blob.
         assert!(!fill(first).await);
         assert!(!fill(page).await);
         let filled = database
@@ -343,8 +318,6 @@ async fn pending_blob_documents_are_filled_once_and_expire() {
                 .unwrap()
                 .contains(&path)
         );
-
-        // Only pending documents older than the cutoff go.
         let purged = database
             .repository
             .purge_pending_blobs(Utc::now() - chrono::Duration::hours(1))
@@ -363,9 +336,6 @@ async fn pending_blob_documents_are_filled_once_and_expire() {
     })
     .await;
 }
-
-// FR-TRASH-001, FR-ACCESS-003, NFR-WS-005: Postgres ancestor CTE, referencing
-// blob lookup, trashed property-update guard, and atomic owner protection.
 #[tokio::test]
 async fn postgres_rebac_queries_and_guards() {
     with_database(|database| async move {
@@ -400,8 +370,6 @@ async fn postgres_rebac_queries_and_guards() {
             .await
             .unwrap();
         assert_eq!(blobs, vec![blob]);
-
-        // Atomic owner protection and batched subject/relation checks.
         let owner = SubjectId::user(actor);
         let other = SubjectId::user(UserId::new());
         let doc_key = root.to_string();
@@ -443,10 +411,6 @@ async fn postgres_rebac_queries_and_guards() {
             .await
             .unwrap();
         assert_eq!(previous, vec![owner]);
-
-        // Trashed documents refuse `update_document_properties`, and
-        // `delete_document_returning_ids` / `restore_document_returning_ids`
-        // return the affected subtree in one CTE.
         let deleted_ids = database
             .repository
             .delete_document_returning_ids(root, actor)
@@ -482,8 +446,6 @@ async fn postgres_rebac_queries_and_guards() {
     })
     .await;
 }
-
-// FR-BLOB-050, FR-BLOB-051, FR-BLOB-052, FR-BLOB-053, FR-BLOB-054, NFR-BLOB-003
 #[tokio::test]
 async fn uploaded_blobs_projection_supports_indexed_search_pagination_and_cascade_purge() {
     use sqlx::Row;
@@ -574,7 +536,6 @@ async fn uploaded_blobs_projection_supports_indexed_search_pagination_and_cascad
                         &"3".repeat(64),
                         true,
                     ),
-                    // Distractor that would match if `%` or `_` were unescaped wildcards.
                     make_blob_entry(
                         wild_distractor,
                         alice,
@@ -585,7 +546,6 @@ async fn uploaded_blobs_projection_supports_indexed_search_pagination_and_cascad
                         &"7".repeat(64),
                         true,
                     ),
-                    // Link-preview thumbnail (`uploaded_blob: None`) excluded from index.
                     make_blob_entry(
                         preview,
                         alice,
@@ -610,8 +570,6 @@ async fn uploaded_blobs_projection_supports_indexed_search_pagination_and_cascad
             )
             .await
             .unwrap();
-
-        // Pending blob filled via `fill_pending_blob` is atomically indexed.
         let pending = database
             .insert(json!({
                 "content_type": "blob",
@@ -637,8 +595,6 @@ async fn uploaded_blobs_projection_supports_indexed_search_pagination_and_cascad
                 .await
                 .unwrap()
         );
-
-        // Owner isolation + link-preview exclusion: Alice has 5 indexed blobs.
         let all = database
             .repository
             .list_uploaded_blobs(&UploadedBlobsQuery {
@@ -652,8 +608,6 @@ async fn uploaded_blobs_projection_supports_indexed_search_pagination_and_cascad
             .unwrap();
         assert_eq!(all.len(), 5);
         assert!(all.iter().all(|row| row.id != preview && row.id != bob_img));
-
-        // Image filter returns 4 image/* rows.
         let images = database
             .repository
             .list_uploaded_blobs(&UploadedBlobsQuery {
@@ -671,8 +625,6 @@ async fn uploaded_blobs_projection_supports_indexed_search_pagination_and_cascad
                 .iter()
                 .all(|row| row.media_type.starts_with("image/"))
         );
-
-        // Keyset pagination traverses deterministically without overlap.
         let page1 = database
             .repository
             .list_uploaded_blobs(&UploadedBlobsQuery {
@@ -704,8 +656,6 @@ async fn uploaded_blobs_projection_supports_indexed_search_pagination_and_cascad
             combined,
             std::collections::HashSet::from([img1, doc1, wild, wild_distractor, pending])
         );
-
-        // Multi-token trigram search + LIKE wildcard escaping (`%`, `_`, `\`).
         let found_pdf = database
             .repository
             .list_uploaded_blobs(&UploadedBlobsQuery {
@@ -733,9 +683,6 @@ async fn uploaded_blobs_projection_supports_indexed_search_pagination_and_cascad
             .unwrap();
         assert_eq!(found_wild.len(), 1);
         assert_eq!(found_wild[0].id, wild);
-
-        // NFR-BLOB-003: verify PostgreSQL plans index scans on all three indexes
-        // (owner/recency covering, partial image covering, and GIN trigram).
         let mut tx = database.pool.begin().await.unwrap();
         sqlx::query("SET LOCAL enable_seqscan = off")
             .execute(&mut *tx)
@@ -813,9 +760,6 @@ async fn uploaded_blobs_projection_supports_indexed_search_pagination_and_cascad
             "expected GIN trigram index scan, got: {plan_trgm}"
         );
         tx.rollback().await.unwrap();
-
-        // FR-BLOB-054: ON DELETE CASCADE removes `uploaded_blobs` rows when
-        // maintenance purges unreferenced blob documents.
         database
             .repository
             .delete_document(alice_page, alice)
@@ -845,8 +789,6 @@ async fn uploaded_blobs_projection_supports_indexed_search_pagination_and_cascad
             .await
             .unwrap();
         assert!(remaining.is_empty());
-
-        // Bob's upload is untouched.
         let bob_rows = database
             .repository
             .list_uploaded_blobs(&UploadedBlobsQuery {

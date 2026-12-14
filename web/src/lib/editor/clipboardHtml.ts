@@ -6,13 +6,6 @@ import type { PageClipboardBlock } from './pageClipboard'
 import { inertHtml } from './richText'
 import { linkHref } from '@/lib/models/page/link'
 
-/**
- * Clipboard content is untrusted: any page can put HTML under this app's
- * clipboard types. HTML that a paste stores as a block's or a label's value
- * goes through the editor schema first, so only the nodes, marks, and
- * attributes the editor itself can produce are kept. The parse runs in an
- * inert document, where nothing loads and no script or handler runs.
- */
 function parse(html: string, extensions: Extensions): ProseMirrorNode | null {
   if (html.trim() === '') return null
   try {
@@ -30,7 +23,6 @@ function serialize(node: ProseMirrorNode): string {
   return host.innerHTML
 }
 
-/** Rich-text HTML reduced to what the editor schema can hold. */
 export function sanitizeRichTextHtml(
   html: string,
   extensions: Extensions,
@@ -39,10 +31,6 @@ export function sanitizeRichTextHtml(
   return doc ? serialize(doc) : ''
 }
 
-/**
- * The same for the HTML of one line, such as a checklist label: the inline
- * content of its text blocks, without the blocks themselves.
- */
 export function sanitizeInlineHtml(
   html: string,
   extensions: Extensions,
@@ -69,11 +57,6 @@ function escapeText(text: string): string {
     .replaceAll('>', '&gt;')
 }
 
-/**
- * Checklist entries as a paste may store them. An entry with no HTML is
- * pasted from its text, which is then also read as rich text, so the text is
- * escaped into HTML here.
- */
 export function sanitizeChecklistEntries(
   entries: readonly ChecklistClipboardEntry[],
   extensions: Extensions,
@@ -87,14 +70,16 @@ export function sanitizeChecklistEntries(
   })
 }
 
-/** Page blocks as a paste may store them. */
 export function sanitizePageBlocks(
   blocks: readonly PageClipboardBlock[],
   extensions: Extensions,
 ): PageClipboardBlock[] {
   return blocks.map((block) => {
     if (block.type === 'text') {
-      return { type: 'text', html: sanitizeRichTextHtml(block.html, extensions) }
+      return {
+        type: 'text',
+        html: sanitizeRichTextHtml(block.html, extensions),
+      }
     }
     if (block.type === 'checklist') {
       return {
@@ -106,16 +91,9 @@ export function sanitizePageBlocks(
   })
 }
 
-/** Elements that make pasted HTML more than a link. */
 const LINK_EXTRAS =
   'img, picture, video, audio, iframe, object, embed, svg, canvas, table, ul, ol, li, input, select, textarea, button, hr'
 
-/**
- * FR-LINK-001: whether pasted HTML holds nothing but one link to `href`, as
- * some sources send next to the link as plain text. Read in an inert
- * document; anything else in it (other text, media, lists) keeps the paste
- * an ordinary one (FR-LINK-002).
- */
 export function htmlIsLoneLink(html: string, href: string): boolean {
   const body = inertHtml(html)
   const anchors = body.querySelectorAll('a')

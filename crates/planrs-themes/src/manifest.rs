@@ -1,6 +1,3 @@
-//! `planrs:theme@1` manifest data model, declarative options, preview swatch
-//! extraction, and validation (DR-0105, `FR-THEME-003`, `FR-THEME-004`).
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -12,19 +9,13 @@ use crate::tokens::{
     find_token_spec, validate_color, validate_icon_data_uri, validate_token_value,
 };
 use crate::version::SemVer;
-
-/// Current theme package schema identifier.
 pub const THEME_SCHEMA: &str = "planrs:theme@1";
-/// Supported theme schemas.
 pub const SUPPORTED_SCHEMAS: &[&str] = &[THEME_SCHEMA];
-/// Largest accepted theme JSON artifact (512 KiB).
 pub const MAX_THEME_BYTES: usize = 512 * 1024;
 
 const MAX_OPTIONS: usize = 16;
 const MAX_OPTION_CHOICES: usize = 16;
 const MAX_TAGS: usize = 8;
-
-/// Which color schemes a theme supports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeSchemes {
@@ -32,17 +23,12 @@ pub enum ThemeSchemes {
     Light,
     Dark,
 }
-
-/// One concrete color scheme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeScheme {
     Light,
     Dark,
 }
-
-/// Compact swatch palette rendered in Store and Gallery cards before
-/// downloading the full artifact (`FR-THEME-012`, `FR-THEME-030`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemePreview {
@@ -51,8 +37,6 @@ pub struct ThemePreview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dark: Option<ThemePreviewSwatches>,
 }
-
-/// Six representative swatch paints for one scheme preview card.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemePreviewSwatches {
@@ -63,16 +47,12 @@ pub struct ThemePreviewSwatches {
     pub accent: String,
     pub border: String,
 }
-
-/// Token map for one color-scheme variant.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemeVariant {
     #[serde(default)]
     pub tokens: BTreeMap<String, String>,
 }
-
-/// Light and/or dark variant definitions inside a theme manifest.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemeVariants {
@@ -81,8 +61,6 @@ pub struct ThemeVariants {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dark: Option<ThemeVariant>,
 }
-
-/// Control kind for a declarative theme option (`FR-THEME-031`, `FR-THEME-035`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeOptionKind {
@@ -91,8 +69,6 @@ pub enum ThemeOptionKind {
     Boolean,
     Hue,
 }
-
-/// Parses a continuous hue option value (`"hue:<0..=360>"`, `FR-THEME-035`).
 #[must_use]
 pub fn parse_hue_option_value(raw: &str) -> Option<u16> {
     let rest = raw.strip_prefix("hue:")?;
@@ -105,8 +81,6 @@ pub fn parse_hue_option_value(raw: &str) -> Option<u16> {
     let deg: u16 = rest.parse().ok()?;
     (deg <= 360).then_some(deg)
 }
-
-/// One choice of a `choice` theme option with per-scheme token overrides.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemeOptionChoice {
@@ -114,19 +88,13 @@ pub struct ThemeOptionChoice {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swatch: Option<String>,
-    /// Token overrides applied regardless of scheme.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tokens: BTreeMap<String, String>,
-    /// Token overrides applied only in Light mode.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub light_tokens: BTreeMap<String, String>,
-    /// Token overrides applied only in Dark mode.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dark_tokens: BTreeMap<String, String>,
 }
-
-/// One declarative customization control offered by a theme (e.g. wallpaper
-/// preset, accent tint, frost level, or floating vs docked layout).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemeOption {
@@ -136,22 +104,15 @@ pub struct ThemeOption {
     pub help: String,
     pub kind: ThemeOptionKind,
     pub default: Value,
-    /// Choices for `choice` options.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<ThemeOptionChoice>,
-    /// Target color token(s) set by a `color` option (defaults to `["--accent"]`).
-    /// Not allowed on `hue` options, which compute the full accent palette automatically.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub target_tokens: Vec<String>,
-    /// Token overrides applied when a `boolean` option is `true`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub true_tokens: BTreeMap<String, String>,
-    /// Token overrides applied when a `boolean` option is `false`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub false_tokens: BTreeMap<String, String>,
 }
-
-/// Complete `planrs:theme@1` package manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemeManifest {
@@ -167,11 +128,8 @@ pub struct ThemeManifest {
     pub homepage: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub license: String,
-    /// Base64 ed25519 developer public key (required for signed store themes,
-    /// optional for personal/admin-imported local themes).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub public_key: String,
-    /// Optional bundled base64 data-URI icon (`<= 32 KiB`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -181,8 +139,6 @@ pub struct ThemeManifest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<ThemeOption>,
 }
-
-/// One validation error addressed by JSON field path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemeProblem {
     pub field: String,
@@ -190,7 +146,6 @@ pub struct ThemeProblem {
 }
 
 impl ThemeManifest {
-    /// Schemes this theme supports, in canonical `[Light, Dark]` order.
     #[must_use]
     pub fn supported_schemes(&self) -> Vec<ThemeScheme> {
         match self.schemes {
@@ -199,8 +154,6 @@ impl ThemeManifest {
             ThemeSchemes::Dark => vec![ThemeScheme::Dark],
         }
     }
-
-    /// Returns the declared token variant for `scheme`, if present.
     #[must_use]
     pub const fn variant(&self, scheme: ThemeScheme) -> Option<&ThemeVariant> {
         match scheme {
@@ -208,10 +161,6 @@ impl ThemeManifest {
             ThemeScheme::Dark => self.variants.dark.as_ref(),
         }
     }
-
-    /// Extracts compact preview swatches for each supported variant so Store
-    /// and Gallery cards render an accurate miniature preview without needing
-    /// screenshots.
     #[must_use]
     pub fn preview(&self) -> ThemePreview {
         let extract = |scheme: ThemeScheme| -> Option<ThemePreviewSwatches> {
@@ -243,9 +192,6 @@ impl ThemeManifest {
         }
     }
 }
-
-/// Parses raw JSON bytes (`<= MAX_THEME_BYTES`) and runs full `planrs:theme@1`
-/// validation (`FR-THEME-003`).
 pub fn parse_and_validate_theme(
     bytes: &[u8],
     require_public_key: bool,
@@ -272,9 +218,6 @@ pub fn parse_and_validate_theme(
         Err(problems)
     }
 }
-
-/// Validates a parsed [`ThemeManifest`] and returns every problem by field
-/// (`FR-THEME-003`, `NFR-THEME-001`).
 #[must_use]
 pub fn validate_manifest(manifest: &ThemeManifest, require_public_key: bool) -> Vec<ThemeProblem> {
     let mut problems = Vec::new();
@@ -392,8 +335,6 @@ pub fn validate_manifest(manifest: &ThemeManifest, require_public_key: bool) -> 
             );
         }
     }
-
-    // Check variants match declared schemes.
     let needs_light = matches!(manifest.schemes, ThemeSchemes::Both | ThemeSchemes::Light);
     let needs_dark = matches!(manifest.schemes, ThemeSchemes::Both | ThemeSchemes::Dark);
     if needs_light && manifest.variants.light.is_none() {
@@ -431,8 +372,6 @@ pub fn validate_manifest(manifest: &ThemeManifest, require_public_key: bool) -> 
     if let Some(dark) = &manifest.variants.dark {
         validate_token_map(&dark.tokens, "variants.dark.tokens", &mut problems);
     }
-
-    // Validate declarative customization options.
     if manifest.options.len() > MAX_OPTIONS {
         push(
             &mut problems,
@@ -581,9 +520,6 @@ pub fn validate_manifest(manifest: &ThemeManifest, require_public_key: bool) -> 
 
     problems
 }
-
-/// Validates user-supplied option overrides against a theme's declared options
-/// (`FR-THEME-021`).
 #[must_use]
 pub fn validate_option_values(
     manifest: &ThemeManifest,

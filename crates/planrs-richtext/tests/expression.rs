@@ -1,7 +1,3 @@
-//! The expression format's reader and JSON shapes beyond the fixtures
-//! (DR-0074 decisions 2 and 7): bounded, linear, never recursing, never
-//! panicking, and the field's JSON read as the canonical document.
-
 use std::fmt::Write as _;
 
 use planrs_richtext::expression::{
@@ -27,15 +23,11 @@ fn status() -> String {
 const DAMAGED: Result<Expression, ReadError> =
     Err(ReadError::NotUnderstood(NotUnderstood::Damaged));
 const NEWER: Result<Expression, ReadError> = Err(ReadError::NotUnderstood(NotUnderstood::Newer));
-
-// DR-0074 decision 2: input past 32 KiB is refused before it is read; the
-// largest document the limits allow spells within it.
 #[test]
 fn input_past_the_size_limit_is_refused_unread() {
     let big = doc(&"x".repeat(MAX_INPUT_BYTES));
     assert_eq!(read(&big), Err(ReadError::TooLarge));
     assert_eq!(read_work(&big), 0);
-    // 2,048 bytes of text that are all `"`, and 64 cells with `of`.
     let cell = format!(
         "<value block=\"{TASKS}\" column=\"{COLUMN}\" doc=\"{DOC}\" of=\"edited\" row=\"{ROW}\"/>"
     );
@@ -45,12 +37,8 @@ fn input_past_the_size_limit_is_refused_unread() {
     assert_eq!((read.text_bytes(), read.nodes()), (2_048, 64));
     assert_eq!(write(&read), largest);
 }
-
-// DR-0074 decision 2: deep or hostile nesting is read with a stack of the
-// reader's own, on a small thread stack, as not understood.
 #[test]
 fn deep_input_reads_without_recursion() {
-    // As deep as fits the size limit: about 2,000 levels.
     let levels = (MAX_INPUT_BYTES - 64) / 16;
     let inputs = vec![
         (
@@ -100,8 +88,6 @@ fn deep_input_reads_without_recursion() {
     }
     assert!(levels > 2_000);
 }
-
-/// Inputs of a shape, `n` of its repeated part.
 type Build = fn(usize) -> String;
 
 const SHAPES: &[(&str, Build)] = &[
@@ -128,8 +114,6 @@ const SHAPES: &[(&str, Build)] = &[
         format!("{}<", doc(&"x ".repeat(n)))
     }),
 ];
-
-// DR-0074 decision 2: reading is linear in the input, whatever its shape.
 #[test]
 fn reading_work_is_linear_in_the_input() {
     for (name, build) in SHAPES {
@@ -147,11 +131,6 @@ fn reading_work_is_linear_in_the_input() {
         }
     }
 }
-
-// DR-0074 decision 2 (E2, the E1 review): a tag's attributes are told
-// apart with a set, so as many as fit the size limit cost their bytes, not
-// each pair of them; the reader's count is the work it does, so a reader
-// comparing each name with every name before it would be past the bound.
 #[test]
 fn many_attributes_cost_their_bytes() {
     let attributes = |n: usize, last: &str| {
@@ -163,9 +142,6 @@ fn many_attributes_cost_their_bytes() {
             })
         ))
     };
-    // 3,000 attributes fit the size limit; a reader comparing each name
-    // with every one before it would count about 4.5 million comparisons
-    // for them, against 3 × 27,000 bytes.
     assert!(attributes(3_000, " a0=\"\"").len() <= MAX_INPUT_BYTES);
     for n in [100, 1_000, 3_000] {
         for last in ["", " a0=\"\""] {
@@ -177,15 +153,10 @@ fn many_attributes_cost_their_bytes() {
                 input.len()
             );
         }
-        // Unlisted attributes make it newer; one repeated, malformed.
         assert_eq!(read(&attributes(n, "")), NEWER);
         assert_eq!(read(&attributes(n, " a0=\"\"")), DAMAGED);
     }
 }
-
-// DR-0074 decision 2 (E2): the field's JSON text is refused past 32 KiB
-// before it is parsed, and nesting past what the crate reads is refused
-// without a parse that recurses.
 #[test]
 fn the_fields_json_is_bounded_before_it_is_read() {
     let long = json!({
@@ -200,11 +171,6 @@ fn the_fields_json_is_bounded_before_it_is_read() {
     assert_eq!(from_pm_json(&deep), Err(PmError::Malformed));
     assert_eq!(from_pm_json("{"), Err(PmError::Malformed));
 }
-
-// DR-0074 decision 2 (E2, the E1 review): a template's `code` holding
-// exactly `"\\"`, `"\r"`, or `"\n"` gives the Rhai generation writes for
-// that character of the text, so its canonical form is the character, and
-// import, which reads that Rhai as the character, gives the document back.
 #[test]
 fn a_code_of_a_characters_escape_is_the_character() {
     for (code, character) in [
@@ -219,7 +185,6 @@ fn a_code_of_a_characters_escape_is_the_character() {
             write(&read),
             doc(&format!("<template>a{character}b</template>"))
         );
-        // Not alone, it stays code.
         let beside = doc(&format!("<template>a<code>{code} + x</code></template>"));
         assert_eq!(write(&read_ok(&beside)), beside);
     }
@@ -236,8 +201,6 @@ fn a_code_of_a_characters_escape_is_the_character() {
 fn read_ok(input: &str) -> Expression {
     read(input).unwrap_or_else(|error| panic!("{input}: {error:?}"))
 }
-
-/// A small, seeded xorshift: the same inputs every run.
 struct Rng(u64);
 
 impl Rng {
@@ -250,10 +213,6 @@ impl Rng {
         usize::try_from(x % n.max(1) as u64).unwrap_or(0)
     }
 }
-
-// DR-0074 decision 2: any input reads without a panic; what reads as a
-// document is canonical, spells back as its canonical form, and goes
-// through the field's JSON unchanged.
 #[test]
 fn any_input_reads_without_a_panic() {
     let pieces: Vec<String> = vec![
@@ -330,11 +289,6 @@ fn pm_value(property: &str, of: Option<&str>) -> Value {
         "block": null, "field": null, "row": null, "column": null,
     } })
 }
-
-// DR-0074 decision 7: the field's JSON is read as the canonical document
-// (a `code` of one value is the value, an empty `code` goes, adjacent
-// texts merge, an absent attribute is `null` or missing), and refused when
-// it is not the field's shape or a node is not version 1's.
 #[test]
 fn the_fields_json_reads_as_the_canonical_document() {
     let template = pm(
@@ -410,7 +364,6 @@ fn the_fields_json_reads_as_the_canonical_document() {
             "{refused}"
         );
     }
-    // A text value's parts, as the field holds them.
     let Expression::Template(parts) = read else {
         panic!("a template");
     };

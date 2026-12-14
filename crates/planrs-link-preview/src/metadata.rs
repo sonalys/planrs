@@ -1,9 +1,3 @@
-//! What a page's head says about it (`FR-UNFURL-020`–`FR-UNFURL-023`).
-//!
-//! The page streams through `lol_html` in the chunks it arrives in. Nothing
-//! of it is kept but the few values a preview needs, and reading stops at
-//! the end of the head, at the start of the body, or at the HTML limit.
-
 use crate::{
     MAX_HTML_BYTES, PreviewableLink, media_type,
     text::{MAX_DESCRIPTION_CHARS, MAX_SITE_CHARS, MAX_TITLE_CHARS, clean_text},
@@ -21,29 +15,16 @@ use std::{
     borrow::Cow,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
-
-/// What a preview shows of a page (`FR-UNFURL-021`–`FR-UNFURL-023`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PageMetadata {
-    /// The first non-blank of `og:title`, `twitter:title`, and `<title>`.
     pub title: String,
-    /// The first non-blank of `og:description`, `twitter:description`, and
-    /// `<meta name="description">`.
     pub description: Option<String>,
-    /// `og:site_name`, or the page's host without a leading `www.`.
     pub site: String,
-    /// The first image link that is a previewable link once resolved
-    /// against the page's URL.
     pub image: Option<PreviewableLink>,
 }
-
-/// Whether the reader wants more of the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadProgress {
-    /// The head has not ended yet.
     More,
-    /// The reader has read all it will: the head ended, the body began, the
-    /// HTML limit was reached, or the page cannot be read further.
     Done,
 }
 
@@ -54,10 +35,6 @@ enum Kind {
     Site,
     Image,
 }
-
-/// The `<meta>` keys a preview reads, each kind in the order it prefers
-/// them (`FR-UNFURL-021`, `FR-UNFURL-023`). A key is read from `property`
-/// or `name`: sites use both for Open Graph and Twitter tags.
 const META_KEYS: [(&str, Kind); 11] = [
     ("og:title", Kind::Title),
     ("twitter:title", Kind::Title),
@@ -71,25 +48,15 @@ const META_KEYS: [(&str, Kind); 11] = [
     ("twitter:image", Kind::Image),
     ("twitter:image:src", Kind::Image),
 ];
-/// The `apple-touch-icon` link comes after every image key.
 const TOUCH_ICON_RANK: usize = META_KEYS.len();
-/// The most image links kept from one page.
 const MAX_IMAGE_CANDIDATES: usize = 32;
-/// The most of the `<title>` element's source that is kept: enough for
-/// [`MAX_TITLE_CHARS`] characters written as entities.
 const MAX_TITLE_SOURCE_BYTES: usize = 16 * 1024;
-
-/// What the handlers found so far.
 #[derive(Default)]
 struct Collected {
     done: bool,
-    /// The first non-blank value of each text key, cleaned; indexed like
-    /// [`META_KEYS`].
     texts: [Option<String>; META_KEYS.len()],
-    /// The source of the first `<title>` element.
     title: String,
     titles: usize,
-    /// Image links with the rank of the key that named them.
     images: Vec<(usize, String)>,
 }
 
@@ -129,11 +96,8 @@ impl Collected {
 }
 
 fn lock(collected: &Mutex<Collected>) -> MutexGuard<'_, Collected> {
-    // A handler that panicked left nothing half-written worth refusing.
     collected.lock().unwrap_or_else(PoisonError::into_inner)
 }
-
-/// The rewriter's copy of the page is not needed.
 struct Discard;
 
 impl OutputSink for Discard {
@@ -226,7 +190,6 @@ fn settings(
                 }),
         )
     };
-    // The head is all a preview needs: reading stops where it ends.
     let head = {
         let collected = collected.clone();
         element_handlers("head", move |element| {
@@ -251,35 +214,24 @@ fn settings(
         .append_element_content_handler(title)
         .append_element_content_handler(head)
         .append_element_content_handler(body)
-        // The page's own charset is honoured only when the header names
-        // none (`FR-UNFURL-020`).
         .with_encoding(declared.unwrap_or_else(AsciiCompatibleEncoding::utf_8))
         .with_adjust_charset_on_meta_tag(declared.is_none())
-        // Markup a browser would read either way still has a head to read.
         .with_strict(false)
         .with_memory_settings(MemorySettings::new().with_max_allowed_memory_usage(MAX_HTML_BYTES)))
 }
-
-/// Reads a page's head as it arrives (`FR-UNFURL-020`).
 pub struct MetadataReader {
-    /// `None` once the page cannot be read further.
     rewriter: Option<HtmlRewriter<'static, Discard, SendHandlerTypes>>,
     collected: Arc<Mutex<Collected>>,
     read: usize,
 }
 
 impl MetadataReader {
-    /// A reader for a page whose `Content-Type` is `content_type`. The page
-    /// is decoded with the header's charset, or with its `<meta charset>`
-    /// when the header names none, and as UTF-8 otherwise.
     pub fn new(content_type: Option<&str>) -> Self {
         let declared = content_type
             .and_then(media_type::charset)
             .and_then(|label| Encoding::for_label_no_replacement(label.as_bytes()))
             .and_then(AsciiCompatibleEncoding::new);
         let collected = Arc::new(Mutex::new(Collected::default()));
-        // The selectors are constants; one that did not parse leaves a
-        // reader that finds nothing, never a panic.
         let rewriter = settings(&collected, declared)
             .ok()
             .map(|settings| HtmlRewriter::new(settings, Discard));
@@ -289,9 +241,6 @@ impl MetadataReader {
             read: 0,
         }
     }
-
-    /// Reads the next `chunk` of the page. Bytes past the HTML limit are not
-    /// read.
     pub fn write(&mut self, chunk: &[u8]) -> ReadProgress {
         let Some(rewriter) = self.rewriter.as_mut() else {
             return ReadProgress::Done;
@@ -300,7 +249,6 @@ impl MetadataReader {
         let chunk = &chunk[..chunk.len().min(room)];
         self.read += chunk.len();
         if rewriter.write(chunk).is_err() {
-            // A failed rewriter cannot be used again; what it found stays.
             self.rewriter = None;
             return ReadProgress::Done;
         }
@@ -310,12 +258,8 @@ impl MetadataReader {
             ReadProgress::More
         }
     }
-
-    /// What the page says, read from `page`, its final URL; `None` when it
-    /// has no title (`FR-UNFURL-013`, `FR-UNFURL-021`–`FR-UNFURL-023`).
     pub fn finish(mut self, page: &PreviewableLink) -> Option<PageMetadata> {
         if let Some(rewriter) = self.rewriter.take() {
-            // Flushes text the parser still holds, as at the end of a page.
             let _ = rewriter.end();
         }
         let mut collected = std::mem::take(&mut *lock(&self.collected));
@@ -333,7 +277,6 @@ impl MetadataReader {
             .text("og:site_name")
             .or_else(|| clean_text(host.strip_prefix("www.").unwrap_or(host), MAX_SITE_CHARS))
             .unwrap_or_else(|| host.to_string());
-        // Stable: links of one rank stay in page order.
         collected.images.sort_by_key(|(rank, _)| *rank);
         let image = collected
             .images
@@ -355,8 +298,6 @@ mod tests {
     fn page(link: &str) -> PreviewableLink {
         PreviewableLink::parse(link).unwrap()
     }
-
-    /// Reads `html` whole, as one chunk.
     fn read(content_type: Option<&str>, html: &[u8], link: &str) -> Option<PageMetadata> {
         let mut reader = MetadataReader::new(content_type);
         reader.write(html);
@@ -370,8 +311,6 @@ mod tests {
             "https://www.example.com/a/b",
         )
     }
-
-    // FR-UNFURL-021
     #[test]
     fn open_graph_comes_before_twitter_before_the_document() {
         let metadata = read_html(
@@ -402,7 +341,6 @@ mod tests {
         .unwrap();
         assert_eq!(metadata.title, "Twitter title");
         assert_eq!(metadata.description.as_deref(), Some("Twitter description"));
-        // Without `og:site_name`, the host without `www.`.
         assert_eq!(metadata.site, "example.com");
 
         let metadata =
@@ -422,8 +360,6 @@ mod tests {
         .unwrap();
         assert_eq!(metadata.site, "docs.example.org");
     }
-
-    // FR-UNFURL-021
     #[test]
     fn keys_are_read_from_property_or_name_and_blank_values_are_skipped() {
         let metadata = read_html(
@@ -440,8 +376,6 @@ mod tests {
         assert_eq!(metadata.description.as_deref(), Some("Upper-case key"));
         assert_eq!(metadata.site, "example.com");
     }
-
-    // FR-UNFURL-013, FR-UNFURL-021
     #[test]
     fn a_page_without_a_title_has_no_preview() {
         assert_eq!(read_html(""), None);
@@ -455,8 +389,6 @@ mod tests {
             None
         );
     }
-
-    // FR-UNFURL-021, FR-UNFURL-022
     #[test]
     fn entities_are_decoded_and_texts_cleaned() {
         let metadata = read_html(
@@ -483,15 +415,11 @@ mod tests {
         );
         assert_eq!(metadata.site.chars().count(), MAX_SITE_CHARS);
     }
-
-    // FR-UNFURL-021
     #[test]
     fn only_the_first_title_element_counts() {
         let metadata = read_html("<title>First</title><title>Second</title>").unwrap();
         assert_eq!(metadata.title, "First");
     }
-
-    // FR-UNFURL-020
     #[test]
     fn reading_stops_at_the_end_of_the_head() {
         let mut reader = MetadataReader::new(Some("text/html"));
@@ -508,8 +436,6 @@ mod tests {
         );
         let metadata = reader.finish(&page("https://example.com/")).unwrap();
         assert_eq!(metadata.title, "Head");
-
-        // A page without `</head>` stops where its body begins.
         let mut reader = MetadataReader::new(None);
         assert_eq!(
             reader.write(b"<title>Page</title><body><meta property=\"og:title\" content=\"x\">"),
@@ -520,18 +446,13 @@ mod tests {
             "Page"
         );
     }
-
-    // FR-UNFURL-020, NFR-UNFURL-004
     #[test]
     fn at_most_the_html_limit_is_read() {
         let padding = format!("<head><!--{}-->", "x".repeat(MAX_HTML_BYTES));
         let mut reader = MetadataReader::new(Some("text/html"));
         assert_eq!(reader.write(padding.as_bytes()), ReadProgress::Done);
-        // The title past the limit is never read.
         assert_eq!(reader.write(b"<title>Too late</title>"), ReadProgress::Done);
         assert_eq!(reader.finish(&page("https://example.com/")), None);
-
-        // In chunks, up to the limit and not a byte more.
         let mut reader = MetadataReader::new(Some("text/html"));
         let head = b"<head><title>In time</title>";
         assert_eq!(reader.write(head), ReadProgress::More);
@@ -549,8 +470,6 @@ mod tests {
             "In time"
         );
     }
-
-    // FR-UNFURL-020
     #[test]
     fn pages_are_read_in_any_chunks() {
         let html = "<html><head><meta charset=utf-8><title>Caf\u{e9} &amp; cr\u{e8}me</title>\
@@ -566,8 +485,6 @@ mod tests {
             "https://example.com/i.png"
         );
     }
-
-    // FR-UNFURL-020
     #[test]
     fn the_header_charset_comes_before_the_page_charset_before_utf_8() {
         let (cyrillic, _, _) = encoding_rs::WINDOWS_1251.encode("Привет");
@@ -584,7 +501,6 @@ mod tests {
             title("text/html; charset=windows-1251", &html).as_deref(),
             Some("Привет")
         );
-        // A `<meta charset>` applies when the header names none.
         let mut declared = b"<meta charset=\"windows-1251\">".to_vec();
         declared.extend_from_slice(&html);
         assert_eq!(title("text/html", &declared).as_deref(), Some("Привет"));
@@ -593,7 +509,6 @@ mod tests {
                 .to_vec();
         equiv.extend_from_slice(&html);
         assert_eq!(title("text/html", &equiv).as_deref(), Some("Привет"));
-        // The header wins over the page.
         let mut latin_page = b"<meta charset=\"windows-1251\"><title>".to_vec();
         latin_page.extend_from_slice(&latin);
         latin_page.extend_from_slice(b"</title>");
@@ -601,12 +516,10 @@ mod tests {
             title("text/html; charset=windows-1252", &latin_page).as_deref(),
             Some("Café")
         );
-        // Without either, UTF-8.
         assert_eq!(
             title("text/html", "<title>Привет</title>".as_bytes()).as_deref(),
             Some("Привет")
         );
-        // A charset that cannot be read as ASCII falls back like none.
         assert_eq!(
             title(
                 "text/html; charset=utf-16",
@@ -616,8 +529,6 @@ mod tests {
             Some("Plain")
         );
     }
-
-    // FR-UNFURL-023
     #[test]
     fn the_image_is_the_first_previewable_link_in_key_order() {
         let metadata = read_html(
@@ -635,8 +546,6 @@ mod tests {
             metadata.image.unwrap().as_str(),
             "https://img.example.net/secure.png"
         );
-
-        // Resolved against the page's final URL.
         let metadata = read_html(
             r#"<head><title>t</title><meta property="og:image" content="../og.png?a=1&amp;b=2">"#,
         )
@@ -645,8 +554,6 @@ mod tests {
             metadata.image.unwrap().as_str(),
             "https://www.example.com/og.png?a=1&b=2"
         );
-
-        // Links that are not previewable are passed over.
         let metadata = read_html(
             r#"<head><title>t</title>
             <meta property="og:image" content="http://img.example.net/plain.png">

@@ -1,21 +1,9 @@
-/**
- * The field primitives of the WebSocket wire format (FR-WS, DR-0052):
- * little-endian integers, 16-byte ids, length-prefixed text and bytes. The
- * messages built from them are generated into `wire.ts` from
- * `src/controller/websocket.protocol`.
- */
-
 const ID_BYTES = 16
 
 const HEX = Array.from({ length: 256 }, (_, byte) =>
   byte.toString(16).padStart(2, '0'),
 )
 
-/**
- * The few documents a tab works with recur in every frame: their id strings
- * are kept in a small table keyed by the id's bytes, so a recurring id costs
- * four comparisons instead of building a string.
- */
 const ID_CACHE_SLOTS = 256
 const cachedIdWords = new Uint32Array(ID_CACHE_SLOTS * 4)
 const cachedIds: Array<string | undefined> = new Array(ID_CACHE_SLOTS)
@@ -69,7 +57,6 @@ function idAt(bytes: Uint8Array, view: DataView, at: number): string {
 const ID_BYTES_CACHE_LIMIT = 4096
 const idBytesCache = new Map<string, Uint8Array>()
 
-/** The 16 bytes of a document id, kept for the ids this tab sends to. */
 export function documentIdBytes(id: string): Uint8Array {
   const cached = idBytesCache.get(id)
   if (cached) return cached
@@ -89,14 +76,8 @@ export function documentIdBytes(id: string): Uint8Array {
 const utf8Decoder = new TextDecoder()
 const utf8Encoder = new TextEncoder()
 
-/**
- * Section names, ids, and update ids are short ASCII: building them from
- * their bytes is faster than a `TextDecoder` call. Anything longer or not
- * ASCII goes through the decoder.
- */
 const SHORT_ASCII = 32
 
-/** Reads the fields of the messages of one frame. */
 export class FrameReader {
   private readonly view: DataView
   private at = 0
@@ -122,7 +103,6 @@ export class FrameReader {
     return this.frame[this.take(1)]
   }
 
-  /** `0` or `1`: any other byte means the frames are not read in step. */
   private flag(): boolean {
     const byte = this.frame[this.take(1)]
     if (byte > 1) throw new Error(`${byte} is not a flag`)
@@ -133,7 +113,6 @@ export class FrameReader {
     return this.flag()
   }
 
-  /** Whether an optional field follows. */
   present(): boolean {
     return this.flag()
   }
@@ -142,7 +121,6 @@ export class FrameReader {
     return this.view.getUint32(this.take(4), true)
   }
 
-  /** An `i64` within ±2^53, exact as a number. */
   i64(): number {
     const at = this.take(8)
     return (
@@ -155,7 +133,6 @@ export class FrameReader {
     return idAt(this.frame, this.view, this.take(ID_BYTES))
   }
 
-  /** A view of the frame, not a copy. */
   bytes(): Uint8Array {
     const length = this.u32()
     const at = this.take(length)
@@ -192,35 +169,21 @@ export class FrameReader {
   }
 }
 
-/**
- * Where a frame is sent: `send` copies the bytes before it returns, as
- * `WebSocket.send` does, so the view it gets may be reused after.
- */
 export interface FrameSink {
   send(frame: Uint8Array<ArrayBuffer>): void
 }
 
-/**
- * The buffer frames are written into, reused from one frame to the next. A
- * small typed array of its own is cheap to make, but a view of part of one
- * (or a fresh `ArrayBuffer`) costs V8 far more than writing the message, so
- * a frame is written here and copied out once, at its exact size.
- */
 let scratch = new Uint8Array(1024)
 let scratchInUse = false
-/** A frame larger than this is not kept as the scratch buffer. */
+
 const SCRATCH_LIMIT = 64 * 1024
 
-/** Writes the fields of messages into one frame. */
 export class FrameWriter {
   private buffer: Uint8Array<ArrayBuffer>
   private readonly shared: boolean
   private at = 0
 
-  /** `capacity` is a hint; the frame grows past it when it must. */
   constructor(capacity: number) {
-    // Writers are used one at a time; another one at the same time, if any,
-    // writes into a buffer of its own.
     this.shared = !scratchInUse
     if (this.shared) {
       scratchInUse = true
@@ -231,14 +194,12 @@ export class FrameWriter {
     }
   }
 
-  /**
-   * Room for `length` more bytes, growing the frame when needed; returns
-   * where they start. Call it before reading `buffer`, which it may replace.
-   */
   private reserve(length: number): number {
     const at = this.at
     if (at + length > this.buffer.length) {
-      const grown = new Uint8Array(Math.max(this.buffer.length * 2, at + length))
+      const grown = new Uint8Array(
+        Math.max(this.buffer.length * 2, at + length),
+      )
       grown.set(this.buffer.subarray(0, at))
       this.buffer = grown
     }
@@ -269,7 +230,6 @@ export class FrameWriter {
     this.putU32(at, value)
   }
 
-  /** An `i64` within ±2^53, in two's complement. */
   i64(value: number): void {
     const at = this.reserve(8)
     const high = Math.floor(value / 4294967296)
@@ -290,8 +250,6 @@ export class FrameWriter {
 
   str(text: string): void {
     const length = text.length
-    // Short ASCII, as section names are: written byte by byte, faster than
-    // an `encodeInto` call.
     if (length <= SHORT_ASCII) {
       const start = this.reserve(4 + length)
       const buffer = this.buffer
@@ -307,8 +265,6 @@ export class FrameWriter {
       }
       this.at = start
     }
-    // At most three bytes per UTF-16 code unit; the length is filled in
-    // once the text is written.
     const start = this.reserve(4 + length * 3)
     const { written } = utf8Encoder.encodeInto(
       text,
@@ -318,7 +274,6 @@ export class FrameWriter {
     this.at = start + 4 + written
   }
 
-  /** Throws for a value JSON has no text for, such as `undefined`. */
   json(value: unknown): void {
     const text = JSON.stringify(value)
     if (text === undefined) throw new Error('The value has no JSON text')
@@ -335,21 +290,14 @@ export class FrameWriter {
     scratchInUse = false
   }
 
-  /** Gives up the frame without sending it, as after a message failed. */
   discard(): void {
     this.release()
   }
 
-  /** How many bytes the frame holds so far. */
   get length(): number {
     return this.at
   }
 
-  /**
-   * FR-WS-013: hands the frame's first `end` bytes to `sink.send` as a view,
-   * as `sendTo` does, and keeps the bytes after `end` as the start of the
-   * next frame. The writer stays in use.
-   */
   sendPrefixTo(sink: FrameSink, end: number): void {
     try {
       sink.send(this.buffer.subarray(0, end))
@@ -361,18 +309,12 @@ export class FrameWriter {
     this.at -= end
   }
 
-  /** The frame, as bytes of its own. The writer is done with. */
   finish(): Uint8Array<ArrayBuffer> {
     const frame = this.buffer.slice(0, this.at)
     this.release()
     return frame
   }
 
-  /**
-   * Hands the frame to `sink.send` as a view of this writer's buffer, which
-   * the sink copies before returning, as `WebSocket.send` does. The writer
-   * is done with.
-   */
   sendTo(sink: FrameSink): void {
     try {
       sink.send(this.buffer.subarray(0, this.at))

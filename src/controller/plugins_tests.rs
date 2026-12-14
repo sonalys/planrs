@@ -1,7 +1,3 @@
-//! The plugin endpoints (`plugins.spec.md`) through the full HTTP stack, with
-//! the in-memory repositories and a [`Plugins`] whose transport serves a
-//! signed index of the test plugin. No test reaches the network.
-
 use super::router::{AppState, Dependencies, app_with_state};
 use super::session::hash_session_token;
 use crate::{
@@ -37,11 +33,8 @@ struct Workspace {
     state: Arc<AppState>,
     admin: String,
     member: String,
-    /// Every response body, to check that none holds a secret.
     bodies: Mutex<Vec<String>>,
 }
-
-/// A response: its status and its body, as JSON when it is JSON.
 struct Answer {
     status: StatusCode,
     text: String,
@@ -55,7 +48,6 @@ impl Answer {
 }
 
 impl Workspace {
-    /// `root` administers, `mia` is a member; plugins on or off.
     async fn new(plugins_on: bool) -> Self {
         let transport = Arc::new(FakeTransport::default());
         let index = index_bytes(&sha256_hex(FIXTURE));
@@ -393,9 +385,6 @@ impl Workspace {
         self.send(method, uri, Some(&self.admin.clone()), body)
             .await
     }
-
-    /// Adds the test index and installs the test plugin with display name
-    /// `"Fixture"`, with `extra` fields; the installation's answer.
     async fn install(&self, extra: Value) -> Answer {
         let index = self
             .admin(
@@ -422,8 +411,6 @@ impl Workspace {
         self.state.dependencies.plugins.clone().unwrap()
     }
 }
-
-// FR-PLUGIN-001, FR-PLUGIN-070
 #[tokio::test]
 async fn plugin_endpoints_are_missing_and_the_catalog_empty_when_plugins_are_off() {
     let workspace = Workspace::new(false).await;
@@ -459,8 +446,6 @@ async fn plugin_endpoints_are_missing_and_the_catalog_empty_when_plugins_are_off
         .await;
     assert_eq!(signed_out.status, StatusCode::UNAUTHORIZED);
 }
-
-// FR-PLUGIN-063
 #[tokio::test]
 async fn only_administrators_manage_plugins_and_read_their_logs() {
     let workspace = Workspace::new(true).await;
@@ -507,9 +492,6 @@ async fn only_administrators_manage_plugins_and_read_their_logs() {
         .json();
     assert_eq!(still["installations"][0]["name"], "Fixture");
 }
-
-// FR-PLUGIN-002, FR-PLUGIN-004, FR-PLUGIN-010, FR-PLUGIN-023, FR-PLUGIN-031,
-// FR-PLUGIN-033, FR-PLUGIN-070
 #[tokio::test]
 async fn an_administrator_installs_a_plugin_and_no_answer_holds_its_secret() {
     let workspace = Workspace::new(true).await;
@@ -624,9 +606,6 @@ async fn an_administrator_installs_a_plugin_and_no_answer_holds_its_secret() {
     assert_eq!(catalog["plugins"][0]["id"], id_str);
     assert_eq!(catalog["plugins"][0]["name"], "Office Fixture");
     assert!(catalog["plugins"][0].get("settings").is_none());
-
-    // FR-PLUGIN-102: renaming via PATCH updates installation, store, and
-    // member catalog immediately without bumping revision.
     let renamed = workspace
         .admin(
             Method::PATCH,
@@ -655,8 +634,6 @@ async fn an_administrator_installs_a_plugin_and_no_answer_holds_its_secret() {
         assert!(!body.contains(SECRET), "a secret was answered: {body}");
     }
 }
-
-// FR-PLUGIN-015, FR-PLUGIN-101
 #[tokio::test]
 async fn what_cannot_be_saved_is_422_with_its_problems_by_field() {
     let workspace = Workspace::new(true).await;
@@ -695,8 +672,6 @@ async fn what_cannot_be_saved_is_422_with_its_problems_by_field() {
         .await;
     assert_eq!(malformed.status, StatusCode::BAD_REQUEST);
 }
-
-// FR-PLUGIN-017, FR-PLUGIN-018, FR-PLUGIN-023
 #[tokio::test]
 async fn an_installation_turned_off_says_an_administrator_did_it() {
     let workspace = Workspace::new(true).await;
@@ -745,8 +720,6 @@ async fn an_installation_turned_off_says_an_administrator_did_it() {
         .json();
     assert_eq!(listed["installations"], json!([]));
 }
-
-// FR-PLUGIN-058, FR-PLUGIN-064
 #[tokio::test]
 async fn the_log_is_paged_oldest_first_and_the_store_can_be_emptied() {
     let workspace = Workspace::new(true).await;
@@ -814,9 +787,6 @@ async fn the_log_is_paged_oldest_first_and_the_store_can_be_emptied() {
         .json();
     assert_eq!(listed["installations"][0]["storage"]["used"], 0);
 }
-
-// FR-PLUGIN-082, FR-PLUGIN-083, FR-PLUGIN-084: inspect-update and upgrade
-// HTTP endpoints check breaking changes and enforce acknowledgement.
 #[tokio::test]
 async fn inspect_update_and_upgrade_endpoints_enforce_breaking_change_acknowledgement() {
     use crate::services::plugins::tests::{DEV_SIGNING_KEY, EXAMPLE_KEY};
@@ -826,8 +796,6 @@ async fn inspect_update_and_upgrade_endpoints_enforce_breaking_change_acknowledg
     let base_index = index_bytes(&sha256_hex(FIXTURE));
     transport.put(INDEX_URL, base_index);
     transport.put("https://plugins.test/fixture.wasm", FIXTURE);
-
-    // Build a v2.0.0 component with a major bump.
     let marker = b"\x0dplanrs-plugin";
     let pos = FIXTURE
         .windows(marker.len())
@@ -899,8 +867,6 @@ async fn inspect_update_and_upgrade_endpoints_enforce_breaking_change_acknowledg
     let id = installed["id"].as_str().unwrap().to_owned();
     let index_id = installed["index_id"].as_str().unwrap().to_owned();
     assert_eq!(installed["public_key"], EXAMPLE_KEY);
-
-    // Publish v2.0.0 into the index.
     let mut updated_index: planrs_plugins::Index =
         serde_json::from_slice(&index_bytes(&sha256_hex(FIXTURE))).unwrap();
     updated_index.plugins[0].versions.push(IndexVersion {
@@ -957,10 +923,6 @@ async fn inspect_update_and_upgrade_endpoints_enforce_breaking_change_acknowledg
     assert_eq!(upgraded.status, StatusCode::OK, "{}", upgraded.text);
     assert_eq!(upgraded.json()["version"], "2.0.0");
 }
-
-// FR-PLUGIN-092, FR-PLUGIN-096, FR-PLUGIN-097: admin restart endpoint enforces
-// authorization & validation, and admin/member endpoints expose background
-// triggers and status transparently.
 #[tokio::test]
 async fn background_restart_endpoint_and_catalog_visibility_enforce_admin_and_grants() {
     let transport = Arc::new(FakeTransport::default());
@@ -1081,8 +1043,6 @@ async fn background_restart_endpoint_and_catalog_visibility_enforce_admin_and_gr
     assert_eq!(inst["limits"]["background_allowed"], true);
     assert_eq!(inst["triggers"].as_array().unwrap().len(), 2);
     assert_eq!(inst["background"]["status"], "stopped");
-
-    // Member cannot call restart endpoint (403).
     let forbidden = workspace
         .send(
             Method::POST,
@@ -1092,8 +1052,6 @@ async fn background_restart_endpoint_and_catalog_visibility_enforce_admin_and_gr
         )
         .await;
     assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
-
-    // Admin can call restart endpoint (200) and revision bumps.
     let restarted = workspace
         .admin(
             Method::POST,
@@ -1103,8 +1061,6 @@ async fn background_restart_endpoint_and_catalog_visibility_enforce_admin_and_gr
         .await;
     assert_eq!(restarted.status, StatusCode::OK, "{}", restarted.text);
     assert_eq!(restarted.json()["revision"], 2);
-
-    // Member catalog includes the plugin's triggers while background_allowed is true.
     let catalog = workspace
         .send(
             Method::GET,
@@ -1118,8 +1074,6 @@ async fn background_restart_endpoint_and_catalog_visibility_enforce_admin_and_gr
         catalog["plugins"][0]["triggers"].as_array().unwrap().len(),
         2
     );
-
-    // Disabling background_allowed hides triggers from catalog and rejects restart with 422.
     let patched = workspace
         .admin(
             Method::PATCH,

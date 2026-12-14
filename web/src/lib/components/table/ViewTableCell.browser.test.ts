@@ -5,12 +5,6 @@ import ViewTableCellHarness from '@/test/ViewTableCellHarness.svelte'
 import ViewTableCellRowHarness from '@/test/ViewTableCellRowHarness.svelte'
 import { newColumnId, newRowId } from '@/lib/models/ids'
 
-/*
- * Requirements: a linked table view cell takes focus on the first press
- * instead of moving the page editor's caret, and a reference inside it follows
- * on the next press.
- */
-
 const rowRef = newRowId()
 const columnId = newColumnId()
 
@@ -41,7 +35,6 @@ async function cellAndEditor(container: HTMLElement) {
 }
 
 describe('linked table view cell', () => {
-  // FR-TABLE-009
   it('focuses the cell instead of the page editor on the first press', async () => {
     const container = setup()
     const { cell, editor } = await cellAndEditor(container)
@@ -53,8 +46,6 @@ describe('linked table view cell', () => {
     expect(document.activeElement).toBe(cell)
     expect(editor.contains(document.activeElement)).toBe(false)
   })
-
-  // FR-TABLE-009, FR-TABLE-010
   it('focuses first and follows a reference on the next press', async () => {
     const onOpenReference = vi.fn()
     const container = setup(onOpenReference)
@@ -74,8 +65,6 @@ describe('linked table view cell', () => {
 
     expect(onOpenReference).toHaveBeenCalledOnce()
   })
-
-  // FR-PRESENCE-014
   it('tints a reference-only remote selection without a text tag', async () => {
     const container = setup(undefined, '#ff0066')
     const { cell } = await cellAndEditor(container)
@@ -85,8 +74,6 @@ describe('linked table view cell', () => {
       '#ff0066',
     )
   })
-
-  // FR-TABLE-011
   it('fills the row height so the blank part of a short cell takes the press', async () => {
     const result = render(ViewTableCellRowHarness, {
       rowRef: newRowId(),
@@ -111,14 +98,9 @@ describe('linked table view cell', () => {
     })
 
     const rect = short.getBoundingClientRect()
-    const hit = document.elementFromPoint(
-      rect.left + 4,
-      rect.bottom - 3,
-    )
+    const hit = document.elementFromPoint(rect.left + 4, rect.bottom - 3)
     expect(hit && short.contains(hit)).toBe(true)
   })
-
-  // FR-TABLE-027
   it('reports arrow keys with the cell they were pressed on', async () => {
     const onNavigate = vi.fn()
     const result = render(ViewTableCellHarness, {
@@ -133,13 +115,9 @@ describe('linked table view cell', () => {
     expect(onNavigate).toHaveBeenLastCalledWith('down', cell)
     await userEvent.keyboard('{ArrowLeft}')
     expect(onNavigate).toHaveBeenLastCalledWith('left', cell)
-
-    // Modified arrows keep their own meaning.
     await userEvent.keyboard('{Shift>}{ArrowDown}{/Shift}')
     expect(onNavigate).toHaveBeenCalledTimes(2)
   })
-
-  // FR-SECTION-129
   it('omits button semantics and stays out of Tab order on read-only view cells', async () => {
     const container = setup()
     const { cell } = await cellAndEditor(container)

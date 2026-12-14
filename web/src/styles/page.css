@@ -1,5 +1,3 @@
-/* Page */
-
 .page {
   width: min(760px, 100%);
   margin: 0 auto;
@@ -21,8 +19,13 @@
 .page-shell {
   width: 100%;
   min-height: calc(
-    100vh - 44px - 2 * var(--shell-padding) - 2 * min(1px, var(--shell-padding)) -
-      var(--topbar-margin)
+    100vh -
+    44px -
+    2 *
+    var(--shell-padding) -
+    2 *
+    min(1px, var(--shell-padding)) -
+    var(--topbar-margin)
   );
   padding-right: 0;
   transition: padding-right 160ms ease;
@@ -32,8 +35,6 @@
   padding-right: calc(var(--toc-edge) + 260px);
 }
 
-/* FR-SECTION-150: when the app shell expands its third column for the desktop
-   TOC, `.main` is already narrowed by 260px so `.page-shell` adds no extra pad. */
 .app-shell.toc-open .page-shell.toc-open {
   padding-right: 0;
 }
@@ -110,8 +111,6 @@
   pointer-events: none;
 }
 
-/* FR-SECTION-155: keep a clickable input tail beside an emoji-only editable
-   title so pointer and touch writers can focus the input to type after it. */
 .page-title-sizer.emoji-only .page-title-mirror {
   padding-right: 48px;
 }
@@ -316,8 +315,6 @@
   }
 }
 
-/* FR-ASSISTIVE-019: give inline member links a resting underline affordance
-   and a clear keyboard focus ring. */
 .inline-user-link {
   padding: 0;
   border: 0;

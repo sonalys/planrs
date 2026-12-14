@@ -9,7 +9,9 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/app/plugins/pluginCatalog.svelte', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('@/lib/app/plugins/pluginCatalog.svelte')>()
+    await importOriginal<
+      typeof import('@/lib/app/plugins/pluginCatalog.svelte')
+    >()
   return { ...actual, refreshPluginCatalog: vi.fn(async () => {}) }
 })
 
@@ -45,16 +47,6 @@ import {
   writeExpression,
 } from '@/test/expressionField'
 import AutomationsPage from './AutomationsPage.svelte'
-
-/*
- * Requirements (DR-0062, DR-0063): the page's automations are listed with
- * where they run and what they watch and write, by label (FR-AUTO-030);
- * the editor builds one from the page's variables, paths, and expressions
- * of the typed language (FR-AUTO-031, FR-AUTO-040, FR-AUTO-045,
- * FR-AUTO-049), names the problems that keep it from running after a save
- * is tried and keeps it unsaved (FR-AUTO-032, FR-AUTO-050), and a reader
- * sees automations without changing them (FR-AUTO-033).
- */
 
 beforeAll(async () => {
   await initWasm()
@@ -135,7 +127,6 @@ const markDone: Automation = {
   context: { status, write_spec: task },
   when: [{ kind: 'changed', handle: 'write_spec.checked' }],
   if: ['write_spec.checked'],
-  // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
   then: [{ kind: 'set', handle: 'status', value: '"Done"' }],
 }
 
@@ -145,7 +136,6 @@ const hourly: Automation = {
   context: { log },
   when: [{ kind: 'schedule', every_minutes: 60 }],
   if: [],
-  // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
   then: [{ kind: 'append', handle: 'log', value: 'today' }],
 }
 
@@ -199,11 +189,6 @@ function setup(overrides: Record<string, unknown> = {}) {
   return { ...handlers, ...view }
 }
 
-/**
- * Picks a value in the picker's tree (FR-AUTO-051, FR-AUTO-080): the group
- * it lies in expanded by Right, then the value shown and picked by the
- * preview's Pick button.
- */
 async function pick(group: string, name: string): Promise<void> {
   await fireEvent.click(screen.getByRole('button', { name: 'Add a value…' }))
   const dialog = screen.getByRole('dialog', { name: 'Pick a value' })
@@ -223,8 +208,6 @@ async function pick(group: string, name: string): Promise<void> {
 }
 
 describe('AutomationsPage', () => {
-  // FR-AUTO-134: what an administrator installed or removed since sign-in
-  // is known once the page or an editor opens.
   it('reads the plugins catalog again when the page and an editor open', async () => {
     const refresh = vi.mocked(refreshPluginCatalog)
     refresh.mockClear()
@@ -233,10 +216,6 @@ describe('AutomationsPage', () => {
     await rerender({ draft: draftFromAutomation('a1', markDone) })
     expect(refresh).toHaveBeenCalledTimes(2)
   })
-
-  // FR-AUTO-208, FR-AUTO-215 (DR-0074 package E4a): an automation stored
-  // with rules this version does not read is listed as newer or damaged,
-  // kept as stored: no editor opens it, and Delete says why it is offered.
   it('lists an automation it does not read as newer or damaged, to delete only', async () => {
     const stored = (condition: string): Automation =>
       ({
@@ -246,7 +225,6 @@ describe('AutomationsPage', () => {
           {
             on: '<expression v="1">every(time.hour)</expression>',
             if: [condition],
-            // biome-ignore lint/suspicious/noThenProperty: a stored rule's THEN list (DR-0071).
             then: [],
           },
         ],
@@ -282,8 +260,6 @@ describe('AutomationsPage', () => {
       within(first).getByRole('checkbox', { name: 'Enabled' }),
     ).toBeDisabled()
   })
-
-  // FR-AUTO-030
   it('lists each automation with where it runs and what it touches', async () => {
     const { ontoggle, onedit, onremove, onnew } = setup()
     expect(
@@ -310,8 +286,6 @@ describe('AutomationsPage', () => {
     expect(
       within(items[1]).getByRole('checkbox', { name: 'Enabled' }),
     ).toBeChecked()
-    // FR-AUTO-064: a change the page refuses leaves the box showing what the
-    // page holds.
     ontoggle.mockReturnValueOnce(false)
     await fireEvent.click(
       within(items[1]).getByRole('checkbox', { name: 'Enabled' }),
@@ -333,9 +307,6 @@ describe('AutomationsPage', () => {
     )
     expect(onnew).toHaveBeenCalledOnce()
   })
-
-  // FR-AUTO-031, FR-AUTO-040, FR-AUTO-045: values picked from the page,
-  // a trigger and an action naming them by path, expressions between.
   it("builds an automation from the page's values and saves it", async () => {
     const { onsave } = setup({
       draft: newAutomationDraft('new'),
@@ -368,11 +339,9 @@ describe('AutomationsPage', () => {
       'write_spec.checked',
     )
     await fireEvent.click(screen.getByRole('button', { name: 'Add an action' }))
-    // Status is the first single value: the action starts on it.
     expect(
       screen.getByRole('combobox', { name: 'Then 1: value written' }),
     ).toHaveValue('status')
-    // A text value is no list: nothing can be added to it.
     expect(screen.queryByRole('combobox', { name: 'Then 1: how' })).toBeNull()
     await writeExpression(
       await loadedExpressionField('Then 1: expression'),
@@ -390,11 +359,7 @@ describe('AutomationsPage', () => {
     expect(onsave).toHaveBeenCalledOnce()
     expect(automationFromDraft(onsave.mock.calls[0][0])).toEqual(markDone)
   })
-
-  // FR-AUTO-032, FR-AUTO-050: a type error keeps it unsaved; problems show
-  // after a save is tried, with the part they are of.
   it('names what keeps an automation from running and does not save it', async () => {
-    // FR-AUTO-189: any value is a condition; one that fails to type is not.
     const draft = draftFromAutomation('a1', { ...markDone, if: ['status - 1'] })
     const { onsave } = setup({ draft })
     expect(document.querySelector('.automation-summary')).toBeNull()
@@ -411,9 +376,6 @@ describe('AutomationsPage', () => {
       'true',
     )
   })
-
-  // FR-AUTO-189 (DR-0071): any value is a condition; the If field asks
-  // for no boolean, and the automation saves.
   it('saves a condition that is any value', async () => {
     const draft = draftFromAutomation('a1', { ...markDone, if: ['status'] })
     const { onsave } = setup({ draft })
@@ -428,22 +390,16 @@ describe('AutomationsPage', () => {
     expect(onsave).toHaveBeenCalledTimes(1)
     expect(automationFromDraft(onsave.mock.calls[0][0]).if).toEqual(['status'])
   })
-
-  // FR-AUTO-052: a renamed value is renamed in the rest of the automation.
   it('renames a value everywhere the automation names it', async () => {
     const { onsave } = setup({ draft: draftFromAutomation('a1', markDone) })
     const name = screen.getByRole('textbox', { name: 'Value 2: name' })
     await fireEvent.change(name, { target: { value: 'task' } })
-    // FR-AUTO-054: a select names a value by its path alone.
     const watched = screen.getByRole('combobox', { name: 'When 1: value' })
     expect(watched).toHaveValue('task.checked')
     expect(
       within(watched).getByRole('option', { name: 'task.checked' }),
     ).toBeInTheDocument()
-    // DR-0069: the field shows the renamed expression.
     expect(expressionFieldText('If 1')).toBe('task.checked')
-
-    // A name another value has is not taken, and said.
     await fireEvent.change(name, { target: { value: 'status' } })
     expect(name).toHaveValue('task')
     expect(screen.getByText(/already names another value/)).toBeInTheDocument()
@@ -455,10 +411,6 @@ describe('AutomationsPage', () => {
     expect(Object.keys(saved.context).sort()).toEqual(['status', 'task'])
     expect(saved.if).toEqual(['task.checked'])
   })
-
-  // FR-AUTO-031, DR-0069: the fields are kept by row; removing a row hands
-  // the next row's expression to the field above, which shows it and
-  // tells nothing back.
   it('shows the next condition in the field of a removed one', async () => {
     const draft = draftFromAutomation('a1', {
       ...markDone,
@@ -477,9 +429,6 @@ describe('AutomationsPage', () => {
       'status == "Done"',
     ])
   })
-
-  // FR-AUTO-057: another value of the page under the same name;
-  // FR-AUTO-096: the picker opens on the value the name stands for.
   it('changes which value a name stands for', async () => {
     const { onsave } = setup({ draft: draftFromAutomation('a1', hourly) })
     await fireEvent.click(
@@ -493,7 +442,6 @@ describe('AutomationsPage', () => {
     expect(
       within(tree).getByRole('treeitem', { name: /^Properties/ }),
     ).toHaveAttribute('aria-expanded', 'true')
-    // FR-AUTO-094: Up to Status, Enter picks it.
     await fireEvent.keyDown(logNode, { key: 'ArrowUp' })
     const statusNode = within(tree).getByRole('treeitem', { name: /^Status/ })
     expect(document.activeElement).toBe(statusNode)
@@ -506,18 +454,13 @@ describe('AutomationsPage', () => {
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
     )
-    // Text is no list: the save is refused until the action fits it.
     expect(onsave).not.toHaveBeenCalled()
   })
-
-  // FR-AUTO-035: the editor hands what it holds at every change, so it can
-  // be kept when the member goes elsewhere.
   it('tells what the editor holds that is not saved', async () => {
     const { ondirty, onchange } = setup({
       draft: draftFromAutomation('a1', markDone),
     })
     expect(ondirty).toHaveBeenLastCalledWith(false)
-    // A fresh editor drops nothing kept elsewhere.
     expect(onchange).not.toHaveBeenCalled()
     expect(document.activeElement).toBe(
       screen.getByRole('textbox', { name: 'Name' }),
@@ -534,9 +477,6 @@ describe('AutomationsPage', () => {
     })
     expect(onchange).toHaveBeenLastCalledWith(null)
   })
-
-  // FR-AUTO-035: an editor opened again starts from what was left unsaved,
-  // and the list marks the automations left so.
   it('starts from the changes that were left unsaved', async () => {
     const draft = draftFromAutomation('a1', markDone)
     const editor = setup({
@@ -556,10 +496,6 @@ describe('AutomationsPage', () => {
       screen.getByRole('button', { name: 'Continue the new automation' }),
     ).toBeInTheDocument()
   })
-
-  // FR-AUTO-064: what would make one automation run another is said next
-  // to its part as the writer builds it, before any save; other problems
-  // wait for a save.
   it('says at once what would make one automation run another', () => {
     const live = (draft: AutomationDraft): AutomationReport => {
       const report = analyze(draft)
@@ -581,10 +517,6 @@ describe('AutomationsPage', () => {
     expect(screen.getByText(/which “Other” writes/)).toBeInTheDocument()
     expect(screen.queryByText('not yet said')).toBeNull()
   })
-
-  // FR-AUTO-070, FR-AUTO-065: a schedule built from days of the week, a
-  // time, and a time zone is stored as a pattern, and the editor shows when
-  // it runs next, as the core computes it.
   it('schedules by days of the week in a time zone and shows when it runs', async () => {
     const preview = vi.fn((_trigger: unknown) => ({
       next: ['2026-12-07T08:00:00.000Z', '2026-12-09T08:00:00.000Z'],
@@ -613,7 +545,6 @@ describe('AutomationsPage', () => {
         target: { value: 'Europe/Berlin' },
       },
     )
-    // Shown from the start, then again once the changed schedule rests.
     await vi.waitFor(() =>
       expect(preview).toHaveBeenLastCalledWith({
         kind: 'schedule',
@@ -636,9 +567,6 @@ describe('AutomationsPage', () => {
       { kind: 'schedule', cron: '0 9 * * 1,3', time_zone: 'Europe/Berlin' },
     ])
   })
-
-  // FR-AUTO-069, FR-AUTO-070: why a schedule cannot run is said as it is
-  // built, and a list shows a pattern's schedule in words.
   it('says why a schedule cannot run, and shows a schedule in words', async () => {
     const preview = vi.fn((_trigger: unknown) => ({
       error: "'Mars/Olympus' is not a time zone",
@@ -668,10 +596,6 @@ describe('AutomationsPage', () => {
       'Needs the server · weekdays at 08:00 (UTC)',
     )
   })
-
-  // FR-AUTO-025: the next run shown follows the time: once the server's has
-  // passed, the one after it, as the server computes it, and the server is
-  // asked again what ran.
   it('keeps the next run current as time passes', async () => {
     vi.useFakeTimers()
     try {
@@ -717,8 +641,6 @@ describe('AutomationsPage', () => {
 
       await vi.advanceTimersByTimeAsync(62_000)
       expect(onrefresh).toHaveBeenCalledOnce()
-      // The server has not said yet: it is asked again soon, not in half a
-      // minute.
       await vi.advanceTimersByTimeAsync(5_000)
       expect(onrefresh).toHaveBeenCalledTimes(2)
       expect(nextRunAfter).toHaveBeenCalledWith(
@@ -734,8 +656,6 @@ describe('AutomationsPage', () => {
       vi.useRealTimers()
     }
   })
-
-  // FR-AUTO-060: a page with a heading that takes the focus and a way back.
   it('is a page whose heading takes the focus, with a way back', async () => {
     const { onclose } = setup()
     const heading = screen.getByRole('heading', {
@@ -752,8 +672,6 @@ describe('AutomationsPage', () => {
     )
     expect(onclose).toHaveBeenCalledOnce()
   })
-
-  // FR-AUTO-033
   it('shows automations read-only to a reader', async () => {
     const list = setup({ canEdit: false })
     expect(screen.queryByRole('button', { name: 'New automation' })).toBeNull()
@@ -772,7 +690,6 @@ describe('AutomationsPage', () => {
     })
     expect(screen.queryByRole('button', { name: 'Save automation' })).toBeNull()
     expect(screen.getByRole('textbox', { name: 'Name' })).toBeDisabled()
-    // DR-0069: a reader's expression is a static line, no editor.
     expect(screen.getByRole('textbox', { name: 'If 1' })).toHaveAttribute(
       'aria-disabled',
       'true',
@@ -782,9 +699,6 @@ describe('AutomationsPage', () => {
     )
     expect(oncancel).toHaveBeenCalledOnce()
   })
-
-  // FR-AUTO-229, FR-AUTO-234, FR-NAV-022: opening a shape-2 rules automation mounts
-  // AutomationFlowEditor directly in full-bleed ViewLayout mode.
   it('mounts AutomationFlowEditor in full-bleed layout for shape-2 rules drafts', async () => {
     const rulesDraft = {
       id: 'r-flow',
@@ -802,7 +716,9 @@ describe('AutomationsPage', () => {
     })
 
     expect(
-      container.querySelector('.automations-page[data-view-layout="full-bleed"]'),
+      container.querySelector(
+        '.automations-page[data-view-layout="full-bleed"]',
+      ),
     ).not.toBeNull()
     expect(
       screen.getByRole('grid', { name: 'Automation flow canvas' }),
@@ -815,9 +731,6 @@ describe('AutomationsPage', () => {
     )
     expect(onlist).toHaveBeenCalledOnce()
   })
-
-  // FR-AUTO-223, FR-AUTO-225, FR-AUTO-226: an own-page table rule lists its
-  // table and column by display name (never raw column UUIDs).
   it('lists an own-page table rule using table and column display names', () => {
     const pageId = '0190a000-0000-7000-8000-00000000d0c1'
     const tableId = '0190a000-0000-7000-8000-00000000b001'
@@ -862,7 +775,6 @@ describe('AutomationsPage', () => {
         {
           on: `<expression v="1"><value doc="${pageId}" block="${tableId}"/>.<column id="${colAmount}"/>.changed</expression>`,
           if: [],
-          // biome-ignore lint/suspicious/noThenProperty: stored rule THEN list (DR-0071).
           then: [
             {
               kind: 'set',
@@ -894,15 +806,11 @@ describe('AutomationsPage', () => {
     )
     expect(item.textContent).not.toContain(colAmount)
     expect(item.textContent).not.toContain('v_col_')
-    // FR-AUTO-249: shape-2 flow automations always offer Edit/View with no dev-only preview toggle.
     expect(screen.getByRole('button', { name: 'Edit' })).toBeInTheDocument()
     expect(
       screen.queryByText(/New automations use the visual flow editor/i),
     ).toBeNull()
   })
-
-  // FR-AUTO-035: opening an existing flow automation and navigating Back without editing
-  // does not emit `onchangerules` and never shows "Has changes you did not save".
   it('never marks an untouched flow automation as having unsaved changes when returning to the list (FR-AUTO-035)', async () => {
     const onchangerules = vi.fn()
     const rulesDraft = {
@@ -927,8 +835,6 @@ describe('AutomationsPage', () => {
     expect(onlist).toHaveBeenCalledOnce()
     expect(onchangerules).not.toHaveBeenCalled()
   })
-
-  // FR-AUTO-288, FR-AUTO-291
   it('projects CRDT last-run time, origin, duration, and Failed chip in the list and collapsible run history in the legacy editor', async () => {
     const now = Date.now()
     const okTrace = {
@@ -1005,19 +911,14 @@ describe('AutomationsPage', () => {
     const items = within(
       screen.getByRole('list', { name: 'Automations' }),
     ).getAllByRole('listitem')
-    // Healthy client run: quiet timestamp + Client + duration, no Failed chip
     expect(items[0]).toHaveTextContent('Last run')
     expect(items[0]).toHaveTextContent('Client')
     expect(items[0]).toHaveTextContent('1.9 ms')
     expect(within(items[0]).queryByText('Failed')).toBeNull()
-
-    // Failed server run: prominent Failed chip + concise error + Server + duration
     expect(within(items[1]).getByText('Failed')).toBeInTheDocument()
     expect(items[1]).toHaveTextContent('Server')
     expect(items[1]).toHaveTextContent('6.4 ms')
     expect(items[1]).toHaveTextContent('division by zero')
-
-    // FR-AUTO-288 & FR-AUTO-291: Legacy AutomationEditor header shows CRDT last-run status and collapsible Recent runs history
     await rerender({
       automations: withTraces,
       draft: draftFromAutomation('a1', markDone),
@@ -1035,8 +936,6 @@ describe('AutomationsPage', () => {
     await fireEvent.click(historySummary)
     expect(within(historyDetails).getByText('Set Status')).toBeInTheDocument()
     expect(within(historyDetails).getByText(/"Done"/)).toBeInTheDocument()
-
-    // NFR-AUTO-003: Out-of-range started_at does not throw RangeError in list or legacy editor
     const badTimestamp: PageAutomation[] = [
       {
         ...withTraces[0],
@@ -1052,9 +951,6 @@ describe('AutomationsPage', () => {
       screen.getByRole('list', { name: 'Automations' }),
     ).toBeInTheDocument()
   })
-
-  // FR-AUTO-306, FR-AUTO-308: `#Poll.deadline`-only automation renders
-  // "Needs the server · on poll deadline" instead of "on a schedule".
   it('labels poll-deadline-only server automations as "on poll deadline"', () => {
     const pageId = '0190a000-0000-7000-8000-00000000d0c9'
     const pollId = '0190a000-0000-7000-8000-00000000b399'
@@ -1090,7 +986,11 @@ describe('AutomationsPage', () => {
         name: 'closed',
         block: pollId,
         type: 'boolean',
-        source: { kind: 'poll_field', label: 'Poll: Ship Friday? › Closed', block: pollId },
+        source: {
+          kind: 'poll_field',
+          label: 'Poll: Ship Friday? › Closed',
+          block: pollId,
+        },
       },
     }
     const labels = {
@@ -1104,11 +1004,12 @@ describe('AutomationsPage', () => {
         {
           on: `<expression v="1"><value doc="${pageId}" block="${pollId}"/>.deadline</expression>`,
           if: [],
-          // biome-ignore lint/suspicious/noThenProperty: stored rule THEN list (DR-0071).
           then: [
             {
               kind: 'set',
-              target: { value: { doc: pageId, block: pollId, field: 'closed' } },
+              target: {
+                value: { doc: pageId, block: pollId, field: 'closed' },
+              },
               value: '<expression v="1">true</expression>',
             },
           ],

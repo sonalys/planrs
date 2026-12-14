@@ -66,7 +66,6 @@ impl Query {
         if keys.is_empty() {
             return Ok(Vec::new());
         }
-        // FR-GRAPHQL-005, FR-GRAPHQL-021: validate every folder key before reading.
         let normalized = keys
             .iter()
             .map(|key| {
@@ -435,8 +434,6 @@ impl Mutation {
 }
 
 type Schema = RootNode<Query, Mutation, EmptySubscription<Context>>;
-
-/// The schema holds no state, so one instance serves every query.
 fn schema() -> &'static Schema {
     static SCHEMA: LazyLock<Schema> =
         LazyLock::new(|| Schema::new(Query, Mutation, EmptySubscription::new()));
@@ -502,8 +499,6 @@ pub(crate) fn execute_with_database(
         .to_string(),
     }
 }
-
-/// SDL for clients, generated from the same schema.
 pub fn schema_sdl() -> String {
     schema().as_sdl()
 }

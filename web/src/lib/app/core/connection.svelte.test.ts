@@ -3,12 +3,6 @@ import { queuedBlobCount } from '@/lib/api/offline'
 import './connection.svelte'
 import { noticesState } from './notices.svelte'
 
-/*
- * Requirements: when this page can no longer use the device's storage,
- * because a newer version of the app upgraded it in another tab, the member
- * is told once to reload, rather than losing the page's writes unseen.
- */
-
 describe('the device storage upgraded by another tab', () => {
   it('tells the member to reload this page', async () => {
     expect(await queuedBlobCount()).toBe(0)

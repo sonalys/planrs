@@ -20,17 +20,6 @@ import type {
 import { sameValue } from '@/lib/utils/equality'
 import { canReadReference } from '@/lib/app/core/access.svelte'
 
-/**
- * Live, read-only copies of the pages that views show (DR-0037).
- *
- * A view names one block of another page (FR-SECTION-077). Every holder of a
- * page shares one stream of that page's document and one local replica of
- * it; the stream closes when the last holder lets go. Nothing is ever written
- * to a replica except what the stream delivers, and nothing is sent back
- * (FR-SECTION-080).
- */
-
-/** The blocks inside each block of a page, by the block they lie inside. */
 type BlocksInside = Readonly<Record<string, readonly CoreBlock[]>>
 
 const NO_BLOCKS: readonly CoreBlock[] = Object.freeze([])
@@ -46,30 +35,21 @@ interface Replica {
   holders: number
   socket: DocumentSocket | null
   doc: Y.Doc | null
-  /** The local access check refused the page: ask again on the next retain. */
+
   deniedLocally: boolean
-  /** The text and heading contents last read, by block id. */
+
   contents: Map<string, { revision: number; value: SectionContent | null }>
 }
 
 const replicas = new Map<DocumentId, Replica>()
-
-// A page's state is replaced only when its status or blocks change; a change
-// to its text alone is counted apart, so it wakes only what reads the text.
-// Both are module state, created outside any effect, so every reader is told
-// of each change wherever it first read them.
 let sources = $state.raw<Record<DocumentId, ViewSourceState>>({})
 let textRevisions = $state.raw<Record<DocumentId, number>>({})
-// DR-0060: what lies inside each block of a page (a checklist's entries) is
-// kept apart from its blocks, and replaced only when it changes, so a tick on
-// the source page wakes only what reads that checklist's entries.
 let insides = $state.raw<Record<DocumentId, BlocksInside>>({})
 
 function setSource(pageId: DocumentId, next: ViewSourceState): void {
   sources = { ...untrack(() => sources), [pageId]: next }
 }
 
-/** Forget what lies inside the page's blocks: it shows none now. */
 function clearInside(pageId: DocumentId): void {
   const current = untrack(() => insides)
   if (!(pageId in current)) return
@@ -78,16 +58,7 @@ function clearInside(pageId: DocumentId): void {
   insides = next
 }
 
-/**
- * FR-SECTION-117: read what lies inside the page's blocks again. A list whose
- * blocks are all the same keeps its identity, and so does every block that
- * stayed the same, so what reads another checklist's entries, or an entry
- * that did not change, is not redrawn.
- */
 function showInside(pageId: DocumentId, doc: Y.Doc): void {
-  // DR-0068 5d-2: an entry's label is read through the core, which reads
-  // none while it loads; read again once it is loaded, so a view of the
-  // page's checklist does not stay without its labels until the next change.
   if (!isWasmLoaded()) {
     void initWasm().then(
       () => {
@@ -137,17 +108,11 @@ function showError(pageId: DocumentId, error: string): void {
   })
 }
 
-/**
- * DR-0067: a block of the source page as the open page reads its own
- * (`normalizePageBlock`): a value of another type reads as its zero value,
- * and a block of a type the app does not know is kept.
- */
 function parseBlock(block: unknown): PageSectionEntry | null {
   return normalizePageBlock(block)
 }
 
 function sourceBlocks(doc: Y.Doc): PageSectionEntry[] {
-  // FR-SECTION-112: each shown block once.
   return shownPageBlocks(doc).flatMap((shown) => {
     const block = parseBlock(shown)
     return block ? [block] : []
@@ -158,9 +123,6 @@ function showReplica(pageId: DocumentId, doc: Y.Doc): void {
   const previous = untrack(() => sources[pageId])
   bumpText(pageId)
   showInside(pageId, doc)
-  // Unchanged blocks keep their identity, so a change to one block does not
-  // redraw what reads another, and a change to the text alone does not
-  // redraw what only reads the blocks.
   const before = new Map(
     (previous?.blocks ?? []).map((block) => [block.id, block]),
   )
@@ -183,7 +145,6 @@ function showReplica(pageId: DocumentId, doc: Y.Doc): void {
   })
 }
 
-/** Apply what the stream delivered: the page's state or a change to it. */
 function receive(pageId: DocumentId, replica: Replica, update: Uint8Array) {
   const first = replica.doc === null
   const doc = replica.doc ?? new Y.Doc()
@@ -196,8 +157,6 @@ function receive(pageId: DocumentId, replica: Replica, update: Uint8Array) {
     Y.applyUpdate(doc, update, REMOTE_ORIGIN)
   } catch {
     if (first) {
-      // Later frames are changes to a state this replica never got; stop
-      // the stream rather than build a page from them.
       doc.destroy()
       close(replica)
       showError(pageId, NOT_LOADED)
@@ -210,7 +169,6 @@ function receive(pageId: DocumentId, replica: Replica, update: Uint8Array) {
   if (first || changed) showReplica(pageId, doc)
 }
 
-/** Stop streaming the page and forget its replica. */
 function close(replica: Replica): void {
   const socket = replica.socket
   replica.socket = null
@@ -221,7 +179,6 @@ function close(replica: Replica): void {
 }
 
 function open(pageId: DocumentId, replica: Replica): void {
-  // FR-SECTION-081: a page the viewer cannot read is not asked for.
   if (!canReadReference(pageId)) {
     replica.deniedLocally = true
     if (untrack(() => sources[pageId])?.error !== NO_ACCESS)
@@ -239,7 +196,6 @@ function open(pageId: DocumentId, replica: Replica): void {
     pageId,
     { kind: 'stream' },
     {
-      // FR-SECTION-080: a view writes nothing to its source.
       canWrite: () => false,
       onInitial(state) {
         if (replica.socket === socket) receive(pageId, replica, state)
@@ -247,7 +203,6 @@ function open(pageId: DocumentId, replica: Replica): void {
       onUpdate(update) {
         if (replica.socket === socket) receive(pageId, replica, update)
       },
-      // FR-SYNC-037: a rollback replaces the source instead of merging.
       onReset(state) {
         if (replica.socket !== socket) return
         replica.doc?.destroy()
@@ -256,8 +211,6 @@ function open(pageId: DocumentId, replica: Replica): void {
       },
       onError(message) {
         if (replica.socket !== socket) return
-        // Only a denial or a missing page ends the stream; other errors are
-        // about the shared connection, which recovers on its own.
         const error = /forbidden/i.test(message)
           ? NO_ACCESS
           : /not found/i.test(message)
@@ -273,7 +226,6 @@ function open(pageId: DocumentId, replica: Replica): void {
   socket.connect()
   socket.waitForInitial(INITIAL_TIMEOUT_MS).catch(() => {
     if (replica.socket !== socket || replica.doc) return
-    // The stream stays open: a state that still arrives replaces this.
     showError(
       pageId,
       typeof navigator !== 'undefined' && !navigator.onLine
@@ -303,11 +255,6 @@ function release(pageId: DocumentId, replica: Replica): void {
   clearInside(pageId)
 }
 
-/**
- * Hold a live, read-only copy of a page. The first holder opens the page's
- * stream; the stream closes when every holder has called the function this
- * returns. Safe to call from an effect: it does not track what it reads.
- */
 export function retainViewSource(pageId: DocumentId): () => void {
   return untrack(() => {
     let replica = replicas.get(pageId)
@@ -322,7 +269,6 @@ export function retainViewSource(pageId: DocumentId): () => void {
       replicas.set(pageId, replica)
       open(pageId, replica)
     } else if (replica.deniedLocally) {
-      // The page may have become known to be readable since.
       open(pageId, replica)
     }
     replica.holders += 1
@@ -336,30 +282,17 @@ export function retainViewSource(pageId: DocumentId): () => void {
   })
 }
 
-/** The page's copy, or null while nothing holds it. Reactive. */
 export function viewSourceState(pageId: DocumentId): ViewSourceState | null {
   return sources[pageId] ?? null
 }
 
-/** The block of the page with `blockId`, or null. Reactive. */
 export function viewSourceBlock(
   pageId: DocumentId,
   blockId: string,
 ): PageSectionEntry | null {
-  return (
-    sources[pageId]?.blocks.find((block) => block.id === blockId) ?? null
-  )
+  return sources[pageId]?.blocks.find((block) => block.id === blockId) ?? null
 }
 
-/**
- * FR-SECTION-117: the blocks inside block `blockId` of the page (a
- * checklist's entries), in order, each read whole with its fields: an
- * entry's `checked`, `label`, and `indent`, never the page one stored before
- * points at (FR-CHECK-092). Empty
- * while the page is not read or the block holds nothing. Reactive: it changes
- * when those blocks change on their page, and returns the same list for as
- * long as they stay the same.
- */
 export function viewSourceBlocksInside(
   pageId: DocumentId,
   blockId: string,
@@ -367,10 +300,6 @@ export function viewSourceBlocksInside(
   return insides[pageId]?.[blockId] ?? NO_BLOCKS
 }
 
-/**
- * The entry `entryId`'s rich-text label in `text:labels` on the viewed page
- * `pageId` (`<rich-text v="1">...`), or `undefined` when unavailable.
- */
 export function viewSourceLabelRichText(
   pageId: DocumentId,
   entryId: string,
@@ -379,12 +308,6 @@ export function viewSourceLabelRichText(
   return doc ? entryLabelRichText(doc, entryId) : undefined
 }
 
-/**
- * What the text or heading block `blockId` of the page holds now, read from
- * the page's text rather than its stale `page_blocks` value (DR-0019).
- * Reactive: it changes with the page's revision, and returns the same object
- * for as long as the block's content stays the same.
- */
 export function viewSourceSectionContent(
   pageId: DocumentId,
   blockId: string,

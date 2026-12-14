@@ -2,16 +2,13 @@ import { render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
-import { newCanvasObjectId, newDocumentId, newSectionId } from '@/lib/models/ids'
+import {
+  newCanvasObjectId,
+  newDocumentId,
+  newSectionId,
+} from '@/lib/models/ids'
 import type { ViewBlockConfig, ViewTarget } from '@/lib/models/types'
 import CanvasViewEmbed from './CanvasViewEmbed.svelte'
-
-/*
- * Requirements: a view object shows one block of another page, read only and
- * live, as a view block does; until its block is chosen it offers a writer
- * the view's block picker (FR-CANVAS-183); a reader changes nothing
- * (FR-CANVAS-188).
- */
 
 const fake = vi.hoisted(() => ({
   targets: {} as Record<string, ViewTarget>,
@@ -55,9 +52,7 @@ vi.mock('@/lib/app/page/tableData.svelte', () => ({
   },
 }))
 vi.mock('@/lib/app/page/viewPreviews', async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import('@/lib/app/page/viewPreviews')
-  >()),
+  ...(await importOriginal<typeof import('@/lib/app/page/viewPreviews')>()),
   loadCanvasPreview: async () => ({ shapes: [], bounds: null }),
   loadChecklistPreview: async () => ({ entries: [], total: 0 }),
 }))
@@ -92,7 +87,6 @@ beforeEach(() => {
 })
 
 describe('view object without a source', () => {
-  // FR-CANVAS-183
   it('offers a writer the block picker, anchored on its button', async () => {
     const user = userEvent.setup()
     render(CanvasViewEmbed, { props: { ctx: context(null) } })
@@ -102,8 +96,6 @@ describe('view object without a source', () => {
     await user.click(choose)
     expect(fake.opened).toEqual([{ objectId: OBJECT, view: null }])
   })
-
-  // FR-CANVAS-188
   it('says so to a reader, and in a view on another page', () => {
     const reader = render(CanvasViewEmbed, {
       props: { ctx: context(null, { canWrite: false }) },
@@ -119,7 +111,6 @@ describe('view object without a source', () => {
 })
 
 describe('view object with a source', () => {
-  // FR-CANVAS-183, FR-SECTION-079
   it('holds its page live while it is shown, and closes its picker when it goes', () => {
     const block = newSectionId()
     const { unmount } = render(CanvasViewEmbed, {
@@ -130,8 +121,6 @@ describe('view object with a source', () => {
     expect(fake.held).toEqual({ [PAGE]: 0 })
     expect(fake.closed).toEqual([OBJECT])
   })
-
-  // FR-CANVAS-183, FR-SECTION-080
   it('shows a viewed heading read only, and lets a writer change the source', async () => {
     const block = newSectionId()
     fake.targets[block] = {
@@ -150,8 +139,6 @@ describe('view object with a source', () => {
       { objectId: OBJECT, view: { $ref: PAGE, block } },
     ])
   })
-
-  // FR-CANVAS-188
   it('offers a reader no change of source', () => {
     const block = newSectionId()
     fake.targets[block] = {
@@ -165,8 +152,6 @@ describe('view object with a source', () => {
     expect(screen.getByRole('heading', { name: 'Plan' })).toBeInTheDocument()
     expect(screen.queryByRole('button')).toBeNull()
   })
-
-  // FR-SECTION-081
   it('says why there is nothing to show', () => {
     const block = newSectionId()
     fake.targets[block] = {
@@ -178,8 +163,6 @@ describe('view object with a source', () => {
       'You do not have access to that page.',
     )
   })
-
-  // FR-CANVAS-183, FR-CANVAS-242
   it('draws a viewed canvas as its miniature, not a canvas in a canvas, with a focusable embed surface', async () => {
     const block = newSectionId()
     fake.targets[block] = {
@@ -201,8 +184,6 @@ describe('view object with a source', () => {
     )
     expect(embed?.getAttribute('tabindex')).toBe('-1')
   })
-
-  // FR-CANVAS-183
   it('shows a viewed checklist small until its entries are read', async () => {
     const block = newSectionId()
     fake.targets[block] = {

@@ -3,14 +3,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { page as browserPage, userEvent } from 'vitest/browser'
 import PluginApiExplorer from './PluginApiExplorer.svelte'
 
-/*
- * Requirements (FR-ASSISTIVE-013): inside `.settings-content` with `app.css`
- * loaded, the Automation API search input keeps a single outer border (no
- * nested inner border from `.settings-content input`), matches the height of
- * the adjacent sort select, and shows a visible focus ring on the wrapper when
- * focused via keyboard.
- */
-
 beforeEach(async () => {
   await browserPage.viewport(1280, 800)
 })
@@ -20,7 +12,6 @@ afterEach(() => {
 })
 
 describe('PluginApiExplorer search input layout and styling', () => {
-  // FR-ASSISTIVE-013
   it('renders a single-bordered search field aligned with the sort select and keyboard focus ring', async () => {
     const host = document.createElement('div')
     host.className = 'settings-content'
@@ -77,9 +68,6 @@ describe('PluginApiExplorer search input layout and styling', () => {
     const wrapRect = wrap.getBoundingClientRect()
     const selectRect = sortSelect.getBoundingClientRect()
     expect(Math.abs(wrapRect.height - selectRect.height)).toBeLessThanOrEqual(1)
-
-    // Keyboard focus moves into the search input: wrapper gets the 2px focus
-    // outline via :has(input:focus-visible), while the inner input stays bare.
     await userEvent.tab()
     await userEvent.tab()
     expect(document.activeElement).toBe(input)

@@ -1,8 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import { guardUnload, releaseUnloadGuard, unloadWouldLose } from './unloadGuard'
-
-// FR-AUTO-035: leaving asks while something would be lost, and not once the
-// app reloads itself.
 describe('unload guard', () => {
   it('asks while a check says something would be lost, until released', () => {
     let kept = false

@@ -1,10 +1,5 @@
 use super::*;
 use crate::automations::{page_list_members, written_label};
-
-// FR-COLLAB-084, FR-CHECK-100 (DR-0068 5d-2): `set_blocks_fields` writes
-// an entry's `label` as plain text over `text:labels` (preserving inline
-// formatting) without storing `<entry>|label`, while writing a table row's
-// column named `"label"` into `map:fields`.
 #[test]
 fn set_blocks_fields_routes_entry_labels_to_root_and_row_label_columns_to_fields() {
     const PAGE: &str = "0190a000-0000-7000-8000-000000000004";
@@ -64,10 +59,6 @@ fn set_blocks_fields_routes_entry_labels_to_root_and_row_label_columns_to_fields
     assert!(doc.fields.get(&txn, "e1|label").is_none());
     assert!(doc.fields.get(&txn, "r1|label").is_some());
 }
-
-// FR-AUTO-224: a table row whose column ids collide with entry field
-// names (`label`, `checked`, `indent`) is read and triggered from
-// `map:fields` untouched, never confused with a checklist entry's label.
 #[test]
 fn table_row_with_entry_named_columns_triggers_and_reads_untouched() {
     const PAGE: &str = "0190a000-0000-7000-8000-00000000d109";
@@ -155,9 +146,6 @@ fn table_row_with_entry_named_columns_triggers_and_reads_untouched() {
         json!({ "type": "string", "value": "Beta:Yes:Deep" })
     );
 }
-
-/// Helper: builds a page with one table block, given columns `(id, name,
-/// column_type)`, and given rows `(id, cells_object)`.
 fn table_device(
     page_id: &str,
     table_id: &str,
@@ -206,11 +194,6 @@ fn table_device(
     let _ = doc.take_local_changes();
     doc
 }
-
-// FR-COLLAB-080: `column` blocks declare `name` and `columnType` string
-// fields (zero `""`, never `type`); malformed values read tolerantly,
-// record copies are ignored, retyping drops them, and concurrent rename +
-// retype + reorder merge cleanly.
 #[test]
 fn table_column_blocks_declare_name_and_column_type_and_merge_concurrent_edits() {
     const PAGE: &str = "0190a000-0000-7000-8000-000000000001";
@@ -220,7 +203,6 @@ fn table_column_blocks_declare_name_and_column_type_and_merge_concurrent_edits()
         &[("c1", "Title", "string"), ("c2", "Count", "integer")],
         &[],
     );
-    // Declared fields live in `map:fields`, not in `map:blocks`.
     {
         let txn = a.doc.transact();
         let Some(yrs::Out::Any(Any::Map(rec))) = a.page_blocks.get(&txn, "c1") else {
@@ -238,8 +220,6 @@ fn table_column_blocks_declare_name_and_column_type_and_merge_concurrent_edits()
             Some(yrs::Out::Any(Any::String("string".into())))
         );
     }
-
-    // Concurrent rename (A) + columnType change (B) + column reorder (C) all merge.
     let base_state = a.encode_state();
     let mut b = CrdtDocument::restore(&base_state, &[]).unwrap();
     b.enable_update_recording();
@@ -273,9 +253,6 @@ fn table_column_blocks_declare_name_and_column_type_and_merge_concurrent_edits()
     assert_eq!(inside[1]["type"], "column");
     assert_eq!(inside[1]["name"], "Summary");
     assert_eq!(inside[1]["columnType"], "url");
-
-    // Tolerant reading (FR-COLLAB-040, FR-COLLAB-041): malformed field
-    // kinds zero to `""` and record copies of `name`/`columnType` are ignored.
     {
         let mut txn = a.doc.transact_mut();
         a.fields.insert(&mut txn, "c1|name", Any::from(123_i64));
@@ -296,18 +273,12 @@ fn table_column_blocks_declare_name_and_column_type_and_merge_concurrent_edits()
     assert_eq!(col["type"], "column");
     assert_eq!(col["name"], "");
     assert_eq!(col["columnType"], "");
-
-    // Retyping a column drops `name` and `columnType` (FR-COLLAB-042).
     a.patch_block("c2", &json!({ "type": "text", "value": "hi" }))
         .unwrap();
     let txn = a.doc.transact();
     assert!(a.fields.get(&txn, "c2|name").is_none());
     assert!(a.fields.get(&txn, "c2|columnType").is_none());
 }
-
-// FR-COLLAB-081: `row` blocks store cell values solely in `map:fields`
-// (add_blocks & patch_block route non-id/type/parent keys into map:fields,
-// skipping null on add and removing on patch; extra record keys are stripped).
 #[test]
 fn table_row_blocks_keep_cells_solely_in_fields() {
     const PAGE: &str = "0190a000-0000-7000-8000-000000000001";
@@ -323,8 +294,6 @@ fn table_row_blocks_keep_cells_solely_in_fields() {
         &[("c1", "Name", "string"), ("c2", "Qty", "integer")],
         &[("r1", cells)],
     );
-
-    // `map:blocks` holds ONLY `id` and `type`; `c2: null` wrote no field.
     {
         let txn = a.doc.transact();
         let Some(yrs::Out::Any(Any::Map(rec))) = a.page_blocks.get(&txn, "r1") else {
@@ -336,8 +305,6 @@ fn table_row_blocks_keep_cells_solely_in_fields() {
         assert!(a.fields.get(&txn, "r1|c1").is_some());
         assert!(a.fields.get(&txn, "r1|c2").is_none());
     }
-
-    // `patch_block` routes cell writes into `map:fields` and removes on `null`.
     assert!(
         a.patch_block(
             "r1",
@@ -351,9 +318,6 @@ fn table_row_blocks_keep_cells_solely_in_fields() {
     let row = a.block("r1").unwrap().unwrap();
     assert!(row.get("c1").is_none());
     assert_eq!(row["c2"], json!({ "type": "integer", "value": 9 }));
-
-    // Extra keys stuffed directly in `map:blocks` (even `value` or `c2`)
-    // are ignored; `map:fields` is the single source of truth (FR-COLLAB-041).
     {
         let mut txn = a.doc.transact_mut();
         a.page_blocks.insert(
@@ -374,8 +338,6 @@ fn table_row_blocks_keep_cells_solely_in_fields() {
     assert!(row.get("table").is_none());
     assert_eq!(row["c2"], json!({ "type": "integer", "value": 9 }));
     assert_eq!(row["parent"], "t1");
-
-    // Concurrent edits to two columns of one row merge cleanly.
     let mut b = CrdtDocument::restore(&a.encode_state(), &[]).unwrap();
     b.enable_update_recording();
     let _ = a.take_recorded_update();
@@ -395,10 +357,6 @@ fn table_row_blocks_keep_cells_solely_in_fields() {
     assert_eq!(merged["c1"], json!({ "type": "string", "value": "Beta" }));
     assert_eq!(merged["c2"], json!({ "type": "integer", "value": 42 }));
 }
-
-// FR-COLLAB-082: retyping a `row` block removes all its existing fields
-// in `map:fields` in the same transaction (both via `patch_block` and
-// `set_block`/`store_block`).
 #[test]
 fn retyping_a_row_block_drops_all_existing_fields() {
     const PAGE: &str = "0190a000-0000-7000-8000-000000000002";
@@ -417,17 +375,12 @@ fn retyping_a_row_block_drops_all_existing_fields() {
         &[("c1", "Col", "string")],
         &[("r1", r1_cells), ("r2", r2_cells)],
     );
-
-    // Retype r1 via `patch_block` to `column` (without specifying `name`).
     doc.patch_block("r1", &json!({ "type": "column" })).unwrap();
     {
         let txn = doc.doc.transact();
         assert!(doc.fields.get(&txn, "r1|c1").is_none());
         assert!(doc.fields.get(&txn, "r1|name").is_none());
     }
-
-    // Retype r2 via `patch_block` to `text` specifying `value` (record key,
-    // NOT a field in `map:fields`) — old `r2|value` field must still be dropped.
     doc.patch_block("r2", &json!({ "type": "text", "value": "plain" }))
         .unwrap();
     {
@@ -438,8 +391,6 @@ fn retyping_a_row_block_drops_all_existing_fields() {
     let r2 = doc.block("r2").unwrap().unwrap();
     assert_eq!(r2["type"], "text");
     assert_eq!(r2["value"], "plain");
-
-    // Also retype a row via `set_block` (`store_block`).
     doc.add_block(
         &json!({ "id": "r3", "type": "row", "c1": { "type": "string", "value": "C" } }),
         None,
@@ -458,10 +409,6 @@ fn retyping_a_row_block_drops_all_existing_fields() {
         Some(yrs::Out::Any(Any::Bool(true)))
     );
 }
-
-// FR-COLLAB-083: removing a `column` block whose parent table remains
-// atomically deletes `<siblingRowId>|<colId>` across every sibling `row` in
-// that parent table (cleaning mentions), while leaving other tables untouched.
 #[test]
 fn removing_a_column_block_cleans_sibling_row_cells_and_mentions_atomically() {
     const PAGE: &str = "0190a000-0000-7000-8000-000000000002";
@@ -489,7 +436,6 @@ fn removing_a_column_block_cleans_sibling_row_cells_and_mentions_atomically() {
         &[("c1", "Name", "string"), ("c2", "Owner", "user")],
         &[("r1", r1), ("r2", r2)],
     );
-    // Add a second table `t2` with a row carrying a field also named `c2`.
     doc.add_blocks(&[
         NewBlock {
             block: json!({ "id": "t2", "type": "table" }),
@@ -521,25 +467,18 @@ fn removing_a_column_block_cleans_sibling_row_cells_and_mentions_atomically() {
         assert!(doc.fields.get(&txn, "r2|c2").is_none());
         assert!(doc.fields.get(&txn, "r1|c1").is_some());
         assert!(doc.fields.get(&txn, "r2|c1").is_some());
-        // Other table's row is completely untouched!
         assert!(doc.fields.get(&txn, "t2r1|c2").is_some());
     }
     let mentions = doc.mentioned_members();
     assert!(!mentions.contains("user-ann"));
     assert!(!mentions.contains("user-bob"));
     assert!(mentions.contains("user-keep"));
-
-    // Deleting the whole table removes all columns, rows, and fields cleanly.
     doc.remove_block_trees(&["t1".to_owned()]).unwrap();
     let txn = doc.doc.transact();
     assert!(doc.fields.get(&txn, "r1|c1").is_none());
     assert!(doc.fields.get(&txn, "r2|c1").is_none());
     assert!(doc.fields.get(&txn, "t2r1|c2").is_some());
 }
-
-// FR-COLLAB-084: `set_blocks_fields` validates every field write upfront
-// (writing nothing on any error) and applies all changes across shown
-// blocks in one single transaction/update.
 #[test]
 fn set_blocks_fields_updates_multiple_blocks_atomically_and_rejects_invalid_writes() {
     const PAGE: &str = "0190a000-0000-7000-8000-000000000003";
@@ -553,8 +492,6 @@ fn set_blocks_fields_updates_multiple_blocks_atomically_and_rejects_invalid_writ
         &[("c1", "Amount", "string")],
         &[("r1", r1), ("r2", r2)],
     );
-
-    // Invalid write on the second block leaves the first block untouched.
     let state_before = doc.state_vector();
     let bad_updates = vec![
         (
@@ -568,8 +505,6 @@ fn set_blocks_fields_updates_multiple_blocks_atomically_and_rejects_invalid_writ
     ];
     assert!(doc.set_blocks_fields(&bad_updates).is_err());
     assert_eq!(doc.state_vector(), state_before);
-
-    // Unsafe JS integer is rejected with nothing written.
     let unsafe_int = vec![
         (
             "r1".to_owned(),
@@ -585,16 +520,12 @@ fn set_blocks_fields_updates_multiple_blocks_atomically_and_rejects_invalid_writ
     ];
     assert!(doc.set_blocks_fields(&unsafe_int).is_err());
     assert_eq!(doc.state_vector(), state_before);
-
-    // Exceeding `MAX_FIELD_BYTES` is rejected with nothing written.
     let oversized = vec![(
         "r1".to_owned(),
         BTreeMap::from([("c1".to_owned(), json!("x".repeat(MAX_FIELD_BYTES + 1)))]),
     )];
     assert!(doc.set_blocks_fields(&oversized).is_err());
     assert_eq!(doc.state_vector(), state_before);
-
-    // Exceeding `MAX_BLOCK_FIELDS` is rejected with nothing written.
     let too_many: BTreeMap<String, Value> = (0..=MAX_BLOCK_FIELDS)
         .map(|i| (format!("f{i}"), json!(1)))
         .collect();
@@ -603,9 +534,6 @@ fn set_blocks_fields_updates_multiple_blocks_atomically_and_rejects_invalid_writ
             .is_err()
     );
     assert_eq!(doc.state_vector(), state_before);
-
-    // Valid batch (including an unshown block skipped and a `null` clear)
-    // lands in ONE recorded update.
     let before_updates = recorded(&doc);
     let ok_updates = vec![
         (
@@ -633,17 +561,10 @@ fn set_blocks_fields_updates_multiple_blocks_atomically_and_rejects_invalid_writ
         json!({ "type": "integer", "value": 10 })
     );
     assert!(doc.block("r2").unwrap().unwrap().get("c1").is_none());
-
-    // Re-applying identical values writes nothing (NFR-RELIABILITY-021).
     let _ = doc.take_recorded_update();
     assert_eq!(doc.set_blocks_fields(&ok_updates).unwrap(), 3);
     assert_eq!(doc.take_recorded_update().unwrap(), EMPTY_UPDATE);
 }
-
-// FR-AUTO-223: own-page tables (`Block`/`Row`/`Cell`) resolve natively
-// without a `tables` sidecar (other-page tables/rows/cells return `Gone`),
-// run inside the write (`FR-AUTO-010`/`014`) and on server schedules
-// (`FR-AUTO-042`), and fail cleanly if the table or row is removed/retyped.
 #[test]
 fn native_table_automations_resolve_run_in_write_and_on_schedule() {
     use planrs_automation::plugins::PluginAnswers;
@@ -682,9 +603,6 @@ fn native_table_automations_resolve_run_in_write_and_on_schedule() {
         .find(|p| p.name == "Total")
         .unwrap()
         .id;
-
-    // Native lookup for own page resolves Block, Row, and Cell; `!own`
-    // returns `Gone`.
     let node = |doc_id: &str, at: ValueAt| ValueNode {
         doc: doc_id.to_owned(),
         at,
@@ -735,7 +653,6 @@ fn native_table_automations_resolve_run_in_write_and_on_schedule() {
             ..
         })
     ));
-    // Other-page lookup (`this != page`) never resolves tables, rows, or cells.
     for at in [
         ValueAt::Block {
             block: TABLE.into(),
@@ -755,8 +672,6 @@ fn native_table_automations_resolve_run_in_write_and_on_schedule() {
             planrs_automation::Lookup::Gone
         );
     }
-
-    // In-write formula using `#Table.#Amount.sum()` runs without sidecar.
     let formula = json!({
         "name": "Sum amounts",
         "rules": [{
@@ -788,8 +703,6 @@ fn native_table_automations_resolve_run_in_write_and_on_schedule() {
         doc.get_properties().unwrap()["Total"],
         json!({ "type": "integer", "value": 40 })
     );
-
-    // Scheduled table automation runs natively on the server (FR-AUTO-042).
     let scheduled = json!({
         "name": "Scheduled double",
         "rules": [{
@@ -804,8 +717,6 @@ fn native_table_automations_resolve_run_in_write_and_on_schedule() {
             }]
         }]
     });
-    // Overlap check against "Sum amounts" refuses writing Amount and names
-    // the cell by its display label, never the raw column UUID (FR-AUTO-225).
     let overlap_err = doc.set_automation("sched", &scheduled).unwrap_err();
     let overlap_msg = overlap_err.to_string();
     assert!(
@@ -825,9 +736,6 @@ fn native_table_automations_resolve_run_in_write_and_on_schedule() {
         doc.block(ROW2).unwrap().unwrap()[COL_AMT],
         json!({ "type": "integer", "value": 50 })
     );
-
-    // Schedule referencing another page's property still refused with updated
-    // wording (no stale "(a table's cells, a linked entry)" text).
     let cross_sched = json!({
         "name": "Bad sched",
         "rules": [{
@@ -848,10 +756,6 @@ fn native_table_automations_resolve_run_in_write_and_on_schedule() {
     );
     assert!(!msg.contains("a table's cells"), "{msg}");
 }
-
-// FR-AUTO-224: table row cells read/write/clear/append typed values,
-// validate column membership in the row's parent table, and leave checklist
-// `checked`/`label` fields bare & non-nullable.
 #[test]
 fn table_row_cells_read_write_clear_append_typed_and_validate_table_membership() {
     const PAGE: &str = "0190a000-0000-7000-8000-00000000d201";
@@ -882,7 +786,6 @@ fn table_row_cells_read_write_clear_append_typed_and_validate_table_membership()
         ],
         &[(ROW1, r1)],
     );
-    // Second table with its own column `OTHER_COL`.
     doc.add_blocks(&[
         NewBlock {
             block: json!({ "id": OTHER_TABLE, "type": "table" }),
@@ -903,9 +806,6 @@ fn table_row_cells_read_write_clear_append_typed_and_validate_table_membership()
         },
     ])
     .unwrap();
-
-    // Automation: when Status becomes Done, append `"done"` to Tags (empty
-    // list cell!) and clear Note with `()`.
     let auto = json!({
         "name": "Finish row",
         "rules": [{
@@ -957,9 +857,6 @@ fn table_row_cells_read_write_clear_append_typed_and_validate_table_membership()
         json!({ "type": "list", "item_type": "string", "value": ["done"] })
     );
     assert!(row.get(COL_NOTE).is_none(), "Note cell cleared by ()");
-
-    // `write_automation_properties` refuses writing a column belonging to a
-    // DIFFERENT table or a nonexistent column (all-or-nothing!).
     let bad_col = planrs_automation::Write {
         document: None,
         block: Some(ROW1.to_owned()),
@@ -975,7 +872,6 @@ fn table_row_cells_read_write_clear_append_typed_and_validate_table_membership()
         doc.write_automation_properties(&[bad_col], NOW).is_err(),
         "column from another table must be refused"
     );
-    // And removing an entry's bare field via `None` is still refused.
     doc.add_blocks(&[
         NewBlock {
             block: json!({ "id": "chk1", "type": "checklist" }),
@@ -1007,10 +903,6 @@ fn table_row_cells_read_write_clear_append_typed_and_validate_table_membership()
             .is_err()
     );
 }
-
-// FR-AUTO-225: table `.added` / `.removed` fire on row add/remove (never on
-// column add/remove/reorder), and `labels_of` / `written_label` use `"Row N"`
-// and column display names rather than column UUIDs.
 #[test]
 fn table_added_removed_and_row_labels_never_leak_column_uuids() {
     const PAGE: &str = "0190a000-0000-7000-8000-00000000d301";
@@ -1080,8 +972,6 @@ fn table_added_removed_and_row_labels_never_leak_column_uuids() {
             .any(|v| v.contains(COL_TITLE) || v.contains(COL_UNNAMED)),
         "{labels:?}"
     );
-    // `location_label` also falls back to `"Column"` for an unnamed column
-    // instead of leaking its raw UUID.
     assert_eq!(
         parsed.location_label(&planrs_automation::Location::field(
             ROW1.to_owned(),
@@ -1089,7 +979,6 @@ fn table_added_removed_and_row_labels_never_leak_column_uuids() {
         )),
         "Column"
     );
-    // `written_label` uses `"Row N › Column"` for an unnamed column (never UUID or `v_col_`).
     let shown_types = doc.shown_block_types(&doc.doc.transact());
     let members = page_list_members(
         &parsed,
@@ -1115,13 +1004,9 @@ fn table_added_removed_and_row_labels_never_leak_column_uuids() {
 
     doc.set_automation("track", &auto).unwrap();
     let _ = doc.take_local_changes();
-
-    // Reordering columns must NOT fire `.added` or `.removed`.
     doc.move_blocks(&[COL_EXTRA.to_owned()], Some(TABLE), Some(COL_TITLE))
         .unwrap();
     assert!(doc.run_triggered_automations(NOW).is_empty());
-
-    // Adding a row fires `.added`.
     doc.add_block(
         &json!({ "id": ROW2, "type": "row", COL_TITLE: { "type": "string", "value": "Second" } }),
         None,
@@ -1134,8 +1019,6 @@ fn table_added_removed_and_row_labels_never_leak_column_uuids() {
         doc.get_properties().unwrap()["Log"],
         json!({ "type": "string", "value": "+Second -" })
     );
-
-    // Removing a row fires `.removed`.
     doc.remove_block_trees(&[ROW1.to_owned()]).unwrap();
     let runs = doc.run_triggered_automations(NOW);
     assert_eq!(runs.len(), 1, "{runs:?}");
@@ -1144,11 +1027,6 @@ fn table_added_removed_and_row_labels_never_leak_column_uuids() {
         json!({ "type": "string", "value": "+ -First" })
     );
 }
-
-// FR-AUTO-226: `#Table.#Col.changed` fires in-write on cell edit, row add
-// with non-null cell, and row remove with non-null cell; does NOT fire when
-// another column changes, a row is added with an empty cell, or columns
-// are reordered.
 #[test]
 fn table_column_changed_trigger_fires_only_for_its_column() {
     const PAGE: &str = "0190a000-0000-7000-8000-00000000d401";
@@ -1205,21 +1083,15 @@ fn table_column_changed_trigger_fires_only_for_its_column() {
     });
     doc.set_automation("watch", &auto).unwrap();
     let _ = doc.take_local_changes();
-
-    // 1. Editing another column (`Notes`) does NOT fire.
     doc.set_block_fields(
         ROW1,
         &json!({ COL_NOTES: { "type": "string", "value": "Edited" } }),
     )
     .unwrap();
     assert!(doc.run_triggered_automations(NOW).is_empty());
-
-    // 2. Reordering columns does NOT fire.
     doc.move_blocks(&[COL_NOTES.to_owned()], Some(TABLE), Some(COL_STATUS))
         .unwrap();
     assert!(doc.run_triggered_automations(NOW).is_empty());
-
-    // 3. Adding a row with an empty `Status` cell does NOT fire.
     doc.add_block(
         &json!({ "id": ROW2, "type": "row", COL_NOTES: { "type": "string", "value": "Blank status" } }),
         None,
@@ -1227,8 +1099,6 @@ fn table_column_changed_trigger_fires_only_for_its_column() {
     )
     .unwrap();
     assert!(doc.run_triggered_automations(NOW).is_empty());
-
-    // 4. Editing `Status` cell DOES fire (hits -> 1).
     doc.set_block_fields(
         ROW1,
         &json!({ COL_STATUS: { "type": "string", "value": "Done" } }),
@@ -1239,8 +1109,6 @@ fn table_column_changed_trigger_fires_only_for_its_column() {
         doc.get_properties().unwrap()["Hits"],
         json!({ "type": "integer", "value": 1 })
     );
-
-    // 5. Adding a row with non-null `Status` DOES fire (hits -> 2).
     doc.add_block(
         &json!({ "id": ROW3, "type": "row", COL_STATUS: { "type": "string", "value": "Blocked" } }),
         None,
@@ -1252,8 +1120,6 @@ fn table_column_changed_trigger_fires_only_for_its_column() {
         doc.get_properties().unwrap()["Hits"],
         json!({ "type": "integer", "value": 2 })
     );
-
-    // 6. Removing a row holding non-null `Status` DOES fire (hits -> 3).
     doc.remove_block_trees(&[ROW3.to_owned()]).unwrap();
     assert_eq!(doc.run_triggered_automations(NOW).len(), 1);
     assert_eq!(
@@ -1261,12 +1127,6 @@ fn table_column_changed_trigger_fires_only_for_its_column() {
         json!({ "type": "integer", "value": 3 })
     );
 }
-
-// NFR-RELIABILITY-042, FR-AUTO-226, FR-AUTO-227 (DR-0068 (k)): a 100-row ×
-// 10-column mixed-type table produces small proportional CRDT updates for
-// single-cell edits and row add/remove/reorder, stays bounded across 100
-// repeated edits of one cell, and runs in-write column-projection
-// aggregations (`sum`, `avg`) and `#Table.#Status.changed` cleanly.
 #[test]
 fn hundred_by_ten_mixed_type_table_scales_with_proportional_updates_and_bounded_growth() {
     const PAGE: &str = "0190a000-0000-7000-8000-00000000d501";
@@ -1379,8 +1239,6 @@ fn hundred_by_ten_mixed_type_table_scales_with_proportional_updates_and_bounded_
 
     doc.enable_update_recording();
     let _ = doc.take_recorded_update();
-
-    // 1. Single cell edit update is small and proportional to 1 cell.
     doc.set_block_fields(
         &row_id(50),
         &json!({ COLS[1].0: { "type": "integer", "value": 51 } }),
@@ -1397,15 +1255,12 @@ fn hundred_by_ten_mixed_type_table_scales_with_proportional_updates_and_bounded_
         cell_edit_bytes < 512 && cell_edit_bytes * 20 < initial_state_bytes,
         "single cell edit should be tiny: {cell_edit_bytes} bytes vs {initial_state_bytes} full state"
     );
-    // Restore row 50 amount to 51 for exact sum assertions below.
     doc.set_block_fields(
         &row_id(50),
         &json!({ COLS[1].0: { "type": "integer", "value": 51 } }),
     )
     .unwrap();
     let _ = doc.take_recorded_update();
-
-    // 2. Row add, reorder, and remove updates are small and proportional.
     let extra_row = "0190a000-0000-7000-8000-00000000f999";
     let mut extra_obj = row_cells(100);
     extra_obj.insert("id".to_owned(), json!(extra_row));
@@ -1432,8 +1287,6 @@ fn hundred_by_ten_mixed_type_table_scales_with_proportional_updates_and_bounded_
         remove_row_bytes < 1024,
         "single row remove should be tiny: {remove_row_bytes} bytes"
     );
-
-    // 3. 100 repeated edits of one cell stay tightly bounded in encoded doc size.
     let before_100 = doc.encode_state().len();
     for n in 0..100 {
         doc.set_block_fields(
@@ -1448,9 +1301,6 @@ fn hundred_by_ten_mixed_type_table_scales_with_proportional_updates_and_bounded_
         growth < 8 * 1024,
         "100 repeated edits of one cell grew state by {growth} bytes (before={before_100}, after={after_100})"
     );
-
-    // 4. Native automation aggregating all 100 rows (`sum`, `avg`) on
-    // `#Table.#Status.changed` runs cleanly in-write.
     doc.create_property(PAGE, "SumAmt", &json!({ "type": "integer", "value": 0 }), 1)
         .unwrap();
     doc.create_property(PAGE, "AvgAmt", &json!({ "type": "float", "value": 0.0 }), 2)
@@ -1510,7 +1360,6 @@ fn hundred_by_ten_mixed_type_table_scales_with_proportional_updates_and_bounded_
         matches!(runs[0].result, AutomationResult::Rules { .. }),
         "{runs:?}"
     );
-    // Sum of 1..=100 is 5050; average is 50.5.
     let props_after = doc.get_properties().unwrap();
     assert_eq!(
         props_after["SumAmt"],
@@ -1521,10 +1370,6 @@ fn hundred_by_ten_mixed_type_table_scales_with_proportional_updates_and_bounded_
         json!({ "type": "float", "value": 50.5 })
     );
 }
-
-// FR-AUTO-264 (DR-0087): Whole-table `Set` replacement updates existing rows in
-// place (preserving row IDs and clearing omitted columns), appends extra rows,
-// removes surplus rows, clears on `[]`/`null`, and refuses unknown columns.
 #[test]
 fn whole_table_set_replaces_rows_atomically_in_place() {
     const PAGE: &str = "0190a000-0000-7000-8000-00000000d901";
@@ -1562,8 +1407,6 @@ fn whole_table_set_replaces_rows_atomically_in_place() {
         ],
         &[(ROW1, r1), (ROW2, r2)],
     );
-
-    // 1. Update row 1 + row 2 in place (clearing score on row 2) and append row 3.
     let changed = doc
         .write_automation_properties(
             &[planrs_automation::Write {
@@ -1626,8 +1469,6 @@ fn whole_table_set_replaces_rows_atomically_in_place() {
         rows[2][COL_SCORE],
         json!({ "type": "integer", "value": 30 })
     );
-
-    // 2. Shrink to 1 row: keeps ROW1 in place and removes rows 2 & 3.
     doc.write_automation_properties(
         &[planrs_automation::Write {
             document: None,
@@ -1650,8 +1491,6 @@ fn whole_table_set_replaces_rows_atomically_in_place() {
         rows[0][COL_TITLE],
         json!({ "type": "string", "value": "ONLY" })
     );
-
-    // 3. Unknown column ID is refused before mutating anything.
     let err = doc.write_automation_properties(
         &[planrs_automation::Write {
             document: None,
@@ -1668,8 +1507,6 @@ fn whole_table_set_replaces_rows_atomically_in_place() {
     );
     assert!(err.is_err());
     assert_eq!(rows_after(&doc).len(), 1);
-
-    // 4. Empty array clears all rows.
     doc.write_automation_properties(
         &[planrs_automation::Write {
             document: None,

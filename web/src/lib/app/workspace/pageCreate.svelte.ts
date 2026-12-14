@@ -24,11 +24,18 @@ import type {
 } from '@/lib/models/types'
 import { canCreateFolderKey } from '@/lib/app/core/access.svelte'
 import { workspace } from '@/lib/app/core/connection.svelte'
-import { documentsState, PAGE_CONTENT_TYPE } from '@/lib/app/core/documents.svelte'
+import {
+  documentsState,
+  PAGE_CONTENT_TYPE,
+} from '@/lib/app/core/documents.svelte'
 import { layoutState } from '@/lib/app/core/layout.svelte'
 import { noticesState, showNotice } from '@/lib/app/core/notices.svelte'
 import { selectPageTitleText } from '@/lib/app/page/pageSections.svelte'
-import { pushRoute, routingState, selectPage } from '@/lib/app/core/routing.svelte'
+import {
+  pushRoute,
+  routingState,
+  selectPage,
+} from '@/lib/app/core/routing.svelte'
 import { resolvePageTree, workspaceIndexState } from './workspaceIndex.svelte'
 import {
   expandSidebarFolderPath,
@@ -90,8 +97,6 @@ async function createTemplatePage(
     })
   }
   await withPageSocket(page.id, (document, pageSocket) => {
-    // DR-0068 6a-3c: the new page's row may not be in the tab's list yet,
-    // so its copy is declared from the content type it was created with.
     if (!readsPropertiesById(document)) {
       declareFromRow(document, page.id, PAGE_CONTENT_TYPE)
     }

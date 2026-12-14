@@ -4,15 +4,6 @@ import { describe, expect, it, vi } from 'vitest'
 import Breadcrumb from './Breadcrumb.svelte'
 import { documentId } from '@/lib/models/ids'
 
-/*
- * Requirements: the topbar breadcrumb mirrors the resolved index path, for
- * example `planrs / 🏠 Workspace / 🚀 Projects / 📊 Release tracker`. Folder
- * crumbs are clickable and reopen the folder page. Every folder crumb has a
- * chevron menu listing that folder's documents, anchored below the chevron
- * with a viewport-limited height and scrolling. Deep paths collapse their
- * middle into an ellipsis that expands inline.
- */
-
 const documents = [
   {
     id: documentId('0190a000-0000-7000-8000-000000000201'),
@@ -35,7 +26,10 @@ function setup(overrides: Record<string, unknown> = {}) {
         icon: '🚀',
         documents,
       },
-      { id: '0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000002/0190a000-0000-7000-8000-000000000003', label: 'Roadmap' },
+      {
+        id: '0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000002/0190a000-0000-7000-8000-000000000003',
+        label: 'Roadmap',
+      },
     ],
     onselect,
     onopenpage,
@@ -91,8 +85,6 @@ describe('Breadcrumb document menu', () => {
     await fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
   })
-
-  // FR-NAV-023: per-item onSelect runs directly without needing a centralized onselect dispatcher.
   it('invokes an ancestor crumb onSelect handler directly without requiring onselect', async () => {
     const selectRoot = vi.fn()
     const fallback = vi.fn()

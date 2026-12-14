@@ -1,7 +1,3 @@
-// FR-AUTO-249: new automations always open in the visual flow editor in all
-// builds (with no dev-only preview opt-in), while existing shape-2 flow
-// automations open in `rules` and existing legacy shape-1 automations open in
-// `draft`.
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { writePageProperty } from '@/lib/api/pagePropertyWrites'
 import {
@@ -28,7 +24,11 @@ const documentAutomationsMock = vi.hoisted(() =>
 )
 
 vi.mock('@/lib/app/core/connection.svelte', () => ({
-  connectionState: { status: 'connected', connectionOnline: false, networkOnline: false },
+  connectionState: {
+    status: 'connected',
+    connectionOnline: false,
+    networkOnline: false,
+  },
   workspace: {
     documentAutomations: documentAutomationsMock,
   },
@@ -118,7 +118,6 @@ describe('automations default visual flow routing (FR-AUTO-249)', () => {
           {
             on: '<expression v="1">every(time.day)</expression>',
             if: [],
-            // biome-ignore lint/suspicious/noThenProperty: stored rule THEN list.
             then: [
               {
                 kind: 'set',
@@ -141,7 +140,6 @@ describe('automations default visual flow routing (FR-AUTO-249)', () => {
         },
         when: [{ kind: 'changed', handle: 'status' }],
         if: [],
-        // biome-ignore lint/suspicious/noThenProperty: legacy shape-1 THEN list.
         then: [{ kind: 'set', handle: 'note', value: '"Updated"' }],
       }),
     )
@@ -156,10 +154,6 @@ describe('automations default visual flow routing (FR-AUTO-249)', () => {
     expect(automationsState.draft?.id).toBe('legacy-1')
     expect(automationsState.rules).toBeNull()
   })
-
-  // FR-AUTO-284, FR-AUTO-287, NFR-AUTO-004 (DR-0096): CRDT trace ledger projection
-  // onto PageAutomation, summary helpers, error badge helper, and trace-only
-  // merge isolation (zero structural rebuild).
   it('projects CRDT trace summaries onto pageAutomations and isolates trace-only remote updates (FR-AUTO-284, FR-AUTO-287, NFR-AUTO-004)', () => {
     const crdt = pageDoc.crdt
     if (!crdt) throw new Error('expected CRDT document')
@@ -180,7 +174,6 @@ describe('automations default visual flow routing (FR-AUTO-249)', () => {
           {
             on: '<expression v="1">every(time.day)</expression>',
             if: [],
-            // biome-ignore lint/suspicious/noThenProperty: stored rule THEN list.
             then: [
               {
                 kind: 'set',
@@ -192,8 +185,6 @@ describe('automations default visual flow routing (FR-AUTO-249)', () => {
         ],
       }),
     )
-
-    // Initially no traces exist.
     expect(anyPageAutomationErrored()).toBe(false)
     expect(pageAutomationTraceSummary('auto-1')).toEqual({
       automation_id: 'auto-1',
@@ -203,8 +194,6 @@ describe('automations default visual flow routing (FR-AUTO-249)', () => {
       last_error: null,
       traces: [],
     })
-
-    // Sync a trace-only update from a remote peer (e.g. server scheduled error).
     const peer = new WasmCrdtDocument()
     peer.loadSnapshot(crdt.encodeState())
     takeAutomationTracesChanged(crdt)
@@ -220,9 +209,6 @@ describe('automations default visual flow routing (FR-AUTO-249)', () => {
       error: 'Plugin timeout',
       steps: [],
     })
-
-    // NFR-AUTO-004: trace-only remote merge reports non-structural (`false`)
-    // while tripping `takeAutomationTracesChanged() === true`!
     expect(crdt.mergeTrustedUpdate(remoteTraceUpdate)).toBe(false)
     expect(takeAutomationTracesChanged(crdt)).toBe(true)
     expect(takeAutomationTracesChanged(crdt)).toBe(false)
@@ -244,8 +230,6 @@ describe('automations default visual flow routing (FR-AUTO-249)', () => {
     expect(listed?.lastStatus).toBe('failed')
     expect(listed?.lastError).toBe('Plugin timeout')
     expect(listed?.traces).toHaveLength(1)
-
-    // Subsequent successful run clears `lastRunErrored` and `anyPageAutomationErrored()`.
     const recoveryUpdate = recordAutomationTrace(peer, 'auto-1', {
       v: 1,
       run_id: '0190a000-0000-7000-8000-000000009002',
@@ -270,9 +254,6 @@ describe('automations default visual flow routing (FR-AUTO-249)', () => {
     })
     expect(pageAutomationTraceSummary('auto-1').traces).toHaveLength(2)
   })
-
-  // FR-AUTO-311, FR-REL-048: loadServerStatus delegates unconditionally to
-  // `workspace.documentAutomations` even when offline so cached schedules stay visible.
   it('loads cached automation server statuses offline via workspace.documentAutomations', async () => {
     documentAutomationsMock.mockResolvedValueOnce([
       {

@@ -18,8 +18,6 @@ use crate::{
     LocalUploadedBlobMeta, PluginCatalog, RelationInput, SNAPSHOT_VERSION, ThemeCatalog,
     UploadedBlob, UploadedBlobInput, UploadedBlobPage, UserActivityPage, UserAppearance,
 };
-
-/// Validates, trims, and canonicalizes a UUID-path folder key (`FR-GRAPHQL-005`).
 pub(crate) fn normalize_folder_key(key: &str) -> Option<String> {
     valid_folder_key(key)
 }
@@ -469,8 +467,6 @@ impl LocalDatabase {
         if relation == "owner" && object_type != "document" {
             return Err("Only documents have owners".to_string());
         }
-        // FR-ACCESS-003, FR-GRAPHQL-004: an existing owner cannot be removed or
-        // demoted to a lower grant; ownership must be transferred instead.
         if relation != "owner"
             && self
                 .relations(Some(subject_id), Some(object_type), Some(&object_id))?
@@ -479,8 +475,6 @@ impl LocalDatabase {
         {
             return Err("Transfer ownership instead of removing or demoting the owner".to_string());
         }
-        // Ownership is unique: moving it clears the previous owner before the
-        // new owner tuple is written.
         if relation == "owner" {
             self.glue
                 .execute_with_params(
@@ -537,12 +531,8 @@ impl LocalDatabase {
         &mut self,
         relations: Vec<RelationInput>,
     ) -> Result<(), String> {
-        // Validate and normalize every snapshot row before wiping the table so
-        // an invalid input never leaves `relations` partially cleared.
         let mut prepared = Vec::with_capacity(relations.len());
         for relation in relations {
-            // Preserve workspace system admin grants across offline snapshots so
-            // local relation queries never demote workspace admins (FR-ACCESS-016).
             if relation.object_type == "system" {
                 if relation.subject_id == "*" || relation.relation.as_str() != "admin" {
                     return Err("Invalid relation".to_string());
@@ -558,9 +548,6 @@ impl LocalDatabase {
             if !matches!(relation.object_type.as_str(), "document" | "folder") {
                 return Err("Invalid object type".to_string());
             }
-            // A server snapshot may still contain a legacy public editor
-            // grant. Import it as viewer instead of failing the whole sync;
-            // the access model would cap it at read anyway.
             let relation_value = if relation.subject_id == "*"
                 && !matches!(relation.relation.as_str(), "" | "viewer" | "none")
             {
@@ -582,8 +569,6 @@ impl LocalDatabase {
             if relation_value == "owner" && relation.object_type != "document" {
                 return Err("Only documents have owners".to_string());
             }
-            // Normalize valid folder paths while keeping legacy server keys
-            // importable without breaking offline sync.
             let object_id = if relation.object_type == "folder" {
                 normalize_folder_key(&relation.object_id).unwrap_or(relation.object_id)
             } else {
@@ -602,9 +587,6 @@ impl LocalDatabase {
             .map_err(|error| error.to_string())?;
         self.access_dirty = true;
         self.relations_dirty = true;
-        // Bulk snapshot replacement intentionally allows later rows in the
-        // batch to supersede earlier duplicate tuples (for example stale cached
-        // owner rows followed by post-transfer `[userA:editor, userB:owner]`).
         for (subject_id, object_type, object_id, relation_value) in prepared {
             if relation_value == "owner" {
                 self.glue
@@ -1210,7 +1192,6 @@ impl LocalDatabase {
         statuses_json: &str,
     ) -> Result<(), String> {
         let id = canonical_document_id(document_id);
-        // Validate that the payload decodes cleanly to our shared DTO list.
         let statuses: Vec<DocumentAutomationStatus> = serde_json::from_str(statuses_json)
             .map_err(|error| format!("Invalid automation status JSON: {error}"))?;
         let normalized = serde_json::to_string(&statuses).map_err(|error| error.to_string())?;
@@ -1557,8 +1538,6 @@ impl LocalDatabase {
             }
             self.access_dirty = true;
             self.relations_dirty = true;
-            // FR-MEMBER-005: clear cached usernames for soft-deleted users in
-            // document_activities, matching server `resolve_activity_person`.
             let activity_rows =
                 self.select_rows("SELECT document_id, payload FROM document_activities")?;
             for row in activity_rows {

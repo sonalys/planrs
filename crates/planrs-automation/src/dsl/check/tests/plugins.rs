@@ -25,8 +25,6 @@ fn messages(expression: &str) -> Vec<String> {
         .map(|diagnostic| diagnostic.message)
         .collect()
 }
-
-// FR-AUTO-130, FR-AUTO-282
 #[test]
 fn a_plugin_call_is_typed_by_the_catalog() {
     let weather = plugin_name(WEATHER_ID);
@@ -51,8 +49,6 @@ fn a_plugin_call_is_typed_by_the_catalog() {
         assert_eq!(checked(&clean).diagnostics, [], "{clean}");
     }
 }
-
-// FR-AUTO-130, FR-AUTO-282, FR-AUTO-283
 #[test]
 fn what_the_catalog_does_not_hold_or_take_is_a_problem_where_it_is() {
     let weather = plugin_name(WEATHER_ID);
@@ -96,8 +92,6 @@ fn what_the_catalog_does_not_hold_or_take_is_a_problem_where_it_is() {
         (found.diagnostics[0].from, found.diagnostics[0].to),
         (4, expected_end)
     );
-    // With an empty catalog, the writer is told clearly that the plugin is missing/off
-    // without exposing raw `v_plugin_` identifiers (FR-AUTO-283).
     let found = check_with(
         &format!("{weather}.current(home)"),
         &env(),
@@ -109,7 +103,6 @@ fn what_the_catalog_does_not_hold_or_take_is_a_problem_where_it_is() {
         "This plugin is not installed or is turned off"
     );
     assert!(!found.diagnostics[0].message.contains("v_plugin_"));
-    // FR-AUTO-282: renaming the plugin immediately updates diagnostics without changing the expression.
     let mut renamed = fixture();
     renamed.plugins[0].name = "Office Weather".to_owned();
     let found = check_with(&format!("{weather}.now()"), &env(), None, &renamed);
@@ -117,7 +110,6 @@ fn what_the_catalog_does_not_hold_or_take_is_a_problem_where_it_is() {
         found.diagnostics[0].message,
         "The plugin ‘Office Weather’ has no ‘now’; it has current, forecast, since"
     );
-    // DR-0095 (FR-PLUGIN-014 withdrawn): a plain value named `weather` has no collision with plugins.
     let mut named = env();
     named.insert("weather".to_owned(), Type::String);
     assert_eq!(
@@ -125,8 +117,6 @@ fn what_the_catalog_does_not_hold_or_take_is_a_problem_where_it_is() {
         []
     );
 }
-
-// FR-AUTO-131
 #[test]
 fn a_command_is_only_the_whole_value_of_a_call_action() {
     let weather = plugin_name(WEATHER_ID);
@@ -166,9 +156,6 @@ fn a_command_is_only_the_whole_value_of_a_call_action() {
         ["‘Notes.add’ acts: use it as a Call action", ONE_COMMAND]
     );
 }
-
-// FR-AUTO-021, FR-AUTO-137, FR-AUTO-283: read as stored, a plugin UUID the
-// catalog lacks is no problem; the call is still found.
 #[test]
 fn leniently_a_plugin_the_catalog_lacks_is_no_problem() {
     let missing = plugin_name(MISSING_PLUGIN_ID);
@@ -198,8 +185,6 @@ fn leniently_a_plugin_the_catalog_lacks_is_no_problem() {
         .collect();
     assert_eq!(calls, [(MISSING_PLUGIN_ID, "now", None)]);
 }
-
-// DR-0073: what a run calls a plugin by is no name a writer writes.
 #[test]
 fn no_expression_names_what_a_run_calls_a_plugin_by() {
     for expression in [
@@ -210,10 +195,6 @@ fn no_expression_names_what_a_run_calls_a_plugin_by() {
         assert_eq!(messages(&expression), [OWN_NAME], "{expression}");
     }
 }
-
-// FR-AUTO-189, DR-0073, DR-0095: a plugin's call read for truth is wrapped
-// around the call the run answers, whatever it gives: its answer may be
-// nothing.
 #[test]
 fn a_plugin_call_read_for_truth_is_wrapped() {
     let weather = plugin_name(WEATHER_ID);
@@ -236,8 +217,6 @@ fn a_plugin_call_read_for_truth_is_wrapped() {
         )
     );
 }
-
-// FR-AUTO-135, DR-0095
 #[test]
 fn a_run_calls_a_plugin_by_the_call_it_answers() {
     let weather = plugin_name(WEATHER_ID);
@@ -262,7 +241,6 @@ fn a_run_calls_a_plugin_by_the_call_it_answers() {
         )
     );
     assert_eq!(run("status.len()"), "status.len()");
-    // One the catalog lacks too: the run fails at it.
     assert_eq!(
         run(&format!("{missing}.now()")),
         format!("__plugin(\"{MISSING_PLUGIN_ID}\", \"now\", [])")

@@ -17,12 +17,6 @@ import {
 
 type FlowSectionKind = 'text' | 'heading' | 'widget'
 
-/**
- * Opaque page section kinds rendered as atom nodes in the page document. A
- * block of a type the app does not know is an opaque section of its own kind:
- * it is kept, moved, and removed like the others, and drawn as a placeholder
- * (FR-SECTION-118).
- */
 type WidgetSectionKind =
   | 'checklist'
   | 'table'
@@ -38,25 +32,14 @@ type WidgetSectionKind =
   | 'comments'
   | (string & {})
 
-/**
- * The kind a widget node holds; another kind than the known ones stays apart.
- * A type that is no text, or empty, is the kind `unknown`, never empty, so a
- * widget is always told from a text section.
- */
 export function widgetKind(kind: unknown): WidgetSectionKind {
   return typeof kind === 'string' && kind !== '' ? kind : 'unknown'
 }
 
-/** A stored value of another type reads as no text (FR-SECTION-120). */
 function sectionText(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
-/**
- * A heading block's level as its record stores it (`page_blocks`, until
- * DR-0068 package 8): another type, or out of range, reads as 2, the level
- * a heading block is made with.
- */
 function recordHeadingLevel(level: unknown): number {
   return typeof level === 'number' &&
     Number.isInteger(level) &&
@@ -66,11 +49,6 @@ function recordHeadingLevel(level: unknown): number {
     : 2
 }
 
-/**
- * The level of a heading section: its `h`'s (DR-0068 (d)); the section
- * itself holds none. A section whose first block is no heading reads as 1,
- * the format's default.
- */
 export function sectionHeadingLevel(section: ProseMirrorNode): number {
   const heading = section.firstChild
   return heading?.type.name === HEADING_NODE
@@ -83,14 +61,14 @@ export interface FlowSectionInput {
   type: FlowSectionKind
   value?: string
   level?: number
-  /** Present when `type` is `widget`; names the opaque Svelte block. */
+
   widget?: WidgetSectionKind
 }
 
 export interface SerializedFlowSection {
   id: string
   type: FlowSectionKind
-  /** Text sections use HTML; heading sections use plain text; widgets use ''. */
+
   value: string
   level?: number
   widget?: WidgetSectionKind
@@ -110,7 +88,6 @@ function textSectionContent(value: string, extensions: Extensions): unknown[] {
   }
 }
 
-/** Build the JSON doc for one flow run. */
 export function flowDocumentJSON(
   sections: readonly FlowSectionInput[],
   extensions: Extensions,
@@ -127,8 +104,6 @@ export function flowDocumentJSON(
           },
         }
       }
-      // The section's value and level come from a stored block another
-      // writer may have filled with any type: read them as their kind's zero.
       const value = sectionText(section.value)
       if (section.type === 'heading') {
         return {
@@ -168,7 +143,6 @@ function headingValue(section: ProseMirrorNode): {
   }
 }
 
-/** Serialize one editor doc back to the per-section values the app saves. */
 export function serializeFlowSections(
   doc: ProseMirrorNode,
 ): SerializedFlowSection[] {
@@ -207,7 +181,6 @@ export function serializeFlowSections(
   return sections
 }
 
-/** Resolve the virtual section that owns a ProseMirror position. */
 export function sectionIdAt(
   doc: ProseMirrorNode,
   position: number,
@@ -220,7 +193,6 @@ interface FlowSectionAt {
   kind: FlowSectionKind
 }
 
-/** Resolve the virtual section and its kind at a ProseMirror position. */
 export function sectionAt(
   doc: ProseMirrorNode,
   position: number,
@@ -245,19 +217,17 @@ export function sectionAt(
 }
 
 interface SectionRange {
-  /** Position before the section node. */
   from: number
-  /** Position after the section node. */
+
   to: number
-  /** First selectable position inside the section. */
+
   contentFrom: number
-  /** Last selectable position inside the section. */
+
   contentTo: number
-  /** Opaque atom section: it has no editable content of its own. */
+
   atom: boolean
 }
 
-/** Locate a section node by id. */
 export function sectionRange(
   doc: ProseMirrorNode,
   id: string,
@@ -280,43 +250,21 @@ export function sectionRange(
 }
 
 interface CrossSectionReplace {
-  /** Text and heading sections wholly inside the range, in page order. */
   covered: string[]
-  /** Opaque widget sections wholly inside the range, in page order. */
+
   widgets?: string[]
-  /**
-   * Set when the range covered every block of the page: the id of the empty
-   * text section the transaction added in their place.
-   */
+
   placeholder?: string
 }
 
-/** One block of the page inside a range of the page document. */
 export interface PageRangeSection {
   id: string
-  /** Rich-text HTML of the selected part of a text or heading section. */
+
   html: string
-  /** Set for an opaque section, which is listed only when wholly covered. */
+
   widget?: WidgetSectionKind
 }
 
-/**
- * What a selection in one block of the page holds, as content: the form it
- * is copied in.
- *
- * A slice cut out of the page document carries the block around it as an
- * open node. The block is where the content was, not part of it: left in,
- * a paste takes the block for the thing to keep, and a copied heading ends
- * up as plain text in the paragraph that holds the caret. A block the
- * selection only touches at an edge holds nothing of it and is left out
- * (FR-SECTION-057).
- *
- * FR-EDITOR-043: a heading, or the selected part of one, is copied as a
- * heading of its own, so a paste makes a heading of it and not a run of text.
- *
- * A slice that reaches into more than one block is returned as it is; such a
- * copy also carries the page's own format, which a paste uses first.
- */
 export function sliceWithinSection(slice: Slice): Slice {
   const sections: ProseMirrorNode[] = []
   slice.content.forEach((node) => {
@@ -351,10 +299,6 @@ export function sliceWithinSection(slice: Slice): Slice {
   )
 }
 
-/**
- * Whether anything lies between two positions: text, a reference, a line
- * break, a rule. The blocks that only wrap such content do not count.
- */
 function hasContent(
   parent: ProseMirrorNode,
   from: number,
@@ -369,15 +313,6 @@ function hasContent(
   return found
 }
 
-/**
- * The blocks a range of the page document covers, in page order.
- *
- * A text or heading section contributes the part of its content inside the
- * range; a section the range only touches at an edge, so that nothing of its
- * content is inside, contributes nothing. An opaque widget is listed only when
- * it lies wholly inside the range, since the page document holds none of its
- * content.
- */
 export function pageRangeSections(
   doc: ProseMirrorNode,
   from: number,
@@ -405,9 +340,6 @@ export function pageRangeSections(
     const whole = offset >= from && end <= to
     const start = Math.max(from, offset + 1)
     const stop = Math.min(to, end - 1)
-    // A section the range merely reaches the edge of holds nothing selected:
-    // the range ends before its first character or starts after its last. A
-    // wholly covered one is kept even when it is an empty paragraph.
     if (!whole && !hasContent(doc, start, stop)) return
     const host = document.createElement('div')
     host.appendChild(
@@ -420,19 +352,6 @@ export function pageRangeSections(
   return sections
 }
 
-/**
- * Replace a range that starts in one text or heading section and ends in a
- * later one, without changing the section list.
- *
- * Every section is also a `page_blocks` entry, so the section guard rejects a
- * plain replace over such a range: it would merge the last section into the
- * first. This instead trims the selected tail of the first section and the
- * selected head of the last one, so both keep their identity, and reports the
- * sections in between for the app to remove through its own section path.
- *
- * Returns null, leaving the transaction untouched, when the range stays in one
- * section, an endpoint is outside text, or the range covers an opaque widget.
- */
 export function replaceAcrossSections(
   transaction: Transaction,
   from: number,
@@ -458,7 +377,6 @@ export function replaceAcrossSections(
   const tailEnd = Selection.findFrom(doc.resolve($from.end(1)), -1, true)
   const headStart = Selection.findFrom(doc.resolve($to.start(1)), 1, true)
   if (!tailEnd || !headStart) return null
-  // Trim the later section first so the earlier positions stay valid.
   if (to > headStart.from) transaction.delete(headStart.from, to)
   if (from < tailEnd.to) transaction.delete(from, tailEnd.to)
   if (text !== '') transaction.insertText(text, from)
@@ -468,22 +386,6 @@ export function replaceAcrossSections(
   return { covered }
 }
 
-/**
- * Delete the page text inside a range that may also cover, start in, or end in
- * opaque widget sections, without changing the section list.
- *
- * Widgets own their content, so the transaction never changes one. A text or
- * heading section that holds an endpoint of the range is trimmed and survives;
- * one that lies wholly between the endpoints is reported for the app to
- * remove, and so is a widget the range wholly covers.
- *
- * A range that covers the whole page needs `newSectionId`: the transaction
- * then only adds one empty text section, named in the result, and every
- * original block is reported as covered.
- *
- * Returns null, leaving the transaction untouched, when the range holds no
- * page text and covers no widget.
- */
 export function deleteTextAcrossSections(
   transaction: Transaction,
   from: number,
@@ -533,10 +435,6 @@ export function deleteTextAcrossSections(
   if (trims.length === 0 && covered.length === 0 && widgets.length === 0) {
     return null
   }
-  // A page never has zero blocks. When the range covers every one of them, a
-  // new empty text section takes their place and holds the caret. Every
-  // original block is reported, so the app restores each one with its own
-  // content and nothing depends on this editor's history for it.
   if (outside === 0) {
     const flowSection = doc.type.schema.nodes[SECTION_NODE]
     const paragraph = doc.type.schema.nodes[PARAGRAPH_NODE]
@@ -544,16 +442,12 @@ export function deleteTextAcrossSections(
     const placeholder = newSectionId()
     transaction.insert(
       0,
-      flowSection.create(
-        { id: placeholder, kind: 'text' },
-        paragraph.create(),
-      ),
+      flowSection.create({ id: placeholder, kind: 'text' }, paragraph.create()),
     )
     const caret = Selection.findFrom(transaction.doc.resolve(1), 1, true)
     if (caret) transaction.setSelection(caret)
     return { covered, widgets, placeholder }
   }
-  // Trim later sections first so the earlier positions stay valid.
   for (const trim of trims.reverse()) transaction.delete(trim.from, trim.to)
   if (from <= transaction.doc.content.size) {
     const $from = transaction.doc.resolve(from)

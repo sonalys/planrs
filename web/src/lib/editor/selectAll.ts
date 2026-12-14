@@ -15,12 +15,6 @@ export function applySelectAllScope(
   selectAllWithin(scope.rangeRoot)
 }
 
-/**
- * Keep Ctrl/Cmd+A local to the block under the caret. Cells, checklist
- * entries, and text sections contain their own text, so select just that
- * content instead of the whole page. Mouse drags are untouched, which keeps
- * cross-section and heading selections working.
- */
 export function handleTextSelectAll(event: KeyboardEvent): void {
   if (!(event.metaKey || event.ctrlKey)) return
   if (event.altKey || event.shiftKey) return

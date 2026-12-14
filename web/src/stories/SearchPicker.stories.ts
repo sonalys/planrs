@@ -36,9 +36,7 @@ export const OpensAndSelectsAnOption: Story = {
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
 
-    await userEvent.click(
-      canvas.getByRole('button', { name: 'Search pages' }),
-    )
+    await userEvent.click(canvas.getByRole('button', { name: 'Search pages' }))
 
     const menu = canvas.getByRole('listbox')
     const options = within(menu).getAllByRole('option')
@@ -61,9 +59,7 @@ export const FiltersAsYouType: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
 
-    await userEvent.click(
-      canvas.getByRole('button', { name: 'Search pages' }),
-    )
+    await userEvent.click(canvas.getByRole('button', { name: 'Search pages' }))
     await userEvent.type(
       canvas.getByRole('combobox', { name: 'Search pages' }),
       'track',
@@ -81,9 +77,7 @@ export const KeyboardSelection: Story = {
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
 
-    await userEvent.click(
-      canvas.getByRole('button', { name: 'Search pages' }),
-    )
+    await userEvent.click(canvas.getByRole('button', { name: 'Search pages' }))
     await userEvent.type(
       canvas.getByRole('combobox', { name: 'Search pages' }),
       'launch{Enter}',

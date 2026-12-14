@@ -26,7 +26,6 @@ const changePassword = () =>
   screen.getByRole('button', { name: 'Change password' })
 
 describe('AccountSettings', () => {
-  // FR-PROFILE-012, FR-PROFILE-020
   it('reveals the username form in place, filled and focused', async () => {
     const { user } = setup()
     expect(screen.queryByLabelText('New username')).toBeNull()
@@ -39,8 +38,6 @@ describe('AccountSettings', () => {
     expect(field).toHaveFocus()
     expect(changeUsername()).toHaveAttribute('aria-expanded', 'true')
   })
-
-  // FR-PROFILE-012
   it('reveals the password form in place, empty and focused', async () => {
     const { user } = setup()
 
@@ -51,8 +48,6 @@ describe('AccountSettings', () => {
     expect(field).toHaveFocus()
     expect(changePassword()).toHaveAttribute('aria-expanded', 'true')
   })
-
-  // FR-PROFILE-013
   it('discards the draft and returns focus when cancelled', async () => {
     const { user, onSaveUsername } = setup()
     await user.click(changeUsername())
@@ -67,8 +62,6 @@ describe('AccountSettings', () => {
     await user.click(changeUsername())
     expect(screen.getByLabelText('New username')).toHaveValue('alice')
   })
-
-  // FR-PROFILE-013
   it('closes the open form on Escape', async () => {
     const { user } = setup()
     await user.click(changePassword())
@@ -79,8 +72,6 @@ describe('AccountSettings', () => {
     expect(screen.queryByLabelText('New password')).toBeNull()
     expect(changePassword()).toHaveFocus()
   })
-
-  // FR-PROFILE-014
   it('keeps one form open at a time and drops the other draft', async () => {
     const { user } = setup()
     await user.click(changePassword())
@@ -93,8 +84,6 @@ describe('AccountSettings', () => {
     await user.click(changePassword())
     expect(screen.getByLabelText('New password')).toHaveValue('')
   })
-
-  // FR-PROFILE-015
   it('disables both changes offline and says why', () => {
     setup({ online: false })
 
@@ -103,8 +92,6 @@ describe('AccountSettings', () => {
     expect(screen.getByText(/needs a connection/)).toBeVisible()
     expect(changePassword()).toHaveAccessibleDescription(/needs a connection/)
   })
-
-  // FR-PROFILE-015
   it('enables the changes again once the device is back online', async () => {
     const { rerender } = setup({ online: false })
 
@@ -114,8 +101,6 @@ describe('AccountSettings', () => {
     expect(changePassword()).toBeEnabled()
     expect(screen.queryByText(/needs a connection/)).toBeNull()
   })
-
-  // FR-PROFILE-021
   it.each([
     ['   ', 'Enter a username.'],
     ['bad name!', 'Use only letters, numbers, hyphens, and underscores.'],
@@ -134,8 +119,6 @@ describe('AccountSettings', () => {
     await waitFor(() => expect(field).toHaveFocus())
     expect(onSaveUsername).not.toHaveBeenCalled()
   })
-
-  // FR-PROFILE-022
   it('closes without a request when the username is unchanged', async () => {
     const { user, onSaveUsername } = setup()
     await user.click(changeUsername())
@@ -148,8 +131,6 @@ describe('AccountSettings', () => {
     expect(onSaveUsername).not.toHaveBeenCalled()
     expect(screen.queryByText('Username updated.')).toBeNull()
   })
-
-  // FR-PROFILE-023
   it('saves a trimmed username, closes, and confirms it', async () => {
     const { user, onSaveUsername } = setup()
     await user.click(changeUsername())
@@ -162,8 +143,6 @@ describe('AccountSettings', () => {
     expect(screen.queryByLabelText('New username')).toBeNull()
     expect(changeUsername()).toHaveFocus()
   })
-
-  // FR-PROFILE-030
   it('rejects a short password beside the new password field', async () => {
     const { user, onSavePassword } = setup()
     await user.click(changePassword())
@@ -178,8 +157,6 @@ describe('AccountSettings', () => {
     await waitFor(() => expect(field).toHaveFocus())
     expect(onSavePassword).not.toHaveBeenCalled()
   })
-
-  // FR-PROFILE-031
   it('rejects a confirmation that does not match', async () => {
     const { user, onSavePassword } = setup()
     await user.click(changePassword())
@@ -194,8 +171,6 @@ describe('AccountSettings', () => {
     await waitFor(() => expect(confirm).toHaveFocus())
     expect(onSavePassword).not.toHaveBeenCalled()
   })
-
-  // FR-PROFILE-032
   it('masks both password fields until asked to show them', async () => {
     const { user } = setup()
     await user.click(changePassword())
@@ -215,8 +190,6 @@ describe('AccountSettings', () => {
     expect(field).toHaveAttribute('type', 'password')
     expect(confirm).toHaveAttribute('type', 'password')
   })
-
-  // FR-PROFILE-033
   it('saves the password, closes, and forgets what was typed', async () => {
     const { user, onSavePassword } = setup()
     await user.click(changePassword())
@@ -235,8 +208,6 @@ describe('AccountSettings', () => {
     expect(screen.getByLabelText('Confirm new password')).toHaveValue('')
     expect(screen.queryByText('Password updated.')).toBeNull()
   })
-
-  // FR-PROFILE-040
   it('ignores a second submit and a cancel while the save is pending', async () => {
     let settle: (reason: string | null) => void = () => {}
     const onSaveUsername = vi.fn<Save>(
@@ -259,8 +230,6 @@ describe('AccountSettings', () => {
     settle(null)
     expect(await screen.findByText('Username updated.')).toBeVisible()
   })
-
-  // FR-PROFILE-040
   it('ignores a second password submit while the save is pending', async () => {
     let settle: (reason: string | null) => void = () => {}
     const onSavePassword = vi.fn<Save>(
@@ -300,8 +269,6 @@ describe('AccountSettings', () => {
     expect(await screen.findByText('Username updated.')).toBeVisible()
     expect(changePassword()).toHaveFocus()
   })
-
-  // FR-PROFILE-041
   it('keeps the form usable when the save throws', async () => {
     const { user } = setup({
       onSaveUsername: vi.fn<Save>(async () => {
@@ -321,8 +288,6 @@ describe('AccountSettings', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByLabelText('New username')).toBeNull()
   })
-
-  // FR-PROFILE-041
   it('keeps the form and the draft when the change is rejected', async () => {
     const { user } = setup({
       onSaveUsername: vi.fn<Save>(async () => 'Username already exists'),
@@ -339,8 +304,6 @@ describe('AccountSettings', () => {
     expect(screen.getByRole('button', { name: 'Save username' })).toBeEnabled()
     expect(screen.queryByText('Username updated.')).toBeNull()
   })
-
-  // FR-PROFILE-041
   it('keeps the typed password when the change is rejected', async () => {
     const { user } = setup({
       onSavePassword: vi.fn<Save>(async () => 'Something went wrong.'),

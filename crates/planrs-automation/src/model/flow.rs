@@ -1,23 +1,11 @@
-//! Visual flow canvas layout metadata (`DR-0076`, `FR-AUTO-231`) and
-//! persisted Graph-First flow documents (`DR-0077`, `FR-AUTO-237`), plus
-//! structural bounds validation.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use planrs_richtext::expression::NotUnderstood;
 use serde::{Deserialize, Serialize};
 
 use super::Unread;
-
-/// The key of stored shape 2 that holds optional visual canvas layout
-/// metadata ([`crate::Automation::ui`], DR-0076).
 pub const UI_FIELD: &str = "ui";
-
-/// The key of stored shape 2 that holds the optional Graph-First visual flow
-/// document ([`crate::Automation::flow`], DR-0077, `FR-AUTO-237`).
 pub const FLOW_FIELD: &str = "flow";
-
-/// Bounds on stored visual flow canvas metadata (`FR-AUTO-231`, `FR-AUTO-237`).
 pub const MAX_UI_NODES: usize = 256;
 pub const MAX_UI_NODE_KEY_BYTES: usize = 128;
 pub const MIN_UI_COORD: f64 = -100_000.0;
@@ -26,11 +14,7 @@ pub const FLOW_SCHEMA_VERSION: u32 = 1;
 pub const MAX_FLOW_NODES: usize = 256;
 pub const MAX_FLOW_EDGES: usize = 512;
 pub const MAX_FLOW_JSON_BYTES: usize = 256 * 1024;
-/// Maximum allowed recursive nesting depth of `map_list` blocks (`FR-AUTO-261`, DR-0087).
 pub const MAX_FLOW_NESTING_DEPTH: usize = 6;
-
-/// One node's manual coordinates on the visual flow canvas (`FR-AUTO-231`,
-/// DR-0076).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodePosition {
@@ -63,25 +47,17 @@ impl PartialEq for NodePosition {
 }
 
 impl Eq for NodePosition {}
-
-/// Optional visual flow canvas layout metadata (`FR-AUTO-043`, `FR-AUTO-231`,
-/// DR-0076): manual node positions stored for the editor alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FlowUi {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub nodes: BTreeMap<String, NodePosition>,
 }
-
-/// Structured node payload inside a persisted Graph-First flow node (`DR-0077`).
-/// `serde_json::Number` cannot represent NaN or infinity, so `Eq` holds strictly.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct FlowNodeData(pub serde_json::Value);
 
 impl Eq for FlowNodeData {}
-
-/// One persisted node in a Graph-First automation flow (`DR-0077`, `FR-AUTO-237`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoredFlowNode {
@@ -97,8 +73,6 @@ pub struct StoredFlowNode {
     #[serde(default)]
     pub data: FlowNodeData,
 }
-
-/// One persisted explicit port-to-port wire in a Graph-First flow (`DR-0077`, `FR-AUTO-237`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoredFlowEdge {
@@ -113,8 +87,6 @@ pub struct StoredFlowEdge {
     #[serde(rename = "toPortId")]
     pub to_port_id: String,
 }
-
-/// Bounded persisted Graph-First visual flow document (`DR-0077`, `FR-AUTO-237`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoredFlowGraph {
@@ -268,8 +240,6 @@ pub(super) fn validate_flow(mut flow: StoredFlowGraph) -> Result<StoredFlowGraph
                 ),
             });
         }
-        // Walk ancestors to refuse cycles and enforce bounded `map_list` nesting
-        // (`FR-AUTO-261`, DR-0087).
         let mut seen = BTreeSet::new();
         seen.insert(node.id.as_str());
         let mut current = first_parent.as_str();

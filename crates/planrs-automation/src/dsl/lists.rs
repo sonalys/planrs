@@ -1,22 +1,3 @@
-//! The list functions that read a list's numbers, times, or durations
-//! (`FR-AUTO-101`–`FR-AUTO-103`): `sum`, `avg`, `min`, `max`, `median`, and
-//! `percentile`, each over the list itself or over what a lambda gives for
-//! each of its items.
-//!
-//! A list's kind is the kind of its first item that the function reads
-//! (numbers, whole or not, are one kind); items of another kind, and values
-//! that are not there, are skipped. A list that is not there reads as an
-//! empty one.
-//!
-//! And those that shape a list (`FR-AUTO-105`, `FR-AUTO-106`): `sort`,
-//! `sort_by`, `reverse`, `unique`, `take`, and `skip`, each giving a new
-//! list of its items. Rhai's own `sort`, `sort_by`, and `reverse` change a
-//! list in place; these, registered on the engine itself, shadow them.
-//!
-//! And those that make a new list or text of a list's items
-//! (`FR-AUTO-139`–`FR-AUTO-141`): `append`, `append_all`, and `join`.
-//! Rhai's own `append` adds a list's items in place; this one shadows it.
-
 use std::any::TypeId;
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -34,31 +15,22 @@ use super::times::{Duration, Time};
 type Outcome<T> = Result<T, Box<EvalAltResult>>;
 
 const ZERO: INT = 0;
-
-/// What a list function reads of an item.
 #[derive(Debug, Clone, Copy)]
 enum Item {
     Number(Num),
     Time(Time),
     Duration(Duration),
 }
-
-/// The kinds of [`Item`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Number,
     Time,
     Duration,
 }
-
-/// What `sum`, `avg`, `median`, and `percentile` read.
 const AMOUNTS: &[Kind] = &[Kind::Number, Kind::Duration];
-/// What `min` and `max` read.
 const ORDERED: &[Kind] = &[Kind::Number, Kind::Time, Kind::Duration];
 
 impl Item {
-    /// What `value` is, if a list function reads it; a float that is no
-    /// number (`0.0 / 0.0`) is none.
     fn of(value: &Dynamic) -> Option<Self> {
         if let Some(number) = Num::of(value) {
             return (!number.is_nan()).then_some(Self::Number(number));
@@ -79,9 +51,6 @@ impl Item {
         }
     }
 }
-
-/// The items of `values` of the kind of the first that is one of `kinds`,
-/// in order; the others are skipped.
 fn gather(values: &[Dynamic], kinds: &[Kind]) -> Vec<Item> {
     let mut first = None;
     values
@@ -93,8 +62,6 @@ fn gather(values: &[Dynamic], kinds: &[Kind]) -> Vec<Item> {
         })
         .collect()
 }
-
-/// The numbers among `items`.
 fn numbers(items: &[Item]) -> Vec<Num> {
     items
         .iter()
@@ -104,8 +71,6 @@ fn numbers(items: &[Item]) -> Vec<Num> {
         })
         .collect()
 }
-
-/// The durations among `items`, in milliseconds.
 fn durations(items: &[Item]) -> Vec<i64> {
     items
         .iter()
@@ -115,8 +80,6 @@ fn durations(items: &[Item]) -> Vec<i64> {
         })
         .collect()
 }
-
-/// A number, when it is a finite one; nothing otherwise.
 fn finite(number: FLOAT) -> Dynamic {
     if number.is_finite() {
         Dynamic::from_float(number)
@@ -124,28 +87,18 @@ fn finite(number: FLOAT) -> Dynamic {
         Dynamic::UNIT
     }
 }
-
-/// `count` items: `n` as a float.
 #[allow(clippy::cast_precision_loss)]
 const fn how_many(count: usize) -> FLOAT {
     count as FLOAT
 }
-
-/// Charges going through `list` to the expression's and the run's
-/// operations (FR-AUTO-074): native work is counted by the list's length.
 fn charged(list: &Array) -> Outcome<()> {
     crate::engine::charge(list.len())
 }
-
-/// What `each` gives for every item of `list`, in order (DR-0065).
 fn mapped(context: &NativeCallContext<'_>, each: &FnPtr, list: Array) -> Outcome<Array> {
     list.into_iter()
         .map(|item| each.call_within_context::<Dynamic>(context, (item,)))
         .collect()
 }
-
-/// Adds `name` for a list, for a list that is not there (`none`), and for
-/// either with a lambda, which `read` reads what it gives for each item of.
 fn register_reader(engine: &mut Engine, name: &'static str, read: fn(&[Dynamic]) -> Dynamic) {
     engine.register_fn(name, move |list: Array| -> Outcome<Dynamic> {
         charged(&list)?;
@@ -161,13 +114,7 @@ fn register_reader(engine: &mut Engine, name: &'static str, read: fn(&[Dynamic])
     );
     engine.register_fn(name, move |(): (), _: FnPtr| read(&[]));
 }
-
-/// The hidden function a list's field/column projection rewrites to
-/// (`FR-AUTO-227`): `#Table.#Amount` runs as `#Table.__column("v_col_...")`.
 pub(super) const COLUMN: &str = "__column";
-
-/// Adds the list functions to `engine`. `min` and `max` of two numbers stay
-/// the logic package's (and `either`'s for nothing).
 pub(super) fn register(engine: &mut Engine) {
     engine.register_fn(
         COLUMN,
@@ -186,8 +133,6 @@ pub(super) fn register(engine: &mut Engine) {
     );
     engine.register_fn(COLUMN, |(): (), _: ImmutableString| Array::new());
     register_reader(engine, "sum", sum);
-    // FR-AUTO-102: a run's `sum` the checker types as a duration or a
-    // number is given the zero of its type last (`check::to_run`).
     engine.register_fn(
         "sum",
         |list: Array, zero: ImmutableString| -> Outcome<Dynamic> {
@@ -216,7 +161,6 @@ pub(super) fn register(engine: &mut Engine) {
     register_reader(engine, "median", |values| quantile(values, 50.0));
     register_shaping(engine);
     register_combining(engine);
-    // FR-AUTO-103: p second, before the lambda.
     engine.register_fn(
         "percentile",
         |list: Array, p: Dynamic| -> Outcome<Dynamic> {
@@ -243,15 +187,12 @@ pub(super) fn register(engine: &mut Engine) {
         |(): (), p: Dynamic, _: FnPtr| -> Outcome<Dynamic> { percentile(&[], &p) },
     );
 }
-
-/// Adds the functions that shape a list to `engine` (FR-AUTO-105).
 fn register_shaping(engine: &mut Engine) {
     engine.register_fn("sort", |list: Array| -> Outcome<Array> {
         charged(&list)?;
         Ok(sorted(list.into_iter().map(|item| (Key::of(&item), item))))
     });
     engine.register_fn("sort", |(): ()| Array::new());
-    // Rhai's own comparer form, which sorts in place, is not reachable.
     engine.register_fn("sort", |_: Array, _: FnPtr| -> Outcome<Array> {
         Err("‘sort’ takes only the list: write sort_by(|item| key) to sort by a key".into())
     });
@@ -300,14 +241,7 @@ fn register_shaping(engine: &mut Engine) {
         Ok(Array::new())
     });
 }
-
-/// Adds the functions that make a new list or text of a list's items to
-/// `engine` (FR-AUTO-139–FR-AUTO-141).
 fn register_combining(engine: &mut Engine) {
-    // FR-AUTO-139: one to four items after a list or nothing, each of any
-    // type. Rhai's own `append(list, other)` adds the other's items in
-    // place; one registered on the engine itself for those exact types
-    // comes first, so a list given is one item here too.
     for count in 1..=MAX_ITEMS {
         for receiver in [TypeId::of::<Array>(), TypeId::of::<()>()] {
             let mut types = vec![receiver];
@@ -320,7 +254,6 @@ fn register_combining(engine: &mut Engine) {
         [TypeId::of::<Array>(), TypeId::of::<Array>()],
         appended,
     );
-    // FR-AUTO-140.
     engine.register_fn(
         "append_all",
         |mut list: Array, other: Array| -> Outcome<Array> {
@@ -350,7 +283,6 @@ fn register_combining(engine: &mut Engine) {
             },
         );
     }
-    // FR-AUTO-141.
     engine.register_fn(
         "join",
         |list: Array, separator: Dynamic| -> Outcome<ImmutableString> {
@@ -360,27 +292,18 @@ fn register_combining(engine: &mut Engine) {
     );
     engine.register_fn("join", |(): (), _: Dynamic| ImmutableString::new());
 }
-
-/// FR-AUTO-139: a new list of the items of the first argument, a list or
-/// nothing, then the others that are there, in order. The first may be the variable
-/// itself, which is read, never changed.
 fn appended(_: NativeCallContext<'_>, args: &mut [&mut Dynamic]) -> Outcome<Array> {
     let Some((list, items)) = args.split_first_mut() else {
         return Ok(Array::new());
     };
     let list = list.as_array_ref().ok();
     let length = list.as_ref().map_or(0, |list| list.len());
-    // FR-AUTO-074: the items copied, and Rhai's lookups before it found
-    // this function, one for each choice of arguments matched as any type
-    // (`MAX_ITEMS`).
     let lookups = 1_usize << items.len().min(MAX_ITEMS);
     crate::engine::charge(length.saturating_add(items.len()).saturating_add(lookups))?;
     let mut appended = Array::with_capacity(length.saturating_add(items.len()));
     if let Some(list) = list {
         appended.extend(list.iter().cloned());
     }
-    // FR-AUTO-147: an item that is not there adds nothing, as the Add to
-    // list action stores none and `append_all(())` adds none.
     appended.extend(
         items
             .iter_mut()
@@ -389,10 +312,6 @@ fn appended(_: NativeCallContext<'_>, args: &mut [&mut Dynamic]) -> Outcome<Arra
     );
     Ok(appended)
 }
-
-/// FR-AUTO-141: the items written as `text` writes them, `separator`
-/// between each two; past the longest text an expression may build, the
-/// engine's own error, before building more.
 fn joined(list: &[Dynamic], separator: &Dynamic) -> Outcome<ImmutableString> {
     let separator = text(separator);
     let mut joined = String::new();
@@ -411,9 +330,6 @@ fn joined(list: &[Dynamic], separator: &Dynamic) -> Outcome<ImmutableString> {
     }
     Ok(joined.into())
 }
-
-/// How many items `take` or `skip` counts: a negative count, and nothing,
-/// are 0.
 fn how_far(name: &str, count: &Dynamic) -> Outcome<usize> {
     if count.is_unit() {
         return Ok(0);
@@ -429,8 +345,6 @@ fn how_far(name: &str, count: &Dynamic) -> Outcome<usize> {
         |count| Ok(usize::try_from(count.max(0)).unwrap_or(usize::MAX)),
     )
 }
-
-/// What `sort` orders an item by (FR-AUTO-106).
 #[derive(Debug, Clone)]
 enum Key {
     Number(Num),
@@ -441,8 +355,6 @@ enum Key {
 }
 
 impl Key {
-    /// What `value` is ordered by, if it is of a kind that has an order; a
-    /// float that is no number has none.
     fn of(value: &Dynamic) -> Option<Self> {
         if let Some(number) = Num::of(value) {
             return (!number.is_nan()).then_some(Self::Number(number));
@@ -450,7 +362,6 @@ impl Key {
         if let Ok(text) = value.as_immutable_string_ref() {
             return Some(Self::Text(text.clone()));
         }
-        // A character is one-character text.
         if let Ok(character) = value.as_char() {
             return Some(Self::Text(character.to_string().into()));
         }
@@ -464,11 +375,6 @@ impl Key {
             .read_lock::<Duration>()
             .map(|duration| Self::Duration(*duration))
     }
-
-    /// Two keys of one kind in order: numbers by value, text by its
-    /// characters' code points (UTF-8 bytes order as code points do),
-    /// times, durations, false before true. A total order, as sorting
-    /// needs.
     fn order(&self, other: &Self) -> Ordering {
         match (self, other) {
             (Self::Number(a), Self::Number(b)) => a.order(*b),
@@ -476,14 +382,10 @@ impl Key {
             (Self::Time(a), Self::Time(b)) => a.cmp(b),
             (Self::Duration(a), Self::Duration(b)) => a.cmp(b),
             (Self::Boolean(a), Self::Boolean(b)) => a.cmp(b),
-            // One kind only (`sorted`).
             _ => Ordering::Equal,
         }
     }
 }
-
-/// FR-AUTO-106: the items whose key is of the kind of the first key that
-/// has an order, stably in that order, then the others as they were.
 fn sorted(keyed: impl Iterator<Item = (Option<Key>, Dynamic)>) -> Array {
     let mut kind = None;
     let mut ordered = Vec::new();
@@ -508,23 +410,17 @@ fn sorted(keyed: impl Iterator<Item = (Option<Key>, Dynamic)>) -> Array {
         .chain(rest)
         .collect()
 }
-
-/// What two items have the same of when `unique` takes them as one: of one
-/// kind and equal (FR-AUTO-105).
 #[derive(Debug, PartialEq, Eq, Hash)]
 enum Same {
     Nothing,
     Boolean(bool),
     Whole(INT),
-    /// A number with a fraction, by its bits.
     Fraction(u64),
     Text(ImmutableString),
     Time(Time),
     Duration(Duration),
     List(Vec<Self>),
     Object(Vec<(String, Self)>),
-    /// Equal to nothing: a number that is no number, or a value of no kind
-    /// above.
     Alone(usize),
 }
 
@@ -543,7 +439,6 @@ impl Same {
             if (-super::numbers::WHOLE_LIMIT..super::numbers::WHOLE_LIMIT).contains(&float)
                 && float.fract() == 0.0
             {
-                // 1.0 is 1, and -0.0 is 0, as `==` has them.
                 #[allow(clippy::cast_possible_truncation)]
                 return Self::Whole(float as INT);
             }
@@ -553,7 +448,6 @@ impl Same {
         } else if let Ok(text) = value.as_immutable_string_ref() {
             return Self::Text(text.clone());
         } else if let Ok(character) = value.as_char() {
-            // A character is one-character text.
             return Self::Text(character.to_string().into());
         } else if let Some(time) = value.read_lock::<Time>() {
             return Self::Time(*time);
@@ -562,7 +456,6 @@ impl Same {
         } else if let Ok(items) = value.as_array_ref() {
             return Self::List(items.iter().map(|item| Self::of(item, alone)).collect());
         } else if let Ok(entries) = value.as_map_ref() {
-            // A map's keys are in order.
             return Self::Object(
                 entries
                     .iter()
@@ -574,9 +467,6 @@ impl Same {
         Self::Alone(*alone)
     }
 }
-
-/// FR-AUTO-105: the items with each value once, the first kept; hashed, so
-/// in a time bounded by the list's size.
 fn unique(list: Array) -> Array {
     let mut seen = HashSet::new();
     let mut alone = 0;
@@ -584,10 +474,6 @@ fn unique(list: Array) -> Array {
         .filter(|item| seen.insert(Same::of(item, &mut alone)))
         .collect()
 }
-
-/// FR-AUTO-103: the `p`-th percentile, `p` a number from 0 to 100 (beyond
-/// that, the nearest end; nothing counting as 0); nothing for a `p` that
-/// is no finite number.
 fn percentile(values: &[Dynamic], p: &Dynamic) -> Outcome<Dynamic> {
     let p = if p.is_unit() {
         0.0
@@ -606,20 +492,12 @@ fn percentile(values: &[Dynamic], p: &Dynamic) -> Outcome<Dynamic> {
     }
     Ok(quantile(values, p.clamp(0.0, 100.0)))
 }
-
-/// FR-AUTO-103: the value `p` percent (0 to 100) of the way through the
-/// sorted numbers or durations, between neighbours as a spreadsheet's
-/// PERCENTILE.INC: a number, or a duration to the millisecond toward zero;
-/// the median at 50; nothing for none.
 fn quantile(values: &[Dynamic], p: FLOAT) -> Dynamic {
     let items = gather(values, AMOUNTS);
     let Some(last) = items.len().checked_sub(1) else {
         return Dynamic::UNIT;
     };
-    // Divided last, so a whole rank is exact: the 7th percentile of 101
-    // values is the 8th, not a hair past it.
     let rank = p * how_many(last) / 100.0;
-    // `rank` lies in 0..=last, so the conversions are exact.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let low = (rank.floor() as usize).min(last);
     let high = (low + 1).min(last);
@@ -635,8 +513,6 @@ fn quantile(values: &[Dynamic], p: FLOAT) -> Dynamic {
         let between = (i128::from(high) - i128::from(low)) as FLOAT * step;
         #[allow(clippy::cast_possible_truncation)]
         let mut millis = i128::from(low) + between.trunc() as i128;
-        // Toward zero, as a duration divided is: below zero, a part of a
-        // millisecond rounds up.
         if millis < 0 && between.fract() > 0.0 {
             millis += 1;
         }
@@ -660,10 +536,6 @@ fn quantile(values: &[Dynamic], p: FLOAT) -> Dynamic {
     }
     finite(low * (1.0 - step) + high * step)
 }
-
-/// FR-AUTO-101: the numbers added up, a whole number when they all are
-/// one, or the durations; 0 for none. A sum no whole number, number, or
-/// duration holds is nothing (`FR-AUTO-102`).
 fn sum(values: &[Dynamic]) -> Dynamic {
     let items = gather(values, AMOUNTS);
     if let Some(Item::Duration(_)) = items.first() {
@@ -686,9 +558,6 @@ fn sum(values: &[Dynamic]) -> Dynamic {
         })
         .map_or(Dynamic::UNIT, Dynamic::from_int)
 }
-
-/// FR-AUTO-102: [`sum`], or, with no number and no duration to add, the
-/// zero `zero` names: no time for a duration, 0.0 for a number.
 fn sum_or(values: &[Dynamic], zero: &str) -> Dynamic {
     if !gather(values, AMOUNTS).is_empty() {
         return sum(values);
@@ -699,10 +568,6 @@ fn sum_or(values: &[Dynamic], zero: &str) -> Dynamic {
         _ => Dynamic::from_int(ZERO),
     }
 }
-
-/// FR-AUTO-101: the mean of the numbers, a number, or of the durations,
-/// to the millisecond toward zero as a duration divided is; nothing for
-/// none.
 fn avg(values: &[Dynamic]) -> Dynamic {
     let items = gather(values, AMOUNTS);
     let count = items.len();
@@ -715,13 +580,9 @@ fn avg(values: &[Dynamic]) -> Dynamic {
     }
     mean(&numbers(&items))
 }
-
-/// The mean of `numbers` (not empty): their sum divided by how many, or,
-/// when the sum is too large for a number, each divided first.
 fn mean(numbers: &[Num]) -> Dynamic {
     let count = how_many(numbers.len());
     let total: FLOAT = if numbers.iter().all(|number| matches!(number, Num::Int(_))) {
-        // Whole numbers add up exactly first.
         #[allow(clippy::cast_precision_loss)]
         let whole = numbers
             .iter()
@@ -740,19 +601,12 @@ fn mean(numbers: &[Num]) -> Dynamic {
     }
     finite(numbers.iter().map(|number| number.float() / count).sum())
 }
-
-/// `total` milliseconds over `count` (not 0) items, toward zero; always a
-/// duration, as the mean lies between the items.
 fn mean_duration(total: i128, count: usize) -> Dynamic {
     let count = i128::try_from(count).unwrap_or(i128::MAX);
     i64::try_from(total / count).map_or(Dynamic::UNIT, |millis| {
         Dynamic::from(Duration::from_millis(millis))
     })
 }
-
-/// FR-AUTO-101: the smallest (or, `largest`, the largest) number, time, or
-/// duration, the first of equals; a number when any is one, else a whole
-/// number; nothing for none.
 fn extreme(values: &[Dynamic], largest: bool) -> Dynamic {
     let items = gather(values, ORDERED);
     let fraction = items
@@ -768,7 +622,6 @@ fn extreme(values: &[Dynamic], largest: bool) -> Dynamic {
             (Item::Number(a), Item::Number(b)) => a.order(b),
             (Item::Time(a), Item::Time(b)) => a.cmp(&b),
             (Item::Duration(a), Item::Duration(b)) => a.cmp(&b),
-            // One kind only (`gather`).
             _ => Ordering::Equal,
         };
         if order == wanted { item } else { best }
@@ -793,11 +646,6 @@ mod tests {
 
     use super::super::testing::{fails, run, value};
     use super::super::times::from_script;
-
-    // FR-AUTO-101: sum, avg, min, and max of a list's numbers, times, or
-    // durations, and of what a lambda gives for each item; whole numbers
-    // stay whole where every item is one; min and max of two numbers are
-    // as they were.
     #[test]
     fn sums_means_and_extremes() {
         for (expression, expected) in [
@@ -820,7 +668,6 @@ mod tests {
             ("[today, now].max()", json!("2026-12-03T12:00:00Z")),
             ("[time.hour, time.minute].min().seconds()", json!(60.0)),
             ("[time.hour, time.minute].max().seconds()", json!(3600.0)),
-            // By a lambda: what it gives, not the item.
             ("[1, 2, 3].sum(|x| x * 2)", json!(12)),
             ("[\"a\", \"bb\"].sum(|x| x.len())", json!(3)),
             ("[1, 2].sum(|x| x * 0.5)", json!(1.5)),
@@ -834,7 +681,6 @@ mod tests {
                 json!("2026-12-05"),
             ),
             ("[2, 1].max(|x| x * 1.5)", json!(3.0)),
-            // The two-number forms.
             ("min(1, 2)", json!(1)),
             ("max(3, 2.5)", json!(3.0)),
             ("min((), 3)", json!(3)),
@@ -842,10 +688,6 @@ mod tests {
             assert_eq!(value(expression), expected, "{expression}");
         }
     }
-
-    // FR-AUTO-102: items of another kind than the list's first, and values
-    // that are not there, are skipped; with none left, a sum is 0 and the
-    // others nothing; a result no number holds is nothing, never a failure.
     #[test]
     fn items_of_another_kind_are_skipped() {
         for (expression, expected) in [
@@ -873,7 +715,6 @@ mod tests {
             ("max((), |x| x)", Value::Null),
             ("[\"a\", \"b\"].max()", Value::Null),
             ("[1, 2].max(|x| ())", Value::Null),
-            // Too large to hold.
             ("[9223372036854775807, 1].sum()", Value::Null),
             ("[-9223372036854775807, -2].sum()", Value::Null),
             ("[1e308, 1e308].sum()", Value::Null),
@@ -887,12 +728,6 @@ mod tests {
             assert_eq!(value(expression), expected, "{expression}");
         }
     }
-
-    // FR-AUTO-103: the median and a percentile of numbers (a number) or of
-    // durations (a duration), directly and by a lambda with p second;
-    // between neighbours as PERCENTILE.INC; p beyond 0–100 at the nearest
-    // end, nothing for a p that is no finite number; items skipped and an
-    // empty list as `FR-AUTO-102`.
     #[test]
     fn medians_and_percentiles() {
         for (expression, expected) in [
@@ -950,10 +785,6 @@ mod tests {
         }
         assert!(fails("[1, 2].percentile(\"a\")"));
     }
-
-    // FR-AUTO-103: a whole rank is exact, so the 7th and 29th percentile
-    // of 0 to 100 are 7 and 29; a duration between two milliseconds rounds
-    // toward zero, below zero as above, as avg does.
     #[test]
     fn percentiles_are_exact_and_durations_round_toward_zero() {
         let hundred = format!(
@@ -999,9 +830,6 @@ mod tests {
             assert_eq!(value(expression), expected, "{expression}");
         }
     }
-
-    // FR-AUTO-105, FR-AUTO-106: a character is one-character text to sort
-    // and to `unique`.
     #[test]
     fn characters_are_text_to_sort_and_unique() {
         for (expression, expected) in [
@@ -1016,10 +844,6 @@ mod tests {
             assert_eq!(value(expression), expected, "{expression}");
         }
     }
-
-    // FR-AUTO-105: sort, sort_by, reverse, unique, take, and skip give a
-    // new list of the list's items and change nothing; Rhai's own in-place
-    // sort, sort_by, and reverse are not reachable by those names.
     #[test]
     fn lists_are_shaped_into_new_lists() {
         for (expression, expected) in [
@@ -1089,22 +913,14 @@ mod tests {
             assert!(fails(expression), "{expression}");
         }
     }
-
-    // FR-AUTO-139–FR-AUTO-141: append adds one to four items and
-    // append_all a list's items, each to a new list, the lists read left as
-    // they were; join gives one text; a list that is not there reads as an
-    // empty one and a separator that is not there as empty text; past the
-    // engine's sizes, its own error.
     #[test]
     fn lists_are_appended_and_joined() {
         for (expression, expected) in [
             ("[1, 2].append(3)", json!([1, 2, 3])),
             ("[\"a\"].append(\"b\", \"c\")", json!(["a", "b", "c"])),
             ("[].append(1, 2, 3, 4)", json!([1, 2, 3, 4])),
-            // A list given is one item, never its items.
             ("[[1]].append([2])", json!([[1], [2]])),
             ("[1].append([2], [3])", json!([1, [2], [3]])),
-            // FR-AUTO-147: an item that is not there adds nothing.
             ("[1].append(())", json!([1])),
             ("[1].append((), 2, ())", json!([1, 2])),
             ("().append(())", json!([])),
@@ -1122,8 +938,6 @@ mod tests {
             ("().join(\", \")", json!("")),
             ("[\"a\", \"b\"].join(())", json!("ab")),
             ("[\"a\", \"é\", \"😀\"].join(\"·\")", json!("a·é·😀")),
-            // Items, and a separator, whose type is not known until a run
-            // are written as `text` writes them.
             (
                 "[1, (), true, 2.5, 'c', today].join(\"|\")",
                 json!("1||true|2.5|c|2026-12-03"),
@@ -1133,10 +947,6 @@ mod tests {
         ] {
             assert_eq!(value(expression), expected, "{expression}");
         }
-        // A bound list (a constant, as a run binds every value) gets the
-        // new list, not Rhai's in-place `append`, and is left as it was;
-        // the engine's own two-list `append` wins over the array
-        // package's, so a list given is one item.
         let tags = Dynamic::from_array(vec!["a".into(), "b".into()]);
         let given = run(
             "[tags.append(\"x\"), append(tags, \"y\", \"z\"), tags.append([\"w\"]), \
@@ -1156,7 +966,6 @@ mod tests {
                 ["a", "b"]
             ])
         );
-        // A list read from a row is copied, never changed: the row keeps it.
         let row = Dynamic::from_map(rhai::Map::from([(
             "tags".into(),
             Dynamic::from_array(vec!["a".into()]),
@@ -1170,10 +979,6 @@ mod tests {
             from_script(&given).unwrap(),
             json!([["a", "x"], ["a", "y"], { "tags": ["a"] }])
         );
-        // Appended to inside a lambda that goes through it, which the
-        // checker refuses (FR-AUTO-073): run anyway, it fails at once with
-        // a data race, as any lambda reading its list does, never a panic
-        // or a wait.
         let tags = Dynamic::from_array(vec!["a".into(), "b".into()]);
         let started = Instant::now();
         let failed = run(
@@ -1198,8 +1003,6 @@ mod tests {
             failed.contains("‘append_all’ takes a list, not a whole number"),
             "{failed}"
         );
-        // Past the engine's 1,000 items, or 16 KiB of text: its own error.
-        // A literal holds at most 999.
         let full = format!("[{}].append(0)", vec!["0"; 999].join(", "));
         assert_eq!(
             value(&format!("{full}.append_all([]).count()")),
@@ -1221,10 +1024,6 @@ mod tests {
             json!(9_000)
         );
     }
-
-    // FR-AUTO-074, FR-AUTO-144: append is charged the list's length, its
-    // items, and Rhai's 2^n lookups before it finds the call of n items;
-    // append_all and join their lists' lengths.
     #[test]
     fn appending_is_charged_its_items_and_lookups() {
         use crate::engine::{MAX_OPERATIONS, operations_left};
@@ -1240,11 +1039,6 @@ mod tests {
             assert_eq!(MAX_OPERATIONS - operations_left(), charged, "{expression}");
         }
     }
-
-    // FR-AUTO-106: ascending and stable by the kind of the first item that
-    // has an order: numbers whole and not together, text by code point,
-    // times, durations, false before true; items of another kind, nothing,
-    // and a number that is no number last, as they were.
     #[test]
     fn sorting_orders_one_kind_and_keeps_the_rest_last() {
         for (expression, expected) in [
@@ -1286,12 +1080,6 @@ mod tests {
             assert_eq!(value(expression), expected, "{expression}");
         }
     }
-
-    // NFR-AUTO-002, FR-AUTO-101–FR-AUTO-106, FR-AUTO-139–FR-AUTO-141:
-    // every list and number
-    // function, given extreme, mixed, missing, and wrong arguments (lambdas
-    // among them) in a seeded random order, ends soon with a value or an
-    // error, never a panic; nothing a member writes allocates by a number.
     #[test]
     fn random_arguments_never_panic_and_end() {
         const NAMES: &[&str] = &[
@@ -1373,7 +1161,6 @@ mod tests {
             state ^= state << 17;
             usize::try_from(state % count as u64).unwrap()
         };
-        // A list as long as the engine lets a list literal be, of mixed kinds.
         let long = format!(
             "[{}]",
             (0..999)
@@ -1386,8 +1173,6 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        // The longest list sorts, by itself and by a key, and loses its
-        // repeats.
         assert_eq!(value(&format!("{long}.sort().count()")), json!(999));
         assert_eq!(value(&format!("{long}.sort().first()")), json!(1.5));
         assert_eq!(value(&format!("{long}.sort().last()")), json!("4"));

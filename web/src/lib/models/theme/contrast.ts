@@ -1,7 +1,3 @@
-/**
- * Client-side WCAG 2.1 contrast calculator matching `crates/planrs-themes/src/contrast.rs`
- * for real-time accessibility feedback in Theme Studio (DR-0105, FR-THEME-004, FR-THEME-031).
- */
 import type {
   ContrastIssue,
   ContrastLevel,
@@ -29,7 +25,7 @@ function compositeOver(fg: Rgba, backdrop: Rgba): Rgba {
 
 function relativeLuminance(color: Rgba): number {
   const lin = (c: number) =>
-    c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
+    c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
   return 0.2126 * lin(color.r) + 0.7152 * lin(color.g) + 0.0722 * lin(color.b)
 }
 
@@ -110,7 +106,8 @@ export function parseRgba(raw: string): Rgba | null {
 export function pickReadableForeground(backgroundColor: string): string {
   const parsed = parseRgba(backgroundColor)
   if (!parsed) return '#ffffff'
-  const opaque = parsed.a < 1 ? compositeOver(parsed, { r: 1, g: 1, b: 1, a: 1 }) : parsed
+  const opaque =
+    parsed.a < 1 ? compositeOver(parsed, { r: 1, g: 1, b: 1, a: 1 }) : parsed
   const white: Rgba = { r: 1, g: 1, b: 1, a: 1 }
   const dark: Rgba = { r: 0.06, g: 0.09, b: 0.16, a: 1 }
   return contrastRatio(white, opaque) >= contrastRatio(dark, opaque)
@@ -159,14 +156,14 @@ const DEFAULT_DARK_PALETTE: Record<string, string> = {
 }
 
 function srgbToLinear(c: number): number {
-  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
 }
 
 function linearToSrgb(c: number): number {
   const clamped = Math.max(0, Math.min(1, c))
   return clamped <= 0.0031308
     ? clamped * 12.92
-    : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055
+    : 1.055 * clamped ** (1 / 2.4) - 0.055
 }
 
 function rgbaToOklab(c: Rgba): [number, number, number] {
@@ -308,9 +305,18 @@ function resolveColorValue(
       const a = first.a * w1 + second.a * w2
       if (a <= 0) return { r: 0, g: 0, b: 0, a: 0 }
       return {
-        r: Math.min(1, Math.max(0, (first.r * first.a * w1 + second.r * second.a * w2) / a)),
-        g: Math.min(1, Math.max(0, (first.g * first.a * w1 + second.g * second.a * w2) / a)),
-        b: Math.min(1, Math.max(0, (first.b * first.a * w1 + second.b * second.a * w2) / a)),
+        r: Math.min(
+          1,
+          Math.max(0, (first.r * first.a * w1 + second.r * second.a * w2) / a),
+        ),
+        g: Math.min(
+          1,
+          Math.max(0, (first.g * first.a * w1 + second.g * second.a * w2) / a),
+        ),
+        b: Math.min(
+          1,
+          Math.max(0, (first.b * first.a * w1 + second.b * second.a * w2) / a),
+        ),
         a: Math.min(1, Math.max(0, a * alphaMult)),
       }
     }
@@ -341,29 +347,22 @@ function resolveColor(
   return resolveColorValue(raw, tokens, defaults, depth)
 }
 
-/**
- * Resolves a theme color token (including `var(...)`, `transparent`, and nested
- * `color-mix(in srgb|oklab, ...)`) against `tokens` and built-in scheme defaults.
- */
 export function resolveThemeColor(
   tokens: Record<string, string>,
   scheme: ThemeScheme,
   name: string,
 ): Rgba | null {
-  const defaults = scheme === 'light' ? DEFAULT_LIGHT_PALETTE : DEFAULT_DARK_PALETTE
+  const defaults =
+    scheme === 'light' ? DEFAULT_LIGHT_PALETTE : DEFAULT_DARK_PALETTE
   return resolveColor(tokens, defaults, name, 0)
 }
 
-/**
- * Materializes any `color-mix(in oklab, ...)` expressions in a token map into
- * static `#rrggbb` hex strings so forked custom themes display concrete color
- * pickers and pass static contrast auditing cleanly.
- */
 export function resolveStaticColorMixTokens(
   tokens: Record<string, string>,
   scheme: ThemeScheme,
 ): Record<string, string> {
-  const defaults = scheme === 'light' ? DEFAULT_LIGHT_PALETTE : DEFAULT_DARK_PALETTE
+  const defaults =
+    scheme === 'light' ? DEFAULT_LIGHT_PALETTE : DEFAULT_DARK_PALETTE
   const out: Record<string, string> = { ...tokens }
   for (const [key, value] of Object.entries(tokens)) {
     if (!value.trim().toLowerCase().startsWith('color-mix(')) continue
@@ -379,7 +378,8 @@ function auditTokensContrast(
   scheme: ThemeScheme,
   tokens: Record<string, string>,
 ): ContrastIssue[] {
-  const defaults = scheme === 'light' ? DEFAULT_LIGHT_PALETTE : DEFAULT_DARK_PALETTE
+  const defaults =
+    scheme === 'light' ? DEFAULT_LIGHT_PALETTE : DEFAULT_DARK_PALETTE
   const fallbackBase: Rgba =
     scheme === 'light'
       ? { r: 0.96, g: 0.96, b: 0.95, a: 1 }
@@ -454,8 +454,9 @@ function auditTokensContrast(
         ? compositeOver(
             bgRaw,
             compositeOver(
-              (opaqueName ? resolveColor(tokens, defaults, opaqueName) : null) ??
-                shellBase,
+              (opaqueName
+                ? resolveColor(tokens, defaults, opaqueName)
+                : null) ?? shellBase,
               shellBase,
             ),
           )

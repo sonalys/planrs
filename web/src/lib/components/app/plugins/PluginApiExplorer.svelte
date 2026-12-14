@@ -1,227 +1,226 @@
 <script lang="ts">
-  /*
-   * Expandable, filterable, sortable Automation API card explorer for a
-   * plugin's detail page (FR-PLUGIN-070, FR-PLUGIN-097, FR-AUTO-252):
-   * unifies Triggers, Queries, and Actions into scannable collapsible cards
-   * with search, kind filtering, sort ordering, expand/collapse all, and
-   * pretty-formatted flow-editor `{ field: type }` schemas.
-   */
-  import Chip from '@/lib/components/common/Chip.svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
+  import Chip from "@/lib/components/common/Chip.svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
   import SchemaBlock, {
     prettySchemaLines,
     type SchemaLine,
-  } from '@/lib/components/common/SchemaBlock.svelte'
+  } from "@/lib/components/common/SchemaBlock.svelte";
   import SegmentedControl, {
     type SegmentedOption,
-  } from '@/lib/components/forms/SegmentedControl.svelte'
-  import Select, { type SelectOption } from '@/lib/components/forms/Select.svelte'
-  import type { PluginFunction, PluginTrigger } from '@/lib/api/plugins'
-  import type { DslType } from '@/lib/models/automations/automations'
-  import { flowTypeLabel } from '@/lib/models/automations/flowTypes'
+  } from "@/lib/components/forms/SegmentedControl.svelte";
+  import Select, {
+    type SelectOption,
+  } from "@/lib/components/forms/Select.svelte";
+  import type { PluginFunction, PluginTrigger } from "@/lib/api/plugins";
+  import type { DslType } from "@/lib/models/automations/automations";
+  import { flowTypeLabel } from "@/lib/models/automations/flowTypes";
 
   interface Props {
-    pluginName: string
-    triggers: PluginTrigger[]
-    functions: PluginFunction[]
-    backgroundAllowed: boolean
+    pluginName: string;
+    triggers: PluginTrigger[];
+    functions: PluginFunction[];
+    backgroundAllowed: boolean;
   }
 
-  let { pluginName, triggers, functions, backgroundAllowed }: Props = $props()
+  let { pluginName, triggers, functions, backgroundAllowed }: Props = $props();
 
-  type ApiKind = 'trigger' | 'query' | 'action'
-  type KindFilter = 'all' | ApiKind
-  type SortOrder = 'kind' | 'name-asc' | 'name-desc'
+  type ApiKind = "trigger" | "query" | "action";
+  type KindFilter = "all" | ApiKind;
+  type SortOrder = "kind" | "name-asc" | "name-desc";
 
   interface ApiItem {
-    id: string
-    kind: ApiKind
-    name: string
-    signature: string
-    about: string
-    params: Array<{ name: string; type: string; about?: string }>
-    inlineReturn: string | null
-    schemaHeading: string
-    schemaAriaLabel: string
-    schemaLines: SchemaLine[]
-    searchText: string
-    gated: boolean
+    id: string;
+    kind: ApiKind;
+    name: string;
+    signature: string;
+    about: string;
+    params: Array<{ name: string; type: string; about?: string }>;
+    inlineReturn: string | null;
+    schemaHeading: string;
+    schemaAriaLabel: string;
+    schemaLines: SchemaLine[];
+    searchText: string;
+    gated: boolean;
   }
 
   const SORT_OPTIONS: SelectOption[] = [
-    { value: 'kind', label: 'By type' },
-    { value: 'name-asc', label: 'Name (A–Z)' },
-    { value: 'name-desc', label: 'Name (Z–A)' },
-  ]
+    { value: "kind", label: "By type" },
+    { value: "name-asc", label: "Name (A–Z)" },
+    { value: "name-desc", label: "Name (Z–A)" },
+  ];
 
   const KIND_ORDER: Record<ApiKind, number> = {
     trigger: 0,
     query: 1,
     action: 2,
-  }
+  };
 
   const KIND_LABELS: Record<ApiKind, string> = {
-    trigger: 'Trigger',
-    query: 'Query',
-    action: 'Action',
-  }
+    trigger: "Trigger",
+    query: "Query",
+    action: "Action",
+  };
 
   const KIND_FILTER_LABELS: Record<ApiKind, string> = {
-    trigger: 'Triggers',
-    query: 'Queries',
-    action: 'Actions',
-  }
+    trigger: "Triggers",
+    query: "Queries",
+    action: "Actions",
+  };
 
-  const uid = $props.id()
+  const uid = $props.id();
 
-  let query = $state('')
-  let kindFilter = $state<KindFilter>('all')
-  let sortOrder = $state<SortOrder>('kind')
-  let expandedIds = $state<Record<string, boolean>>({})
+  let query = $state("");
+  let kindFilter = $state<KindFilter>("all");
+  let sortOrder = $state<SortOrder>("kind");
+  let expandedIds = $state<Record<string, boolean>>({});
 
   function collectFieldNames(type: DslType): string[] {
-    if (type.type === 'record') {
+    if (type.type === "record") {
       return Object.entries(type.fields).flatMap(([name, child]) => [
         name,
         ...collectFieldNames(child),
-      ])
+      ]);
     }
-    if (type.type === 'list' && type.item) {
-      return collectFieldNames(type.item)
+    if (type.type === "list" && type.item) {
+      return collectFieldNames(type.item);
     }
-    return []
+    return [];
   }
 
   const allItems = $derived.by<ApiItem[]>(() => {
-    const items: ApiItem[] = []
+    const items: ApiItem[] = [];
     for (const trigger of triggers) {
       const params = (trigger.params ?? []).map((p) => ({
         name: p.name,
         type: flowTypeLabel(p.type),
         about: p.about,
-      }))
+      }));
       const paramSig =
-        params.length > 0 ? `(${params.map((p) => `${p.name}: ${p.type}`).join(', ')})` : ''
-      const signature = `${pluginName}.${trigger.name}${paramSig}`
-      const schemaLines = prettySchemaLines(trigger.payload, trigger.fields)
+        params.length > 0
+          ? `(${params.map((p) => `${p.name}: ${p.type}`).join(", ")})`
+          : "";
+      const signature = `${pluginName}.${trigger.name}${paramSig}`;
+      const schemaLines = prettySchemaLines(trigger.payload, trigger.fields);
       const searchParts = [
         trigger.name,
         signature,
-        'trigger',
-        trigger.about ?? '',
-        ...params.flatMap((p) => [p.name, p.type, p.about ?? '']),
+        "trigger",
+        trigger.about ?? "",
+        ...params.flatMap((p) => [p.name, p.type, p.about ?? ""]),
         ...collectFieldNames(trigger.payload),
-      ]
+      ];
       items.push({
         id: `trigger:${trigger.name}`,
-        kind: 'trigger',
+        kind: "trigger",
         name: trigger.name,
         signature,
-        about: trigger.about ?? '',
+        about: trigger.about ?? "",
         params,
         inlineReturn: null,
-        schemaHeading: 'Outputs',
+        schemaHeading: "Outputs",
         schemaAriaLabel: `Outputs schema of ${trigger.name}`,
         schemaLines,
-        searchText: searchParts.join(' ').toLowerCase(),
+        searchText: searchParts.join(" ").toLowerCase(),
         gated: !backgroundAllowed,
-      })
+      });
     }
 
     for (const fn of functions) {
-      const kind: ApiKind = fn.kind === 'command' ? 'action' : 'query'
+      const kind: ApiKind = fn.kind === "command" ? "action" : "query";
       const params = fn.params.map((p) => ({
         name: p.name,
         type: flowTypeLabel(p.type),
         about: p.about,
-      }))
-      const schemaLines = prettySchemaLines(fn.returns, fn.fields)
-      const inlineReturn = schemaLines.length > 0 ? null : flowTypeLabel(fn.returns)
-      const paramSig = params.map((p) => `${p.name}: ${p.type}`).join(', ')
-      const signature = `${pluginName}.${fn.name}(${paramSig})`
+      }));
+      const schemaLines = prettySchemaLines(fn.returns, fn.fields);
+      const inlineReturn =
+        schemaLines.length > 0 ? null : flowTypeLabel(fn.returns);
+      const paramSig = params.map((p) => `${p.name}: ${p.type}`).join(", ");
+      const signature = `${pluginName}.${fn.name}(${paramSig})`;
       const searchParts = [
         fn.name,
         signature,
         kind,
         fn.kind,
-        fn.about ?? '',
-        inlineReturn ?? '',
-        ...params.flatMap((p) => [p.name, p.type, p.about ?? '']),
+        fn.about ?? "",
+        inlineReturn ?? "",
+        ...params.flatMap((p) => [p.name, p.type, p.about ?? ""]),
         ...collectFieldNames(fn.returns),
-      ]
+      ];
       items.push({
         id: `${kind}:${fn.name}`,
         kind,
         name: fn.name,
         signature,
-        about: fn.about ?? '',
+        about: fn.about ?? "",
         params,
         inlineReturn,
-        schemaHeading: 'Outputs',
+        schemaHeading: "Outputs",
         schemaAriaLabel: `Outputs schema of ${fn.name}`,
         schemaLines,
-        searchText: searchParts.join(' ').toLowerCase(),
+        searchText: searchParts.join(" ").toLowerCase(),
         gated: false,
-      })
+      });
     }
 
-    return items
-  })
+    return items;
+  });
 
   const availableKinds = $derived.by<ApiKind[]>(() => {
-    const kinds: ApiKind[] = []
-    if (allItems.some((item) => item.kind === 'trigger')) kinds.push('trigger')
-    if (allItems.some((item) => item.kind === 'query')) kinds.push('query')
-    if (allItems.some((item) => item.kind === 'action')) kinds.push('action')
-    return kinds
-  })
+    const kinds: ApiKind[] = [];
+    if (allItems.some((item) => item.kind === "trigger")) kinds.push("trigger");
+    if (allItems.some((item) => item.kind === "query")) kinds.push("query");
+    if (allItems.some((item) => item.kind === "action")) kinds.push("action");
+    return kinds;
+  });
 
   function countOfKind(kind: ApiKind): number {
-    return allItems.filter((item) => item.kind === kind).length
+    return allItems.filter((item) => item.kind === kind).length;
   }
 
   const kindFilterOptions = $derived<readonly SegmentedOption<KindFilter>[]>([
-    { value: 'all', label: 'All', count: allItems.length },
+    { value: "all", label: "All", count: allItems.length },
     ...availableKinds.map((kind) => ({
       value: kind,
       label: KIND_FILTER_LABELS[kind],
       count: countOfKind(kind),
     })),
-  ])
+  ]);
 
   const visibleItems = $derived.by<ApiItem[]>(() => {
-    const needle = query.trim().toLowerCase()
+    const needle = query.trim().toLowerCase();
     const filtered = allItems.filter((item) => {
-      if (kindFilter !== 'all' && item.kind !== kindFilter) return false
-      if (needle && !item.searchText.includes(needle)) return false
-      return true
-    })
+      if (kindFilter !== "all" && item.kind !== kindFilter) return false;
+      if (needle && !item.searchText.includes(needle)) return false;
+      return true;
+    });
     return [...filtered].sort((left, right) => {
-      if (sortOrder === 'name-asc') return left.name.localeCompare(right.name)
-      if (sortOrder === 'name-desc') return right.name.localeCompare(left.name)
-      const kindDiff = KIND_ORDER[left.kind] - KIND_ORDER[right.kind]
-      return kindDiff !== 0 ? kindDiff : left.name.localeCompare(right.name)
-    })
-  })
+      if (sortOrder === "name-asc") return left.name.localeCompare(right.name);
+      if (sortOrder === "name-desc") return right.name.localeCompare(left.name);
+      const kindDiff = KIND_ORDER[left.kind] - KIND_ORDER[right.kind];
+      return kindDiff !== 0 ? kindDiff : left.name.localeCompare(right.name);
+    });
+  });
 
   const allVisibleExpanded = $derived(
-    visibleItems.length > 0 && visibleItems.every((item) => Boolean(expandedIds[item.id])),
-  )
+    visibleItems.length > 0 &&
+      visibleItems.every((item) => Boolean(expandedIds[item.id])),
+  );
 
   function toggleItem(id: string): void {
-    expandedIds = { ...expandedIds, [id]: !expandedIds[id] }
+    expandedIds = { ...expandedIds, [id]: !expandedIds[id] };
   }
 
   function toggleAllVisible(): void {
-    const nextState = !allVisibleExpanded
-    const next = { ...expandedIds }
-    for (const item of visibleItems) next[item.id] = nextState
-    expandedIds = next
+    const nextState = !allVisibleExpanded;
+    const next = { ...expandedIds };
+    for (const item of visibleItems) next[item.id] = nextState;
+    expandedIds = next;
   }
 
   function resetFilters(): void {
-    query = ''
-    kindFilter = 'all'
+    query = "";
+    kindFilter = "all";
   }
 </script>
 
@@ -239,8 +238,12 @@
         </Chip>
       </div>
       {#if visibleItems.length > 1}
-        <button type="button" class="secondary small nowrap-btn" onclick={toggleAllVisible}>
-          {allVisibleExpanded ? 'Collapse all' : 'Expand all'}
+        <button
+          type="button"
+          class="secondary small nowrap-btn"
+          onclick={toggleAllVisible}
+        >
+          {allVisibleExpanded ? "Collapse all" : "Expand all"}
         </button>
       {/if}
     </div>
@@ -266,7 +269,9 @@
         </div>
 
         <div class="api-sort-control">
-          <label for={`${uid}-api-sort`} class="visually-hidden">Sort automation API</label>
+          <label for={`${uid}-api-sort`} class="visually-hidden">
+            Sort automation API
+          </label>
           <Select
             id={`${uid}-api-sort`}
             value={sortOrder}
@@ -289,24 +294,30 @@
       {/if}
     </search>
 
-    {#if !backgroundAllowed && triggers.length > 0 && (kindFilter === 'all' || kindFilter === 'trigger')}
+    {#if !backgroundAllowed && triggers.length > 0 && (kindFilter === "all" || kindFilter === "trigger")}
       <p class="muted small api-gated-note">
-        Triggers stay hidden from automations until persistent background activity is enabled in
-        Sandbox.
+        Triggers stay hidden from automations until persistent background
+        activity is enabled in Sandbox.
       </p>
     {/if}
 
     {#if visibleItems.length === 0}
       <div class="api-empty-state">
         <p class="muted small">No automation API items match your filter.</p>
-        <button type="button" class="secondary small" onclick={resetFilters}>Reset filters</button>
+        <button type="button" class="secondary small" onclick={resetFilters}>
+          Reset filters
+        </button>
       </div>
     {:else}
       <ul class="api-card-list" aria-label="Plugin automation API items">
         {#each visibleItems as item (item.id)}
           {@const isOpen = Boolean(expandedIds[item.id])}
           {@const panelId = `${uid}-panel-${item.id}`}
-          <li class="api-card" data-kind={item.kind} data-open={isOpen ? 'true' : undefined}>
+          <li
+            class="api-card"
+            data-kind={item.kind}
+            data-open={isOpen ? "true" : undefined}
+          >
             <button
               type="button"
               class="api-card-head"
@@ -316,7 +327,7 @@
             >
               <span class="api-card-head-main">
                 <Icon
-                  name={isOpen ? 'chevron-down' : 'chevron-right'}
+                  name={isOpen ? "chevron-down" : "chevron-right"}
                   size={15}
                   class="api-card-chevron"
                 />
@@ -325,7 +336,9 @@
                     <code class="api-card-sig">{item.signature}</code>
                   </span>
                   {#if item.about}
-                    <span class="muted small api-card-summary">{item.about}</span>
+                    <span class="muted small api-card-summary">
+                      {item.about}
+                    </span>
                   {/if}
                 </span>
               </span>
@@ -338,7 +351,8 @@
               {#if isOpen}
                 {#if item.gated}
                   <p class="muted small api-item-gated">
-                    Enable persistent background activity in Sandbox to use this trigger.
+                    Enable persistent background activity in Sandbox to use this
+                    trigger.
                   </p>
                 {/if}
 
@@ -349,9 +363,13 @@
                       {#each item.params as param (param.name)}
                         <li class="api-param-row">
                           <code class="api-param-sig">
-                            <span class="schema-key">{param.name}</span><span class="schema-brace"
-                              >:</span
-                            >{' '}<span class="schema-type">{param.type}</span>
+                            <span class="schema-key">{param.name}</span><span
+                              class="schema-brace"
+                            >
+                              :
+                            </span>{" "}<span class="schema-type">
+                              {param.type}
+                            </span>
                           </code>
                           {#if param.about}
                             <span class="muted small">{param.about}</span>
@@ -459,7 +477,7 @@
     outline-offset: 1px;
   }
 
-  .api-search-wrap input[type='search'] {
+  .api-search-wrap input[type="search"] {
     flex: 1;
     align-self: stretch;
     min-inline-size: 0;
@@ -473,7 +491,7 @@
     font-size: var(--text-md, 0.8125rem);
   }
 
-  .api-search-wrap input[type='search']:focus {
+  .api-search-wrap input[type="search"]:focus {
     outline: none;
   }
 
@@ -504,7 +522,8 @@
     transition: border-color 120ms ease;
   }
 
-  .api-sort-control :global(.select-control select:hover:not(:disabled):not(:focus)) {
+  .api-sort-control
+    :global(.select-control select:hover:not(:disabled):not(:focus)) {
     border-color: var(--border-strong);
   }
 
@@ -545,7 +564,7 @@
     transition: border-color 120ms ease;
   }
 
-  .api-card[data-open='true'],
+  .api-card[data-open="true"],
   .api-card:has(.api-card-head:hover) {
     border-color: var(--border-strong);
   }
@@ -693,17 +712,17 @@
     border-color: color-mix(in oklab, var(--api-kind-fg) 15%, var(--border));
   }
 
-  .api-kind-badge[data-kind='trigger'] :global(.chip) {
+  .api-kind-badge[data-kind="trigger"] :global(.chip) {
     --api-kind-fg: var(--flow-cat-trigger, #4658b5);
     --api-kind-bg: var(--flow-cat-trigger-bg, #eef0fa);
   }
 
-  .api-kind-badge[data-kind='query'] :global(.chip) {
+  .api-kind-badge[data-kind="query"] :global(.chip) {
     --api-kind-fg: var(--flow-cat-plugin, #2466a8);
     --api-kind-bg: var(--flow-cat-plugin-bg, #eaf2fb);
   }
 
-  .api-kind-badge[data-kind='action'] :global(.chip) {
+  .api-kind-badge[data-kind="action"] :global(.chip) {
     --api-kind-fg: var(--flow-cat-action, #1d7a4f);
     --api-kind-bg: var(--flow-cat-action-bg, #e8f5ee);
   }

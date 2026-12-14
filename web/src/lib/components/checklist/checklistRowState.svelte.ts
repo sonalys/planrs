@@ -5,11 +5,6 @@ import type { ChecklistItemState } from '@/lib/models/page/checklist'
 
 type RichTextEditorProps = ComponentProps<typeof RichTextEditor>
 
-/**
- * Editor configuration shared by every checklist row. ChecklistBlock owns one
- * reactive object so a row mounted with `mount` still sees a later-loaded
- * user directory, reference list, or collaboration factory.
- */
 export interface ChecklistRowConfig {
   labelName: string
   collaborationFor: (key: string) => RichTextEditorProps['collaboration']
@@ -28,11 +23,6 @@ export interface ChecklistRowConfig {
   onError?: RichTextEditorProps['onError']
 }
 
-/**
- * Reactive state for one row mounted inside the native Tiptap task list.
- * ChecklistBlock owns the `<li>`; mutating this object updates the row without
- * remounting its label editor.
- */
 export interface ChecklistRowInitial {
   item: ChecklistItemState
   index: number

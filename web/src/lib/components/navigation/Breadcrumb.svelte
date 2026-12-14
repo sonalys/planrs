@@ -1,194 +1,189 @@
 <script lang="ts">
-  import { tryDocumentId } from '@/lib/models/ids'
-  import type { DocumentId } from '@/lib/models/ids'
-  import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
+  import { tryDocumentId } from "@/lib/models/ids";
+  import type { DocumentId } from "@/lib/models/ids";
+  import FloatingMenu from "@/lib/components/common/FloatingMenu.svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
 
   export interface BreadcrumbDocument {
-    id: DocumentId
-    label: string
+    id: DocumentId;
+    label: string;
   }
 
   export interface BreadcrumbItem {
-    id: string
-    label: string
-    icon?: string
-    documents?: BreadcrumbDocument[]
-    /** Self-contained navigation action for this crumb (DR-0109, FR-NAV-023). */
-    onSelect?: () => void
+    id: string;
+    label: string;
+    icon?: string;
+    documents?: BreadcrumbDocument[];
+
+    onSelect?: () => void;
   }
 
   interface Props {
-    items: BreadcrumbItem[]
-    onselect?: (item: BreadcrumbItem) => void
-    onopenpage?: (pageId: DocumentId) => void
+    items: BreadcrumbItem[];
+    onselect?: (item: BreadcrumbItem) => void;
+    onopenpage?: (pageId: DocumentId) => void;
   }
 
-  let { items, onselect, onopenpage }: Props = $props()
+  let { items, onselect, onopenpage }: Props = $props();
 
   let menu = $state<{
-    item: BreadcrumbItem
-    anchor: HTMLElement
-    enter: boolean
-  } | null>(null)
+    item: BreadcrumbItem;
+    anchor: HTMLElement;
+    enter: boolean;
+  } | null>(null);
   let pathMenu = $state<{
-    anchor: HTMLElement
-    enter: boolean
-  } | null>(null)
-  let root = $state<HTMLElement | null>(null)
-  let measure = $state<HTMLElement | null>(null)
-  let visibleCount = $state(0)
-  let itemsKey = $derived(items.map((item) => item.id).join('\u0000'))
+    anchor: HTMLElement;
+    enter: boolean;
+  } | null>(null);
+  let root = $state<HTMLElement | null>(null);
+  let measure = $state<HTMLElement | null>(null);
+  let visibleCount = $state(0);
+  let itemsKey = $derived(items.map((item) => item.id).join("\u0000"));
   let itemsMeasureKey = $derived(
-    items.map((item) => `${item.id}:${item.label}`).join('\u0000'),
-  )
+    items.map((item) => `${item.id}:${item.label}`).join("\u0000"),
+  );
 
   type Segment =
-    | { kind: 'item'; key: string; item: BreadcrumbItem; leaf: boolean }
+    | { kind: "item"; key: string; item: BreadcrumbItem; leaf: boolean }
     | {
-        kind: 'ellipsis'
-        key: string
-        hidden: BreadcrumbItem[]
-      }
+        kind: "ellipsis";
+        key: string;
+        hidden: BreadcrumbItem[];
+      };
 
   let segments = $derived.by<Segment[]>(() => {
-    const count = Math.min(Math.max(visibleCount, 0), items.length)
+    const count = Math.min(Math.max(visibleCount, 0), items.length);
     if (count >= items.length || count <= 0) {
       return items.map((item, index) => ({
-        kind: 'item',
+        kind: "item",
         key: `${item.id}:${index}`,
         item,
         leaf: index === items.length - 1,
-      }))
+      }));
     }
-    const tail = items.slice(items.length - count)
+    const tail = items.slice(items.length - count);
     return [
       {
-        kind: 'ellipsis',
-        key: 'ellipsis',
+        kind: "ellipsis",
+        key: "ellipsis",
         hidden: items.slice(0, items.length - count),
       },
       ...tail.map((item, index) => {
-        const absoluteIndex = items.length - count + index
+        const absoluteIndex = items.length - count + index;
         return {
-          kind: 'item' as const,
+          kind: "item" as const,
           key: `${item.id}:${absoluteIndex}`,
           item,
           leaf: index === tail.length - 1,
-        }
+        };
       }),
-    ]
-  })
+    ];
+  });
 
   function togglePathMenu(event: MouseEvent): void {
-    event.stopPropagation()
+    event.stopPropagation();
     if (pathMenu) {
-      pathMenu = null
-      return
+      pathMenu = null;
+      return;
     }
-    menu = null
+    menu = null;
     pathMenu = {
       anchor: event.currentTarget as HTMLElement,
       enter: event.detail === 0,
-    }
+    };
   }
 
   function activateItem(item: BreadcrumbItem): void {
     if (item.onSelect) {
-      item.onSelect()
+      item.onSelect();
     } else {
-      onselect?.(item)
+      onselect?.(item);
     }
   }
 
   function openPathItem(item: BreadcrumbItem): void {
-    activateItem(item)
-    pathMenu = null
+    activateItem(item);
+    pathMenu = null;
   }
 
   function toggleMenu(event: MouseEvent, item: BreadcrumbItem): void {
-    event.stopPropagation()
+    event.stopPropagation();
     if (menu?.item.id === item.id) {
-      menu = null
-      return
+      menu = null;
+      return;
     }
-    pathMenu = null
+    pathMenu = null;
     menu = {
       item,
       anchor: event.currentTarget as HTMLElement,
       enter: event.detail === 0,
-    }
+    };
   }
 
   function openPage(pageId: string): void {
-    const id = tryDocumentId(pageId)
-    if (id) onopenpage?.(id)
-    menu = null
+    const id = tryDocumentId(pageId);
+    if (id) onopenpage?.(id);
+    menu = null;
   }
 
   $effect(() => {
-    itemsKey
-    menu = null
-    pathMenu = null
-  })
-
-  // Collapse only when the full path does not fit. The hidden mirror always
-  // lays out every crumb, so a resize can expand the breadcrumb again. When
-  // space is tight, keep the deepest crumbs and hide the shallow ancestors.
+    itemsKey;
+    menu = null;
+    pathMenu = null;
+  });
   $effect(() => {
-    itemsMeasureKey
-    const nav = root
-    const mirror = measure
-    if (!nav || !mirror) return
+    itemsMeasureKey;
+    const nav = root;
+    const mirror = measure;
+    if (!nav || !mirror) return;
     const update = () => {
       if (items.length === 0) {
-        visibleCount = 0
-        return
+        visibleCount = 0;
+        return;
       }
       if (mirror.scrollWidth <= nav.clientWidth) {
-        visibleCount = items.length
-        return
+        visibleCount = items.length;
+        return;
       }
       const nodes = mirror.querySelectorAll<HTMLElement>(
-        '[data-breadcrumb-item]',
-      )
-      const gap = 6
-      // Ellipsis button plus the gap before the first visible crumb.
-      let used = 30
-      let count = 0
+        "[data-breadcrumb-item]",
+      );
+      const gap = 6;
+      let used = 30;
+      let count = 0;
       for (let index = nodes.length - 1; index >= 1; index -= 1) {
-        const node = nodes[index]
-        if (!node) break
-        const addition = gap + node.getBoundingClientRect().width
-        if (used + addition > nav.clientWidth) break
-        used += addition
-        count += 1
+        const node = nodes[index];
+        if (!node) break;
+        const addition = gap + node.getBoundingClientRect().width;
+        if (used + addition > nav.clientWidth) break;
+        used += addition;
+        count += 1;
       }
-      visibleCount = Math.max(1, count)
-    }
-    update()
-    if (typeof ResizeObserver === 'undefined') return
-    let frame = 0
+      visibleCount = Math.max(1, count);
+    };
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    let frame = 0;
     const schedule = () => {
-      if (frame !== 0) return
-      if (typeof requestAnimationFrame === 'function') {
+      if (frame !== 0) return;
+      if (typeof requestAnimationFrame === "function") {
         frame = requestAnimationFrame(() => {
-          frame = 0
-          update()
-        })
+          frame = 0;
+          update();
+        });
       } else {
-        update()
+        update();
       }
-    }
-    const observer = new ResizeObserver(schedule)
-    observer.observe(nav)
+    };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(nav);
     return () => {
-      if (frame !== 0 && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(frame)
+      if (frame !== 0 && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(frame);
       }
-      observer.disconnect()
-    }
-  })
+      observer.disconnect();
+    };
+  });
 </script>
 
 <nav class="breadcrumb" aria-label="Breadcrumb" bind:this={root}>
@@ -198,13 +193,13 @@
         {#if index > 0}
           <span class="breadcrumb-separator" aria-hidden="true">/</span>
         {/if}
-        {#if segment.kind === 'ellipsis'}
+        {#if segment.kind === "ellipsis"}
           <button
             type="button"
             class="breadcrumb-ellipsis"
             title="Show full path"
             aria-label={`Show full path (${segment.hidden.length} hidden ${
-              segment.hidden.length === 1 ? 'item' : 'items'
+              segment.hidden.length === 1 ? "item" : "items"
             })`}
             aria-haspopup="menu"
             aria-expanded={pathMenu !== null}
@@ -219,9 +214,9 @@
             title={segment.item.label}
           >
             {#if segment.item.icon}
-              <span class="breadcrumb-icon" aria-hidden="true"
-                >{segment.item.icon}</span
-              >
+              <span class="breadcrumb-icon" aria-hidden="true">
+                {segment.item.icon}
+              </span>
             {/if}
             {segment.item.label}
           </span>
@@ -234,9 +229,9 @@
             onclick={() => activateItem(segment.item)}
           >
             {#if segment.item.icon}
-              <span class="breadcrumb-icon" aria-hidden="true"
-                >{segment.item.icon}</span
-              >
+              <span class="breadcrumb-icon" aria-hidden="true">
+                {segment.item.icon}
+              </span>
             {/if}
             <span class="breadcrumb-label">{segment.item.label}</span>
           </button>
@@ -247,14 +242,14 @@
             title={segment.item.label}
           >
             {#if segment.item.icon}
-              <span class="breadcrumb-icon" aria-hidden="true"
-                >{segment.item.icon}</span
-              >
+              <span class="breadcrumb-icon" aria-hidden="true">
+                {segment.item.icon}
+              </span>
             {/if}
             {segment.item.label}
           </span>
         {/if}
-        {#if segment.kind !== 'ellipsis' && segment.item.documents}
+        {#if segment.kind !== "ellipsis" && segment.item.documents}
           <button
             type="button"
             class="breadcrumb-menu-trigger"
@@ -301,11 +296,11 @@
       placement="bottom-start"
       gap={6}
       mode="menu"
-      initialFocus={menu.enter ? 'first' : 'container'}
+      initialFocus={menu.enter ? "first" : "container"}
       restoreFocus="escape"
       ariaLabel={`Documents in ${menu.item.label}`}
       onclose={() => {
-        menu = null
+        menu = null;
       }}
     >
       <p class="breadcrumb-menu-heading">{menu.item.label}</p>
@@ -321,9 +316,9 @@
                 class="breadcrumb-menu-document"
                 onclick={() => openPage(document.id)}
               >
-                <span class="breadcrumb-menu-document-title"
-                  >{document.label}</span
-                >
+                <span class="breadcrumb-menu-document-title">
+                  {document.label}
+                </span>
               </button>
             </li>
           {/each}
@@ -338,11 +333,11 @@
       placement="bottom-start"
       gap={6}
       mode="menu"
-      initialFocus={pathMenu.enter ? 'first' : 'container'}
+      initialFocus={pathMenu.enter ? "first" : "container"}
       restoreFocus="escape"
       ariaLabel="Full path"
       onclose={() => {
-        pathMenu = null
+        pathMenu = null;
       }}
     >
       <p class="breadcrumb-menu-heading">Full path</p>
@@ -354,14 +349,14 @@
               role="menuitem"
               class="breadcrumb-menu-document breadcrumb-path-option"
               class:current={index === items.length - 1}
-              aria-current={index === items.length - 1 ? 'page' : undefined}
+              aria-current={index === items.length - 1 ? "page" : undefined}
               title={`Go to ${item.label}`}
               onclick={() => openPathItem(item)}
             >
               {#if item.icon}
-                <span class="breadcrumb-icon" aria-hidden="true"
-                  >{item.icon}</span
-                >
+                <span class="breadcrumb-icon" aria-hidden="true">
+                  {item.icon}
+                </span>
               {/if}
               {item.label}
             </button>
@@ -382,7 +377,6 @@
     font-size: 13px;
   }
 
-  /* Invisible copy of the full path used to decide whether it fits. */
   .breadcrumb-measure {
     position: absolute;
     top: 0;
@@ -519,7 +513,7 @@
 
   .breadcrumb-menu-trigger:hover,
   .breadcrumb-menu-trigger:focus-visible,
-  .breadcrumb-menu-trigger[aria-expanded='true'] {
+  .breadcrumb-menu-trigger[aria-expanded="true"] {
     background: var(--hover);
     color: var(--text);
   }
@@ -528,7 +522,7 @@
     transition: transform 150ms ease;
   }
 
-  .breadcrumb-menu-trigger[aria-expanded='true'] :global(svg) {
+  .breadcrumb-menu-trigger[aria-expanded="true"] :global(svg) {
     transform: rotate(180deg);
   }
 
@@ -599,7 +593,7 @@
   }
 
   @media (forced-colors: active) {
-    .breadcrumb-leaf[aria-current='page'] {
+    .breadcrumb-leaf[aria-current="page"] {
       text-decoration: underline;
       text-underline-offset: 3px;
     }

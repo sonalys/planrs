@@ -4,25 +4,14 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import { documentId, userId } from '@/lib/models/ids'
 import { splitTitleEmoji } from '@/lib/models/page/pageModel'
-import { REDACTED_REASON, REDACTED_REFERENCE } from '@/lib/models/page/references'
+import {
+  REDACTED_REASON,
+  REDACTED_REFERENCE,
+} from '@/lib/models/page/references'
 import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
 import ChecklistBlock from '@/lib/components/checklist/ChecklistBlock.svelte'
 import PageTitle from './PageTitle.svelte'
 import PropertyValueDisplay from '@/lib/components/properties/PropertyValueDisplay.svelte'
-
-/*
- * Requirements: an administrator adds the demo workspace from the client
- * (FR-SEED in `workspaceSeed.spec.md`): **Welcome to
- * planrs** in `workspace`, **Project hub**, **Feature tour**, **Launch
- * checklist**, and **Release tracker** in `workspace/projects`, and **Shared
- * resources** in `workspace/resources`. The project hub renders the launch
- * checklist as a live view, the release tracker is a document-backed table
- * with per-cell property links and user-defined Title/Status/Due columns, and
- * the welcome page uses inline page and property references, all property
- * types, and the Resources folder is public to anyone with the link. Guests
- * can open the shared page but not workspace-only pages. The welcome page is
- * selected on first load.
- */
 
 const TOUR = documentId('0190a000-0000-7000-8000-000000000001')
 const PROJECT = documentId('0190a000-0000-7000-8000-000000000002')
@@ -61,7 +50,6 @@ function checklistItem(
 }
 
 describe('seed page rendering', () => {
-  // FR-SECTION-155
   it('parses every seeded page name into its leading emoji and title text', () => {
     const pages = [
       ['👋 Welcome to planrs', '👋', 'Welcome to planrs'],
@@ -80,8 +68,6 @@ describe('seed page rendering', () => {
       expect(splitTitleEmoji(value)).toEqual({ emoji, separator: ' ', text })
     }
   })
-
-  // FR-SECTION-155
   it('renders the welcome page title inline in view-only mode without an emoji trigger', () => {
     render(PageTitle, {
       value: '👋 Welcome to planrs',

@@ -1,7 +1,3 @@
-//! A plugin's functions in the automation language's types, and the files
-//! refused for a type that does not map or an import the host does not
-//! provide (FR-PLUGIN-013, FR-PLUGIN-071).
-
 use std::collections::BTreeMap;
 
 use planrs_automation::dsl::Type;
@@ -42,13 +38,9 @@ fn signature(function: &PluginFunction) -> (Vec<(&str, &Type)>, &Type) {
         &function.returns,
     )
 }
-
-/// The problems of a plugin built from `world` (its world named `plugin`).
 fn problems(world: &str, deps: &[(&str, &str)]) -> Vec<String> {
     inspect(&with_manifest(component(world, deps), MANIFEST)).unwrap_err()
 }
-
-/// A plugin whose `queries` holds `body`.
 fn queries(body: &str) -> String {
     format!(
         "package planrs-test:bad@0.1.0;
@@ -56,8 +48,6 @@ fn queries(body: &str) -> String {
          world plugin {{ include planrs:plugin/imports@0.1.0; export queries; }}"
     )
 }
-
-// FR-PLUGIN-071, FR-PLUGIN-088
 #[test]
 fn the_weather_plugins_functions_are_typed() {
     let inspected = inspect(WEATHER).unwrap();
@@ -129,8 +119,6 @@ fn the_weather_plugins_functions_are_typed() {
         "Finds coordinates for a place name, such as \"Berlin\" or \"Tokyo\"."
     );
 }
-
-// FR-PLUGIN-071
 #[test]
 fn every_wit_type_a_plugin_may_use_maps_to_its_automation_type() {
     let inspected = inspect(FIXTURE).unwrap();
@@ -155,26 +143,20 @@ fn every_wit_type_a_plugin_may_use_maps_to_its_automation_type() {
             "nested",
             record(&[("label", Type::String), ("tags", list(Type::String))]),
         ),
-        // An option is its type, or nothing.
         ("maybe", Type::String),
-        // An enum is text.
         ("feeling", Type::String),
         ("data", Type::Any),
         ("when", Type::Time),
         ("spot", Type::Coordinates),
-        // kebab-case read as snake_case.
         ("kebab_case_field", Type::String),
     ]);
     assert_eq!(signature(echo), (vec![("value", &everything)], &everything));
     assert_eq!(echo.params[0].about, "The value to give back.");
 
     let returns = |name: &str| function(&inspected.functions, name).returns.clone();
-    // A result is its value; its error fails the run.
     assert_eq!(returns("fetch"), Type::Integer);
     assert_eq!(returns("fetch_many"), list(Type::String));
     assert_eq!(returns("parse"), Type::Any);
-
-    // `planrs:plugin/types.url` maps directly to `Type::Url`.
     let url_world = "package planrs-test:links@0.1.0;
         interface queries {
             use planrs:plugin/types@0.1.0.{url};
@@ -193,8 +175,6 @@ fn every_wit_type_a_plugin_may_use_maps_to_its_automation_type() {
 
     let fetch_many = function(&inspected.functions, "fetch_many");
     assert_eq!(fetch_many.wit_name, "fetch-many");
-
-    // Queries first, then commands, each in the WIT's order.
     let kinds = inspected
         .functions
         .iter()
@@ -219,8 +199,6 @@ fn every_wit_type_a_plugin_may_use_maps_to_its_automation_type() {
             .all(|(_, kind)| *kind == PluginFunctionKind::Query)
     );
 }
-
-// FR-PLUGIN-013, FR-PLUGIN-071
 #[test]
 fn a_type_that_does_not_map_is_refused_naming_the_function_and_the_type() {
     for (body, expected) in [
@@ -260,8 +238,6 @@ fn a_type_that_does_not_map_is_refused_naming_the_function_and_the_type() {
         );
     }
 }
-
-// FR-PLUGIN-013
 #[test]
 fn an_import_the_host_does_not_provide_is_refused() {
     let evil = "package evil:net@0.1.0;
@@ -291,8 +267,6 @@ fn an_import_the_host_does_not_provide_is_refused() {
         "{problems:?}"
     );
 }
-
-// FR-PLUGIN-013
 #[test]
 fn exports_other_than_queries_and_commands_and_other_hosts_are_refused() {
     let problems = problems(
@@ -329,9 +303,6 @@ fn exports_other_than_queries_and_commands_and_other_hosts_are_refused() {
         ]
     );
 }
-
-// T-M2: the vendored host WIT files in the example and fixture plugins must
-// stay byte-identical to the canonical `wit/planrs-plugin/host.wit`.
 #[test]
 fn vendored_host_wit_files_match_canonical_wit() {
     let canonical: &[u8] = include_bytes!(concat!(

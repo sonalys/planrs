@@ -1,230 +1,14 @@
-/* Visual Automation Flow Canvas (DR-0076 / DR-0077, FR-AUTO-229–FR-AUTO-237) */
-
 @layer tokens {
-:root {
-  --flow-canvas-bg: var(--surface);
-  --flow-grid-dot: rgba(0, 0, 0, 0.045);
-  --flow-card-bg: var(--page);
-  --flow-card-shadow:
-    0 2px 8px rgba(15, 15, 15, 0.06), 0 1px 2px rgba(15, 15, 15, 0.04);
-  --flow-card-shadow-hover:
-    0 6px 18px rgba(15, 15, 15, 0.1), 0 2px 4px rgba(15, 15, 15, 0.06);
-  --flow-port-bg: var(--page);
-  --flow-inspector-width: 390px;
-
-  /* Refined WCAG-verified category accents harmonizing with tokens.css */
-  --flow-cat-trigger: #4658b5;
-  --flow-cat-trigger-bg: #eef0fa;
-  --flow-cat-condition: #a66314;
-  --flow-cat-condition-bg: #fbf3e4;
-  --flow-cat-logic_gate: #8e3c78;
-  --flow-cat-logic_gate-bg: #f8ecf5;
-  --flow-cat-transform: #7c49a8;
-  --flow-cat-transform-bg: #f4eefb;
-  --flow-cat-loop: #14756f;
-  --flow-cat-loop-bg: #e7f5f3;
-  --flow-cat-action: #1d7a4f;
-  --flow-cat-action-bg: #e8f5ee;
-  --flow-cat-plugin: #2466a8;
-  --flow-cat-plugin-bg: #eaf2fb;
-  --flow-cat-formula: #5c5a54;
-  --flow-cat-formula-bg: #f1f0ed;
-
-  /* Distinct WCAG-verified data-type accents (text vs number vs boolean vs time vs list vs object) */
-  --flow-type-text: #2568b8;
-  --flow-type-text-bg: #eaf2fb;
-  --flow-type-number: #0e7a6d;
-  --flow-type-number-bg: #e7f6f3;
-  --flow-type-boolean: #a66314;
-  --flow-type-boolean-bg: #fbf3e4;
-  --flow-type-time: #0d7490;
-  --flow-type-time-bg: #e6f5fa;
-  --flow-type-list: #7c49a8;
-  --flow-type-list-bg: #f4eefb;
-  --flow-type-object: #9e3f72;
-  --flow-type-object-bg: #faedf4;
-  --flow-type-default: #5c6470;
-  --flow-type-default-bg: #f1f2f5;
-
-  --flow-cat-value_source: var(--flow-type-default);
-  --flow-cat-value_source-bg: var(--flow-type-default-bg);
-
-  --flow-edge-bool: #633300;
-  --flow-edge-bool-active: #3c1e00;
-  --flow-edge-crest-tint: #000000;
-  --flow-edge-data: var(--flow-type-default);
-  --flow-edge-data-active: var(--accent);
-  --flow-save-saved-bg: #15803d;
-  --flow-save-saved-border: #15803d;
-  --flow-save-error-bg: #b42318;
-  --flow-save-error-border: #b42318;
-}
-
-@media (prefers-color-scheme: dark) {
   :root {
-    --flow-grid-dot: rgba(255, 255, 255, 0.05);
-    --flow-card-shadow:
-      0 2px 10px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.25);
-    --flow-card-shadow-hover:
-      0 8px 24px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.3);
-
-    --flow-cat-trigger: #8c9ef5;
-    --flow-cat-trigger-bg: #222742;
-    --flow-cat-condition: #e0a958;
-    --flow-cat-condition-bg: #382d1d;
-    --flow-cat-logic_gate: #d98ac3;
-    --flow-cat-logic_gate-bg: #362131;
-    --flow-cat-transform: #be93eb;
-    --flow-cat-transform-bg: #31263d;
-    --flow-cat-loop: #5ec4bc;
-    --flow-cat-loop-bg: #1c3331;
-    --flow-cat-action: #6cc796;
-    --flow-cat-action-bg: #1b3327;
-    --flow-cat-plugin: #75b0ec;
-    --flow-cat-plugin-bg: #1e2d3f;
-    --flow-cat-formula: #a8a69f;
-    --flow-cat-formula-bg: #2f2e2b;
-
-    --flow-type-text: #6eb1f7;
-    --flow-type-text-bg: #1e2d3f;
-    --flow-type-number: #56c9b8;
-    --flow-type-number-bg: #1b3431;
-    --flow-type-boolean: #e0a958;
-    --flow-type-boolean-bg: #382d1d;
-    --flow-type-time: #5ec5e0;
-    --flow-type-time-bg: #18313a;
-    --flow-type-list: #be93eb;
-    --flow-type-list-bg: #31263d;
-    --flow-type-object: #df8ab7;
-    --flow-type-object-bg: #392330;
-    --flow-type-default: #9aa3b2;
-    --flow-type-default-bg: #2e3138;
-    --flow-edge-bool: #fbc458;
-    --flow-edge-bool-active: #ffe4a3;
-    --flow-edge-crest-tint: #ffffff;
-    --flow-save-saved-bg: #1f8a52;
-    --flow-save-saved-border: #29a366;
-    --flow-save-error-bg: #b91c1c;
-    --flow-save-error-border: #dc2626;
-  }
-}
-
-:root:has(> head > meta[name="color-scheme"][content="dark"]) {
-  --flow-card-shadow:
-    0 2px 10px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.25);
-  --flow-card-shadow-hover:
-    0 8px 24px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.3);
-}
-
-:root:has(> head > meta[name="color-scheme"][content="light"]) {
-  --flow-card-shadow:
-    0 2px 8px rgba(15, 15, 15, 0.06), 0 1px 2px rgba(15, 15, 15, 0.04);
-  --flow-card-shadow-hover:
-    0 6px 18px rgba(15, 15, 15, 0.1), 0 2px 4px rgba(15, 15, 15, 0.06);
-}
-
-@supports (color: light-dark(white, black)) {
-  :root {
-    --flow-grid-dot: light-dark(
-      rgba(0, 0, 0, 0.045),
-      rgba(255, 255, 255, 0.05)
-    );
-
-    --flow-cat-trigger: light-dark(#4658b5, #8c9ef5);
-    --flow-cat-trigger-bg: light-dark(#eef0fa, #222742);
-    --flow-cat-condition: light-dark(#a66314, #e0a958);
-    --flow-cat-condition-bg: light-dark(#fbf3e4, #382d1d);
-    --flow-cat-logic_gate: light-dark(#8e3c78, #d98ac3);
-    --flow-cat-logic_gate-bg: light-dark(#f8ecf5, #362131);
-    --flow-cat-transform: light-dark(#7c49a8, #be93eb);
-    --flow-cat-transform-bg: light-dark(#f4eefb, #31263d);
-    --flow-cat-loop: light-dark(#14756f, #5ec4bc);
-    --flow-cat-loop-bg: light-dark(#e7f5f3, #1c3331);
-    --flow-cat-action: light-dark(#1d7a4f, #6cc796);
-    --flow-cat-action-bg: light-dark(#e8f5ee, #1b3327);
-    --flow-cat-plugin: light-dark(#2466a8, #75b0ec);
-    --flow-cat-plugin-bg: light-dark(#eaf2fb, #1e2d3f);
-    --flow-cat-formula: light-dark(#5c5a54, #a8a69f);
-    --flow-cat-formula-bg: light-dark(#f1f0ed, #2f2e2b);
-
-    --flow-type-text: light-dark(#2568b8, #6eb1f7);
-    --flow-type-text-bg: light-dark(#eaf2fb, #1e2d3f);
-    --flow-type-number: light-dark(#0e7a6d, #56c9b8);
-    --flow-type-number-bg: light-dark(#e7f6f3, #1b3431);
-    --flow-type-boolean: light-dark(#a66314, #e0a958);
-    --flow-type-boolean-bg: light-dark(#fbf3e4, #382d1d);
-    --flow-type-time: light-dark(#0d7490, #5ec5e0);
-    --flow-type-time-bg: light-dark(#e6f5fa, #18313a);
-    --flow-type-list: light-dark(#7c49a8, #be93eb);
-    --flow-type-list-bg: light-dark(#f4eefb, #31263d);
-    --flow-type-object: light-dark(#9e3f72, #df8ab7);
-    --flow-type-object-bg: light-dark(#faedf4, #392330);
-    --flow-type-default: light-dark(#5c6470, #9aa3b2);
-    --flow-type-default-bg: light-dark(#f1f2f5, #2e3138);
-    --flow-edge-bool: light-dark(#633300, #fbc458);
-    --flow-edge-bool-active: light-dark(#3c1e00, #ffe4a3);
-    --flow-edge-crest-tint: light-dark(#000000, #ffffff);
-    --flow-save-saved-bg: light-dark(#15803d, #1f8a52);
-    --flow-save-saved-border: light-dark(#15803d, #29a366);
-    --flow-save-error-bg: light-dark(#b42318, #b91c1c);
-    --flow-save-error-border: light-dark(#b42318, #dc2626);
-  }
-}
-
-@supports not (color: light-dark(white, black)) {
-  :root:has(> head > meta[name="color-scheme"][content="dark"]) {
-    --flow-grid-dot: rgba(255, 255, 255, 0.05);
-    --flow-card-shadow:
-      0 2px 10px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.25);
-    --flow-card-shadow-hover:
-      0 8px 24px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.3);
-
-    --flow-cat-trigger: #8c9ef5;
-    --flow-cat-trigger-bg: #222742;
-    --flow-cat-condition: #e0a958;
-    --flow-cat-condition-bg: #382d1d;
-    --flow-cat-logic_gate: #d98ac3;
-    --flow-cat-logic_gate-bg: #362131;
-    --flow-cat-transform: #be93eb;
-    --flow-cat-transform-bg: #31263d;
-    --flow-cat-loop: #5ec4bc;
-    --flow-cat-loop-bg: #1c3331;
-    --flow-cat-action: #6cc796;
-    --flow-cat-action-bg: #1b3327;
-    --flow-cat-plugin: #75b0ec;
-    --flow-cat-plugin-bg: #1e2d3f;
-    --flow-cat-formula: #a8a69f;
-    --flow-cat-formula-bg: #2f2e2b;
-
-    --flow-type-text: #6eb1f7;
-    --flow-type-text-bg: #1e2d3f;
-    --flow-type-number: #56c9b8;
-    --flow-type-number-bg: #1b3431;
-    --flow-type-boolean: #e0a958;
-    --flow-type-boolean-bg: #382d1d;
-    --flow-type-time: #5ec5e0;
-    --flow-type-time-bg: #18313a;
-    --flow-type-list: #be93eb;
-    --flow-type-list-bg: #31263d;
-    --flow-type-object: #df8ab7;
-    --flow-type-object-bg: #392330;
-    --flow-type-default: #9aa3b2;
-    --flow-type-default-bg: #2e3138;
-    --flow-edge-bool: #fbc458;
-    --flow-edge-bool-active: #ffe4a3;
-    --flow-edge-crest-tint: #ffffff;
-    --flow-save-saved-bg: #1f8a52;
-    --flow-save-saved-border: #29a366;
-    --flow-save-error-bg: #b91c1c;
-    --flow-save-error-border: #dc2626;
-  }
-
-  :root:has(> head > meta[name="color-scheme"][content="light"]) {
+    --flow-canvas-bg: var(--surface);
     --flow-grid-dot: rgba(0, 0, 0, 0.045);
+    --flow-card-bg: var(--page);
     --flow-card-shadow:
       0 2px 8px rgba(15, 15, 15, 0.06), 0 1px 2px rgba(15, 15, 15, 0.04);
     --flow-card-shadow-hover:
       0 6px 18px rgba(15, 15, 15, 0.1), 0 2px 4px rgba(15, 15, 15, 0.06);
+    --flow-port-bg: var(--page);
+    --flow-inspector-width: 390px;
 
     --flow-cat-trigger: #4658b5;
     --flow-cat-trigger-bg: #eef0fa;
@@ -257,18 +41,229 @@
     --flow-type-object-bg: #faedf4;
     --flow-type-default: #5c6470;
     --flow-type-default-bg: #f1f2f5;
+
+    --flow-cat-value_source: var(--flow-type-default);
+    --flow-cat-value_source-bg: var(--flow-type-default-bg);
+
     --flow-edge-bool: #633300;
     --flow-edge-bool-active: #3c1e00;
     --flow-edge-crest-tint: #000000;
+    --flow-edge-data: var(--flow-type-default);
+    --flow-edge-data-active: var(--accent);
     --flow-save-saved-bg: #15803d;
     --flow-save-saved-border: #15803d;
     --flow-save-error-bg: #b42318;
     --flow-save-error-border: #b42318;
   }
-}
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --flow-grid-dot: rgba(255, 255, 255, 0.05);
+      --flow-card-shadow:
+        0 2px 10px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.25);
+      --flow-card-shadow-hover:
+        0 8px 24px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.3);
+
+      --flow-cat-trigger: #8c9ef5;
+      --flow-cat-trigger-bg: #222742;
+      --flow-cat-condition: #e0a958;
+      --flow-cat-condition-bg: #382d1d;
+      --flow-cat-logic_gate: #d98ac3;
+      --flow-cat-logic_gate-bg: #362131;
+      --flow-cat-transform: #be93eb;
+      --flow-cat-transform-bg: #31263d;
+      --flow-cat-loop: #5ec4bc;
+      --flow-cat-loop-bg: #1c3331;
+      --flow-cat-action: #6cc796;
+      --flow-cat-action-bg: #1b3327;
+      --flow-cat-plugin: #75b0ec;
+      --flow-cat-plugin-bg: #1e2d3f;
+      --flow-cat-formula: #a8a69f;
+      --flow-cat-formula-bg: #2f2e2b;
+
+      --flow-type-text: #6eb1f7;
+      --flow-type-text-bg: #1e2d3f;
+      --flow-type-number: #56c9b8;
+      --flow-type-number-bg: #1b3431;
+      --flow-type-boolean: #e0a958;
+      --flow-type-boolean-bg: #382d1d;
+      --flow-type-time: #5ec5e0;
+      --flow-type-time-bg: #18313a;
+      --flow-type-list: #be93eb;
+      --flow-type-list-bg: #31263d;
+      --flow-type-object: #df8ab7;
+      --flow-type-object-bg: #392330;
+      --flow-type-default: #9aa3b2;
+      --flow-type-default-bg: #2e3138;
+      --flow-edge-bool: #fbc458;
+      --flow-edge-bool-active: #ffe4a3;
+      --flow-edge-crest-tint: #ffffff;
+      --flow-save-saved-bg: #1f8a52;
+      --flow-save-saved-border: #29a366;
+      --flow-save-error-bg: #b91c1c;
+      --flow-save-error-border: #dc2626;
+    }
+  }
+
+  :root:has(> head > meta[name="color-scheme"][content="dark"]) {
+    --flow-card-shadow:
+      0 2px 10px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.25);
+    --flow-card-shadow-hover:
+      0 8px 24px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.3);
+  }
+
+  :root:has(> head > meta[name="color-scheme"][content="light"]) {
+    --flow-card-shadow:
+      0 2px 8px rgba(15, 15, 15, 0.06), 0 1px 2px rgba(15, 15, 15, 0.04);
+    --flow-card-shadow-hover:
+      0 6px 18px rgba(15, 15, 15, 0.1), 0 2px 4px rgba(15, 15, 15, 0.06);
+  }
+
+  @supports (color: light-dark(white, black)) {
+    :root {
+      --flow-grid-dot: light-dark(
+        rgba(0, 0, 0, 0.045),
+        rgba(255, 255, 255, 0.05)
+      );
+
+      --flow-cat-trigger: light-dark(#4658b5, #8c9ef5);
+      --flow-cat-trigger-bg: light-dark(#eef0fa, #222742);
+      --flow-cat-condition: light-dark(#a66314, #e0a958);
+      --flow-cat-condition-bg: light-dark(#fbf3e4, #382d1d);
+      --flow-cat-logic_gate: light-dark(#8e3c78, #d98ac3);
+      --flow-cat-logic_gate-bg: light-dark(#f8ecf5, #362131);
+      --flow-cat-transform: light-dark(#7c49a8, #be93eb);
+      --flow-cat-transform-bg: light-dark(#f4eefb, #31263d);
+      --flow-cat-loop: light-dark(#14756f, #5ec4bc);
+      --flow-cat-loop-bg: light-dark(#e7f5f3, #1c3331);
+      --flow-cat-action: light-dark(#1d7a4f, #6cc796);
+      --flow-cat-action-bg: light-dark(#e8f5ee, #1b3327);
+      --flow-cat-plugin: light-dark(#2466a8, #75b0ec);
+      --flow-cat-plugin-bg: light-dark(#eaf2fb, #1e2d3f);
+      --flow-cat-formula: light-dark(#5c5a54, #a8a69f);
+      --flow-cat-formula-bg: light-dark(#f1f0ed, #2f2e2b);
+
+      --flow-type-text: light-dark(#2568b8, #6eb1f7);
+      --flow-type-text-bg: light-dark(#eaf2fb, #1e2d3f);
+      --flow-type-number: light-dark(#0e7a6d, #56c9b8);
+      --flow-type-number-bg: light-dark(#e7f6f3, #1b3431);
+      --flow-type-boolean: light-dark(#a66314, #e0a958);
+      --flow-type-boolean-bg: light-dark(#fbf3e4, #382d1d);
+      --flow-type-time: light-dark(#0d7490, #5ec5e0);
+      --flow-type-time-bg: light-dark(#e6f5fa, #18313a);
+      --flow-type-list: light-dark(#7c49a8, #be93eb);
+      --flow-type-list-bg: light-dark(#f4eefb, #31263d);
+      --flow-type-object: light-dark(#9e3f72, #df8ab7);
+      --flow-type-object-bg: light-dark(#faedf4, #392330);
+      --flow-type-default: light-dark(#5c6470, #9aa3b2);
+      --flow-type-default-bg: light-dark(#f1f2f5, #2e3138);
+      --flow-edge-bool: light-dark(#633300, #fbc458);
+      --flow-edge-bool-active: light-dark(#3c1e00, #ffe4a3);
+      --flow-edge-crest-tint: light-dark(#000000, #ffffff);
+      --flow-save-saved-bg: light-dark(#15803d, #1f8a52);
+      --flow-save-saved-border: light-dark(#15803d, #29a366);
+      --flow-save-error-bg: light-dark(#b42318, #b91c1c);
+      --flow-save-error-border: light-dark(#b42318, #dc2626);
+    }
+  }
+
+  @supports not (color: light-dark(white, black)) {
+    :root:has(> head > meta[name="color-scheme"][content="dark"]) {
+      --flow-grid-dot: rgba(255, 255, 255, 0.05);
+      --flow-card-shadow:
+        0 2px 10px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.25);
+      --flow-card-shadow-hover:
+        0 8px 24px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.3);
+
+      --flow-cat-trigger: #8c9ef5;
+      --flow-cat-trigger-bg: #222742;
+      --flow-cat-condition: #e0a958;
+      --flow-cat-condition-bg: #382d1d;
+      --flow-cat-logic_gate: #d98ac3;
+      --flow-cat-logic_gate-bg: #362131;
+      --flow-cat-transform: #be93eb;
+      --flow-cat-transform-bg: #31263d;
+      --flow-cat-loop: #5ec4bc;
+      --flow-cat-loop-bg: #1c3331;
+      --flow-cat-action: #6cc796;
+      --flow-cat-action-bg: #1b3327;
+      --flow-cat-plugin: #75b0ec;
+      --flow-cat-plugin-bg: #1e2d3f;
+      --flow-cat-formula: #a8a69f;
+      --flow-cat-formula-bg: #2f2e2b;
+
+      --flow-type-text: #6eb1f7;
+      --flow-type-text-bg: #1e2d3f;
+      --flow-type-number: #56c9b8;
+      --flow-type-number-bg: #1b3431;
+      --flow-type-boolean: #e0a958;
+      --flow-type-boolean-bg: #382d1d;
+      --flow-type-time: #5ec5e0;
+      --flow-type-time-bg: #18313a;
+      --flow-type-list: #be93eb;
+      --flow-type-list-bg: #31263d;
+      --flow-type-object: #df8ab7;
+      --flow-type-object-bg: #392330;
+      --flow-type-default: #9aa3b2;
+      --flow-type-default-bg: #2e3138;
+      --flow-edge-bool: #fbc458;
+      --flow-edge-bool-active: #ffe4a3;
+      --flow-edge-crest-tint: #ffffff;
+      --flow-save-saved-bg: #1f8a52;
+      --flow-save-saved-border: #29a366;
+      --flow-save-error-bg: #b91c1c;
+      --flow-save-error-border: #dc2626;
+    }
+
+    :root:has(> head > meta[name="color-scheme"][content="light"]) {
+      --flow-grid-dot: rgba(0, 0, 0, 0.045);
+      --flow-card-shadow:
+        0 2px 8px rgba(15, 15, 15, 0.06), 0 1px 2px rgba(15, 15, 15, 0.04);
+      --flow-card-shadow-hover:
+        0 6px 18px rgba(15, 15, 15, 0.1), 0 2px 4px rgba(15, 15, 15, 0.06);
+
+      --flow-cat-trigger: #4658b5;
+      --flow-cat-trigger-bg: #eef0fa;
+      --flow-cat-condition: #a66314;
+      --flow-cat-condition-bg: #fbf3e4;
+      --flow-cat-logic_gate: #8e3c78;
+      --flow-cat-logic_gate-bg: #f8ecf5;
+      --flow-cat-transform: #7c49a8;
+      --flow-cat-transform-bg: #f4eefb;
+      --flow-cat-loop: #14756f;
+      --flow-cat-loop-bg: #e7f5f3;
+      --flow-cat-action: #1d7a4f;
+      --flow-cat-action-bg: #e8f5ee;
+      --flow-cat-plugin: #2466a8;
+      --flow-cat-plugin-bg: #eaf2fb;
+      --flow-cat-formula: #5c5a54;
+      --flow-cat-formula-bg: #f1f0ed;
+
+      --flow-type-text: #2568b8;
+      --flow-type-text-bg: #eaf2fb;
+      --flow-type-number: #0e7a6d;
+      --flow-type-number-bg: #e7f6f3;
+      --flow-type-boolean: #a66314;
+      --flow-type-boolean-bg: #fbf3e4;
+      --flow-type-time: #0d7490;
+      --flow-type-time-bg: #e6f5fa;
+      --flow-type-list: #7c49a8;
+      --flow-type-list-bg: #f4eefb;
+      --flow-type-object: #9e3f72;
+      --flow-type-object-bg: #faedf4;
+      --flow-type-default: #5c6470;
+      --flow-type-default-bg: #f1f2f5;
+      --flow-edge-bool: #633300;
+      --flow-edge-bool-active: #3c1e00;
+      --flow-edge-crest-tint: #000000;
+      --flow-save-saved-bg: #15803d;
+      --flow-save-saved-border: #15803d;
+      --flow-save-error-bg: #b42318;
+      --flow-save-error-border: #b42318;
+    }
+  }
 }
 
-/* Root flow editor container (framed by ViewLayout layout="full-bleed", FR-NAV-022) */
 .flow-editor-root {
   position: relative;
   display: flex;
@@ -287,7 +282,6 @@
   flex: none;
 }
 
-/* Programmatically focusable off-screen view heading (never shifts layout on :focus) */
 .flow-sr-heading {
   position: absolute;
   width: 1px;
@@ -318,7 +312,6 @@
   background: var(--flow-canvas-bg);
 }
 
-/* Top bar: Row 1 right-aligned Back; Row 2 stretching Name + Cancel/Save; Row 3 Enabled/Parallelism/pills */
 .flow-topbar {
   display: flex;
   flex: none;
@@ -407,7 +400,7 @@
   background-color: var(--accent);
   border-color: transparent;
   color: var(--on-accent);
-  /* FR-AUTO-250 / motion guide: keep non-motion color transitions active even under reduced motion. */
+
   transition:
     background-color 1s ease,
     border-color 1s ease,
@@ -431,8 +424,6 @@
   opacity: 1;
 }
 
-/* FR-AUTO-250 / animate-to-intrinsic-sizes & motion guides: opt in to spatial width transition
-   and content fade only when motion is not reduced, preserving color transitions above. */
 @media (prefers-reduced-motion: no-preference) {
   .flow-topbar button.flow-save-btn {
     interpolate-size: allow-keywords;
@@ -667,7 +658,6 @@
   color: var(--muted);
 }
 
-/* Validation summary banner */
 .flow-validation-banner {
   flex: none;
   padding: 10px 16px;
@@ -737,7 +727,6 @@
   outline-offset: 2px;
 }
 
-/* Main workspace: full-bleed canvas with card-anchored floating inspector (FR-AUTO-309) */
 .flow-workspace {
   position: relative;
   display: grid;
@@ -749,7 +738,6 @@
   overflow: visible;
 }
 
-/* Pan/zoom canvas surface — prevent accidental text selection while dragging/panning (`drag` guide) */
 .flow-canvas-shell {
   position: relative;
   display: flex;
@@ -762,7 +750,6 @@
   user-select: none;
 }
 
-/* FR-AUTO-261: Hero-expanded Map List scope bar & accessible breadcrumbs (`breadcrumbs` guide) */
 .flow-map-scope-bar {
   display: flex;
   flex: none;
@@ -772,7 +759,11 @@
   padding: 6px 12px;
   border-bottom: 1px solid
     color-mix(in oklab, var(--flow-cat-transform) 35%, var(--border));
-  background: color-mix(in oklab, var(--flow-cat-transform-bg) 50%, var(--page));
+  background: color-mix(
+    in oklab,
+    var(--flow-cat-transform-bg) 50%,
+    var(--page)
+  );
   z-index: var(--z-sticky);
 }
 
@@ -890,7 +881,6 @@
   white-space: nowrap;
 }
 
-/* FR-AUTO-261: Same-document Hero View Transition (`same-document-transitions` guide) */
 ::view-transition-group(map-scope-hero) {
   animation-duration: 240ms;
   animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
@@ -960,7 +950,6 @@
   transform-origin: 0 0;
 }
 
-/* Floating top-right expand/collapse control matching Diagram Canvas (FR-AUTO-292) */
 .flow-expand-btn {
   position: absolute;
   top: 10px;
@@ -995,7 +984,6 @@
   }
 }
 
-/* Floating bottom bar: History stacked above Zoom/Fit/Tidy + Responsive Block Add Bar (FR-AUTO-292) */
 .flow-canvas-bottom-bar {
   position: absolute;
   left: 12px;
@@ -1124,7 +1112,6 @@
   }
 }
 
-/* Compact mobile/narrow + Add block trigger & anchored list popover (FR-AUTO-292) */
 .flow-block-add-compact {
   display: none;
   padding: 0;
@@ -1207,6 +1194,7 @@
   .flow-block-bar {
     display: none;
   }
+
   .flow-block-add-compact {
     display: inline-flex;
   }
@@ -1217,6 +1205,7 @@
     .flow-block-bar {
       display: inline-flex;
     }
+
     .flow-block-add-compact {
       display: none;
     }
@@ -1226,6 +1215,7 @@
     .flow-block-bar {
       display: none;
     }
+
     .flow-block-add-compact {
       display: inline-flex;
     }
@@ -1238,15 +1228,19 @@
       bottom: 8px;
       gap: 6px;
     }
+
     .flow-canvas-bottom-row {
       gap: 6px;
     }
+
     .flow-tool-label {
       display: none;
     }
+
     .flow-toolbar .flow-tool-btn.has-key {
       padding-inline-end: 7px;
     }
+
     .flow-toolbar .flow-tool-key {
       display: none;
     }
@@ -1267,7 +1261,6 @@
   flex: none;
 }
 
-/* Searchable + Add Step Palette Popover (hosted on FloatingMenu, DR-0106) */
 .floating-menu.flow-palette-popover {
   z-index: var(--z-popover);
   width: min(320px, calc(100vw - 24px));
@@ -1405,7 +1398,6 @@
   line-height: 1.35;
 }
 
-/* FR-AUTO-235: Canvas-style Flow Awareness (remote pointers, selections, follow) */
 .flow-presence {
   display: flex;
   align-items: center;
@@ -1556,7 +1548,6 @@
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.22);
 }
 
-/* Motion: transitions only when motion is not reduced */
 @media (prefers-reduced-motion: no-preference) {
   .flow-tool-btn {
     transition:
@@ -1576,7 +1567,6 @@
   }
 }
 
-/* Coarse pointers (touch): enlarge interactive target sizes & hide keyboard keycaps (FR-CANVAS-216) */
 @media (pointer: coarse) {
   .flow-tool-btn,
   .flow-map-scope-close,
@@ -1600,7 +1590,6 @@
   }
 }
 
-/* High Contrast / Forced Colors Mode (WCAG) */
 @media (forced-colors: active) {
   .flow-canvas-surface {
     background-image: none;

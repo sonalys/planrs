@@ -1,9 +1,3 @@
-/**
- * Local-first storage facade for document CRDTs, queued blobs, mentions, and
- * JSON caches. Re-exports the focused submodules (`offlineDb`,
- * `offlineDocumentStore`, `offlineBlobStore`, `offlineMentionsStore`, and
- * `storage/jsonCache`) so callers and `main.ts` HMR stay on one entry point.
- */
 export {
   cacheJson,
   clampOfflineDocumentLimit,

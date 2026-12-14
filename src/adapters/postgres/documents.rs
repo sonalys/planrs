@@ -1,5 +1,3 @@
-//! [`PgDocumentStore`] and [`DocumentRepository`] on PostgreSQL.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
@@ -31,15 +29,9 @@ use crate::{
         tagged_members, whole_milliseconds,
     },
 };
-
-/// Members' ids as PostgreSQL binds a `uuid[]`.
 fn member_uuids(members: &[UserId]) -> Vec<Uuid> {
     members.iter().map(UserId::as_uuid).collect()
 }
-
-/// Escapes `LIKE` metacharacters (`\`, `%`, `_`) with PostgreSQL's default
-/// backslash escape so `search_text LIKE $pattern` uses the native `~~`
-/// operator and matches `gin_trgm_ops` (`FR-BLOB-052`, `NFR-BLOB-003`).
 fn escape_like_pattern(token: &str) -> String {
     let mut pattern = String::with_capacity(token.len() + 2);
     pattern.push('%');
@@ -65,9 +57,6 @@ fn uploaded_blob_from_row(row: &PgRow) -> RepositoryResult<UploadedBlobSummary> 
         created_at: column(row, "created_at")?,
     })
 }
-
-/// A scheduled automation as `APPEND_UPDATE` reads it from `$9`, learnt at
-/// `now`: its next run and the anchor its intervals count from (DR-0064).
 fn scheduled_automation_json(automation: &ScheduledAutomation, now: DateTime<Utc>) -> Value {
     let next = learnt_schedule(&automation.definition, now);
     serde_json::json!({
@@ -81,12 +70,6 @@ fn scheduled_automation_json(automation: &ScheduledAutomation, now: DateTime<Utc
         "plugin_trigger_subscriptions": automation.plugin_trigger_subscriptions,
     })
 }
-
-/// The listing projection an update stores: the CRDT properties (`$5`) with
-/// the structural keys of the row's `properties` (`$row`) on top, or the
-/// row's properties unchanged when the CRDT properties do not project.
-/// Structural keys change only through `update_document_properties`
-/// (`FR-DOC-001`).
 macro_rules! projected_properties {
     ($row:literal) => {
         concat!(
@@ -103,48 +86,6 @@ macro_rules! projected_properties {
         )
     };
 }
-
-/// One cached update, in one statement and one commit (DR-0050): the event,
-/// the editor's activity, and, only when one of them changes, the row's
-/// `state_current`, author, listing projection, and modification time.
-///
-/// `live` takes the row's `KEY SHARE` lock before anything else, as the
-/// event's foreign key would, so a write-back holding `FOR UPDATE` is
-/// waited for. It must come before the insert draws the event's id: a
-/// write-back reads every event above the stored snapshot once it holds the
-/// row, and an id drawn before the lock could commit below a snapshot stored
-/// meanwhile and be skipped for good. A plain `INSERT`, which locks only in
-/// its foreign-key check after drawing the id, must not append to a
-/// document that may be cached. A locking read returns the row as that write-back committed
-/// it, so `live.state_current` is never older than the write-back that set
-/// it; a condition on the statement's own snapshot of the row could be, and
-/// would leave the row current behind this event.
-///
-/// The clients the change claims (`$7`, `FR-COLLAB-024`) are merged under
-/// the ones the row records, read as the row is locked for the update: a
-/// client another server process claimed meanwhile stays its first
-/// owner's.
-///
-/// When the change touched the register of the members the document tags,
-/// `$8` is every member it tags now (`FR-COLLAB-031`): the members it no
-/// longer tags are deleted, and the new ones recorded with the event's
-/// time; a member still tagged keeps when it was first. A null `$8` leaves
-/// the members as they are.
-///
-/// When the change touched the document's automations, `$9` is every
-/// scheduled automation it holds now, as `[{id, definition,
-/// every_minutes, next_run_at, schedule_error, anchor_at}]` (`FR-AUTO-021`,
-/// DR-0064):
-/// the ones it no longer schedules are deleted; one new or whose definition
-/// changed is the actor's and runs when its schedule says, counted from the
-/// change; one whose definition is as it was keeps its author, its next run,
-/// and its last result. A null `$9` leaves them.
-///
-/// When the change touched the register of the members with an active comment
-/// on the document, `$10` is every member it records now (`FR-COLLAB-089`):
-/// the members no longer registered are deleted, and the new ones recorded
-/// with the event's time; a member still registered keeps when they were
-/// first. A null `$10` leaves the members as they are.
 const APPEND_UPDATE: &str = concat!(
     "WITH live AS ( \
          SELECT id, state_current, author_id IS NULL AS unauthored FROM documents \
@@ -235,9 +176,6 @@ const APPEND_UPDATE: &str = concat!(
      ) \
      SELECT id, created_at FROM event"
 );
-
-/// Synchronizes `document_automation_poll_deadlines` for `document_id` inside
-/// an open transaction (`DR-0102`, `FR-AUTO-306`).
 pub(super) async fn sync_poll_deadlines(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     document_id: DocumentId,
@@ -376,10 +314,6 @@ pub(super) async fn sync_poll_deadlines(
     ))?;
     Ok(())
 }
-
-/// Re-resolves `document_automation_poll_deadlines` rows referencing
-/// `source_document_id` when its properties change, or when it is created,
-/// restored, or soft-deleted (`DR-0102`, `FR-AUTO-306`).
 pub(super) async fn refresh_poll_deadlines_for_source(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     source_document_id: DocumentId,
@@ -472,10 +406,6 @@ pub(super) async fn refresh_poll_deadlines_for_source(
     ))?;
     Ok(())
 }
-
-/// Batch version of [`refresh_poll_deadlines_for_source`]: probes the partial
-/// `source_document_id` index once for all documents created in a batch
-/// (`DR-0102`, `FR-AUTO-306`).
 pub(super) async fn refresh_poll_deadlines_for_sources(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     summaries: &[DocumentSummary],
@@ -560,13 +490,9 @@ pub(super) async fn refresh_poll_deadlines_for_sources(
     ))?;
     Ok(())
 }
-
-/// The PostgreSQL side of the document cache.
 #[derive(Clone)]
 pub(super) struct PgDocumentStore {
     pub(super) pool: PgPool,
-    /// Whether a load declares a page's document the page it is
-    /// ([`crate::crdt::PAGES_BY_ID`], DR-0068 6a-3b).
     pub(super) pages_by_id: bool,
 }
 
@@ -595,9 +521,6 @@ impl DocumentStore for PgDocumentStore {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn load(&self, id: DocumentId) -> RepositoryResult<Option<StoredDocument>> {
         const CONTEXT: &str = "Failed to load document";
-        // The row and its tail are read from one snapshot. Read apart, a
-        // write-back followed by a compaction could delete tail rows between
-        // the two reads, and the state would miss those updates.
         let mut transaction = self
             .pool
             .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -626,11 +549,6 @@ impl DocumentStore for PgDocumentStore {
             .map_err(RepositoryError::storage(CONTEXT))?;
         stored_document(&row, id, tail, self.pages_by_id).map(Some)
     }
-
-    /// `load` for several documents in one read-only snapshot: one query for
-    /// the rows and one for the tails of those behind their log
-    /// (`NFR-WS-005`). A document whose state does not decode has the error
-    /// `load` gives for it; the others are still returned.
     #[tracing::instrument(
         skip_all,
         fields(db.system.name = "postgresql", otel.kind = "client", documents = ids.len())
@@ -644,7 +562,6 @@ impl DocumentStore for PgDocumentStore {
             return Ok(HashMap::new());
         }
         let uuids: Vec<Uuid> = ids.iter().map(DocumentId::as_uuid).collect();
-        // One snapshot for every row and tail, for the reason `load` gives.
         let mut transaction = self
             .pool
             .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -786,7 +703,6 @@ impl DocumentStore for PgDocumentStore {
                 created_at: column(&row, "created_at")?,
             });
         }
-        // Refused: find out why.
         let trashed: Option<bool> = sqlx::query_scalar(
             "SELECT deleted_at IS NOT NULL FROM documents WHERE id = $1 AND created_at = $2",
         )
@@ -801,14 +717,6 @@ impl DocumentStore for PgDocumentStore {
             Some(false) => Appended::Stale,
         })
     }
-
-    /// Locks the row, then reads and writes in statements of their own.
-    /// Every log insert holds the row's `KEY SHARE` lock until it commits,
-    /// which `FOR UPDATE` waits for, so the later statements see every event
-    /// committed before the lock and none can be added until this commits.
-    /// The snapshot stored is the cached state with every event after the
-    /// stored snapshot merged in, so it misses none, also one another
-    /// process appended that the cache never saw.
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn write_back(&self, write: WriteBack<'_>) -> RepositoryResult<WroteBack> {
         const CONTEXT: &str = "Failed to write back document state";
@@ -817,7 +725,6 @@ impl DocumentStore for PgDocumentStore {
             .begin()
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        // Another `created_at` is another document under a reused id.
         let stored_event_id: Option<i64> = sqlx::query_scalar(
             "SELECT snapshot_event_id FROM documents \
              WHERE id = $1 AND created_at = $2 FOR UPDATE",
@@ -831,7 +738,6 @@ impl DocumentStore for PgDocumentStore {
             return Ok(WroteBack::Gone);
         };
         if stored_event_id != write.snapshot_event_id {
-            // Someone else wrote a snapshot the cached state may not hold.
             sqlx::query(
                 "UPDATE documents SET updated_at = GREATEST(updated_at, COALESCE($2, updated_at)) \
                  WHERE id = $1",
@@ -847,8 +753,6 @@ impl DocumentStore for PgDocumentStore {
                 .map_err(RepositoryError::storage(CONTEXT))?;
             return Ok(WroteBack::Moved);
         }
-        // Every event after the snapshot; the bytes only of those the cached
-        // state lacks.
         let events = sqlx::query(
             "SELECT id, CASE WHEN id = ANY($3) THEN NULL ELSE update_data END AS update_data \
              FROM document_updates WHERE document_id = $1 AND id > $2 ORDER BY id",
@@ -948,16 +852,12 @@ impl DocumentRepository for PostgresRepository {
         let Some(loaded) = self.load_document(source).await? else {
             return Ok(None);
         };
-        // FR-AUTO-285: cloned documents start with an empty automation trace ledger.
         let mut cloned_doc = loaded.into_document();
         let mentions = tagged_members(&cloned_doc);
         let commenters = commented_members(&cloned_doc);
         cloned_doc.clear_automation_traces();
         let state = cloned_doc.encode_state();
         let state = state.as_slice();
-        // `created by` stays with the source author instead of the cloning
-        // user. The author is read from the row: the source's first event
-        // may have been compacted away.
         let author_row = sqlx::query("SELECT author_id FROM documents WHERE id = $1")
             .bind(source.as_uuid())
             .fetch_optional(&self.pool)
@@ -993,9 +893,6 @@ impl DocumentRepository for PostgresRepository {
         ))?;
 
         if let Some(author) = author {
-            // One synthetic event records the copied state as the source
-            // author's work, so `updated by` matches `created by` when the
-            // clone is created.
             let event_row = sqlx::query(
                 "INSERT INTO document_updates (document_id, actor_id, update_data) \
                  VALUES ($1, $2, $3) RETURNING id, created_at",
@@ -1035,7 +932,6 @@ impl DocumentRepository for PostgresRepository {
             .await
             .map_err(RepositoryError::storage("Failed to update the clone author activity"))?;
         }
-        // FR-COLLAB-031: a copy tags whom its source tags.
         if !mentions.is_empty() {
             sqlx::query(
                 "INSERT INTO document_mentions (document_id, user_id, mentioned_at) \
@@ -1049,7 +945,6 @@ impl DocumentRepository for PostgresRepository {
                 "Failed to record whom the cloned document tags",
             ))?;
         }
-        // FR-COLLAB-089: a copy carries its source's commenter projection.
         if !commenters.is_empty() {
             sqlx::query(
                 "INSERT INTO document_comments (document_id, user_id, commented_at) \
@@ -1063,9 +958,6 @@ impl DocumentRepository for PostgresRepository {
                 "Failed to record who commented on the cloned document",
             ))?;
         }
-        // FR-AUTO-021: a copy schedules what its source schedules, each
-        // still its author's, as the copy keeps the source's grants; each
-        // runs when its schedule says, counted from now (DR-0064).
         let scheduled = sqlx::query(
             "SELECT automation_id, author_id, definition, every_minutes, \
                     plugin_triggers, plugin_trigger_subscriptions \
@@ -1104,8 +996,6 @@ impl DocumentRepository for PostgresRepository {
                 "Failed to record what the cloned document schedules",
             ))?;
         }
-        // DR-0102 (`FR-AUTO-306`): copy projected poll deadlines, marking any
-        // already-past deadlines as fired so clones do not fire retroactively.
         sqlx::query(
             "INSERT INTO document_automation_poll_deadlines \
                  (document_id, automation_id, block_id, deadline_at, source_document_id, \
@@ -1199,7 +1089,6 @@ impl DocumentRepository for PostgresRepository {
         ids: &[DocumentId],
         known: &HashMap<DocumentId, Vec<u8>>,
     ) -> RepositoryResult<HashMap<DocumentId, RepositoryResult<LoadedDocument>>> {
-        // A state vector that does not decode is answered the whole state.
         let known = known
             .iter()
             .filter_map(|(id, bytes)| Some((*id, crate::crdt::decode_state_vector(bytes)?)))
@@ -1359,10 +1248,6 @@ impl DocumentRepository for PostgresRepository {
         &self,
         id: DocumentId,
     ) -> RepositoryResult<Option<DocumentActivity>> {
-        // The author lives on the row, set when the first event is stored:
-        // compaction deletes the oldest events, so the log cannot say who
-        // wrote first. It always keeps the newest event, which names the last
-        // editor.
         let row = sqlx::query(
             "SELECT document.author_id, \
                     CASE WHEN document.author_id IS NOT NULL \
@@ -1398,12 +1283,6 @@ impl DocumentRepository for PostgresRepository {
         before: Option<i64>,
         limit: i64,
     ) -> RepositoryResult<Vec<UserDocumentActivity>> {
-        // One row per (member, document) is maintained by `append_update`, so
-        // the profile only scans summary rows. The cursor is the document's
-        // `last_event_id`; applying it here (not to individual updates) keeps
-        // pages stable. Filtering to workspace pages happens before the limit,
-        // so table rows and checklist items can neither consume a page nor
-        // hide later pages.
         let rows = sqlx::query(
             "SELECT ua.last_event_id, ua.last_activity_at, ua.activity_count, \
                     d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, \
@@ -1597,9 +1476,6 @@ impl DocumentRepository for PostgresRepository {
                     "Failed to commit document property update",
                 ))?;
         }
-        // DR-0068 6a-3b: a cached copy was declared from the content type
-        // it was loaded with; one that changed makes the next use load the
-        // document again and declare it from its row as it is now.
         if properties.get("content_type").is_some() {
             self.documents.discard([id]);
         }
@@ -1626,11 +1502,6 @@ impl DocumentRepository for PostgresRepository {
         if exists.is_none() {
             return Ok(Vec::new());
         }
-        // Child rows and checklist pages inherit the page's access. Trash the
-        // whole subtree in one statement so every row shares the same
-        // `deleted_at`; restore uses that timestamp to revive exactly the
-        // documents that were trashed together. Descendants already in the
-        // trash keep their own deletion time.
         let affected = sqlx::query_scalar::<_, Uuid>(
             "WITH RECURSIVE subtree AS ( \
                  SELECT id FROM documents WHERE id = $1 \
@@ -1701,8 +1572,6 @@ impl DocumentRepository for PostgresRepository {
         let Some(deleted_at) = deleted_at else {
             return Ok(None);
         };
-        // Only descendants that were trashed in the same cascade carry this
-        // exact timestamp. Items trashed separately stay in the trash.
         let rows = sqlx::query(
             "WITH RECURSIVE subtree AS ( \
                  SELECT id FROM documents WHERE id = $1 \
@@ -1735,9 +1604,6 @@ impl DocumentRepository for PostgresRepository {
             }
             summaries.push(summary);
         }
-        // Refresh polls referencing any restored document in a single batched query,
-        // then suppress retroactive fires for past deadlines owned by restored documents
-        // (`DR-0102`, `FR-AUTO-066`, `FR-AUTO-306`).
         refresh_poll_deadlines_for_sources(&mut transaction, &summaries).await?;
         if !affected_uuids.is_empty() {
             sqlx::query(
@@ -1833,10 +1699,6 @@ impl DocumentRepository for PostgresRepository {
         before: DateTime<Utc>,
         keep_per_document: i64,
     ) -> RepositoryResult<u64> {
-        // Yrs garbage-collects deleted CRDT blocks when a transaction commits
-        // (`skip_gc` is false by default), so `documents.snapshot` is already
-        // compacted. This only bounds the app-level update log used for recent
-        // history and diagnostics.
         let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
             "Failed to start update compaction",
         ))?;
@@ -1877,13 +1739,6 @@ impl DocumentRepository for PostgresRepository {
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn purge_trashed_before(&self, before: DateTime<Utc>) -> RepositoryResult<u64> {
-        // Purge every expired trashed document with the descendants that are
-        // in the trash themselves, and remove the access relations that point
-        // at those documents in the same statement. Relations live in a
-        // separate table keyed by text, so there is no foreign key to cascade
-        // this for us. A live descendant (restored on its own, or moved under
-        // a trashed parent) stays, and so does everything the walk would only
-        // reach through it.
         let mut transaction = self
             .pool
             .begin()
@@ -1892,9 +1747,6 @@ impl DocumentRepository for PostgresRepository {
         allow_long_statements(&mut transaction)
             .await
             .map_err(RepositoryError::storage("Failed to start trash purge"))?;
-        // The `documents_remove_access_relations` AFTER DELETE trigger removes
-        // access_relations rows for every deleted document, so no duplicate CTE
-        // delete is needed here.
         let purged = sqlx::query(
             "WITH RECURSIVE roots AS ( \
                      SELECT id FROM documents \
@@ -1925,7 +1777,6 @@ impl DocumentRepository for PostgresRepository {
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn blob_paths(&self) -> RepositoryResult<HashSet<String>> {
-        // Containment is served by the properties GIN index.
         let rows = sqlx::query(
             "SELECT properties->>'path' AS path FROM documents \
              WHERE properties @> $1::jsonb AND properties->>'path' IS NOT NULL",
@@ -1948,9 +1799,6 @@ impl DocumentRepository for PostgresRepository {
         referrer: DocumentId,
         limit: usize,
     ) -> RepositoryResult<bool> {
-        // One statement: a concurrent request for the same blob waits for the
-        // row and then re-checks the conditions, so a referrer is never added
-        // twice and the limit holds.
         let result = sqlx::query(
             "UPDATE documents \
              SET properties = jsonb_set( \
@@ -1981,10 +1829,6 @@ impl DocumentRepository for PostgresRepository {
         owner_id: UserId,
         stored: &Value,
     ) -> RepositoryResult<bool> {
-        // One atomic statement: of two uploads into the same pending document,
-        // the second finds it stored and changes nothing, while the winning
-        // upload indexes the blob in `uploaded_blobs` (`FR-BLOB-018`,
-        // `FR-BLOB-053`).
         let updated: i64 = sqlx::query_scalar(
             "WITH updated AS ( \
                  UPDATE documents SET properties = properties || $2::jsonb, updated_at = now() \
@@ -2027,10 +1871,6 @@ impl DocumentRepository for PostgresRepository {
         if query.limit <= 0 {
             return Ok(Vec::new());
         }
-        // Uses `uploaded_blobs_owner_recent_idx` / `uploaded_blobs_owner_images_recent_idx`
-        // (covering index-only scans for unfiltered pages) and `uploaded_blobs_search_trgm_idx`
-        // (`public.gin_trgm_ops`) for multi-token substring search (`FR-BLOB-050`–052,
-        // `NFR-BLOB-003`).
         let mut builder = QueryBuilder::<sqlx::Postgres>::new(
             "SELECT document_id, name, media_type, size, sha256, created_at \
              FROM uploaded_blobs \
@@ -2063,7 +1903,6 @@ impl DocumentRepository for PostgresRepository {
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn purge_pending_blobs(&self, before: DateTime<Utc>) -> RepositoryResult<u64> {
-        // The delete trigger removes the access relations.
         let purged = sqlx::query(
             "DELETE FROM documents WHERE properties @> $2::jsonb AND created_at < $1 \
              RETURNING id",
@@ -2083,9 +1922,6 @@ impl DocumentRepository for PostgresRepository {
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn purge_unreferenced_blobs(&self, before: DateTime<Utc>) -> RepositoryResult<u64> {
-        // A referrer that is not a UUID names no document. The `CASE` keeps
-        // the cast from ever seeing one, and lets the primary key serve the
-        // lookup. The delete trigger removes the access relations.
         let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
             "Failed to start the blob document purge",
         ))?;
@@ -2094,12 +1930,6 @@ impl DocumentRepository for PostgresRepository {
             .map_err(RepositoryError::storage(
                 "Failed to start the blob document purge",
             ))?;
-        // Lock only candidate blob rows (unreferenced past the grace window or
-        // holding a stale referrer), skipping any row currently locked by an
-        // in-flight upload or reference addition (`SKIP LOCKED`), so healthy
-        // blobs are never blocked. The statements below run with fresh
-        // read-committed snapshots after the locks are held, so they re-verify
-        // every referrer committed before the lock.
         let blob_filter = serde_json::json!({ "content_type": crate::auth::BLOB_CONTENT_TYPE });
         let candidates = sqlx::query_scalar::<_, Uuid>(
             "SELECT blob.id \
@@ -2170,9 +2000,6 @@ impl DocumentRepository for PostgresRepository {
         .map_err(RepositoryError::storage(
             "Failed to delete unreferenced blob documents",
         ))?;
-        // The blobs that stay forget referrers that are gone, so ids of
-        // purged documents neither count towards the referrer limit nor cost
-        // a lookup in every access check (`FR-BLOB-016`, `FR-BLOB-031`).
         sqlx::query(
             "UPDATE documents blob \
              SET properties = jsonb_set(blob.properties, '{referrers}', COALESCE(( \
@@ -2211,12 +2038,6 @@ impl DocumentRepository for PostgresRepository {
             ))?;
         self.discard_purged(&purged)
     }
-
-    /// One transaction: the rows are locked as they are picked, skipping
-    /// any another claim holds, and moved on to their next run (computed in
-    /// Rust, DR-0064) in one statement before the lock is let go, so a row is
-    /// claimed once until its next run comes due (`FR-AUTO-024`). A row
-    /// that cannot be read is left out, so it holds up no other.
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn claim_due_automations(
         &self,
@@ -2249,8 +2070,6 @@ impl DocumentRepository for PostgresRepository {
         }
         let read = |row: &PgRow| -> RepositoryResult<(DueAutomation, NextRun)> {
             let definition = column::<Json<Value>>(row, "definition")?.0;
-            // FR-AUTO-023, FR-AUTO-068: from the time it was due; a missed
-            // time is run once; intervals keep their anchor.
             let next = next_scheduled_run(
                 &definition,
                 column(row, "anchor_at")?,
@@ -2396,7 +2215,6 @@ impl DocumentRepository for PostgresRepository {
         let mut rescheduled = 0;
         for row in &rows {
             let definition = column::<Json<Value>>(row, "definition")?.0;
-            // Still unreadable: as it was.
             let Some(next) = reread_schedule(&definition, column(row, "anchor_at")?, now) else {
                 continue;
             };
@@ -2438,7 +2256,6 @@ impl DocumentRepository for PostgresRepository {
         else {
             return Ok(None);
         };
-        // A run that went through always reports itself.
         let run = run.ok_or_else(|| {
             RepositoryError::InvalidCommand(format!("automation '{automation_id}' did not run"))
         })?;

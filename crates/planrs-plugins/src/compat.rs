@@ -1,6 +1,3 @@
-//! Compatibility and breaking-change analysis between an installed plugin and
-//! a candidate update (DR-0084, `FR-PLUGIN-083`, `FR-PLUGIN-085`).
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use planrs_automation::dsl::Type;
@@ -12,21 +9,13 @@ use crate::egress::{Grant, requested_grants};
 use crate::manifest::{Manifest, SettingKind, settings_with_defaults};
 use crate::runtime::Limits;
 use crate::version::{is_downgrade, is_major_bump, is_pre_one_minor_bump};
-
-/// How disruptive a detected change is when updating an installation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChangeSeverity {
-    /// Breaks existing automations, settings, capabilities, or host API;
-    /// requires explicit administrator acknowledgement (`FR-PLUGIN-083`).
     Breaking,
-    /// Notable permission, capability, or pre-1.0 behavioral notice.
     Warning,
-    /// Additive or non-breaking improvement.
     Info,
 }
-
-/// Which surface of the plugin changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChangeCategory {
@@ -37,22 +26,15 @@ pub enum ChangeCategory {
     Config,
     Sandbox,
 }
-
-/// One change found between the current installation and the candidate update.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompatibilityChange {
     pub severity: ChangeSeverity,
     pub category: ChangeCategory,
-    /// Stable machine-readable code (e.g. `function_removed`, `setting_required`).
     pub code: String,
-    /// Affected symbol, setting key, capability, or destination.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
-    /// Human-readable description shown before confirming the update.
     pub message: String,
 }
-
-/// Full compatibility diff between an installed version and a candidate update.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompatibilityReport {
     pub from_version: String,
@@ -60,8 +42,6 @@ pub struct CompatibilityReport {
     pub has_breaking: bool,
     pub changes: Vec<CompatibilityChange>,
 }
-
-/// Snapshot of the current installation compared against a candidate update.
 #[derive(Debug, Clone, Copy)]
 pub struct InstalledSnapshot<'a> {
     pub manifest: &'a Manifest,
@@ -72,18 +52,12 @@ pub struct InstalledSnapshot<'a> {
     pub grants: &'a [Grant],
     pub limits: Limits,
 }
-
-/// Snapshot of the candidate plugin version.
 #[derive(Debug, Clone, Copy)]
 pub struct CandidateSnapshot<'a> {
     pub manifest: &'a Manifest,
     pub functions: &'a [PluginFunction],
     pub triggers: &'a [PluginTrigger],
 }
-
-/// Compares an existing installation against a candidate version's manifest
-/// and exported API, classifying breaking changes, warnings, and additive
-/// changes (`FR-PLUGIN-083`, `FR-PLUGIN-085`, `FR-PLUGIN-093`).
 #[must_use]
 pub fn diff_installation(
     current: InstalledSnapshot<'_>,
@@ -100,8 +74,6 @@ pub fn diff_installation(
     check_triggers(current.triggers, next.triggers, &mut changes);
     check_config(current, next.manifest, &mut changes);
     check_sandbox(current, next.manifest, &mut changes);
-
-    // Order most severe first, keeping deterministic insertion order within severity.
     changes.sort_by_key(|change| change.severity);
     let has_breaking = changes
         .iter()
@@ -351,9 +323,6 @@ fn check_triggers(
             );
             continue;
         };
-        // Input parameters of a trigger are part of every subscribed automation
-        // header (`FR-PLUGIN-093`, `FR-PLUGIN-099`), so changing arity or
-        // narrowing/replacing a parameter type breaks existing automations.
         let cur_len = cur_trigger.params.len();
         let next_len = next_trigger.params.len();
         if next_len > cur_len {
@@ -427,9 +396,6 @@ fn check_triggers(
         }
     }
 }
-
-/// Compares a trigger payload type covariantly (`FR-PLUGIN-093`): removing or
-/// incompatibly changing a field breaks automations reading `trigger.<field>`.
 fn diff_trigger_payload(
     trigger: &str,
     path: &str,
@@ -515,9 +481,6 @@ fn diff_trigger_payload(
         }
     }
 }
-
-/// Whether callers passing a value of `old` can still call a parameter expecting `new`
-/// (contravariant: accepting a wider type is safe; narrowing or requiring new fields breaks).
 fn param_type_compatible(old: &Type, new: &Type) -> bool {
     if old == new {
         return true;
@@ -541,9 +504,6 @@ fn param_type_compatible(old: &Type, new: &Type) -> bool {
         _ => false,
     }
 }
-
-/// Compares a function's return type covariantly: removing or incompatibly
-/// changing a record field is breaking; adding a new field is additive.
 fn diff_return_type(
     function: &str,
     path: &str,

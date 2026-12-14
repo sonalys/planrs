@@ -5,13 +5,6 @@ import { richTextRoot } from '@/lib/collab/pageBody'
 import { LABELS_ROOT } from '@/lib/collab/entryLabels.svelte'
 import * as stored from './storedNames'
 
-/*
- * DR-0068 package 5 step 5d-2: the names the editor stores are the format's
- * (`fixtures/rich-text/v1/names.json`), and the core reads stored rich text
- * by the same names (`crates/planrs-crdt/src/lib.rs`), so the two cannot drift apart.
- */
-
-// Tests run from `web/`, as `src/test/setup.ts` assumes.
 const names = JSON.parse(
   readFileSync(resolve('../fixtures/rich-text/v1/names.json'), 'utf8'),
 ) as {
@@ -21,13 +14,13 @@ const names = JSON.parse(
 }
 const crdt = readFileSync(resolve('../crates/planrs-crdt/src/lib.rs'), 'utf8')
 
-/** The value of a `&str` constant of `crates/planrs-crdt/src/lib.rs`. */
 function rustConstant(name: string): string {
   const found = new RegExp(
     `^(?:pub )?const ${name}: &str = "([^"\\\\]*)";$`,
     'm',
   ).exec(crdt)
-  if (!found) throw new Error(`crates/planrs-crdt/src/lib.rs: no constant ${name}`)
+  if (!found)
+    throw new Error(`crates/planrs-crdt/src/lib.rs: no constant ${name}`)
   return found[1]
 }
 
@@ -83,7 +76,9 @@ describe('storedNames (DR-0068 5d-2)', () => {
     for (const mark of MARKS) {
       expect(names.marks[mark], mark).toBeDefined()
     }
-    expect(names.marks[stored.COLOR_MARK]?.keys[stored.COLOR_VALUE_ATTR]).toBeDefined()
+    expect(
+      names.marks[stored.COLOR_MARK]?.keys[stored.COLOR_VALUE_ATTR],
+    ).toBeDefined()
     expect(names.roots[richTextRoot(stored.PAGE_BODY_ROOT)]).toBeDefined()
     expect(names.roots[LABELS_ROOT]).toBeDefined()
   })

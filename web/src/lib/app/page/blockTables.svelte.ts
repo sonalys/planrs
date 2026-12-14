@@ -13,8 +13,14 @@ import {
   newRowId,
   type TableRowKey,
 } from '@/lib/models/ids'
-import { type PropertyType, tableColumnType } from '@/lib/models/page/properties'
-import { EMPTY_TABLE_CONFIG, tableFromBlocks } from '@/lib/models/page/tableView'
+import {
+  type PropertyType,
+  tableColumnType,
+} from '@/lib/models/page/properties'
+import {
+  EMPTY_TABLE_CONFIG,
+  tableFromBlocks,
+} from '@/lib/models/page/tableView'
 import type {
   CoreBlock,
   PageSectionEntry,
@@ -36,24 +42,13 @@ import { pageSectionsState } from './pageSections.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
 import { viewSourceBlock, viewSourceBlocksInside } from './viewSources.svelte'
 
-/*
- * DR-0060 stage 3: every table holds its columns as `column` blocks and its
- * rows as plain `row` blocks inside the `table` block in its page document
- * (`FR-TABLE-100`, `FR-TABLE-104`). Legacy `block.table` payloads are unread
- * (`FR-TABLE-106`) and zero separate row documents are created or subscribed.
- */
-
 export interface BlockTableSource {
-  /** The page that holds the table's `column` and `row` blocks. */
   pageId: DocumentId
-  /** The `table` block id they lie inside. */
+
   blockId: string
-  /** Read-only view of another page's table (`FR-SECTION-133`, `FR-CANVAS-141`). */
+
   view: boolean
-  /**
-   * FR-CANVAS-181: for a table object of a canvas on the open page, the canvas
-   * block its `table` block lies inside.
-   */
+
   container: string | null
 }
 
@@ -71,8 +66,6 @@ function blockTableSource(
   if (section?.type === 'table') {
     const canvas = canvasSectionEntry(section.id)
     if (canvas?.viewed) {
-      // FR-CANVAS-141: a table object on a canvas shown by a view of this
-      // page, read live from the viewed page, read-only.
       const view = pageSectionsState.pageSections.find(
         (entry) => entry.id === canvas.canvasId,
       )
@@ -91,12 +84,9 @@ function blockTableSource(
         container: canvas.canvasId,
       }
     }
-    // FR-TABLE-106: legacy `section.table` is never read.
     return { pageId, blockId: section.id, view: false, container: null }
   }
   if (section?.type === 'view' && !section.draft && section.view) {
-    // FR-SECTION-133: a view of a table reads its `column` and `row` blocks
-    // live from the viewed page's stream.
     const target = viewSourceBlock(section.view.$ref, section.view.block)
     if (target?.type !== 'table') return null
     return {
@@ -116,10 +106,6 @@ function blocksForTableSource(source: BlockTableSource): readonly CoreBlock[] {
 }
 
 class BlockTablesState {
-  /**
-   * DR-0060 stage 3: every table the open page shows (local page tables,
-   * canvas table objects, and viewed tables), keyed by section/view/object id.
-   */
   tables = $derived.by(() => {
     const result: Record<string, BlockTableState> = {}
     for (const section of pageSectionsState.pageAndCanvasSections) {
@@ -140,7 +126,9 @@ class BlockTablesState {
 
 export const blockTablesState = new BlockTablesState()
 
-export function blockTableForSection(sectionId: string): BlockTableState | null {
+export function blockTableForSection(
+  sectionId: string,
+): BlockTableState | null {
   return blockTablesState.tables[sectionId] ?? null
 }
 
@@ -157,12 +145,6 @@ function stripParent(block: CoreBlock): CoreBlock {
   return whole
 }
 
-/**
- * Verify that `state` can be written on `document`. For a canvas table object,
- * refuses the edit if its canvas block was removed from the page
- * (`FR-CANVAS-222`) or if the table object itself was removed from the canvas
- * (`FR-CANVAS-234`), preventing recreation of a bare invisible container block.
- */
 function ensureWritableTable(
   document: WasmCrdtDocument,
   source: BlockTableSource,
@@ -205,10 +187,6 @@ function sameOpenPage(pageId: DocumentId): boolean {
   return routingState.selectedId === pageId
 }
 
-/**
- * FR-TABLE-100, FR-TABLE-103: add a plain `row` block inside `sectionId` in
- * one atomic page update and record one page history step.
- */
 export function addTableRowBlock(
   sectionId: string,
   rowId: TableRowKey = newRowId(),
@@ -264,11 +242,6 @@ export function addTableRowBlock(
   return write
 }
 
-/**
- * FR-TABLE-102, FR-TABLE-103: remove a plain `row` block (and its cell fields)
- * in one atomic page update and record one page history step whose undo
- * restores the row with every cell value and its former order.
- */
 export function removeTableRowBlock(
   sectionId: string,
   rowId: TableRowKey,
@@ -284,7 +257,9 @@ export function removeTableRowBlock(
     const tableId = ensureWritableTable(document, source, made)
     if (!tableId) return
     const blocks = readBlocksInside(document, tableId)
-    const existing = blocks.find((block) => block.id === rowId && isRowBlock(block))
+    const existing = blocks.find(
+      (block) => block.id === rowId && isRowBlock(block),
+    )
     if (!existing) return
     capturedRow = stripParent(existing)
     beforeId = nextSiblingOfType(blocks, rowId, isRowBlock)
@@ -325,11 +300,6 @@ export function removeTableRowBlock(
   return write
 }
 
-/**
- * FR-TABLE-101, FR-TABLE-103: reorder a `row` block in display order only,
- * touching neither columns nor cell fields, as one atomic update and history
- * step.
- */
 export function moveTableRowBlock(
   sectionId: string,
   rowId: TableRowKey,
@@ -424,10 +394,6 @@ function restoreColumnWithCells(
   if (updates.length > 0) made(setBlocksFields(document, updates))
 }
 
-/**
- * FR-TABLE-100, FR-TABLE-103: add a `column` block inside `sectionId` in one
- * atomic update and one page history step.
- */
 export function addTableColumnBlock(
   sectionId: string,
   column: { id: ColumnId; name: string; type: PropertyType },
@@ -491,13 +457,6 @@ export function addTableColumnBlock(
   return write
 }
 
-/**
- * FR-COLLAB-080, FR-COLLAB-084, FR-TABLE-101, FR-TABLE-103, FR-TABLE-105:
- * update a `column` block's `name` and/or `columnType` (writing only changed
- * fields so concurrent rename + retype merge cleanly), and synchronously
- * convert or clear sibling `row` cells in the same atomic `setBlocksFields`
- * update and page history step.
- */
 export function updateTableColumnBlock(
   sectionId: string,
   columnId: ColumnId,
@@ -554,7 +513,10 @@ export function updateTableColumnBlock(
           undoUpdates.push({ id: row.id, fields: { [columnId]: previous } })
         } else {
           if (!hasOwn || row[columnId] === null) continue
-          const converted = tableColumnConvertedValue(row[columnId], update.type)
+          const converted = tableColumnConvertedValue(
+            row[columnId],
+            update.type,
+          )
           if (sameValue(row[columnId], converted)) continue
           forwardUpdates.push({ id: row.id, fields: { [columnId]: converted } })
           undoUpdates.push({ id: row.id, fields: { [columnId]: previous } })
@@ -597,12 +559,6 @@ export function updateTableColumnBlock(
   return write
 }
 
-/**
- * FR-COLLAB-083, FR-TABLE-102, FR-TABLE-103: remove a `column` block
- * (atomically clearing its cell fields on every sibling `row` block in Rust)
- * and record one history step whose undo restores the column and all removed
- * cell values in one atomic update.
- */
 export function removeTableColumnBlock(
   sectionId: string,
   columnId: ColumnId,
@@ -664,10 +620,6 @@ export function removeTableColumnBlock(
   return write
 }
 
-/**
- * FR-TABLE-101, FR-TABLE-103: reorder a `column` block in display order only,
- * preserving concurrent column renames/retypes and row edits.
- */
 export function moveTableColumnBlock(
   sectionId: string,
   columnId: ColumnId,
@@ -682,7 +634,9 @@ export function moveTableColumnBlock(
     const tableId = ensureWritableTable(document, source, made)
     if (!tableId) return
     const blocks = readBlocksInside(document, tableId)
-    if (!blocks.some((block) => block.id === columnId && isColumnBlock(block))) {
+    if (
+      !blocks.some((block) => block.id === columnId && isColumnBlock(block))
+    ) {
       return
     }
     previousBeforeId = nextSiblingOfType(blocks, columnId, isColumnBlock)
@@ -719,11 +673,6 @@ export function moveTableColumnBlock(
   return write
 }
 
-/**
- * FR-COLLAB-081, FR-TABLE-101, FR-TABLE-103: set or clear one cell field on a
- * plain `row` block in one atomic page update and (unless `recordHistory` is
- * false) one page history step.
- */
 export function setTableCellField(
   sectionId: string,
   rowId: TableRowKey,
@@ -768,11 +717,6 @@ export function setTableCellField(
   return write
 }
 
-/**
- * FR-PROP-068: apply an asynchronous enrichment (such as a fetched link
- * preview) to the cell's live value in the page CRDT without pushing a
- * separate undo history step.
- */
 export function updateTableCellField(
   sectionId: string,
   rowId: TableRowKey,

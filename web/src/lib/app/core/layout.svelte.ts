@@ -31,9 +31,6 @@ class LayoutState {
   mobileSidebarOpen = $state(false)
   tocOpen = $state(initialTocOpen())
   tocAvailable = $state(false)
-  // Firefox cancels an in-progress text selection when the route hash changes
-  // mid-gesture. Focus arrives on pointer-down, so hold the hash update until
-  // the pointer is released.
   pointerGestureActive = $state(false)
 }
 
@@ -69,9 +66,7 @@ export function beginSidebarResize(event: PointerEvent): void {
   const target = event.currentTarget as HTMLElement
   try {
     target.setPointerCapture(event.pointerId)
-  } catch {
-    // Pointer capture is best-effort; resizing still works over the handle.
-  }
+  } catch {}
 }
 
 export function moveSidebarResize(event: PointerEvent): void {
@@ -86,9 +81,7 @@ export function endSidebarResize(event: PointerEvent): void {
   layoutState.sidebarResizing = false
   try {
     ;(event.currentTarget as HTMLElement).releasePointerCapture(event.pointerId)
-  } catch {
-    // The pointer may already have been released.
-  }
+  } catch {}
   persistSidebarWidth()
 }
 
@@ -128,17 +121,10 @@ export function toggleContents(): void {
   setContentsOpen(!layoutState.tocOpen)
 }
 
-/**
- * Record what the contents panel reports. FR-SECTION-104: on a narrow screen
- * the sidebar and the contents are both drawers, and the one opened last
- * stays, so the contents opening closes the sidebar. (The sidebar opening
- * closes the contents in `PageToc.svelte`.)
- */
 export function noteContentsState(state: {
   open: boolean
   available: boolean
 }): void {
-  // Read without tracking: the panel reports from inside its own effect.
   const opening = state.open && !untrack(() => layoutState.tocOpen)
   if (opening) layoutState.mobileSidebarOpen = false
   layoutState.tocOpen = state.open

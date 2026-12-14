@@ -1,4 +1,3 @@
-/* Card-Anchored Floating Node Inspector & Data-Mapping Popover (FR-AUTO-309, text selectable!) */
 .flow-inspector {
   position: absolute;
   inset: auto;
@@ -331,7 +330,6 @@
   color: var(--muted);
 }
 
-/* Rich-Text Template Editor (FR-AUTO-258, FR-AUTO-259) */
 .flow-template-field {
   display: flex;
   flex-direction: column;
@@ -488,7 +486,10 @@
     margin: 0;
     margin-block-start: 4px;
     position-area: block-end span-inline-end;
-    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    position-try-fallbacks:
+      flip-block,
+      flip-inline,
+      flip-block flip-inline;
     min-inline-size: max(220px, anchor-size(width));
     max-inline-size: min(360px, 90vw);
   }
@@ -618,7 +619,6 @@
   font-weight: 600;
 }
 
-/* Motion: transitions only when motion is not reduced */
 @media (prefers-reduced-motion: no-preference) {
   .flow-field input[type="text"],
   .flow-field input[type="url"],
@@ -632,7 +632,6 @@
   }
 }
 
-/* Coarse pointers (touch): enlarge inspector pill and tab targets (FR-CANVAS-216) */
 @media (pointer: coarse) {
   .flow-template-quick-chip,
   .flow-template-option {
@@ -640,7 +639,6 @@
   }
 }
 
-/* High Contrast / Forced Colors Mode (WCAG) */
 @media (forced-colors: active) {
   .flow-inspector,
   .flow-wired-pill-row,

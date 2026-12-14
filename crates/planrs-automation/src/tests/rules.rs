@@ -1,6 +1,3 @@
-//! Automations stored with rules (stored shape 2, DR-0071, DR-0074):
-//! read, listed, resolved, checked, and run.
-
 use std::collections::BTreeMap;
 
 use planrs_richtext::expression::NotUnderstood;
@@ -24,8 +21,6 @@ fn block(id: &str) -> String {
 fn document(inner: &str) -> String {
     format!("<expression v=\"1\">{inner}</expression>")
 }
-
-/// DR-0071's first example, stored as DR-0074 decision 8 stores it.
 fn close_when_done() -> Value {
     json!({
         "name": "Close when done",
@@ -80,8 +75,6 @@ fn labels() -> BTreeMap<String, String> {
         (name(&block(TASKS)), "Tasks".to_owned()),
     ])
 }
-
-// FR-AUTO-150, FR-AUTO-206, FR-AUTO-217, FR-AUTO-008
 #[test]
 fn rules_are_read_as_documents_and_listed_as_written() {
     let automation = parse(&close_when_done()).unwrap();
@@ -98,7 +91,6 @@ fn rules_are_read_as_documents_and_listed_as_written() {
         RuleAction::ForEach { then, .. }
             if matches!(&then[0], RuleAction::Set { target: Target::Item(_), .. })
     ));
-    // Its WHEN is derived as read; its values are found by resolve.
     assert!(automation.context.is_empty() && automation.when.len() == 1);
     assert_eq!(unread(&close_when_done()), None);
     assert_eq!(
@@ -121,9 +113,6 @@ const TABLE: &str = "0190a000-0000-7000-8000-0000000b10c2";
 const ROW: &str = "0190a000-0000-7000-8000-000000000a01";
 const COLUMN: &str = "0190a000-0000-7000-8000-00000000c011";
 const META: &str = "0190a000-0000-7000-8000-00000000a005";
-
-/// What the documents hold: the page's properties, Tasks a checklist
-/// of it, and Table a table.
 fn lookup(value: &planrs_richtext::expression::ValueNode) -> Lookup {
     use planrs_richtext::expression::ValueAt;
     let named = |name: &str, stored: Value| Lookup::Found(property_handle(name, None, &stored));
@@ -188,8 +177,6 @@ fn name_of(inner: &str) -> String {
     };
     dsl::document::value_name(value)
 }
-
-// FR-AUTO-218, FR-AUTO-158
 #[test]
 fn values_and_when_are_derived_from_the_nodes_each_once() {
     let automation = parse_with(&close_when_done(), DOC, &lookup).unwrap();
@@ -210,9 +197,6 @@ fn values_and_when_are_derived_from_the_nodes_each_once() {
     assert_eq!(automation.when, [Trigger::Changed { handle: tasks }]);
     assert_eq!(automation.rules[0].triggers, [0]);
 }
-
-// FR-AUTO-218, FR-AUTO-223: a table's values resolve natively through
-// `lookup`, and any legacy stored `tables` sidecar is tolerated and ignored.
 #[test]
 fn a_tables_values_resolve_natively_and_legacy_tables_field_is_tolerated() {
     let cell =
@@ -231,17 +215,12 @@ fn a_tables_values_resolve_natively_and_legacy_tables_field_is_tolerated() {
     );
     let native = parse_with(&stored, DOC, &lookup).unwrap();
     assert_eq!(native.context[&cell_name], expected_handle);
-    // Legacy stored `tables` sidecar is tolerated without error and ignored
-    // in favor of native resolution.
     stored["tables"] = json!({
         cell_name.clone(): property_handle("Stale", Some(ROW), &json!({ "type": "string" }))
     });
     let with_legacy = parse_with(&stored, DOC, &lookup).unwrap();
     assert_eq!(with_legacy.context[&cell_name], expected_handle);
 }
-
-// FR-AUTO-183, FR-AUTO-205: a formula watches what it reads, less what
-// it writes; a header on a value inside a dictionary watches it there.
 #[test]
 fn a_formula_watches_what_it_reads_and_a_key_is_watched_inside_its_value() {
     let formula = json!({
@@ -282,8 +261,6 @@ fn a_formula_watches_what_it_reads_and_a_key_is_watched_inside_its_value() {
         ["owner"]
     );
 }
-
-/// A rule of `on` (a header's inner XML), no condition, and `then`.
 fn rule(on: Option<&str>, then: &Value) -> Value {
     let mut rule = json!({ "then": then });
     if let Some(on) = on {
@@ -303,8 +280,6 @@ fn set(id: &str, value: &str) -> Value {
 fn rules(rules: &Value) -> Automation {
     parse_with(&json!({ "name": "Rules", "rules": rules }), DOC, &lookup).unwrap()
 }
-
-/// Each problem as `(rule, part, message)`.
 fn problems_of(automation: &Automation) -> Vec<(Option<usize>, Part, String)> {
     analyze(automation)
         .err()
@@ -313,16 +288,12 @@ fn problems_of(automation: &Automation) -> Vec<(Option<usize>, Part, String)> {
         .map(|problem| (problem.rule, problem.part, problem.message))
         .collect()
 }
-
-// FR-AUTO-151, FR-AUTO-152, FR-AUTO-198, FR-AUTO-182
 #[test]
 fn rules_are_refused_by_rule_and_part() {
     let tasks_changed = format!("{}.changed", block(TASKS));
     let analysis = analyze(&parse_with(&close_when_done(), DOC, &lookup).unwrap()).unwrap();
     assert!(analysis.runs_offline && !analysis.needs_server);
     assert_eq!(analysis.writes.len(), 3);
-
-    // FR-AUTO-151: no rule; a header beside none; two formulas.
     assert!(
         problems_of(&rules(&json!([])))
             .iter()
@@ -349,8 +320,6 @@ fn rules_are_refused_by_rule_and_part() {
             .iter()
             .any(|(rule, _, message)| *rule == Some(1) && message.contains("one rule"))
     );
-
-    // Question 12: one schedule, and no zone on every, until T3.
     let schedules = rules(&json!([
         rule(
             Some("every(time.hour)"),
@@ -375,8 +344,6 @@ fn rules_are_refused_by_rule_and_part() {
             .iter()
             .any(|(_, part, message)| *part == Part::Header && message.contains("zone"))
     );
-
-    // Question 3: two rules setting one value.
     let twice = rules(&json!([
         rule(
             Some(&tasks_changed),
@@ -399,8 +366,6 @@ fn rules_are_refused_by_rule_and_part() {
             )
         )]
     );
-
-    // FR-AUTO-182: a formula is assignments only, none reading another's target.
     let formula = rules(&json!([{
         "if": [document("true")],
         "then": [
@@ -422,8 +387,6 @@ fn rules_are_refused_by_rule_and_part() {
                 && message.contains(&format!("write ({}.count())", name_of(&block(TASKS)))))
     );
 }
-
-// FR-AUTO-123, FR-AUTO-175, FR-AUTO-155
 #[test]
 fn missing_values_loops_and_other_pages_are_refused() {
     let gone = "0190a000-0000-7000-8000-00000000dead";
@@ -436,9 +399,6 @@ fn missing_values_loops_and_other_pages_are_refused() {
             .iter()
             .any(|(rule, _, message)| *rule == Some(0) && message.contains("a missing value"))
     );
-    // FR-AUTO-248 (DR-0079): same-rule in-place update is allowed (runs once
-    // under FR-AUTO-013), while a cross-rule watch/write cycle between two
-    // rules in the same automation is refused at each conflicting header.
     let same_rule = rules(&json!([rule(
         Some(&format!("{}.changed", property(STATUS))),
         &json!([set(STATUS, "<template>a</template>")])
@@ -466,7 +426,6 @@ fn missing_values_loops_and_other_pages_are_refused() {
         (Some(1), Part::Header)
     );
     assert!(cross_conflicts[1].message.contains("rule 1 writes"));
-    // A header on another page's value is refused at the event.
     let other = "0190a000-0000-7000-8000-00000000d0c2";
     let elsewhere = rules(&json!([rule(
         Some(&format!(
@@ -479,7 +438,6 @@ fn missing_values_loops_and_other_pages_are_refused() {
             .iter()
             .any(|(rule, part, _)| *rule == Some(0) && *part == Part::Header)
     );
-    // DR-0074 decision 8: a header holds no change's value, user, or item.
     let old = rules(&json!([rule(
         Some(&format!(
             "<value doc=\"{DOC}\" of=\"old\" property=\"{STATUS}\"/>.changed"
@@ -494,9 +452,6 @@ fn missing_values_loops_and_other_pages_are_refused() {
                 && message.starts_with("A header names a value, never old(…)"))
     );
 }
-
-// The T1 review's low items: a path on a value whose type is not
-// known, and a list function called as a function keeps its items.
 #[test]
 fn untyped_values_take_paths_and_list_functions_keep_items_either_way() {
     use dsl::header::{Event, HeaderContext, read_header};
@@ -536,9 +491,6 @@ fn untyped_values_take_paths_and_list_functions_keep_items_either_way() {
     let origin = origin_of(&format!("filter(edited({tasks}), |t| t.checked)")).unwrap();
     assert_eq!((origin.value, origin.part), (tasks, Of::Edited));
 }
-
-// FR-AUTO-129: a copy's automations name the copy and its copied rows;
-// another page's values, and the text, stay as they are.
 #[test]
 fn a_copy_names_the_copy_and_its_rows() {
     const COPY: &str = "0190a000-0000-7000-8000-00000000c0b1";
@@ -572,15 +524,10 @@ fn a_copy_names_the_copy_and_its_rows() {
         copied["rules"][0]["then"][0]["target"]["value"]["doc"],
         json!(COPY)
     );
-    // Shape 1 is given back as it is.
     let legacy =
         json!({ "name": "x", "when": [], "context": { "a": { "kind": "property", "name": DOC } } });
     assert_eq!(rewrite_ids(&legacy, &ids), legacy);
 }
-
-// The T1 review's test cases: a header's edge cases, the change's
-// functions out of scope in each kind of rule, and a lambda's item
-// shadowing another.
 #[test]
 fn t1_review_cases() {
     use dsl::document::{check_rule_document, import};
@@ -600,7 +547,6 @@ fn t1_review_cases() {
         lenient_plugins: false,
     };
     let read = |header: &str| read_header(header, context);
-    // The stored form of an `at` is read.
     assert_eq!(
         read("at(\"2027-01-01T09:00\")")
             .header
@@ -618,8 +564,6 @@ fn t1_review_cases() {
     ] {
         assert!(read(refused).header.is_none(), "{refused}");
     }
-    // The change's functions out of scope: a header with a schedule, a
-    // header on two values, a formula.
     let catalog = plugins::PluginCatalog::default();
     let refused = |rhai: &str, rule: &Scope| {
         let document = import(rhai, None).unwrap();
@@ -638,8 +582,6 @@ fn t1_review_cases() {
             assert!(refused(&rhai, rule), "{rhai} in {rule:?}");
         }
     }
-    // A lambda's item never shadows another, so `old(t.checked)` names
-    // one item only: the inner `t` is refused.
     let scoped = Scope {
         scope: Some(tasks.clone()),
         ..Scope::default()
@@ -658,10 +600,6 @@ fn t1_review_cases() {
         "{found:?}"
     );
 }
-
-// DR-0074 decision 9 (decision 7 of its delivery plan): a rule's
-// document's and a header's problems name values as the writer knows
-// them, never by their ids.
 #[test]
 fn a_rules_problems_name_values_by_their_labels() {
     use dsl::document::{check_rule_document_with, import};
@@ -707,8 +645,6 @@ fn a_rules_problems_name_values_by_their_labels() {
             .all(|diagnostic| !diagnostic.message.contains("v_"))
     );
 }
-
-// FR-AUTO-208, FR-AUTO-215, FR-AUTO-002
 #[test]
 fn a_rule_not_understood_is_newer_or_damaged_and_never_read() {
     let with = |path: &str, value: Value| {
@@ -736,12 +672,8 @@ fn a_rule_not_understood_is_newer_or_damaged_and_never_read() {
     assert_eq!(unread(&field).unwrap().why, NotUnderstood::Newer);
     let kind = with("/rules/0/then/1/kind", json!("toggle"));
     assert_eq!(unread(&kind).unwrap().why, NotUnderstood::Newer);
-    // Shape 1 is never told so: it has no rules.
     assert_eq!(unread(&json!({ "name": "x", "when": [] })), None);
 }
-
-// FR-AUTO-273: `filter_list` sub-canvas containers validate identically to `map_list`
-// including recursive nesting up to `MAX_FLOW_NESTING_DEPTH`.
 #[test]
 fn filter_list_flow_containers_validate_and_enforce_nesting_depth() {
     let mut stored = close_when_done();
@@ -760,8 +692,6 @@ fn filter_list_flow_containers_validate_and_enforce_nesting_depth() {
     });
     let parsed = parse(&stored).expect("valid nested filter_list + map_list flow");
     assert_eq!(parsed.flow.as_ref().unwrap().nodes.len(), 6);
-
-    // Nesting beyond MAX_FLOW_NESTING_DEPTH (6) is refused.
     let mut deep_nodes = Vec::new();
     for depth in 0..=MAX_FLOW_NESTING_DEPTH {
         let kind = if depth % 2 == 0 {
@@ -784,9 +714,6 @@ fn filter_list_flow_containers_validate_and_enforce_nesting_depth() {
     let err = parse(&stored).unwrap_err();
     assert!(err.contains("exceeds maximum nesting depth"), "{err}");
 }
-
-// FR-AUTO-274: `concurrency` defaults to `single`, parses `parallel` and
-// `abort_previous` in both shapes, and rejects unknown policy values.
 #[test]
 fn automation_concurrency_policy_round_trips_and_rejects_unknown_values() {
     let default_rules = parse(&close_when_done()).unwrap();

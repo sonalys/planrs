@@ -1,16 +1,3 @@
-/**
- * Graph-First Visual Automation Flow construction, construction guards, and
- * strictly localized mutations (add/remove/connect/disconnect/move/tidy)
- * (`DR-0077`, `FR-AUTO-229`–`FR-AUTO-237`).
- *
- * Non-negotiable Graph-First invariants:
- * - Zero `lanes[]`, zero `laneIndex`, zero `orderIndex`, zero `reindexGraph()`,
- *   zero `finalizeGraph()` synthesizing edges.
- * - Every mutation is strictly localized: adding/wiring/disconnecting/splicing
- *   NEVER moves existing cards, NEVER changes node IDs, and NEVER alters
- *   unrelated edges.
- */
-
 import type { ExpressionValues } from './expressionValues'
 import type { DslType, PluginCatalog } from './automations'
 import {
@@ -95,11 +82,6 @@ import {
   VALUE_NODE_WIDTH,
 } from './flowLayout'
 
-// ---------------------------------------------------------------------------
-// Graph construction
-// ---------------------------------------------------------------------------
-
-/** Creates a brand-new empty Graph-First `FlowGraph` with `n1` at `{ x: 40, y: 40 }`. */
 export function createEmptyFlowGraph(
   id: string,
   mode: 'rules' | 'formula' = 'rules',
@@ -131,17 +113,12 @@ export function createEmptyFlowGraph(
   }
 }
 
-// ---------------------------------------------------------------------------
-// Construction guards
-// ---------------------------------------------------------------------------
-
 interface CanAddNodeOptions {
   parentLoopId?: string
   afterNodeId?: string
   catalog?: PluginCatalog | null
 }
 
-/** Checks whether adding `kind` obeys every core rule by construction. */
 export function canAddNodeKind(
   graph: FlowGraph,
   kind: AddableNodeKind,
@@ -179,10 +156,6 @@ export function canAddNodeKind(
     }
     const containerLabel =
       parentMap.kind === 'filter_list' ? 'Filter List' : 'Map List'
-    // Inside `map_list` / `filter_list`: allow pure values, transforms, conditions,
-    // logic gates, conditional (`If / Else`), scheduled plugin queries, and nested
-    // `map_list` / `filter_list` up to `MAX_FLOW_NESTING_DEPTH`; forbid triggers
-    // and mutating actions (`FR-AUTO-254`, `FR-AUTO-261`, `FR-AUTO-263`, `FR-AUTO-273`).
     if (kind === 'trigger') {
       return {
         allowed: false,
@@ -250,10 +223,6 @@ export function canAddNodeKind(
 
   return { allowed: true }
 }
-
-// ---------------------------------------------------------------------------
-// Internal helpers for localized mutations & graph checks
-// ---------------------------------------------------------------------------
 
 function clampAndNormalizePos(pos: NodePosition): NodePosition {
   const clamp = (n: number): number => {
@@ -348,8 +317,6 @@ function defaultPreferredPosForKind(
   }
 }
 
-/** True when `startId` can reach `targetId` following directed edges in `edges`. */
-
 export function canReachNode(
   edges: readonly FlowEdge[],
   startId: string,
@@ -373,7 +340,6 @@ export function canReachNode(
   return false
 }
 
-/** Collects all inline `ValueRef`s stored inside a `SlotValue` (including `template`, `record`, & `conditional`). */
 function collectInlineSlotRefs(
   slot: SlotValue | undefined,
   out: ValueRef[],
@@ -405,8 +371,6 @@ function collectInlineGroupRefs(group: ConditionGroup, out: ValueRef[]): void {
   }
 }
 
-/** Collects every `ValueRef` directly consumed by `node` (both wired `data` edges and inline slots/predicates). */
-
 export function collectDirectConsumedRefs(
   graph: FlowGraph,
   node: FlowNode,
@@ -419,7 +383,10 @@ export function collectDirectConsumedRefs(
   }
   switch (node.kind) {
     case 'trigger':
-      if (node.events.length === 1 && node.events[0].kind === 'plugin_trigger') {
+      if (
+        node.events.length === 1 &&
+        node.events[0].kind === 'plugin_trigger'
+      ) {
         node.events[0].args?.forEach((arg, idx) => {
           if (!incomingDataEdge(graph, node.id, `arg:${idx}`)) {
             collectInlineSlotRefs(arg, out)
@@ -557,8 +524,6 @@ export function collectDirectConsumedRefs(
   return out
 }
 
-/** Collects all trigger-specific `ValueRef`s produced or transitively depended on by `nodeId`. */
-
 export function upstreamTriggerSpecificRefs(
   graph: FlowGraph,
   nodeId: string,
@@ -600,11 +565,6 @@ export function upstreamTriggerSpecificRefs(
   return found
 }
 
-/**
- * Checks whether `fromNodeId` (or any of its upstream data dependencies) is
- * disallowed as a parameterized plugin trigger input (`FR-AUTO-280`): only pure
- * literals, own-page values, and pure transforms of them are allowed.
- */
 export function invalidTriggerInputReason(
   graph: FlowGraph,
   fromNodeId: string,
@@ -670,8 +630,6 @@ export function invalidTriggerInputReason(
   }
   return null
 }
-
-/** Refreshes derived `outputType` (and `object_transform.sourceIsList`) on all `TransformNode`s and `MapListNode`s without touching positions or edges. */
 
 export function refreshTransformTypes(
   graph: FlowGraph,
@@ -816,24 +774,20 @@ function scrubDeletedNodeFromGroup(
   }
 }
 
-// ---------------------------------------------------------------------------
-// Strictly Localized Mutations (`DR-0077`, `FR-AUTO-237`)
-// ---------------------------------------------------------------------------
-
 interface AddNodeOptions {
   pos?: NodePosition
   afterNodeId?: string
   parentLoopId?: string
-  /** Optional item variable name for `map_list` blocks. */
+
   itemName?: string
   ref?: ValueRef
-  /** Initial structured constant/template/record/clear value for a `value_source` block. */
+
   value?: SlotValue
-  /** Optional expected record schema (e.g. checklist entry) for a record-mode `value_source` block. */
+
   recordType?: DslType
-  /** When true alongside `afterNodeId`, auto-wires `When` into a writable reference block (`FR-AUTO-268`). */
+
   connectGate?: boolean
-  /** Optional initial plugin installation UUID & function/trigger for pre-configured plugin blocks (`FR-AUTO-271`, `FR-AUTO-278`, `DR-0095`). */
+
   pluginInstallationId?: string
   functionName?: string
   triggerName?: string
@@ -845,14 +799,6 @@ interface AddNodeOptions {
   catalog?: PluginCatalog | null
 }
 
-/**
- * Adds a single new block to `graph` with an immutable ID (`n${nextId}`) at a
- * non-overlapping 20px-grid position.
- *
- * - NEVER moves existing cards.
- * - NEVER alters unrelated edges.
- * - Adds 0 edges unless `afterNodeId` is explicitly supplied.
- */
 export function addNode(
   graph: FlowGraph,
   kind: AddableNodeKind,
@@ -1197,11 +1143,6 @@ export function addNode(
   }
   const nextEdges: FlowEdge[] = [...graph.edges]
   let nextId = graph.nextId + 1
-
-  // FR-AUTO-254, FR-AUTO-262 & FR-AUTO-273: Map List and Filter List blocks
-  // always spawn anchored, non-deletable `loop_start` (`Each item`) and
-  // `loop_end` (`Mapped item` or `Keep or Discard`) nodes on their independent
-  // local-coordinate canvas.
   if (created.kind === 'map_list' || created.kind === 'filter_list') {
     const startId = `n${nextId}`
     const endId = `n${nextId + 1}`
@@ -1222,7 +1163,6 @@ export function addNode(
       ...(created.kind === 'map_list' ? { result: { kind: 'empty' } } : {}),
     }
     if (created.kind === 'map_list') {
-      // Instant identity map + 1-click `+` splice wire (`FR-AUTO-254`, `FR-AUTO-262`)
       nextEdges.push({
         id: makeEdgeId('data', startId, 'item', endId, 'result', nextEdges),
         kind: 'data',
@@ -1232,7 +1172,6 @@ export function addNode(
         toPortId: 'result',
       })
     } else if (created.kind === 'filter_list') {
-      // Instant identity filter (`Each item:Always -> Keep`) + 1-click `+` splice wire (`FR-AUTO-273`)
       nextEdges.push({
         id: makeEdgeId('bool', startId, 'always', endId, 'keep', nextEdges),
         kind: 'bool',
@@ -1305,11 +1244,6 @@ export function addNode(
   return { graph: nextGraph, nodeId }
 }
 
-/**
- * Spawns a grid-snapped `ValueSourceNode` for `ref` near `dropPos` (never
- * overlapping or moving any existing card) and wires 1 explicit `data` edge
- * into `(targetNodeId, targetPortId)` (`DR-0077`).
- */
 export function spawnValueForPort(
   graph: FlowGraph,
   targetNodeId: string,
@@ -1382,12 +1316,6 @@ export function spawnValueForPort(
   return { graph: connected, nodeId: added.nodeId, edgeId: edge.id }
 }
 
-/**
- * Spawns a grid-snapped constant / template / record / Clear `ValueSourceNode`
- * near `dropPos` and wires 1 explicit `data` edge into `(targetNodeId, targetPortId)`.
- * Allows creating inline value blocks for comparisons, assignments, transforms,
- * and plugin calls without moving any existing cards.
- */
 export function spawnConstantForPort(
   graph: FlowGraph,
   targetNodeId: string,
@@ -1480,23 +1408,6 @@ export function spawnConstantForPort(
   return { graph: connected, nodeId: added.nodeId, edgeId: edge.id }
 }
 
-/**
- * FR-AUTO-260: returns `true` when wiring `(fromNodeId, fromPortId)` onto
- * `(toNodeId, toPortId)` is a redundant duplicate connection that should be a
- * silent no-op (no duplicate arrow, no new dynamic port, no error banner, no
- * undo history entry):
- * - exact duplicate `(fromNodeId, fromPortId) -> (toNodeId, toPortId)` (also
- *   covers multi-arity `gate` / `When`),
- * - Compose (`object_transform`) `field:__add__` when `(fromNodeId, fromPortId)`
- *   already feeds any `field:<id>` on `toNodeId`,
- * - Text template (`value_source` template) `input:__add__` when
- *   `(fromNodeId, fromPortId)` already feeds any `input:<id>` on `toNodeId`,
- * - Logic Gate `in:add` or `in:\d+` when `(fromNodeId, fromPortId)` already
- *   feeds any `in:\d+` on `toNodeId`.
- *
- * Explicit wiring of the same source to a distinct already-existing named port
- * (e.g. `Math.left` + `Math.right`, or `Compose.field:f2`) is NOT deduplicated.
- */
 function isDuplicateWireNoOp(
   graph: FlowGraph,
   fromNodeId: string,
@@ -1583,7 +1494,6 @@ function isDuplicateWireNoOp(
   return false
 }
 
-/** Seeds a clean unique identifier key for a dynamically spawned Compose field or Text template input port. */
 function seedDynamicPortKey(
   graph: FlowGraph,
   fromNode: FlowNode,
@@ -1645,11 +1555,6 @@ function seedDynamicPortKey(
   return uniqueKey
 }
 
-/**
- * Validates whether an explicit wire can connect `(fromNodeId, fromPortId)` to
- * `(toNodeId, toPortId)` under every Graph-First & core invariant (`FR-AUTO-236`,
- * `FR-AUTO-133`, `MAX_EVENTS`, loop scoping, cycle freedom, type safety).
- */
 export function canConnectPorts(
   graph: FlowGraph,
   fromNodeId: string,
@@ -1720,10 +1625,6 @@ export function canConnectPorts(
   ) {
     return { ok: true, noop: true }
   }
-
-  // Strict same-scope wiring (`FR-AUTO-261`, `FR-AUTO-262`):
-  // nodes connect only to siblings sharing the exact same canvas scope (`parentLoopId`).
-  // Pass outer values into a `Map List` via its `+ Drop input` (`pass:__add__`) port.
   if ((fromNode.parentLoopId ?? '') !== (toNode.parentLoopId ?? '')) {
     return {
       ok: false,
@@ -1731,9 +1632,6 @@ export function canConnectPorts(
         'Blocks can only connect within the same canvas scope (use + Drop input on a Map List card to pass outer values inside)',
     }
   }
-
-  // Cycle prevention across all directed edges (`FR-AUTO-269`: `When` arrows
-  // may fork and merge forward, never go backward to form a loop).
   if (canReachNode(graph.edges, toNodeId, fromNodeId)) {
     return {
       ok: false,
@@ -1743,8 +1641,6 @@ export function canConnectPorts(
           : 'Connection would create a cycle',
     }
   }
-
-  // Spawning a new pass-through Input block inside `map_list` / `filter_list` respects MAX_FLOW_NODES
   if (
     isLoopContainerNode(toNode) &&
     toPortId === 'pass:__add__' &&
@@ -1755,9 +1651,6 @@ export function canConnectPorts(
       reason: `A flow accepts at most ${MAX_FLOW_NODES} blocks`,
     }
   }
-
-  // Unified `bool` (`When`) wire checks (Triggers, Conditions, Logic Gates,
-  // Conditional `If / Else`, root-canvas Transforms & Map/Filter List, and Action chains; `FR-AUTO-267`, `FR-AUTO-273`)
   if (fromPort.kind === 'bool') {
     const isConditionalWhen =
       toNode.kind === 'transform' &&
@@ -1888,9 +1781,6 @@ export function canConnectPorts(
         }
       }
     }
-
-    // FR-AUTO-294: pulling `When` (`then`) on an unwired `Read Value` simulates
-    // converting it into a `value_change` Trigger for downstream validation.
     const convertsReadValueToTrigger =
       fromPortId === 'then' &&
       isUnwiredReadValueTriggerSource(graph, fromNode, values)
@@ -1908,15 +1798,15 @@ export function canConnectPorts(
                 attrs: { ...fromNode.ref.attrs },
                 ...(fromNode.ref.column ? { column: fromNode.ref.column } : {}),
                 ...(fromNode.ref.field ? { field: fromNode.ref.field } : {}),
-                ...(fromNode.ref.path?.length ? { keys: [...fromNode.ref.path] } : {}),
+                ...(fromNode.ref.path?.length
+                  ? { keys: [...fromNode.ref.path] }
+                  : {}),
                 event: defaultTriggerEventForAttrs(fromNode.ref.attrs, values),
               },
             ],
           },
         }
       : graph.nodes
-
-    // Simulate adding edge to check MAX_EVENTS & FR-AUTO-133 across reachable downstream actions/plugins
     const simulated: FlowGraph = {
       ...graph,
       nodes: simulatedNodes,
@@ -1974,7 +1864,6 @@ export function canConnectPorts(
           reason: 'Plugin calls can only run on scheduled triggers',
         }
       }
-      // FR-AUTO-133 & FR-AUTO-257: Plugin queries wired to a When trigger also require scheduled triggers
       if (
         an.kind === 'transform' &&
         an.config.kind === 'plugin_query' &&
@@ -1986,8 +1875,6 @@ export function canConnectPorts(
         }
       }
     }
-
-    // FR-AUTO-236: refuse wiring a trigger-specific boolean tree onto a branch without a single watched value scope
     const specRefs = upstreamTriggerSpecificRefs(graph, fromNodeId)
     if (
       specRefs.length > 0 &&
@@ -2002,8 +1889,6 @@ export function canConnectPorts(
     }
     return { ok: true }
   }
-
-  // Data wire checks
   if (
     fromNode.kind === 'value_source' &&
     !fromNode.value &&
@@ -2016,8 +1901,6 @@ export function canConnectPorts(
       reason: 'Map item fields can only be used inside their Map List',
     }
   }
-
-  // Strictly wired Target / List ports on `Set Value` and `Add to List` (`FR-AUTO-238`, `FR-AUTO-253`)
   if (
     (toNode.kind === 'set' || toNode.kind === 'append') &&
     toPortId === 'target'
@@ -2055,8 +1938,6 @@ export function canConnectPorts(
     }
     return { ok: true }
   }
-
-  // Clear (`()`) value blocks only connect to `Set` (`value_source.set` or legacy `set.value`)
   if (fromNode.kind === 'value_source' && fromNode.value?.kind === 'clear') {
     const isSetValuePort =
       (toNode.kind === 'set' && toPortId === 'value') ||
@@ -2068,8 +1949,6 @@ export function canConnectPorts(
       }
     }
   }
-
-  // Object Transform `merge` / `extract` modes expect an object or list of objects on `source`
   if (
     toNode.kind === 'transform' &&
     toNode.config.kind === 'object_transform' &&
@@ -2103,11 +1982,6 @@ export function canConnectPorts(
       }
     }
   }
-
-  // Plugin Call result must strictly precede execution of the consumer
-  // (`FR-AUTO-269`: when wiring into a root-canvas causal target whose `When`
-  // can be auto-connected from `call.then`, allow it so `connectPorts` links
-  // causality automatically!).
   if (fromNode.kind === 'call' && fromPortId === 'result') {
     if (fromNode.as.trim() === '') {
       return {
@@ -2159,17 +2033,12 @@ export function canConnectPorts(
       }
     }
   }
-
-  // FR-AUTO-280: Parameterized plugin trigger inputs accept only pure literals and own-page values.
   if (toNode.kind === 'trigger' && /^arg:\d+$/.test(toPortId)) {
     const invalidReason = invalidTriggerInputReason(graph, fromNodeId)
     if (invalidReason) {
       return { ok: false, reason: invalidReason }
     }
   }
-
-  // FR-AUTO-279, FR-AUTO-308: Trigger payload outputs can wire to nodes downstream of that trigger,
-  // including shared branches merging multiple compatible triggers (e.g. `#Poll.closed` OR `#Poll.deadline`).
   if (fromNode.kind === 'trigger' && fromPortId !== 'out') {
     const targetTriggers = upstreamTriggerIds(graph, toNodeId)
     if (
@@ -2185,8 +2054,6 @@ export function canConnectPorts(
       }
     }
   }
-
-  // Type compatibility check
   if (values) {
     const fromType = resolvePortOutputType(
       fromNode,
@@ -2225,8 +2092,6 @@ export function canConnectPorts(
       }
     }
   }
-
-  // FR-AUTO-236 trigger-scope gating for trigger-specific outputs
   const triggerSpecRefs = upstreamTriggerSpecificRefs(graph, fromNodeId)
   if (triggerSpecRefs.length > 0) {
     const targetTriggers = upstreamTriggerIds(graph, toNodeId)
@@ -2260,13 +2125,6 @@ export function canConnectPorts(
   return { ok: true }
 }
 
-/**
- * Adds ONLY the 1 explicit port-to-port edge (replacing any prior wire on a
- * single-arity target input port, incrementing `LogicGate.inputCount` when
- * targeting `in:add`, and reconciling `Condition.operator` when wiring `left`).
- *
- * ZERO existing nodes move, ZERO IDs change, ZERO unrelated edges change!
- */
 export function connectPorts(
   graph: FlowGraph,
   fromNodeId: string,
@@ -2301,11 +2159,6 @@ export function connectPorts(
   let actualToPortId = toPortId
   let nextId = graph.nextId
   const nextNodes: Record<string, FlowNode> = { ...graph.nodes }
-
-  // FR-AUTO-294: pulling the `When` (`then`) output gate of an unwired
-  // `Read Value` block converts it in-place into a `value_change` Trigger
-  // (keeping any pre-existing outgoing `Value` data wires intact via a
-  // companion `Read Value` block when needed).
   let repointOutgoingDataTo: string | null = null
   if (
     fromPort.kind === 'bool' &&
@@ -2365,9 +2218,6 @@ export function connectPorts(
       }
     }
   }
-
-  // FR-AUTO-246: dropping any wire onto Compose's persistent topmost `field:__add__`
-  // port creates a newly linked field/item port below while leaving `field:__add__` unchanged.
   if (
     toNode.kind === 'transform' &&
     toNode.config.kind === 'object_transform' &&
@@ -2401,10 +2251,6 @@ export function connectPorts(
       },
     }
   }
-
-  // FR-AUTO-258: dropping any wire onto a Text template's persistent topmost
-  // `input:__add__` port spawns a newly linked, inline-nameable input port below
-  // while leaving `input:__add__` unchanged.
   if (
     toNode.kind === 'value_source' &&
     toNode.value?.kind === 'template' &&
@@ -2439,11 +2285,6 @@ export function connectPorts(
       },
     }
   }
-
-  // FR-AUTO-262: dropping any outer wire onto a Map List's persistent
-  // `+ Drop input` (`pass:__add__`) port attaches a newly linked `pass:<id>`
-  // input port AND spawns a separate, compact, non-deletable `map_input` block
-  // inside that Map List's canvas.
   if (isLoopContainerNode(toNode) && toPortId === 'pass:__add__') {
     const existingInputs = toNode.passInputs ?? []
     const takenIds = new Set(existingInputs.map((inp) => inp.id))
@@ -2499,11 +2340,6 @@ export function connectPorts(
       inputId: newInputId,
     }
   }
-
-  // Single-arity target ports replace ONLY a prior wire on that exact target port.
-  // Multi-arity target port (`gate` / `When`) appends without replacing!
-  // On writable reference blocks (`FR-AUTO-268`), `set` and `append` are mutually
-  // exclusive per card so each reference gate stays a single atomic write.
   const isMultiArityTarget = actualToPortId === 'gate'
   const oppositeRefWritePort =
     toNode.kind === 'value_source' && actualToPortId === 'set'
@@ -2555,9 +2391,6 @@ export function connectPorts(
     toNodeId,
     toPortId: actualToPortId,
   })
-
-  // When wiring `ValueSource` write gate (`set`/`append`), `Set Value`, `Add to List`,
-  // `Map List`, or `Loop End`, clear inline fallbacks so the explicit wire is the single source of truth.
   if (
     toNode.kind === 'value_source' &&
     (actualToPortId === 'set' || actualToPortId === 'append')
@@ -2584,8 +2417,6 @@ export function connectPorts(
   ) {
     nextNodes[toNodeId] = { ...toNode, result: { kind: 'empty' } }
   }
-
-  // Reconcile Condition operator when wiring `Condition.left` with a known type
   if (
     toNode.kind === 'condition' &&
     actualToPortId === 'left' &&
@@ -2637,12 +2468,6 @@ export function connectPorts(
     nodes: nextNodes,
     edges: nextEdges,
   }
-
-  // FR-AUTO-269: when wiring a root-canvas `data` edge from an actively causal
-  // producer (`hasActiveCausalityOut`) into a root-canvas causal consumer
-  // (`When` gate port, including a reference block's `Set` / `Add item` port),
-  // automatically connect `Then -> When` whenever acyclic and not already
-  // causally ordered.
   if (
     fromPort.kind === 'data' &&
     !fromNode.parentLoopId &&
@@ -2708,11 +2533,6 @@ export function connectPorts(
   )
 }
 
-/**
- * Renames an attached `Map List` / `Filter List` pass-through input port in
- * place without breaking its `map_input` block or inner wires (`FR-AUTO-262`,
- * `FR-AUTO-273`).
- */
 export function renameMapPassInput(
   graph: FlowGraph,
   mapNodeId: string,
@@ -2741,11 +2561,6 @@ export function renameMapPassInput(
   )
 }
 
-/**
- * Removes a pass-through input port from a `Map List` / `Filter List` card
- * along with its companion `map_input` block inside the sub-canvas and all
- * incident wires (`FR-AUTO-262`, `FR-AUTO-273`).
- */
 export function removeMapPassInput(
   graph: FlowGraph,
   mapNodeId: string,
@@ -2782,10 +2597,6 @@ export function removeMapPassInput(
   )
 }
 
-/**
- * Atomically retargets the incoming predicate wire on a `Filter List` exit node
- * (`loop_end`) between `keep` and `discard` (`FR-AUTO-273`).
- */
 export function flipFilterLoopEndPort(
   graph: FlowGraph,
   endNodeId: string,
@@ -2823,14 +2634,9 @@ export function flipFilterLoopEndPort(
       nextEdges,
     ),
   })
-  return refreshTransformTypes(
-    { ...graph, edges: nextEdges },
-    values,
-    catalog,
-  )
+  return refreshTransformTypes({ ...graph, edges: nextEdges }, values, catalog)
 }
 
-/** Convenience helper wiring `fromNodeId -> toNodeId` choosing the natural port pair. */
 export function connectNodes(
   graph: FlowGraph,
   fromNodeId: string,
@@ -2890,11 +2696,17 @@ export function connectNodes(
         )
       }
       if (
-        isDuplicateWireNoOp(graph, fromNodeId, fp.id, toNodeId, 'in:add', 'bool')
+        isDuplicateWireNoOp(
+          graph,
+          fromNodeId,
+          fp.id,
+          toNodeId,
+          'in:add',
+          'bool',
+        )
       ) {
         return graph
       }
-      // Pick first unoccupied `in:k` before expanding via `in:add`
       const occupied = new Set(
         graph.edges
           .filter((e) => e.kind === 'bool' && e.toNodeId === toNodeId)
@@ -2965,13 +2777,6 @@ export function connectNodes(
   return graph
 }
 
-/**
- * FR-AUTO-246, FR-AUTO-258 & FR-AUTO-262: when a wire is unplugged from (or its
- * upstream node is deleted for) a Compose block's `field:<id>` port, a Text
- * template's `input:<id>` port, or a Map List's `pass:<id>` port, prune that
- * row (and companion `map_input` node) if it has no remaining wire and no
- * inline value / template reference / inner map wires.
- */
 function pruneUnwiredEmptyComposeFields(
   nodes: Record<string, FlowNode>,
   removedEdges: readonly FlowEdge[],
@@ -3082,7 +2887,6 @@ function pruneUnwiredEmptyComposeFields(
           e.toPortId === `input:${inp.id}`,
       )
       if (stillWired) return true
-      // Keep referenced unwired inputs so user gets an actionable diagnostic or can rewire them (`FR-AUTO-258`)
       return referencedInputIds.has(inp.id)
     })
     if (filtered.length !== existingInputs.length) {
@@ -3112,11 +2916,14 @@ function pruneUnwiredEmptyComposeFields(
           e.toPortId === `pass:${inp.id}`,
       )
       if (stillWired) return true
-      const inputNode = findMapInputNode({ nodes: nextNodes }, mapNodeId, inp.id)
+      const inputNode = findMapInputNode(
+        { nodes: nextNodes },
+        mapNodeId,
+        inp.id,
+      )
       const usedInside = inputNode
         ? remainingEdges.some((e) => e.fromNodeId === inputNode.id)
         : false
-      // Keep referenced unwired pass-through inputs so diagnostics flag them (`FR-AUTO-262`)
       if (usedInside) return true
       if (inputNode) removedInputNodeIds.push(inputNode.id)
       return false
@@ -3134,7 +2941,6 @@ function pruneUnwiredEmptyComposeFields(
   return nextNodes
 }
 
-/** Removes ONLY `edgeId` from `graph.edges` (and prunes any empty Compose field port it freed). Zero cards move, zero nodes deleted, zero unrelated edges touched. */
 export function disconnectEdge(
   graph: FlowGraph,
   edgeId: string,
@@ -3156,7 +2962,6 @@ export function disconnectEdge(
   )
 }
 
-/** Updates one node's payload in-place without moving cards or synthesizing edges. */
 export function updateNode(
   graph: FlowGraph,
   nodeId: string,
@@ -3168,7 +2973,6 @@ export function updateNode(
   if (!existing) return graph
   const rawUpdated = updater(existing)
   if (rawUpdated === existing) return graph
-  // Enforce strictly one trigger event per Trigger block
   const updated: FlowNode =
     rawUpdated.kind === 'trigger' && rawUpdated.events.length > 1
       ? { ...rawUpdated, events: rawUpdated.events.slice(0, 1) }
@@ -3179,8 +2983,6 @@ export function updateNode(
     [nodeId]: updated,
   }
   const draftGraph: FlowGraph = { ...graph, nodes: nextNodes }
-
-  // Prune any edge anchored to a port on `nodeId` that ceased to exist after the update
   const livePorts = computeNodePorts(updated, draftGraph, values, catalog)
   const validOut = new Set(
     livePorts.filter((p) => p.side === 'out').map((p) => p.id),
@@ -3201,7 +3003,6 @@ export function updateNode(
   )
 }
 
-/** Switches a `LogicGateNode` between `AND`, `OR`, and `NOT` cleanly. */
 export function setLogicGateOp(
   graph: FlowGraph,
   gateId: string,
@@ -3260,11 +3061,6 @@ export function setLogicGateOp(
   )
 }
 
-/**
- * Removes `nodeId` (recursively deleting all nested descendants if `MapList`)
- * and ONLY incident edges. Refuses deleting anchored `loop_start`/`loop_end`/
- * `map_input` nodes or the last `Trigger`/`FormulaSource`. Zero remaining cards move.
- */
 export function removeNode(
   graph: FlowGraph,
   nodeId: string,
@@ -3273,8 +3069,6 @@ export function removeNode(
 ): FlowGraph {
   const target = graph.nodes[nodeId]
   if (!target) return graph
-
-  // Anchored `loop_start`, `loop_end`, and `map_input` nodes cannot be removed directly (`FR-AUTO-254`, `FR-AUTO-262`).
   if (
     target.kind === 'loop_start' ||
     target.kind === 'loop_end' ||
@@ -3327,7 +3121,6 @@ export function removeNode(
         bodyNodeIds: node.bodyNodeIds.filter((bid) => !removedIds.has(bid)),
       }
     }
-    // Scrub dangling inline `transform_output` refs inside templates/conditionals/predicates/records
     if (nextNode.kind === 'value_source' && nextNode.value) {
       nextNode = {
         ...nextNode,
@@ -3499,11 +3292,6 @@ export function removeNode(
   const nextEdges = graph.edges.filter(
     (e) => !removedIds.has(e.fromNodeId) && !removedIds.has(e.toNodeId),
   )
-
-  // FR-AUTO-267 / FR-AUTO-268: when deleting a root-canvas causal passthrough
-  // (`transform`, `map_list`, or active reference write gate), bridge its
-  // incoming `When` (`gate`) wires to its outgoing `Then` (`then`) targets so
-  // removing an intermediate block never orphans the rest of the causality spine.
   if (
     isCausalOperationNode(target) ||
     isReferenceWriteGate(graph, target, values)
@@ -3625,15 +3413,12 @@ function findSwappableActionPair(
       e.toPortId === 'gate',
   )
   if (!directEdge) return null
-
-  // Refuse swaps that would create a directed cycle via data/bool/indirect paths (e.g. Call.result -> Set)
   const otherEdges = graph.edges.filter((e) => e.id !== directEdge.id)
   if (canReachNode(otherEdges, firstId, secondId)) return null
 
   return { firstId, secondId, directEdge }
 }
 
-/** Reports whether `moveActionNode(graph, nodeId, direction)` can legally reorder `nodeId`. */
 export function canMoveActionNode(
   graph: FlowGraph,
   nodeId: string,
@@ -3644,10 +3429,6 @@ export function canMoveActionNode(
   return findSwappableActionPair(graph, nodeId, direction) !== null
 }
 
-/**
- * Swaps two adjacent top-level actions along a linear `Then -> When` edge
- * without touching unrelated edges or introducing data/execution cycles.
- */
 export function moveActionNode(
   graph: FlowGraph,
   nodeId: string,
@@ -3708,7 +3489,6 @@ export function moveActionNode(
   return { ...graph, edges: remapped }
 }
 
-/** Updates ONLY `nodes[nodeId].pos` (clamped & finite). Zero other nodes or edges change. */
 export function setNodePosition(
   graph: FlowGraph,
   nodeId: string,
@@ -3730,7 +3510,6 @@ export function setNodePosition(
   }
 }
 
-/** Recomputes crisp 20px-grid layered DAG positions for every node in `scopeId` (`null` = root) on demand. */
 export function tidyFlowLayout(
   graph: FlowGraph,
   values?: ExpressionValues,
@@ -3746,7 +3525,6 @@ export function tidyFlowLayout(
   return { ...graph, nodes: nextNodes }
 }
 
-/** Converts a Formula flow to a Triggered Rules flow in-place, preserving IDs, positions, and edges. */
 export function convertFormulaToRules(graph: FlowGraph): FlowGraph {
   if (graph.mode === 'rules') return graph
   const nextNodes: Record<string, FlowNode> = {}

@@ -1,5 +1,3 @@
-//! WebSocket wire protocol versioning, batched frames, subscriptions, and write-check windows.
-
 use std::time::Instant;
 
 use axum::http::header::COOKIE;
@@ -31,8 +29,6 @@ fn message_types(messages: &[WsServerMessage]) -> Vec<String> {
         })
         .collect()
 }
-
-// FR-WS-002
 #[tokio::test]
 async fn websocket_with_another_wire_version_is_closed() {
     let server = TestServer::start().await;
@@ -47,7 +43,6 @@ async fn websocket_with_another_wire_version_is_closed() {
             .headers_mut()
             .insert(COOKIE, format!("session={token}").parse().unwrap());
         let (mut socket, _) = connect_async(request).await.unwrap();
-        // Nothing comes before the close, not even the access snapshot.
         match timeout(Duration::from_secs(5), socket.next())
             .await
             .unwrap()
@@ -59,8 +54,6 @@ async fn websocket_with_another_wire_version_is_closed() {
         }
     }
 }
-
-// FR-WS-005
 #[tokio::test]
 async fn malformed_frames_get_an_error_and_keep_the_connection() {
     let server = TestServer::start().await;
@@ -80,8 +73,6 @@ async fn malformed_frames_get_an_error_and_keep_the_connection() {
     let mut socket = server.connect(&bob_token).await;
     consume_initial_access(&mut socket).await;
     let _state = subscribe_stream(&mut socket, page.id).await;
-
-    // A message with an unknown tag, followed by one that is skipped.
     let mut unknown = vec![99];
     unknown.extend_from_slice(page.id.as_bytes());
     unknown.extend_from_slice(&client_frame(&WsClientMessage::AwarenessRequest {
@@ -103,8 +94,6 @@ async fn malformed_frames_get_an_error_and_keep_the_connection() {
             "{error}"
         );
     }
-
-    // The connection and its subscription are still open.
     let update = queued_title_update(&server.state, page.id, "Still here").await;
     send_binary_frame(&mut socket, page.id, &update).await;
     assert_eq!(
@@ -112,8 +101,6 @@ async fn malformed_frames_get_an_error_and_keep_the_connection() {
         json!("update_ack")
     );
 }
-
-// FR-WS-008, FR-WS-009, FR-WS-010
 #[tokio::test]
 async fn subscription_replies_and_relays_share_frames() {
     let server = TestServer::start().await;
@@ -171,11 +158,8 @@ async fn subscription_replies_and_relays_share_frames() {
             json!({ "type": "subscribe", "document_id": page.id, "mode": mode }),
         )
         .await;
-        // FR-WS-008: the acknowledgement and the first state or values.
         assert_eq!(message_types(&next_frame(socket).await), expected);
     }
-
-    // One update that changes both sections.
     let mut copy = server
         .state
         .dependencies
@@ -195,20 +179,14 @@ async fn subscription_replies_and_relays_share_frames() {
     }
     let update = copy.encode_state_since(&before);
     send_binary_frame(&mut stream, page.id, &update).await;
-
-    // FR-WS-009: the event travels with its update.
     let frame = next_frame(&mut document).await;
     assert_eq!(message_types(&frame), ["document_event", "update"]);
     assert!(
         matches!(&frame[1], WsServerMessage::Update { payload, .. } if payload[..] == update[..])
     );
-    // FR-WS-010: both section events in one frame.
     let frame = next_frame(&mut sections).await;
     assert_eq!(message_types(&frame), ["section_event", "section_event"]);
 }
-
-/// Sends `messages` in one frame, as the browser sends what one step makes
-/// (FR-WS-013).
 async fn send_together(socket: &mut ClientSocket, messages: &[WsClientMessage]) {
     let mut frame = Vec::new();
     for message in messages {
@@ -220,9 +198,6 @@ async fn send_together(socket: &mut ClientSocket, messages: &[WsClientMessage]) 
         .await
         .unwrap();
 }
-
-/// The messages of the frames the server sends next, until `count` came,
-/// and how many frames they took.
 async fn next_messages(socket: &mut ClientSocket, count: usize) -> (Vec<WsServerMessage>, usize) {
     let mut messages = Vec::new();
     let mut frames = 0;
@@ -252,11 +227,6 @@ fn subscribe(document_id: DocumentId, mode: WsSubscriptionMode) -> WsClientMessa
         state_vector: bytes::Bytes::new(),
     }
 }
-
-// FR-WS-015, FR-COLLAB-011, FR-SYNC-040: the subscriptions of one frame are
-// each answered as if they came alone, in order, in shared frames; an
-// unknown or unreadable document and an invalid request get their own
-// error, and a key asked for twice keeps one subscription.
 #[tokio::test]
 async fn subscriptions_in_one_frame_are_answered_together() {
     let server = TestServer::start().await;
@@ -349,9 +319,6 @@ async fn subscriptions_in_one_frame_are_answered_together() {
             messages[index]
         );
     }
-
-    // The key asked for twice has one subscription: each change reaches it
-    // once.
     for title in ["Renamed", "Renamed again"] {
         process_ws_message(
             &server.state,
@@ -377,10 +344,6 @@ async fn subscriptions_in_one_frame_are_answered_together() {
         );
     }
 }
-
-// NFR-WS-005: a frame of 3 subscriptions and one of 30, to entries under the
-// same chain of ancestors, read summaries, grants, and documents the same
-// number of times.
 #[tokio::test]
 async fn a_frame_of_subscriptions_reads_storage_a_fixed_number_of_times() {
     let server = TestServer::start().await;
@@ -440,15 +403,8 @@ async fn a_frame_of_subscriptions_reads_storage_a_fixed_number_of_times() {
         costs.push((after.0 - before.0, after.1 - before.1, after.2 - before.2));
     }
     assert_eq!(costs[0], costs[1], "3 and 30 subscriptions");
-    // The entries' summaries and one recursive ancestor read (the list and
-    // the page together); the member's and role's grants in one query; one
-    // load.
     assert_eq!(costs[1], (2, 1, 1));
 }
-
-// FR-WS-015, NFR-WS-005: a frame of more subscriptions than one batch takes
-// is answered in full and in order, a batch of at most 256 at a time: what
-// it reads from storage grows by one batch's reads per 256 subscriptions.
 #[tokio::test]
 async fn a_frame_of_more_subscriptions_than_a_batch_is_answered_a_batch_at_a_time() {
     let server = TestServer::start().await;
@@ -513,17 +469,11 @@ async fn a_frame_of_more_subscriptions_than_a_batch_is_answered_a_batch_at_a_tim
         .flat_map(|entry| [json!(entry), json!(entry)])
         .collect();
     assert_eq!(named, expected, "answered in order");
-    // Per batch: the entries' summaries and one recursive ancestor read;
-    // the member's and role's grants in one query; one load.
     assert_eq!(
         (after.0 - before.0, after.1 - before.1, after.2 - before.2),
         (2 * batches, batches, batches)
     );
 }
-
-// FR-WS-015: a document of a frame's subscriptions whose stored state does
-// not decode is answered with the error a lone subscription to it gets,
-// naming it; the other requests of the frame are served.
 #[tokio::test]
 async fn a_document_that_does_not_decode_fails_alone_in_a_frame_of_subscriptions() {
     let server = TestServer::start().await;
@@ -583,10 +533,6 @@ async fn a_document_that_does_not_decode_fails_alone_in_a_frame_of_subscriptions
     assert_eq!(messages[2], alone, "the error a lone subscription gets");
     assert_eq!(messages[3]["document_id"], json!(pages[2]));
 }
-
-// FR-COLLAB-019: storing a content update makes neither its writer nor the
-// document's other subscribers check access again: what access depends on
-// is not in the CRDT.
 #[tokio::test]
 async fn a_content_update_makes_no_subscriber_check_access_again() {
     let server = TestServer::start().await;
@@ -629,15 +575,9 @@ async fn a_content_update_makes_no_subscriber_check_access_again() {
         );
         next_relayed_update(&mut reader, page).await;
     }
-    // Room for a check the relay would have started.
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(reads(), before);
 }
-
-// NFR-WS-005, FR-COLLAB-004: once the two-second window has passed, the
-// first write checks access for every document of the connection whose
-// check is due, in one batch; edits to the others in the window read
-// nothing.
 #[tokio::test]
 async fn a_burst_of_edits_checks_write_access_once_per_window() {
     let server = TestServer::start().await;
@@ -699,16 +639,8 @@ async fn a_burst_of_edits_checks_write_access_once_per_window() {
         );
     }
     let after = reads();
-    // One check for all twenty: their summaries, then the list and page in
-    // one recursive ancestor read; the member's and role's grants in one query.
     assert_eq!((after.0 - before.0, after.1 - before.1), (2, 1));
 }
-
-// FR-COLLAB-004, NFR-WS-005: a write check covers the written document and
-// at most 255 others whose check is due: those the connection can write
-// first, then the longest unchecked. A document checked within the last two
-// seconds is not among them, and a document is named once however many
-// modes it is subscribed in.
 #[tokio::test]
 async fn a_write_check_covers_a_bounded_batch_of_due_documents() {
     let start = Instant::now();
@@ -724,7 +656,6 @@ async fn a_write_check_covers_a_bounded_batch_of_due_documents() {
     let written = DocumentId::new();
     add(written, WsSubscriptionMode::Stream, true, at(0));
     add(written, title_sections(), true, at(0));
-    // Writable and due, checked over the last 50 seconds.
     let writable: Vec<DocumentId> = (0..200).map(|_| DocumentId::new()).collect();
     for (index, id) in writable.iter().enumerate() {
         add(
@@ -734,13 +665,10 @@ async fn a_write_check_covers_a_bounded_batch_of_due_documents() {
             at(index as u64 * 250),
         );
     }
-    // Read-only and due, all checked before the writable ones; the oldest
-    // first.
     let read_only: Vec<DocumentId> = (0..100).map(|_| DocumentId::new()).collect();
     for (index, id) in read_only.iter().enumerate() {
         add(*id, title_sections(), false, at(index as u64));
     }
-    // Writable but checked less than two seconds ago.
     let fresh: Vec<DocumentId> = (0..10).map(|_| DocumentId::new()).collect();
     for id in &fresh {
         add(*id, WsSubscriptionMode::Stream, true, at(99_000));
@@ -757,9 +685,6 @@ async fn a_write_check_covers_a_bounded_batch_of_due_documents() {
         .copied()
         .collect();
     assert_eq!(others, expected);
-
-    // With fewer due than the cap, every due document is covered.
-    // Due at 2.1 s: everything checked in the first 100 ms.
     let few = write_check_batch(&subscriptions, fresh[0], at(2_100));
     let mut covered = few[1..].to_vec();
     covered.sort_unstable();

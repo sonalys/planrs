@@ -1,8 +1,3 @@
-//! An engine for tests: the crate's packages and settings (`engine.rs`),
-//! the DSL's functions, and the names every expression has bound as a run
-//! binds them: `now` and `time` at 2026-12-03 12:00 UTC, `today` at its
-//! midnight.
-
 use rhai::packages::{
     ArithmeticPackage, BasicArrayPackage, BasicIteratorPackage, BasicMapPackage, BasicMathPackage,
     BasicStringPackage, BitFieldPackage, LogicPackage, MoreStringPackage, Package as _,
@@ -12,10 +7,7 @@ use serde_json::Value;
 
 use super::{from_script, register, time_package, time_value};
 use crate::engine;
-
-/// 2026-12-03 12:00 UTC.
 pub(super) const NOON: i64 = 1_796_299_200_000;
-/// 2026-12-03 00:00 UTC.
 pub(super) const MIDNIGHT: i64 = NOON - 12 * 3_600_000;
 
 pub(super) fn engine() -> Engine {
@@ -41,15 +33,9 @@ pub(super) fn engine() -> Engine {
     engine.set_max_string_size(engine::MAX_STRING_BYTES);
     engine.set_max_array_size(engine::MAX_ARRAY_LENGTH);
     engine.set_max_map_size(engine::MAX_MAP_KEYS);
-    // Values are bound as constants: an optimizer that folds them would
-    // compare a time with text by Rhai's built-in rule (different types,
-    // never equal) before the DSL's operators run.
     engine.set_optimization_level(rhai::OptimizationLevel::None);
     engine
 }
-
-/// What `expression` gives with `values` bound besides `now`, `today`,
-/// `time`, and `trigger`.
 pub(super) fn run(expression: &str, values: &[(&str, Dynamic)]) -> Result<Dynamic, String> {
     let mut scope = Scope::new();
     for (name, value) in values {
@@ -71,8 +57,6 @@ pub(super) fn run(expression: &str, values: &[(&str, Dynamic)]) -> Result<Dynami
         .eval_ast_with_scope::<Dynamic>(&mut scope, &ast)
         .map_err(|error| error.to_string())
 }
-
-/// What `expression` gives, as stored (`null` for nothing).
 pub(super) fn value(expression: &str) -> Value {
     let given = run(expression, &[]).unwrap_or_else(|error| panic!("{expression}: {error}"));
     from_script(&given).unwrap_or_else(|error| panic!("{expression}: {error}"))
@@ -81,39 +65,25 @@ pub(super) fn value(expression: &str) -> Value {
 pub(super) fn fails(expression: &str) -> bool {
     run(expression, &[]).is_err()
 }
-
-/// The page of a rule's tests (DR-0071, package T1).
 pub(super) const PAGE: &str = "0190a000-0000-7000-8000-00000000d0c1";
-/// Another page.
 pub(super) const OTHER_PAGE: &str = "0190a000-0000-7000-8000-00000000d0c2";
-
-/// The generated name of property `id` of `page` (DR-0070).
 pub(super) fn property(page: &str, id: &str) -> String {
     format!("v_{}_prop_{}", page.replace('-', "_"), id.replace('-', "_"))
 }
-
-/// The generated name of block `id` of `page` (DR-0070).
 pub(super) fn block(page: &str, id: &str) -> String {
     format!("v_{}_blk_{}", page.replace('-', "_"), id.replace('-', "_"))
 }
-
-/// The values of [`PAGE`], by their generated names, and a value of
-/// [`OTHER_PAGE`]: text, a time, a checklist, a table with a text column,
-/// a list of text, and a dictionary.
 pub(super) struct Page {
     pub(super) status: String,
     pub(super) due: String,
     pub(super) tasks: String,
     pub(super) releases: String,
-    /// The table's column, a row's field.
     pub(super) column: String,
     pub(super) tags: String,
     pub(super) meta: String,
     pub(super) elsewhere: String,
     pub(super) env: crate::dsl::Env,
 }
-
-/// The rules' test page.
 pub(super) fn page() -> Page {
     use crate::dsl::Type;
     let record = |fields: &[(&str, Type)]| Type::Record {

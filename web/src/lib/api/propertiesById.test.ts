@@ -13,17 +13,6 @@ import {
   WasmCrdtDocument,
 } from './wasm'
 
-/*
- * Requirements (DR-0068 (l), package 6a-3a): the browser reaches the core's
- * properties by id through `wasm.ts`, one call per value: a page declared
- * reads its properties through the projection and refuses a user property
- * written by name (FR-PROP-091); a create derives its id from the page and
- * the name (FR-COLLAB-066) and refuses a shown name (FR-PROP-100); a
- * rename keeps the id (FR-PROP-088); a removal leaves the id taken
- * (FR-PROP-098); the projection maps a name to the oldest property
- * (FR-PROP-094).
- */
-
 const PAGE = '01a24223-0aeb-76e9-8b37-c011d5f64fcc'
 
 function page(): WasmCrdtDocument {

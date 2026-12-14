@@ -1,7 +1,6 @@
 import { pageUndoTimeline } from '@/lib/editor/undoTimeline'
 import { checklistReorderState } from './checklistReorder.svelte'
 
-/** Page-level history for opaque block and checklist operations. */
 export interface PageHistoryEntry {
   undo: () => Promise<void> | void
   redo: () => Promise<void> | void
@@ -13,8 +12,6 @@ let pageRedoHistory: PageHistoryEntry[] = []
 
 class PageHistoryState {
   replayingPageHistory = false
-  // While set, history entries are gathered here instead of pushed, so a
-  // multi-part operation can record them as one step.
   pageHistoryGroup: PageHistoryEntry[] | null = null
 }
 
@@ -24,8 +21,6 @@ const pageHistoryOwner = {}
 
 export function pushPageHistory(entry: PageHistoryEntry, own = false): void {
   if (pageHistoryState.replayingPageHistory) return
-  // `own`: a step that is not part of the operation being gathered, even
-  // when it is recorded while that operation is still under way.
   if (pageHistoryState.pageHistoryGroup && !own) {
     pageHistoryState.pageHistoryGroup.push(entry)
     return
@@ -33,14 +28,9 @@ export function pushPageHistory(entry: PageHistoryEntry, own = false): void {
   pageHistory = [...pageHistory.slice(-99), entry]
   pageRedoHistory = []
   checklistReorderState.pendingChecklistIndentHistory = null
-  // FR-SECTION-051: place this step among the text edits around it.
   pageUndoTimeline.record(pageHistoryOwner, stepPageHistory)
 }
 
-/**
- * A cut removes several entries synchronously. Batch those inverse
- * operations into one history step so a single Ctrl+Z restores the whole cut.
- */
 let pendingHistoryBatch: PageHistoryEntry[] = []
 
 let historyBatchScheduled = false
@@ -81,7 +71,6 @@ export async function stepPageHistory(
   const stack = direction === 'undo' ? pageHistory : pageRedoHistory
   const entry = stack.at(-1)
   if (!entry) return
-  // A direct step (not one the timeline asked for) still moves in its order.
   pageUndoTimeline.moved(pageHistoryOwner, direction)
   pageHistoryState.replayingPageHistory = true
   try {
@@ -120,8 +109,6 @@ export function handlePageHistoryShortcut(event: KeyboardEvent): boolean {
           '.rich-text-content, textarea, input:not([type="checkbox"])',
         )
       : null
-  // Checklist, table, and view blocks render inside the page editor's root.
-  // A row or checkbox there is block chrome, not text the editor can undo.
   const blockChrome =
     editable?.matches('[data-flow-editor]') === true &&
     target instanceof Element &&

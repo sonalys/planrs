@@ -12,13 +12,6 @@ import {
 } from '@/lib/app/core/notices.svelte'
 import NoticeStackHarness from '@/test/NoticeStackHarness.svelte'
 
-/*
- * Requirements: FR-NOTICE in NoticeStack.spec.md. One named region lists the
- * notices in order, each with its tone in words and a Dismiss button; hovering
- * or focusing the stack holds the timers, and dismissing a focused notice
- * hands focus on instead of dropping it.
- */
-
 function region(): HTMLElement {
   return screen.getByRole('region', { name: 'Notifications' })
 }
@@ -54,7 +47,6 @@ afterEach(() => {
 })
 
 describe('NoticeStack', () => {
-  // FR-NOTICE-001, FR-NOTICE-005, FR-NOTICE-015
   it('lists each notice in one named region with its tone in words', async () => {
     render(NoticeStackHarness, { initialBootError: 'WASM failed to load' })
     showNotice('Duplicated 1 page.')
@@ -74,8 +66,6 @@ describe('NoticeStack', () => {
       'warning',
     ])
   })
-
-  // FR-NOTICE-003
   it('shows how many times a message was reported', async () => {
     render(NoticeStackHarness)
     showWarning('Could not copy.')
@@ -90,8 +80,6 @@ describe('NoticeStack', () => {
     )
     expect(items()[0]).toHaveTextContent('reported 3 times')
   })
-
-  // FR-NOTICE-013, FR-NOTICE-014
   it('rings the Dismiss button of every notice but the startup error', async () => {
     render(NoticeStackHarness, { initialBootError: 'WASM failed to load' })
     showWarning('Could not copy.')
@@ -110,8 +98,6 @@ describe('NoticeStack', () => {
     expect(ring()).not.toBeNull()
     expect(ring()).not.toBe(first)
   })
-
-  // FR-NOTICE-010, FR-NOTICE-014
   it('dismisses only the notice whose button was pressed', async () => {
     render(NoticeStackHarness, { initialBootError: 'WASM failed to load' })
     noticesState.editorError = 'Could not save the page.'
@@ -135,8 +121,6 @@ describe('NoticeStack', () => {
     expect(screen.getByTestId('boot-error')).toHaveTextContent('')
     expect(within(region()).queryByText('WASM failed to load')).toBeNull()
   })
-
-  // FR-NOTICE-017
   it('leaves focus where it was when a notice appears', async () => {
     render(NoticeStackHarness)
     const title = screen.getByLabelText('Page title')
@@ -148,8 +132,6 @@ describe('NoticeStack', () => {
     expect(items()).toHaveLength(1)
     expect(document.activeElement).toBe(title)
   })
-
-  // FR-NOTICE-018
   it('hands focus to the next notice, then back to where it came from', async () => {
     render(NoticeStackHarness)
     noticesState.editorError = 'first'
@@ -168,8 +150,6 @@ describe('NoticeStack', () => {
     await settle()
     expect(document.activeElement).toBe(title)
   })
-
-  // FR-NOTICE-018
   it('hands focus on when the limit pushes the focused notice out', async () => {
     render(NoticeStackHarness)
     for (const n of [1, 2, 3, 4]) showNotice(`notice ${n}`)
@@ -182,8 +162,6 @@ describe('NoticeStack', () => {
     expect(items()[0]).toHaveTextContent('notice 2')
     expect(document.activeElement).toBe(dismissButtons()[0])
   })
-
-  // FR-NOTICE-018
   it('hands focus on when editorError is cleared', async () => {
     render(NoticeStackHarness)
     noticesState.editorError = 'Could not save the page.'
@@ -198,8 +176,6 @@ describe('NoticeStack', () => {
     expect(document.activeElement).toBe(dismissButtons()[0])
     expect(items()[0]).toHaveTextContent('Saved.')
   })
-
-  // FR-NOTICE-011, FR-NOTICE-013
   it('holds the timers while focus is inside the stack', async () => {
     render(NoticeStackHarness)
     const title = screen.getByLabelText('Page title')
@@ -219,8 +195,6 @@ describe('NoticeStack', () => {
     await settle()
     expect(items()).toHaveLength(0)
   })
-
-  // FR-NOTICE-011
   it('holds the timers while the pointer is over a notice', async () => {
     render(NoticeStackHarness)
     showNotice('Saved.')
@@ -235,8 +209,6 @@ describe('NoticeStack', () => {
     vi.advanceTimersByTime(NOTICE_DURATION_MS)
     await settle()
     expect(items()).toHaveLength(0)
-
-    // Leaving the window lets the timers run too.
     showNotice('Saved again.')
     await settle()
     await fireEvent.pointerOver(items()[0])
@@ -247,8 +219,6 @@ describe('NoticeStack', () => {
     await settle()
     expect(region()).not.toHaveAttribute('data-held')
   })
-
-  // FR-NOTICE-016
   it('puts each message in a live region when ariaNotify is missing', async () => {
     render(NoticeStackHarness)
     showNotice('Saved.')
@@ -260,8 +230,6 @@ describe('NoticeStack', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Could not upload.')
     expect(screen.getByRole('status')).toHaveTextContent('')
   })
-
-  // FR-NOTICE-020, FR-NOTICE-012, FR-NOTICE-016, FR-NOTICE-017, FR-NOTICE-018
   it('shows a standing update notice with Update and Dismiss that survives navigation clears', async () => {
     const onUpdate = vi.fn()
     render(NoticeStackHarness, {
@@ -275,18 +243,16 @@ describe('NoticeStack', () => {
     expect(items()).toHaveLength(1)
     const updateItem = items()[0]
     expect(updateItem.dataset.tone).toBe('info')
-    expect(updateItem).toHaveTextContent('A new version of planrs is available.')
+    expect(updateItem).toHaveTextContent(
+      'A new version of planrs is available.',
+    )
     expect(updateItem.querySelector('.notice-ring')).toBeNull()
     expect(document.activeElement).toBe(title)
-    // FR-NOTICE-016: announced politely without button labels.
     expect(screen.getByRole('status')).toHaveTextContent(
       'A new version of planrs is available.',
     )
     expect(screen.getByRole('status')).not.toHaveTextContent('Update')
     expect(screen.getByRole('status')).not.toHaveTextContent('Dismiss')
-
-    // FR-NOTICE-012, FR-NOTICE-020: timed notices clear on navigation, but the
-    // standing update prompt stays and never expires on its own.
     showNotice('Saved.')
     await settle()
     expect(items()).toHaveLength(2)
@@ -303,8 +269,6 @@ describe('NoticeStack', () => {
     expect(updateButton).toHaveAttribute('type', 'button')
     await fireEvent.click(updateButton)
     expect(onUpdate).toHaveBeenCalledOnce()
-
-    // FR-NOTICE-018: dismissing returns focus to where it came from.
     title.focus()
     dismissButtons()[0].focus()
     await fireEvent.click(dismissButtons()[0])

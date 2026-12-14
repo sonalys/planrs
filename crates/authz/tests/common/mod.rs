@@ -7,11 +7,6 @@
 )]
 #![allow(dead_code)]
 
-//! Shared conformance-suite runner.
-//!
-//! The same fixtures and assertions run against every storage adapter:
-//! in-memory, gluesql (the offline/browser store), and PostgreSQL.
-
 use std::{collections::BTreeSet, sync::Arc};
 
 use authz::{Engine, Error, MemoryStore, Model, Object, RelationshipTuple, Subject, TupleStore};
@@ -121,8 +116,6 @@ pub(crate) struct Fixture {
     pub file_name: String,
     pub case: TestCase,
 }
-
-/// Load every YAML fixture.
 pub(crate) fn load_fixtures() -> Vec<Fixture> {
     let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
     let entries = std::fs::read_dir(directory).expect("fixtures directory exists");
@@ -146,16 +139,12 @@ pub(crate) fn load_fixtures() -> Vec<Fixture> {
     }
     fixtures
 }
-
-/// Build an engine for a stage from a store snapshot.
 pub(crate) fn build_engine(stage: &Stage, store: Arc<dyn TupleStore>) -> Engine {
     let model = Model::parse(&stage.model).unwrap_or_else(|error| {
         panic!("model failed to parse: {error}");
     });
     Engine::with_store(model, store).unwrap()
 }
-
-/// Run one stage against an engine and return human-readable failures.
 pub(crate) fn run_stage(
     file_name: &str,
     case_name: &str,
@@ -320,12 +309,6 @@ fn contextual(tuples: &[TupleYaml]) -> Vec<RelationshipTuple> {
 fn is_too_complex(error: &Error) -> bool {
     matches!(error, Error::ResolutionTooComplex)
 }
-
-/// Run the whole suite against a store factory and panic with a summary.
-///
-/// The factory receives the stage's tuples and returns a store populated with
-/// them. Every store adapter therefore runs the exact same checks, lists, and
-/// depth assertions.
 pub(crate) fn run_suite(
     label: &str,
     factory: impl Fn(&[RelationshipTuple]) -> Result<Arc<dyn TupleStore>, String>,
@@ -370,9 +353,6 @@ pub(crate) fn run_suite(
     }
     eprintln!("{label}: {assertions} assertions across {cases} test cases passed");
 }
-
-/// Memory-backed store factory, shared by the memory test and available to
-/// other tests that only need a baseline.
 pub(crate) fn memory_factory(tuples: &[RelationshipTuple]) -> Result<Arc<dyn TupleStore>, String> {
     MemoryStore::from_wire(tuples.to_vec())
         .map(|store| Arc::new(store) as Arc<dyn TupleStore>)

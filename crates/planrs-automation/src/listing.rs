@@ -1,8 +1,3 @@
-//! An automation written out as one Rhai listing (FR-AUTO-008): what the
-//! visual editor built, readable by anyone reviewing which changes run which
-//! automation and what it writes. It is a view of the stored automation; the
-//! stored automation, not the listing, is what runs.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -12,9 +7,6 @@ use crate::dsl::document::{column_name, plugin_name, value_name};
 use crate::model::{
     Action, Automation, ConditionExpr, Rule, RuleAction, RuleFunction, Target, Trigger,
 };
-
-/// A plugin installation's current display name (DR-0095), falling back to the
-/// global catalog or `(a missing plugin)`.
 fn plugin_label(id: &str, labels: &BTreeMap<String, String>) -> String {
     if let Some(label) = labels.get(&plugin_name(id)) {
         return label.clone();
@@ -24,8 +16,6 @@ fn plugin_label(id: &str, labels: &BTreeMap<String, String>) -> String {
     }
     "(a missing plugin)".to_owned()
 }
-
-/// A value's or a column's current name, `#` before it.
 fn chip(name: &str, labels: &BTreeMap<String, String>) -> String {
     labels.get(name).map_or_else(
         || "#(a missing value)".to_owned(),
@@ -65,10 +55,6 @@ fn pieces_text(pieces: &[Piece], item: &str, labels: &BTreeMap<String, String>) 
         })
         .collect()
 }
-
-/// A document as its writer reads it: code as written, a template as a
-/// Rhai template, each node by its current name. `item` names the For
-/// each's item.
 pub(crate) fn document_text(
     document: &Expression,
     item: &str,
@@ -99,28 +85,14 @@ pub(crate) fn document_text(
         }
     }
 }
-
-/// Maximum byte length of a rendered synthetic `Let` expression that may be
-/// inlined into downstream listing expressions (`NFR-AUTO-002`). Larger
-/// expressions are kept as explicit `let <name> = ...;` bindings to prevent
-/// exponential blowup on diamond DAGs.
 const MAX_INLINED_EXPR_BYTES: usize = 2_048;
-
-/// Maximum additional bytes [`substitute_inlined_bounded`] may add beyond the
-/// input text length for a single rendered expression (`NFR-AUTO-002`).
 const MAX_SUBSTITUTED_GROWTH_BYTES: usize = 8_192;
-
-/// Advances past a backslash escape starting at `backslash_idx` without
-/// splitting a multi-byte UTF-8 character.
 fn advance_escaped(text: &str, backslash_idx: usize) -> usize {
     text[backslash_idx + 1..]
         .chars()
         .next()
         .map_or(text.len(), |ch| backslash_idx + 1 + ch.len_utf8())
 }
-
-/// Whether `expr` needs wrapping parentheses when substituted into an
-/// arbitrary expression position.
 fn needs_parens(expr: &str) -> bool {
     let trimmed = expr.trim();
     if trimmed.is_empty() {
@@ -195,11 +167,6 @@ fn needs_parens(expr: &str) -> bool {
     }
     false
 }
-
-/// Replaces compiler synthetic `Let` bindings (`_nX`) in rendered listing code
-/// with their inlined expressions (`DR-0096`, `FR-AUTO-289`), keeping Rhai
-/// listings free of internal compiler plumbing while bounding total expansion
-/// (`NFR-AUTO-002`).
 fn substitute_inlined_bounded(text: &str, inlined: &BTreeMap<String, String>) -> (String, bool) {
     if inlined.is_empty() {
         return (text.to_owned(), false);
@@ -320,9 +287,6 @@ fn substitute_inlined_bounded(text: &str, inlined: &BTreeMap<String, String>) ->
 fn substitute_inlined(text: &str, inlined: &BTreeMap<String, String>) -> String {
     substitute_inlined_bounded(text, inlined).0
 }
-
-/// Renders a [`ConditionExpr`] as standard Rhai boolean syntax (`A && B`,
-/// `A || B`, `!(A)`) with synthetic `Let` bindings substituted inline.
 fn condition_text(
     condition: &ConditionExpr,
     item: &str,
@@ -371,8 +335,6 @@ fn condition_text(
         }
     }
 }
-
-/// Body of one rule (`if` conditions + actions) at `indent`.
 fn write_rule_body(out: &mut String, indent: &str, rule: &Rule, labels: &BTreeMap<String, String>) {
     let mut inlined = BTreeMap::new();
     let conditions: Vec<String> = rule
@@ -402,8 +364,6 @@ fn write_rule_body(out: &mut String, indent: &str, rule: &Rule, labels: &BTreeMa
         let _ = writeln!(out, "{indent}}}");
     }
 }
-
-/// Writes an `if` / `else if` / `else` chain at `indent`.
 fn write_if_action(
     out: &mut String,
     (indent, prefix): (&str, &str),
@@ -453,9 +413,6 @@ fn write_if_action(
         }
     }
 }
-
-/// Orders helper functions callee-first for readable top-down Rhai listings
-/// (DR-0078, `FR-AUTO-243`); cycles fall back cleanly to declaration order.
 fn ordered_functions(functions: &[RuleFunction]) -> Vec<&RuleFunction> {
     fn collect_calls<'a>(actions: &'a [RuleAction], out: &mut Vec<&'a str>) {
         for action in actions {
@@ -504,9 +461,6 @@ fn ordered_functions(functions: &[RuleFunction]) -> Vec<&RuleFunction> {
     }
     out
 }
-
-/// One action of a rule, at `indent`, in the For each whose item is
-/// `item` (empty outside one).
 fn write_rule_action(
     out: &mut String,
     indent: &str,
@@ -604,20 +558,10 @@ fn write_rule_action(
         RuleAction::Invoke { function, .. } => writeln!(out, "{indent}{}();", function.trim()),
     };
 }
-
-/// The listing of `automation`; one stored with rules names its values by
-/// no name ([`listing_with`]).
 #[must_use]
 pub fn listing(automation: &Automation) -> String {
     listing_with(automation, &BTreeMap::new())
 }
-
-/// The listing of `automation`, an automation stored with rules printed
-/// rule by rule as its writer reads it (DR-0071 decision 1, DR-0074
-/// decision 8): each document's code text, each value as `#Name` (or
-/// `old(#Name)`, …), a row's field as `.#Name`, a user as `@name`, by
-/// `labels` (a value's or a column's generated name, or a user's id, to
-/// its current name), with no scan.
 #[must_use]
 pub fn listing_with(automation: &Automation, labels: &BTreeMap<String, String>) -> String {
     let mut out = String::new();
@@ -728,7 +672,6 @@ pub fn listing_with(automation: &Automation, labels: &BTreeMap<String, String>) 
         let place = |slot: &crate::model::Slot| {
             let location = slot.location();
             match (location.block, location.document) {
-                // A field of a block of the page (DR-0066).
                 (Some(block), _) => format!("field({block:?}, {:?})", location.property),
                 (None, Some(document)) => {
                     format!("property({document:?}, {:?})", location.property)
@@ -781,8 +724,6 @@ pub fn listing_with(automation: &Automation, labels: &BTreeMap<String, String>) 
     }
     out
 }
-
-/// One action, at `indent`; a For each as a loop over its list (DR-0065).
 fn write_action(out: &mut String, indent: &str, action: &Action) {
     let _ = match action {
         Action::Set { handle, value } => writeln!(out, "{indent}{handle} = {};", value.trim()),
@@ -797,7 +738,6 @@ fn write_action(out: &mut String, indent: &str, action: &Action) {
             }
             writeln!(out, "{indent}}}")
         }
-        // A plugin's command, its answer named (DR-0073).
         Action::Call { value, name } => match name {
             Some(name) => writeln!(out, "{indent}let {} = {};", name.trim(), value.trim()),
             None => writeln!(out, "{indent}{};", value.trim()),

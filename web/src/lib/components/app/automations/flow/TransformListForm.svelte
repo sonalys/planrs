@@ -1,8 +1,3 @@
-<!--
-  @component
-  List transform category subform (`filter_rows`, `column_aggregate`, `list_item`, `FR-AUTO-294`).
-  Source list and index inputs are strictly wired from visible canvas blocks.
--->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
   import Select from '@/lib/components/forms/Select.svelte'

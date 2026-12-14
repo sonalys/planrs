@@ -35,10 +35,7 @@ export function beginPageSectionDrag(
   event: DragEvent,
   key: PageSectionKey,
 ): void {
-  // The grip and the section both receive dragstart; the first call starts
-  // the drag and the second is the same gesture bubbling up.
   if (sectionDragState.pageSectionDrag === key) return
-  // Preview the section itself, not the grip that started the drag.
   setDragPreview(
     event,
     document.querySelector<HTMLElement>(
@@ -106,18 +103,12 @@ function dropPageSectionAt(index: number): void {
   const plan = planSectionGroupMove(order, keys, index)
   endPageSectionDrag()
   if (!plan) return
-  // The block the group lands after, named by id so the write finds it
-  // where it is then (FR-SECTION-113).
   const remaining = order.filter((id) => !plan.keys.includes(id))
   const after =
     plan.insertAt > 0 ? (remaining[plan.insertAt - 1] ?? null) : null
   void movePageSectionsAfter(plan.keys, after, anchor)
 }
 
-/**
- * Move the planned group as one transaction that moves only its blocks
- * (FR-SECTION-114), then put the focus back on the dragged block's handle.
- */
 async function movePageSectionsAfter(
   keys: PageSectionKey[],
   after: PageSectionKey | null,
@@ -146,8 +137,6 @@ export function dropPageSectionBody(event: DragEvent, index: number): void {
   dropPageSectionAt(pageSectionDropIndexAt(event, index))
 }
 
-/* The slots below the pointer decide where a dragged block lands, so the
-     page-wide handlers only look at the vertical position. */
 function pageSectionDropIndexAtY(clientY: number): number {
   let index = 0
   for (const section of pageSectionsState.pageSections) {
@@ -177,11 +166,6 @@ function checklistDropIndexAtY(clientY: number): number | null {
   return nearestDropCenter(centers, clientY)
 }
 
-/**
- * Whether a block, a checklist entry, or a table row is being dragged on the
- * page. While one is, the top bar lets the drag through to the page under it
- * (FR-NAV-006).
- */
 export function pageDragActive(): boolean {
   return Boolean(
     sectionDragState.pageSectionDrag ||
@@ -214,8 +198,6 @@ export function handlePageDragOver(event: DragEvent): void {
     return
   }
   if (tableRowsState.tableRowDrag) {
-    // A row drag is only valid over its own table. Refusing the drag
-    // everywhere else keeps text sections from advertising a drop zone.
     const drop = tableRowDropAtY(event.clientY)
     tableRowsState.tableRowDrop = drop
     if (!drop) return

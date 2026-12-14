@@ -1,6 +1,3 @@
-//! The server side of the workspace contract the browser also implements
-//! locally: listings, relations, and their paging.
-
 use crate::{
     auth::{
         AccessControl, WORKSPACE_FOLDER, WORKSPACE_SYSTEM, parent_folder_key,
@@ -81,10 +78,6 @@ fn api_relation(relation: crate::auth::AccessRelation) -> ApiAccessRelation {
         relation: relation.relation,
     }
 }
-
-/// A failed dependency of a workspace request. An error the caller caused is
-/// `Invalid` and keeps its text; anything else is logged and is a `Backend`
-/// failure the same request may get past later (`FR-SYNC-038`).
 fn workspace_backend_error(error: impl Into<HandlerError>) -> WorkspaceError {
     match error.into() {
         HandlerError::Repository(error) if !error.is_caller_error() => WorkspaceError::Backend {
@@ -101,21 +94,7 @@ fn workspace_invalid(message: &str) -> WorkspaceError {
         message: message.to_string(),
     }
 }
-
-/// How many batches one listing request may scan for readable rows.
 pub(crate) const MAX_PAGE_SCANS: usize = 16;
-
-/// Builds one page of the rows a principal may read, and the cursor after
-/// it.
-///
-/// Access is decided after a batch is fetched, not in the query, so a batch
-/// can hold few readable rows, or none. The caller keeps fetching the batch
-/// after [`PageScan::before`] and handing it to [`PageScan::absorb`] until
-/// that says the scan is over: the page is full or the listing ended. A short
-/// page therefore never means there is nothing left unless the cursor is
-/// `None`. A scan that reaches `MAX_PAGE_SCANS` ends with what it found and a
-/// cursor to resume from, so one request cannot walk a whole table of rows
-/// the principal cannot read.
 pub(crate) struct PageScan<T, C> {
     pub(crate) limit: usize,
     pub(crate) batch: u32,
@@ -136,20 +115,12 @@ impl<T, C: Clone> PageScan<T, C> {
             scans: 0,
         }
     }
-
-    /// How many rows to fetch per batch.
     pub(crate) fn batch(&self) -> i64 {
         i64::from(self.batch)
     }
-
-    /// The cursor the next batch starts after.
     pub(crate) fn before(&self) -> Option<C> {
         self.before.clone()
     }
-
-    /// Takes one batch: how many rows were fetched, the cursor of the last
-    /// of them, and those the principal may read, in order. Returns whether
-    /// the scan is over.
     pub(crate) fn absorb(
         &mut self,
         fetched: usize,
@@ -163,7 +134,6 @@ impl<T, C: Clone> PageScan<T, C> {
         };
         for row in readable {
             if self.page.len() == self.limit {
-                // A readable row follows the page: resume after its last.
                 self.next = self.page.last().map(&cursor);
                 return true;
             }
@@ -184,16 +154,10 @@ impl<T, C: Clone> PageScan<T, C> {
         (self.page, self.next)
     }
 }
-
-/// Postgres-backed implementation of the shared workspace contract. This is
-/// the server half of the same operation set the browser executes locally.
 pub(crate) struct ServerWorkspaceBackend<'a> {
     pub(crate) state: &'a AppState,
     pub(crate) principal: &'a AccessPrincipal,
 }
-
-/// Broadcast work produced by one relation mutation so batch callers
-/// (`applyRelationChanges`) can coalesce notifications cleanly.
 pub(crate) struct RelationChangeEffect {
     pub(crate) subjects: Vec<SubjectId>,
     pub(crate) inheritance_changed: bool,
@@ -201,9 +165,6 @@ pub(crate) struct RelationChangeEffect {
 }
 
 impl ServerWorkspaceBackend<'_> {
-    /// Applies a `set_relation` edit without publishing live relation events,
-    /// returning the affected subjects and inheritance target so callers (such
-    /// as `applyRelationChanges`) can coalesce broadcasts.
     pub(crate) async fn set_relation_quiet(
         &self,
         input: SetRelationInput,
@@ -250,9 +211,6 @@ impl ServerWorkspaceBackend<'_> {
         {
             return Err(WorkspaceError::Unauthorized);
         }
-        // Never create a relation for a document that does not exist. Purged
-        // documents cannot be shared again, and malformed ids would otherwise
-        // leave an unreachable grant behind forever.
         if input.relation == "owner" {
             if input.object_type != "document" {
                 return Err(workspace_invalid("Only documents have owners"));
@@ -330,7 +288,6 @@ impl ServerWorkspaceBackend<'_> {
                 affected_document = Some(document_id);
             }
         }
-        // Ownership cannot be demoted to a regular grant or `none`; transfer it instead.
         let updated = self
             .state
             .dependencies
@@ -368,10 +325,6 @@ impl ServerWorkspaceBackend<'_> {
             affected_document,
         })
     }
-
-    /// Applies a `delete_relation` edit without publishing live relation
-    /// events, returning the affected subjects and inheritance target for
-    /// broadcast coalescing.
     pub(crate) async fn delete_relation_quiet(
         &self,
         input: DeleteRelationInput,
@@ -397,7 +350,6 @@ impl ServerWorkspaceBackend<'_> {
         {
             return Err(WorkspaceError::Unauthorized);
         }
-        // Removing an owner would strand the document; transfer it instead.
         let relation_existed = match self
             .state
             .dependencies
@@ -447,8 +399,6 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         &self,
         query: DocumentsQuery,
     ) -> Result<ApiPage<ApiDocumentSummary>, WorkspaceError> {
-        // FR-TRASH-005: unauthenticated public-link principals never list
-        // trashed documents.
         if query.trashed && self.principal.is_public() {
             return Ok(ApiPage {
                 items: Vec::new(),
@@ -511,8 +461,6 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
             .map_err(workspace_backend_error)?
         {
             Some((document, access)) if access.can_read() => {
-                // FR-TRASH-005: a trashed document appears missing to the
-                // public principal.
                 if self.principal.is_public() && document.deleted_at.is_some() {
                     return Ok(None);
                 }
@@ -571,8 +519,6 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
             .map(|key| normalize_folder_key(key))
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| workspace_invalid("Invalid folder key"))?;
-        // Folder sharing is admin-only, so one capability check covers the
-        // whole ancestor chain.
         if !can_manage_workspace(self.state, self.principal)
             .await
             .map_err(workspace_backend_error)?
@@ -799,7 +745,6 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
             let fetched = rows.len();
             let position = |entry: &DocumentMention| (entry.mentioned_at, entry.document.id);
             let scanned_to = rows.last().map(position);
-            // FR-PROFILE-005: only what the caller may read is listed.
             let documents = rows.iter().map(|entry| entry.document.clone()).collect();
             let readable = filter_readable_documents_with_relations(
                 self.state,
@@ -861,7 +806,6 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
             let fetched = rows.len();
             let position = |entry: &DocumentComment| (entry.commented_at, entry.document.id);
             let scanned_to = rows.last().map(position);
-            // FR-PROFILE-007: only what the caller may read is listed.
             let documents = rows.iter().map(|entry| entry.document.clone()).collect();
             let readable = filter_readable_documents_with_relations(
                 self.state,
@@ -988,9 +932,6 @@ pub(crate) fn page_size(requested: Option<u32>) -> u32 {
         .unwrap_or(DEFAULT_PAGE_SIZE)
         .clamp(1, MAX_PAGE_SIZE)
 }
-
-/// A cursor that names a document and a time it is listed by (when it was
-/// created, or when it tagged a member): `<rfc3339>|<document id>`.
 fn parse_document_time_cursor(
     cursor: Option<&str>,
 ) -> Result<Option<(chrono::DateTime<chrono::Utc>, DocumentId)>, ()> {

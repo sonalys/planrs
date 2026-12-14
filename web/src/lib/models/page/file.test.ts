@@ -11,24 +11,15 @@ import {
   parseFileConfig,
 } from './file'
 
-/*
- * Requirements: file block records parse tolerantly (FR-FILE-006), enforce the
- * 50 MiB limit constant (FR-FILE-003), format human-readable file sizes
- * (FR-FILE-007), classify image and non-image categories + uppercase
- * extensions (FR-FILE-008, FR-FILE-010).
- */
-
 const BLOB = documentId('0190a000-0000-7000-8000-0000000000f1')
 
 describe('FILE_SIZE_LIMIT', () => {
-  // FR-FILE-003
   it('matches the 50 MiB blob upload limit', () => {
     expect(FILE_SIZE_LIMIT).toBe(50 * 1024 * 1024)
   })
 })
 
 describe('parseFileConfig', () => {
-  // FR-FILE-006
   it('parses a complete file block record including image dimensions', () => {
     expect(
       parseFileConfig({
@@ -48,8 +39,6 @@ describe('parseFileConfig', () => {
       height: 720,
     })
   })
-
-  // FR-FILE-006
   it('returns undefined for non-objects or missing/empty blob ids', () => {
     expect(parseFileConfig(null)).toBeUndefined()
     expect(parseFileConfig(undefined)).toBeUndefined()
@@ -60,8 +49,6 @@ describe('parseFileConfig', () => {
     expect(parseFileConfig({ blob: '   ' })).toBeUndefined()
     expect(parseFileConfig({ blob: 42 })).toBeUndefined()
   })
-
-  // FR-FILE-006: DR-0067 tolerant defaults for malformed fields
   it('falls back cleanly when name, mediaType, size, or dimensions are malformed', () => {
     expect(
       parseFileConfig({
@@ -95,8 +82,6 @@ describe('parseFileConfig', () => {
       size: 0,
     })
   })
-
-  // FR-FILE-006: strip control and invisible bidi format characters
   it('sanitizes control and invisible format characters in metadata', () => {
     expect(
       parseFileConfig({
@@ -112,8 +97,6 @@ describe('parseFileConfig', () => {
       size: 1024,
     })
   })
-
-  // FR-FILE-006: positive finite width/height validation
   it('keeps only positive finite dimensions within bounds', () => {
     expect(
       parseFileConfig({
@@ -152,7 +135,6 @@ describe('parseFileConfig', () => {
 })
 
 describe('isImageFile', () => {
-  // FR-FILE-008
   it('recognizes image/* media types case-insensitively and ignores parameters', () => {
     expect(isImageFile({ mediaType: 'image/png' })).toBe(true)
     expect(isImageFile({ mediaType: 'IMAGE/JPEG' })).toBe(true)
@@ -165,7 +147,6 @@ describe('isImageFile', () => {
 })
 
 describe('fileCategory and fileCategoryLabel', () => {
-  // FR-FILE-010
   it.each<[string, string, FileCategory, string]>([
     ['image/png', 'diagram.png', 'image', 'Image'],
     ['application/pdf', 'spec.pdf', 'pdf', 'PDF'],
@@ -208,7 +189,6 @@ describe('fileCategory and fileCategoryLabel', () => {
 })
 
 describe('fileExtension', () => {
-  // FR-FILE-010
   it('extracts uppercase extensions from filename and falls back to media type', () => {
     expect(fileExtension('report.pdf', 'application/pdf')).toBe('PDF')
     expect(fileExtension('archive.tar.gz', 'application/gzip')).toBe('GZ')
@@ -224,7 +204,6 @@ describe('fileExtension', () => {
 })
 
 describe('formatFileSize', () => {
-  // FR-FILE-007
   it('formats byte sizes into human-readable units', () => {
     expect(formatFileSize(0)).toBe('0 B')
     expect(formatFileSize(-12)).toBe('0 B')

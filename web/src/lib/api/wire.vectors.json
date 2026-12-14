@@ -48,10 +48,7 @@
         "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
         "mode": {
           "kind": "sections",
-          "sections": [
-            "properties",
-            "checked"
-          ]
+          "sections": ["properties", "checked"]
         },
         "state_vector": "",
         "type": "subscribe"
@@ -64,9 +61,7 @@
         "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
         "mode": {
           "kind": "sections",
-          "sections": [
-            "Ünïcode"
-          ]
+          "sections": ["Ünïcode"]
         },
         "type": "unsubscribe"
       },
@@ -165,10 +160,7 @@
           "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
           "last_event_id": 0,
           "scope": "sections",
-          "sections": [
-            "properties",
-            "checked"
-          ],
+          "sections": ["properties", "checked"],
           "since": false,
           "type": "subscribed"
         }

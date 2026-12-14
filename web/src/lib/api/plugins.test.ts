@@ -2,14 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, NetworkError } from './client'
 import { PluginProblemsError, PluginsOffError, pluginsApi } from './plugins'
 
-/*
- * Requirements (src/controller/plugins.spec.md, FR-GRAPHQL-064, DR-0111): the
- * client calls each GraphQL operation on `/api/graphql` with its shape, and
- * maps the server's answers to typed errors: `extensions.problems` names each
- * field (FR-PLUGIN-015), `PLUGINS_OFF` means plugins are off (FR-PLUGIN-001),
- * no answer is a network error.
- */
-
 function gqlOk(data: Record<string, unknown>): Response {
   return new Response(JSON.stringify({ data, errors: [] }), {
     status: 200,
@@ -55,7 +47,6 @@ afterEach(() => {
 })
 
 describe('plugins API client', () => {
-  // FR-PLUGIN-015, FR-GRAPHQL-064
   it('maps GraphQL field problems to PluginProblemsError, field by field', async () => {
     const problems = [
       { field: 'settings.units', message: 'not one of its choices' },
@@ -64,7 +55,11 @@ describe('plugins API client', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () =>
-        gqlErr('not one of its choices; cannot be empty', 'UNPROCESSABLE_ENTITY', problems),
+        gqlErr(
+          'not one of its choices; cannot be empty',
+          'UNPROCESSABLE_ENTITY',
+          problems,
+        ),
       ),
     )
     const error = await pluginsApi
@@ -75,14 +70,16 @@ describe('plugins API client', () => {
     expect((error as PluginProblemsError).problems).toEqual(problems)
     expect((error as PluginProblemsError).status).toBe(422)
   })
-
-  // FR-PLUGIN-001, FR-GRAPHQL-064
   it('maps PLUGINS_OFF to PluginsOffError', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => gqlErr('Plugins are turned off on this server.', 'PLUGINS_OFF')),
+      vi.fn(async () =>
+        gqlErr('Plugins are turned off on this server.', 'PLUGINS_OFF'),
+      ),
     )
-    await expect(pluginsApi.installations()).rejects.toBeInstanceOf(PluginsOffError)
+    await expect(pluginsApi.installations()).rejects.toBeInstanceOf(
+      PluginsOffError,
+    )
   })
 
   it('keeps the server message and mapped HTTP status of other GraphQL failures', async () => {
@@ -90,7 +87,9 @@ describe('plugins API client', () => {
       'fetch',
       vi.fn(async () => gqlErr('the index cannot be read', 'BAD_REQUEST')),
     )
-    const error = await pluginsApi.addIndex('https://x.test/index.json').catch((e: unknown) => e)
+    const error = await pluginsApi
+      .addIndex('https://x.test/index.json')
+      .catch((e: unknown) => e)
     expect(error).toBeInstanceOf(ApiError)
     expect(error).not.toBeInstanceOf(PluginProblemsError)
     expect((error as ApiError).message).toBe('the index cannot be read')
@@ -98,13 +97,18 @@ describe('plugins API client', () => {
   })
 
   it('maps no answer to NetworkError', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))))
-    await expect(pluginsApi.installations()).rejects.toBeInstanceOf(NetworkError)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))),
+    )
+    await expect(pluginsApi.installations()).rejects.toBeInstanceOf(
+      NetworkError,
+    )
   })
-
-  // FR-PLUGIN-064, FR-GRAPHQL-064
   it('asks for log lines with after, before, level, and limit over GraphQL', async () => {
-    const fetch = vi.fn(async () => gqlOk({ adminPluginLogs: JSON.stringify({ lines: [] }) }))
+    const fetch = vi.fn(async () =>
+      gqlOk({ adminPluginLogs: JSON.stringify({ lines: [] }) }),
+    )
     vi.stubGlobal('fetch', fetch)
     await pluginsApi.logs('a/b', { after: 41, level: 'warn', limit: 200 })
     await pluginsApi.logs('a/b', { before: 7 })
@@ -127,10 +131,10 @@ describe('plugins API client', () => {
       limit: null,
     })
   })
-
-  // FR-PLUGIN-102, FR-GRAPHQL-064
   it('sends a patch via updatePlugin, including display name renames and cleared secrets as null', async () => {
-    const fetch = vi.fn(async () => gqlOk({ updatePlugin: JSON.stringify({ id: 'i' }) }))
+    const fetch = vi.fn(async () =>
+      gqlOk({ updatePlugin: JSON.stringify({ id: 'i' }) }),
+    )
     vi.stubGlobal('fetch', fetch)
     await pluginsApi.update('i', {
       name: 'Office Weather',
@@ -157,25 +161,34 @@ describe('plugins API client', () => {
     expect(await pluginsApi.indexes()).toEqual([index])
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => gqlOk({ adminPluginIndexes: JSON.stringify({ indexes: [index] }) })),
+      vi.fn(async () =>
+        gqlOk({ adminPluginIndexes: JSON.stringify({ indexes: [index] }) }),
+      ),
     )
     expect(await pluginsApi.indexes()).toEqual([index])
   })
-
-  // FR-PLUGIN-002, FR-PLUGIN-082, FR-PLUGIN-083, FR-PLUGIN-084, FR-GRAPHQL-064
   it('posts URL-only indexes, reads store updates, and calls inspectUpdate and upgrade', async () => {
     const fetch = vi.fn(async (_path: string, init?: RequestInit) => {
       const { query } = JSON.parse(String(init?.body)) as { query: string }
       if (query.includes('addPluginIndex')) {
         return gqlOk({
-          addPluginIndex: JSON.stringify({ id: 'idx-1', url: 'https://s.test/index.json' }),
+          addPluginIndex: JSON.stringify({
+            id: 'idx-1',
+            url: 'https://s.test/index.json',
+          }),
         })
       }
       if (query.includes('adminPluginStore')) {
         return gqlOk({
           adminPluginStore: JSON.stringify({
             indexes: [
-              { id: 'idx-1', url: 'https://s.test/index.json', name: 'Store', error: null, plugins: [] },
+              {
+                id: 'idx-1',
+                url: 'https://s.test/index.json',
+                name: 'Store',
+                error: null,
+                plugins: [],
+              },
             ],
             updates: [
               {
@@ -205,17 +218,26 @@ describe('plugins API client', () => {
             manifest: null,
             functions: [],
             capabilities: ['automations'],
-            compatibility: { from_version: '0.1.0', to_version: '0.2.0', has_breaking: true, changes: [] },
+            compatibility: {
+              from_version: '0.1.0',
+              to_version: '0.2.0',
+              has_breaking: true,
+              changes: [],
+            },
             problems: [],
           }),
         })
       }
-      return gqlOk({ upgradePlugin: JSON.stringify({ id: 'inst-1', version: '0.2.0' }) })
+      return gqlOk({
+        upgradePlugin: JSON.stringify({ id: 'inst-1', version: '0.2.0' }),
+      })
     })
     vi.stubGlobal('fetch', fetch)
 
     await pluginsApi.addIndex('https://s.test/index.json')
-    expect(JSON.parse(String(parseCall(fetch.mock.calls[0]).variables.inputJson))).toEqual({
+    expect(
+      JSON.parse(String(parseCall(fetch.mock.calls[0]).variables.inputJson)),
+    ).toEqual({
       url: 'https://s.test/index.json',
     })
 
@@ -241,8 +263,6 @@ describe('plugins API client', () => {
       acknowledge_breaking: true,
     })
   })
-
-  // FR-PLUGIN-090, FR-PLUGIN-097, FR-GRAPHQL-064
   it('reads declared triggers on inspect and restarts background over GraphQL', async () => {
     const trigger = {
       name: 'health_changed',
@@ -276,7 +296,11 @@ describe('plugins API client', () => {
     })
     vi.stubGlobal('fetch', fetch)
 
-    const inspected = await pluginsApi.inspect('idx-1', 'planrs-examples.healthcheck', '0.1.0')
+    const inspected = await pluginsApi.inspect(
+      'idx-1',
+      'planrs-examples.healthcheck',
+      '0.1.0',
+    )
     expect(inspected.triggers).toEqual([trigger])
 
     await pluginsApi.restartBackground('inst-1')
@@ -285,8 +309,6 @@ describe('plugins API client', () => {
     expect(restartCall.query).toContain('restartPluginBackground')
     expect(restartCall.variables).toEqual({ id: 'inst-1' })
   })
-
-  // FR-PLUGIN-105
   it('replaces reverse-proxy HTML 502 error pages with a plain message instead of raw markup', async () => {
     const proxyHtml =
       '<!doctype html> <html lang="en" class="dark"> <head><title>NetBird Service</title></head><body><script>window.__DATA__ = {"error":{"code":502}}</script></body></html>'
@@ -301,10 +323,14 @@ describe('plugins API client', () => {
           }),
       ),
     )
-    const error = await pluginsApi.installations().catch((caught: unknown) => caught)
+    const error = await pluginsApi
+      .installations()
+      .catch((caught: unknown) => caught)
     expect(error).toBeInstanceOf(ApiError)
     expect((error as ApiError).status).toBe(502)
-    expect((error as ApiError).message).toBe('Could not reach the server (HTTP 502).')
+    expect((error as ApiError).message).toBe(
+      'Could not reach the server (HTTP 502).',
+    )
     expect((error as ApiError).message).not.toContain('<!doctype')
   })
 })

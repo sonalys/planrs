@@ -1,11 +1,3 @@
-//! Canonical built-in `Default` theme manifest and declarative options
-//! (DR-0108, `FR-THEME-001`, `FR-THEME-021`, `FR-THEME-035`).
-//!
-//! Kept in 1:1 parity with `DEFAULT_THEME_MANIFEST` in
-//! `web/src/lib/models/theme/builtins.ts` so the server validates
-//! `theme_options["default"]` against the exact option schema rendered by the
-//! client.
-
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -14,8 +6,6 @@ use crate::manifest::{
     THEME_SCHEMA, ThemeManifest, ThemeOption, ThemeOptionChoice, ThemeOptionKind, ThemeSchemes,
     ThemeVariant, ThemeVariants,
 };
-
-/// Canonical manifest id for the built-in `Default` theme.
 pub const DEFAULT_THEME_ID: &str = "builtin.default";
 
 fn map(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -41,10 +31,6 @@ fn accent_choice(
         dark_tokens: map(dark),
     }
 }
-
-/// Returns the canonical built-in `Default` theme manifest with declarative
-/// `accent` (`kind: "hue"`), `surface_tint`, `corners`, and `layout` options
-/// (`FR-THEME-035`, DR-0108).
 #[must_use]
 pub fn default_theme_manifest() -> ThemeManifest {
     ThemeManifest {

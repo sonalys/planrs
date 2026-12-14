@@ -1,6 +1,3 @@
-//! Live events: what is published when documents, presence, or access
-//! change, and who is told.
-
 use super::access::{direct_readable_document_ids, effective_relations_for};
 use super::error::HandlerError;
 use super::router::AppState;
@@ -20,33 +17,17 @@ use tokio::sync::broadcast;
 
 #[derive(Clone)]
 pub(super) enum AccessEvent {
-    /// The subject's own relation list changed. Clients rebuild their WASM
-    /// authorization model from this authoritative snapshot.
     Relations(Vec<crate::auth::AccessRelation>),
-    /// A document's folder/parent/content type or trash state changed. The
-    /// server re-evaluates subscriptions for that document.
     DocumentChanged,
-    /// The subject's account was removed, or its groups or password changed.
-    /// Its open connections end, except those opened with `keep_session`;
-    /// a client that still has a valid session reconnects as the principal
-    /// it now is.
     Revoked { keep_session: Option<String> },
-    /// The session `session` (a token hash) was signed out. Only the
-    /// connections opened with it end (`FR-AUTH-015`).
     SessionEnded { session: String },
 }
 
 #[derive(Clone)]
 pub(super) enum AwarenessEvent {
-    /// The frame that relays an awareness update, encoded once for every
-    /// subscriber (NFR-WS-002).
     Update(Bytes),
     Request,
 }
-
-/// A stored update as it is relayed to a document's subscribers. Its frames
-/// for `stream` and `document` subscribers are encoded by the first
-/// subscriber that sends them and shared by the rest (NFR-WS-002).
 pub(super) struct PublishedUpdate {
     document_id: DocumentId,
     event: DocumentUpdate,
@@ -63,8 +44,6 @@ impl PublishedUpdate {
             document: OnceLock::new(),
         }
     }
-
-    /// The update alone.
     pub(super) fn stream_frames(&self) -> Result<Vec<Bytes>, String> {
         self.stream
             .get_or_init(|| {
@@ -72,8 +51,6 @@ impl PublishedUpdate {
             })
             .clone()
     }
-
-    /// The `document_event` with its update (FR-WS-009).
     pub(super) fn document_frames(&self) -> Result<Vec<Bytes>, String> {
         self.document
             .get_or_init(|| {
@@ -117,7 +94,6 @@ pub(super) enum HubEvent {
         document_id: Option<DocumentId>,
         relations: Option<Vec<crate::auth::AccessRelation>>,
     },
-    /// The principal behind this connection is no longer current.
     Revoked,
 }
 
@@ -127,9 +103,6 @@ pub(super) fn subscribe_updates(
 ) -> broadcast::Receiver<Arc<PublishedUpdate>> {
     state.updates.subscribe(document_id)
 }
-
-/// Relays a stored update to the document's subscribers and returns it as
-/// they share it: the update's bytes are never copied for a relay.
 pub(super) fn publish_update(
     state: &AppState,
     document_id: DocumentId,
@@ -154,18 +127,9 @@ pub(super) fn subscribe_access_events(
 ) -> broadcast::Receiver<AccessEvent> {
     state.access.subscribe(key)
 }
-
-/// Access events reach the sockets that are connected now. A socket that
-/// connects later reads the current relations when it opens, so nothing is
-/// kept for it.
 fn publish_access_event(state: &AppState, key: &str, event: AccessEvent) {
     state.access.publish(&key.to_string(), event);
 }
-
-/// Publishes fresh effective relation snapshots to the given connected
-/// `(user_subject, groups)` principals in one batched repository load,
-/// preserving principal-relevant subfolder breaks and direct-grant document
-/// breaks (`FR-MEMBER-013`, `FR-ACCESS-019`, DR-0103).
 async fn publish_active_user_relations(
     state: &AppState,
     active_users: Vec<(SubjectId, Vec<String>)>,
@@ -247,12 +211,6 @@ async fn publish_active_user_relations(
     }
     Ok(())
 }
-
-/// Publishes fresh access snapshots to every connected session (authenticated
-/// and public) after an `inherit = none` toggle or removal, and emits
-/// `DocumentChanged` for affected documents, descendants, and referencing
-/// blobs so live subscriptions re-evaluate immediately without disclosing
-/// private document ids (`FR-ACCESS-006`, `FR-ACCESS-019`, DR-0103).
 pub(crate) async fn publish_inheritance_change(
     state: &AppState,
     affected_documents: &[DocumentId],
@@ -344,8 +302,6 @@ pub(crate) async fn publish_inheritance_change(
                 active_users.push((SubjectId::user(user.id), user.groups));
             }
         }
-        // Tests or sockets whose synthetic user id has no row in `users`
-        // still receive a fresh snapshot using the default member group.
         for remaining in active_user_ids {
             active_users.push((SubjectId::user(remaining), vec![MEMBER_GROUP.to_string()]));
         }
@@ -361,10 +317,6 @@ pub(crate) async fn publish_subject_relations(
     if subject_id.is_inherit() {
         return publish_inheritance_change(state, &[]).await;
     }
-    // A group grant changes access for every connected user in that group, so
-    // fan the effective snapshot out to each active user channel without
-    // querying grants for offline users or re-fetching any group's grants per
-    // user.
     if let Some(group_name) = subject_id.group_name() {
         let users = state.dependencies.user_repository.list_users().await?;
         let active_users: Vec<(SubjectId, Vec<String>)> = users
@@ -399,11 +351,6 @@ pub(crate) async fn publish_subject_relations(
     publish_access_event(state, &key, AccessEvent::Relations(relations));
     Ok(())
 }
-
-/// Ends the open connections of a user whose account, groups, or password
-/// changed, except those opened with the session `keep_session` (a token
-/// hash). A connection keeps the principal it was opened with, so without
-/// this a removed member would keep reading and writing until they left.
 pub(super) fn end_live_sessions(state: &AppState, user_id: UserId, keep_session: Option<&str>) {
     publish_access_event(
         state,
@@ -413,9 +360,6 @@ pub(super) fn end_live_sessions(state: &AppState, user_id: UserId, keep_session:
         },
     );
 }
-
-/// Ends the open connections made with the signed-out session `session` (a
-/// token hash) of `user_id`; the account's other connections stay open.
 pub(super) fn end_session_connections(state: &AppState, user_id: UserId, session: &str) {
     publish_access_event(
         state,
@@ -440,9 +384,6 @@ pub(super) fn subscribe_awareness(
 ) -> broadcast::Receiver<AwarenessEvent> {
     state.awareness.subscribe(document_id)
 }
-
-/// Relays an awareness update from the connection `session_id`, which owns
-/// the clients it publishes from then on (DR-0036).
 pub(super) fn publish_awareness(
     state: &AppState,
     session_id: &str,
@@ -455,9 +396,6 @@ pub(super) fn publish_awareness(
             relay_awareness(state, document_id, update);
         });
 }
-
-/// FR-PRESENCE-016: removes, for every other subscriber, the awareness
-/// clients the connection `session_id` still owns on a document it left.
 pub(super) fn release_awareness(state: &AppState, session_id: &str, document_id: DocumentId) {
     state
         .awareness_owners
@@ -465,9 +403,6 @@ pub(super) fn release_awareness(state: &AppState, session_id: &str, document_id:
             relay_awareness(state, document_id, update);
         });
 }
-
-/// FR-PRESENCE-016: [`release_awareness`] for every document, when the
-/// connection `session_id` ends.
 pub(super) fn release_all_awareness(state: &AppState, session_id: &str) {
     state
         .awareness_owners
@@ -475,9 +410,6 @@ pub(super) fn release_all_awareness(state: &AppState, session_id: &str) {
             relay_awareness(state, document_id, update);
         });
 }
-
-/// Encodes the relay frame once and hands it to every subscriber
-/// (NFR-WS-002).
 fn relay_awareness(state: &AppState, document_id: DocumentId, update: &[u8]) {
     match awareness_frame(document_id, update) {
         Ok(frame) => state
@@ -496,8 +428,6 @@ pub(super) fn publish_awareness_request(state: &AppState, document_id: DocumentI
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // NFR-WS-002
     #[test]
     fn relay_frames_are_encoded_once() {
         let document_id = DocumentId::new();
@@ -516,7 +446,6 @@ mod tests {
             [published.document_frames(), published.document_frames()],
         ] {
             let [first, second] = frames.map(Result::unwrap);
-            // The second subscriber shares the first one's bytes.
             assert_eq!(first[0].as_ptr(), second[0].as_ptr());
         }
 

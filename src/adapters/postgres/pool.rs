@@ -1,23 +1,3 @@
-//! Demand-driven `PgPool` warming and idle draining (`NFR-RELIABILITY-043`).
-//!
-//! `SQLx`'s `min_connections` is fixed at pool creation, so keeping connections
-//! pre-warmed permanently would pin PostgreSQL slots even when no clients are
-//! connected. Instead, the pool starts with `min_connections(0)` and
-//! `idle_timeout(None)` (preserving `SQLx`'s `max_lifetime` rotation), while a
-//! single lightweight maintainer task drives three states:
-//!
-//! - **Warm** (`active_sessions > 0`): concurrently opens connections up to
-//!   `warm_target` on the `0 -> 1` transition and tops up periodically if
-//!   `max_lifetime` or a dropped backend lowers the pool below target.
-//! - **Grace** (`active_sessions == 0` right after being warm): waits
-//!   `idle_timeout` before draining so browser reloads and brief reconnects
-//!   reuse the warmed pool without re-handshaking.
-//! - **Cold** (`active_sessions == 0` at startup or after grace drain): drains
-//!   all idle connections to `0` once no connection has been released for
-//!   `idle_timeout`, trims excess idle connections (`> 1`) when periodic
-//!   background queries prevent full idleness, and parks with zero timer
-//!   wakeups once `pool.size() == 0`.
-
 #[cfg(test)]
 mod tests;
 
@@ -39,19 +19,9 @@ use tokio::{
 };
 
 use crate::ports::pool_demand::PoolDemand;
-
-/// Maximum time spent closing a single idle connection so a dead socket cannot
-/// stall the maintainer task (matches `SQLx`'s own `CLOSE_ON_DROP_TIMEOUT`).
 const CLOSE_CONN_TIMEOUT: Duration = Duration::from_secs(5);
-/// Upper bound on how long `warm_pool` may hold previously-idle connections
-/// while waiting for parallel connects to start; prevents warm-up from ever
-/// starving concurrent live queries.
 const HELD_RELEASE_CAP: Duration = Duration::from_millis(50);
-/// Minimum sleep floor so zero-duration test or operator overrides cannot
-/// busy-spin.
 const MIN_WAIT: Duration = Duration::from_millis(1);
-
-/// Tuning knobs copied from [`super::PoolConfig`] into the pool maintainer.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct MaintainerSettings {
     pub(super) warm_target: u32,
@@ -59,9 +29,6 @@ pub(super) struct MaintainerSettings {
     pub(super) warm_check_interval: Duration,
     pub(super) warm_timeout: Duration,
 }
-
-/// Shared lock-free demand and release-recency state between `PoolDemand`
-/// callers, `SQLx`'s `after_release` hook, and the maintainer task.
 pub(super) struct DemandShared {
     active_sessions: AtomicUsize,
     started_at: Instant,
@@ -87,20 +54,12 @@ impl DemandShared {
         u64::try_from(now.saturating_duration_since(self.started_at).as_micros())
             .unwrap_or(u64::MAX)
     }
-
-    /// Stamps current time as the latest connection activity without waking
-    /// the maintainer.
     pub(super) fn mark_activity_now(&self) {
         let now_us = self.elapsed_us(Instant::now());
         self.last_release_us.store(now_us, Ordering::Release);
     }
-
-    /// Invoked from `SQLx`'s `after_release` hook whenever a connection returns
-    /// to the pool.
     pub(super) fn record_release(&self) {
         self.mark_activity_now();
-        // If no live session is open and the maintainer parked at 0
-        // connections, wake it once so it watches this newly-idle connection.
         if self.active_sessions.load(Ordering::Acquire) == 0
             && !self.idle_watch_armed.swap(true, Ordering::SeqCst)
         {
@@ -137,9 +96,6 @@ impl PoolDemand for DemandShared {
     }
 
     fn session_closed(&self) {
-        // Stamp monotonically BEFORE decrementing `active_sessions` (`AcqRel`)
-        // so any maintainer observing `active_sessions == 0` (`Acquire`) is
-        // guaranteed by happens-before to read this or a newer timestamp.
         let now_us = self.elapsed_us(Instant::now());
         self.last_session_closed_us
             .fetch_max(now_us, Ordering::Release);
@@ -158,10 +114,6 @@ impl PoolDemand for DemandShared {
         }
     }
 }
-
-/// Owns the lifetime of the background pool-maintainer task. Dropping the last
-/// `Arc<PoolLifecycle>` signals the maintainer to exit so neither tasks nor
-/// pooled handles leak on shutdown or at the end of tests.
 pub(super) struct PoolLifecycle {
     shared: Arc<DemandShared>,
     stop_tx: watch::Sender<bool>,
@@ -201,10 +153,6 @@ impl Drop for PoolLifecycle {
         let _ = self.stop_tx.send(true);
     }
 }
-
-/// Minimal abstraction over `sqlx::PgPool` so the maintainer state machine can
-/// be exhaustively tested with simulated time in unit tests as well as against
-/// a real PostgreSQL instance.
 trait PoolOps: Clone + Send + Sync + 'static {
     type Conn: Send + 'static;
 
@@ -301,9 +249,6 @@ async fn run_maintainer<P: PoolOps>(
         }
 
         if was_warm {
-            // Keep warm connections across the grace window anchored to the
-            // instant the last session closed so page reloads and short
-            // reconnects do not re-handshake PostgreSQL.
             let grace_deadline = shared.last_session_closed_instant() + settings.idle_timeout;
             match wait_grace_window(&pool, &shared, &mut stop_rx, grace_deadline).await {
                 GraceOutcome::Stop => break,
@@ -323,13 +268,8 @@ async fn run_maintainer<P: PoolOps>(
             shared.mark_activity_now();
             continue;
         }
-
-        // Cold mode: no live sessions open and grace window is not active.
         if pool.size() == 0 {
             excess_since = None;
-            // Register the waiter BEFORE clearing `idle_watch_armed` and
-            // re-checking demand/size so no release or session-open wakeup
-            // can be lost between the check and the park.
             let notified = shared.notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
@@ -364,8 +304,6 @@ async fn run_maintainer<P: PoolOps>(
                 );
             }
             excess_since = None;
-            // If every remaining connection is currently checked out, sleep
-            // before re-checking instead of busy-looping.
             if pool.size() > 0
                 && !shared.has_demand()
                 && !*stop_rx.borrow()
@@ -376,11 +314,6 @@ async fn run_maintainer<P: PoolOps>(
             }
             continue;
         }
-
-        // Periodic background queries (such as scheduled automations) can keep
-        // `idle_for < idle_timeout`. If an earlier HTTP burst left more than
-        // one idle connection, trim excess connections down to 1 once the
-        // excess persists for `idle_timeout`.
         if pool.num_idle() > 1 {
             let since = *excess_since.get_or_insert(now);
             if now.saturating_duration_since(since) >= settings.idle_timeout {
@@ -414,8 +347,6 @@ async fn run_maintainer<P: PoolOps>(
         }
     }
 }
-
-/// Returns `false` if the maintainer should exit (stopped or pool closed).
 async fn wait_while_warm<P: PoolOps>(
     pool: &P,
     shared: &DemandShared,
@@ -485,8 +416,6 @@ async fn wait_grace_window<P: PoolOps>(
         }
     }
 }
-
-/// Returns `false` if the maintainer should exit (stopped or pool closed).
 async fn sleep_cold<P: PoolOps>(
     pool: &P,
     shared: &DemandShared,
@@ -503,14 +432,6 @@ async fn sleep_cold<P: PoolOps>(
         () = &mut sleep => true,
     }
 }
-
-/// Opens connections concurrently until `pool.size() >= warm_target` (or
-/// demand ends / shutdown / timeout). Existing idle connections are held only
-/// while the concurrent `acquire()` calls enter their connect path (so they
-/// establish new connections rather than recycling idle ones) and are released
-/// immediately once `pool.size()` reaches `warm_target` (with
-/// [`HELD_RELEASE_CAP`] as a fallback safety bound) so live requests are never
-/// starved.
 async fn warm_pool<P: PoolOps>(
     pool: &P,
     warm_target: u32,
@@ -537,19 +458,11 @@ async fn warm_pool<P: PoolOps>(
 
     let mut pending: FuturesUnordered<_> = (0..needed).map(|_| pool.acquire()).collect();
     let mut held_released = false;
-
-    // Drive an initial poll of `pending` so every concurrent `acquire()` enters
-    // its connect path (bumping `pool.size()` past `pop_idle`). Once
-    // `pool.size()` reaches `warm_target`, release `held` right away instead of
-    // waiting for the first handshake or `HELD_RELEASE_CAP`.
     while !held_released && pool.size() < warm_target {
         match poll!(pending.next()) {
             Poll::Ready(Some(result)) => match result {
                 Ok(conn) => {
                     if pool.size() < warm_target {
-                        // Keep until every concurrent `acquire()` has opened
-                        // its own connection instead of recycling this one back
-                        // out of the idle queue.
                         held.push(conn);
                     } else {
                         drop(conn);
@@ -628,9 +541,6 @@ async fn warm_pool<P: PoolOps>(
         }
     }
 }
-
-/// Gracefully closes idle connections until at most `keep` idle connections
-/// remain, stopping immediately on returning demand, shutdown, or pool close.
 async fn drain_idle<P: PoolOps>(
     pool: &P,
     shared: &DemandShared,

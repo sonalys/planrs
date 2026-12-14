@@ -1,9 +1,3 @@
-//! Browser WebAssembly facade for planrs (DR-0081).
-//!
-//! Owns every `#[wasm_bindgen]` export compiled into `web/src/wasm/planrs.{js,d.ts}`
-//! and `planrs_bg.wasm` (built with `wasm-bindgen --out-name planrs`), plus the
-//! browser-only workspace core, expression-document, and rich-text adapters.
-
 #[cfg(target_arch = "wasm32")]
 pub mod auth;
 #[cfg(target_arch = "wasm32")]
@@ -28,10 +22,6 @@ mod clock {
         #[wasm_bindgen(js_namespace = performance, js_name = now, catch)]
         fn performance_now() -> Result<f64, JsValue>;
     }
-
-    /// Monotonic microsecond clock backed by `performance.now()` (zero extra
-    /// Cargo dependencies, no wasm-bindgen `snippets/` directory, falling back
-    /// safely to `chrono::Utc::now()` if unavailable; `DR-0096`).
     pub(crate) fn monotonic_now_us() -> u64 {
         let us = match performance_now() {
             Ok(ms) if ms.is_finite() && ms >= 0.0 => ms * 1_000.0,

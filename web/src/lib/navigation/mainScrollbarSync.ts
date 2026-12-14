@@ -1,19 +1,6 @@
-/**
- * Synchronizes a transparent native below-topbar scrollbar proxy 1:1 with the
- * main page scroller (FR-NAV-020).
- *
- * The main scroller keeps full height from the top of the column so page
- * content slides visibly behind the translucent blurred topbar, while the
- * proxy starts strictly at the bottom of the topbar. Setting the proxy's inner
- * spacer to `proxy.clientHeight + (main.scrollHeight - main.clientHeight)`
- * gives both containers the exact same `maxScroll`, enabling direct 1:1
- * `scrollTop` mirroring without proportional rounding drift.
- */
-
 export interface MainScrollbarSyncHandle {
-  /** Re-measure scroll bounds and mirror current `main.scrollTop` immediately. */
   sync: () => void
-  /** Disconnect observers, listeners, and pending frames. */
+
   destroy: () => void
 }
 
@@ -70,7 +57,9 @@ export function bindMainScrollbarProxy(
     const active = maxScroll > 0 && proxyClientHeight > 0
 
     proxy.classList.toggle('inactive', !active)
-    const nextHeight = active ? `${Math.ceil(proxyClientHeight + maxScroll)}px` : '0px'
+    const nextHeight = active
+      ? `${Math.ceil(proxyClientHeight + maxScroll)}px`
+      : '0px'
     if (spacer.style.height !== nextHeight) {
       spacer.style.height = nextHeight
     }

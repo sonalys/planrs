@@ -29,7 +29,11 @@ import {
 import { isEntryBlock } from '@/lib/models/page/blockFields'
 import { commentBodyPlainText } from '@/lib/models/page/comments'
 import type { DocumentId } from '@/lib/models/ids'
-import { accessState, canReadReference, canWriteLocally } from '@/lib/app/core/access.svelte'
+import {
+  accessState,
+  canReadReference,
+  canWriteLocally,
+} from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
 import {
   automationValuesFor,
@@ -48,40 +52,22 @@ import {
 import { routingState } from '@/lib/app/core/routing.svelte'
 import { tableDataState } from '@/lib/app/page/tableData.svelte'
 
-/**
- * DR-0063, DR-0066, FR-AUTO-044: the device runs, beside a write it made,
- * the open page's automations that use values of other documents (its
- * tables' cells, a list of other documents) and watch a value that write
- * changed. The core runs the ones that use only the page (its properties,
- * its blocks' fields, its checklists) inside the
- * write itself, and names the rest of the page's in the changes it hands
- * on: the device runs those, and never one the core ran. Each document is
- * read from, and written through, a copy of its own; what the automation
- * writes runs nothing more (FR-AUTO-013).
- */
-
 type Write = AutomationWrite
 
-/** The most items a list holds in a run (the core's `MAX_MEMBERS`). */
 const MAX_MEMBERS = 1_000
 
-/** How many documents a run reads at once. */
 const READS_AT_ONCE = 8
 
-/** The members of an automation's lists, by the list's name. */
 type Members = Record<string, Array<Record<string, Slot>>>
 
-/** The entries a block held before a change, by the block (`LocalChanges.inside`). */
 type Inside = LocalChanges['inside']
 
-/** The type of the block `id` the open page shows; none when it shows none. */
 function shownType(id: string): string | undefined {
   const crdt = pageDocumentState.crdt
   const block = crdt ? readBlock(crdt, id) : null
   return block ? (typeof block.type === 'string' ? block.type : '') : undefined
 }
 
-/** Bare fields of a checklist entry block (DR-0066, FR-AUTO-084). */
 const ENTRY_FIELD_NAMES = new Set(['checked', 'label', 'indent'])
 
 const UUID_RE =
@@ -90,11 +76,6 @@ const UUID_RE =
 const ISO_DATETIME_RE =
   /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:([Zz])|([+-])(\d{2}):?(\d{2}))?$/
 
-/**
- * Parse a poll deadline string into UTC epoch milliseconds matching Rust
- * `parse_poll_deadline_ms` strictly (`capture-location-agnostic-data`: never
- * constructs `Date` from hand-built ISO strings or raw `Date.parse`).
- */
 function parsePollDeadlineUtcMs(raw: string): number | null {
   const s = raw.trim()
   if (!s) return null
@@ -122,7 +103,9 @@ function parsePollDeadlineUtcMs(raw: string): number | null {
   const hour = Number.parseInt(dt[4], 10)
   const minute = Number.parseInt(dt[5], 10)
   const second = dt[6] ? Number.parseInt(dt[6], 10) : 0
-  const msPart = dt[7] ? Number.parseInt(dt[7].padEnd(3, '0').slice(0, 3), 10) : 0
+  const msPart = dt[7]
+    ? Number.parseInt(dt[7].padEnd(3, '0').slice(0, 3), 10)
+    : 0
   if (
     month < 1 ||
     month > 12 ||
@@ -216,13 +199,6 @@ function resolvePollDeadlineUtc(
   return null
 }
 
-/**
- * Why a run cannot read a block of the page it names, as the core says it
- * (FR-AUTO-081, FR-AUTO-090, FR-AUTO-223, FR-AUTO-224, DR-0102): a list of the
- * page whose block the page no longer shows or is not the checklist, table, or
- * comments block expected, a poll whose block is gone, or an entry/row whose
- * block is gone or lies inside no checklist or table of the page.
- */
 function misnamedBlock(automation: Automation): string | undefined {
   const context = Object.entries(automation.context ?? {})
   for (const [name, handle] of context) {
@@ -282,16 +258,6 @@ function misnamedBlock(automation: Automation): string | undefined {
   return undefined
 }
 
-/**
- * The members of an automation's lists as the page holds them now
- * (DR-0065, DR-0066, DR-0060 stage 3) and as they were before the change
- * (`inside`: the entries/rows each block held before; a block it does not name
- * held what it holds now), and why it cannot run, if it cannot: a block of the
- * page it names that is not the page's own checklist/entry or table/row
- * (FR-AUTO-090, FR-AUTO-223), a list whose block the page no longer holds, or
- * one with too many items. A checklist holds its `entry` blocks; a table holds
- * its `row` blocks (ignoring `column` and foreign blocks).
- */
 function membersOf(
   automation: Automation,
   inside: Inside = {},
@@ -317,8 +283,6 @@ function membersOf(
           : expectedParent === 'comments'
             ? 'comment'
             : 'entry'
-      // A view, or a block of another type, holds none (FR-AUTO-090); a block
-      // inside that is not an entry/row/comment is no member.
       const lying =
         crdt && shownType(block) === expectedParent
           ? readBlocksInside(crdt, block)
@@ -330,8 +294,6 @@ function membersOf(
             ? child.type === 'comment' && child.deleted !== true
             : child.type === 'row',
       )
-      // The core names each block a block held before with its type then,
-      // and, as the core does, only matching entries/rows/comments were members.
       const was = inside[block]?.filter(
         (entry) => (entry as { type?: unknown }).type === expectedMember,
       )
@@ -352,12 +314,10 @@ function membersOf(
   return { members, before, problem }
 }
 
-/** The list variable a For each's list starts from, as the core reads it. */
 function forEachRoot(list: string): string {
   return /^[\s(]*([A-Za-z_][A-Za-z0-9_]*)/.exec(list)?.[1] ?? ''
 }
 
-/** The values a path names: a list's field in each of its members. */
 function slotsWatched(
   automation: Automation,
   members: Members,
@@ -373,20 +333,11 @@ function slotsWatched(
   )
 }
 
-/**
- * An automation to run. The core tells the trigger a change fires from
- * the changed values (FR-AUTO-056), so none is named here.
- */
 interface Fired {
   id: string
   automation: Automation
 }
 
-/**
- * The open page's automations that watch one of `properties` of
- * `document`, another document than the page: each that uses other
- * documents (DR-0066).
- */
 function watching(document: string, properties: readonly string[]): Fired[] {
   const crdt = pageDocumentState.crdt
   if (!crdt) return []
@@ -395,13 +346,8 @@ function watching(document: string, properties: readonly string[]): Fired[] {
   const fired: Fired[] = []
   for (const [id, stored] of parseAutomations(crdt.automations())) {
     if (stored.enabled === false) continue
-    // DR-0074 package E4a: one stored with rules is watched by the values
-    // and WHEN derived from its rules.
     const automation = resolvedOrNone(stored)
     if (!automation) continue
-    // DR-0102 (`FR-AUTO-303`, `FR-AUTO-306`): a poll on the open page whose
-    // `deadlineRef` points to `document` propagates referenced property edits
-    // to `#Poll › Deadline` (or `#Poll`) change triggers when readable.
     const watchesLinkedPollDeadline =
       readableRef &&
       (automation.when ?? []).some((trigger) => {
@@ -446,8 +392,6 @@ function watching(document: string, properties: readonly string[]): Fired[] {
       continue
     }
     if (!usesOtherDocuments(automation)) continue
-    // A list that is gone watches nothing; one with too many items fires,
-    // and its run says why.
     const { members } = membersOf(automation)
     const watched = (automation.when ?? []).some(
       (trigger) =>
@@ -462,11 +406,6 @@ function watching(document: string, properties: readonly string[]): Fired[] {
   return fired
 }
 
-/**
- * The page's automations the core left to the device for a change of the
- * page (`ids`, DR-0066): it ran every other one the change fired inside
- * the write, so none of those runs again here.
- */
 function leftToDevice(ids: readonly string[]): Fired[] {
   const crdt = pageDocumentState.crdt
   if (!crdt || ids.length === 0) return []
@@ -494,7 +433,6 @@ async function readProperties(
   return properties
 }
 
-/** What each write's place holds in `copy`, as stored, to tell which a write changed. */
 function storedAt(copy: WasmCrdtDocument, writes: readonly Write[]): string[] {
   const properties = parseSnapshot(copy).properties
   const blocks = new Map<string, Record<string, unknown> | null>()
@@ -585,11 +523,6 @@ function makeFailedClientTrace(
   }
 }
 
-/**
- * Persists a client-origin execution trace into `map:automation-traces` on the
- * owning page's CRDT (`DR-0096`, `FR-AUTO-284`, `FR-AUTO-286`). Never records
- * when the run was aborted (`FR-AUTO-274`) or the owning page is not writable.
- */
 async function persistClientTrace(
   pageId: string,
   automationId: string,
@@ -617,17 +550,9 @@ async function persistClientTrace(
       if (!addsNothing(update)) socket.sendUpdate(update)
     })
   } catch {
-    // Best-effort when the owning page was closed and its socket is unavailable.
   }
 }
 
-/**
- * Writes a document's part of a run in one update of its copy; answers
- * the writes that changed a value (FR-AUTO-034: a value already as
- * written, or an entry's label already showing the text, is not told).
- * When `atomicTrace` is provided for the owning `pageId`, writes and trace
- * recording are committed atomically in a single CRDT update (`FR-AUTO-286`).
- */
 async function writeDocument(
   pageId: string,
   document: string,
@@ -667,16 +592,11 @@ async function writeDocument(
     copy.setActorId?.(actorId)
     const before = storedAt(copy, writes)
     const update = withTrace
-      ? applyAutomationWritesWithTrace(
-          copy,
-          payload,
-          withTrace.automationId,
-          {
-            ...withTrace.trace,
-            automation_id: withTrace.automationId,
-            origin: 'client',
-          },
-        )
+      ? applyAutomationWritesWithTrace(copy, payload, withTrace.automationId, {
+          ...withTrace.trace,
+          automation_id: withTrace.automationId,
+          origin: 'client',
+        })
       : copy.applyAutomationWrites(json)
     if (addsNothing(update)) {
       return { update, changed: [], recordedTrace: Boolean(withTrace) }
@@ -702,9 +622,6 @@ async function writeDocument(
     return { changed, recordedTrace }
   }
   if (document === pageId) {
-    // User navigated away from the owning page mid-run (`FR-AUTO-286`): apply
-    // owning-page writes + atomic trace via a short-lived socket when writable,
-    // or skip both rather than recording a `status: 'ran'` trace without writes.
     if (isAborted() || !canWriteLocally(pageId as DocumentId)) {
       return { changed: [], recordedTrace: false, skipped: true }
     }
@@ -737,7 +654,6 @@ async function writeDocument(
   if (isAborted() || changed.length === 0) {
     return { changed: [], recordedTrace: false }
   }
-  // A table shows its cells from what it last read: show the new ones now.
   const shown = tableDataState.tableDocValues[document as DocumentId]
   if (shown) {
     const next = { ...shown }
@@ -753,7 +669,6 @@ async function writeDocument(
   return { changed, recordedTrace: false }
 }
 
-/** Every value an automation reads: its variables', and its lists' members' now and before. */
 function slotsRead(automation: Automation, ...lists: Members[]): Slot[] {
   return [
     ...Object.values(automation.context ?? {}).flatMap((handle) =>
@@ -771,13 +686,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
-/**
- * Whether the member may make every write in a stored shape-2 rule's `then`
- * actions (DR-0074, DR-0060 stage 3, FR-AUTO-044, FR-AUTO-222, FR-AUTO-223):
- * own-page targets (including table rows/cells and checklist entries) and
- * For each item fields/columns need `pageWritable`; other-page properties
- * need `canWriteLocally` on their target document.
- */
 function ruleActionsWritable(
   actions: unknown,
   pageId: string,
@@ -822,12 +730,6 @@ function isPageWritable(): boolean {
   )
 }
 
-/**
- * Whether the member may run it: reads every document it reads and writes
- * every document it writes, the page (its properties and its blocks'
- * fields) through its open, writable copy. One that the member may not
- * run is left alone, without a word.
- */
 function mayRun(
   definition: Automation,
   pageId: string,
@@ -855,13 +757,11 @@ function mayRun(
   }
   const written: Slot[] = []
   for (const action of automation.then ?? []) {
-    // A Call writes nothing; only the server runs one (FR-AUTO-133).
     if (action.kind === 'call') continue
     if (action.kind !== 'for_each') {
       written.push(...slotsAt(context, action.handle))
       continue
     }
-    // FR-AUTO-083: a For each may write in any item of its list.
     const list = forEachRoot(action.list)
     for (const write of action.then) {
       const [name, field] = write.handle
@@ -887,12 +787,6 @@ function mayRun(
   return true
 }
 
-/**
- * How a write is told in a notice: by the variable it is, or, for an item
- * of a list a For each wrote, the list, the item's place, and its field
- * (`Tasks › Entry 2 › checked`, a field of an entry block of the page
- * included; FR-AUTO-054: by place, never by what it holds).
- */
 function writeLabel(
   automation: Automation,
   members: Members,
@@ -946,10 +840,6 @@ function writeLabel(
   return locationLabels(automation, [write])[0]
 }
 
-/**
- * `automation` as a run gathers its values: one stored with rules
- * resolved on the open page (DR-0074 package E4a); none when it cannot be.
- */
 function resolvedOrNone(automation: Automation): Automation | null {
   const page = routingState.selectedId ?? ''
   try {
@@ -980,12 +870,6 @@ async function run(
     return Math.max(0, Math.round((now - startedPerfMs) * 1_000))
   }
   const name = definition.name || 'An automation'
-  // DR-0074 package E4a: one stored with rules runs by the values its page
-  // resolves for it, named as the app names them; it gathers them as one
-  // stored with WHEN, IF, and THEN does, by its derived values. Another
-  // page's values it reads are resolved from that page as it is now (P2d);
-  // one naming a page the member cannot read or a static target the member
-  // cannot write is left alone without opening any page or saying a word.
   for (const other of Object.keys(otherPagesOf(definition, pageId))) {
     if (!canReadReference(other as DocumentId)) return
   }
@@ -1045,8 +929,6 @@ async function run(
     return
   }
   const onPage = changed.document === pageId
-  // DR-0065, DR-0066: a list's members are the block's as it is when it
-  // runs, and, for a change of the page, as they were before it.
   const {
     members,
     before: membersBefore,
@@ -1098,7 +980,9 @@ async function run(
       }
     }
     const pollRefDocs: string[] = []
-    const collectPollRefDoc = (record: Record<string, unknown> | null): void => {
+    const collectPollRefDoc = (
+      record: Record<string, unknown> | null,
+    ): void => {
       const rawPoll = isRecord(record?.poll) ? record.poll : null
       const deadlineRef =
         rawPoll && isRecord(rawPoll.deadlineRef) ? rawPoll.deadlineRef : null
@@ -1122,7 +1006,6 @@ async function run(
         )
       }
     }
-    // Each value once: a member may be in the list now and before.
     const slots = [
       ...new Map(
         slotsRead(automation, members, membersBefore).map((slot) => [
@@ -1133,7 +1016,6 @@ async function run(
         ]),
       ).values(),
     ]
-    // Each document through a copy of its own, a few side by side.
     const documents = [
       ...new Set([
         ...slots.map((slot) => slot.document ?? pageId),
@@ -1153,9 +1035,6 @@ async function run(
     }
     if (isAborted()) return
 
-    // DR-0102 (`FR-AUTO-300`–`306`): synthesize normalized fields and before-change
-    // snapshots for referenced `comment` and `poll` blocks so cross-page client
-    // runs have 1:1 parity with `crates/planrs-crdt/src/automations.rs`.
     const commentBlockIds = new Set<string>()
     for (const [handleName, handle] of Object.entries(
       automation.context ?? {},
@@ -1295,7 +1174,9 @@ async function run(
           prevByField.set('dislike_count', prevDislikes.length)
         }
         const prevReact = encodeReactions(beforeReactions)
-        if (JSON.stringify(prevReact.value) !== JSON.stringify(nowReact.value)) {
+        if (
+          JSON.stringify(prevReact.value) !== JSON.stringify(nowReact.value)
+        ) {
           prevByField.set('reactions', prevReact.value)
           prevByField.set('reaction_count', prevReact.count)
         }
@@ -1494,9 +1375,6 @@ async function run(
 
     const field = (block: string, name: string): unknown =>
       blockOf(block)?.[name] ?? null
-    // What a block's value was before the change: an entry's label is its
-    // label in `text:labels` (DR-0068 (d)), any other (including a table row
-    // with a column named `'label'`, DR-0060 Stage 3) is a field.
     const changedBefore = (
       slot: Slot,
     ): { changed: true; old: unknown } | null => {
@@ -1537,7 +1415,6 @@ async function run(
         ...(slot.document ? { document: slot.document } : {}),
         property: slot.name,
         value: read.get(slot.document ?? pageId)?.[slot.name] ?? null,
-        // FR-AUTO-053: what the change that fired it replaced.
         ...((slot.document ?? pageId) === changed.document &&
         Object.hasOwn(before, slot.name)
           ? { changed: true, old: before[slot.name] ?? null }
@@ -1551,7 +1428,6 @@ async function run(
         JSON.stringify(stored),
         JSON.stringify(members),
         JSON.stringify(membersBefore),
-        // The core tells the trigger fired from the changed values (FR-AUTO-056).
         JSON.stringify({ kind: 'changed' }),
         Date.now(),
         pageId,
@@ -1560,8 +1436,6 @@ async function run(
       ),
     ) as RunAutomationReport
     if (isAborted()) return
-    // Idle: the change touched a watched value and fired no trigger (a
-    // list that only lost an item, watched for getting one).
     if (report.outcome === 'idle') return
     if (report.outcome === 'skipped') {
       if (report.trace) {
@@ -1592,18 +1466,12 @@ async function run(
       const document = write.document ?? pageId
       byDocument.set(document, [...(byDocument.get(document) ?? []), write])
     }
-    // Order other documents before `pageId` so `pageId`'s writes and trace can
-    // commit atomically in a single CRDT update via `applyAutomationWritesWithTrace`
-    // only after external writes succeed (`FR-AUTO-286`).
     const orderedEntries: Array<[string, Write[]]> = [
       ...[...byDocument.entries()].filter(([doc]) => doc !== pageId),
       ...(byDocument.has(pageId)
         ? [[pageId, byDocument.get(pageId) as Write[]] as [string, Write[]]]
         : []),
     ]
-    // FR-AUTO-034: only what changed is told. Each document is written by
-    // an update of its own: one that fails after others were written
-    // leaves them, and says so (FR-AUTO-083).
     const written: Write[] = []
     let traceRecorded = false
     let owningWriteSkipped = false
@@ -1676,24 +1544,6 @@ async function run(
   }
 }
 
-/**
- * Runs, after the write that made them, the automations a device's own
- * changes to `document` trigger: for a change of the open page, those the
- * core left to the device (DR-0066; it ran the others inside the write);
- * for another document, the page's automations watching a property it
- * changed. `changes` holds each changed value as it was before. Not
- * awaited by the writer: a document the automation reads may be the one
- * that writer still holds.
- *
- * Honors each automation's configured `concurrency` policy (`FR-AUTO-274`,
- * `DR-0091`):
- * - `'single'` (default): runs sequentially FIFO on the shared single-run lane
- *   (also preserving `FR-AUTO-010` id ordering across default automations).
- * - `'parallel'`: launches overlapping triggers concurrently without waiting.
- * - `'abort_previous'`: cancels any in-flight run of that automation via a
- *   monotonic generation token before starting the new run so stale writes or
- *   notices never land.
- */
 export function runAutomationsWatching(
   document: string,
   changes: LocalChanges,
@@ -1724,8 +1574,6 @@ export function runAutomationsWatching(
       track(run(pageId, item.id, item.automation, { document, changes }))
       continue
     }
-    // `abort_previous`: bump generation so any earlier in-flight run stops
-    // before executing stale evaluations or writes (`FR-AUTO-274`).
     const key = `${pageId}:${item.id}`
     const generation = (abortGeneration.get(key) ?? 0) + 1
     abortGeneration.set(key, generation)
@@ -1741,9 +1589,6 @@ export function runAutomationsWatching(
   }
 
   if (singleFired.length > 0) {
-    // One after another, in order of id, each reading what the ones before
-    // it wrote (FR-AUTO-010), and after every run a change before this one
-    // started: two changes in a row never read the same values.
     const next = singleQueue.then(async () => {
       for (const { id, automation } of singleFired) {
         await run(pageId, id, automation, { document, changes })
@@ -1754,16 +1599,12 @@ export function runAutomationsWatching(
   }
 }
 
-/** Sequential FIFO lane for `'single'` (default) automations; never rejects. */
 let singleQueue: Promise<void> = Promise.resolve()
 
-/** Monotonic cancellation token per `(pageId, automationId)` for `'abort_previous'`. */
 const abortGeneration = new Map<string, number>()
 
-/** Every currently scheduled or in-flight local automation run. */
 const inFlight = new Set<Promise<void>>()
 
-/** Resolves once every run asked for so far has settled across all policies. */
 export async function automationRunsSettled(): Promise<void> {
   while (inFlight.size > 0) {
     await Promise.all([...inFlight])

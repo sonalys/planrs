@@ -45,15 +45,9 @@ class RoutingState {
   profileUserId = $state<UserId | null>(null)
   pendingRoute =
     parsedHashRoute ?? (cachedRouteHash ? parseRoute(cachedRouteHash) : null)
-  /**
-   * FR-NAV-009: the public hash route to return to when a guest clicks Back on
-   * the sign-in screen after choosing Sign in from a public page or folder.
-   */
+
   publicReturnHash = $state<string | null>(null)
-  /**
-   * FR-NAV-024: the prior non-profile hash route to return to when clicking
-   * Back on a member's profile view.
-   */
+
   profileReturnHash = $state<string | null>(null)
   initialRouteDone = $state(false)
   lastAppliedHash = location.hash
@@ -81,7 +75,6 @@ class RoutingState {
       return items
     }
     if (this.profileUserId) {
-      // FR-NAV-021, FR-NAV-023: show a Profile root breadcrumb matching Settings (`⚙️ Settings / ...`).
       items.push(
         {
           id: 'profile',
@@ -121,8 +114,6 @@ class RoutingState {
           ? { onSelect: () => coreLifecycle.closeAutomations() }
           : {}),
       })
-      // FR-AUTO-060, FR-NAV-011, FR-NAV-023: the automations page, open automation,
-      // and any nested Map List scopes appear in the topbar breadcrumb trail.
       if (automationsOpen) {
         items.push({
           id: 'automations',
@@ -150,7 +141,6 @@ function closeOpenPage(): void {
 }
 
 export function syncTabTitle() {
-  // FR-NAV-004
   document.title = tabTitle(
     authState.authMode ? null : routingState.breadcrumbItems.at(-1)?.label,
   )
@@ -247,10 +237,6 @@ export function currentRouteHash(): string {
   return routeHash(folderRouteKey(folder), null)
 }
 
-/**
- * Adds a history entry for the place the app shows now, for a place the
- * member went to on purpose (the automations page and what it shows).
- */
 export function pushCurrentRoute(): void {
   const hash = currentRouteHash()
   if (hash !== location.hash) window.history.pushState(null, '', hash)
@@ -258,10 +244,6 @@ export function pushCurrentRoute(): void {
   cacheRoute(hash)
 }
 
-/**
- * Replaces the current history entry with the canonical route for what the
- * app shows now (e.g. normalizing a deep link whose target map was removed).
- */
 export function replaceCurrentRoute(): void {
   const hash = currentRouteHash()
   if (hash !== location.hash) window.history.replaceState(null, '', hash)
@@ -303,17 +285,12 @@ export function openUserProfile(userId: UserId | null | undefined): void {
   cacheRoute(hash)
 }
 
-/** Tooltip label for the member profile Back control (`FR-NAV-024`). */
 export function profileBackTitle(): string {
   return routingState.profileReturnHash?.startsWith('#/settings')
     ? 'Back to settings'
     : 'Back to workspace'
 }
 
-/**
- * FR-NAV-024: leave a member's profile and return to the prior in-app place,
- * or to the default workspace folder when opened via a direct deep link.
- */
 export async function closeUserProfile(): Promise<void> {
   if (!routingState.profileUserId || routeApplying) return
   const targetHash = routingState.profileReturnHash
@@ -462,7 +439,6 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
   routingState.profileUserId = null
   routingState.profileReturnHash = null
   const pageFolderMap = coreLifecycle.getPageFolderMap()
-  // FR-NAV-015: resolve the page's owning folder from the workspace page tree.
   if (pageFolderMap[route.pageId]) {
     routingState.selectedFolderId = pageFolderMap[route.pageId]
   } else if (folderId) {
@@ -471,13 +447,10 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
     routingState.selectedFolderId = null
   }
   routingState.focusedSectionKey = route.focus
-  // FR-NAV-007: a member's link to the page's automations opens them; an
-  // automation the page does not hold shows the list.
   if (
     route.automations &&
     authState.session &&
     !documentsState.selectedDeletedAt &&
-    // Another page may have been opened while this one loaded.
     routingState.selectedId === route.pageId
   ) {
     coreLifecycle.showAutomations(route.automations)
@@ -488,10 +461,6 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
   return true
 }
 
-/**
- * FR-NAV-009: return from the sign-in screen to the public page or folder the
- * guest left when they clicked Sign in.
- */
 export async function returnToPublicMode(): Promise<boolean> {
   const targetHash = routingState.publicReturnHash
   if (!targetHash || authState.session || routeApplying) return false
@@ -546,11 +515,7 @@ export async function handleHashChange(): Promise<void> {
     authState.invitationCode = null
     authState.invitationError = ''
   }
-  // FR-NAV-008: on the sign-in screen, hash navigation to a public page or
-  // folder enters public mode without requiring a reload.
   if (!authState.session && !authState.publicMode) {
-    // FR-SESSION-014, FR-SESSION-021: keep the sign-in / other-account screen
-    // up while unsent changes wait for the device owner.
     if (
       sessionState.otherAccount !== null ||
       (sessionState.ended && sessionState.unsentCount > 0)
@@ -601,8 +566,6 @@ export async function handleHashChange(): Promise<void> {
         : currentRouteHash()
       : currentRouteHash()
     if (nextHash !== location.hash) {
-      // FR-NAV-018: normalize invalid or unmatched routes in place without
-      // pushing a duplicate history entry.
       window.history.replaceState(null, '', nextHash)
     }
     routingState.lastAppliedHash = nextHash
@@ -670,15 +633,14 @@ export async function openDocumentReference(
   const folderId = coreLifecycle.getPageFolderMap()[id] ?? null
   const focus =
     blockFocus ?? (section ? coreLifecycle.pageSectionFocusKey(section) : null)
-  // Guard with `routeApplying` while switching pages so `syncRouteHash` does
-  // not strip `/b/<focus>` during `connectDocument` before the page loads.
   routeApplying = true
   try {
-    // Push the new location before changing selection: the route effect would
-    // otherwise replace the current entry when selectedId updates.
     pushRoute(id, folderId, focus)
     await selectPage(id)
-    if (routingState.selectedId !== id || !coreLifecycle.isPageInitialLoaded()) {
+    if (
+      routingState.selectedId !== id ||
+      !coreLifecycle.isPageInitialLoaded()
+    ) {
       return
     }
     if (focus) {
@@ -699,7 +661,6 @@ async function focusPropertyReference(path: string): Promise<void> {
   if (!name) return
   coreLifecycle.openPageProperties()
   await tick()
-  // DR-0068 (l): a row is keyed by its property's id on a page read by id.
   const row = document.querySelector<HTMLElement>(
     `[data-property-row="${CSS.escape(coreLifecycle.getPagePropertyKey(name))}"]`,
   )

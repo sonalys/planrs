@@ -7,12 +7,6 @@ import type { PageSectionEntry } from '@/lib/models/types'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import { useTestClipboard } from '@/test/clipboard'
 
-/*
- * Requirements: typing or deleting over a selection that starts in one text or
- * heading section and ends in a later one edits both sections in place, keeps
- * each as its own section, and hands wholly covered sections to the app.
- */
-
 const textA = '0190a000-0000-7000-8000-000000000a01'
 const heading = '0190a000-0000-7000-8000-000000000a02'
 const textB = '0190a000-0000-7000-8000-000000000a03'
@@ -64,7 +58,6 @@ async function textBlock(
   })
 }
 
-/** Pointer coordinates, relative to `block`, of one edge of `word`. */
 function wordEdge(
   block: HTMLElement,
   word: string,
@@ -84,7 +77,6 @@ function wordEdge(
   }
 }
 
-/** Drag a real pointer selection from before one word to after another. */
 async function dragSelect(
   from: HTMLElement,
   fromWord: string,
@@ -117,7 +109,6 @@ function sectionIds(container: HTMLElement): string[] {
 }
 
 describe('PageSections cross-section replace', () => {
-  // FR-EDITOR-023, FR-EDITOR-024, FR-EDITOR-026, FR-EDITOR-028, FR-EDITOR-029
   it('types over a selection that spans two text sections', async () => {
     const container = setup([first, last])
     const a = await textBlock(container, textA)
@@ -142,8 +133,6 @@ describe('PageSections cross-section replace', () => {
       expect(b).toHaveTextContent('epsilon zeta eta theta')
     })
   })
-
-  // FR-EDITOR-023, FR-EDITOR-026, FR-EDITOR-028, FR-EDITOR-029
   it('deletes a selection that spans two text sections with Backspace', async () => {
     const container = setup([first, last])
     const a = await textBlock(container, textA)
@@ -167,8 +156,6 @@ describe('PageSections cross-section replace', () => {
       expect(b).toHaveTextContent('epsilon zeta eta theta')
     })
   })
-
-  // FR-EDITOR-025, FR-EDITOR-028
   it('hands a wholly covered section to the app and restores it on undo', async () => {
     const restore = vi.fn()
     const remove = vi.fn(() => restore)
@@ -196,8 +183,6 @@ describe('PageSections cross-section replace', () => {
       expect(b).toHaveTextContent('epsilon zeta eta theta')
     })
   })
-
-  // FR-EDITOR-040
   it('cuts a selection that spans two text sections', async () => {
     const container = setup([first, last])
     const a = await textBlock(container, textA)

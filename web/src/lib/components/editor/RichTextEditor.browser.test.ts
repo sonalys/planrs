@@ -6,13 +6,6 @@ import { userId as toUserId } from '@/lib/models/ids'
 import { SECTION_COMMANDS } from '@/lib/models/page/sectionCommands'
 import RichTextEditor from './RichTextEditor.svelte'
 
-/*
- * Requirements: references render as inline text in rich text and must take
- * part in native selection. Dragging through a reference keeps it highlighted,
- * and in read-only pages the selection spreads across neighboring text
- * sections and headings instead of being clamped to one editor.
- */
-
 const referenceId = '0190a000-0000-7000-8000-000000000099'
 const referenceHtml = `<p>Before <span data-doc-ref="${referenceId}" data-doc-property="title" class="document-reference">Reference Label</span> after</p>`
 
@@ -146,14 +139,14 @@ describe('RichTextEditor checklist label toolbar', () => {
 })
 
 describe('RichTextEditor drop cursor after a reorder drag', () => {
-  // FR-CHECK-066
   it('leaves no drop cursor in a label the drag crossed once it ends', async () => {
     const labels = [
       renderChecklistLabel('first entry'),
       renderChecklistLabel('second entry'),
     ]
     await waitFor(() => {
-      for (const label of labels) expect(label.querySelector('p')).not.toBeNull()
+      for (const label of labels)
+        expect(label.querySelector('p')).not.toBeNull()
     })
     const cursors = () =>
       document.querySelectorAll(
@@ -162,9 +155,6 @@ describe('RichTextEditor drop cursor after a reorder drag', () => {
 
     beginInternalDrag(null)
     try {
-      // The grip sits right of the entries, so a drag toward the first slot
-      // crosses each label past the end of its text. The synthetic mouse
-      // drag sends only dragover there, never a dragleave.
       for (const label of labels) {
         const text = label.querySelector('p')
         if (!text) throw new Error('label text missing')
@@ -188,7 +178,6 @@ describe('RichTextEditor drop cursor after a reorder drag', () => {
 })
 
 describe('RichTextEditor undo', () => {
-  // FR-EDITOR-010
   it('does not undo an external content refresh', async () => {
     const result = render(RichTextEditor, {
       value: '<p>alpha</p>',
@@ -215,13 +204,11 @@ describe('RichTextEditor undo', () => {
     for (let step = 0; step < 4; step += 1) {
       await userEvent.keyboard('{Control>}z{/Control}')
     }
-    // Undo must never take the externally refreshed content back.
     expect(editor.textContent).toContain('external')
   })
 })
 
 describe('RichTextEditor bubble menu', () => {
-  // FR-EDITOR-006
   it('places the toolbar above a selection that crosses editors', async () => {
     const top = render(RichTextEditor, {
       value: '<p>alpha beta gamma</p>',
@@ -242,8 +229,6 @@ describe('RichTextEditor bubble menu', () => {
       expect(topEditor.textContent).toContain('alpha')
       expect(bottomEditor.textContent).toContain('delta')
     })
-
-    // A selection inside the bottom editor shows its toolbar first.
     bottomEditor.focus()
     const bottomText = bottomEditor.querySelector('p')?.firstChild
     if (!bottomText) throw new Error('bottom text missing')
@@ -252,14 +237,8 @@ describe('RichTextEditor bubble menu', () => {
     const toolbar = attachedToolbars()[0]
     if (!toolbar) throw new Error('toolbar missing')
     await waitFor(() => expect(toolbar.style.visibility).toBe('visible'))
-
-    // Grow the selection upward into the editor above. ProseMirror gets no
-    // transaction for the part outside the bottom editor, so the visible
-    // toolbar must follow the DOM range instead of staying at the bottom.
     const topText = topEditor.querySelector('p')?.firstChild
     if (!topText) throw new Error('top text missing')
-    // Grow the range upward, keeping the anchor in the editor where the
-    // gesture started, as a real pointer drag does.
     const selection = window.getSelection()
     selection?.setBaseAndExtent(bottomText, 5, topText, 0)
     document.dispatchEvent(new Event('selectionchange'))
@@ -302,8 +281,6 @@ describe('RichTextEditor bubble menu', () => {
       new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
     )
     expect(toolbar.style.visibility).toBe('hidden')
-
-    // Pause before releasing so the old debounce would have fired already.
     await new Promise((resolve) => setTimeout(resolve, 350))
     const lastParagraph = editor.querySelectorAll('p')[7]?.firstChild
     if (!lastParagraph) throw new Error('last paragraph missing')
@@ -314,7 +291,6 @@ describe('RichTextEditor bubble menu', () => {
     document.dispatchEvent(
       new PointerEvent('pointerup', { bubbles: true, button: 0 }),
     )
-    // Do not reveal the toolbar at the stale coordinates even for one frame.
     expect(toolbar.style.visibility).toBe('hidden')
 
     await waitFor(() => expect(toolbar.style.visibility).toBe('visible'))
@@ -334,7 +310,6 @@ describe('RichTextEditor bubble menu', () => {
 })
 
 describe('RichTextEditor heading toolbar', () => {
-  // FR-EDITOR-014
   it('formats a text section as a heading from the toolbar', async () => {
     const result = render(RichTextEditor, {
       value: '',
@@ -348,9 +323,8 @@ describe('RichTextEditor heading toolbar', () => {
       onFlowSectionsChange: () => {},
       onchange: () => {},
     })
-    const editor = result.container.querySelector<HTMLElement>(
-      '[data-flow-editor]',
-    )
+    const editor =
+      result.container.querySelector<HTMLElement>('[data-flow-editor]')
     if (!editor) throw new Error('flow editor missing')
     await waitFor(() => expect(editor.textContent).toContain('hello world'))
 
@@ -375,7 +349,6 @@ describe('RichTextEditor heading toolbar', () => {
 })
 
 describe('RichTextEditor text alignment', () => {
-  // FR-EDITOR-045
   it('aligns the selected paragraphs from the toolbar menu, as one undo step', async () => {
     const result = render(RichTextEditor, {
       value: '',
@@ -389,9 +362,8 @@ describe('RichTextEditor text alignment', () => {
       onFlowSectionsChange: () => {},
       onchange: () => {},
     })
-    const editor = result.container.querySelector<HTMLElement>(
-      '[data-flow-editor]',
-    )
+    const editor =
+      result.container.querySelector<HTMLElement>('[data-flow-editor]')
     if (!editor) throw new Error('flow editor missing')
     await waitFor(() => expect(editor.textContent).toContain('third line'))
     const [first, second] = [...editor.querySelectorAll('p')]
@@ -422,18 +394,15 @@ describe('RichTextEditor text alignment', () => {
     const center = button('Align center')
     if (!center) throw new Error('Align center missing')
     await userEvent.click(center)
-
-    // Both paragraphs the selection touches, and nothing else. A changed
-    // paragraph is drawn anew: read the editor's paragraphs again.
     const aligned = () =>
-      [...editor.querySelectorAll('p')].map((paragraph) => paragraph.style.textAlign)
+      [...editor.querySelectorAll('p')].map(
+        (paragraph) => paragraph.style.textAlign,
+      )
     await waitFor(() => expect(aligned()).toEqual(['center', 'center', '']))
-    // FR-EDITOR-045: selecting an alignment closes the alignment popover.
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(
       toggle.querySelector('.align-glyph')?.getAttribute('data-align'),
     ).toBe('center')
-    // Reopening confirms the chosen alignment is marked pressed.
     await userEvent.click(toggle)
     expect(button('Align center')?.getAttribute('aria-pressed')).toBe('true')
     await userEvent.keyboard('{Escape}')
@@ -468,16 +437,11 @@ describe('RichTextEditor toolbar while Shift is held', () => {
     selectText(text, 0, 0)
     return editor
   }
-
-  // FR-EDITOR-041
   it('keeps the toolbar hidden while Shift extends a selection with the arrow keys', async () => {
     await renderFocusedEditor()
 
     await userEvent.keyboard('{Shift>}{ArrowRight}{ArrowRight}{ArrowRight}')
-    await waitFor(() =>
-      expect(window.getSelection()?.toString()).toBe('alp'),
-    )
-    // Give a wrongly shown toolbar the frames it needs to appear.
+    await waitFor(() => expect(window.getSelection()?.toString()).toBe('alp'))
     await new Promise((resolve) => setTimeout(resolve, 150))
     expect(shownToolbars()).toHaveLength(0)
 
@@ -490,8 +454,6 @@ describe('RichTextEditor toolbar while Shift is held', () => {
     await waitFor(() => expect(shownToolbars()).toHaveLength(1))
     expect(window.getSelection()?.toString()).toBe('alpha')
   })
-
-  // FR-EDITOR-041
   it('hides a visible toolbar when Shift is pressed and shows it on release', async () => {
     const editor = await renderFocusedEditor()
     const text = editor.querySelector('p')?.firstChild
@@ -505,8 +467,6 @@ describe('RichTextEditor toolbar while Shift is held', () => {
     await userEvent.keyboard('{/Shift}')
     await waitFor(() => expect(shownToolbars()).toHaveLength(1))
   })
-
-  // FR-EDITOR-041
   it('keeps the toolbar hidden after a Shift+click until Shift is released', async () => {
     const editor = await renderFocusedEditor()
     const paragraph = editor.querySelector('p')
@@ -529,7 +489,6 @@ describe('RichTextEditor toolbar while Shift is held', () => {
 })
 
 describe('RichTextEditor inline atoms, toolbar state, links, and slash commands', () => {
-  // FR-EDITOR-060
   it('navigates on unmodified single-click of editable doc refs and user mentions, not on drag', async () => {
     const onOpenReference = vi.fn()
     const onOpenUser = vi.fn()
@@ -548,11 +507,15 @@ describe('RichTextEditor inline atoms, toolbar state, links, and slash commands'
     )
     if (!editor) throw new Error('editor missing')
     const docRef = await waitFor(() => {
-      const el = editor.querySelector<HTMLElement>(`[data-doc-ref="${referenceId}"]`)
+      const el = editor.querySelector<HTMLElement>(
+        `[data-doc-ref="${referenceId}"]`,
+      )
       if (!el) throw new Error('doc ref missing')
       return el
     })
-    const mention = editor.querySelector<HTMLElement>(`[data-user-id="${mentionUser}"]`)
+    const mention = editor.querySelector<HTMLElement>(
+      `[data-user-id="${mentionUser}"]`,
+    )
     if (!mention) throw new Error('mention missing')
 
     await userEvent.click(docRef)
@@ -560,8 +523,6 @@ describe('RichTextEditor inline atoms, toolbar state, links, and slash commands'
 
     await userEvent.click(mention)
     expect(onOpenUser).toHaveBeenCalledWith(mentionUser)
-
-    // Dragging across the mention must select text rather than navigate.
     onOpenUser.mockClear()
     const editorRect = editor.getBoundingClientRect()
     const mentionRect = mention.getBoundingClientRect()
@@ -592,8 +553,6 @@ describe('RichTextEditor inline atoms, toolbar state, links, and slash commands'
     ])
     expect(onOpenUser).not.toHaveBeenCalled()
   })
-
-  // FR-EDITOR-066, FR-EDITOR-045
   it('exposes aria-pressed on all stateful toolbar toggle buttons and opens popovers above toolbar', async () => {
     const result = render(RichTextEditor, {
       value: '',
@@ -609,18 +568,21 @@ describe('RichTextEditor inline atoms, toolbar state, links, and slash commands'
     })
     const wrapper = result.container.firstElementChild as HTMLElement | null
     if (wrapper) wrapper.style.marginTop = '220px'
-    const editor = result.container.querySelector<HTMLElement>(
-      '[data-flow-editor]',
-    )
+    const editor =
+      result.container.querySelector<HTMLElement>('[data-flow-editor]')
     if (!editor) throw new Error('editor missing')
-    await waitFor(() => expect(editor.textContent).toContain('Formatting target'))
+    await waitFor(() =>
+      expect(editor.textContent).toContain('Formatting target'),
+    )
     const text = editor.querySelector('p')?.firstChild
     if (!text) throw new Error('text missing')
     editor.focus()
     selectText(text, 0, 10)
 
     const toolbar = await waitFor(() => {
-      const found = document.body.querySelector<HTMLElement>(':scope > .rich-text-toolbar')
+      const found = document.body.querySelector<HTMLElement>(
+        ':scope > .rich-text-toolbar',
+      )
       if (!found) throw new Error('toolbar missing')
       return found
     })
@@ -640,7 +602,9 @@ describe('RichTextEditor inline atoms, toolbar state, links, and slash commands'
       'Code block',
     ]
     for (const label of toggleLabels) {
-      const btn = toolbar.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)
+      const btn = toolbar.querySelector<HTMLButtonElement>(
+        `[aria-label="${label}"]`,
+      )
       expect(btn, `${label} button`).not.toBeNull()
       expect(btn?.getAttribute('aria-pressed')).toBe('false')
     }
@@ -649,8 +613,6 @@ describe('RichTextEditor inline atoms, toolbar state, links, and slash commands'
     if (!bold) throw new Error('bold missing')
     await userEvent.click(bold)
     await waitFor(() => expect(bold.getAttribute('aria-pressed')).toBe('true'))
-
-    // FR-EDITOR-045: Color and Alignment popovers open above the toolbar when space allows.
     const alignToggle = toolbar.querySelector<HTMLButtonElement>(
       '[aria-label="Text alignment"]',
     )
@@ -673,11 +635,10 @@ describe('RichTextEditor inline atoms, toolbar state, links, and slash commands'
       toolbar.getBoundingClientRect().top + 1,
     )
   })
-
-  // FR-EDITOR-063
   it('offers URL preview, Edit link with URL validation, and Remove link in the inline link popup', async () => {
     const result = render(RichTextEditor, {
-      value: '<p>Read <a href="https://example.com/guide">our guide</a> now</p>',
+      value:
+        '<p>Read <a href="https://example.com/guide">our guide</a> now</p>',
       onchange: () => {},
     })
     const editor = result.container.querySelector<HTMLElement>(
@@ -692,15 +653,19 @@ describe('RichTextEditor inline atoms, toolbar state, links, and slash commands'
 
     await userEvent.hover(anchor)
     const popup = await waitFor(() => {
-      const el = document.body.querySelector<HTMLElement>(':scope > .rich-text-link-popup')
+      const el = document.body.querySelector<HTMLElement>(
+        ':scope > .rich-text-link-popup',
+      )
       if (!el) throw new Error('link popup missing')
       return el
     })
-    expect(popup.querySelector('.rich-text-link-url')?.textContent?.trim()).toBe(
-      'https://example.com/guide',
-    )
+    expect(
+      popup.querySelector('.rich-text-link-url')?.textContent?.trim(),
+    ).toBe('https://example.com/guide')
 
-    const editBtn = popup.querySelector<HTMLButtonElement>('[aria-label="Edit link"]')
+    const editBtn = popup.querySelector<HTMLButtonElement>(
+      '[aria-label="Edit link"]',
+    )
     if (!editBtn) throw new Error('Edit link missing')
     await userEvent.click(editBtn)
 
@@ -725,13 +690,12 @@ describe('RichTextEditor inline atoms, toolbar state, links, and slash commands'
     await waitFor(() => {
       expect(applyBtn.disabled).toBe(true)
       expect(
-        document.body.querySelector('.rich-text-link-panel [role="alert"]')?.textContent,
+        document.body.querySelector('.rich-text-link-panel [role="alert"]')
+          ?.textContent,
       ).toContain('valid URL')
     })
 
     await userEvent.keyboard('{Escape}')
-
-    // Hover again and click Remove link: strips the link mark, keeps text.
     const liveAnchor = editor.querySelector<HTMLAnchorElement>('a')
     if (!liveAnchor) throw new Error('anchor missing after escape')
     await userEvent.unhover(liveAnchor)
@@ -748,8 +712,6 @@ describe('RichTextEditor inline atoms, toolbar state, links, and slash commands'
     await waitFor(() => expect(editor.querySelector('a')).toBeNull())
     expect(editor.textContent).toContain('our guide')
   })
-
-  // FR-EDITOR-064
   it('applies formatting slash commands and lets Enter insert a newline when no slash commands match', async () => {
     const result = render(RichTextEditor, {
       value: '',
@@ -765,9 +727,8 @@ describe('RichTextEditor inline atoms, toolbar state, links, and slash commands'
       onSectionCommand: () => undefined,
       onchange: () => {},
     })
-    const editor = result.container.querySelector<HTMLElement>(
-      '[data-flow-editor]',
-    )
+    const editor =
+      result.container.querySelector<HTMLElement>('[data-flow-editor]')
     if (!editor) throw new Error('editor missing')
     await waitFor(() => expect(editor.querySelector('p')).not.toBeNull())
 
@@ -782,19 +743,19 @@ describe('RichTextEditor inline atoms, toolbar state, links, and slash commands'
     await userEvent.keyboard('Section title{Enter}')
     await userEvent.keyboard('/zzzznomatch')
     await waitFor(() =>
-      expect(document.body.querySelector('.slash-picker-empty')?.textContent).toContain(
-        'No commands found',
-      ),
+      expect(
+        document.body.querySelector('.slash-picker-empty')?.textContent,
+      ).toContain('No commands found'),
     )
     const paragraphsBefore = editor.querySelectorAll('p').length
     await userEvent.keyboard('{Enter}')
     await waitFor(() =>
       expect(document.body.querySelector('.slash-picker')).toBeNull(),
     )
-    expect(editor.querySelectorAll('p').length).toBeGreaterThan(paragraphsBefore)
+    expect(editor.querySelectorAll('p').length).toBeGreaterThan(
+      paragraphsBefore,
+    )
   })
-
-  // FR-EDITOR-067
   it('omits the floating toolbar while read-only and attaches BubbleMenu cleanly when becoming writable', async () => {
     const result = render(RichTextEditor, {
       value: '<p>Upgrade read only text</p>',

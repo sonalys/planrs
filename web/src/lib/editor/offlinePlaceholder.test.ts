@@ -7,12 +7,6 @@ import {
   textWithoutOfflinePlaceholders,
 } from './offlinePlaceholder'
 
-/*
- * Requirements: FR-ACCESS-013. Copied content never carries the "not
- * available offline" text; a reference keeps its target so it resolves once
- * pasted online.
- */
-
 const REF = '0190a000-0000-7000-8000-000000000301'
 
 function copied(): HTMLElement {
@@ -22,7 +16,6 @@ function copied(): HTMLElement {
 }
 
 describe('copying content not available offline', () => {
-  // FR-ACCESS-013
   it('keeps the reference and drops the placeholder text', () => {
     const root = copied()
     stripOfflinePlaceholders(root)
@@ -31,17 +24,14 @@ describe('copying content not available offline', () => {
     expect(reference?.getAttribute('data-doc-ref')).toBe(REF)
     expect(root.textContent).toBe('See  nowKept')
   })
-
-  // FR-ACCESS-013
   it('reads text without the placeholder, leaving the shown content alone', () => {
     const root = copied()
-    expect(textWithoutOfflinePlaceholders(root)).not.toContain(OFFLINE_REFERENCE)
+    expect(textWithoutOfflinePlaceholders(root)).not.toContain(
+      OFFLINE_REFERENCE,
+    )
     expect(textWithoutOfflinePlaceholders(root)).toContain('Kept')
-    // The page still shows it.
     expect(root.textContent).toContain(OFFLINE_REFERENCE)
   })
-
-  // FR-ACCESS-013
   it('finds the placeholders a copied range covers', () => {
     const root = copied()
     document.body.append(root)

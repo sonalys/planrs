@@ -1,9 +1,3 @@
-/**
- * The administrator's plugins store and manager (`src/controller/plugins.spec.md`,
- * DR-0072, DR-0084): installations, store sources (URL-only), auto-loaded store
- * & update checks, pre-update breaking-change inspection, in-place upgrades,
- * and installation logs.
- */
 import { ApiError, NetworkError } from '@/lib/api/client'
 import {
   type AvailableUpdate,
@@ -53,11 +47,11 @@ function messageOf(error: unknown): string {
 class PluginsState {
   loading = $state(false)
   loaded = $state(false)
-  /** Plugins are turned off on the server (FR-PLUGIN-001). */
+
   off = $state(false)
   error = $state('')
   notice = $state('')
-  /** Whether secrets can be saved (FR-PLUGIN-032). */
+
   secretKey = $state(false)
   installations = $state<Installation[]>([])
   indexes = $state<PluginIndex[]>([])
@@ -65,15 +59,14 @@ class PluginsState {
   updates = $state<AvailableUpdate[]>([])
   storeLoading = $state(false)
   storeError = $state('')
-  /** Timestamp (epoch ms) of the last completed store/update check. */
+
   lastCheckedAt = $state<number | null>(null)
-  /** What is being done now: an installation's or index's id. */
+
   busy = $state<string | null>(null)
 }
 
 export const pluginsState = new PluginsState()
 
-/** Monotonic generation counter guarding `loadStore()` against stale out-of-order responses. */
 let storeGeneration = 0
 
 function failed(error: unknown): void {
@@ -84,7 +77,6 @@ function failed(error: unknown): void {
   pluginsState.error = messageOf(error)
 }
 
-/** FR-PLUGIN-023, FR-PLUGIN-105: installations and indexes, read again. */
 export async function loadPlugins(): Promise<void> {
   if (!pluginsOnline()) {
     pluginsState.error = PLUGINS_OFFLINE_MESSAGE
@@ -109,7 +101,6 @@ export async function loadPlugins(): Promise<void> {
   }
 }
 
-/** FR-PLUGIN-004, FR-PLUGIN-082, FR-PLUGIN-105, FR-PLUGIN-106: every index's plugins and available updates. */
 export async function loadStore(): Promise<void> {
   if (!pluginsOnline()) {
     pluginsState.storeError = PLUGINS_OFFLINE_MESSAGE
@@ -124,7 +115,6 @@ export async function loadStore(): Promise<void> {
     pluginsState.store = response.indexes
     pluginsState.updates = response.updates
     pluginsState.lastCheckedAt = Date.now()
-    // Keep index status cards in sync with the latest fetch results.
     const byId = new Map(response.indexes.map((entry) => [entry.id, entry]))
     pluginsState.indexes = pluginsState.indexes.map((index) => {
       const fresh = byId.get(index.id)
@@ -146,15 +136,10 @@ export async function loadStore(): Promise<void> {
   }
 }
 
-/**
- * FR-PLUGIN-004, FR-PLUGIN-082: opening the Plugins page loads installations,
- * refreshes every store index, and checks every installation for updates.
- */
 export async function loadPluginsPage(): Promise<void> {
   await Promise.all([loadPlugins(), loadStore()])
 }
 
-/** FR-PLUGIN-002, FR-PLUGIN-106: adds a store index by URL only; returns error text or `null`. */
 export async function addIndex(url: string): Promise<string | null> {
   pluginsState.busy = 'index'
   try {
@@ -175,7 +160,6 @@ export async function addIndex(url: string): Promise<string | null> {
   }
 }
 
-/** FR-PLUGIN-005, FR-PLUGIN-106, FR-PLUGIN-107: its installations stay, and removed sources clear store state immediately. */
 export function removeIndex(index: PluginIndex, onRemoved?: () => void): void {
   requestConfirm({
     title: 'Remove this store source?',
@@ -186,11 +170,17 @@ export function removeIndex(index: PluginIndex, onRemoved?: () => void): void {
         await pluginsApi.removeIndex(index.id)
         storeGeneration += 1
         pluginsState.storeLoading = false
-        pluginsState.indexes = pluginsState.indexes.filter((entry) => entry.id !== index.id)
+        pluginsState.indexes = pluginsState.indexes.filter(
+          (entry) => entry.id !== index.id,
+        )
         if (pluginsState.store) {
-          pluginsState.store = pluginsState.store.filter((entry) => entry.id !== index.id)
+          pluginsState.store = pluginsState.store.filter(
+            (entry) => entry.id !== index.id,
+          )
         }
-        pluginsState.updates = pluginsState.updates.filter((entry) => entry.index_id !== index.id)
+        pluginsState.updates = pluginsState.updates.filter(
+          (entry) => entry.index_id !== index.id,
+        )
         pluginsState.notice = `Removed store source ${index.name || index.url}.`
         onRemoved?.()
         void loadStore()
@@ -202,13 +192,18 @@ export function removeIndex(index: PluginIndex, onRemoved?: () => void): void {
 }
 
 function replace(installation: Installation): void {
-  const index = pluginsState.installations.findIndex((entry) => entry.id === installation.id)
-  if (index === -1) pluginsState.installations = [...pluginsState.installations, installation]
+  const index = pluginsState.installations.findIndex(
+    (entry) => entry.id === installation.id,
+  )
+  if (index === -1)
+    pluginsState.installations = [...pluginsState.installations, installation]
   else pluginsState.installations[index] = installation
 }
 
-/** FR-PLUGIN-022: turning one on loads it; it stays off with why when that fails. */
-export async function setEnabled(installation: Installation, enabled: boolean): Promise<void> {
+export async function setEnabled(
+  installation: Installation,
+  enabled: boolean,
+): Promise<void> {
   pluginsState.busy = installation.id
   pluginsState.error = ''
   try {
@@ -226,8 +221,9 @@ export async function setEnabled(installation: Installation, enabled: boolean): 
   }
 }
 
-/** FR-PLUGIN-097: clears circuit-breaker failure state and restarts the background activity. */
-export async function restartBackground(installation: Installation): Promise<void> {
+export async function restartBackground(
+  installation: Installation,
+): Promise<void> {
   pluginsState.busy = installation.id
   pluginsState.error = ''
   try {
@@ -241,7 +237,6 @@ export async function restartBackground(installation: Installation): Promise<voi
   }
 }
 
-/** FR-PLUGIN-058. */
 export function emptyStorage(installation: Installation): void {
   requestConfirm({
     title: `Empty ${installation.name}'s storage?`,
@@ -250,7 +245,10 @@ export function emptyStorage(installation: Installation): void {
     action: async () => {
       try {
         await pluginsApi.emptyStorage(installation.id)
-        replace({ ...installation, storage: { ...installation.storage, used: 0 } })
+        replace({
+          ...installation,
+          storage: { ...installation.storage, used: 0 },
+        })
         pluginsState.notice = `Emptied ${installation.name}'s storage.`
       } catch (error) {
         failed(error)
@@ -259,7 +257,6 @@ export function emptyStorage(installation: Installation): void {
   })
 }
 
-/** FR-PLUGIN-017. */
 export function removeInstallation(installation: Installation): void {
   requestConfirm({
     title: `Remove ${installation.name}?`,
@@ -284,12 +281,13 @@ export function removeInstallation(installation: Installation): void {
   })
 }
 
-/** What saving, installing, or upgrading answered: the installation, or why not. */
 export type SaveOutcome =
   | { ok: true; installation: Installation }
   | { ok: false; problems: FieldProblem[]; message: string }
 
-async function saving(action: () => Promise<Installation>): Promise<SaveOutcome> {
+async function saving(
+  action: () => Promise<Installation>,
+): Promise<SaveOutcome> {
   try {
     const installation = await action()
     replace(installation)
@@ -304,7 +302,6 @@ async function saving(action: () => Promise<Installation>): Promise<SaveOutcome>
   }
 }
 
-/** FR-PLUGIN-016, FR-PLUGIN-080: installs a verified plugin version. */
 export function installPlugin(request: InstallRequest): Promise<SaveOutcome> {
   return saving(async () => {
     const installation = await pluginsApi.install(request)
@@ -313,24 +310,34 @@ export function installPlugin(request: InstallRequest): Promise<SaveOutcome> {
   })
 }
 
-/** FR-PLUGIN-083, FR-PLUGIN-084: upgrades an installation in place. */
-export function upgradePlugin(id: string, request: UpgradeRequest): Promise<SaveOutcome> {
+export function upgradePlugin(
+  id: string,
+  request: UpgradeRequest,
+): Promise<SaveOutcome> {
   return saving(async () => {
     const installation = await pluginsApi.upgrade(id, request)
-    pluginsState.updates = pluginsState.updates.filter((entry) => entry.installation_id !== id)
+    pluginsState.updates = pluginsState.updates.filter(
+      (entry) => entry.installation_id !== id,
+    )
     if (pluginsState.store) void loadStore()
     return installation
   })
 }
 
-/** FR-PLUGIN-018. */
-export function saveInstallation(id: string, patch: InstallationPatch): Promise<SaveOutcome> {
+export function saveInstallation(
+  id: string,
+  patch: InstallationPatch,
+): Promise<SaveOutcome> {
   return saving(() => pluginsApi.update(id, patch))
 }
 
-/** FR-PLUGIN-102, DR-0095: renames an installation without changing its UUID or restarting it. */
-export async function renameInstallation(id: string, name: string): Promise<SaveOutcome> {
-  const outcome = await saving(() => pluginsApi.update(id, { name: name.trim() }))
+export async function renameInstallation(
+  id: string,
+  name: string,
+): Promise<SaveOutcome> {
+  const outcome = await saving(() =>
+    pluginsApi.update(id, { name: name.trim() }),
+  )
   if (outcome.ok) {
     const nextName = outcome.installation.name
     pluginsState.updates = pluginsState.updates.map((entry) =>
@@ -369,15 +376,12 @@ export function inspectUpdateVersion(
   return pluginsApi.inspectUpdate(id, indexId, version)
 }
 
-// ---------------------------------------------------------------------------
-// Icons, capabilities, state, settings, grants, limits
-// ---------------------------------------------------------------------------
-
 const SAFE_BUNDLED_ICON =
   /^data:image\/(?:svg\+xml|png|webp|jpeg);base64,[A-Za-z0-9+/=\s]+$/
 
-/** FR-PLUGIN-081: only bundled base64 image data URIs are rendered; never external URLs. */
-export function isSafeBundledIcon(icon: string | null | undefined): icon is string {
+export function isSafeBundledIcon(
+  icon: string | null | undefined,
+): icon is string {
   return typeof icon === 'string' && SAFE_BUNDLED_ICON.test(icon.trim())
 }
 
@@ -391,7 +395,6 @@ const KNOWN_CAPABILITY_LABELS: Record<string, string> = {
   editor: 'Editor',
 }
 
-/** Human-readable label for a live background activity status (FR-PLUGIN-097). */
 export function backgroundStatusLabel(status: BackgroundStatus): string {
   switch (status) {
     case 'running':
@@ -409,7 +412,6 @@ export function backgroundStatusLabel(status: BackgroundStatus): string {
   }
 }
 
-/** Human-readable label for a plugin capability identifier (FR-PLUGIN-085). */
 export function capabilityLabel(capability: string): string {
   const known = KNOWN_CAPABILITY_LABELS[capability]
   if (known) return known
@@ -420,15 +422,19 @@ export function capabilityLabel(capability: string): string {
     .join(' ')
 }
 
-/** FR-PLUGIN-023: on, turned off by an administrator, or failed to load. */
 export type InstallationStatus =
   | { kind: 'on' }
   | { kind: 'off' }
   | { kind: 'failed'; step: string; message: string; at: string | null }
 
-export function installationStatus(installation: Installation): InstallationStatus {
+export function installationStatus(
+  installation: Installation,
+): InstallationStatus {
   if (installation.enabled) return { kind: 'on' }
-  if (installation.disabled_reason === 'load_failed' || installation.load_error) {
+  if (
+    installation.disabled_reason === 'load_failed' ||
+    installation.load_error
+  ) {
     return {
       kind: 'failed',
       step: installation.load_error?.step ?? 'load',
@@ -439,7 +445,6 @@ export function installationStatus(installation: Installation): InstallationStat
   return { kind: 'off' }
 }
 
-/** A setting's value as the form starts with it: the current, else its default. */
 export function initialSettingValue(
   setting: PluginSetting,
   current: SettingValue | undefined,
@@ -458,10 +463,6 @@ export function initialSettingValue(
   }
 }
 
-/**
- * The settings as the server takes them: an empty optional value left out,
- * numbers as numbers, and secrets never (they go apart, FR-PLUGIN-031).
- */
 export function settingsPayload(
   settings: readonly PluginSetting[],
   values: Record<string, SettingValue>,
@@ -472,7 +473,9 @@ export function settingsPayload(
     const value = values[setting.key]
     if (value === undefined || value === '') continue
     if (setting.kind === 'texts' && Array.isArray(value)) {
-      const texts = value.map((text) => text.trim()).filter((text) => text !== '')
+      const texts = value
+        .map((text) => text.trim())
+        .filter((text) => text !== '')
       if (texts.length > 0 || setting.required) payload[setting.key] = texts
       continue
     }
@@ -491,11 +494,6 @@ const DEFAULT_PORT: Record<string, number> = {
   http: 80,
 }
 
-/**
- * A grant to the origin of `url` (including wildcard domain/subdomain URLs such
- * as `https://*` and `https://*.example.com`, FR-PLUGIN-048), or `null` for
- * invalid or non-`http(s)` URLs.
- */
 export function grantFromUrl(url: string): Grant | null {
   const trimmed = url.trim()
   const match = /^(https?):\/\/([^/?#@]+)(\/?.*)$/i.exec(trimmed)
@@ -527,7 +525,8 @@ export function grantFromUrl(url: string): Grant | null {
   if (rawPort !== '') {
     if (!/^\d{1,5}$/.test(rawPort)) return null
     const parsedPort = Number(rawPort)
-    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) return null
+    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535)
+      return null
     port = parsedPort === DEFAULT_PORT[scheme] ? null : parsedPort
   }
 
@@ -558,7 +557,6 @@ export function grantFromUrl(url: string): Grant | null {
   ) {
     return null
   }
-  // Wildcard URLs in manifests/grants are origins only; non-wildcard config links may carry paths.
   if (host.startsWith('*.') && rest !== '' && rest !== '/') {
     return null
   }
@@ -586,31 +584,30 @@ export function grantLabel(grant: Grant): string {
   return `${grant.scheme}://${grant.host}${grant.port === null ? '' : `:${grant.port}`}`
 }
 
-/** One destination the manifest asks for (FR-PLUGIN-016). */
 export interface RequestedDestination {
-  /** How it is asked for: its URL, or the setting it is read from. */
   source: string
   grant: Grant | null
 }
 
-/** The destinations the manifest asks for, a link setting's from its value. */
 export function requestedDestinations(
   manifest: PluginManifest | null,
   values: Record<string, SettingValue>,
 ): RequestedDestination[] {
   return (manifest?.sandbox?.network ?? []).map((request) => {
-    if (request.url) return { source: request.url, grant: grantFromUrl(request.url) }
+    if (request.url)
+      return { source: request.url, grant: grantFromUrl(request.url) }
     const key = request.from_config ?? ''
-    const label = manifest?.config?.find((setting) => setting.key === key)?.label ?? key
+    const label =
+      manifest?.config?.find((setting) => setting.key === key)?.label ?? key
     const value = values[key]
     return {
       source: `the origin of “${label}”`,
-      grant: typeof value === 'string' && value !== '' ? grantFromUrl(value) : null,
+      grant:
+        typeof value === 'string' && value !== '' ? grantFromUrl(value) : null,
     }
   })
 }
 
-/** The limits the manifest asks for, clamped to server bounds (FR-PLUGIN-016, FR-PLUGIN-092, FR-PLUGIN-103). */
 export function requestedLimits(sandbox: SandboxRequest | undefined): Limits {
   const bg = sandbox?.background ?? null
   const clamp = (
@@ -669,10 +666,8 @@ export function requestedLimits(sandbox: SandboxRequest | undefined): Limits {
   }
 }
 
-/** FR-PLUGIN-101, FR-PLUGIN-102: maximum display name length for a plugin installation. */
 export const MAX_PLUGIN_NAME_CHARS = 80
 
-/** Validates an editable human-readable installation display name; returns an error message or null. */
 export function validatePluginName(raw: string): string | null {
   const trimmed = raw.trim()
   if (trimmed.length === 0) {
@@ -690,28 +685,18 @@ export function validatePluginName(raw: string): string | null {
   return null
 }
 
-// ---------------------------------------------------------------------------
-// The log (FR-PLUGIN-064)
-// ---------------------------------------------------------------------------
-
-/** How often an open log asks for new lines. */
 export const LOG_POLL_MS = 3000
 const LOG_PAGE = 200
 
-/**
- * An installation's log while it is shown: the newest page, earlier pages
- * on request, and new lines every 3 seconds while the document is visible
- * (efficient background processing: nothing is asked of a hidden tab).
- */
 export class PluginLogFeed {
   lines = $state<LogLine[]>([])
   level = $state('')
   loading = $state(false)
   loadingEarlier = $state(false)
-  /** Whether earlier lines may be there. */
+
   hasEarlier = $state(false)
   error = $state('')
-  /** How many lines the last polls added; reset by whoever reads it. */
+
   added = $state(0)
 
   readonly #id: string
@@ -728,7 +713,6 @@ export class PluginLogFeed {
     return this.lines.at(-1)?.id
   }
 
-  /** Shows the newest page and starts asking for new lines. */
   async start(): Promise<void> {
     this.#running = true
     document.addEventListener('visibilitychange', this.#onVisibility)
@@ -744,7 +728,6 @@ export class PluginLogFeed {
     this.#timer = null
   }
 
-  /** Shows only lines of `level` (and above, as the server reads it). */
   async setLevel(level: string): Promise<void> {
     this.level = level
     await this.#reload()
@@ -755,7 +738,10 @@ export class PluginLogFeed {
     this.loading = true
     this.error = ''
     try {
-      const lines = await pluginsApi.logs(this.#id, this.#query({ limit: LOG_PAGE }))
+      const lines = await pluginsApi.logs(
+        this.#id,
+        this.#query({ limit: LOG_PAGE }),
+      )
       if (generation !== this.#generation) return
       this.lines = lines
       this.hasEarlier = lines.length >= LOG_PAGE
@@ -771,7 +757,6 @@ export class PluginLogFeed {
     return this.level ? { ...extra, level: this.level } : extra
   }
 
-  /** The page before the first line shown. */
   async loadEarlier(): Promise<void> {
     const first = this.lines[0]?.id
     if (first === undefined) return
@@ -792,7 +777,6 @@ export class PluginLogFeed {
     }
   }
 
-  /** Asks for the lines after the last one shown. */
   async poll(): Promise<void> {
     if (this.#polling || this.loading) return
     const generation = this.#generation
@@ -809,7 +793,10 @@ export class PluginLogFeed {
       this.added += fresh.length
       this.error = ''
     } catch (error) {
-      if (generation === this.#generation && !(error instanceof ApiError && error.status === 404)) {
+      if (
+        generation === this.#generation &&
+        !(error instanceof ApiError && error.status === 404)
+      ) {
         this.error = messageOf(error)
       }
     } finally {
@@ -830,7 +817,6 @@ export class PluginLogFeed {
   #onVisibility = (): void => {
     if (!this.#running) return
     if (document.visibilityState === 'visible') {
-      // Back in view: catch up at once, then every 3 seconds.
       void this.poll().finally(() => this.#schedule())
     } else if (this.#timer !== null) {
       clearTimeout(this.#timer)

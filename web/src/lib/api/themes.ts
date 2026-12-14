@@ -1,8 +1,3 @@
-/**
- * GraphQL client for Workspace Themes administration (`src/controller/themes.spec.md`,
- * `FR-GRAPHQL-065`, DR-0105, DR-0111). Member theme catalog & appearance live on
- * `WorkspaceClient`.
- */
 import {
   ApiError,
   graphqlErrorStatus,
@@ -69,11 +64,7 @@ async function themeGraphql<T>(
   } catch (error) {
     if (error instanceof UnexpectedResponseError) throw error
     if (error instanceof ApiError) {
-      const status = graphqlErrorStatus(
-        error.code,
-        error.message,
-        error.status,
-      )
+      const status = graphqlErrorStatus(error.code, error.message, error.status)
       if (error.problems && error.problems.length > 0) {
         throw new ThemeProblemsError(
           error.problems.map((problem) => ({
@@ -101,7 +92,6 @@ function parseThemeJson<T>(raw: unknown): T {
 }
 
 export const themesApi = {
-  /** Admin: list all workspace theme installations (FR-THEME-016, FR-GRAPHQL-065). */
   async installations(): Promise<{ installations: ThemeInstallation[] }> {
     const data = await themeGraphql<{ adminThemes: string }>(
       `query AdminThemes { adminThemes }`,
@@ -111,7 +101,6 @@ export const themesApi = {
     )
   },
 
-  /** Admin: list theme store index sources (FR-THEME-011, FR-GRAPHQL-065). */
   async indexes(): Promise<ThemeIndex[]> {
     const data = await themeGraphql<{ adminThemeIndexes: string }>(
       `query AdminThemeIndexes { adminThemeIndexes }`,
@@ -119,7 +108,6 @@ export const themesApi = {
     return parseThemeJson<ThemeIndex[]>(data.adminThemeIndexes)
   },
 
-  /** Admin: add theme store index by URL only (FR-THEME-011, FR-GRAPHQL-065). */
   async addIndex(url: string): Promise<ThemeIndex> {
     const data = await themeGraphql<{ addThemeIndex: string }>(
       `mutation AddThemeIndex($url: String!) { addThemeIndex(url: $url) }`,
@@ -128,7 +116,6 @@ export const themesApi = {
     return parseThemeJson<ThemeIndex>(data.addThemeIndex)
   },
 
-  /** Admin: remove theme store index (FR-THEME-011, FR-GRAPHQL-065). */
   async removeIndex(id: string): Promise<void> {
     await themeGraphql<{ removeThemeIndex: boolean }>(
       `mutation RemoveThemeIndex($id: String!) { removeThemeIndex(id: $id) }`,
@@ -136,7 +123,6 @@ export const themesApi = {
     )
   },
 
-  /** Admin: load all theme store indexes & detect updates (FR-THEME-012, FR-GRAPHQL-065). */
   async store(): Promise<ThemeStoreResponse> {
     const data = await themeGraphql<{ adminThemeStore: string }>(
       `query AdminThemeStore { adminThemeStore }`,
@@ -144,7 +130,6 @@ export const themesApi = {
     return parseThemeJson<ThemeStoreResponse>(data.adminThemeStore)
   },
 
-  /** Admin: inspect a store theme version before installing (FR-THEME-013, FR-GRAPHQL-065). */
   async inspect(payload: {
     index_id: string
     theme_id: string
@@ -160,7 +145,6 @@ export const themesApi = {
     return parseThemeJson<ThemeInspection>(data.inspectTheme)
   },
 
-  /** Admin: install from signed store OR import a `.planrstheme.json` manifest (FR-THEME-013, 014, FR-GRAPHQL-065). */
   async install(payload: InstallThemePayload): Promise<ThemeInstallation> {
     const data = await themeGraphql<{ installTheme: string }>(
       `mutation InstallTheme($inputJson: String!) {
@@ -171,8 +155,10 @@ export const themesApi = {
     return parseThemeJson<ThemeInstallation>(data.installTheme)
   },
 
-  /** Admin: rename, enable/disable, or toggle workspace default (FR-THEME-016, FR-GRAPHQL-065). */
-  async update(id: string, payload: UpdateThemePayload): Promise<ThemeInstallation> {
+  async update(
+    id: string,
+    payload: UpdateThemePayload,
+  ): Promise<ThemeInstallation> {
     const data = await themeGraphql<{ updateTheme: string }>(
       `mutation UpdateTheme($id: String!, $patchJson: String!) {
         updateTheme(id: $id, patchJson: $patchJson)
@@ -182,7 +168,6 @@ export const themesApi = {
     return parseThemeJson<ThemeInstallation>(data.updateTheme)
   },
 
-  /** Admin: remove an installed workspace theme (FR-THEME-016, FR-GRAPHQL-065). */
   async remove(id: string): Promise<void> {
     await themeGraphql<{ removeTheme: boolean }>(
       `mutation RemoveTheme($id: String!) { removeTheme(id: $id) }`,
@@ -190,7 +175,6 @@ export const themesApi = {
     )
   },
 
-  /** Admin: inspect an available update & breaking diff (FR-THEME-015, FR-GRAPHQL-065). */
   async inspectUpdate(
     id: string,
     payload: { index_id: string; version: string },
@@ -204,7 +188,6 @@ export const themesApi = {
     return parseThemeJson<ThemeUpdateInspection>(data.inspectThemeUpdate)
   },
 
-  /** Admin: upgrade an installed store theme in place (FR-THEME-015, FR-GRAPHQL-065). */
   async upgrade(
     id: string,
     payload: {

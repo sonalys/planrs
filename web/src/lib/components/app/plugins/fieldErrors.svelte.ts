@@ -1,11 +1,3 @@
-/**
- * Errors shown only after interaction (validate-input-after-interaction,
- * accessible-error-announcement): a field's error appears once the member
- * changed it and left it, or tried to submit; it goes as soon as the value
- * is fixed. One polite, delayed announcement for an error that appears on
- * leaving a field; after a failed submit, focus moves to the first invalid
- * field, which reads its error. Controls are known by their `name`.
- */
 type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
 
 function isControl(target: EventTarget | null): target is Control {
@@ -16,12 +8,13 @@ function isControl(target: EventTarget | null): target is Control {
   )
 }
 
-/** What is wrong with `control`, said so the member can fix it. */
 function constraintMessage(control: Control): string {
   const validity = control.validity
   const label = control.dataset.label ?? control.name
   if (validity.valueMissing) {
-    return control instanceof HTMLSelectElement ? `Choose ${label}.` : `Enter ${label}.`
+    return control instanceof HTMLSelectElement
+      ? `Choose ${label}.`
+      : `Enter ${label}.`
   }
   if (validity.badInput) return `Enter a number for ${label}.`
   if (validity.typeMismatch) {
@@ -30,11 +23,13 @@ function constraintMessage(control: Control): string {
   if (validity.patternMismatch) {
     return control.dataset.hint ?? `${label} is not in the form it needs.`
   }
-  if (validity.tooLong) return `Use at most ${control.getAttribute('maxlength')} characters for ${label}.`
+  if (validity.tooLong)
+    return `Use at most ${control.getAttribute('maxlength')} characters for ${label}.`
   if (validity.rangeUnderflow || validity.rangeOverflow) {
     const min = control.getAttribute('min')
     const max = control.getAttribute('max')
-    if (min !== null && max !== null) return `Enter a number from ${min} to ${max} for ${label}.`
+    if (min !== null && max !== null)
+      return `Enter a number from ${min} to ${max} for ${label}.`
     if (min !== null) return `Enter ${min} or more for ${label}.`
     return `Enter ${max} or less for ${label}.`
   }
@@ -42,13 +37,10 @@ function constraintMessage(control: Control): string {
   return control.validationMessage || `Check ${label}.`
 }
 
-/** How long an announcement waits, so it does not talk over the next field. */
 const ANNOUNCE_DELAY_MS = 500
 
 export class FieldErrors {
-  /** The error shown for each control, by its name. */
   shown = $state<Record<string, string>>({})
-  /** The text of the form's one polite live region. */
   announcement = $state('')
 
   #edited = new WeakSet<Element>()
@@ -73,25 +65,22 @@ export class FieldErrors {
     this.announcement = ''
   }
 
-  /** Shows or clears `control`'s error as it is now. */
   #update(control: Control, announce: boolean): void {
     if (control.validity.valid) this.#hide(control)
     else this.#show(control, announce)
   }
 
-  /** `{@attach}` to the form. */
   attach = (form: HTMLFormElement): (() => void) => {
     const onInput = (event: Event) => {
       if (!isControl(event.target)) return
       this.#edited.add(event.target)
-      // While typing, an error only goes, or follows the value.
-      if (this.shown[event.target.name] !== undefined) this.#update(event.target, false)
+      if (this.shown[event.target.name] !== undefined)
+        this.#update(event.target, false)
     }
     const onChange = (event: Event) => {
       if (!isControl(event.target)) return
       this.#edited.add(event.target)
       const target = event.target
-      // A checkbox or select commits without losing focus.
       if (target instanceof HTMLSelectElement || target.type === 'checkbox') {
         this.#update(target, true)
       }
@@ -102,7 +91,6 @@ export class FieldErrors {
       }
     }
     const onInvalid = (event: Event) => {
-      // A failed submit: focus reads the first error, so none is announced.
       if (isControl(event.target)) this.#show(event.target, false)
     }
     form.addEventListener('input', onInput)
@@ -118,20 +106,16 @@ export class FieldErrors {
     }
   }
 
-  /**
-   * On submit: whether every control is valid; otherwise each invalid one
-   * shows its error and focus moves to the first.
-   */
   check(form: HTMLFormElement): boolean {
     if (form.checkValidity()) return true
     const first = [...form.elements].find(
-      (element): element is Control => isControl(element) && !element.validity.valid,
+      (element): element is Control =>
+        isControl(element) && !element.validity.valid,
     )
     first?.focus()
     return false
   }
 
-  /** Forgets everything shown, as for a reset form. */
   clear(): void {
     this.shown = {}
     this.announcement = ''

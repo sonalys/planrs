@@ -2,10 +2,6 @@ import type { FlowGraph } from '@/lib/models/automations/flowGraph'
 
 const MAX_FLOW_HISTORY = 100
 
-/**
- * Guard for global undo/redo shortcuts so native browser undo/redo inside text
- * inputs, editors, and modal dialogs is never intercepted (`FR-AUTO-256`).
- */
 export function isEditableFocusTarget(target: EventTarget | null): boolean {
   if (
     typeof document !== 'undefined' &&
@@ -41,11 +37,6 @@ export interface FlowUndoHistory {
   redo(): void
 }
 
-/**
- * Svelte 5 runes undo/redo stack for `AutomationFlowEditor` (`FR-AUTO-256`).
- * Stores up to `MAX_FLOW_HISTORY` deep-cloned graph snapshots and coalesces
- * continuous node pointer drags into a single history step.
- */
 export function createFlowUndoHistory(
   options: FlowUndoHistoryOptions,
 ): FlowUndoHistory {

@@ -14,73 +14,51 @@ import {
   unviewableMessage,
   viewSourceState,
 } from '@/lib/app/page/viewSource.svelte'
-import { retainViewSource, viewSourceBlock } from '@/lib/app/page/viewSources.svelte'
+import {
+  retainViewSource,
+  viewSourceBlock,
+} from '@/lib/app/page/viewSources.svelte'
 
-/**
- * View, list, and dictionary block objects on a canvas (FR-CANVAS-183–
- * FR-CANVAS-185, DR-0057).
- */
-
-/** FR-CANVAS-183: a new view object has no source until one is chosen. */
 export function newCanvasViewBlock(): CanvasBlockValue {
   return { type: 'view', view: null }
 }
 
-/**
- * FR-CANVAS-184: the stored `text` value a new list or dictionary object
- * starts with.
- */
 export function newCanvasValueText(kind: 'list' | 'dict'): unknown {
   return kind === 'list'
     ? { type: 'list', item_type: 'string', value: [] }
     : { type: 'dict', value: {} }
 }
 
-/** The anchor the picker of a view object floats against. */
 export function canvasViewAnchor(objectId: CanvasObjectId): string {
   return `[data-canvas-view-link="${objectId}"]`
 }
 
 interface CanvasViewPicker {
   objectId: CanvasObjectId
-  /** What the object showed when the picker opened. */
+
   initial: ViewBlockConfig | null
   editor: ViewSourceEditorState
 }
 
 class CanvasViewPickerState {
-  /**
-   * FR-CANVAS-183: the view source picker opened for a view object. It is
-   * the section picker's panel (FR-SECTION-078), drawn outside the canvas's
-   * scaled world and floated against the object's button.
-   */
   picker = $state<CanvasViewPicker | null>(null)
 }
 
 export const canvasViewPickerState = new CanvasViewPickerState()
-
-// The page the open picker lists the blocks of, held while it is chosen.
 let pickerSource: { pageId: DocumentId; release: () => void } | null = null
 
 function holdPickerSource(pageId: DocumentId | null): void {
   if ((pickerSource?.pageId ?? null) === pageId) return
   const previous = pickerSource
-  pickerSource = pageId
-    ? { pageId, release: retainViewSource(pageId) }
-    : null
+  pickerSource = pageId ? { pageId, release: retainViewSource(pageId) } : null
   previous?.release()
 }
 
-/**
- * FR-CANVAS-183: open the view source picker for a view object, on the block
- * it shows now. Only a writer of the page opens it (FR-CANVAS-188).
- */
 export function openCanvasViewPicker(
   objectId: CanvasObjectId,
   current: ViewBlockConfig | null,
 ): void {
   if (!accessState.pageCanWrite) return
-  // One picker at a time: a view block's picker gives way.
   if (viewSourceState.viewSourceEditor) closeViewSourceEditor()
   const docId = current?.$ref ?? null
   canvasViewPickerState.picker = {
@@ -98,7 +76,6 @@ export function openCanvasViewPicker(
   holdPickerSource(docId)
 }
 
-/** Choose the page whose blocks the picker lists; null clears the choice. */
 export function chooseCanvasViewPage(id: DocumentId | null): void {
   const editor = canvasViewPickerState.picker?.editor
   if (!editor || editor.docId === id) return
@@ -115,7 +92,6 @@ export function chooseCanvasViewBlock(blockId: string): void {
   editor.error = ''
 }
 
-/** Close the picker; a view object without a source keeps waiting for one. */
 export function closeCanvasViewPicker(objectId?: CanvasObjectId): void {
   const picker = canvasViewPickerState.picker
   if (!picker || (objectId && picker.objectId !== objectId)) return
@@ -123,7 +99,6 @@ export function closeCanvasViewPicker(objectId?: CanvasObjectId): void {
   holdPickerSource(null)
 }
 
-/** Whether the picker holds a choice the object does not show yet. */
 export function canvasViewPickerUnpublished(picker: CanvasViewPicker): boolean {
   return (
     (picker.editor.docId ?? '') !== (picker.initial?.$ref ?? '') ||
@@ -131,12 +106,6 @@ export function canvasViewPickerUnpublished(picker: CanvasViewPicker): boolean {
   )
 }
 
-/**
- * FR-CANVAS-183: point the view object at the chosen block, stored in its
- * `block` value as one step of the page's history (FR-CANVAS-174). The block
- * must still be on its page, and be neither a view, an image, nor a link
- * (FR-SECTION-077).
- */
 export async function saveCanvasViewPicker(): Promise<void> {
   const picker = canvasViewPickerState.picker
   if (!picker || picker.editor.loading) return
@@ -170,8 +139,6 @@ export async function saveCanvasViewPicker(): Promise<void> {
   editor.loading = true
   editor.error = ''
   try {
-    // A refused write keeps the picker open with the reason, rather than
-    // closing as if the block were shown (FR-CANVAS-188).
     const saved = await saveCanvasBlock(picker.objectId, {
       type: 'view',
       view: next,

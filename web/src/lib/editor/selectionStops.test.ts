@@ -6,12 +6,6 @@ import {
   type SelectionPoint,
 } from './selectionStops'
 
-/*
- * Requirements: Shift+Arrow grows a selection out of a checklist entry. The
- * selection's focus moves over the page's text blocks and checklist labels in
- * page order, one character at a time, and skips tables and editor chrome.
- */
-
 function page(): HTMLElement {
   const root = document.createElement('div')
   root.dataset.flowEditor = ''
@@ -33,7 +27,6 @@ function textOf(stop: HTMLElement): string {
   return stop.textContent ?? ''
 }
 
-/** Describe a point as `<stop text>|<characters before it>`. */
 function describePoint(
   stops: HTMLElement[],
   point: SelectionPoint | null,
@@ -63,7 +56,6 @@ function walk(
 }
 
 describe('selectionStops', () => {
-  // FR-CHECK-051
   it('lists text blocks and checklist labels in page order, not table cells', () => {
     const stops = selectionStops(page())
     expect(stops.map(textOf)).toEqual([
@@ -78,17 +70,11 @@ describe('selectionStops', () => {
 })
 
 describe('stepSelectionPoint', () => {
-  // FR-CHECK-051
   it('walks back out of a label into the entry and the text before it', () => {
     const stops = selectionStops(page())
     const label = stops[3]?.querySelector('p')?.firstChild
     if (!label) throw new Error('label text missing')
-
-    // From after "A": the start of the label, then the end of the entry
-    // above, its last character, and so on into the paragraph.
-    expect(
-      walk(stops, { node: label, offset: 1 }, 'backward', 8),
-    ).toEqual([
+    expect(walk(stops, { node: label, offset: 1 }, 'backward', 8)).toEqual([
       'A👩‍👩‍👧b|0',
       'First|5',
       'First|4',
@@ -99,8 +85,6 @@ describe('stepSelectionPoint', () => {
       'One two|7',
     ])
   })
-
-  // FR-CHECK-051
   it('crosses inline formatting inside a text block', () => {
     const stops = selectionStops(page())
     const bold = stops[1]?.querySelector('strong')?.firstChild
@@ -111,8 +95,6 @@ describe('stepSelectionPoint', () => {
       'One two|2',
     ])
   })
-
-  // FR-CHECK-051
   it('takes an emoji made of several code points as one character', () => {
     const stops = selectionStops(page())
     const label = stops[3]?.querySelector('p')?.firstChild as Text
@@ -125,22 +107,13 @@ describe('stepSelectionPoint', () => {
       walk(stops, { node: label, offset: 1 + family }, 'backward', 1),
     ).toEqual(['A👩‍👩‍👧b|1'])
   })
-
-  // FR-CHECK-051
   it('walks forward out of the last label, past the table, into the text', () => {
     const stops = selectionStops(page())
     const label = stops[3]?.querySelector('p')?.firstChild as Text
     expect(
       walk(stops, { node: label, offset: label.length }, 'forward', 3),
-    ).toEqual([
-      // The empty paragraph is a line of its own.
-      '|0',
-      'Tail|0',
-      'Tail|1',
-    ])
+    ).toEqual(['|0', 'Tail|0', 'Tail|1'])
   })
-
-  // FR-CHECK-051
   it('takes a reference as one character in both directions', () => {
     const root = page()
     const paragraph = root.querySelector('section p')
@@ -157,7 +130,6 @@ describe('stepSelectionPoint', () => {
       'abLinked pagecd|2',
       'abLinked pagecd|1',
     ])
-    // A step that ends beside the reference does not end inside it.
     const reference = paragraph.querySelector('[data-doc-ref]')
     const beside = stepSelectionPoint(
       stops,
@@ -165,9 +137,7 @@ describe('stepSelectionPoint', () => {
       'backward',
     )
     expect(reference?.contains(beside?.node ?? null)).toBe(false)
-    const over = beside
-      ? stepSelectionPoint(stops, beside, 'backward')
-      : null
+    const over = beside ? stepSelectionPoint(stops, beside, 'backward') : null
     expect(reference?.contains(over?.node ?? null)).toBe(false)
     expect(walk(stops, { node: before, offset: 1 }, 'forward', 3)).toEqual([
       'abLinked pagecd|2',
@@ -175,14 +145,13 @@ describe('stepSelectionPoint', () => {
       `abLinked pagecd|${total - 1}`,
     ])
   })
-
-  // FR-CHECK-051
   it('stops at either end of the page', () => {
     const stops = selectionStops(page())
     const title = stops[0]?.firstChild as Text
     const tail = stops.at(-1)?.firstChild as Text
-    expect(stepSelectionPoint(stops, { node: title, offset: 0 }, 'backward'))
-      .toBeNull()
+    expect(
+      stepSelectionPoint(stops, { node: title, offset: 0 }, 'backward'),
+    ).toBeNull()
     expect(
       stepSelectionPoint(stops, { node: tail, offset: tail.length }, 'forward'),
     ).toBeNull()
@@ -190,16 +159,16 @@ describe('stepSelectionPoint', () => {
 })
 
 describe('resolveSelectionPoint', () => {
-  // FR-CHECK-051
   it('brings a point on a checklist row into that row label', () => {
     const root = page()
     const stops = selectionStops(root)
     const row = root.querySelector('.check-row')
     if (!row) throw new Error('row missing')
-
-    // Before the label (on the checkbox side) and after it (on the button).
     expect(
-      describePoint(stops, resolveSelectionPoint(stops, { node: row, offset: 0 })),
+      describePoint(
+        stops,
+        resolveSelectionPoint(stops, { node: row, offset: 0 }),
+      ),
     ).toBe('First|0')
     expect(
       describePoint(
@@ -211,15 +180,16 @@ describe('resolveSelectionPoint', () => {
       ),
     ).toBe('First|5')
   })
-
-  // FR-CHECK-051
   it('brings a point in a table to the text before it', () => {
     const root = page()
     const stops = selectionStops(root)
     const cell = root.querySelector('td p')?.firstChild
     if (!cell) throw new Error('cell missing')
     expect(
-      describePoint(stops, resolveSelectionPoint(stops, { node: cell, offset: 2 })),
+      describePoint(
+        stops,
+        resolveSelectionPoint(stops, { node: cell, offset: 2 }),
+      ),
     ).toBe(`A👩‍👩‍👧b|${'A👩‍👩‍👧b'.length}`)
   })
 

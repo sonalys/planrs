@@ -1,315 +1,319 @@
 <script lang="ts">
-  import type { ComponentProps, Snippet } from 'svelte'
-  import CommentsBlock from '@/lib/components/blocks/CommentsBlock.svelte'
-  import EmbedBlock from '@/lib/components/blocks/EmbedBlock.svelte'
-  import MathBlock from '@/lib/components/blocks/MathBlock.svelte'
-  import PollBlock from '@/lib/components/blocks/PollBlock.svelte'
-  import ChecklistBlock from '@/lib/components/checklist/ChecklistBlock.svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
-  import FileBlock from '@/lib/components/media/FileBlock.svelte'
-  import ImageBlock from '@/lib/components/media/ImageBlock.svelte'
-  import LinkBlock from '@/lib/components/media/LinkBlock.svelte'
+  import type { ComponentProps, Snippet } from "svelte";
+  import CommentsBlock from "@/lib/components/blocks/CommentsBlock.svelte";
+  import EmbedBlock from "@/lib/components/blocks/EmbedBlock.svelte";
+  import MathBlock from "@/lib/components/blocks/MathBlock.svelte";
+  import PollBlock from "@/lib/components/blocks/PollBlock.svelte";
+  import ChecklistBlock from "@/lib/components/checklist/ChecklistBlock.svelte";
+  import Icon from "@/lib/components/common/Icon.svelte";
+  import FileBlock from "@/lib/components/media/FileBlock.svelte";
+  import ImageBlock from "@/lib/components/media/ImageBlock.svelte";
+  import LinkBlock from "@/lib/components/media/LinkBlock.svelte";
   import {
     lazyLinkedTableView,
     lazyLocalTableView,
-  } from '@/lib/components/table/lazyTables'
-  import type LinkedTableView from '@/lib/components/table/LinkedTableView.svelte'
-  import type LocalTableView from '@/lib/components/table/LocalTableView.svelte'
-  import type TableBlock from '@/lib/components/table/TableBlock.svelte'
+  } from "@/lib/components/table/lazyTables";
+  import type LinkedTableView from "@/lib/components/table/LinkedTableView.svelte";
+  import type LocalTableView from "@/lib/components/table/LocalTableView.svelte";
+  import type TableBlock from "@/lib/components/table/TableBlock.svelte";
   import {
     clearBlockCaret,
     hideBlockCaret,
     refuseBlockCaretInput,
     showBlockCaret,
-  } from '@/lib/editor/blockCaret'
-  import { opaqueBlockSelection } from '@/lib/editor/blockSelection'
-  import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
+  } from "@/lib/editor/blockCaret";
+  import { opaqueBlockSelection } from "@/lib/editor/blockSelection";
+  import type { ChecklistClipboardEntry } from "@/lib/editor/checklistClipboard";
   import type {
     ColumnId,
     DocumentId,
     SectionId,
     TableRowKey,
-  } from '@/lib/models/ids'
-  import type { ChecklistItemState } from '@/lib/models/page/checklist'
+  } from "@/lib/models/ids";
+  import type { ChecklistItemState } from "@/lib/models/page/checklist";
   import type {
     CommentEntryState,
     CommentsBlockConfig,
-  } from '@/lib/models/page/comments'
-  import type { EmbedBlockConfig } from '@/lib/models/page/embed'
+  } from "@/lib/models/page/comments";
+  import type { EmbedBlockConfig } from "@/lib/models/page/embed";
   import type {
     BlobQueueEvent,
     ImageBlockEditorSource,
     ImageLayout,
     QueuedImageStatus,
-  } from '@/lib/models/page/image'
+  } from "@/lib/models/page/image";
   import {
     type LinkBlockEditorSource,
     type LinkCardAlign,
     type LinkCardLayout,
     linkBlockAlign,
-  } from '@/lib/models/page/link'
-  import type { MathBlockConfig } from '@/lib/models/page/math'
+  } from "@/lib/models/page/link";
+  import type { MathBlockConfig } from "@/lib/models/page/math";
   import type {
     PollBlockConfig,
     PollOptionState,
-  } from '@/lib/models/page/poll'
-  import type { PageReference } from '@/lib/models/page/references'
+  } from "@/lib/models/page/poll";
+  import type { PageReference } from "@/lib/models/page/references";
   import type {
     PageSectionEntry,
     TableSectionConfig,
     ViewBlockConfig,
     ViewTarget,
-  } from '@/lib/models/types'
-  import type { ArrowAxis } from '@/lib/navigation/pageSectionFocus'
-  import BlockPlaceholder, { reportBlockError } from './BlockPlaceholder.svelte'
-  import ViewTextContent from './ViewTextContent.svelte'
+  } from "@/lib/models/types";
+  import type { ArrowAxis } from "@/lib/navigation/pageSectionFocus";
+  import BlockPlaceholder, {
+    reportBlockError,
+  } from "./BlockPlaceholder.svelte";
+  import ViewTextContent from "./ViewTextContent.svelte";
 
-  type PageSectionKey = string
+  type PageSectionKey = string;
 
-  type ChecklistProps = ComponentProps<typeof ChecklistBlock>
-  type TableProps = ComponentProps<typeof TableBlock>
+  type ChecklistProps = ComponentProps<typeof ChecklistBlock>;
+  type TableProps = ComponentProps<typeof TableBlock>;
 
   interface Props {
-    section: PageSectionEntry
-    index: number
-    pageCanWrite: boolean
-    pageReorderMode: boolean
-    arrangeActiveSection: string | null
-    arrangeSelection: string[]
-    pageSectionDragKeys: string[]
-    blockEndCaret: Snippet<[string]>
-    pageSectionLabel: (section: PageSectionEntry | PageSectionKey) => string
-    startSectionDrag: (event: DragEvent, key: string) => void
-    endPageSectionDrag: () => void
-    dragOverPageSectionBody: (event: DragEvent, index: number) => void
-    dropPageSectionBody: (event: DragEvent, index: number) => void
-    confirmRemoveSection: (key: string) => void
-    removePlaceholderBlock: (sectionId: string) => void
-    blockStartKeydown: (event: KeyboardEvent, sectionId: string) => void
-    viewTableConfigs: Record<string, TableSectionConfig>
-    viewTableStatuses: Record<string, 'idle' | 'loading' | 'ready' | 'error'>
-    viewTableErrors: Record<string, string>
+    section: PageSectionEntry;
+    index: number;
+    pageCanWrite: boolean;
+    pageReorderMode: boolean;
+    arrangeActiveSection: string | null;
+    arrangeSelection: string[];
+    pageSectionDragKeys: string[];
+    blockEndCaret: Snippet<[string]>;
+    pageSectionLabel: (section: PageSectionEntry | PageSectionKey) => string;
+    startSectionDrag: (event: DragEvent, key: string) => void;
+    endPageSectionDrag: () => void;
+    dragOverPageSectionBody: (event: DragEvent, index: number) => void;
+    dropPageSectionBody: (event: DragEvent, index: number) => void;
+    confirmRemoveSection: (key: string) => void;
+    removePlaceholderBlock: (sectionId: string) => void;
+    blockStartKeydown: (event: KeyboardEvent, sectionId: string) => void;
+    viewTableConfigs: Record<string, TableSectionConfig>;
+    viewTableStatuses: Record<string, "idle" | "loading" | "ready" | "error">;
+    viewTableErrors: Record<string, string>;
     viewTableHeaderSnippet: ComponentProps<
       typeof LinkedTableView
-    >['headerSnippet']
-    viewTableCellSnippet: ComponentProps<typeof LinkedTableView>['cellSnippet']
-    discardViewDraft: (sectionId: string) => void
-    openViewSourceEditor: (id: SectionId) => void
-    resolveView: (view: ViewBlockConfig) => ViewTarget
-    viewCanvasBlock?: Snippet<[PageSectionEntry, PageSectionEntry]>
-    canvasBlock?: Snippet<[PageSectionEntry]>
-    mapBlock?: Snippet<[PageSectionEntry]>
-    checklistItemsFor: (sectionId: string) => ChecklistProps['items']
-    checklistDraft: ChecklistProps['draft']
-    checklistDraftIndent: (direction: -1 | 1) => void
-    checklistSupported: ChecklistProps['supported']
-    checklistLabelName: string
-    checklistDragKey: string | null
-    checklistDrop: { index: number } | null
-    checklistDragSection: string | null
-    checklistItemCanWrite: ChecklistProps['itemCanWrite']
+    >["headerSnippet"];
+    viewTableCellSnippet: ComponentProps<typeof LinkedTableView>["cellSnippet"];
+    discardViewDraft: (sectionId: string) => void;
+    openViewSourceEditor: (id: SectionId) => void;
+    resolveView: (view: ViewBlockConfig) => ViewTarget;
+    viewCanvasBlock?: Snippet<[PageSectionEntry, PageSectionEntry]>;
+    canvasBlock?: Snippet<[PageSectionEntry]>;
+    mapBlock?: Snippet<[PageSectionEntry]>;
+    checklistItemsFor: (sectionId: string) => ChecklistProps["items"];
+    checklistDraft: ChecklistProps["draft"];
+    checklistDraftIndent: (direction: -1 | 1) => void;
+    checklistSupported: ChecklistProps["supported"];
+    checklistLabelName: string;
+    checklistDragKey: string | null;
+    checklistDrop: { index: number } | null;
+    checklistDragSection: string | null;
+    checklistItemCanWrite: ChecklistProps["itemCanWrite"];
     checklistPasteEntries: (
       item: ChecklistItemState,
       entries: ChecklistClipboardEntry[],
       sectionId?: string,
-    ) => void
+    ) => void;
     checklistIndent: (
       item: ChecklistItemState,
       direction: -1 | 1,
       sectionId?: string,
-    ) => void
+    ) => void;
     addChecklistItemAfter: (
       item: ChecklistItemState,
       sectionId: string,
-    ) => 'keep' | undefined
+    ) => "keep" | undefined;
     beginChecklistDrag: (
       event: DragEvent,
       key: string,
       sectionId: string,
-    ) => void
-    commitChecklistDraft: (html: string, key?: string) => Promise<void>
-    setChecklistDraftLabel: (html: string, key: string) => void
+    ) => void;
+    commitChecklistDraft: (html: string, key?: string) => Promise<void>;
+    setChecklistDraftLabel: (html: string, key: string) => void;
     dragOverChecklistSlot: (
       event: DragEvent,
       sectionId: string,
       index: number,
-    ) => void
+    ) => void;
     dropChecklistSlot: (
       event: DragEvent,
       sectionId: string,
       index: number,
-    ) => void
-    endChecklistDrag: () => void
+    ) => void;
+    endChecklistDrag: () => void;
     focusAdjacentChecklistEntry: (
       item: ChecklistItemState,
       direction: -1 | 1,
       sectionId: string,
       axis?: ArrowAxis,
-    ) => void
+    ) => void;
     leaveViewedText?: (
       sectionId: string,
       direction: -1 | 1,
       axis: ArrowAxis,
-    ) => void
+    ) => void;
     handleChecklistDraftEnter: (
       sectionId: string,
       html: string,
-    ) => 'clear' | undefined
-    navigateChecklistDraft: (direction: -1 | 1, sectionId: string) => void
+    ) => "clear" | undefined;
+    navigateChecklistDraft: (direction: -1 | 1, sectionId: string) => void;
     backspaceEmptyChecklistEntry?: (
       sectionId: string,
-      item: ChecklistProps['items'][number] | null,
-    ) => void
+      item: ChecklistProps["items"][number] | null,
+    ) => void;
     handleChecklistReorderKeydown: (
       event: KeyboardEvent,
       key: string,
       sectionId?: string,
-    ) => void
+    ) => void;
     removeChecklistItem: (
       item: ChecklistItemState,
       sectionId?: string,
-    ) => Promise<void>
+    ) => Promise<void>;
     cutChecklistSelection: (
       removed: ChecklistItemState[],
       sectionId?: string,
-    ) => void
+    ) => void;
     toggleChecklist: (
       item: ChecklistItemState,
       sectionId?: string,
-    ) => Promise<void>
-    tableConfigFor: (sectionId: string) => TableSectionConfig
-    tableHeaderSnippet: ComponentProps<typeof LocalTableView>['headerSnippet']
-    tableCellSnippet: ComponentProps<typeof LocalTableView>['cellSnippet']
-    tableActionsSnippet: ComponentProps<typeof LocalTableView>['actionsSnippet']
+    ) => Promise<void>;
+    tableConfigFor: (sectionId: string) => TableSectionConfig;
+    tableHeaderSnippet: ComponentProps<typeof LocalTableView>["headerSnippet"];
+    tableCellSnippet: ComponentProps<typeof LocalTableView>["cellSnippet"];
+    tableActionsSnippet: ComponentProps<
+      typeof LocalTableView
+    >["actionsSnippet"];
     tableToolsHeaderSnippet: ComponentProps<
       typeof LocalTableView
-    >['toolsHeaderSnippet']
-    activateTableSection: (sectionId: string) => void
-    addTableRow?: (sectionId: string) => void
-    tableColumnDrag: TableProps['columnDrag']
-    tableColumnDrop: TableProps['columnDrop']
-    tableRowDrag: TableProps['rowDrag']
-    tableRowDragSection: string | null
-    tableRowDrop: TableProps['rowDrop']
-    tableCellEdit: { rowRef: TableRowKey; columnId: ColumnId } | null
-    beginTableColumnDrag: (event: DragEvent, columnId: ColumnId) => void
-    beginTableRowDrag: (event: DragEvent, rowRef: TableRowKey) => void
-    dragOverTableColumn: (event: DragEvent, columnId: string) => void
-    dragOverTableRow: (event: DragEvent, rowRef: TableRowKey) => void
-    dropTableColumn: (event: DragEvent, columnId: string) => void
-    dropTableRow: (event: DragEvent, rowRef: TableRowKey) => void
-    endTableColumnDrag: () => void
-    endTableRowDrag: () => void
-    networkOnline: boolean
-    blobUrl: (id: DocumentId) => string
-    hasQueuedUpload?: (id: DocumentId) => Promise<boolean>
-    readQueuedImage?: (id: DocumentId) => Promise<Blob | null>
-    readOfflineOwnedBlob?: (id: DocumentId) => Promise<Blob | null>
-    queuedImageStatus?: (id: DocumentId) => QueuedImageStatus | null
+    >["toolsHeaderSnippet"];
+    activateTableSection: (sectionId: string) => void;
+    addTableRow?: (sectionId: string) => void;
+    tableColumnDrag: TableProps["columnDrag"];
+    tableColumnDrop: TableProps["columnDrop"];
+    tableRowDrag: TableProps["rowDrag"];
+    tableRowDragSection: string | null;
+    tableRowDrop: TableProps["rowDrop"];
+    tableCellEdit: { rowRef: TableRowKey; columnId: ColumnId } | null;
+    beginTableColumnDrag: (event: DragEvent, columnId: ColumnId) => void;
+    beginTableRowDrag: (event: DragEvent, rowRef: TableRowKey) => void;
+    dragOverTableColumn: (event: DragEvent, columnId: string) => void;
+    dragOverTableRow: (event: DragEvent, rowRef: TableRowKey) => void;
+    dropTableColumn: (event: DragEvent, columnId: string) => void;
+    dropTableRow: (event: DragEvent, rowRef: TableRowKey) => void;
+    endTableColumnDrag: () => void;
+    endTableRowDrag: () => void;
+    networkOnline: boolean;
+    blobUrl: (id: DocumentId) => string;
+    hasQueuedUpload?: (id: DocumentId) => Promise<boolean>;
+    readQueuedImage?: (id: DocumentId) => Promise<Blob | null>;
+    readOfflineOwnedBlob?: (id: DocumentId) => Promise<Blob | null>;
+    queuedImageStatus?: (id: DocumentId) => QueuedImageStatus | null;
     watchBlobQueue?: (
       listener: (blob: DocumentId, event: BlobQueueEvent) => void,
-    ) => () => void
-    onBlobDownloaded?: (id: DocumentId, data: Blob) => void
-    restoreMissingBlob?: (id: DocumentId) => Promise<boolean>
+    ) => () => void;
+    onBlobDownloaded?: (id: DocumentId, data: Blob) => void;
+    restoreMissingBlob?: (id: DocumentId) => Promise<boolean>;
     setImageLayout?: (
       id: SectionId,
       layout: ImageLayout,
       editor: ImageBlockEditorSource,
-    ) => unknown
-    linkBlockEditor: LinkBlockEditorSource
-    linkPreviewPending?: (id: string) => boolean
-    linkPreviewFailed: boolean
-    onLoadLinkPreview?: (sectionId: SectionId) => void
+    ) => unknown;
+    linkBlockEditor: LinkBlockEditorSource;
+    linkPreviewPending?: (id: string) => boolean;
+    linkPreviewFailed: boolean;
+    onLoadLinkPreview?: (sectionId: SectionId) => void;
     showLinkBlockAsLink?: (
       id: SectionId,
       editor: LinkBlockEditorSource,
-    ) => unknown
+    ) => unknown;
     setLinkBlockLayout?: (
       id: SectionId,
       layout: LinkCardLayout,
       editor: LinkBlockEditorSource,
-    ) => unknown
+    ) => unknown;
     setLinkBlockAlign?: (
       id: SectionId,
       align: LinkCardAlign,
       editor: LinkBlockEditorSource,
-    ) => unknown
-    pollOptionsFor?: (sectionId: string) => readonly PollOptionState[]
-    onPollVote?: (sectionId: SectionId, optionId: SectionId) => unknown
+    ) => unknown;
+    pollOptionsFor?: (sectionId: string) => readonly PollOptionState[];
+    onPollVote?: (sectionId: SectionId, optionId: SectionId) => unknown;
     onUpdatePollConfig?: (
       sectionId: SectionId,
       next: PollBlockConfig,
-    ) => unknown
-    onAddPollOption?: (sectionId: SectionId, label: string) => unknown
+    ) => unknown;
+    onAddPollOption?: (sectionId: SectionId, label: string) => unknown;
     onRenamePollOption?: (
       sectionId: SectionId,
       optionId: SectionId,
       label: string,
-    ) => unknown
-    onRemovePollOption?: (sectionId: SectionId, optionId: SectionId) => unknown
+    ) => unknown;
+    onRemovePollOption?: (sectionId: SectionId, optionId: SectionId) => unknown;
     onSetMathConfig?: (
       sectionId: SectionId,
       next: MathBlockConfig,
       editor: ImageBlockEditorSource,
-    ) => unknown
+    ) => unknown;
     onSetEmbedConfig?: (
       sectionId: SectionId,
       next: EmbedBlockConfig,
       editor: ImageBlockEditorSource,
-    ) => unknown
-    commentsFor?: (sectionId: string) => readonly CommentEntryState[]
+    ) => unknown;
+    commentsFor?: (sectionId: string) => readonly CommentEntryState[];
     onAddComment?: (
       sectionId: SectionId,
       body: string,
       replyTo?: SectionId,
-    ) => unknown
+    ) => unknown;
     onEditComment?: (
       sectionId: SectionId,
       commentId: SectionId,
       body: string,
-    ) => unknown
+    ) => unknown;
     onToggleCommentResolved?: (
       sectionId: SectionId,
       commentId: SectionId,
-    ) => unknown
+    ) => unknown;
     onToggleCommentLike?: (
       sectionId: SectionId,
       commentId: SectionId,
-    ) => unknown
+    ) => unknown;
     onToggleCommentDislike?: (
       sectionId: SectionId,
       commentId: SectionId,
-    ) => unknown
+    ) => unknown;
     onToggleCommentReaction?: (
       sectionId: SectionId,
       commentId: SectionId,
       emoji: string,
-    ) => unknown
-    onDeleteComment?: (sectionId: SectionId, commentId: SectionId) => unknown
+    ) => unknown;
+    onDeleteComment?: (sectionId: SectionId, commentId: SectionId) => unknown;
     onUpdateCommentsConfig?: (
       sectionId: SectionId,
       next: CommentsBlockConfig,
-    ) => unknown
-    pressImageBlock: (event: MouseEvent, sectionId: string) => void
-    clickImageBlock: (event: MouseEvent, sectionId: string) => void
-    selectWholeBlock: (sectionId: string, focus: HTMLElement) => void
-    imageBlockKeydown: (event: KeyboardEvent, sectionId: string) => void
-    collaborationFor: ChecklistProps['collaborationFor']
-    remoteSelections: ChecklistProps['remoteSelections']
-    linkOptions: ChecklistProps['linkOptions']
-    currentUserSummary: ChecklistProps['currentUser']
-    userDirectory: ChecklistProps['users']
-    referenceValues: ChecklistProps['referenceValues']
-    resolveReferenceValue: ChecklistProps['resolveReferenceValue']
-    resolveReferencePropertyValue: ChecklistProps['resolveReferencePropertyValue']
-    openDocumentReference: ChecklistProps['openDocumentReference']
-    openUserProfile: ChecklistProps['openUser']
-    loadReferenceTarget: ChecklistProps['loadReferenceTarget']
-    onError?: (message: string) => void
+    ) => unknown;
+    pressImageBlock: (event: MouseEvent, sectionId: string) => void;
+    clickImageBlock: (event: MouseEvent, sectionId: string) => void;
+    selectWholeBlock: (sectionId: string, focus: HTMLElement) => void;
+    imageBlockKeydown: (event: KeyboardEvent, sectionId: string) => void;
+    collaborationFor: ChecklistProps["collaborationFor"];
+    remoteSelections: ChecklistProps["remoteSelections"];
+    linkOptions: ChecklistProps["linkOptions"];
+    currentUserSummary: ChecklistProps["currentUser"];
+    userDirectory: ChecklistProps["users"];
+    referenceValues: ChecklistProps["referenceValues"];
+    resolveReferenceValue: ChecklistProps["resolveReferenceValue"];
+    resolveReferencePropertyValue: ChecklistProps["resolveReferencePropertyValue"];
+    openDocumentReference: ChecklistProps["openDocumentReference"];
+    openUserProfile: ChecklistProps["openUser"];
+    loadReferenceTarget: ChecklistProps["loadReferenceTarget"];
+    onError?: (message: string) => void;
     updateRichTextReferences: (
       key: string,
       references: PageReference[],
-    ) => void
+    ) => void;
   }
 
   let {
@@ -439,34 +443,30 @@
     loadReferenceTarget,
     onError,
     updateRichTextReferences,
-  }: Props = $props()
+  }: Props = $props();
 
-  /**
-   * FR-LINK-056: where a link block's card sits in the page column, as its
-   * block says; the left, the default, is no value.
-   */
-  function linkAlignAttribute(link: unknown): 'center' | 'right' | undefined {
-    const align = linkBlockAlign(link)
-    return align === 'left' ? undefined : align
+  function linkAlignAttribute(link: unknown): "center" | "right" | undefined {
+    const align = linkBlockAlign(link);
+    return align === "left" ? undefined : align;
   }
 
   function viewSourceTitle(entry: PageSectionEntry): string {
-    const id = entry.view?.$ref
-    if (!id) return ''
-    return linkOptions?.find((option) => option.id === id)?.title ?? 'Source page'
+    const id = entry.view?.$ref;
+    if (!id) return "";
+    return (
+      linkOptions?.find((option) => option.id === id)?.title ?? "Source page"
+    );
   }
 
   const viewTarget = $derived(
-    section.type === 'view' && !section.draft && section.view
+    section.type === "view" && !section.draft && section.view
       ? resolveView(section.view)
       : null,
-  )
-  // FR-SECTION-138: a view of text or a heading behaves as text without
-  // block-start/block-end carets beside it.
+  );
   const showsTextView = $derived(
-    viewTarget?.status === 'ready' &&
-      (viewTarget.block.type === 'text' || viewTarget.block.type === 'heading'),
-  )
+    viewTarget?.status === "ready" &&
+      (viewTarget.block.type === "text" || viewTarget.block.type === "heading"),
+  );
 </script>
 
 {#snippet pageSectionArrangeChrome(key: PageSectionKey)}
@@ -488,14 +488,8 @@
   {/if}
 {/snippet}
 
-{#snippet viewSourceBanner(
-  entry: PageSectionEntry,
-  target: ViewTarget | null,
-)}
-  <!-- FR-SECTION-128, FR-SECTION-151: inline live-view source banner where the
-       leading chain icon acts as the remap control for writers (static icon for
-       readers) and the adjacent source page title opens the source page. -->
-  {#if entry.type === 'view' && !entry.draft && (entry.view?.$ref || target)}
+{#snippet viewSourceBanner(entry: PageSectionEntry, target: ViewTarget | null)}
+  {#if entry.type === "view" && !entry.draft && (entry.view?.$ref || target)}
     {@const sourceId = entry.view?.$ref ?? null}
     {@const sourceBlock = entry.view?.block ?? null}
     {@const sourceTitle = viewSourceTitle(entry)}
@@ -516,7 +510,7 @@
           <Icon name="clip" size={12} />
         </span>
       {/if}
-      {#if sourceId && target?.status !== 'error'}
+      {#if sourceId && target?.status !== "error"}
         <button
           type="button"
           class="view-open-source"
@@ -538,10 +532,8 @@
 
 {#snippet blockPlaceholder(
   entry: PageSectionEntry,
-  reason: 'failed' | 'unknown',
+  reason: "failed" | "unknown",
 )}
-  <!-- FR-SECTION-118, FR-SECTION-119: what stands in for a block the page
-       cannot draw; the block's frame, drag, arrange, and carets stay. -->
   <div
     class="page-block-content"
     data-focus-key={entry.id}
@@ -560,9 +552,6 @@
 
 {#snippet blockStartCaret(sectionId: PageSectionKey)}
   {#if pageCanWrite}
-    <!-- FR-SECTION-089, FR-SECTION-097: the caret position before a block,
-         shown as the caret after a block is. The only selection while it has
-         focus is the collapsed one inside it, where the caret is drawn. -->
     <div
       class="block-start-caret"
       role="textbox"
@@ -583,12 +572,8 @@
   {/if}
 {/snippet}
 
-{#if section.type === 'checklist' ||
-  (viewTarget?.status === 'ready' && viewTarget.block.type === 'checklist')}
-  <!-- FR-CHECK-046, DR-0037: a view of another page's checklist is
-       read-only for everyone. A checklist block, pasted or unlinked ones
-       too, holds a list of this page and stays editable (FR-CHECK-054). -->
-  {@const readOnlyView = section.type === 'view'}
+{#if section.type === "checklist" || (viewTarget?.status === "ready" && viewTarget.block.type === "checklist")}
+  {@const readOnlyView = section.type === "view"}
   <section
     class="block checklist-block page-block"
     class:view-block={readOnlyView}
@@ -597,7 +582,7 @@
     class:arrange-active={pageReorderMode &&
       arrangeActiveSection === section.id}
     data-page-section={section.id}
-    data-touch-drag={pageCanWrite ? 'hold' : undefined}
+    data-touch-drag={pageCanWrite ? "hold" : undefined}
     ondragstart={pageCanWrite
       ? (event) => startSectionDrag(event, section.id)
       : undefined}
@@ -631,8 +616,7 @@
           dropActive={!readOnlyView && checklistDragSection === section.id}
           reorderable={!readOnlyView}
           canWriteSource={() => !readOnlyView && pageCanWrite}
-          itemCanWrite={(item) =>
-            !readOnlyView && checklistItemCanWrite(item)}
+          itemCanWrite={(item) => !readOnlyView && checklistItemCanWrite(item)}
           onPasteEntries={(item, entries) =>
             checklistPasteEntries(item, entries, section.id)}
           onIndent={(item, direction) =>
@@ -650,14 +634,11 @@
           {loadReferenceTarget}
           {onError}
           onToggle={(item) => void toggleChecklist(item, section.id)}
-          onRemove={(item) =>
-            void removeChecklistItem(item, section.id)}
+          onRemove={(item) => void removeChecklistItem(item, section.id)}
           onCutSelection={(removed) =>
             cutChecklistSelection(removed, section.id)}
-          onEnterItem={(item) =>
-            addChecklistItemAfter(item, section.id)}
-          onDraftEnter={(html) =>
-            handleChecklistDraftEnter(section.id, html)}
+          onEnterItem={(item) => addChecklistItemAfter(item, section.id)}
+          onDraftEnter={(html) => handleChecklistDraftEnter(section.id, html)}
           onDraftLabel={setChecklistDraftLabel}
           onDraftBlur={(html, key) => void commitChecklistDraft(html, key)}
           onDraftIndent={checklistDraftIndent}
@@ -668,10 +649,7 @@
           onDraftBackspace={() =>
             backspaceEmptyChecklistEntry?.(section.id, null)}
           onReferencesChange={(item, ids) =>
-            updateRichTextReferences(
-              `checklist:${item.targetId}`,
-              ids,
-            )}
+            updateRichTextReferences(`checklist:${item.targetId}`, ids)}
           onFocusAdjacent={(item, direction, axis) =>
             focusAdjacentChecklistEntry(item, direction, section.id, axis)}
           onDragStart={(event, key) =>
@@ -686,24 +664,24 @@
         />
       </div>
       {#snippet failed()}
-        {@render blockPlaceholder(section, 'failed')}
+        {@render blockPlaceholder(section, "failed")}
       {/snippet}
     </svelte:boundary>
     {@render pageSectionArrangeChrome(section.id)}
     {@render blockStartCaret(section.id)}
     {@render blockEndCaret(section.id)}
   </section>
-{:else if section.type === 'view'}
+{:else if section.type === "view"}
   <section
     class="block page-block view-block"
-    class:table-block={viewTarget?.status === 'ready' &&
-      viewTarget.block.type === 'table'}
+    class:table-block={viewTarget?.status === "ready" &&
+      viewTarget.block.type === "table"}
     class:dragging={pageSectionDragKeys.includes(section.id)}
     class:arrange-active={pageReorderMode &&
       arrangeActiveSection === section.id}
     data-page-section={section.id}
     data-view-link={section.id}
-    data-touch-drag={pageCanWrite ? 'hold' : undefined}
+    data-touch-drag={pageCanWrite ? "hold" : undefined}
     ondragstart={pageCanWrite
       ? (event) => startSectionDrag(event, section.id)
       : undefined}
@@ -723,18 +701,17 @@
         use:opaqueBlockSelection={!showsTextView}
       >
         {@render viewSourceBanner(section, viewTarget)}
-        {#if viewTarget?.status === 'loading'}
+        {#if viewTarget?.status === "loading"}
           <div class="rich-text-loading skeleton" aria-hidden="true"></div>
-        {:else if viewTarget?.status === 'error'}
-          <!-- FR-SECTION-081: say why there is nothing to show. -->
-          <p class="view-block-message" role="status">{viewTarget.message}</p>
-        {:else if viewTarget?.block.type === 'table'}
+        {:else if viewTarget?.status === "error"}
+                    <p class="view-block-message" role="status">{viewTarget.message}</p>
+        {:else if viewTarget?.block.type === "table"}
           {@const LinkedTableView = lazyLinkedTableView.get()}
           {#if LinkedTableView}
             <LinkedTableView
               config={viewTableConfigs[section.id] ?? null}
-              status={viewTableStatuses[section.id] ?? 'ready'}
-              error={viewTableErrors[section.id] ?? ''}
+              status={viewTableStatuses[section.id] ?? "ready"}
+              error={viewTableErrors[section.id] ?? ""}
               tableId={section.id}
               headerSnippet={viewTableHeaderSnippet}
               cellSnippet={viewTableCellSnippet}
@@ -742,11 +719,9 @@
           {:else}
             <div class="rich-text-loading skeleton" aria-hidden="true"></div>
           {/if}
-        {:else if viewTarget?.block.type === 'canvas'}
+        {:else if viewTarget?.block.type === "canvas"}
           {@render viewCanvasBlock?.(section, viewTarget.block)}
         {:else if viewTarget}
-          <!-- FR-SECTION-080, FR-SECTION-139: a text block or heading of
-               another page, read-only with a read-only caret. -->
           <ViewTextContent
             content={viewTarget.content}
             editorProps={{
@@ -764,7 +739,7 @@
               ? (direction, axis) =>
                   leaveViewedText(
                     section.id,
-                    direction === 'previous' ? -1 : 1,
+                    direction === "previous" ? -1 : 1,
                     axis,
                   )
               : undefined}
@@ -778,20 +753,20 @@
             onmousedown={(event) => event.preventDefault()}
             onclick={() => openViewSourceEditor(section.id)}
             onkeydown={(event) => {
-              if (event.key === 'Backspace' || event.key === 'Delete') {
-                event.preventDefault()
-                discardViewDraft(section.id)
+              if (event.key === "Backspace" || event.key === "Delete") {
+                event.preventDefault();
+                discardViewDraft(section.id);
               }
             }}
             onfocusout={(event) => {
-              const next = event.relatedTarget
+              const next = event.relatedTarget;
               if (
                 next instanceof Element &&
-                next.closest('.table-cell-setup')
+                next.closest(".table-cell-setup")
               ) {
-                return
+                return;
               }
-              discardViewDraft(section.id)
+              discardViewDraft(section.id);
             }}
           >
             <Icon name="clip" />
@@ -800,7 +775,7 @@
         {/if}
       </div>
       {#snippet failed()}
-        {@render blockPlaceholder(section, 'failed')}
+        {@render blockPlaceholder(section, "failed")}
       {/snippet}
     </svelte:boundary>
     {@render pageSectionArrangeChrome(section.id)}
@@ -809,7 +784,7 @@
       {@render blockEndCaret(section.id)}
     {/if}
   </section>
-{:else if section.type === 'canvas'}
+{:else if section.type === "canvas"}
   <section
     class="block canvas-block page-block"
     class:dragging={pageSectionDragKeys.includes(section.id)}
@@ -837,24 +812,22 @@
         {@render canvasBlock?.(section)}
       </div>
       {#snippet failed()}
-        {@render blockPlaceholder(section, 'failed')}
+        {@render blockPlaceholder(section, "failed")}
       {/snippet}
     </svelte:boundary>
     {@render pageSectionArrangeChrome(section.id)}
     {@render blockStartCaret(section.id)}
     {@render blockEndCaret(section.id)}
   </section>
-{:else if section.type === 'image'}
-  <!-- FR-IMAGE-010, FR-IMAGE-013: shown to every reader of the page. -->
-  <!-- FR-IMAGE-046: the block sits where its image is aligned. -->
-  <section
+{:else if section.type === "image"}
+      <section
     class="block image-section page-block"
     data-align={section.image?.align ?? undefined}
     class:dragging={pageSectionDragKeys.includes(section.id)}
     class:arrange-active={pageReorderMode &&
       arrangeActiveSection === section.id}
     data-page-section={section.id}
-    data-touch-drag={pageCanWrite ? 'hold' : undefined}
+    data-touch-drag={pageCanWrite ? "hold" : undefined}
     ondragstart={pageCanWrite
       ? (event) => startSectionDrag(event, section.id)
       : undefined}
@@ -867,9 +840,6 @@
     <svelte:boundary
       onerror={(error) => reportBlockError(section.id, section.type, error)}
     >
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <!-- The press and the keys belong to the image inside, which takes
-           focus (FR-IMAGE-024, FR-IMAGE-028); this only passes them on. -->
       <div
         class="page-block-content"
         data-focus-key={section.id}
@@ -879,15 +849,14 @@
         onfocusin={(event) => {
           if (
             event.target instanceof HTMLElement &&
-            event.target.matches('.image-block-focus')
+            event.target.matches(".image-block-focus")
           ) {
-            selectWholeBlock(section.id, event.target)
+            selectWholeBlock(section.id, event.target);
           }
         }}
         onkeydown={(event) => imageBlockKeydown(event, section.id)}
       >
-        <!-- Never lazy-load what may be the largest image shown first. -->
-        <ImageBlock
+                <ImageBlock
           image={section.image}
           eager={index < 3}
           canWrite={pageCanWrite && !pageReorderMode}
@@ -905,16 +874,14 @@
         />
       </div>
       {#snippet failed()}
-        {@render blockPlaceholder(section, 'failed')}
+        {@render blockPlaceholder(section, "failed")}
       {/snippet}
     </svelte:boundary>
     {@render pageSectionArrangeChrome(section.id)}
     {@render blockStartCaret(section.id)}
     {@render blockEndCaret(section.id)}
   </section>
-{:else if section.type === 'link'}
-  <!-- FR-LINK-010, FR-LINK-014: shown to every reader of the page; only a
-       writer of a writable page gets its actions. -->
+{:else if section.type === "link"}
   <section
     class="block link-section-block page-block"
     class:dragging={pageSectionDragKeys.includes(section.id)}
@@ -922,7 +889,7 @@
       arrangeActiveSection === section.id}
     data-page-section={section.id}
     data-align={linkAlignAttribute(section.link)}
-    data-touch-drag={pageCanWrite ? 'hold' : undefined}
+    data-touch-drag={pageCanWrite ? "hold" : undefined}
     ondragstart={pageCanWrite
       ? (event) => startSectionDrag(event, section.id)
       : undefined}
@@ -954,7 +921,8 @@
             ? () => onLoadLinkPreview(section.id)
             : undefined}
           onLayoutChange={setLinkBlockLayout
-            ? (layout) => setLinkBlockLayout(section.id, layout, linkBlockEditor)
+            ? (layout) =>
+                setLinkBlockLayout(section.id, layout, linkBlockEditor)
             : undefined}
           onAlignChange={setLinkBlockAlign
             ? (align) => setLinkBlockAlign(section.id, align, linkBlockEditor)
@@ -967,21 +935,21 @@
         {/if}
       </div>
       {#snippet failed()}
-        {@render blockPlaceholder(section, 'failed')}
+        {@render blockPlaceholder(section, "failed")}
       {/snippet}
     </svelte:boundary>
     {@render pageSectionArrangeChrome(section.id)}
     {@render blockStartCaret(section.id)}
     {@render blockEndCaret(section.id)}
   </section>
-{:else if section.type === 'table'}
+{:else if section.type === "table"}
   <section
     class="block table-block page-block"
     class:dragging={pageSectionDragKeys.includes(section.id)}
     class:arrange-active={pageReorderMode &&
       arrangeActiveSection === section.id}
     data-page-section={section.id}
-    data-touch-drag={pageCanWrite ? 'hold' : undefined}
+    data-touch-drag={pageCanWrite ? "hold" : undefined}
     ondragstart={pageCanWrite
       ? (event) => startSectionDrag(event, section.id)
       : undefined}
@@ -1018,13 +986,10 @@
             onColumnDragEnd={endTableColumnDrag}
             onColumnDragOver={(event, columnId) =>
               dragOverTableColumn(event, columnId)}
-            onColumnDrop={(event, columnId) =>
-              dropTableColumn(event, columnId)}
-            onRowDragStart={(event, rowRef) =>
-              beginTableRowDrag(event, rowRef)}
+            onColumnDrop={(event, columnId) => dropTableColumn(event, columnId)}
+            onRowDragStart={(event, rowRef) => beginTableRowDrag(event, rowRef)}
             onRowDragEnd={endTableRowDrag}
-            onRowDragOver={(event, rowRef) =>
-              dragOverTableRow(event, rowRef)}
+            onRowDragOver={(event, rowRef) => dragOverTableRow(event, rowRef)}
             onRowDrop={(event, rowRef) => dropTableRow(event, rowRef)}
             onAddRow={addTableRow ? () => addTableRow(section.id) : undefined}
             headerSnippet={tableHeaderSnippet}
@@ -1037,22 +1002,21 @@
         {/if}
       </div>
       {#snippet failed()}
-        {@render blockPlaceholder(section, 'failed')}
+        {@render blockPlaceholder(section, "failed")}
       {/snippet}
     </svelte:boundary>
     {@render pageSectionArrangeChrome(section.id)}
     {@render blockStartCaret(section.id)}
     {@render blockEndCaret(section.id)}
   </section>
-{:else if section.type === 'poll'}
-  <!-- DR-0099, FR-POLL-001: embedded poll opaque block. -->
-  <section
+{:else if section.type === "poll"}
+    <section
     class="block poll-section page-block"
     class:dragging={pageSectionDragKeys.includes(section.id)}
     class:arrange-active={pageReorderMode &&
       arrangeActiveSection === section.id}
     data-page-section={section.id}
-    data-touch-drag={pageCanWrite ? 'hold' : undefined}
+    data-touch-drag={pageCanWrite ? "hold" : undefined}
     ondragstart={pageCanWrite
       ? (event) => startSectionDrag(event, section.id)
       : undefined}
@@ -1092,7 +1056,8 @@
             ? (label) => onAddPollOption(section.id, label)
             : undefined}
           onRenameOption={onRenamePollOption
-            ? (optionId, label) => onRenamePollOption(section.id, optionId, label)
+            ? (optionId, label) =>
+                onRenamePollOption(section.id, optionId, label)
             : undefined}
           onRemoveOption={onRemovePollOption
             ? (optionId) => onRemovePollOption(section.id, optionId)
@@ -1101,22 +1066,21 @@
         />
       </div>
       {#snippet failed()}
-        {@render blockPlaceholder(section, 'failed')}
+        {@render blockPlaceholder(section, "failed")}
       {/snippet}
     </svelte:boundary>
     {@render pageSectionArrangeChrome(section.id)}
     {@render blockStartCaret(section.id)}
     {@render blockEndCaret(section.id)}
   </section>
-{:else if section.type === 'map'}
-  <!-- DR-0104, FR-MAP-025: frameless canvas-like interactive map block. -->
-  <section
+{:else if section.type === "map"}
+    <section
     class="block map-section page-block"
     class:dragging={pageSectionDragKeys.includes(section.id)}
     class:arrange-active={pageReorderMode &&
       arrangeActiveSection === section.id}
     data-page-section={section.id}
-    data-touch-drag={pageCanWrite ? 'hold' : undefined}
+    data-touch-drag={pageCanWrite ? "hold" : undefined}
     ondragstart={pageCanWrite
       ? (event) => startSectionDrag(event, section.id)
       : undefined}
@@ -1138,22 +1102,21 @@
         {@render mapBlock?.(section)}
       </div>
       {#snippet failed()}
-        {@render blockPlaceholder(section, 'failed')}
+        {@render blockPlaceholder(section, "failed")}
       {/snippet}
     </svelte:boundary>
     {@render pageSectionArrangeChrome(section.id)}
     {@render blockStartCaret(section.id)}
     {@render blockEndCaret(section.id)}
   </section>
-{:else if section.type === 'file'}
-  <!-- DR-0099, FR-FILE-007: file card opaque block reusing blob storage. -->
-  <section
+{:else if section.type === "file"}
+    <section
     class="block file-section-block page-block"
     class:dragging={pageSectionDragKeys.includes(section.id)}
     class:arrange-active={pageReorderMode &&
       arrangeActiveSection === section.id}
     data-page-section={section.id}
-    data-touch-drag={pageCanWrite ? 'hold' : undefined}
+    data-touch-drag={pageCanWrite ? "hold" : undefined}
     ondragstart={pageCanWrite
       ? (event) => startSectionDrag(event, section.id)
       : undefined}
@@ -1188,22 +1151,21 @@
         />
       </div>
       {#snippet failed()}
-        {@render blockPlaceholder(section, 'failed')}
+        {@render blockPlaceholder(section, "failed")}
       {/snippet}
     </svelte:boundary>
     {@render pageSectionArrangeChrome(section.id)}
     {@render blockStartCaret(section.id)}
     {@render blockEndCaret(section.id)}
   </section>
-{:else if section.type === 'math'}
-  <!-- DR-0099, FR-MATH-001: offline-ready KaTeX display formula opaque block. -->
-  <section
+{:else if section.type === "math"}
+    <section
     class="block math-section page-block"
     class:dragging={pageSectionDragKeys.includes(section.id)}
     class:arrange-active={pageReorderMode &&
       arrangeActiveSection === section.id}
     data-page-section={section.id}
-    data-touch-drag={pageCanWrite ? 'hold' : undefined}
+    data-touch-drag={pageCanWrite ? "hold" : undefined}
     ondragstart={pageCanWrite
       ? (event) => startSectionDrag(event, section.id)
       : undefined}
@@ -1231,22 +1193,21 @@
         />
       </div>
       {#snippet failed()}
-        {@render blockPlaceholder(section, 'failed')}
+        {@render blockPlaceholder(section, "failed")}
       {/snippet}
     </svelte:boundary>
     {@render pageSectionArrangeChrome(section.id)}
     {@render blockStartCaret(section.id)}
     {@render blockEndCaret(section.id)}
   </section>
-{:else if section.type === 'embed'}
-  <!-- DR-0099, FR-EMBED-001: sandboxed HTTPS embed opaque block. -->
-  <section
+{:else if section.type === "embed"}
+    <section
     class="block embed-section-block page-block"
     class:dragging={pageSectionDragKeys.includes(section.id)}
     class:arrange-active={pageReorderMode &&
       arrangeActiveSection === section.id}
     data-page-section={section.id}
-    data-touch-drag={pageCanWrite ? 'hold' : undefined}
+    data-touch-drag={pageCanWrite ? "hold" : undefined}
     ondragstart={pageCanWrite
       ? (event) => startSectionDrag(event, section.id)
       : undefined}
@@ -1275,22 +1236,21 @@
         />
       </div>
       {#snippet failed()}
-        {@render blockPlaceholder(section, 'failed')}
+        {@render blockPlaceholder(section, "failed")}
       {/snippet}
     </svelte:boundary>
     {@render pageSectionArrangeChrome(section.id)}
     {@render blockStartCaret(section.id)}
     {@render blockEndCaret(section.id)}
   </section>
-{:else if section.type === 'comments'}
-  <!-- DR-0099, FR-COMMENT-001: embedded CRDT comments section opaque block. -->
-  <section
+{:else if section.type === "comments"}
+    <section
     class="block comments-section page-block"
     class:dragging={pageSectionDragKeys.includes(section.id)}
     class:arrange-active={pageReorderMode &&
       arrangeActiveSection === section.id}
     data-page-section={section.id}
-    data-touch-drag={pageCanWrite ? 'hold' : undefined}
+    data-touch-drag={pageCanWrite ? "hold" : undefined}
     ondragstart={pageCanWrite
       ? (event) => startSectionDrag(event, section.id)
       : undefined}
@@ -1354,7 +1314,7 @@
         />
       </div>
       {#snippet failed()}
-        {@render blockPlaceholder(section, 'failed')}
+        {@render blockPlaceholder(section, "failed")}
       {/snippet}
     </svelte:boundary>
     {@render pageSectionArrangeChrome(section.id)}
@@ -1362,8 +1322,6 @@
     {@render blockEndCaret(section.id)}
   </section>
 {:else}
-  <!-- FR-SECTION-118: a block of a type this app does not know is kept as
-       stored, moves and is removed as any block, and shows what it is. -->
   {@const storedType = section.type as string}
   <section
     class="block unknown-block page-block"
@@ -1371,19 +1329,19 @@
     class:arrange-active={pageReorderMode &&
       arrangeActiveSection === section.id}
     data-page-section={section.id}
-    data-touch-drag={pageCanWrite ? 'hold' : undefined}
+    data-touch-drag={pageCanWrite ? "hold" : undefined}
     ondragstart={pageCanWrite
       ? (event) => startSectionDrag(event, section.id)
       : undefined}
     ondragend={pageCanWrite ? endPageSectionDrag : undefined}
     role="group"
-    aria-label={storedType === ''
-      ? 'Block with no type'
+    aria-label={storedType === ""
+      ? "Block with no type"
       : `Block of unknown type ${storedType}`}
     ondragover={(event) => dragOverPageSectionBody(event, index)}
     ondrop={(event) => dropPageSectionBody(event, index)}
   >
-    {@render blockPlaceholder(section, 'unknown')}
+    {@render blockPlaceholder(section, "unknown")}
     {@render pageSectionArrangeChrome(section.id)}
     {@render blockStartCaret(section.id)}
     {@render blockEndCaret(section.id)}
