@@ -327,6 +327,51 @@ impl CrdtDocument {
                 .get(txn, id)
                 .is_some_and(|entry| matches!(read_names_entry(&entry), NamesEntry::Named { .. }))
     }
+    pub(crate) fn active_properties_by_name<T: ReadTxn>(
+        &self,
+        txn: &T,
+    ) -> Result<HashMap<String, Vec<(String, Value)>>, CrdtError> {
+        let mut by_name: HashMap<String, Vec<(String, Option<f64>, Value)>> = HashMap::new();
+        let mut errors = None;
+        self.visit_properties_by_id(txn, &mut 0, |property| {
+            if errors.is_some() {
+                return;
+            }
+            let name = property.name.unwrap_or_else(|| property.id.to_owned());
+            match any_to_json(property.value.to_json(txn)) {
+                Ok(value) => {
+                    by_name.entry(name).or_default().push((
+                        property.id.to_owned(),
+                        property.created,
+                        value,
+                    ));
+                }
+                Err(error) => {
+                    errors = Some(error);
+                }
+            }
+        });
+        if let Some(error) = errors {
+            return Err(error);
+        }
+        let mut result = HashMap::with_capacity(by_name.len());
+        for (name, mut items) in by_name {
+            items.sort_unstable_by(|left, right| age_order(left.1, &left.0, right.1, &right.0));
+            result.insert(
+                name,
+                items
+                    .into_iter()
+                    .map(|(id, _, value)| (id, value))
+                    .collect(),
+            );
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn draw_random_property_id<T: ReadTxn>(&self, txn: &T) -> Result<String, CrdtError> {
+        self.random_property_id(txn, |bytes| getrandom::getrandom(bytes))
+    }
+
     pub fn create_property(
         &mut self,
         page_id: &str,
@@ -347,6 +392,7 @@ impl CrdtDocument {
         };
         self.property_names.insert(&mut txn, id.as_str(), entry);
         self.properties.insert(&mut txn, id.as_str(), value);
+        self.stamp_current_property_schema(&mut txn);
         Ok(id)
     }
     fn random_property_id<T: ReadTxn>(
@@ -381,6 +427,7 @@ impl CrdtDocument {
         entry.insert("name".to_owned(), Any::from(name));
         self.property_names
             .try_update(&mut txn, id, Any::from(entry));
+        self.stamp_current_property_schema(&mut txn);
         Ok(())
     }
     pub fn set_property_value(&mut self, id: &str, value: &Value) -> Result<(), CrdtError> {
@@ -389,8 +436,9 @@ impl CrdtDocument {
         }
         let value = json_to_any(value)?;
         check_js_integers(&value, &format!("property '{id}'"))?;
-        self.properties
-            .try_update(&mut self.doc.transact_mut(), id, value);
+        let mut txn = self.doc.transact_mut();
+        self.properties.try_update(&mut txn, id, value);
+        self.stamp_current_property_schema(&mut txn);
         Ok(())
     }
     pub fn remove_property_by_id(&mut self, id: &str) -> Result<(), CrdtError> {
@@ -402,6 +450,7 @@ impl CrdtDocument {
             return Err(CrdtError::UnknownProperty(id.to_owned()));
         }
         self.write_removal(&mut txn, id);
+        self.stamp_current_property_schema(&mut txn);
         Ok(())
     }
     fn write_removal(&self, txn: &mut TransactionMut<'_>, id: &str) {
@@ -488,6 +537,10 @@ pub(super) enum WriteById {
     Created(String, Any),
     Absent,
 }
+pub(crate) fn build_names_entry(name: &str, now: i64) -> Result<Any, CrdtError> {
+    new_names_entry(name, now)
+}
+
 fn new_names_entry(name: &str, now: i64) -> Result<Any, CrdtError> {
     let mut entry = serde_json::Map::new();
     entry.insert("name".to_owned(), Value::from(name));

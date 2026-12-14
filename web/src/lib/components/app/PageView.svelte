@@ -86,8 +86,22 @@
     restoreTrashedPage,
     trashCurrentPage,
   } from '@/lib/app/workspace/trash.svelte'
+  import { workspaceIndexState } from '@/lib/app/workspace/workspaceIndex.svelte'
+  import { flattenFolders } from '@/lib/models/workspace/folders'
+  import { isCollectionNode } from '@/lib/models/workspace/indexTree'
 
   let { pageId }: { pageId: DocumentId } = $props()
+
+  const folderNameMap = $derived(
+    new Map(
+      flattenFolders(workspaceIndexState.pageTree)
+        .filter(
+          (node) =>
+            !isCollectionNode(node) && typeof node.filter.folder === 'string',
+        )
+        .map((node) => [node.filter.folder, node.name]),
+    ),
+  )
 
   const viewChrome = getViewChrome()
   const topbarActionsId = Symbol('page-view:topbar-actions')
@@ -201,6 +215,8 @@
         bind:newPropertyValue={pagePropertiesState.newPropertyValue}
         bind:newPropertyReference={pagePropertiesState.newPropertyReference}
         properties={pagePropertiesState.userPageProperties}
+        schemaByName={pagePropertiesState.pageSchemaByName}
+        folderNameByKey={(key) => folderNameMap.get(key) ?? null}
         pageCanWrite={accessState.pageCanWrite}
         propertiesOpen={pagePropertiesState.propertiesOpen}
         editingProperty={pagePropertiesState.editingProperty}

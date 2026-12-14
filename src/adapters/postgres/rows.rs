@@ -126,12 +126,10 @@ pub(super) fn stored_document(
         .unzip();
     let mut document = CrdtDocument::restore(&snapshot, &updates)
         .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
+    let content_type = column::<Option<String>>(row, "content_type")?;
+    let is_workspace_index = content_type.as_deref() == Some("workspace-index");
     document
-        .declare_from_row(
-            pages_by_id,
-            &id.to_string(),
-            column::<Option<String>>(row, "content_type")?.as_deref(),
-        )
+        .declare_from_row(pages_by_id, &id.to_string(), content_type.as_deref())
         .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
     Ok(StoredDocument {
         document,
@@ -141,6 +139,7 @@ pub(super) fn stored_document(
         snapshot_current: column(row, "state_current")?,
         newest_update_at,
         clients: client_owners(&column::<Json<Value>>(row, "crdt_clients")?.0),
+        is_workspace_index,
     })
 }
 fn client_owners(stored: &Value) -> ClientOwners {

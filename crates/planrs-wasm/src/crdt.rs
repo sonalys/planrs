@@ -284,6 +284,86 @@ impl WasmCrdtDocument {
     pub fn project_properties_by_name(&self) -> Result<String, JsValue> {
         serde_json::to_string(&self.document.project_by_name().map_err(js_error)?).map_err(js_error)
     }
+    #[wasm_bindgen(js_name = setPropertySchemaContext)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "wasm-bindgen passes optional strings by value and JS versions as finite non-negative numbers"
+    )]
+    pub fn set_property_schema_context(&mut self, folder_key: Option<String>, version: f64) {
+        let version = if version.is_finite() && version >= 0.0 {
+            version.trunc() as u64
+        } else {
+            0
+        };
+        self.document
+            .set_property_schema_context(folder_key.as_deref(), version);
+    }
+    #[wasm_bindgen(js_name = propertySchemaVersions)]
+    pub fn property_schema_versions(&self) -> Result<String, JsValue> {
+        serde_json::to_string(&self.document.property_schema_versions()).map_err(js_error)
+    }
+    #[wasm_bindgen(js_name = propertySchemaVersionFor)]
+    #[must_use]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "schema versions fit within JS safe integer range"
+    )]
+    pub fn property_schema_version_for(&self, folder_key: &str) -> f64 {
+        self.document.property_schema_version_for(folder_key) as f64
+    }
+    #[wasm_bindgen(js_name = validatePropertiesAgainstSchema)]
+    pub fn validate_properties_against_schema(&self, entries_json: &str) -> Result<(), JsValue> {
+        let schema: Vec<planrs_api::PropertySchemaEntry> =
+            serde_json::from_str(entries_json).map_err(js_error)?;
+        self.document
+            .validate_properties_against_schema(&schema)
+            .map_err(js_error)
+    }
+    #[wasm_bindgen(js_name = validateIncomingUpdateWithSchema)]
+    pub fn validate_incoming_update_with_schema(
+        &self,
+        update: &[u8],
+        entries_json: &str,
+    ) -> Result<(), JsValue> {
+        let schema: Vec<planrs_api::PropertySchemaEntry> =
+            serde_json::from_str(entries_json).map_err(js_error)?;
+        self.document
+            .validate_incoming_update_with_schema(update, &schema)
+            .map_err(js_error)
+    }
+    #[wasm_bindgen(js_name = reconcilePropertiesWithSchema)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "JS version numbers are finite non-negative safe integers"
+    )]
+    pub fn reconcile_properties_with_schema(
+        &mut self,
+        page_id: &str,
+        folder_key: &str,
+        schema_version: f64,
+        entries_json: &str,
+        now: f64,
+    ) -> Result<Vec<u8>, JsValue> {
+        let schema: Vec<planrs_api::PropertySchemaEntry> =
+            serde_json::from_str(entries_json).map_err(js_error)?;
+        let version = if schema_version.is_finite() && schema_version >= 0.0 {
+            schema_version.trunc() as u64
+        } else {
+            0
+        };
+        let now = planrs_crdt::created_from_js_clock(now);
+        let changed = self
+            .document
+            .reconcile_properties_with_schema(page_id, folder_key, version, &schema, now)
+            .map_err(js_error)?;
+        if !changed {
+            return Ok(Vec::new());
+        }
+        self.take_update()
+    }
 
     #[wasm_bindgen(js_name = setPageBlocks)]
     pub fn set_page_blocks(&mut self, blocks_json: &str) -> Result<Vec<u8>, JsValue> {
@@ -645,4 +725,19 @@ pub fn derived_property_id(page_id: &str, name: &str) -> Result<String, JsValue>
 #[must_use]
 pub fn update_id(update: &[u8]) -> String {
     planrs_crdt::update_id(update).unwrap_or_else(|_| planrs_crdt::update_hash_id(update))
+}
+#[wasm_bindgen(js_name = skimPropertySchemaVersions)]
+pub fn skim_property_schema_versions(update: &[u8]) -> Result<String, JsValue> {
+    let versions = planrs_crdt::skim_property_schema_versions(update).map_err(js_error)?;
+    serde_json::to_string(&versions).map_err(js_error)
+}
+#[wasm_bindgen(js_name = parseEnumOptions)]
+pub fn parse_enum_options(raw: &str) -> Result<String, JsValue> {
+    let options = planrs_api::parse_enum_options(raw).map_err(js_error)?;
+    serde_json::to_string(&options).map_err(js_error)
+}
+#[wasm_bindgen(js_name = formatEnumOptions)]
+pub fn format_enum_options(options_json: &str) -> Result<String, JsValue> {
+    let options: Vec<String> = serde_json::from_str(options_json).map_err(js_error)?;
+    Ok(planrs_api::format_enum_options(&options))
 }

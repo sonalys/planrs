@@ -7,6 +7,7 @@
   } from '@/lib/components/forms/SegmentedControl.svelte'
   import Select, { type SelectOption } from '@/lib/components/forms/Select.svelte'
   import CollectionRuleBuilder from './CollectionRuleBuilder.svelte'
+  import FolderPropertySchema from './FolderPropertySchema.svelte'
   import { formatTime } from '@/lib/utils/format'
   import { splitTitleEmoji } from '@/lib/models/page/pageModel'
   import type { ResolvedFolder } from '@/lib/models/workspace/folders'
@@ -34,6 +35,8 @@
     DocumentGroupBy,
     DocumentSortBy,
     DocumentSummary,
+    PropertySchemaEntry,
+    ResolvedFolderPropertySchema,
     SortDirection,
     UserViewPreference,
     ViewMode,
@@ -108,6 +111,13 @@
       folder: ResolvedFolder,
       filter: CollectionFilterGroup,
     ) => void
+    folderPropertySchema?: ResolvedFolderPropertySchema | null
+    savingPropertySchema?: boolean
+    propertySchemaError?: string
+    onSavePropertySchema?: (
+      folderKey: string,
+      entries: PropertySchemaEntry[],
+    ) => Promise<void> | void
   }
 
   let {
@@ -157,6 +167,10 @@
     folderNameByKey,
     userOptions = [],
     onSaveCollectionFilter,
+    folderPropertySchema = null,
+    savingPropertySchema = false,
+    propertySchemaError = '',
+    onSavePropertySchema,
   }: Props = $props()
 
   const componentId = $props.id()
@@ -169,6 +183,15 @@
   let statusAnnouncement = $state('')
 
   const isCollection = $derived(isCollectionNode(folder))
+  function folderHasDocuments(node: ResolvedFolder): boolean {
+    if (node.pages.length > 0) return true
+    return node.children.some(
+      (child) => !isCollectionNode(child) && folderHasDocuments(child),
+    )
+  }
+  const folderSubtreeEmpty = $derived(
+    !folder || isCollection ? true : !folderHasDocuments(folder),
+  )
   const scopeKey = $derived(
     folder
       ? isCollection
@@ -1084,6 +1107,22 @@
           onchange={(next) => onSaveCollectionFilter?.(targetCollection, next)}
         />
       {/key}
+    {:else if folder.filter.folder && folderPropertySchema}
+      {@const targetFolderKey = folder.filter.folder}
+      <FolderPropertySchema
+        schema={folderPropertySchema}
+        canEdit={canEditFolder}
+        isEmpty={folderSubtreeEmpty}
+        saving={savingPropertySchema}
+        saveError={propertySchemaError}
+        documents={(documents ?? []).map((doc) => ({
+          id: doc.id,
+          title: pageTitle(doc.id),
+        }))}
+        users={userOptions}
+        folderNameByKey={(key) => folderNameByKey?.(key) ?? null}
+        onsave={(entries) => onSavePropertySchema?.(targetFolderKey, entries)}
+      />
     {/if}
 
     <search

@@ -905,6 +905,37 @@ export class WasmCrdtDocument {
         }
     }
     /**
+     * @param {string} folder_key
+     * @returns {number}
+     */
+    propertySchemaVersionFor(folder_key) {
+        const ptr0 = passStringToWasm0(folder_key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmcrdtdocument_propertySchemaVersionFor(this.__wbg_ptr, ptr0, len0);
+        return ret;
+    }
+    /**
+     * @returns {string}
+     */
+    propertySchemaVersions() {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.wasmcrdtdocument_propertySchemaVersions(this.__wbg_ptr);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * @returns {boolean}
      */
     readsPropertiesById() {
@@ -934,6 +965,39 @@ export class WasmCrdtDocument {
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
+    }
+    /**
+     * @param {string} page_id
+     * @param {string} folder_key
+     * @param {number} schema_version
+     * @param {string} entries_json
+     * @param {number} now
+     * @returns {Uint8Array}
+     */
+    reconcilePropertiesWithSchema(page_id, folder_key, schema_version, entries_json, now) {
+        const val4 = +schema_version;
+        const val5 = +now;
+        let ptr0, len0, ptr1, len1, ptr2, len2;
+        try {
+            ptr0 = passStringToWasm0(page_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(folder_key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passStringToWasm0(entries_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len2 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.wasmcrdtdocument_reconcilePropertiesWithSchema(this.__wbg_ptr, ptr0, len0, ptr1, len1, val4, ptr2, len2, val5);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v6 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v6;
     }
     /**
      * @param {string} automation_id
@@ -1358,6 +1422,16 @@ export class WasmCrdtDocument {
         wasm.wasmcrdtdocument_setPageId(this.__wbg_ptr, ptr0, len0);
     }
     /**
+     * @param {string | null | undefined} folder_key
+     * @param {number} version
+     */
+    setPropertySchemaContext(folder_key, version) {
+        const val2 = +version;
+        var ptr0 = isLikeNone(folder_key) ? 0 : passStringToWasm0(folder_key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len0 = WASM_VECTOR_LEN;
+        wasm.wasmcrdtdocument_setPropertySchemaContext(this.__wbg_ptr, ptr0, len0, val2);
+    }
+    /**
      * @param {string} id
      * @param {string} value_json
      * @returns {Uint8Array}
@@ -1525,6 +1599,38 @@ export class WasmCrdtDocument {
             return getStringFromWasm0(ptr1, len1);
         } finally {
             wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * @param {Uint8Array | number[]} update
+     * @param {string} entries_json
+     */
+    validateIncomingUpdateWithSchema(update, entries_json) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArray8ToWasm0(update, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(entries_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.wasmcrdtdocument_validateIncomingUpdateWithSchema(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * @param {string} entries_json
+     */
+    validatePropertiesAgainstSchema(entries_json) {
+        const ptr0 = passStringToWasm0(entries_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmcrdtdocument_validatePropertiesAgainstSchema(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
         }
     }
 }
@@ -2262,6 +2368,31 @@ export function expressionToPm(xml) {
 }
 
 /**
+ * @param {string} options_json
+ * @returns {string}
+ */
+export function formatEnumOptions(options_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.formatEnumOptions(ptr0, len0);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
  * @param {string} text
  * @param {string} item
  * @param {boolean} template
@@ -2327,6 +2458,31 @@ export function localCredentialVerifier(password, salt) {
 export function pagesById() {
     const ret = wasm.pagesById();
     return ret !== 0;
+}
+
+/**
+ * @param {string} raw
+ * @returns {string}
+ */
+export function parseEnumOptions(raw) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(raw, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.parseEnumOptions(ptr0, len0);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
 }
 
 /**
@@ -2686,6 +2842,31 @@ export function setPluginCatalog(catalog_json) {
     const ret = wasm.setPluginCatalog(ptr0, len0);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
+    }
+}
+
+/**
+ * @param {Uint8Array | number[]} update
+ * @returns {string}
+ */
+export function skimPropertySchemaVersions(update) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passArray8ToWasm0(update, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.skimPropertySchemaVersions(ptr0, len0);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
     }
 }
 

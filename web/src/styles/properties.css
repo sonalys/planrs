@@ -108,6 +108,43 @@
   background: transparent;
 }
 
+.property-name-locked {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+}
+
+.property-schema-lock {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--muted);
+}
+
+.property-type-locked {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+}
+
+.property-row-lock-indicator {
+  color: var(--muted);
+  cursor: default;
+}
+
+.property-enum-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
 .page-properties td:nth-child(2) {
   width: 1%;
   min-width: 104px;

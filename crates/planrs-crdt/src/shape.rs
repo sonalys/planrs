@@ -388,13 +388,16 @@ impl CrdtDocument {
         let name = self.writable_property_name(name)?;
         let value = json_to_any(value)?;
         check_js_integers(&value, &format!("property '{name}'"))?;
-        self.properties
-            .try_update(&mut self.doc.transact_mut(), name, value);
+        let mut txn = self.doc.transact_mut();
+        self.properties.try_update(&mut txn, name, value);
+        self.stamp_current_property_schema(&mut txn);
         Ok(())
     }
     pub fn remove_property(&mut self, name: &str) -> Result<(), CrdtError> {
         let name = self.writable_property_name(name)?;
-        self.properties.remove(&mut self.doc.transact_mut(), name);
+        let mut txn = self.doc.transact_mut();
+        self.properties.remove(&mut txn, name);
+        self.stamp_current_property_schema(&mut txn);
         Ok(())
     }
     fn writable_property_name<'a>(&self, name: &'a str) -> Result<&'a str, CrdtError> {
@@ -479,6 +482,7 @@ impl CrdtDocument {
             (&self.shape, "the shape"),
             (&self.sections, "a section"),
             (&self.properties, "a property"),
+            (&self.property_schema, "a property schema version"),
             (&self.page_blocks, "a page block"),
             (&self.block_parents, "a block's parent"),
             (&self.fields, "a block's field"),

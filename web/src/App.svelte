@@ -170,6 +170,11 @@
     getViewPreference,
     updateViewPreference,
   } from '@/lib/app/workspace/viewPreferences.svelte'
+  import {
+    propertySchemasState,
+    resolvedSchemaForFolder,
+    saveFolderPropertySchema,
+  } from '@/lib/app/workspace/propertySchemas.svelte'
   import { discoverWorkspaceProperties } from '@/lib/models/workspace/collectionRules'
   import { flattenFolders } from '@/lib/models/workspace/folders'
   import { isCollectionNode } from '@/lib/models/workspace/indexTree'
@@ -285,6 +290,11 @@
   )
   const activeFolderViewPreference = $derived(
     getViewPreference(activeFolderScopeKey, activeFolderIsCollection),
+  )
+  const activeFolderPropertySchema = $derived(
+    activeFolder && !activeFolderIsCollection && activeFolder.filter.folder
+      ? resolvedSchemaForFolder(activeFolder.filter.folder)
+      : null,
   )
   const discoveredCollectionProperties = $derived(
     activeFolder !== null
@@ -676,6 +686,12 @@
           userOptions={membersState.userDirectory}
           onSaveCollectionFilter={(target, filter) =>
             void saveCollectionFilter(target, filter)}
+          folderPropertySchema={activeFolderPropertySchema}
+          savingPropertySchema={propertySchemasState.saving}
+          propertySchemaError={propertySchemasState.error}
+          onSavePropertySchema={async (folderKey, entries) => {
+            await saveFolderPropertySchema(folderKey, entries)
+          }}
           indexError={workspaceIndexState.indexError}
           treeError={workspaceIndexState.treeError}
           {pageTitle}

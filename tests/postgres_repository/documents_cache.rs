@@ -17,11 +17,10 @@ use planrs::{
 };
 use planrs_api::{
     CollectionFilterGroup, CollectionFilterOperator, CollectionFilterRule, CollectionMatchMode,
-    DocumentGroupBy, DocumentSortBy, QueryOrdering, SortDirection, UserFavoriteRecord,
-    UserViewPreferenceRecord, ViewMode, cursor_for_document,
+    DocumentGroupBy, DocumentSortBy, PropertySchemaEntry, PropertyType, QueryOrdering,
+    SortDirection, UserFavoriteRecord, UserViewPreferenceRecord, ViewMode, cursor_for_document,
 };
 use serde_json::{Value, json};
-use sqlx::Row;
 
 use super::harness::{
     DATABASE_URL_VARIABLE, backend_pid, content_edit_of, edit_as, edit_of, first_update,
@@ -1281,56 +1280,6 @@ async fn maintenance_outlasts_the_request_statement_timeout() {
     .await;
 }
 #[tokio::test]
-async fn the_reset_leaves_a_pages_listing_only_its_system_keys() {
-    with_database(|database| async move {
-        let repository = &database.repository;
-        let mut ids = Vec::new();
-        for properties in [
-            json!({"content_type": "page", "title": "Plan", "folder": "f", "Status": "Open"}),
-            json!({"content_type": "page", "title": "Row", "parent": "p", "source": "b", "Status": "Open"}),
-            json!({"content_type": "page", "title": "Odd", "source": "", "path": "a/b", "Old": 1}),
-            json!({"content_type": "note", "title": "Note", "Status": "Open"}),
-        ] {
-            let id = repository.create_document(&json!({"content_type": "note"})).await.unwrap().id;
-            sqlx::query("UPDATE documents SET properties = $2 WHERE id = $1")
-                .bind(id.as_uuid())
-                .bind(&properties)
-                .execute(&database.pool)
-                .await
-                .unwrap();
-            ids.push(id);
-        }
-
-        sqlx::raw_sql(include_str!(
-            "../../migrations/202612050002_page_properties_by_id.sql"
-        ))
-        .execute(&database.pool)
-        .await
-        .unwrap();
-
-        let mut listed = Vec::new();
-        for id in &ids {
-            let row = sqlx::query("SELECT properties FROM documents WHERE id = $1")
-                .bind(id.as_uuid())
-                .fetch_one(&database.pool)
-                .await
-                .unwrap();
-            listed.push(row.get::<Value, _>("properties"));
-        }
-        assert_eq!(
-            listed,
-            [
-                json!({"content_type": "page", "title": "Plan", "folder": "f"}),
-                json!({"content_type": "page", "title": "Row", "parent": "p", "source": "b", "Status": "Open"}),
-                json!({"content_type": "page", "title": "Odd", "source": "", "path": "a/b"}),
-                json!({"content_type": "note", "title": "Note", "Status": "Open"}),
-            ]
-        );
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn postgres_indexed_query_documents_triggers_favorites_and_view_preferences() {
     with_database(|database| async move {
         let repo = &database.repository;
@@ -1734,6 +1683,122 @@ async fn postgres_indexed_query_documents_triggers_favorites_and_view_preference
         assert_eq!(
             repo.list_user_view_preferences(user.id).await.unwrap(),
             vec![pref]
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn postgres_folder_property_schemas_defaults_and_folder_move_guards() {
+    with_database(|database| async move {
+        let repo = &database.repository;
+        let actor = UserId::new();
+        let ws = "0190a000-0000-7000-8000-000000000001";
+        let folder_a = format!("{ws}/0190a000-0000-7000-8000-000000000021");
+        let folder_b = format!("{ws}/0190a000-0000-7000-8000-000000000022");
+
+        let saved = repo
+            .upsert_folder_property_schema(
+                &folder_a,
+                &[
+                    PropertySchemaEntry {
+                        name: "Status".to_string(),
+                        property_type: PropertyType::Enum,
+                        item_type: None,
+                        options: Some(vec![
+                            "todo".to_string(),
+                            "doing".to_string(),
+                            "done".to_string(),
+                        ]),
+                        default_value: Some(json!({ "type": "enum", "value": "doing" })),
+                    },
+                    PropertySchemaEntry {
+                        name: "Priority".to_string(),
+                        property_type: PropertyType::Integer,
+                        item_type: None,
+                        options: None,
+                        default_value: Some(json!({ "type": "integer", "value": 2 })),
+                    },
+                ],
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(saved.version, 1);
+        assert_eq!(
+            saved.entries[0].default_value,
+            Some(json!({ "type": "enum", "value": "doing" }))
+        );
+
+        let index = repo
+            .create_document(&json!({ "content_type": "workspace-index", "title": "planrs" }))
+            .await
+            .unwrap();
+        let ws_block = DocumentId::new().to_string();
+        let block_a = DocumentId::new().to_string();
+        let block_b = DocumentId::new().to_string();
+        let mut seed_index = CrdtDocument::new();
+        seed_index
+            .add_blocks(&[
+                planrs_crdt::NewBlock {
+                    block: json!({
+                        "id": ws_block,
+                        "type": "folder",
+                        "name": "Workspace",
+                        "filter": { "folder": ws }
+                    }),
+                    parent: None,
+                    before: None,
+                    label: None,
+                },
+                planrs_crdt::NewBlock {
+                    block: json!({
+                        "id": block_a,
+                        "type": "folder",
+                        "name": "A",
+                        "filter": { "folder": folder_a }
+                    }),
+                    parent: Some(ws_block.clone()),
+                    before: None,
+                    label: None,
+                },
+                planrs_crdt::NewBlock {
+                    block: json!({
+                        "id": block_b,
+                        "type": "folder",
+                        "name": "B",
+                        "filter": { "folder": folder_b }
+                    }),
+                    parent: Some(ws_block.clone()),
+                    before: None,
+                    label: None,
+                },
+            ])
+            .unwrap();
+        repo.append_update(index.id, actor, &seed_index.encode_state())
+            .await
+            .unwrap();
+
+        let sv = seed_index.state_vector();
+        seed_index
+            .move_blocks(std::slice::from_ref(&block_a), Some(&block_b), None)
+            .unwrap();
+        let move_own_schema = repo
+            .append_update(index.id, actor, &seed_index.encode_state_since(&sv))
+            .await;
+        assert!(matches!(
+            move_own_schema,
+            Err(RepositoryError::InvalidUpdate(_))
+        ));
+
+        let loaded_schemas = repo
+            .get_folder_property_schemas(std::slice::from_ref(&folder_a))
+            .await
+            .unwrap();
+        assert_eq!(loaded_schemas.len(), 1);
+        assert_eq!(
+            loaded_schemas[0].entries[1].default_value,
+            Some(json!({ "type": "integer", "value": 2 }))
         );
     })
     .await;

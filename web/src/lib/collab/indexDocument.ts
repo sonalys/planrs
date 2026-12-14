@@ -21,7 +21,7 @@ export interface NewFolder {
   before?: string | null
 }
 
-export type FolderChange = Partial<Pick<FolderBlock, 'name'>> & {
+export type FolderChange = Partial<Pick<FolderBlock, 'name' | 'filter'>> & {
   collectionFilter?: CollectionFilterGroup
 }
 

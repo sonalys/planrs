@@ -38,8 +38,12 @@ import type {
   DocumentQueryOptions,
   DocumentSortBy,
   DocumentSummary,
+  EffectivePropertySchemaEntry,
+  FolderPropertySchemaRecord,
   GroupSummary,
   Page,
+  PropertySchemaEntry,
+  ResolvedFolderPropertySchema,
   SortDirection,
   UploadedBlobItem,
   UploadedBlobRecord,
@@ -1436,6 +1440,153 @@ export async function workspaceCoreReplaceMyViewPreferences(
         sortDir: item.sort_dir,
         groupBy: item.group_by,
       })),
+    },
+    true,
+  )
+  throwIfErrors(result)
+}
+
+interface LocalFolderPropertySchema {
+  folderKey: string
+  entriesJson: string
+  version: string
+  updatedAt: string
+}
+
+interface LocalResolvedFolderPropertySchema {
+  folderKey: string
+  version: string
+  effectiveVersion: string
+  ownEntriesJson: string
+  inheritedEntriesJson: string
+  effectiveEntriesJson: string
+}
+
+function parseJsonArray<T>(raw: string): T[] {
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return Array.isArray(parsed) ? (parsed as T[]) : []
+  } catch {
+    return []
+  }
+}
+
+function fromLocalFolderPropertySchema(
+  raw: LocalFolderPropertySchema,
+): FolderPropertySchemaRecord {
+  const parsedVersion = Number(raw.version)
+  return {
+    folder_key: raw.folderKey,
+    entries: parseJsonArray<PropertySchemaEntry>(raw.entriesJson),
+    version: Number.isFinite(parsedVersion) ? parsedVersion : 0,
+    updated_at: raw.updatedAt,
+  }
+}
+
+function fromLocalResolvedFolderPropertySchema(
+  raw: LocalResolvedFolderPropertySchema,
+): ResolvedFolderPropertySchema {
+  const ownVersion = Number(raw.version)
+  const effectiveVersion = Number(raw.effectiveVersion)
+  return {
+    folder_key: raw.folderKey,
+    own_version: Number.isFinite(ownVersion) ? ownVersion : 0,
+    effective_version: Number.isFinite(effectiveVersion) ? effectiveVersion : 0,
+    own: parseJsonArray<PropertySchemaEntry>(raw.ownEntriesJson),
+    inherited: parseJsonArray<EffectivePropertySchemaEntry>(
+      raw.inheritedEntriesJson,
+    ),
+    effective: parseJsonArray<EffectivePropertySchemaEntry>(
+      raw.effectiveEntriesJson,
+    ),
+  }
+}
+
+export async function workspaceCoreFolderPropertySchemas(): Promise<
+  FolderPropertySchemaRecord[]
+> {
+  const result = await executeWorkspaceCore<{
+    folderPropertySchemas: LocalFolderPropertySchema[]
+  }>(
+    `query FolderPropertySchemas {
+      folderPropertySchemas {
+        folderKey
+        entriesJson
+        version
+        updatedAt
+      }
+    }`,
+  )
+  throwIfErrors(result)
+  return (result.data?.folderPropertySchemas ?? []).map(
+    fromLocalFolderPropertySchema,
+  )
+}
+
+export async function workspaceCoreFolderPropertySchema(
+  folderKey: string,
+): Promise<ResolvedFolderPropertySchema> {
+  const result = await executeWorkspaceCore<{
+    folderPropertySchema: LocalResolvedFolderPropertySchema
+  }>(
+    `query FolderPropertySchema($folderKey: String!) {
+      folderPropertySchema(folderKey: $folderKey) {
+        folderKey
+        version
+        effectiveVersion
+        ownEntriesJson
+        inheritedEntriesJson
+        effectiveEntriesJson
+      }
+    }`,
+    { folderKey },
+  )
+  throwIfErrors(result)
+  const resolved = result.data?.folderPropertySchema
+  if (!resolved) {
+    throw new Error('The workspace core returned no folder property schema.')
+  }
+  return fromLocalResolvedFolderPropertySchema(resolved)
+}
+
+export async function workspaceCoreReplaceFolderPropertySchemas(
+  schemas: readonly FolderPropertySchemaRecord[],
+): Promise<void> {
+  const result = await executeWorkspaceCore<{
+    replaceFolderPropertySchemas: boolean
+  }>(
+    `mutation ReplaceFolderPropertySchemas($schemas: [FolderPropertySchemaInput!]!) {
+      replaceFolderPropertySchemas(schemas: $schemas)
+    }`,
+    {
+      schemas: schemas.map((schema) => ({
+        folderKey: schema.folder_key,
+        entriesJson: JSON.stringify(schema.entries),
+        version: String(schema.version),
+        updatedAt: schema.updated_at,
+      })),
+    },
+    true,
+  )
+  throwIfErrors(result)
+}
+
+export async function workspaceCoreUpsertFolderPropertySchema(
+  schema: FolderPropertySchemaRecord,
+): Promise<void> {
+  const result = await executeWorkspaceCore<{
+    upsertFolderPropertySchema: boolean
+  }>(
+    `mutation UpsertFolderPropertySchema($schema: FolderPropertySchemaInput!) {
+      upsertFolderPropertySchema(schema: $schema)
+    }`,
+    {
+      schema: {
+        folderKey: schema.folder_key,
+        entriesJson: JSON.stringify(schema.entries),
+        version: String(schema.version),
+        updatedAt: schema.updated_at,
+      },
     },
     true,
   )

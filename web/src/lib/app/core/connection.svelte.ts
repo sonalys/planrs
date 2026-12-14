@@ -189,6 +189,9 @@ onDocumentUpdatesSynced((id) => {
 })
 setCreationFlush(() => workspace.flushDocumentMutations())
 onUpdatesRefused(({ documentId, message, keys }) => {
+  if (/schema|property/i.test(message)) {
+    void coreLifecycle.refreshPropertySchemas()
+  }
   setTimeout(() => {
     if (keys.length > 0 && keys.every((key) => refusalClaimed(key))) return
     showError(
@@ -409,6 +412,7 @@ export function handleBrowserOnline(): void {
   void (async () => {
     if (!(await confirmAccountAfterReconnect())) return
     await refreshAccessRelations(true)
+    await coreLifecycle.refreshPropertySchemas()
     await flushWorkspaceQueues(false)
     await coreLifecycle.resolvePageTree(true)
     await cleanupExcludedOfflinePages()

@@ -16,9 +16,12 @@ import type {
   DocumentActivity,
   DocumentQueryOptions,
   DocumentSummary,
+  FolderPropertySchemaRecord,
   GroupSummary,
   HistoryEvent,
   Page,
+  PropertySchemaEntry,
+  ResolvedFolderPropertySchema,
   UploadedBlobItem,
   UploadedBlobRecord,
   UploadedBlobsQueryOptions,
@@ -1571,5 +1574,31 @@ export class WorkspaceClient implements WorkspaceSocket {
         ? this.local.setMyViewPreference(input)
         : input
     }
+  }
+
+  folderPropertySchemas(): Promise<FolderPropertySchemaRecord[]> {
+    return this.call(
+      () => this.remote.folderPropertySchemas(),
+      () => this.local.folderPropertySchemas(),
+    )
+  }
+
+  folderPropertySchema(
+    folderKey: string,
+  ): Promise<ResolvedFolderPropertySchema> {
+    return this.call(
+      () => this.remote.folderPropertySchema(folderKey),
+      () => this.local.folderPropertySchema(folderKey),
+    )
+  }
+
+  setFolderPropertySchema(
+    folderKey: string,
+    entries: readonly PropertySchemaEntry[],
+  ): Promise<ResolvedFolderPropertySchema> {
+    return this.call(
+      () => this.remote.setFolderPropertySchema(folderKey, entries),
+      () => this.local.setFolderPropertySchema(folderKey, entries),
+    )
   }
 }

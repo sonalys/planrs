@@ -14,9 +14,10 @@ use schema::execute_with_database;
 
 pub use planrs_api::graphql::{
     AccessRelation, ActivityPerson, DirectoryUser, Document, DocumentActivity,
-    DocumentAutomationStatus, DocumentPage, GroupSummary, PluginCatalog, ThemeCatalog,
-    UploadedBlob, UploadedBlobPage, UserActivityEntry, UserActivityPage, UserAppearance,
-    UserFavorite, UserFavoriteInput, UserViewPreference, UserViewPreferenceInput,
+    DocumentAutomationStatus, DocumentPage, FolderPropertySchema, GroupSummary, PluginCatalog,
+    ResolvedFolderPropertySchema, ThemeCatalog, UploadedBlob, UploadedBlobPage, UserActivityEntry,
+    UserActivityPage, UserAppearance, UserFavorite, UserFavoriteInput, UserViewPreference,
+    UserViewPreferenceInput,
 };
 pub use schema::{Context, Mutation, Query, schema_sdl};
 
@@ -80,6 +81,15 @@ pub struct DirectoryUserInput {
 pub struct GroupSummaryInput {
     pub name: String,
     pub builtin: bool,
+}
+
+#[derive(Clone, Debug, GraphQLInputObject, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderPropertySchemaInput {
+    pub folder_key: String,
+    pub entries_json: String,
+    pub version: String,
+    pub updated_at: String,
 }
 
 pub struct LocalGraphql {

@@ -1,0 +1,189 @@
+import { fireEvent, render, screen } from '@testing-library/svelte'
+import { describe, expect, it, vi } from 'vitest'
+import { WORKSPACE_FOLDER_KEY } from '@/lib/models/ids'
+import { resolveFolderPropertySchema } from '@/lib/models/workspace/propertySchemas'
+import FolderPropertySchema from './FolderPropertySchema.svelte'
+
+const CHILD_FOLDER = `${WORKSPACE_FOLDER_KEY}/0190a000-0000-7000-8000-000000000002`
+
+describe('FolderPropertySchema', () => {
+  it('locks inherited parent and workspace structural properties and prevents overriding them', async () => {
+    const onsave = vi.fn()
+    const schema = resolveFolderPropertySchema(CHILD_FOLDER, [
+      {
+        folder_key: WORKSPACE_FOLDER_KEY,
+        version: 2,
+        updated_at: '2026-12-14T00:00:00Z',
+        entries: [
+          {
+            name: 'Status',
+            type: 'enum',
+            options: ['todo', 'doing', 'done'],
+          },
+        ],
+      },
+    ])
+
+    render(FolderPropertySchema, {
+      schema,
+      canEdit: true,
+      isEmpty: true,
+      folderNameByKey: (key) =>
+        key === WORKSPACE_FOLDER_KEY ? 'Workspace' : 'Projects',
+      onsave,
+    })
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: /Property schema/i }),
+    )
+
+    expect(screen.getByText('Status')).toBeVisible()
+    expect(screen.getByText('Enum<String>')).toBeVisible()
+    expect(screen.getByText('todo')).toBeVisible()
+    expect(screen.getByText('doing')).toBeVisible()
+    expect(screen.getByText('done')).toBeVisible()
+    expect(screen.getByText('Inherited from Workspace')).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: 'Remove property Status' }),
+    ).toBeNull()
+    expect(
+      screen.getByText(/Workspace structural properties \(6 locked\)/i),
+    ).toBeVisible()
+
+    const nameInput = screen.getByLabelText('Property name')
+    await fireEvent.input(nameInput, { target: { value: 'Status' } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Add property' }))
+    expect(
+      screen.getByText(/inherited from Workspace and cannot be overridden/i),
+    ).toBeVisible()
+
+    await fireEvent.input(nameInput, { target: { value: 'title' } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Add property' }))
+    expect(
+      screen.getByText(/Workspace \(structural\) and cannot be overridden/i),
+    ).toBeVisible()
+
+    await fireEvent.input(nameInput, { target: { value: 'Tier' } })
+    await fireEvent.change(screen.getByLabelText('Type'), {
+      target: { value: 'enum' },
+    })
+    const optionInput = screen.getByLabelText('Options')
+    for (const option of ['a', 'b', 'c']) {
+      await fireEvent.input(optionInput, { target: { value: option } })
+      await fireEvent.click(screen.getByRole('button', { name: 'Add option' }))
+    }
+    await fireEvent.change(screen.getByLabelText('Enum value'), {
+      target: { value: 'b' },
+    })
+    await fireEvent.click(screen.getByRole('button', { name: 'Add property' }))
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Save schema' }))
+    expect(onsave).toHaveBeenCalledWith([
+      {
+        name: 'Tier',
+        type: 'enum',
+        options: ['a', 'b', 'c'],
+        default_value: { type: 'enum', value: 'b' },
+      },
+    ])
+  })
+
+  it('auto-commits a pending composer property when Save schema is clicked directly', async () => {
+    const onsave = vi.fn()
+    const schema = resolveFolderPropertySchema(CHILD_FOLDER, [])
+
+    render(FolderPropertySchema, {
+      schema,
+      canEdit: true,
+      isEmpty: true,
+      onsave,
+    })
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: /Property schema/i }),
+    )
+
+    const saveBtn = screen.getByRole('button', { name: 'Save schema' })
+    expect(saveBtn).toBeDisabled()
+
+    await fireEvent.input(screen.getByLabelText('Property name'), {
+      target: { value: 'Count' },
+    })
+    await fireEvent.change(screen.getByLabelText('Type'), {
+      target: { value: 'integer' },
+    })
+    const defaultInput = screen.getByPlaceholderText('Optional')
+    await fireEvent.input(defaultInput, { target: { value: '5' } })
+    await fireEvent.blur(defaultInput)
+
+    expect(saveBtn).not.toBeDisabled()
+    await fireEvent.click(saveBtn)
+
+    expect(onsave).toHaveBeenCalledWith([
+      {
+        name: 'Count',
+        type: 'integer',
+        default_value: { type: 'integer', value: 5 },
+      },
+    ])
+  })
+
+  it('locks editing when directory is not empty', async () => {
+    const schema = resolveFolderPropertySchema(CHILD_FOLDER, [
+      {
+        folder_key: CHILD_FOLDER,
+        version: 1,
+        updated_at: '2026-12-14T00:00:00Z',
+        entries: [{ name: 'Owner', type: 'string' }],
+      },
+    ])
+
+    render(FolderPropertySchema, {
+      schema,
+      canEdit: true,
+      isEmpty: false,
+    })
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: /Property schema/i }),
+    )
+    expect(screen.getByText('Owner')).toBeVisible()
+    expect(
+      screen.getByText(
+        /only be changed when this directory and its subfolders are empty/i,
+      ),
+    ).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Add property' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save schema' })).toBeNull()
+    expect(
+      screen.queryByRole('button', { name: 'Remove property Owner' }),
+    ).toBeNull()
+  })
+
+  it('renders read-only view for non-admins', async () => {
+    const schema = resolveFolderPropertySchema(CHILD_FOLDER, [
+      {
+        folder_key: CHILD_FOLDER,
+        version: 1,
+        updated_at: '2026-12-14T00:00:00Z',
+        entries: [{ name: 'Owner', type: 'string' }],
+      },
+    ])
+
+    render(FolderPropertySchema, {
+      schema,
+      canEdit: false,
+      isEmpty: true,
+    })
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: /Property schema/i }),
+    )
+    expect(screen.getByText('Owner')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Add property' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save schema' })).toBeNull()
+    expect(
+      screen.queryByRole('button', { name: 'Remove property Owner' }),
+    ).toBeNull()
+  })
+})

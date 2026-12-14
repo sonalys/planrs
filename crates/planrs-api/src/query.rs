@@ -715,6 +715,7 @@ pub fn project_property_value(raw_val: &Value) -> ProjectedProperty {
         && matches!(
             kind,
             "string"
+                | "enum"
                 | "url"
                 | "reference"
                 | "user"
@@ -756,7 +757,7 @@ pub fn project_property_value(raw_val: &Value) -> ProjectedProperty {
     }
 
     match prop_type {
-        "string" => {
+        "string" | "enum" => {
             let s = inner_val
                 .as_str()
                 .map_or_else(|| inner_val.to_string(), str::to_string);

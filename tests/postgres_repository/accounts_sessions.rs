@@ -829,6 +829,7 @@ async fn oidc_multi_group_sync_round_trips_in_canonical_ascii_order() {
 async fn postgres_access_relations_support_none_and_inheritance_breaks() {
     with_database(|database| async move {
         let repository = &database.repository;
+        seed_groups(repository).await;
         let user = account("pat", &["member"]);
         repository.create_user(&user).await.unwrap();
         let doc_a = planrs::ports::repository::DocumentId::new();

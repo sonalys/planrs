@@ -9,8 +9,11 @@ import type { DocumentSocket } from '@/lib/api/socket'
 import {
   errorText,
   readsPropertiesById,
+  setPropertySchemaContext,
   type WasmCrdtDocument,
 } from '@/lib/api/wasm'
+import { effectiveSchemaVersionFor } from '@/lib/models/workspace/propertySchemas'
+import { propertySchemasState } from './propertySchemas.svelte'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import {
   firstFolderWithFilter,
@@ -102,6 +105,17 @@ async function createTemplatePage(
   await withPageSocket(page.id, (document, pageSocket) => {
     if (!readsPropertiesById(document)) {
       declareFromRow(document, page.id, PAGE_CONTENT_TYPE)
+    }
+    const folderKey =
+      typeof options.properties?.folder === 'string'
+        ? options.properties.folder.trim()
+        : ''
+    if (folderKey !== '') {
+      setPropertySchemaContext(
+        document,
+        folderKey,
+        effectiveSchemaVersionFor(folderKey, propertySchemasState.records),
+      )
     }
     definePageTemplate(document, pageSocket)
     writeTemplateProperties(document, pageSocket, page.id, {

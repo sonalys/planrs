@@ -17,9 +17,12 @@ import type {
   DocumentActivity,
   DocumentQueryOptions,
   DocumentSummary,
+  FolderPropertySchemaRecord,
   GroupSummary,
   HistoryEvent,
   Page,
+  PropertySchemaEntry,
+  ResolvedFolderPropertySchema,
   UploadedBlobItem,
   UploadedBlobsQueryOptions,
   UserActivityEntry,
@@ -55,12 +58,18 @@ import {
 import { loadedCopy } from './pageDeclaration'
 import type { UpdateAppearancePayload } from './themes'
 import {
+  declarePage,
   initWasm,
   parseSnapshot,
+  reconcilePropertiesWithSchema,
   resolveInheritedRelations,
   WasmCrdtDocument,
 } from './wasm'
 import { folderShareChain } from '@/lib/models/workspace/folders'
+import {
+  customEffectiveEntries,
+  resolveFolderPropertySchema,
+} from '@/lib/models/workspace/propertySchemas'
 import {
   seedWorkspaceCore,
   workspaceCoreAddBlobReference,
@@ -68,6 +77,8 @@ import {
   workspaceCoreDocumentActivity,
   workspaceCoreDocumentAutomations,
   workspaceCoreDocuments,
+  workspaceCoreFolderPropertySchema,
+  workspaceCoreFolderPropertySchemas,
   workspaceCoreFolderRelations,
   workspaceCoreGroups,
   workspaceCoreMyAppearance,
@@ -229,6 +240,12 @@ export interface WorkspaceSocket {
   setMyFavorites(items: readonly UserFavoriteInput[]): Promise<UserFavorite[]>
   myViewPreferences(): Promise<UserViewPreference[]>
   setMyViewPreference(input: UserViewPreference): Promise<UserViewPreference>
+  folderPropertySchemas(): Promise<FolderPropertySchemaRecord[]>
+  folderPropertySchema(folderKey: string): Promise<ResolvedFolderPropertySchema>
+  setFolderPropertySchema(
+    folderKey: string,
+    entries: readonly PropertySchemaEntry[],
+  ): Promise<ResolvedFolderPropertySchema>
 }
 
 export function compactFilter(filter: DocumentFilter): Record<string, string> {
@@ -507,8 +524,46 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     id: DocumentId,
   ): Promise<DocumentSummary> {
     await initWasm()
-    await cacheDocumentInitial(id, new WasmCrdtDocument().encodeState())
-    return rememberLocalDocument({ kind: 'create', id, properties })
+    const crdt = new WasmCrdtDocument()
+    let storedProperties = properties
+    const folderKey =
+      typeof properties.folder === 'string' ? properties.folder.trim() : ''
+    const isRootPage =
+      properties.content_type === 'page' &&
+      folderKey !== '' &&
+      (properties.parent === undefined ||
+        properties.parent === null ||
+        properties.parent === '')
+    if (isRootPage) {
+      declarePage(crdt, id)
+      const cachedSchemas = readJsonArray<FolderPropertySchemaRecord>(
+        'folderPropertySchemas',
+      )
+      const resolved = resolveFolderPropertySchema(folderKey, cachedSchemas)
+      const customEntries = customEffectiveEntries(resolved)
+      if (customEntries.length > 0) {
+        reconcilePropertiesWithSchema(
+          crdt,
+          id,
+          folderKey,
+          resolved.effective_version,
+          customEntries,
+          Date.now(),
+        )
+        storedProperties = withContentProperties(
+          id,
+          properties,
+          crdt.encodeState(),
+        )
+      }
+    }
+    await cacheDocumentInitial(id, crdt.encodeState())
+    return rememberLocalDocument({
+      kind: 'create',
+      id,
+      properties: storedProperties,
+      requested: properties,
+    })
   }
 
   async cloneDocument(
@@ -1159,6 +1214,36 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     } catch {
       return { ...input }
     }
+  }
+
+  async folderPropertySchemas(): Promise<FolderPropertySchemaRecord[]> {
+    try {
+      return await workspaceCoreFolderPropertySchemas()
+    } catch {
+      return readJsonArray<FolderPropertySchemaRecord>('folderPropertySchemas')
+    }
+  }
+
+  async folderPropertySchema(
+    folderKey: string,
+  ): Promise<ResolvedFolderPropertySchema> {
+    try {
+      return await workspaceCoreFolderPropertySchema(folderKey)
+    } catch {
+      const cached = readJsonArray<FolderPropertySchemaRecord>(
+        'folderPropertySchemas',
+      )
+      return resolveFolderPropertySchema(folderKey, cached)
+    }
+  }
+
+  async setFolderPropertySchema(
+    _folderKey: string,
+    _entries: readonly PropertySchemaEntry[],
+  ): Promise<ResolvedFolderPropertySchema> {
+    throw new OfflineUnavailableError(
+      'Directory property schemas can only be updated while online.',
+    )
   }
 }
 

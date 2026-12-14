@@ -3445,7 +3445,10 @@ impl CrdtDocument {
         });
         let write = |txn: &mut yrs::TransactionMut<'_>| {
             let mut changed = Vec::new();
+            let mut wrote_property = false;
             for (index, planned) in planned.into_iter().enumerate() {
+                let is_property_write =
+                    matches!(planned, Planned::Property(..) | Planned::ById(..));
                 let wrote = match planned {
                     Planned::Property(name, Some(value)) => {
                         self.properties.try_update(txn, name, value)
@@ -3552,8 +3555,14 @@ impl CrdtDocument {
                     Planned::Unchanged => false,
                 };
                 if wrote {
+                    if is_property_write {
+                        wrote_property = true;
+                    }
                     changed.push(index);
                 }
+            }
+            if wrote_property {
+                self.stamp_current_property_schema(txn);
             }
             Ok::<_, rich_text_bridge::WriteError>(changed)
         };

@@ -433,6 +433,7 @@ const FLOW_VALUE_TYPE_LABELS: Record<ValueType, string> = {
   dict: 'dict',
   coordinates: 'place',
   color: 'color',
+  enum: 'enum',
 }
 
 export function flowTypeLabel(t: DslType): string {

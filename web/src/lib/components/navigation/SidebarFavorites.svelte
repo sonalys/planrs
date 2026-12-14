@@ -184,7 +184,8 @@
     const selfKind: TreeContainerKind = isCollectionNode(row.folder)
       ? 'collection'
       : 'folder'
-    return `padding-left: ${6 + relativeDepth * 20}px${subBackdrop(row, rootKind, relativeDepth, selfKind)}`
+    const inset = 13 + (relativeDepth - 1) * 20
+    return `padding-left: ${6 + relativeDepth * 20}px; --row-inset: ${inset}px${subBackdrop(row, rootKind, relativeDepth, selfKind)}`
   }
 
   function subLeafStyle(
@@ -193,7 +194,8 @@
     row: SidebarRow,
   ): string {
     const relativeDepth = Math.max(1, row.depth - rootDepth)
-    return `padding-left: ${5 + relativeDepth * 20}px${subBackdrop(row, rootKind, relativeDepth)}`
+    const inset = 13 + (relativeDepth - 1) * 20
+    return `padding-left: ${5 + relativeDepth * 20}px; --row-inset: ${inset}px${subBackdrop(row, rootKind, relativeDepth)}`
   }
 
   function subPageTitle(row: Extract<SidebarRow, { kind: 'page' }>): string {

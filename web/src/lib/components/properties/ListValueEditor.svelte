@@ -34,6 +34,7 @@
     documents: ComponentProps<typeof ReferenceValuePicker>["documents"];
     users?: UserOption[];
     readOnly?: boolean;
+    lockedItemType?: boolean;
 
     commitInPlace?: boolean;
 
@@ -50,6 +51,7 @@
     documents,
     users = [],
     readOnly = false,
+    lockedItemType = false,
     commitInPlace = false,
     ondone,
     oninvalid,
@@ -599,7 +601,7 @@
       ariaLabel="List item type"
       value={itemType}
       options={LIST_ITEM_TYPE_OPTIONS}
-      disabled={readOnly}
+      disabled={readOnly || lockedItemType}
       onchange={(value) => changeItemType(value as ListItemType)}
     />
   </div>

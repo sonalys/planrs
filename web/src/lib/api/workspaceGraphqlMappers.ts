@@ -28,9 +28,13 @@ import type {
   DocumentQueryOptions,
   DocumentSortBy,
   DocumentSummary,
+  EffectivePropertySchemaEntry,
+  FolderPropertySchemaRecord,
   GroupSummary,
   HistoryEvent,
   Page,
+  PropertySchemaEntry,
+  ResolvedFolderPropertySchema,
   SortDirection,
   UploadedBlobItem,
   UploadedBlobsQueryOptions,
@@ -58,6 +62,7 @@ import {
 } from './workspaceCache'
 import {
   workspaceCoreAddBlobReference,
+  workspaceCoreReplaceFolderPropertySchemas,
   workspaceCoreReplaceGroups,
   workspaceCoreReplaceMyViewPreferences,
   workspaceCoreReplaceUsers,
@@ -71,6 +76,7 @@ import {
   workspaceCoreSetUserActivityPage,
   workspaceCoreSetUserDocumentsPage,
   workspaceCoreUpdateDocumentProperties,
+  workspaceCoreUpsertFolderPropertySchema,
 } from './workspaceCore'
 import {
   cacheInheritedRelations,
@@ -1178,5 +1184,141 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
       await workspaceCoreSetMyViewPreference(saved).catch(() => undefined)
     }
     return saved
+  }
+
+  async folderPropertySchemas(): Promise<FolderPropertySchemaRecord[]> {
+    const data = await graphqlRequest<{
+      folderPropertySchemas: Array<{
+        folderKey: string
+        entriesJson: string
+        version: string
+        updatedAt: string
+      }>
+    }>(
+      `query FolderPropertySchemas {
+        folderPropertySchemas {
+          folderKey
+          entriesJson
+          version
+          updatedAt
+        }
+      }`,
+    )
+    const records: FolderPropertySchemaRecord[] =
+      data.folderPropertySchemas.map((raw) => {
+        let entries: PropertySchemaEntry[] = []
+        try {
+          const parsed = JSON.parse(raw.entriesJson) as unknown
+          if (Array.isArray(parsed)) entries = parsed as PropertySchemaEntry[]
+        } catch {}
+        const version = Number(raw.version)
+        return {
+          folder_key: raw.folderKey,
+          entries,
+          version: Number.isFinite(version) ? version : 0,
+          updated_at: raw.updatedAt,
+        }
+      })
+    cacheJson('folderPropertySchemas', records)
+    await workspaceCoreReplaceFolderPropertySchemas(records).catch(
+      () => undefined,
+    )
+    return records
+  }
+
+  async folderPropertySchema(
+    folderKey: string,
+  ): Promise<ResolvedFolderPropertySchema> {
+    const data = await graphqlRequest<{
+      folderPropertySchema: {
+        folderKey: string
+        version: string
+        effectiveVersion: string
+        ownEntriesJson: string
+        inheritedEntriesJson: string
+        effectiveEntriesJson: string
+      }
+    }>(
+      `query FolderPropertySchema($folderKey: String!) {
+        folderPropertySchema(folderKey: $folderKey) {
+          folderKey
+          version
+          effectiveVersion
+          ownEntriesJson
+          inheritedEntriesJson
+          effectiveEntriesJson
+        }
+      }`,
+      { folderKey },
+    )
+    return parseGraphqlResolvedSchema(data.folderPropertySchema)
+  }
+
+  async setFolderPropertySchema(
+    folderKey: string,
+    entries: readonly PropertySchemaEntry[],
+  ): Promise<ResolvedFolderPropertySchema> {
+    const data = await graphqlRequest<{
+      setFolderPropertySchema: {
+        folderKey: string
+        version: string
+        effectiveVersion: string
+        ownEntriesJson: string
+        inheritedEntriesJson: string
+        effectiveEntriesJson: string
+      }
+    }>(
+      `mutation SetFolderPropertySchema($folderKey: String!, $entriesJson: String!) {
+        setFolderPropertySchema(folderKey: $folderKey, entriesJson: $entriesJson) {
+          folderKey
+          version
+          effectiveVersion
+          ownEntriesJson
+          inheritedEntriesJson
+          effectiveEntriesJson
+        }
+      }`,
+      { folderKey, entriesJson: JSON.stringify(entries) },
+    )
+    const resolved = parseGraphqlResolvedSchema(data.setFolderPropertySchema)
+    await workspaceCoreUpsertFolderPropertySchema({
+      folder_key: resolved.folder_key,
+      entries: resolved.own,
+      version: resolved.own_version,
+      updated_at: new Date().toISOString(),
+    }).catch(() => undefined)
+    return resolved
+  }
+}
+
+function parseGraphqlResolvedSchema(raw: {
+  folderKey: string
+  version: string
+  effectiveVersion: string
+  ownEntriesJson: string
+  inheritedEntriesJson: string
+  effectiveEntriesJson: string
+}): ResolvedFolderPropertySchema {
+  const parseList = <T>(text: string): T[] => {
+    try {
+      const parsed = JSON.parse(text) as unknown
+      return Array.isArray(parsed) ? (parsed as T[]) : []
+    } catch {
+      return []
+    }
+  }
+  const ownVersion = Number(raw.version)
+  const effectiveVersion = Number(raw.effectiveVersion)
+  return {
+    folder_key: raw.folderKey,
+    own_version: Number.isFinite(ownVersion) ? ownVersion : 0,
+    effective_version: Number.isFinite(effectiveVersion) ? effectiveVersion : 0,
+    own: parseList<PropertySchemaEntry>(raw.ownEntriesJson),
+    inherited: parseList<EffectivePropertySchemaEntry>(
+      raw.inheritedEntriesJson,
+    ),
+    effective: parseList<EffectivePropertySchemaEntry>(
+      raw.effectiveEntriesJson,
+    ),
   }
 }

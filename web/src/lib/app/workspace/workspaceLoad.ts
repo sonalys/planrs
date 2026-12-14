@@ -62,6 +62,10 @@ import {
 import { settingsState } from './settings.svelte'
 import { clearTrashState, loadTrash } from './trash.svelte'
 import { clearFavoritesState, loadFavorites } from './favorites.svelte'
+import {
+  clearPropertySchemasState,
+  loadFolderPropertySchemas,
+} from './propertySchemas.svelte'
 import { loadViewPreferences } from './viewPreferences.svelte'
 import {
   connectIndex,
@@ -80,6 +84,7 @@ export async function refreshWorkspace(): Promise<void> {
 export async function loadPublicWorkspace(): Promise<void> {
   clearTrashState()
   clearFavoritesState()
+  void loadFolderPropertySchemas(true)
   void loadViewPreferences(false)
   void loadThemes({ signedIn: false })
   routingState.publicReturnHash = null
@@ -119,6 +124,7 @@ export async function loadWorkspace(): Promise<void> {
   routingState.publicReturnHash = null
   void refreshUserDirectory()
   void refreshPluginCatalog()
+  void loadFolderPropertySchemas(true)
   void loadThemes({ signedIn: true })
   if (authState.session) {
     void loadFavorites()
@@ -258,6 +264,7 @@ function teardownActiveWorkspace(): void {
   }
   metadataSockets.clear()
   clearTrashState()
+  clearPropertySchemasState()
 }
 
 function exitPublicMode(preserveReturn: boolean): void {

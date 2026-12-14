@@ -304,12 +304,16 @@
     toggleTrash,
   }: Props = $props()
 
+  function rowInset(depth: number): number {
+    return depth > 0 ? 13 + (depth - 1) * 20 : 0
+  }
+
   function rowIndent(depth: number): string {
-    return `padding-left: ${6 + depth * 20}px`
+    return `padding-left: ${6 + depth * 20}px; --row-inset: ${rowInset(depth)}px`
   }
 
   function leafIndent(depth: number): string {
-    return `padding-left: ${depth === 0 ? 10 : 5 + depth * 20}px`
+    return `padding-left: ${depth === 0 ? 10 : 5 + depth * 20}px; --row-inset: ${rowInset(depth)}px`
   }
 
   function isRenamingRow(row: SidebarRow): boolean {

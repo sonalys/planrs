@@ -63,9 +63,12 @@ export class WasmCrdtDocument {
     placeInList(name: string, ids_json: string, before?: string | null): Uint8Array;
     projectPropertiesByName(): string;
     propertiesById(): string;
+    propertySchemaVersionFor(folder_key: string): number;
+    propertySchemaVersions(): string;
     readsPropertiesById(): boolean;
     reconcileCommenters(): Uint8Array;
     reconcileMentions(): Uint8Array;
+    reconcilePropertiesWithSchema(page_id: string, folder_key: string, schema_version: number, entries_json: string, now: number): Uint8Array;
     recordAutomationTrace(automation_id: string, trace_json: string): Uint8Array;
     references(): string;
     removeAutomation(id: string): Uint8Array;
@@ -90,6 +93,7 @@ export class WasmCrdtDocument {
     setPageBlock(index: number, value_json: string): Uint8Array;
     setPageBlocks(blocks_json: string): Uint8Array;
     setPageId(id: string): void;
+    setPropertySchemaContext(folder_key: string | null | undefined, version: number): void;
     setPropertyValue(id: string, value_json: string): Uint8Array;
     setProperty(name: string, value_json: string): Uint8Array;
     setReference(id: string, need?: string | null): Uint8Array;
@@ -98,6 +102,8 @@ export class WasmCrdtDocument {
     takeAutomationRuns(): string;
     takeAutomationTracesChanged(): boolean;
     takeLocalChanges(): string;
+    validateIncomingUpdateWithSchema(update: Uint8Array | number[], entries_json: string): void;
+    validatePropertiesAgainstSchema(entries_json: string): void;
 }
 
 export class WorkspaceCore {
@@ -149,11 +155,15 @@ export function expressionRhai(pm_json: string, item: string): string;
 
 export function expressionToPm(xml: string): string;
 
+export function formatEnumOptions(options_json: string): string;
+
 export function importExpression(text: string, item: string, template: boolean): string;
 
 export function localCredentialVerifier(password: string, salt: string): string;
 
 export function pagesById(): boolean;
+
+export function parseEnumOptions(raw: string): string;
 
 export function resolveAutomation(definition_json: string, page: string, handles_json: string): string;
 
@@ -180,6 +190,8 @@ export function runAutomation(definition_json: string, stored_json: string, memb
 export function scheduleNextRuns(trigger_json: string, now: number, count: number): string;
 
 export function setPluginCatalog(catalog_json: string): void;
+
+export function skimPropertySchemaVersions(update: Uint8Array | number[]): string;
 
 export function trimPropertyName(name: string): string;
 
@@ -213,9 +225,11 @@ export interface InitOutput {
     readonly expressionFromPm: (a: number, b: number) => [number, number];
     readonly expressionRhai: (a: number, b: number, c: number, d: number) => [number, number];
     readonly expressionToPm: (a: number, b: number) => [number, number];
+    readonly formatEnumOptions: (a: number, b: number) => [number, number, number, number];
     readonly importExpression: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number) => [number, number];
     readonly pagesById: () => number;
+    readonly parseEnumOptions: (a: number, b: number) => [number, number, number, number];
     readonly resolveAutomation: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly resolveInheritedRelations: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly richTextConform: (a: number, b: number) => [number, number];
@@ -229,6 +243,7 @@ export interface InitOutput {
     readonly runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number) => [number, number, number, number];
     readonly scheduleNextRuns: (a: number, b: number, c: number, d: number) => [number, number];
     readonly setPluginCatalog: (a: number, b: number) => [number, number];
+    readonly skimPropertySchemaVersions: (a: number, b: number) => [number, number, number, number];
     readonly trimPropertyName: (a: number, b: number) => [number, number];
     readonly updateId: (a: number, b: number) => [number, number];
     readonly verifyLocalCredential: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
@@ -278,9 +293,12 @@ export interface InitOutput {
     readonly wasmcrdtdocument_placeInList: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly wasmcrdtdocument_projectPropertiesByName: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_propertiesById: (a: number) => [number, number, number, number];
+    readonly wasmcrdtdocument_propertySchemaVersionFor: (a: number, b: number, c: number) => number;
+    readonly wasmcrdtdocument_propertySchemaVersions: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_readsPropertiesById: (a: number) => number;
     readonly wasmcrdtdocument_reconcileCommenters: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_reconcileMentions: (a: number) => [number, number, number, number];
+    readonly wasmcrdtdocument_reconcilePropertiesWithSchema: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly wasmcrdtdocument_recordAutomationTrace: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmcrdtdocument_references: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_removeAutomation: (a: number, b: number, c: number) => [number, number, number, number];
@@ -306,6 +324,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_setPageBlocks: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setPageId: (a: number, b: number, c: number) => void;
     readonly wasmcrdtdocument_setProperty: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly wasmcrdtdocument_setPropertySchemaContext: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_setPropertyValue: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setReference: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setSection: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
@@ -313,6 +332,8 @@ export interface InitOutput {
     readonly wasmcrdtdocument_takeAutomationRuns: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_takeAutomationTracesChanged: (a: number) => number;
     readonly wasmcrdtdocument_takeLocalChanges: (a: number) => [number, number, number, number];
+    readonly wasmcrdtdocument_validateIncomingUpdateWithSchema: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly wasmcrdtdocument_validatePropertiesAgainstSchema: (a: number, b: number, c: number) => [number, number];
     readonly workspacecore_applyUpdate: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly workspacecore_canCreateFolder: (a: number, b: number, c: number) => number;
     readonly workspacecore_canRead: (a: number, b: number, c: number) => number;

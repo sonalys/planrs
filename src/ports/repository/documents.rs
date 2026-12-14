@@ -4,6 +4,7 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
+use planrs_api::{FolderPropertySchemaRecord, PropertySchemaEntry};
 use planrs_automation::{AutomationTrace, ConcurrencyPolicy};
 use serde_json::Value;
 
@@ -326,6 +327,27 @@ pub trait DocumentRepository: Sync + Send {
         &self,
         id: DocumentId,
     ) -> RepositoryResult<Vec<AutomationSchedule>>;
+    async fn list_folder_property_schemas(
+        &self,
+    ) -> RepositoryResult<Vec<FolderPropertySchemaRecord>>;
+    async fn get_folder_property_schemas(
+        &self,
+        folder_keys: &[String],
+    ) -> RepositoryResult<Vec<FolderPropertySchemaRecord>>;
+    async fn list_descendant_folder_property_schemas(
+        &self,
+        folder_key: &str,
+    ) -> RepositoryResult<Vec<FolderPropertySchemaRecord>>;
+    async fn upsert_folder_property_schema(
+        &self,
+        folder_key: &str,
+        entries: &[PropertySchemaEntry],
+        descendant_updates: &[(String, Vec<PropertySchemaEntry>)],
+    ) -> RepositoryResult<FolderPropertySchemaRecord>;
+    async fn list_pages_in_folder_subtree(
+        &self,
+        folder_key: &str,
+    ) -> RepositoryResult<Vec<(DocumentId, String)>>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -541,6 +563,13 @@ pub enum DocumentCommand {
         sections: BTreeMap<String, SectionType>,
     },
     SetSection(SetSection),
+    ReconcilePropertySchema {
+        page_id: String,
+        folder_key: String,
+        schema_version: u64,
+        schema: Vec<PropertySchemaEntry>,
+        now: i64,
+    },
 }
 
 impl DocumentCommand {
@@ -550,6 +579,21 @@ impl DocumentCommand {
                 .define_shape(name.clone(), sections.clone())
                 .map(drop),
             Self::SetSection(operation) => document.set_section(operation),
+            Self::ReconcilePropertySchema {
+                page_id,
+                folder_key,
+                schema_version,
+                schema,
+                now,
+            } => document
+                .reconcile_properties_with_schema(
+                    page_id,
+                    folder_key,
+                    *schema_version,
+                    schema,
+                    *now,
+                )
+                .map(drop),
         }
     }
 }

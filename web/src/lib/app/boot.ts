@@ -150,6 +150,10 @@ import {
   applySyncedFavorites,
   clearFavoritesState,
 } from '@/lib/app/workspace/favorites.svelte'
+import {
+  clearPropertySchemasState,
+  loadFolderPropertySchemas,
+} from '@/lib/app/workspace/propertySchemas.svelte'
 import { resetFolderQuery } from '@/lib/app/workspace/folderQuery.svelte'
 import {
   applySyncedViewPreference,
@@ -190,6 +194,9 @@ export function registerAppLifecycle(): () => void {
     getFolderDocuments: (folder) => folderDocuments(folder),
     openFolder: (folder) => openFolder(folder),
     resolvePageTree: (force) => resolvePageTree(force),
+    refreshPropertySchemas: async () => {
+      await loadFolderPropertySchemas(true)
+    },
     onFavoritesSynced: (items) => applySyncedFavorites(items),
     onViewPreferenceSynced: (pref) => applySyncedViewPreference(pref),
 
@@ -201,6 +208,7 @@ export function registerAppLifecycle(): () => void {
       closeBlobPicker()
       clearTrashState()
       clearFavoritesState()
+      clearPropertySchemasState()
       clearViewPreferencesState()
       resetFolderQuery()
       resetThemeStateForSignOut()

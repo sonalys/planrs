@@ -72,6 +72,7 @@ impl Tables {
             tail: tail.into_iter().map(|(event, _)| event).collect(),
             newest_update_at: None,
             clients: row.clients.clone(),
+            is_workspace_index: false,
         }))
     }
 }
