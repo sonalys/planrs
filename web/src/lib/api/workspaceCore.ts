@@ -1,6 +1,9 @@
 import {
+  listCachedDocumentIds,
   onDeviceDataClear,
+  onOfflineSearchIndexChange,
   readCachedBlob,
+  readCachedState,
   readJson,
   readJsonArray,
   readOfflineDocumentIds,
@@ -36,6 +39,9 @@ import type {
   DocumentActivity,
   DocumentGroupBy,
   DocumentQueryOptions,
+  DocumentQueryPage,
+  DocumentSearchHit,
+  DocumentSearchOptions,
   DocumentSortBy,
   DocumentSummary,
   EffectivePropertySchemaEntry,
@@ -73,6 +79,14 @@ interface LocalDocumentPage {
   nextCursor: string | null
 }
 
+interface LocalDocumentSearchHit {
+  document: LocalDocument
+  snippet: string | null
+  matchedInTitle: boolean
+  matchedInContent: boolean
+  score: number
+}
+
 interface LocalRelation {
   subjectId: string
   objectType: string
@@ -105,6 +119,7 @@ let corePromise: Promise<WorkspaceCore> | null = null
 let persistTimer: ReturnType<typeof setTimeout> | null = null
 let seededSignature = ''
 let seedPromise: Promise<void> | null = null
+let searchListenerInstalled = false
 
 function resetWorkspaceCore(): void {
   if (persistTimer) clearTimeout(persistTimer)
@@ -114,6 +129,24 @@ function resetWorkspaceCore(): void {
 }
 
 async function loadCore(): Promise<WorkspaceCore> {
+  if (!searchListenerInstalled) {
+    searchListenerInstalled = true
+    onOfflineSearchIndexChange({
+      onUpsertChunks: (id, title, chunks) => {
+        if (!corePromise) return
+        void workspaceCoreReplaceDocumentSearchChunks(
+          id,
+          title,
+          chunks,
+          true,
+        ).catch(() => undefined)
+      },
+      onDelete: (id) => {
+        if (!corePromise) return
+        void workspaceCoreDeleteDocumentSearchIndex(id).catch(() => undefined)
+      },
+    })
+  }
   if (!corePromise) {
     onDeviceDataClear(resetWorkspaceCore)
     corePromise = (async () => {
@@ -1300,15 +1333,194 @@ function fromLocalViewPreference(
   }
 }
 
+async function workspaceCoreReplaceDocumentSearchChunks(
+  id: string,
+  titleText: string,
+  chunks: Readonly<Record<string, string>>,
+  offlineAvailable = true,
+): Promise<void> {
+  let resolvedTitle = titleText
+  if (resolvedTitle === '') {
+    const parsedId = tryDocumentId(id)
+    if (parsedId) {
+      const existing = await workspaceCoreDocument(parsedId).catch(() => null)
+      if (typeof existing?.properties?.title === 'string') {
+        resolvedTitle = existing.properties.title
+      }
+    }
+  }
+  const chunkInputs = Object.entries(chunks)
+    .filter(([, text]) => text.length > 0)
+    .map(([chunkKey, chunkText]) => ({ chunkKey, chunkText }))
+  const result = await executeWorkspaceCore<{
+    replaceDocumentSearchChunks: boolean
+  }>(
+    `mutation ReplaceDocumentSearchChunks(
+      $documentId: String!
+      $titleText: String!
+      $chunks: [SearchChunkInput!]!
+      $offlineAvailable: Boolean
+    ) {
+      replaceDocumentSearchChunks(
+        documentId: $documentId
+        titleText: $titleText
+        chunks: $chunks
+        offlineAvailable: $offlineAvailable
+      )
+    }`,
+    {
+      documentId: id,
+      titleText: resolvedTitle,
+      chunks: chunkInputs,
+      offlineAvailable,
+    },
+    true,
+  )
+  throwIfErrors(result)
+}
+
+async function workspaceCoreDeleteDocumentSearchIndex(
+  id: string,
+): Promise<void> {
+  const result = await executeWorkspaceCore<{
+    deleteDocumentSearchIndex: boolean
+  }>(
+    `mutation DeleteDocumentSearchIndex($documentId: String!) {
+      deleteDocumentSearchIndex(documentId: $documentId)
+    }`,
+    { documentId: id },
+    true,
+  )
+  throwIfErrors(result)
+}
+
+export async function ensureOfflineSearchIndexHydrated(): Promise<void> {
+  const core = await loadCore()
+  const cachedIds = await listCachedDocumentIds()
+  const available = [...new Set([...cachedIds, ...unsyncedDocumentIds()])]
+  const result = JSON.parse(
+    core.execute(
+      `mutation SyncOfflineAvailableDocuments($documentIds: [String!]!) {
+        syncOfflineAvailableDocuments(documentIds: $documentIds)
+      }`,
+      JSON.stringify({ documentIds: available }),
+    ),
+  ) as WorkspaceCoreResult<{ syncOfflineAvailableDocuments: string[] }>
+  throwIfErrors(result)
+  const missing = result.data?.syncOfflineAvailableDocuments ?? []
+  if (missing.length === 0) return
+  let indexedAny = false
+  for (const id of missing) {
+    const state = await readCachedState(id).catch(() => null)
+    if (!state) continue
+    try {
+      core.indexDocumentState(id, state, true)
+      indexedAny = true
+    } catch {}
+  }
+  if (indexedAny) schedulePersist(core)
+}
+
+function fromLocalSearchHit(hit: LocalDocumentSearchHit): DocumentSearchHit {
+  return {
+    document: fromLocalDocument(hit.document),
+    snippet: hit.snippet ?? null,
+    matched_in_title: hit.matchedInTitle,
+    matched_in_content: hit.matchedInContent,
+    score: hit.score,
+  }
+}
+
 export async function workspaceCoreQueryDocuments(
   options: DocumentQueryOptions,
-): Promise<Page<DocumentSummary>> {
+  offlineOnly = false,
+): Promise<DocumentQueryPage> {
+  const trimmedSearch = options.search?.trim() ?? ''
+  const includeSnippets = trimmedSearch !== '' && !options.cursor
+  if (includeSnippets) {
+    const result = await executeWorkspaceCore<{
+      queryDocuments: LocalDocumentPage
+      searchDocuments: LocalDocumentSearchHit[]
+    }>(
+      `query QueryDocumentsWithSnippets(
+        $folder: String
+        $filterRulesJson: String
+        $search: String
+        $searchQuery: String!
+        $includeSubfolders: Boolean
+        $offlineOnly: Boolean
+        $sortBy: String
+        $sortDir: String
+        $groupBy: String
+        $cursor: String
+        $limit: Int
+        $snippetLimit: Int
+      ) {
+        queryDocuments(
+          folder: $folder
+          filterRulesJson: $filterRulesJson
+          search: $search
+          offlineOnly: $offlineOnly
+          sortBy: $sortBy
+          sortDir: $sortDir
+          groupBy: $groupBy
+          cursor: $cursor
+          limit: $limit
+        ) {
+          items { ${LOCAL_DOCUMENT_FIELDS} }
+          nextCursor
+        }
+        searchDocuments(
+          query: $searchQuery
+          folder: $folder
+          includeSubfolders: $includeSubfolders
+          offlineOnly: $offlineOnly
+          limit: $snippetLimit
+        ) {
+          document { id }
+          snippet
+          matchedInTitle
+          matchedInContent
+          score
+        }
+      }`,
+      {
+        folder: options.folder ?? null,
+        filterRulesJson: options.filter ? JSON.stringify(options.filter) : null,
+        search: trimmedSearch,
+        searchQuery: trimmedSearch,
+        includeSubfolders: options.folder == null,
+        offlineOnly,
+        sortBy: options.sortBy ?? null,
+        sortDir: options.sortDir ?? null,
+        groupBy: options.groupBy ?? null,
+        cursor: options.cursor ?? null,
+        limit: options.limit ?? null,
+        snippetLimit: Math.min(50, Math.max(1, options.limit ?? 50)),
+      },
+    )
+    throwIfErrors(result)
+    const page = result.data?.queryDocuments
+    const snippets: Record<string, string> = {}
+    for (const hit of result.data?.searchDocuments ?? []) {
+      if (hit.snippet && hit.document?.id) {
+        snippets[hit.document.id] = hit.snippet
+      }
+    }
+    return {
+      items: (page?.items ?? []).map(fromLocalDocument),
+      next_cursor: page?.nextCursor ?? null,
+      snippets,
+    }
+  }
   const result = await executeWorkspaceCore<{
     queryDocuments: LocalDocumentPage
   }>(
     `query QueryDocuments(
       $folder: String
       $filterRulesJson: String
+      $search: String
+      $offlineOnly: Boolean
       $sortBy: String
       $sortDir: String
       $groupBy: String
@@ -1318,6 +1530,8 @@ export async function workspaceCoreQueryDocuments(
       queryDocuments(
         folder: $folder
         filterRulesJson: $filterRulesJson
+        search: $search
+        offlineOnly: $offlineOnly
         sortBy: $sortBy
         sortDir: $sortDir
         groupBy: $groupBy
@@ -1331,6 +1545,8 @@ export async function workspaceCoreQueryDocuments(
     {
       folder: options.folder ?? null,
       filterRulesJson: options.filter ? JSON.stringify(options.filter) : null,
+      search: trimmedSearch || null,
+      offlineOnly,
       sortBy: options.sortBy ?? null,
       sortDir: options.sortDir ?? null,
       groupBy: options.groupBy ?? null,
@@ -1344,6 +1560,51 @@ export async function workspaceCoreQueryDocuments(
     items: (page?.items ?? []).map(fromLocalDocument),
     next_cursor: page?.nextCursor ?? null,
   }
+}
+
+export async function workspaceCoreSearchDocuments(
+  options: DocumentSearchOptions,
+  offlineOnly = true,
+): Promise<DocumentSearchHit[]> {
+  const trimmed = options.query.trim()
+  if (trimmed === '') return []
+  const core = await loadCore()
+  const result = JSON.parse(
+    core.execute(
+      `query SearchDocuments(
+        $query: String!
+        $folder: String
+        $includeSubfolders: Boolean
+        $offlineOnly: Boolean
+        $limit: Int
+      ) {
+        searchDocuments(
+          query: $query
+          folder: $folder
+          includeSubfolders: $includeSubfolders
+          offlineOnly: $offlineOnly
+          limit: $limit
+        ) {
+          document { ${LOCAL_DOCUMENT_FIELDS} }
+          snippet
+          matchedInTitle
+          matchedInContent
+          score
+        }
+      }`,
+      JSON.stringify({
+        query: trimmed,
+        folder: options.folder ?? null,
+        includeSubfolders: options.includeSubfolders ?? true,
+        offlineOnly,
+        limit: options.limit ?? 30,
+      }),
+    ),
+  ) as WorkspaceCoreResult<{ searchDocuments: LocalDocumentSearchHit[] }>
+  throwIfErrors(result)
+  return (result.data?.searchDocuments ?? [])
+    .filter((hit) => core.canRead(hit.document.id))
+    .map(fromLocalSearchHit)
 }
 
 export async function workspaceCoreMyFavorites(): Promise<UserFavorite[]> {

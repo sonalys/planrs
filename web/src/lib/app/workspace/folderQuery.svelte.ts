@@ -17,6 +17,7 @@ const PAGE_LIMIT = 100
 
 class FolderQueryState {
   items = $state<DocumentSummary[]>([])
+  searchSnippets = $state<Record<string, string>>({})
   nextCursor = $state<string | null>(null)
   loading = $state(false)
   loadingMore = $state(false)
@@ -87,18 +88,9 @@ export function clearFolderSearchAndFilters(): void {
 }
 
 export function activeTransientRules(
-  searchQuery: string,
   filterRules: readonly CollectionFilterRule[],
 ): CollectionFilterRule[] {
   const out: CollectionFilterRule[] = []
-  const trimmedSearch = searchQuery.trim()
-  if (trimmedSearch !== '') {
-    out.push({
-      property: 'title',
-      operator: 'contains',
-      value: trimmedSearch,
-    })
-  }
   for (const rule of filterRules) {
     if (isCompleteFilterRule(rule)) {
       out.push(rule)
@@ -109,10 +101,9 @@ export function activeTransientRules(
 
 export function buildEffectiveQueryFilter(
   folder: ResolvedFolder,
-  searchQuery = '',
   filterRules: readonly CollectionFilterRule[] = [],
 ): CollectionFilterGroup | null {
-  const transient = activeTransientRules(searchQuery, filterRules)
+  const transient = activeTransientRules(filterRules)
   if (isCollectionNode(folder)) {
     const base = folder.collectionFilter ?? { match: 'all', rules: [] }
     if (base.rules.length === 0) return base
@@ -135,6 +126,7 @@ export function resetFolderQuery(): void {
   lastQuerySignature = ''
   lastQueryScopeId = ''
   folderQueryState.items = []
+  folderQueryState.searchSnippets = {}
   folderQueryState.nextCursor = null
   folderQueryState.loading = false
   folderQueryState.loadingMore = false
@@ -166,7 +158,8 @@ export function needsIndexedQuery(
   if (!folder) return false
   if (isCollectionNode(folder)) return true
   if (Object.keys(folder.filter).length === 0) return false
-  if (activeTransientRules(searchQuery, filterRules).length > 0) return true
+  if (searchQuery.trim() !== '') return true
+  if (activeTransientRules(filterRules).length > 0) return true
   return pref.sort_by !== 'manual' || pref.group_by !== 'none'
 }
 
@@ -184,6 +177,7 @@ export async function runFolderQuery(
     lastQuerySignature = ''
     lastQueryScopeId = ''
     folderQueryState.items = []
+    folderQueryState.searchSnippets = {}
     folderQueryState.nextCursor = null
     folderQueryState.loading = false
     folderQueryState.loadingMore = false
@@ -197,6 +191,7 @@ export async function runFolderQuery(
     lastQuerySignature = ''
     lastQueryScopeId = folder.blockId
     folderQueryState.items = folder.pages
+    folderQueryState.searchSnippets = {}
     folderQueryState.nextCursor = null
     folderQueryState.loading = false
     folderQueryState.loadingMore = false
@@ -209,6 +204,7 @@ export async function runFolderQuery(
     lastQuerySignature = ''
     lastQueryScopeId = folder.blockId
     folderQueryState.items = []
+    folderQueryState.searchSnippets = {}
     folderQueryState.nextCursor = null
     folderQueryState.loading = false
     folderQueryState.loadingMore = false
@@ -217,15 +213,13 @@ export async function runFolderQuery(
     return
   }
 
-  const effectiveFilter = buildEffectiveQueryFilter(
-    folder,
-    searchQuery,
-    filterRules,
-  )
+  const trimmedSearch = searchQuery.trim()
+  const effectiveFilter = buildEffectiveQueryFilter(folder, filterRules)
 
   const signature = JSON.stringify([
     folder.blockId,
     isCollection ? null : (folder.filter.folder ?? null),
+    trimmedSearch,
     effectiveFilter,
     pref.sort_by,
     pref.sort_dir,
@@ -234,6 +228,7 @@ export async function runFolderQuery(
   const scopeChanged = folder.blockId !== lastQueryScopeId
   if (scopeChanged) {
     folderQueryState.items = []
+    folderQueryState.searchSnippets = {}
     folderQueryState.nextCursor = null
   } else if (signature !== lastQuerySignature) {
     folderQueryState.nextCursor = null
@@ -252,6 +247,7 @@ export async function runFolderQuery(
     const page = await workspace.queryDocuments({
       folder: isCollection ? null : (folder.filter.folder ?? null),
       filter: effectiveFilter,
+      search: trimmedSearch !== '' ? trimmedSearch : null,
       sortBy: pref.sort_by,
       sortDir: pref.sort_dir,
       groupBy: pref.group_by,
@@ -260,11 +256,14 @@ export async function runFolderQuery(
     })
     if (seq !== querySeq) return
     folderQueryState.items = page.items
+    folderQueryState.searchSnippets =
+      trimmedSearch !== '' ? (page.snippets ?? {}) : {}
     folderQueryState.nextCursor = page.next_cursor
     folderQueryState.loading = false
   } catch (error) {
     if (seq !== querySeq || controller.signal.aborted) return
     folderQueryState.items = []
+    folderQueryState.searchSnippets = {}
     folderQueryState.nextCursor = null
     folderQueryState.error = errorText(error)
     folderQueryState.loading = false
@@ -288,17 +287,15 @@ export async function loadMoreFolderQuery(
   }
   const seq = querySeq
   const isCollection = isCollectionNode(folder)
-  const effectiveFilter = buildEffectiveQueryFilter(
-    folder,
-    searchQuery,
-    filterRules,
-  )
+  const trimmedSearch = searchQuery.trim()
+  const effectiveFilter = buildEffectiveQueryFilter(folder, filterRules)
   folderQueryState.loadingMore = true
   folderQueryState.error = ''
   try {
     const page = await workspace.queryDocuments({
       folder: isCollection ? null : (folder.filter.folder ?? null),
       filter: effectiveFilter,
+      search: trimmedSearch !== '' ? trimmedSearch : null,
       sortBy: pref.sort_by,
       sortDir: pref.sort_dir,
       groupBy: pref.group_by,

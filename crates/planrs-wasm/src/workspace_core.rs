@@ -10,7 +10,7 @@ use planrs_local_graphql::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use planrs_crdt::{CrdtDocument, PAGES_BY_ID, STRUCTURAL_PROPERTY_KEYS};
+use planrs_crdt::{CrdtDocument, PAGES_BY_ID, STRUCTURAL_PROPERTY_KEYS, SearchTextUpdate};
 const BLOB_ROW_KEYS: [&str; 7] = [
     "referrers",
     "path",
@@ -207,6 +207,7 @@ impl WorkspaceCore {
     pub fn apply_update(&mut self, document_id: &str, update: &[u8]) -> Result<bool, String> {
         let existing = self.graphql.document(document_id)?;
         let row = row_properties(existing.as_ref());
+        let is_new = !self.documents.contains_key(document_id);
         let document = match self.documents.entry(document_id.to_string()) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
@@ -218,6 +219,11 @@ impl WorkspaceCore {
             .map_err(|error| error.to_string())?;
         let changed = document.take_properties_changed();
         let replaced = self.rows_replaced.remove(document_id);
+        let search_update = if is_new || replaced {
+            Some(SearchTextUpdate::Replace(document.extract_search_chunks()))
+        } else {
+            document.take_search_text_update()
+        };
         let properties_json = if changed || replaced {
             let properties = document
                 .get_properties()
@@ -245,6 +251,15 @@ impl WorkspaceCore {
         let created_at = existing
             .as_ref()
             .map_or_else(|| now.clone(), |document| document.created_at.clone());
+        let title_text = serde_json::from_str::<Value>(&properties_json)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
         self.graphql.upsert_document(DocumentInput {
             id: document_id.to_string(),
             created_at,
@@ -257,6 +272,63 @@ impl WorkspaceCore {
                 .and_then(|document| document.deleted_by.clone()),
             properties: properties_json,
         })?;
+        match search_update {
+            Some(SearchTextUpdate::Replace(chunks)) => {
+                self.graphql.replace_document_search_chunks(
+                    document_id,
+                    &title_text,
+                    &chunks,
+                    true,
+                )?;
+            }
+            Some(SearchTextUpdate::Patch(delta)) => {
+                self.graphql.patch_document_search_chunks(
+                    document_id,
+                    &title_text,
+                    &delta.upserts,
+                    &delta.deletes,
+                    true,
+                )?;
+            }
+            None => {}
+        }
+        Ok(true)
+    }
+
+    pub fn index_document_state(
+        &mut self,
+        document_id: &str,
+        state: &[u8],
+        offline_available: bool,
+    ) -> Result<bool, String> {
+        let existing = self.graphql.document(document_id)?;
+        let row = row_properties(existing.as_ref());
+        let mut document = new_document(self.pages_by_id, document_id, &row)?;
+        if !state.is_empty() {
+            document
+                .apply_update(state)
+                .map_err(|error| error.to_string())?;
+        }
+        let title_text = row
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| {
+                document.get_properties().ok().and_then(|props| {
+                    props
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+            })
+            .unwrap_or_default();
+        let chunks = document.extract_search_chunks();
+        self.graphql.replace_document_search_chunks(
+            document_id,
+            &title_text,
+            &chunks,
+            offline_available,
+        )?;
         Ok(true)
     }
 
@@ -309,6 +381,7 @@ impl WorkspaceCore {
                 return false;
             }
             document.take_properties_changed();
+            let _ = document.extract_search_chunks();
             documents.insert(id, document);
         }
         self.graphql = graphql;
@@ -550,6 +623,18 @@ pub mod wasm {
         pub fn apply_update(&mut self, document_id: &str, update: &[u8]) -> Result<bool, JsValue> {
             self.inner
                 .apply_update(document_id, update)
+                .map_err(js_error)
+        }
+
+        #[wasm_bindgen(js_name = indexDocumentState)]
+        pub fn index_document_state(
+            &mut self,
+            document_id: &str,
+            state: &[u8],
+            offline_available: bool,
+        ) -> Result<bool, JsValue> {
+            self.inner
+                .index_document_state(document_id, state, offline_available)
                 .map_err(js_error)
         }
 

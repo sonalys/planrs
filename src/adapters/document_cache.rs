@@ -10,7 +10,9 @@ use serde_json::{Map, Value};
 use tracing::Instrument;
 
 use crate::{
-    crdt::{AutomationRun, ClientUpdate, CrdtDocument, crdt_properties, decode_update},
+    crdt::{
+        AutomationRun, ClientUpdate, CrdtDocument, SearchTextUpdate, crdt_properties, decode_update,
+    },
     ports::repository::{
         ClientOwners, DocumentCommand, DocumentId, DocumentSectionChange, DocumentUpdate,
         LoadedDocument, MAX_DOCUMENT_STATE_BYTES, RepositoryError, RepositoryResult,
@@ -45,6 +47,7 @@ pub(crate) struct Append<'a> {
     pub(crate) mentions: Option<&'a [UserId]>,
     pub(crate) commenters: Option<&'a [UserId]>,
     pub(crate) automations: Option<&'a [ScheduledAutomation]>,
+    pub(crate) search_update: Option<&'a SearchTextUpdate>,
     pub(crate) claims: &'a [(u64, Option<UserId>)],
     pub(crate) moved_index_folders: &'a [MovedIndexFolder],
 }
@@ -193,6 +196,7 @@ struct Applied {
     mentions: Option<Vec<UserId>>,
     commenters: Option<Vec<UserId>>,
     automations: Option<Vec<ScheduledAutomation>>,
+    search_update: Option<SearchTextUpdate>,
     moved_index_folders: Vec<MovedIndexFolder>,
 }
 #[derive(Clone, Copy)]
@@ -378,6 +382,7 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
             && document.has_parameterized_plugin_triggers())
         || ((properties.is_some() || page_blocks_changed) && document.has_poll_deadline_triggers());
     let automations = should_project_automations.then(|| scheduled_automations(document));
+    let search_update = document.take_search_text_update();
     Ok(Applied {
         delta,
         section_changes,
@@ -385,6 +390,7 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
         mentions,
         commenters,
         automations,
+        search_update,
         moved_index_folders: Vec::new(),
     })
 }
@@ -819,6 +825,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                 mentions: applied.mentions.as_deref(),
                 commenters: applied.commenters.as_deref(),
                 automations: applied.automations.as_deref(),
+                search_update: applied.search_update.as_ref(),
                 claims: &claims,
                 moved_index_folders: &applied.moved_index_folders,
             })

@@ -406,6 +406,7 @@ impl DocumentQueryCursor {
 pub struct DocumentQuery {
     pub folder: Option<String>,
     pub filter: Option<CollectionFilterGroup>,
+    pub search: Option<String>,
     pub sort_by: DocumentSortBy,
     pub sort_dir: SortDirection,
     pub group_by: DocumentGroupBy,

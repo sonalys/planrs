@@ -18,8 +18,8 @@ pub use self::documents::{
     DocumentComment, DocumentMention, DocumentRepository, DocumentSectionChange, DocumentSummary,
     DocumentUpdate, DueAutomation, DuePollDeadline, LoadedDocument, MAX_DOCUMENT_STATE_BYTES,
     NextRun, PluginTriggerInvocation, PollDeadlineCandidate, ProjectedPollDeadline,
-    RepoDocumentQuery, ScheduledAutomation, ScheduledRun, UpdateOutcome, UploadedBlobSummary,
-    UploadedBlobsQuery, UserDocumentActivity,
+    RepoDocumentQuery, RepoDocumentSearchCandidate, RepoDocumentSearchQuery, ScheduledAutomation,
+    ScheduledRun, UpdateOutcome, UploadedBlobSummary, UploadedBlobsQuery, UserDocumentActivity,
 };
 pub use super::error::{BoxError, RepositoryError, RepositoryResult};
 pub use crate::auth::AccessRelation;

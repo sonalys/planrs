@@ -1,9 +1,11 @@
 mod db;
 mod migrations;
 mod schema;
+mod search_index;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use juniper::{GraphQLInputObject, GraphQLObject};
@@ -14,10 +16,10 @@ use schema::execute_with_database;
 
 pub use planrs_api::graphql::{
     AccessRelation, ActivityPerson, DirectoryUser, Document, DocumentActivity,
-    DocumentAutomationStatus, DocumentPage, FolderPropertySchema, GroupSummary, PluginCatalog,
-    ResolvedFolderPropertySchema, ThemeCatalog, UploadedBlob, UploadedBlobPage, UserActivityEntry,
-    UserActivityPage, UserAppearance, UserFavorite, UserFavoriteInput, UserViewPreference,
-    UserViewPreferenceInput,
+    DocumentAutomationStatus, DocumentPage, DocumentSearchHit, FolderPropertySchema, GroupSummary,
+    PluginCatalog, ResolvedFolderPropertySchema, ThemeCatalog, UploadedBlob, UploadedBlobPage,
+    UserActivityEntry, UserActivityPage, UserAppearance, UserFavorite, UserFavoriteInput,
+    UserViewPreference, UserViewPreferenceInput,
 };
 pub use schema::{Context, Mutation, Query, schema_sdl};
 
@@ -90,6 +92,13 @@ pub struct FolderPropertySchemaInput {
     pub entries_json: String,
     pub version: String,
     pub updated_at: String,
+}
+
+#[derive(Clone, Debug, GraphQLInputObject, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchChunkInput {
+    pub chunk_key: String,
+    pub chunk_text: String,
 }
 
 pub struct LocalGraphql {
@@ -174,6 +183,48 @@ impl LocalGraphql {
     ) -> Result<(), String> {
         let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
         database.prune_caches(Some(keep_document_ids), &std::collections::HashSet::new())
+    }
+
+    pub fn replace_document_search_chunks(
+        &self,
+        document_id: &str,
+        title_text: &str,
+        chunks: &BTreeMap<String, String>,
+        offline_available: bool,
+    ) -> Result<(), String> {
+        let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
+        database.replace_document_search_chunks(document_id, title_text, chunks, offline_available)
+    }
+
+    pub fn patch_document_search_chunks(
+        &self,
+        document_id: &str,
+        title_text: &str,
+        upserts: &[(String, String)],
+        deletes: &[String],
+        offline_available: bool,
+    ) -> Result<(), String> {
+        let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
+        database.patch_document_search_chunks(
+            document_id,
+            title_text,
+            upserts,
+            deletes,
+            offline_available,
+        )
+    }
+
+    pub fn delete_document_search_index(&self, document_id: &str) -> Result<(), String> {
+        let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
+        database.delete_document_search_index(document_id)
+    }
+
+    pub fn sync_offline_available_documents(
+        &self,
+        document_ids: &[String],
+    ) -> Result<Vec<String>, String> {
+        let mut database = self.database.lock().map_err(|_| "database is poisoned")?;
+        database.sync_offline_available_documents(document_ids)
     }
 }
 

@@ -16,6 +16,9 @@ import type {
   AccessRelation,
   DocumentActivity,
   DocumentQueryOptions,
+  DocumentQueryPage,
+  DocumentSearchHit,
+  DocumentSearchOptions,
   DocumentSummary,
   FolderPropertySchemaRecord,
   GroupSummary,
@@ -71,6 +74,7 @@ import {
   resolveFolderPropertySchema,
 } from '@/lib/models/workspace/propertySchemas'
 import {
+  ensureOfflineSearchIndexHydrated,
   seedWorkspaceCore,
   workspaceCoreAddBlobReference,
   workspaceCoreDocument,
@@ -87,6 +91,7 @@ import {
   workspaceCorePluginCatalog,
   workspaceCoreQueryDocuments,
   workspaceCoreRelations,
+  workspaceCoreSearchDocuments,
   workspaceCoreSetMyFavorites,
   workspaceCoreSetMyViewPreference,
   workspaceCoreThemeCatalog,
@@ -235,7 +240,8 @@ export interface WorkspaceSocket {
   documentAutomations(id: DocumentId): Promise<AutomationServerStatus[]>
 
   addBlobReference(blobId: DocumentId, documentId: DocumentId): Promise<void>
-  queryDocuments(options: DocumentQueryOptions): Promise<Page<DocumentSummary>>
+  queryDocuments(options: DocumentQueryOptions): Promise<DocumentQueryPage>
+  searchDocuments(options: DocumentSearchOptions): Promise<DocumentSearchHit[]>
   myFavorites(): Promise<UserFavorite[]>
   setMyFavorites(items: readonly UserFavoriteInput[]): Promise<UserFavorite[]>
   myViewPreferences(): Promise<UserViewPreference[]>
@@ -1169,9 +1175,22 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
 
   async queryDocuments(
     options: DocumentQueryOptions,
-  ): Promise<Page<DocumentSummary>> {
+  ): Promise<DocumentQueryPage> {
     await seedWorkspaceCore(cachedDocuments(), cachedRelations())
-    return workspaceCoreQueryDocuments(options)
+    const hasSearch = (options.search?.trim() ?? '') !== ''
+    if (hasSearch) {
+      await ensureOfflineSearchIndexHydrated()
+    }
+    return workspaceCoreQueryDocuments(options, hasSearch)
+  }
+
+  async searchDocuments(
+    options: DocumentSearchOptions,
+  ): Promise<DocumentSearchHit[]> {
+    if (options.query.trim() === '') return []
+    await seedWorkspaceCore(cachedDocuments(), cachedRelations())
+    await ensureOfflineSearchIndexHydrated()
+    return workspaceCoreSearchDocuments(options, true)
   }
 
   async myFavorites(): Promise<UserFavorite[]> {

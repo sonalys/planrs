@@ -351,7 +351,14 @@ const LEGACY_WORKSPACE_KEYS = [
   'indexTree',
 ]
 
+const offlineDatabaseResetListeners = new Set<() => void>()
+
+export function onOfflineDatabaseReset(listener: () => void): void {
+  offlineDatabaseResetListeners.add(listener)
+}
+
 async function deleteOfflineDatabase(): Promise<void> {
+  for (const listener of offlineDatabaseResetListeners) listener()
   if (typeof indexedDB === 'undefined') return
   if (database) {
     try {

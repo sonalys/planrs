@@ -13,15 +13,15 @@ use tokio::sync::Mutex;
 
 use super::{InMemoryAccessRepository, rejected};
 use crate::{
-    crdt::{CrdtDocument, PAGES_BY_ID},
+    crdt::{CrdtDocument, PAGES_BY_ID, SearchTextUpdate},
     ports::repository::{
         AutomationSchedule, BlobKindFilter, ClientOwners, DocumentActivity, DocumentBatchEntry,
         DocumentBatchError, DocumentBatchSource, DocumentBatchWriter, DocumentCommand,
         DocumentComment, DocumentId, DocumentMention, DocumentRepository, DocumentSectionChange,
         DocumentSummary, DocumentUpdate, DueAutomation, DuePollDeadline, LoadedDocument,
-        PlannedDocument, PollDeadlineCandidate, ProjectedPollDeadline, RepositoryError,
-        RepositoryResult, ScheduledRun, UpdateOutcome, UploadedBlobIndex, UploadedBlobSummary,
-        UploadedBlobsQuery, UserDocumentActivity, UserId,
+        PlannedDocument, PollDeadlineCandidate, ProjectedPollDeadline, RepoDocumentSearchCandidate,
+        RepoDocumentSearchQuery, RepositoryError, RepositoryResult, ScheduledRun, UpdateOutcome,
+        UploadedBlobIndex, UploadedBlobSummary, UploadedBlobsQuery, UserDocumentActivity, UserId,
     },
     services::{
         planning::{
@@ -55,6 +55,7 @@ pub(super) struct MemoryDocument {
     commenters: BTreeMap<UserId, DateTime<Utc>>,
     automations: BTreeMap<String, MemoryAutomation>,
     uploaded_blob: Option<UploadedBlobIndex>,
+    search_chunks: BTreeMap<String, String>,
 }
 #[derive(Clone, Debug)]
 struct MemoryPollDeadline {
@@ -276,6 +277,33 @@ fn commenters_since(
 }
 
 impl MemoryDocument {
+    fn joined_search_text(&self) -> String {
+        let mut out = String::new();
+        for text in self.search_chunks.values() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(text);
+        }
+        out
+    }
+
+    fn apply_search_update(&mut self, update: SearchTextUpdate) {
+        match update {
+            SearchTextUpdate::Replace(chunks) => {
+                self.search_chunks = chunks;
+            }
+            SearchTextUpdate::Patch(delta) => {
+                for key in delta.deletes {
+                    self.search_chunks.remove(&key);
+                }
+                for (key, text) in delta.upserts {
+                    self.search_chunks.insert(key, text);
+                }
+            }
+        }
+    }
+
     fn summary(&self, id: DocumentId) -> DocumentSummary {
         DocumentSummary {
             id,
@@ -536,6 +564,9 @@ impl InMemoryDocumentRepository {
         document.snapshot = crdt.encode_state();
         document.snapshot_event_id = event.id;
         document.live = None;
+        if let Some(search_update) = crdt.take_search_text_update() {
+            document.apply_search_update(search_update);
+        }
         let created_at = event.created_at;
         let updated_props = document.properties.clone();
         Ok((UpdateOutcome::Stored(event), created_at, updated_props))
@@ -572,6 +603,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 commenters: BTreeMap::new(),
                 automations: BTreeMap::new(),
                 uploaded_blob: None,
+                search_chunks: BTreeMap::new(),
             },
         );
         refresh_memory_poll_deadlines_for_source(&mut documents, id, Some(properties), now);
@@ -628,6 +660,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         };
         let mentions = mentions_since(&copied, &BTreeMap::new(), now);
         let commenters = commenters_since(&copied, &BTreeMap::new(), now);
+        let search_chunks = copied.extract_search_chunks();
         let automations = source_automations
             .into_iter()
             .map(|(automation_id, automation)| {
@@ -678,6 +711,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 live: None,
                 clients: ClientOwners::new(),
                 uploaded_blob: None,
+                search_chunks,
             },
         );
         refresh_memory_poll_deadlines_for_source(&mut documents, id, Some(&merged), now);
@@ -751,6 +785,17 @@ impl DocumentRepository for InMemoryDocumentRepository {
                     )
                 })
             })
+            .filter(|(_, document)| {
+                query.search.as_ref().is_none_or(|search| {
+                    let title = document
+                        .properties
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let body = document.joined_search_text();
+                    planrs_api::score_document_search(search, title, &body).is_some()
+                })
+            })
             .filter(|(id, document)| {
                 query.cursor.as_ref().is_none_or(|cursor| {
                     let title = document.properties.get("title").and_then(Value::as_str);
@@ -783,6 +828,74 @@ impl DocumentRepository for InMemoryDocumentRepository {
         });
         results.truncate(row_limit(query.limit));
         Ok(results)
+    }
+
+    async fn search_documents(
+        &self,
+        query: &RepoDocumentSearchQuery,
+    ) -> RepositoryResult<Vec<RepoDocumentSearchCandidate>> {
+        if query.query.tokens.is_empty() || query.limit <= 0 {
+            return Ok(Vec::new());
+        }
+        let excluded: HashSet<DocumentId> = query.exclude_ids.iter().copied().collect();
+        let documents = self.documents.lock().await;
+        let mut scored: Vec<(i32, RepoDocumentSearchCandidate)> = Vec::new();
+        for (id, document) in documents.iter() {
+            if excluded.contains(id)
+                || document.deleted_at.is_some()
+                || !is_standalone_workspace_page(&document.properties)
+            {
+                continue;
+            }
+            let doc_folder = document
+                .properties
+                .get("folder")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if let Some(expected_folder) = query.folder.as_deref() {
+                let in_scope = if query.include_subfolders {
+                    doc_folder == expected_folder
+                        || doc_folder
+                            .strip_prefix(expected_folder)
+                            .is_some_and(|rest| rest.starts_with('/'))
+                } else {
+                    doc_folder == expected_folder
+                };
+                if !in_scope {
+                    continue;
+                }
+            } else if doc_folder.is_empty() {
+                continue;
+            }
+            let title_text = document
+                .properties
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let body_text = document.joined_search_text();
+            if let Some(score) =
+                planrs_api::score_document_search(&query.query, &title_text, &body_text)
+            {
+                scored.push((
+                    score.score,
+                    RepoDocumentSearchCandidate {
+                        document: document.summary(*id),
+                        title_text,
+                        body_text,
+                    },
+                ));
+            }
+        }
+        scored.sort_by(|left, right| {
+            right
+                .0
+                .cmp(&left.0)
+                .then_with(|| right.1.document.updated_at.cmp(&left.1.document.updated_at))
+                .then_with(|| right.1.document.id.cmp(&left.1.document.id))
+        });
+        scored.truncate(row_limit(query.limit));
+        Ok(scored.into_iter().map(|(_, candidate)| candidate).collect())
     }
 
     async fn load_document(&self, id: DocumentId) -> RepositoryResult<Option<LoadedDocument>> {
@@ -2391,6 +2504,7 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                         .collect(),
                     automations: batch_automations,
                     uploaded_blob: entry.uploaded_blob.clone(),
+                    search_chunks: plan.search_chunks,
                 },
             );
             refresh_memory_poll_deadlines_for_source(

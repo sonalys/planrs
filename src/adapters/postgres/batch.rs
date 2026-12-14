@@ -137,6 +137,11 @@ pub(super) struct BatchRows {
     pub(super) mentions: BinaryCopy,
     pub(super) commenters: BinaryCopy,
     pub(super) uploaded_blobs: BinaryCopy,
+    search_index_ids: Vec<Uuid>,
+    search_index_updated_at: Vec<DateTime<Utc>>,
+    search_chunk_doc_ids: Vec<Uuid>,
+    search_chunk_keys: Vec<String>,
+    search_chunk_texts: Vec<String>,
     automations: Vec<Value>,
     poll_deadline_docs: Vec<(
         DocumentId,
@@ -195,6 +200,11 @@ pub(super) fn batch_rows(
         mentions: BinaryCopy::new(3),
         commenters: BinaryCopy::new(3),
         uploaded_blobs: BinaryCopy::new(7),
+        search_index_ids: Vec::with_capacity(entries.len()),
+        search_index_updated_at: Vec::with_capacity(entries.len()),
+        search_chunk_doc_ids: Vec::new(),
+        search_chunk_keys: Vec::new(),
+        search_chunk_texts: Vec::new(),
         automations: Vec::new(),
         poll_deadline_docs: Vec::new(),
         summaries: Vec::with_capacity(entries.len()),
@@ -323,6 +333,13 @@ pub(super) fn batch_rows(
                 .timestamptz(created_at)?;
         }
 
+        rows.search_index_ids.push(id);
+        rows.search_index_updated_at.push(updated_at);
+        for (chunk_key, chunk_text) in plan.search_chunks {
+            rows.search_chunk_doc_ids.push(id);
+            rows.search_chunk_keys.push(chunk_key);
+            rows.search_chunk_texts.push(chunk_text);
+        }
         rows.summaries.push(DocumentSummary {
             id: entry.id,
             created_at,
@@ -541,6 +558,47 @@ impl DocumentBatchWriter for PostgresRepository {
             .map_err(RepositoryError::storage(
                 "Failed to index the uploaded blobs",
             ))?;
+        if !rows.search_index_ids.is_empty() {
+            sqlx::query(
+                "INSERT INTO document_search_index \
+                     (document_id, title_text, content_indexed, updated_at) \
+                 SELECT entry.document_id, COALESCE(d.properties->>'title', ''), \
+                        true, entry.updated_at \
+                 FROM unnest($1::uuid[], $2::timestamptz[]) \
+                      AS entry(document_id, updated_at) \
+                 JOIN documents d ON d.id = entry.document_id \
+                 ON CONFLICT (document_id) DO UPDATE SET \
+                     title_text = EXCLUDED.title_text, \
+                     content_indexed = true, \
+                     updated_at = GREATEST(document_search_index.updated_at, EXCLUDED.updated_at)",
+            )
+            .bind(&rows.search_index_ids)
+            .bind(&rows.search_index_updated_at)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to index the batch documents for search",
+            ))?;
+        }
+        if !rows.search_chunk_doc_ids.is_empty() {
+            sqlx::query(
+                "INSERT INTO document_search_chunks (document_id, chunk_key, chunk_text) \
+                 SELECT entry.document_id, entry.chunk_key, entry.chunk_text \
+                 FROM unnest($1::uuid[], $2::text[], $3::text[]) \
+                      AS entry(document_id, chunk_key, chunk_text) \
+                 ON CONFLICT (document_id, chunk_key) DO UPDATE SET \
+                     chunk_text = EXCLUDED.chunk_text \
+                 WHERE document_search_chunks.chunk_text IS DISTINCT FROM EXCLUDED.chunk_text",
+            )
+            .bind(&rows.search_chunk_doc_ids)
+            .bind(&rows.search_chunk_keys)
+            .bind(&rows.search_chunk_texts)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to index the batch document search chunks",
+            ))?;
+        }
         if !rows.automations.is_empty() {
             sqlx::query(INSERT_BATCH_AUTOMATIONS)
                 .bind(Json(Value::Array(rows.automations)))

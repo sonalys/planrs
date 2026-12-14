@@ -868,3 +868,143 @@ fn workspace_core_refreshes_access_after_mutations_paginates_trash_and_clears_pu
     let mut restored = WorkspaceCore::new();
     assert!(!restored.restore(&bad_snap));
 }
+
+#[test]
+fn workspace_core_indexes_content_for_fuzzy_search_and_restricts_offline_only() {
+    let doc_offline = DocumentId::new();
+    let doc_remote_only = DocumentId::new();
+
+    let mut summary_offline = document(doc_offline, "page");
+    summary_offline.properties["title"] = json!("Q4 Engineering Plan");
+
+    let mut summary_remote = document(doc_remote_only, "page");
+    summary_remote.properties["title"] = json!("Q4 Budget Remote Only");
+
+    let mut core = WorkspaceCore::new();
+    core.import_workspace(
+        &serde_json::to_string(&[summary_offline, summary_remote]).unwrap(),
+        "[]",
+        r#"["member"]"#,
+        "[]",
+    )
+    .unwrap();
+
+    let mut crdt = CrdtDocument::new();
+    crdt.enable_update_recording();
+    crdt.set_property("title", &json!("Q4 Engineering Plan"))
+        .unwrap();
+    crdt.add_block(
+        &json!({
+            "id": "b1",
+            "type": "text",
+            "value": "Implement trigram indexing for quarterly budget forecasting."
+        }),
+        None,
+        None,
+    )
+    .unwrap();
+    crdt.add_block(
+        &json!({
+            "id": "b2",
+            "type": "text",
+            "value": "Secondary block mentioning obsidian monolith."
+        }),
+        None,
+        None,
+    )
+    .unwrap();
+    let initial = crdt.take_recorded_update().unwrap();
+    core.apply_update(&doc_offline.to_string(), &initial)
+        .unwrap();
+
+    let synced: Value = serde_json::from_str(&core.execute(
+        "mutation($ids: [String!]!) { syncOfflineAvailableDocuments(documentIds: $ids) }",
+        &json!({ "ids": [doc_offline.to_string()] }).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(synced["data"]["syncOfflineAvailableDocuments"], json!([]));
+
+    let offline_hits: Value = serde_json::from_str(&core.execute(
+        "query($q: String!) { searchDocuments(query: $q, offlineOnly: true) { document { id } snippet matchedInTitle matchedInContent score } }",
+        &json!({ "q": "quaterly budgt" }).to_string(),
+    ))
+    .unwrap();
+    let hits = offline_hits["data"]["searchDocuments"].as_array().unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["document"]["id"], doc_offline.to_string());
+    assert_eq!(hits[0]["matchedInContent"], true);
+    assert!(
+        hits[0]["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("quarterly budget")
+    );
+
+    let offline_dir: Value = serde_json::from_str(&core.execute(
+        "query($f: String, $s: String) { queryDocuments(folder: $f, search: $s, offlineOnly: true) { items { id } } }",
+        &json!({ "f": ROOT_FOLDER, "s": "Remote Only" }).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(offline_dir["data"]["queryDocuments"]["items"], json!([]));
+
+    crdt.patch_block(
+        "b2",
+        &json!({ "value": "Updated block with amethyst prism telemetry." }),
+    )
+    .unwrap();
+    let block_patch = crdt.take_recorded_update().unwrap();
+    core.apply_update(&doc_offline.to_string(), &block_patch)
+        .unwrap();
+
+    let old_term: Value = serde_json::from_str(&core.execute(
+        "query($q: String!) { searchDocuments(query: $q, offlineOnly: true) { document { id } } }",
+        &json!({ "q": "obsidian monolith" }).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(old_term["data"]["searchDocuments"], json!([]));
+
+    let patched_term: Value = serde_json::from_str(&core.execute(
+        "query($q: String!) { searchDocuments(query: $q, offlineOnly: true) { document { id } } }",
+        &json!({ "q": "amethyst prism" }).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(
+        patched_term["data"]["searchDocuments"][0]["document"]["id"],
+        doc_offline.to_string()
+    );
+
+    let untouched_block: Value = serde_json::from_str(&core.execute(
+        "query($q: String!) { searchDocuments(query: $q, offlineOnly: true) { document { id } } }",
+        &json!({ "q": "trigrm" }).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(
+        untouched_block["data"]["searchDocuments"][0]["document"]["id"],
+        doc_offline.to_string()
+    );
+
+    crdt.remove_block("b2").unwrap();
+    let block_delete = crdt.take_recorded_update().unwrap();
+    core.apply_update(&doc_offline.to_string(), &block_delete)
+        .unwrap();
+
+    let deleted_term: Value = serde_json::from_str(&core.execute(
+        "query($q: String!) { searchDocuments(query: $q, offlineOnly: true) { document { id } } }",
+        &json!({ "q": "amethyst prism" }).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(deleted_term["data"]["searchDocuments"], json!([]));
+
+    let snapshot = core.snapshot().unwrap();
+    let mut restored = WorkspaceCore::new();
+    assert!(restored.restore(&snapshot));
+    let restored_hits: Value = serde_json::from_str(&restored.execute(
+        "query($q: String!) { searchDocuments(query: $q, offlineOnly: true) { document { id } } }",
+        &json!({ "q": "trigrm" }).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(
+        restored_hits["data"]["searchDocuments"][0]["document"]["id"],
+        doc_offline.to_string()
+    );
+}

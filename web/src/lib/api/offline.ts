@@ -50,6 +50,7 @@ export {
   listCachedDocumentIds,
   mergeAppearancePayloads,
   noteRollback,
+  onOfflineSearchIndexChange,
   pendingDocumentIds,
   pendingDocumentUpdateCount,
   pendingWritesSettled,

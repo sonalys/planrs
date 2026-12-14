@@ -25,6 +25,7 @@ import {
   MENTIONS,
   notifyUnsentChange,
   onDeviceDataClear,
+  onOfflineDatabaseReset,
   openDatabase,
   PENDING,
   putRecord,
@@ -259,25 +260,124 @@ if (typeof window !== 'undefined') {
   }
 }
 
+interface OfflineSearchIndexListener {
+  onUpsertChunks: (
+    id: string,
+    title: string,
+    chunks: Readonly<Record<string, string>>,
+  ) => void
+  onDelete: (id: string) => void
+}
+
+const searchIndexListeners = new Set<OfflineSearchIndexListener>()
+
+export function onOfflineSearchIndexChange(
+  listener: OfflineSearchIndexListener,
+): () => void {
+  searchIndexListeners.add(listener)
+  return () => {
+    searchIndexListeners.delete(listener)
+  }
+}
+
+function notifySearchChunks(
+  id: string,
+  title: string,
+  chunks: Readonly<Record<string, string>> | null,
+): void {
+  if (!chunks || searchIndexListeners.size === 0) return
+  for (const listener of searchIndexListeners) {
+    try {
+      listener.onUpsertChunks(id, title, chunks)
+    } catch {}
+  }
+}
+
+function notifySearchDeleted(id: string): void {
+  if (searchIndexListeners.size === 0) return
+  for (const listener of searchIndexListeners) {
+    try {
+      listener.onDelete(id)
+    } catch {}
+  }
+}
+
+function extractSearchMeta(document: WasmCrdtDocument): {
+  title: string
+  chunks: Record<string, string> | null
+} {
+  if (typeof document.extractSearchChunksJson !== 'function') {
+    return { title: '', chunks: null }
+  }
+  let title = ''
+  try {
+    const snap = JSON.parse(document.snapshot()) as {
+      properties?: Record<string, unknown>
+    }
+    if (typeof snap.properties?.title === 'string') {
+      title = snap.properties.title
+    }
+  } catch {}
+  try {
+    const parsed = JSON.parse(document.extractSearchChunksJson()) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { title, chunks: null }
+    }
+    const chunks: Record<string, string> = {}
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === 'string' && value.length > 0) {
+        chunks[key] = value
+      }
+    }
+    return { title, chunks }
+  } catch {
+    return { title, chunks: null }
+  }
+}
+
+function extractSearchMetaFromState(state: Uint8Array): {
+  title: string
+  chunks: Record<string, string> | null
+} {
+  if (state.length === 0) return { title: '', chunks: {} }
+  const document = new WasmCrdtDocument()
+  try {
+    document.loadSnapshot(state)
+    return extractSearchMeta(document)
+  } catch {
+    return { title: '', chunks: null }
+  } finally {
+    document.free()
+  }
+}
+
 interface MergedState {
   state: Uint8Array
   members: string[] | null
   commenters: string[] | null
+  title: string
+  searchChunks: Record<string, string> | null
 }
 
 async function mergedState(
   base: Uint8Array | null,
   updates: Uint8Array[],
+  includeSearchChunks = false,
 ): Promise<MergedState> {
   await initWasm()
   const document = new WasmCrdtDocument()
   try {
     if (base && base.length > 0) document.loadSnapshot(base)
     for (const update of updates) document.applyUpdate(update)
+    const searchMeta = includeSearchChunks
+      ? extractSearchMeta(document)
+      : { title: '', chunks: null }
     return {
       state: document.encodeState(),
       members: membersOf(document),
       commenters: commentersOf(document),
+      title: searchMeta.title,
+      searchChunks: searchMeta.chunks,
     }
   } finally {
     document.free()
@@ -318,9 +418,10 @@ async function installServerState(
   marked: boolean,
 ): Promise<{ state: Uint8Array; kept: PendingUpdate[] }> {
   const kept = await readPendingRaw(id)
-  const { state, members, commenters } = await mergedState(
+  const { state, members, commenters, title, searchChunks } = await mergedState(
     serverState,
     kept.map((entry) => entry.update),
+    searchIndexListeners.size > 0,
   )
   if (marked) {
     dropStateMemory(id)
@@ -329,6 +430,7 @@ async function installServerState(
   } else {
     publishState(id, state, members, commenters)
   }
+  notifySearchChunks(id, title, searchChunks)
   return { state, kept }
 }
 
@@ -393,6 +495,7 @@ export function discardForRollback(
         reject(transaction.error ?? new Error('Offline rollback aborted'))
     })
     dropStateMemory(id)
+    notifySearchDeleted(id)
     if (removed.length > 0) notifyUnsentChange()
     return removed
   })
@@ -454,6 +557,10 @@ export function rollbackToConfirmed(
     )
     dropStateMemory(id)
     stateCache.set(id, result.state)
+    if (searchIndexListeners.size > 0) {
+      const searchMeta = extractSearchMetaFromState(result.state)
+      notifySearchChunks(id, searchMeta.title, searchMeta.chunks)
+    }
     if (result.removed.length > 0) notifyUnsentChange()
     return result
   })
@@ -790,10 +897,11 @@ export async function readOfflineDocumentUsage(): Promise<
 }
 
 export async function listCachedDocumentIds(): Promise<string[]> {
-  if (typeof indexedDB === 'undefined') return []
+  const ids = new Set<string>(stateCache.keys())
+  if (typeof indexedDB === 'undefined') return [...ids]
   try {
     const db = await openDatabase()
-    return await new Promise<string[]>((resolve, reject) => {
+    const stored = await new Promise<string[]>((resolve, reject) => {
       const transaction = db.transaction(DOCUMENTS, 'readonly')
       const request = transaction.objectStore(DOCUMENTS).getAllKeys()
       request.onsuccess = () =>
@@ -801,9 +909,9 @@ export async function listCachedDocumentIds(): Promise<string[]> {
       request.onerror = () =>
         reject(request.error ?? new Error('Offline key read failed'))
     })
-  } catch {
-    return []
-  }
+    for (const id of stored) ids.add(id)
+  } catch {}
+  return [...ids]
 }
 
 function deleteCopy(id: string): Promise<void> {
@@ -835,6 +943,7 @@ async function removeCachedDocument(
   }
   if (typeof indexedDB === 'undefined') {
     clearMemory()
+    notifySearchDeleted(id)
     return true
   }
   try {
@@ -847,6 +956,7 @@ async function removeCachedDocument(
         pending.map((entry) => entry.key),
       )
       await deleteCopy(id)
+      notifySearchDeleted(id)
       return true
     })
   } catch {
@@ -1296,9 +1406,12 @@ export function hasQueuedViewPreferences(): boolean {
   return Object.keys(readQueuedViewPreferences()).length > 0
 }
 
-onDeviceDataClear(() => {
+function clearDocumentStoreMemory(): void {
   for (const timer of stateWriteTimers.values()) clearTimeout(timer)
   stateWriteTimers.clear()
   stateCache.clear()
   resetUnsyncedDocuments()
-})
+}
+
+onDeviceDataClear(clearDocumentStoreMemory)
+onOfflineDatabaseReset(clearDocumentStoreMemory)

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use planrs_api::{
@@ -282,6 +282,7 @@ pub fn plan_batch_document_with_schemas(
             mentions: Vec::new(),
             commenters: Vec::new(),
             automations: Vec::new(),
+            search_chunks: BTreeMap::new(),
         },
         Some(source) => {
             let mut copied_doc = CrdtDocument::restore(source.state, &[])
@@ -305,6 +306,7 @@ pub fn plan_batch_document_with_schemas(
                 mentions: Vec::new(),
                 commenters: Vec::new(),
                 automations: Vec::new(),
+                search_chunks: BTreeMap::new(),
             }
         }
     };
@@ -367,6 +369,7 @@ pub fn plan_batch_document_with_schemas(
             planned.mentions = tagged_members(&document);
             planned.commenters = commented_members(&document);
             planned.automations = scheduled_automations(&document);
+            planned.search_chunks = document.extract_search_chunks();
         }
         return Ok(planned);
     }
@@ -486,6 +489,7 @@ pub fn plan_batch_document_with_schemas(
     planned.mentions = tagged_members(&document);
     planned.commenters = commented_members(&document);
     planned.automations = scheduled_automations(&document);
+    planned.search_chunks = document.extract_search_chunks();
     Ok(planned)
 }
 pub fn claim_clients(

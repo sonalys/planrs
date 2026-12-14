@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 
 use super::{
@@ -56,6 +58,7 @@ pub struct PlannedDocument {
     pub mentions: Vec<UserId>,
     pub commenters: Vec<UserId>,
     pub automations: Vec<ScheduledAutomation>,
+    pub search_chunks: BTreeMap<String, String>,
 }
 
 impl PlannedDocument {

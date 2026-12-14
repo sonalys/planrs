@@ -21,13 +21,6 @@ pub(crate) struct Unit {
 }
 
 impl Unit {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no root is written whole until the body's writers (DR-0068 packages 4 and 8)"
-        )
-    )]
     pub(crate) fn root(root: XmlFragmentRef) -> Self {
         Self {
             holder: root,

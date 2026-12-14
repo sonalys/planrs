@@ -688,6 +688,17 @@ impl WasmCrdtDocument {
     pub fn snapshot(&self) -> Result<String, JsValue> {
         serde_json::to_string(&self.document.snapshot().map_err(js_error)?).map_err(js_error)
     }
+
+    #[wasm_bindgen(js_name = extractSearchText)]
+    #[must_use]
+    pub fn extract_search_text(&self) -> String {
+        self.document.extract_search_text()
+    }
+
+    #[wasm_bindgen(js_name = extractSearchChunksJson)]
+    pub fn extract_search_chunks_json(&self) -> Result<String, JsValue> {
+        serde_json::to_string(&self.document.extract_search_chunks()).map_err(js_error)
+    }
 }
 #[wasm_bindgen]
 pub struct CreatedProperty {

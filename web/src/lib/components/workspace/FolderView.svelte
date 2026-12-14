@@ -15,6 +15,10 @@
   import { isColorValue, normalizeColor } from '@/lib/models/page/properties'
   import type { ResolvedFolder } from '@/lib/models/workspace/folders'
   import type { DocumentId } from '@/lib/models/ids'
+  import {
+    fuzzyMatch,
+    highlightQuerySegments,
+  } from '@/lib/models/workspace/globalSearch'
   import { isCollectionNode } from '@/lib/models/workspace/indexTree'
   import {
     BUILTIN_COLLECTION_PROPERTIES,
@@ -92,6 +96,8 @@
     queryError?: string
     onLoadMore?: () => void
     searchQuery?: string
+    searchSnippets?: Readonly<Record<string, string>>
+    networkOnline?: boolean
     onSearchQueryChange?: (query: string) => void
     filterRules?: readonly CollectionFilterRule[]
     onFilterRulesChange?: (rules: CollectionFilterRule[]) => void
@@ -154,6 +160,8 @@
     queryError = '',
     onLoadMore,
     searchQuery,
+    searchSnippets = {},
+    networkOnline = true,
     onSearchQueryChange,
     filterRules,
     onFilterRulesChange,
@@ -701,35 +709,38 @@
     return out
   })
 
-  const activeTransientRulesList = $derived.by((): CollectionFilterRule[] => {
-    const out: CollectionFilterRule[] = []
-    const trimmed = activeSearchQuery.trim()
-    if (trimmed !== '') {
-      out.push({ property: 'title', operator: 'contains', value: trimmed })
-    }
-    out.push(...activeCompleteFilterRules)
-    return out
-  })
+  const trimmedActiveSearch = $derived(activeSearchQuery.trim())
 
   const hasActiveSearchOrFilter = $derived(
-    searchInputDraft.trim() !== '' || activeTransientRulesList.length > 0,
+    searchInputDraft.trim() !== '' ||
+      trimmedActiveSearch !== '' ||
+      activeCompleteFilterRules.length > 0,
   )
 
   const maxQuickFilterRules = $derived.by(() => {
     const savedCount = isCollection
       ? (folder?.collectionFilter?.rules.length ?? 0)
       : 0
-    const searchSlot = activeSearchQuery.trim() !== '' ? 1 : 0
-    return Math.max(0, MAX_COLLECTION_RULES - savedCount - searchSlot)
+    return Math.max(0, MAX_COLLECTION_RULES - savedCount)
   })
 
   const filteredDocuments = $derived.by((): readonly DocumentSummary[] => {
-    if (serverFiltered || activeTransientRulesList.length === 0) {
+    if (serverFiltered) return displayDocuments
+    const q = trimmedActiveSearch
+    if (q === '' && activeCompleteFilterRules.length === 0) {
       return displayDocuments
     }
-    return displayDocuments.filter((doc) =>
-      matchesFilterRules(doc, activeTransientRulesList, pageTitle(doc.id)),
-    )
+    return displayDocuments.filter((doc) => {
+      const title = pageTitle(doc.id)
+      if (q !== '' && !fuzzyMatch(q, title)) return false
+      if (
+        activeCompleteFilterRules.length > 0 &&
+        !matchesFilterRules(doc, activeCompleteFilterRules, title)
+      ) {
+        return false
+      }
+      return true
+    })
   })
 
   $effect(() => {
@@ -798,11 +809,9 @@
 
   const filteredChildren = $derived.by((): readonly ResolvedFolder[] => {
     if (!folder || isCollection) return []
-    const q = searchInputDraft.trim().toLowerCase()
+    const q = searchInputDraft.trim()
     if (q === '') return folder.children
-    return folder.children.filter((child) =>
-      child.name.toLowerCase().includes(q),
-    )
+    return folder.children.filter((child) => fuzzyMatch(q, child.name))
   })
 
   const visibleChildren = $derived(
@@ -1063,6 +1072,16 @@
   {/if}
 {/snippet}
 
+{#snippet renderSnippet(snippet: string | undefined)}
+  {#if trimmedActiveSearch !== '' && snippet}
+    <span class="folder-doc-snippet">
+      {#each highlightQuerySegments(snippet, trimmedActiveSearch) as segment}
+        {#if segment.match}<mark>{segment.text}</mark>{:else}{segment.text}{/if}
+      {/each}
+    </span>
+  {/if}
+{/snippet}
+
 {#snippet renderDocumentsCollection(
   items: readonly DocumentSummary[],
   regionLabelledBy: string,
@@ -1126,6 +1145,7 @@
             {@const title = pageTitle(page.id)}
             {@const favorited = isPageFavorited?.(page.id) ?? false}
             {@const folderLabel = isCollection ? documentFolderLabel(page) : null}
+            {@const snippet = searchSnippets[page.id]}
             <tr>
               <th scope="row" data-label="Name">
                 <button
@@ -1135,7 +1155,10 @@
                   onclick={() => onopenpage(page.id)}
                   onkeydown={(event) => onkeydown(event, globalIndex)}
                 >
-                  <span class="folder-document-title">{title}</span>
+                  <span class="folder-doc-title-stack">
+                    <span class="folder-document-title">{title}</span>
+                    {@render renderSnippet(snippet)}
+                  </span>
                 </button>
               </th>
               {#if isCollection}
@@ -1184,6 +1207,7 @@
         {@const title = pageTitle(page.id)}
         {@const favorited = isPageFavorited?.(page.id) ?? false}
         {@const folderLabel = isCollection ? documentFolderLabel(page) : null}
+        {@const snippet = searchSnippets[page.id]}
         <article
           class="folder-doc-tile"
           class:folder-deferred={globalIndex >= 16}
@@ -1216,6 +1240,7 @@
               </button>
             {/if}
           </div>
+          {@render renderSnippet(snippet)}
           <div class="folder-doc-tile-meta">
             {#if folderLabel}
               <span class="folder-doc-folder-tag">{folderLabel}</span>
@@ -1233,6 +1258,7 @@
         {@const favorited = isPageFavorited?.(page.id) ?? false}
         {@const folderLabel = isCollection ? documentFolderLabel(page) : null}
         {@const badges = cardPropertyBadges(page)}
+        {@const snippet = searchSnippets[page.id]}
         <article class="folder-doc-card">
           <div class="folder-doc-card-header">
             <button
@@ -1262,6 +1288,7 @@
               </button>
             {/if}
           </div>
+          {@render renderSnippet(snippet)}
           <div class="folder-doc-card-body">
             {#if folderLabel}
               <span class="folder-doc-prop-item folder-doc-prop-folder">
@@ -1496,6 +1523,13 @@
           </button>
         {/if}
       </div>
+
+      {#if !networkOnline && searchInputDraft.trim() !== ''}
+        <p class="folder-search-offline-note">
+          <Icon name="cloud-off" size={13} />
+          <span>Offline · Searching saved pages only</span>
+        </p>
+      {/if}
 
       {#if !activeFilterPanelOpen && activeCompleteFilterEntries.length > 0}
         <ul class="folder-active-filters" aria-label="Active filters">

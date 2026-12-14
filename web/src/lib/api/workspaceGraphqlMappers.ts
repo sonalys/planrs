@@ -26,6 +26,9 @@ import type {
   DocumentActivity,
   DocumentGroupBy,
   DocumentQueryOptions,
+  DocumentQueryPage,
+  DocumentSearchHit,
+  DocumentSearchOptions,
   DocumentSortBy,
   DocumentSummary,
   EffectivePropertySchemaEntry,
@@ -96,6 +99,14 @@ interface GraphqlDocument {
 interface GraphqlDocumentPage {
   items: GraphqlDocument[]
   nextCursor: string | null
+}
+
+interface GraphqlDocumentSearchHit {
+  document: GraphqlDocument
+  snippet: string | null
+  matchedInTitle: boolean
+  matchedInContent: boolean
+  score: number
 }
 
 interface GraphqlRelation {
@@ -1022,13 +1033,88 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
 
   async queryDocuments(
     options: DocumentQueryOptions,
-  ): Promise<Page<DocumentSummary>> {
+  ): Promise<DocumentQueryPage> {
+    const trimmedSearch = options.search?.trim() ?? ''
+    if (trimmedSearch !== '' && !options.cursor) {
+      const data = await graphqlRequest<{
+        queryDocuments: GraphqlDocumentPage
+        searchDocuments: GraphqlDocumentSearchHit[]
+      }>(
+        `query QueryDocuments(
+          $folder: String
+          $filterRulesJson: String
+          $search: String
+          $searchQuery: String!
+          $includeSubfolders: Boolean
+          $sortBy: String
+          $sortDir: String
+          $groupBy: String
+          $cursor: String
+          $limit: Int
+          $snippetLimit: Int
+        ) {
+          queryDocuments(
+            folder: $folder
+            filterRulesJson: $filterRulesJson
+            search: $search
+            sortBy: $sortBy
+            sortDir: $sortDir
+            groupBy: $groupBy
+            cursor: $cursor
+            limit: $limit
+          ) {
+            items { ${DOCUMENT_FIELDS} }
+            nextCursor
+          }
+          searchDocuments(
+            query: $searchQuery
+            folder: $folder
+            includeSubfolders: $includeSubfolders
+            limit: $snippetLimit
+          ) {
+            document { id }
+            snippet
+            matchedInTitle
+            matchedInContent
+            score
+          }
+        }`,
+        {
+          folder: options.folder ?? null,
+          filterRulesJson: options.filter
+            ? JSON.stringify(options.filter)
+            : null,
+          search: trimmedSearch,
+          searchQuery: trimmedSearch,
+          includeSubfolders: options.folder == null,
+          sortBy: options.sortBy ?? null,
+          sortDir: options.sortDir ?? null,
+          groupBy: options.groupBy ?? null,
+          cursor: options.cursor ?? null,
+          limit: options.limit ?? null,
+          snippetLimit: Math.min(50, Math.max(1, options.limit ?? 50)),
+        },
+        'QueryDocuments',
+        options.signal ? { signal: options.signal } : undefined,
+      )
+      const snippets: Record<string, string> = {}
+      for (const hit of data.searchDocuments ?? []) {
+        if (hit.snippet && hit.document?.id) {
+          snippets[hit.document.id] = hit.snippet
+        }
+      }
+      return {
+        ...fromGraphqlPage(data.queryDocuments),
+        snippets,
+      }
+    }
     const data = await graphqlRequest<{
       queryDocuments: GraphqlDocumentPage
     }>(
       `query QueryDocuments(
         $folder: String
         $filterRulesJson: String
+        $search: String
         $sortBy: String
         $sortDir: String
         $groupBy: String
@@ -1038,6 +1124,7 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
         queryDocuments(
           folder: $folder
           filterRulesJson: $filterRulesJson
+          search: $search
           sortBy: $sortBy
           sortDir: $sortDir
           groupBy: $groupBy
@@ -1051,6 +1138,7 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
       {
         folder: options.folder ?? null,
         filterRulesJson: options.filter ? JSON.stringify(options.filter) : null,
+        search: trimmedSearch || null,
         sortBy: options.sortBy ?? null,
         sortDir: options.sortDir ?? null,
         groupBy: options.groupBy ?? null,
@@ -1061,6 +1149,51 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
       options.signal ? { signal: options.signal } : undefined,
     )
     return fromGraphqlPage(data.queryDocuments)
+  }
+
+  async searchDocuments(
+    options: DocumentSearchOptions,
+  ): Promise<DocumentSearchHit[]> {
+    const trimmed = options.query.trim()
+    if (trimmed === '') return []
+    const data = await graphqlRequest<{
+      searchDocuments: GraphqlDocumentSearchHit[]
+    }>(
+      `query SearchDocuments(
+        $query: String!
+        $folder: String
+        $includeSubfolders: Boolean
+        $limit: Int
+      ) {
+        searchDocuments(
+          query: $query
+          folder: $folder
+          includeSubfolders: $includeSubfolders
+          limit: $limit
+        ) {
+          document { ${DOCUMENT_FIELDS} }
+          snippet
+          matchedInTitle
+          matchedInContent
+          score
+        }
+      }`,
+      {
+        query: trimmed,
+        folder: options.folder ?? null,
+        includeSubfolders: options.includeSubfolders ?? true,
+        limit: options.limit ?? 30,
+      },
+      'SearchDocuments',
+      options.signal ? { signal: options.signal } : undefined,
+    )
+    return (data.searchDocuments ?? []).map((hit) => ({
+      document: fromGraphqlDocument(hit.document),
+      snippet: hit.snippet ?? null,
+      matched_in_title: hit.matchedInTitle,
+      matched_in_content: hit.matchedInContent,
+      score: hit.score,
+    }))
   }
 
   async myFavorites(persist = true): Promise<UserFavorite[]> {

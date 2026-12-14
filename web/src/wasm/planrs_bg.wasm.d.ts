@@ -75,6 +75,8 @@ export const wasmcrdtdocument_createProperty: (a: number, b: number, c: number, 
 export const wasmcrdtdocument_declarePage: (a: number, b: number, c: number) => [number, number];
 export const wasmcrdtdocument_defineShape: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const wasmcrdtdocument_encodeState: (a: number) => [number, number];
+export const wasmcrdtdocument_extractSearchChunksJson: (a: number) => [number, number, number, number];
+export const wasmcrdtdocument_extractSearchText: (a: number) => [number, number];
 export const wasmcrdtdocument_getSection: (a: number, b: number, c: number) => [number, number, number, number];
 export const wasmcrdtdocument_insertPageBlock: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const wasmcrdtdocument_labelRichText: (a: number, b: number, c: number) => [number, number];
@@ -141,6 +143,7 @@ export const workspacecore_canWriteFolder: (a: number, b: number, c: number) => 
 export const workspacecore_documentState: (a: number, b: number, c: number) => [number, number];
 export const workspacecore_execute: (a: number, b: number, c: number, d: number, e: number) => [number, number];
 export const workspacecore_importWorkspace: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
+export const workspacecore_indexDocumentState: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
 export const workspacecore_new: () => number;
 export const workspacecore_restore: (a: number, b: number, c: number) => number;
 export const workspacecore_snapshot: (a: number) => [number, number, number, number];

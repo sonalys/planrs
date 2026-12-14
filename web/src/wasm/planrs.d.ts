@@ -47,6 +47,8 @@ export class WasmCrdtDocument {
     declarePage(page_id: string): void;
     defineShape(name: string, sections_json: string): Uint8Array;
     encodeState(): Uint8Array;
+    extractSearchChunksJson(): string;
+    extractSearchText(): string;
     getSection(section: string): string;
     insertPageBlock(index: number, value_json: string): Uint8Array;
     labelRichText(id: string): string | undefined;
@@ -118,6 +120,7 @@ export class WorkspaceCore {
     documentState(document_id: string): Uint8Array;
     execute(query: string, variables_json: string): string;
     importWorkspace(documents_json: string, relations_json: string, groups_json: string, offline_set_json: string): void;
+    indexDocumentState(document_id: string, state: Uint8Array | number[], offline_available: boolean): boolean;
     constructor();
     restore(snapshot: Uint8Array | number[]): boolean;
     snapshot(): Uint8Array;
@@ -277,6 +280,8 @@ export interface InitOutput {
     readonly wasmcrdtdocument_declarePage: (a: number, b: number, c: number) => [number, number];
     readonly wasmcrdtdocument_defineShape: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmcrdtdocument_encodeState: (a: number) => [number, number];
+    readonly wasmcrdtdocument_extractSearchChunksJson: (a: number) => [number, number, number, number];
+    readonly wasmcrdtdocument_extractSearchText: (a: number) => [number, number];
     readonly wasmcrdtdocument_getSection: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmcrdtdocument_insertPageBlock: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly wasmcrdtdocument_labelRichText: (a: number, b: number, c: number) => [number, number];
@@ -343,6 +348,7 @@ export interface InitOutput {
     readonly workspacecore_documentState: (a: number, b: number, c: number) => [number, number];
     readonly workspacecore_execute: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly workspacecore_importWorkspace: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
+    readonly workspacecore_indexDocumentState: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly workspacecore_new: () => number;
     readonly workspacecore_restore: (a: number, b: number, c: number) => number;
     readonly workspacecore_snapshot: (a: number) => [number, number, number, number];

@@ -125,6 +125,17 @@
     padding: 0 12px;
   }
 
+  .topbar-search-label,
+  .topbar-search-kbd {
+    display: none;
+  }
+
+  .topbar-search-trigger {
+    justify-content: center;
+    min-inline-size: 28px;
+    padding: 0;
+  }
+
   .folder-card-grid {
     grid-template-columns: 1fr;
   }
@@ -154,6 +165,15 @@
   .topbar .icon-button {
     width: 40px;
     height: 44px;
+  }
+
+  .topbar-search-kbd {
+    display: none;
+  }
+
+  .topbar-search-trigger {
+    min-inline-size: 40px;
+    min-block-size: 36px;
   }
 
   .page-actions .icon-button {

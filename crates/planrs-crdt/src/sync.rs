@@ -195,6 +195,12 @@ impl CrdtDocument {
     pub fn take_properties_changed(&self) -> bool {
         self.properties_changed.swap(false, Ordering::Relaxed)
     }
+    pub fn take_search_text_changed(&self) -> bool {
+        let mut dirty = lock(&self.search_dirty);
+        let changed = dirty.any();
+        dirty.clear();
+        changed
+    }
     pub fn take_traces_changed(&self) -> bool {
         self.traces_changed.swap(false, Ordering::Relaxed)
     }

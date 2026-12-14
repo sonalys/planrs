@@ -17,9 +17,11 @@ import {
 import type { AccessRelation, DocumentSummary } from '@/lib/models/types'
 import { MAX_ANCESTORS } from './documentAccess'
 import {
+  cacheDocumentInitial,
   cacheJson,
   cacheLocalBlob,
   clearDeviceData,
+  forgetDocument,
   newUpdateKey,
   putQueuedBlob,
   queuedBlobCount,
@@ -27,7 +29,7 @@ import {
   readJsonArray,
   writeOfflineDocumentIds,
 } from './offline'
-import { initWasm, WorkspaceCore } from './wasm'
+import { initWasm, WasmCrdtDocument, WorkspaceCore } from './wasm'
 import { LocalWorkspaceSocket } from './workspaceCache'
 import {
   readOwnedCachedBlob,
@@ -727,6 +729,82 @@ describe('WorkspaceCore offline parity', () => {
     expect(await readOwnedCachedBlob(b3, 'u-bob')).toBeNull()
     expect(await readOwnedCachedBlob(b3, null)).toBeNull()
     expect(await readOwnedCachedBlob(sharedOther, 'u-ada')).toBeNull()
+
+    const searchAdminId = userId('0190a000-0000-7000-8000-00000000d901')
+    const offlinePage = makePage(newDocumentId(), {
+      title: 'Offline Architecture Notes',
+    })
+    const remoteOnlyPage = makePage(newDocumentId(), {
+      title: 'Remote Budget Sheet',
+    })
+    const systemAdmin: AccessRelation = {
+      subject_id: groupSubject('admin'),
+      object_type: 'system',
+      object_id: 'workspace',
+      relation: 'admin',
+    }
+    const folderGrant: AccessRelation = {
+      subject_id: searchAdminId,
+      object_type: 'folder',
+      object_id: WORKSPACE_FOLDER_KEY,
+      relation: 'editor',
+    }
+    cacheJson('session', {
+      user_id: searchAdminId,
+      username: 'admin',
+      groups: ['admin'],
+    })
+    cacheJson('documents', [offlinePage, remoteOnlyPage])
+    cacheJson('accessRelations', [systemAdmin, folderGrant])
+    cacheJson('offlineAccess', {
+      userId: searchAdminId,
+      groups: ['admin'],
+      relations: [systemAdmin, folderGrant],
+      documents: [],
+      savedAt: Date.now(),
+    })
+
+    const crdt = new WasmCrdtDocument()
+    crdt.setProperty('title', JSON.stringify('Offline Architecture Notes'))
+    crdt.addBlock(
+      JSON.stringify({
+        id: 'b1',
+        type: 'text',
+        value: 'Indexed quarterly budget telemetry works offline.',
+      }),
+      null,
+      null,
+    )
+    const state = crdt.encodeState()
+    crdt.free()
+    await cacheDocumentInitial(offlinePage.id, state)
+
+    const hits = await socket.searchDocuments({ query: 'quaterly budgt' })
+    expect(hits).toHaveLength(1)
+    expect(hits[0]?.document.id).toBe(offlinePage.id)
+    expect(hits[0]?.matched_in_content).toBe(true)
+    expect(hits[0]?.snippet).toContain('quarterly budget')
+
+    const dirPage = await socket.queryDocuments({
+      folder: WORKSPACE_FOLDER_KEY,
+      search: 'Remote Budget',
+    })
+    expect(dirPage.items).toEqual([])
+
+    const dirContentPage = await socket.queryDocuments({
+      folder: WORKSPACE_FOLDER_KEY,
+      search: 'telemetri',
+    })
+    expect(dirContentPage.items.map((item) => item.id)).toEqual([
+      offlinePage.id,
+    ])
+    expect(dirContentPage.snippets?.[offlinePage.id]).toContain('telemetry')
+
+    await forgetDocument(offlinePage.id)
+    const afterForget = await socket.searchDocuments({
+      query: 'quaterly budgt',
+    })
+    expect(afterForget).toEqual([])
 
     await clearDeviceData()
     vi.resetModules()

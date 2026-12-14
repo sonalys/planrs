@@ -64,6 +64,7 @@ fn batch_rows_carry_final_values_and_merge_rows_that_share_a_key() {
             mentions: Vec::new(),
             commenters: Vec::new(),
             automations: Vec::new(),
+            search_chunks: std::collections::BTreeMap::new(),
         },
         PlannedDocument {
             state: vec![1, 0, 92, 10],
@@ -75,6 +76,7 @@ fn batch_rows_carry_final_values_and_merge_rows_that_share_a_key() {
             mentions: vec![author, actor],
             commenters: vec![actor, author],
             automations: Vec::new(),
+            search_chunks: std::collections::BTreeMap::new(),
         },
         PlannedDocument {
             state: vec![3],
@@ -86,6 +88,7 @@ fn batch_rows_carry_final_values_and_merge_rows_that_share_a_key() {
             mentions: Vec::new(),
             commenters: Vec::new(),
             automations: Vec::new(),
+            search_chunks: std::collections::BTreeMap::new(),
         },
     ];
     let ids = entries
@@ -278,6 +281,7 @@ fn batch_rows_need_an_id_for_every_event() {
         mentions: Vec::new(),
         commenters: Vec::new(),
         automations: Vec::new(),
+        search_chunks: std::collections::BTreeMap::new(),
     }];
     let now = Utc::now();
     assert!(batch_rows(&[entry(&[])], planned, &[1], now, now).is_err());

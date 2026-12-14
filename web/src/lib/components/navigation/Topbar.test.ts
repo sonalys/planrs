@@ -52,4 +52,16 @@ describe('Topbar', () => {
 
     expect(handlers.onmobiletoggle).toHaveBeenCalledOnce()
   })
+
+  it('renders the global search trigger aligned in topbar actions when onopensearch is provided', async () => {
+    const onopensearch = vi.fn()
+    setup({ onopensearch })
+
+    const trigger = screen.getByRole('button', { name: 'Search workspace' })
+    expect(trigger).toBeVisible()
+    expect(trigger.closest('.topbar-actions')).not.toBeNull()
+
+    await fireEvent.click(trigger)
+    expect(onopensearch).toHaveBeenCalledOnce()
+  })
 })

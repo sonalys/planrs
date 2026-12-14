@@ -11,6 +11,7 @@
     exitArrangeMode,
     moveArrangeSelection,
   } from "@/lib/app/page/arrange.svelte";
+  import { authState } from "@/lib/app/core/auth.svelte";
   import { checklistPasteState } from "@/lib/app/page/checklistPaste";
   import { checklistReorderState } from "@/lib/app/page/checklistReorder.svelte";
   import { connectionState } from "@/lib/app/core/connection.svelte";
@@ -31,6 +32,11 @@
     closeSettings,
     settingsState,
   } from "@/lib/app/workspace/settings.svelte";
+  import {
+    closeGlobalSearch,
+    globalSearchState,
+    openGlobalSearch,
+  } from "@/lib/app/workspace/globalSearch.svelte";
   import { shareState } from "@/lib/app/workspace/share.svelte";
   import { endDrag } from "@/lib/app/workspace/sidebarDrag.svelte";
   import {
@@ -142,6 +148,26 @@
     if (dialogsState.contextMenu) closeContextMenu();
   }}
   onkeydown={(event) => {
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === "k" &&
+      !event.defaultPrevented &&
+      !authState.authMode &&
+      (authState.session !== null || authState.publicMode)
+    ) {
+      if (globalSearchState.open) {
+        event.preventDefault();
+        closeGlobalSearch();
+        return;
+      }
+      if (!document.querySelector("dialog[open]")) {
+        event.preventDefault();
+        openGlobalSearch();
+        return;
+      }
+    }
     if (handlePageHistoryShortcut(event)) return;
     if (sectionCommandsState.pendingSectionCommandUndo) {
       const commandUndo = sectionCommandsState.pendingSectionCommandUndo;
@@ -225,6 +251,7 @@
         closeConfirm();
         return;
       }
+      if (globalSearchState.open) return;
       if (shareState.shareTarget) return;
       if (viewChrome?.handleEscape()) {
         return;

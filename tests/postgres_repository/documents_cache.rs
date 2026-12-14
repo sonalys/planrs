@@ -1357,6 +1357,7 @@ async fn postgres_indexed_query_documents_triggers_favorites_and_view_preference
             .query_documents(&RepoDocumentQuery {
                 folder: Some(folder_a.to_string()),
                 filter: None,
+                search: None,
                 ordering: QueryOrdering::resolve(
                     DocumentGroupBy::None,
                     DocumentSortBy::Name,
@@ -1379,6 +1380,7 @@ async fn postgres_indexed_query_documents_triggers_favorites_and_view_preference
             .query_documents(&RepoDocumentQuery {
                 folder: None,
                 filter: None,
+                search: None,
                 ordering: group_ordering,
                 cursor: None,
                 limit: 2,
@@ -1401,6 +1403,7 @@ async fn postgres_indexed_query_documents_triggers_favorites_and_view_preference
             .query_documents(&RepoDocumentQuery {
                 folder: None,
                 filter: None,
+                search: None,
                 ordering: group_ordering,
                 cursor: Some(cur),
                 limit: 2,
@@ -1442,6 +1445,7 @@ async fn postgres_indexed_query_documents_triggers_favorites_and_view_preference
                     ],
                     refine: Vec::new(),
                 }),
+                search: None,
                 ordering: QueryOrdering::resolve(
                     DocumentGroupBy::None,
                     DocumentSortBy::Name,
@@ -1525,6 +1529,7 @@ async fn postgres_indexed_query_documents_triggers_favorites_and_view_preference
                     ],
                     refine: Vec::new(),
                 }),
+                search: None,
                 ordering: QueryOrdering::resolve(
                     DocumentGroupBy::None,
                     DocumentSortBy::Name,
@@ -1544,6 +1549,7 @@ async fn postgres_indexed_query_documents_triggers_favorites_and_view_preference
         let refined_any = repo
             .query_documents(&RepoDocumentQuery {
                 folder: None,
+                search: None,
                 filter: Some(CollectionFilterGroup {
                     match_mode: CollectionMatchMode::Any,
                     rules: vec![
@@ -1800,6 +1806,187 @@ async fn postgres_folder_property_schemas_defaults_and_folder_move_guards() {
             loaded_schemas[0].entries[1].default_value,
             Some(json!({ "type": "integer", "value": 2 }))
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn postgres_document_search_index_supports_fuzzy_content_directory_and_backfill() {
+    with_database(|database| async move {
+        let repo = &database.repository;
+        let actor = UserId::new();
+        let folder_a = "0190a000-0000-7000-8000-00000000e001";
+        let folder_sub =
+            "0190a000-0000-7000-8000-00000000e001/0190a000-0000-7000-8000-00000000e002";
+        let folder_b = "0190a000-0000-7000-8000-00000000e003";
+
+        let doc_a = repo
+            .create_document(&json!({
+                "content_type": "page",
+                "folder": folder_a,
+                "title": "Architecture Handbook"
+            }))
+            .await
+            .unwrap();
+        let mut crdt_a = CrdtDocument::new();
+        crdt_a
+            .add_block(
+                &json!({
+                    "id": "b1",
+                    "type": "text",
+                    "value": "Configure Postgres trigram index for quarterly budget projections."
+                }),
+                None,
+                None,
+            )
+            .unwrap();
+        repo.append_update(doc_a.id, actor, &crdt_a.encode_state())
+            .await
+            .unwrap();
+
+        let doc_sub = repo
+            .create_document(&json!({
+                "content_type": "page",
+                "folder": folder_sub,
+                "title": "Subfolder Budget Notes"
+            }))
+            .await
+            .unwrap();
+
+        let doc_b = repo
+            .create_document(&json!({
+                "content_type": "page",
+                "folder": folder_b,
+                "title": "Quarterly Budget Review"
+            }))
+            .await
+            .unwrap();
+
+        let fuzzy = planrs_api::parse_document_search_query(Some("quaterly budgt"))
+            .unwrap()
+            .unwrap();
+        let global_hits = repo
+            .search_documents(&planrs::ports::repository::RepoDocumentSearchQuery {
+                query: fuzzy.clone(),
+                folder: None,
+                include_subfolders: true,
+                exclude_ids: Vec::new(),
+                limit: 20,
+            })
+            .await
+            .unwrap();
+        let global_ids: Vec<DocumentId> = global_hits.iter().map(|c| c.document.id).collect();
+        assert!(global_ids.contains(&doc_a.id));
+        assert!(global_ids.contains(&doc_b.id));
+
+        let dir_only = repo
+            .query_documents(&RepoDocumentQuery {
+                folder: Some(folder_a.to_string()),
+                filter: None,
+                search: Some(
+                    planrs_api::parse_document_search_query(Some("trigrm"))
+                        .unwrap()
+                        .unwrap(),
+                ),
+                ordering: QueryOrdering::resolve(
+                    DocumentGroupBy::None,
+                    DocumentSortBy::UpdatedAt,
+                    SortDirection::Desc,
+                ),
+                cursor: None,
+                limit: 10,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            dir_only.iter().map(|d| d.id).collect::<Vec<_>>(),
+            vec![doc_a.id]
+        );
+
+        let subtree_hits = repo
+            .search_documents(&planrs::ports::repository::RepoDocumentSearchQuery {
+                query: planrs_api::parse_document_search_query(Some("budget"))
+                    .unwrap()
+                    .unwrap(),
+                folder: Some(folder_a.to_string()),
+                include_subfolders: true,
+                exclude_ids: Vec::new(),
+                limit: 10,
+            })
+            .await
+            .unwrap();
+        let subtree_ids: Vec<DocumentId> = subtree_hits.iter().map(|c| c.document.id).collect();
+        assert!(subtree_ids.contains(&doc_a.id));
+        assert!(subtree_ids.contains(&doc_sub.id));
+        assert!(!subtree_ids.contains(&doc_b.id));
+
+        repo.flush_documents().await;
+        sqlx::query("DELETE FROM document_search_chunks WHERE document_id = $1")
+            .bind(doc_a.id.as_uuid())
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE document_search_index SET content_indexed = false WHERE document_id = $1",
+        )
+        .bind(doc_a.id.as_uuid())
+        .execute(&database.pool)
+        .await
+        .unwrap();
+        let backfilled = repo.backfill_document_search_index().await.unwrap();
+        assert!(backfilled >= 1);
+        let after_backfill = repo
+            .search_documents(&planrs::ports::repository::RepoDocumentSearchQuery {
+                query: planrs_api::parse_document_search_query(Some("trigram"))
+                    .unwrap()
+                    .unwrap(),
+                folder: None,
+                include_subfolders: true,
+                exclude_ids: Vec::new(),
+                limit: 10,
+            })
+            .await
+            .unwrap();
+        assert_eq!(after_backfill.len(), 1);
+        assert_eq!(after_backfill[0].document.id, doc_a.id);
+
+        let sv = crdt_a.state_vector();
+        crdt_a
+            .add_block(
+                &json!({
+                    "id": "b2",
+                    "type": "text",
+                    "value": "Incremental partial block reindexing works."
+                }),
+                None,
+                None,
+            )
+            .unwrap();
+        repo.append_update(doc_a.id, actor, &crdt_a.encode_state_since(&sv))
+            .await
+            .unwrap();
+        let chunk_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM document_search_chunks WHERE document_id = $1",
+        )
+        .bind(doc_a.id.as_uuid())
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+        assert_eq!(chunk_count, 2);
+        let partial_hit = repo
+            .search_documents(&planrs::ports::repository::RepoDocumentSearchQuery {
+                query: planrs_api::parse_document_search_query(Some("incrementl reindex"))
+                    .unwrap()
+                    .unwrap(),
+                folder: None,
+                include_subfolders: true,
+                exclude_ids: Vec::new(),
+                limit: 10,
+            })
+            .await
+            .unwrap();
+        assert_eq!(partial_hit.len(), 1);
+        assert_eq!(partial_hit[0].document.id, doc_a.id);
     })
     .await;
 }

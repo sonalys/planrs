@@ -1,15 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { documentId } from '@/lib/models/ids'
 import type {
+  DocumentQueryPage,
   DocumentSummary,
-  Page,
   UserViewPreference,
 } from '@/lib/models/types'
 import type { ResolvedFolder } from '@/lib/models/workspace/folders'
 
 const { queryDocumentsMock } = vi.hoisted(() => ({
   queryDocumentsMock: vi.fn<
-    (options: Record<string, unknown>) => Promise<Page<DocumentSummary>>
+    (options: Record<string, unknown>) => Promise<DocumentQueryPage>
   >(async () => ({ items: [], next_cursor: null })),
 }))
 
@@ -83,7 +83,7 @@ describe('folderQuery state', () => {
 
     let rejectB!: (err: Error) => void
     queryDocumentsMock.mockReturnValueOnce(
-      new Promise<Page<DocumentSummary>>((_, reject) => {
+      new Promise<DocumentQueryPage>((_, reject) => {
         rejectB = reject
       }),
     )
@@ -116,7 +116,7 @@ describe('folderQuery state', () => {
     let observedSignal: AbortSignal | undefined
     queryDocumentsMock.mockImplementationOnce(async (opts) => {
       observedSignal = opts.signal as AbortSignal | undefined
-      return new Promise<Page<DocumentSummary>>(() => {})
+      return new Promise<DocumentQueryPage>(() => {})
     })
     void runFolderQuery(makeFolder('fc', 'folder-c'), SORTED_PREF)
     abortFolderQuery()
@@ -146,7 +146,14 @@ describe('folderQuery state', () => {
       ]),
     ).toBe(true)
 
-    queryDocumentsMock.mockResolvedValueOnce({ items: [], next_cursor: null })
+    const dLaunch = doc('0190a000-0000-7000-8000-000000000009', 'Launch Plan')
+    queryDocumentsMock.mockResolvedValueOnce({
+      items: [dLaunch],
+      next_cursor: null,
+      snippets: {
+        [dLaunch.id]: 'Prepare the launch checklist for Friday.',
+      },
+    })
     await runFolderQuery(folderA, manualPref, 'launch', [
       { property: 'Status', operator: 'equals', value: 'Active' },
       { property: 'Owner', operator: 'equals', value: '' },
@@ -154,15 +161,18 @@ describe('folderQuery state', () => {
     expect(queryDocumentsMock).toHaveBeenCalledWith(
       expect.objectContaining({
         folder: 'folder-a',
+        search: 'launch',
         filter: {
           match: 'all',
           rules: [
-            { property: 'title', operator: 'contains', value: 'launch' },
             { property: 'Status', operator: 'equals', value: 'Active' },
           ],
         },
       }),
     )
+    expect(folderQueryState.searchSnippets).toEqual({
+      [dLaunch.id]: 'Prepare the launch checklist for Friday.',
+    })
 
     const anyCollection: ResolvedFolder = {
       id: 'col-1',
@@ -182,7 +192,7 @@ describe('folderQuery state', () => {
       children: [],
     }
     expect(
-      buildEffectiveQueryFilter(anyCollection, 'billing', [
+      buildEffectiveQueryFilter(anyCollection, [
         { property: 'Owner', operator: 'is_not_empty' },
       ]),
     ).toEqual({
@@ -191,10 +201,7 @@ describe('folderQuery state', () => {
         { property: 'Status', operator: 'equals', value: 'Active' },
         { property: 'Priority', operator: 'equals', value: '1' },
       ],
-      refine: [
-        { property: 'title', operator: 'contains', value: 'billing' },
-        { property: 'Owner', operator: 'is_not_empty' },
-      ],
+      refine: [{ property: 'Owner', operator: 'is_not_empty' }],
     })
 
     requestFolderSearchFocus('fa', 'notes')
@@ -221,9 +228,9 @@ describe('folderQuery state', () => {
     await runFolderQuery(folderA, SORTED_PREF, 'alpha')
     expect(folderQueryState.items).toEqual([d1, d2])
 
-    let resolveNext!: (page: Page<DocumentSummary>) => void
+    let resolveNext!: (page: DocumentQueryPage) => void
     queryDocumentsMock.mockReturnValueOnce(
-      new Promise<Page<DocumentSummary>>((resolve) => {
+      new Promise<DocumentQueryPage>((resolve) => {
         resolveNext = resolve
       }),
     )

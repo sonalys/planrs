@@ -15,6 +15,9 @@ import type {
   AccessRelation,
   DocumentActivity,
   DocumentQueryOptions,
+  DocumentQueryPage,
+  DocumentSearchHit,
+  DocumentSearchOptions,
   DocumentSummary,
   FolderPropertySchemaRecord,
   GroupSummary,
@@ -1300,12 +1303,19 @@ export class WorkspaceClient implements WorkspaceSocket {
     }
   }
 
-  queryDocuments(
-    options: DocumentQueryOptions,
-  ): Promise<Page<DocumentSummary>> {
+  queryDocuments(options: DocumentQueryOptions): Promise<DocumentQueryPage> {
     return this.call(
       () => this.remote.queryDocuments(options),
       () => this.local.queryDocuments(options),
+    )
+  }
+
+  searchDocuments(
+    options: DocumentSearchOptions,
+  ): Promise<DocumentSearchHit[]> {
+    return this.call(
+      () => this.remote.searchDocuments(options),
+      () => this.local.searchDocuments(options),
     )
   }
 

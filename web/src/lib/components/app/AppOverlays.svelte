@@ -4,6 +4,7 @@
   import BlobPickerHost from './BlobPickerHost.svelte'
   import ConfirmDialog from '@/lib/components/common/ConfirmDialog.svelte'
   import { modalDialog } from '@/lib/components/common/modalDialog'
+  import GlobalSearchDialog from '@/lib/components/navigation/GlobalSearchDialog.svelte'
   import EmojiPickerHost from './EmojiPickerHost.svelte'
   import SelectionToolbar from '@/lib/components/editor/SelectionToolbar.svelte'
   import { groupSubject, INHERIT_SUBJECT } from '@/lib/models/ids'
@@ -32,6 +33,15 @@
     isFavorited,
     toggleFavorite,
   } from '@/lib/app/workspace/favorites.svelte'
+  import {
+    activateGlobalSearchItem,
+    buildGlobalSearchGroups,
+    closeGlobalSearch,
+    globalSearchState,
+    setGlobalSearchCategory,
+    setGlobalSearchQuery,
+    triggerImmediateGlobalSearch,
+  } from '@/lib/app/workspace/globalSearch.svelte'
   import { loadShareUsers, membersState } from '@/lib/app/workspace/members.svelte'
   import { offlinePolicyFor, setOfflinePolicy } from '@/lib/app/core/offline.svelte'
   import { newPage, pageCreateState } from '@/lib/app/workspace/pageCreate.svelte'
@@ -162,6 +172,24 @@
 {/if}
 
 <BlobPickerHost />
+
+{#if globalSearchState.open}
+  <GlobalSearchDialog
+    query={globalSearchState.query}
+    category={globalSearchState.category}
+    groups={buildGlobalSearchGroups()}
+    loading={globalSearchState.loading}
+    error={globalSearchState.error}
+    networkOnline={connectionState.networkOnline}
+    signedIn={authState.session !== null}
+    isAdmin={authState.isAdmin}
+    onQueryChange={setGlobalSearchQuery}
+    onCategoryChange={setGlobalSearchCategory}
+    onImmediateSearch={triggerImmediateGlobalSearch}
+    onSelect={activateGlobalSearchItem}
+    onClose={closeGlobalSearch}
+  />
+{/if}
 
 {#if shareState.shareTarget}
   {@const ShareDialog = lazyShareDialog.get()}
