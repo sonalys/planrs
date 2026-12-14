@@ -1,4 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { chromium, firefox } from 'playwright'
 
 const target = JSON.parse(process.env.SHOT_TARGET ?? '{}')
@@ -17,14 +19,32 @@ function chromiumPath() {
   return existsSync(candidate) ? candidate : undefined
 }
 
+function browserEnv() {
+  const xdgDir = join(
+    tmpdir(),
+    `planrs-chromium-${process.getuid?.() ?? 'user'}`,
+  )
+  return {
+    ...process.env,
+    XDG_CONFIG_HOME: join(xdgDir, 'config'),
+    XDG_DATA_HOME: join(xdgDir, 'data'),
+    XDG_CACHE_HOME: join(xdgDir, 'cache'),
+  }
+}
+
 async function launch() {
   const executablePath = chromiumPath()
+  const env = browserEnv()
   try {
-    return await chromium.launch({ executablePath, args: ['--no-sandbox'] })
+    return await chromium.launch({
+      executablePath,
+      args: ['--no-sandbox'],
+      env,
+    })
   } catch (error) {
     if (executablePath) throw error
     log(`no Chromium (${error.message.split('\n')[0]}); using Firefox`)
-    return firefox.launch()
+    return firefox.launch({ env })
   }
 }
 
